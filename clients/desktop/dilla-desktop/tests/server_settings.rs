@@ -58,23 +58,33 @@ parity_tests! {
     parity_server_settings_join_roles_b => "join-roles-b",
 }
 
-/// BotSection.tsx's Join roles page with no Bot installation (a fixture is an instance with none): the section's title,
-/// the Bot setup button, the page's own heading and note, and why it cannot be set; no role select and nothing to save.
+/// New members' Join role with no Bot installation (a fixture is an instance with none): the control stays, off, and
+/// there is nothing to save.
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
     ignore = "the headless renderer is Linux only here"
 )]
 fn the_join_roles_page_without_a_bot_offers_its_setup_and_no_select() {
+    use dilla_desktop::strings::t;
     let mut driver = dilla_parity::Driver::launch_fixture(&fixture("join-roles"), None, &[]);
     driver.wait_idle();
-    assert!(driver.element("join-role-select").is_none());
+    let tree = driver.a11y_tree();
+    assert!(
+        tree.find("ComboBox", t("settingsRedesign.newMembers.joinRole"))
+            .is_some_and(|n| n.disabled),
+        "the join role control is off"
+    );
+    assert!(
+        tree.find("Button", t("settingsRedesign.bot.openBot"))
+            .is_some(),
+        "the way to the Bot"
+    );
     assert!(driver.element("settings-save").is_none());
 }
 
-/// WelcomeSettingsPanel.tsx with no Bot (a fixture is an instance with none): the page says why it cannot be used by the
-/// panel's conditions (a Bot without the capability, no Bot channel), not the three lines it once always drew; the viewer
-/// is the owner, so there is no read-only line; and Load is there and disabled.
+/// New members with no Bot (a fixture is an instance with none): the warn banner, why the page cannot be used (no Bot
+/// channel), the controls off, and no Load step.
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
@@ -90,22 +100,30 @@ fn the_welcome_page_without_a_bot_shows_why_and_a_disabled_load() {
             .iter()
             .any(|n| n.label.as_deref().is_some_and(|l| l.contains(t(key))))
     };
-    assert!(has("admin.bot.welcomeSettings.requiresCapability"));
+    assert!(
+        tree.nodes.iter().any(|n| n.role == "Alert"
+            && n.label
+                .as_deref()
+                .is_some_and(|l| l.contains("is not ready"))),
+        "the warn banner"
+    );
     assert!(has("admin.bot.welcomeSettings.noChannels"));
     assert!(!has("admin.bot.welcomeSettings.readOnly"));
-    let load = tree
-        .nodes
-        .iter()
-        .find(|n| {
-            n.role == "Button" && n.label.as_deref() == Some(t("admin.bot.welcomeSettings.load"))
-        })
-        .expect("the Load button");
-    assert!(load.disabled, "Load is disabled without a Bot");
+    assert!(
+        tree.find("Button", t("admin.bot.welcomeSettings.load"))
+            .is_none(),
+        "no Load step"
+    );
+    assert!(
+        tree.find("ComboBox", t("settingsRedesign.newMembers.channel"))
+            .is_some_and(|n| n.disabled),
+        "the channel select is off"
+    );
 }
 
-/// The loaded Welcome form (Task 38 fix round 1): the fixture's server has a ready Bot with the welcome capability and
-/// `general` marked; Load is enabled, and pressing it (a fixture has no Bot: it answers as one that never configured
-/// Welcome) shows the channel select, the template field with the default and Reload, and no Load button.
+/// New members reads on open (the settings redesign): the fixture's server has a ready Bot with the welcome capability
+/// and `general` marked; a fixture has no Bot, so the read answers as one that never configured Welcome. The channel
+/// select and the message field show at once, with no Load button and no "configured" line.
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
@@ -116,12 +134,11 @@ fn the_loaded_welcome_page_offers_the_channel_the_template_and_reload() {
     let mut driver = dilla_parity::Driver::launch_fixture(&fixture("welcome-loaded"), None, &[]);
     driver.wait_idle();
     let tree = driver.a11y_tree();
-    let named = |role: &str, key: &str| {
+    let has = |role: &str, key: &str| {
         tree.nodes
             .iter()
             .any(|n| n.role == role && n.label.as_deref() == Some(t(key)))
     };
-    // A Bot with the capability and a Bot channel: no reason is given, and Load is enabled before the click.
     let notes = |key: &str| {
         tree.nodes
             .iter()
@@ -129,35 +146,20 @@ fn the_loaded_welcome_page_offers_the_channel_the_template_and_reload() {
     };
     assert!(!notes("admin.bot.welcomeSettings.requiresCapability"));
     assert!(!notes("admin.bot.welcomeSettings.noChannels"));
-    assert!(named("Button", "admin.bot.welcomeSettings.load"));
-    driver.click("welcome-load");
-    driver.wait_idle();
-    let tree = driver.a11y_tree();
-    let has = |role: &str, key: &str| {
-        tree.nodes
-            .iter()
-            .any(|n| n.role == role && n.label.as_deref() == Some(t(key)))
-    };
     assert!(
         !has("Button", "admin.bot.welcomeSettings.load"),
-        "the form replaces Load"
+        "no Load step"
     );
     assert!(
-        has("ComboBox", "admin.bot.welcomeSettings.channel"),
+        has("ComboBox", "settingsRedesign.newMembers.channel"),
         "the channel select"
     );
     assert!(
-        has("MultilineTextInput", "admin.bot.welcomeSettings.template"),
-        "the template field"
+        has("MultilineTextInput", "settingsRedesign.newMembers.message"),
+        "the message field"
     );
-    assert!(has("Button", "admin.bot.welcomeSettings.reload"), "Reload");
-    // Read of a server with no configuration: the default template and the first Bot channel are the draft, so it is a
-    // change to save, and no "configured" line.
     assert!(
-        !tree
-            .nodes
-            .iter()
-            .any(|n| n.label.as_deref() == Some(t("admin.bot.welcomeSettings.configured"))),
+        !notes("admin.bot.welcomeSettings.configured"),
         "nothing is configured yet"
     );
 }
@@ -349,8 +351,8 @@ fn parity_server_settings_welcome_loaded() {
     dilla_parity::screen::assert_native_screen(
         &fixture("welcome-loaded"),
         "server-settings-welcome-loaded",
+        // New members reads on open: no Load step to press.
         |app| {
-            app.click("welcome-load");
             app.wait_idle();
         },
     )

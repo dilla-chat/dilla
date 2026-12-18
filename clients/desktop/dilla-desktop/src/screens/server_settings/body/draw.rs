@@ -21,8 +21,8 @@ use dilla_desktop_ui::components::server_settings::layout;
 use dilla_desktop_ui::components::server_settings::permission_grid::{
     GridGroup, GridRow, PermissionGrid,
 };
-use dilla_desktop_ui::components::settings::frame::{Section, section_head, section_header};
-use dilla_desktop_ui::components::settings::group::SettingsGroup;
+use dilla_desktop_ui::components::settings::frame::{Section, section_head};
+use dilla_desktop_ui::components::settings::group::{Banner, BannerTone, SettingsGroup};
 use dilla_desktop_ui::components::settings::row::{GroupPosition, Layout, Leading, SettingsRow};
 use dilla_desktop_ui::components::settings::states::{CouldNotLoad, EmptyCard, Skeleton};
 use dilla_desktop_ui::components::text_field::TextField;
@@ -1872,139 +1872,110 @@ impl Body {
 
     // ---- New members (Welcome messages and Join roles) ----
 
-    /// New members (the settings redesign): the section's header and the way to the Bot's setup once, then the Welcome
-    /// page and the Join role page, each as its own section drew it, on its own draft. The join-role group needs Manage
-    /// roles besides the section's Manage server ([`super::join_role_permitted`]): without it the group is not drawn, as
-    /// Join roles was not offered (the reason it shows instead comes later).
+    /// New members (README §4): one section on one draft. It reads on open; with the Bot not ready, a warn banner offers
+    /// "Open Bot" (through the guard) and the controls stay, off. Welcome message, then Join role, whose control stays off
+    /// with its reason for someone without Manage roles.
     pub(super) fn new_members_page(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        // Each panel carries its own heading.
-        let mut out: Vec<AnyElement> = vec![
-            section_header(
-                crate::screens::settings_map::label(
-                    crate::slots::SectionId::Server(ServerSection::NewMembers),
-                    false,
-                ),
-                None,
-            )
-            .into_any_element(),
-        ];
-        // BotSection.tsx: the way to the Bot's setup until it is ready.
+        use crate::screens::settings_reveal::RevealTarget;
+        let bot = crate::screens::commands::picker::bot_name(&self.state, Some(self.community));
         let ready = self
             .state
             .bot_admin
             .installation
             .get(&self.community)
             .is_some_and(|i| i.state == 3);
+        // The reads on open (no "Load welcome settings" step).
+        self.read_welcome_on_open(cx);
+        if self.join_role.borrow().needs_read(&self.access()) {
+            self.load_join_role(cx);
+        }
+        let mut blocks = div().flex().flex_col().gap(settings::GROUP_GAP);
         if !ready {
-            out.push(
-                div()
-                    .flex()
-                    .pb(layout::SECTION_GAP)
-                    .child(
-                        Button::new("bot-setup", t("workspace.botSetup")).on_click(act_click(
-                            cx,
-                            |this, _, cx| {
-                                cx.emit(super::BodyEvent::OpenSection(ServerSection::Bot));
-                                let _ = this;
-                            },
-                        )),
-                    )
-                    .into_any_element(),
+            blocks = blocks.child(
+                Banner::new(
+                    "new-members-bot",
+                    BannerTone::Warn,
+                    tf("settingsRedesign.bot.notReady", &[("bot", &bot)]),
+                )
+                .action(
+                    Button::new("new-members-open-bot", t("settingsRedesign.bot.openBot"))
+                        .size(ButtonSize::SettingsRow)
+                        .on_click(act_click(cx, |_, _, cx| {
+                            cx.emit(super::BodyEvent::OpenSection(ServerSection::Bot));
+                        })),
+                ),
             );
         }
         // The Welcome and Join role groups are where `…/settings/welcome` and `…/settings/joinRoles` open (ruling R6).
-        use crate::screens::settings_reveal::RevealTarget;
-        out.push(RevealTarget::block("welcome", self.welcome_panel(window, cx)).into_any_element());
-        if super::join_role_permitted(&self.access()) {
-            out.push(
-                div()
-                    .pt(layout::SECTION_GAP)
-                    .child(RevealTarget::block("join-role", self.join_role_panel(cx)))
-                    .into_any_element(),
-            );
-        }
-        out
+        blocks = blocks
+            .child(RevealTarget::block(
+                "welcome",
+                self.welcome_panel(window, cx),
+            ))
+            .child(RevealTarget::block(
+                "join-role",
+                self.join_role_panel(ready, cx),
+            ));
+        vec![
+            Section::new(section_head(
+                t("settingsRedesign.nav.group.bot"),
+                t("settingsRedesign.nav.newMembers"),
+                tf("settingsRedesign.newMembers.intro", &[("bot", &bot)]),
+            ))
+            .block(blocks)
+            .into_div()
+            .into_any_element(),
+        ]
     }
 
-    /// BotSection.tsx's `page === 'joinRoles'` section: its heading, the honest note, why it cannot be set (no ready Bot,
-    /// no Manage roles), the refusal, the read in flight, and the role select once the Bot is ready.
-    fn join_role_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// New members' Join role group (BotSection.tsx's join roles): its note and "Role given to new members". Read and
+    /// saved only with Manage server and Manage roles ([`super::join_role_permitted`]); with Manage server alone the
+    /// control stays, off, with the reason. Off too while the Bot is not ready or the role is being read or saved.
+    fn join_role_panel(&mut self, ready: bool, cx: &mut Context<Self>) -> AnyElement {
         let access = self.access();
-        let d = self.join_role.borrow().clone();
-        let para = |key: &str| {
-            line(
-                t(key),
-                text::BASE,
-                dilla_desktop_ui::text::root_line_height(text::BASE),
-                color::FG_2,
-            )
-        };
-        let size = px(f32::from(text::BASE) * UA_H3_EM);
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .child(
-                line(
-                    t("admin.bot.joinRole.title"),
-                    size,
-                    dilla_desktop_ui::text::root_line_height(size),
-                    color::FG,
-                )
-                .weight(font::WEIGHT_DISPLAY),
-            )
-            .child(para("admin.bot.joinRole.honest"));
-        // w2-bot-review I-D1: Manage Server and Manage Roles both, to read, pick and save.
         let permitted = super::join_role_permitted(&access);
         self.join_role.borrow_mut().permitted = permitted;
-        if d.loaded == Some(None) && d.error.is_none() && permitted {
-            panel = panel.child(para("admin.bot.joinRole.requiresBot"));
-        }
-        if access.loaded && !permitted {
-            panel = panel.child(para("admin.bot.joinRole.requiresBot"));
-        }
-        if let (Some(_), Some(e), true) = (d.loaded, &d.error, permitted) {
-            panel = panel.child(alert(e.clone()));
-        }
-        if d.loaded.is_none() {
-            panel = panel.child(para("admin.bot.loading"));
-        }
-        if let Some(setting) = d.setting()
-            && self.join_role_ready(&setting)
-            && permitted
-        {
-            // `joinRoleCandidates`: every role above @everyone this person may hand out (the owner any, else below their
-            // top role).
-            let mut roles: Vec<_> = self
-                .state
-                .roles
-                .roles_of(self.community)
-                .iter()
-                .filter(|r| r.position > 0 && (access.owner || u64::from(r.position) < access.top))
-                .cloned()
+        let d = self.join_role.borrow().clone();
+        let setting = d.setting().filter(|s| self.join_role_ready(s));
+        // `joinRoleCandidates`: every role above @everyone this person may hand out (the owner any, else below their top
+        // role).
+        let mut roles: Vec<_> = self
+            .state
+            .roles
+            .roles_of(self.community)
+            .iter()
+            .filter(|r| r.position > 0 && (access.owner || u64::from(r.position) < access.top))
+            .cloned()
+            .collect();
+        roles.sort_by(|a, b| b.position.cmp(&a.position).then(a.id.cmp(&b.id)));
+        let values: Vec<(String, String)> =
+            std::iter::once((String::new(), t("admin.bot.joinRole.none").to_owned()))
+                .chain(
+                    roles
+                        .iter()
+                        .filter(|_| permitted)
+                        .map(|r| (hex_id(&r.id), r.name.clone())),
+                )
                 .collect();
-            roles.sort_by(|a, b| b.position.cmp(&a.position).then(a.id.cmp(&b.id)));
-            let values: Vec<(String, String)> =
-                std::iter::once((String::new(), t("admin.bot.joinRole.none").to_owned()))
-                    .chain(roles.iter().map(|r| (hex_id(&r.id), r.name.clone())))
-                    .collect();
-            let options: Vec<(&str, &str)> = values
-                .iter()
-                .map(|(v, l)| (v.as_str(), l.as_str()))
-                .collect();
-            let current = d.value.map(|r| hex_id(&r)).unwrap_or_default();
-            let draft = self.join_role.clone();
-            let select = Select::new(
-                "join-role",
-                t("admin.bot.joinRole.label"),
-                &options,
-                current,
-            )
-            .bare()
-            .disabled(d.busy)
+        let options: Vec<(&str, &str)> = values
+            .iter()
+            .map(|(v, l)| (v.as_str(), l.as_str()))
+            .collect();
+        let current = d
+            .value
+            .filter(|_| permitted)
+            .map(|r| hex_id(&r))
+            .unwrap_or_default();
+        let off = !permitted || !ready || d.busy || setting.is_none();
+        let draft = self.join_role.clone();
+        let label = t("settingsRedesign.newMembers.joinRole");
+        let select = Select::new("join-role", label, &options, current)
+            .settings(settings::SELECT_W_CHANNEL)
+            .disabled(off)
             .on_change(act_value(cx, move |_, value, _, cx| {
                 let mut d = draft.borrow_mut();
                 d.value = parse_id(value);
@@ -2012,18 +1983,28 @@ impl Body {
                 drop(d);
                 cx.notify();
             }));
-            let control = div().w_full().child(select);
-            #[cfg(feature = "automation")]
-            let control = control
-                .relative()
-                .child(crate::automation::bounds_probe("join-role-select"));
-            panel = panel.child(
-                SettingsRow::new("join-role-row", t("admin.bot.joinRole.label"))
-                    .child(control)
-                    .position(GroupPosition::Only),
-            );
+        let control = div().child(select);
+        #[cfg(feature = "automation")]
+        let control = control
+            .relative()
+            .child(crate::automation::bounds_probe("join-role-select"));
+        let mut row = SettingsRow::new("join-role-row", label)
+            .hint(t("settingsRedesign.newMembers.joinRoleHint"))
+            .child(control);
+        if access.loaded && access.manage_community && !access.manage_roles {
+            row = row.reason(t("settingsRedesign.newMembers.needsManageRoles").into());
         }
-        panel.into_any_element()
+        let group = SettingsGroup::new(
+            "new-members-join",
+            t("settingsRedesign.newMembers.group.join"),
+        )
+        .note(t("settingsRedesign.newMembers.joinNote"))
+        .card(vec![row.into_any_element()]);
+        let mut block = div().flex().flex_col().child(group);
+        if let (Some(e), true) = (&d.error, permitted) {
+            block = block.child(div().mt(settings::NOTE_TO_CARD).child(alert(e.clone())));
+        }
+        block.into_any_element()
     }
 
     // ---- Danger ----

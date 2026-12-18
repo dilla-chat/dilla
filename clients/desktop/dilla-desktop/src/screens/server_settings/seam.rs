@@ -7,7 +7,8 @@ use std::rc::Rc;
 use dilla_client::Client;
 use dilla_client::features::channel_access::AccessDraft;
 use dilla_client::features::server_admin::{AdminError, Direction, Parent, Reply, ServerAdmin};
-use dilla_client::state::server_admin::{GifRating, InviteId};
+use dilla_client::state::roles::RoleId;
+use dilla_client::state::server_admin::{GifRating, InviteId, WelcomeSettings};
 use dilla_client::state::{ChannelId, CommunityId, UserId};
 use std::future::Future;
 use std::pin::Pin;
@@ -44,6 +45,11 @@ pub enum AdminCall {
     SetGifKey,
     ClearGifKey,
     SetGifRating(GifRating),
+    /// New members: the open's reads, and the draft bar's Save of each part.
+    ReadWelcome,
+    SaveWelcome(WelcomeSettings),
+    ReadJoinRole,
+    SetJoinRole(Option<RoleId>),
 }
 
 /// Tests (feature `test-hooks`): the client stands in here. Every call is recorded and answers `Ok`, or a refusal while
@@ -53,6 +59,10 @@ pub enum AdminCall {
 pub struct TestAdmin {
     pub calls: std::cell::RefCell<Vec<AdminCall>>,
     pub fail: std::cell::Cell<bool>,
+    /// The welcome settings the test Bot holds (`None`: never configured).
+    pub welcome: std::cell::RefCell<Option<WelcomeSettings>>,
+    /// The join role the test Bot holds.
+    pub join_role: std::cell::Cell<Option<RoleId>>,
 }
 
 /// An answer on its way.

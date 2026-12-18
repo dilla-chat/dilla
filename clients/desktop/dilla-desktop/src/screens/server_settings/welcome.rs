@@ -10,24 +10,23 @@ use dilla_client::state::server_admin::{WelcomeSettings, access_in};
 use dilla_client::state::{AppState, ChannelId, CommunityId};
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _,
 };
 use gpui_component::input::Textarea;
 
-use dilla_desktop_ui::components::button::Button;
+use dilla_desktop_ui::components::button::{Button, ButtonSize};
 use dilla_desktop_ui::components::select::Select;
 use dilla_desktop_ui::components::server_settings::layout;
-use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
+use dilla_desktop_ui::components::settings::group::SettingsGroup;
+use dilla_desktop_ui::components::settings::row::{Layout, SettingsRow};
+use dilla_desktop_ui::components::settings::states::{CouldNotLoad, Skeleton};
 use dilla_desktop_ui::metrics::OPACITY_MUTED;
-use dilla_desktop_ui::text::{line, line_height};
-use dilla_desktop_ui::tokens::{color, font, radius, text};
+use dilla_desktop_ui::tokens::{color, font, radius, settings, text};
+use gpui::SharedString;
 
 use super::body::Body;
-use super::body::draw::{act_click, act_value, alert, parse_id};
+use super::body::draw::{act, act_click, act_value, alert, parse_id};
 use crate::strings::t;
-
-/// The gap above the card and above the Load button, under the help and the reasons.
-const SECTION_GAP: f32 = 12.0;
 
 /// The template a server that never configured one starts from (`'Welcome {member} to {server}!'`, a literal in the panel).
 pub const DEFAULT_TEMPLATE: &str = "Welcome {member} to {server}!";
@@ -276,12 +275,10 @@ impl WelcomeDraft {
             })
     }
 
-    /// `reset`: the saved settings again (the defaults without any, and the Load button back).
+    /// `reset`: the saved settings again (the defaults without any). The read stays: New members has no Load step to go
+    /// back to (the settings redesign).
     pub fn reset(&mut self, fallback: Option<ChannelId>) {
         self.fill(fallback);
-        if self.config.is_none() {
-            self.loaded = false;
-        }
     }
 }
 
@@ -350,6 +347,42 @@ impl Body {
             WelcomeOp::Retry { operation, .. } => *operation,
         };
         let retried = matches!(op, WelcomeOp::Retry { .. });
+        // A test's Bot answers at once, from what it holds.
+        #[cfg(feature = "test-hooks")]
+        if let Some(test) = self.test_admin.clone() {
+            use super::seam::AdminCall;
+            let answer = match op {
+                WelcomeOp::Read => {
+                    test.calls.borrow_mut().push(AdminCall::ReadWelcome);
+                    WelcomeAnswer::Read {
+                        config: test.welcome.borrow().clone(),
+                        revision: 1,
+                    }
+                }
+                WelcomeOp::Save { value, revision } => {
+                    test.calls
+                        .borrow_mut()
+                        .push(AdminCall::SaveWelcome(value.clone()));
+                    if test.fail.get() {
+                        WelcomeAnswer::Failed
+                    } else {
+                        *test.welcome.borrow_mut() = Some(value);
+                        WelcomeAnswer::Saved {
+                            revision: revision + 1,
+                        }
+                    }
+                }
+                WelcomeOp::Retry { .. } => WelcomeAnswer::Failed,
+            };
+            let (_, _, channels, name) = self.welcome_now();
+            let fallback = channels.first().map(|c| c.0);
+            let mut d = self.welcome.borrow_mut();
+            let ticket = d.begin(operation);
+            d.answer(ticket, operation, Ok(answer), fallback, retried, &name);
+            drop(d);
+            cx.notify();
+            return;
+        }
         let Some(client) = self.client.clone() else {
             // A fixture has no client and no Bot to ask: its Load is answered as a Bot that never configured Welcome
             // answers (what the shooter's world has), so the page can be drawn loaded.
@@ -416,7 +449,32 @@ impl Body {
         }
     }
 
-    /// The Welcome section's content, in the panel's order (WelcomeSettingsPanel.tsx).
+    /// New members reads on open (the settings redesign: no "Load welcome settings" step): the Welcome settings once the
+    /// page is available, unread and not refused. A refused read waits for its Try again.
+    pub(super) fn read_welcome_on_open(&mut self, cx: &mut Context<Self>) {
+        let (enabled, can_manage, channels, server_name) = self.welcome_now();
+        let inputs = WelcomeInputs {
+            enabled,
+            can_manage,
+            channels: &channels,
+            server_name: &server_name,
+        };
+        let go = {
+            let d = self.welcome.borrow();
+            !WelcomeDraft::unavailable(&inputs)
+                && !d.loaded
+                && d.pending.is_none()
+                && d.error.is_none()
+        };
+        if go {
+            self.welcome_request(WelcomeOp::Read, cx);
+        }
+    }
+
+    /// New members' Welcome message group (README §4): Welcome channel ("A Bot channel") and Message, a textarea with its
+    /// placeholders. While the settings are read, a skeleton; a refused read, Could not load with Try again. With the Bot
+    /// not ready (or the page otherwise unavailable) the controls stay, off. The draft bar's Saving, Saved and failed
+    /// states stand for the old status lines; an unanswered request keeps its Retry.
     pub(super) fn welcome_panel(
         &mut self,
         window: &mut Window,
@@ -437,171 +495,190 @@ impl Body {
             self.welcome_template
                 .update(cx, |s, cx| s.set_value(template, window, cx));
         }
-        let size = dilla_desktop_ui::text::root_line_height(text::BASE);
-        // Each of the panel's `<p>`s is a paragraph a reader reads.
-        let para = |key: &str| {
-            let words = t(key);
-            dilla_desktop_ui::a11y::paragraph(words, line(words, text::BASE, size, color::FG_2))
-        };
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .child(para("admin.bot.welcomeSettings.help"));
-        if !enabled {
-            panel = panel.child(para(REQUIRES_CAPABILITY));
-        }
-        if !can_manage {
-            panel = panel.child(para("admin.bot.welcomeSettings.readOnly"));
-        }
-        if channels.is_empty() {
-            panel = panel.child(para("admin.bot.welcomeSettings.noChannels"));
-        }
-        // A saved target that was unmarked since posts nothing until another is chosen.
-        if d.loaded
+        let mut group = SettingsGroup::new(
+            "new-members-welcome",
+            t("settingsRedesign.newMembers.group.welcome"),
+        );
+        // Why the page cannot be changed, when the Bot is ready but something else holds it.
+        let ready = self
+            .state
+            .bot_admin
+            .installation
+            .get(&self.community)
+            .is_some_and(|i| i.state == 3);
+        let why = if ready && !enabled {
+            Some(REQUIRES_CAPABILITY)
+        } else if !can_manage {
+            Some("admin.bot.welcomeSettings.readOnly")
+        } else if channels.is_empty() {
+            Some("admin.bot.welcomeSettings.noChannels")
+        } else if d.loaded
             && d.config
                 .as_ref()
                 .is_some_and(|c| !channels.iter().any(|(id, _)| *id == c.channel))
         {
-            panel = panel.child(para("bot.feature.needsChannel"));
+            // A saved target that was unmarked since posts nothing until another is chosen.
+            Some("bot.feature.needsChannel")
+        } else {
+            None
+        };
+        if let Some(key) = why {
+            group = group.footnote(t(key));
         }
-        let busy = unavailable || d.pending.is_some();
-        if !d.loaded {
-            let label = if d.pending == Some(1) {
-                t("admin.bot.welcomeSettings.loading")
+        if !d.loaded && !unavailable {
+            let state = if d.error.is_some() && d.pending.is_none() {
+                CouldNotLoad::new(
+                    "welcome-load",
+                    t("settingsRedesign.state.couldNotLoad.welcome"),
+                    t("settingsRedesign.state.retry"),
+                    act(cx, |this, _, cx| this.welcome_request(WelcomeOp::Read, cx)),
+                )
+                .into_any_element()
             } else {
-                t("admin.bot.welcomeSettings.load")
+                Skeleton::new(
+                    "welcome-loading",
+                    2,
+                    t("settingsRedesign.state.loading.welcome"),
+                )
+                .into_any_element()
             };
-            panel = panel.child(
-                div().flex().mt(px(SECTION_GAP)).child(probed(
-                    Button::new("welcome-load", label)
-                        .disabled(busy)
+            return div()
+                .flex()
+                .flex_col()
+                .child(group)
+                .child(div().mt(settings::NOTE_TO_CARD).child(state))
+                .into_any_element();
+        }
+        let off = unavailable || d.pending.is_some() || !d.loaded;
+        let mut options: Vec<(String, String)> = vec![(
+            String::new(),
+            t("admin.bot.welcomeSettings.chooseChannel").to_owned(),
+        )];
+        options.extend(channels.iter().map(|(id, name)| (id.hex(), name.clone())));
+        let options: Vec<(&str, &str)> = options
+            .iter()
+            .map(|(v, l)| (v.as_str(), l.as_str()))
+            .collect();
+        let draft = self.welcome.clone();
+        let channel_label = t("settingsRedesign.newMembers.channel");
+        let select = Select::new(
+            "welcome-channel",
+            channel_label,
+            &options,
+            d.channel.map(|c| c.hex()).unwrap_or_default(),
+        )
+        .settings(settings::SELECT_W_CHANNEL)
+        .disabled(off)
+        .on_change(act_value(cx, move |_, value, _, cx| {
+            draft.borrow_mut().channel = parse_id(value).map(ChannelId);
+            cx.notify();
+        }));
+        let channel_row = SettingsRow::new("welcome-channel-row", channel_label)
+            .hint(t("settingsRedesign.selfRoles.channelHint"))
+            .child(select);
+
+        let frame = div()
+            .id("welcome-template")
+            .w_full()
+            .min_h(layout::TEXTAREA_MIN_H)
+            .px(layout::TEXTAREA_PAD_X)
+            .py(layout::TEXTAREA_PAD_Y)
+            .bg(color::SURFACE_2)
+            .rounded(radius::MD)
+            .border_1()
+            .border_color(color::CONTROL_EDGE_FIELD)
+            .text_size(text::BASE)
+            .font_family(font::MONO)
+            .text_color(color::FG)
+            .when(off, |d| d.opacity(OPACITY_MUTED).cursor_not_allowed())
+            .child(
+                Textarea::new(&self.welcome_template)
+                    .aria_label(t("settingsRedesign.newMembers.message"))
+                    .appearance(false)
+                    .disabled(off)
+                    .text_size(text::BASE)
+                    .size_full(),
+            );
+        // "Insert a placeholder:" — each chip adds its placeholder at the message's end.
+        let mut chips = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(settings::CONTROL_GAP);
+        for token in PLACEHOLDERS {
+            let draft = self.welcome.clone();
+            chips = chips.child(
+                Button::new(SharedString::from(format!("welcome-insert-{token}")), token)
+                    .size(ButtonSize::SettingsRow)
+                    .disabled(off)
+                    .on_click(act_click(cx, move |this, _, cx| {
+                        let mut d = draft.borrow_mut();
+                        let mut next = d.template.clone();
+                        next.push_str(token);
+                        if capped_typing(&next).is_none() {
+                            d.template = next;
+                            d.error = None;
+                        }
+                        drop(d);
+                        this.notify_flags(cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        let message_row = SettingsRow::new(
+            "welcome-message-row",
+            t("settingsRedesign.newMembers.message"),
+        )
+        .layout(Layout::Stacked)
+        .hint(t("settingsRedesign.newMembers.messageHint"))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(settings::CONTROL_GAP)
+                .w_full()
+                .child(chips)
+                .child(frame),
+        );
+        group = group.card(vec![
+            channel_row.into_any_element(),
+            message_row.into_any_element(),
+        ]);
+        let mut block = div().flex().flex_col().child(group);
+        if let (Some(retry), None) = (d.retry_op(), d.pending) {
+            block = block.child(
+                div().flex().mt(settings::NOTE_TO_CARD).child(probed(
+                    Button::new("welcome-retry", t("admin.bot.welcomeSettings.retry"))
+                        .size(ButtonSize::SettingsRow)
+                        .on_click(act_click(cx, move |this, _, cx| {
+                            this.welcome_request(retry.clone(), cx);
+                        })),
+                    "welcome-retry",
+                )),
+            );
+        }
+        if let Some(key) = d.error {
+            block = block.child(div().mt(settings::NOTE_TO_CARD).child(alert(t(key))));
+        }
+        // A conflict says the settings changed: they must be read again before a save.
+        if d.must_reload && d.pending.is_none() {
+            block = block.child(
+                div().flex().mt(settings::NOTE_TO_CARD).child(probed(
+                    Button::new("welcome-reload", t("admin.bot.welcomeSettings.reload"))
+                        .size(ButtonSize::SettingsRow)
                         .on_click(act_click(cx, |this, _, cx| {
                             this.welcome_request(WelcomeOp::Read, cx);
                         })),
-                    "welcome-load",
+                    "welcome-reload",
                 )),
             );
-        } else {
-            let mut options: Vec<(String, String)> = vec![(
-                String::new(),
-                t("admin.bot.welcomeSettings.chooseChannel").to_owned(),
-            )];
-            options.extend(channels.iter().map(|(id, name)| (id.hex(), name.clone())));
-            let options: Vec<(&str, &str)> = options
-                .iter()
-                .map(|(v, l)| (v.as_str(), l.as_str()))
-                .collect();
-            let draft = self.welcome.clone();
-            let select = Select::new(
-                "welcome-channel",
-                t("admin.bot.welcomeSettings.channel"),
-                &options,
-                d.channel.map(|c| c.hex()).unwrap_or_default(),
-            )
-            .bare()
-            .disabled(busy)
-            .on_change(act_value(cx, move |_, value, _, cx| {
-                draft.borrow_mut().channel = parse_id(value).map(ChannelId);
-                cx.notify();
-            }));
-            panel = panel.child(
-                div().mt(px(SECTION_GAP)).child(
-                    SettingsRow::new(
-                        "welcome-channel-row",
-                        t("admin.bot.welcomeSettings.channel"),
-                    )
-                    .position(GroupPosition::First)
-                    .child(div().w_full().child(select)),
-                ),
-            );
-            let frame = div()
-                .id("welcome-template")
-                .w_full()
-                .min_h(layout::TEXTAREA_MIN_H)
-                .px(layout::TEXTAREA_PAD_X)
-                .py(layout::TEXTAREA_PAD_Y)
-                .bg(color::SURFACE_2)
-                .rounded(radius::MD)
-                .border_1()
-                .border_color(color::CONTROL_EDGE_FIELD)
-                .text_size(text::BASE)
-                .font_family(font::MONO)
-                .text_color(color::FG)
-                .when(busy, |d| d.opacity(OPACITY_MUTED).cursor_not_allowed())
-                .child(
-                    Textarea::new(&self.welcome_template)
-                        .aria_label(t("admin.bot.welcomeSettings.template"))
-                        .appearance(false)
-                        .disabled(busy)
-                        .text_size(text::BASE)
-                        .size_full(),
-                );
-            // The template's row is the group's last: the field at the card's full width, the placeholders under it,
-            // Reload inside the card.
-            panel = panel.child(
-                div()
-                    .id("welcome-template-row")
-                    .flex()
-                    .flex_col()
-                    .gap(layout::SECTION_GAP)
-                    .w_full()
-                    .p(layout::CARD_PAD)
-                    .border_1()
-                    .border_color(color::HAIRLINE)
-                    .rounded_b(radius::XL)
-                    .child(
-                        line(
-                            t("admin.bot.welcomeSettings.template"),
-                            text::SM,
-                            line_height(text::SM, 1.4),
-                            color::FG,
-                        )
-                        .weight(font::WEIGHT_LABEL),
-                    )
-                    .child(frame)
-                    .child(para("admin.bot.welcomeSettings.tokens"))
-                    .child(
-                        div().flex().child(probed(
-                            Button::new("welcome-reload", t("admin.bot.welcomeSettings.reload"))
-                                .disabled(d.pending.is_some())
-                                .on_click(act_click(cx, |this, _, cx| {
-                                    this.welcome_request(WelcomeOp::Read, cx);
-                                })),
-                            "welcome-reload",
-                        )),
-                    ),
-            );
         }
-        // The status line: waiting, an unanswered request, or the last notice.
-        let status = if d.pending.is_some() {
-            Some("admin.bot.welcomeSettings.waiting")
-        } else if d.uncertain.is_some() {
-            Some("admin.bot.welcomeSettings.uploadUncertain")
-        } else {
-            d.notice
-        };
-        if let Some(key) = status {
-            panel = panel.child(para(key));
-        }
-        if let (Some(retry), None) = (d.retry_op(), d.pending) {
-            panel = panel.child(div().flex().child(probed(
-                Button::new("welcome-retry", t("admin.bot.welcomeSettings.retry")).on_click(
-                    act_click(cx, move |this, _, cx| {
-                        this.welcome_request(retry.clone(), cx);
-                    }),
-                ),
-                "welcome-retry",
-            )));
-        }
-        if let Some(key) = d.error {
-            panel = panel.child(alert(t(key)));
-        }
-        if d.loaded && d.configured_draft(&server_name) {
-            panel = panel.child(para("admin.bot.welcomeSettings.configured"));
-        }
-        panel.into_any_element()
+        block.into_any_element()
     }
 }
+
+/// The placeholders a welcome message may hold, as the Message row offers them.
+const PLACEHOLDERS: [&str; 3] = ["{member}", "{server}", "{channel}"];
 
 #[cfg(test)]
 mod tests {
@@ -786,13 +863,15 @@ mod tests {
     }
 
     #[test]
-    fn reset_without_a_config_unloads() {
+    fn reset_without_a_config_keeps_the_read_and_the_default() {
         let mut d = WelcomeDraft::default();
         answer(&mut d, 1, read(None, 1), false);
         d.template = "Edited".to_owned();
         d.channel = None;
         d.reset(Some(G));
-        assert!(!d.loaded);
+        // The settings redesign: no Load step to go back to.
+        assert!(d.loaded);
+        assert!(!d.dirty("Midgard"));
         assert_eq!(
             (d.channel, d.template.as_str()),
             (Some(G), DEFAULT_TEMPLATE)

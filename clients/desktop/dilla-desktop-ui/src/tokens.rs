@@ -447,6 +447,8 @@ pub mod settings {
     pub const SELECT_HEIGHT: Pixels = px(34.0);
     /// The 160 wide select of METRICS.md's widths (Rating, Corner).
     pub const SELECT_W: Pixels = px(160.0);
+    /// The 170 wide select of METRICS.md's widths (a channel or a role: Welcome channel, Join role).
+    pub const SELECT_W_CHANNEL: Pixels = px(170.0);
     /// `--settings-select-chevron`: 12px
     pub const SELECT_CHEVRON: Pixels = px(12.0);
     /// `--settings-select-pad-left`: 10px

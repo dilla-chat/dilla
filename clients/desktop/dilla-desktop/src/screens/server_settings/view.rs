@@ -813,6 +813,14 @@ impl Render for ServerSettingsView {
                     join_dirty: j.dirty(),
                 };
                 self.new_members.set(parts);
+                // A save that came back refused (or unanswered) is the draft bar's failed state, which stands for the
+                // old status lines (ignored unless a save of this section is landing).
+                if w.pending.is_none()
+                    && !j.busy
+                    && (w.error.is_some() || w.uncertain.is_some() || j.error.is_some())
+                {
+                    ws.save_failed();
+                }
                 ws.publish(Flags {
                     dirty: parts.welcome_dirty || parts.join_dirty,
                     busy: w.pending.is_some() || j.busy,

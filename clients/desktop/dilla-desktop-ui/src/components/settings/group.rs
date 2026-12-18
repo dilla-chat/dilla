@@ -177,6 +177,7 @@ pub struct Banner {
     id: ElementId,
     tone: BannerTone,
     text: SharedString,
+    action: Option<AnyElement>,
 }
 
 impl Banner {
@@ -185,7 +186,14 @@ impl Banner {
             id: id.into(),
             tone,
             text: text.into(),
+            action: None,
         }
+    }
+
+    /// A button at the banner's right, centred on its first line ("Open Bot").
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.action = Some(action.into_any_element());
+        self
     }
 }
 
@@ -243,7 +251,8 @@ impl RenderOnce for Banner {
                 text::UI,
                 18.0,
                 color::FG,
-            )));
+            )))
+            .children(self.action.map(|a| div().flex_none().child(a)));
         if role == Role::Alert {
             banner.live(Live::Assertive)
         } else {

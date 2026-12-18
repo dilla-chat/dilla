@@ -433,9 +433,9 @@ fn gifs_rows_keep_their_api_in_emoji(cx: &mut gpui::TestAppContext) {
     assert!(tree.has("Button", t("gif.settings.save")), "the key form");
 }
 
-/// New members draws the Welcome page, then the Join role page, on their own drafts (what the footer saves): typing in
-/// the welcome template changes the Welcome draft, and the join role select is drawn on the Join role draft. Without
-/// Manage roles the join-role group is not drawn; the Welcome page still is.
+/// New members draws the Welcome group, then the Join role group, on their own drafts (what the footer saves): the
+/// Welcome settings are read on open (no Load step), typing in the welcome template changes the Welcome draft, and the
+/// join role select is drawn on the Join role draft. Without Manage roles the join role control stays, off.
 #[gpui::test]
 fn welcome_and_join_rows_keep_their_api_in_new_members(cx: &mut gpui::TestAppContext) {
     use dilla_desktop::screens::server_settings::Body;
@@ -453,7 +453,9 @@ fn welcome_and_join_rows_keep_their_api_in_new_members(cx: &mut gpui::TestAppCon
             }));
         }
         body.update(vcx, |_, cx| cx.notify());
-        support::tree_now(vcx).has("ComboBox", t("admin.bot.joinRole.label"))
+        support::tree_now(vcx)
+            .find("ComboBox", t("settingsRedesign.newMembers.joinRole"))
+            .is_some_and(|n| !n.disabled)
     }
 
     let (body, vcx) = support::server_body(
@@ -463,8 +465,12 @@ fn welcome_and_join_rows_keep_their_api_in_new_members(cx: &mut gpui::TestAppCon
     );
     let tree = support::tree_now(vcx);
     assert!(
-        tree.has("Button", t("admin.bot.welcomeSettings.load")),
-        "Welcome"
+        !tree.has("Button", t("admin.bot.welcomeSettings.load")),
+        "no Load step"
+    );
+    assert!(
+        tree.has("ComboBox", t("settingsRedesign.newMembers.channel")),
+        "Welcome, read on open"
     );
     assert!(join_select(&body, vcx), "the join role select");
     let join = body.read_with(vcx, |b, _| b.join_role.clone());
@@ -480,7 +486,7 @@ fn welcome_and_join_rows_keep_their_api_in_new_members(cx: &mut gpui::TestAppCon
     assert!(welcome.borrow().template.contains("hello"));
     vcx.update(|window, _| window.remove_window());
 
-    // Manage server without Manage roles: the Welcome page, no join-role group.
+    // Manage server without Manage roles: the Welcome group, and the join role control off.
     let mut state = support::managed_state(COMMUNITY);
     state.roles.access.insert(
         COMMUNITY,
@@ -492,6 +498,11 @@ fn welcome_and_join_rows_keep_their_api_in_new_members(cx: &mut gpui::TestAppCon
     );
     let (body, vcx) = support::server_body(cx, ServerSection::NewMembers, state);
     let tree = support::tree_now(vcx);
-    assert!(tree.has("Button", t("admin.bot.welcomeSettings.load")));
-    assert!(!join_select(&body, vcx), "no join-role group");
+    assert!(tree.has("ComboBox", t("settingsRedesign.newMembers.channel")));
+    assert!(
+        tree.find("ComboBox", t("settingsRedesign.newMembers.joinRole"))
+            .is_some_and(|n| n.disabled),
+        "the join role control stays, off"
+    );
+    assert!(!join_select(&body, vcx), "no usable join role select");
 }

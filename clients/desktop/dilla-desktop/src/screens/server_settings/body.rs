@@ -341,7 +341,7 @@ pub struct Body {
     requested: Vec<ServerSection>,
     /// Tests (feature `test-hooks`): the server admin calls go here instead of to a client.
     #[cfg(feature = "test-hooks")]
-    test_admin: Option<Rc<super::seam::TestAdmin>>,
+    pub(super) test_admin: Option<Rc<super::seam::TestAdmin>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -657,7 +657,7 @@ impl Body {
         self.section
     }
 
-    fn notify_flags(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn notify_flags(&mut self, cx: &mut Context<Self>) {
         cx.notify();
     }
 
@@ -805,6 +805,28 @@ impl Body {
     /// BotSection.tsx's two reads for Join roles: the installation (`getBotInstallation`, which the page's readiness and its
     /// Bot setup button follow) and the join role (`getBotJoinRole`), with the roles the select offers.
     fn load_join_role(&mut self, cx: &mut Context<Self>) {
+        // A test's Bot answers at once, with the permissions the state holds.
+        #[cfg(feature = "test-hooks")]
+        if let Some(test) = self.test_admin.clone() {
+            let access = dilla_client::state::server_admin::access_in(&self.state, self.community);
+            let result = if join_role_permitted(&access) {
+                test.calls
+                    .borrow_mut()
+                    .push(super::seam::AdminCall::ReadJoinRole);
+                let installation = self
+                    .state
+                    .bot_admin
+                    .installation
+                    .get(&self.community)
+                    .map(|i| i.id);
+                Ok(Some(installation.map(|id| (test.join_role.get(), id))))
+            } else {
+                Ok(None)
+            };
+            self.join_role.borrow_mut().answer(result);
+            cx.notify();
+            return;
+        }
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -859,9 +881,17 @@ impl Body {
             }
             // w2-bot-review I-D1: the permissions are checked again at save, as the web's `saveJoinRole` does; they may
             // have been taken while the page was open.
-            let fresh = self.client.as_ref().map(|c| {
+            #[allow(unused_mut)]
+            let mut fresh = self.client.as_ref().map(|c| {
                 dilla_client::state::server_admin::access_in(&c.state().borrow(), self.community)
             });
+            #[cfg(feature = "test-hooks")]
+            if self.test_admin.is_some() {
+                fresh = Some(dilla_client::state::server_admin::access_in(
+                    &self.state,
+                    self.community,
+                ));
+            }
             if !fresh.is_some_and(|a| join_role_permitted(&a)) {
                 d.permitted = false;
                 d.error = Some(t("admin.bot.error.forbidden").to_owned());
@@ -872,6 +902,21 @@ impl Body {
             (d.value, setting.installation)
         };
         cx.notify();
+        #[cfg(feature = "test-hooks")]
+        if let Some(test) = self.test_admin.clone() {
+            test.calls
+                .borrow_mut()
+                .push(super::seam::AdminCall::SetJoinRole(role));
+            let mut d = self.join_role.borrow_mut();
+            d.busy = false;
+            if test.fail.get() {
+                d.error = Some(tf("admin.bot.error.other", &[("code", "E_NETWORK")]));
+            } else {
+                test.join_role.set(role);
+                d.loaded = Some(Some(JoinRoleSetting { role, installation }));
+            }
+            return;
+        }
         let Some(client) = self.client.clone() else {
             self.join_role.borrow_mut().busy = false;
             return;
