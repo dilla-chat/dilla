@@ -768,7 +768,7 @@ fn take(
     };
     let view = view_with(w, state, snap.as_ref(), cx)?;
     let graph_name = graph_name(w, &view, cx);
-    let range: SharedString = model::graph_range(&view.pings)
+    let range: SharedString = model::graph_range(&view.real_pings)
         .map_or_else(
             || UNREAD.to_owned(),
             |(min, avg, max)| {
@@ -1086,7 +1086,7 @@ fn footer(copied: bool) -> impl IntoElement {
 /// said "not read yet" is replaced at once.
 fn graph_name(w: WindowId, view: &StatsView, cx: &mut App) -> SharedString {
     let now = cx.background_executor().now();
-    let fresh: SharedString = match model::graph_range(&view.pings) {
+    let fresh: SharedString = match model::graph_range(&view.real_pings) {
         Some((min, avg, max)) => tf(
             "voice.stats.graph.name",
             &[

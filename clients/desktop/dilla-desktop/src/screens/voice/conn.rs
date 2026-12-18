@@ -19,12 +19,15 @@ pub const CONN_STALL: Duration = Duration::from_millis(900);
 pub const PING_WINDOW: usize = 60;
 
 /// How the call's media connection has held up: the reconnects in this call (a rejoin of the same channel counts as
-/// one), and whether one is under way now (the pill says "Connecting").
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// one), and whether one is under way now (the pill says "Connecting"); and the dock's pings of the last minute, which
+/// fill the statistics' graph as they open. Both live as long as the call: a reconnect and a same-channel rejoin keep
+/// them, another channel or the call's end starts them over.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LinkHealth {
     pub reconnects: u32,
     pub reconnecting: bool,
     channel: Option<ChannelId>,
+    history: PingHistory,
 }
 
 impl LinkHealth {
@@ -53,6 +56,16 @@ impl LinkHealth {
         }
     }
 
+    /// The dock's 2 s read answered at `at` with `ms` (`None`: no ping, a gap in the history).
+    pub fn heard(&mut self, at: Instant, ms: Option<u32>) {
+        self.history.push(at, ms);
+    }
+
+    /// The dock's pings of the last minute.
+    pub fn history(&self) -> &PingHistory {
+        &self.history
+    }
+
     /// The call's phase and its next channel, as the client published them: the call ended (`Idle` with no next call)
     /// starts everything over; Idle between two channels of a move keeps it.
     pub fn call_state(&mut self, phase: CallPhase, next: Option<ChannelId>) {
@@ -62,17 +75,111 @@ impl LinkHealth {
     }
 }
 
+/// The span of the dock's pings kept for the graph: the graph's minute.
+const HISTORY_SPAN: Duration = Duration::from_secs(PING_WINDOW as u64);
+/// The most dock pings kept: a minute at one every 2 s, and one older that the oldest slot is drawn from.
+const HISTORY_CAP: usize = 32;
+
+/// The dock's 2 s pings of the last minute, with when each answered; `None` is a read with no ping (a gap). Kept in
+/// memory only, never written or logged; at most [`HISTORY_CAP`], so a full ring allocates nothing more.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PingHistory(VecDeque<(Instant, Option<u32>)>);
+
+impl PingHistory {
+    /// The newest reading: readings older than a minute go, except the newest of them (the oldest slot lies after it).
+    pub fn push(&mut self, at: Instant, ms: Option<u32>) {
+        if self.0.len() == HISTORY_CAP {
+            self.0.pop_front();
+        }
+        self.0.push_back((at, ms));
+        while self
+            .0
+            .get(1)
+            .is_some_and(|(next, _)| at.saturating_duration_since(*next) > HISTORY_SPAN)
+        {
+            self.0.pop_front();
+        }
+    }
+
+    /// The ping on the straight line between the two readings around `at`, in whole ms; `None` beside a gap or outside
+    /// the readings.
+    fn at(&self, at: Instant) -> Option<u32> {
+        let r = &self.0;
+        // A slot on a reading takes it as it is.
+        if let Some(&(_, ms)) = r.iter().find(|(t, _)| *t == at) {
+            return ms;
+        }
+        r.iter()
+            .zip(r.iter().skip(1))
+            .find_map(|(&(ta, a), &(tb, b))| {
+                if ta > at || at >= tb {
+                    return None;
+                }
+                let (a, b) = (f64::from(a?), f64::from(b?));
+                let span = tb.duration_since(ta).as_secs_f64();
+                let part = if span > 0.0 {
+                    at.duration_since(ta).as_secs_f64() / span
+                } else {
+                    0.0
+                };
+                Some((a + (b - a) * part).round() as u32)
+            })
+    }
+
+    /// The readings, oldest first.
+    pub fn readings(&self) -> impl Iterator<Item = (Instant, Option<u32>)> + '_ {
+        self.0.iter().copied()
+    }
+}
+
+/// The graph's slots filled from the dock's pings as the statistics open ([`seed_of`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seed {
+    /// One slot a second, oldest first, up to the second before `now`: each lies between two readings and takes the
+    /// value on the straight line between them, in whole ms. A slot next to a gap, or before the oldest reading or after
+    /// the newest, has none and is left out (as a failed 1 s read adds no ping).
+    pub slots: Vec<u32>,
+    /// The real readings among the slots, oldest first, each with how many slots lie before it.
+    pub earlier: Vec<(usize, u32)>,
+}
+
+/// The slots that fill the graph at `now` from `history`: the [`PING_WINDOW`] − 1 seconds before `now`, so the first
+/// 1 s read lands at the right edge.
+pub fn seed_of(history: &PingHistory, now: Instant) -> Seed {
+    let mut seed = Seed::default();
+    let mut times = Vec::new();
+    for k in (1..PING_WINDOW as u64).rev() {
+        let Some(at) = now.checked_sub(Duration::from_secs(k)) else {
+            continue;
+        };
+        if let Some(ms) = history.at(at) {
+            seed.slots.push(ms);
+            times.push(at);
+        }
+    }
+    if let Some(&first) = times.first() {
+        seed.earlier = history
+            .readings()
+            .filter(|(at, _)| *at >= first && *at <= now)
+            .filter_map(|(at, ms)| Some((times.iter().filter(|t| **t < at).count(), ms?)))
+            .collect();
+    }
+    seed
+}
+
 /// The newest [`PING_WINDOW`] pings, in ms.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PingRing(VecDeque<u32>);
 
 impl PingRing {
-    /// Adds the newest ping; the oldest goes once there are [`PING_WINDOW`].
-    pub fn push(&mut self, ms: u32) {
-        if self.0.len() == PING_WINDOW {
+    /// Adds the newest ping; the oldest goes once there are [`PING_WINDOW`]. Whether one went.
+    pub fn push(&mut self, ms: u32) -> bool {
+        let full = self.0.len() == PING_WINDOW;
+        if full {
             self.0.pop_front();
         }
         self.0.push_back(ms);
+        full
     }
 
     /// The pings, oldest first.
@@ -113,8 +220,14 @@ pub struct VideoLine {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConnSnapshot {
     pub jitter_ms: Option<u32>,
-    /// The ping graph's points, oldest first.
+    /// The ping graph's points, oldest first: the slots filled from the dock's pings as the statistics opened, then
+    /// the 1 s reads.
     pub pings: Vec<u32>,
+    /// How many of `pings`, from the oldest, were filled from the dock's pings (made up between two of them: drawn,
+    /// never copied or counted).
+    pub seeded: usize,
+    /// The dock's real 2 s pings those slots were filled from, oldest first, while any of them is drawn.
+    pub earlier: Vec<u32>,
     pub mic: Option<MicLine>,
     pub receiving_kbps: Option<u32>,
     /// People heard: devices with a verified audio track (`PeerSets::audio`), never counted from streams.
@@ -148,6 +261,12 @@ const HOLD_FAILURES: u32 = 2;
 #[derive(Default)]
 pub struct ConnSampler {
     ring: PingRing,
+    /// How many of the ring's oldest slots were filled from the dock's pings ([`ConnSampler::seed`]).
+    seeded: usize,
+    /// The dock's real pings among them, each with how many filled slots lay before it.
+    earlier: Vec<(usize, u32)>,
+    /// Filled slots that have scrolled out since the opening.
+    dropped: usize,
     last: Option<(Instant, ConnRead)>,
     /// The last good read's snapshot.
     shown: Option<ConnSnapshot>,
@@ -164,7 +283,7 @@ impl ConnSampler {
         read: Option<ConnRead>,
         at: Instant,
         people: usize,
-        health: LinkHealth,
+        health: &LinkHealth,
         decrypt_failed: u64,
     ) -> ConnSnapshot {
         let mut snap = ConnSnapshot {
@@ -187,12 +306,12 @@ impl ConnSampler {
                     ..shown.clone()
                 };
             }
-            snap.pings = self.ring.samples();
+            self.pings_into(&mut snap);
             return snap;
         };
         self.failed = 0;
         if let Some(ms) = read.rtt_ms {
-            self.ring.push(ms);
+            self.push(ms);
         }
         let before = self
             .last
@@ -200,7 +319,7 @@ impl ConnSampler {
             .map(|(t, r)| (at.saturating_duration_since(*t).as_secs_f64() * 1000.0, r))
             .filter(|(ms, _)| *ms > 0.0);
         snap.jitter_ms = read.jitter_ms;
-        snap.pings = self.ring.samples();
+        self.pings_into(&mut snap);
         snap.path = read.path;
         snap.mic = read
             .mic
@@ -227,6 +346,42 @@ impl ConnSampler {
         self.last = Some((at, read));
         self.shown = Some(snap.clone());
         snap
+    }
+
+    /// The statistics opened at `now`: the graph's slots are filled from the dock's pings of the last minute
+    /// ([`seed_of`]), so it opens full; the 1 s reads go on from the right.
+    pub fn seed(&mut self, history: &PingHistory, now: Instant) {
+        let seed = seed_of(history, now);
+        self.ring.clear();
+        for &ms in &seed.slots {
+            self.ring.push(ms);
+        }
+        self.seeded = seed.slots.len();
+        self.earlier = seed.earlier;
+        self.dropped = 0;
+    }
+
+    /// A 1 s ping: a filled slot that scrolls out takes the real pings before it along.
+    fn push(&mut self, ms: u32) {
+        if !self.ring.push(ms) {
+            return;
+        }
+        if self.seeded > 0 {
+            self.seeded -= 1;
+            self.dropped += 1;
+            let dropped = self.dropped;
+            self.earlier.retain(|(before, _)| *before >= dropped);
+        }
+        if self.seeded == 0 {
+            self.earlier.clear();
+        }
+    }
+
+    /// The graph's points and where they came from, into `snap`.
+    fn pings_into(&self, snap: &mut ConnSnapshot) {
+        snap.pings = self.ring.samples();
+        snap.seeded = self.seeded;
+        snap.earlier = self.earlier.iter().map(|&(_, ms)| ms).collect();
     }
 
     /// The statistics closed, or the call ended: no ping and no rate carries into the next opening.
@@ -346,7 +501,7 @@ mod tests {
         let mut h = LinkHealth::default();
         h.joined(channel(1));
         h.event(&MediaEvent::Reconnected);
-        let before = h;
+        let before = h.clone();
         h.call_state(CallPhase::Idle, Some(channel(2)));
         assert_eq!(h, before);
     }
@@ -383,7 +538,7 @@ mod tests {
     }
 
     fn sample(s: &mut ConnSampler, r: Option<ConnRead>, at: Instant) -> ConnSnapshot {
-        s.sample(r, at, 2, LinkHealth::default(), 0)
+        s.sample(r, at, 2, &LinkHealth::default(), 0)
     }
 
     #[test]
@@ -461,7 +616,7 @@ mod tests {
             Some(12),
             "second: held"
         );
-        let third = s.sample(None, tick(), 3, LinkHealth::default(), 4);
+        let third = s.sample(None, tick(), 3, &LinkHealth::default(), 4);
         assert_eq!(
             (
                 third.jitter_ms,
@@ -493,8 +648,9 @@ mod tests {
             reconnects: 1,
             reconnecting: true,
             channel: None,
+            history: PingHistory::default(),
         };
-        let held = s.sample(None, t + Duration::from_secs(1), 5, health, 9);
+        let held = s.sample(None, t + Duration::from_secs(1), 5, &health, 9);
         assert_eq!(held.jitter_ms, Some(12));
         assert_eq!(
             (
@@ -586,11 +742,181 @@ mod tests {
             reconnects: 2,
             reconnecting: true,
             channel: None,
+            history: PingHistory::default(),
         };
-        let snap = s.sample(None, Instant::now(), 0, health, 7);
+        let snap = s.sample(None, Instant::now(), 0, &health, 7);
         assert_eq!(
             (snap.reconnects, snap.reconnecting, snap.decrypt_failed),
             (2, true, 7)
         );
+    }
+
+    // ---- the graph's history (Jonas: "open/close resets the graph?") ---------------------------------------------
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    /// The dock's 2 s pings from `t0` for `span` seconds: 20, 21, 22, ... (one every 2 s).
+    fn heard_for(h: &mut LinkHealth, t0: Instant, span: u64) {
+        for k in 0..=span / 2 {
+            h.heard(t0 + secs(k * 2), Some(20 + k as u32));
+        }
+    }
+
+    #[test]
+    fn the_history_keeps_a_minute_and_the_reading_before_it() {
+        let t0 = Instant::now();
+        let mut h = LinkHealth::default();
+        heard_for(&mut h, t0, 200);
+        let readings: Vec<_> = h.history().readings().collect();
+        assert!(readings.len() <= HISTORY_CAP, "{}", readings.len());
+        let newest = readings.last().unwrap().0;
+        let old: Vec<_> = readings
+            .iter()
+            .filter(|(at, _)| newest.duration_since(*at) > HISTORY_SPAN)
+            .collect();
+        assert_eq!(
+            old.len(),
+            1,
+            "one reading before the minute, to fill its first slot"
+        );
+        assert!(newest.duration_since(readings[0].0) <= HISTORY_SPAN + secs(2));
+        assert_eq!(readings.len(), 32, "ages 0 to 60 s every 2 s, and 62 s");
+    }
+
+    #[test]
+    fn seeding_draws_the_line_between_two_readings() {
+        let t0 = Instant::now() + secs(100);
+        let mut h = LinkHealth::default();
+        h.heard(t0, Some(20));
+        h.heard(t0 + secs(2), Some(30));
+        let seed = seed_of(h.history(), t0 + secs(3));
+        assert_eq!(seed.slots, [20, 25, 30]);
+        assert_eq!(seed.earlier, [(0, 20), (2, 30)]);
+        // Rounded to whole ms, never past the readings.
+        let mut h = LinkHealth::default();
+        h.heard(t0, Some(20));
+        h.heard(t0 + secs(2), Some(23));
+        assert_eq!(seed_of(h.history(), t0 + secs(3)).slots, [20, 22, 23]);
+    }
+
+    #[test]
+    fn a_gap_stays_a_gap() {
+        let t0 = Instant::now() + secs(100);
+        let mut h = LinkHealth::default();
+        h.heard(t0, Some(20));
+        h.heard(t0 + secs(2), None);
+        h.heard(t0 + secs(4), Some(30));
+        let seed = seed_of(h.history(), t0 + secs(5));
+        assert_eq!(seed.slots, [20, 30], "no slot next to the gap, and no zero");
+        assert_eq!(seed.earlier, [(0, 20), (1, 30)]);
+    }
+
+    #[test]
+    fn a_young_call_fills_fewer_slots_from_the_right() {
+        let t0 = Instant::now() + secs(100);
+        let mut h = LinkHealth::default();
+        heard_for(&mut h, t0, 10);
+        let seed = seed_of(h.history(), t0 + secs(11));
+        assert_eq!(seed.slots.len(), 11, "t0 to t0 + 10 s");
+        let mut h = LinkHealth::default();
+        heard_for(&mut h, t0, 120);
+        let seed = seed_of(h.history(), t0 + secs(121));
+        assert_eq!(seed.slots.len(), PING_WINDOW - 1, "a full minute");
+    }
+
+    #[test]
+    fn reopening_after_10_s_closed_shows_a_full_graph() {
+        let t0 = Instant::now();
+        let mut h = LinkHealth::default();
+        heard_for(&mut h, t0, 70);
+        let mut s = ConnSampler::default();
+        s.seed(h.history(), t0 + secs(71));
+        let snap = s.sample(Some(read(30, 1_000)), t0 + secs(71), 2, &h, 0);
+        assert_eq!(snap.pings.len(), PING_WINDOW, "full as it opens");
+        assert_eq!(snap.seeded, PING_WINDOW - 1);
+        assert_eq!(snap.pings.last(), Some(&30), "the 1 s read at the right");
+        // Closed for 10 s: the dock goes on reading, the 1 s read's own pings go.
+        s.reset();
+        heard_for(&mut h, t0 + secs(72), 8);
+        s.seed(h.history(), t0 + secs(81));
+        let snap = s.sample(Some(read(31, 2_000)), t0 + secs(81), 2, &h, 0);
+        assert_eq!(snap.pings.len(), PING_WINDOW, "full again, not one ping");
+    }
+
+    #[test]
+    fn the_real_pings_scroll_out_with_their_slots() {
+        let t0 = Instant::now();
+        let mut h = LinkHealth::default();
+        heard_for(&mut h, t0, 70);
+        let mut s = ConnSampler::default();
+        let open = t0 + secs(71);
+        s.seed(h.history(), open);
+        let first = s.sample(Some(read(30, 1_000)), open, 2, &h, 0);
+        let real = first.earlier.len();
+        assert!((29..=31).contains(&real), "{real}");
+        assert!(
+            first.earlier.windows(2).all(|w| w[0] < w[1]),
+            "oldest first"
+        );
+        let mut last = first;
+        for k in 1..=PING_WINDOW as u64 {
+            last = s.sample(Some(read(30, 1_000 + k)), open + secs(k), 2, &h, 0);
+            assert_eq!(last.seeded, (PING_WINDOW - 1).saturating_sub(k as usize));
+            assert!(last.earlier.len() <= real);
+        }
+        assert_eq!(
+            (last.seeded, last.earlier.len()),
+            (0, 0),
+            "a minute on: only 1 s reads"
+        );
+        assert!(last.pings.iter().all(|&p| p == 30));
+    }
+
+    #[test]
+    fn another_channel_or_the_end_clears_the_history_a_reconnect_keeps_it() {
+        let t0 = Instant::now();
+        let mut h = LinkHealth::default();
+        h.joined(channel(1));
+        heard_for(&mut h, t0, 10);
+        h.event(&MediaEvent::Reconnecting);
+        h.event(&MediaEvent::Reconnected);
+        h.joined(channel(1));
+        h.call_state(CallPhase::Idle, Some(channel(1)));
+        assert_eq!(
+            h.history().readings().count(),
+            6,
+            "a reconnect and a rejoin keep it"
+        );
+        h.joined(channel(2));
+        assert_eq!(
+            h.history().readings().count(),
+            0,
+            "another call starts over"
+        );
+        heard_for(&mut h, t0, 10);
+        h.call_state(CallPhase::Idle, None);
+        assert_eq!(
+            h.history().readings().count(),
+            0,
+            "the call's end clears it"
+        );
+    }
+
+    /// The history is memory only: nothing in this file writes it out or logs it.
+    #[test]
+    fn the_history_is_never_written_or_logged() {
+        let source = include_str!("conn.rs");
+        for word in [
+            concat!("Seri", "alize"),
+            concat!("serde", "::"),
+            concat!("tracing", "::"),
+            concat!("log", "::"),
+            concat!("print", "ln!"),
+            concat!("std::", "fs"),
+        ] {
+            assert!(!source.contains(word), "{word}");
+        }
     }
 }

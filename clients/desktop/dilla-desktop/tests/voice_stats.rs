@@ -1618,3 +1618,35 @@ fn turning_reduced_motion_off_keeps_the_readings(cx: &mut TestAppContext) {
         p.rows
     );
 }
+
+// ---- the graph's history -------------------------------------------------------------------------------------------
+
+/// A graph filled from the dock's pings as it opened: 20 and 40 two seconds apart drew 20, 30, 40, then a 1 s read of 50.
+/// The line draws every slot; the name, the range and Copy take the real pings only.
+#[gpui::test]
+fn a_filled_graph_names_and_copies_real_pings_only(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(ConnSnapshot {
+        pings: vec![20, 30, 40, 50],
+        seeded: 3,
+        earlier: vec![20, 40],
+        ..calm()
+    });
+    r.open_stats();
+    assert_eq!(r.probe().points, model::graph_points(&[20, 30, 40, 50]));
+    let want = tf(
+        "voice.stats.graph.name",
+        &[("min", "20"), ("avg", "37"), ("max", "50")],
+    );
+    assert_eq!(graph_name(&mut r), want);
+    r.click("voice-stats-copy");
+    let clip = r
+        .vcx
+        .update(|_, cx| cx.read_from_clipboard())
+        .and_then(|c| c.text())
+        .expect("copied");
+    assert!(
+        clip.ends_with("Ping samples (ms, oldest first):\n(earlier: every 2 s) 20 40\n50"),
+        "{clip}"
+    );
+}

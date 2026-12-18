@@ -368,10 +368,11 @@ impl Eased {
     }
 }
 
-/// Whether `new` is `old` and one newer sample: appended, or appended with the oldest gone once the ring is full.
+/// Whether `new` is `old` and one newer sample: appended (to a graph that had one), or appended with the oldest gone once
+/// the ring is full.
 pub fn one_step(old: &[u32], new: &[u32]) -> bool {
     match new.len().checked_sub(old.len()) {
-        Some(1) => new.starts_with(old),
+        Some(1) => !old.is_empty() && new.starts_with(old),
         Some(0) => old.len() == PING_WINDOW && new[..new.len() - 1] == old[1..],
         _ => false,
     }
@@ -622,7 +623,10 @@ pub struct Section {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CopyFacts {
     pub lines: Vec<(&'static str, String)>,
+    /// The 1 s reads' pings, oldest first.
     pub pings: Vec<u32>,
+    /// The dock's real 2 s pings before them, oldest first (never a slot made up between two).
+    pub earlier: Vec<u32>,
 }
 
 /// The panel's content.
@@ -632,7 +636,11 @@ pub struct StatsView {
     pub ping: Option<u32>,
     pub jitter: Option<u32>,
     pub loss: Option<f32>,
+    /// The graph's points: the slots filled from the dock's pings as the statistics opened, then the 1 s reads.
     pub pings: Vec<u32>,
+    /// The real pings among them, oldest first: the dock's 2 s ones, then the 1 s reads. The graph's lowest, average
+    /// and highest, and its name, come from these, never from a slot made up between two.
+    pub real_pings: Vec<u32>,
     pub hint: Option<Hint>,
     pub sections: Vec<Section>,
     pub copy: CopyFacts,
@@ -681,6 +689,8 @@ pub mod copy {
     pub const DECRYPT_FAILED: &str = "Frames that could not be decrypted";
     pub const SINCE: &str = "In this call for";
     pub const PINGS: &str = "Ping samples (ms, oldest first)";
+    /// Before the dock's 2 s pings, which come before the 1 s reads' in the samples.
+    pub const PINGS_EARLIER: &str = "(earlier: every 2 s)";
 
     pub fn pill(p: Pill) -> &'static str {
         match p {
@@ -1112,6 +1122,11 @@ pub fn view_of(input: &StatsInput) -> StatsView {
     sections.push(route.done("voice.stats.section.route"));
 
     let pings = snap.map_or_else(Vec::new, |s| s.pings.clone());
+    // The slots filled from the dock's pings are drawn only: the real pings are the dock's 2 s ones, then the 1 s reads.
+    let seeded = snap.map_or(0, |s| s.seeded.min(pings.len()));
+    let earlier = snap.map_or_else(Vec::new, |s| s.earlier.clone());
+    let read = pings[seeded..].to_vec();
+    let real_pings = earlier.iter().chain(&read).copied().collect();
     StatsView {
         pill,
         ping,
@@ -1121,8 +1136,10 @@ pub fn view_of(input: &StatsInput) -> StatsView {
         sections,
         copy: CopyFacts {
             lines,
-            pings: pings.clone(),
+            pings: read,
+            earlier,
         },
+        real_pings,
         pings,
     }
 }
@@ -1133,17 +1150,27 @@ pub fn copy_text(view: &StatsView, version: &str, utc: &str) -> String {
     for (key, value) in &view.copy.lines {
         out.push_str(&format!("{key}: {value}\n"));
     }
-    let pings = if view.copy.pings.is_empty() {
-        copy::UNREAD.to_owned()
+    let list = |p: &[u32]| p.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
+    let (earlier, pings) = (&view.copy.earlier, &view.copy.pings);
+    if earlier.is_empty() {
+        let pings = if pings.is_empty() {
+            copy::UNREAD.to_owned()
+        } else {
+            list(pings)
+        };
+        out.push_str(&format!("{}: {pings}", copy::PINGS));
     } else {
-        view.copy
-            .pings
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    out.push_str(&format!("{}: {pings}", copy::PINGS));
+        // The dock's 2 s pings on their own marked line under the key, oldest first; the 1 s reads follow on the next.
+        out.push_str(&format!(
+            "{}:\n{} {}",
+            copy::PINGS,
+            copy::PINGS_EARLIER,
+            list(earlier)
+        ));
+        if !pings.is_empty() {
+            out.push_str(&format!("\n{}", list(pings)));
+        }
+    }
     out
 }
 
@@ -1199,6 +1226,8 @@ mod tests {
         ConnSnapshot {
             jitter_ms: Some(41),
             pings: vec![44, 120, 248, 302],
+            seeded: 0,
+            earlier: Vec::new(),
             mic: Some(MicLine {
                 mime: "audio/opus".into(),
                 clock_hz: 48_000,
@@ -1942,7 +1971,7 @@ Ping samples (ms, oldest first): 44 120 248 302";
 
     #[test]
     fn one_step_is_one_sample_appended_or_shifted_through_a_full_ring() {
-        assert!(one_step(&[], &[5]));
+        assert!(!one_step(&[], &[5]), "from nothing: a new list, no glide");
         assert!(one_step(&[1, 2], &[1, 2, 3]));
         let full: Vec<u32> = (0..60).collect();
         let next: Vec<u32> = (1..61).collect();
@@ -2194,5 +2223,89 @@ Ping samples (ms, oldest first): 44 120 248 302";
                 "still moving just before the next"
             );
         }
+    }
+
+    // ---- the graph's history (Jonas: "open/close resets the graph?") ---------------------------------------------
+
+    /// 20 and 40 two seconds apart filled three slots (20, 30, 40) as the statistics opened; then one 1 s read of 50.
+    fn seeded_snap() -> ConnSnapshot {
+        ConnSnapshot {
+            pings: vec![20, 30, 40, 50],
+            seeded: 3,
+            earlier: vec![20, 40],
+            ..weak_snap()
+        }
+    }
+
+    #[test]
+    fn the_range_and_the_name_count_real_pings_only() {
+        let call = weak_call();
+        let view = view_of(&input(&call, Some(&seeded_snap())));
+        assert_eq!(view.pings, [20, 30, 40, 50], "the line draws every slot");
+        assert_eq!(
+            view.real_pings,
+            [20, 40, 50],
+            "the made-up 30 is not counted"
+        );
+        assert_eq!(graph_range(&view.real_pings), Some((20, 37, 50)));
+        assert_ne!(graph_range(&view.pings), graph_range(&view.real_pings));
+    }
+
+    #[test]
+    fn copy_lists_the_real_pings_with_the_2_s_ones_marked() {
+        let call = weak_call();
+        let view = view_of(&input(&call, Some(&seeded_snap())));
+        let text = copy_text(&view, "v", "t");
+        assert!(
+            text.ends_with("Ping samples (ms, oldest first):\n(earlier: every 2 s) 20 40\n50"),
+            "{text}"
+        );
+        assert!(!text.contains(" 30"), "no made-up value: {text}");
+        assert_eq!(text.matches(copy::PINGS_EARLIER).count(), 1, "one marker");
+        // Before the first 1 s read: the 2 s pings only.
+        let early = ConnSnapshot {
+            pings: vec![20, 30, 40],
+            seeded: 3,
+            earlier: vec![20, 40],
+            ..weak_snap()
+        };
+        let text = copy_text(&view_of(&input(&call, Some(&early))), "v", "t");
+        assert!(
+            text.ends_with("Ping samples (ms, oldest first):\n(earlier: every 2 s) 20 40"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_smoothing_rests_on_a_filled_graph() {
+        let t0 = Instant::now();
+        let call = weak_call();
+        let mut sm = Smooth::default();
+        let empty = ConnSnapshot {
+            pings: Vec::new(),
+            ..weak_snap()
+        };
+        sm.see(&view_of(&input(&call, Some(&empty))), Some(&empty), t0);
+        let filled = ConnSnapshot {
+            pings: (0..60).map(|i| 20 + i % 9).collect(),
+            seeded: 59,
+            ..weak_snap()
+        };
+        let t1 = t0 + Duration::from_secs(1);
+        sm.see(&view_of(&input(&call, Some(&filled))), Some(&filled), t1);
+        let one = ConnSnapshot {
+            pings: vec![20],
+            ..weak_snap()
+        };
+        assert!(!sm.moving(t1), "a filled graph rests at once");
+        assert!(close_to(
+            &sm.points(&filled.pings, t1),
+            &graph_points(&filled.pings)
+        ));
+        // Nor does a first ping glide in from an empty graph.
+        let mut sm = Smooth::default();
+        sm.see(&view_of(&input(&call, Some(&empty))), Some(&empty), t0);
+        sm.see(&view_of(&input(&call, Some(&one))), Some(&one), t1);
+        assert!(!sm.moving(t1));
     }
 }

@@ -1392,7 +1392,10 @@ impl MediaSession {
 
     /// The call's reconnects now (connection statistics): a copy.
     pub fn link_health(&self) -> super::conn::LinkHealth {
-        *self.health.lock().unwrap_or_else(|p| p.into_inner())
+        self.health
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// The connection statistics opened or closed ([`Command::ConnStats`]): a second read once a second while open.
@@ -2029,6 +2032,11 @@ async fn in_call(
     let mut conn_read: PingRead<'_, dilla_media::ConnRead> =
         PingRead::stalling(super::conn::CONN_STALL);
     let mut sampler = super::conn::ConnSampler::default();
+    if conn_ticks.is_open() {
+        // Open as this call's media starts (a same-channel rejoin): filled from the pings the rejoin kept.
+        let health = ctx.health.lock().unwrap_or_else(|p| p.into_inner());
+        sampler.seed(health.history(), Instant::now());
+    }
     // The previous link read and when it answered: the rate is what moved since (stats.ts `linkSample`).
     let mut last_link: Option<(Instant, dilla_media::LinkRead)> = None;
     let rtt = Arc::new(Mutex::new(RttReport::default()));
@@ -2253,7 +2261,12 @@ async fn in_call(
                         // Closed (or the window's call ended, which closes them): no tick, no sample, an empty slot,
                         // and no read in flight that a quick reopening would sample.
                         let open = pending.1.0;
+                        let opening = open && !conn_ticks.is_open();
                         conn_ticks.set_open(open);
+                        if opening {
+                            let health = ctx.health.lock().unwrap_or_else(|p| p.into_inner());
+                            sampler.seed(health.history(), Instant::now());
+                        }
                         if !open {
                             sampler.reset();
                             conn_read = PingRead::stalling(super::conn::CONN_STALL);
@@ -2298,6 +2311,11 @@ async fn in_call(
                 read = ping.answer() => {
                     let ms = read.as_ref().and_then(|r| r.rtt_ms);
                     ctx.voice.set_ping(link.call_id, ms);
+                    // The statistics' graph opens filled from these (memory only; no read of its own while closed).
+                    ctx.health
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .heard(Instant::now(), ms);
                     // A read that failed is no data: the next one spans the gap from the last that answered.
                     if let Some(read) = read {
                         let now = Instant::now();
@@ -2324,9 +2342,10 @@ async fn in_call(
                 read = conn_read.answer() => {
                     // A read in flight when the statistics closed fills nothing.
                     if conn_ticks.is_open() {
-                        let health = *ctx.health.lock().unwrap_or_else(|p| p.into_inner());
                         let failed: u64 = call.stats().failed.values().sum();
-                        let snap = sampler.sample(read, Instant::now(), peers.audio.len(), health, failed);
+                        let health = ctx.health.lock().unwrap_or_else(|p| p.into_inner());
+                        let snap = sampler.sample(read, Instant::now(), peers.audio.len(), &health, failed);
+                        drop(health);
                         *ctx.conn.lock().unwrap_or_else(|p| p.into_inner()) = Some(snap);
                     }
                 }
