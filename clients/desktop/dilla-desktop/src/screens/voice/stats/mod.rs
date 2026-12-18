@@ -20,9 +20,10 @@ use dilla_desktop_ui::tokens::{color, font, motion, radius, text};
 use dilla_desktop_ui::{Icon, IconName};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, ElementId, FocusHandle, Hsla, InteractiveElement,
-    IntoElement, ParentElement, PathBuilder, Pixels, SharedString, StatefulInteractiveElement,
-    Styled, Task, Window, WindowId, anchored, canvas, deferred, div, point, px,
+    AnyElement, App, Bounds, ClipboardItem, ContentMask, ElementId, FocusHandle, Hsla,
+    InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, SharedString,
+    StatefulInteractiveElement, Styled, Task, Window, WindowId, anchored, canvas, deferred, div,
+    point, px,
 };
 use model::{Pill, Row, Section, StatsInput, StatsView, Tint};
 
@@ -120,6 +121,34 @@ pub struct StatsUi {
     /// The dock as last drawn (the popover hangs above it and may not reach the window's top); the dock records it on
     /// every draw, so the first frame of the popover is already clamped.
     pub(super) dock_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The numbers easing between readings and the graph's glide (left at rest under reduced motion).
+    smooth: model::Smooth,
+    /// What the last draw showed (feature `test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    probe: Option<StatsProbe>,
+}
+
+/// What the popover drew last, for the tests (feature `test-hooks`).
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StatsProbe {
+    /// The tiles' values as drawn ("—" when unread).
+    pub ping: String,
+    pub jitter: String,
+    pub loss: String,
+    /// Every row's label and value as drawn, in order.
+    pub rows: Vec<(String, String)>,
+    /// The graph's points as drawn, in the graph's own px.
+    pub points: Vec<(f32, f32)>,
+    /// The draw asked for an animation frame.
+    pub asked_frame: bool,
+}
+
+/// What `w`'s popover drew last; `None` while it is closed (feature `test-hooks`).
+#[cfg(feature = "test-hooks")]
+pub fn probe(w: WindowId, cx: &App) -> Option<StatsProbe> {
+    let stats = &super::ui_of(w, cx)?.stats;
+    stats.open.then(|| stats.probe.clone()).flatten()
 }
 
 /// The bars' press: opens the statistics, or closes them (the focus goes back to the bars).
@@ -171,6 +200,7 @@ pub fn open(w: WindowId, window: &mut Window, cx: &mut App) {
     stats.copied_at = None;
     stats.copied_timer = None;
     stats.graph_name = None;
+    stats.smooth = model::Smooth::default();
     let dialog = stats.dialog_focus.clone();
     if !was && let Some(session) = super::session_of(w, cx) {
         session.conn_stats(true);
@@ -209,6 +239,11 @@ fn shut(w: WindowId, cx: &mut App) -> bool {
     stats.copied_at = None;
     stats.copied_timer = None;
     stats.graph_name = None;
+    stats.smooth = model::Smooth::default();
+    #[cfg(feature = "test-hooks")]
+    {
+        stats.probe = None;
+    }
     if let Some(session) = super::session_of(w, cx) {
         session.conn_stats(false);
     }
@@ -217,10 +252,20 @@ fn shut(w: WindowId, cx: &mut App) -> bool {
 
 /// What the popover shows for `state` now: the 1 s read, the host, the noise choice and how long the call has run.
 fn view_for(w: WindowId, state: &AppState, cx: &App) -> Option<StatsView> {
+    let snap = super::session_of(w, cx).and_then(|s| s.conn_snapshot());
+    view_with(w, state, snap.as_ref(), cx)
+}
+
+/// [`view_for`] with the read `snap`.
+fn view_with(
+    w: WindowId,
+    state: &AppState,
+    snap: Option<&super::conn::ConnSnapshot>,
+    cx: &App,
+) -> Option<StatsView> {
     let ui = super::ui_of(w, cx)?;
     let call = &state.voice.call;
     let label = super::panel::label_of(call)?;
-    let snap = super::session_of(w, cx).and_then(|s| s.conn_snapshot());
     let host = ui.client.as_ref().and_then(|client| {
         let link = client.voice().media();
         let url = link.borrow().as_ref().map(|l| l.url.clone())?;
@@ -230,7 +275,7 @@ fn view_for(w: WindowId, state: &AppState, cx: &App) -> Option<StatsView> {
     Some(model::view_of(&StatsInput {
         call,
         label,
-        snap: snap.as_ref(),
+        snap,
         host,
         noise: state.voice_prefs.values.noise,
         speaking,
@@ -489,8 +534,90 @@ fn tile(
         .child(value_row)
 }
 
-fn tiles(view: &StatsView) -> impl IntoElement {
-    let ms = |v: Option<u32>| v.map(|v| v.to_string());
+/// What the popover draws this frame: the readings as they ease (the true ones at rest and under reduced motion). Tints,
+/// the hint, the pill, every accessible name and the Copy text take the true view, never these.
+struct Shown {
+    ping: Option<u32>,
+    jitter: Option<u32>,
+    loss: Option<f32>,
+    /// The sections as eased while a rate eases: only their rows' drawn values are taken from them.
+    sections: Option<Vec<Section>>,
+    /// The graph's points, gliding after a new sample.
+    points: Vec<(f32, f32)>,
+}
+
+impl Shown {
+    fn ping_text(&self) -> Option<String> {
+        self.ping.map(|v| v.to_string())
+    }
+
+    fn jitter_text(&self) -> Option<String> {
+        self.jitter.map(|v| v.to_string())
+    }
+
+    /// One decimal, as at rest.
+    fn loss_text(&self) -> Option<String> {
+        self.loss.map(|p| format!("{p:.1}"))
+    }
+
+    /// The value row `index` of section `at` draws: the eased one while a rate eases, else the true one.
+    fn row_value<'a>(&'a self, at: usize, index: usize, row: &'a Row) -> &'a SharedString {
+        self.sections
+            .as_ref()
+            .and_then(|s| s.get(at))
+            .and_then(|s| s.rows.get(index))
+            .filter(|r| r.label == row.label)
+            .map_or(&row.value, |r| &r.value)
+    }
+}
+
+/// What to draw for `view` at `now`, and whether anything is still moving (the caller asks for a frame then). Under
+/// reduced motion the readings show as they are and nothing moves; otherwise the smoothing sees this view and read.
+fn shown_for(
+    w: WindowId,
+    view: &StatsView,
+    snap: Option<&super::conn::ConnSnapshot>,
+    state: &AppState,
+    reduced: bool,
+    cx: &mut App,
+) -> (Shown, bool) {
+    if reduced {
+        super::ui_mut(w, cx).stats.smooth = model::Smooth::default();
+        let shown = Shown {
+            ping: view.ping,
+            jitter: view.jitter,
+            loss: view.loss,
+            sections: None,
+            points: model::graph_points(&view.pings),
+        };
+        return (shown, false);
+    }
+    let now = cx.background_executor().now();
+    let smooth = &mut super::ui_mut(w, cx).stats.smooth;
+    smooth.see(view, snap, now);
+    let moving = smooth.moving(now);
+    let whole = |v: Option<f32>| v.map(|v| v.round().max(0.0) as u32);
+    let (ping, jitter, loss) = (
+        whole(smooth.ping.value(now)),
+        whole(smooth.jitter.value(now)),
+        smooth.loss.value(now),
+    );
+    let points = smooth.points(&view.pings, now);
+    let eased = smooth.shown_snap(snap, now);
+    let sections = eased
+        .and_then(|e| view_with(w, state, Some(&e), cx))
+        .map(|v| v.sections);
+    let shown = Shown {
+        ping,
+        jitter,
+        loss,
+        sections,
+        points,
+    };
+    (shown, moving)
+}
+
+fn tiles(view: &StatsView, shown: &Shown) -> impl IntoElement {
     div()
         .debug_selector(|| "voice-stats-tiles".to_owned())
         .flex()
@@ -498,27 +625,29 @@ fn tiles(view: &StatsView) -> impl IntoElement {
         .child(tile(
             "voice-stats-tile-ping",
             "voice.dock.details.ping",
-            ms(view.ping),
+            shown.ping_text(),
             t("voice.stats.unit.ms"),
             model::ping_tint(view.ping),
         ))
         .child(tile(
             "voice-stats-tile-jitter",
             "voice.stats.tile.jitter",
-            ms(view.jitter),
+            shown.jitter_text(),
             t("voice.stats.unit.ms"),
             model::jitter_tint(view.jitter),
         ))
         .child(tile(
             "voice-stats-tile-loss",
             "voice.dock.details.loss",
-            view.loss.map(|p| format!("{p:.1}")),
+            shown.loss_text(),
             t("voice.stats.unit.pct"),
             model::loss_tint(view.loss),
         ))
 }
 
-/// The graph's line and its two rules, painted into a 334 x 40 box.
+/// The graph's line and its two rules, painted into a 334 x 40 box. The line is clipped to the box (and the line's half
+/// width around it, where its round ends sit at rest): mid-glide the newest point waits right of it and the oldest
+/// slides out left of it.
 fn graph_canvas(points: Vec<(f32, f32)>, line_color: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -541,33 +670,41 @@ fn graph_canvas(points: Vec<(f32, f32)>, line_color: Hsla) -> impl IntoElement {
                 window.paint_path(path, color::HAIRLINE);
             }
             let at = |&(x, y): &(f32, f32)| point(o.x + px(x), o.y + px(y));
-            if points.len() > 1 {
-                let mut path = PathBuilder::stroke(px(m::GRAPH_LINE));
-                path.move_to(at(&points[0]));
-                for p in &points[1..] {
-                    path.line_to(at(p));
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, line_color);
-                }
-            }
-            // A round dot on every sample: the joins and ends are round, and one sample is a dot.
             let r = px(m::GRAPH_LINE / 2.0);
-            for p in &points {
-                let c = at(p);
-                let mut dot = gpui::fill(
-                    Bounds::new(point(c.x - r, c.y - r), gpui::size(r * 2.0, r * 2.0)),
-                    line_color,
-                );
-                dot.corner_radii = gpui::Corners::all(r);
-                window.paint_quad(dot);
-            }
+            let clip = ContentMask {
+                bounds: Bounds::new(
+                    point(o.x - r, o.y - r),
+                    gpui::size(w + r * 2.0, h + r * 2.0),
+                ),
+            };
+            window.with_content_mask(Some(clip), |window| {
+                if points.len() > 1 {
+                    let mut path = PathBuilder::stroke(px(m::GRAPH_LINE));
+                    path.move_to(at(&points[0]));
+                    for p in &points[1..] {
+                        path.line_to(at(p));
+                    }
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, line_color);
+                    }
+                }
+                // A round dot on every sample: the joins and ends are round, and one sample is a dot.
+                for p in &points {
+                    let c = at(p);
+                    let mut dot = gpui::fill(
+                        Bounds::new(point(c.x - r, c.y - r), gpui::size(r * 2.0, r * 2.0)),
+                        line_color,
+                    );
+                    dot.corner_radii = gpui::Corners::all(r);
+                    window.paint_quad(dot);
+                }
+            });
         },
     )
     .size_full()
 }
 
-fn graph_part(view: &StatsView, name: SharedString) -> impl IntoElement {
+fn graph_part(view: &StatsView, name: SharedString, points: Vec<(f32, f32)>) -> impl IntoElement {
     let range = model::graph_range(&view.pings).map_or_else(
         || UNREAD.to_owned(),
         |(min, avg, max)| {
@@ -612,10 +749,7 @@ fn graph_part(view: &StatsView, name: SharedString) -> impl IntoElement {
                         .flex_none()
                         .w(px(model::GRAPH_W))
                         .h(px(model::GRAPH_H))
-                        .child(graph_canvas(
-                            model::graph_points(&view.pings),
-                            pill_color(view.pill),
-                        )),
+                        .child(graph_canvas(points, pill_color(view.pill))),
                 ),
         )
 }
@@ -671,7 +805,8 @@ fn section_id(heading: &SharedString) -> &'static str {
     }
 }
 
-fn row(index: usize, section: &'static str, row: &Row) -> impl IntoElement {
+/// One row: its name says the true `row.value`, it draws `value` (the eased one while a rate eases).
+fn row(index: usize, section: &'static str, row: &Row, value: &SharedString) -> impl IntoElement {
     let lock = row.label == t("voice.stats.row.encryption") && row.tint == Tint::Ok;
     div()
         .id(ElementId::NamedInteger(section.into(), index as u64))
@@ -690,7 +825,7 @@ fn row(index: usize, section: &'static str, row: &Row) -> impl IntoElement {
                     d.child(Icon::new(IconName::Lock).size(px(m::LOCK)).color(color::OK))
                 })
                 .child(line(
-                    row.value.clone(),
+                    value.clone(),
                     text::XS,
                     m::ROW_LH,
                     tint_color(row.tint),
@@ -698,7 +833,7 @@ fn row(index: usize, section: &'static str, row: &Row) -> impl IntoElement {
         )
 }
 
-fn section(s: &Section) -> impl IntoElement {
+fn section(at: usize, s: &Section, shown: &Shown) -> impl IntoElement {
     let id = section_id(&s.heading);
     div()
         .debug_selector(|| id.to_owned())
@@ -707,11 +842,12 @@ fn section(s: &Section) -> impl IntoElement {
         .child(micro(s.heading.clone()))
         .child(div().h(px(m::SECTION_HEAD_GAP)))
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(m::ROW_GAP))
-                .children(s.rows.iter().enumerate().map(|(i, r)| row(i, id, r))),
+            div().flex().flex_col().gap(px(m::ROW_GAP)).children(
+                s.rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| row(i, id, r, shown.row_value(at, i, r))),
+            ),
         )
 }
 
@@ -776,9 +912,17 @@ pub fn popover(
     if !is_open(w, cx) || state.voice.call.phase == dilla_client::calls::CallPhase::Idle {
         return None;
     }
-    let view = view_for(w, state, cx)?;
+    let snap = super::session_of(w, cx).and_then(|s| s.conn_snapshot());
+    let view = view_with(w, state, snap.as_ref(), cx)?;
     let name = graph_name(w, &view, cx);
     let reduced = cx.reduce_motion();
+    let (mut shown, moving) = shown_for(w, &view, snap.as_ref(), state, reduced, cx);
+    // Frames only while a number eases or the graph glides: at rest the 1 s ticker is the only redraw.
+    if moving {
+        window.request_animation_frame();
+    }
+    #[cfg(feature = "test-hooks")]
+    record_probe(w, &view, &shown, moving, cx);
     let now = cx.background_executor().now();
     let ui = super::ui_of(w, cx)?;
     let copied = ui
@@ -802,10 +946,15 @@ pub fn popover(
         .w_full()
         .gap(px(m::POPOVER_GAP))
         .child(header(w, &view, copied, &ui.stats))
-        .child(tiles(&view))
-        .child(graph_part(&view, name))
+        .child(tiles(&view, &shown))
+        .child(graph_part(&view, name, std::mem::take(&mut shown.points)))
         .children(hint(&view))
-        .children(view.sections.iter().map(section))
+        .children(
+            view.sections
+                .iter()
+                .enumerate()
+                .map(|(at, s)| section(at, s, &shown)),
+        )
         .child(footer(copied));
     let panel = div()
         .id("voice-stats")
@@ -854,6 +1003,30 @@ pub fn popover(
             )
             .into_any_element(),
     )
+}
+
+#[cfg(feature = "test-hooks")]
+fn record_probe(w: WindowId, view: &StatsView, shown: &Shown, moving: bool, cx: &mut App) {
+    let text = |v: Option<String>| v.unwrap_or_else(|| UNREAD.to_owned());
+    let rows = view
+        .sections
+        .iter()
+        .enumerate()
+        .flat_map(|(at, s)| {
+            s.rows
+                .iter()
+                .enumerate()
+                .map(move |(i, r)| (r.label.to_string(), shown.row_value(at, i, r).to_string()))
+        })
+        .collect();
+    super::ui_mut(w, cx).stats.probe = Some(StatsProbe {
+        ping: text(shown.ping_text()),
+        jitter: text(shown.jitter_text()),
+        loss: text(shown.loss_text()),
+        rows,
+        points: shown.points.clone(),
+        asked_frame: moving,
+    });
 }
 
 fn motion_in(panel: gpui::Stateful<gpui::Div>, reduced: bool, cx: &App) -> AnyElement {

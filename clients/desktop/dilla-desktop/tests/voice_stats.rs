@@ -1275,3 +1275,171 @@ fn enter_on_copy_copies(cx: &mut TestAppContext) {
     );
     assert!(r.has("voice-stats-copy-done"));
 }
+
+// ---- smoothing (Jonas: "the connection stat seems laggy"): numbers ease, the graph glides -----------------------------
+
+impl Rig<'_> {
+    /// What the popover drew last: its tiles' and rows' shown values, the graph's points, whether it asked for a frame.
+    fn probe(&mut self) -> voice::stats::StatsProbe {
+        let w = self.w;
+        self.vcx
+            .update(|_, cx| voice::stats::probe(w, cx))
+            .expect("the statistics are open")
+    }
+
+    fn ping(&mut self, ms: u32) {
+        let mut s = state();
+        s.voice.call.ping_ms = Some(ms);
+        self.put(s);
+        self.redraw();
+    }
+}
+
+/// The popover open with motion on, its entrance and first reading settled.
+fn moving_rig(cx: &mut TestAppContext) -> Rig<'_> {
+    let mut r = rig(cx, false);
+    // The panel's own entrance first: the bars are a button once it is in.
+    r.later(motion::DOCK);
+    r.snap(calm());
+    r.open_stats();
+    r.later(motion::POPOVER);
+    r.later(model::EASE_RUN);
+    r
+}
+
+fn ms_of(text: &str) -> f32 {
+    text.parse().unwrap_or_else(|_| panic!("a number: {text}"))
+}
+
+#[gpui::test]
+fn under_reduced_motion_values_update_at_once_and_no_frame_is_asked(cx: &mut TestAppContext) {
+    let mut r = rig(cx, true);
+    r.snap(calm());
+    r.open_stats();
+    assert_eq!(r.probe().ping, "23");
+    r.ping(300);
+    r.snap(uneven());
+    let p = r.probe();
+    assert_eq!(
+        (p.ping.as_str(), p.jitter.as_str()),
+        ("300", "41"),
+        "at once"
+    );
+    assert!(!p.asked_frame, "no animation frame under reduced motion");
+    assert_eq!(
+        p.points,
+        model::graph_points(&uneven().pings),
+        "today's geometry"
+    );
+}
+
+#[gpui::test]
+fn with_motion_a_tile_eases_to_the_new_reading_then_rests(cx: &mut TestAppContext) {
+    let mut r = moving_rig(cx);
+    let p = r.probe();
+    assert_eq!(p.ping, "23", "the first reading appears at once");
+    assert!(!p.asked_frame, "nothing moves: no frame");
+    r.ping(300);
+    r.later(model::EASE_RUN / 5);
+    let p = r.probe();
+    let mid = ms_of(&p.ping);
+    assert!(mid > 23.0 && mid < 300.0, "partway: {}", p.ping);
+    assert!(!p.ping.contains('.'), "whole ms, as at rest: {}", p.ping);
+    assert!(p.asked_frame, "frames while it moves");
+    r.later(model::EASE_RUN);
+    r.redraw();
+    let p = r.probe();
+    assert_eq!(p.ping, "300", "settled on the reading");
+    assert!(!p.asked_frame, "settled: no more frames");
+    r.later(Duration::from_secs(2));
+    assert!(!r.probe().asked_frame, "a held read asks for nothing");
+}
+
+#[gpui::test]
+fn loss_eases_with_one_decimal(cx: &mut TestAppContext) {
+    let mut r = moving_rig(cx);
+    assert_eq!(r.probe().loss, "0.0");
+    let mut s = state();
+    s.voice.call.loss_pct = Some(4.0);
+    r.put(s);
+    r.redraw();
+    r.later(model::EASE_RUN / 5);
+    let loss = r.probe().loss;
+    let v = ms_of(&loss);
+    assert!(v > 0.0 && v < 4.0, "{loss}");
+    assert_eq!(loss.split('.').nth(1).map(str::len), Some(1), "{loss}");
+    r.later(model::EASE_RUN);
+    assert_eq!(r.probe().loss, "4.0");
+}
+
+#[gpui::test]
+fn the_graph_glides_one_step_between_samples_and_rests(cx: &mut TestAppContext) {
+    let mut r = moving_rig(cx);
+    assert_eq!(r.probe().points, model::graph_points(&calm().pings));
+    let next = ConnSnapshot {
+        pings: vec![20, 23, 25, 30],
+        ..calm()
+    };
+    r.snap(next.clone());
+    let rest = model::graph_points(&next.pings);
+    let n = rest.len();
+    let step = model::GRAPH_W / 59.0;
+    let start = r.probe().points;
+    assert!(
+        (start[n - 2].0 - model::GRAPH_W).abs() < 1e-3,
+        "the old newest point has not moved yet"
+    );
+    let mut last = start[n - 2].0;
+    for _ in 0..3 {
+        r.later(model::EASE_RUN / 6);
+        let p = r.probe();
+        let x = p.points[n - 2].0;
+        assert!(
+            x < last && x > rest[n - 2].0,
+            "moving left, continuously: {x}"
+        );
+        assert!(x < rest[n - 2].0 + step);
+        assert!(p.asked_frame);
+        last = x;
+    }
+    r.later(model::EASE_RUN);
+    r.redraw();
+    let p = r.probe();
+    assert_eq!(p.points, rest, "at rest: today's geometry");
+    assert!(!p.asked_frame, "the glide stops asking for frames");
+}
+
+#[gpui::test]
+fn copy_and_the_rows_names_keep_the_true_values_mid_ease(cx: &mut TestAppContext) {
+    let mut r = moving_rig(cx);
+    r.ping(300);
+    r.snap(ConnSnapshot {
+        receiving_kbps: Some(164),
+        ..calm()
+    });
+    r.later(model::EASE_RUN / 5);
+    let p = r.probe();
+    assert_ne!(p.ping, "300", "the tile is on its way");
+    let receiving = p
+        .rows
+        .iter()
+        .find(|(label, _)| label == t("voice.stats.row.receiving"))
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    assert_ne!(receiving, "2 people · 164 kb/s", "the row's rate eases too");
+    assert!(
+        r.tree().has("Group", "Receiving, 2 people · 164 kb/s"),
+        "its name is the reading"
+    );
+    r.click("voice-stats-copy");
+    let clip = r
+        .vcx
+        .update(|_, cx| cx.read_from_clipboard())
+        .and_then(|c| c.text())
+        .expect("copied");
+    assert!(clip.contains("\nPing: 300 ms\n"), "{clip}");
+    assert!(
+        clip.contains("\nAudio receiving: 2 people · 164 kb/s\n"),
+        "{clip}"
+    );
+}

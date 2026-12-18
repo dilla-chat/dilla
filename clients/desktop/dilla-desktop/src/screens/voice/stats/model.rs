@@ -2,15 +2,16 @@
 //! the limits' tints, the pill, the hint, the units, the ping graph's geometry, the sections' rows and the Copy text.
 //! Nothing here draws; `Tint` maps to a colour only where it is drawn.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dilla_client::features::voice_prefs::NoisePreference;
 use dilla_client::state::voice::OwnCall;
+use dilla_desktop_ui::tokens::motion;
 use dilla_media::room::{IceCandidateType, IceServerTransportProtocol, LinkPath, LinkProtocol};
 use dilla_media::{Limitation, ShareKind};
 use gpui::SharedString;
 
-use crate::screens::voice::conn::{ConnSnapshot, MicLine, VideoLine};
+use crate::screens::voice::conn::{ConnSnapshot, MicLine, PING_WINDOW, VideoLine};
 use crate::screens::voice::panel::{PanelLabel, UNREAD};
 use crate::strings::{t, tf};
 
@@ -252,19 +253,7 @@ pub fn graph_top(samples: &[u32]) -> f32 {
 /// The graph's points for the newest 60 samples, newest at the right edge, one step (W / 59) apart; y from the
 /// baseline (H) for 0 up toward 0 for the top.
 pub fn graph_points(samples: &[u32]) -> Vec<(f32, f32)> {
-    let s = window(samples);
-    let top = graph_top(s);
-    let step = GRAPH_W / (GRAPH_N - 1) as f32;
-    let n = s.len();
-    s.iter()
-        .enumerate()
-        .map(|(i, &v)| {
-            (
-                GRAPH_W - (n - 1 - i) as f32 * step,
-                GRAPH_H - v as f32 / top * GRAPH_H,
-            )
-        })
-        .collect()
+    graph_points_at(samples, 0.0, graph_scale(samples))
 }
 
 /// The newest 60 samples' lowest, average (rounded) and highest; `None` with none.
@@ -274,6 +263,233 @@ pub fn graph_range(samples: &[u32]) -> Option<(u32, u32, u32)> {
     let sum: u64 = s.iter().map(|&v| u64::from(v)).sum();
     let avg = (sum as f64 / s.len() as f64).round() as u32;
     Some((min, avg, max))
+}
+
+/// How long a new reading eases in and the graph glides one step: `--duration-slow`, on `--ease-out`.
+pub const EASE_RUN: Duration = motion::SLOW;
+
+/// How far a run that started `elapsed` ago is, 0 to 1, on `--ease-out`; 1 from [`EASE_RUN`] on.
+pub fn eased(elapsed: Duration) -> f32 {
+    if elapsed.is_zero() {
+        0.0
+    } else if elapsed >= EASE_RUN {
+        1.0
+    } else {
+        dilla_desktop_ui::motion::cubic_bezier(
+            motion::EASE_OUT,
+            elapsed.as_secs_f32() / EASE_RUN.as_secs_f32(),
+        )
+    }
+}
+
+impl Tween {
+    fn value(&self, now: Instant) -> f32 {
+        match self.at {
+            Some(at) if now.saturating_duration_since(at) < EASE_RUN => {
+                self.from + (self.to - self.from) * eased(now.saturating_duration_since(at))
+            }
+            _ => self.to,
+        }
+    }
+
+    fn moving(&self, now: Instant) -> bool {
+        self.at
+            .is_some_and(|at| now.saturating_duration_since(at) < EASE_RUN)
+    }
+}
+
+/// One number easing from `from` to `to`, started at `at` (`None`: it rests at `to`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Tween {
+    from: f32,
+    to: f32,
+    at: Option<Instant>,
+}
+
+/// A value that eases between two real readings and appears at once otherwise: the first after it is made, and any
+/// change to or from unread.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Eased(Option<Tween>);
+
+impl Eased {
+    /// The newest reading, seen at `now`.
+    pub fn set(&mut self, to: Option<f32>, now: Instant) {
+        match (to, self.0.as_mut()) {
+            (None, _) => self.0 = None,
+            (Some(to), None) => {
+                self.0 = Some(Tween {
+                    from: to,
+                    to,
+                    at: None,
+                })
+            }
+            (Some(to), Some(t)) if t.to == to => {}
+            // From what is on screen, so a reading that arrives mid-ease does not jump.
+            (Some(to), Some(t)) => {
+                *t = Tween {
+                    from: t.value(now),
+                    to,
+                    at: Some(now),
+                }
+            }
+        }
+    }
+
+    /// What is shown at `now`.
+    pub fn value(&self, now: Instant) -> Option<f32> {
+        self.0.map(|t| t.value(now))
+    }
+
+    /// Still on its way at `now`.
+    pub fn moving(&self, now: Instant) -> bool {
+        self.0.is_some_and(|t| t.moving(now))
+    }
+}
+
+/// Whether `new` is `old` and one newer sample: appended, or appended with the oldest gone once the ring is full.
+pub fn one_step(old: &[u32], new: &[u32]) -> bool {
+    match new.len().checked_sub(old.len()) {
+        Some(1) => new.starts_with(old),
+        Some(0) => old.len() == PING_WINDOW && new[..new.len() - 1] == old[1..],
+        _ => false,
+    }
+}
+
+/// The graph's glide: when the newest sample arrived (only after a [`one_step`] change), so the line moves one step left.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Glide {
+    last: Option<Vec<u32>>,
+    at: Option<Instant>,
+}
+
+impl Glide {
+    /// The samples as read at `now`: the first seen, an unchanged list and a list that is not one step on rest.
+    pub fn see(&mut self, pings: &[u32], now: Instant) {
+        match &mut self.last {
+            Some(old) if old.as_slice() == pings => {}
+            Some(old) => {
+                self.at = one_step(old, pings).then_some(now);
+                old.clear();
+                old.extend_from_slice(pings);
+            }
+            None => self.last = Some(pings.to_vec()),
+        }
+    }
+
+    /// How far right of its resting place the line is drawn, in steps: 1 as a sample arrives, 0 at rest.
+    pub fn shift(&self, now: Instant) -> f32 {
+        self.at
+            .map_or(0.0, |at| 1.0 - eased(now.saturating_duration_since(at)))
+    }
+
+    /// Still gliding at `now`.
+    pub fn moving(&self, now: Instant) -> bool {
+        self.at
+            .is_some_and(|at| now.saturating_duration_since(at) < EASE_RUN)
+    }
+}
+
+/// The scale [`graph_points`] uses: [`graph_top`] of the newest 60 samples.
+pub fn graph_scale(samples: &[u32]) -> f32 {
+    graph_top(window(samples))
+}
+
+/// [`graph_points`] `shift` steps right of their place (0 to 1, clamped) on a scale of `top`: while `shift` is above 0
+/// the sample before the newest 60 is drawn too, so the oldest segment slides out at the left as the newest slides in at
+/// the right. The drawing clips both.
+pub fn graph_points_at(samples: &[u32], shift: f32, top: f32) -> Vec<(f32, f32)> {
+    let shift = shift.clamp(0.0, 1.0);
+    let s = if shift > 0.0 {
+        &samples[samples.len().saturating_sub(GRAPH_N + 1)..]
+    } else {
+        window(samples)
+    };
+    let step = GRAPH_W / (GRAPH_N - 1) as f32;
+    let n = s.len();
+    s.iter()
+        .enumerate()
+        .map(|(i, &v)| {
+            (
+                GRAPH_W - ((n - 1 - i) as f32 - shift) * step,
+                GRAPH_H - v as f32 / top * GRAPH_H,
+            )
+        })
+        .collect()
+}
+
+/// The popover's numbers on their way between readings, and the graph's glide (none of it under reduced motion).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Smooth {
+    pub ping: Eased,
+    pub jitter: Eased,
+    pub loss: Eased,
+    mic: Eased,
+    receiving: Eased,
+    screen: Eased,
+    camera: Eased,
+    top: Eased,
+    glide: Glide,
+}
+
+impl Smooth {
+    /// The true view and read at `now`.
+    pub fn see(&mut self, view: &StatsView, snap: Option<&ConnSnapshot>, now: Instant) {
+        let f = |v: Option<u32>| v.map(|v| v as f32);
+        self.ping.set(f(view.ping), now);
+        self.jitter.set(f(view.jitter), now);
+        self.loss.set(view.loss, now);
+        self.mic
+            .set(f(snap.and_then(|s| s.mic.as_ref()?.kbps)), now);
+        self.receiving
+            .set(f(snap.and_then(|s| s.receiving_kbps)), now);
+        let video = |kind: ShareKind| {
+            f(snap.and_then(|s| s.videos.iter().find(|v| v.source == kind)?.kbps))
+        };
+        self.screen.set(video(ShareKind::Screen), now);
+        self.camera.set(video(ShareKind::Camera), now);
+        self.top.set(Some(graph_scale(&view.pings)), now);
+        self.glide.see(&view.pings, now);
+    }
+
+    fn rates(&self) -> [&Eased; 4] {
+        [&self.mic, &self.receiving, &self.screen, &self.camera]
+    }
+
+    /// Anything still moving at `now`.
+    pub fn moving(&self, now: Instant) -> bool {
+        [&self.ping, &self.jitter, &self.loss, &self.top]
+            .into_iter()
+            .chain(self.rates())
+            .any(|e| e.moving(now))
+            || self.glide.moving(now)
+    }
+
+    /// The read with its rates as shown at `now`, while one of them is easing (`None`: show the read as it is).
+    pub fn shown_snap(&self, snap: Option<&ConnSnapshot>, now: Instant) -> Option<ConnSnapshot> {
+        let snap = snap?;
+        if !self.rates().into_iter().any(|e| e.moving(now)) {
+            return None;
+        }
+        let whole = |e: &Eased| e.value(now).map(|v| v.round().max(0.0) as u32);
+        let mut shown = snap.clone();
+        if let Some(mic) = shown.mic.as_mut() {
+            mic.kbps = whole(&self.mic);
+        }
+        shown.receiving_kbps = whole(&self.receiving);
+        for v in &mut shown.videos {
+            v.kbps = whole(match v.source {
+                ShareKind::Screen => &self.screen,
+                ShareKind::Camera => &self.camera,
+            });
+        }
+        Some(shown)
+    }
+
+    /// The graph's points at `now`: gliding after a new sample, on a scale that eases to the new one.
+    pub fn points(&self, samples: &[u32], now: Instant) -> Vec<(f32, f32)> {
+        let top = self.top.value(now).unwrap_or_else(|| graph_scale(samples));
+        graph_points_at(samples, self.glide.shift(now), top)
+    }
 }
 
 /// One row: label left, value right.
@@ -1433,5 +1649,242 @@ Ping samples (ms, oldest first): 44 120 248 302";
         assert_eq!(copy::UNREAD, "-");
         assert_eq!(copy::pill(Pill::Weak), "Weak");
         assert_eq!(copy::rate(2_400), "2.4 Mb/s");
+    }
+
+    // ---- smoothing (Jonas: "the connection stat seems laggy") --------------------------------------------------------
+
+    fn close_to(a: &[(f32, f32)], b: &[(f32, f32)]) -> bool {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(p, q)| (p.0 - q.0).abs() < 1e-3 && (p.1 - q.1).abs() < 1e-3)
+    }
+
+    #[test]
+    fn graph_points_at_rest_are_graph_points() {
+        for s in [
+            vec![],
+            vec![10],
+            vec![20, 23, 25],
+            vec![10; 60],
+            (0..61).collect(),
+        ] {
+            let top = graph_scale(&s);
+            assert!(
+                close_to(&graph_points_at(&s, 0.0, top), &graph_points(&s)),
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn graph_points_at_a_full_shift_are_the_last_rest_with_the_new_point_right_of_the_edge() {
+        let step = GRAPH_W / 59.0;
+        for old in [
+            vec![20u32],
+            vec![20, 23, 25],
+            (0..59).collect(),
+            (0..60).collect::<Vec<_>>(),
+        ] {
+            let mut new = old.clone();
+            new.push(44);
+            let top = graph_scale(&old);
+            let before = graph_points_at(&old, 0.0, top);
+            let during = graph_points_at(&new, 1.0, top);
+            assert_eq!(during.len(), before.len() + 1, "{}", old.len());
+            assert!(close_to(&during[..before.len()], &before), "{}", old.len());
+            let newest = during.last().unwrap();
+            assert!(
+                (newest.0 - (GRAPH_W + step)).abs() < 1e-3,
+                "the new point waits one step right"
+            );
+        }
+    }
+
+    #[test]
+    fn graph_points_at_halfway_are_half_a_step_right_and_the_shift_is_clamped() {
+        let step = GRAPH_W / 59.0;
+        let s = [20, 23, 25];
+        let top = graph_scale(&s);
+        let rest = graph_points_at(&s, 0.0, top);
+        let half = graph_points_at(&s, 0.5, top);
+        for (r, h) in rest.iter().zip(&half) {
+            assert!((h.0 - (r.0 + step / 2.0)).abs() < 1e-3);
+            assert_eq!(h.1, r.1);
+        }
+        assert!(close_to(&graph_points_at(&s, -1.0, top), &rest), "below 0");
+        assert!(
+            close_to(
+                &graph_points_at(&s, 3.0, top),
+                &graph_points_at(&s, 1.0, top)
+            ),
+            "above 1"
+        );
+    }
+
+    #[test]
+    fn graph_points_at_one_sample_and_none() {
+        let step = GRAPH_W / 59.0;
+        assert!(graph_points_at(&[], 0.5, 40.0).is_empty());
+        let one = graph_points_at(&[10], 0.25, 40.0);
+        assert_eq!(one.len(), 1);
+        assert!((one[0].0 - (GRAPH_W + step / 4.0)).abs() < 1e-3);
+        assert!(
+            (one[0].1 - (GRAPH_H - 10.0 / 40.0 * GRAPH_H)).abs() < 1e-3,
+            "the scale given"
+        );
+    }
+
+    #[test]
+    fn eased_runs_0_to_1_over_the_slow_duration() {
+        assert_eq!(eased(Duration::ZERO), 0.0);
+        let mid = eased(EASE_RUN / 2);
+        assert!(
+            mid > 0.5 && mid < 1.0,
+            "ease-out is past halfway at half time: {mid}"
+        );
+        assert_eq!(eased(EASE_RUN), 1.0);
+        assert_eq!(eased(EASE_RUN * 3), 1.0);
+        assert_eq!(EASE_RUN, Duration::from_millis(300));
+    }
+
+    #[test]
+    fn eased_values_appear_at_once_first_and_to_or_from_unread() {
+        let t0 = Instant::now();
+        let mut e = Eased::default();
+        e.set(Some(23.0), t0);
+        assert_eq!(e.value(t0), Some(23.0), "the first reading appears at once");
+        assert!(!e.moving(t0));
+        e.set(None, t0);
+        assert_eq!(e.value(t0), None, "unread at once");
+        e.set(Some(80.0), t0);
+        assert_eq!(
+            e.value(t0),
+            Some(80.0),
+            "back from unread at once, no tween from 0"
+        );
+    }
+
+    #[test]
+    fn eased_values_tween_between_readings_and_retarget_from_what_is_shown() {
+        let t0 = Instant::now();
+        let mut e = Eased::default();
+        e.set(Some(20.0), t0);
+        e.set(Some(120.0), t0);
+        assert_eq!(e.value(t0), Some(20.0), "starts from the old reading");
+        assert!(e.moving(t0));
+        let mid = e.value(t0 + EASE_RUN / 4).unwrap();
+        assert!(mid > 20.0 && mid < 120.0, "{mid}");
+        // A reading mid-ease starts from what is on screen, not from either end.
+        let t1 = t0 + EASE_RUN / 4;
+        e.set(Some(60.0), t1);
+        assert_eq!(e.value(t1), Some(mid));
+        assert_eq!(e.value(t1 + EASE_RUN), Some(60.0), "settles on the reading");
+        assert!(!e.moving(t1 + EASE_RUN));
+        // The same reading again does not restart it.
+        e.set(Some(60.0), t1 + EASE_RUN * 2);
+        assert!(!e.moving(t1 + EASE_RUN * 2));
+    }
+
+    #[test]
+    fn one_step_is_one_sample_appended_or_shifted_through_a_full_ring() {
+        assert!(one_step(&[], &[5]));
+        assert!(one_step(&[1, 2], &[1, 2, 3]));
+        let full: Vec<u32> = (0..60).collect();
+        let next: Vec<u32> = (1..61).collect();
+        assert!(one_step(&full, &next));
+        assert!(!one_step(&[1, 2], &[1, 2]), "unchanged");
+        assert!(!one_step(&[1, 2], &[1, 2, 3, 4]), "two at once");
+        assert!(!one_step(&[1, 2, 3], &[7]), "a new list (a rejoin)");
+        assert!(!one_step(&[1, 2], &[2, 3]), "shifted below a full ring");
+    }
+
+    #[test]
+    fn the_glide_starts_on_a_new_sample_only() {
+        let t0 = Instant::now();
+        let mut g = Glide::default();
+        g.see(&[20, 23], t0);
+        assert_eq!(g.shift(t0), 0.0, "the first list seen rests");
+        assert!(!g.moving(t0));
+        let t1 = t0 + Duration::from_secs(1);
+        g.see(&[20, 23, 25], t1);
+        assert_eq!(g.shift(t1), 1.0, "a new sample starts a step right");
+        assert!(g.moving(t1));
+        let s = g.shift(t1 + EASE_RUN / 4);
+        assert!(s > 0.0 && s < 1.0, "{s}");
+        assert_eq!(g.shift(t1 + EASE_RUN), 0.0);
+        assert!(!g.moving(t1 + EASE_RUN));
+        // A held read (a failed one) is the same list: no glide.
+        let t2 = t1 + Duration::from_secs(1);
+        g.see(&[20, 23, 25], t2);
+        assert_eq!(g.shift(t2), 0.0);
+        // A list that is not one step on (a rejoin) rests at once.
+        g.see(&[90], t2);
+        assert_eq!(g.shift(t2), 0.0);
+        assert!(!g.moving(t2));
+    }
+
+    #[test]
+    fn smooth_rates_ease_inside_the_read_and_tints_stay_true() {
+        let t0 = Instant::now();
+        let call = weak_call();
+        let mut snap = weak_snap();
+        let mut sm = Smooth::default();
+        let view = view_of(&input(&call, Some(&snap)));
+        sm.see(&view, Some(&snap), t0);
+        assert!(
+            sm.shown_snap(Some(&snap), t0).is_none(),
+            "the first read shows as it is"
+        );
+        assert!(!sm.moving(t0));
+        snap.mic.as_mut().unwrap().kbps = Some(118);
+        snap.receiving_kbps = Some(151);
+        snap.pings.push(60);
+        let t1 = t0 + Duration::from_secs(1);
+        let view = view_of(&input(&call, Some(&snap)));
+        sm.see(&view, Some(&snap), t1);
+        assert!(sm.moving(t1));
+        let shown = sm
+            .shown_snap(Some(&snap), t1 + EASE_RUN / 4)
+            .expect("rates on their way");
+        let mic = shown.mic.as_ref().unwrap().kbps.unwrap();
+        assert!(mic > 18 && mic < 118, "{mic}");
+        let rec = shown.receiving_kbps.unwrap();
+        assert!(rec > 51 && rec < 151, "{rec}");
+        assert_eq!(shown.pings, snap.pings, "only the rates ease");
+        let later = t1 + EASE_RUN;
+        assert!(!sm.moving(later));
+        assert!(
+            sm.shown_snap(Some(&snap), later).is_none(),
+            "settled: the read as it is"
+        );
+    }
+
+    #[test]
+    fn smooth_points_glide_and_rest_on_graph_points() {
+        let t0 = Instant::now();
+        let call = weak_call();
+        let mut snap = weak_snap();
+        let mut sm = Smooth::default();
+        sm.see(&view_of(&input(&call, Some(&snap))), Some(&snap), t0);
+        assert!(close_to(
+            &sm.points(&snap.pings, t0),
+            &graph_points(&snap.pings)
+        ));
+        snap.pings.push(100);
+        let t1 = t0 + Duration::from_secs(1);
+        sm.see(&view_of(&input(&call, Some(&snap))), Some(&snap), t1);
+        let a = sm.points(&snap.pings, t1 + EASE_RUN / 8);
+        let b = sm.points(&snap.pings, t1 + EASE_RUN / 2);
+        let rest = graph_points(&snap.pings);
+        let n = rest.len();
+        assert!(
+            a[n - 2].0 > b[n - 2].0 && b[n - 2].0 > rest[n - 2].0,
+            "moving left"
+        );
+        assert!(
+            close_to(&sm.points(&snap.pings, t1 + EASE_RUN), &rest),
+            "rests on today's geometry"
+        );
     }
 }
