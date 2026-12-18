@@ -13,7 +13,6 @@ use gpui::{
 };
 
 use dilla_desktop_ui::a11y::{Accessible, Role};
-use gpui::StatefulInteractiveElement as _;
 use dilla_desktop_ui::components::avatar::Avatar;
 use dilla_desktop_ui::components::dms::trust_note;
 use dilla_desktop_ui::components::settings::frame::{Section, section_head};
@@ -22,6 +21,7 @@ use dilla_desktop_ui::components::settings::row::{Leading, SettingsRow};
 use dilla_desktop_ui::components::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::text::{line, line_height};
 use dilla_desktop_ui::tokens::{color, settings, text};
+use gpui::StatefulInteractiveElement as _;
 
 use crate::router::UserSection;
 use crate::screens::settings_map;
