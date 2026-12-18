@@ -130,11 +130,16 @@ pub enum IconName {
     Flag,
     SlidersHorizontal,
     CircleCheck,
+    EyeOff,
+    ShieldCheck,
+    Info,
+    UserCheck,
+    List,
 }
 
 impl IconName {
     /// Every icon, in the web design system's order.
-    pub const ALL: [IconName; 124] = [
+    pub const ALL: [IconName; 129] = [
         IconName::Mic,
         IconName::MicOff,
         IconName::Headphones,
@@ -259,6 +264,11 @@ impl IconName {
         IconName::Flag,
         IconName::SlidersHorizontal,
         IconName::CircleCheck,
+        IconName::EyeOff,
+        IconName::ShieldCheck,
+        IconName::Info,
+        IconName::UserCheck,
+        IconName::List,
     ];
 
     /// The icon's name in the web design system (`data-icon`), such as `volume-2`.
@@ -388,6 +398,11 @@ impl IconName {
             IconName::Flag => "flag",
             IconName::SlidersHorizontal => "sliders-horizontal",
             IconName::CircleCheck => "circle-check",
+            IconName::EyeOff => "eye-off",
+            IconName::ShieldCheck => "shield-check",
+            IconName::Info => "info",
+            IconName::UserCheck => "user-check",
+            IconName::List => "list",
         }
     }
 
@@ -518,6 +533,11 @@ impl IconName {
             IconName::Flag => "icons/flag.svg",
             IconName::SlidersHorizontal => "icons/sliders-horizontal.svg",
             IconName::CircleCheck => "icons/circle-check.svg",
+            IconName::EyeOff => "icons/eye-off.svg",
+            IconName::ShieldCheck => "icons/shield-check.svg",
+            IconName::Info => "icons/info.svg",
+            IconName::UserCheck => "icons/user-check.svg",
+            IconName::List => "icons/list.svg",
         }
     }
 
@@ -648,6 +668,11 @@ impl IconName {
             IconName::Flag => include_bytes!("../assets/icons/flag.svg"),
             IconName::SlidersHorizontal => include_bytes!("../assets/icons/sliders-horizontal.svg"),
             IconName::CircleCheck => include_bytes!("../assets/icons/circle-check.svg"),
+            IconName::EyeOff => include_bytes!("../assets/icons/eye-off.svg"),
+            IconName::ShieldCheck => include_bytes!("../assets/icons/shield-check.svg"),
+            IconName::Info => include_bytes!("../assets/icons/info.svg"),
+            IconName::UserCheck => include_bytes!("../assets/icons/user-check.svg"),
+            IconName::List => include_bytes!("../assets/icons/list.svg"),
         }
     }
 }

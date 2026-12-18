@@ -128,6 +128,11 @@
  *   icons/plane.svg  0340d29ac7c852c2b21f70c70a09381afc4e015720339905a8af3e81fbd401b7
  *   icons/lightbulb.svg  de25e626d4d2ff9718d73442b4afefd0f3d6b06205d5a18e8fb8f772fceb5dc5
  *   icons/shapes.svg  c09175609b689d4c931bb28e8285bfbe3f821e2d2fb779c28c3f4c9b70e92956
+ *   icons/eye-off.svg  68003a9033503cd9b4351bace70b41061923edece82112518a1d91978474ef70
+ *   icons/shield-check.svg  92efcb8feb9b6b07027f3087691512534dcad59abf5c8f2a8aece822b1c3fccf
+ *   icons/info.svg  88e384c47765868dda6cc562c0cffc4ad415ca68aa7ea1873325470d2f7d3441
+ *   icons/user-check.svg  75f4a4001f341b440b9174560f073412e9c98be53fee6665314b74726ecd7d09
+ *   icons/list.svg  328ffb4c7838be46d765a7e12cbb510e57d884553e7e4734ba6c4524f4160201
  *   icons/flag.svg  9c3311394b68b0cba51c0857fd37f7aa9818ae3d594bc8b8ee5467420bb246d1
  *   icons/sliders-horizontal.svg  b1c8a0e7450237db9316296ce12307d6ed18070617bd0b94c1149ac5c05cdd84
  *   icons/circle-check.svg  511cfe28956bc5a9307ba2395dd196d87e770db42b389dd849e8c5d97ffd4109
@@ -839,6 +844,34 @@ export const ICONS = {
   'circle-check': [
     ['circle', { cx: '12', cy: '12', r: '10' }],
     ['path', { d: 'm16 9-5.5 5.5L8 12' }],
+  ],
+  'eye-off': [
+    ['path', { d: 'M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49' }],
+    ['path', { d: 'M14.084 14.158a3 3 0 0 1-4.242-4.242' }],
+    ['path', { d: 'M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143' }],
+    ['path', { d: 'm2 2 20 20' }],
+  ],
+  'shield-check': [
+    ['path', { d: 'M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z' }],
+    ['path', { d: 'm9 12 2 2 4-4' }],
+  ],
+  'info': [
+    ['circle', { cx: '12', cy: '12', r: '10' }],
+    ['path', { d: 'M12 16v-4' }],
+    ['path', { d: 'M12 8h.01' }],
+  ],
+  'user-check': [
+    ['path', { d: 'm16 11 2 2 4-4' }],
+    ['path', { d: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2' }],
+    ['circle', { cx: '9', cy: '7', r: '4' }],
+  ],
+  'list': [
+    ['path', { d: 'M3 5h.01' }],
+    ['path', { d: 'M3 12h.01' }],
+    ['path', { d: 'M3 19h.01' }],
+    ['path', { d: 'M8 5h13' }],
+    ['path', { d: 'M8 12h13' }],
+    ['path', { d: 'M8 19h13' }],
   ],
 } as const satisfies Record<string, readonly IconElement[]>;
 

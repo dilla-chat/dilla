@@ -35,6 +35,7 @@ import { profile } from './profile.ts';
 import { gif } from './gif.ts';
 import { storeNewer } from './storeNewer.ts';
 import { settingsWorkspace } from './settingsWorkspace.ts';
+import { settingsRedesign } from './settingsRedesign.ts';
 import { botCommand } from './botCommand.ts';
 import { utility } from './utility.ts';
 import { desktopUpdate } from './desktopUpdate.ts';
@@ -72,6 +73,7 @@ export const en = {
   ...desktopUpdate,
   ...botCommand,
   ...settingsWorkspace,
+  ...settingsRedesign,
   ...gif,
   ...storeNewer,
   ...privacy,
