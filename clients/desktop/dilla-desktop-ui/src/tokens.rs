@@ -453,6 +453,27 @@ pub mod settings {
     pub const SELECT_W_CHANNEL: Pixels = px(170.0);
     /// A section's own search field (Members, Bans): 260 wide, its count 12 to the right.
     pub const SEARCH_W: Pixels = px(260.0);
+    /// METRICS.md §6, the Roles accordions: 8 between them, a 48px header padded 0 / 16 with 10 between its parts, a
+    /// 14px chevron.
+    pub const ACCORDION_GAP: Pixels = px(8.0);
+    pub const ACCORDION_HEADER: Pixels = px(48.0);
+    pub const ACCORDION_INNER_GAP: Pixels = px(10.0);
+    pub const ACCORDION_CHEVRON: Pixels = px(14.0);
+    /// The "Permissions" bar: 22 above, 8 below.
+    pub const PERM_BAR_ABOVE: Pixels = px(22.0);
+    pub const PERM_BAR_BELOW: Pixels = px(8.0);
+    /// The Roles layout: the list 220 wide, 24 from the editor; a list item 38 high, padded 0 / 12, its dot 9; the
+    /// editor header's dot 10, its parts 8 apart and 12 above the first accordion.
+    pub const ROLES_LIST_W: Pixels = px(220.0);
+    pub const ROLES_GAP: Pixels = px(24.0);
+    pub const ROLE_ROW_H: Pixels = px(38.0);
+    pub const ROLE_ROW_PAD_X: Pixels = px(12.0);
+    pub const ROLE_DOT: Pixels = px(9.0);
+    pub const ROLE_HEAD_DOT: Pixels = px(10.0);
+    pub const ROLE_HEAD_GAP: Pixels = px(8.0);
+    pub const ROLE_HEAD_BELOW: Pixels = px(12.0);
+    /// The current role's inset accent bar.
+    pub const ROLE_BAR: Pixels = px(2.0);
     /// `--settings-select-chevron`: 12px
     pub const SELECT_CHEVRON: Pixels = px(12.0);
     /// `--settings-select-pad-left`: 10px

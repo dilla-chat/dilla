@@ -334,6 +334,22 @@ fn member_rows_tag_the_owner_and_you(cx: &mut TestAppContext) {
     );
 }
 
+/// A member menu closed without a choice (Escape) forgets where it opened and what had the focus.
+#[gpui::test]
+fn a_menu_closed_without_a_choice_forgets_its_opener(cx: &mut TestAppContext) {
+    let vcx = open(cx, ServerSection::Members, midgard());
+    let w = window_of(vcx);
+    let openers = |vcx: &mut VisualTestContext| {
+        vcx.update(|_, cx| dilla_desktop::screens::members::menu_openers_for_tests(w, cx))
+    };
+    click_node(vcx, "Button", &actions_for("Sven"));
+    redraw(vcx);
+    assert_eq!(openers(vcx), 1, "the open menu holds its opener");
+    press(vcx, "escape");
+    redraw(vcx);
+    assert_eq!(openers(vcx), 0, "Escape drops it");
+}
+
 /// A search that matches no one says so; so does one that matches no ban.
 #[gpui::test]
 fn a_search_that_matches_nothing_says_so(cx: &mut TestAppContext) {

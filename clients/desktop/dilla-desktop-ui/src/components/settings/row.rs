@@ -182,6 +182,7 @@ struct Memory {
     more: Option<gpui::Bounds<Pixels>>,
 }
 
+type CloseHook = std::rc::Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 type OpenHook = std::rc::Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
@@ -199,6 +200,7 @@ pub struct SettingsRow {
     reason: Option<SharedString>,
     menu: Option<RowMenu>,
     menu_opened: Option<OpenHook>,
+    menu_closed: Option<CloseHook>,
     /// Tags after the first (`tag`), each with its tone.
     more_tags: Vec<(SharedString, TagTone)>,
     hint_width: Option<f32>,
@@ -223,6 +225,7 @@ impl SettingsRow {
             reason: None,
             menu: None,
             menu_opened: None,
+            menu_closed: None,
             more_tags: Vec::new(),
             hint_width: None,
             full_measure: false,
@@ -325,6 +328,12 @@ impl SettingsRow {
 }
 
 impl SettingsRow {
+    /// Called as the row's menu closes, after a choice's own handler (Escape, a click outside, or a choice).
+    pub fn on_menu_close(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.menu_closed = Some(std::rc::Rc::new(f));
+        self
+    }
+
     /// One more tag after the label's first (an "Owner" and a "You" on one member).
     pub fn also_tag(mut self, tag: impl Into<SharedString>, tone: TagTone) -> Self {
         self.more_tags.push((tag.into(), tone));
@@ -585,6 +594,7 @@ impl RenderOnce for SettingsRow {
         let set = {
             let memory = memory.clone();
             let hook = self.menu_opened.clone();
+            let closed = self.menu_closed.clone();
             move |open: bool, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut App| {
                 let more = memory.read(cx).more;
                 memory.update(cx, |m, cx| {
@@ -592,6 +602,9 @@ impl RenderOnce for SettingsRow {
                     m.at = at;
                     cx.notify();
                 });
+                if !open && let Some(closed) = &closed {
+                    closed(window, cx);
+                }
                 if open && let Some(hook) = &hook {
                     let anchor = at
                         .or_else(|| more.map(|b| b.bottom_right()))

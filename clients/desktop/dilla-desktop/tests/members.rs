@@ -228,29 +228,29 @@ fn hex(id: &[u8]) -> String {
     id.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// RolesSection.tsx `orderRoles` and the open role: @everyone first, then the roles from the highest down; with nothing
-/// chosen the top role below @everyone opens (the web's two panes with the top role's editor open).
+/// The settings redesign's order and the open role: the roles from the highest down, then @everyone; with nothing chosen
+/// the top role opens.
 #[test]
-fn the_roles_section_lists_everyone_first_and_opens_the_top_role() {
+fn the_roles_section_lists_highest_first_everyone_last_and_opens_the_top_role() {
     use dilla_desktop::screens::members::roles::RolesView;
     let f = load("server-settings/roles-b");
     let c = f.state.communities[0].id;
     let view = RolesView::of(&f.state, c, None, None);
     let names: Vec<&str> = view.ordered.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names[0], "@everyone");
-    assert_eq!(names[1], "harbour masters of the northern fleet");
-    assert_eq!(names[2], "role number 14");
-    assert_eq!(names[15], "role number 01");
+    assert_eq!(names[0], "harbour masters of the northern fleet");
+    assert_eq!(names[1], "role number 14");
+    assert_eq!(names[14], "role number 01");
+    assert_eq!(names[15], "@everyone");
     assert_eq!(
         view.role.as_ref().map(|r| r.name.as_str()),
         Some("harbour masters of the northern fleet")
     );
     // A chosen role opens while it is listed; one that is gone falls back to the top role.
-    let low = view.ordered[15].id;
+    let low = view.ordered[14].id;
     let chosen = RolesView::of(&f.state, c, Some(low), None);
     assert_eq!(chosen.role.as_ref().map(|r| r.id), Some(low));
     let gone = RolesView::of(&f.state, c, Some([0xEE; 16]), None);
-    assert_eq!(gone.role.as_ref().map(|r| r.name.as_str()), Some(names[1]));
+    assert_eq!(gone.role.as_ref().map(|r| r.name.as_str()), Some(names[0]));
     let f = load("server-settings/roles");
     let c = f.state.communities[0].id;
     let view = RolesView::of(&f.state, c, None, None);
@@ -344,7 +344,7 @@ fn the_roles_section_locks_at_or_above_my_rank_and_the_bits_i_lack() {
         ]
     );
     // @everyone has a name and no colour of its own.
-    let everyone = view.ordered[0].clone();
+    let everyone = view.ordered.last().cloned().expect("@everyone");
     let view = RolesView::of(&f.state, c, Some(everyone.id), None);
     assert!(view.editable);
     assert_eq!(view.name_patch("all"), Ok(None));
@@ -366,6 +366,9 @@ fn the_roles_section_selects_a_role_and_locks_by_rank_in_the_window() {
     );
     let mut app = Driver::launch_fixture(&fixture_path("server-settings/roles-b"), None, &[]);
     app.wait_for(&format!("role-open-{top}"), Duration::from_secs(60));
+    app.wait_idle();
+    // Kick and Manage channels are in Moderation, closed until it is opened (README §8b): Expand all opens it.
+    app.click("roles-expand-all");
     app.wait_idle();
     assert!(app.element("perm-view-locked").is_some());
     assert!(app.element("perm-kick-locked").is_some());

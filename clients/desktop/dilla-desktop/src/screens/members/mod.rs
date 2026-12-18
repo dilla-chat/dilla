@@ -339,6 +339,13 @@ fn retry_bans(u: &mut MembersUi, community: CommunityId) {
     u.asked.remove(&("bans", community));
 }
 
+/// Tests (feature `test-hooks`): how many member menus of window `w` hold where they opened (one while a menu is open,
+/// none once it closed).
+#[cfg(feature = "test-hooks")]
+pub fn menu_openers_for_tests(w: WindowId, cx: &mut App) -> usize {
+    ui(w, cx).menu_opened.len()
+}
+
 /// Tests (feature `test-hooks`): the ban-list read of `community` in window `w` failed with `code`.
 #[cfg(feature = "test-hooks")]
 pub fn fail_bans_for_tests(w: WindowId, community: CommunityId, code: &str, cx: &mut App) {

@@ -71,6 +71,7 @@ pub struct TestAdmin {
     pub fail_after: std::cell::Cell<Option<usize>>,
 }
 
+#[cfg(feature = "test-hooks")]
 impl TestAdmin {
     /// Whether the call being sent now is refused: always while `fail`, or once when `fail_after` runs out.
     fn refuses(&self) -> bool {

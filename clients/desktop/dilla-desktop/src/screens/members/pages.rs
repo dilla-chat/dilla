@@ -236,8 +236,8 @@ pub(super) fn members_page(
                         .unwrap_or_default();
                     let opening = ctx.clone();
                     // Where the menu opened and what opened it (the `⋯` button, or the row for Shift+F10 and a right
-                    // click), kept in the window's members state so a draw while the menu is open keeps it
-                    // click): the profile card anchors there and gives the focus back to it.
+                    // click): the profile card anchors there and gives the focus back to it. It is kept in the
+                    // window's members state, so a draw while the menu is open keeps it, and dropped as the menu closes.
                     let mut row = SettingsRow::new(
                         SharedString::from(format!("member-{}", m.id)),
                         name.clone(),
@@ -253,6 +253,9 @@ pub(super) fn members_page(
                     .on_menu_open(move |at, window, cx| {
                         let focus = window.focused(cx);
                         ui(w, cx).menu_opened.insert(user, (at, focus));
+                    })
+                    .on_menu_close(move |_, cx| {
+                        ui(w, cx).menu_opened.remove(&user);
                     })
                     .menu(
                         label.clone(),
@@ -417,8 +420,9 @@ pub(super) fn bans_page(
                             .into_any_element(),
                     );
                 }
-                // A search that matches no ban says so, in the group's place.
-                if rows.is_empty() {
+                // A search that matches no ban says so, in the group's place (the list is not empty here, so the
+                // rows are empty only while a query is typed).
+                if rows.is_empty() && !query.is_empty() {
                     section = section.block(EmptyCard::new(
                         "bans-no-match",
                         tf(
@@ -426,7 +430,7 @@ pub(super) fn bans_page(
                             &[("query", &typed(&input, cx))],
                         ),
                     ));
-                } else {
+                } else if !rows.is_empty() {
                     section = section.block(group.card(rows));
                 }
             }
