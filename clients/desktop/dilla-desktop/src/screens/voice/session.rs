@@ -468,6 +468,10 @@ pub enum Command {
     /// The window's call ended (the person left, or was taken out): no start kept from before runs any more, not even in
     /// a rejoin of the same call id.
     Forget,
+    /// The connection statistics opened (`true`) or closed: while open, the call's loop reads them once a second
+    /// ([`super::conn::CONN_EVERY`]) beside the dock's 2 s read, into [`MediaSession::conn_snapshot`]. Names no call: it
+    /// holds across a rejoin until it closes or the window's call ends ([`Command::Forget`]).
+    ConnStats(bool),
     /// The soundboard's player (soundboard Task 9): runs at once in the call that runs, through its [`SoundFeeder`].
     /// Never kept: one that reaches the session outside a call is dropped, so a play answered after a leave starts
     /// nothing, in this call or the next.
@@ -702,7 +706,10 @@ impl Command {
         match self {
             Command::Share(_, _, _, call) | Command::AppAudio(_, call) => *call,
             Command::ShareScreen { call, .. } | Command::Quality(_, call) => Some(*call),
-            Command::WindowSound(..) | Command::Forget | Command::Sound(_) => None,
+            Command::WindowSound(..)
+            | Command::Forget
+            | Command::Sound(_)
+            | Command::ConnStats(_) => None,
         }
     }
 
@@ -722,7 +729,7 @@ impl Command {
             Command::Quality(..) => Slot::Quality,
             Command::AppAudio(..) => Slot::AppAudio,
             Command::WindowSound(token, _) => Slot::WindowSound(*token),
-            Command::Forget | Command::Sound(_) => return None,
+            Command::Forget | Command::Sound(_) | Command::ConnStats(_) => return None,
         })
     }
 }
@@ -757,7 +764,12 @@ impl QualityGlue {
 /// the rest are dropped, so a press for one call never carries into another; the window's call ending
 /// ([`Command::Forget`]) and a new link ([`Pending::retain_current`]) drop them too.
 #[derive(Default)]
-struct Pending(Vec<Command>);
+struct Pending(Vec<Command>, ConnOpen);
+
+/// Whether the connection statistics are open ([`Command::ConnStats`]): kept apart from the share commands, for the
+/// session's life, so a call's loop that starts after the opening (the media link came late, or a rejoin) reads them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ConnOpen(bool);
 
 impl Pending {
     /// Keeps `command` (a newer one of its kind replaces the older). A stop only cancels the kept start of its kind,
@@ -766,6 +778,11 @@ impl Pending {
         match command {
             Command::Forget => {
                 self.0.clear();
+                self.1 = ConnOpen(false);
+                return;
+            }
+            Command::ConnStats(open) => {
+                self.1 = ConnOpen(open);
                 return;
             }
             Command::WindowSound(token, _) if !self.starts(token) => return,
@@ -861,11 +878,20 @@ impl Pending {
 /// once [`LINK_STALL`] has passed.
 struct PingRead<'a, T = u32> {
     read: Option<std::pin::Pin<Box<dyn std::future::Future<Output = Option<T>> + Send + 'a>>>,
+    /// How long a read may take before it says none: [`LINK_STALL`] for the dock's read.
+    stall: std::time::Duration,
 }
 
 impl<T> Default for PingRead<'_, T> {
     fn default() -> Self {
-        Self { read: None }
+        Self::stalling(LINK_STALL)
+    }
+}
+
+impl<T> PingRead<'_, T> {
+    /// A read that says none once `stall` has passed (the statistics' 1 s read: [`super::conn::CONN_STALL`]).
+    fn stalling(stall: std::time::Duration) -> Self {
+        Self { read: None, stall }
     }
 }
 
@@ -873,8 +899,9 @@ impl<'a, T: Send + 'a> PingRead<'a, T> {
     /// A tick: starts a read unless one is still in flight.
     fn start(&mut self, read: impl std::future::Future<Output = Option<T>> + Send + 'a) {
         if self.read.is_none() {
+            let stall = self.stall;
             self.read = Some(Box::pin(async move {
-                tokio::time::timeout(LINK_STALL, read).await.ok().flatten()
+                tokio::time::timeout(stall, read).await.ok().flatten()
             }));
         }
     }
@@ -959,6 +986,8 @@ pub struct MediaSession {
     camera_stop: CameraStop,
     /// The call's reconnects ([`MediaSession::link_health`]).
     health: Arc<Mutex<super::conn::LinkHealth>>,
+    /// The connection statistics' latest snapshot ([`MediaSession::conn_snapshot`]).
+    conn: super::conn::ConnSlot,
     /// Test hook: while it holds, [`run`] waits before it takes up a call's media link ([`MediaSession::hold_pickup`]).
     #[cfg(feature = "test-hooks")]
     hold: watch::Sender<bool>,
@@ -1129,6 +1158,7 @@ impl MediaSession {
         let app_sound = Arc::new(Mutex::new(None));
         let camera_stop = CameraStop::default();
         let health = Arc::new(Mutex::new(super::conn::LinkHealth::default()));
+        let conn = super::conn::ConnSlot::default();
         #[cfg(feature = "test-hooks")]
         let (hold, held) = watch::channel(false);
         let ctx = Ctx {
@@ -1142,6 +1172,7 @@ impl MediaSession {
             app_sound: app_sound.clone(),
             camera_stop: camera_stop.clone(),
             health: health.clone(),
+            conn: conn.clone(),
             sources,
             host,
             live: live.clone(),
@@ -1167,6 +1198,7 @@ impl MediaSession {
             app_sound,
             camera_stop,
             health,
+            conn,
             #[cfg(feature = "test-hooks")]
             hold,
             #[cfg(feature = "test-hooks")]
@@ -1193,6 +1225,7 @@ impl MediaSession {
             app_sound: Arc::new(Mutex::new(None)),
             camera_stop: CameraStop::default(),
             health: Arc::default(),
+            conn: super::conn::ConnSlot::default(),
             hold,
             recorded: Some(Mutex::new(rx)),
         }
@@ -1362,6 +1395,22 @@ impl MediaSession {
         *self.health.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// The connection statistics opened or closed ([`Command::ConnStats`]): a second read once a second while open.
+    pub fn conn_stats(&self, open: bool) {
+        self.send(Command::ConnStats(open));
+    }
+
+    /// The connection statistics' latest snapshot: `None` while they are closed, or before the first read.
+    pub fn conn_snapshot(&self) -> Option<super::conn::ConnSnapshot> {
+        self.conn.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Test hook: sets the snapshot [`MediaSession::conn_snapshot`] gives, as a read would.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_conn_snapshot(&self, snapshot: Option<super::conn::ConnSnapshot>) {
+        *self.conn.lock().unwrap_or_else(|p| p.into_inner()) = snapshot;
+    }
+
     /// What this device sends now, for its own tiles' self-view (session.ts `localCamera` / `localScreen`): each running
     /// share's newest sent frame ([`dilla_media::Call::local_videos`]), empty while nothing is sent.
     pub fn local_videos(&self) -> LocalVideos {
@@ -1459,6 +1508,8 @@ struct Ctx {
     camera_stop: CameraStop,
     /// The call's reconnects, fed by [`in_call`] (connection statistics, Decision 5).
     health: Arc<Mutex<super::conn::LinkHealth>>,
+    /// The connection statistics' latest snapshot while they are open ([`MediaSession::conn_snapshot`]).
+    conn: super::conn::ConnSlot,
     sources: SourceFactory,
     host: Arc<dyn AudioHost>,
     /// Set while a call's media is live ([`in_call`]); [`MediaSession`]'s drop waits for it to clear.
@@ -1962,6 +2013,12 @@ async fn in_call(
     let mut stats = tokio::time::interval(dilla_client::features::voice::STATS_EVERY);
     let mut link_read = tokio::time::interval(LINK_EVERY);
     let mut ping: PingRead<'_, dilla_media::LinkRead> = PingRead::default();
+    // The connection statistics' own 1 s read while they are open (Decision 2), apart from the dock's 2 s one above.
+    let mut conn_ticks = super::conn::ConnTicks::default();
+    conn_ticks.set_open(pending.1.0);
+    let mut conn_read: PingRead<'_, dilla_media::ConnRead> =
+        PingRead::stalling(super::conn::CONN_STALL);
+    let mut sampler = super::conn::ConnSampler::default();
     // The previous link read and when it answered: the rate is what moved since (stats.ts `linkSample`).
     let mut last_link: Option<(Instant, dilla_media::LinkRead)> = None;
     let rtt = Arc::new(Mutex::new(RttReport::default()));
@@ -2182,6 +2239,14 @@ async fn in_call(
                 cmd = commands.recv() => match cmd {
                     None => break,
                     Some(Command::Forget) => pending.keep(Command::Forget),
+                    Some(Command::ConnStats(open)) => {
+                        pending.keep(Command::ConnStats(open));
+                        conn_ticks.set_open(open);
+                        if !open {
+                            sampler.reset();
+                            *ctx.conn.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                        }
+                    }
                     // The player's sounds run at once in this call (never kept for another).
                     Some(Command::Sound(c)) => {
                         if let Some(feeder) = sounds.as_mut() {
@@ -2241,6 +2306,17 @@ async fn in_call(
                         });
                     }
                 }
+                // The statistics' 1 s read while they are open: no log line, and nothing of it goes to the server.
+                _ = conn_ticks.tick() => conn_read.start(call.conn_read()),
+                read = conn_read.answer() => {
+                    // A read in flight when the statistics closed fills nothing.
+                    if conn_ticks.is_open() {
+                        let health = *ctx.health.lock().unwrap_or_else(|p| p.into_inner());
+                        let failed: u64 = call.stats().failed.values().sum();
+                        let snap = sampler.sample(read, Instant::now(), peers.audio.len(), health, failed);
+                        *ctx.conn.lock().unwrap_or_else(|p| p.into_inner()) = Some(snap);
+                    }
+                }
                 _ = stats.tick() => {
                     let st = call.stats();
                     ctx.voice.send_stats(CallStatsReport {
@@ -2277,6 +2353,9 @@ async fn in_call(
     ctx.voice.set_speaking(BTreeSet::new());
     feeder.abort();
     drop(ping);
+    // The call ended: its statistics go with it (a rejoin's loop reads afresh while they stay open).
+    drop(conn_read);
+    *ctx.conn.lock().unwrap_or_else(|p| p.into_inner()) = None;
     // The media ends at once (shares, keys, the router), then the room is left. The live guard becomes the room's
     // closing one: a dropped session does not wait for the close, this window's next join and this session's next call
     // do (bounded; a close that hangs goes on in the background).
@@ -2334,7 +2413,8 @@ async fn handle_command(
             perform(ctx, call, sound.window_found(token, app)).await;
         }
         // The kept starts already went (the loop's own `Pending`); a sound is never kept, and the loop runs one itself.
-        Command::Forget | Command::Sound(_) => {}
+        // The call's loop takes these itself.
+        Command::Forget | Command::Sound(_) | Command::ConnStats(_) => {}
         Command::Quality(options, _) => {
             if ctx.states.borrow().voice.share.screen
                 && let Err(e) = call.configure_video(ShareKind::Screen, options).await
@@ -3545,6 +3625,7 @@ mod tests {
                 Command::WindowSound(token, _) => ("window", *token),
                 Command::Forget => ("forget", 0),
                 Command::Sound(_) => ("sound-command", 0),
+                Command::ConnStats(_) => ("conn-stats", 0),
             })
             .collect()
     }
@@ -4206,6 +4287,94 @@ mod tests {
         assert_eq!(started.elapsed(), LINK_STALL);
         ping.start(std::future::ready(Some(42)));
         assert_eq!(ping.answer().await, Some(42), "the next tick reads again");
+    }
+
+    /// Connection statistics Task 4: closed, the 1 s clock never fires; opened, it fires at once and then every second.
+    #[tokio::test(start_paused = true)]
+    async fn conn_ticks_fire_once_a_second_only_while_open() {
+        use super::super::conn::ConnTicks;
+        use std::time::Duration;
+        let mut ticks = ConnTicks::default();
+        let closed = tokio::time::timeout(Duration::from_secs(5), ticks.tick()).await;
+        assert!(closed.is_err(), "closed: no tick within 5 s");
+        ticks.set_open(true);
+        let start = tokio::time::Instant::now();
+        let mut at = Vec::new();
+        for _ in 0..3 {
+            ticks.tick().await;
+            at.push(start.elapsed());
+        }
+        assert_eq!(
+            at,
+            [
+                Duration::ZERO,
+                Duration::from_secs(1),
+                Duration::from_secs(2)
+            ]
+        );
+    }
+
+    /// Closing stops the clock; a call's loop starts its clock from the session's open flag, which the window's call
+    /// ending ([`Command::Forget`]) clears, and which a link change keeps.
+    #[tokio::test(start_paused = true)]
+    async fn conn_ticks_stop_on_close_and_on_call_end() {
+        use super::super::conn::ConnTicks;
+        use std::time::Duration;
+        let mut ticks = ConnTicks::default();
+        ticks.set_open(true);
+        ticks.tick().await;
+        ticks.set_open(false);
+        let after = tokio::time::timeout(Duration::from_secs(5), ticks.tick()).await;
+        assert!(after.is_err(), "closed: the ticks stopped");
+        let mut pending = Pending::default();
+        pending.keep(Command::ConnStats(true));
+        pending.retain_current(None);
+        assert_eq!(
+            pending.1,
+            ConnOpen(true),
+            "a link change keeps the statistics open"
+        );
+        assert!(pending.0.is_empty(), "and keeps no command for it");
+        pending.keep(Command::Forget);
+        assert_eq!(pending.1, ConnOpen(false), "the call's end closes them");
+        let mut next_call = ConnTicks::default();
+        next_call.set_open(pending.1.0);
+        assert!(!next_call.is_open(), "the next call's loop reads nothing");
+    }
+
+    /// The statistics' read says none after [`super::super::conn::CONN_STALL`], as the dock's does after [`LINK_STALL`].
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_conn_read_says_none_after_900ms() {
+        use super::super::conn::CONN_STALL;
+        let mut read: PingRead<'_, u32> = PingRead::stalling(CONN_STALL);
+        read.start(std::future::pending::<Option<u32>>());
+        let started = tokio::time::Instant::now();
+        assert_eq!(read.answer().await, None);
+        assert_eq!(started.elapsed(), CONN_STALL);
+        assert_eq!(CONN_STALL, std::time::Duration::from_millis(900));
+    }
+
+    /// Decision 2's ruling: the dock's read and the RTT report stay on 2 s, with their 1.5 s stall.
+    #[test]
+    fn the_dock_read_stays_on_two_seconds() {
+        assert_eq!(LINK_EVERY, std::time::Duration::from_secs(2));
+        assert_eq!(LINK_STALL, std::time::Duration::from_millis(1_500));
+        assert_eq!(PingRead::<'_, u32>::default().stall, LINK_STALL);
+    }
+
+    /// The UI's opening and closing reach the session as commands, in order.
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn conn_stats_is_recorded() {
+        let session = MediaSession::recording();
+        session.conn_stats(true);
+        session.conn_stats(false);
+        let sent = session.sent();
+        assert!(matches!(
+            sent.as_slice(),
+            [.., Command::ConnStats(true), Command::ConnStats(false)]
+        ));
+        assert_eq!(session.conn_snapshot(), None);
     }
 
     /// The production feeder (ruling R24): a refusal suspends the call's keys, the same epoch passing again resumes
