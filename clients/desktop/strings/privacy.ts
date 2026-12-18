@@ -48,4 +48,9 @@ export const privacy = {
   'privacy.loadFailed': 'The number could not be worked out. Close this and try again.',
   'privacy.keyMoved': 'The key changed while you compared. Close this and compare the new number.',
   'privacy.verifyFailed': 'This could not be marked as verified. Close this and compare again.',
+  // Connection statistics (2026-12-18, flow 20): the Route section's protection rows and values (F10, kept here).
+  'voice.stats.row.encryption': 'Encryption',
+  'voice.stats.row.decryptFailed': 'Frames that could not be decrypted',
+  'voice.stats.e2ee': 'End to end',
+  'voice.stats.paused': 'Paused',
 } as const;
