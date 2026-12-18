@@ -42,7 +42,7 @@ fn two_servers() -> AppState {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Which {
     Notifications,
     Voice,
@@ -496,6 +496,220 @@ fn voice_rows_show_saved_and_failed(cx: &mut TestAppContext) {
     );
 }
 
+/// The numeric value of the slider named `name` (the threshold meter when `name` is None), as the accessibility tree holds it.
+fn slider_value(cx: &mut VisualTestContext, name: Option<&str>) -> f64 {
+    let _ = tree_now(cx);
+    cx.update(|window, _| {
+        let update = window
+            .a11y_tree_update()
+            .expect("a frame with accessibility on");
+        update
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.role() == gpui::accesskit::Role::Slider
+                    && match name {
+                        Some(name) => n.label() == Some(name),
+                        None => !matches!(n.label(), Some("Input volume" | "Output volume")),
+                    }
+            })
+            .and_then(|(_, n)| n.numeric_value())
+            .expect("a slider with a value")
+    })
+}
+
+/// Drags a control (its bounds) from 20 % to 40 % of its width and lets go.
+fn drag_release(cx: &mut VisualTestContext, bounds: [f64; 4]) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let [x, y, w, h] = bounds;
+    let at = |frac: f64| point(px((x + w * frac) as f32), px((y + h / 2.0) as f32));
+    cx.simulate_mouse_down(at(0.2), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(at(0.3), Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_move(at(0.4), Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(at(0.4), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// README section 4: "On failure the control goes back". A volume that is dragged and let go while the write is refused
+/// is drawn at the stored value again, and its row says "It is back to ..." with Try again.
+#[gpui::test]
+fn a_refused_volume_release_puts_the_thumb_back(cx: &mut TestAppContext) {
+    let (host, cx) = open(cx, Which::Voice, AppState::default());
+    let section = voice_section(&host, cx);
+    let value_of = |cx: &mut VisualTestContext| slider_value(cx, Some("Input volume"));
+    let before = value_of(cx);
+    section.update(cx, |s, _| s.refuse_writes = true);
+    let bounds = tree_now(cx)
+        .find("Slider", "Input volume")
+        .and_then(|n| n.bounds)
+        .expect("bounds");
+    drag_release(cx, bounds);
+    assert_eq!(
+        value_of(cx),
+        before,
+        "the thumb is back at the stored value"
+    );
+    match row_status(cx, UserSection::Voice, "voice-input-volume") {
+        RowStatus::Failed { message, .. } => assert!(
+            message.contains("It is back to"),
+            "the row says it is back: {message}"
+        ),
+        _ => panic!("the row says it failed"),
+    }
+    assert!(tree_now(cx).has("Button", "Try again"));
+    assert!(
+        section.read_with(cx, |s, _| s.error.is_none()),
+        "no banner stacks on the row's message"
+    );
+
+    // Once the write can be kept, the same release moves it.
+    section.update(cx, |s, _| s.refuse_writes = false);
+    drag_release(cx, bounds);
+    assert_ne!(value_of(cx), before, "a kept release moves the thumb");
+}
+
+/// The threshold meter's drag works the same, and its row (the microphone test's) now shows what it says: the message in
+/// place of the hint with Try again, then Saved.
+#[gpui::test]
+fn a_refused_threshold_release_puts_the_line_back_and_the_test_row_says_so(
+    cx: &mut TestAppContext,
+) {
+    let (host, cx) = open(cx, Which::Voice, AppState::default());
+    let section = voice_section(&host, cx);
+    section.update(cx, |s, cx| s.set(Setting::SensitivityAuto(false), cx));
+    cx.run_until_parked();
+    let bounds_of = |cx: &mut VisualTestContext| {
+        tree_now(cx)
+            .nodes
+            .iter()
+            .find(|n| {
+                n.role == "Slider"
+                    && !matches!(n.label.as_deref(), Some("Input volume" | "Output volume"))
+            })
+            .and_then(|n| n.bounds)
+            .expect("the threshold meter")
+    };
+    let meter = |cx: &mut VisualTestContext| (slider_value(cx, None), bounds_of(cx));
+    let (before, bounds) = meter(cx);
+    section.update(cx, |s, _| s.refuse_writes = true);
+    drag_release(cx, bounds);
+    assert_eq!(
+        meter(cx).0,
+        before,
+        "the line is back at the stored threshold"
+    );
+    match row_status(cx, UserSection::Voice, "voice-test") {
+        RowStatus::Failed { message, .. } => {
+            assert!(message.contains("It is back to"), "{message}")
+        }
+        _ => panic!("the test row says it failed"),
+    }
+    assert!(
+        tree_now(cx).has("Button", "Try again"),
+        "the mic test row offers Try again"
+    );
+
+    section.update(cx, |s, _| s.refuse_writes = false);
+    click_node(cx, "Button", "Try again");
+    assert!(
+        matches!(
+            row_status(cx, UserSection::Voice, "voice-test"),
+            RowStatus::Saved { .. }
+        ),
+        "the retry saved"
+    );
+    assert!(
+        saved_shows(cx, "voice-test"),
+        "the mic test row shows Saved"
+    );
+    assert!(!tree_now(cx).has("Button", "Try again"));
+}
+
+/// A write a row reports shows once: no section banner next to the row's own message.
+#[gpui::test]
+fn a_failed_row_write_raises_no_banner(cx: &mut TestAppContext) {
+    let (host, cx) = open(cx, Which::Voice, AppState::default());
+    let section = voice_section(&host, cx);
+    section.update(cx, |s, _| s.refuse_writes = true);
+    click_node(cx, "Switch", "Echo cancellation");
+    assert!(matches!(
+        row_status(cx, UserSection::Voice, "voice-echo"),
+        RowStatus::Failed { .. }
+    ));
+    assert!(section.read_with(cx, |s, _| s.error.is_none()));
+    assert!(cx.debug_bounds("voice-error").is_none(), "no banner");
+}
+
+/// The push-to-talk key goes in through the capture a person uses (the set-key button, then the key): saved, the row says
+/// Saved and the button reads Change.
+#[gpui::test]
+fn ptt_key_captured_is_saved_with_a_saved_row(cx: &mut TestAppContext) {
+    let (host, cx) = open(cx, Which::Voice, AppState::default());
+    let section = voice_section(&host, cx);
+    section.update(cx, |s, cx| s.set(Setting::Mode(InputMode::Ptt), cx));
+    cx.run_until_parked();
+    let button = |cx: &mut VisualTestContext| {
+        tree_now(cx)
+            .nodes
+            .iter()
+            .filter(|n| n.role == "Button")
+            .filter_map(|n| n.label.clone())
+            .find(|l| l.starts_with("Set key") || l.starts_with("Change"))
+            .expect("the key button")
+    };
+    assert!(button(cx).starts_with("Set key"));
+    cx.update(|window, cx| section.update(cx, |s, cx| s.toggle_capture(window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        section.update(cx, |s, cx| {
+            s.capture_key(
+                "f14",
+                dilla_client::features::voice_prefs::ptt::HeldModifiers::default(),
+                window,
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+    assert!(
+        section
+            .read_with(cx, |s, _| s.local.values.ptt_chord.clone())
+            .is_some(),
+        "the chord is stored"
+    );
+    assert!(matches!(
+        row_status(cx, UserSection::Voice, "voice-ptt-key"),
+        RowStatus::Saved { .. }
+    ));
+    assert!(saved_shows(cx, "voice-ptt-key"), "the row shows Saved");
+    assert!(button(cx).starts_with("Change"));
+}
+
+/// The footnote's link is a way out like the nav's: with a draft in the open section it asks first, Keep editing stays,
+/// Discard opens Voice & audio.
+#[gpui::test]
+fn the_footnote_link_out_of_a_dirty_draft_asks_first(cx: &mut TestAppContext) {
+    let (host, cx, _routes) =
+        crate::frame_app::lone_user_host(cx, UserSection::Notifications, two_servers(), None);
+    let ws = host.read_with(cx, |h, _| h.workspace());
+    crate::frame_app::attach(&ws, true);
+    cx.run_until_parked();
+    click_node(cx, "Button", "Voice & audio");
+    assert!(ws.borrow().prompt().is_some(), "the link asks first");
+    assert_eq!(
+        host.read_with(cx, |h, _| h.section()),
+        UserSection::Notifications
+    );
+    click_node(cx, "Button", "Keep editing");
+    assert_eq!(
+        host.read_with(cx, |h, _| h.section()),
+        UserSection::Notifications
+    );
+    click_node(cx, "Button", "Voice & audio");
+    click_node(cx, "Button", "Discard changes");
+    assert_eq!(host.read_with(cx, |h, _| h.section()), UserSection::Voice);
+}
+
 // ---- accessibility ----
 
 /// The names and the focus order of both sections: the tree lints clean, and Tab visits the controls top to bottom.
@@ -512,12 +726,13 @@ fn notify_voice_a11y_lint_clean(cx: &mut TestAppContext) {
                 .map(|v| (v.rule, v.node.clone()))
                 .collect::<Vec<_>>()
         );
-        // Tab through the section: each stop is at or below the one before (a stop beside the last is to its right).
+        // Tab through the whole section: each stop is below the one before, or on its line and to its right.
         let root = host.read_with(cx, |h, _| h.root.clone());
         cx.update(|w, cx| root.focus(w, cx));
         let mut last = (f64::MIN, f64::MIN);
         let mut visited: Vec<String> = Vec::new();
-        for step in 0..10 {
+        let mut came_round = false;
+        for step in 0..120 {
             press(cx, "tab");
             let tree = tree_now(cx);
             let Some(node) = tree.focused() else { break };
@@ -530,14 +745,21 @@ fn notify_voice_a11y_lint_clean(cx: &mut TestAppContext) {
                 .is_some_and(|first| Some(first.as_str()) == node.name())
                 && step > 0
             {
-                break; // the walk came round to its first stop
+                came_round = true; // the walk came round to its first stop
+                break;
             }
             visited.push(node.name().unwrap_or("-").to_owned());
+            let same_line = (centre.0 - last.0).abs() <= 2.0;
             assert!(
-                centre.0 >= last.0 - 2.0,
-                "stop {step} is above the one before: {visited:?}"
+                centre.0 > last.0 + 2.0 || (same_line && centre.1 > last.1),
+                "stop {step} is not after the one before: {visited:?}"
             );
             last = centre;
         }
+        assert!(
+            came_round,
+            "{which:?}: the whole section was walked ({} stops): {visited:?}",
+            visited.len()
+        );
     }
 }

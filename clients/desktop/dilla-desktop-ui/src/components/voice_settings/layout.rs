@@ -14,7 +14,10 @@ use gpui::StatefulInteractiveElement as _;
 
 use super::slider::Slider;
 use crate::a11y::{Accessible, Role};
+use crate::components::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::settings::frame::section_width;
+use crate::components::settings::row::{RowStatus, hint_color};
+use crate::components::settings::states::SavedSlot;
 use crate::metrics::LABEL_TRACKING_WIDE;
 use crate::text::{line, line_height, paragraph};
 use crate::tokens::{color, font, radius, text};
@@ -407,8 +410,37 @@ pub fn mic_test_row(
     action: impl IntoElement,
     meter: impl IntoElement,
     readout: impl IntoElement,
+    status: RowStatus,
 ) -> Div {
     let (label_, hint): (SharedString, SharedString) = (label_.into(), hint.into());
+    // What the row says about its last change, as a `SettingsRow` does: the Saved slot before the button, or the message
+    // in place of the hint with Try again.
+    let (hint, hint_ink, slot) = match status {
+        RowStatus::Idle => (hint, color::FG_2, None),
+        RowStatus::Saved { since, label } => (
+            hint,
+            color::FG_2,
+            Some(
+                SavedSlot::new((ElementId::from("voice-test"), "saved"), since, label)
+                    .into_any_element(),
+            ),
+        ),
+        RowStatus::Failed {
+            message,
+            retry_label,
+            on_retry,
+        } => (
+            message,
+            hint_color(true, false),
+            Some(
+                Button::new((ElementId::from("voice-test"), "retry"), retry_label)
+                    .variant(ButtonVariant::Default)
+                    .size(ButtonSize::SettingsRow)
+                    .on_click(move |_, window, cx| on_retry(window, cx))
+                    .into_any_element(),
+            ),
+        ),
+    };
     div()
         .flex()
         .flex_col()
@@ -451,15 +483,23 @@ pub fn mic_test_row(
                                     hint,
                                     text::BTN,
                                     17.0,
-                                    color::FG_2,
+                                    hint_ink,
                                 )),
                         ),
                 )
                 .child(
                     div()
-                        .debug_selector(|| "voice-test-action".to_owned())
+                        .flex()
                         .flex_none()
-                        .child(action),
+                        .items_center()
+                        .gap(crate::tokens::settings::SAVED_GAP)
+                        .children(slot)
+                        .child(
+                            div()
+                                .debug_selector(|| "voice-test-action".to_owned())
+                                .flex_none()
+                                .child(action),
+                        ),
                 ),
         )
         .child(meter)

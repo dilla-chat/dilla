@@ -235,8 +235,14 @@ pub fn send(
 ) {
     let result = write(change.clone(), cx);
     let retry: Retry = {
-        let (write, change, previous) = (write, change.clone(), previous.clone());
-        Rc::new(move |window, cx| send(write.clone(), change.clone(), previous.clone(), window, cx))
+        // The status store outlives the view: the retry holds the writer (and so the client) weakly and does nothing once
+        // the view that drew it is gone.
+        let (write, change, previous) = (Rc::downgrade(&write), change.clone(), previous.clone());
+        Rc::new(move |window, cx| {
+            if let Some(write) = write.upgrade() {
+                send(write, change.clone(), previous.clone(), window, cx);
+            }
+        })
     };
     follow(result, change.row(), previous, retry, window, cx);
 }
@@ -340,18 +346,9 @@ fn sink_of(write: Writer, model: SectionModel) -> Sink {
     })
 }
 
-/// The footnote's link: Voice & audio, through the guard of the host that draws this window (a dirty draft elsewhere would
-/// ask first; Notifications and Voice & audio have none). The host's navigation is the app's own route.
+/// The footnote's link: Voice & audio, as the settings nav asks for it (an unsaved draft asks first).
 fn open_voice(window: &mut Window, cx: &mut App) {
-    if let Some(Some(app)) = window.root::<crate::app::AppView>() {
-        app.update(cx, |app, cx| {
-            app.open_route(
-                &crate::router::Route::Settings(Some(UserSection::Voice)),
-                window,
-                cx,
-            );
-        });
-    }
+    crate::screens::settings_host::open_user_section(UserSection::Voice, window, cx);
 }
 
 /// Writes `change` into `prefs` under the keys and values the client's notify handle writes (desktop notifications ask

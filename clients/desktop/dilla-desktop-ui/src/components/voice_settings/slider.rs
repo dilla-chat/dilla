@@ -222,6 +222,12 @@ impl RenderOnce for Slider {
                     if let Some(handler) = &on_change {
                         handler(value, commit, window, cx);
                     }
+                    // A commit ends the move and the writes here are synchronous: the next frame draws the stored value, so a write
+                    // that was refused puts the control back (README section 4).
+                    if commit {
+                        draft.set(None);
+                        memory.update(cx, |_, cx| cx.notify());
+                    }
                 },
             )
         };

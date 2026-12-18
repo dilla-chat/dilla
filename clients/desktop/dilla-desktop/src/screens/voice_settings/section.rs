@@ -148,6 +148,8 @@ pub struct VoiceSection {
     overlay_corner: OverlayCorner,
     /// The sounds' preferences while there is no client (a fixture's window), written as the client's would be.
     pub local_prefs: HashMap<String, String>,
+    /// A test's way to make every write fail (a device's prefs that cannot be written).
+    pub refuse_writes: bool,
 }
 
 fn code_of(e: &VoiceError) -> &'static str {
@@ -209,6 +211,7 @@ impl VoiceSection {
             overlay_on,
             overlay_corner,
             local_prefs: HashMap::new(),
+            refuse_writes: false,
             capturing: false,
             refused: None,
             capture_token: None,
@@ -223,13 +226,10 @@ impl VoiceSection {
     }
 
     /// The overlay switch: kept in the device's prefs, then drawn again. A write that fails leaves the switch where it
-    /// was and raises the section's error line, as the other settings do.
+    /// was and returns false (the row says so, [`Self::change_row`]).
     pub fn set_overlay_on(&mut self, on: bool, cx: &mut Context<Self>) -> bool {
         let ok = match voice_keys::device(cx).map(|device| OverlayPrefs::set_on(&device, on)) {
-            Some(Err(_)) => {
-                self.error = Some("E_UNAVAILABLE");
-                false
-            }
+            Some(Err(_)) => false,
             _ => {
                 self.overlay_on = on;
                 self.error = None;
@@ -245,10 +245,7 @@ impl VoiceSection {
     pub fn set_overlay_corner(&mut self, corner: OverlayCorner, cx: &mut Context<Self>) -> bool {
         let ok =
             match voice_keys::device(cx).map(|device| OverlayPrefs::set_corner(&device, corner)) {
-                Some(Err(_)) => {
-                    self.error = Some("E_UNAVAILABLE");
-                    false
-                }
+                Some(Err(_)) => false,
                 _ => {
                     self.overlay_corner = corner;
                     self.error = None;
@@ -282,19 +279,21 @@ impl VoiceSection {
         cx: &mut Context<Self>,
     ) {
         let ok = match change.clone() {
-            RowChange::Voice(setting) => self.try_set(setting, cx),
+            RowChange::Voice(setting) => self.try_set(setting, cx).is_ok(),
             RowChange::OverlayOn(on) => self.set_overlay_on(on, cx),
             RowChange::Corner(corner) => self.set_overlay_corner(corner, cx),
             RowChange::Sound(change) => self.write_sound(change),
         };
-        let me = cx.entity();
+        // The retry lives in the status store, which outlives this view: it holds the view weakly.
+        let me = cx.weak_entity();
         let retry: Retry = {
             let previous = previous.clone();
             Rc::new(move |window, cx| {
                 let (change, previous) = (change.clone(), previous.clone());
                 me.update(cx, |this, cx| {
                     this.change_row(row, change, previous, window, cx);
-                });
+                })
+                .ok();
             })
         };
         let reply = if ok { Ok(()) } else { Err(()) };
@@ -462,20 +461,33 @@ impl VoiceSection {
         self.mirror_test();
     }
 
-    /// Writes one setting; a refused or failed one shows its code.
+    /// Writes one setting; a refused or failed one shows its code in the section's banner.
     pub fn set(&mut self, setting: Setting, cx: &mut Context<Self>) {
-        self.try_set(setting, cx);
+        if let Err(code) = self.try_set(setting, cx) {
+            self.error = Some(code);
+            cx.notify();
+        }
     }
 
-    /// [`Self::set`], saying whether the write was kept.
-    pub fn try_set(&mut self, setting: Setting, cx: &mut Context<Self>) -> bool {
+    /// [`Self::set`] without the banner: a row that reports its own write says how it went (`Err` is the E_ code).
+    pub fn try_set(
+        &mut self,
+        setting: Setting,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        if self.refuse_writes {
+            return Err("E_UNAVAILABLE");
+        }
         let result = match &self.ctx.client {
             Some(client) => client.voice_prefs().set(setting.clone()),
             None => self.local.values.with(&setting),
         };
-        let ok = result.is_ok();
-        match result {
-            Ok(values) => {
+        let outcome = match &result {
+            Ok(_) => Ok(()),
+            Err(e) => Err(code_of(e)),
+        };
+        if let Ok(values) = result {
+            {
                 self.error = None;
                 let before = TestSettings::of(&self.local.values);
                 self.local.values = values;
@@ -508,10 +520,9 @@ impl VoiceSection {
                     }
                 }
             }
-            Err(e) => self.error = Some(code_of(&e)),
         }
         cx.notify();
-        ok
+        outcome
     }
 
     /// The set-key button: start the capture (Settings -> Keyboard's: every key goes to it, bound chords included), or
@@ -932,6 +943,7 @@ impl Render for VoiceSection {
             layout::readout()
                 .child(layout::stat(level_text))
                 .child(layout::stat(threshold_text)),
+            status("voice-test"),
         );
         let auto = {
             let report = report.clone();
