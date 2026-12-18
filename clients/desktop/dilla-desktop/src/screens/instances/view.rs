@@ -754,7 +754,11 @@ impl Render for ManagerView {
             .bg(color::BG)
             .flex()
             .flex_col()
-            .child(manager_titlebar(menu_open, menu_button, window.is_maximized()))
+            .child(manager_titlebar(
+                menu_open,
+                menu_button,
+                window.is_maximized(),
+            ))
             .child(
                 div()
                     .id("instances-scroll")
