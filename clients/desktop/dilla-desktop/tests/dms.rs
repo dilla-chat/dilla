@@ -626,10 +626,6 @@ fn privacy_text_is_masked() {
 /// `.SystemUIFont` fallback (Adwaita Sans on the machine that blessed them, DejaVu Sans on the CI runner): their width
 /// moved every control column and the goldens failed on CI only.
 #[test]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "fontconfig is the Linux font source"
-)]
 #[ignore = "settings redesign: golden re-shot in Task 22"]
 fn native_trust_screens_do_not_depend_on_system_fonts() {
     let conf = dilla_parity::screen::one_system_font();
