@@ -1,0 +1,32 @@
+Ada
+AD
+ACCOUNT
+@ada
+Devices & sync
+ESC
+You
+Every device that holds your keys, and what follows you between them.
+Search settings
+ACCOUNT
+Profile
+Sign-in
+Devices & sync
+APP
+Loading devices…
+Notifications
+Voice & audio
+SYNC
+Keyboard
+Sync
+OFF
+Turn on sync
+Your settings, read positions, blocks and verifications stay on	this device.
+Appearance
+PRIVACY & SAFETY
+Audio devices, window layout and system-wide shortcuts stay on this device.
+Privacy
+Safety numbers
+SUPPORT
+About & updates
+Diagnostics
+Dilla 0.2.0-alpha.43

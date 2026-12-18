@@ -51,6 +51,31 @@ pub struct ScreenFixture {
     /// The same actions on both sides, in order.
     #[serde(default)]
     pub steps: Vec<Step>,
+    /// What the settings screen is in the middle of, as a GPUI-only fixture holds it (settings redesign Task 22b,
+    /// `docs/design/settings-redesign/shots/states.png`); none is a settled screen. The web shooter has no counterpart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<SettingsStateSpec>,
+}
+
+/// A settings screen caught mid-way (GPUI-only): a read still on its way, or writes that are refused.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SettingsStateSpec {
+    /// The reads that have not answered when the frame is taken (the states sheet's "Loading" cell).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loading: Vec<SettingsRead>,
+    /// Every write of the Voice & audio section is refused, as a device's prefs that cannot be written are (the sheet's
+    /// "A change that did not save" cell: a step then changes a row, which snaps back and offers Try again).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refuse_writes: bool,
+}
+
+/// A settings read a fixture can hold open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsRead {
+    /// You › Devices & sync: the account's device list.
+    Devices,
 }
 
 /// A fixture's density: the three steps of the web's stylesheet (`[data-density]`, tokens.ts `densities`). The web's
@@ -1359,6 +1384,36 @@ mod tests {
         assert!(route.starts_with("/c/"), "{route}");
         assert_eq!(route.len(), "/c/".len() + 32 + 1 + 32);
         assert_eq!(f.steps.len(), 2);
+    }
+
+    /// Task 22b: a fixture may hold a settings read open or refuse the Voice section's writes; the field round-trips,
+    /// is absent from a fixture that sets neither, and refuses what it does not know.
+    #[test]
+    fn the_settings_state_round_trips() {
+        let with = |settings: &str| {
+            MINIMAL.replacen(
+                r#""steps":"#,
+                &format!(r#""settings": {settings}, "steps":"#),
+                1,
+            )
+        };
+        let f = ScreenFixture::parse(&with(r#"{"loading": ["devices"], "refuseWrites": true}"#))
+            .unwrap();
+        let s = f.settings.clone().expect("a settings state");
+        assert_eq!(s.loading, [SettingsRead::Devices]);
+        assert!(s.refuse_writes);
+        let back: ScreenFixture =
+            serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+        assert_eq!(back, f, "round-trips");
+        assert_eq!(fixture().settings, None);
+        assert!(
+            !serde_json::to_string(&fixture())
+                .unwrap()
+                .contains("settings"),
+            "absent when unset"
+        );
+        assert!(ScreenFixture::parse(&with(r#"{"loading": ["profile"]}"#)).is_err());
+        assert!(ScreenFixture::parse(&with(r#"{"refuse": true}"#)).is_err());
     }
 
     /// Decision D9: a server may carry a Bot, whose capabilities are known names and whose Bot channels are text channels

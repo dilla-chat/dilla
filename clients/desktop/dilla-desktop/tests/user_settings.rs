@@ -1045,3 +1045,76 @@ fn native_user_settings_search_empty() {
         search_settings(app, "zzqx");
     });
 }
+
+// ---- settings redesign Task 22b: the states sheet's loading, failed-save and in-call cells ----
+
+/// The three fixtures hold their state: Devices with its list unread (and its read held open by the app), Voice with
+/// its writes refused, and Voice with the viewer in a call in Lounge.
+#[test]
+fn the_state_fixtures_hold_their_states() {
+    use dilla_client::testing::spec::SettingsRead;
+    use dilla_desktop::fixture::Fixture;
+    let load = |name: &str| {
+        Fixture::load(&fixture_path(name), None).unwrap_or_else(|e| panic!("{name}: {e}"))
+    };
+    let loading = load("devices-loading");
+    assert_eq!(
+        loading.spec.settings.as_ref().map(|s| s.loading.clone()),
+        Some(vec![SettingsRead::Devices])
+    );
+    assert!(
+        loading.state.profile.devices.is_empty(),
+        "the list is unread"
+    );
+    assert!(!loading.state.profile.devices_loaded);
+    let failed = load("save-failed");
+    assert!(
+        failed
+            .spec
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.refuse_writes)
+    );
+    assert!(failed.route == dilla_desktop::router::Route::Settings(Some(UserSection::Voice)));
+    let call = load("in-call");
+    assert_eq!(
+        call.spec.settings, None,
+        "a call is the world's, not a settings state"
+    );
+    let lounge = call
+        .state
+        .voice
+        .call
+        .channel
+        .expect("the viewer is in a call");
+    assert_eq!(
+        call.state.channel(lounge).map(|c| c.name.as_str()),
+        Some("Lounge")
+    );
+}
+
+/// Loading (`docs/design/settings-redesign/shots/states.png`, the "Loading" cell): You › Devices & sync while the list is
+/// still being read: the loading card and its "Loading devices…" line. This device's row stays above it (README §9 in
+/// the section: Sign out is always reachable).
+#[test]
+fn native_user_settings_devices_loading() {
+    redesign_native("devices-loading", "user-settings-devices-loading", |_| {});
+}
+
+/// A change that did not save (`shots/states.png`, the "A change that did not save" cell). The sheet's row is Link
+/// previews, whose pref is local and cannot fail, so the app never draws it failed; Voice & audio's "Set sensitivity
+/// automatically", in the first screen, stands in, its write refused by the fixture: the switch snaps back, the hint reads
+/// "Couldn't save that. It is back to on." in `--danger`, and Try again sits before the switch.
+#[test]
+fn native_user_settings_save_failed() {
+    redesign_native("save-failed", "user-settings-save-failed", |app| {
+        app.click("voice-auto-switch");
+    });
+}
+
+/// In a call (`shots/states.png`, the "In a call" cell; METRICS.md §1 "Return to call bar"): Voice & audio with the
+/// viewer in Lounge: the bar above the section title, and the microphone test off with its reason.
+#[test]
+fn native_user_settings_in_call() {
+    redesign_native("in-call", "user-settings-in-call", |_| {});
+}

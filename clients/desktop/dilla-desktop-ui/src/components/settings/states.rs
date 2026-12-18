@@ -22,16 +22,22 @@ use crate::tokens::{color, motion, radius, settings, text};
 /// How long "Saved" shows before it fades out (METRICS.md: about 1.8 s).
 pub const SAVED_SHOWN: Duration = Duration::from_millis(1800);
 
-/// A 58px placeholder row's bar: a rounded block of `--hairline-2`.
-fn bar(width: f32, height: f32) -> impl IntoElement {
+/// A placeholder row's bar (states.png, Loading: `.sk`): a rounded block of `--surface-hi`.
+fn bar(width: f32, height: f32) -> gpui::Div {
     div()
+        .flex_none()
         .w(px(width))
         .h(px(height))
         .rounded(radius::SM)
-        .bg(color::HAIRLINE_2)
+        .bg(color::SURFACE_HI)
 }
 
-/// A card of loading rows: `rows` placeholder rows with two bars each, and `line` ("Loading devices…") said once, politely,
+/// The line under the loading card (`.note`): 11.5 / 17 in `--fg-2`, 8 under the card.
+const LINE_GAP: f32 = 8.0;
+const LINE_HEIGHT: f32 = 17.0;
+
+/// A card of loading rows and its line (states.png, the "Loading" cell): `rows` placeholder rows, each a label's bar over a
+/// fainter hint's and a control's block at its end, then `line` ("Loading devices…") under the card, said once, politely,
 /// as the card first appears.
 #[derive(IntoElement)]
 pub struct Skeleton {
@@ -58,26 +64,49 @@ impl RenderOnce for Skeleton {
             let line = self.line.clone();
             window.defer(cx, move |window, cx| announce(line, window, cx));
         }
+        let base = self.id.to_string();
         let rows = (0..self.rows.max(1))
             .map(|i| {
+                let (row, control) = (format!("{base}-row-{i}"), format!("{base}-control-{i}"));
                 div()
                     .id((self.id.clone(), format!("row-{i}")))
+                    .debug_selector(move || row.clone())
                     .flex()
-                    .flex_col()
-                    .justify_center()
-                    .gap(px(8.0))
+                    .items_center()
+                    .justify_between()
+                    .gap(settings::TEXT_GAP)
                     .min_h(settings::ROW_MIN)
                     .px(settings::ROW_PAD_X)
                     .py(settings::ROW_PAD_Y)
-                    .child(bar(160.0, 10.0))
-                    .child(bar(260.0, 8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(bar(150.0, 10.0))
+                            .child(bar(230.0, 10.0).opacity(0.6)),
+                    )
+                    .child(bar(64.0, 26.0).debug_selector(move || control.clone()))
                     .into_any_element()
             })
             .collect();
-        // The card is a busy region, named by what it loads.
-        card((self.id.clone(), "card"), rows)
-            .a11y(Role::Status, self.line)
-            .node_props(|n| n.set_busy())
+        let line_id = format!("{base}-line");
+        // The card is a busy region, named by what it loads; the line under it is that name drawn.
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(LINE_GAP))
+            .child(
+                card((self.id.clone(), "card"), rows)
+                    .a11y(Role::Status, self.line.clone())
+                    .node_props(|n| n.set_busy()),
+            )
+            .child(div().debug_selector(move || line_id.clone()).child(line(
+                self.line,
+                text::BTN,
+                LINE_HEIGHT,
+                color::FG_2,
+            )))
     }
 }
 

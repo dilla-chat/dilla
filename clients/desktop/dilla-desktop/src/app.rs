@@ -449,6 +449,14 @@ impl AppView {
                     this.screen = Screen::Shell(shell);
                 }
                 crate::fixture::FixtureScreen::Settings { section } => {
+                    #[cfg(feature = "test-hooks")]
+                    if let Some(settings) = &fixture.spec.settings {
+                        crate::fixture::settings::hold(
+                            settings,
+                            window.window_handle().window_id(),
+                            cx,
+                        );
+                    }
                     let ctx = SlotCx {
                         state: Arc::new(fixture.state),
                         clock: Clock::Fixed {

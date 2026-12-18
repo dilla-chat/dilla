@@ -23,10 +23,35 @@ pub use values::{
     InputMode, NoisePreference, Setting, VoiceAction, VoiceError, VoiceKeys, VoiceValues,
 };
 
-/// Whether a call holds this device's microphone, so Let's check cannot start. Task 17's `AppState::voice` has no call
-/// phase yet, so this answers false until it adds one (the one place to change then).
-pub fn in_call(_state: &crate::state::AppState) -> bool {
-    false
+/// Whether a call holds this device's microphone, so Let's check cannot start: the call is joining or joined (a rejoin
+/// that waits for its earlier leaf to go holds nothing yet).
+pub fn in_call(state: &crate::state::AppState) -> bool {
+    use crate::calls::CallPhase;
+    matches!(state.voice.call.phase, CallPhase::Joining | CallPhase::In)
+}
+
+#[cfg(test)]
+mod in_call_tests {
+    use super::in_call;
+    use crate::calls::CallPhase;
+    use crate::state::AppState;
+
+    /// states.png, the "In a call" cell: while this device joins or is in a call, the call holds the microphone and the
+    /// test is off; out of one, or waiting to rejoin, it is free.
+    #[test]
+    fn a_call_holds_the_microphone_while_joining_or_in() {
+        let mut s = AppState::default();
+        assert!(!in_call(&s), "no call");
+        for (phase, holds) in [
+            (CallPhase::Joining, true),
+            (CallPhase::In, true),
+            (CallPhase::WaitingForRemove, false),
+            (CallPhase::Idle, false),
+        ] {
+            s.voice.call.phase = phase;
+            assert_eq!(in_call(&s), holds, "{phase:?}");
+        }
+    }
 }
 
 /// The voice settings area's handle for voice prefs: cheap to clone, no I/O on construction.

@@ -49,6 +49,7 @@ mod polls;
 pub mod pre_account;
 mod roles;
 mod server_admin;
+pub mod settings;
 mod soundboard;
 mod sync;
 mod threads;
@@ -384,6 +385,8 @@ pub fn build_state(
     server_admin::apply_bot(world, ids, &mut state);
     server_admin::apply_history(world, ids, &mut state);
     server_admin::apply_releases(world, ids, &mut state);
+    // After the devices: a read held open leaves its list unknown.
+    settings::apply(fixture, &mut state);
     // After the roles: the viewer's bits in the Bot's channels are resolved from them.
     announcements::apply(world, ids, &mut state);
     polls::apply_bot(world, ids, &mut state);

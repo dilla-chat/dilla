@@ -163,8 +163,26 @@ fn mode_str(m: InputMode) -> &'static str {
     m.as_str()
 }
 
+/// Tests and fixtures (feature `test-hooks`): the Voice sections of a window refuse every write from the start.
+#[cfg(feature = "test-hooks")]
+#[derive(Default)]
+struct RefuseWrites(bool);
+
+/// Tests and fixtures (feature `test-hooks`): window `window`'s Voice sections, made from now on, refuse every write
+/// ([`VoiceSection::refuse_writes`]; a fixture's `settings.refuseWrites`).
+#[cfg(feature = "test-hooks")]
+pub fn refuse_writes_in(window: gpui::WindowId, cx: &mut App) {
+    crate::per_window::get_mut::<RefuseWrites>(window, cx).0 = true;
+}
+
 impl VoiceSection {
-    pub fn new(ctx: SlotCx, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(ctx: SlotCx, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        #[cfg(feature = "test-hooks")]
+        let refuse_writes =
+            crate::per_window::get::<RefuseWrites>(window.window_handle().window_id(), cx)
+                .is_some_and(|r| r.0);
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = window;
         let mut local = ctx.state.voice_prefs.clone();
         let mut monitor = None;
         let inbox: Arc<Mutex<Vec<Inbound>>> = Arc::default();
@@ -212,7 +230,7 @@ impl VoiceSection {
             overlay_corner,
             local_prefs: HashMap::new(),
             #[cfg(feature = "test-hooks")]
-            refuse_writes: false,
+            refuse_writes,
             capturing: false,
             refused: None,
             capture_token: None,
