@@ -201,4 +201,14 @@ mod tests {
         assert_eq!(notice_key(&christmas, nothing), None);
         assert_eq!(notice_key(&lucia, nothing), None);
     }
+
+    /// Review minors: an entry whose date is not its window's start ("christmas:2027-12-25") is dropped.
+    #[test]
+    fn record_drops_an_entry_that_is_not_a_window_start() {
+        let a = due(date(2027, 12, 31), &[]).expect("New Year is due");
+        let rec = record(&["christmas:2027-12-25".to_owned()], &a, date(2027, 12, 31));
+        assert_eq!(rec, vec![a.id()]);
+        let rec = record(&["christmas:2027-12-25".to_owned()], &a, date(2027, 12, 25));
+        assert_eq!(rec, vec![a.id()]);
+    }
 }

@@ -3,7 +3,7 @@
 //! are the person's local dates and every window is inclusive.
 
 use jiff::ToSpan;
-use jiff::civil::{Date, Weekday, date};
+use jiff::civil::{Date, Weekday};
 
 /// How far a run is followed, back or ahead, and how far ahead the next run is looked for. The birthday guarantees a
 /// run every year, so a calendar predicate always finds one.
@@ -26,7 +26,7 @@ pub enum Theme {
 
 impl Theme {
     /// Every theme, in [`CALENDAR`] order.
-    pub const ALL: [Theme; 10] = [
+    pub const ALL: &[Theme] = &[
         Theme::NewYear,
         Theme::Valentines,
         Theme::AprilFools,
@@ -73,7 +73,7 @@ impl Theme {
 
     /// The theme whose [`Theme::slug`] is `s`.
     pub fn from_slug(s: &str) -> Option<Theme> {
-        Theme::ALL.into_iter().find(|theme| theme.slug() == s)
+        Theme::ALL.iter().copied().find(|theme| theme.slug() == s)
     }
 
     /// Whether the theme has a sound set. All ten do; effects' `Winter` (Phase B) will not.
@@ -122,7 +122,7 @@ pub struct Entry {
 }
 
 /// The one table. The windows are the handover's, exactly; the birthday is 23 September (Jonas, 2026-12-18).
-pub const CALENDAR: [Entry; 10] = [
+pub const CALENDAR: &[Entry] = &[
     Entry {
         theme: Theme::NewYear,
         rule: Rule::Fixed {
@@ -207,8 +207,15 @@ pub const CALENDAR: [Entry; 10] = [
     },
 ];
 
+/// The years the Gregorian rules cover: a hand-typed debug date outside them gives no window, never a panic.
+const YEARS: std::ops::RangeInclusive<i16> = 1583..=9999;
+
 /// Easter Sunday (Western, Gregorian): the handover's anonymous Gregorian algorithm, integer division throughout.
-pub fn easter_sunday(year: i16) -> Date {
+/// `None` outside [`YEARS`].
+pub fn easter_sunday(year: i16) -> Option<Date> {
+    if !YEARS.contains(&year) {
+        return None;
+    }
     let y = i32::from(year);
     let a = y % 19;
     let b = y / 100;
@@ -224,32 +231,38 @@ pub fn easter_sunday(year: i16) -> Date {
     let m = (a + 11 * h + 22 * l) / 451;
     let month = (h + l - 7 * m + 114) / 31;
     let day = (h + l - 7 * m + 114) % 31 + 1;
-    // Always March or April, day 1–31: both fit an i8 and make a real date.
-    date(year, month as i8, day as i8)
+    // Always March or April, day 1–31: both fit an i8.
+    Date::new(year, month as i8, day as i8).ok()
 }
 
-/// Midsummer Eve: the Friday on 19–25 June.
-pub fn midsummer_eve(year: i16) -> Date {
-    let first = date(year, 6, 19);
+/// Midsummer Eve: the Friday on 19–25 June. `None` outside [`YEARS`].
+pub fn midsummer_eve(year: i16) -> Option<Date> {
+    if !YEARS.contains(&year) {
+        return None;
+    }
+    let first = Date::new(year, 6, 19).ok()?;
     let to_friday = (Weekday::Friday.to_monday_zero_offset()
         - first.weekday().to_monday_zero_offset())
     .rem_euclid(7);
-    date(year, 6, 19 + to_friday)
+    Date::new(year, 6, 19 + to_friday).ok()
 }
 
 /// The window `rule` gives in the year `year` (the one starting that year), or `None` when that year has no such date.
 fn window_in(rule: Rule, year: i16) -> Option<(Date, Date)> {
     let (start, last) = match rule {
         Rule::Fixed { month, day, days } => {
+            if !YEARS.contains(&year) {
+                return None;
+            }
             (Date::new(year, month, day).ok()?, i64::from(days) - 1)
         }
         Rule::Easter { from, to } => {
-            let start = easter_sunday(year)
+            let start = easter_sunday(year)?
                 .checked_add(i64::from(from).days())
                 .ok()?;
             (start, i64::from(to) - i64::from(from))
         }
-        Rule::MidsummerEve => (midsummer_eve(year), 1),
+        Rule::MidsummerEve => (midsummer_eve(year)?, 1),
     };
     Some((start, start.checked_add(last.days()).ok()?))
 }
@@ -365,13 +378,13 @@ mod tests {
         ];
         for (year, friday, sunday, monday, eve) in cases {
             let easter = easter_sunday(year);
-            assert_eq!(easter, sunday, "Easter Sunday {year}");
+            assert_eq!(easter, Some(sunday), "Easter Sunday {year}");
             assert_eq!(
                 window_of(Theme::Easter, sunday),
                 Some((friday, monday)),
                 "Easter {year}"
             );
-            assert_eq!(midsummer_eve(year), eve, "Midsummer Eve {year}");
+            assert_eq!(midsummer_eve(year), Some(eve), "Midsummer Eve {year}");
             assert_eq!(eve.weekday(), Weekday::Friday);
         }
     }
@@ -483,7 +496,7 @@ mod tests {
     #[test]
     fn the_calendar_is_one_table() {
         assert_eq!(CALENDAR.len(), Theme::ALL.len());
-        for theme in Theme::ALL {
+        for &theme in Theme::ALL {
             assert_eq!(
                 CALENDAR.iter().filter(|entry| entry.theme == theme).count(),
                 1,
@@ -518,5 +531,45 @@ mod tests {
         }
         assert!(Tier::Birthday < Tier::SingleDay);
         assert!(Tier::SingleDay < Tier::MultiDay);
+    }
+
+    /// Review minors: the table and `ALL` list the themes in one order.
+    #[test]
+    fn all_and_the_calendar_share_one_order() {
+        let table: Vec<Theme> = CALENDAR.iter().map(|entry| entry.theme).collect();
+        assert_eq!(table, Theme::ALL.to_vec());
+    }
+
+    /// Review minors: two themes of different tiers, the single day wins.
+    #[test]
+    fn a_single_day_beats_a_multi_day_theme() {
+        assert_eq!(pick(&[Theme::NewYear, Theme::Lucia]), Some(Theme::Lucia));
+    }
+
+    /// Review minors: Midsummer Eve 2026 is 19 June (the first day it can be); 27 June 2027 is past the window.
+    #[test]
+    fn midsummer_at_its_edges() {
+        assert_eq!(midsummer_eve(2026), Some(date(2026, 6, 19)));
+        assert_eq!(
+            window_of(Theme::Midsummer, date(2026, 6, 20)),
+            Some((date(2026, 6, 19), date(2026, 6, 20)))
+        );
+        assert_eq!(window_of(Theme::Midsummer, date(2027, 6, 27)), None);
+        assert_eq!(theme_for(date(2027, 6, 27)), None);
+    }
+
+    /// Review minors: a year the Gregorian rules do not cover (a hand-typed debug date) gives no date, never a panic.
+    #[test]
+    fn years_out_of_range_give_none() {
+        assert_eq!(easter_sunday(1582), None);
+        assert_eq!(midsummer_eve(1582), None);
+        assert_eq!(easter_sunday(10_000), None);
+        assert_eq!(midsummer_eve(10_000), None);
+        assert!(easter_sunday(1583).is_some());
+        assert!(midsummer_eve(9999).is_some());
+        for theme in Theme::ALL {
+            assert_eq!(window_of(*theme, date(1582, 6, 20)), None, "{theme:?}");
+        }
+        assert_eq!(window_of(Theme::NewYear, date(9999, 12, 31)), None);
     }
 }

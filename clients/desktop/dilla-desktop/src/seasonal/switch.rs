@@ -121,4 +121,11 @@ mod tests {
         assert!(is_on(date(2027, 12, 24), None));
         assert!(is_on(date(2027, 12, 24), Some(date(2027, 12, 23))));
     }
+
+    /// Review minors: with no run anywhere, a switch-off covers today alone.
+    #[test]
+    fn with_no_run_off_through_is_today() {
+        let d = date(2027, 7, 1);
+        assert_eq!(off_through_for(d, |_| false), d);
+    }
 }
