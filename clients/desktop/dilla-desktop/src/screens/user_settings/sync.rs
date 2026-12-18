@@ -219,10 +219,11 @@ impl UserSettings {
                     this.update(cx, |v, cx| v.sync_now(cx));
                 }),
         };
-        let (tag, _tone) = tag_of(&sync);
+        let (tag, tone) = tag_of(&sync);
         let mut rows = vec![
             SettingsRow::new("sync-status-row", t("settingsRedesign.sync.label"))
                 .tag(tag)
+                .tag_tone(tone)
                 .hint(hint_of(&sync, self.ctx.clock.now()))
                 .child(button)
                 .into_any_element(),
