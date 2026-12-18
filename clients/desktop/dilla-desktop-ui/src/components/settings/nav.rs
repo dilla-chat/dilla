@@ -1,25 +1,85 @@
-//! The settings `nav` (packages/ui/src/SettingsNav): 34px items, radius 6, 12.5px in `--fg-2`; the current one `--fg` on
-//! `--surface-hi` with the channel row's 2px accent bar; group headings are 10px uppercase micro labels. One tab stop (the
-//! last focused item, else the current one, else the first); Up and Down move focus without selecting, Home and End jump,
-//! Enter and Space choose.
+//! The settings `nav` (packages/ui/src/SettingsNav; METRICS.md "Side column"): 32px items, radius 6, 12.5px in `--fg-2`;
+//! the current one `--fg` 600 on `--surface-hi` with a 2px accent bar 7px from its top and bottom; group headings are 10px
+//! uppercase micro labels; a danger item (Ownership, Leave server) has a rule before it and is drawn in `--danger`. One
+//! tab stop (the last focused item, else the current one, else the first); Up and Down move focus without selecting, Home
+//! and End jump, Enter and Space choose. While the search field has text, its results replace the list.
+//!
+//! The side column's other blocks live here too: the [`IdentityBlock`], the [`AudienceSwitch`] ("You | {Server}", a
+//! tablist) and the [`NavSearch`] field.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use std::collections::HashMap;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ElementId, Global, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, WindowId, canvas, div,
+    AnyElement, App, AppContext as _, ElementId, Entity, Focusable, Global, Hsla,
+    InteractiveElement, IntoElement, Keystroke, ParentElement, RenderOnce, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, WindowId, canvas, div,
     point, px,
 };
+use gpui_component::input::{Input, InputEvent, InputState};
 
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
 use crate::metrics::{LABEL_TRACKING_WIDE, focus_ring};
 use crate::roving::{Roving, focus_handles};
-use crate::text::{line, line_height, wrap_mono};
+use crate::text::{Face, line, line_height, wrap_mono};
 use crate::tokens::{color, font, radius, text};
+
+/// The side column's sizes (METRICS.md "Side column"), in px.
+pub mod side {
+    /// The column's width, its 1px right edge included.
+    pub const WIDTH: f32 = 240.0;
+    pub const PAD_TOP: f32 = 20.0;
+    pub const PAD_X: f32 = 12.0;
+    pub const PAD_BOTTOM: f32 = 12.0;
+    /// Between its blocks: identity, audience switch, search, list, version line.
+    pub const GAP: f32 = 12.0;
+    /// Between the list's items.
+    pub const LIST_GAP: f32 = 2.0;
+    pub const ITEM_H: f32 = 32.0;
+    pub const ITEM_PAD_X: f32 = 10.0;
+    pub const ICON: f32 = 15.0;
+    pub const ICON_GAP: f32 = 10.0;
+    /// The current item's bar: 2 wide, 7 from the item's top and bottom.
+    pub const BAR_W: f32 = 2.0;
+    pub const BAR_INSET: f32 = 7.0;
+    pub const HEADING_PAD_TOP: f32 = 14.0;
+    pub const FIRST_HEADING_PAD_TOP: f32 = 4.0;
+    pub const HEADING_PAD_X: f32 = 10.0;
+    pub const HEADING_PAD_BOTTOM: f32 = 6.0;
+    /// The rule before the danger item: 1px, margin 10 / 6.
+    pub const RULE_MARGIN_Y: f32 = 10.0;
+    pub const RULE_MARGIN_X: f32 = 6.0;
+    /// A search result: padding 7 / 10, two lines at line height 1.35.
+    pub const RESULT_PAD_Y: f32 = 7.0;
+    pub const RESULT_PAD_X: f32 = 10.0;
+    pub const RESULT_LEADING: f32 = 1.35;
+    /// The audience switch: 32 high (1 edge, 2 padding, 26 buttons), radius 7; buttons radius 5, 2 apart.
+    pub const SWITCH_H: f32 = 32.0;
+    pub const SWITCH_PAD: f32 = 2.0;
+    pub const SWITCH_BUTTON_H: f32 = 26.0;
+    pub const SWITCH_GAP: f32 = 2.0;
+    pub const SWITCH_RADIUS: f32 = 7.0;
+    pub const SWITCH_BUTTON_RADIUS: f32 = 5.0;
+    /// The search field: 32 high, radius 6; a 13px icon 10 from the left; the text 32 from the left; 10 right padding.
+    pub const SEARCH_H: f32 = 32.0;
+    pub const SEARCH_ICON: f32 = 13.0;
+    pub const SEARCH_ICON_LEFT: f32 = 10.0;
+    pub const SEARCH_TEXT_LEFT: f32 = 32.0;
+    pub const SEARCH_PAD_RIGHT: f32 = 10.0;
+    /// The identity block: min height 36, padding 0 / 6, a 32px picture (a server's radius 9), a 10 gap.
+    pub const IDENTITY_MIN_H: f32 = 36.0;
+    pub const IDENTITY_PAD_X: f32 = 6.0;
+    pub const IDENTITY_PICTURE: f32 = 32.0;
+    pub const IDENTITY_SERVER_RADIUS: f32 = 9.0;
+    pub const IDENTITY_GAP: f32 = 10.0;
+    /// The version line: a 1px top edge, 10 above the text.
+    pub const VERSION_PAD_TOP: f32 = 10.0;
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NavItem {
@@ -27,6 +87,19 @@ pub struct NavItem {
     pub label: SharedString,
     pub icon: Option<IconName>,
     pub group: Option<SharedString>,
+    /// A danger item (Ownership, Leave server): a rule before it, label and icon in `--danger`.
+    pub danger: bool,
+}
+
+/// An item's label (and icon) colour: `--danger` for a danger item, else `--fg` when current and `--fg-2` otherwise.
+pub fn label_color(current: bool, danger: bool) -> Hsla {
+    if danger {
+        color::DANGER
+    } else if current {
+        color::FG
+    } else {
+        color::FG_2
+    }
 }
 
 impl NavItem {
@@ -36,7 +109,14 @@ impl NavItem {
             label: label.into(),
             icon: None,
             group: None,
+            danger: false,
         }
+    }
+
+    /// Marks the item as a danger item: a rule before it, its label and icon `--danger`.
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
     }
 
     pub fn icon(mut self, icon: IconName) -> Self {
@@ -194,9 +274,58 @@ fn into_view(state: gpui::Entity<ScrolledTo>, id: SharedString) -> impl IntoElem
     .inset_0()
 }
 
-/// The side column's inner width less a heading's 10px sides (`.d-settings-frame__side` 240px, 14px padding, 1px edge).
+/// The side column's inner width less a heading's 10px sides (240px with its 1px edge, 12px padding each side).
 fn heading_width() -> f32 {
-    240.0 - 2.0 * 14.0 - 1.0 - 2.0 * 10.0
+    side::WIDTH - 2.0 * side::PAD_X - 1.0 - 2.0 * side::HEADING_PAD_X
+}
+
+/// A group heading of the list (or the results' count): `text-micro` 10 / 600 uppercase, tracking 0.12em, `--fg-3`,
+/// padding 14 / 10 / 6 (4 on top for the first). A long heading (a server's name) wraps in the column, as the web's does.
+fn group_heading(key: &str, heading: &SharedString, first: bool) -> gpui::Div {
+    let advance = f32::from(text::MICRO) * (crate::text::MONO_ADVANCE + LABEL_TRACKING_WIDE);
+    let columns = ((heading_width() / advance).floor() as usize).max(1);
+    let group = crate::text::next_group();
+    let (outer, lines) = (
+        format!("nav-heading-{key}"),
+        format!("nav-heading-lines-{key}"),
+    );
+    div()
+        .debug_selector(move || outer.clone())
+        .flex()
+        .flex_col()
+        .px(px(side::HEADING_PAD_X))
+        .pt(px(if first {
+            side::FIRST_HEADING_PAD_TOP
+        } else {
+            side::HEADING_PAD_TOP
+        }))
+        .pb(px(side::HEADING_PAD_BOTTOM))
+        .child(
+            div()
+                .debug_selector(move || lines.clone())
+                .flex()
+                .flex_col()
+                .children(
+                    wrap_mono(&heading.to_uppercase(), columns)
+                        .into_iter()
+                        .map(|l| {
+                            line(l, text::MICRO, line_height(text::MICRO, 1.5), color::FG_3)
+                                .weight(font::WEIGHT_LABEL)
+                                .tracking(LABEL_TRACKING_WIDE)
+                                .group(group)
+                        }),
+                ),
+        )
+}
+
+/// One search result (METRICS.md "Search result"): what the search found, under the field, in place of the list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NavResult {
+    /// The host's id of what was found (a row or a section).
+    pub id: SharedString,
+    pub label: SharedString,
+    /// Where it is: "You / Voice & audio", "{Server} / Roles".
+    pub crumb: SharedString,
 }
 
 #[derive(IntoElement)]
@@ -207,6 +336,9 @@ pub struct SettingsNav {
     on_select: Option<SelectHandler>,
     /// The navigation's accessible name (`settings.nav.label`).
     label: SharedString,
+    /// While the search has text: its count heading ("2 results") and what it found, drawn instead of the items.
+    results: Option<(SharedString, Vec<NavResult>)>,
+    on_result: Option<SelectHandler>,
 }
 
 impl SettingsNav {
@@ -221,7 +353,21 @@ impl SettingsNav {
             active: active.into(),
             on_select: None,
             label: SharedString::default(),
+            results: None,
+            on_result: None,
         }
+    }
+
+    /// The search's results, which replace the items while the field has text: `heading` is the count ("2 results").
+    pub fn results(mut self, heading: impl Into<SharedString>, results: Vec<NavResult>) -> Self {
+        self.results = Some((heading.into(), results));
+        self
+    }
+
+    /// A result was chosen (a click, or Enter or Space on it): its id.
+    pub fn on_result(mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_result = Some(Rc::new(handler));
+        self
     }
 
     /// Names the navigation for a screen reader (`settings.nav.label`, "Settings sections").
@@ -236,8 +382,109 @@ impl SettingsNav {
     }
 }
 
+impl SettingsNav {
+    /// The search's results in place of the list: the count as a (first) group heading, then one two-line link per
+    /// result (label 12.5 over the breadcrumb 10.5 `--fg-3`), a roving list like the items.
+    fn render_results(
+        id: ElementId,
+        label: SharedString,
+        heading: SharedString,
+        results: Vec<NavResult>,
+        on_result: Option<SelectHandler>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::Stateful<gpui::Div> {
+        let count = results.len();
+        let handles = focus_handles((id.clone(), "result-focus"), count, window, cx);
+        let last_focused = handles.iter().position(|h| h.contains_focused(window, cx));
+        let stop = Roving::stop(last_focused, None, count);
+        let key_handles = handles.clone();
+        let leading = side::RESULT_LEADING;
+        div()
+            .id(id.clone())
+            .debug_selector(|| "settings-nav".to_owned())
+            .landmark(Role::Navigation, label)
+            .flex()
+            .flex_col()
+            .gap(px(side::LIST_GAP))
+            .on_key_down(move |event, window, cx| {
+                let Some(from) = key_handles.iter().position(|h| h.is_focused(window)) else {
+                    return;
+                };
+                if let Some(next) = Roving::List.next(&event.keystroke, from, key_handles.len()) {
+                    cx.stop_propagation();
+                    key_handles[next].focus(window, cx);
+                }
+            })
+            .child(
+                group_heading("results", &heading, true)
+                    .debug_selector(|| "nav-results-heading".to_owned()),
+            )
+            .children(results.into_iter().enumerate().map(|(i, result)| {
+                let (outer, label_sel, crumb_sel) = (
+                    format!("nav-result-{}", result.id),
+                    format!("nav-result-label-{}", result.id),
+                    format!("nav-result-crumb-{}", result.id),
+                );
+                let mut row = div()
+                    .id((id.clone(), format!("result-{}", result.id)))
+                    .debug_selector(move || outer.clone())
+                    .a11y(Role::Link, result.label.clone())
+                    .aria_description(result.crumb.clone())
+                    .track_focus(&handles[i].clone().tab_stop(i == stop))
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .px(px(side::RESULT_PAD_X))
+                    .py(px(side::RESULT_PAD_Y))
+                    .rounded(radius::MD)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(color::BG_2))
+                    .focus_visible(|s| s.shadow(focus_ring()))
+                    .child(
+                        div().debug_selector(move || label_sel.clone()).child(
+                            line(
+                                result.label.clone(),
+                                text::SM,
+                                line_height(text::SM, leading),
+                                color::FG,
+                            )
+                            .ellipsis(),
+                        ),
+                    )
+                    .child(
+                        div().debug_selector(move || crumb_sel.clone()).child(
+                            line(
+                                result.crumb.clone(),
+                                text::META,
+                                line_height(text::META, leading),
+                                color::FG_3,
+                            )
+                            .ellipsis(),
+                        ),
+                    );
+                if let Some(handler) = on_result.clone() {
+                    let id = result.id.clone();
+                    row = row.on_click(move |_, window, cx| handler(&id, window, cx));
+                }
+                row
+            }))
+    }
+}
+
 impl RenderOnce for SettingsNav {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some((heading, results)) = self.results {
+            return Self::render_results(
+                self.id,
+                self.label,
+                heading,
+                results,
+                self.on_result,
+                window,
+                cx,
+            );
+        }
         let count = self.items.len();
         let handles = focus_handles((self.id.clone(), "focus"), count, window, cx);
         let active = self.items.iter().position(|i| i.id == self.active);
@@ -262,10 +509,11 @@ impl RenderOnce for SettingsNav {
         }
         let mut list = div()
             .id(self.id.clone())
+            .debug_selector(|| "settings-nav".to_owned())
             .landmark(Role::Navigation, self.label.clone())
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(px(side::LIST_GAP))
             .on_key_down(move |event, window, cx| {
                 let Some(from) = key_handles.iter().position(|h| h.is_focused(window)) else {
                     return;
@@ -275,31 +523,27 @@ impl RenderOnce for SettingsNav {
                     key_handles[next].focus(window, cx);
                 }
             });
+        let mut first_heading = true;
         for (i, item) in self.items.iter().enumerate() {
             if let Some(heading) = &headings[i] {
-                // A long heading (a server's name) wraps in the column, as the web's does.
-                let advance =
-                    f32::from(text::MICRO) * (crate::text::MONO_ADVANCE + LABEL_TRACKING_WIDE);
-                let columns = ((heading_width() / advance).floor() as usize).max(1);
-                let group = crate::text::next_group();
+                list = list.child(group_heading(heading, heading, first_heading));
+                first_heading = false;
+            }
+            if item.danger && i > 0 {
+                // The rule before the danger item: drawn, not a stop (no id, no role, no focus).
+                let rule = format!("nav-rule-{}", item.id);
                 list = list.child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .px(px(10.0))
-                        .pt(px(14.0))
-                        .pb(px(6.0))
-                        .children(wrap_mono(&heading.to_uppercase(), columns).into_iter().map(
-                            |l| {
-                                line(l, text::MICRO, line_height(text::MICRO, 1.5), color::FG_3)
-                                    .weight(font::WEIGHT_LABEL)
-                                    .tracking(LABEL_TRACKING_WIDE)
-                                    .group(group)
-                            },
-                        )),
+                        .debug_selector(move || rule.clone())
+                        .flex_none()
+                        .h(px(1.0))
+                        .my(px(side::RULE_MARGIN_Y))
+                        .mx(px(side::RULE_MARGIN_X))
+                        .bg(color::HAIRLINE),
                 );
             }
             let current = item.id == self.active;
+            let ink = label_color(current, item.danger);
             let selector = format!("nav-item-{}", item.id);
             let mut row = div()
                 .id((self.id.clone(), format!("item-{}", item.id)))
@@ -311,34 +555,35 @@ impl RenderOnce for SettingsNav {
                 .track_focus(&handles[i].clone().tab_stop(i == stop))
                 .relative()
                 .flex()
+                .flex_none()
                 .items_center()
-                .gap(px(10.0))
+                .gap(px(side::ICON_GAP))
                 .w_full()
-                .h(px(34.0))
-                .px(px(10.0))
+                .h(px(side::ITEM_H))
+                .px(px(side::ITEM_PAD_X))
                 .rounded(radius::MD)
                 .cursor_pointer()
                 .focus_visible(|s| s.shadow(focus_ring()));
             row = if current {
                 row.bg(color::SURFACE_HI)
             } else {
-                row.hover(|s| s.bg(color::HOVER))
+                row.hover(|s| s.bg(color::BG_2))
             };
             if current {
                 // When it becomes current, scrolls the side column the least that shows this item whole
                 // (`scrollIntoView({ block: 'nearest' })` on the route change); afterwards the column is the person's.
                 row = row.child(into_view(scrolled_to.clone(), item.id.clone()));
-                // The channel row's bar: 2px at the left edge, 8px in from the top and bottom.
+                // The bar: 2px at the left edge, 7px in from the top and bottom.
                 let bar = format!("nav-bar-{}", item.id);
                 row = row.child(
                     div()
                         .debug_selector(move || bar.clone())
                         .absolute()
                         .left_0()
-                        .top(px(8.0))
-                        .bottom(px(8.0))
-                        .w(px(2.0))
-                        .rounded(px(2.0))
+                        .top(px(side::BAR_INSET))
+                        .bottom(px(side::BAR_INSET))
+                        .w(px(side::BAR_W))
+                        .rounded(px(side::BAR_W))
                         .bg(color::ACCENT),
                 );
             }
@@ -348,32 +593,40 @@ impl RenderOnce for SettingsNav {
                 row = row.child(into_view(focused_to.clone(), item.id.clone()));
             }
             if glyphs {
+                let icon_sel = format!("nav-icon-{}", item.id);
                 row = row.child(
                     div()
+                        .debug_selector(move || icon_sel.clone())
                         .flex()
                         .flex_none()
                         .items_center()
                         .justify_center()
-                        .size(px(15.0))
-                        .children(item.icon.map(|icon| {
-                            Icon::new(icon).size(px(15.0)).color(if current {
-                                color::FG
-                            } else {
-                                color::FG_2
-                            })
-                        })),
+                        .size(px(side::ICON))
+                        .children(
+                            item.icon
+                                .map(|icon| Icon::new(icon).size(px(side::ICON)).color(ink)),
+                        ),
                 );
             }
+            let label_sel = format!("nav-label-{}", item.id);
             row = row.child(
-                div().min_w_0().child(
-                    line(
-                        item.label.clone(),
-                        text::SM,
-                        line_height(text::SM, 1.5),
-                        if current { color::FG } else { color::FG_2 },
-                    )
-                    .ellipsis(),
-                ),
+                div()
+                    .debug_selector(move || label_sel.clone())
+                    .min_w_0()
+                    .child(
+                        line(
+                            item.label.clone(),
+                            text::SM,
+                            line_height(text::SM, 1.5),
+                            ink,
+                        )
+                        .weight(if current {
+                            font::WEIGHT_LABEL
+                        } else {
+                            font::WEIGHT_BODY
+                        })
+                        .ellipsis(),
+                    ),
             );
             if let Some(handler) = self.on_select.clone() {
                 let id = item.id.clone();
@@ -382,6 +635,413 @@ impl RenderOnce for SettingsNav {
             list = list.child(row);
         }
         list
+    }
+}
+
+/// Whose settings are shown: the person's own, or the open server's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Audience {
+    You,
+    Server,
+}
+
+type AudienceHandler = Rc<dyn Fn(Audience, &mut Window, &mut App) + 'static>;
+
+/// The audience switch at the top of the side column (METRICS.md "Audience switch"): "You | {Server}" as a tablist named
+/// by [`AudienceSwitch::label`] ("Whose settings"). One tab stop, on the chosen tab; Left and Right (and Home and End)
+/// move between the tabs without choosing, Enter and Space choose. With no server open (ruling R7) only "You" is drawn,
+/// and the tablist has one tab.
+#[derive(IntoElement)]
+pub struct AudienceSwitch {
+    id: ElementId,
+    you: SharedString,
+    server: Option<SharedString>,
+    chosen: Audience,
+    label: SharedString,
+    on_change: Option<AudienceHandler>,
+}
+
+impl AudienceSwitch {
+    pub fn new(
+        id: impl Into<ElementId>,
+        you_label: impl Into<SharedString>,
+        server_label: Option<SharedString>,
+        chosen: Audience,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            you: you_label.into(),
+            server: server_label,
+            chosen,
+            label: SharedString::default(),
+            on_change: None,
+        }
+    }
+
+    /// The tablist's accessible name (`settingsRedesign.audience.label`, "Whose settings").
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    /// A tab was chosen (a click, Enter or Space).
+    pub fn on_change(
+        mut self,
+        handler: impl Fn(Audience, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for AudienceSwitch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut tabs = vec![(Audience::You, self.you.clone(), "audience-you")];
+        if let Some(server) = self.server.clone() {
+            tabs.push((Audience::Server, server, "audience-server"));
+        }
+        // With no server the chosen tab can only be "You".
+        let chosen = if self.server.is_none() {
+            Audience::You
+        } else {
+            self.chosen
+        };
+        let count = tabs.len();
+        let handles = focus_handles((self.id.clone(), "tab-focus"), count, window, cx);
+        let key_handles = handles.clone();
+        div()
+            .id(self.id.clone())
+            .debug_selector(|| "audience-switch".to_owned())
+            .a11y(Role::TabList, self.label.clone())
+            .flex()
+            .items_center()
+            .gap(px(side::SWITCH_GAP))
+            .w_full()
+            .h(px(side::SWITCH_H))
+            .p(px(side::SWITCH_PAD))
+            .rounded(px(side::SWITCH_RADIUS))
+            .border_1()
+            .border_color(color::HAIRLINE_2)
+            .bg(color::BG_2)
+            .on_key_down(move |event, window, cx| {
+                let Some(from) = key_handles.iter().position(|h| h.is_focused(window)) else {
+                    return;
+                };
+                let n = key_handles.len();
+                let to = match event.keystroke.key.as_str() {
+                    _ if event.keystroke.modifiers.modified() => None,
+                    "right" => Some((from + 1) % n),
+                    "left" => Some((from + n - 1) % n),
+                    "home" => Some(0),
+                    "end" => Some(n - 1),
+                    _ => None,
+                };
+                if let Some(to) = to {
+                    cx.stop_propagation();
+                    key_handles[to].focus(window, cx);
+                }
+            })
+            .children(
+                tabs.into_iter()
+                    .enumerate()
+                    .map(|(i, (audience, label, selector))| {
+                        let on = audience == chosen;
+                        let pick = self.on_change.clone();
+                        div()
+                            .id((self.id.clone(), selector))
+                            .debug_selector(move || selector.to_owned())
+                            .a11y(Role::Tab, label.clone())
+                            .aria_selected(on)
+                            .track_focus(&handles[i].clone().tab_stop(on))
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .justify_center()
+                            .h(px(side::SWITCH_BUTTON_H))
+                            .rounded(px(side::SWITCH_BUTTON_RADIUS))
+                            .cursor_pointer()
+                            // Both tabs keep a 1px edge (clear when not chosen), so the two stay equal.
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .when(on, |d| {
+                                d.bg(color::SURFACE_HI).border_color(color::HAIRLINE_2)
+                            })
+                            .focus_visible(|s| s.shadow(focus_ring()))
+                            .on_click(move |_, window, cx| {
+                                if let Some(f) = &pick {
+                                    f(audience, window, cx);
+                                }
+                            })
+                            .child(
+                                line(
+                                    label,
+                                    text::BTN,
+                                    line_height(text::BTN, 1.5),
+                                    if on { color::FG } else { color::FG_2 },
+                                )
+                                .weight(if on {
+                                    font::WEIGHT_LABEL
+                                } else {
+                                    font::WEIGHT_BODY
+                                })
+                                .ellipsis(),
+                            )
+                    }),
+            )
+    }
+}
+
+type InputHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
+type KeyHandler = Rc<dyn Fn(&Keystroke, &mut Window, &mut App) -> bool + 'static>;
+
+/// The search field's own state: the editor, the value the host last gave, and the host's latest handler.
+struct SearchMemory {
+    input: Entity<InputState>,
+    host_value: SharedString,
+    on_input: Rc<RefCell<Option<InputHandler>>>,
+    _changes: Subscription,
+}
+
+/// The search field in the side column (METRICS.md "Search field"; README §8): "Search settings", between the audience
+/// switch and the list. The field keeps its editor; the host gives the value it holds (a change of it, such as clearing
+/// on Escape, is written into the field), hears each edit through [`NavSearch::on_input`] and each key through
+/// [`NavSearch::on_key`] (Escape, Enter and the arrows: return `true` for a key it used, which then goes no further).
+#[derive(IntoElement)]
+pub struct NavSearch {
+    id: ElementId,
+    value: SharedString,
+    placeholder: SharedString,
+    on_input: Option<InputHandler>,
+    on_key: Option<KeyHandler>,
+}
+
+impl NavSearch {
+    pub fn new(
+        id: impl Into<ElementId>,
+        value: impl Into<SharedString>,
+        placeholder: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            value: value.into(),
+            placeholder: placeholder.into(),
+            on_input: None,
+            on_key: None,
+        }
+    }
+
+    /// The field's text changed: the new text.
+    pub fn on_input(mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_input = Some(Rc::new(handler));
+        self
+    }
+
+    /// A key went down in the field; `true` when the host used it.
+    pub fn on_key(
+        mut self,
+        handler: impl Fn(&Keystroke, &mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.on_key = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for NavSearch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let placeholder = self.placeholder.clone();
+        let memory = window.use_keyed_state((self.id.clone(), "search"), cx, |window, cx| {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            let on_input: Rc<RefCell<Option<InputHandler>>> = Rc::default();
+            let hear = on_input.clone();
+            let changes = window.subscribe(&input, cx, move |input, event, window, cx| {
+                if let InputEvent::Change = event {
+                    let value = input.read(cx).value();
+                    let handler = hear.borrow().clone();
+                    if let Some(h) = handler {
+                        h(&value, window, cx);
+                    }
+                }
+            });
+            SearchMemory {
+                input,
+                host_value: SharedString::default(),
+                on_input,
+                _changes: changes,
+            }
+        });
+        let input = memory.update(cx, |m, _| {
+            *m.on_input.borrow_mut() = self.on_input.clone();
+            m.input.clone()
+        });
+        // The host changed its value (cleared it, say): the field shows it. An edit the host took is already there.
+        if memory.read(cx).host_value != self.value {
+            memory.update(cx, |m, _| m.host_value = self.value.clone());
+            if input.read(cx).value() != self.value {
+                let value = self.value.clone();
+                input.update(cx, |s, cx| s.set_value(value, window, cx));
+            }
+        }
+        let focused = input.focus_handle(cx).contains_focused(window, cx);
+        let on_key = self.on_key.clone();
+        div()
+            .id(self.id.clone())
+            .debug_selector(|| "nav-search".to_owned())
+            .relative()
+            .flex()
+            .items_center()
+            .w_full()
+            .h(px(side::SEARCH_H))
+            .pl(px(side::SEARCH_TEXT_LEFT - 1.0))
+            .pr(px(side::SEARCH_PAD_RIGHT - 1.0))
+            .rounded(radius::MD)
+            .border_1()
+            .border_color(color::EDGE)
+            .bg(color::SURFACE_2)
+            .when(focused, |d| d.shadow(focus_ring()))
+            .capture_key_down(move |event, window, cx| {
+                if let Some(h) = &on_key
+                    && h(&event.keystroke, window, cx)
+                {
+                    cx.stop_propagation();
+                }
+            })
+            .child(
+                div()
+                    .debug_selector(|| "nav-search-icon".to_owned())
+                    .absolute()
+                    .left(px(side::SEARCH_ICON_LEFT - 1.0))
+                    .top(px((side::SEARCH_H - 2.0 - side::SEARCH_ICON) / 2.0))
+                    .size(px(side::SEARCH_ICON))
+                    .child(
+                        Icon::new(IconName::Search)
+                            .size(px(side::SEARCH_ICON))
+                            .color(color::FG_3),
+                    ),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "nav-search-input".to_owned())
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        Input::new(&input)
+                            .aria_label(self.placeholder.clone())
+                            .appearance(false)
+                            .text_size(text::UI)
+                            .px_0()
+                            .py_0(),
+                    ),
+            )
+    }
+}
+
+/// The identity block at the top of the side column (METRICS.md "Identity"): min height 36, padding 0 / 6, a 32px
+/// picture, a 10 gap, then the name over a second line. A person's picture is a circle, name 13 / 600 over the handle 11
+/// `--fg-2`; a server's picture has radius 9 on `--accent`, its name DM Serif Display Italic 17 over its role line.
+#[derive(IntoElement)]
+pub struct IdentityBlock {
+    server: bool,
+    picture: AnyElement,
+    name: SharedString,
+    second: SharedString,
+}
+
+impl IdentityBlock {
+    /// The person: their avatar (32px), name and handle.
+    pub fn person(
+        avatar: impl IntoElement,
+        name: impl Into<SharedString>,
+        handle: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            server: false,
+            picture: avatar.into_any_element(),
+            name: name.into(),
+            second: handle.into(),
+        }
+    }
+
+    /// The server: its icon, name and role line ("Server settings · Owner").
+    pub fn server(
+        icon: impl IntoElement,
+        name: impl Into<SharedString>,
+        role_line: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            server: true,
+            picture: icon.into_any_element(),
+            name: name.into(),
+            second: role_line.into(),
+        }
+    }
+}
+
+impl RenderOnce for IdentityBlock {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let kind = if self.server { "server" } else { "person" };
+        let (outer, picture, name_sel) = (
+            format!("settings-identity-{kind}"),
+            format!("settings-identity-picture-{kind}"),
+            format!("settings-identity-name-{kind}"),
+        );
+        let pic = div()
+            .debug_selector(move || picture.clone())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(side::IDENTITY_PICTURE))
+            .overflow_hidden()
+            .map(|d| {
+                if self.server {
+                    d.rounded(px(side::IDENTITY_SERVER_RADIUS))
+                        .bg(color::ACCENT)
+                } else {
+                    d.rounded(radius::AVATAR)
+                }
+            })
+            .child(self.picture);
+        let name = if self.server {
+            line(self.name, text::LG, line_height(text::LG, 1.2), color::FG)
+                .face(Face::SerifItalic)
+                .ellipsis()
+        } else {
+            line(
+                self.name,
+                text::INPUT,
+                line_height(text::INPUT, 1.3),
+                color::FG,
+            )
+            .weight(font::WEIGHT_LABEL)
+            .ellipsis()
+        };
+        div()
+            .debug_selector(move || outer.clone())
+            .flex()
+            .items_center()
+            .gap(px(side::IDENTITY_GAP))
+            .w_full()
+            .min_h(px(side::IDENTITY_MIN_H))
+            .px(px(side::IDENTITY_PAD_X))
+            .child(pic)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().debug_selector(move || name_sel.clone()).child(name))
+                    .child(
+                        line(
+                            self.second,
+                            text::XS,
+                            line_height(text::XS, 1.4),
+                            color::FG_2,
+                        )
+                        .ellipsis(),
+                    ),
+            )
     }
 }
 
