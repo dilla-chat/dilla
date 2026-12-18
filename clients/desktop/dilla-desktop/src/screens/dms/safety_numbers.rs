@@ -12,6 +12,8 @@ use gpui::{
     div, px,
 };
 
+use dilla_desktop_ui::a11y::{Accessible, Role};
+use gpui::StatefulInteractiveElement as _;
 use dilla_desktop_ui::components::avatar::Avatar;
 use dilla_desktop_ui::components::dms::trust_note;
 use dilla_desktop_ui::components::settings::frame::{Section, section_head};
@@ -165,21 +167,28 @@ pub fn section(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
     let people = SettingsGroup::new("safety-people", t("settingsRedesign.safety.group.people"))
         .right(count(n))
         .card(if rows.is_empty() { vec![empty()] } else { rows });
+    let title = settings_map::label(SectionId::User(UserSection::SafetyNumbers), false);
     div()
         .id("safety-numbers")
         .flex()
         .flex_col()
         .child(
+            // W-11: after an approval focus lands here, on a heading named by the section's title.
             Section::new(
-                div()
-                    .flex()
-                    .flex_col()
-                    .track_focus(&heading)
-                    .child(section_head(
-                        t("settingsRedesign.nav.group.privacy"),
-                        settings_map::label(SectionId::User(UserSection::SafetyNumbers), false),
-                        t("settingsRedesign.safety.intro"),
-                    )),
+                div().child(
+                    div()
+                        .id("safety-heading")
+                        .flex()
+                        .flex_col()
+                        .a11y(Role::Heading, title)
+                        .aria_level(1)
+                        .track_focus(&heading)
+                        .child(section_head(
+                            t("settingsRedesign.nav.group.privacy"),
+                            title,
+                            t("settingsRedesign.safety.intro"),
+                        )),
+                ),
             )
             .block(people)
             .into_div(),

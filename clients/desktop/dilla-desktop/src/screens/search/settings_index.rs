@@ -294,20 +294,25 @@ static REGISTRY: &[Entry] = &[
     user(
         UserSection::Privacy,
         "workspace.privacy",
-        &[
-            "contact",
-            "verification",
-            "safety number",
-            "changed key",
-            "compare",
-        ],
+        // What leaves this device and who is blocked (settings redesign Task 12); the contacts are Safety numbers'.
+        &["gif", "link preview", "blocked", "unblock"],
         &[],
     ),
     // The settings redesign's own sections (their rows' anchors come with their content).
     user(
         UserSection::SafetyNumbers,
         "settingsRedesign.nav.safetyNumbers",
-        &["verify", "verification", "compare", "contacts", "people"],
+        &[
+            "safety number",
+            "changed key",
+            "compare",
+            "verification",
+            "contact",
+            "verify contact trust key",
+            "verify",
+            "contacts",
+            "people",
+        ],
         &[],
     ),
     user(
@@ -709,6 +714,40 @@ mod tests {
         };
         assert!(search(true, "giphy", &member).is_empty());
         assert!(search(true, "greeting", &member).is_empty());
+    }
+
+    /// Settings redesign Task 12: the contacts moved to Safety numbers, so their words did; Privacy keeps what leaves
+    /// this device and who is blocked.
+    #[test]
+    fn safety_number_finds_safety_numbers_first() {
+        for q in [
+            "safety number",
+            "changed key",
+            "compare",
+            "verify contact trust key",
+        ] {
+            let found = search(false, q, &Access::default());
+            assert_eq!(
+                found[0].section,
+                Section::User(UserSection::SafetyNumbers),
+                "{q:?}"
+            );
+            assert!(
+                !found
+                    .iter()
+                    .any(|f| f.section == Section::User(UserSection::Privacy)),
+                "{q:?} is not Privacy's any more"
+            );
+        }
+        for q in ["gif", "link preview", "blocked", "unblock"] {
+            let found = search(false, q, &Access::default());
+            assert!(
+                found
+                    .iter()
+                    .any(|f| f.section == Section::User(UserSection::Privacy)),
+                "{q:?} finds Privacy"
+            );
+        }
     }
 
     #[test]
