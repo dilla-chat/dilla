@@ -305,9 +305,12 @@ impl RenderOnce for ToastHost {
         let kind = kind_in(window_id, cx).unwrap_or_default();
         let action = current_of(window_id, cx).and_then(|c| c.action.clone().zip(c.focus.clone()));
         if let Some((_, focus)) = &action {
-            // The timer reads the focus as last drawn: the button holds the toast while it has the keyboard.
+            // The timer reads the focus as last drawn: the button holds the toast while it has the keyboard. Only the
+            // window that has the keyboard says so, so an every-window toast drawn in another window never clears it.
             let focused = focus.is_focused(window);
-            hold(n, None, Some(focused), cx);
+            if focused || window.is_window_active() {
+                hold(n, None, Some(focused), cx);
+            }
         }
         match current_in(window_id, cx) {
             None => region,
@@ -436,6 +439,8 @@ mod tests {
         );
     }
 
+    use gpui::InputEvent as _;
+
     struct Host;
     impl gpui::Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
@@ -457,7 +462,7 @@ mod tests {
         }
     }
 
-    /// Seasonal sounds Task 4: a toast with an action draws its button inside the status and stays 8 s, not 2.4.
+    /// A toast with an action draws its button inside the status and stays 8 s, not 2.4.
     #[gpui::test]
     fn an_action_toast_has_its_button_and_lasts_eight_seconds(cx: &mut gpui::TestAppContext) {
         assert_eq!(ACTION_TOAST_MS, 8_000);
@@ -527,7 +532,8 @@ mod tests {
         assert_eq!(icon_of(ToastKind::Info), (IconName::Sparkles, color::FG_2));
     }
 
-    /// Pressing the button runs the action once and ends the toast; a second press finds nothing to run.
+    /// Pressing the button runs the action once and ends the toast. A second click on the same button before any
+    /// redraw (a double click) reaches the button's handler again and runs nothing.
     #[gpui::test]
     fn the_action_runs_once_on_press(cx: &mut gpui::TestAppContext) {
         let (w, vcx) = host(cx);
@@ -536,19 +542,150 @@ mod tests {
             show_toast_with_action_in(Some(w), "On", ToastKind::Info, action(count.clone()), cx)
         });
         vcx.run_until_parked();
+        let n = vcx.update(|_, cx| shown_count(cx));
         let at = vcx
             .debug_bounds("toast-action")
             .expect("the button")
             .center();
         vcx.simulate_click(at, gpui::Modifiers::none());
+        vcx.simulate_click(at, gpui::Modifiers::none());
+        vcx.update(|window, cx| press(n, window, cx));
         vcx.run_until_parked();
-        assert_eq!(count.get(), 1);
+        assert_eq!(count.get(), 1, "exactly once");
         assert!(
             vcx.update(|_, cx| current_in(w, cx)).is_none(),
             "the toast ends"
         );
-        vcx.simulate_click(at, gpui::Modifiers::none());
+    }
+
+    /// Enter on the focused button runs the action once, as a click does; so does Space on a new toast.
+    #[gpui::test]
+    fn enter_or_space_on_the_focused_button_runs_it_once(cx: &mut gpui::TestAppContext) {
+        let (w, vcx) = host(cx);
+        for key in ["enter", "space"] {
+            let count = std::rc::Rc::new(std::cell::Cell::new(0));
+            vcx.update(|_, cx| {
+                show_toast_with_action_in(Some(w), "On", ToastKind::Info, action(count.clone()), cx)
+            });
+            vcx.run_until_parked();
+            let handle = vcx
+                .update(|_, cx| action_focus_in(w, cx))
+                .expect("the button's focus handle");
+            vcx.update(|window, cx| window.focus(&handle, cx));
+            vcx.run_until_parked();
+            // A key's press and release, as the platform sends them: GPUI clicks a focused element on the release.
+            let keystroke = gpui::Keystroke::parse(key).expect("a key");
+            vcx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::KeyDownEvent {
+                        keystroke: keystroke.clone(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.dispatch_event(gpui::KeyUpEvent { keystroke }.to_platform_input(), cx);
+            });
+            vcx.run_until_parked();
+            assert_eq!(count.get(), 1, "{key}");
+            assert!(vcx.update(|_, cx| current_in(w, cx)).is_none(), "{key}");
+        }
+    }
+
+    /// While the pointer is over the toast, its timer starts again: still shown after 8.1 s.
+    #[gpui::test]
+    fn a_hovered_action_toast_stays(cx: &mut gpui::TestAppContext) {
+        let (w, vcx) = host(cx);
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        vcx.update(|_, cx| {
+            show_toast_with_action_in(Some(w), "On", ToastKind::Info, action(count), cx)
+        });
         vcx.run_until_parked();
-        assert_eq!(count.get(), 1, "once");
+        let n = vcx.update(|_, cx| shown_count(cx));
+        vcx.update(|_, cx| hold(n, Some(true), None, cx));
+        vcx.executor()
+            .advance_clock(Duration::from_millis(ACTION_TOAST_MS + 100));
+        vcx.run_until_parked();
+        assert_eq!(vcx.update(|_, cx| current_in(w, cx)).as_deref(), Some("On"));
+        vcx.update(|_, cx| hold(n, Some(false), None, cx));
+        vcx.executor()
+            .advance_clock(Duration::from_millis(ACTION_TOAST_MS + 100));
+        vcx.run_until_parked();
+        assert!(
+            vcx.update(|_, cx| current_in(w, cx)).is_none(),
+            "ends once let go"
+        );
+    }
+
+    /// A frozen clock holds an action toast as it holds any toast.
+    #[gpui::test]
+    fn freeze_holds_an_action_toast(cx: &mut gpui::TestAppContext) {
+        let (w, vcx) = host(cx);
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        vcx.update(|_, cx| {
+            freeze(cx);
+            show_toast_with_action_in(Some(w), "On", ToastKind::Info, action(count), cx);
+        });
+        vcx.executor()
+            .advance_clock(Duration::from_millis(ACTION_TOAST_MS * 3));
+        vcx.run_until_parked();
+        assert_eq!(vcx.update(|_, cx| current_in(w, cx)).as_deref(), Some("On"));
+        assert_eq!(
+            vcx.update(|_, cx| action_in(w, cx)).as_deref(),
+            Some("Turn off")
+        );
+    }
+
+    /// A new toast takes no focus: its button is not focused. In the tree it is a button inside the status.
+    #[gpui::test]
+    fn the_button_is_unfocused_and_a_button_inside_the_status(cx: &mut gpui::TestAppContext) {
+        use gpui::accesskit::Role as Ak;
+        let (w, vcx) = host(cx);
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        vcx.update(|_, cx| {
+            show_toast_with_action_in(Some(w), "On", ToastKind::Info, action(count), cx)
+        });
+        vcx.run_until_parked();
+        let handle = vcx
+            .update(|_, cx| action_focus_in(w, cx))
+            .expect("a handle");
+        assert!(
+            !vcx.update(|window, _| handle.is_focused(window)),
+            "not focused"
+        );
+        let (status_has_button, buttons) = vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let u = window.a11y_tree_update().expect("a tree");
+            let by_id: std::collections::HashMap<_, _> = u.nodes.iter().cloned().collect();
+            let status = u
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == Ak::Status)
+                .map(|(id, _)| *id)
+                .expect("the status");
+            // Depth-first under the status.
+            let mut stack = vec![status];
+            let mut found = false;
+            while let Some(id) = stack.pop() {
+                let node = &by_id[&id];
+                if id != status && node.role() == Ak::Button && node.label() == Some("Turn off") {
+                    found = true;
+                }
+                stack.extend(node.children().iter().copied());
+            }
+            let buttons = u
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Ak::Button)
+                .count();
+            (found, buttons)
+        });
+        assert!(status_has_button, "a Turn off button inside the status");
+        assert_eq!(buttons, 1);
     }
 }
