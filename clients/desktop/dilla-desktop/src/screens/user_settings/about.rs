@@ -16,15 +16,12 @@ use gpui::{
     Styled, Subscription, Task, Window, div,
 };
 
-use dilla_desktop_ui::a11y::paragraph;
 use dilla_desktop_ui::components::button::Button;
 use dilla_desktop_ui::components::button::ButtonSize;
 use dilla_desktop_ui::components::settings::frame::{Section, section_head};
 use dilla_desktop_ui::components::settings::group::SettingsGroup;
 use dilla_desktop_ui::components::settings::row::SettingsRow;
 use dilla_desktop_ui::components::toggle::{Fit, Toggle};
-use dilla_desktop_ui::text::{line, line_height};
-use dilla_desktop_ui::tokens::{color, text};
 
 use crate::native::autostart;
 use crate::router::UserSection;
@@ -135,7 +132,7 @@ pub fn updates_sentence(installed: &Installed, phase: &Phase, checked_ms: Option
     }
 }
 
-/// The Version row: the line and its Copy button.
+/// The Version row (you-10-about.png): the line is the hint under "Version", Copy the row's control.
 fn version_row(window: &mut Window, cx: &mut App) -> AnyElement {
     let flag = copied_flag("about-copied", window, cx);
     let copied = flag.read(cx).on();
@@ -148,24 +145,16 @@ fn version_row(window: &mut Window, cx: &mut App) -> AnyElement {
     let copy = line_text.clone();
     crate::screens::settings_reveal::anchored(
         "about-version",
-        SettingsRow::new("about-version", t("settingsRedesign.about.version")).child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(paragraph(
-                    line_text.clone(),
-                    line(line_text, text::UI, line_height(text::UI, 1.5), color::FG_2),
-                ))
-                .child(
-                    Button::new("about-copy", label)
-                        .size(ButtonSize::SettingsRow)
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                            flag.update(cx, |c, cx| c.flash(cx));
-                        }),
-                ),
-        ),
+        SettingsRow::new("about-version", t("settingsRedesign.about.version"))
+            .hint(SharedString::from(line_text))
+            .child(
+                Button::new("about-copy", label)
+                    .size(ButtonSize::SettingsRow)
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                        flag.update(cx, |c, cx| c.flash(cx));
+                    }),
+            ),
     )
 }
 

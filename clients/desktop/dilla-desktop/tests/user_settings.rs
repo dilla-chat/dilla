@@ -1018,7 +1018,6 @@ fn search_settings(app: &mut Driver, query: &str) {
 
 /// About & updates (`docs/design/settings-redesign/shots/you-10-about.png`): the version, updates and startup rows.
 #[test]
-#[ignore = "settings redesign: Linux golden refused in Task 22 (Version row layout differs from shots/you-10-about.png)"]
 fn native_user_settings_about() {
     redesign_native("about", "user-settings-about", |_| {});
 }
@@ -1033,7 +1032,6 @@ fn native_user_settings_profile_narrow() {
 /// Search results (`shots/states.png`, search): "ring" typed into Search settings, the nav listing the results under
 /// their count.
 #[test]
-#[ignore = "settings redesign: Linux golden refused in Task 22 (typed query is drawn in a near-black colour)"]
 fn native_user_settings_search_results() {
     redesign_native("search-results", "user-settings-search-results", |app| {
         search_settings(app, "ring");
@@ -1042,7 +1040,6 @@ fn native_user_settings_search_results() {
 
 /// No results (`shots/states.png`, search): a query nothing matches, the nav saying so.
 #[test]
-#[ignore = "settings redesign: Linux golden refused in Task 22 (typed query is drawn in a near-black colour)"]
 fn native_user_settings_search_empty() {
     redesign_native("search-empty", "user-settings-search-empty", |app| {
         search_settings(app, "zzqx");

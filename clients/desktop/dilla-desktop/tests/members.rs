@@ -1087,8 +1087,8 @@ parity! {
     parity_members_moderation_dialog_b => "members/moderation-dialog-b";
     parity_server_settings_members => "server-settings/members";
     parity_server_settings_members_b => "server-settings/members-b";
-    parity_server_settings_roles => "server-settings/roles", "settings redesign: Linux golden refused in Task 22 (Colour row layout differs from shots/server-05b-roles-all-open.png)";
-    parity_server_settings_roles_b => "server-settings/roles-b", "settings redesign: Linux golden refused in Task 22 (Colour row layout differs from shots/server-05b-roles-all-open.png)";
+    parity_server_settings_roles => "server-settings/roles";
+    parity_server_settings_roles_b => "server-settings/roles-b";
     parity_server_settings_bans => "server-settings/bans";
     parity_server_settings_bans_b => "server-settings/bans-b";
     parity_server_settings_moderation_log => "server-settings/moderation-log";
@@ -1121,6 +1121,19 @@ fn self_roles_draw_switch_rows() {
     );
 }
 
+/// The self-roles worlds approve roles for self-service (the GPUI-only `self_service`), so their Role panel draws the
+/// per-role reaction rows of `docs/design/settings-redesign/shots/server-06-selfroles.png`; a world approving none drew
+/// the panel with no reaction row at all.
+#[test]
+fn the_self_roles_fixtures_approve_roles_for_the_panel() {
+    for name in ["server-settings/self-roles", "server-settings/self-roles-b"] {
+        let f = load(name);
+        let c = f.state.communities[0].id;
+        let approved = f.state.roles.self_roles.get(&c).map_or(0, Vec::len);
+        assert!(approved >= 1, "{name}: {approved} approved");
+    }
+}
+
 /// GPUI-only references (`native/`): the web's frame of these two worlds shows the browser's own fieldset, check boxes
 /// and `<select>`, which the desktop app does not draw (Decision D19); the frame is the app's, compared with
 /// `native/server-settings-self-roles(-b)-2x.png`.
@@ -1130,13 +1143,11 @@ fn shoot_self_roles(fixture: &str, golden: &str) {
 }
 
 #[test]
-#[ignore = "settings redesign: Linux golden refused in Task 22 (stray Leave empty to skip this role hint, no per-role reaction rows)"]
 fn parity_server_settings_self_roles() {
     shoot_self_roles("server-settings/self-roles", "server-settings-self-roles");
 }
 
 #[test]
-#[ignore = "settings redesign: Linux golden refused in Task 22 (stray Leave empty to skip this role hint, no per-role reaction rows)"]
 fn parity_server_settings_self_roles_b() {
     shoot_self_roles(
         "server-settings/self-roles-b",

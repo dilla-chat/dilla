@@ -42,7 +42,8 @@
             ],
             "members": [
               "mira"
-            ]
+            ],
+            "self_service": true
           }
         ],
         "channels": [
@@ -58,7 +59,15 @@
             "system": true,
             "position": 1073741824
           }
-        ]
+        ],
+        "bot": {
+          "capabilities": [
+            "roles"
+          ],
+          "botChannels": [
+            "general"
+          ]
+        }
       }
     ],
     "messages": [

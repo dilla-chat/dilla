@@ -741,29 +741,67 @@ impl RenderOnce for RoleEditor {
     }
 }
 
-/// The colour swatches as one radio group (ColorSwatches): 24px squares 6px apart, the chosen one ringed, each named
-/// and with its name as a tooltip. `on_color` hears a swatch other than the chosen one.
+/// The settings redesign's swatch (METRICS.md "Colour swatch"): 22 x 22, radius 6, 8 apart.
+const ROW_SWATCH: Pixels = px(22.);
+const ROW_SWATCH_GAP: Pixels = px(8.);
+/// The "no colour" swatch's ban glyph.
+const NONE_GLYPH: Pixels = px(12.);
+
+/// The chosen row swatch's ring (METRICS.md "Colour swatch"): a 2px `--surface` gap, then a 2px `--accent` ring, as two
+/// rounded squares behind the swatch (see [`ringed`]).
+fn row_ringed(swatch: impl IntoElement) -> impl IntoElement {
+    let layer = |inset: f32, fill: gpui::Hsla| {
+        div()
+            .absolute()
+            .top(px(-inset))
+            .left(px(-inset))
+            .size(ROW_SWATCH + px(2. * inset))
+            .rounded(radius::MD + px(inset))
+            .bg(fill)
+    };
+    div()
+        .relative()
+        .flex_none()
+        .size(ROW_SWATCH)
+        .child(layer(4., color::ACCENT))
+        .child(layer(2., color::SURFACE))
+        .child(swatch)
+}
+
+/// The colour swatches of the Roles Colour row as one radio group (server-05b-roles-all-open.png): 22px squares 8px
+/// apart, the chosen one ringed, each named and with its name as a tooltip. Colour `0` is "no colour": a 1px `--edge`
+/// square with the ban glyph. `on_color` hears a swatch other than the chosen one.
 pub fn swatches(
     colors: Vec<(u32, SharedString)>,
     chosen: u32,
     on_color: Option<impl Fn(u32, &mut Window, &mut App) + 'static>,
 ) -> gpui::AnyElement {
     let on_color: Option<OnColor> = on_color.map(|f| Rc::new(f) as OnColor);
-    let mut group = div().flex().flex_wrap().gap(SWATCH_GAP);
+    let mut group = div().flex().flex_none().items_center().gap(ROW_SWATCH_GAP);
     for (value, name) in colors {
-        let c: gpui::Hsla = rgb(value).into();
         let mut swatch = div()
             .id(SharedString::from(format!("role-colour-{value:06x}")))
             .a11y(Role::RadioButton, name.clone())
             .toggled(value == chosen)
+            .flex()
             .flex_none()
-            .size(SWATCH)
+            .items_center()
+            .justify_center()
+            .size(ROW_SWATCH)
             .rounded(radius::MD)
-            .bg(c)
             .cursor_pointer()
             .tab_index(0)
             .focus_visible(|s| s.shadow(focus_ring()))
             .tooltip(crate::components::tooltip::tooltip(name.clone(), &[]));
+        swatch = if value == 0 {
+            swatch
+                .border_1()
+                .border_color(color::EDGE)
+                .bg(color::SURFACE)
+                .child(Icon::new(IconName::Ban).size(NONE_GLYPH).color(color::FG_2))
+        } else {
+            swatch.bg(gpui::Hsla::from(rgb(value)))
+        };
         if let Some(f) = on_color.clone() {
             swatch = swatch.on_click(move |_: &ClickEvent, window, cx| {
                 if value != chosen {
@@ -772,7 +810,7 @@ pub fn swatches(
             });
         }
         group = group.child(if value == chosen {
-            ringed(c, swatch).into_any_element()
+            row_ringed(swatch).into_any_element()
         } else {
             swatch.into_any_element()
         });

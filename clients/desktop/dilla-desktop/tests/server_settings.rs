@@ -2932,7 +2932,6 @@ fn redesign_native(name: &str, golden: &str, prepare: impl FnOnce(&mut dilla_par
 /// Roles with every permission group open (`docs/design/settings-redesign/shots/server-05b-roles-all-open.png`): Expand
 /// all once.
 #[test]
-#[ignore = "settings redesign: Linux golden refused in Task 22 (Colour row layout differs from shots/server-05b-roles-all-open.png)"]
 fn native_server_settings_roles_all_open() {
     redesign_native("roles", "server-settings-roles-all-open", |app| {
         app.click("roles-expand-all");
@@ -2941,7 +2940,6 @@ fn native_server_settings_roles_all_open() {
 
 /// Roles with every permission group closed (`shots/server-05c-roles-all-closed.png`): Expand all, then Collapse all.
 #[test]
-#[ignore = "settings redesign: Linux golden refused in Task 22 (Colour row layout differs from the design)"]
 fn native_server_settings_roles_all_closed() {
     redesign_native("roles", "server-settings-roles-all-closed", |app| {
         app.click("roles-expand-all");

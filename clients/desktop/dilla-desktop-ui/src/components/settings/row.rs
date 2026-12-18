@@ -203,6 +203,7 @@ pub struct SettingsRow {
     /// Tags after the first (`tag`), each with its tone.
     more_tags: Vec<(SharedString, TagTone)>,
     hint_width: Option<f32>,
+    dot: Option<gpui::Hsla>,
     full_measure: bool,
     ring: bool,
     control: Vec<AnyElement>,
@@ -226,6 +227,7 @@ impl SettingsRow {
             menu_closed: None,
             more_tags: Vec::new(),
             hint_width: None,
+            dot: None,
             full_measure: false,
             ring: false,
             control: Vec::new(),
@@ -241,6 +243,12 @@ impl SettingsRow {
     /// `max-width: none` sections): the host knows the column's width from its own layout.
     pub fn hint_width(mut self, width: f32) -> Self {
         self.hint_width = Some(width);
+        self
+    }
+
+    /// A role's colour dot (9 x 9) before the label, 8 from it, on the label's line (server-06-selfroles.png).
+    pub fn dot(mut self, colour: gpui::Hsla) -> Self {
+        self.dot = Some(colour);
         self
     }
 
@@ -428,11 +436,27 @@ impl RenderOnce for SettingsRow {
                 .min_w(px(if legacy { 220.0 } else { 0.0 }));
         }
         let label_weight = self.layout.label_weight();
-        let mut label = div().flex().items_center().gap(px(8.0)).child(
-            line(self.label.clone(), text::SM, label_lh, color::FG)
-                .weight(label_weight)
-                .probe(format!("settings-row-{}-label", self.id)),
-        );
+        let label_line = line(self.label.clone(), text::SM, label_lh, color::FG)
+            .weight(label_weight)
+            .probe(format!("settings-row-{}-label", self.id));
+        let mut label = div().flex().items_center().gap(px(8.0));
+        if let Some(c) = self.dot {
+            // The dot, then the name in a box of its own (the tests' `settings-row-<id>-label`).
+            let dot = format!("settings-row-{}-dot", self.id);
+            let name = format!("settings-row-{}-label", self.id);
+            label = label
+                .child(
+                    div()
+                        .debug_selector(move || dot.clone())
+                        .flex_none()
+                        .size(settings::ROLE_DOT)
+                        .rounded(radius::PILL)
+                        .bg(c),
+                )
+                .child(div().debug_selector(move || name.clone()).child(label_line));
+        } else {
+            label = label.child(label_line);
+        }
         if let Some(tag) = &self.tag {
             label = label.child(if legacy {
                 div()

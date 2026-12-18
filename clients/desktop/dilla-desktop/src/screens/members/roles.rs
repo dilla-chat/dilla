@@ -33,7 +33,7 @@ use dilla_desktop_ui::components::members::role_editor::{
 };
 use dilla_desktop_ui::components::settings::accordion::Accordion;
 use dilla_desktop_ui::components::settings::frame::{Section as Page, section_head};
-use dilla_desktop_ui::components::settings::row::{Layout, RowStatus, SettingsRow};
+use dilla_desktop_ui::components::settings::row::{RowStatus, SettingsRow};
 use dilla_desktop_ui::components::settings::states::Skeleton;
 use dilla_desktop_ui::components::tag::TagTone;
 use dilla_desktop_ui::components::text_field::TextField;
@@ -1239,9 +1239,11 @@ pub fn section(
             name_row,
         ));
         if !is_everyone {
+            // The six swatches (and a seventh for a colour of none of them), then "no colour" (server-05b).
             let colours: Vec<(u32, SharedString)> =
                 dilla_client::features::members::signal_palette(colour)
                     .into_iter()
+                    .chain(std::iter::once((0, "none")))
                     .map(|(value, key)| {
                         (value, SharedString::from(t(&format!("roles.color.{key}"))))
                     })
@@ -1265,7 +1267,7 @@ pub fn section(
             display = display.child(crate::screens::settings_reveal::anchored(
                 "role-colour",
                 SettingsRow::new("role-colour", t("roles.editor.color"))
-                    .layout(Layout::Stacked)
+                    .hint(t("settingsRedesign.roles.colourHint"))
                     .child(swatches(colours, colour, on_colour)),
             ));
             if let Some(o) = view.options(hoist, mentionable) {
@@ -1588,14 +1590,12 @@ fn editor_header(
     }
     let (id, name) = (role.id, role.name.clone());
     header = header.child(
-        Button::new(
-            "role-delete",
-            tf("settingsRedesign.roles.deleteNamed", &[("name", shown)]),
-        )
-        .size(ButtonSize::SettingsRow)
-        .variant(ButtonVariant::Danger)
-        .disabled(!has(RoleMenu::Delete))
-        .on_click(move |_, _w, cx| request_role_delete(w, community, id, name.clone(), cx)),
+        // server-05b-roles-all-open.png: "Delete role", beside the role's own name in the header.
+        Button::new("role-delete", t("settingsRedesign.roles.delete"))
+            .size(ButtonSize::SettingsRow)
+            .variant(ButtonVariant::Danger)
+            .disabled(!has(RoleMenu::Delete))
+            .on_click(move |_, _w, cx| request_role_delete(w, community, id, name.clone(), cx)),
     );
     header.into_any_element()
 }

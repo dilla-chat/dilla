@@ -12,7 +12,7 @@ use dilla_desktop::native::autostart;
 use dilla_desktop::router::UserSection;
 use dilla_desktop::strings::{t, tf};
 use dilla_desktop::updater::{self, Installed, Phase};
-use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext};
+use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, px};
 
 use crate::frame_app::{lone_user_host, press, redraw};
 use crate::support::{click_node, says, tree_now};
@@ -130,11 +130,11 @@ fn version_row_reads_cargo_version_and_os_and_copies(cx: &mut TestAppContext) {
     let vcx = open(cx, UserSection::About, AppState::default());
     let line = version_line();
     assert!(line.starts_with(&format!("Dilla {} · ", env!("CARGO_PKG_VERSION"))));
-    assert!(
-        says(&tree_now(vcx), &line),
-        "the version line is drawn: {line}"
+    assert_eq!(
+        description_of(vcx, t("settingsRedesign.about.version")).as_deref(),
+        Some(line.as_str()),
+        "the version line is drawn, under Version"
     );
-    assert!(says(&tree_now(vcx), t("settingsRedesign.about.version")));
 
     click_node(vcx, "Button", t("settingsRedesign.about.copy"));
     assert_eq!(clipboard(vcx), Some(line));
@@ -144,6 +144,37 @@ fn version_row_reads_cargo_version_and_os_and_copies(cx: &mut TestAppContext) {
     assert!(tree_now(vcx).has("Button", t("settingsRedesign.about.copied")));
     wait(vcx, Duration::from_millis(1));
     assert!(tree_now(vcx).has("Button", t("settingsRedesign.about.copy")));
+}
+
+/// you-10-about.png: the version line is the Version row's hint, under "Version" (as "Updates" has its sentence), not a
+/// line beside Copy; Copy is the row's only control.
+#[gpui::test]
+fn version_line_is_the_version_rows_hint(cx: &mut TestAppContext) {
+    let vcx = open(cx, UserSection::About, AppState::default());
+    assert_eq!(
+        description_of(vcx, t("settingsRedesign.about.version")),
+        Some(version_line()),
+        "the row is described by the version line"
+    );
+    let text = bounds(vcx, "settings-row-about-version-text");
+    let hint = bounds(vcx, "settings-row-about-version-hint");
+    assert!(
+        hint.origin.y > text.origin.y + px(10.0),
+        "under the label: {hint:?} in {text:?}"
+    );
+    assert!(
+        near(hint.origin.x, f32::from(text.origin.x)),
+        "aligned with it"
+    );
+    let control = bounds(vcx, "settings-row-about-version-control");
+    let copy = tree_now(vcx)
+        .find("Button", t("settingsRedesign.about.copy"))
+        .and_then(|n| n.bounds)
+        .expect("Copy");
+    assert!(
+        f32::from(control.size.width) <= copy[2] as f32 + 0.5,
+        "Copy alone in the control: {control:?} vs {copy:?}"
+    );
 }
 
 /// The Updates row says what the updater is doing, one sentence per phase, and "Check for updates" starts a check.

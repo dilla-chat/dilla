@@ -441,9 +441,91 @@ pub(crate) fn hint_lines(hint: SharedString, width: Option<f32>) -> gpui::AnyEle
     crate::a11y::paragraph(hint, painted).into_any_element()
 }
 
+/// The small field's frame (METRICS.md "Small field", `.inp.sm`), `width` wide.
+pub fn small_frame(id: ElementId, focused: bool, width: Pixels) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(width)
+        .h(px(32.0))
+        .px(px(9.0))
+        .rounded(radius::MD)
+        .border_1()
+        .border_color(if focused { color::ACCENT } else { color::EDGE })
+        .bg(color::SURFACE_2)
+        .text_size(text::SM)
+        .font_family(font::MONO)
+        .text_color(color::FG)
+}
+
+/// A small field inline in a settings row (METRICS.md "Small field"): no label of its own, named by `label`.
+#[derive(IntoElement)]
+pub struct SmallField {
+    id: ElementId,
+    input: Entity<InputState>,
+    label: SharedString,
+    width: Pixels,
+    disabled: bool,
+}
+
+impl SmallField {
+    pub fn new(
+        id: impl Into<ElementId>,
+        input: &Entity<InputState>,
+        label: impl Into<SharedString>,
+        width: Pixels,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            input: input.clone(),
+            label: label.into(),
+            width,
+            disabled: false,
+        }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl RenderOnce for SmallField {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focused = self.input.focus_handle(cx).contains_focused(window, cx);
+        small_frame(self.id, focused, self.width)
+            .when(self.disabled, |d| d.opacity(OPACITY_MUTED))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.input)
+                        .aria_label(self.label)
+                        .appearance(false)
+                        .text_size(text::SM)
+                        .disabled(self.disabled)
+                        .px_0()
+                        .py_0(),
+                ),
+            )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// server-06-selfroles.png: the role panel's reaction field is the small field, a dark `--surface-2` box 32 high in a
+    /// 1px `--edge` with radius 6 and `--fg` text, not the editor's own white box.
+    #[test]
+    fn the_small_field_is_a_dark_32px_box_with_light_text() {
+        let mut frame = small_frame("r".into(), false, px(72.0));
+        assert_eq!(frame.text_style().color, Some(color::FG));
+        let style = frame.style();
+        assert_eq!(style.size.height, Some(px(32.0).into()));
+        assert_eq!(style.background, Some(color::SURFACE_2.into()));
+        assert_eq!(style.border_color, Some(color::EDGE));
+    }
 
     /// D16: a drag of the grip by +40px grows the field by 40px; a drag of -500px stops at the 34px minimum.
     #[test]
