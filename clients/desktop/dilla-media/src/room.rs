@@ -1530,7 +1530,7 @@ impl Call {
             remotes_tx,
             (tails.clone(), screen_sound.clone()),
             speaker.as_ref().map(|s| s.sink()),
-            ended_tx,
+            (ended_tx, events_tx.clone()),
         ))];
 
         let mut call = Call {
@@ -2855,6 +2855,16 @@ fn join_remote(list: &mut Vec<String>, identity: &str) -> bool {
     true
 }
 
+/// The media event of a room event about the connection: LiveKit's Reconnecting and Reconnected (connection
+/// statistics, Decision 5); any other room event has none.
+fn reconnect_event(e: &RoomEvent) -> Option<MediaEvent> {
+    match e {
+        RoomEvent::Reconnecting => Some(MediaEvent::Reconnecting),
+        RoomEvent::Reconnected => Some(MediaEvent::Reconnected),
+        _ => None,
+    }
+}
+
 async fn remote_tracks(
     mut events: mpsc::UnboundedReceiver<RoomEvent>,
     media: Arc<CallMedia>,
@@ -2862,7 +2872,10 @@ async fn remote_tracks(
     remotes: watch::Sender<Vec<String>>,
     (tails, screen_sound): (Tails, ScreenSound),
     playout: Option<PlayoutSink>,
-    ended: watch::Sender<Option<RoomEnd>>,
+    (ended, media_events): (
+        watch::Sender<Option<RoomEnd>>,
+        mpsc::UnboundedSender<MediaEvent>,
+    ),
 ) {
     let mut readers: HashMap<String, JoinHandle<()>> = HashMap::new();
     let mut why = None;
@@ -2996,6 +3009,11 @@ async fn remote_tracks(
             RoomEvent::ParticipantConnected(participant) => {
                 let identity = participant.identity().as_str().to_owned();
                 remotes.send_if_modified(|list| join_remote(list, &identity));
+            }
+            RoomEvent::Reconnecting | RoomEvent::Reconnected => {
+                if let Some(e) = reconnect_event(&event) {
+                    let _ = media_events.send(e);
+                }
             }
             RoomEvent::ParticipantDisconnected(participant) => {
                 let identity = participant.identity().as_str().to_owned();
@@ -3925,6 +3943,31 @@ mod end_tests {
         let (tx, rx) = watch::channel(None);
         end_room(&tx, None);
         assert_eq!(*rx.borrow(), Some(RoomEnd::Disconnected));
+    }
+}
+
+#[cfg(test)]
+mod reconnect_tests {
+    use super::*;
+
+    /// Connection statistics (Decision 5): LiveKit's Reconnecting and Reconnected reach the call's media events; a
+    /// participant joining is no connection event.
+    #[test]
+    fn reconnecting_and_reconnected_map_to_media_events() {
+        assert_eq!(
+            reconnect_event(&RoomEvent::Reconnecting),
+            Some(MediaEvent::Reconnecting)
+        );
+        assert_eq!(
+            reconnect_event(&RoomEvent::Reconnected),
+            Some(MediaEvent::Reconnected)
+        );
+        assert_eq!(
+            reconnect_event(&RoomEvent::ConnectionStateChanged(
+                livekit::ConnectionState::Connected
+            )),
+            None
+        );
     }
 }
 

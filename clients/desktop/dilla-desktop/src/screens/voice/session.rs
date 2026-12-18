@@ -957,6 +957,8 @@ pub struct MediaSession {
     app_sound: Arc<Mutex<Option<dilla_media::app_audio::AppSource>>>,
     /// Set by a camera stop the moment it is pressed ([`CameraStop`]).
     camera_stop: CameraStop,
+    /// The call's reconnects ([`MediaSession::link_health`]).
+    health: Arc<Mutex<super::conn::LinkHealth>>,
     /// Test hook: while it holds, [`run`] waits before it takes up a call's media link ([`MediaSession::hold_pickup`]).
     #[cfg(feature = "test-hooks")]
     hold: watch::Sender<bool>,
@@ -1126,6 +1128,7 @@ impl MediaSession {
         let screen_sound = Arc::new(Mutex::new(BTreeSet::new()));
         let app_sound = Arc::new(Mutex::new(None));
         let camera_stop = CameraStop::default();
+        let health = Arc::new(Mutex::new(super::conn::LinkHealth::default()));
         #[cfg(feature = "test-hooks")]
         let (hold, held) = watch::channel(false);
         let ctx = Ctx {
@@ -1138,6 +1141,7 @@ impl MediaSession {
             screen_sound: screen_sound.clone(),
             app_sound: app_sound.clone(),
             camera_stop: camera_stop.clone(),
+            health: health.clone(),
             sources,
             host,
             live: live.clone(),
@@ -1162,6 +1166,7 @@ impl MediaSession {
             screen_sound,
             app_sound,
             camera_stop,
+            health,
             #[cfg(feature = "test-hooks")]
             hold,
             #[cfg(feature = "test-hooks")]
@@ -1187,6 +1192,7 @@ impl MediaSession {
             screen_sound: Arc::new(Mutex::new(BTreeSet::new())),
             app_sound: Arc::new(Mutex::new(None)),
             camera_stop: CameraStop::default(),
+            health: Arc::default(),
             hold,
             recorded: Some(Mutex::new(rx)),
         }
@@ -1353,6 +1359,11 @@ impl MediaSession {
 
     /// What this device sends now, for its own tiles' self-view (session.ts `localCamera` / `localScreen`): each running
     /// share's newest sent frame ([`dilla_media::Call::local_videos`]), empty while nothing is sent.
+    /// The call's reconnects now (connection statistics): a copy.
+    pub fn link_health(&self) -> super::conn::LinkHealth {
+        *self.health.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     pub fn local_videos(&self) -> LocalVideos {
         self.local_videos
             .lock()
@@ -1446,6 +1457,8 @@ struct Ctx {
     screen_sound: Arc<Mutex<BTreeSet<String>>>,
     /// Set by a camera stop the moment it is pressed ([`CameraStop`]).
     camera_stop: CameraStop,
+    /// The call's reconnects, fed by [`in_call`] (connection statistics, Decision 5).
+    health: Arc<Mutex<super::conn::LinkHealth>>,
     sources: SourceFactory,
     host: Arc<dyn AudioHost>,
     /// Set while a call's media is live ([`in_call`]); [`MediaSession`]'s drop waits for it to clear.
@@ -1611,6 +1624,12 @@ async fn run(ctx: Ctx, mut commands: mpsc::UnboundedReceiver<Command>) {
         let link = links.borrow_and_update().clone();
         if let Some(link) = link {
             in_call(&ctx, &link, &mut links, &mut commands, &mut pending).await;
+            // The call ended (not a move between channels): its reconnects start over.
+            let call = ctx.states.borrow().voice.call.clone();
+            ctx.health
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .call_state(&call);
             // The call's media ended: a command for it still queued (a press as it ended, which the loop's last pass did
             // not take) never runs, not even in a rejoin of the same call.
             while let Ok(c) = commands.try_recv() {
@@ -1871,6 +1890,11 @@ async fn in_call(
     let mut local_videos = call.local_videos();
     let mut remotes = call.remote_participants();
     let mut events = call.events();
+    // The call's media started: a rejoin of the same channel counts as a reconnect, another channel starts over.
+    ctx.health
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .joined(link.channel);
     let mut ended = call.shares_ended();
     let mut app_ended = call.app_audio_ended();
     let mut room_end = call.ended();
@@ -1987,7 +2011,13 @@ async fn in_call(
                         break;
                     }
                 }
-                r = states.changed() => if r.is_err() { break },
+                r = states.changed() => {
+                    if r.is_err() {
+                        break;
+                    }
+                    let call = states.borrow().voice.call.clone();
+                    ctx.health.lock().unwrap_or_else(|p| p.into_inner()).call_state(&call);
+                }
                 // A microphone switch finished: the chain that runs now, or why the old one stays.
                 Some(done) = switched.recv() => match done {
                     Ok(_) => log::info!("{}", mic_applied.settings().log_line(call.mic_mode())),
@@ -2057,6 +2087,7 @@ async fn in_call(
                     }
                 }
                 Some(e) = async { match events.as_mut() { Some(rx) => rx.recv().await, None => std::future::pending().await } } => {
+                    ctx.health.lock().unwrap_or_else(|p| p.into_inner()).event(&e);
                     if let Some(notice) = notice_of(e) {
                         ctx.voice.set_notice(Some(notice));
                     }
@@ -3144,6 +3175,8 @@ fn notice_of(e: MediaEvent) -> Option<VoiceNotice> {
         MediaEvent::MicLost => VoiceNotice::MicLost,
         MediaEvent::SpeakerLost => VoiceNotice::SpeakerLost,
         MediaEvent::EnhancedFailed => VoiceNotice::EnhancedFailed,
+        // Connection statistics count reconnects (the pill says "Connecting"); no notice.
+        MediaEvent::Reconnecting | MediaEvent::Reconnected => return None,
     })
 }
 
@@ -3249,6 +3282,13 @@ mod tests {
         feed.set_wanted(true);
         assert_eq!(feed.built(), 1);
         assert_eq!(feed.images().remote[&key].frames, 30);
+    }
+
+    /// Connection statistics (Decision 5): a reconnect is counted, never shown as a notice.
+    #[test]
+    fn reconnect_events_show_no_notice() {
+        assert_eq!(notice_of(MediaEvent::Reconnecting), None);
+        assert_eq!(notice_of(MediaEvent::Reconnected), None);
     }
 
     /// Linux audio devices, fix round 1: "System default" following a moved default shows no notice (nothing failed);

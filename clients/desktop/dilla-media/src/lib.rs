@@ -81,6 +81,11 @@ pub enum MediaEvent {
     SpeakerLost,
     /// The enhanced noise processor failed on a frame: that frame was silenced.
     EnhancedFailed,
+    /// The room's connection dropped and the SDK is reconnecting (connection statistics: the pill says "Connecting").
+    /// No notice is shown.
+    Reconnecting,
+    /// The room's connection came back after [`Reconnecting`](Self::Reconnecting): one reconnect counted.
+    Reconnected,
 }
 
 /// The call group's media keys, as `ClientCore::call_media_epoch` gives them for each epoch.

@@ -9,6 +9,7 @@
 
 pub mod afk;
 pub mod badge;
+pub mod conn;
 pub mod cues;
 pub mod frames;
 pub mod keys;
