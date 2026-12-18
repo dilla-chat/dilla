@@ -305,6 +305,7 @@ Control+/ stay Control there).
 | Control+C | ⌘+C | Copies the selected message text (in the message box it copies that field's selection) |
 | Shift+F10 or the menu key on a message | the same | Opens the message's menu (copy, copy text and its other actions) |
 | Enter on a link; Shift+F10 or the menu key on a link | the same | Opens the link; opens its menu (Open link, Copy link) |
+| F10 | Does nothing (the menu bar is used) | Opens the window menu on Linux and Windows; Escape closes it and gives focus back |
 | Enter, Shift+Enter | the same | Sends, starts a new line |
 | Tab, Shift+Tab | the same | Next and previous control; a dialog keeps them inside |
 | Escape | the same | Closes the open search, dialog, thread pane, lightbox or GIF picker |
@@ -328,8 +329,11 @@ what the client still does not do.
   window. KeePassXC set to "confirm when passwords are retrieved" can still show its own confirmation. After a
   start at login the dock or launcher unread badge updates once a window is open. GNOME shows no tray without the
   AppIndicator extension, and then closing the last window quits, as before. Start at login is offered in installed
-  (release) builds only. The ☰ button at the left of the title bar (and of "Dilla - your instances") opens the app
-  menu (the system's own menu on macOS and Windows); F11 (Control-⌘-F on macOS) toggles full screen. On macOS
+  (release) builds only. On Linux and Windows, the ☰ button at the left of the title bar (and of "Dilla - your
+  instances") opens the app menu, and F10 opens it too; Escape closes it and gives focus back. On macOS there is no ☰:
+  the menu bar is the way in, and F10 does nothing. On KDE Plasma the Global Menu widget shows Dilla's Dilla, Edit,
+  View and Window menus, and the ☰ hides while the widget is there. Without the widget, or when KDE's menu service
+  goes away, the ☰ comes back without a restart. F11 (Control-⌘-F on macOS) toggles full screen. On macOS
   the Dilla menu also has About Dilla, Settings… (⌘,), Services, Hide Dilla (⌘H), Hide Others (⌥⌘H), Show All and Quit
   Dilla (⌘Q, which asks first during a call as above); Window has Minimize (⌘M) and Bring All to Front. The sign-in and
   sign-up windows are moved by their top edge and closed with the × in their top-right corner, on every system.

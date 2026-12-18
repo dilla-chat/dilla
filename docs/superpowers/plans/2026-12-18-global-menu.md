@@ -155,3 +155,32 @@ Jonas, 2026-12-18:
 
 ---
 
+
+## Manual checks for Jonas
+
+A release build on this machine, and the X11 session from SDDM's session menu.
+
+1. **KDE Wayland, Global Menu widget in the panel.** Open Dilla.
+   - The panel shows Dilla, Edit, View and Window.
+   - Dilla → "Your instances…" opens the manager.
+   - "Start Dilla at login" toggles, and its check follows.
+   - Edit → Copy copies a selected message's text into the composer's clipboard, and the focus stays in the field.
+   - View → Toggle Full Screen works.
+   - The window's top bar has no ☰, and the brand sits 14 px in.
+2. **KDE Wayland, the instances manager focused.** The panel shows the same menus, and its title bar reads "dilla"
+   without ☰.
+3. **Remove the Global Menu widget** (Edit Mode → remove), Dilla still running. ☰ comes back in both windows within
+   a second, with no restart.
+   - If it does not come back, run `busctl --user list | grep AppMenu` and note whether the registrar is still owned.
+   - Add the widget again: ☰ hides again, and the panel shows Dilla's menu.
+4. **KDE X11 session.** Repeat 1 and 3. `xprop _KDE_NET_WM_APPMENU_OBJECT_PATH` on the Dilla window shows
+   `/MenuBar/<n>`.
+5. **A change while open.** Toggle "Start Dilla at login" from the tray. The Global Menu's check follows
+   (LayoutUpdated).
+6. **F10** (Wayland, X11 and Windows).
+   - Put the focus in the composer and press F10: the menu opens.
+   - Escape closes it, and the caret is back in the composer.
+   - On Windows, F10 opens the native popup, and no system menu-bar mode is left behind (the next Alt key press acts
+     normally).
+7. **GNOME (or Plasma without kded's appmenu).** ☰ is shown and works. F10 works.
+8. **macOS (dilla-mbp).** No ☰. The brand clears the traffic lights. The menu bar works as before. F10 does nothing.
