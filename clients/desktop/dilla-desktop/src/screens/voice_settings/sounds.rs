@@ -698,6 +698,32 @@ mod tests {
         }
     }
 
+    /// Each theme plays its own folder: its row of [`SETS`] holds the files under `sets/<slug>/` (read here at run
+    /// time, so a swapped `set!` row or `slot` arm fails), and there is one row per theme with sounds after the default.
+    #[test]
+    fn every_theme_plays_its_own_folder() {
+        let sets = concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/sets");
+        let with_sounds: Vec<Theme> = Theme::ALL
+            .iter()
+            .copied()
+            .filter(|t| t.has_sounds())
+            .collect();
+        assert_eq!(SETS.len(), 1 + with_sounds.len());
+        let read = |dir: &str| {
+            std::fs::read(format!("{sets}/{dir}/voice-join.wav"))
+                .unwrap_or_else(|e| panic!("{dir}: {e}"))
+        };
+        assert_eq!(SETS[slot(None)][0], read("default").as_slice());
+        for theme in with_sounds {
+            assert_eq!(
+                SETS[slot(Some(theme))][0],
+                read(theme.slug()).as_slice(),
+                "{theme:?} plays sets/{}/",
+                theme.slug()
+            );
+        }
+    }
+
     #[test]
     fn share_off_and_camera_off_ignore_the_set() {
         for kind in [SoundKind::ShareOff, SoundKind::CameraOff] {
