@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2900] = [
+pub static STRINGS: [(&str, &str); 2902] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1918,6 +1918,8 @@ pub static STRINGS: [(&str, &str); 2900] = [
     ("settingsRedesign.about.startAtLogin", "Start Dilla at login"),
     ("settingsRedesign.about.startAtLoginHint", "Opens Dilla in the background when you sign in to this computer."),
     ("settingsRedesign.about.upToDate", "Dilla is up to date. Checked today at {time}."),
+    ("settingsRedesign.about.upToDateOn", "Dilla is up to date. Checked {date} at {time}."),
+    ("settingsRedesign.about.upToDateYesterday", "Dilla is up to date. Checked yesterday at {time}."),
     ("settingsRedesign.about.updates", "Updates"),
     ("settingsRedesign.about.version", "Version"),
     ("settingsRedesign.about.versionValue", "Dilla {version} · {os}"),

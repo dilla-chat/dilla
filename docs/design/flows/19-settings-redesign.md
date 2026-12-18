@@ -152,6 +152,8 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.about.copied='Copied'`
 - `settingsRedesign.about.updates='Updates'`
 - `settingsRedesign.about.upToDate='Dilla is up to date. Checked today at {time}.'`
+- `settingsRedesign.about.upToDateYesterday='Dilla is up to date. Checked yesterday at {time}.'`
+- `settingsRedesign.about.upToDateOn='Dilla is up to date. Checked {date} at {time}.'` ({date} as in the message day divider, e.g. "16 December")
 - `settingsRedesign.about.phase.idle='Dilla has not checked for updates yet.'`
 - `settingsRedesign.about.phase.checking='Checking for updates…'`
 - `settingsRedesign.about.phase.downloading='Downloading the update…'`

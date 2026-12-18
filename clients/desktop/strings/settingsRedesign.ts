@@ -147,6 +147,8 @@ export const settingsRedesign = {
   'settingsRedesign.about.copied': 'Copied',
   'settingsRedesign.about.updates': 'Updates',
   'settingsRedesign.about.upToDate': 'Dilla is up to date. Checked today at {time}.',
+  'settingsRedesign.about.upToDateYesterday': 'Dilla is up to date. Checked yesterday at {time}.',
+  'settingsRedesign.about.upToDateOn': 'Dilla is up to date. Checked {date} at {time}.',
   'settingsRedesign.about.phase.idle': 'Dilla has not checked for updates yet.',
   'settingsRedesign.about.phase.checking': 'Checking for updates…',
   'settingsRedesign.about.phase.downloading': 'Downloading the update…',
