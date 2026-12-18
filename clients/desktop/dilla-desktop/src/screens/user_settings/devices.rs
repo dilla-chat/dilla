@@ -39,7 +39,13 @@ pub fn time_ago(unix: u64, now: u64) -> String {
 /// native app has no user agent, so it names itself and its system). `browser`: a drawn fixture's browser
 /// (`ProfileState::fixture_browser`), which names this device instead.
 pub fn suggested_name(browser: Option<&str>) -> String {
-    let os = match dilla_client::features::devices::this_platform() {
+    suggested_name_on(browser, dilla_client::features::devices::this_platform())
+}
+
+/// [`suggested_name`] for a named platform (`process.platform`'s words: `darwin`, `win32`, `linux`). A fixture pins the
+/// platform here so its frame is the same on every OS.
+pub fn suggested_name_on(browser: Option<&str>, platform: &str) -> String {
+    let os = match platform {
         "darwin" => "macOS",
         "win32" => "Windows",
         "linux" => "Linux",

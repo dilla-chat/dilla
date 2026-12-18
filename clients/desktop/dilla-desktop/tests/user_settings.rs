@@ -1070,6 +1070,7 @@ fn native_user_settings_search_empty() {
 
 /// The three fixtures hold their state: Devices with its list unread (and its read held open by the app), Voice with
 /// its writes refused, and Voice with the viewer in a call in Lounge.
+#[cfg(feature = "automation")]
 #[test]
 fn the_state_fixtures_hold_their_states() {
     use dilla_client::testing::spec::SettingsRead;

@@ -2204,7 +2204,6 @@ fn on_bot_page(name: &str, test: &str) -> TempFixture {
 }
 
 /// Scrolls the Bot page down to its Channels group, where the Releases row sits (below the window's first screen).
-#[cfg(feature = "automation")]
 fn show_releases(app: &mut dilla_parity::Driver) {
     app.wait_for("bot-card", std::time::Duration::from_secs(60));
     app.scroll("bot-card", -3000.0);

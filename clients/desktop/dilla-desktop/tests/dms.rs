@@ -625,6 +625,8 @@ fn privacy_text_is_masked() {
 /// key and toned states, and the comparison's instructions, once named no family, so GPUI drew them in the host's
 /// `.SystemUIFont` fallback (Adwaita Sans on the machine that blessed them, DejaVu Sans on the CI runner): their width
 /// moved every control column and the goldens failed on CI only.
+// Linux only: `one_system_font` searches /usr/share/fonts, which macOS and Windows do not have.
+#[cfg(target_os = "linux")]
 #[test]
 fn native_trust_screens_do_not_depend_on_system_fonts() {
     let conf = dilla_parity::screen::one_system_font();
