@@ -1,49 +1,61 @@
-//! The user settings host (Task 1b): what draws `/settings/<section>`. Task 6's settings frame with the nav of the user
-//! sections in registry order (`Settings.tsx` + `SettingsNavigation.tsx`), the selected section's body from its owning
-//! area's hook (`slots::settings_sections`), the dirty-draft guard (`edit_state`) in front of every way out, and the
-//! footer and the unsaved-changes prompt it drives. No section's content lives here; the one overlay a section opens over
-//! the settings (Privacy's safety-number comparison) is drawn here, since the host replaces the shell and its overlays.
+//! The settings hosts' shared frame (plan 2026-12-17 Task 5, README §1–§4) and the user settings host.
 //!
-//! **Sections and the guard.** A section that has a draft registers its operations with the open [`Workspace`] (see
-//! `SlotCx::workspace`, one per host) from its hook and publishes its flags; leaving through the nav, Escape or the close button goes through
-//! [`Workspace::request`]. The host detaches the section when another one opens.
+//! Two hosts draw the one redesigned frame: [`UserSettingsHost`] draws You (`/settings/<section>`) and
+//! `server_settings::ServerSettingsView` draws one server. Both put in the side column the identity block, the audience
+//! switch ("You" | "{Server}", only "You" with no server open: ruling R7), the nav of their audience alone (the section
+//! map's groups, `settings_map`) and, for You, the version line; in the pane the return-to-call bar while a call runs,
+//! the section, and the floating draft bar over it. The pieces both hosts draw live here.
+//!
+//! **The guard.** Each host owns one [`SettingsWorkspace`] (`Workspace<Dest>`) and hands it to every section it draws,
+//! its own and the slot sections alike (`SlotCx::workspace` is always `Some` in a host). Every way out of the open
+//! section (a nav item, the close button, Escape, the audience switch, Return to call, a settings route from the app)
+//! goes through [`Workspace::request`], so a dirty draft asks "Discard unsaved changes?" first.
 //!
 //! **Routes.** The host does not own history: it emits [`SettingsEvent::Navigate`] with the route to show next (the
-//! chosen section's `/settings/<id>`, or the route the settings were opened from on close), and the app applies it.
+//! chosen section's `/settings/<id>`, the server's settings for the switch, this device's call, or the route the
+//! settings were opened from on close), and the app applies it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
-    AppContext as _, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, Styled, Window, div,
+    AnyElement, App, AppContext as _, Context, EventEmitter, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Styled, Window, div, px,
 };
 
+use dilla_client::state::{AppState, CommunityId};
 use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
-use dilla_desktop_ui::components::settings::footer::SettingsFooter;
+use dilla_desktop_ui::components::settings::footer::{DraftBar, DraftLabels, DraftState};
 use dilla_desktop_ui::components::settings::frame::SettingsFrame;
-use dilla_desktop_ui::components::settings::nav::{NavItem, SettingsNav};
-use dilla_desktop_ui::components::{Button, ButtonVariant};
+use dilla_desktop_ui::components::settings::nav::{
+    Audience, AudienceSwitch, IdentityBlock, NavItem, SettingsNav,
+};
+use dilla_desktop_ui::components::settings::states::SAVED_SHOWN;
+use dilla_desktop_ui::components::{Avatar, AvatarShape, AvatarSize, Button, ButtonSize};
+use dilla_desktop_ui::text::{line, root_line_height};
+use dilla_desktop_ui::tokens::{color, text};
 
 use crate::edit_state::{Nav, Workspace};
 use crate::router::{Route, ServerSection, UserSection};
-use crate::screens::server_settings::model;
-use crate::screens::settings_map;
+use crate::screens::settings_map::{self, NavEntry};
 use crate::slots::{self, SectionId, SlotCx};
-use crate::strings::t;
+use crate::strings::{t, tf};
 
-/// Where a request to leave the open section is headed.
+/// Where a request to leave the open section is headed (both hosts).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dest {
-    /// Another section of the user settings.
-    Section(UserSection),
+    /// Another section: of this host's audience, or of the other one (that host opens on it).
+    Section(SectionId),
     /// Out of the settings, to the route they were opened from.
     Close,
-    /// A section of the server whose group follows "You" (its settings open in place of these).
-    Server(ServerSection),
-    /// Out of the settings, to this device's call (the activity bar's Return to call, Shell.tsx `callTarget`).
-    Call(Route),
+    /// That server's settings, on its first allowed section.
+    Server(CommunityId),
+    /// Out of the settings, to this device's call (`screens::voice::call_route`).
+    Call,
+    /// The audience switch: the other host, on its audience's first allowed section.
+    Audience(Audience),
 }
 
 /// The guard of the open settings host, as the sections see it.
@@ -55,91 +67,326 @@ pub enum SettingsEvent {
     Navigate(Route),
 }
 
-/// The section's nav glyph (SETTINGS_ICONS).
+/// The section's nav glyph (design §2, the settings map's).
 pub fn icon(section: UserSection) -> IconName {
-    match section {
-        UserSection::Profile => IconName::User,
-        UserSection::Signin => IconName::Lock,
-        UserSection::Devices => IconName::MonitorSmartphone,
-        UserSection::Notifications => IconName::Bell,
-        UserSection::Voice => IconName::Mic,
-        UserSection::Keyboard => IconName::Keyboard,
-        UserSection::Appearance => IconName::Palette,
-        UserSection::Privacy => IconName::Fingerprint,
-        // The settings redesign's new sections (design §2's icons, as `settings_map`).
-        UserSection::SafetyNumbers => IconName::ShieldCheck,
-        UserSection::About => IconName::Info,
-        UserSection::Diagnostics => IconName::Activity,
-    }
-}
-
-/// The nav's label of a section (`workspace.<id>`).
-pub fn label(section: UserSection) -> &'static str {
-    match section {
-        UserSection::Profile => t("workspace.profile"),
-        UserSection::Signin => t("workspace.signin"),
-        UserSection::Devices => t("workspace.devices"),
-        UserSection::Notifications => t("workspace.notifications"),
-        UserSection::Voice => t("workspace.voice"),
-        UserSection::Keyboard => t("workspace.keyboard"),
-        UserSection::Appearance => t("workspace.appearance"),
-        UserSection::Privacy => t("workspace.privacy"),
-        // The settings redesign's new sections take the settings map's.
-        UserSection::SafetyNumbers | UserSection::About => {
-            settings_map::label(SectionId::User(section), false)
-        }
-        UserSection::Diagnostics => t("workspace.diagnostics"),
-    }
-}
-
-/// The nav items, in the registry's order, all under the group "You".
-pub fn nav_items() -> Vec<NavItem> {
-    UserSection::ALL
+    settings_map::you_entries()
         .iter()
-        .map(|&s| {
-            NavItem::new(s.id(), label(s))
-                .icon(icon(s))
-                .group(t("workspace.group.you"))
+        .find(|e| e.section == SectionId::User(section))
+        .map_or(IconName::User, |e| e.icon)
+}
+
+/// The nav's label of a section (design §2: "Devices & sync", "Voice & audio", …).
+pub fn label(section: UserSection) -> &'static str {
+    settings_map::label(SectionId::User(section), false)
+}
+
+/// A nav item's id: a person's section by its own id, a server's as `server:<id>`.
+pub fn item_id(section: SectionId) -> String {
+    match section {
+        SectionId::User(s) => s.id().to_owned(),
+        SectionId::Server(s) => format!("server:{}", s.id()),
+    }
+}
+
+/// The section a nav item's id names.
+pub fn section_of(id: &str) -> Option<SectionId> {
+    match id.strip_prefix("server:") {
+        Some(s) => ServerSection::from_id(s).map(SectionId::Server),
+        None => UserSection::from_id(id).map(SectionId::User),
+    }
+}
+
+/// One audience's nav items from the section map: each under its group's heading; the danger entry under none, so the
+/// nav draws its rule instead.
+pub fn nav_items_of(entries: &[NavEntry], is_owner: bool) -> Vec<NavItem> {
+    entries
+        .iter()
+        .map(|e| {
+            let item = NavItem::new(item_id(e.section), settings_map::label(e.section, is_owner))
+                .icon(e.icon);
+            if e.danger {
+                item.danger()
+            } else {
+                item.group(t(e.group))
+            }
         })
         .collect()
 }
 
-/// The server whose group follows "You" (Shell.tsx's `fallbackCommunity`): the one the settings were opened over, else
-/// the first server.
-pub fn nav_community(
-    state: &dilla_client::state::AppState,
-    opened_over: Option<dilla_client::state::CommunityId>,
-) -> Option<dilla_client::state::CommunityId> {
-    opened_over
-        .filter(|c| state.communities.iter().any(|x| x.id == *c))
-        .or_else(|| state.communities.first().map(|c| c.id))
+/// The You nav, in design §2's order and groups.
+pub fn nav_items() -> Vec<NavItem> {
+    nav_items_of(settings_map::you_entries(), false)
 }
 
-/// The nav items: the person's own under "You", then that server's sections the person may use under its name
-/// (SettingsNavigation.tsx), each `server:<id>`.
-pub fn nav_items_with(
-    state: &dilla_client::state::AppState,
-    community: Option<dilla_client::state::CommunityId>,
-) -> Vec<NavItem> {
-    let mut items = nav_items();
-    let Some(community) = community else {
-        return items;
-    };
-    // The one access slice (final review I2), as the server settings read it.
-    let access = dilla_client::state::server_admin::access_in(state, community);
-    let name = state
+/// The server the settings were opened over, while the person is still in it (ruling R7: none, and the switch draws
+/// "You" alone).
+pub fn open_server(state: &AppState, opened_over: Option<CommunityId>) -> Option<CommunityId> {
+    opened_over.filter(|c| state.communities.iter().any(|x| x.id == *c))
+}
+
+/// The server's name, as the switch and the identity block show it.
+pub fn server_name(state: &AppState, community: CommunityId) -> Option<String> {
+    state
         .communities
         .iter()
         .find(|c| c.id == community)
-        .map(|c| c.name.clone());
-    if let (Some(name), true) = (name, access.loaded) {
-        items.extend(model::nav_sections(&access).into_iter().map(|s| {
-            NavItem::new(format!("server:{}", s.id()), model::label_of(s))
-                .icon(model::icon_of(s))
-                .group(name.clone())
-        }));
+        .map(|c| c.name.clone())
+}
+
+/// The version line under the You nav: "Dilla {version}".
+pub fn version_line() -> String {
+    tf(
+        "settingsRedesign.version.line",
+        &[("version", env!("CARGO_PKG_VERSION"))],
+    )
+}
+
+/// Whose the server settings are, for the identity block's role line: the owner; a moderator (Manage server, Manage
+/// roles, Ban, Kick or View audit log); else a member. The string key of the word.
+pub fn role_of(state: &AppState, community: CommunityId) -> &'static str {
+    let a = state.roles.access_of(community);
+    let owner = a.owner
+        || state
+            .communities
+            .iter()
+            .any(|c| c.id == community && Some(c.owner) == state.account.user_id);
+    if owner {
+        "settingsRedesign.identity.role.owner"
+    } else if a.administrator
+        || a.manage_community
+        || a.manage_roles
+        || a.ban_members
+        || a.kick_members
+        || a.view_audit_log
+    {
+        "settingsRedesign.identity.role.moderator"
+    } else {
+        "settingsRedesign.identity.role.member"
     }
-    items
+}
+
+/// The identity block's second line on the server side: "Server settings · {Owner | Moderator | Member}".
+pub fn role_line(state: &AppState, community: CommunityId) -> String {
+    tf(
+        "settingsRedesign.identity.server",
+        &[("role", t(role_of(state, community)))],
+    )
+}
+
+/// The person's identity block: avatar, display name (the own member row's, else the account name) and handle.
+pub fn person_identity(state: &AppState, window: &Window, cx: &App) -> IdentityBlock {
+    let user = state.account.user_id;
+    let name = state
+        .members
+        .values()
+        .flatten()
+        .find(|m| Some(m.user_id) == user)
+        .map(|m| {
+            if m.display.is_empty() {
+                m.username.clone()
+            } else {
+                m.display.clone()
+            }
+        })
+        .unwrap_or_else(|| state.account.username.clone());
+    let wid = window.window_handle().window_id();
+    let avatar = Avatar::new("settings-identity-avatar", name.clone())
+        .size(AvatarSize::Md)
+        .picture(user.and_then(|u| {
+            crate::screens::avatars::user_picture(
+                wid,
+                u,
+                dilla_client::features::avatars::FetchPriority::Own,
+                cx,
+            )
+        }));
+    IdentityBlock::person(avatar, name, format!("@{}", state.account.username))
+}
+
+/// The server's identity block: its icon, name and role line.
+pub fn server_identity(
+    state: &AppState,
+    community: CommunityId,
+    window: &Window,
+    cx: &App,
+) -> IdentityBlock {
+    let name = server_name(state, community).unwrap_or_default();
+    let wid = window.window_handle().window_id();
+    let icon = Avatar::new("settings-identity-icon", name.clone())
+        .size(AvatarSize::Md)
+        .shape(AvatarShape::Server)
+        .fill(color::ACCENT)
+        .picture(crate::screens::avatars::server_icon(wid, community, cx));
+    IdentityBlock::server(icon, name, role_line(state, community))
+}
+
+/// The audience switch: "You", and the open server's name when there is one; a choice goes through the host's guard.
+pub fn audience_switch(
+    server: Option<String>,
+    chosen: Audience,
+    on_change: impl Fn(Audience, &mut Window, &mut App) + 'static,
+) -> AudienceSwitch {
+    AudienceSwitch::new(
+        "settings-audience",
+        t("settingsRedesign.audience.you"),
+        server.map(SharedString::from),
+        chosen,
+    )
+    .label(t("settingsRedesign.audience.label"))
+    .on_change(on_change)
+}
+
+/// The gap between the call bar's line and its button.
+const CALL_BAR_GAP: f32 = 12.0;
+
+/// The return-to-call bar's content while this device is in a call ("In a call in {channel}", Return to call); `None`
+/// out of one. `on_return` is the host's `Dest::Call` request.
+pub fn call_bar(
+    state: &AppState,
+    on_return: impl Fn(&mut Window, &mut App) + 'static,
+) -> Option<AnyElement> {
+    crate::screens::voice::call_route(state)?;
+    let channel = state.voice.call.channel?;
+    let place = state
+        .channel(channel)
+        .map(|c| c.name.clone())
+        .or_else(|| state.dms.get(channel).map(|d| d.name.clone()))
+        .unwrap_or_default();
+    let said = tf("settingsRedesign.call.bar", &[("channel", &place)]);
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(CALL_BAR_GAP))
+            .w_full()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(line(said, text::UI, root_line_height(text::UI), color::FG).ellipsis()),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "settings-return-call".into())
+                    .flex_none()
+                    .child(
+                        Button::new("settings-return-call", t("settingsRedesign.call.return"))
+                            .size(ButtonSize::SettingsRow)
+                            .on_click(move |_, window, cx| on_return(window, cx)),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+/// The draft bar's state from the guard (README §4): failed, saving or unsaved while the section has a draft; "Saved"
+/// while `saved` shows (a save just landed and nothing is left to save); else no bar.
+pub fn draft_state<T>(ws: &Workspace<T>, saved: bool) -> Option<DraftState> {
+    match ws.footer() {
+        Some(f) if f.failed => Some(DraftState::Failed),
+        Some(f) if f.busy => Some(DraftState::Saving),
+        Some(f) => Some(DraftState::Unsaved {
+            can_save: f.save_enabled,
+        }),
+        None => saved.then_some(DraftState::Saved),
+    }
+}
+
+/// The draft bar's words. An unsaved default (no change of the person's) reads "Not saved yet".
+pub fn draft_labels(not_saved_yet: bool) -> DraftLabels {
+    DraftLabels {
+        unsaved: if not_saved_yet {
+            t("settings.editing.notSaved")
+        } else {
+            t("settingsRedesign.draft.unsaved")
+        }
+        .into(),
+        saving: t("settingsRedesign.draft.saving").into(),
+        saved: t("settingsRedesign.draft.saved").into(),
+        failed: t("settingsRedesign.draft.failed").into(),
+        reset: t("settings.editing.reset").into(),
+        save: t("settings.editing.save").into(),
+    }
+}
+
+/// The draft bar's "Saved" moment, kept by a host: the save it showed, and whether it still shows.
+#[derive(Default)]
+pub struct SavedFlash {
+    seen: Option<Instant>,
+    showing: bool,
+}
+
+impl SavedFlash {
+    /// Follows the guard each frame: a save that landed with nothing left to save shows "Saved" for [`SAVED_SHOWN`] and
+    /// says it once; an edit after it hides it. `get` finds this flash in the host, for the timer that ends it.
+    pub fn follow<V: 'static>(
+        &mut self,
+        ws: &Workspace<Dest>,
+        get: fn(&mut V) -> &mut SavedFlash,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) -> bool {
+        if ws.footer().is_some() {
+            self.showing = false;
+            return false;
+        }
+        if let Some(at) = ws.saved_at()
+            && self.seen != Some(at)
+        {
+            self.seen = Some(at);
+            self.showing = true;
+            dilla_desktop_ui::a11y::announce(t("settingsRedesign.draft.saved"), window, cx);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SAVED_SHOWN).await;
+                let _ = this.update(cx, |host, cx| {
+                    let flash = get(host);
+                    if flash.seen == Some(at) {
+                        flash.showing = false;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        self.showing
+    }
+}
+
+/// The floating draft bar over the section for `state`, its Reset and Save the host's.
+pub fn draft_bar(
+    id: &'static str,
+    state: DraftState,
+    not_saved_yet: bool,
+    on_reset: impl Fn(&mut Window, &mut App) + 'static,
+    on_save: impl Fn(&mut Window, &mut App) + 'static,
+) -> DraftBar {
+    DraftBar::new(id)
+        .labels(draft_labels(not_saved_yet))
+        .state(state)
+        .on_reset(on_reset)
+        .on_save(on_save)
+}
+
+/// The unsaved-changes prompt of a host's guard (always in the tree, so closing hands the focus back).
+pub fn leave_prompt(
+    id: &'static str,
+    ws: &Workspace<Dest>,
+    on_keep: impl Fn(&mut Window, &mut App) + 'static,
+    on_discard: impl Fn(&mut Window, &mut App) + 'static,
+) -> ConfirmDialog {
+    let prompt = ws.prompt();
+    ConfirmDialog::new(
+        id,
+        prompt.map_or(t("settings.editing.leaveTitle"), |p| p.title),
+        prompt.map_or(t("settings.editing.leaveBody"), |p| p.body),
+        prompt.map_or(t("settings.editing.discard"), |p| p.confirm_label),
+        prompt.map_or(t("settings.editing.discard"), |p| p.confirm_label),
+        prompt.map_or(t("settings.editing.keepEditing"), |p| p.cancel_label),
+    )
+    .open(prompt.is_some())
+    .tone(Tone::Accent)
+    .on_close(on_keep)
+    .on_confirm(on_discard)
 }
 
 /// The user settings workspace.
@@ -153,8 +400,9 @@ pub struct UserSettingsHost {
     focus: gpui::FocusHandle,
     /// The guard the last render handed its section in `SlotCx::workspace` (always this host's own).
     handed: Option<SettingsWorkspace>,
-    /// The server the settings were opened over, if any ([`nav_community`] falls back to the first).
-    opened_over: Option<dilla_client::state::CommunityId>,
+    /// The server the settings were opened over, if any: the switch's other audience.
+    opened_over: Option<CommunityId>,
+    saved: SavedFlash,
 }
 
 impl EventEmitter<SettingsEvent> for UserSettingsHost {}
@@ -166,7 +414,7 @@ impl gpui::Focusable for UserSettingsHost {
 }
 
 impl UserSettingsHost {
-    /// `section` is `None` for `/settings`, which opens Profile (Settings.tsx `activeSection`).
+    /// `section` is `None` for `/settings`, which opens Profile (the You list's first).
     pub fn new(
         section: Option<UserSection>,
         from: Option<Route>,
@@ -182,11 +430,12 @@ impl UserSettingsHost {
             focus: cx.focus_handle(),
             handed: None,
             opened_over: None,
+            saved: SavedFlash::default(),
         }
     }
 
-    /// The server the settings were opened over: its group follows "You" in the nav.
-    pub fn set_opened_over(&mut self, community: Option<dilla_client::state::CommunityId>) {
+    /// The server the settings were opened over: the switch offers it.
+    pub fn set_opened_over(&mut self, community: Option<CommunityId>) {
         self.opened_over = community;
     }
 
@@ -195,11 +444,7 @@ impl UserSettingsHost {
     }
 
     /// The client's newest state, for the sections (the app hands each one in while the host shows).
-    pub fn set_state(
-        &mut self,
-        state: std::sync::Arc<dilla_client::state::AppState>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_state(&mut self, state: std::sync::Arc<AppState>, cx: &mut Context<Self>) {
         self.ctx.state = state;
         cx.notify();
     }
@@ -222,32 +467,60 @@ impl UserSettingsHost {
         }
     }
 
+    /// Leaves for another host: the section's draft is let go and the app opens `route`.
+    fn leave_for(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.workspace.borrow_mut().detach();
+        cx.emit(SettingsEvent::Navigate(route));
+    }
+
     fn go(&mut self, dest: Dest, cx: &mut Context<Self>) {
         match dest {
-            Dest::Section(section) => {
+            Dest::Section(SectionId::User(section)) => {
                 if section != self.section {
                     self.workspace.borrow_mut().detach();
                     self.section = section;
                     cx.emit(SettingsEvent::Navigate(Route::Settings(Some(section))));
                 }
             }
+            Dest::Section(SectionId::Server(section)) => {
+                if let Some(community) = open_server(&self.ctx.state, self.opened_over) {
+                    self.leave_for(
+                        Route::ServerSettings {
+                            community,
+                            section: Some(section),
+                        },
+                        cx,
+                    );
+                }
+            }
             Dest::Close => {
                 self.workspace.borrow_mut().detach();
                 cx.emit(SettingsEvent::Navigate(self.from.clone()));
             }
-            Dest::Call(route) => {
-                self.workspace.borrow_mut().detach();
-                cx.emit(SettingsEvent::Navigate(route));
-            }
-            Dest::Server(section) => {
-                if let Some(community) = nav_community(&self.ctx.state, self.opened_over) {
-                    self.workspace.borrow_mut().detach();
-                    cx.emit(SettingsEvent::Navigate(Route::ServerSettings {
-                        community,
-                        section: Some(section),
-                    }));
+            Dest::Call => {
+                if let Some(route) = crate::screens::voice::call_route(&self.ctx.state) {
+                    self.leave_for(route, cx);
                 }
             }
+            Dest::Server(community) => self.leave_for(
+                Route::ServerSettings {
+                    community,
+                    section: None,
+                },
+                cx,
+            ),
+            Dest::Audience(Audience::Server) => {
+                if let Some(community) = open_server(&self.ctx.state, self.opened_over) {
+                    self.leave_for(
+                        Route::ServerSettings {
+                            community,
+                            section: None,
+                        },
+                        cx,
+                    );
+                }
+            }
+            Dest::Audience(Audience::You) => {}
         }
         cx.notify();
     }
@@ -280,24 +553,13 @@ impl Render for UserSettingsHost {
         }
         let section = self.section;
         let this = cx.entity();
-        let community = nav_community(&self.ctx.state, self.opened_over);
-        let items = nav_items_with(&self.ctx.state, community);
-        // The dialog is named by its open section (SettingsFrame.tsx `aria-labelledby` its title).
-        let title = items.iter().find(|i| i.id == section.id()).map_or_else(
-            || SharedString::from(t("settings.title")),
-            |i| i.label.clone(),
-        );
-        let nav = SettingsNav::new("user-settings-nav", items, section.id())
+        let nav = SettingsNav::new("user-settings-nav", nav_items(), section.id())
             .label(t("settings.nav.label"))
             .on_select({
                 let this = this.clone();
                 move |id, _, cx| {
-                    let dest = match id.strip_prefix("server:") {
-                        Some(s) => ServerSection::from_id(s).map(Dest::Server),
-                        None => UserSection::from_id(id).map(Dest::Section),
-                    };
-                    if let Some(dest) = dest {
-                        this.update(cx, |h, cx| h.request(dest, cx));
+                    if let Some(s) = section_of(id) {
+                        this.update(cx, |h, cx| h.request(Dest::Section(s), cx));
                     }
                 }
             });
@@ -313,85 +575,75 @@ impl Render for UserSettingsHost {
             .find(|s| s.id == SectionId::User(section))
             .map(|s| (s.view)(s.id, &ctx, window, cx));
 
-        let (footer, prompt) = {
+        let saved = {
             let ws = self.workspace.borrow();
-            (ws.footer(), ws.prompt())
+            self.saved
+                .follow(&ws, |h: &mut Self| &mut h.saved, window, cx)
         };
+        let (draft, not_saved_yet) = {
+            let ws = self.workspace.borrow();
+            (
+                draft_state(&ws, saved),
+                ws.footer().is_some_and(|f| f.not_saved_yet),
+            )
+        };
+        let server = open_server(&self.ctx.state, self.opened_over)
+            .and_then(|c| server_name(&self.ctx.state, c));
         let mut frame = SettingsFrame::new("user-settings", t("settings.close"))
-            .title(title)
+            // The dialog is named by its open section (SettingsFrame.tsx `aria-labelledby` its title).
+            .title(label(section))
+            .identity(person_identity(&self.ctx.state, window, cx))
+            .audience(audience_switch(server, Audience::You, {
+                let this = this.clone();
+                move |a, _, cx| this.update(cx, |h, cx| h.request(Dest::Audience(a), cx))
+            }))
             .nav(nav)
-            // The settings redesign: no You section is wide (Privacy and Diagnostics no longer are).
+            .version_line(version_line())
             .wide(settings_map::wide(SectionId::User(section)))
             .on_close({
                 let this = this.clone();
                 move |_, cx| this.update(cx, |h, cx| h.request(Dest::Close, cx))
             });
-        // Shell.tsx `settingsActivity`: while this device is in a call, the bar over the section offers the way back to it.
-        if let Some(route) = crate::screens::voice::call_route(&self.ctx.state) {
-            let back = this.clone();
-            frame = frame.activity(
-                div()
-                    .debug_selector(|| "settings-return-call".into())
-                    .child(
-                        Button::new("settings-return-call", t("workspace.returnCall")).on_click(
-                            move |_, _, cx| {
-                                let route = route.clone();
-                                back.update(cx, |h, cx| h.request(Dest::Call(route), cx));
-                            },
-                        ),
-                    ),
-            );
+        if let Some(bar) = call_bar(&self.ctx.state, {
+            let this = this.clone();
+            move |_, cx| this.update(cx, |h, cx| h.request(Dest::Call, cx))
+        }) {
+            frame = frame.call_bar(bar);
         }
-        if let Some(f) = footer {
+        if let Some(state) = draft {
             let (reset, save) = (this.clone(), this.clone());
-            frame = frame.footer(
-                SettingsFooter::new("user-settings-footer")
-                    .status(f.status)
-                    .action(
-                        Button::new("user-settings-reset", t("settings.editing.reset"))
-                            .disabled(!f.reset_enabled)
-                            .on_click(move |_, _, cx| {
-                                reset.update(cx, |h, cx| {
-                                    h.workspace.borrow_mut().reset();
-                                    cx.notify();
-                                })
-                            }),
-                    )
-                    .action(
-                        Button::new("user-settings-save", t("settings.editing.save"))
-                            .variant(ButtonVariant::Accent)
-                            .disabled(!f.save_enabled)
-                            .on_click(move |_, _, cx| {
-                                save.update(cx, |h, cx| {
-                                    h.workspace.borrow_mut().save();
-                                    cx.notify();
-                                })
-                            }),
-                    ),
-            );
+            frame = frame.draft_bar(draft_bar(
+                "user-settings-draft",
+                state,
+                not_saved_yet,
+                move |_, cx| {
+                    reset.update(cx, |h, cx| {
+                        h.workspace.borrow_mut().reset();
+                        cx.notify();
+                    })
+                },
+                move |_, cx| {
+                    save.update(cx, |h, cx| {
+                        h.workspace.borrow_mut().save();
+                        cx.notify();
+                    })
+                },
+            ));
         }
         let frame = frame.child(body.unwrap_or_else(|| div().into_any_element()));
 
-        // Always in the tree: closing hands focus back to what had it only when the dialog sees `open` go false.
-        let open = prompt.is_some();
         let (keep, discard) = (this.clone(), this);
-        let dialog = ConfirmDialog::new(
+        let dialog = leave_prompt(
             "user-settings-leave",
-            prompt.map_or(t("settings.editing.leaveTitle"), |p| p.title),
-            prompt.map_or(t("settings.editing.leaveBody"), |p| p.body),
-            prompt.map_or(t("settings.editing.discard"), |p| p.confirm_label),
-            prompt.map_or(t("settings.editing.discard"), |p| p.confirm_label),
-            prompt.map_or(t("settings.editing.keepEditing"), |p| p.cancel_label),
-        )
-        .open(open)
-        .tone(Tone::Accent)
-        .on_close(move |_, cx| {
-            keep.update(cx, |h, cx| {
-                h.workspace.borrow_mut().keep_editing();
-                cx.notify();
-            })
-        })
-        .on_confirm(move |_, cx| discard.update(cx, |h, cx| h.discard(cx)));
+            &self.workspace.borrow(),
+            move |_, cx| {
+                keep.update(cx, |h, cx| {
+                    h.workspace.borrow_mut().keep_editing();
+                    cx.notify();
+                })
+            },
+            move |_, cx| discard.update(cx, |h, cx| h.discard(cx)),
+        );
         let compare = crate::screens::dms::compare_overlay(&self.ctx.state, window, cx);
         div()
             .id("user-settings-host")

@@ -1,9 +1,11 @@
-//! [`ServerSettingsView`]: the frame of one server's settings (ServerSettings.tsx): Task 6's settings frame with its nav,
-//! the open section, the footer of the dirty-draft guard and its unsaved-changes prompt.
+//! [`ServerSettingsView`]: the server side of the redesigned settings frame (plan 2026-12-17 Task 5): the server's
+//! identity block, the audience switch, the server's nav alone (the section map's groups, gated by the person's access),
+//! the return-to-call bar, the open section, the floating draft bar and the unsaved-changes prompt.
 //!
-//! The nav is SettingsNavigation.tsx's: the person's own sections under "You", then the server's own under its name,
-//! only those its permissions allow. A person's section hands the host a [`SettingsEvent::OpenUser`]; leaving a
-//! section with an unsaved Overview draft, or closing, goes through [`Workspace::request`], which asks first.
+//! The view owns the one dirty-draft guard of these settings ([`SettingsWorkspace`], `Workspace<Dest>`) and hands it to
+//! every section, its own and the slot sections (Roles, Bot, Music) alike. Every way out (a nav item, closing, Escape,
+//! the switch, Return to call) goes through [`Workspace::request`], which asks first. "You" on the switch hands the app a
+//! [`SettingsEvent::OpenUser`].
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -16,17 +18,17 @@ use gpui::{
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div,
 };
 
-use dilla_desktop_ui::components::button::{Button, ButtonVariant};
-use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
-use dilla_desktop_ui::components::settings::footer::SettingsFooter;
 use dilla_desktop_ui::components::settings::frame::SettingsFrame;
-use dilla_desktop_ui::components::settings::nav::{NavItem, SettingsNav};
+use dilla_desktop_ui::components::settings::group::{Banner, BannerTone};
+use dilla_desktop_ui::components::settings::nav::{Audience, SettingsNav};
 
 use super::body::{Body, BodyEvent, JoinRoleDraft, OverviewDraft};
 use super::model;
 use super::welcome::{WelcomeDraft, WelcomeInputs, welcome_inputs};
 use crate::edit_state::{Flags, Nav, Section, Workspace};
-use crate::router::{ServerSection, UserSection};
+use crate::router::{Route, ServerSection, UserSection};
+use crate::screens::settings_host::{self as host, Dest, SavedFlash, SettingsWorkspace};
+use crate::screens::settings_map;
 use crate::screens::shell::Clock;
 use crate::slots::{SectionId, SlotCx};
 use crate::strings::t;
@@ -36,8 +38,10 @@ use crate::strings::t;
 pub enum SettingsEvent {
     /// The settings close (Escape, the close button, a server left or deleted).
     Close,
-    /// A section of the person's own settings was chosen in the nav.
+    /// The person's own settings, on this section (the audience switch's "You").
     OpenUser(UserSection),
+    /// Out of the settings to this route (Return to call), or to another server's settings.
+    Navigate(Route),
     /// A success to say aloud.
     Announce(String),
     /// A failure or a partial result to say aloud (the error toast).
@@ -45,14 +49,6 @@ pub enum SettingsEvent {
 }
 
 impl EventEmitter<SettingsEvent> for ServerSettingsView {}
-
-/// Where a request to leave the open section goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Leave {
-    Server(ServerSection),
-    User(UserSection),
-    Close,
-}
 
 /// The Overview's draft as the workspace's section: Save only marks the request, [`Body::flush_save`] sends it.
 struct OverviewSection(Rc<RefCell<OverviewDraft>>);
@@ -161,8 +157,13 @@ pub struct ServerSettingsView {
     clock: Clock,
     requested: Option<ServerSection>,
     body: Entity<Body>,
-    workspace: Workspace<Leave>,
-    /// The section whose draft is attached to the workspace.
+    /// The one dirty-draft guard of these settings, handed to every section they draw.
+    workspace: SettingsWorkspace,
+    /// The guard the last render handed a slot section (always this view's own).
+    handed: Option<SettingsWorkspace>,
+    /// The section the last render showed: another one lets go of its draft.
+    shown: Option<ServerSection>,
+    /// The section whose draft (Overview, New members) this view attached to the workspace.
     attached: Option<ServerSection>,
     /// The first Bot channel, for the Welcome page's reset.
     welcome_fallback: Rc<std::cell::Cell<Option<ChannelId>>>,
@@ -174,9 +175,11 @@ pub struct ServerSettingsView {
     /// was already said (`announcedLossFor`).
     last_active: Option<ServerSection>,
     announced_loss: Option<ServerSection>,
-    /// `workspace.permissionChanged`, waiting for the next frame to be read to a screen reader (ServerSettings.tsx's
-    /// polite live region: never drawn).
+    /// `settingsRedesign.access.changed`, waiting for the next frame to be read to a screen reader (polite).
     pending_announce: bool,
+    /// The access-changed info banner at the top of the first allowed section, until the next navigation.
+    access_banner: bool,
+    saved: SavedFlash,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -219,23 +222,6 @@ impl gpui::Focusable for ServerSettingsView {
     }
 }
 
-/// SettingsNavigation.tsx's order of the person's own sections: the prototype's six, then the rest.
-fn user_sections() -> Vec<UserSection> {
-    use UserSection::*;
-    // Sync was the fourth; it is part of Devices since the settings redesign.
-    let first = [Profile, Signin, Devices, Notifications, Voice, Keyboard];
-    first
-        .iter()
-        .copied()
-        .chain(
-            UserSection::ALL
-                .iter()
-                .copied()
-                .filter(|s| !first.contains(s)),
-        )
-        .collect()
-}
-
 impl ServerSettingsView {
     pub fn new(
         community: CommunityId,
@@ -257,10 +243,12 @@ impl ServerSettingsView {
                     cx.emit(SettingsEvent::AnnounceError(message.clone()))
                 }
                 BodyEvent::Gone => {
-                    this.workspace.clear();
+                    this.workspace.borrow_mut().clear();
                     cx.emit(SettingsEvent::Close);
                 }
-                BodyEvent::OpenSection(section) => this.leave(Leave::Server(*section), cx),
+                BodyEvent::OpenSection(section) => {
+                    this.request(Dest::Section(SectionId::Server(*section)), cx)
+                }
             },
         );
         let last_active = {
@@ -277,7 +265,9 @@ impl ServerSettingsView {
             clock,
             requested,
             body,
-            workspace: Workspace::new(),
+            workspace: Rc::new(RefCell::new(Workspace::new())),
+            handed: None,
+            shown: None,
             attached: None,
             welcome_fallback: Rc::default(),
             new_members: Rc::default(),
@@ -285,6 +275,8 @@ impl ServerSettingsView {
             last_active,
             announced_loss: None,
             pending_announce: false,
+            access_banner: false,
+            saved: SavedFlash::default(),
             _subscriptions: vec![subscription],
         }
     }
@@ -299,8 +291,9 @@ impl ServerSettingsView {
     }
 
     /// ServerSettings.tsx's access effect: the person's access changed while the settings are open. A section that went
-    /// takes its unsaved draft with it, the view falls back to the first allowed section ([`Self::active`]), and a lost
-    /// requested section or a lost read says `workspace.permissionChanged` (Package 10d).
+    /// takes its unsaved draft with it, without asking (ruling R5); the view moves on to the first allowed section, which
+    /// shows the access-changed banner at its top until the next navigation; and a lost requested section or a lost read
+    /// says `settingsRedesign.access.changed` once, politely (ruling F8).
     fn follow_access(&mut self, cx: &mut Context<Self>) {
         let access = dilla_client::state::server_admin::access_in(&self.state, self.community);
         let change = access_change(
@@ -310,12 +303,18 @@ impl ServerSettingsView {
             &access,
         );
         if change.clear {
-            self.workspace.clear();
+            let mut ws = self.workspace.borrow_mut();
+            ws.clear();
+            ws.detach();
+            drop(ws);
             self.attached = None;
         }
         if change.announce {
             if access.loaded {
                 self.announced_loss = self.requested;
+                // The person is moved on, not shown a fallback: access given back later changes nothing here.
+                self.requested = model::active_of(None, &access);
+                self.access_banner = true;
             }
             self.pending_announce = true;
             cx.notify();
@@ -344,146 +343,167 @@ impl ServerSettingsView {
 
     /// Close, as the frame's close button and Escape ask it (an unsaved draft asks first).
     pub fn request_close(&mut self, cx: &mut Context<Self>) {
-        self.leave(Leave::Close, cx);
+        self.request(Dest::Close, cx);
+    }
+
+    /// The guard of these settings, as their sections see it.
+    pub fn workspace(&self) -> SettingsWorkspace {
+        self.workspace.clone()
+    }
+
+    /// The guard the last render handed a slot section in `SlotCx::workspace` (`None` before one was drawn).
+    pub fn handed_workspace(&self) -> Option<SettingsWorkspace> {
+        self.handed.clone()
+    }
+
+    /// Whether the access-changed banner shows (until the next navigation).
+    pub fn access_banner(&self) -> bool {
+        self.access_banner
     }
 
     /// A request to leave the open section: nothing to lose goes at once, an unsaved draft asks first.
-    fn leave(&mut self, to: Leave, cx: &mut Context<Self>) {
-        match self.workspace.request(to) {
+    pub fn request(&mut self, to: Dest, cx: &mut Context<Self>) {
+        let outcome = self.workspace.borrow_mut().request(to);
+        match outcome {
             Nav::Go(to) => self.go(to, cx),
             Nav::Prompt => cx.notify(),
         }
     }
 
-    fn go(&mut self, to: Leave, cx: &mut Context<Self>) {
+    /// Discard changes (the prompt's confirm): the draft resets and the oldest waiting way out goes through.
+    pub fn discard(&mut self, cx: &mut Context<Self>) {
+        let waiting = self.workspace.borrow_mut().discard();
+        if let Some(dest) = waiting.into_iter().next() {
+            self.go(dest, cx);
+        }
+        cx.notify();
+    }
+
+    /// Lets go of the open section's draft: another section, or another host, takes over.
+    fn let_go(&mut self) {
+        self.workspace.borrow_mut().detach();
+        self.attached = None;
+        // The banner belongs to the section the access change moved to: the first navigation clears it.
+        self.access_banner = false;
+    }
+
+    fn go(&mut self, to: Dest, cx: &mut Context<Self>) {
         match to {
-            Leave::Server(section) => {
-                self.workspace.detach();
-                self.attached = None;
+            Dest::Section(SectionId::Server(section)) => {
+                self.let_go();
                 self.requested = Some(section);
             }
-            Leave::User(section) => cx.emit(SettingsEvent::OpenUser(section)),
-            Leave::Close => cx.emit(SettingsEvent::Close),
+            Dest::Section(SectionId::User(section)) => {
+                self.let_go();
+                cx.emit(SettingsEvent::OpenUser(section));
+            }
+            Dest::Audience(Audience::You) => {
+                self.let_go();
+                cx.emit(SettingsEvent::OpenUser(UserSection::Profile));
+            }
+            Dest::Audience(Audience::Server) => {}
+            Dest::Server(community) if community == self.community => {
+                self.let_go();
+                self.requested = None;
+            }
+            Dest::Server(community) => {
+                self.let_go();
+                cx.emit(SettingsEvent::Navigate(Route::ServerSettings {
+                    community,
+                    section: None,
+                }));
+            }
+            Dest::Call => {
+                if let Some(route) = crate::screens::voice::call_route(&self.state) {
+                    self.let_go();
+                    cx.emit(SettingsEvent::Navigate(route));
+                }
+            }
+            Dest::Close => {
+                self.let_go();
+                cx.emit(SettingsEvent::Close);
+            }
         }
         cx.notify();
     }
 
     fn nav(&self, active: Option<ServerSection>, cx: &mut Context<Self>) -> AnyElement {
         let access = dilla_client::state::server_admin::access_in(&self.state, self.community);
-        let server_name = self
-            .state
-            .communities
-            .iter()
-            .find(|c| c.id == self.community)
-            .map(|c| c.name.clone());
-        let mut items: Vec<NavItem> = user_sections()
-            .into_iter()
-            .map(|s| {
-                NavItem::new(s.id(), crate::screens::settings_host::label(s))
-                    .icon(crate::screens::settings_host::icon(s))
-                    .group(t("workspace.group.you"))
-            })
-            .collect();
-        if let (Some(name), true) = (server_name, access.loaded) {
-            items.extend(model::nav_sections(&access).into_iter().map(|s| {
-                NavItem::new(format!("server:{}", s.id()), model::label_of(s))
-                    .icon(model::icon_of(s))
-                    .group(name.clone())
-            }));
-        }
+        let entries = settings_map::server_entries(&access, access.owner);
         let active_id: SharedString = active
-            .map(|s| format!("server:{}", s.id()))
+            .map(|s| host::item_id(SectionId::Server(s)))
             .unwrap_or_default()
             .into();
         let view = cx.entity().downgrade();
-        SettingsNav::new("server-settings-nav", items, active_id)
-            .label(t("settings.nav.label"))
-            .on_select(move |id: &str, _window: &mut Window, app: &mut App| {
-                let to = match id.strip_prefix("server:") {
-                    Some(s) => ServerSection::from_id(s).map(Leave::Server),
-                    None => UserSection::from_id(id).map(Leave::User),
-                };
-                if let Some(to) = to {
-                    let _ = view.update(app, |this, cx| this.leave(to, cx));
-                }
-            })
-            .into_any_element()
+        SettingsNav::new(
+            "server-settings-nav",
+            host::nav_items_of(&entries, access.owner),
+            active_id,
+        )
+        .label(t("settings.nav.label"))
+        .on_select(move |id: &str, _window: &mut Window, app: &mut App| {
+            if let Some(to) = host::section_of(id) {
+                let _ = view.update(app, |this, cx| this.request(Dest::Section(to), cx));
+            }
+        })
+        .into_any_element()
     }
 
-    fn footer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let footer = self.workspace.footer()?;
+    fn draft_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let saved = {
+            let ws = self.workspace.borrow();
+            self.saved
+                .follow(&ws, |v: &mut Self| &mut v.saved, window, cx)
+        };
+        let (state, not_saved_yet) = {
+            let ws = self.workspace.borrow();
+            (
+                host::draft_state(&ws, saved)?,
+                ws.footer().is_some_and(|f| f.not_saved_yet),
+            )
+        };
         let view = cx.entity().downgrade();
         let (save_view, reset_view) = (view.clone(), view);
-        Some(
-            SettingsFooter::new("server-settings-footer")
-                .status(footer.status)
-                .action(
-                    Button::new("settings-reset", t("settings.editing.reset"))
-                        .disabled(!footer.reset_enabled)
-                        .on_click(move |_, _window, app| {
-                            let _ = reset_view.update(app, |this, cx| {
-                                this.workspace.reset();
-                                cx.notify();
-                            });
-                        }),
-                )
-                .action({
-                    let save = Button::new("settings-save", t("settings.editing.save"))
-                        .variant(ButtonVariant::Accent)
-                        .disabled(!footer.save_enabled)
-                        .on_click(move |_, window, app| {
-                            let _ = save_view.update(app, |this, cx| {
-                                this.workspace.save();
-                                let body = this.body.clone();
-                                body.update(cx, |b, cx| b.flush_save(window, cx));
-                                cx.notify();
-                            });
-                        });
-                    #[cfg(feature = "automation")]
-                    let save = div()
-                        .relative()
-                        .child(save)
-                        .child(crate::automation::bounds_probe("settings-save"));
-                    save
-                })
-                .into_any_element(),
-        )
+        let bar = host::draft_bar(
+            "server-settings-draft",
+            state,
+            not_saved_yet,
+            move |_window, app| {
+                let _ = reset_view.update(app, |this, cx| {
+                    this.workspace.borrow_mut().reset();
+                    cx.notify();
+                });
+            },
+            move |window, app| {
+                let _ = save_view.update(app, |this, cx| {
+                    this.workspace.borrow_mut().save();
+                    let body = this.body.clone();
+                    body.update(cx, |b, cx| b.flush_save(window, cx));
+                    cx.notify();
+                });
+            },
+        );
+        // Automation finds Save where it is drawn (`settings-save`), as it found the old footer's.
+        #[cfg(feature = "automation")]
+        let bar = bar.save_overlay(crate::automation::bounds_probe("settings-save"));
+        Some(bar.into_any_element())
     }
 
     fn prompt(&self, cx: &mut Context<Self>) -> AnyElement {
-        let prompt = self.workspace.prompt();
-        let open = prompt.is_some();
-        let p = prompt.unwrap_or(crate::edit_state::Prompt {
-            title: "",
-            body: "",
-            confirm_label: "",
-            cancel_label: "",
-        });
         let (keep_view, discard_view) = (cx.entity().downgrade(), cx.entity().downgrade());
-        ConfirmDialog::new(
+        host::leave_prompt(
             "unsaved-changes",
-            p.title,
-            p.body,
-            p.confirm_label,
-            p.confirm_label,
-            p.cancel_label,
+            &self.workspace.borrow(),
+            move |_window, app| {
+                let _ = keep_view.update(app, |this, cx| {
+                    this.workspace.borrow_mut().keep_editing();
+                    cx.notify();
+                });
+            },
+            move |_window, app| {
+                let _ = discard_view.update(app, |this, cx| this.discard(cx));
+            },
         )
-        .tone(Tone::Accent)
-        .open(open)
-        .on_confirm(move |_window, app| {
-            let _ = discard_view.update(app, |this, cx| {
-                for dest in this.workspace.discard() {
-                    this.go(dest, cx);
-                }
-                cx.notify();
-            });
-        })
-        .on_close(move |_window, app| {
-            let _ = keep_view.update(app, |this, cx| {
-                this.workspace.keep_editing();
-                cx.notify();
-            });
-        })
         .into_any_element()
     }
 }
@@ -506,7 +526,9 @@ pub fn open_section(section: ServerSection, window: &mut Window, cx: &mut gpui::
         .and_then(gpui::WeakEntity::upgrade);
     match host {
         Some(host) => {
-            host.update(cx, |v, cx| v.leave(Leave::Server(section), cx));
+            host.update(cx, |v, cx| {
+                v.request(Dest::Section(SectionId::Server(section)), cx)
+            });
             true
         }
         None => false,
@@ -542,7 +564,7 @@ pub fn simulate_emoji_pick(
 impl Render for ServerSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.pending_announce) {
-            dilla_desktop_ui::a11y::announce(t("workspace.permissionChanged"), window, cx);
+            dilla_desktop_ui::a11y::announce(t("settingsRedesign.access.changed"), window, cx);
         }
         let me = cx.entity().downgrade();
         let hosts = &mut cx.default_global::<OpenHosts>().0;
@@ -562,21 +584,23 @@ impl Render for ServerSettingsView {
             );
         }
         let active = self.active();
-        // The Overview and New members keep drafts: each registers with the workspace while it is open.
-        if self.attached.is_some() && self.attached != active {
-            self.workspace.detach();
+        // Another section on show lets go of the last one's draft, whoever attached it (this view or a slot section).
+        if self.shown != active {
+            self.workspace.borrow_mut().detach();
             self.attached = None;
+            self.shown = active;
         }
+        // The Overview and New members keep drafts: each registers with the workspace while it is open.
+        let mut ws = self.workspace.borrow_mut();
         match active {
             Some(ServerSection::Overview) => {
                 let draft = self.body.read(cx).overview.clone();
                 if self.attached.is_none() {
-                    self.workspace
-                        .attach(Box::new(OverviewSection(draft.clone())));
+                    ws.attach(Box::new(OverviewSection(draft.clone())));
                     self.attached = active;
                 }
                 let d = draft.borrow();
-                self.workspace.publish(Flags {
+                ws.publish(Flags {
                     dirty: d.dirty(),
                     busy: d.busy,
                     can_save: d.dirty(),
@@ -594,7 +618,7 @@ impl Render for ServerSettingsView {
                     welcome_inputs(&self.state, self.community);
                 self.welcome_fallback.set(channels.first().map(|c| c.0));
                 if self.attached.is_none() {
-                    self.workspace.attach(Box::new(NewMembersSection {
+                    ws.attach(Box::new(NewMembersSection {
                         welcome: WelcomeSection {
                             draft: welcome.clone(),
                             fallback: self.welcome_fallback.clone(),
@@ -618,7 +642,7 @@ impl Render for ServerSettingsView {
                     join_dirty: j.dirty(),
                 };
                 self.new_members.set(parts);
-                self.workspace.publish(Flags {
+                ws.publish(Flags {
                     dirty: parts.welcome_dirty || parts.join_dirty,
                     busy: w.pending.is_some() || j.busy,
                     can_save: parts.can_save(),
@@ -627,22 +651,52 @@ impl Render for ServerSettingsView {
             }
             _ => {}
         }
+        drop(ws);
 
+        let access = dilla_client::state::server_admin::access_in(&self.state, self.community);
         let nav = self.nav(active, cx);
-        let footer = self.footer(cx);
-        let close_view = cx.entity().downgrade();
+        let draft = self.draft_bar(window, cx);
+        let view = cx.entity().downgrade();
+        let (close_view, switch_view, call_view) = (view.clone(), view.clone(), view);
+        let server = host::server_name(&self.state, self.community);
         let mut frame = SettingsFrame::new("server-settings", t("settings.close"))
             .title(active.map_or_else(
                 || t("admin.title").to_owned(),
-                |s| model::label_of(s).to_string(),
+                |s| settings_map::label(SectionId::Server(s), access.owner).to_owned(),
+            ))
+            .identity(host::server_identity(
+                &self.state,
+                self.community,
+                window,
+                cx,
+            ))
+            .audience(host::audience_switch(
+                server,
+                Audience::Server,
+                move |a, _window, app| {
+                    let _ = switch_view.update(app, |this, cx| this.request(Dest::Audience(a), cx));
+                },
             ))
             .nav(nav)
             .wide(active.is_some_and(model::wide))
             .on_close(move |_window, app| {
-                let _ = close_view.update(app, |this, cx| this.leave(Leave::Close, cx));
+                let _ = close_view.update(app, |this, cx| this.request(Dest::Close, cx));
             });
-        if let Some(footer) = footer {
-            frame = frame.footer(footer);
+        if let Some(bar) = host::call_bar(&self.state, move |_window, app| {
+            let _ = call_view.update(app, |this, cx| this.request(Dest::Call, cx));
+        }) {
+            frame = frame.call_bar(bar);
+        }
+        if let Some(draft) = draft {
+            frame = frame.draft_bar(draft);
+        }
+        // Design §9 "Access changed": the info banner at the top of the first section still allowed.
+        if self.access_banner && active.is_some() {
+            frame = frame.child(Banner::new(
+                "access-changed",
+                BannerTone::Info,
+                t("settingsRedesign.access.changed"),
+            ));
         }
         match active {
             None => {
@@ -664,16 +718,18 @@ impl Render for ServerSettingsView {
                 frame = frame.child(self.body.clone().into_any_element());
             }
             Some(section) => {
+                // A slot section (Members, Roles, Bot, Music, …) gets this view's guard, as the user host's sections get
+                // theirs: its drafts are held behind the same prompt.
                 let ctx = SlotCx {
                     state: self.state.clone(),
                     client: self.client.clone(),
                     community: Some(self.community),
                     channel: None,
                     clock: self.clock,
-                    // The server settings keep their own guard (Overview's draft); a slot section has none here.
-                    workspace: None,
+                    workspace: Some(self.workspace.clone()),
                     composer: None,
                 };
+                self.handed = ctx.workspace.clone();
                 let view = crate::slots::settings_sections()
                     .into_iter()
                     .find(|e| e.id == SectionId::Server(section))

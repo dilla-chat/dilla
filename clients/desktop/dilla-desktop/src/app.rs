@@ -38,7 +38,7 @@ use crate::screens::onboarding::{
 use crate::screens::settings_host::{self, Dest, SettingsEvent, UserSettingsHost};
 use crate::screens::shell::{Clock, OpenSettings, ShellView};
 use crate::screens::sign_in::{CreateInstead, SignInView, SignedIn};
-use crate::slots::SlotCx;
+use crate::slots::{SectionId, SlotCx};
 use crate::tracked;
 
 /// Where the app keeps its instances and their keys, or the fixture it draws instead.
@@ -750,7 +750,37 @@ impl AppView {
     /// The live route `Route::Settings(section)`: the user settings host over the current screen, or, when settings
     /// already shows, a switch of its section (Task 1b). Any other route is the shell's (Task 8, who owns history).
     pub fn open_route(&mut self, route: &Route, window: &mut Window, cx: &mut Context<Self>) {
+        // A settings route while a server's settings show goes through their guard (plan 2026-12-17 Task 5): its own
+        // sections switch in place, the person's own open the user settings, another server's its settings.
+        if let Screen::ServerSettings { view, .. } = &self.screen {
+            let dest = match route {
+                Route::Settings(section) => Some(Dest::Section(SectionId::User(
+                    section.unwrap_or(UserSection::Profile),
+                ))),
+                Route::ServerSettings { community, section } => {
+                    let here = view.read(cx).community() == *community;
+                    Some(match section {
+                        Some(s) if here => Dest::Section(SectionId::Server(*s)),
+                        _ => Dest::Server(*community),
+                    })
+                }
+                _ => None,
+            };
+            if let Some(dest) = dest {
+                view.update(cx, |v, cx| v.request(dest, cx));
+            }
+            return;
+        }
         if let Route::ServerSettings { community, section } = route {
+            // Over the user settings the route goes through their guard, which hands it on to the app.
+            if let Screen::Settings { host, .. } = &self.screen {
+                let dest = match section {
+                    Some(s) => Dest::Section(SectionId::Server(*s)),
+                    None => Dest::Server(*community),
+                };
+                host.update(cx, |host, cx| host.request(dest, cx));
+                return;
+            }
             return self.show_server_settings(*community, *section, window, cx);
         }
         let Route::Settings(section) = route else {
@@ -758,7 +788,9 @@ impl AppView {
         };
         if let Screen::Settings { host, .. } = &self.screen {
             let section = section.unwrap_or(UserSection::Profile);
-            host.update(cx, |host, cx| host.request(Dest::Section(section), cx));
+            host.update(cx, |host, cx| {
+                host.request(Dest::Section(SectionId::User(section)), cx)
+            });
             return;
         }
         // Over the shell, the host's sections draw with the shell's view (its state and client; Task 1b's merge item).
@@ -819,7 +851,7 @@ impl AppView {
                         );
                         return;
                     }
-                    ServerEvent::Close | ServerEvent::OpenUser(_) => {}
+                    ServerEvent::Close | ServerEvent::OpenUser(_) | ServerEvent::Navigate(_) => {}
                 }
                 if let Screen::ServerSettings {
                     behind: Some(behind),
@@ -832,10 +864,19 @@ impl AppView {
                     let shell = shell.clone();
                     this.focus_shell(&shell, window, cx);
                 }
-                if let ServerEvent::OpenUser(section) = e {
-                    // The user settings replace the server's: no entrance (SettingsFrame.css:6).
-                    dilla_desktop_ui::components::settings::frame::mark_handoff(window, cx);
-                    this.open_route(&Route::Settings(Some(*section)), window, cx);
+                match e {
+                    ServerEvent::OpenUser(section) => {
+                        // The user settings replace the server's: no entrance (SettingsFrame.css:6).
+                        dilla_desktop_ui::components::settings::frame::mark_handoff(window, cx);
+                        this.open_route(&Route::Settings(Some(*section)), window, cx);
+                    }
+                    ServerEvent::Navigate(route @ Route::ServerSettings { .. }) => {
+                        dilla_desktop_ui::components::settings::frame::mark_handoff(window, cx);
+                        this.open_route(route, window, cx);
+                    }
+                    // Return to call: the shell goes to the call.
+                    ServerEvent::Navigate(route) => this.shell_to(route, cx),
+                    _ => {}
                 }
                 cx.notify();
             });
@@ -887,11 +928,14 @@ impl AppView {
                     let shell = shell.clone();
                     this.focus_shell(&shell, window, cx);
                 }
-                // A server section chosen in the nav opens that server's settings over the shell.
+                // The switch's server opens that server's settings over the shell.
                 if matches!(route, Route::ServerSettings { .. }) {
                     // The server settings replace the user's: no entrance (SettingsFrame.css:6).
                     dilla_desktop_ui::components::settings::frame::mark_handoff(window, cx);
                     this.open_route(route, window, cx);
+                } else if matches!(route, Route::Channel { .. } | Route::Dm(_)) {
+                    // Return to call: the shell goes to the call (Close brings back the screen behind, as it was).
+                    this.shell_to(route, cx);
                 }
                 cx.notify();
             },
@@ -1710,6 +1754,14 @@ impl AppView {
     }
 
     /// The keyboard works from the first frame: the shell's root holds the focus, so Tab and the shell's keys reach it.
+    /// The shell, shown again after the settings, goes to `route` (Return to call).
+    fn shell_to(&self, route: &Route, cx: &mut Context<Self>) {
+        if let Screen::Shell(shell) = &self.screen {
+            let route = route.clone();
+            shell.update(cx, |s, cx| s.navigate(route, cx));
+        }
+    }
+
     fn focus_shell(&self, shell: &Entity<ShellView>, window: &mut Window, cx: &mut Context<Self>) {
         let handle = gpui::Focusable::focus_handle(shell.read(cx), cx);
         window.focus(&handle, cx);

@@ -139,6 +139,7 @@ pub struct DraftBar {
     labels: DraftLabels,
     on_reset: Option<DraftHandler>,
     on_save: Option<DraftHandler>,
+    save_overlay: Option<AnyElement>,
 }
 
 impl DraftBar {
@@ -149,7 +150,14 @@ impl DraftBar {
             labels: DraftLabels::default(),
             on_reset: None,
             on_save: None,
+            save_overlay: None,
         }
+    }
+
+    /// An invisible element laid over the Save button (the app's automation probe that records where Save is drawn).
+    pub fn save_overlay(mut self, overlay: impl IntoElement) -> Self {
+        self.save_overlay = Some(overlay.into_any_element());
+        self
     }
 
     pub fn labels(mut self, labels: DraftLabels) -> Self {
@@ -255,17 +263,21 @@ impl RenderOnce for DraftBar {
                         ),
                     )
                     .child(
-                        div().debug_selector(|| "draft-bar-save".to_owned()).child(
-                            Button::new((self.id.clone(), "save"), l.save.clone())
-                                .variant(ButtonVariant::Accent)
-                                .size(ButtonSize::SettingsRow)
-                                .disabled(!can_save)
-                                .on_click(move |_, window, cx| {
-                                    if let Some(h) = &save {
-                                        h(window, cx);
-                                    }
-                                }),
-                        ),
+                        div()
+                            .debug_selector(|| "draft-bar-save".to_owned())
+                            .relative()
+                            .child(
+                                Button::new((self.id.clone(), "save"), l.save.clone())
+                                    .variant(ButtonVariant::Accent)
+                                    .size(ButtonSize::SettingsRow)
+                                    .disabled(!can_save)
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(h) = &save {
+                                            h(window, cx);
+                                        }
+                                    }),
+                            )
+                            .children(self.save_overlay),
                     ),
             );
         }

@@ -35,7 +35,8 @@ pub struct SlotCx {
     pub channel: Option<ChannelId>,
     pub clock: Clock,
     /// The dirty-draft guard of the settings host that draws a settings section; `None` elsewhere. A section's hook
-    /// attaches and publishes through it (the host fills it per render).
+    /// attaches and publishes through it (the host fills it per render). Both settings hosts (You and a server) always
+    /// fill it, for their own sections and the slot sections (Roles, Bot, Music) alike (plan 2026-12-17 Task 5).
     pub workspace: Option<SettingsWorkspace>,
     /// The shell's composer field, so a banner's action can hand the focus back to it (Shell.tsx `dismissRemoved`);
     /// `None` outside the shell.

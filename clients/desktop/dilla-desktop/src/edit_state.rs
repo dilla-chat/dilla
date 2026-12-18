@@ -8,6 +8,12 @@
 //!
 //! The footer (`Unsaved changes` with Reset and Save) shows only while the section is dirty or busy; a failed save swaps its
 //! status for `Changes could not be saved. Try again.` The copy is `settings.editing.*` (`strings`).
+//!
+//! The settings redesign's draft bar (README §4) also shows "Saved" for a moment after a save lands: [`Workspace::saved_at`]
+//! is when the last save landed. A section that saves on the spot lands with [`Workspace::save`]; one that sends its save
+//! (busy while it runs) lands when it publishes clean flags again, and a save that comes back still dirty did not land.
+
+use std::time::Instant;
 
 use crate::strings::t;
 
@@ -51,6 +57,12 @@ pub struct Footer {
     /// Reset and Save are disabled while a save is in flight; Save also while the draft cannot be saved.
     pub reset_enabled: bool,
     pub save_enabled: bool,
+    /// A save is in flight (the draft bar's "Saving…").
+    pub busy: bool,
+    /// The last save failed (the draft bar's danger state).
+    pub failed: bool,
+    /// The draft is no change of the person's, only not saved yet ("Not saved yet").
+    pub not_saved_yet: bool,
 }
 
 /// The unsaved-changes prompt: a `ConfirmDialog` with the accent tone.
@@ -73,6 +85,10 @@ pub struct Workspace<T> {
     /// publishes meanwhile is not registered (the web's `clearedOwnerRef`).
     cleared: bool,
     waiting: Vec<T>,
+    /// When the last save landed (the draft bar's "Saved").
+    saved_at: Option<Instant>,
+    /// A save the section accepted is still on its way: it lands when the flags are clean and not busy again.
+    landing: bool,
 }
 
 impl<T> Default for Workspace<T> {
@@ -85,6 +101,8 @@ impl<T> Default for Workspace<T> {
             save_error: false,
             cleared: false,
             waiting: Vec::new(),
+            saved_at: None,
+            landing: false,
         }
     }
 }
@@ -114,6 +132,11 @@ impl<T> Workspace<T> {
             self.cleared = false;
         }
         self.flags = Some(flags);
+        // A save that was sent lands once the section is clean and idle again; back dirty, it did not land.
+        if self.landing && !flags.busy {
+            self.landing = false;
+            self.saved_at = (!flags.dirty).then(Instant::now);
+        }
     }
 
     /// The sign-out reset (the web's `clear()`): the open section's draft is thrown away, the footer goes, the prompt closes
@@ -127,14 +150,24 @@ impl<T> Workspace<T> {
         self.save_error = false;
         self.prompt = false;
         self.waiting.clear();
+        self.landing = false;
+        self.saved_at = None;
     }
 
-    /// The section closed: its draft, flags and save error go with it.
+    /// The section closed: its draft, flags, save error and "Saved" go with it.
     pub fn detach(&mut self) {
         self.section = None;
         self.flags = None;
         self.save_error = false;
         self.cleared = false;
+        self.landing = false;
+        self.saved_at = None;
+    }
+
+    /// When the open section's last save landed (the draft bar shows "Saved" for a moment after it); `None` before any,
+    /// or once the section closed.
+    pub fn saved_at(&self) -> Option<Instant> {
+        self.saved_at
     }
 
     /// An accepted operation that continues whatever section is open counts as pending (the web's
@@ -159,6 +192,9 @@ impl<T> Workspace<T> {
     pub fn footer(&self) -> Option<Footer> {
         let flags = self.flags.filter(|f| f.dirty || f.busy || f.offer_save)?;
         Some(Footer {
+            busy: flags.busy,
+            failed: self.save_error,
+            not_saved_yet: !flags.dirty && !flags.busy,
             status: if self.save_error {
                 t("settings.editing.saveFailed")
             } else if !flags.dirty && !flags.busy {
@@ -222,6 +258,7 @@ impl<T> Workspace<T> {
             section.reset();
         }
         self.save_error = false;
+        self.landing = false;
         std::mem::take(&mut self.waiting)
     }
 
@@ -234,6 +271,10 @@ impl<T> Workspace<T> {
         self.save_error = false;
         let saved = self.section.as_mut().is_some_and(|s| s.save());
         self.save_error = !saved;
+        if saved {
+            self.saved_at = Some(Instant::now());
+            self.landing = true;
+        }
     }
 
     /// The footer's Reset. Ignored while a save is in flight.
@@ -245,6 +286,7 @@ impl<T> Workspace<T> {
             section.reset();
         }
         self.save_error = false;
+        self.landing = false;
     }
 }
 
@@ -473,6 +515,36 @@ mod tests {
             Some("Unsaved changes"),
             "the failed-save status is gone"
         );
+    }
+
+    /// The draft bar's "Saved" (plan 2026-12-17 Task 5): a save that lands on the spot is saved at once; one that is sent
+    /// (busy) lands when the flags are clean again; one that comes back dirty did not land; a failed save never says it.
+    #[test]
+    fn saved_at_follows_a_save_that_lands() {
+        let (mut ws, _) = open(DIRTY, None, true);
+        assert!(ws.saved_at().is_none());
+        ws.save();
+        let first = ws.saved_at().expect("saved on the spot");
+        ws.publish(Flags::default());
+        assert!(ws.saved_at().is_some_and(|t| t >= first));
+        assert!(ws.footer().is_none(), "nothing left to save");
+
+        let (mut ws, _) = open(DIRTY, None, true);
+        ws.save();
+        ws.publish(Flags {
+            busy: true,
+            ..DIRTY
+        });
+        assert!(ws.footer().is_some_and(|f| f.busy));
+        ws.publish(DIRTY);
+        assert!(ws.saved_at().is_none(), "back dirty: it did not land");
+
+        let (mut ws, _) = open(DIRTY, None, false);
+        ws.save();
+        assert!(ws.saved_at().is_none());
+        assert!(ws.footer().is_some_and(|f| f.failed));
+        ws.detach();
+        assert!(ws.saved_at().is_none());
     }
 
     #[test]

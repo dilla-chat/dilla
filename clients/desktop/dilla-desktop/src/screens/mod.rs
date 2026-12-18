@@ -33,6 +33,8 @@ pub mod server_settings;
 pub mod settings_host;
 // The settings redesign's section map (plan 2026-12-17 Task 4).
 pub mod settings_map;
+// The settings redesign's per-row Saved / failed status (plan 2026-12-17 Task 5).
+pub mod settings_status;
 // The screen-share picker (GPUI parity plan Package 2).
 pub mod picture_flow;
 pub mod share_picker;

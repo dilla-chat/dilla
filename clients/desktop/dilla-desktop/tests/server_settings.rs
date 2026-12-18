@@ -2094,7 +2094,8 @@ fn a_settings_handoff_has_no_entrance_in_either_direction(cx: &mut gpui::TestApp
     );
     assert_eq!(handoff(vcx), Some(false), "opened fresh");
     // Server -> user.
-    click(vcx, "nav-item-profile");
+    // The redesign (plan 2026-12-17 Task 5): the audience switch moves between the two hosts.
+    click(vcx, "audience-you");
     assert_eq!(app.read_with(vcx, |a, _| a.screen_name()), "settings");
     assert_eq!(
         handoff(vcx),
@@ -2102,7 +2103,7 @@ fn a_settings_handoff_has_no_entrance_in_either_direction(cx: &mut gpui::TestApp
         "the user settings replace the server's"
     );
     // User -> server.
-    click(vcx, "nav-item-server:overview");
+    click(vcx, "audience-server");
     assert_eq!(
         app.read_with(vcx, |a, _| a.screen_name()),
         "server-settings"

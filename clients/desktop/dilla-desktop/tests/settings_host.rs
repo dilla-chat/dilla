@@ -10,8 +10,7 @@ use dilla_desktop::router::{Route, UserSection};
 use dilla_desktop::screens::settings_host::{
     self, Dest, SettingsEvent, UserSettingsHost, nav_items,
 };
-use dilla_desktop::slots::SlotCx;
-use dilla_desktop::strings::t;
+use dilla_desktop::slots::{SectionId, SlotCx};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 fn host(
@@ -98,12 +97,27 @@ fn the_nav_lists_the_registry_in_order_under_you() {
             "diagnostics"
         ]
     );
-    assert!(
-        items
-            .iter()
-            .all(|i| i.group.as_deref() == Some(t("workspace.group.you")))
+    // Plan 2026-12-17-settings-redesign Task 5: the You host draws the section map's groups (design §2), not one "You".
+    let groups: Vec<_> = items.iter().map(|i| i.group.as_deref()).collect();
+    assert_eq!(
+        groups,
+        [
+            "Account",
+            "Account",
+            "Account",
+            "App",
+            "App",
+            "App",
+            "App",
+            "Privacy & safety",
+            "Privacy & safety",
+            "Support",
+            "Support"
+        ]
+        .map(Some)
     );
     assert_eq!(items[1].label.as_ref(), "Sign-in");
+    assert_eq!(items[2].label.as_ref(), "Devices & sync");
 }
 
 #[gpui::test]
@@ -129,7 +143,7 @@ fn opened_cold_escape_closes_to_the_root(cx: &mut TestAppContext) {
 fn a_clean_section_switches_at_once(cx: &mut TestAppContext) {
     let (host, vcx, routes) = host(cx, Some(UserSection::Profile), None);
     host.update(vcx, |h, cx| {
-        h.request(Dest::Section(UserSection::Devices), cx)
+        h.request(Dest::Section(SectionId::User(UserSection::Devices)), cx)
     });
     assert_eq!(section(&host, vcx), UserSection::Devices);
     assert_eq!(
@@ -155,7 +169,7 @@ fn a_dirty_draft_blocks_the_switch_until_discard(cx: &mut TestAppContext) {
 
     // The nav asks; the prompt opens and nothing moved.
     host.update(vcx, |h, cx| {
-        h.request(Dest::Section(UserSection::Voice), cx)
+        h.request(Dest::Section(SectionId::User(UserSection::Voice)), cx)
     });
     vcx.run_until_parked();
     assert_eq!(section(&host, vcx), UserSection::Keyboard);
@@ -182,7 +196,7 @@ fn a_dirty_draft_blocks_the_switch_until_discard(cx: &mut TestAppContext) {
 
     // Discard: the draft resets and the section switches.
     host.update(vcx, |h, cx| {
-        h.request(Dest::Section(UserSection::Voice), cx)
+        h.request(Dest::Section(SectionId::User(UserSection::Voice)), cx)
     });
     vcx.run_until_parked();
     // The prompt opens on Cancel; Tab reaches Discard changes, Enter presses it.
@@ -200,6 +214,9 @@ fn a_dirty_draft_blocks_the_switch_until_discard(cx: &mut TestAppContext) {
 #[gpui::test]
 fn tab_reaches_the_nav_and_arrows_walk_it(cx: &mut TestAppContext) {
     let (host, vcx, routes) = host(cx, Some(UserSection::Signin), None);
+    // Plan 2026-12-17-settings-redesign Task 5: the walk starts at the audience switch, the side column's first stop;
+    // the nav's one stop is the next.
+    vcx.simulate_keystrokes("tab");
     vcx.simulate_keystrokes("tab");
     vcx.run_until_parked();
     assert_eq!(
