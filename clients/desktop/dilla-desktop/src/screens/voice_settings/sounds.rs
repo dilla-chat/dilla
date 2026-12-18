@@ -1,15 +1,20 @@
-//! The call sounds, played through dilla-media's `Speaker` (Task 19): the join and leave sounds are Dilla's own files
-//! (`assets/sounds/join.wav` and `leave.wav`, Task 17), the ring is synthesised (packages/web/src/call/sounds.ts
-//! `Sounds`). The instance's state observer (`ring::effects::watch_instance`) plays the join and leave sounds
-//! (`screens::voice::cues` decides them) and the ring. Whether a sound may play at all (the settings, deafened, one's
-//! own join or leave, busy or quiet rings, Do Not Disturb) is the caller's decision, as on the web
-//! (screens/voice/useSounds.tsx): this module only plays.
+//! The call sounds, played through dilla-media's `Speaker` (Task 19). The join, leave, share-start and camera-start
+//! cues come in sets (seasonal sounds spec S1, S2, S4): `assets/sounds/sets/<set>/<cue>.wav`, the `default` set and one
+//! per holiday theme, resolved at each play from the active date ([`play`] asks
+//! `voice_settings::seasonal::current_set`). Share-off and camera-off keep their own files (`share-off.wav`,
+//! `camera-off.wav`) whatever the set. The ring is synthesised (packages/web/src/call/sounds.ts `Sounds`). The
+//! instance's state observer (`ring::effects::watch_instance`) plays the cues (`screens::voice::cues` decides them) and
+//! the ring. Whether a sound may play at all (the settings, deafened, one's own join or leave, busy or quiet rings, Do
+//! Not Disturb) is the caller's decision, as on the web (screens/voice/useSounds.tsx): this module only plays.
 //!
-//! The two files are 16-bit PCM, mono, 48 kHz (as the speaker takes them), embedded and read once, at the first play
-//! ([`cue_samples`]), played as authored. The ring is a few triangle tones under 300 ms, shaped by a 5 ms attack and
-//! release so none clicks: [`RING`] and [`PEAK`] are the table of sounds.ts and [`synth_ping`] makes the samples.
-//! [`Mixer`] schedules them and the [`Player`] thread feeds the
-//! speaker, which it opens on the first sound and closes after a few quiet seconds.
+//! Provenance: the set files are the sound handover's WAVs, converted to mono at import (S1: their two channels were
+//! identical, so the left one is kept losslessly) as 16-bit PCM at 48 kHz, as the speaker takes them. Every file is
+//! embedded, so a missing one fails the build, and a test decodes all of them. Each is decoded once per (set, cue), at
+//! its first play, and played as authored. A seasonal file that does not decode plays the same cue from the default
+//! set ([`fallback`], S5); a default file that does not decode plays nothing. The ring is a few triangle tones under
+//! 300 ms, shaped by a 5 ms attack and release so none clicks: [`RING`] and [`PEAK`] are the table of sounds.ts and
+//! [`synth_ping`] makes the samples. [`Mixer`] schedules them and the [`Player`] thread feeds the speaker, which it
+//! opens on the first sound and closes after a few quiet seconds.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -19,6 +24,8 @@ use dilla_media::devices::{AudioHost, DeviceId};
 use dilla_media::noise::FRAME_SAMPLES;
 use dilla_media::playout::{PlayoutSink, Speaker};
 use gpui::App;
+
+use crate::seasonal::calendar::Theme;
 
 /// sounds.ts `SoundKind`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,15 +45,100 @@ pub enum SoundKind {
 /// The sample rate the speaker takes.
 pub const RATE: u32 = 48_000;
 
-/// Dilla's join sound, as authored.
-const JOIN_WAV: &[u8] = include_bytes!("../../../../assets/sounds/join.wav");
-/// Dilla's leave sound, as authored.
-const LEAVE_WAV: &[u8] = include_bytes!("../../../../assets/sounds/leave.wav");
-/// The cues of a share and a camera starting or stopping, as authored.
-const SHARE_ON_WAV: &[u8] = include_bytes!("../../../../assets/sounds/share-on.wav");
+/// The cues of a share and a camera stopping, as authored. They belong to no set.
 const SHARE_OFF_WAV: &[u8] = include_bytes!("../../../../assets/sounds/share-off.wav");
-const CAMERA_ON_WAV: &[u8] = include_bytes!("../../../../assets/sounds/camera-on.wav");
 const CAMERA_OFF_WAV: &[u8] = include_bytes!("../../../../assets/sounds/camera-off.wav");
+
+/// A cue every set has: its index in a set's row of [`SETS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetCue {
+    VoiceJoin,
+    VoiceLeave,
+    ScreenshareStart,
+    WebcamStart,
+}
+
+impl SoundKind {
+    /// The set cue this sound plays, or `None` for share-off and camera-off, which ignore the set.
+    pub fn set_cue(self) -> Option<SetCue> {
+        match self {
+            SoundKind::Join => Some(SetCue::VoiceJoin),
+            SoundKind::Leave => Some(SetCue::VoiceLeave),
+            SoundKind::ShareOn => Some(SetCue::ScreenshareStart),
+            SoundKind::CameraOn => Some(SetCue::WebcamStart),
+            SoundKind::ShareOff | SoundKind::CameraOff => None,
+        }
+    }
+}
+
+/// One set's four files, in [`SetCue`] order.
+macro_rules! set {
+    ($dir:literal) => {
+        [
+            include_bytes!(concat!(
+                "../../../../assets/sounds/sets/",
+                $dir,
+                "/voice-join.wav"
+            ))
+            .as_slice(),
+            include_bytes!(concat!(
+                "../../../../assets/sounds/sets/",
+                $dir,
+                "/voice-leave.wav"
+            ))
+            .as_slice(),
+            include_bytes!(concat!(
+                "../../../../assets/sounds/sets/",
+                $dir,
+                "/screenshare-start.wav"
+            ))
+            .as_slice(),
+            include_bytes!(concat!(
+                "../../../../assets/sounds/sets/",
+                $dir,
+                "/webcam-start.wav"
+            ))
+            .as_slice(),
+        ]
+    };
+}
+
+/// Every set's files: the default first, then each theme with sounds ([`slot`] maps a set to its row).
+const SETS: &[[&[u8]; 4]] = &[
+    set!("default"),
+    set!("new-year"),
+    set!("valentines"),
+    set!("april-fools"),
+    set!("easter"),
+    set!("valborg"),
+    set!("midsommar"),
+    set!("halloween"),
+    set!("lucia"),
+    set!("christmas"),
+    set!("birthday"),
+];
+
+/// The row of [`SETS`] a set plays from. A theme without sounds plays the default.
+fn slot(set: Option<Theme>) -> usize {
+    match set {
+        None => 0,
+        Some(theme) if !theme.has_sounds() => 0,
+        Some(Theme::NewYear) => 1,
+        Some(Theme::Valentines) => 2,
+        Some(Theme::AprilFools) => 3,
+        Some(Theme::Easter) => 4,
+        Some(Theme::WalpurgisNight) => 5,
+        Some(Theme::Midsummer) => 6,
+        Some(Theme::Halloween) => 7,
+        Some(Theme::Lucia) => 8,
+        Some(Theme::Christmas) => 9,
+        Some(Theme::Birthday) => 10,
+    }
+}
+
+/// The decoded samples, one cell per file of [`SETS`], each filled at its first play.
+static DECODED: [[OnceLock<Vec<i16>>; 4]; SETS.len()] =
+    [const { [const { OnceLock::new() }; 4] }; SETS.len()];
 
 /// The samples of a 16-bit PCM, mono, 48 kHz WAV: its `fmt ` chunk is checked and its `data` chunk read, any other
 /// chunk (`LIST`) skipped. The shipped files are checked by a test, so a refusal here never reaches a run.
@@ -100,28 +192,49 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Vec<i16>, &'static str> {
     Err("no data chunk")
 }
 
-/// The samples of a join or leave sound, decoded once at the first play. Own and others' joins and leaves share them.
+/// The samples of a cue in the default set, decoded once at the first play. Own and others' joins and leaves share
+/// them.
 pub fn cue_samples(kind: SoundKind) -> &'static [i16] {
-    static JOIN: OnceLock<Vec<i16>> = OnceLock::new();
-    static LEAVE: OnceLock<Vec<i16>> = OnceLock::new();
-    static SHARE_ON: OnceLock<Vec<i16>> = OnceLock::new();
-    static SHARE_OFF: OnceLock<Vec<i16>> = OnceLock::new();
-    static CAMERA_ON: OnceLock<Vec<i16>> = OnceLock::new();
-    static CAMERA_OFF: OnceLock<Vec<i16>> = OnceLock::new();
-    let (cell, wav) = match kind {
-        SoundKind::Join => (&JOIN, JOIN_WAV),
-        SoundKind::Leave => (&LEAVE, LEAVE_WAV),
-        SoundKind::ShareOn => (&SHARE_ON, SHARE_ON_WAV),
-        SoundKind::ShareOff => (&SHARE_OFF, SHARE_OFF_WAV),
-        SoundKind::CameraOn => (&CAMERA_ON, CAMERA_ON_WAV),
-        SoundKind::CameraOff => (&CAMERA_OFF, CAMERA_OFF_WAV),
+    cue_samples_in(kind, None)
+}
+
+/// The samples of a cue in `set` (`None`: the default set), decoded once per (set, cue) at its first play. Share-off and
+/// camera-off ignore the set. A seasonal file that does not decode plays the default's, logged once (S5).
+pub fn cue_samples_in(kind: SoundKind, set: Option<Theme>) -> &'static [i16] {
+    let Some(cue) = kind.set_cue() else {
+        static SHARE_OFF: OnceLock<Vec<i16>> = OnceLock::new();
+        static CAMERA_OFF: OnceLock<Vec<i16>> = OnceLock::new();
+        let (cell, wav) = match kind {
+            SoundKind::CameraOff => (&CAMERA_OFF, CAMERA_OFF_WAV),
+            _ => (&SHARE_OFF, SHARE_OFF_WAV),
+        };
+        return cell.get_or_init(|| default_or_silence(wav));
     };
-    cell.get_or_init(|| {
-        decode_wav(wav).unwrap_or_else(|why| {
-            log::warn!("dilla: a cue sound cannot be read ({why}); it plays nothing");
-            Vec::new()
-        })
+    let row = slot(set);
+    let wav = SETS[row][cue as usize];
+    DECODED[row][cue as usize].get_or_init(|| {
+        if row == 0 {
+            return default_or_silence(wav);
+        }
+        let decoded = decode_wav(wav);
+        if let Err(why) = decoded {
+            log::warn!("dilla: a seasonal sound cannot be read ({why}); the default plays");
+        }
+        fallback(decoded, cue_samples(kind))
     })
+}
+
+/// A default file's samples, or none (logged) if it does not decode; the asset test makes that unreachable.
+fn default_or_silence(wav: &[u8]) -> Vec<i16> {
+    decode_wav(wav).unwrap_or_else(|why| {
+        log::warn!("dilla: a cue sound cannot be read ({why}); it plays nothing");
+        Vec::new()
+    })
+}
+
+/// The samples a seasonal cue plays: its own when they decoded, else the default set's (S5). Pure: the caller logs.
+pub fn fallback(decoded: Result<Vec<i16>, &'static str>, default: &[i16]) -> Vec<i16> {
+    decoded.unwrap_or_else(|_| default.to_vec())
 }
 
 /// The ring: 2 pings of 120 ms at 1000 Hz, 40 ms apart, every 2 s, at most 15 times (30 s, R5) (sounds.ts `RING`).
@@ -225,10 +338,17 @@ impl Mixer {
         }
     }
 
-    /// Plays a join or leave sound now (what still plays is cut: the new sound replaces it; a running ring goes on with its next ping).
+    /// Plays a cue from the default set now (what still plays is cut: the new sound replaces it; a running ring goes on
+    /// with its next ping).
     pub fn play(&mut self, kind: SoundKind) {
+        self.play_in(kind, None);
+    }
+
+    /// Plays a cue from `set` now (`None`: the default set), as [`Mixer::play`] does.
+    pub fn play_in(&mut self, kind: SoundKind, set: Option<Theme>) {
         self.queued.clear();
-        self.queued.extend(cue_samples(kind).iter().copied());
+        self.queued
+            .extend(cue_samples_in(kind, set).iter().copied());
     }
 
     /// Starts the ring: a ping now, then every 2 s, at most 15 times (a ring already running starts over).
@@ -284,7 +404,7 @@ impl Mixer {
 }
 
 enum Cmd {
-    Play(SoundKind),
+    Play(SoundKind, Option<Theme>),
     StartRing,
     StopRing,
     Output(Option<String>),
@@ -311,8 +431,14 @@ impl Player {
         Player { tx }
     }
 
+    /// Plays a cue from the default set.
     pub fn play(&self, kind: SoundKind) {
-        let _ = self.tx.send(Cmd::Play(kind));
+        self.play_in(kind, None);
+    }
+
+    /// Plays a cue from `set` (`None`: the default set).
+    pub fn play_in(&self, kind: SoundKind, set: Option<Theme>) {
+        let _ = self.tx.send(Cmd::Play(kind, set));
     }
 
     pub fn start_ring(&self) {
@@ -356,7 +482,7 @@ fn run(host: Arc<dyn AudioHost>, mut output: Option<String>, rx: std::sync::mpsc
         };
         if let Some(cmd) = wait {
             match cmd {
-                Cmd::Play(kind) => mixer.play(kind),
+                Cmd::Play(kind, set) => mixer.play_in(kind, set),
                 Cmd::StartRing => mixer.start_ring(),
                 Cmd::StopRing => mixer.stop_ring(),
                 Cmd::Output(device) => {
@@ -462,9 +588,11 @@ fn with_player(f: impl FnOnce(&Player)) {
     f(player);
 }
 
-/// Plays a join or leave sound.
-pub fn play(kind: SoundKind, _cx: &mut App) {
-    with_player(|p| p.play(kind));
+/// Plays a cue, from the set of the moment (resolved now, on the UI thread: an app open over midnight changes set with
+/// no timer).
+pub fn play(kind: SoundKind, cx: &mut App) {
+    let set = super::seasonal::current_set(cx);
+    with_player(|p| p.play_in(kind, set));
 }
 
 /// Starts the ring (2 pings every 2 s, at most 15 times).
@@ -480,6 +608,7 @@ pub fn stop_ring(_cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::seasonal::calendar::Theme;
 
     fn peak(x: &[i16]) -> f32 {
         x.iter().map(|s| f32::from(s.abs())).fold(0.0, f32::max) / f32::from(i16::MAX)
@@ -500,33 +629,125 @@ mod tests {
         n * RATE as usize / 1000
     }
 
-    /// Dilla's files: mono, 16-bit PCM, 48 kHz (`decode_wav` refuses anything else, so it is checked here, never at run
-    /// time), a short cue (0.25 to 0.45 s), played as authored: not silent, audible (peak at least 0.15) and below full
-    /// scale (peak under 0.5). The bounds are properties, not one file's numbers, so a new sound set (the pixel set is
-    /// 0.32 s and 0.35 s, peaks 0.24 and 0.26) passes as long as it is a short, audible cue with headroom.
+    /// Every set (the default and each theme with sounds) in table order, with its four files' bytes.
+    fn every_set() -> Vec<(Option<Theme>, [&'static [u8]; 4])> {
+        std::iter::once(None)
+            .chain(
+                Theme::ALL
+                    .iter()
+                    .copied()
+                    .filter(|t| t.has_sounds())
+                    .map(Some),
+            )
+            .map(|set| (set, SETS[slot(set)]))
+            .collect()
+    }
+
+    const SET_CUES: [(SoundKind, SetCue); 4] = [
+        (SoundKind::Join, SetCue::VoiceJoin),
+        (SoundKind::Leave, SetCue::VoiceLeave),
+        (SoundKind::ShareOn, SetCue::ScreenshareStart),
+        (SoundKind::CameraOn, SetCue::WebcamStart),
+    ];
+
+    /// A short, audible cue with headroom: not silent, peak at least 0.15 and under 0.5, lasting `range`.
+    fn assert_cue(what: &str, x: &[i16], range: std::ops::RangeInclusive<usize>) {
+        assert!(range.contains(&x.len()), "{what}: {} samples", x.len());
+        assert!(rms(x) > 0.0, "{what} is not silent");
+        let p = peak(x);
+        assert!(p >= 0.15, "{what}: peak {p} is too quiet");
+        assert!(p < 0.5, "{what}: peak {p}, headroom kept");
+    }
+
+    /// The 44 files of the sets: mono, 16-bit PCM, 48 kHz (`decode_wav` refuses anything else, so it is checked here,
+    /// never at run time), each a short cue (0.25 to 0.85 s), played as authored. The bounds are properties, not one
+    /// file's numbers. Share-off and camera-off keep their own files and 0.25 to 0.45 s.
     #[test]
-    fn the_cue_buffers_come_from_the_files() {
+    fn every_set_decodes_as_a_short_cue() {
+        let sets = every_set();
+        assert_eq!(sets.len(), 11, "the default and ten themes");
+        assert_eq!(SETS.len(), 11);
+        let mut files = 0;
+        for (set, wavs) in sets {
+            for (kind, cue) in SET_CUES {
+                assert_eq!(kind.set_cue(), Some(cue));
+                let decoded = decode_wav(wavs[cue as usize])
+                    .unwrap_or_else(|why| panic!("{set:?} {cue:?}: {why}"));
+                assert_eq!(
+                    cue_samples_in(kind, set),
+                    decoded.as_slice(),
+                    "{set:?} {kind:?}"
+                );
+                assert_cue(&format!("{set:?} {cue:?}"), &decoded, ms(250)..=ms(850));
+                files += 1;
+            }
+            assert_ne!(
+                cue_samples_in(SoundKind::Join, set),
+                cue_samples_in(SoundKind::Leave, set),
+                "{set:?}"
+            );
+        }
+        assert_eq!(files, 44);
         for (kind, wav) in [
-            (SoundKind::Join, JOIN_WAV),
-            (SoundKind::Leave, LEAVE_WAV),
-            (SoundKind::ShareOn, SHARE_ON_WAV),
             (SoundKind::ShareOff, SHARE_OFF_WAV),
-            (SoundKind::CameraOn, CAMERA_ON_WAV),
             (SoundKind::CameraOff, CAMERA_OFF_WAV),
         ] {
             let decoded = decode_wav(wav).expect("the shipped file is mono 16-bit PCM at 48 kHz");
             assert_eq!(cue_samples(kind), decoded.as_slice(), "{kind:?}");
-            assert!(
-                (ms(250)..=ms(450)).contains(&decoded.len()),
-                "{kind:?}: {} samples",
-                decoded.len()
-            );
-            assert!(rms(&decoded) > 0.0, "{kind:?} is not silent");
-            let p = peak(&decoded);
-            assert!(p >= 0.15, "{kind:?}: peak {p} is too quiet");
-            assert!(p < 0.5, "{kind:?}: peak {p}, headroom kept");
+            assert_cue(&format!("{kind:?}"), &decoded, ms(250)..=ms(450));
         }
-        assert_ne!(cue_samples(SoundKind::Join), cue_samples(SoundKind::Leave));
+    }
+
+    #[test]
+    fn share_off_and_camera_off_ignore_the_set() {
+        for kind in [SoundKind::ShareOff, SoundKind::CameraOff] {
+            assert_eq!(kind.set_cue(), None);
+            for (set, _) in every_set() {
+                assert_eq!(
+                    cue_samples_in(kind, set),
+                    cue_samples(kind),
+                    "{set:?} {kind:?}"
+                );
+            }
+        }
+    }
+
+    /// S5: a seasonal file that does not decode plays the same cue from the default set.
+    #[test]
+    fn a_bad_seasonal_file_plays_the_default() {
+        let default = cue_samples(SoundKind::Join);
+        assert_eq!(fallback(Err("not mono"), default), default.to_vec());
+        assert_eq!(fallback(Ok(vec![1, 2, 3]), default), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn the_default_set_is_the_new_files() {
+        let join = include_bytes!("../../../../assets/sounds/sets/default/voice-join.wav");
+        assert_eq!(
+            cue_samples(SoundKind::Join),
+            decode_wav(join).expect("decodes").as_slice()
+        );
+        assert_eq!(
+            cue_samples(SoundKind::Join),
+            cue_samples_in(SoundKind::Join, None)
+        );
+    }
+
+    #[test]
+    fn play_in_queues_the_set() {
+        let christmas = cue_samples_in(SoundKind::Join, Some(Theme::Christmas));
+        assert_ne!(christmas, cue_samples(SoundKind::Join));
+        let mut m = Mixer::new();
+        m.play_in(SoundKind::Join, Some(Theme::Christmas));
+        let mut played = Vec::new();
+        while let Some(frame) = m.next_frame() {
+            played.extend(frame);
+        }
+        assert_eq!(&played[..christmas.len()], christmas);
+        assert!(
+            played[christmas.len()..].iter().all(|s| *s == 0),
+            "only the last frame's padding"
+        );
     }
 
     #[test]
@@ -609,8 +830,16 @@ mod tests {
             total,
             cue_samples(SoundKind::Join).len().div_ceil(FRAME_SAMPLES) as u64
         );
-        // Every frame of the cue sounds but at most its two edges (a fade in or out can round to silence).
-        assert!(played + 2 >= total, "played {played} of {total}");
+        // Every frame that holds sound in the file sounds when played (a fade or a tail of the file can be silent).
+        let sounding = cue_samples(SoundKind::Join)
+            .chunks(FRAME_SAMPLES)
+            .filter(|f| f.iter().any(|s| *s != 0))
+            .count() as u64;
+        assert_eq!(played, sounding, "played {played} of {total}");
+        assert!(
+            sounding * 10 >= total * 9,
+            "the cue is mostly sound: {sounding} of {total}"
+        );
         assert!(m.idle());
     }
 

@@ -1,7 +1,130 @@
 //! The seasonal calendar, shared by seasonal sounds and seasonal effects (seasonal sounds spec S6, S15): which holiday a
-//! local date falls in, the one-holiday switch rule and whether a holiday's toast is due. Every module here is pure: no
-//! clock, no I/O, no gpui. The date seam (S13) joins them later.
+//! local date falls in, the one-holiday switch rule and whether a holiday's toast is due. The modules below are pure:
+//! no clock, no I/O, no gpui.
+//!
+//! This file is the date seam (S13): the one place "today" is read. [`DateOverride`] replaces it, from a test or, in a
+//! debug build without `test-hooks`, from `DILLA_SEASONAL_DATE=YYYY-MM-DD` read once by [`install`]. A test build
+//! with no override has no [`active_date`], so it never goes seasonal by the real clock.
 
 pub mod announce;
 pub mod calendar;
 pub mod switch;
+
+use gpui::{App, Global};
+use jiff::civil::Date;
+
+/// The date that stands in for today. `from_env` marks the `DILLA_SEASONAL_DATE` audition, whose state is never
+/// written to the device file (S7); a test sets it with `from_env: false`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DateOverride {
+    pub date: Option<Date>,
+    pub from_env: bool,
+}
+
+impl Global for DateOverride {}
+
+/// Reads `DILLA_SEASONAL_DATE` once, in a debug build without `test-hooks` only; a release build and every test build
+/// read no env var. A value that is not a date is ignored. An override already set (by a test) is kept.
+pub fn install(cx: &mut App) {
+    if !cfg!(debug_assertions) || cfg!(feature = "test-hooks") || cx.has_global::<DateOverride>() {
+        return;
+    }
+    let date = std::env::var("DILLA_SEASONAL_DATE")
+        .ok()
+        .and_then(|value| value.trim().parse::<Date>().ok());
+    if let Some(date) = date {
+        cx.set_global(DateOverride {
+            date: Some(date),
+            from_env: true,
+        });
+    }
+}
+
+/// The overriding date, if any.
+pub fn date_override(cx: &App) -> Option<Date> {
+    cx.try_global::<DateOverride>().and_then(|o| o.date)
+}
+
+/// Today: the override, else the local date.
+pub fn today(cx: &App) -> Date {
+    date_override(cx).unwrap_or_else(|| jiff::Zoned::now().date())
+}
+
+/// The date the seasonal sets and toasts resolve on: the override; else `None` in a test build; else today.
+pub fn active_date(cx: &App) -> Option<Date> {
+    match date_override(cx) {
+        Some(date) => Some(date),
+        None if cfg!(any(test, feature = "test-hooks")) => None,
+        None => Some(today(cx)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::screens::voice_settings::seasonal::current_set;
+    use crate::seasonal::calendar::Theme;
+    use jiff::civil::date;
+
+    /// A test's override is "today" for every reader, and the sounds play its set.
+    #[gpui::test]
+    fn the_override_replaces_today(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(DateOverride {
+                date: Some(date(2027, 12, 24)),
+                from_env: false,
+            });
+            assert_eq!(today(cx), date(2027, 12, 24));
+            assert_eq!(date_override(cx), Some(date(2027, 12, 24)));
+            assert_eq!(active_date(cx), Some(date(2027, 12, 24)));
+            assert_eq!(current_set(cx), Some(Theme::Christmas));
+        });
+    }
+
+    /// S13: with no override a test build has no active date, so it plays the default set whatever the real day.
+    #[gpui::test]
+    fn tests_never_go_seasonal_by_the_real_clock(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            assert_eq!(date_override(cx), None);
+            assert_eq!(active_date(cx), None);
+            assert_eq!(current_set(cx), None);
+            let before = jiff::Zoned::now().date();
+            let real = today(cx);
+            let after = jiff::Zoned::now().date();
+            assert!(real == before || real == after, "today is the real date");
+        });
+    }
+
+    const CHILD: &str = "DILLA_SEASONAL_TEST_CHILD";
+    const THIS_TEST: &str = "seasonal::tests::install_reads_no_env_under_test_hooks";
+
+    /// S13: under `test-hooks` `install` reads no env var. The env is set in a child process of this test binary, so
+    /// no other test sees it.
+    #[gpui::test]
+    fn install_reads_no_env_under_test_hooks(cx: &mut gpui::TestAppContext) {
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(
+                std::env::var("DILLA_SEASONAL_DATE").as_deref(),
+                Ok("2027-12-24")
+            );
+            cx.update(|cx| {
+                install(cx);
+                assert_eq!(date_override(cx), None);
+                assert_eq!(active_date(cx), None);
+            });
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([THIS_TEST, "--exact", "--nocapture", "--test-threads", "1"])
+            .env(CHILD, "1")
+            .env("DILLA_SEASONAL_DATE", "2027-12-24")
+            .output()
+            .expect("the child runs");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
