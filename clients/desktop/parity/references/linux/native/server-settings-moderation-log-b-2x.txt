@@ -18,6 +18,7 @@ Self-service roles
 Invites
 MODERATION
 Bans
-The newest 100 entries of each kind. Entries come from the Bot, so it needs to be	online.
+Loading the moderation log…
 Moderation log
+The newest 100 entries of each kind. Entries come from the Bot, so it needs to be	online.
 Leave server

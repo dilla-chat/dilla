@@ -18,8 +18,9 @@ Emoji & GIFs
 PEOPLE
 Members
 Roles
-The newest 100 entries of each kind. Entries come from the Bot, so it needs to be	online.
+Loading the moderation log…
 Self-service roles
+The newest 100 entries of each kind. Entries come from the Bot, so it needs to be	online.
 Invites
 BOT
 Bot
