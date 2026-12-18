@@ -527,7 +527,7 @@ fn every_printed_chord_is_bound_on_every_platform(cx: &mut TestAppContext) {
 }
 
 /// V4: the click on an option of either control shows it chosen at once in a window without a client: the density's
-/// Compact, and the motion's "On" (reduced motion; `local_motion`), each letting go of the option it replaces.
+/// Compact, and Animations' "Reduce" (the motion pref's `On`; `local_motion`), each letting go of the option it replaces.
 #[test]
 fn appearance_compact_click_selects_compact() {
     let mut app = Driver::launch_fixture(&fixture_path("appearance-b"), None, &[]);
@@ -548,8 +548,9 @@ fn appearance_compact_click_selects_compact() {
     assert!(chosen(&mut app, "Compact"), "the click chose Compact");
     assert!(!chosen(&mut app, "Regular"), "Regular is let go");
 
-    let system = dilla_desktop::strings::t("workspace.motion.system");
-    let on = dilla_desktop::strings::t("workspace.motion.on");
+    // Settings redesign Task 7: "Reduced motion" is "Animations" (Match system, Reduce, Full) over the same pref.
+    let system = dilla_desktop::strings::t("settingsRedesign.appearance.animations.system");
+    let on = dilla_desktop::strings::t("settingsRedesign.appearance.animations.reduce");
     assert!(chosen(&mut app, system), "system motion is chosen at first");
     app.click("appearance-motion-on");
     app.wait_idle();

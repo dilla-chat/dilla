@@ -1,9 +1,8 @@
 //! The entity behind the Profile, Devices and Appearance sections: the form's fields, the open dialog and what is in flight.
 //! The views of each section are `impl UserSettings` in [`super::profile`], [`super::appearance`] and below (Devices).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render,
@@ -13,8 +12,10 @@ use gpui_component::input::{InputEvent, InputState, TextareaState};
 use zeroize::Zeroizing;
 
 use dilla_client::ClientError;
+use dilla_client::features::profile::ProfilePatch;
 use dilla_client::state::DeviceId;
 use dilla_client::state::profile::DeviceEntry;
+use dilla_client::state::profile::{DensitySetting, MotionSetting};
 use dilla_desktop_ui::components::action_menu::MenuItem;
 use dilla_desktop_ui::components::banner::{Banner, BannerTone};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
@@ -33,7 +34,7 @@ use super::devices::{
     KeyEntry, RowAction, action_of, can_rename, client_gone_line, meta_of, ordered, own_tag,
     refusal_line, rename_label, rename_start, short_id, title_of,
 };
-use super::draft::{Fields, ProfileDraft, SAVE_AFTER_MS};
+use super::draft::{Fields, ProfileDraft};
 use crate::router::UserSection;
 use crate::slots::SlotCx;
 use crate::strings::{t, tf};
@@ -83,9 +84,11 @@ pub struct UserSettings {
     pub(super) display: Entity<InputState>,
     pub(super) status: Entity<InputState>,
     pub(super) bio: Entity<TextareaState>,
-    /// Set when the account's fields moved the draft: the inputs take its text at the next draw.
-    sync_inputs: bool,
-    autosave: u64,
+    /// Set when the account's fields moved the draft, or the draft bar's Reset (or Discard) put the baseline back: the
+    /// inputs take the draft's text at the next draw.
+    sync_inputs: Rc<Cell<bool>>,
+    /// The window this view draws in (its first frame records it).
+    pub(super) wid: Option<gpui::WindowId>,
     // Devices
     pub(super) dialog: Option<SettingsDialog>,
     rename: Entity<InputState>,
@@ -100,16 +103,44 @@ pub struct UserSettings {
     /// only).
     pub(super) load_error: Option<(UserSection, String)>,
     // Appearance
-    pub(super) appearance_pending: bool,
     /// The density chosen in a window without a client (a fixture's), shown instead of the store's; `None` with a client.
     pub(super) local_density: Option<dilla_client::state::profile::DensitySetting>,
     /// The motion choice kept the same way as [`Self::local_density`].
     pub(super) local_motion: Option<dilla_client::state::profile::MotionSetting>,
-    pub(super) appearance_failed: bool,
-    /// The settings host's guard asks for a save (its Save, or leaving with a change still to send): the request comes
-    /// back here, where the client is (integration 3: Profile registers with the Task 1b host's `SlotCx::workspace`).
-    save_requests: tokio::sync::mpsc::UnboundedSender<()>,
+    /// The draft bar's Save started a save of the Profile draft: its patch comes back here, where the client is
+    /// (Profile registers with the host's `SlotCx::workspace`).
+    save_requests: tokio::sync::mpsc::UnboundedSender<ProfilePatch>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What the Profile and Appearance sections ask of the client: a Profile save, the density, the motion choice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileCall {
+    Update(ProfilePatch),
+    Density(DensitySetting),
+    Motion(MotionSetting),
+}
+
+/// The client's answer to a [`ProfileCall`].
+pub(super) type Reply = tokio::sync::oneshot::Receiver<Result<(), ClientError>>;
+
+/// Tests (feature `test-hooks`): the client stands in here for the Profile and Appearance sections of one window. Every
+/// call is recorded and answers at once: `Ok`, or a refusal while `fail` is set.
+#[cfg(feature = "test-hooks")]
+#[derive(Default)]
+pub struct TestProfile {
+    pub calls: RefCell<Vec<ProfileCall>>,
+    pub fail: Cell<bool>,
+}
+
+#[cfg(feature = "test-hooks")]
+#[derive(Default)]
+struct Seam(Option<Rc<TestProfile>>);
+
+/// Tests (feature `test-hooks`): `window`'s Profile and Appearance sections call `profile` instead of a client.
+#[cfg(feature = "test-hooks")]
+pub fn set_test_profile(window: gpui::WindowId, profile: Rc<TestProfile>, cx: &mut App) {
+    crate::per_window::get_mut::<Seam>(window, cx).0 = Some(profile);
 }
 
 fn code_of(e: &ClientError) -> String {
@@ -124,7 +155,9 @@ fn code_of(e: &ClientError) -> String {
 impl UserSettings {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let display = cx.new(|cx| InputState::new(window, cx));
-        let status = cx.new(|cx| InputState::new(window, cx));
+        let status = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t("settingsRedesign.profile.statusPlaceholder"))
+        });
         let bio = cx.new(|cx| TextareaState::new(window, cx));
         let rename = cx.new(|cx| InputState::new(window, cx));
         let key = cx.new(|cx| InputState::new(window, cx));
@@ -133,9 +166,10 @@ impl UserSettings {
             subs.push(cx.subscribe_in(
                 input,
                 window,
-                |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                |this: &mut Self, _, event: &InputEvent, _window, cx| match event {
                     InputEvent::Change => this.edited(cx),
-                    InputEvent::PressEnter { .. } => this.save_now(window, cx),
+                    // Enter in a one-line field is the draft bar's Save.
+                    InputEvent::PressEnter { .. } => this.save_from_enter(cx),
                     _ => {}
                 },
             ));
@@ -171,10 +205,13 @@ impl UserSettings {
                 }
             },
         ));
-        let (save_requests, mut asked) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (save_requests, mut asked) = tokio::sync::mpsc::unbounded_channel::<ProfilePatch>();
         cx.spawn(async move |this, cx| {
-            while asked.recv().await.is_some() {
-                if this.update(cx, |this, cx| this.start_save(cx)).is_err() {
+            while let Some(patch) = asked.recv().await {
+                if this
+                    .update(cx, |this, cx| this.send_profile(patch, cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -189,8 +226,8 @@ impl UserSettings {
             display,
             status,
             bio,
-            sync_inputs: true,
-            autosave: 0,
+            sync_inputs: Rc::new(Cell::new(true)),
+            wid: None,
             dialog: None,
             rename,
             key,
@@ -200,10 +237,8 @@ impl UserSettings {
             plain_busy: false,
             plain_error: None,
             load_error: None,
-            appearance_pending: false,
             local_density: None,
             local_motion: None,
-            appearance_failed: false,
             _subscriptions: subs,
         }
     }
@@ -233,14 +268,15 @@ impl UserSettings {
             draft.fields != before
         };
         if moved {
-            self.sync_inputs = true;
+            self.sync_inputs.set(true);
         }
         self.register(which);
         self.request(which, cx);
     }
 
-    /// Profile's draft is the open section of the settings host's guard (Task 1b's `SlotCx::workspace`): attached once
-    /// (the guard keeps the first), its flags published every draw, so the footer, the prompt and every way out follow it.
+    /// Profile's draft is the open section of the settings host's guard (`SlotCx::workspace`): attached once (the guard
+    /// keeps the first), its flags published every draw and on every change, so the draft bar, the prompt and every way out
+    /// follow it. Nothing is ever sent but by the draft bar's Save (or Enter, which is that Save).
     fn register(&self, which: UserSection) {
         let Some(ws) = self.ctx.workspace.as_ref() else {
             return;
@@ -248,20 +284,58 @@ impl UserSettings {
         if which != UserSection::Profile {
             return;
         }
-        let (draft, asked) = (self.draft.clone(), self.save_requests.clone());
+        let (asked, sync) = (self.save_requests.clone(), self.sync_inputs.clone());
         ws.borrow_mut().attach(Box::new(super::draft::DraftSection {
             draft: self.draft.clone(),
-            // Answers whether there was nothing left to send; else the save is asked of the view, where the client is.
-            start_save: Rc::new(move || {
-                let nothing = !draft.borrow().evaluate().dirty;
-                if !nothing {
-                    let _ = asked.send(());
-                }
-                nothing
+            // The save was started: its patch is sent from the view, where the client is.
+            send: Rc::new(move |patch| {
+                let _ = asked.send(patch);
             }),
+            // Reset or Discard put the baseline back in the draft: the inputs follow at the next draw.
+            reset: Rc::new(move || sync.set(true)),
         }));
+        self.publish_profile();
+    }
+
+    /// Hands the Profile draft's flags to the host's guard (while Profile is the open section).
+    fn publish_profile(&self) {
+        if self.which != UserSection::Profile {
+            return;
+        }
+        let Some(ws) = self.ctx.workspace.as_ref() else {
+            return;
+        };
         let flags = self.draft.borrow().flags();
-        ws.borrow_mut().publish(flags);
+        // The guard may be in use (a Save it is running): the next draw's publish follows then.
+        if let Ok(mut ws) = ws.try_borrow_mut() {
+            ws.publish(flags);
+        }
+    }
+
+    /// Sends `call` to the client (or, in a test window, to its [`TestProfile`]); `None` with neither (a fixture's window).
+    pub(super) fn call(&self, call: ProfileCall, cx: &App) -> Option<Reply> {
+        #[cfg(feature = "test-hooks")]
+        if let Some(test) = self
+            .wid
+            .and_then(|w| crate::per_window::get::<Seam>(w, cx))
+            .and_then(|s| s.0.clone())
+        {
+            test.calls.borrow_mut().push(call);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _ = tx.send(if test.fail.get() {
+                Err(ClientError::Sync("E_NETWORK".into()))
+            } else {
+                Ok(())
+            });
+            return Some(rx);
+        }
+        let _ = cx;
+        let profile = self.ctx.client.as_ref()?.profile();
+        Some(match call {
+            ProfileCall::Update(patch) => profile.update(patch),
+            ProfileCall::Density(d) => profile.set_density(d),
+            ProfileCall::Motion(m) => profile.set_reduce_motion(m),
+        })
     }
 
     /// What a section needs from the client, asked once per opening.
@@ -365,66 +439,46 @@ impl UserSettings {
         if fields == self.draft.borrow().fields {
             return;
         }
+        // The draft only: nothing is sent until Save.
         self.draft.borrow_mut().edit(fields);
-        self.schedule_autosave(cx);
+        self.publish_profile();
         cx.notify();
     }
 
-    /// A valid change is saved [`SAVE_AFTER_MS`] after the last keystroke.
-    fn schedule_autosave(&mut self, cx: &mut Context<Self>) {
-        self.autosave += 1;
-        let generation = self.autosave;
-        if !self.draft.borrow().autosaves() {
-            return;
+    /// Enter in the display name or the status message: the draft bar's Save, through the guard.
+    fn save_from_enter(&mut self, cx: &mut Context<Self>) {
+        if let Some(ws) = self.ctx.workspace.clone()
+            && let Ok(mut ws) = ws.try_borrow_mut()
+        {
+            ws.save();
         }
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(SAVE_AFTER_MS))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.autosave == generation {
-                    this.start_save(cx);
-                }
-            });
-        })
-        .detach();
+        self.publish_profile();
+        cx.notify();
     }
 
-    fn save_now(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.autosave += 1;
-        self.start_save(cx);
-    }
-
-    /// Sends the form as it is now; `true` when there was nothing left to send.
-    pub(super) fn start_save(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(patch) = self.draft.borrow_mut().begin_save() else {
-            cx.notify();
-            return !self.draft.borrow().evaluate().dirty;
-        };
-        let Some(client) = self.ctx.client.clone() else {
+    /// Sends a started save's patch (the draft is pending until the answer).
+    pub(super) fn send_profile(&mut self, patch: ProfilePatch, cx: &mut Context<Self>) {
+        let Some(rx) = self.call(ProfileCall::Update(patch), cx) else {
             self.draft.borrow_mut().save_failed("E_NETWORK");
+            self.publish_profile();
             cx.notify();
-            return false;
+            return;
         };
-        let rx = client.profile().update(patch);
         cx.spawn(async move |this, cx| {
             let r = rx.await;
             let _ = this.update(cx, |this, cx| {
                 match r {
-                    Ok(Ok(())) => {
-                        if this.draft.borrow_mut().save_landed() {
-                            this.schedule_autosave(cx);
-                        }
-                    }
+                    Ok(Ok(())) => this.draft.borrow_mut().save_landed(),
                     Ok(Err(e)) => this.draft.borrow_mut().save_failed(&code_of(&e)),
                     Err(_) => this.draft.borrow_mut().save_failed("E_NETWORK"),
                 }
+                this.publish_profile();
                 cx.notify();
             });
         })
         .detach();
+        self.publish_profile();
         cx.notify();
-        false
     }
 
     // ---- Devices ----
@@ -956,7 +1010,8 @@ impl UserSettings {
 
 impl Render for UserSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.sync_inputs) {
+        self.wid = Some(window.window_handle().window_id());
+        if self.sync_inputs.replace(false) {
             let f = self.draft.borrow().fields.clone();
             self.display
                 .update(cx, |s, cx| s.set_value(f.display, window, cx));
@@ -965,7 +1020,7 @@ impl Render for UserSettings {
             self.bio.update(cx, |s, cx| s.set_value(f.bio, window, cx));
         }
         let body = match self.which {
-            UserSection::Profile => self.profile_view(window.window_handle().window_id(), cx),
+            UserSection::Profile => self.profile_view(window, cx),
             // Devices & sync (the settings redesign): the devices, then the Sync rows (once their own section), each as
             // it was drawn (the redesign's groups come later).
             UserSection::Devices => div()
@@ -981,7 +1036,7 @@ impl Render for UserSettings {
                     ),
                 ))
                 .into_any_element(),
-            UserSection::Appearance => self.appearance_view(cx),
+            UserSection::Appearance => self.appearance_view(window, cx),
             _ => div().into_any_element(),
         };
         let dialogs = match self.which {
