@@ -656,7 +656,7 @@ thread_local! {
     static FORMATS: Cell<u64> = const { Cell::new(0) };
 }
 
-/// A string a frame formats (the tests count them).
+/// A string a frame formats (an easing tile's or row's), counted.
 fn formatted(s: String) -> SharedString {
     #[cfg(feature = "test-hooks")]
     FORMATS.with(|f| f.set(f.get() + 1));
@@ -830,9 +830,10 @@ fn tiles(view: &StatsView, shown: &Shown, taken: &Taken) -> impl IntoElement {
         shown.loss == view.loss,
     ];
     let easing = [
-        ms_text(shown.ping).filter(|_| !at_rest[0]),
-        ms_text(shown.jitter).filter(|_| !at_rest[1]),
-        pct_text(shown.loss).filter(|_| !at_rest[2]),
+        // Formatted only while a tile eases (counted below); at rest it shows the reading's cached text.
+        (!at_rest[0]).then(|| ms_text(shown.ping)).flatten(),
+        (!at_rest[1]).then(|| ms_text(shown.jitter)).flatten(),
+        (!at_rest[2]).then(|| pct_text(shown.loss)).flatten(),
     ];
     let tints = [
         model::ping_tint(view.ping),

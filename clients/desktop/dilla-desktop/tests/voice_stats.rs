@@ -1595,6 +1595,43 @@ fn frames_format_only_the_easing_rows(cx: &mut TestAppContext) {
     );
 }
 
+/// At rest a frame formats nothing: no tile and no row (rates included) is formatted again until a reading moves it.
+#[gpui::test]
+fn at_rest_a_frame_formats_nothing(cx: &mut TestAppContext) {
+    let mut r = moving_rig(cx);
+    r.snap(ConnSnapshot {
+        receiving_kbps: Some(164),
+        mic: None,
+        ..calm()
+    });
+    r.later(model::NUMBER_RUN);
+    r.later(model::NUMBER_RUN);
+    let p = r.probe();
+    assert_eq!(
+        p.rows.iter().filter(|(_, v)| v.contains("164")).count(),
+        1,
+        "{:?}",
+        p.rows
+    );
+    let formats = p.formats;
+    for _ in 0..5 {
+        r.redraw();
+    }
+    let p = r.probe();
+    assert_eq!(p.formats, formats, "nothing formatted at rest");
+    // A tile easing formats its text each frame, and nothing more.
+    let (formats, draws) = (r.probe().formats, r.probe().draws);
+    r.ping(300);
+    r.later(model::NUMBER_RUN / 5);
+    let p = r.probe();
+    assert!(p.draws > draws && ms_of(&p.ping) > 23.0, "{}", p.ping);
+    assert_eq!(
+        p.formats - formats,
+        p.draws - draws,
+        "the ping tile's text, once a frame"
+    );
+}
+
 /// Turning reduced motion off with the statistics open shows the readings at once, not "—" until the next second.
 #[gpui::test]
 fn turning_reduced_motion_off_keeps_the_readings(cx: &mut TestAppContext) {

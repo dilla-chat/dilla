@@ -77,6 +77,11 @@ impl LinkHealth {
 
 /// The span of the dock's pings kept for the graph: the graph's minute.
 const HISTORY_SPAN: Duration = Duration::from_secs(PING_WINDOW as u64);
+/// The longest stretch between two dock pings the graph draws a line across: two and a half dock reads. Further apart,
+/// the call was out between them (a rejoin keeps the history), and the graph shows nothing there rather than smooth
+/// over the outage.
+const MAX_BRIDGE: Duration =
+    Duration::from_millis(super::session::LINK_EVERY.as_millis() as u64 * 5 / 2);
 /// The most dock pings kept: a minute at one every 2 s, and one older that the oldest slot is drawn from.
 const HISTORY_CAP: usize = 32;
 
@@ -101,18 +106,26 @@ impl PingHistory {
         }
     }
 
-    /// The ping on the straight line between the two readings around `at`, in whole ms; `None` beside a gap or outside
-    /// the readings.
-    fn at(&self, at: Instant) -> Option<u32> {
+    /// The ping on the straight line between the two readings around `at`, in whole ms; after the newest reading, the
+    /// newest held while the dock still reads (it is at most [`MAX_BRIDGE`] before `now`). `None` beside a gap, across
+    /// an outage or outside the readings.
+    fn at(&self, at: Instant, now: Instant) -> Option<u32> {
         let r = &self.0;
         // A slot on a reading takes it as it is.
         if let Some(&(_, ms)) = r.iter().find(|(t, _)| *t == at) {
             return ms;
         }
+        // The seconds after the newest reading, up to the first 1 s read: it is held (drawn only, never a real ping in
+        // Copy or min/avg/max), so the graph opens full rather than a couple of slots short.
+        if let Some(&(last, ms)) = r.back()
+            && at > last
+        {
+            return ms.filter(|_| now.saturating_duration_since(last) <= MAX_BRIDGE);
+        }
         r.iter()
             .zip(r.iter().skip(1))
             .find_map(|(&(ta, a), &(tb, b))| {
-                if ta > at || at >= tb {
+                if ta > at || at >= tb || tb.duration_since(ta) > MAX_BRIDGE {
                     return None;
                 }
                 let (a, b) = (f64::from(a?), f64::from(b?));
@@ -136,10 +149,11 @@ impl PingHistory {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seed {
     /// One slot a second, oldest first, up to the second before `now`: each lies between two readings and takes the
-    /// value on the straight line between them, in whole ms. A slot next to a gap, or before the oldest reading or after
-    /// the newest, has none and is left out (as a failed 1 s read adds no ping).
+    /// value on the straight line between them, in whole ms; the seconds after the newest reading hold it. A slot next to
+    /// a gap, across an outage ([`MAX_BRIDGE`]) or before the oldest reading has none and is left out (as a failed 1 s
+    /// read adds no ping).
     pub slots: Vec<u32>,
-    /// The real readings among the slots, oldest first, each with how many slots lie before it.
+    /// The real readings among the slots, oldest first, each with how many slots lie at or before it.
     pub earlier: Vec<(usize, u32)>,
 }
 
@@ -152,7 +166,7 @@ pub fn seed_of(history: &PingHistory, now: Instant) -> Seed {
         let Some(at) = now.checked_sub(Duration::from_secs(k)) else {
             continue;
         };
-        if let Some(ms) = history.at(at) {
+        if let Some(ms) = history.at(at, now) {
             seed.slots.push(ms);
             times.push(at);
         }
@@ -161,7 +175,7 @@ pub fn seed_of(history: &PingHistory, now: Instant) -> Seed {
         seed.earlier = history
             .readings()
             .filter(|(at, _)| *at >= first && *at <= now)
-            .filter_map(|(at, ms)| Some((times.iter().filter(|t| **t < at).count(), ms?)))
+            .filter_map(|(at, ms)| Some((times.iter().filter(|t| **t <= at).count(), ms?)))
             .collect();
     }
     seed
@@ -263,7 +277,7 @@ pub struct ConnSampler {
     ring: PingRing,
     /// How many of the ring's oldest slots were filled from the dock's pings ([`ConnSampler::seed`]).
     seeded: usize,
-    /// The dock's real pings among them, each with how many filled slots lay before it.
+    /// The dock's real pings among them, each with how many filled slots lay at or before it (it goes with the last of them).
     earlier: Vec<(usize, u32)>,
     /// Filled slots that have scrolled out since the opening.
     dropped: usize,
@@ -370,7 +384,8 @@ impl ConnSampler {
             self.seeded -= 1;
             self.dropped += 1;
             let dropped = self.dropped;
-            self.earlier.retain(|(before, _)| *before >= dropped);
+            // A ping stays while a slot at or before it is still drawn.
+            self.earlier.retain(|(before, _)| *before > dropped);
         }
         if self.seeded == 0 {
             self.earlier.clear();
@@ -793,7 +808,7 @@ mod tests {
         h.heard(t0 + secs(2), Some(30));
         let seed = seed_of(h.history(), t0 + secs(3));
         assert_eq!(seed.slots, [20, 25, 30]);
-        assert_eq!(seed.earlier, [(0, 20), (2, 30)]);
+        assert_eq!(seed.earlier, [(1, 20), (3, 30)], "slots at or before each");
         // Rounded to whole ms, never past the readings.
         let mut h = LinkHealth::default();
         h.heard(t0, Some(20));
@@ -810,7 +825,7 @@ mod tests {
         h.heard(t0 + secs(4), Some(30));
         let seed = seed_of(h.history(), t0 + secs(5));
         assert_eq!(seed.slots, [20, 30], "no slot next to the gap, and no zero");
-        assert_eq!(seed.earlier, [(0, 20), (1, 30)]);
+        assert_eq!(seed.earlier, [(1, 20), (2, 30)]);
     }
 
     #[test]
@@ -918,5 +933,67 @@ mod tests {
         ] {
             assert!(!source.contains(word), "{word}");
         }
+    }
+
+    // ---- fix round 3 --------------------------------------------------------------------------------------------------
+
+    /// An outage (a rejoin that kept the history) is never bridged: readings further apart than a few dock reads fill
+    /// nothing between them.
+    #[test]
+    fn an_outage_is_never_bridged() {
+        let t0 = Instant::now() + secs(100);
+        let mut h = LinkHealth::default();
+        h.heard(t0, Some(20));
+        h.heard(t0 + secs(30), Some(30));
+        let seed = seed_of(h.history(), t0 + secs(31));
+        assert_eq!(seed.slots, [20, 30], "nothing across the 30 s between them");
+        assert!(
+            MAX_BRIDGE >= secs(4) && MAX_BRIDGE <= secs(6),
+            "{MAX_BRIDGE:?}"
+        );
+    }
+
+    /// A real ping between two slots goes when the older slot scrolls out (it lies left of the graph then).
+    #[test]
+    fn a_real_ping_goes_with_the_slot_before_it() {
+        let t0 = Instant::now();
+        let mut h = LinkHealth::default();
+        for k in 0..=35u64 {
+            h.heard(
+                t0 + secs(2 * k) + Duration::from_millis(500),
+                Some(20 + k as u32),
+            );
+        }
+        let mut s = ConnSampler::default();
+        let open = t0 + secs(71);
+        s.seed(h.history(), open);
+        // The first slot is at open − 59 s = t0 + 12 s; the ping at t0 + 12.5 s (26) lies just after it.
+        let first = s.sample(Some(read(30, 1_000)), open, 2, &h, 0);
+        assert_eq!(first.earlier.first(), Some(&26));
+        let next = s.sample(Some(read(30, 2_000)), open + secs(1), 2, &h, 0);
+        assert_eq!(
+            next.earlier.first(),
+            Some(&27),
+            "the slot at t0 + 12 s went, and the ping after it with it"
+        );
+    }
+
+    /// The graph opens full: the seconds after the newest dock ping hold it (drawn only; never a real ping).
+    #[test]
+    fn the_seconds_after_the_newest_ping_hold_it() {
+        let t0 = Instant::now() + secs(100);
+        let mut h = LinkHealth::default();
+        h.heard(t0, Some(20));
+        h.heard(t0 + secs(2), Some(30));
+        let seed = seed_of(h.history(), t0 + secs(5));
+        assert_eq!(seed.slots, [20, 25, 30, 30, 30]);
+        assert_eq!(
+            seed.earlier,
+            [(1, 20), (3, 30)],
+            "the held seconds are no real ping"
+        );
+        // Not past an outage: a newest ping older than the bridge holds nothing.
+        let seed = seed_of(h.history(), t0 + secs(20));
+        assert_eq!(seed.slots, [20, 25, 30]);
     }
 }
