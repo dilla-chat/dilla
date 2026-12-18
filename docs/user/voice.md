@@ -95,10 +95,10 @@ channel's stage, or the direct message of a DM call; on the call's own stage tha
 Settings → Diagnostics shows the connection.
 
 To the right of the status are two icon buttons. **Noise suppression** switches noise suppression off, and back to
-the mode you last used (Lightweight if you had none); the mode itself is chosen in Settings → Voice, and the button is
+the mode you last used (Lightweight if you had none); the mode itself is chosen in Settings → Voice & audio, and the button is
 pressed while noise suppression is on. **Leave** leaves the call. Below them, **camera** and **share screen** each take half
 the row; they start and stop your camera and your screen share, the same way the direct message call's toolbar does. The
-panel has no microphone meter: the level of your microphone is in Settings → Voice. It has no mute or deafen either:
+panel has no microphone meter: the level of your microphone is in Settings → Voice & audio. It has no mute or deafen either:
 those are in the user panel under it, which is always there ([the user panel](getting-started.md#the-user-panel)). It
 stays on screen while you read other channels, so you can leave from anywhere. Point at an icon, or reach it with Tab and
 the arrow keys, and its name shows above it; Escape hides the name again.
@@ -203,7 +203,7 @@ When push to talk is on, the mute button in the user panel carries a small "PTT"
 **Voice activity** is the default: the microphone sends while your voice is over the sensitivity line (below). To use
 **push to talk** instead:
 
-1. Open **Settings → Voice**, and under "Input mode" choose "Push to talk". The microphone closes at once.
+1. Open **Settings → Voice & audio**, and under "Input mode" choose "Push to talk". The microphone closes at once.
 2. Next to "Shortcut", press **Change** (the same as Change in Settings → Keyboard). The row says "Press a key…" with
    **Cancel** (Escape cancels too).
 3. Press the key. Any key that does not type text works, alone or with modifiers, such as Pause, Scroll Lock, F13 to
@@ -218,12 +218,12 @@ it works from any window, a Dilla text field included; the key never types there
 refused. **Release delay** (0 to 1000 ms, 200 ms unless you change it) keeps sending that
 long after you let go, so word endings are not cut; pressing the key again within the delay keeps the microphone open,
 and **mute** closes it at once. While push to talk is in force the call panel says "hold {key} to talk" (for example
-"hold Pause to talk"), or "push to talk: no key set" with **set a key**, which opens Settings → Voice.
+"hold Pause to talk"), or "push to talk: no key set" with **set a key**, which opens Settings → Voice & audio.
 
-![Settings → Voice: the input and output devices with their volumes, the mic test with Let’s check, its meter and
+![Settings → Voice & audio: the input and output devices with their volumes, the mic test with Let’s check, its meter and
 threshold line, Set sensitivity automatically, Input mode, Noise suppression and Seasonal sounds](screenshots/voice-settings-section.png)
 
-Settings → Voice has five groups:
+Settings → Voice & audio has five groups:
 
 - **Devices**: **Input device** and **Output device** ("System default" unless you pick one), each with its **Volume**
   (0 to 200 %, 100 % unless you change it). The input volume is applied on this device before your voice is encrypted;
@@ -236,7 +236,7 @@ Settings → Voice has five groups:
   the same for your speaker), in a call and during Let’s check, and uses System default. If the sound server restarts,
   Dilla goes back to the device you picked, or to the same System default device, and says nothing. If it fails again
   within five seconds, Dilla does not try it again: it uses System default and says so.
-- **Mic test**: **Let’s check** plays your microphone back to you live for up to ten seconds, through the same chain a
+- **Microphone**: **Let’s check** plays your microphone back to you live for up to ten seconds, through the same chain a
   call sends (echo cancellation and automatic gain, noise suppression, input volume and the sensitivity gate), on the
   output device you chose; wear headphones, or your speakers feed back into the microphone. Nothing is recorded or
   uploaded, and **Stop testing**, the ten seconds, leaving the screen or changing a device releases the microphone. The
@@ -250,9 +250,9 @@ Settings → Voice has five groups:
   sent while you are not speaking: dilla listens for a voice (on your device; nothing leaves it) as well as for
   loudness. The gate opens on the first word (a short look-ahead keeps the word's start, which now begins about 20 ms later
   than before) and stays open 300 ms after you stop. The test plays you back the same way a call sends. Settings
-  never opens the microphone except during Let’s check, and Let’s check is not available during a call.
-- **Input mode**: **Voice activity** or **Push to talk** (above). Push to talk turns the sensitivity gate off: the key
-  decides.
+  never opens the microphone except during Let’s check, and Let’s check is not available during a call. **Input mode**
+  is **Voice activity** or **Push to talk** (above), with the push-to-talk key and its release delay. Push to talk turns
+  the sensitivity gate off: the key decides.
 - **Processing**: **Noise suppression** has **Automatic** (beta), **Lightweight** and **Off**. Lightweight uses RNNoise
   locally and remains the default, including existing On preferences; Automatic picks the best processor this device can
   run and falls back to RNNoise. The screen shows the effective processor and explains a fallback during a call. Off sends
@@ -260,6 +260,7 @@ Settings → Voice has five groups:
   control** ("Evens out loud and quiet speech") are on unless you turn them off; a switch the system cannot apply is not
   shown. A change during a call applies at once: the microphone is captured again on the same connection, and the
   others notice nothing but the difference.
+- **Sounds**: **Call sounds**, **Ring for calls** and **Seasonal sounds** (see "Sounds" below).
 - **Overlay**: **Show who’s speaking over other apps** and its **Corner**, off until you turn it on (see "Who's
   speaking, over your game" below).
 
@@ -281,13 +282,13 @@ window, the server manager or a picture-in-picture video. It hides the moment yo
 the call, and when you turn the setting off.
 
 It is off until you turn it on, and the setting belongs to this device: turning it on on one computer does not turn it on
-on another. To turn it on, open **Settings → Voice** and find **Overlay**. Switch on **Show who’s speaking over other apps**, then
+on another. To turn it on, open **Settings → Voice & audio** and find **Overlay**. Switch on **Show who’s speaking over other apps**, then
 pick a corner under **Corner**: Top left (the default), Top right, Bottom left or Bottom right. The help line under the
 switch says: "Shows over games and other apps while you’re in a call and Dilla isn’t in front. Anyone who sees your whole
 screen, in a stream or a screen share, sees it too." So if you are about to share your whole screen, turn the overlay
 off first.
 
-![Settings → Voice with Overlay on: the switch Show who’s speaking over other apps, and Corner set to Top left](screenshots/voice-settings-overlay.png)
+![Settings → Voice & audio with Overlay on: the switch Show who’s speaking over other apps, and Corner set to Top left](screenshots/voice-settings-overlay.png)
 
 Where it works:
 
@@ -559,16 +560,16 @@ you hear the join only; if that join fails or never starts, you hear the leave i
 moment and resumes makes no sound, and neither does a call that restarts into the same channel after the connection
 gave up. If it is not restarted, you hear the leave. They never play for your mute or deafen, nor for your other devices or the
 people already in a call when you join it, nor while you are deafened. A muted direct message rings without sound, and
-so does every ring while your status is do not disturb. The share and camera sounds are silent while you are deafened or have "call sounds" off. The Bot joins and leaves without a sound. The sounds play on
-the speaker chosen in Settings → Voice; if that speaker is no longer there, they play on the system's default speaker.
+so does every ring while your status is do not disturb. The share and camera sounds are silent while you are deafened or have **Call sounds** off. The Bot joins and leaves without a sound. The sounds play on
+the speaker chosen in Settings → Voice & audio; if that speaker is no longer there, they play on the system's default speaker.
 
-To turn them off, open **Settings → notifications** and, under "sounds", switch off "call sounds" (joins, leaves, shares and cameras), "ring
-for calls", or both.
+To turn them off, open **Settings → Voice & audio**. Under **Sounds**, switch off **Call sounds** (joins, leaves, shares
+and cameras), **Ring for calls**, or both.
 
 ### Seasonal sounds
 
-The join, leave, share and camera sounds have a new default set. On a few days a year they play holiday versions
-instead:
+Four sounds have a new default set: someone joins, someone leaves, a share starts, a camera turns on. On a few days a
+year they play holiday versions instead:
 
 - New Year, 31 December and 1 January;
 - Valentine’s Day, 14 February;
@@ -584,7 +585,7 @@ instead:
 When two fall on the same day, the one-day holiday plays: April Fools’ inside Easter, for example. Dilla’s birthday
 comes before any other.
 
-The first time you use Dilla during a holiday, a toast says so, for example "Christmas sounds are on until 26 Dec.",
+The first time you are at Dilla during a holiday, a toast says so, for example "Christmas sounds are on until 26 Dec.",
 with **Turn off**. It plays no sound and does not take the focus; Tab reaches **Turn off**. You see it once per
 holiday, and not at all while seasonal sounds or "Call sounds" are off.
 
@@ -665,7 +666,7 @@ and you can join again straight away.
 
 ### You see people speaking but hear nothing
 
-Check that you are not deafened, the output device in Settings → Voice, and the person's
+Check that you are not deafened, the output device in Settings → Voice & audio, and the person's
 volume. The stage's toolbar also says "hearing {attached} of {expected}", for example "hearing 2 of 3": it counts audio streams,
 not people. {expected} is how many audio streams should reach you, and {attached} how many you hear (a shared
 screen's sound is its own). A person whose volume you set to 0 counts as not heard. When the two numbers differ for
