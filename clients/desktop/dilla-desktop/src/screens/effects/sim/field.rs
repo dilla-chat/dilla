@@ -198,6 +198,8 @@ const LOOSE_GRAVITY: f32 = 0.14;
 const LOOSE_DRAG: f32 = 0.985;
 /// A flake held on a top edge sits this far above it.
 const HOLD: f32 = 0.01;
+/// A bottom break's fragments are centred this far under the box (their y spreads +-1.5, so none starts inside it).
+const BOTTOM_BURST: f32 = 1.6;
 const EDGE_EPS: f32 = 0.01;
 /// Tries at a spawn spot that is not inside a box before the top is taken.
 const SPAWN_TRIES: usize = 6;
@@ -453,7 +455,7 @@ impl Field {
                         continue;
                     }
                     Pushed::Break { x, y, out } => {
-                        // (Over the budget it makes no fragments, as for a flake: the piece is gone all the same.)
+                        // (The piece is gone first, so the break makes at most the one slot it frees when the field is full.)
                         self.pieces.swap_remove(i);
                         self.burst(x, y, out, rng, solids);
                         continue;
@@ -695,9 +697,9 @@ fn lift(p: &mut Piece, solids: &Solids, rng: &mut EffectsRng) -> bool {
 enum Pushed {
     /// It is where it may be (outside every box, or in its own box's grace).
     Keep,
-    /// It reached a top (it ends there, quietly), started inside, or boxes close it in.
+    /// It reached a top or a side's corner band (it ends there, quietly), started inside, or boxes close it in.
     Gone,
-    /// It hit a side or a bottom: it breaks there, like a flake (`out` is the way away from the box), and is gone.
+    /// It hit a side (below the corner band) or a bottom: it breaks there, like a flake (`out` is the way away from the box), and is gone.
     Break { x: f32, y: f32, out: f32 },
 }
 
@@ -719,9 +721,12 @@ fn push_out(p: &mut Piece, prev: (f32, f32), solids: &Solids) -> Pushed {
         } else if prev.1 >= s.y1 {
             Pushed::Break {
                 x: p.x,
-                y: s.y1 + HOLD,
+                y: s.y1 + BOTTOM_BURST,
                 out: if p.x < (s.x0 + s.x1) / 2.0 { -1.0 } else { 1.0 },
             }
+        } else if (prev.0 <= s.x0 || prev.0 >= s.x1) && p.y - s.y0 <= CORNER_BAND {
+            // The corner lands, like a flake's: a loose piece ends there, quietly.
+            Pushed::Gone
         } else if prev.0 <= s.x0 {
             Pushed::Break {
                 x: s.x0 - HOLD,
@@ -738,11 +743,8 @@ fn push_out(p: &mut Piece, prev: (f32, f32), solids: &Solids) -> Pushed {
             Pushed::Gone
         };
     }
-    if still_inside(p, solids) {
-        Pushed::Gone
-    } else {
-        Pushed::Keep
-    }
+    // (No box holds it now: the passes above leave it outside every one or return.)
+    Pushed::Keep
 }
 
 #[cfg(test)]

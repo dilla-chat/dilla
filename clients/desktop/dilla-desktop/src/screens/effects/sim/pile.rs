@@ -353,6 +353,11 @@ impl Pile {
             .sum()
     }
 
+    /// The snow a knock can take: the columns at or above `KNOCK_MIN_H`.
+    fn knockable(&self) -> f32 {
+        self.h.iter().filter(|h| **h >= KNOCK_MIN_H).sum()
+    }
+
     /// How many flakes this pile's snow makes.
     #[cfg(test)]
     fn flakes(&self) -> usize {
@@ -664,12 +669,19 @@ impl Piles {
     /// not the first piles everything and the last nothing.
     pub fn knock_all(&mut self, share: f32, push: f32, rng: &mut EffectsRng, out: &mut Vec<Piece>) {
         let room = self.limit.saturating_sub(out.len());
-        let total = self.total_snow();
-        // (Below a whole share a column rounds at random, so the flakes are as many as the snow, not one per column.)
-        let fuzzy = total * share > room as f32 * SNOW_PER_FLAKE;
+        let knockable = |e: &[Entry]| e.iter().map(|e| e.pile.knockable()).sum::<f32>();
+        // (Below a whole share a column rounds at random, so the flakes are as many as the snow, not one per column. Decided
+        // on the flakes a whole share would make, as `sync` does, so a room between the snow and the flake count stays fair.)
+        let fuzzy = self
+            .entries
+            .iter()
+            .map(|e| e.pile.flakes_at(share, false))
+            .sum::<usize>()
+            > room;
         let mut share = share;
         if fuzzy {
-            share = (0.95 * room as f32 * SNOW_PER_FLAKE / total.max(1e-3)).min(share);
+            share = (0.95 * room as f32 * SNOW_PER_FLAKE / knockable(&self.entries).max(1e-3))
+                .min(share);
         }
         let n = self.entries.len();
         for pass in 0..if fuzzy { 2 } else { 1 } {
@@ -679,8 +691,8 @@ impl Piles {
                 if left == 0 {
                     break;
                 }
-                share =
-                    (0.9 * left as f32 * SNOW_PER_FLAKE / self.total_snow().max(1e-3)).min(0.999);
+                share = (0.9 * left as f32 * SNOW_PER_FLAKE / knockable(&self.entries).max(1e-3))
+                    .min(0.999);
             }
             let start = if pass == 1 && n > 0 {
                 (rng.unit() * n as f32) as usize % n

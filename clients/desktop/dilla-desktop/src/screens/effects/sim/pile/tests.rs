@@ -837,6 +837,41 @@ fn a_room_limited_knock_is_shared_between_the_piles() {
     }
 }
 
+/// A room between the snow's flakes and the whole-flake count (each column rounds up to one) is still shared fairly: the
+/// rounding is decided on the flake count, not on the snow.
+#[test]
+fn a_knock_with_a_room_between_snow_and_flake_count_is_shared() {
+    let mut rng = EffectsRng::new(6);
+    let (mut piles, _) = four_full_piles(&mut rng);
+    // Thin snow (just over what a knock takes): every column rounds up to a whole flake, so the band is wide.
+    for e in &mut piles.entries {
+        e.pile.h.fill(0.5);
+    }
+    let share = 0.75;
+    let snow: f32 = piles.entries.iter().map(|e| e.pile.knockable()).sum();
+    let count: usize = piles
+        .entries
+        .iter()
+        .map(|e| e.pile.flakes_at(share, false))
+        .sum();
+    let room = (snow * share / SNOW_PER_FLAKE) as usize + 3;
+    assert!(room < count, "the band exists: {room} < {count}");
+    let before = snow_in(&piles);
+    piles.set_limit(room);
+    let mut out = Vec::new();
+    piles.knock_all(share, 0.0, &mut rng, &mut out);
+    let after = snow_in(&piles);
+    let taken: Vec<f32> = before
+        .iter()
+        .zip(&after)
+        .map(|(b, a)| (b - a) / b)
+        .collect();
+    let mean = taken.iter().sum::<f32>() / taken.len() as f32;
+    for t in &taken {
+        assert!(*t > 0.0 && *t <= 1.5 * mean, "{taken:?}");
+    }
+}
+
 /// m3: the pointer is not over a gone pile's old span: a brush there sheds nothing from it.
 #[test]
 fn a_brush_skips_gone_piles() {

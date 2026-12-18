@@ -415,7 +415,7 @@ pub fn scene_for(gate: EffectsGate, today: jiff::civil::Date, test_build: bool) 
     Speed 3 gives 0.75.
   - `vertical_movement_alone_does_nothing`.
   - `the_push_is_the_way_the_window_was_going`.
-  - `three_reversals_at_2_px_per_ms_leave_under_5_percent`: uses A1's `Piles` and a full pile.
+  - `three_fast_reversals_leave_each_column_under_5_percent_or_half_a_pixel`: uses A1's `Piles` and a full pile.
   - `mode_table`: None → Off, Winter + reduce → Still, Winter → Moving.
   - `each_pause_reason`: 29 999 ms is not inactive and 30 000 is. (Superseded 2026-12-18: the 30 s inactive pause was dropped; an inactive window keeps snowing.)
   - `the_budget_halves_after_three_slow_frames_not_two`: 21, 21, 15, 21, 21 → never. 21, 21, 21 → true once.

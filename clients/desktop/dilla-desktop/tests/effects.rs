@@ -2693,7 +2693,8 @@ fn brush_over(vcx: &mut VisualTestContext, rect: &LedgeRect) {
 
 /// A viewer or a covering card is always on top: neither a shake nor a brush takes snow off the piles under it. (A covering
 /// card has no ledges to list, so the snow is counted with the gone piles included, and the loose snow and the gone piles
-/// must not change.)
+/// must not change. Under the card every pile is a gone one, which a brush skips anyway, so the brush half of that case
+/// cannot fail by itself: the shake and the viewer half are what show the gates.)
 #[gpui::test]
 fn nothing_reacts_under_a_viewer_or_a_covering_card(cx: &mut TestAppContext) {
     let (app, vcx, id) = settled_stage(cx);
@@ -2737,6 +2738,7 @@ fn no_knocked_piece_ends_inside_a_box(cx: &mut TestAppContext) {
     let (_, vcx, id) = settled_stage(cx);
     let boxes = solid_boxes(vcx, id);
     assert!(!boxes.is_empty());
+    let ceiling = vcx.update(|_, cx| ledge::exclusions(id, cx)).0;
     shake_window(vcx, id, "X11", 2.0, 3);
     let rect = vcx.update(|_, cx| layer::piles(id, cx))[0].0;
     brush_over(vcx, &rect);
@@ -2746,7 +2748,7 @@ fn no_knocked_piece_ends_inside_a_box(cx: &mut TestAppContext) {
         let (pieces, frags) = vcx.update(|_, cx| layer::all_pieces(id, cx));
         for p in pieces.iter().filter(|p| p.loose) {
             seen += 1;
-            assert!(p.y >= -1.0, "above the window: {p:?}");
+            assert!(p.y >= ceiling - 0.01, "over the top bar: {p:?}");
             for b in &boxes {
                 let (x0, y0) = (f32::from(b.origin.x), f32::from(b.origin.y));
                 let (x1, y1) = (f32::from(b.right()), f32::from(b.bottom()));

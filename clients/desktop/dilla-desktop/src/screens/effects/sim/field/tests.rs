@@ -1305,8 +1305,8 @@ fn a_loose_piece_hitting_a_side_breaks_into_fragments() {
     }
 }
 
-/// With the field full a side hit makes no more fragments than the budget has room for (as for a flake) and the piece is gone
-/// all the same: the budget holds.
+/// With the field full a side hit makes at most the one fragment slot the piece frees (as for a flake), and the piece itself is
+/// gone: a bounce would leave it in the field.
 #[test]
 fn a_side_hit_over_the_budget_still_removes_the_piece() {
     let mut rng = EffectsRng::new(22);
@@ -1314,6 +1314,7 @@ fn a_side_hit_over_the_budget_still_removes_the_piece() {
     let mut f = Field::new(0, 400.0, 400.0, &mut rng);
     let mut hit = piece(80.0, 200.0, true);
     hit.vx = 30.0;
+    hit.phase = 77.0;
     let mut all = vec![hit];
     all.extend((0..MAX_PIECES - 1).map(|i| piece(300.0 + (i % 80) as f32, 5.0, true)));
     f.throw(&all);
@@ -1321,7 +1322,42 @@ fn a_side_hit_over_the_budget_still_removes_the_piece() {
     f.step_in(16.7, &mut Piles::new(), &solids, &mut rng);
     assert!(f.pieces().len() + f.frags().len() <= MAX_PIECES);
     assert!(
-        f.pieces().iter().all(|p| p.x > 150.0 || p.vx < 29.0),
+        f.pieces().iter().all(|p| p.phase != 77.0),
         "the piece that hit the wall is gone"
     );
+    assert!(f.frags().len() <= 1, "{}", f.frags().len());
+}
+
+/// The corner lands (Jonas): a loose piece that enters a side within `CORNER_BAND` of the top ends there, quietly, with no
+/// fragments; lower it breaks.
+#[test]
+fn a_loose_piece_in_the_corner_band_ends_quietly_and_below_it_breaks() {
+    for (dy, breaks) in [(2.0, false), (8.0, true)] {
+        let mut rng = EffectsRng::new(23);
+        let solids = boxed(100.0, 100.0, 200.0, 300.0);
+        let mut f = Field::new(0, 400.0, 400.0, &mut rng);
+        let mut p = piece(80.0, 100.0 + dy, true);
+        p.vx = 30.0;
+        f.throw(&[p]);
+        f.step_in(16.7, &mut Piles::new(), &solids, &mut rng);
+        assert!(f.pieces().is_empty(), "gone at {dy}");
+        assert_eq!(!f.frags().is_empty(), breaks, "fragments at {dy}");
+    }
+}
+
+/// A bottom hit breaks into 2-3 fragments, all below the box.
+#[test]
+fn a_loose_piece_hitting_a_bottom_breaks_below_it() {
+    for seed in 0..20 {
+        let mut rng = EffectsRng::new(seed);
+        let solids = boxed(100.0, 100.0, 200.0, 300.0);
+        let mut f = Field::new(0, 400.0, 400.0, &mut rng);
+        let mut p = piece(150.0, 302.0, true);
+        p.vy = -6.0;
+        f.throw(&[p]);
+        f.step_in(16.7, &mut Piles::new(), &solids, &mut rng);
+        assert!(f.pieces().is_empty());
+        assert!((2..=3).contains(&f.frags().len()), "{}", f.frags().len());
+        assert!(f.frags().iter().all(|g| g.y > 300.0), "{:?}", f.frags());
+    }
 }
