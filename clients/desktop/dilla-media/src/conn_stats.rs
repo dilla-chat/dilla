@@ -71,6 +71,8 @@ impl ConnRead {
             rtt_ms: rtt_ms_of(publisher).or_else(|| rtt_ms_of(subscriber)),
             jitter_ms: jitter_ms_of(publisher, subscriber),
             mic: mic_send_of(publisher, sources.mic.as_deref()),
+            // Every inbound audio stream, others' screen-share audio too: for the receive rate only. People are
+            // counted from PeerSets::audio, never from streams.
             inbound_audio_bytes: subscriber
                 .iter()
                 .filter_map(|s| match s {
@@ -190,7 +192,8 @@ pub fn video_sends_of(publisher: &[RtcStats], sources: &LocalSources) -> Vec<Vid
             .collect();
         let top = layers
             .iter()
-            .filter(|o| o.outbound.active)
+            // An active layer not yet encoded has no size: unread, never "0 × 0 · 0 fps".
+            .filter(|o| o.outbound.active && o.outbound.frame_width > 0)
             .max_by_key(|o| o.outbound.frame_width)?;
         let (mime, _) = codec_of(publisher, &top.stream.codec_id);
         Some(VideoSend {
@@ -429,6 +432,40 @@ mod tests {
             .map(|s| s.source)
             .collect();
         assert_eq!(kinds, vec![ShareKind::Screen, ShareKind::Camera]);
+        let sizes: Vec<(u32, u64)> = video_sends_of(&report, &sources())
+            .iter()
+            .map(|s| (s.width, s.bytes_sent))
+            .collect();
+        assert_eq!(sizes, vec![(1920, 500), (640, 50)]);
+    }
+
+    #[test]
+    fn screen_layers_without_a_screen_track_are_not_a_send() {
+        let report = video_report(vec![
+            ("cam", "ms-cam", layer(640, 480, true, 50)),
+            ("scr", "ms-screen", layer(1920, 1080, true, 500)),
+        ]);
+        let no_screen = LocalSources {
+            screen: None,
+            ..sources()
+        };
+        let kinds: Vec<ShareKind> = video_sends_of(&report, &no_screen)
+            .iter()
+            .map(|s| s.source)
+            .collect();
+        assert_eq!(kinds, vec![ShareKind::Camera]);
+        let neither = LocalSources {
+            mic: None,
+            camera: None,
+            screen: None,
+        };
+        assert!(video_sends_of(&report, &neither).is_empty());
+    }
+
+    #[test]
+    fn an_active_send_not_yet_encoded_is_unread() {
+        let report = video_report(vec![("cam", "ms-cam", layer(0, 0, true, 0))]);
+        assert!(video_sends_of(&report, &sources()).is_empty());
     }
 
     #[test]
