@@ -2006,6 +2006,45 @@ impl Call {
         ))
     }
 
+    /// One read for the connection statistics ([`crate::ConnRead`]): one `get_stats`, the local track ids of the
+    /// microphone and of the running camera and screen shares to tell their streams apart. `None` when the stats could
+    /// not be read. Logs nothing, not even a changed path.
+    pub async fn conn_read(&self) -> Option<crate::ConnRead> {
+        let stats = self.room().get_stats().await.ok()?;
+        Some(crate::ConnRead::of(
+            &stats.publisher_stats,
+            &stats.subscriber_stats,
+            &self.local_sources(),
+        ))
+    }
+
+    /// The local track ids of the microphone and of the running camera and screen shares.
+    fn local_sources(&self) -> crate::LocalSources {
+        let mic = self
+            .local
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|(track, _)| track.rtc_track().id());
+        let sids: Vec<(ShareKind, TrackSid)> = self
+            .shares
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|(kind, share)| (*kind, share.sid.clone()))
+            .collect();
+        let publications = self.room().local_participant().track_publications();
+        let track_of = |kind: ShareKind| {
+            let sid = &sids.iter().find(|(k, _)| *k == kind)?.1;
+            Some(publications.get(sid)?.track()?.rtc_track().id())
+        };
+        crate::LocalSources {
+            mic,
+            camera: track_of(ShareKind::Camera),
+            screen: track_of(ShareKind::Screen),
+        }
+    }
+
     /// Logs the publisher's and the subscriber's connection path when it changed since the last one logged.
     fn log_paths(
         &self,

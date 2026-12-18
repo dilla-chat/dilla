@@ -23,6 +23,7 @@ pub mod apm;
 pub mod app_audio;
 pub mod capture;
 pub mod capture_source;
+mod conn_stats;
 pub mod devices;
 pub mod ffi;
 pub mod gate;
@@ -42,6 +43,7 @@ pub mod voice;
 pub use capture_source::{
     CaptureSource, Frame, PixelFormat, Pull, ShareKind, ShareOptions, ShareResolution, TestPattern,
 };
+pub use conn_stats::*;
 pub use livekit::webrtc::peer_connection_factory::IceServer;
 pub use room::{
     AUDIBLE_RMS, AudioEdge, Call, CallOptions, LEVEL_ENDED, LinkRead, LiveKitToken, LocalVideos,
