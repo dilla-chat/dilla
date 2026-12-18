@@ -593,8 +593,9 @@ impl SignInSection {
                     .variant(ButtonVariant::Danger)
                     .size(ButtonSize::SettingsRow);
                 match only {
+                    // README §9 "Off with a reason": the reason replaces the hint, in `--warn`; Remove stays, off.
                     Some(reason) => row
-                        .hint(format!("{detail} · {reason}"))
+                        .reason(reason.into())
                         .child(tracked_box("signin-totp-remove", button.disabled(true))),
                     None => row.hint(detail).child(tracked_box(
                         "signin-totp-remove",
@@ -663,10 +664,7 @@ impl SignInSection {
             .variant(ButtonVariant::Danger)
             .size(ButtonSize::SettingsRow);
             let (row, button) = match only {
-                Some(reason) => (
-                    row.hint(format!("{detail} · {reason}")),
-                    button.disabled(true),
-                ),
+                Some(reason) => (row.reason(reason.into()), button.disabled(true)),
                 None => (
                     row.hint(detail),
                     button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -976,6 +974,16 @@ impl SignInSection {
     /// The password dialog's fields: the old password, the new one, the new one again.
     pub fn password_fields(&self) -> [Entity<InputState>; 3] {
         [self.old.clone(), self.new.clone(), self.again.clone()]
+    }
+
+    /// What the section holds between a step-up and its change: whether a token is held, whether a change is waiting
+    /// (its purpose), and how many new backup codes are kept. Never the values.
+    pub fn holds(&self) -> (bool, bool, usize) {
+        (
+            self.token.is_some(),
+            self.purpose.is_some(),
+            self.codes.len(),
+        )
     }
 }
 
