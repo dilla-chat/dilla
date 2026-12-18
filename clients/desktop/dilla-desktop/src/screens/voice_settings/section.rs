@@ -9,6 +9,8 @@
 //! is saved without typing anything, a key that types text or operates the window is refused with a reason, and Escape,
 //! Enter, Space, Tab or leaving cancels.
 
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,20 +22,23 @@ use dilla_client::state::AppState;
 use dilla_client::state::voice_prefs::{
     AudioDevices, AudioNotice, MicTestState, Processor, ProcessorNote, VoicePrefsState,
 };
+use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::components::banner::{Banner, BannerTone};
 use dilla_desktop_ui::components::segmented::Segmented;
 use dilla_desktop_ui::components::select::Select;
-use dilla_desktop_ui::components::settings::frame::section_header;
+use dilla_desktop_ui::components::settings::frame::{Section, section_head};
+use dilla_desktop_ui::components::settings::group::SettingsGroup;
+use dilla_desktop_ui::components::settings::row::{RowStatus, SettingsRow};
 use dilla_desktop_ui::components::toggle::{Fit, Toggle};
-use dilla_desktop_ui::components::voice_settings::layout::{
-    self, Heard, RELEASE_VALUE_W, StatusPill, VOLUME_VALUE_W,
-};
+use dilla_desktop_ui::components::voice_settings::layout::{self, Heard, StatusPill};
 use dilla_desktop_ui::components::voice_settings::sensitivity_meter::format_db;
 use dilla_desktop_ui::components::voice_settings::{
     CheckButton, KeyCapture, SensitivityMeter, Slider,
 };
+use dilla_desktop_ui::tokens::settings;
 use gpui::{
-    App, Context, Entity, FocusHandle, IntoElement, ParentElement, Render, Styled, Window, div,
+    AnyElement, App, Context, Entity, FocusHandle, IntoElement, ParentElement, Render,
+    SharedString, Styled, Window, div, px,
 };
 
 use super::devices::{DeviceMonitor, POLL};
@@ -42,17 +47,61 @@ use super::{
     INPUT_RESET, MIC_SWITCHED, OUTPUT_RESET, SPEAKER_LOST, SPEAKER_SWITCHED, audio_host,
     audio_host_is_set, sounds,
 };
+use crate::router::UserSection;
+use crate::screens::notify::{self, Change};
 use crate::screens::overlay::OverlaySupport;
+use crate::screens::settings_reveal::RevealTarget;
+use crate::screens::settings_status::{self, Retry};
 use crate::screens::user_settings::keyboard;
 use crate::screens::voice::keys::{self as voice_keys, Refusal, VoiceAction, VoiceKeys};
-use crate::slots::SlotCx;
+use crate::slots::{SectionId, SlotCx};
 use crate::strings::{t, tf};
 use crate::tracked_box;
 
 /// How often the section drains what the device threads reported.
 const PUMP: Duration = Duration::from_millis(40);
 
-type OnPick = Box<dyn Fn(Option<String>, &mut App)>;
+type OnPick = Box<dyn Fn(Option<String>, &mut Window, &mut App)>;
+
+/// The section's id in `settings_status`'s keys.
+const SECTION: SectionId = SectionId::User(UserSection::Voice);
+
+/// The device selects' width and the corner select's (METRICS.md: 150 / 160 / 170 / 220).
+const DEVICE_SELECT_W: f32 = 220.0;
+const CORNER_SELECT_W: f32 = 160.0;
+
+/// The "Push to talk key" row's reveal anchor: Keyboard's "Voice & audio" button opens this section at it (Task 11).
+pub const PTT_ANCHOR: &str = "voice-ptt-key";
+
+/// The rows that keep a status, by id (the id of the row, and the key of its status).
+const ROWS: [&str; 16] = [
+    "voice-input",
+    "voice-input-volume",
+    "voice-output",
+    "voice-output-volume",
+    "voice-test",
+    "voice-auto",
+    "voice-mode",
+    "voice-ptt-key",
+    "voice-release",
+    "voice-noise",
+    "voice-echo",
+    "voice-agc",
+    "voice-call-sounds",
+    "voice-ring-sound",
+    "voice-overlay",
+    "voice-corner",
+];
+
+/// What a row's control changes: one of the stored voice settings, the overlay's two device prefs, or one of the two sounds
+/// Notifications used to hold.
+#[derive(Clone)]
+pub enum RowChange {
+    Voice(Setting),
+    OverlayOn(bool),
+    Corner(OverlayCorner),
+    Sound(Change),
+}
 
 /// What the device threads report to the view.
 enum Inbound {
@@ -97,6 +146,8 @@ pub struct VoiceSection {
     /// The overlay switch and corner (the device's prefs, [`OverlayPrefs`]; a window without them keeps them here).
     overlay_on: bool,
     overlay_corner: OverlayCorner,
+    /// The sounds' preferences while there is no client (a fixture's window), written as the client's would be.
+    pub local_prefs: HashMap<String, String>,
 }
 
 fn code_of(e: &VoiceError) -> &'static str {
@@ -157,6 +208,7 @@ impl VoiceSection {
             local,
             overlay_on,
             overlay_corner,
+            local_prefs: HashMap::new(),
             capturing: false,
             refused: None,
             capture_token: None,
@@ -172,29 +224,81 @@ impl VoiceSection {
 
     /// The overlay switch: kept in the device's prefs, then drawn again. A write that fails leaves the switch where it
     /// was and raises the section's error line, as the other settings do.
-    pub fn set_overlay_on(&mut self, on: bool, cx: &mut Context<Self>) {
-        match voice_keys::device(cx).map(|device| OverlayPrefs::set_on(&device, on)) {
-            Some(Err(_)) => self.error = Some("E_UNAVAILABLE"),
+    pub fn set_overlay_on(&mut self, on: bool, cx: &mut Context<Self>) -> bool {
+        let ok = match voice_keys::device(cx).map(|device| OverlayPrefs::set_on(&device, on)) {
+            Some(Err(_)) => {
+                self.error = Some("E_UNAVAILABLE");
+                false
+            }
             _ => {
                 self.overlay_on = on;
                 self.error = None;
                 crate::screens::overlay::controller::OverlayController::sync(cx);
+                true
             }
-        }
+        };
         cx.notify();
+        ok
     }
 
     /// The overlay's corner: kept in the device's prefs, then drawn again (a failed write: as [`Self::set_overlay_on`]).
-    pub fn set_overlay_corner(&mut self, corner: OverlayCorner, cx: &mut Context<Self>) {
-        match voice_keys::device(cx).map(|device| OverlayPrefs::set_corner(&device, corner)) {
-            Some(Err(_)) => self.error = Some("E_UNAVAILABLE"),
-            _ => {
-                self.overlay_corner = corner;
-                self.error = None;
-                crate::screens::overlay::controller::OverlayController::sync(cx);
+    pub fn set_overlay_corner(&mut self, corner: OverlayCorner, cx: &mut Context<Self>) -> bool {
+        let ok =
+            match voice_keys::device(cx).map(|device| OverlayPrefs::set_corner(&device, corner)) {
+                Some(Err(_)) => {
+                    self.error = Some("E_UNAVAILABLE");
+                    false
+                }
+                _ => {
+                    self.overlay_corner = corner;
+                    self.error = None;
+                    crate::screens::overlay::controller::OverlayController::sync(cx);
+                    true
+                }
+            };
+        cx.notify();
+        ok
+    }
+
+    /// A sound switch's write: the client's preferences, else this view's own (a window without a client).
+    fn write_sound(&mut self, change: Change) -> bool {
+        match &self.ctx.client {
+            Some(client) => notify::apply(client, change).is_ok(),
+            None => {
+                notify::apply_local(&mut self.local_prefs, change);
+                true
             }
         }
-        cx.notify();
+    }
+
+    /// One change of a row's control, then what the row says about it ("Saved", or that the control is back to `previous`
+    /// with "Try again", which sends the same change again).
+    pub fn change_row(
+        &mut self,
+        row: &'static str,
+        change: RowChange,
+        previous: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ok = match change.clone() {
+            RowChange::Voice(setting) => self.try_set(setting, cx),
+            RowChange::OverlayOn(on) => self.set_overlay_on(on, cx),
+            RowChange::Corner(corner) => self.set_overlay_corner(corner, cx),
+            RowChange::Sound(change) => self.write_sound(change),
+        };
+        let me = cx.entity();
+        let retry: Retry = {
+            let previous = previous.clone();
+            Rc::new(move |window, cx| {
+                let (change, previous) = (change.clone(), previous.clone());
+                me.update(cx, |this, cx| {
+                    this.change_row(row, change, previous, window, cx);
+                });
+            })
+        };
+        let reply = if ok { Ok(()) } else { Err(()) };
+        notify::follow(reply, (SECTION, row), previous, retry, window, cx);
     }
 
     fn in_call(&self) -> bool {
@@ -360,10 +464,16 @@ impl VoiceSection {
 
     /// Writes one setting; a refused or failed one shows its code.
     pub fn set(&mut self, setting: Setting, cx: &mut Context<Self>) {
+        self.try_set(setting, cx);
+    }
+
+    /// [`Self::set`], saying whether the write was kept.
+    pub fn try_set(&mut self, setting: Setting, cx: &mut Context<Self>) -> bool {
         let result = match &self.ctx.client {
             Some(client) => client.voice_prefs().set(setting.clone()),
             None => self.local.values.with(&setting),
         };
+        let ok = result.is_ok();
         match result {
             Ok(values) => {
                 self.error = None;
@@ -401,6 +511,7 @@ impl VoiceSection {
             Err(e) => self.error = Some(code_of(&e)),
         }
         cx.notify();
+        ok
     }
 
     /// The set-key button: start the capture (Settings -> Keyboard's: every key goes to it, bound chords included), or
@@ -418,8 +529,8 @@ impl VoiceSection {
         self.capture_token = Some(voice_keys::listen(
             window,
             &focus,
-            std::rc::Rc::new(move |key, modifiers, _, cx| {
-                me.update(cx, |this, cx| this.capture_key(key, modifiers, cx))
+            std::rc::Rc::new(move |key, modifiers, window, cx| {
+                me.update(cx, |this, cx| this.capture_key(key, modifiers, window, cx))
                     .is_ok()
             }),
             std::rc::Rc::new(move |cx| {
@@ -442,7 +553,13 @@ impl VoiceSection {
     }
 
     /// The next key of a capture: it binds, is refused (the capture goes on), or cancels.
-    pub fn capture_key(&mut self, key: &str, modifiers: HeldModifiers, cx: &mut Context<Self>) {
+    pub fn capture_key(
+        &mut self,
+        key: &str,
+        modifiers: HeldModifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.capturing {
             return;
         }
@@ -455,13 +572,28 @@ impl VoiceSection {
                 match voice_keys::check_chord(&chord, &keys, VoiceAction::PushToTalk, cx) {
                     Ok(()) => {
                         self.cancel_capture(cx);
-                        self.set(Setting::PttChord(Some(chord)), cx);
+                        let previous = self.ptt_label();
+                        self.change_row(
+                            PTT_ANCHOR,
+                            RowChange::Voice(Setting::PttChord(Some(chord))),
+                            previous,
+                            window,
+                            cx,
+                        );
                     }
                     Err(refusal) => self.refused = Some(refusal),
                 }
             }
         }
         cx.notify();
+    }
+
+    /// The push-to-talk key as the row prints it: the chord as Settings -> Keyboard prints it, or "No key set".
+    fn ptt_label(&self) -> SharedString {
+        ptt::stored_chord(self.local.values.ptt_chord.as_deref())
+            .map(|c| keyboard::chord_keys(&c, keyboard::is_apple()).join("+"))
+            .unwrap_or_else(|| t("settings.voice.pttNone").to_owned())
+            .into()
     }
 
     /// The capture ends without a key (Escape, Tab left the button, another capture took over, or the section is let go).
@@ -512,23 +644,54 @@ fn notice_text(notice: AudioNotice) -> &'static str {
 }
 
 impl Render for VoiceSection {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me: Entity<Self> = cx.entity();
         let v = self.local.values.clone();
         let devices = self.local.devices.clone();
         let test = self.local.test.clone();
         let in_call = self.in_call();
-        let width = layout::group_inner();
-        let column = layout::column_width();
         let handles = self.handles.clone();
+        let wid = window.window_handle().window_id();
+        let statuses: HashMap<&'static str, RowStatus> = ROWS
+            .iter()
+            .map(|row| {
+                (
+                    *row,
+                    settings_status::status(wid, (SECTION, (*row).into()), cx),
+                )
+            })
+            .collect();
+        let status = |row: &str| statuses.get(row).cloned().unwrap_or(RowStatus::Idle);
+        let on_off = |on: bool| -> SharedString {
+            t(if on {
+                "settingsRedesign.row.on"
+            } else {
+                "settingsRedesign.row.off"
+            })
+            .into()
+        };
 
-        // ---- the page head and what went wrong
-        let mut page = layout::head().child(section_header(
-            t("settings.voice.section"),
-            Some(t("signalSettings.voice.body")),
-        ));
+        // What a control reports: the change goes through `change_row`, which says in the row how it went.
+        let owner = me.clone();
+        let report = move |row: &'static str, change: RowChange, previous: SharedString| {
+            let me = owner.clone();
+            move |window: &mut Window, cx: &mut App| {
+                let (change, previous) = (change.clone(), previous.clone());
+                me.update(cx, |this, cx| {
+                    this.change_row(row, change, previous, window, cx);
+                });
+            }
+        };
+
+        // ---- the head and what went wrong
+        let head = section_head(
+            t("settingsRedesign.nav.group.app"),
+            t("settingsRedesign.nav.voiceAudio"),
+            t("settingsRedesign.voice.intro"),
+        );
+        let mut section = Section::new(head);
         if let Some(code) = self.error {
-            page = page.child(Banner::new(
+            section = section.block(Banner::new(
                 "voice-error",
                 BannerTone::Danger,
                 tf("settings.error.other", &[("code", code)]),
@@ -541,9 +704,17 @@ impl Render for VoiceSection {
             options.extend(list.iter().map(|d| (d.id.clone(), d.name.clone())));
             options
         };
+        let name_of = |options: &[(String, String)], value: &str| -> SharedString {
+            options
+                .iter()
+                .find(|(v, _)| v == value)
+                .map(|(_, l)| l.clone())
+                .unwrap_or_default()
+                .into()
+        };
         let select = |id: &'static str,
                       label: &str,
-                      options: Vec<(String, String)>,
+                      options: &[(String, String)],
                       value: &str,
                       on_pick: OnPick| {
             let pairs: Vec<(&str, &str)> = options
@@ -551,102 +722,123 @@ impl Render for VoiceSection {
                 .map(|(v, l)| (v.as_str(), l.as_str()))
                 .collect();
             Select::new(id, label.to_owned(), &pairs, value.to_owned())
-                .bare()
-                .on_change(move |picked, _, cx| {
-                    on_pick((!picked.is_empty()).then(|| picked.to_owned()), cx);
+                .settings(px(DEVICE_SELECT_W))
+                .on_change(move |picked, window, cx| {
+                    on_pick((!picked.is_empty()).then(|| picked.to_owned()), window, cx);
                 })
         };
+        let input_options = device_options(&devices.inputs);
+        let output_options = device_options(&devices.outputs);
         let input_select = {
-            let me = me.clone();
+            let before = name_of(&input_options, v.input.as_deref().unwrap_or(""));
+            let report = report.clone();
             select(
                 "voice-input-select",
                 t("settings.voice.input"),
-                device_options(&devices.inputs),
+                &input_options,
                 v.input.as_deref().unwrap_or(""),
-                Box::new(move |id, cx| {
-                    me.update(cx, |this, cx| this.set(Setting::Input(id), cx));
+                Box::new(move |id, window, cx| {
+                    report(
+                        "voice-input",
+                        RowChange::Voice(Setting::Input(id)),
+                        before.clone(),
+                    )(window, cx);
                 }),
             )
         };
         let output_select = {
-            let me = me.clone();
+            let before = name_of(&output_options, v.output.as_deref().unwrap_or(""));
+            let report = report.clone();
             select(
                 "voice-output-select",
                 t("settings.voice.output"),
-                device_options(&devices.outputs),
+                &output_options,
                 v.output.as_deref().unwrap_or(""),
-                Box::new(move |id, cx| {
-                    me.update(cx, |this, cx| this.set(Setting::Output(id), cx));
+                Box::new(move |id, window, cx| {
+                    report(
+                        "voice-output",
+                        RowChange::Voice(Setting::Output(id)),
+                        before.clone(),
+                    )(window, cx);
                 }),
             )
         };
         let volume_slider = |id: &'static str, value: u32, handle: &FocusHandle, input: bool| {
-            let me = me.clone();
+            let report = report.clone();
+            let before: SharedString = format!("{value}%").into();
             Slider::new(id, value as i32, 0, 200)
                 .label(t(if input {
-                    "signalSettings.voice.inputVolume"
+                    "settingsRedesign.voice.inputVolume"
                 } else {
-                    "signalSettings.voice.outputVolume"
+                    "settingsRedesign.voice.outputVolume"
                 }))
                 .focus_handle(handle)
-                .on_change(move |value, commit, _, cx| {
+                .on_change(move |value, commit, window, cx| {
+                    // A volume saves on release (and on a key step), never while the pointer drags.
                     if commit {
-                        me.update(cx, |this, cx| {
-                            let setting = if input {
-                                Setting::InputVolume(value as u32)
-                            } else {
-                                Setting::OutputVolume(value as u32)
-                            };
-                            this.set(setting, cx);
-                        });
+                        let (row, setting) = if input {
+                            ("voice-input-volume", Setting::InputVolume(value as u32))
+                        } else {
+                            ("voice-output-volume", Setting::OutputVolume(value as u32))
+                        };
+                        report(row, RowChange::Voice(setting), before.clone())(window, cx);
                     }
                 })
         };
-        let devices_group = layout::group()
-            .child(layout::heading(t("signalSettings.voice.devices")))
-            .child(
-                layout::grid()
-                    .child(
-                        layout::field()
-                            .child(layout::label(t("settings.voice.input")))
-                            .child(tracked_box("voice-input-select", input_select))
-                            .child(tracked_box(
-                                "voice-input-volume",
-                                layout::volume_row(
-                                    t("signalSettings.voice.volume"),
-                                    volume_slider(
-                                        "voice-input-volume-range",
-                                        v.input_volume,
-                                        &handles.input_volume,
-                                        true,
-                                    ),
-                                    &format!("{}%", v.input_volume),
-                                    VOLUME_VALUE_W,
-                                ),
-                            )),
-                    )
-                    .child(
-                        layout::field()
-                            .child(layout::label(t("settings.voice.output")))
-                            .child(tracked_box("voice-output-select", output_select))
-                            .child(tracked_box(
-                                "voice-output-volume",
-                                layout::volume_row(
-                                    t("signalSettings.voice.volume"),
-                                    volume_slider(
-                                        "voice-output-volume-range",
-                                        v.output_volume,
-                                        &handles.output_volume,
-                                        false,
-                                    ),
-                                    &format!("{}%", v.output_volume),
-                                    VOLUME_VALUE_W,
-                                ),
-                            )),
+        let devices_rows = vec![
+            SettingsRow::new("voice-input", t("settings.voice.input"))
+                .icon(IconName::Mic)
+                .hint(t("settingsRedesign.voice.inputHint"))
+                .status(status("voice-input"))
+                .child(tracked_box("voice-input-select", input_select))
+                .into_any_element(),
+            SettingsRow::new(
+                "voice-input-volume",
+                t("settingsRedesign.voice.inputVolume"),
+            )
+            .icon(IconName::Volume2)
+            .status(status("voice-input-volume"))
+            .child(tracked_box(
+                "voice-input-volume-box",
+                layout::slider_control(
+                    volume_slider(
+                        "voice-input-volume-range",
+                        v.input_volume,
+                        &handles.input_volume,
+                        true,
                     ),
-            );
+                    format!("{}%", v.input_volume),
+                ),
+            ))
+            .into_any_element(),
+            SettingsRow::new("voice-output", t("settings.voice.output"))
+                .icon(IconName::Volume2)
+                .hint(t("settingsRedesign.voice.outputHint"))
+                .status(status("voice-output"))
+                .child(tracked_box("voice-output-select", output_select))
+                .into_any_element(),
+            SettingsRow::new(
+                "voice-output-volume",
+                t("settingsRedesign.voice.outputVolume"),
+            )
+            .icon(IconName::Volume2)
+            .status(status("voice-output-volume"))
+            .child(tracked_box(
+                "voice-output-volume-box",
+                layout::slider_control(
+                    volume_slider(
+                        "voice-output-volume-range",
+                        v.output_volume,
+                        &handles.output_volume,
+                        false,
+                    ),
+                    format!("{}%", v.output_volume),
+                ),
+            ))
+            .into_any_element(),
+        ];
 
-        // ---- Mic test
+        // ---- Microphone: the test row, automatic sensitivity, the input mode, push to talk
         let heard = if test.testing {
             if test.open {
                 Heard::Heard
@@ -681,13 +873,17 @@ impl Render for VoiceSection {
             "signalSettings.voice.thresholdValue",
             &[("value", &format_db(threshold_db))],
         );
-        let hint = if test.failed {
-            t("settings.voice.testFailed")
+        let mut hint = if test.failed {
+            t("settings.voice.testFailed").to_owned()
         } else if in_call && !test.testing {
-            t("settings.voice.testCall")
+            t("settingsRedesign.voice.micTestInCall").to_owned()
         } else {
-            t("signalSettings.voice.testHint")
+            t("settingsRedesign.voice.micTestHint").to_owned()
         };
+        if !v.echo {
+            hint.push(' ');
+            hint.push_str(t("signalSettings.voice.testEchoOff"));
+        }
         let check = {
             let me = me.clone();
             CheckButton::new(
@@ -706,7 +902,8 @@ impl Render for VoiceSection {
             })
         };
         let meter = {
-            let me = me.clone();
+            let report = report.clone();
+            let before: SharedString = format_db(threshold_db).into();
             SensitivityMeter::new(
                 "voice-threshold-meter",
                 test.level_db,
@@ -716,60 +913,50 @@ impl Render for VoiceSection {
             )
             .label(t("signalSettings.voice.threshold"))
             .focus_handle(&handles.threshold)
-            .on_threshold(move |db, commit, _, cx| {
+            .on_threshold(move |db, commit, window, cx| {
                 if commit {
-                    me.update(cx, |this, cx| this.set(Setting::Sensitivity(db), cx));
+                    report(
+                        "voice-test",
+                        RowChange::Voice(Setting::Sensitivity(db)),
+                        before.clone(),
+                    )(window, cx);
                 }
             })
         };
+        let mic_test = layout::mic_test_row(
+            t("settingsRedesign.voice.micTest"),
+            StatusPill::new("voice-pill", heard, pill_text),
+            hint,
+            tracked_box("voice-check", check),
+            tracked_box("voice-threshold", meter),
+            layout::readout()
+                .child(layout::stat(level_text))
+                .child(layout::stat(threshold_text)),
+        );
         let auto = {
-            let me = me.clone();
+            let report = report.clone();
             Toggle::new(
                 "voice-auto-sensitivity",
                 t("signalSettings.voice.auto"),
                 v.sensitivity_auto,
             )
-            .show_label(false)
-            .fit(Fit::Tight)
-            .on_change(move |on, _, cx| {
-                me.update(cx, |this, cx| this.set(Setting::SensitivityAuto(on), cx));
+            .fit(Fit::Row)
+            .on_change(move |on, window, cx| {
+                report(
+                    "voice-auto",
+                    RowChange::Voice(Setting::SensitivityAuto(on)),
+                    on_off(!on),
+                )(window, cx);
             })
         };
-        let mut test_group = layout::group()
-            .child(
-                layout::test_head()
-                    .child(layout::heading(t("signalSettings.voice.test")))
-                    .child(div().flex_1())
-                    .child(tracked_box("voice-check", check)),
-            )
-            .child(layout::test_description(hint, width));
-        if !v.echo {
-            test_group = test_group.child(layout::test_description(
-                t("signalSettings.voice.testEchoOff"),
-                width,
-            ));
-        }
-        test_group = test_group
-            .child(tracked_box("voice-threshold", meter))
-            .child(
-                layout::readout()
-                    .child(StatusPill::new("voice-pill", heard, pill_text))
-                    .child(layout::stat(level_text))
-                    .child(layout::stat(threshold_text)),
-            )
-            .child(layout::switch_row(
-                t("signalSettings.voice.auto"),
-                if v.sensitivity_auto {
-                    t("signalSettings.voice.autoHintOn")
-                } else {
-                    t("signalSettings.voice.autoHintOff")
-                },
-                tracked_box("voice-auto", auto),
-            ));
-
-        // ---- Input mode
         let mode = {
-            let me = me.clone();
+            let report = report.clone();
+            let before: SharedString = t(if v.mode == InputMode::Ptt {
+                "settings.voice.ptt"
+            } else {
+                "settings.voice.vad"
+            })
+            .into();
             Segmented::new(
                 "voice-mode",
                 &[
@@ -778,16 +965,34 @@ impl Render for VoiceSection {
                 ],
                 mode_str(v.mode),
             )
+            .settings()
             .label(t("signalSettings.voice.inputMode"))
-            .tall(true)
-            .on_change(move |picked, _, cx| {
+            .on_change(move |picked, window, cx| {
                 let mode = InputMode::parse(picked).unwrap_or_default();
-                me.update(cx, |this, cx| this.set(Setting::Mode(mode), cx));
+                report(
+                    "voice-mode",
+                    RowChange::Voice(Setting::Mode(mode)),
+                    before.clone(),
+                )(window, cx);
             })
         };
-        let mut mode_group = layout::group()
-            .child(layout::heading(t("signalSettings.voice.inputMode")))
-            .child(div().flex().child(tracked_box("voice-mode", mode)));
+        let mut mic_rows = vec![
+            RevealTarget::block("voice-test", mic_test).into_any_element(),
+            SettingsRow::new("voice-auto", t("signalSettings.voice.auto"))
+                .hint(if v.sensitivity_auto {
+                    t("signalSettings.voice.autoHintOn")
+                } else {
+                    t("signalSettings.voice.autoHintOff")
+                })
+                .status(status("voice-auto"))
+                .child(tracked_box("voice-auto-switch", auto))
+                .into_any_element(),
+            SettingsRow::new("voice-mode", t("signalSettings.voice.inputMode"))
+                .hint(t("settingsRedesign.voice.modeHint"))
+                .status(status("voice-mode"))
+                .child(tracked_box("voice-mode-box", mode))
+                .into_any_element(),
+        ];
         if v.mode == InputMode::Ptt {
             // The chord as Settings -> Keyboard prints it (`Ctrl+Space`, `F13`).
             let chord = ptt::stored_chord(v.ptt_chord.as_deref())
@@ -806,8 +1011,10 @@ impl Render for VoiceSection {
                     key_text,
                     if self.capturing {
                         t("signalSettings.voice.pttCancel")
+                    } else if chord.is_some() {
+                        t("settingsRedesign.voice.change")
                     } else {
-                        t("settings.voice.pttSet")
+                        t("settingsRedesign.voice.setKey")
                     },
                 )
                 .focus_handle(&handles.capture)
@@ -821,53 +1028,63 @@ impl Render for VoiceSection {
                     me_tab.update(cx, |this, cx| this.cancel_capture(cx));
                 })
             };
+            let prompt = self.capturing.then(|| match self.refused {
+                Some(refusal) => keyboard::refusal_text(refusal),
+                None => keyboard::ptt_prompt(cx).to_owned(),
+            });
+            let mut ptt_row = SettingsRow::new("voice-ptt-key", t("settingsRedesign.voice.pttKey"))
+                .icon(IconName::Keyboard)
+                .status(status("voice-ptt-key"));
+            ptt_row = match prompt {
+                Some(prompt) => ptt_row.hint(prompt),
+                None => ptt_row.hint(keyboard::ptt_hint(cx)),
+            };
+            let ptt_row = ptt_row.child(tracked_box("voice-ptt", capture));
+            mic_rows.push(
+                RevealTarget::row(PTT_ANCHOR, move |ring| {
+                    ptt_row.ring(ring).into_any_element()
+                })
+                .into_any_element(),
+            );
             let release = {
-                let me = me.clone();
+                let report = report.clone();
+                let before: SharedString = format!("{} ms", v.ptt_release_ms).into();
                 Slider::new("voice-release-range", v.ptt_release_ms as i32, 0, 1000)
                     .label(t("signalSettings.voice.release"))
                     .step(20)
                     .page(100)
                     .focus_handle(&handles.release)
-                    .on_change(move |value, commit, _, cx| {
+                    .on_change(move |value, commit, window, cx| {
                         if commit {
-                            me.update(cx, |this, cx| {
-                                this.set(Setting::PttRelease(value as u32), cx);
-                            });
+                            report(
+                                "voice-release",
+                                RowChange::Voice(Setting::PttRelease(value as u32)),
+                                before.clone(),
+                            )(window, cx);
                         }
                     })
             };
-            mode_group = mode_group.child(
-                layout::grid()
-                    .child(
-                        layout::field()
-                            .child(layout::label(t("settings.voice.pttKey")))
-                            .child(tracked_box("voice-ptt", capture))
-                            .child(layout::note(keyboard::ptt_hint(cx), column)),
-                    )
-                    .child(
-                        layout::field()
-                            .child(layout::label(t("signalSettings.voice.release")))
-                            .child(tracked_box(
-                                "voice-release",
-                                layout::volume_row_bare(
-                                    release,
-                                    &format!("{} ms", v.ptt_release_ms),
-                                    RELEASE_VALUE_W,
-                                ),
-                            ))
-                            .child(layout::note(t("signalSettings.voice.releaseHint"), column)),
-                    ),
+            mic_rows.push(
+                SettingsRow::new("voice-release", t("signalSettings.voice.release"))
+                    .hint(t("signalSettings.voice.releaseHint"))
+                    .status(status("voice-release"))
+                    .child(tracked_box(
+                        "voice-release-box",
+                        layout::slider_control(release, format!("{} ms", v.ptt_release_ms)),
+                    ))
+                    .into_any_element(),
             );
         }
-        let prompt = (v.mode == InputMode::Ptt && self.capturing).then(|| match self.refused {
-            Some(refusal) => keyboard::refusal_text(refusal),
-            None => keyboard::ptt_prompt(cx).to_owned(),
-        });
-        mode_group = mode_group.children(layout::prompt(prompt.as_deref(), width));
 
         // ---- Processing
         let noise = {
-            let me = me.clone();
+            let report = report.clone();
+            let before: SharedString = t(match v.noise {
+                Noise::Automatic => "settings.voice.automatic",
+                Noise::Lightweight => "settings.voice.lightweight",
+                Noise::Off => "settings.voice.off",
+            })
+            .into();
             Segmented::new(
                 "voice-noise",
                 &[
@@ -877,10 +1094,15 @@ impl Render for VoiceSection {
                 ],
                 v.noise.as_str(),
             )
+            .settings()
             .label(t("settings.voice.noise"))
-            .on_change(move |picked, _, cx| {
+            .on_change(move |picked, window, cx| {
                 let noise = Noise::parse(picked).unwrap_or_default();
-                me.update(cx, |this, cx| this.set(Setting::Noise(noise), cx));
+                report(
+                    "voice-noise",
+                    RowChange::Voice(Setting::Noise(noise)),
+                    before.clone(),
+                )(window, cx);
             })
         };
         let noise_hint = match v.noise {
@@ -888,81 +1110,131 @@ impl Render for VoiceSection {
             Noise::Lightweight => t("signalSettings.voice.noiseHint.lightweight"),
             Noise::Off => t("signalSettings.voice.noiseHint.off"),
         };
-        let seg_w = layout::segmented_width(&[
-            t("settings.voice.automatic"),
-            t("settings.voice.lightweight"),
-            t("settings.voice.off"),
-        ]);
         let echo = {
-            let me = me.clone();
+            let report = report.clone();
             Toggle::new("voice-echo-switch", t("signalSettings.voice.echo"), v.echo)
-                .show_label(false)
-                .fit(Fit::Tight)
-                .on_change(move |on, _, cx| {
-                    me.update(cx, |this, cx| this.set(Setting::Echo(on), cx));
+                .fit(Fit::Row)
+                .on_change(move |on, window, cx| {
+                    report(
+                        "voice-echo",
+                        RowChange::Voice(Setting::Echo(on)),
+                        on_off(!on),
+                    )(window, cx);
                 })
         };
         let agc = {
-            let me = me.clone();
+            let report = report.clone();
             Toggle::new("voice-agc-switch", t("signalSettings.voice.agc"), v.agc)
-                .show_label(false)
-                .fit(Fit::Tight)
-                .on_change(move |on, _, cx| {
-                    me.update(cx, |this, cx| this.set(Setting::Agc(on), cx));
+                .fit(Fit::Row)
+                .on_change(move |on, window, cx| {
+                    report("voice-agc", RowChange::Voice(Setting::Agc(on)), on_off(!on))(
+                        window, cx,
+                    );
                 })
         };
-        let processing_group = layout::group()
-            .child(layout::heading(t("signalSettings.voice.processing")))
-            .child(layout::control_row(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(layout::row_label(t("settings.voice.noise"), None))
-                    .child(layout::row_hint(noise_hint, width - 14.0 - seg_w)),
-                tracked_box("voice-noise", noise),
-            ))
-            .child(layout::switch_row(
-                t("signalSettings.voice.echo"),
-                t("signalSettings.voice.echoHint"),
-                tracked_box("voice-echo", echo),
-            ))
-            .child(layout::switch_row(
-                t("signalSettings.voice.agc"),
-                t("signalSettings.voice.agcHint"),
-                tracked_box("voice-agc", agc),
-            ));
+        let processing_rows = vec![
+            SettingsRow::new("voice-noise", t("settings.voice.noise"))
+                .hint(noise_hint)
+                .status(status("voice-noise"))
+                .child(tracked_box("voice-noise-box", noise))
+                .into_any_element(),
+            SettingsRow::new("voice-echo", t("signalSettings.voice.echo"))
+                .hint(t("signalSettings.voice.echoHint"))
+                .status(status("voice-echo"))
+                .child(tracked_box("voice-echo-box", echo))
+                .into_any_element(),
+            SettingsRow::new("voice-agc", t("signalSettings.voice.agc"))
+                .hint(t("signalSettings.voice.agcHint"))
+                .status(status("voice-agc"))
+                .child(tracked_box("voice-agc-box", agc))
+                .into_any_element(),
+        ];
+
+        // ---- Sounds: the two switches Notifications used to hold, on the same stored keys
+        let (call_sounds, ring_sound) = match &self.ctx.client {
+            Some(client) => notify::sounds(&client.prefs()),
+            None => notify::sounds(&self.local_prefs),
+        };
+        let call_switch = {
+            let report = report.clone();
+            Toggle::new(
+                "voice-call-sounds-switch",
+                t("settings.sound.voice"),
+                call_sounds,
+            )
+            .fit(Fit::Row)
+            .on_change(move |on, window, cx| {
+                report(
+                    "voice-call-sounds",
+                    RowChange::Sound(Change::VoiceSounds(on)),
+                    on_off(!on),
+                )(window, cx);
+            })
+        };
+        let ring_switch = {
+            let report = report.clone();
+            Toggle::new(
+                "voice-ring-sound-switch",
+                t("settings.sound.ring"),
+                ring_sound,
+            )
+            .fit(Fit::Row)
+            .on_change(move |on, window, cx| {
+                report(
+                    "voice-ring-sound",
+                    RowChange::Sound(Change::RingSound(on)),
+                    on_off(!on),
+                )(window, cx);
+            })
+        };
+        let call_row = SettingsRow::new("voice-call-sounds", t("settings.sound.voice"))
+            .icon(IconName::Volume2)
+            .hint(t("settingsRedesign.voice.callSoundsHint"))
+            .status(status("voice-call-sounds"))
+            .child(tracked_box("voice-call-sounds-box", call_switch));
+        let sounds_rows = vec![
+            RevealTarget::row("voice-call-sounds", move |ring| {
+                call_row.ring(ring).into_any_element()
+            })
+            .into_any_element(),
+            SettingsRow::new("voice-ring-sound", t("settings.sound.ring"))
+                .icon(IconName::Bell)
+                .hint(t("notify.ring.hint"))
+                .status(status("voice-ring-sound"))
+                .child(tracked_box("voice-ring-sound-box", ring_switch))
+                .into_any_element(),
+        ];
 
         // ---- Overlay
         let support = OverlaySupport::of(cx);
         let available = support == OverlaySupport::Available;
         let overlay_on = available && self.overlay_on;
         let overlay_toggle = {
-            let me = me.clone();
+            let report = report.clone();
             Toggle::new(
                 "voice-overlay-switch",
                 t("signalSettings.voice.overlayShow"),
                 overlay_on,
             )
-            .show_label(false)
-            .fit(Fit::Tight)
+            .fit(Fit::Row)
             .disabled(!available)
-            .on_change(move |on, _, cx| {
-                me.update(cx, |this, cx| this.set_overlay_on(on, cx));
+            .on_change(move |on, window, cx| {
+                report("voice-overlay", RowChange::OverlayOn(on), on_off(!on))(window, cx);
             })
         };
-        let overlay_help = match support {
-            OverlaySupport::Available => t("signalSettings.voice.overlayHelp"),
-            OverlaySupport::Unavailable(key) => t(key),
+        let mut overlay_row =
+            SettingsRow::new("voice-overlay", t("signalSettings.voice.overlayShow"))
+                .icon(IconName::Eye)
+                .status(status("voice-overlay"));
+        overlay_row = match support {
+            OverlaySupport::Available => overlay_row.hint(t("signalSettings.voice.overlayHelp")),
+            OverlaySupport::Unavailable(key) => overlay_row.reason(t(key).into()),
         };
-        let mut overlay_group = layout::group()
-            .child(layout::heading(t("signalSettings.voice.overlay")))
-            .child(layout::switch_row(
-                t("signalSettings.voice.overlayShow"),
-                overlay_help,
-                tracked_box("voice-overlay", overlay_toggle),
-            ));
+        let mut overlay_rows = vec![
+            overlay_row
+                .child(tracked_box("voice-overlay-box", overlay_toggle))
+                .into_any_element(),
+        ];
         if overlay_on {
             let corners = [
                 (
@@ -983,47 +1255,87 @@ impl Render for VoiceSection {
                 ),
             ];
             let pairs: Vec<(&str, &str)> = corners.iter().map(|(c, l)| (c.as_str(), *l)).collect();
+            let before: SharedString = corners
+                .iter()
+                .find(|(c, _)| *c == self.overlay_corner)
+                .map(|(_, l)| *l)
+                .unwrap_or_default()
+                .into();
             let corner = {
-                let me = me.clone();
-                Segmented::new("voice-overlay-corner", &pairs, self.overlay_corner.as_str())
-                    .label(t("signalSettings.voice.overlayCornerLabel"))
-                    .on_change(move |picked, _, cx| {
-                        let corner = OverlayCorner::parse(picked).unwrap_or_default();
-                        me.update(cx, |this, cx| this.set_overlay_corner(corner, cx));
-                    })
+                let report = report.clone();
+                Select::new(
+                    "voice-overlay-corner",
+                    t("signalSettings.voice.overlayCornerLabel"),
+                    &pairs,
+                    self.overlay_corner.as_str(),
+                )
+                .settings(px(CORNER_SELECT_W))
+                .on_change(move |picked, window, cx| {
+                    let corner = OverlayCorner::parse(picked).unwrap_or_default();
+                    report("voice-corner", RowChange::Corner(corner), before.clone())(window, cx);
+                })
             };
-            overlay_group = overlay_group.child(layout::control_row(
-                layout::row_label(t("signalSettings.voice.overlayCornerLabel"), None),
-                tracked_box("voice-overlay-corner", corner),
-            ));
+            overlay_rows.push(
+                SettingsRow::new("voice-corner", t("signalSettings.voice.overlayCornerLabel"))
+                    .hint(t("settingsRedesign.voice.cornerHint"))
+                    .status(status("voice-corner"))
+                    .child(tracked_box("voice-overlay-corner-box", corner))
+                    .into_any_element(),
+            );
         }
 
-        let mut section = layout::page().child(page).child(
-            layout::panel()
-                .child(devices_group)
-                .child(test_group)
-                .child(mode_group)
-                .child(processing_group)
-                .child(overlay_group),
-        );
+        let group = |id: &'static str, heading: &'static str, rows: Vec<AnyElement>| {
+            SettingsGroup::new(id, t(heading)).card(rows)
+        };
+        let groups = div()
+            .flex()
+            .flex_col()
+            .gap(settings::GROUP_GAP)
+            .child(group(
+                "voice-devices",
+                "settingsRedesign.voice.group.devices",
+                devices_rows,
+            ))
+            .child(group(
+                "voice-microphone",
+                "settingsRedesign.voice.group.mic",
+                mic_rows,
+            ))
+            .child(group(
+                "voice-processing",
+                "settingsRedesign.voice.group.processing",
+                processing_rows,
+            ))
+            .child(group(
+                "voice-sounds",
+                "settingsRedesign.voice.group.sounds",
+                sounds_rows,
+            ))
+            .child(group(
+                "voice-overlay-group",
+                "settingsRedesign.voice.group.overlay",
+                overlay_rows,
+            ));
+        section = section.block(groups);
+
         // The status line under the groups: what the microphone test runs on and why it fell back.
         if let Some(line) = processor_line(&test) {
-            section = section.child(layout::status().child(tracked_box(
+            section = section.block(tracked_box(
                 "voice-processor",
                 layout::description(&line, layout::group_inner() + 34.0),
-            )));
+            ));
         }
         // What the audio devices did (never swallowed): a lost microphone or speaker, a processor that failed.
         for (i, notice) in self.local.notices.iter().enumerate() {
-            section = section.child(layout::status().child(tracked_box(
+            section = section.block(tracked_box(
                 match i {
                     0 => "voice-notice-0",
                     1 => "voice-notice-1",
                     _ => "voice-notice-2",
                 },
                 Banner::new(("voice-notice", i), BannerTone::Warn, notice_text(*notice)),
-            )));
+            ));
         }
-        section
+        section.into_div()
     }
 }
