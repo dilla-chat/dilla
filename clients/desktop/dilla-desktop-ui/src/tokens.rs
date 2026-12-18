@@ -395,6 +395,8 @@ pub mod settings {
     pub const HINT_MAX: Pixels = px(460.0);
     /// `--settings-hint-gap`: 2px
     pub const HINT_GAP: Pixels = px(2.0);
+    /// A redesigned row's hint line (12px text on a 17px line).
+    pub const HINT_LINE: Pixels = px(17.0);
     /// `--settings-stacked-top`: 14px
     pub const STACKED_TOP: Pixels = px(14.0);
     /// `--settings-stacked-bottom`: 16px

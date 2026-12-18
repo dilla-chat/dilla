@@ -274,6 +274,79 @@ fn menu_items_read_warn_kick_ban(cx: &mut TestAppContext) {
     assert!(says(&tree_now(vcx), t("settingsRedesign.timeout.clear")));
 }
 
+/// README §7 rule 2: a confirm one click undoes is accent (Warn, Timeout, and Unban below); Kick and Ban are danger.
+#[gpui::test]
+fn moderation_confirms_take_the_tone_of_what_they_do(cx: &mut TestAppContext) {
+    let vcx = open(cx, ServerSection::Members, midgard());
+    for (item, tone) in [
+        (t("settingsRedesign.members.menu.warn"), "accent"),
+        (t("mod.timeout.menu"), "accent"),
+        (t("settingsRedesign.members.menu.kick"), "danger"),
+        (t("settingsRedesign.members.menu.ban"), "danger"),
+    ] {
+        click_node(vcx, "Button", &actions_for("Sven"));
+        redraw(vcx);
+        click_node(vcx, "MenuItem", item);
+        redraw(vcx);
+        let selector: &'static str =
+            Box::leak(format!("confirm-tone-mod-dialog-{tone}").into_boxed_str());
+        assert!(vcx.debug_bounds(selector).is_some(), "{item}: {tone}");
+        press(vcx, "escape");
+        redraw(vcx);
+    }
+}
+
+/// The prototype's identity tags: the owner's row says "Owner", the viewer's "You" (Ada is both).
+#[gpui::test]
+fn member_rows_tag_the_owner_and_you(cx: &mut TestAppContext) {
+    let vcx = open(cx, ServerSection::Members, midgard());
+    let tree = tree_now(vcx);
+    assert!(says(&tree, t("settingsRedesign.identity.role.owner")));
+    assert!(says(&tree, t("settingsRedesign.audience.you")));
+    let mut tag = |id: UserId, which: &str| {
+        let selector: &'static str =
+            Box::leak(format!("settings-row-member-{}-{which}", id.hex()).into_boxed_str());
+        vcx.debug_bounds(selector).is_some()
+    };
+    assert!(tag(ME, "tag-accent"), "Owner on Ada's row");
+    assert!(tag(ME, "tag2-neutral"), "and You");
+    assert!(!tag(SVEN, "tag"), "Sven has none");
+}
+
+/// The person menu opened from the keyboard on `⋯`: Profile opens the card, and Escape gives the focus back to `⋯`.
+#[gpui::test]
+fn the_profile_card_returns_the_focus_to_the_actions_button(cx: &mut TestAppContext) {
+    let vcx = open(cx, ServerSection::Members, midgard());
+    let target = actions_for("Sven");
+    for _ in 0..40 {
+        press(vcx, "tab");
+        if focused(vcx).is_some_and(|(_, n)| n == target) {
+            break;
+        }
+    }
+    assert_eq!(focused(vcx).map(|(_, n)| n), Some(target.clone()));
+    press(vcx, "enter");
+    let profile = t("members.menu.profile");
+    for _ in 0..12 {
+        if focused(vcx).is_some_and(|(_, n)| n == profile) {
+            break;
+        }
+        press(vcx, "down");
+    }
+    assert_eq!(focused(vcx).map(|(_, n)| n), Some(profile.to_owned()));
+    press(vcx, "enter");
+    redraw(vcx);
+    let w = window_of(vcx);
+    assert!(
+        vcx.update(|_, cx| dilla_desktop::screens::members::card_focus_for_tests(w, cx))
+            .is_some(),
+        "the card is open"
+    );
+    press(vcx, "escape");
+    redraw(vcx);
+    assert_eq!(focused(vcx).map(|(_, n)| n), Some(target), "back on ⋯");
+}
+
 // ---- Bans ----
 
 fn loki_ban() -> BanSummary {
@@ -462,6 +535,18 @@ fn modlog_table_columns_and_empty_states(cx: &mut TestAppContext) {
             "{key}"
         );
     }
+    // The prototype's order: Action, Member, By, Reason, When.
+    let x = |key: &str| {
+        tree.find(
+            "ColumnHeader",
+            t(&format!("settingsRedesign.modlog.col.{key}")),
+        )
+        .and_then(|n| n.bounds)
+        .map(|b| b[0])
+        .expect("a header")
+    };
+    let order = ["action", "member", "by", "reason", "when"].map(x);
+    assert!(order.windows(2).all(|p| p[0] < p[1]), "{order:?}");
     assert!(tree.has("Cell", "Sven"), "the member");
     assert!(tree.has("Cell", "Timeout"));
     assert!(tree.has("Cell", "Repeated links"));

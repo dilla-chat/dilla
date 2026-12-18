@@ -1644,11 +1644,10 @@ fn dialog_overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<Any
         t(busy),
         t("mod.cancel"),
     )
-    // Unban gives back: the accent confirm. Every other kind takes something away.
-    .tone(if d.kind == ModKind::Unban {
-        Tone::Accent
-    } else {
-        Tone::Danger
+    // README §7 rule 2: what one click undoes (Unban, Warn, a timeout) is the accent confirm; Kick and Ban are danger.
+    .tone(match d.kind {
+        ModKind::Unban | ModKind::Warn | ModKind::Timeout => Tone::Accent,
+        _ => Tone::Danger,
     })
     .person(d.name.clone())
     .person_picture(crate::screens::avatars::user_picture(
@@ -2760,10 +2759,9 @@ mod tests {
                 format!("settings-row-ban-{hex}-hint").into_boxed_str(),
             ))
             .expect("the hint is drawn");
-        assert!(
-            hint.size.height > gpui::px(line_height(text::BTN, 1.4) * 2.0),
-            "the reason wraps"
-        );
+        // Unwrapped, the hint is one line; the 400-character reason adds at least one more.
+        let one_line = dilla_desktop_ui::tokens::settings::HINT_LINE;
+        assert!(hint.size.height >= one_line + one_line, "the reason wraps");
     }
 
     /// BansSection.tsx: a failed read shows `admin.bans.error.load` and a retry instead of the list; the retry clears the

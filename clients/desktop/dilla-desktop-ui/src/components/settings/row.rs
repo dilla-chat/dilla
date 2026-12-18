@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, Point, RenderOnce, SharedString, Styled, Window, div, px,
+    Pixels, Point, RenderOnce, SharedString, Styled, Window, canvas, div, px,
 };
 
 use super::super::action_menu::{ActionMenu, MenuItem, opens_context_menu};
@@ -178,7 +178,11 @@ struct Memory {
     open: bool,
     at: Option<Point<Pixels>>,
     focus: gpui::FocusHandle,
+    /// Where the `⋯` button was last laid out (its menu's anchor).
+    more: Option<gpui::Bounds<Pixels>>,
 }
+
+type OpenHook = std::rc::Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
 pub struct SettingsRow {
@@ -194,6 +198,9 @@ pub struct SettingsRow {
     status: RowStatus,
     reason: Option<SharedString>,
     menu: Option<RowMenu>,
+    menu_opened: Option<OpenHook>,
+    /// Tags after the first (`tag`), each with its tone.
+    more_tags: Vec<(SharedString, TagTone)>,
     hint_width: Option<f32>,
     full_measure: bool,
     ring: bool,
@@ -215,6 +222,8 @@ impl SettingsRow {
             status: RowStatus::Idle,
             reason: None,
             menu: None,
+            menu_opened: None,
+            more_tags: Vec::new(),
             hint_width: None,
             full_measure: false,
             ring: false,
@@ -315,6 +324,24 @@ impl SettingsRow {
     }
 }
 
+impl SettingsRow {
+    /// One more tag after the label's first (an "Owner" and a "You" on one member).
+    pub fn also_tag(mut self, tag: impl Into<SharedString>, tone: TagTone) -> Self {
+        self.more_tags.push((tag.into(), tone));
+        self
+    }
+
+    /// Called as the row's menu opens, with where it opens: the pointer for a right click, else under the `⋯` button.
+    /// The focus is still on what opened it (the `⋯` button or the row), so a dialog the menu opens can go back to it.
+    pub fn on_menu_open(
+        mut self,
+        f: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.menu_opened = Some(std::rc::Rc::new(f));
+        self
+    }
+}
+
 impl ParentElement for SettingsRow {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.control.extend(elements);
@@ -351,6 +378,7 @@ impl RenderOnce for SettingsRow {
             open: false,
             at: None,
             focus: cx.focus_handle().tab_stop(true),
+            more: None,
         });
 
         // What the row says under its label: a failed change, else its reason, else its hint.
@@ -433,13 +461,26 @@ impl RenderOnce for SettingsRow {
                     .into_any_element()
             });
         }
+        for (i, (tag, tone)) in self.more_tags.iter().enumerate() {
+            let tagged = format!("settings-row-{}-tag{}-{}", self.id, i + 2, tone_name(*tone));
+            label = label.child(
+                div()
+                    .flex_none()
+                    .debug_selector(move || tagged.clone())
+                    .child(SettingsTag::new(
+                        ElementId::from(SharedString::from(format!("{}-tag{}", self.id, i + 2))),
+                        tag.clone(),
+                        *tone,
+                    )),
+            );
+        }
         text_col = text_col.child(label);
         let mut text_h = label_lh;
         let flow = legacy && self.full_measure && self.hint_width.is_none() && failed.is_none();
         let (hint_size, hint_lh) = if legacy {
             (text::XS, line_height(text::XS, 1.4))
         } else {
-            (text::BTN, 17.0)
+            (text::BTN, f32::from(settings::HINT_LINE))
         };
         if let Some(hint) = shown.as_ref().filter(|_| flow) {
             text_col = text_col.child(crate::text::flow_paragraph(
@@ -538,12 +579,20 @@ impl RenderOnce for SettingsRow {
         let mut menus: Vec<AnyElement> = Vec::new();
         let set = {
             let memory = memory.clone();
-            move |open: bool, at: Option<Point<Pixels>>, cx: &mut App| {
+            let hook = self.menu_opened.clone();
+            move |open: bool, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut App| {
+                let more = memory.read(cx).more;
                 memory.update(cx, |m, cx| {
                     m.open = open;
                     m.at = at;
                     cx.notify();
                 });
+                if open && let Some(hook) = &hook {
+                    let anchor = at
+                        .or_else(|| more.map(|b| b.bottom_right()))
+                        .unwrap_or_else(|| window.mouse_position());
+                    hook(anchor, window, cx);
+                }
             }
         };
         if let Some(menu) = &self.menu {
@@ -563,7 +612,7 @@ impl RenderOnce for SettingsRow {
                 let on_select = on_select.clone();
                 move |id, window, cx| on_select(id, window, cx)
             })
-            .on_open_change(move |open, _, cx| close(open, None, cx));
+            .on_open_change(move |open, window, cx| close(open, None, window, cx));
             if let Some(at) = at {
                 context = context.at(at);
             }
@@ -576,6 +625,7 @@ impl RenderOnce for SettingsRow {
                 .unwrap_or_else(|| menu.label.clone());
             control = control.child(
                 div()
+                    .relative()
                     .debug_selector({
                         let selector = format!("settings-row-{}-more", self.id);
                         move || selector.clone()
@@ -589,8 +639,21 @@ impl RenderOnce for SettingsRow {
                             .priority(super::super::POPOVER_PRIORITY)
                             .open(open && at.is_none())
                             .on_select(move |id, window, cx| on_select(id, window, cx))
-                            .on_open_change(move |open, _, cx| more_set(open, None, cx)),
-                    ),
+                            .on_open_change(move |open, window, cx| {
+                                more_set(open, None, window, cx)
+                            }),
+                    )
+                    .child({
+                        let memory = memory.clone();
+                        canvas(
+                            move |b, _, cx| memory.update(cx, |m, _| m.more = Some(b)),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                    }),
             );
         }
 
@@ -722,14 +785,14 @@ impl RenderOnce for SettingsRow {
                 .track_focus(&focus)
                 .tab_stop(true)
                 .focus_visible(|s| s.shadow(focus_ring()))
-                .on_key_down(move |event, _, cx| {
+                .on_key_down(move |event, window, cx| {
                     if opens_context_menu(&event.keystroke) {
                         cx.stop_propagation();
-                        key_set(true, None, cx);
+                        key_set(true, None, window, cx);
                     }
                 })
-                .on_mouse_down(MouseButton::Right, move |event, _, cx| {
-                    mouse_set(true, Some(event.position), cx);
+                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                    mouse_set(true, Some(event.position), window, cx);
                 });
         }
         if legacy {

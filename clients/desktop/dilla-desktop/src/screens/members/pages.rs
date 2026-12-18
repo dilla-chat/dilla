@@ -7,9 +7,13 @@
 //! - Moderation log: Automatic, Manual and Voice as one choice (Automatic loads on open, each kind as it is chosen), a
 //!   table (When, Member, Action, By, Reason), each kind's empty state, and the footnote.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement, ParentElement,
-    SharedString, Styled, Window, div, relative,
+    AnyElement, App, AppContext as _, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement, Pixels, Point, SharedString, Styled, Window, div, relative,
 };
 use gpui_component::input::InputState;
 
@@ -39,6 +43,9 @@ use crate::router::ServerSection;
 use crate::screens::settings_map;
 use crate::slots::SectionId;
 use crate::strings::{t, tf};
+
+/// Where a member's menu opened, and what had the focus then.
+type Opened = (Point<Pixels>, Option<FocusHandle>);
 
 /// Which section's search field.
 #[derive(Clone, Copy)]
@@ -189,7 +196,9 @@ pub(super) fn members_page(
                 t("settingsRedesign.members.search"),
                 count,
             ));
-            if shown.is_empty() {
+            // An empty server says so. A search that matches no one draws only the count ("0 members"): no
+            // "no matches" copy exists yet.
+            if shown.is_empty() && query.is_empty() {
                 section = section.block(EmptyCard::new("members-empty", t("members.empty")));
             }
             let mut blocks = div().flex().flex_col().gap(settings::GROUP_GAP);
@@ -218,7 +227,11 @@ pub(super) fn members_page(
                         .map(|x| x.username.clone())
                         .unwrap_or_default();
                     let opening = ctx.clone();
-                    let row = SettingsRow::new(
+                    // Where the menu opened and what opened it (the `⋯` button, or the row for Shift+F10 and a right
+                    // click): the profile card anchors there and gives the focus back to it.
+                    let opened: Rc<Cell<Option<Opened>>> = Rc::default();
+                    let record = opened.clone();
+                    let mut row = SettingsRow::new(
                         SharedString::from(format!("member-{}", m.id)),
                         name.clone(),
                     )
@@ -230,18 +243,35 @@ pub(super) fn members_page(
                             .picture(m.picture.clone())
                             .into_any_element(),
                     ))
+                    .on_menu_open(move |at, window, cx| {
+                        record.set(Some((at, window.focused(cx))));
+                    })
                     .menu(
                         label.clone(),
                         items,
                         Some(&label),
                         move |id, window, cx| {
-                            let at = window.mouse_position();
-                            let opener = window.focused(cx);
+                            let (at, opener) = opened
+                                .take()
+                                .unwrap_or_else(|| (window.mouse_position(), window.focused(cx)));
                             person_menu_select(
                                 w, &opening, community, user, &username, id, at, opener, window, cx,
                             );
                         },
                     );
+                    if m.is_owner {
+                        row = row
+                            .tag(t("settingsRedesign.identity.role.owner"))
+                            .tag_tone(TagTone::Accent);
+                    }
+                    if Some(user) == state.account.user_id {
+                        row = if m.is_owner {
+                            row.also_tag(t("settingsRedesign.audience.you"), TagTone::Neutral)
+                        } else {
+                            row.tag(t("settingsRedesign.audience.you"))
+                                .tag_tone(TagTone::Neutral)
+                        };
+                    }
                     rows.push(row.into_any_element());
                 }
                 blocks = blocks.child(
@@ -378,7 +408,11 @@ pub(super) fn bans_page(
                             .into_any_element(),
                     );
                 }
-                section = section.block(group.card(rows));
+                // A search that matches no ban draws only the count ("0 bans"), not an empty card: no "no matches"
+                // copy exists yet.
+                if !rows.is_empty() {
+                    section = section.block(group.card(rows));
+                }
             }
         }
     }
@@ -413,14 +447,16 @@ fn voice_action(action: VoiceAction, to: &str) -> String {
     }
 }
 
-/// The table's columns, by share of its width: When, Member, Action, By, Reason.
+/// The table's columns, by share of its width, in the prototype's order: Action, Member, By, Reason, When.
 const COLUMNS: [(&str, f32); 5] = [
-    ("settingsRedesign.modlog.col.when", 0.18),
-    ("settingsRedesign.modlog.col.member", 0.18),
     ("settingsRedesign.modlog.col.action", 0.16),
+    ("settingsRedesign.modlog.col.member", 0.18),
     ("settingsRedesign.modlog.col.by", 0.16),
     ("settingsRedesign.modlog.col.reason", 0.32),
+    ("settingsRedesign.modlog.col.when", 0.18),
 ];
+/// The When column: right aligned.
+const WHEN: usize = 4;
 
 fn table_row(index: usize, cells: [String; 5], header: bool) -> AnyElement {
     let mut row = div()
@@ -432,7 +468,8 @@ fn table_row(index: usize, cells: [String; 5], header: bool) -> AnyElement {
         .px(settings::ROW_PAD_X)
         .gap(settings::CONTROL_GAP);
     for (i, cell) in cells.into_iter().enumerate() {
-        let ink = if header || i == 1 || i == 2 {
+        // The action and the member lead, in `fg`; who, why and when are `fg-2`.
+        let ink = if header || i == 0 || i == 1 {
             color::FG
         } else {
             color::FG_2
@@ -451,6 +488,8 @@ fn table_row(index: usize, cells: [String; 5], header: bool) -> AnyElement {
                 )
                 .w(relative(COLUMNS[i].1))
                 .min_w_0()
+                .flex()
+                .when(i == WHEN, |c| c.justify_end())
                 .child(line(cell, size, root_line_height(size), ink).ellipsis()),
         );
     }
@@ -564,11 +603,11 @@ pub(super) fn moderation_log_page(
                 rows.push(table_row(
                     rows.len(),
                     [
-                        log_date(&row.at.to_string()),
-                        name(&row.target.hex()),
                         voice_action(row.action, &to),
+                        name(&row.target.hex()),
                         name(&row.actor.hex()),
                         channel(row.channel),
+                        log_date(&row.at.to_string()),
                     ],
                     false,
                 ));
@@ -584,11 +623,11 @@ pub(super) fn moderation_log_page(
                 rows.push(table_row(
                     rows.len(),
                     [
-                        log_date(&row.received_at),
-                        name(&row.actor_id),
                         row.action.clone(),
+                        name(&row.actor_id),
                         by.clone(),
                         row.reason.clone(),
+                        log_date(&row.received_at),
                     ],
                     false,
                 ));
