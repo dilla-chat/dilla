@@ -810,6 +810,33 @@ fn a_knock_stays_within_the_room() {
     );
 }
 
+/// A knock over the room shares it: every pile gives up some snow, and none much more than the mean share (not the first
+/// piles all of it and the last nothing).
+#[test]
+fn a_room_limited_knock_is_shared_between_the_piles() {
+    let mut rng = EffectsRng::new(5);
+    let (mut piles, _) = four_full_piles(&mut rng);
+    let before = snow_in(&piles);
+    piles.set_limit(100);
+    let mut out = Vec::new();
+    piles.knock_all(0.75, 0.0, &mut rng, &mut out);
+    assert!(out.len() <= 100 && out.len() > 80, "{}", out.len());
+    let after = snow_in(&piles);
+    let taken: Vec<f32> = before
+        .iter()
+        .zip(&after)
+        .map(|(b, a)| (b - a) / b)
+        .collect();
+    let mean = taken.iter().sum::<f32>() / taken.len() as f32;
+    for t in &taken {
+        assert!(*t > 0.0, "every pile gives up some: {taken:?}");
+        assert!(
+            *t <= 1.5 * mean,
+            "none gives much more than the mean: {taken:?}"
+        );
+    }
+}
+
 /// m3: the pointer is not over a gone pile's old span: a brush there sheds nothing from it.
 #[test]
 fn a_brush_skips_gone_piles() {

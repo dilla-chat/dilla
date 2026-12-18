@@ -2425,7 +2425,8 @@ fn shake_window_with(
         for _ in 0..12 {
             x += dir * speed * 10.0;
             t += 10.0;
-            sample(vcx, id, compositor, x, 100.0, t);
+            // (The window moves up and down as it is shaken; vertical movement alone is no shake.)
+            sample(vcx, id, compositor, x, 100.0 + (t % 40.0) as f32, t);
         }
         // (`gap`: until the snow this leg threw is gone, at most that many frames.)
         for _ in 0..gap {
@@ -2460,15 +2461,17 @@ fn settled_stage(cx: &mut TestAppContext) -> (Entity<AppView>, &mut VisualTestCo
     (app, vcx, id)
 }
 
-/// A5: three fast reversals knock almost all of the snow off every pile. The stage's piles hold well under the field's room
-/// (asserted), so the whole of each knock is thrown; each takes min(0.75, 0.3 + v x 0.25) of what is left: 0.75, 0.75, 0.75.
+/// A5: three fast reversals at 2 px/ms (each takes min(0.75, 0.3 + v x 0.25) = 0.75 of what is left) leave every column under
+/// 5 % of its height, or under half a pixel (the dust a knock never takes), and a deep pile under 8 %. The knocks are limited
+/// by the field's room, so the test gives it all of it (no flakes falling) and lets each reversal's snow go before the next.
 #[gpui::test]
-fn three_reversals_at_2_px_per_ms_leave_under_5_percent(cx: &mut TestAppContext) {
+fn three_fast_reversals_leave_each_column_under_5_percent_or_half_a_pixel(cx: &mut TestAppContext) {
     let (_, vcx, id) = settled_stage(cx);
     // No new snow comes while the knocks wait for room (it would pile on what a knock left).
     vcx.update(|_, cx| layer::stop_new_flakes(id, cx));
     frames(vcx, 16, 1500);
-    // The field holds almost nothing now, so the room is whole: the stage's snow (under 900 pieces) fits in one knock.
+    // The field holds almost nothing now, so the room is nearly whole (a knock that does not fit takes a smaller share of
+    // every pile, and the next reversal takes the rest).
     assert!(vcx.update(|_, cx| layer::pieces(id, cx)).unwrap_or(0) < 40);
     let before = pile_heights(vcx, id);
     // The knocks are limited by the field's room (the rest stays piled), so each reversal waits for the snow it threw to be
@@ -2663,18 +2666,53 @@ fn a_shake_while_paused_changes_nothing(cx: &mut TestAppContext) {
     assert!(piled(vcx, id) >= total - 0.01);
 }
 
-/// A viewer or a covering card is always on top: the piles under it are not knocked.
+/// What a shake or a brush could change: the loose snow, the gone piles and all the piled snow (gone piles included).
+fn snow_state(vcx: &mut VisualTestContext, id: WindowId) -> (usize, usize, f32) {
+    vcx.update(|_, cx| {
+        (
+            layer::loose(id, cx),
+            layer::orphans(id, cx),
+            layer::snow_total(id, cx),
+        )
+    })
+}
+
+/// The pointer moves down onto the top of the box at `rect` and across it.
+fn brush_over(vcx: &mut VisualTestContext, rect: &LedgeRect) {
+    let x = f32::from(rect.bounds.origin.x) + f32::from(rect.bounds.size.width) / 2.0;
+    let top = f32::from(rect.bounds.origin.y);
+    for (dx, y) in [(0.0, top - 100.0), (0.0, top + 4.0), (12.0, top + 4.0)] {
+        vcx.simulate_mouse_move(
+            gpui::point(px(x + dx), px(y)),
+            None,
+            gpui::Modifiers::default(),
+        );
+    }
+    vcx.run_until_parked();
+}
+
+/// A viewer or a covering card is always on top: neither a shake nor a brush takes snow off the piles under it. (A covering
+/// card has no ledges to list, so the snow is counted with the gone piles included, and the loose snow and the gone piles
+/// must not change.)
 #[gpui::test]
 fn nothing_reacts_under_a_viewer_or_a_covering_card(cx: &mut TestAppContext) {
     let (app, vcx, id) = settled_stage(cx);
+    let rect = vcx
+        .update(|_, cx| layer::piles(id, cx))
+        .into_iter()
+        .max_by(|a, b| a.1.iter().sum::<f32>().total_cmp(&b.1.iter().sum::<f32>()))
+        .expect("a pile")
+        .0;
     let tiles = stage_tiles(vcx, id);
     vcx.update(|window, cx| voice::toggle_tile_fullscreen(tiles[0].clone(), window, cx));
     redraw_screen(vcx, &app);
     frames(vcx, 16, 3);
     assert_eq!(paused(vcx, id), Some(PauseReason::Covered));
-    let before = pile_heights(vcx, id);
+    let before = snow_state(vcx, id);
+    assert!(before.2 > 100.0, "there is snow under the card: {before:?}");
     shake_window(vcx, id, "X11", 2.0, 3);
-    assert_eq!(pile_heights(vcx, id), before, "covered");
+    brush_over(vcx, &rect);
+    assert_eq!(snow_state(vcx, id), before, "covered");
     vcx.update(|window, cx| voice::toggle_tile_fullscreen(tiles[0].clone(), window, cx));
     redraw_screen(vcx, &app);
     frames(vcx, 16, 3);
@@ -2682,9 +2720,60 @@ fn nothing_reacts_under_a_viewer_or_a_covering_card(cx: &mut TestAppContext) {
     redraw_screen(vcx, &app);
     frames(vcx, 16, 3);
     assert_eq!(paused(vcx, id), Some(PauseReason::ViewerOpen));
-    let before = pile_heights(vcx, id);
+    let before = snow_state(vcx, id);
+    assert!(
+        before.2 > 100.0,
+        "there is snow under the viewer: {before:?}"
+    );
     shake_window(vcx, id, "X11", 2.0, 3);
-    assert_eq!(pile_heights(vcx, id), before, "a viewer");
+    brush_over(vcx, &rect);
+    assert_eq!(snow_state(vcx, id), before, "a viewer");
+}
+
+/// No snow a shake or a brush threw ends inside a box (the one exception is a piece in its own box in its first 600 ms, which
+/// the field's own test spells out), and none is above the top of the window; none is a fragment inside one either.
+#[gpui::test]
+fn no_knocked_piece_ends_inside_a_box(cx: &mut TestAppContext) {
+    let (_, vcx, id) = settled_stage(cx);
+    let boxes = solid_boxes(vcx, id);
+    assert!(!boxes.is_empty());
+    shake_window(vcx, id, "X11", 2.0, 3);
+    let rect = vcx.update(|_, cx| layer::piles(id, cx))[0].0;
+    brush_over(vcx, &rect);
+    let mut seen = 0;
+    for _ in 0..20 {
+        frames(vcx, 16, 10);
+        let (pieces, frags) = vcx.update(|_, cx| layer::all_pieces(id, cx));
+        for p in pieces.iter().filter(|p| p.loose) {
+            seen += 1;
+            assert!(p.y >= -1.0, "above the window: {p:?}");
+            for b in &boxes {
+                let (x0, y0) = (f32::from(b.origin.x), f32::from(b.origin.y));
+                let (x1, y1) = (f32::from(b.right()), f32::from(b.bottom()));
+                let own = p.gx1 > p.gx0
+                    && p.age < 600.0
+                    && (x0 - p.gx0).abs() < 1.0
+                    && (x1 - p.gx1).abs() < 1.0
+                    && (y0 - p.gy0).abs() < 1.0;
+                assert!(
+                    own || !(p.x > x0 && p.x < x1 && p.y > y0 && p.y < y1),
+                    "a knocked piece is inside a box: {p:?} in {b:?}"
+                );
+            }
+        }
+        for (x, y) in &frags {
+            for b in &boxes {
+                assert!(
+                    !(*x > f32::from(b.origin.x)
+                        && *x < f32::from(b.right())
+                        && *y > f32::from(b.origin.y)
+                        && *y < f32::from(b.bottom())),
+                    "a fragment is inside a box: ({x}, {y}) in {b:?}"
+                );
+            }
+        }
+    }
+    assert!(seen > 100, "snow was thrown: {seen}");
 }
 
 /// A knock over the field's room leaves the rest piled: nothing is deleted, and the budget holds.
@@ -2722,7 +2811,17 @@ fn a_shake_during_a_reflow_drain_never_exceeds_the_room(cx: &mut TestAppContext)
     redraw_screen(vcx, &app);
     frames(vcx, 16, 2);
     for _ in 0..3 {
+        // Nothing vanishes: what the piles lose is the loose snow, 1.6 px a piece (rounding is a few pieces).
+        let total = |vcx: &mut VisualTestContext| {
+            vcx.update(|_, cx| layer::snow_total(id, cx) + 1.6 * layer::loose(id, cx) as f32)
+        };
+        let before = total(vcx);
         shake_window(vcx, id, "X11", 2.0, 3);
+        let after = total(vcx);
+        assert!(
+            (after - before).abs() < 5.0 * 1.6 + 0.02 * before,
+            "snow is conserved across the shake: {before} -> {after}"
+        );
         frames(vcx, 16, 5);
         let pieces = vcx.update(|_, cx| layer::pieces(id, cx)).unwrap_or(0);
         let frags = vcx.update(|_, cx| layer::fragments(id, cx)).len();

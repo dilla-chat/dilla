@@ -268,6 +268,8 @@ impl EffectsLayer {
 
     /// Throws what `knocked` holds, as loose snow, and makes sure the layer runs.
     fn throw_knocked(&mut self, cx: &mut Context<Self>) {
+        // (`knock_limit` made it so: `throw` would otherwise cut off snow already taken off its pile.)
+        debug_assert!(self.knocked.len() <= self.field.room());
         self.field.throw(&self.knocked);
         self.knocked.clear();
         self.wake(cx);
@@ -275,6 +277,10 @@ impl EffectsLayer {
     }
 
     /// Never more than the field has room for once the layout's own loose snow is counted: the rest stays piled.
+    ///
+    /// (`reflow_loose` is drained in the very frame `sync` fills it, and the layer reacts only while running, so no shake or
+    /// brush finds it holding anything and no test can fail this subtraction: it keeps the two from ever adding up past the
+    /// room if a later change lets one wait.)
     fn knock_limit(&mut self) {
         self.knocked.clear();
         self.piles
@@ -902,6 +908,22 @@ mod probes {
         })
     }
 
+    /// All the piled snow in px, the gone piles' included.
+    pub fn snow_total(window: WindowId, cx: &App) -> f32 {
+        layer(window, cx).map_or(0.0, |l| l.read(cx).piles.total_snow())
+    }
+
+    /// Every piece the field holds (flakes and loose snow), and where the fragments are.
+    pub fn all_pieces(window: WindowId, cx: &App) -> (Vec<Piece>, Vec<(f32, f32)>) {
+        layer(window, cx).map_or_else(Default::default, |l| {
+            let f = &l.read(cx).field;
+            (
+                f.pieces().to_vec(),
+                f.frags().iter().map(|g| (g.x, g.y)).collect(),
+            )
+        })
+    }
+
     /// How many gone piles still shed their snow.
     pub fn orphans(window: WindowId, cx: &App) -> usize {
         layer(window, cx).map_or(0, |l| l.read(cx).piles.orphans())
@@ -973,9 +995,9 @@ mod probes {
 
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
 pub use probes::{
-    capacities, falling, fill_to, flake_target, fragments, frames, heights, hidden, hides_at,
-    loose, loose_aged, loose_xs, motion, orphans, painted, paused, pieces, piles, requests, seed,
-    stop_new_flakes, woken,
+    all_pieces, capacities, falling, fill_to, flake_target, fragments, frames, heights, hidden,
+    hides_at, loose, loose_aged, loose_xs, motion, orphans, painted, paused, pieces, piles,
+    requests, seed, snow_total, stop_new_flakes, woken,
 };
 
 #[cfg(test)]

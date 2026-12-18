@@ -488,6 +488,14 @@ impl Piles {
         self.lost
     }
 
+    /// All the snow piled, in px: the piles' and the gone piles' that still shed.
+    pub fn total_snow(&self) -> f32 {
+        self.entries
+            .iter()
+            .map(|e| e.pile.h.iter().sum::<f32>())
+            .sum()
+    }
+
     /// How many gone piles still shed their snow (a view change that has not finished falling).
     pub fn orphans(&self) -> usize {
         self.entries.iter().filter(|e| e.orphan).count()
@@ -651,10 +659,43 @@ impl Piles {
     }
 
     /// (The caller sets `set_limit` to the field's room first: the limit is the most `out` may hold, not what is left.)
+    ///
+    /// When the snow a knock would take is more than the room has, every pile takes the same smaller share (as `sync` does),
+    /// not the first piles everything and the last nothing.
     pub fn knock_all(&mut self, share: f32, push: f32, rng: &mut EffectsRng, out: &mut Vec<Piece>) {
+        let room = self.limit.saturating_sub(out.len());
+        let total = self.total_snow();
+        // (Below a whole share a column rounds at random, so the flakes are as many as the snow, not one per column.)
+        let fuzzy = total * share > room as f32 * SNOW_PER_FLAKE;
+        let mut share = share;
+        if fuzzy {
+            share = (0.95 * room as f32 * SNOW_PER_FLAKE / total.max(1e-3)).min(share);
+        }
+        let n = self.entries.len();
+        for pass in 0..if fuzzy { 2 } else { 1 } {
+            if pass == 1 {
+                // The room the first pass left (its rounding is random): handed on, from a random pile on.
+                let left = self.limit.saturating_sub(out.len());
+                if left == 0 {
+                    break;
+                }
+                share =
+                    (0.9 * left as f32 * SNOW_PER_FLAKE / self.total_snow().max(1e-3)).min(0.999);
+            }
+            let start = if pass == 1 && n > 0 {
+                (rng.unit() * n as f32) as usize % n
+            } else {
+                0
+            };
+            for k in 0..n {
+                let e = &mut self.entries[(start + k) % n];
+                e.pile.out_limit = self.limit;
+                e.pile.fuzzy = fuzzy;
+                e.pile.knock(share, push, None, rng, out);
+            }
+        }
         for e in &mut self.entries {
-            e.pile.out_limit = self.limit;
-            e.pile.knock(share, push, None, rng, out);
+            e.pile.fuzzy = false;
         }
     }
 
