@@ -2,7 +2,7 @@
   "name": "trust/privacy-compare",
   "window": [1280, 800],
   "viewer": "ada",
-  "route": "/settings/privacy",
+  "route": "/settings/safetyNumbers",
   "clock": 1794481738,
   "world": {
     "people": [

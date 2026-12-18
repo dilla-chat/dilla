@@ -920,3 +920,120 @@ fn ring_draws_a_ring_over_the_row_box_without_moving_it(cx: &mut TestAppContext)
         "METRICS.md: the focus ring is 2px"
     );
 }
+
+// Tag tone (settings redesign Task 12) ----------------------------------------------------------------------------------
+
+/// The description of the node labelled `label`, if it has one.
+fn description_of(vcx: &mut VisualTestContext, label: &str) -> Option<String> {
+    let _ = tree(vcx);
+    vcx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let update = window.a11y_tree_update().expect("a frame with a11y on");
+        update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(label))
+            .and_then(|(_, n)| n.description().map(str::to_owned))
+    })
+}
+
+/// A row's tag is Accent unless the row says otherwise; each tone is drawn, on the label line.
+#[gpui::test]
+fn tag_defaults_to_accent_and_takes_a_tone(cx: &mut TestAppContext) {
+    use dilla_desktop_ui::components::tag::TagTone;
+    let vcx = open(cx, |_, _| {
+        div()
+            .flex()
+            .flex_col()
+            .child(SettingsRow::new("a", "Bot").tag("Beta"))
+            .child(
+                SettingsRow::new("d", "Lin")
+                    .tag("Safety number changed")
+                    .tag_tone(TagTone::Danger),
+            )
+            .child(
+                SettingsRow::new("o", "Björn")
+                    .tag("Verified")
+                    .tag_tone(TagTone::Ok),
+            )
+            .child(
+                SettingsRow::new("n", "Mira")
+                    .tag("Not compared yet")
+                    .tag_tone(TagTone::Neutral),
+            )
+            .child(
+                SettingsRow::new("w", "Ola")
+                    .tag("Unlisted")
+                    .tag_tone(TagTone::Warn),
+            )
+            .into_any_element()
+    });
+    assert!(
+        vcx.debug_bounds("settings-row-a-tag-accent").is_some(),
+        "Accent by default"
+    );
+    assert!(vcx.debug_bounds("settings-row-d-tag-danger").is_some());
+    assert!(vcx.debug_bounds("settings-row-o-tag-ok").is_some());
+    assert!(vcx.debug_bounds("settings-row-n-tag-neutral").is_some());
+    assert!(vcx.debug_bounds("settings-row-w-tag-warn").is_some());
+    // The tag sits on the label line, right of the label's start.
+    let tag = at(vcx, "settings-row-d-tag");
+    let text = at(vcx, "settings-row-d-text");
+    assert!(tag.top() >= text.top() && tag.bottom() <= text.bottom());
+    assert!(tag.left() > text.left());
+}
+
+/// The tag is said: it leads the row's description, before the hint.
+#[gpui::test]
+fn the_description_includes_the_tag(cx: &mut TestAppContext) {
+    use dilla_desktop_ui::components::tag::TagTone;
+    let vcx = open(cx, |_, _| {
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                SettingsRow::new("d", "Lin")
+                    .tag("Safety number changed")
+                    .tag_tone(TagTone::Danger),
+            )
+            .child(
+                SettingsRow::new("h", "Mira")
+                    .tag("Not compared yet")
+                    .tag_tone(TagTone::Neutral)
+                    .hint("Open a conversation first."),
+            )
+            .child(SettingsRow::new("p", "Plain").hint("Only a hint"))
+            .into_any_element()
+    });
+    assert_eq!(
+        description_of(vcx, "Lin").as_deref(),
+        Some("Safety number changed")
+    );
+    assert_eq!(
+        description_of(vcx, "Mira").as_deref(),
+        Some("Not compared yet. Open a conversation first.")
+    );
+    assert_eq!(description_of(vcx, "Plain").as_deref(), Some("Only a hint"));
+}
+
+/// A button's accessible name may say more than its visible label (a row's "Compare" is "Compare safety numbers with
+/// Lin"); without one, the label is the name.
+#[gpui::test]
+fn button_a11y_name_replaces_the_label(cx: &mut TestAppContext) {
+    let vcx = open(cx, |_, _| {
+        div()
+            .flex()
+            .child(
+                Button::new("compare", "Compare")
+                    .size(ButtonSize::SettingsRow)
+                    .a11y_name("Compare safety numbers with Lin"),
+            )
+            .child(Button::new("plain", "Unblock").size(ButtonSize::SettingsRow))
+            .into_any_element()
+    });
+    let (nodes, _) = tree(vcx);
+    assert!(named(&nodes, "Button", "Compare safety numbers with Lin").is_some());
+    assert!(named(&nodes, "Button", "Compare").is_none());
+    assert!(named(&nodes, "Button", "Unblock").is_some());
+}

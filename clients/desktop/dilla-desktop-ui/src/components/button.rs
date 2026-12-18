@@ -188,6 +188,8 @@ pub struct Button {
     blocked: bool,
     on_click: Option<ClickHandler>,
     focus: Option<FocusHandle>,
+    /// The accessible name when the visible label alone does not tell the button apart (`aria-label`).
+    name: Option<SharedString>,
 }
 
 impl Button {
@@ -205,7 +207,15 @@ impl Button {
             blocked: false,
             on_click: None,
             focus: None,
+            name: None,
         }
+    }
+
+    /// `aria-label`: the name a screen reader reads instead of the visible label (one of many "Revoke" buttons says
+    /// which link it revokes).
+    pub fn a11y_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
     }
 
     /// `aria-disabled="true"`: the button draws at 0.4 opacity in its own colours (not the `:disabled` palette) and stays a
@@ -329,7 +339,10 @@ impl RenderOnce for Button {
         }
         let mut base = div()
             .id(self.id)
-            .a11y(Role::Button, self.label.clone())
+            .a11y(
+                Role::Button,
+                self.name.clone().unwrap_or_else(|| self.label.clone()),
+            )
             .flex()
             .flex_none()
             .items_center()

@@ -35,7 +35,7 @@ pub use picker::picker_overlay;
 /// Where the area asks the shell to go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nav {
-    /// Settings → Privacy (a trust alert's Compare).
+    /// Settings → Safety numbers, where the contacts are (a trust alert's Compare; settings redesign Task 12).
     Privacy,
     /// Settings → Devices (the own-account banner's action).
     Devices,
