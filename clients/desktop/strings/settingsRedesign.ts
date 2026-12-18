@@ -115,6 +115,8 @@ export const settingsRedesign = {
   'settingsRedesign.keyboard.openSettings': 'Open settings',
   'settingsRedesign.keyboard.openSettingsKeys': '⌘+,',
   'settingsRedesign.keyboard.saveFailed': 'That key could not be saved. Try again.',
+  'settingsRedesign.profile.pictureHint': 'Choose an image, or drop one here.',
+  'settingsRedesign.profile.statusPlaceholder': 'What are you up to?',
   'settingsRedesign.appearance.intro': 'How Dilla looks and moves on this device.',
   'settingsRedesign.appearance.group.layout': 'Layout',
   'settingsRedesign.appearance.group.motion': 'Motion',
