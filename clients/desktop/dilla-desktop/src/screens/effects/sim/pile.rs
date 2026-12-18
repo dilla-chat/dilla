@@ -34,6 +34,10 @@ pub enum Landing {
 pub struct Pile {
     pub geom: LedgeGeom,
     h: Vec<f32>,
+    /// The most pieces the `out` it sheds into may hold.
+    out_limit: usize,
+    /// Shedding only a share: a column's flakes round at random (not up), so they are as many as the snow.
+    fuzzy: bool,
 }
 
 /// The columns that take a share of a landing, as (offset, weight).
@@ -81,6 +85,8 @@ impl Pile {
         Self {
             h: vec![0.0; columns(geom.w)],
             geom,
+            out_limit: super::field::MAX_PIECES,
+            fuzzy: false,
         }
     }
 
@@ -203,7 +209,7 @@ impl Pile {
         }
     }
 
-    /// Takes `take` off column `i` and sends it falling as loose pieces (at most `SHED_CAP` in `out`: the field thins what is over its budget evenly, so no pile is cut off).
+    /// Takes `take` off column `i` and sends it falling as loose pieces (as many as `out` has room for: what does not fit stays in the column).
     fn shed(&mut self, i: usize, take: f32, push: f32, rng: &mut EffectsRng, out: &mut Vec<Piece>) {
         if take <= 0.0 {
             return;
@@ -211,12 +217,23 @@ impl Pile {
         let cw = self.col_w();
         let x = self.geom.x + (i as f32 + 0.5) * cw;
         let y0 = self.surface(i);
-        self.h[i] -= take;
-        let flakes = (take / SNOW_PER_FLAKE).ceil() as usize;
-        for _ in 0..flakes {
-            if out.len() >= SHED_CAP {
-                break;
-            }
+        // As many flakes as `out` has room for: the part of the snow they stand for leaves the column, the rest stays.
+        let (plan, n) = if self.fuzzy {
+            let plan = (take / SNOW_PER_FLAKE + rng.unit()).floor() as usize;
+            (plan, plan.min(self.out_limit.saturating_sub(out.len())))
+        } else {
+            let plan = (take / SNOW_PER_FLAKE).ceil() as usize;
+            (plan, plan.min(self.out_limit.saturating_sub(out.len())))
+        };
+        if n == 0 {
+            return;
+        }
+        self.h[i] -= if self.fuzzy {
+            (n as f32 * SNOW_PER_FLAKE).min(take)
+        } else {
+            take * n as f32 / plan as f32
+        };
+        for _ in 0..n {
             out.push(Piece {
                 x: x + (rng.unit() - 0.5) * cw,
                 y: y0 + rng.unit() * take,
@@ -231,6 +248,7 @@ impl Pile {
                 age: 0.0,
                 gx0: 0.0,
                 gx1: 0.0,
+                gy0: 0.0,
             });
         }
     }
@@ -301,13 +319,54 @@ impl Pile {
 
     /// Keeps every column within the (possibly smaller) cap after `max` or `room` changed.
     /// What no longer fits falls off as loose pieces (spec: what leaves a ledge falls).
-    fn clamp_to_cap(&mut self, rng: &mut EffectsRng, out: &mut Vec<Piece>) {
+    fn clamp_to_cap(&mut self, share: f32, rng: &mut EffectsRng, out: &mut Vec<Piece>) {
         for c in 0..self.h.len() {
             let excess = self.h[c] - self.cap(c);
             if excess > 0.0 {
-                self.shed(c, excess, 0.0, rng, out);
-                self.h[c] = self.h[c].min(self.cap(c));
+                self.shed(c, excess * share, 0.0, rng, out);
+                if share >= 1.0 {
+                    self.h[c] = self.h[c].min(self.cap(c));
+                }
             }
+        }
+    }
+
+    /// How many flakes shedding `share` of this pile's snow (or of its excess over the cap) makes, as `knock` and
+    /// `clamp_to_cap` count them.
+    fn flakes_at(&self, share: f32, excess_only: bool) -> usize {
+        (0..self.h.len())
+            .map(|c| {
+                let amount = if excess_only {
+                    (self.h[c] - self.cap(c)).max(0.0)
+                } else if self.h[c] < KNOCK_MIN_H {
+                    0.0
+                } else {
+                    self.h[c]
+                };
+                (amount * share / SNOW_PER_FLAKE).ceil() as usize
+            })
+            .sum()
+    }
+
+    /// How many flakes this pile's snow makes.
+    #[cfg(test)]
+    fn flakes(&self) -> usize {
+        self.flakes_at(1.0, false)
+    }
+
+    /// The snow over its cap, px.
+    fn excess_snow(&self) -> f32 {
+        (0..self.h.len())
+            .map(|c| (self.h[c] - self.cap(c)).max(0.0))
+            .sum()
+    }
+
+    /// Takes the heights of `old` (the same snow, on a ledge that moved or changed width): each column looks at the old
+    /// column at the same share of the width.
+    fn resample_from(&mut self, old: &Pile) {
+        let (n, m) = (self.h.len(), old.h.len());
+        for c in 0..n {
+            self.h[c] = old.h[(c * m / n).min(m - 1)];
         }
     }
 }
@@ -321,23 +380,35 @@ fn same_place(a: &LedgeGeom, b: &LedgeGeom) -> bool {
 
 /// All piles of one window, keyed by the ledge's id and kept sorted by key (so that iteration, and with it which pile
 /// a piece lands on and what the rng draws, is the same on every run).
-/// The most pieces one pass of piles puts in `out`: only a safety stop, well over the field's budget.
-const SHED_CAP: usize = 4 * super::field::MAX_PIECES;
-
 pub struct Piles {
     entries: Vec<Entry>,
+    /// How many pieces `out` may hold in all (the field's room); set by the layer each frame.
+    limit: usize,
+    /// Snow of piles whose ledge went away that did not fit in the room, px (see [`Piles::lost`]).
+    lost: f32,
 }
 
 struct Entry {
     key: u64,
     pile: Pile,
     seen: bool,
+    pend: Pend,
+}
+
+/// What a pile has to do this pass: shed (and stay, or follow its ledge), or nothing.
+#[derive(Clone, Copy)]
+enum Pend {
+    None,
+    Clamp,
+    Move(LedgeGeom),
 }
 
 impl Piles {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
+            limit: super::field::MAX_PIECES,
+            lost: 0.0,
         }
     }
 
@@ -371,9 +442,23 @@ impl Piles {
         Landing::Missed
     }
 
-    /// Brings the piles in line with this frame's ledges. A ledge that moved or changed shape, or went away, drops
-    /// its pile as loose flakes into `out`; one narrower than `MIN_LEDGE_W` is never kept; a change of only `max` or
-    /// `room` clamps the pile. Allocates only when a ledge first appears.
+    /// How many pieces `out` may hold in all (the field's room): what is shed never takes it past this.
+    pub fn set_limit(&mut self, n: usize) {
+        self.limit = n;
+    }
+
+    /// Snow lost, px: only from piles whose ledge went away with more snow than the room could take (a view change).
+    /// Never from a pile that still has its box.
+    pub fn lost(&self) -> f32 {
+        self.lost
+    }
+
+    /// Brings the piles in line with this frame's ledges. A ledge that moved or changed shape, or went away, sheds its
+    /// pile as loose flakes into `out`; one narrower than `MIN_LEDGE_W` is never kept; a change of only `max` or `room`
+    /// clamps the pile. All of it falls when `out` has room for it. When it has not, every pile that sheds gives the same
+    /// share of its snow (no pile is favoured by its key), and the rest is NOT thrown or thinned: it stays piled, and
+    /// follows its ledge to its new place (Jonas, 2026-12-18). Only a pile whose ledge is gone has no box to stay on: it
+    /// sheds what fits and the rest is lost (`lost`). Allocates only when a ledge first appears.
     pub fn sync(
         &mut self,
         now: impl Iterator<Item = (u64, LedgeGeom)>,
@@ -382,6 +467,7 @@ impl Piles {
     ) {
         for e in &mut self.entries {
             e.seen = false;
+            e.pend = Pend::None;
         }
         for (key, geom) in now {
             let found = self.entries.binary_search_by_key(&key, |e| e.key);
@@ -398,10 +484,9 @@ impl Piles {
                         // edge); only the limits follow.
                         e.pile.geom.max = geom.max;
                         e.pile.geom.room = geom.room;
-                        e.pile.clamp_to_cap(rng, out);
+                        e.pend = Pend::Clamp;
                     } else {
-                        e.pile.drop_all(rng, out);
-                        e.pile = Pile::new(geom);
+                        e.pend = Pend::Move(geom);
                     }
                 }
                 Err(i) if usable => {
@@ -411,22 +496,74 @@ impl Piles {
                             key,
                             pile: Pile::new(geom),
                             seen: true,
+                            pend: Pend::None,
                         },
                     );
                 }
                 Err(_) => {}
             }
         }
+        // The share of every shedding pile's snow that the room takes: all of it if it fits, else the largest share whose
+        // flakes (a column rounds up) still fit, so no pile runs out of room before the others.
+        let room = self.limit.saturating_sub(out.len());
+        let count = |entries: &[Entry]| -> usize {
+            entries
+                .iter()
+                .map(|e| match (e.seen, e.pend) {
+                    (true, Pend::None) => 0,
+                    (true, Pend::Clamp) => e.pile.flakes_at(1.0, true),
+                    _ => e.pile.flakes_at(1.0, false),
+                })
+                .sum()
+        };
+        let mut share = 1.0;
+        if count(&self.entries) > room {
+            // (Below a whole share a column rounds at random, so the flakes are as many as the snow, not one per column.)
+            let exact: f32 = self
+                .entries
+                .iter()
+                .map(|e| match (e.seen, e.pend) {
+                    (true, Pend::None) => 0.0,
+                    (true, Pend::Clamp) => e.pile.excess_snow(),
+                    _ => e.pile.h.iter().sum::<f32>(),
+                })
+                .sum();
+            share = (0.95 * room as f32 * SNOW_PER_FLAKE / exact.max(1e-3)).min(0.999);
+        }
         for e in &mut self.entries {
-            if !e.seen {
-                e.pile.drop_all(rng, out);
+            e.pile.out_limit = self.limit;
+            e.pile.fuzzy = share < 1.0;
+            match (e.seen, e.pend) {
+                (true, Pend::None) => {}
+                (true, Pend::Clamp) => {
+                    e.pile.clamp_to_cap(share, rng, out);
+                }
+                (true, Pend::Move(geom)) => {
+                    e.pile.knock(share, 0.0, None, rng, out);
+                    if share >= 1.0 {
+                        e.pile.h.fill(0.0);
+                    }
+                    // It stays on its box: what is left follows it to the new place.
+                    let mut moved = Pile::new(geom);
+                    moved.resample_from(&e.pile);
+                    e.pile = moved;
+                }
+                (false, _) => {
+                    e.pile.knock(share, 0.0, None, rng, out);
+                    self.lost += e.pile.h.iter().sum::<f32>();
+                    e.pile.h.fill(0.0);
+                }
             }
+        }
+        for e in &mut self.entries {
+            e.pile.fuzzy = false;
         }
         self.entries.retain(|e| e.seen);
     }
 
     pub fn knock_all(&mut self, share: f32, push: f32, rng: &mut EffectsRng, out: &mut Vec<Piece>) {
         for e in &mut self.entries {
+            e.pile.out_limit = self.limit;
             e.pile.knock(share, push, None, rng, out);
         }
     }
@@ -434,6 +571,7 @@ impl Piles {
     /// The pointer at `(x, y)` takes `BRUSH_SHARE` of the snow within `BRUSH_REACH` of it.
     pub fn brush(&mut self, x: f32, y: f32, push: f32, rng: &mut EffectsRng, out: &mut Vec<Piece>) {
         for e in &mut self.entries {
+            e.pile.out_limit = self.limit;
             e.pile.knock(BRUSH_SHARE, push, Some((x, y)), rng, out);
         }
     }

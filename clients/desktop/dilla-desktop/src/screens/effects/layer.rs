@@ -101,7 +101,7 @@ pub struct EffectsLayer {
     /// Paused (battery saver, own media full screen) with piled snow still falling off: only the thrown pieces and the
     /// fragments move and are drawn this frame.
     falling_only: bool,
-    /// The window's visibility and activity as the last pass and the window's observers saw them (`wake` reads them).
+    /// The window's visibility as the last pass and the window's observers saw it (`wake` reads it).
     pub(super) visible: bool,
     /// How many times `wake` ran the layer again, and how many times the layer asked for its next frame (tests).
     #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
@@ -315,6 +315,15 @@ impl EffectsLayer {
             .any(|b| b.x0 <= 0.0 && b.x1 >= w && b.y0 <= ceiling && b.y1 >= h)
     }
 
+    fn window_visible(window: &Window, cx: &gpui::App) -> bool {
+        #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+        if let Some(hidden) = super::hooks::hidden(cx) {
+            return !hidden && window.is_visible();
+        }
+        let _ = cx;
+        window.is_visible()
+    }
+
     fn low_power(cx: &gpui::App) -> bool {
         #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
         if let Some(on) = super::hooks::low_power(cx) {
@@ -347,18 +356,19 @@ impl EffectsLayer {
         }
         // Read in the paint (this runs in it): the full-screen view's nested pass has left its boxes by now.
         ledge::pictures(self.window, cx, &mut self.pictures, &mut self.over);
-        self.visible = window.is_visible();
+        self.visible = Self::window_visible(window, cx);
         self.blank = crate::screens::attachments::viewer_open(self.window, cx);
         ledge::visible(self.window, cx, &mut self.ledges);
         self.fill_solids(cx);
         self.covered = self.solids_cover(bounds);
         self.paused = pause_reason(&PauseInputs {
-            visible: window.is_visible(),
+            visible: self.visible,
             low_power: Self::low_power(cx),
             own_media_full: crate::screens::voice::own_media_shown_full(self.window, cx),
             viewer_open: self.blank,
             covered: self.covered,
         });
+        self.piles.set_limit(self.field.room());
         self.piles.sync(
             self.ledges.iter().map(|l| (l.key, geom(l))),
             &mut self.rng,
@@ -387,7 +397,7 @@ impl EffectsLayer {
                 let dt = self.last_frame.map_or(0.0, |t| {
                     now.saturating_duration_since(t).as_secs_f32() * 1000.0
                 });
-                let dt = if dt > RESTART_MS { 0.0 } else { dt };
+                // (A window throttled to under 1 fps still moves its snow: the step clamps its dt.)
                 self.field
                     .step_loose(dt, &mut self.piles, &self.solids, &mut self.rng);
                 self.last_frame = Some(now);

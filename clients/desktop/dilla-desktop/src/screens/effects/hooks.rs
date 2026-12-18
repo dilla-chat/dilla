@@ -17,3 +17,18 @@ pub fn set_low_power(on: bool, cx: &mut App) {
 pub fn low_power(cx: &App) -> Option<bool> {
     cx.try_global::<LowPowerOverride>().map(|o| o.0)
 }
+
+/// Pins "the window is hidden" for the layer's pause check (the test platform cannot hide a window).
+pub struct HiddenOverride(pub bool);
+
+impl Global for HiddenOverride {}
+
+/// Tests: the layer sees its window as hidden (or not), whatever the platform says.
+pub fn set_hidden(on: bool, cx: &mut App) {
+    cx.set_global(HiddenOverride(on));
+}
+
+/// The override, if a test set one.
+pub fn hidden(cx: &App) -> Option<bool> {
+    cx.try_global::<HiddenOverride>().map(|o| o.0)
+}

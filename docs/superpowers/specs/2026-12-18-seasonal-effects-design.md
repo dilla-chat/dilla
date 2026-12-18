@@ -40,10 +40,13 @@ Rules decided by Jonas on 2026-12-18:
   reflow, or a view change (channel, DM, server, screen or voice view), every piece of piled snow is thrown, from where
   it lay, with no cap but the 900-piece budget (fragments count). A piece that would start inside a box is lifted just
   above its top and arcs off, ignoring that box until it has passed its span or 600 ms; no piece vanishes at the start.
-  Loose pieces never rest or slide on a top: reaching one ends them. Nothing is thrown while the layer is paused (a
-  viewer open, a full-screen card) or on Still.
+  Loose pieces never rest or slide on a top: reaching one ends them. Nothing is thrown while a
+  viewer is open or a full-screen card covers the layer, or on Still.
   A flake that a box moves onto (the box moved, not the flake) is replaced quietly, with no burst.
-  Over the budget, the thrown snow is thinned evenly, so every pile keeps its share. Under battery saver or your own media
+  Snow is never thinned: what cannot fall at once stays piled on its box (Jonas, 2026-12-18). The room in the 900 budget
+  is shared by the piles that shed, the same share of each, and the rest stays in its pile, which follows its ledge and
+  falls as room frees. The only snow ever lost is that of a pile whose ledge is gone (a view change) and that did not fit
+  in the room: with four full piles (about 2 700 flakes) and 770 of room, about 75% of it. Under battery saver or your own media
   full screen the piled snow falls right away (only it moves, the layer is idle again when it is gone); a hidden window
   throws it on the resume. Past 96 fragments a flake that hits a side is removed with no burst.
   Known limitation: a piece thrown off a wide box may sink into it before it fades; accepted for now (Jonas, 2026-12-18).
@@ -324,7 +327,7 @@ pointer.
   and the fire are drawn steady; webs are drawn full; no fireworks, hearts, embers, balloons or spider; no
   shake, brush or command.
 - **Paused** (no drawing, no timer) while: the window is hidden or minimised; it has not been the active
-  window for 30 s; the system is in battery saver, where the platform says so; your own camera or share is
+  window for 30 s (dropped 2026-12-18, for now: an inactive window keeps snowing); the system is in battery saver, where the platform says so; your own camera or share is
   shown full in the call stage. On resume everything is as it was.
 - **Budget:** one draw pass; no layout or measuring per frame; no allocation per frame in the steady state.
   If three frames in a row take over 20 ms with the layer on, halve the falling pieces for the session.

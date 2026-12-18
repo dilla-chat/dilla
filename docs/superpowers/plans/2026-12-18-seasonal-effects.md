@@ -83,7 +83,7 @@ Every task follows these. A task's own text never relaxes them.
   - is drawn in **one** paint pass with **no element per particle** (one `canvas`, with `paint_quad` and
     `paint_path` inside it).
 - **No frames are requested** while off, paused or under reduced motion. Paused means: hidden or minimised; inactive
-  for 30 s; `cx.power_mode() == PowerMode::LowPower`; your own camera or share shown full in the stage. While paused,
+  for 30 s; `cx.power_mode() == PowerMode::LowPower`; your own camera or share shown full in the stage. While paused, (Superseded 2026-12-18: the 30 s inactive pause was dropped; an inactive window keeps snowing.)
   settled things stay drawn, still (§13.4).
 - Reduced motion (`cx.reduce_motion()`) gives still piles at 40 % of each tapered maximum. Nothing falls, and there is
   no shake, brush or command.
@@ -392,9 +392,9 @@ impl ShakeDetector {
 // sim/rules.rs
 #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Mode { Off, Still, Moving }
 pub fn mode(scene: Option<Scene>, reduce_motion: bool) -> Mode;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum PauseReason { Hidden, Inactive, BatterySaver, OwnMediaFull }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum PauseReason { Hidden, Inactive, BatterySaver, OwnMediaFull } // superseded 2026-12-18: Inactive and inactive_for_ms were dropped
 pub struct PauseInputs { pub visible: bool, pub inactive_for_ms: Option<u64>, pub low_power: bool, pub own_media_full: bool }
-pub const INACTIVE_MS: u64 = 30_000;
+pub const INACTIVE_MS: u64 = 30_000; // superseded 2026-12-18: the 30 s inactive pause was dropped
 pub fn pause_reason(p: &PauseInputs) -> Option<PauseReason>;
 #[derive(Default)] pub struct FrameBudget { /* slow_in_row: u8, halved: bool */ }
 impl FrameBudget { pub fn frame(&mut self, frame_ms: f32) -> bool; pub fn halved(&self) -> bool; } // true once, 3rd > 20 ms
@@ -417,7 +417,7 @@ pub fn scene_for(gate: EffectsGate, today: jiff::civil::Date, test_build: bool) 
   - `the_push_is_the_way_the_window_was_going`.
   - `three_reversals_at_2_px_per_ms_leave_under_5_percent`: uses A1's `Piles` and a full pile.
   - `mode_table`: None → Off, Winter + reduce → Still, Winter → Moving.
-  - `each_pause_reason`: 29 999 ms is not inactive and 30 000 is.
+  - `each_pause_reason`: 29 999 ms is not inactive and 30 000 is. (Superseded 2026-12-18: the 30 s inactive pause was dropped; an inactive window keeps snowing.)
   - `the_budget_halves_after_three_slow_frames_not_two`: 21, 21, 15, 21, 21 → never. 21, 21, 21 → true once.
   - `wayland_cannot_shake`: "Wayland" → false; "X11" and "" (macOS, Windows) → true.
   - `winter_is_1_dec_to_6_jan`: 30 Nov is off, 1 Dec on, 31 Dec on, 1 Jan on, 6 Jan on, 7 Jan off.
@@ -560,7 +560,7 @@ pub fn wake(window: WindowId, cx: &mut App);
 // effects/layer.rs
 pub const EFFECTS_PRIORITY: usize = usize::MAX;
 pub struct EffectsLayer { /* field, piles, ledges: Vec<LedgeRect>, loose: Vec<Piece>, outline: Vec<(f32,f32)>,
-   rng: EffectsRng, inactive_since, last_frame, budget, frames: u64 */ }
+   rng: EffectsRng, inactive_since, last_frame, budget, frames: u64 */ } // superseded 2026-12-18: the 30 s inactive pause was dropped
 impl Render for EffectsLayer {}                  // deferred(canvas(..).absolute().inset_0()).with_priority(EFFECTS_PRIORITY)
 #[cfg(any(test, feature = "test-hooks"))] pub fn frames(window: WindowId, cx: &App) -> Option<u64>;
 #[cfg(any(test, feature = "test-hooks"))] pub fn heights(window: WindowId, cx: &App) -> Vec<(LedgeKind, Vec<f32>)>;
@@ -597,7 +597,7 @@ pub fn own_media_shown_full(window: WindowId, cx: &App) -> bool;
     there: the handler runs, and the hover style shows under the pile.
   - `effects_never_take_focus`: the Tab order is the same with the layer on and off.
   - `each_pause_stops_frames_and_resume_keeps_piles`, one case per condition:
-    - inactive for 30 s;
+    - inactive for 30 s; (Superseded 2026-12-18: the 30 s inactive pause was dropped; an inactive window keeps snowing.)
     - low power;
     - own share focused;
     - own camera full screen.

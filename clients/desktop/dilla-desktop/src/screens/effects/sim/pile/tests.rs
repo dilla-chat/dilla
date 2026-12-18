@@ -309,3 +309,202 @@ fn a_knock_share_above_one_takes_everything_and_no_more() {
     p.knock(3.0, 0.0, None, &mut rng, &mut out);
     assert!(p.heights().iter().all(|h| *h >= 0.0));
 }
+
+/// Four ledges, each with a full pile (about 700 flakes of snow), side by side.
+fn four_full_piles(rng: &mut EffectsRng) -> (Piles, [LedgeGeom; 4]) {
+    let g = |i: usize| LedgeGeom {
+        x: 50.0 + i as f32 * 500.0,
+        top: 100.0,
+        w: 400.0,
+        max: 14.0,
+        room: 1000.0,
+        outline: Outline::Rounded(8.0),
+    };
+    let geoms = [g(0), g(1), g(2), g(3)];
+    let mut piles = Piles::new();
+    piles.sync(
+        geoms.iter().enumerate().map(|(i, g)| (i as u64, *g)),
+        rng,
+        &mut Vec::new(),
+    );
+    piles.iter_mut().for_each(Pile::fill_still);
+    (piles, geoms)
+}
+
+fn snow_in(piles: &Piles) -> Vec<f32> {
+    piles
+        .iter()
+        .map(|p| p.heights().iter().sum::<f32>())
+        .collect()
+}
+
+fn thrown_over(out: &[Piece], g: &LedgeGeom) -> usize {
+    out.iter().filter(|p| p.x >= g.x && p.x < g.x + g.w).count()
+}
+
+/// Jonas, 2026-12-18: snow is never thinned. A resize that moves every pile with more snow than the room: as much as fits
+/// falls, the same share of each pile, and the rest stays piled on its box (at its new place).
+#[test]
+fn what_does_not_fit_stays_piled_on_its_box() {
+    let mut rng = EffectsRng::new(5);
+    let (mut piles, geoms) = four_full_piles(&mut rng);
+    let before = snow_in(&piles);
+    let flakes: usize = piles.iter().map(Pile::flakes).sum();
+    assert!(flakes > 2000, "more than the room: {flakes}");
+    piles.set_limit(770);
+    let mut out = Vec::new();
+    piles.sync(
+        geoms
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (i as u64, LedgeGeom { x: g.x + 3.0, ..*g })),
+        &mut rng,
+        &mut out,
+    );
+    assert!(out.len() <= 770, "within the room: {}", out.len());
+    assert!(out.len() > 700, "as much as fits falls: {}", out.len());
+    let after = snow_in(&piles);
+    assert_eq!(piles.lost(), 0.0, "nothing is lost while the boxes exist");
+    for i in 0..4 {
+        assert!(
+            after[i] > 0.0 && after[i] < before[i],
+            "pile {i} kept some and shed some"
+        );
+        // Fair: the same share of each pile fell.
+        let share = 1.0 - after[i] / before[i];
+        let first = 1.0 - after[0] / before[0];
+        assert!(
+            (share - first).abs() < 0.05,
+            "pile {i} shed {share}, pile 0 {first}"
+        );
+        let n = thrown_over(&out, &geoms[i]);
+        assert!(
+            (n as f32 - out.len() as f32 / 4.0).abs() < 0.1 * out.len() as f32 / 4.0,
+            "pile {i} threw {n}"
+        );
+        // The pile is at its new place.
+        assert_eq!(piles.iter().nth(i).unwrap().geom.x, geoms[i].x + 3.0);
+        // Nothing missing: each flake stands for at most SNOW_PER_FLAKE.
+        assert!(
+            (before[i] - after[i]) <= n as f32 * SNOW_PER_FLAKE + 1.0
+                && (before[i] - after[i]) > 0.8 * n as f32 * SNOW_PER_FLAKE - 3.0,
+            "pile {i}: {} px gone for {n} flakes",
+            before[i] - after[i]
+        );
+    }
+    // The rest falls on the next frames, as room frees (the layer moves the piles again by then: here, one more reflow
+    // a frame).
+    piles.set_limit(900);
+    for k in 2..12 {
+        out.clear();
+        piles.sync(
+            geoms.iter().enumerate().map(|(i, g)| {
+                (
+                    i as u64,
+                    LedgeGeom {
+                        x: g.x + 3.0 * k as f32,
+                        ..*g
+                    },
+                )
+            }),
+            &mut rng,
+            &mut out,
+        );
+        assert!(out.len() <= 900);
+    }
+    assert!(
+        snow_in(&piles).iter().all(|h| *h < 0.5),
+        "all of it falls once there is room: {:?}",
+        snow_in(&piles)
+    );
+}
+
+/// With room, all of it falls off (the rule).
+#[test]
+fn all_of_it_falls_when_there_is_room() {
+    let mut rng = EffectsRng::new(5);
+    let (mut piles, geoms) = four_full_piles(&mut rng);
+    let flakes: usize = piles.iter().map(Pile::flakes).sum();
+    piles.set_limit(flakes + 10);
+    let mut out = Vec::new();
+    piles.sync(
+        geoms
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (i as u64, LedgeGeom { x: g.x + 3.0, ..*g })),
+        &mut rng,
+        &mut out,
+    );
+    assert!(snow_in(&piles).iter().all(|h| *h < 0.01));
+    assert!(out.len() >= flakes - 4 * 200 / 4 && out.len() <= flakes + 10);
+}
+
+/// The only snow that is lost: piles whose ledge is gone (a view change) and that did not fit in the room.
+#[test]
+fn only_a_pile_without_its_box_loses_snow() {
+    let mut rng = EffectsRng::new(5);
+    let (mut piles, geoms) = four_full_piles(&mut rng);
+    let before: f32 = snow_in(&piles).iter().sum();
+    piles.set_limit(770);
+    let mut out = Vec::new();
+    piles.sync(std::iter::empty(), &mut rng, &mut out);
+    assert_eq!(piles.iter().count(), 0);
+    assert!(out.len() <= 770 && out.len() > 700);
+    for g in &geoms {
+        let n = thrown_over(&out, g);
+        assert!(
+            n + 40 >= out.len() / 4 && n <= out.len() / 4 + 40,
+            "a fair share each: {n} of {}",
+            out.len()
+        );
+    }
+    let lost = piles.lost();
+    eprintln!(
+        "lost {lost} px of {before} px ({:.0}%)",
+        100.0 * lost / before
+    );
+    assert!(lost > 0.0 && lost < before);
+}
+
+/// Hidden: reflows pile up in `out` without ever passing the room, and nothing is lost while the boxes exist.
+#[test]
+fn repeated_reflows_stay_within_the_room() {
+    let mut rng = EffectsRng::new(5);
+    let (mut piles, geoms) = four_full_piles(&mut rng);
+    piles.set_limit(770);
+    let mut out = Vec::new();
+    for k in 1..=20 {
+        piles.sync(
+            geoms.iter().enumerate().map(|(i, g)| {
+                (
+                    i as u64,
+                    LedgeGeom {
+                        x: g.x + k as f32 * 3.0,
+                        ..*g
+                    },
+                )
+            }),
+            &mut rng,
+            &mut out,
+        );
+        assert!(out.len() <= 770, "reflow {k}: {}", out.len());
+    }
+    assert_eq!(piles.lost(), 0.0);
+}
+
+/// A knock (a shake, a brush) never takes more than `out` has room for: the rest stays in its column.
+#[test]
+fn a_knock_stays_within_the_room() {
+    let mut rng = EffectsRng::new(5);
+    let (mut piles, _) = four_full_piles(&mut rng);
+    let before: f32 = snow_in(&piles).iter().sum();
+    piles.set_limit(50);
+    let mut out = Vec::new();
+    piles.knock_all(1.0, 0.0, &mut rng, &mut out);
+    assert!(out.len() <= 50, "{}", out.len());
+    let after: f32 = snow_in(&piles).iter().sum();
+    assert!(
+        after > before - 50.0 * SNOW_PER_FLAKE - 1.0,
+        "nothing vanished: {before} -> {after}"
+    );
+}

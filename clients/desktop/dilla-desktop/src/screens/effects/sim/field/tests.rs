@@ -15,6 +15,7 @@ fn piece(x: f32, y: f32, loose: bool) -> Piece {
         age: 0.0,
         gx0: 0.0,
         gx1: 0.0,
+        gy0: 0.0,
     }
 }
 
@@ -248,12 +249,18 @@ fn boxed(x0: f32, y0: f32, x1: f32, y1: f32) -> Solids {
 
 /// Whether `p` is where it must never be: inside a box. The one exception is Jonas's ruling of 2026-12-18 (a piece thrown
 /// off a wide box may sink into it before it fades; accepted for now): a loose piece, inside the very box it was thrown
-/// off, in its first `GRACE_MS`. Any flake, or a piece in another box or later, counts.
+/// off (same span and same top, so not one stacked under it), in its first `GRACE_MS`. Any flake, or a piece in another
+/// box or later, counts. (Written out here, not by `graced`, so a change in `graced` cannot loosen the test.)
 fn inside(p: &Piece, solids: &Solids) -> bool {
-    solids
-        .boxes()
-        .iter()
-        .any(|s| inside_box(p, s) && !graced(p, s))
+    solids.boxes().iter().any(|s| {
+        let own = p.loose
+            && p.gx1 > p.gx0
+            && p.age < GRACE_MS
+            && (s.x0 - p.gx0).abs() < 1.0
+            && (s.x1 - p.gx1).abs() < 1.0
+            && (s.y0 - p.gy0).abs() < 1.0;
+        inside_box(p, s) && !own
+    })
 }
 
 #[test]
@@ -274,6 +281,7 @@ fn the_wide_box_exception_is_narrow() {
     let thrown = Piece {
         gx0: 100.0,
         gx1: 200.0,
+        gy0: 100.0,
         age: 100.0,
         ..piece(150.0, 150.0, true)
     };
@@ -631,12 +639,8 @@ fn nothing_is_ever_inside_a_box_over_2000_frames() {
         }
         f.step_in(16.7, &mut piles, &solids, &mut rng);
         for p in f.pieces() {
-            // (A piece lifted onto a box ignores it for its grace.)
-            let graced = p.loose && p.gx1 > p.gx0 && p.age < GRACE_MS;
-            assert!(
-                graced || !inside(p, &solids),
-                "frame {n}: inside a box: {p:?}"
-            );
+            // (Only the accepted wide-box exception, in `inside`: the box it was thrown off, within 600 ms.)
+            assert!(!inside(p, &solids), "frame {n}: inside a box: {p:?}");
             if p.loose {
                 assert!(
                     p.y >= 40.0 - 0.01,
@@ -1052,41 +1056,6 @@ fn no_flake_is_pinned_at_a_wall() {
     }
 }
 
-/// I1: four piles of 700 pieces thrown at once into a field with 130 flakes live: the budget is shared, every pile keeps
-/// about its share.
-#[test]
-fn an_over_budget_throw_gives_every_pile_its_share() {
-    let mut rng = EffectsRng::new(3);
-    let mut f = Field::new(WINTER_FLAKES, 1000.0, 300.0, &mut rng);
-    let mut piles = Piles::new();
-    f.step_in(16.7, &mut piles, &Solids::with_capacity(4), &mut rng);
-    let loose: Vec<Piece> = (0..2800)
-        .map(|i| {
-            piece(
-                10.0 + (i / 700) as f32 * 250.0 + (i % 700) as f32 * 0.3,
-                100.0,
-                true,
-            )
-        })
-        .collect();
-    let room = f.room();
-    f.throw(&loose);
-    assert!(f.pieces().len() <= MAX_PIECES);
-    for pile in 0..4 {
-        let (lo, hi) = (pile as f32 * 250.0, pile as f32 * 250.0 + 240.0);
-        let n = f
-            .pieces()
-            .iter()
-            .filter(|p| p.loose && p.x >= lo && p.x < hi)
-            .count();
-        assert!(
-            n + 2 >= room / 4,
-            "pile {pile} kept {n} of its share {}",
-            room / 4
-        );
-    }
-}
-
 /// M-a / M1: a hit within the corner band of a low top lands on it, whatever box (a taller overlapping one) is met first.
 #[test]
 fn a_corner_hit_lands_whatever_the_box_order() {
@@ -1156,4 +1125,83 @@ fn a_piece_at_a_side_is_nudged_out_not_lifted() {
     f.step_in(16.7, &mut piles, &solids, &mut rng);
     let p = f.pieces().first().expect("kept");
     assert!(p.x < 100.0 && p.y > 150.0, "out sideways: {p:?}");
+}
+
+/// I-2: the grace is for the box a piece was thrown off, not one stacked under it in the same column.
+#[test]
+fn the_grace_does_not_reach_a_stacked_box() {
+    let upper = Solid {
+        x0: 100.0,
+        y0: 100.0,
+        x1: 200.0,
+        y1: 140.0,
+    };
+    let lower = Solid {
+        x0: 100.0,
+        y0: 150.0,
+        x1: 200.0,
+        y1: 300.0,
+    };
+    let mut solids = Solids::with_capacity(4);
+    solids.push(upper);
+    solids.push(lower);
+    let from_upper = Piece {
+        gx0: 100.0,
+        gx1: 200.0,
+        gy0: 100.0,
+        age: 100.0,
+        ..piece(150.0, 200.0, true)
+    };
+    assert!(
+        inside(&from_upper, &solids),
+        "in the lower box, off the upper"
+    );
+    assert!(
+        !inside(
+            &Piece {
+                y: 120.0,
+                ..from_upper
+            },
+            &solids
+        ),
+        "in its own box"
+    );
+    // A run: pieces thrown from inside and just above the upper box never end up inside the lower one.
+    let mut rng = EffectsRng::new(21);
+    let mut f = Field::new(0, 400.0, 400.0, &mut rng);
+    let loose: Vec<Piece> = (0..40)
+        .map(|i| Piece {
+            vx: (i % 5) as f32 * 0.02 - 0.04,
+            ..piece(
+                105.0 + i as f32 * 2.2,
+                if i % 2 == 0 { 120.0 } else { 96.0 },
+                true,
+            )
+        })
+        .collect();
+    f.throw(&loose);
+    let mut piles = Piles::new();
+    for n in 0..400 {
+        f.step_in(16.7, &mut piles, &solids, &mut rng);
+        for p in f.pieces() {
+            assert!(!inside_box(p, &lower), "frame {n}: in the lower box: {p:?}");
+        }
+    }
+}
+
+/// M-d: a box that tops out at the bar, far from either end: the piece ends (it does not jump half the box's width).
+#[test]
+fn a_lift_that_would_jump_ends_the_piece() {
+    let mut rng = EffectsRng::new(8);
+    let mut solids = boxed(100.0, 41.0, 600.0, 300.0);
+    solids.set_ceiling(40.0);
+    let mut f = Field::new(0, 700.0, 300.0, &mut rng);
+    f.throw(&[piece(350.0, 100.0, true)]);
+    let mut piles = Piles::new();
+    f.step_in(16.7, &mut piles, &solids, &mut rng);
+    assert!(
+        f.pieces().is_empty(),
+        "removed, not moved: {:?}",
+        f.pieces()
+    );
 }

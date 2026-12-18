@@ -18,7 +18,7 @@ pub mod sim;
 pub mod hooks;
 
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
-pub use hooks::set_low_power;
+pub use hooks::{set_hidden, set_low_power};
 
 use gate::EffectsGate;
 pub use layer::{EFFECTS_PRIORITY, EffectsLayer};
@@ -138,7 +138,8 @@ pub(crate) fn forget(window: WindowId, cx: &mut App) {
     dilla_desktop_ui::ledge::close(window, cx);
 }
 
-/// The window became the active one, or stopped being it.
+/// The window became the active one, or stopped being it. Activity pauses nothing (an inactive window keeps snowing), so
+/// this only gives the layer a look.
 pub fn note_active(window: WindowId, _active: bool, cx: &mut App) {
     wake(window, cx);
 }
@@ -151,7 +152,7 @@ pub fn note_visible(window: WindowId, visible: bool, cx: &mut App) {
     wake(window, cx);
 }
 
-/// The layer of `window` looks again: the window became active, took input, or what pauses it changed. Does nothing
+/// The layer of `window` looks again: the window took input, or what pauses it changed. Does nothing
 /// while the layer is running (or has none), so it is cheap enough for every pointer move.
 pub fn wake(window: WindowId, cx: &mut App) {
     if let Some(layer) = layer_of(window, cx) {

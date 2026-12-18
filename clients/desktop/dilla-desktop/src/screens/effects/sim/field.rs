@@ -24,6 +24,8 @@ pub struct Piece {
     /// span, or `GRACE_MS` pass, that box is no obstacle to it. Empty (`gx1 <= gx0`) when it was not lifted.
     pub gx0: f32,
     pub gx1: f32,
+    /// The top of that box (the grace is for that very box, not one stacked under it).
+    pub gy0: f32,
 }
 
 /// How far above a box's top a pile's snow reaches, px (its tallest pile is 9).
@@ -297,6 +299,7 @@ impl Field {
             age: 0.0,
             gx0: 0.0,
             gx1: 0.0,
+            gy0: 0.0,
         }
     }
 
@@ -352,7 +355,7 @@ impl Field {
     /// One step with `solids` in the way. A flake that reaches a top, or a wall within `CORNER_BAND` of it, lands there
     /// (and is absorbed quietly if the pile is full); one that hits a wall lower breaks into a few fragments. Both come
     /// back at the top, later, elsewhere. Nothing slides, rolls or rests on a box, and none is ever inside one (a flake
-    /// found inside, because a box appeared or moved, is replaced the same way). Loose pieces bounce off boxes, and
+    /// found inside, because a box appeared or moved, is replaced the same way). Loose pieces bounce off the sides and bottoms of boxes, and
     /// are dropped if boxes close them in; none goes over the ceiling.
     pub fn step_in(
         &mut self,
@@ -521,21 +524,13 @@ impl Field {
         }
     }
 
-    /// Adds loose pieces, never past `MAX_PIECES` (the fragments count); past it the pieces are thinned evenly, not cut off. There is no other cap: when the layout or the view
+    /// Adds loose pieces, never past `MAX_PIECES` (the fragments count). There is no other cap: when the layout or the view
     /// changes, all of the piled snow falls off.
     pub fn throw(&mut self, loose: &[Piece]) {
+        // (The piles shed no more than `room`, so this never cuts anything off; it is only the budget's guard.)
         let room = self.room();
-        let n = loose.len();
-        if n <= room {
-            self.pieces
-                .extend(loose.iter().map(|p| Piece { loose: true, ..*p }));
-        } else {
-            // Over the budget: an evenly spaced selection, so every pile (they come one after another) keeps its share.
-            self.pieces.extend((0..room).map(|j| Piece {
-                loose: true,
-                ..loose[j * n / room]
-            }));
-        }
+        self.pieces
+            .extend(loose.iter().take(room).map(|p| Piece { loose: true, ..*p }));
     }
 
     /// How many more pieces fit in the budget (fragments count).
@@ -628,6 +623,7 @@ fn graced(p: &Piece, s: &Solid) -> bool {
         && p.x < p.gx1
         && (s.x0 - p.gx0).abs() < 1.0
         && (s.x1 - p.gx1).abs() < 1.0
+        && (s.y0 - p.gy0).abs() < 1.0
 }
 
 /// Whether a loose piece is inside a box that is an obstacle to it.
@@ -654,6 +650,7 @@ fn lift(p: &mut Piece, solids: &Solids, rng: &mut EffectsRng) -> bool {
             {
                 p.gx0 = s.x0;
                 p.gx1 = s.x1;
+                p.gy0 = s.y0;
             }
             return true;
         };
@@ -661,11 +658,16 @@ fn lift(p: &mut Piece, solids: &Solids, rng: &mut EffectsRng) -> bool {
         if p.x <= s.x0 || p.x >= s.x1 || s.y0 - p.r - HOLD < solids.ceiling() {
             // Within its radius of the side (not over the box), or under a top at the bar (nothing is put over the
             // ceiling): nudged out sideways, not put on the top.
-            p.x = if dir < 0.0 {
+            let nx = if dir < 0.0 {
                 s.x0 - p.r - HOLD
             } else {
                 s.x1 + p.r + HOLD
             };
+            if (nx - p.x).abs() > 2.0 * p.r {
+                // (Far from either end: it would jump, so it just ends.)
+                return false;
+            }
+            p.x = nx;
             p.vx += dir * rng.range(0.8, 1.6);
             continue;
         }
@@ -674,6 +676,7 @@ fn lift(p: &mut Piece, solids: &Solids, rng: &mut EffectsRng) -> bool {
         p.vy = -rng.range(0.6, 1.4);
         p.gx0 = s.x0;
         p.gx1 = s.x1;
+        p.gy0 = s.y0;
     }
     !solids.boxes().iter().any(|s| overlaps(p.x, p.y, p.r, s))
 }

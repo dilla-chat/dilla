@@ -901,6 +901,24 @@ fn a_quiet_window_allocates_nothing_per_frame(cx: &mut TestAppContext) {
     );
 }
 
+/// Nothing reallocates when a resize moves every pile while they are full: what is shed stays within the room, and the
+/// buffers were allocated whole.
+#[gpui::test]
+fn a_resize_with_full_piles_allocates_nothing(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, false);
+    frames(vcx, 16, 900);
+    assert!(piled(vcx, id) > 4.0);
+    let before = vcx.update(|_, cx| layer::capacities(id, cx));
+    for w in [1000.0, 1100.0, 1000.0, 1200.0] {
+        vcx.simulate_resize(gpui::size(px(w), px(700.0)));
+        redraw_screen(vcx, &app);
+        frames(vcx, 16, 3);
+        let now = vcx.update(|_, cx| layer::pieces(id, cx)).unwrap_or(0);
+        assert!(now <= 900, "within the budget: {now}");
+    }
+    assert_eq!(vcx.update(|_, cx| layer::capacities(id, cx)), before);
+}
+
 /// The test-only overrides exist in test builds only: the env var is read in `automation.rs`, whose module is declared
 /// under the `automation` feature, and the hooks module under the test cfg.
 #[test]
@@ -2137,4 +2155,86 @@ fn the_gif_picker_is_a_box_over_the_snow(cx: &mut TestAppContext) {
             .any(|b| b.intersects(&picker) && (b.size.width - picker.size.width).abs() < px(2.0)),
         "one solid box has the picker's size: {boxes_now:?} vs {picker:?} (before: {before})"
     );
+}
+
+/// I-4: a hidden window keeps the snow of an old view for the resume: nothing is drawn or asked for meanwhile, and it
+/// is all thrown when the window is shown again.
+#[gpui::test]
+fn a_hidden_window_throws_its_piled_snow_on_the_resume(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, false);
+    frames(vcx, 16, 900);
+    let before = piled(vcx, id);
+    assert!(before > 4.0);
+    vcx.update(|_, cx| effects::set_hidden(true, cx));
+    frames(vcx, 16, 2);
+    assert_eq!(paused(vcx, id), Some(PauseReason::Hidden));
+    let asked = vcx.update(|_, cx| layer::requests(id, cx));
+    vcx.update(|_, cx| voice::ui_mut(id, cx).state = Arc::new(AppState::default()));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 3);
+    assert_eq!(paused(vcx, id), Some(PauseReason::Hidden));
+    assert_eq!(
+        vcx.update(|_, cx| layer::requests(id, cx)),
+        asked,
+        "nothing asks for a frame"
+    );
+    assert_eq!(
+        vcx.update(|_, cx| layer::loose(id, cx)),
+        0,
+        "nothing falls unseen"
+    );
+    vcx.update(|_, cx| {
+        effects::set_hidden(false, cx);
+        effects::note_visible(id, true, cx);
+    });
+    vcx.run_until_parked();
+    frames(vcx, 16, 1);
+    assert_eq!(paused(vcx, id), None);
+    let thrown = vcx.update(|_, cx| layer::loose(id, cx));
+    let expected = ((before / 1.6) as usize).min(900 - 130);
+    assert!(
+        thrown + 2 >= expected,
+        "all of it is thrown on the resume: {thrown} for {before} px (at least {expected})"
+    );
+}
+
+/// M-e: a window throttled to under 1 fps (frames 1.5 s apart) still lets the piled snow fall under battery saver.
+#[gpui::test]
+fn a_throttled_window_still_lets_the_snow_fall(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, false);
+    frames(vcx, 16, 900);
+    assert!(piled(vcx, id) > 4.0);
+    vcx.update(|_, cx| effects::set_low_power(true, cx));
+    frames(vcx, 16, 2);
+    assert_eq!(paused(vcx, id), Some(PauseReason::BatterySaver));
+    vcx.update(|_, cx| voice::ui_mut(id, cx).state = Arc::new(AppState::default()));
+    redraw_screen(vcx, &app);
+    frames(vcx, 1500, 3);
+    assert!(vcx.update(|_, cx| layer::loose(id, cx)) > 10, "it falls");
+    frames(vcx, 1500, 80);
+    assert_eq!(vcx.update(|_, cx| layer::loose(id, cx)), 0, "and is gone");
+}
+
+/// Hidden, with the view changing again and again: the snow kept for the resume never passes the room, and the buffers
+/// stay as they were allocated.
+#[gpui::test]
+fn repeated_reflows_while_hidden_stay_within_the_budget(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, false);
+    frames(vcx, 16, 900);
+    let before = vcx.update(|_, cx| layer::capacities(id, cx));
+    vcx.update(|_, cx| effects::set_hidden(true, cx));
+    frames(vcx, 16, 2);
+    for w in [1000.0, 1100.0, 1000.0, 1200.0, 900.0, 1000.0] {
+        vcx.simulate_resize(gpui::size(px(w), px(700.0)));
+        redraw_screen(vcx, &app);
+        frames(vcx, 16, 2);
+    }
+    vcx.update(|_, cx| {
+        effects::set_hidden(false, cx);
+        effects::note_visible(id, true, cx);
+    });
+    vcx.run_until_parked();
+    frames(vcx, 16, 1);
+    assert!(vcx.update(|_, cx| layer::pieces(id, cx)).unwrap_or(0) <= 900);
+    assert_eq!(vcx.update(|_, cx| layer::capacities(id, cx)), before);
 }
