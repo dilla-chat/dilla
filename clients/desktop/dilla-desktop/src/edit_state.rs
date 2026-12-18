@@ -277,6 +277,13 @@ impl<T> Workspace<T> {
         }
     }
 
+    /// A save the section accepted failed later (a section that sends its save): the footer shows the failed state.
+    pub fn save_failed(&mut self) {
+        self.save_error = true;
+        self.landing = false;
+        self.saved_at = None;
+    }
+
     /// The footer's Reset. Ignored while a save is in flight.
     pub fn reset(&mut self) {
         if self.flags.is_some_and(|f| f.busy) {
@@ -545,6 +552,30 @@ mod tests {
         assert!(ws.footer().is_some_and(|f| f.failed));
         ws.detach();
         assert!(ws.saved_at().is_none());
+    }
+
+    /// Settings redesign Task 7: a save the section accepted and sent, failing later, shows the failed footer and never
+    /// "Saved"; the next Save clears it.
+    #[test]
+    fn a_sent_save_that_fails_later_shows_the_failed_footer() {
+        let (mut ws, log) = open(DIRTY, None, true);
+        ws.save();
+        ws.publish(Flags {
+            busy: true,
+            ..DIRTY
+        });
+        ws.save_failed();
+        ws.publish(DIRTY);
+        let footer = ws.footer().expect("the footer stays");
+        assert!(footer.failed && footer.save_enabled && footer.reset_enabled);
+        assert_eq!(footer.status, t("settings.editing.saveFailed"));
+        assert!(ws.saved_at().is_none(), "never Saved");
+        ws.save();
+        assert_eq!(log.borrow().saves, 2);
+        assert!(
+            ws.footer().is_some_and(|f| !f.failed),
+            "a new Save clears it"
+        );
     }
 
     #[test]

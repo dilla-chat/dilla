@@ -459,7 +459,7 @@ impl UserSettings {
     /// Sends a started save's patch (the draft is pending until the answer).
     pub(super) fn send_profile(&mut self, patch: ProfilePatch, cx: &mut Context<Self>) {
         let Some(rx) = self.call(ProfileCall::Update(patch), cx) else {
-            self.draft.borrow_mut().save_failed("E_NETWORK");
+            self.profile_save_failed("E_NETWORK");
             self.publish_profile();
             cx.notify();
             return;
@@ -469,8 +469,8 @@ impl UserSettings {
             let _ = this.update(cx, |this, cx| {
                 match r {
                     Ok(Ok(())) => this.draft.borrow_mut().save_landed(),
-                    Ok(Err(e)) => this.draft.borrow_mut().save_failed(&code_of(&e)),
-                    Err(_) => this.draft.borrow_mut().save_failed("E_NETWORK"),
+                    Ok(Err(e)) => this.profile_save_failed(&code_of(&e)),
+                    Err(_) => this.profile_save_failed("E_NETWORK"),
                 }
                 this.publish_profile();
                 cx.notify();
@@ -479,6 +479,16 @@ impl UserSettings {
         .detach();
         self.publish_profile();
         cx.notify();
+    }
+
+    /// The sent save failed: the draft keeps the text and the reason, and the draft bar shows its failed state (README §4).
+    fn profile_save_failed(&mut self, code: &str) {
+        self.draft.borrow_mut().save_failed(code);
+        if let Some(ws) = self.ctx.workspace.as_ref()
+            && let Ok(mut ws) = ws.try_borrow_mut()
+        {
+            ws.save_failed();
+        }
     }
 
     // ---- Devices ----
