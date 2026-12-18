@@ -339,7 +339,7 @@ pointer.
   the season entirely, so normal mode"). With it on there is no layer: nothing falls, nothing is piled, nothing is
   drawn, nothing reacts (no shake, brush or command), and the app looks as it does with the effects off. There are no
   still forms any more (no still piles, hats, eggs and the like). Turning it on clears the snow at once, with nothing
-  thrown; turning it off starts fresh. The toast under Reduce motion is "For Jonas" item 3 (open).
+  thrown; turning it off starts fresh. The seasonal sounds' toast still shows under Reduce motion: it is a sound, not motion (Jonas, 2026-12-18; "For Jonas" item 3, answered).
 - **Paused** (no drawing, no timer) while: the window is hidden or minimised; it has not been the active
   window for 30 s (dropped 2026-12-18, for now: an inactive window keeps snowing); the system is in battery saver, where the platform says so; your own camera or share is
   shown full in the call stage. On resume everything is as it was.

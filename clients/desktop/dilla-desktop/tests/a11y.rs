@@ -558,7 +558,8 @@ fn the_recovery_key_is_read_aloud_on_request_only() {
 }
 
 /// The seasonal effects layer adds no node: the tree of a fixture drawn on a winter day (`DILLA_AUTOMATION_EFFECTS`, read
-/// only by the automation build, with `DILLA_AUTOMATION_EFFECTS_MOTION` to keep motion on) is the tree of the same fixture drawn without, with the same lint.
+/// only by the automation build, with `DILLA_AUTOMATION_EFFECTS_MOTION` to keep motion on) is the tree of the same
+/// fixture drawn without, with the same lint.
 #[test]
 fn effects_add_no_accessibility_node() {
     for name in ["messages/link-preview", "voice/stage"] {

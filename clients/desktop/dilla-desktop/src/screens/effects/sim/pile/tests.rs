@@ -584,7 +584,8 @@ fn a_ledge_that_shrinks_away_keeps_its_snow_to_fall() {
     assert_eq!(piles.lost(), 0.0);
 }
 
-/// I-A: while nothing may fall (limit 0: a viewer, a covering card) a reflow sheds nothing: the piles follow their boxes with all their snow.
+/// I-A: while nothing may fall (limit 0: a viewer, a covering card) a reflow sheds nothing: the piles follow their boxes with all
+/// their snow.
 #[test]
 fn with_no_room_a_reflow_sheds_nothing() {
     let mut rng = EffectsRng::new(5);

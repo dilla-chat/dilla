@@ -18,8 +18,9 @@ pub fn low_power(cx: &App) -> Option<bool> {
     cx.try_global::<LowPowerOverride>().map(|o| o.0)
 }
 
-/// The automation session that pinned a date draws the season whatever Reduce motion says (it holds motion reduced for
-/// the whole session, and the season is hidden under Reduce motion).
+/// An automation session that pinned a date and set `DILLA_AUTOMATION_EFFECTS_MOTION` draws the season whatever Reduce
+/// motion says (it holds motion reduced for the whole session, and the season is hidden under Reduce motion). A pinned
+/// date alone does not.
 pub struct ForceMotion;
 
 impl Global for ForceMotion {}

@@ -962,13 +962,23 @@ fn the_test_overrides_are_cfg_gated() {
                 if path.file_name().is_some_and(|n| n != "automation.rs") {
                     assert!(
                         !text.contains("DILLA_AUTOMATION_EFFECTS"),
-                        "{} reads the automation variable",
+                        "{} reads the automation variable (the prefix covers DILLA_AUTOMATION_EFFECTS_MOTION too)",
+                        path.display()
+                    );
+                    assert!(
+                        !text.contains("EFFECTS_MOTION"),
+                        "{} names the motion opt-in, which only the automation module may",
                         path.display()
                     );
                 }
             }
         }
     }
+    // The motion opt-in is read there, in a module that exists only with the `automation` feature.
+    assert!(
+        read("automation.rs").contains("std::env::var_os(EFFECTS_MOTION_VAR)"),
+        "the opt-in is read in the automation module"
+    );
     let layer_src = read("screens/effects/layer.rs");
     let at = layer_src
         .find("hooks::low_power")
