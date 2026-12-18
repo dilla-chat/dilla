@@ -240,6 +240,8 @@ impl ServerSettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Settings opened anew: the Roles accordions start from their default (README §5, never persisted).
+        crate::screens::members::roles::reset_open(window.window_handle().window_id(), cx);
         let body =
             cx.new(|cx| Body::new(community, state.clone(), client.clone(), clock, window, cx));
         let subscription = cx.subscribe_in(

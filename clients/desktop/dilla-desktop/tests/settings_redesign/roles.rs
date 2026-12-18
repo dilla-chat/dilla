@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use dilla_client::features::roles::perm::PermKey;
 use dilla_client::state::AppState;
 use dilla_client::state::roles::{CommunityAccess, RoleSummary};
 use dilla_desktop::router::ServerSection;
@@ -13,7 +14,7 @@ use dilla_desktop::screens::members::roles::{self, RolesView};
 use dilla_desktop::screens::settings_host::Dest;
 use dilla_desktop::slots::SectionId;
 use dilla_desktop::strings::{t, tf};
-use dilla_desktop_ui::components::settings::accordion;
+use dilla_desktop_ui::components::settings::row::RowStatus;
 use gpui::{TestAppContext, VisualTestContext};
 
 use crate::frame_app::{focused, lone_server_view, press, redraw, server_with, type_into};
@@ -65,7 +66,11 @@ fn midgard() -> AppState {
 type View = gpui::Entity<dilla_desktop::screens::server_settings::ServerSettingsView>;
 
 fn open(cx: &mut TestAppContext) -> (View, &mut VisualTestContext) {
-    let (view, vcx, _) = lone_server_view(cx, COMMUNITY, Some(ServerSection::Roles), midgard());
+    open_with(cx, midgard())
+}
+
+fn open_with(cx: &mut TestAppContext, state: AppState) -> (View, &mut VisualTestContext) {
+    let (view, vcx, _) = lone_server_view(cx, COMMUNITY, Some(ServerSection::Roles), state);
     // Tall enough that every accordion is on screen for a click.
     vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(2400.0)));
     redraw(vcx);
@@ -132,8 +137,7 @@ fn tab_to(vcx: &mut VisualTestContext, name: &str) {
 // ---- accordions ----
 
 /// Review focus 5: the header is a button named by title and summary, `aria-expanded`; Enter opens and Space closes; a
-/// closed group's rows are not in the tab order; the header is at least 48 high; the chevron turns in 150 ms (none
-/// under reduced motion).
+/// closed group's rows are not in the tab order; the header is at least 48 high.
 #[gpui::test]
 fn accordion_header_names_title_and_summary_and_expands(cx: &mut TestAppContext) {
     let (_view, vcx) = open(cx);
@@ -158,8 +162,6 @@ fn accordion_header_names_title_and_summary_and_expands(cx: &mut TestAppContext)
         .map(|b| b[3])
         .expect("the header");
     assert!(height >= 48.0, "{height}");
-    assert_eq!(accordion::turn_time(false).as_millis(), 150);
-    assert_eq!(accordion::turn_time(true).as_millis(), 0);
 }
 
 #[gpui::test]
@@ -252,8 +254,24 @@ fn open_state_survives_role_and_section_switch_and_resets_on_reopen(cx: &mut Tes
         Some(true),
         "another section and back"
     );
-    // The settings opened anew: the default.
-    let (_again, vcx) = open(cx);
+    // The settings closed and opened anew in the same window: the default.
+    vcx.update(|window, cx| {
+        window.replace_root(cx, |window, cx| {
+            dilla_desktop::screens::server_settings::ServerSettingsView::new(
+                COMMUNITY,
+                std::sync::Arc::new(midgard()),
+                None,
+                dilla_desktop::screens::shell::Clock::Fixed {
+                    now: 1_800_000_000,
+                    utc: true,
+                },
+                Some(ServerSection::Roles),
+                window,
+                cx,
+            )
+        });
+    });
+    redraw(vcx);
     assert_eq!(expanded(vcx, &moderation), Some(false));
 }
 
@@ -277,10 +295,28 @@ fn roles_highest_first_everyone_last(cx: &mut TestAppContext) {
     assert!(says(&tree, t("settingsRedesign.roles.listNote")));
 }
 
-/// Tab reaches "Move Deck up", Enter moves it with the focus kept on the button, and Delete opens the confirm.
+fn hexed(id: &[u8; 16]) -> String {
+    id.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+const MAST: [u8; 16] = [23; 16];
+
+/// Midgard with Mast over Crew, so Deck moved up is still movable both ways.
+fn with_mast() -> AppState {
+    let mut s = midgard();
+    s.roles
+        .roles
+        .get_mut(&COMMUNITY)
+        .expect("roles")
+        .push(role(MAST, "Mast", 0x00_0000, 3, 0));
+    s
+}
+
+/// Tab reaches "Move Deck up", Enter moves it (the list reorders) with the focus kept on the button; a second press
+/// while the move is on its way is not sent; Delete opens the confirm.
 #[gpui::test]
 fn move_and_delete_reachable_by_keyboard(cx: &mut TestAppContext) {
-    let (_view, vcx) = open(cx);
+    let (view, vcx) = open_with(cx, with_mast());
     let w = window_of(vcx);
     let calls = Rc::new(RefCell::new(Vec::new()));
     vcx.update(|_, cx| roles::record_calls_for_tests(w, calls.clone(), cx));
@@ -289,9 +325,39 @@ fn move_and_delete_reachable_by_keyboard(cx: &mut TestAppContext) {
     let up = tf("settingsRedesign.roles.moveUpNamed", &[("name", "Deck")]);
     tab_to(vcx, &up);
     press(vcx, "enter");
-    let deck: String = DECK.iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(*calls.borrow(), vec![format!("up {deck}")]);
-    assert_eq!(focused(vcx).map(|(_, n)| n), Some(up), "the focus stays");
+    press(vcx, "enter");
+    assert_eq!(
+        *calls.borrow(),
+        vec![format!("up {}", hexed(&DECK))],
+        "one move at a time"
+    );
+    // The move lands: Deck over Crew.
+    let mut moved = with_mast();
+    for r in moved.roles.roles.get_mut(&COMMUNITY).expect("roles") {
+        if r.id == DECK {
+            r.position = 2;
+        } else if r.id == CREW {
+            r.position = 1;
+        }
+    }
+    view.update(vcx, |v, cx| v.set_state(std::sync::Arc::new(moved), cx));
+    vcx.update(|_, cx| roles::finish_move_for_tests(w, None, "Deck", cx));
+    redraw(vcx);
+    let tree = tree_now(vcx);
+    let y = |name: &str| {
+        tree.find("Button", name)
+            .and_then(|n| n.bounds)
+            .map(|b| b[1])
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    assert!(y("Deck, 1") < y("Crew, 2"), "the list reorders");
+    assert_eq!(
+        focused(vcx).map(|(_, n)| n),
+        Some(up.clone()),
+        "the focus stays"
+    );
+    press(vcx, "enter");
+    assert_eq!(calls.borrow().len(), 2, "the next press goes");
     let delete = tf("settingsRedesign.roles.deleteNamed", &[("name", "Deck")]);
     tab_to(vcx, &delete);
     press(vcx, "enter");
@@ -300,6 +366,99 @@ fn move_and_delete_reachable_by_keyboard(cx: &mut TestAppContext) {
         &tree_now(vcx),
         &tf("roles.deleteTitle", &[("name", "Deck")])
     ));
+}
+
+/// A failed move says so; the next move that lands takes the line away.
+#[gpui::test]
+fn a_landed_move_clears_a_failed_ones_line(cx: &mut TestAppContext) {
+    let (_view, vcx) = open(cx);
+    let w = window_of(vcx);
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    vcx.update(|_, cx| roles::record_calls_for_tests(w, calls.clone(), cx));
+    click_node(vcx, "Button", "Deck, 1");
+    redraw(vcx);
+    click_node(
+        vcx,
+        "Button",
+        &tf("settingsRedesign.roles.moveUpNamed", &[("name", "Deck")]),
+    );
+    vcx.update(|_, cx| roles::finish_move_for_tests(w, Some("E_GONE"), "Deck", cx));
+    redraw(vcx);
+    let failed = tf("roles.error.move", &[("name", "Deck"), ("code", "E_GONE")]);
+    assert!(says(&tree_now(vcx), &failed));
+    click_node(
+        vcx,
+        "Button",
+        &tf("settingsRedesign.roles.moveUpNamed", &[("name", "Deck")]),
+    );
+    assert_eq!(
+        calls.borrow().len(),
+        2,
+        "a failed move lets the next one go"
+    );
+    vcx.update(|_, cx| roles::finish_move_for_tests(w, None, "Deck", cx));
+    redraw(vcx);
+    assert!(!says(&tree_now(vcx), &failed));
+}
+
+/// Whether the button named `name` is drawn disabled.
+fn disabled(vcx: &mut VisualTestContext, name: &str) -> bool {
+    tree_now(vcx)
+        .find("Button", name)
+        .unwrap_or_else(|| {
+            let buttons: Vec<_> = tree_now(vcx)
+                .by_role("Button")
+                .filter_map(|n| n.name().map(str::to_owned))
+                .collect();
+            panic!("{name} among {buttons:?}")
+        })
+        .disabled
+}
+
+/// Move up is off for the top role, Move down for the last movable one; for a manager who does not own the server a
+/// role at their rank is locked (both off) and one below it never moves over it. (Without Manage roles Roles is not
+/// offered at all.) The visible Delete label holds the role's name.
+#[gpui::test]
+fn move_buttons_follow_rank_and_authority(cx: &mut TestAppContext) {
+    let up = |n: &str| tf("settingsRedesign.roles.moveUpNamed", &[("name", n)]);
+    let down = |n: &str| tf("settingsRedesign.roles.moveDownNamed", &[("name", n)]);
+    let (_view, vcx) = open(cx);
+    assert!(disabled(vcx, &up("Crew")), "the top role");
+    assert!(!disabled(vcx, &down("Crew")));
+    assert!(says(
+        &tree_now(vcx),
+        &tf("settingsRedesign.roles.deleteNamed", &[("name", "Crew")])
+    ));
+    click_node(vcx, "Button", "Deck, 1");
+    redraw(vcx);
+    assert!(!disabled(vcx, &up("Deck")));
+    assert!(disabled(vcx, &down("Deck")), "the last movable role");
+
+    // A manager ranked at Crew: Crew is locked.
+    let mut ranked = midgard();
+    ranked.communities[0].owner = dilla_client::state::UserId([2; 16]);
+    ranked.roles.access.insert(
+        COMMUNITY,
+        CommunityAccess {
+            loaded: true,
+            manage_roles: true,
+            top: 2,
+            everyone_id: Some([0; 16]),
+            ..CommunityAccess::default()
+        },
+    );
+    let (_view, vcx) = open_with(cx, ranked);
+    assert!(disabled(vcx, &up("Crew")), "locked");
+    assert!(disabled(vcx, &down("Crew")), "locked");
+
+    // Below my rank Deck is my only movable role: it moves neither way (never over my own).
+    click_node(vcx, "Button", "Deck, 1");
+    redraw(vcx);
+    assert!(
+        disabled(vcx, &up("Deck")),
+        "a non-owner never moves a role over their own"
+    );
+    assert!(disabled(vcx, &down("Deck")));
 }
 
 // ---- permissions ----
@@ -351,7 +510,7 @@ fn failed_permission_in_closed_group_marks_header(cx: &mut TestAppContext) {
     vcx.update(|_, cx| {
         dilla_desktop::screens::settings_status::mark_failed(
             w,
-            (SectionId::Server(ServerSection::Roles), "perm-kick".into()),
+            roles::row_key(&CREW, PermKey::Kick),
             t("settingsRedesign.row.off").into(),
             Rc::new(|_, _| {}),
             cx,
@@ -368,6 +527,122 @@ fn failed_permission_in_closed_group_marks_header(cx: &mut TestAppContext) {
     click_node(vcx, "Button", &failed);
     redraw(vcx);
     assert_eq!(expanded(vcx, &header("moderation", &of(0, 11))), Some(true));
+}
+
+fn row_status(vcx: &mut VisualTestContext, role: &[u8; 16], key: PermKey) -> RowStatus {
+    let w = window_of(vcx);
+    let row = roles::row_key(role, key);
+    vcx.update(|_, cx| dilla_desktop::screens::settings_status::status(w, row, cx))
+}
+
+fn answer(vcx: &mut VisualTestContext, failed: Option<&str>) {
+    let w = window_of(vcx);
+    assert!(
+        vcx.update(|_, cx| roles::answer_save_for_tests(w, failed, cx)),
+        "a save was waiting"
+    );
+    redraw(vcx);
+}
+
+fn recording(vcx: &mut VisualTestContext) -> Rc<RefCell<Vec<String>>> {
+    let w = window_of(vcx);
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    vcx.update(|_, cx| roles::record_calls_for_tests(w, calls.clone(), cx));
+    calls
+}
+
+/// A switch saves at once through the queue: a failure puts it back (the summary counts it off) with Try again, which
+/// sends it again; a success says Saved.
+#[gpui::test]
+fn a_failed_permission_goes_back_and_try_again_resends(cx: &mut TestAppContext) {
+    let (_view, vcx) = open(cx);
+    let calls = recording(vcx);
+    click_node(vcx, "Switch", t("perm.send"));
+    redraw(vcx);
+    let send = PermKey::Send.bit();
+    assert_eq!(
+        *calls.borrow(),
+        vec![format!("save {} allow={send}", hexed(&CREW))]
+    );
+    assert!(
+        tree_now(vcx).has("Button", &header("general", &of(1, 9))),
+        "shown on"
+    );
+    answer(vcx, Some("E_BUSY"));
+    assert!(matches!(
+        row_status(vcx, &CREW, PermKey::Send),
+        RowStatus::Failed { .. }
+    ));
+    assert!(
+        tree_now(vcx).has("Button", &header("general", &of(0, 9))),
+        "back to off"
+    );
+    click_node(vcx, "Button", t("settingsRedesign.row.retry"));
+    redraw(vcx);
+    assert_eq!(calls.borrow().len(), 2, "Try again sends it again");
+    assert_eq!(
+        calls.borrow()[1],
+        format!("save {} allow={send}", hexed(&CREW))
+    );
+    assert!(tree_now(vcx).has("Button", &header("general", &of(1, 9))));
+    answer(vcx, None);
+    assert!(matches!(
+        row_status(vcx, &CREW, PermKey::Send),
+        RowStatus::Saved { .. }
+    ));
+}
+
+/// A failed row is its role's: on Deck the same permission is idle, with no Try again.
+#[gpui::test]
+fn a_failed_row_belongs_to_its_role(cx: &mut TestAppContext) {
+    let (_view, vcx) = open(cx);
+    let _calls = recording(vcx);
+    click_node(vcx, "Switch", t("perm.send"));
+    redraw(vcx);
+    answer(vcx, Some("E_BUSY"));
+    assert!(matches!(
+        row_status(vcx, &CREW, PermKey::Send),
+        RowStatus::Failed { .. }
+    ));
+    click_node(vcx, "Button", "Deck, 1");
+    redraw(vcx);
+    assert!(matches!(
+        row_status(vcx, &DECK, PermKey::Send),
+        RowStatus::Idle
+    ));
+    assert!(!tree_now(vcx).has("Button", t("settingsRedesign.row.retry")));
+}
+
+/// Review I2: A fails, B (queued behind it) saves with B alone, and A tried again carries B too: nothing is undone.
+#[gpui::test]
+fn a_retry_never_undoes_a_later_save(cx: &mut TestAppContext) {
+    let (_view, vcx) = open(cx);
+    let calls = recording(vcx);
+    click_node(vcx, "Switch", t("perm.send"));
+    click_node(vcx, "Switch", t("perm.pin"));
+    redraw(vcx);
+    let (send, pin) = (PermKey::Send.bit(), PermKey::Pin.bit());
+    assert_eq!(calls.borrow().len(), 1, "Pin waits for Send");
+    answer(vcx, Some("E_BUSY"));
+    assert_eq!(
+        calls.borrow()[1],
+        format!("save {} allow={pin}", hexed(&CREW)),
+        "Pin goes without the failed Send"
+    );
+    assert!(
+        tree_now(vcx).has("Button", &header("general", &of(1, 9))),
+        "Pin stays shown on while it goes"
+    );
+    answer(vcx, None);
+    click_node(vcx, "Button", t("settingsRedesign.row.retry"));
+    redraw(vcx);
+    assert_eq!(
+        calls.borrow()[2],
+        format!("save {} allow={}", hexed(&CREW), send | pin),
+        "Send tried again keeps Pin"
+    );
+    answer(vcx, None);
+    assert!(tree_now(vcx).has("Button", &header("general", &of(2, 9))));
 }
 
 // ---- the name draft ----

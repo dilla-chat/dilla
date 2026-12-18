@@ -124,11 +124,11 @@ fn group_of(key: PermKey) -> Option<&'static str> {
         .map(|(g, _)| *g)
 }
 
-/// A permission row's save status key.
-fn row_key(key: PermKey) -> settings_status::RowKey {
+/// A permission row's save status key: the role's own (a failure on Crew is never shown on Deck's row).
+pub fn row_key(role: &RoleId, key: PermKey) -> settings_status::RowKey {
     (
         SectionId::Server(ServerSection::Roles),
-        SharedString::from(format!("perm-{}", key.key())),
+        SharedString::from(format!("perm-{}-{}", hex(role), key.key())),
     )
 }
 
@@ -376,9 +376,18 @@ impl RolesView {
 struct Save {
     community: CommunityId,
     role: RoleId,
-    patch: RolePatch,
-    /// A permission row's own save: its row says Saved, or that it is back to on or off with Try again.
-    row: Option<(PermKey, bool)>,
+    what: Change,
+}
+
+/// What a queued save changes.
+#[derive(Clone)]
+enum Change {
+    /// A whole patch (the name, the colour, a display option).
+    Patch(RolePatch),
+    /// One permission bit set to `on`: the patch is made when it is sent, from the role's allow then (with the bits
+    /// saved since and not yet in the state), so a retry or a save queued behind a failure carries no other bit. Its
+    /// row says Saved, or that it is back to on or off with Try again.
+    Perm { key: PermKey, on: bool },
 }
 
 /// An optimistic change, shown until the instance's own answer replaces the role (or the save fails).
@@ -416,19 +425,30 @@ pub struct RolesUi {
     awaiting: Option<RoleId>,
     queue: VecDeque<Save>,
     saving: bool,
+    /// Permission bits saved and not yet in the state's role (its event is on its way): a later patch is made on top.
+    applied: Vec<(RoleId, PermKey, bool)>,
+    /// A move is on its way: another press waits for it.
+    moving: bool,
     /// A New role is on its way: another click is ignored until it answers, so one click makes one role (review I-E1).
     creating: bool,
     focus: Vec<FocusHandle>,
-    /// Which accordions are open, for the settings host it was set in (its guard's address): kept while the settings
-    /// stay open, the default again when they open anew. Never persisted.
-    open: Option<(Option<usize>, BTreeSet<&'static str>)>,
+    /// Which accordions are open: kept while the settings stay open, the default again when they open anew
+    /// ([`reset_open`]). Never persisted.
+    open: Option<BTreeSet<&'static str>>,
     /// The name draft's link to the settings guard: Save and Reset ask here, the next draw does it.
     name_asks: Rc<RefCell<NameAsks>>,
     /// A role chosen while the name had a draft: opened once the draft is discarded.
     pending_role: Option<RoleId>,
     #[cfg(feature = "test-hooks")]
     calls: Option<Rc<RefCell<Vec<String>>>>,
+    /// Tests: the role saves sent and waiting for the test's answer.
+    #[cfg(feature = "test-hooks")]
+    saves: Option<VecDeque<SaveAnswer>>,
 }
+
+/// What finishes a save once its answer is in.
+#[cfg(feature = "test-hooks")]
+type SaveAnswer = Box<dyn FnOnce(Result<(), ApiError>, &mut App)>;
 
 /// What the settings guard asked of the role name's draft.
 #[derive(Default)]
@@ -451,10 +471,48 @@ impl crate::edit_state::Section for NameDraft {
     }
 }
 
-/// Tests (feature `test-hooks`): window `w`'s role moves and deletes are written to `calls` ("up <hex>", "down <hex>").
+/// Tests (feature `test-hooks`): window `w`'s role moves are written to `calls` ("up <hex>", "down <hex>"), and its role
+/// saves too ("save <hex> allow=<n>", "save <hex> patch"), each waiting for [`answer_save_for_tests`].
 #[cfg(feature = "test-hooks")]
 pub fn record_calls_for_tests(w: WindowId, calls: Rc<RefCell<Vec<String>>>, cx: &mut App) {
-    roles_ui(w, cx).calls = Some(calls);
+    let r = roles_ui(w, cx);
+    r.calls = Some(calls);
+    r.saves = Some(VecDeque::new());
+}
+
+/// Tests (feature `test-hooks`): answers the oldest role save of window `w` sent while recording (`Err` with `code`).
+/// Returns whether one was waiting.
+#[cfg(feature = "test-hooks")]
+pub fn answer_save_for_tests(w: WindowId, failed: Option<&str>, cx: &mut App) -> bool {
+    let Some(finish) = roles_ui(w, cx).saves.as_mut().and_then(VecDeque::pop_front) else {
+        return false;
+    };
+    let answer = match failed {
+        None => Ok(()),
+        Some(code) => Err(ApiError {
+            status: 500,
+            code: code.to_owned(),
+            detail: String::new(),
+            retry_after_ms: None,
+            extra: Vec::new(),
+        }),
+    };
+    finish(answer, cx);
+    true
+}
+
+/// Tests (feature `test-hooks`): the moves of window `w` answer at once, `failed` with that code.
+#[cfg(feature = "test-hooks")]
+pub fn finish_move_for_tests(w: WindowId, failed: Option<&str>, name: &str, cx: &mut App) {
+    match failed {
+        None => moved(w, cx),
+        Some(code) => move_failed(w, name, code, cx),
+    }
+}
+
+/// Settings opened anew in window `w`: the accordions are the default again.
+pub fn reset_open(w: WindowId, cx: &mut App) {
+    roles_ui(w, cx).open = None;
 }
 
 fn roles_ui(w: WindowId, cx: &mut App) -> &mut RolesUi {
@@ -493,29 +551,21 @@ pub fn open_for_anchor(w: WindowId, anchor: &str, cx: &mut App) {
         return;
     };
     let r = roles_ui(w, cx);
-    let (_, open) = r.open.get_or_insert_with(|| (None, default_open()));
-    open.insert(group);
+    r.open.get_or_insert_with(default_open).insert(group);
     cx.refresh_windows();
 }
 
-/// The open accordions of window `w` for the host whose guard is `host`: the default when the settings opened anew.
-fn open_groups(w: WindowId, host: Option<usize>, cx: &mut App) -> BTreeSet<&'static str> {
-    let r = roles_ui(w, cx);
-    match &mut r.open {
-        Some((seen, open)) if seen.is_none() || *seen == host => {
-            *seen = host;
-            open.clone()
-        }
-        slot => {
-            *slot = Some((host, default_open()));
-            default_open()
-        }
-    }
+/// The open accordions of window `w`: the default since the settings opened.
+fn open_groups(w: WindowId, cx: &mut App) -> BTreeSet<&'static str> {
+    roles_ui(w, cx)
+        .open
+        .get_or_insert_with(default_open)
+        .clone()
 }
 
 fn set_open(w: WindowId, groups: &[&'static str], open: bool, cx: &mut App) {
     let r = roles_ui(w, cx);
-    let (_, set) = r.open.get_or_insert_with(|| (None, default_open()));
+    let set = r.open.get_or_insert_with(default_open);
     for g in groups {
         if open {
             set.insert(g);
@@ -564,8 +614,7 @@ fn save(w: WindowId, community: CommunityId, role: RoleId, patch: RolePatch, cx:
         Save {
             community,
             role,
-            patch,
-            row: None,
+            what: Change::Patch(patch),
         },
         cx,
     );
@@ -576,9 +625,46 @@ fn enqueue(w: WindowId, change: Save, cx: &mut App) {
     pump(w, cx);
 }
 
+/// The allow of `role` a permission save starts from: the state's, with the bits saved since that the state does not
+/// show yet (those it shows are forgotten).
+fn allow_now(
+    w: WindowId,
+    state: &AppState,
+    community: CommunityId,
+    role: RoleId,
+    cx: &mut App,
+) -> Option<u32> {
+    let mut allow = state
+        .roles
+        .roles_of(community)
+        .iter()
+        .find(|r| r.id == role)?
+        .allow;
+    let base = allow;
+    let r = roles_ui(w, cx);
+    r.applied
+        .retain(|(id, k, on)| *id != role || (base & k.bit() != 0) != *on);
+    for (id, k, on) in &r.applied {
+        if *id == role {
+            allow = if *on {
+                allow | k.bit()
+            } else {
+                allow & !k.bit()
+            };
+        }
+    }
+    Some(allow)
+}
+
 /// Sends the next queued change once the one before it has answered.
 fn pump(w: WindowId, cx: &mut App) {
-    let Some((client, _)) = client_of(w, cx) else {
+    #[cfg(feature = "test-hooks")]
+    let testing = roles_ui(w, cx).saves.is_some();
+    #[cfg(not(feature = "test-hooks"))]
+    let testing = false;
+    let ctx = ui(w, cx).ctx.clone();
+    let client = ctx.as_ref().and_then(|c| c.client.clone());
+    let Some(state) = ctx.map(|c| c.state).filter(|_| client.is_some() || testing) else {
         let r = roles_ui(w, cx);
         r.queue.clear();
         r.status = None;
@@ -591,48 +677,105 @@ fn pump(w: WindowId, cx: &mut App) {
     let Some(next) = r.queue.pop_front() else {
         return;
     };
-    r.saving = true;
-    let again = next.clone();
-    let Save {
-        community,
-        role,
-        patch,
-        row,
-        ..
-    } = next;
+    let (community, role) = (next.community, next.role);
+    let patch = match &next.what {
+        Change::Patch(p) => p.clone(),
+        Change::Perm { key, on } => {
+            let Some(allow) = allow_now(w, &state, community, role, cx) else {
+                return pump(w, cx);
+            };
+            let to = if *on {
+                allow | key.bit()
+            } else {
+                allow & !key.bit()
+            };
+            RolePatch {
+                allow: Some(to),
+                ..RolePatch::default()
+            }
+        }
+    };
+    roles_ui(w, cx).saving = true;
+    let finish = move |answer: Result<(), ApiError>, cx: &mut App| finish_save(w, next, answer, cx);
+    #[cfg(feature = "test-hooks")]
+    if testing {
+        let what = patch
+            .allow
+            .map_or_else(|| "patch".to_owned(), |a| format!("allow={a}"));
+        let r = roles_ui(w, cx);
+        if let Some(calls) = &r.calls {
+            calls
+                .borrow_mut()
+                .push(format!("save {} {what}", hex(&role)));
+        }
+        if let Some(saves) = r.saves.as_mut() {
+            saves.push_back(Box::new(finish));
+        }
+        return;
+    }
+    let Some(client) = client else { return };
     let job = client
         .roles()
         .run(move |h| async move { h.update_role(community, role, patch).await });
     cx.spawn(async move |cx| {
         let answer = job.await;
-        cx.update(|cx| {
-            let r = roles_ui(w, cx);
-            r.saving = false;
-            match (answer, row) {
-                // Each change says Saved in its own row (the permission's), or nowhere for the others.
-                (Ok(()), Some((key, _))) => settings_status::mark_saved(w, row_key(key), cx),
-                (Ok(()), None) => r.status = None,
-                (Err(_), Some((key, was))) => {
-                    r.over = None;
-                    let previous = t(if was {
-                        "settingsRedesign.row.on"
-                    } else {
-                        "settingsRedesign.row.off"
-                    });
-                    let retry: settings_status::Retry =
-                        Rc::new(move |_w, cx| enqueue(w, again.clone(), cx));
-                    settings_status::mark_failed(w, row_key(key), previous.into(), retry, cx);
-                }
-                (Err(e), None) => {
-                    r.over = None;
-                    say(w, refusal(&e), true, cx);
-                }
-            }
-            cx.refresh_windows();
-            pump(w, cx);
-        });
+        cx.update(|cx| finish(answer, cx));
     })
     .detach();
+}
+
+/// A queued change answered: its row (a permission's) or the status line says so, and the next one goes.
+fn finish_save(w: WindowId, done: Save, answer: Result<(), ApiError>, cx: &mut App) {
+    let r = roles_ui(w, cx);
+    r.saving = false;
+    let more = !r.queue.is_empty();
+    match (answer, &done.what) {
+        (Ok(()), Change::Perm { key, on }) => {
+            r.applied.push((done.role, *key, *on));
+            settings_status::mark_saved(w, row_key(&done.role, *key), cx);
+        }
+        (Ok(()), Change::Patch(_)) => r.status = None,
+        (Err(_), Change::Perm { key, on }) => {
+            // Only this bit goes back: the shown role keeps the changes queued after it (no flicker while they go).
+            if let Some(o) = r.over.as_mut().filter(|o| o.base.id == done.role) {
+                let was = o.base.allow & key.bit() != 0;
+                o.allow = if was {
+                    o.allow | key.bit()
+                } else {
+                    o.allow & !key.bit()
+                };
+            } else if !more {
+                r.over = None;
+            }
+            let previous = t(if *on {
+                "settingsRedesign.row.off"
+            } else {
+                "settingsRedesign.row.on"
+            });
+            let again = done.clone();
+            let (role, key, on) = (done.role, *key, *on);
+            let retry: settings_status::Retry = Rc::new(move |_w, cx| {
+                // Tried again: shown as asked, and sent after what is queued.
+                if let Some(o) = roles_ui(w, cx).over.as_mut().filter(|o| o.base.id == role) {
+                    o.allow = if on {
+                        o.allow | key.bit()
+                    } else {
+                        o.allow & !key.bit()
+                    };
+                }
+                enqueue(w, again.clone(), cx);
+            });
+            settings_status::mark_failed(w, row_key(&done.role, key), previous.into(), retry, cx);
+        }
+        (Err(e), Change::Patch(_)) => {
+            if !more {
+                r.over = None;
+            }
+            say(w, refusal(&e), true, cx);
+        }
+    }
+    cx.refresh_windows();
+    pump(w, cx);
 }
 
 /// Saves the typed name of the open role (on Enter and when the field loses focus).
@@ -717,7 +860,8 @@ fn new_role(w: WindowId, community: CommunityId, cx: &mut App) {
     .detach();
 }
 
-/// Moves `role` one step (the role's context menu).
+/// Moves `role` one step (the editor header's Move up and Move down): one at a time; a success clears a failed move's
+/// line.
 fn move_role(
     w: WindowId,
     community: CommunityId,
@@ -725,6 +869,9 @@ fn move_role(
     direction: Direction,
     cx: &mut App,
 ) {
+    if roles_ui(w, cx).moving {
+        return;
+    }
     #[cfg(feature = "test-hooks")]
     if let Some(calls) = roles_ui(w, cx).calls.clone() {
         let way = if matches!(direction, Direction::Up) {
@@ -733,30 +880,45 @@ fn move_role(
             "down"
         };
         calls.borrow_mut().push(format!("{way} {}", hex(&role.id)));
+        roles_ui(w, cx).moving = true;
+        return;
     }
     let Some((client, _)) = client_of(w, cx) else {
         return;
     };
+    roles_ui(w, cx).moving = true;
     let id = role.id;
     let job = client
         .roles()
         .run(move |h| async move { h.move_role(community, id, direction).await });
     cx.spawn(async move |cx| {
-        if let Err(e) = job.await {
-            cx.update(|cx| {
-                say(
-                    w,
-                    tf(
-                        "roles.error.move",
-                        &[("name", &role.name), ("code", &e.code)],
-                    ),
-                    true,
-                    cx,
-                );
-            });
-        }
+        let answer = job.await;
+        cx.update(|cx| match answer {
+            Ok(()) => moved(w, cx),
+            Err(e) => move_failed(w, &role.name, &e.code, cx),
+        });
     })
     .detach();
+}
+
+/// A move answered: the next press may go, and a failed move's line is gone.
+fn moved(w: WindowId, cx: &mut App) {
+    let r = roles_ui(w, cx);
+    r.moving = false;
+    if r.status.as_ref().is_some_and(|(_, alert)| *alert) {
+        r.status = None;
+    }
+    cx.refresh_windows();
+}
+
+fn move_failed(w: WindowId, name: &str, code: &str, cx: &mut App) {
+    roles_ui(w, cx).moving = false;
+    say(
+        w,
+        tf("roles.error.move", &[("name", name), ("code", code)]),
+        true,
+        cx,
+    );
 }
 
 /// Sets display option `option` (`"hoist"` or `"mentionable"`) of role `id` to `on`: the one path the role's menu and
@@ -940,11 +1102,7 @@ pub fn section(
         .map(|(id, h)| crate::automation::focus_probe(super::probe_id(&id), h).into_any_element())
         .collect();
 
-    let host = ctx
-        .workspace
-        .as_ref()
-        .map(|ws| Rc::as_ptr(ws) as *const () as usize);
-    let open = open_groups(w, host, cx);
+    let open = open_groups(w, cx);
     let bot = crate::screens::bot_admin::community_bot_name(&state, community);
     let mut editor = div().flex().flex_col().min_w_0();
     editor = editor.child(editor_header(w, &view, &role, &shown, community));
@@ -1108,7 +1266,7 @@ pub fn section(
             .iter()
             .filter(|(k, _, _)| {
                 matches!(
-                    settings_status::status(w, row_key(*k), cx),
+                    settings_status::status(w, row_key(&role.id, *k), cx),
                     RowStatus::Failed { .. }
                 )
             })
@@ -1140,7 +1298,7 @@ pub fn section(
                 } else {
                     crate::screens::bot_admin::perm_hint(k.key(), &bot)
                 };
-                let status = settings_status::status(w, row_key(k), cx);
+                let status = settings_status::status(w, row_key(&role.id, k), cx);
                 let (view, base) = (perm_view.clone(), role.clone());
                 let anchor = perm_anchor(k);
                 let build = move |ring: bool| {
@@ -1179,8 +1337,7 @@ pub fn section(
                                     Save {
                                         community,
                                         role: base.id,
-                                        patch,
-                                        row: Some((k, on)),
+                                        what: Change::Perm { key: k, on: next },
                                     },
                                     cx,
                                 );
@@ -1346,12 +1503,14 @@ fn editor_header(
     }
     let (id, name) = (role.id, role.name.clone());
     header = header.child(
-        Button::new("role-delete", t("serverSettings.roles.menu.delete"))
-            .a11y_name(tf("settingsRedesign.roles.deleteNamed", &[("name", shown)]))
-            .size(ButtonSize::SettingsRow)
-            .variant(ButtonVariant::Danger)
-            .disabled(!has(RoleMenu::Delete))
-            .on_click(move |_, _w, cx| request_role_delete(w, community, id, name.clone(), cx)),
+        Button::new(
+            "role-delete",
+            tf("settingsRedesign.roles.deleteNamed", &[("name", shown)]),
+        )
+        .size(ButtonSize::SettingsRow)
+        .variant(ButtonVariant::Danger)
+        .disabled(!has(RoleMenu::Delete))
+        .on_click(move |_, _w, cx| request_role_delete(w, community, id, name.clone(), cx)),
     );
     header.into_any_element()
 }
@@ -1400,6 +1559,12 @@ fn take_name_asks(w: WindowId, cx: &mut App) {
     };
     if save_asked {
         commit_name(w, cx);
+        // Saved from the prompt: the role chosen meanwhile opens (a name refused keeps the draft and its role).
+        if roles_ui(w, cx).name_error.is_none()
+            && let Some(id) = roles_ui(w, cx).pending_role.take()
+        {
+            select_role(w, id, cx);
+        }
     }
     if reset_asked {
         let r = roles_ui(w, cx);

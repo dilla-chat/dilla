@@ -373,6 +373,19 @@ fn a_search_that_matches_nothing_says_so(cx: &mut TestAppContext) {
     assert!(!tree.has("Button", t("settingsRedesign.bans.unban")));
 }
 
+/// No bans and no query: the empty card, never the no-match one.
+#[gpui::test]
+fn no_bans_without_a_query_is_not_a_no_match(cx: &mut TestAppContext) {
+    let mut state = midgard();
+    state.people.bans.insert(COMMUNITY, Vec::new());
+    let vcx = open(cx, ServerSection::Bans, state);
+    let tree = tree_now(vcx);
+    let no_match = tf("settingsRedesign.bans.noMatch", &[("query", "")]);
+    let opening = no_match.split('“').next().expect("the copy");
+    assert!(!opening.is_empty());
+    assert!(!says(&tree, opening), "no no-match card");
+}
+
 /// The person menu opened from the keyboard on `⋯`: Profile opens the card, and Escape gives the focus back to `⋯`.
 #[gpui::test]
 fn the_profile_card_returns_the_focus_to_the_actions_button(cx: &mut TestAppContext) {
