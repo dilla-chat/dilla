@@ -183,6 +183,37 @@ fn the_switch_is_on_by_default_and_reads_saved(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// S7: a saved value that cannot be right reads as on, with the default hint: one that is not a date ("soon", 42) and
+/// one more than 400 days ahead (a stale audition or a clock change).
+#[gpui::test]
+fn a_garbled_or_far_saved_value_reads_on(cx: &mut TestAppContext) {
+    let dir = root("garbled");
+    let (_host, cx) = open(cx, &dir, Some((date(2027, 12, 24), false)));
+    let seeds: [serde_json::Value; 3] = [
+        serde_json::json!("soon"),
+        serde_json::json!(42),
+        serde_json::json!("2029-01-28"),
+    ];
+    for seed in seeds {
+        cx.update(|window, cx| {
+            let device = dilla_desktop::screens::voice::keys::device(cx).expect("the device prefs");
+            device.set(SeasonalPrefs::OFF_THROUGH, &seed).unwrap();
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert!(switch_on(cx, LABEL), "{seed} reads on");
+        assert!(
+            hint_says(
+                cx,
+                "Holiday versions of the call sounds on a few days a year."
+            ),
+            "{seed}: the default hint, not {}",
+            hint(cx)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Off on Christmas Eve lasts through Boxing Day: "Saved", and the hint says when it is on again. On 27 Dec it is on.
 #[gpui::test]
 fn the_switch_comes_back_on_by_itself(cx: &mut TestAppContext) {

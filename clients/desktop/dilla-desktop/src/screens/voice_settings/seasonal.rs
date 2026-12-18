@@ -26,8 +26,8 @@ pub(crate) struct Local {
 
 impl Global for Local {}
 
-/// Tests (feature `test-hooks`): every seasonal write is refused, as a device file that cannot be written is. Set with
-/// the Voice section's `refuse_writes` (one seam).
+/// Tests (feature `test-hooks`): every seasonal switch write here is refused, as a device file that cannot be written
+/// is. Apart from the Voice section's own `refuse_writes`, which refuses the row's change before it gets here.
 #[cfg(feature = "test-hooks")]
 pub struct RefuseWrites(pub bool);
 

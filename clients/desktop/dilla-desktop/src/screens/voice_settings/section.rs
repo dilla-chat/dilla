@@ -261,10 +261,13 @@ impl VoiceSection {
     }
 
     /// The seasonal sounds switch (the device's, [`super::seasonal`]): false when the write was refused, the switch left
-    /// as it was.
+    /// as it was. The row's refusal seam is the section's `refuse_writes`; the switch's own writes read
+    /// `seasonal::RefuseWrites`, so the two stay apart.
     fn set_seasonal(&mut self, on: bool, cx: &mut Context<Self>) -> bool {
         #[cfg(feature = "test-hooks")]
-        cx.set_global(super::seasonal::RefuseWrites(self.refuse_writes));
+        if self.refuse_writes {
+            return false;
+        }
         let ok = if on {
             super::seasonal::turn_on(cx).is_ok()
         } else {
