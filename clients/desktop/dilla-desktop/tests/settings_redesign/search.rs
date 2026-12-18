@@ -127,7 +127,25 @@ fn typing_replaces_the_list_with_results_and_count(cx: &mut TestAppContext) {
     );
     // The nav lists the results instead of the sections, under the count.
     assert_eq!(nav_links(vcx), labels);
-    assert!(vcx.debug_bounds("nav-results-heading").is_some());
+    // The heading as drawn (the frame's text, read back from the painted lines inside it): the count, in capitals.
+    dilla_desktop_ui::text::set_hooks(dilla_desktop_ui::text::Hooks {
+        report: Some(dilla_desktop::automation::text_probe),
+        ..Default::default()
+    });
+    redraw(vcx);
+    let heading = bounds(vcx, "nav-results-heading");
+    let drawn: Vec<String> = dilla_desktop::automation::text_lines(window_id(vcx))
+        .into_iter()
+        .filter(|l| heading.contains(&l.bounds.center()))
+        .map(|l| l.text)
+        .filter(|t| !t.trim().is_empty())
+        .collect();
+    assert_eq!(
+        drawn.join(" "),
+        settings_host::count_heading(results.len()).to_uppercase(),
+        "the drawn heading"
+    );
+    assert_eq!(drawn.join(" "), "3 RESULTS");
     assert_eq!(settings_host::count_heading(results.len()), "3 results");
     assert_eq!(settings_host::count_heading(1), "1 result");
     for f in &results {
@@ -438,10 +456,13 @@ fn a_deep_link_scrolls_to_its_group(cx: &mut TestAppContext) {
     .path();
     let base = base.rsplit_once('/').map(|(b, _)| b.to_owned()).unwrap();
     let wid = window_id(vcx);
-    for (old, section, anchor) in [
-        ("gifs", ServerSection::Emoji, "gifs"),
-        ("welcome", ServerSection::NewMembers, "welcome"),
+    for (old, section, anchor, motion) in [
+        ("gifs", ServerSection::Emoji, "gifs", false),
+        ("welcome", ServerSection::NewMembers, "welcome", false),
+        // With motion on, so a group's own ring is drawn (and goes after 1.2 s).
+        ("joinRoles", ServerSection::NewMembers, "join-role", true),
     ] {
+        vcx.update(|_, cx| cx.set_reduce_motion(!motion));
         let (route, at) = Route::parse_with_anchor(&format!("{base}/{old}"));
         assert_eq!(at, Some(anchor));
         app.update_in(vcx, |a, window, cx| a.open_route_at(&route, at, window, cx));
@@ -459,7 +480,63 @@ fn a_deep_link_scrolls_to_its_group(cx: &mut TestAppContext) {
             Box::leak(format!("settings-anchor-{anchor}").into_boxed_str());
         let group = bounds(vcx, selector);
         assert!(in_window(vcx, group), "{anchor}: in view: {group:?}");
+        // The focus is on the group's first control, or on the group itself when it has none enabled (Welcome and Join
+        // role without a bot); never on a control outside it.
+        let focus_at = tree_now(vcx).focused().and_then(|n| n.bounds);
+        assert!(
+            focus_at.is_none_or(|b| inside(b, group)),
+            "{anchor}: the focus is in the group: {:?}",
+            focused(vcx)
+        );
+        if anchor == "gifs" {
+            assert!(focus_at.is_some(), "{anchor}: a control has the focus");
+        }
+        let ring: &'static str =
+            Box::leak(format!("settings-anchor-{anchor}-ring").into_boxed_str());
+        assert_eq!(
+            vcx.debug_bounds(ring).is_some(),
+            motion,
+            "{anchor}: ringed only with motion"
+        );
+        if motion {
+            let ring_box = bounds(vcx, ring);
+            assert_eq!(ring_box, group, "the ring lies over the group's box");
+            vcx.executor().advance_clock(RING);
+            settle(vcx);
+            assert!(vcx.debug_bounds(ring).is_none(), "the ring goes at 1.2 s");
+        }
     }
+}
+
+/// Review of Task 6 (Important 2): the one in-app way to `/settings/sync`, the sync prompt's **Turn on sync**
+/// (`ShellView::open_sync`, which the prompt's button runs; `user_settings::sync`'s own test clicks it), opens Devices &
+/// sync at its Sync group, in view and focused, over the shell.
+#[gpui::test]
+fn turn_on_sync_opens_devices_at_the_sync_group(cx: &mut TestAppContext) {
+    let (app, vcx) = shell_app(cx);
+    vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(300.0)));
+    vcx.run_until_parked();
+    let shell = app
+        .read_with(vcx, |a, _| a.shell())
+        .expect("the shell shows");
+    shell.update(vcx, |s, cx| s.open_sync(cx));
+    vcx.run_until_parked();
+    settle(vcx);
+    assert_eq!(screen(&app, vcx), "settings");
+    assert_eq!(
+        user_host(&app, vcx).read_with(vcx, |h, _| h.section()),
+        UserSection::Devices
+    );
+    let group = bounds(vcx, "settings-anchor-sync");
+    assert!(
+        in_window(vcx, group),
+        "the Sync group is in view: {group:?}"
+    );
+    assert!(
+        inside(focused_bounds(vcx), group),
+        "the focus is in the Sync group: {:?}",
+        focused(vcx)
+    );
 }
 
 // ---- Escape and the empty state ----
@@ -492,6 +569,55 @@ fn escape_clears_then_second_escape_closes_through_the_guard(cx: &mut TestAppCon
     press(vcx, "escape");
     click_node(vcx, "Button", "Discard changes");
     assert_eq!(screen(&app, vcx), "shell");
+}
+
+/// Review of Task 6 (Important 1), README §0: Escape with the focus on a result (not in the field) clears the search and
+/// puts the focus back in the field; the settings stay open, and only the next Escape closes them. Both hosts.
+#[gpui::test]
+fn escape_on_a_result_clears_first(cx: &mut TestAppContext) {
+    let (app, vcx) = shell_app(cx);
+    for server in [false, true] {
+        let (query, first) = if server {
+            click_selector(vcx, "server-settings-open");
+            click_selector(vcx, "menu-item-settings");
+            ("channels", t("workspace.channels"))
+        } else {
+            ctrl_comma(vcx);
+            ("voi", t("settingsRedesign.nav.voiceAudio"))
+        };
+        search_for(vcx, query);
+        let mut tabs = 0;
+        while focused(vcx).map(|(_, name)| name).as_deref() != Some(first) {
+            assert!(tabs < 6, "Tab reaches the first result: {:?}", focused(vcx));
+            press(vcx, "tab");
+            tabs += 1;
+        }
+        assert_eq!(focused(vcx).map(|(role, _)| role).as_deref(), Some("Link"));
+        press(vcx, "escape");
+        let open = if server {
+            "server-settings"
+        } else {
+            "settings"
+        };
+        assert_eq!(screen(&app, vcx), open, "server={server}: still open");
+        let query_now = if server {
+            server_view(&app, vcx).read_with(vcx, |v, _| v.search_query().to_owned())
+        } else {
+            user_host(&app, vcx).read_with(vcx, |h, _| h.search_query().to_owned())
+        };
+        assert_eq!(query_now, "", "server={server}: cleared");
+        assert_eq!(
+            focused(vcx).map(|(_, name)| name).as_deref(),
+            Some(placeholder()),
+            "server={server}: the focus is back in the field"
+        );
+        press(vcx, "escape");
+        assert_eq!(
+            screen(&app, vcx),
+            "shell",
+            "server={server}: the next Escape closes"
+        );
+    }
 }
 
 /// README §8: nothing found says "No matching settings. Try a setting name, such as notifications or voice." in the
@@ -596,9 +722,18 @@ fn search_finds_no_values_or_secrets(cx: &mut TestAppContext) {
         // A safety number's first group.
         "38472",
     ];
-    if log::set_logger(&Capture).is_ok() {
-        log::set_max_level(log::LevelFilter::Trace);
-    }
+    // The log half is live only if this capture is the process's logger: a sentinel proves it is.
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Trace);
+    log::info!("settings-search-secrets-sentinel");
+    assert!(
+        LOGGED
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("settings-search-secrets-sentinel")),
+        "the capture is the logger, so no log line goes unread"
+    );
 
     for q in SECRETS {
         assert!(

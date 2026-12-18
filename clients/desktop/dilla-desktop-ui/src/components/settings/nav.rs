@@ -828,6 +828,27 @@ struct SearchMemory {
     _changes: Subscription,
 }
 
+/// Each window's settings search field, as last drawn: Escape on a result puts the focus back in it.
+#[derive(Default)]
+struct SearchFields(HashMap<WindowId, gpui::WeakFocusHandle>);
+
+impl Global for SearchFields {}
+
+/// Focuses the settings search field drawn in `window`; `false` when none is.
+pub fn focus_nav_search(window: &mut Window, cx: &mut App) -> bool {
+    let handle = cx
+        .try_global::<SearchFields>()
+        .and_then(|f| f.0.get(&window.window_handle().window_id()))
+        .and_then(gpui::WeakFocusHandle::upgrade);
+    match handle {
+        Some(h) => {
+            window.focus(&h, cx);
+            true
+        }
+        None => false,
+    }
+}
+
 /// The search field in the side column (METRICS.md "Search field"; README §8): "Search settings", between the audience
 /// switch and the list. The field keeps its editor; the host gives the value it holds (a change of it, such as clearing
 /// on Escape, is written into the field), hears each edit through [`NavSearch::on_input`] and each key through
@@ -908,6 +929,10 @@ impl RenderOnce for NavSearch {
             }
         }
         let focused = input.focus_handle(cx).contains_focused(window, cx);
+        let handle = input.focus_handle(cx);
+        let fields = &mut cx.default_global::<SearchFields>().0;
+        fields.retain(|_, h| h.upgrade().is_some());
+        fields.insert(window.window_handle().window_id(), handle.downgrade());
         let on_key = self.on_key.clone();
         div()
             .id(self.id.clone())

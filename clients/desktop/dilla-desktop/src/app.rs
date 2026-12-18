@@ -36,7 +36,7 @@ use crate::screens::onboarding::{
     DoneView, OpenDilla, SignedUp, SignupCodes, SignupView, WantsSignIn,
 };
 use crate::screens::settings_host::{self, Dest, SettingsEvent, UserSettingsHost};
-use crate::screens::shell::{Clock, OpenSettings, ShellView};
+use crate::screens::shell::{Clock, OpenSettings, OpenSettingsAt, ShellView};
 use crate::screens::sign_in::{CreateInstead, SignInView, SignedIn};
 use crate::slots::{SectionId, SlotCx};
 use crate::tracked;
@@ -220,6 +220,8 @@ pub struct AppView {
     shell: Option<Entity<ShellView>>,
     /// The shell's way to the user settings (`ShellView`'s `OpenSettings`): the host opens over it.
     shell_sub: Option<Subscription>,
+    /// The shell's way to the settings at an anchor (`OpenSettingsAt`, the sync prompt's Turn on sync).
+    shell_sub_at: Option<Subscription>,
     /// The window's root: it takes the focus when nothing else holds it, so every key reaches the root's handlers
     /// (push to talk, review I1).
     root_focus: gpui::FocusHandle,
@@ -273,6 +275,7 @@ impl AppView {
             factor_done: false,
             shell: None,
             shell_sub: None,
+            shell_sub_at: None,
             root_focus: cx.focus_handle(),
             activity: Default::default(),
             window_input: None,
@@ -1583,6 +1586,7 @@ impl AppView {
         self.signup_codes = None;
         self.shell = None;
         self.shell_sub = None;
+        self.shell_sub_at = None;
         self._subscriptions.clear();
         self.screen = Screen::Starting;
         // An instance window's registry holds the client too (Task 27): it lets go, so the store can close.
@@ -1799,6 +1803,13 @@ impl AppView {
             shell,
             window,
             |this, _, OpenSettings(route), window, cx| this.open_route(route, window, cx),
+        ));
+        self.shell_sub_at = Some(cx.subscribe_in(
+            shell,
+            window,
+            |this, _, OpenSettingsAt(route, anchor), window, cx| {
+                this.open_route_at(route, Some(*anchor), window, cx)
+            },
         ));
     }
 

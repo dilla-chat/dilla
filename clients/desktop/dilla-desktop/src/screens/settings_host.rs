@@ -587,6 +587,17 @@ pub fn search_field(
     .on_key(on_key)
 }
 
+/// Escape that reached the frame (README §0: a menu first, then the search, then the settings): while the search has
+/// text it is cleared and the focus goes back into its field (from a result, say); `false` otherwise, and the settings
+/// close.
+pub fn escape_search(search: &mut FrameSearch, window: &mut Window, cx: &mut App) -> bool {
+    if !search.clear() {
+        return false;
+    }
+    dilla_desktop_ui::components::settings::nav::focus_nav_search(window, cx);
+    true
+}
+
 /// The keys the field uses: Escape (clear, when there is text) and Enter (open the first result).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchKey {
@@ -960,6 +971,16 @@ impl Render for UserSettingsHost {
             .on_close({
                 let this = this.clone();
                 move |window, cx| this.update(cx, |h, cx| h.ask(Dest::Close, window, cx))
+            })
+            .on_escape({
+                let this = this.clone();
+                move |window, cx| {
+                    this.update(cx, |h, cx| {
+                        let used = escape_search(&mut h.search, window, cx);
+                        cx.notify();
+                        used
+                    })
+                }
             });
         if let Some(bar) = call_bar(&self.ctx.state, {
             let this = this.clone();

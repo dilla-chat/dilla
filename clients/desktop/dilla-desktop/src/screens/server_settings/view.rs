@@ -812,7 +812,8 @@ impl Render for ServerSettingsView {
         );
         let draft = self.draft_bar(cx);
         let view = cx.entity().downgrade();
-        let (close_view, switch_view, call_view) = (view.clone(), view.clone(), view);
+        let (close_view, switch_view, call_view, escape_view) =
+            (view.clone(), view.clone(), view.clone(), view);
         let server = host::server_name(&self.state, self.community);
         let mut frame = SettingsFrame::new("server-settings", t("settings.close"))
             .title(active.map_or_else(
@@ -838,6 +839,15 @@ impl Render for ServerSettingsView {
             .wide(active.is_some_and(model::wide))
             .on_close(move |window, app| {
                 let _ = close_view.update(app, |this, cx| this.ask(Dest::Close, window, cx));
+            })
+            .on_escape(move |window, app| {
+                escape_view
+                    .update(app, |this, cx| {
+                        let used = host::escape_search(&mut this.search, window, cx);
+                        cx.notify();
+                        used
+                    })
+                    .unwrap_or(false)
             });
         if let Some(bar) = host::call_bar(&self.state, move |window, app| {
             let _ = call_view.update(app, |this, cx| this.ask(Dest::Call, window, cx));

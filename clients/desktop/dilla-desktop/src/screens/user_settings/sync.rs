@@ -127,7 +127,13 @@ pub fn banner(ctx: &SlotCx, open: OpenSync) -> Option<AnyElement> {
 
 /// Where the prompt's Turn on sync takes the person: Settings -> Devices & sync (its Sync rows, the settings redesign).
 pub fn open_route() -> crate::router::Route {
-    crate::router::Route::Settings(Some(crate::router::UserSection::Devices))
+    open_target().0
+}
+
+/// [`open_route`] with the anchor of its Sync group (`/settings/sync`, ruling R6): the settings open there, scrolled to
+/// and focused (plan 2026-12-17 Task 6).
+pub fn open_target() -> (crate::router::Route, Option<&'static str>) {
+    crate::router::Route::parse_with_anchor("/settings/sync")
 }
 
 /// [`banner`] for this device's sync state and instance prefs (`None`: no client) and the composer to hand the focus to.
