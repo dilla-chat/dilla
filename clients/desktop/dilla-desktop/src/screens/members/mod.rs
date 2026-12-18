@@ -11,6 +11,7 @@
 
 pub mod keys;
 pub mod modlog;
+mod pages;
 pub mod roles;
 mod self_roles;
 
@@ -51,19 +52,18 @@ use dilla_desktop_ui::components::action_menu::{ActionMenu, MenuItem};
 use dilla_desktop_ui::components::avatar::{
     Avatar, AvatarPicture, AvatarSize, Presence, colour_of,
 };
-use dilla_desktop_ui::components::button::{Button, ButtonSize};
+use dilla_desktop_ui::components::button::Button;
 use dilla_desktop_ui::components::check_list::{CheckList, CheckListItem};
-use dilla_desktop_ui::components::confirm_dialog::ConfirmDialog;
+use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::dialog::{Dialog, DialogKind};
 use dilla_desktop_ui::components::members::{
     CardAction, GroupKind, ListGroup, ListMember, MemberList, ProfileCard, space,
 };
 use dilla_desktop_ui::components::select::Select;
-use dilla_desktop_ui::components::server_settings::layout as settings_layout;
 use dilla_desktop_ui::components::text_field::TextField;
 use dilla_desktop_ui::components::toast::{show_error_toast_in, show_toast_in};
-use dilla_desktop_ui::text::{flow_paragraph, line, line_height};
-use dilla_desktop_ui::tokens::{color, font, radius, text};
+use dilla_desktop_ui::text::{line, line_height};
+use dilla_desktop_ui::tokens::{color, font, text};
 
 use crate::router::{Route, ServerSection};
 use crate::screens::messages::actions::failure_text;
@@ -150,6 +150,9 @@ pub struct MembersUi {
     assign_problem: Option<String>,
     /// What each community's role-bearing slices looked like when its access was last read (see [`sync`]).
     access_seen: std::collections::HashMap<CommunityId, u64>,
+    /// Server settings -> Members' and Bans' search fields.
+    member_search: Option<Entity<InputState>>,
+    ban_search: Option<Entity<InputState>>,
 }
 
 /// The members area's state of window `w` (final review sweep: per window, so one window's card, menu, dialogs, slot
@@ -333,9 +336,13 @@ fn retry_bans(u: &mut MembersUi, community: CommunityId) {
     u.asked.remove(&("bans", community));
 }
 
-/// The Bans section's alert for a failed read (`admin.bans.error.load`).
-fn bans_error_text(code: &str) -> String {
-    tf("admin.bans.error.load", &[("code", code)])
+/// Tests (feature `test-hooks`): the ban-list read of `community` in window `w` failed with `code`.
+#[cfg(feature = "test-hooks")]
+pub fn fail_bans_for_tests(w: WindowId, community: CommunityId, code: &str, cx: &mut App) {
+    let u = ui(w, cx);
+    u.asked.insert(("bans", community));
+    read_failed(u, "bans", community, code.to_owned());
+    cx.refresh_windows();
 }
 
 /// The members of `community` who can see `channel`, by the resolver Server settings' access picker uses. `None` while
@@ -1203,13 +1210,15 @@ pub fn profile_card(
     Some(view)
 }
 
-fn menu_overlay(
-    w: WindowId,
+/// The person menu's items for `user` (MemberCardHost.tsx): Profile, Message, Mention (where a composer is open), Copy
+/// username, Edit roles, Block, then the moderation the viewer may use, after a rule. In Server settings -> Members
+/// (`settings`) the moderation items read Warn, Kick and Ban. `None` once the member has left.
+fn person_menu(
     ctx: &SlotCx,
     community: CommunityId,
-    cx: &mut App,
-) -> Option<AnyElement> {
-    let (user, at) = ui(w, cx).menu?;
+    user: UserId,
+    settings: bool,
+) -> Option<(Vec<MenuItem>, dilla_client::features::members::MemberCard)> {
     let state = &ctx.state;
     let member = state
         .members
@@ -1228,8 +1237,6 @@ fn menu_overlay(
         state.roles.roles_of(community),
         moderated,
     );
-    // MemberCardHost.tsx: Profile, Message, Mention (where a composer is open), Copy username, Edit roles, then the
-    // moderation the viewer may use, after a rule.
     let mut items = vec![MenuItem::new("profile", t("members.menu.profile")).icon(IconName::User)];
     if card.actions.contains(&MenuAction::Message) {
         items.push(
@@ -1255,7 +1262,13 @@ fn menu_overlay(
         .filter(|a| moderation_icon(**a).is_some())
         .enumerate()
     {
-        let mut item = MenuItem::new(action_id(*a), action_label(*a, &card.name))
+        let label = match (settings, a) {
+            (true, MenuAction::Warn) => t("settingsRedesign.members.menu.warn").to_owned(),
+            (true, MenuAction::Kick) => t("settingsRedesign.members.menu.kick").to_owned(),
+            (true, MenuAction::Ban) => t("settingsRedesign.members.menu.ban").to_owned(),
+            _ => action_label(*a, &card.name),
+        };
+        let mut item = MenuItem::new(action_id(*a), label)
             .icon(moderation_icon(*a).unwrap_or(IconName::Shield))
             .danger();
         if i == 0 {
@@ -1263,6 +1276,48 @@ fn menu_overlay(
         }
         items.push(item);
     }
+    Some((items, card))
+}
+
+/// A person menu item was chosen (the aside's menu and a Members row's alike): Profile opens the card at `at`, giving
+/// the focus back to `opener` when it closes; Copy username copies; the rest go to [`choose`].
+#[allow(clippy::too_many_arguments)]
+fn person_menu_select(
+    w: WindowId,
+    ctx: &SlotCx,
+    community: CommunityId,
+    user: UserId,
+    username: &str,
+    id: &str,
+    at: Point<Pixels>,
+    opener: Option<FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if id == "profile" {
+        ui(w, cx).menu = None;
+        open_card(w, ctx, community, user, at, opener, window, cx);
+    } else if id == "copy" {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("@{username}")));
+        ui(w, cx).menu = None;
+        show_toast_in(
+            Some(w),
+            tf("members.menu.copied", &[("name", username)]),
+            cx,
+        );
+    } else {
+        choose(w, community, user, id, window, cx);
+    }
+}
+
+fn menu_overlay(
+    w: WindowId,
+    ctx: &SlotCx,
+    community: CommunityId,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let (user, at) = ui(w, cx).menu?;
+    let (items, card) = person_menu(ctx, community, user, false)?;
     let username = card.username.clone();
     let opening = ctx.clone();
     let head = div()
@@ -1326,25 +1381,18 @@ fn menu_overlay(
             }
         })
         .on_select(move |id, window, cx| {
-            if id == "profile" {
-                // At the menu's own anchor (the pointer of the right-click, else the row the keyboard opened it under),
-                // and giving the focus back to what held it before the menu (final review R4b, R4c).
-                let u = ui(w, cx);
-                let at = u.menu.map_or_else(|| window.mouse_position(), |(_, at)| at);
-                let opener = u.menu_opener.take();
-                u.menu = None;
-                open_card(w, &opening, community, user, at, opener, window, cx);
-            } else if id == "copy" {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("@{username}")));
-                ui(w, cx).menu = None;
-                show_toast_in(
-                    Some(w),
-                    tf("members.menu.copied", &[("name", &username)]),
-                    cx,
-                );
+            // At the menu's own anchor (the pointer of the right-click, else the row the keyboard opened it under),
+            // and giving the focus back to what held it before the menu (final review R4b, R4c).
+            let u = ui(w, cx);
+            let at = u.menu.map_or_else(|| window.mouse_position(), |(_, at)| at);
+            let opener = if id == "profile" {
+                u.menu_opener.take()
             } else {
-                choose(w, community, user, id, window, cx);
-            }
+                None
+            };
+            person_menu_select(
+                w, &opening, community, user, &username, id, at, opener, window, cx,
+            );
         })
         .into_any_element(),
     )
@@ -1524,13 +1572,16 @@ fn dialog_overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<Any
                     .flex_col()
                     .gap(space::S12)
                     .child(
-                        TextField::new("mod-ban-reason", t("mod.ban.reason"), &reason)
-                            .hint(tf("mod.ban.reasonHint", &[("name", &d.name)]))
-                            .hint_width(
-                                DialogKind::Confirm
-                                    .body_width(f32::from(window.viewport_size().width)),
-                            )
-                            .disabled(is_busy),
+                        TextField::new(
+                            "mod-ban-reason",
+                            t("settingsRedesign.bans.reason"),
+                            &reason,
+                        )
+                        .hint(tf("mod.ban.reasonHint", &[("name", &d.name)]))
+                        .hint_width(
+                            DialogKind::Confirm.body_width(f32::from(window.viewport_size().width)),
+                        )
+                        .disabled(is_busy),
                     )
                     .child(
                         Select::new(
@@ -1558,17 +1609,19 @@ fn dialog_overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<Any
             let options: Vec<(&str, String)> = TimeoutLength::ALL
                 .iter()
                 .map(|l| {
-                    (
-                        l.key(),
-                        t(&format!("mod.timeout.duration.{}", l.key())).to_owned(),
-                    )
+                    let label = if *l == TimeoutLength::Clear {
+                        t("settingsRedesign.timeout.clear").to_owned()
+                    } else {
+                        t(&format!("mod.timeout.duration.{}", l.key())).to_owned()
+                    };
+                    (l.key(), label)
                 })
                 .collect();
             let pairs: Vec<(&str, &str)> = options.iter().map(|(k, l)| (*k, l.as_str())).collect();
             Some(
                 Select::new(
                     "mod-timeout-duration",
-                    t("mod.timeout.duration"),
+                    t("settingsRedesign.timeout.length"),
                     &pairs,
                     timeout.unwrap_or(TimeoutLength::TenMinutes).key(),
                 )
@@ -1591,6 +1644,12 @@ fn dialog_overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<Any
         t(busy),
         t("mod.cancel"),
     )
+    // Unban gives back: the accent confirm. Every other kind takes something away.
+    .tone(if d.kind == ModKind::Unban {
+        Tone::Accent
+    } else {
+        Tone::Danger
+    })
     .person(d.name.clone())
     .person_picture(crate::screens::avatars::user_picture(
         w,
@@ -1763,162 +1822,6 @@ fn ban_details_in(
     lines
 }
 
-fn bans_section(
-    ctx: &SlotCx,
-    community: CommunityId,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let w = window.window_handle().window_id();
-    ensure_loaded(w, "people", community, ctx.client.as_ref(), cx);
-    ensure_loaded(w, "bans", community, ctx.client.as_ref(), cx);
-    let state = ctx.state.clone();
-    let server = state
-        .communities
-        .iter()
-        .find(|c| c.id == community)
-        .map_or_else(String::new, |c| c.name.clone());
-    let members = state.members.get(&community).map(Vec::as_slice);
-    let clock = ctx.clock;
-    let now = clock.now();
-    let error = ui(w, cx).bans_error.get(&community).cloned();
-    let mut root = div()
-        .id("settings-bans")
-        .flex()
-        .flex_col()
-        .gap(space::S4)
-        .child(section_head(t("admin.bans.title"), None));
-    match (error, state.people.bans.get(&community)) {
-        // BansSection.tsx: a failed read says its code, with a retry that reads again.
-        (Some(code), _) => {
-            root = root.child(
-                div()
-                    .id("bans-error")
-                    .debug_selector(|| "bans-error".to_owned())
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(space::S6)
-                    .child(line(
-                        bans_error_text(&code),
-                        text::UI,
-                        dilla_desktop_ui::text::root_line_height(text::UI),
-                        color::DANGER,
-                    ))
-                    .child(div().debug_selector(|| "bans-retry".to_owned()).child(
-                        Button::new("bans-retry", t("admin.bans.retry")).on_click(
-                            move |_, _w, cx| {
-                                retry_bans(ui(w, cx), community);
-                                cx.refresh_windows();
-                            },
-                        ),
-                    )),
-            );
-        }
-        (None, None) => root = root.child(note(t("admin.bans.loading"))),
-        (None, Some(bans)) if bans.is_empty() => {
-            root = root.child(note(tf("admin.bans.empty", &[("server", &server)])));
-        }
-        (None, Some(bans)) => {
-            // ManageList.tsx: one card of one hairline edge, rows of at least 48px (8px 16px) with a hairline between,
-            // the title at `--text-ui` and each detail its own `d-manage-list__detail` line at `--text-xs` `--fg-2`.
-            // The web section is a 14px column under a margin-less h2 (`.dw-settings-section`), whose taller line box puts
-            // the list 6px lower than the head's own 16px margin and the 4px gap here leave (measured on the references).
-            let mut card = div()
-                .mt(space::S6)
-                .flex()
-                .flex_col()
-                .border_1()
-                .border_color(color::HAIRLINE)
-                .rounded(radius::XL)
-                .overflow_hidden();
-            for (i, b) in bans.iter().enumerate() {
-                let name = if b.name.is_empty() {
-                    t("admin.bans.unknownUser").to_owned()
-                } else {
-                    b.name.clone()
-                };
-                // `.d-manage-list__title` and `__detail` wrap anywhere (`overflow-wrap: anywhere`) inside the text
-                // column, which takes what the Unban button leaves: a long name or reason wraps, never runs under it.
-                let hex = b.user_id.hex();
-                let mut text_col = div()
-                    .debug_selector({
-                        let hex = hex.clone();
-                        move || format!("ban-text-{hex}")
-                    })
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(settings_layout::BAN_TEXT_GAP)
-                    .child(flow_paragraph(
-                        name.clone(),
-                        text::UI,
-                        line_height(text::UI, 1.4),
-                        color::FG,
-                    ));
-                for detail in ban_details_in(b, members, now, &|s| clock.offset(s)) {
-                    text_col = text_col.child(flow_paragraph(
-                        detail,
-                        text::XS,
-                        line_height(text::XS, 1.4),
-                        color::FG_2,
-                    ));
-                }
-                let (user, name2, server2) = (b.user_id, name.clone(), server.clone());
-                // BansSection.tsx offers Unban on every row: the section is only reachable with the ban right, and the
-                // instance decides the request again.
-                let unban = div()
-                    .debug_selector({
-                        let hex = hex.clone();
-                        move || format!("ban-unban-{hex}")
-                    })
-                    .flex_none()
-                    .child(
-                        Button::new(
-                            SharedString::from(format!("unban-{hex}")),
-                            t("admin.bans.unban"),
-                        )
-                        .size(ButtonSize::Row)
-                        .on_click(move |_, _w, cx| {
-                            let u = ui(w, cx);
-                            u.error = None;
-                            u.busy = false;
-                            u.reason = None;
-                            u.dialog = Some(ModDialog {
-                                kind: ModKind::Unban,
-                                community,
-                                target: user,
-                                name: name2.clone(),
-                                server: server2.clone(),
-                                request: request_id(),
-                            });
-                            cx.refresh_windows();
-                        }),
-                    );
-                let row = div()
-                    .id(SharedString::from(format!("ban-{hex}")))
-                    .min_h(settings_layout::LIST_ROW_H)
-                    .px(settings_layout::LIST_PAD_X)
-                    .py(settings_layout::ROW_GAP)
-                    .flex()
-                    .items_center()
-                    .gap(settings_layout::FIELD_GAP)
-                    .border_color(color::HAIRLINE)
-                    .when(i > 0, |r| r.border_t_1())
-                    .child(text_col)
-                    .child(unban);
-                card = card.child(row);
-            }
-            root = root.child(card);
-        }
-    }
-    if let Some(d) = dialog_overlay(ctx, window, cx) {
-        root = root.child(d);
-    }
-    root.into_any_element()
-}
-
 /// Reads one page of the log (ModerationLog.tsx `load`): a sealed Bot read through Task 21's
 /// `BotAdmin::moderation_page`, on the client of the section that asked (`ctx`, its own window's: final review I4); its
 /// answer lands in that window's [`modlog::Log`] unless a later load or another community came first.
@@ -1929,6 +1832,19 @@ fn load_log(
     after: Option<String>,
     cx: &mut App,
 ) {
+    #[cfg(feature = "test-hooks")]
+    if let (Some(pages), Some(community)) = (modlog::test_pages(window, cx), ctx.community) {
+        let Some((generation, after)) = modlog::with_log(window, cx, |log| {
+            log.show(community);
+            log.begin(source, after)
+        }) else {
+            return;
+        };
+        let answer = pages(source, after);
+        modlog::with_log(window, cx, |log| log.land(generation, answer));
+        cx.refresh_windows();
+        return;
+    }
     let (Some(client), Some(community)) = (ctx.client.clone(), ctx.community) else {
         return;
     };
@@ -2115,26 +2031,16 @@ pub fn settings_section(
     };
     ui(w, cx).ctx = Some(ctx.clone());
     match section {
-        SectionId::Server(ServerSection::Members) => div()
-            .id("settings-members")
-            .flex()
-            .flex_col()
-            // MembersSection.tsx: the section's h2 (20px at 1.5) with the 22px the frame keeps under it.
-            .child(
-                dilla_desktop_ui::components::settings::frame::section_header(
-                    t("members.toggle"),
-                    None,
-                ),
-            )
-            .child(list_with_overlays(ctx, community, None, false, window, cx))
-            .into_any_element(),
+        SectionId::Server(ServerSection::Members) => {
+            pages::members_page(ctx, community, window, cx)
+        }
         SectionId::Server(ServerSection::Roles) => roles::section(w, ctx, community, window, cx),
         SectionId::Server(ServerSection::SelfRoles) => {
             self_roles::section(w, ctx, community, window, cx)
         }
-        SectionId::Server(ServerSection::Bans) => bans_section(ctx, community, window, cx),
+        SectionId::Server(ServerSection::Bans) => pages::bans_page(ctx, community, window, cx),
         SectionId::Server(ServerSection::ModerationLog) => {
-            moderation_log_section(ctx, community, false, window, cx)
+            pages::moderation_log_page(ctx, community, window, cx)
         }
         _ => div().into_any_element(),
     }
@@ -2521,6 +2427,36 @@ fn assign_dialog(w: WindowId, ctx: &SlotCx, cx: &mut App) -> Option<AnyElement> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dilla_desktop_ui::components::server_settings::layout as settings_layout;
+
+    /// The centre of the button named `name` (the accessibility tree's bounds, in the window's points).
+    fn button_at(
+        vcx: &mut gpui::VisualTestContext,
+        name: &str,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        vcx.update(|window, _| {
+            let scale = f64::from(window.scale_factor());
+            window
+                .a11y_tree_update()
+                .expect("accessibility is on")
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == gpui::accesskit::Role::Button && n.label() == Some(name))
+                .and_then(|(_, n)| n.bounds())
+                .map(|r| {
+                    gpui::Bounds::from_corners(
+                        gpui::point(
+                            gpui::px((r.x0 / scale) as f32),
+                            gpui::px((r.y0 / scale) as f32),
+                        ),
+                        gpui::point(
+                            gpui::px((r.x1 / scale) as f32),
+                            gpui::px((r.y1 / scale) as f32),
+                        ),
+                    )
+                })
+        })
+    }
     use crate::format::{day, day_time};
 
     const T: u64 = 1_794_481_738;
@@ -2754,10 +2690,6 @@ mod tests {
         assert_eq!(u.bans_error.len(), 1, "only the ban read records a failure");
         retry_bans(&mut u, c);
         assert!(u.bans_error.is_empty() && !u.asked.contains(&("bans", c)));
-        assert_eq!(
-            bans_error_text("E_FORBIDDEN"),
-            tf("admin.bans.error.load", &[("code", "E_FORBIDDEN")])
-        );
     }
 
     /// The Bans section drawn in a window: `community`'s state, in a column `width` wide.
@@ -2772,7 +2704,7 @@ mod tests {
             window: &mut Window,
             cx: &mut gpui::Context<Self>,
         ) -> impl IntoElement {
-            div().w(settings_layout::BAN_TEST_W).child(bans_section(
+            div().w(settings_layout::BAN_TEST_W).child(pages::bans_page(
                 &self.ctx,
                 self.community,
                 window,
@@ -2807,21 +2739,29 @@ mod tests {
         long.reason = "x".repeat(400);
         let hex = long.user_id.hex();
         state.people.bans.insert(c, vec![long]);
+        // The component library's theme only (`crate::install` would pin the locale for the whole test binary).
+        cx.update(|cx| {
+            dilla_desktop_ui::theme::install(cx);
+            gpui_component::init(cx);
+        });
         let (_view, vcx) = cx.add_window_view(move |_, _| host(state, c));
         vcx.run_until_parked();
         let text = vcx
-            .debug_bounds(Box::leak(format!("ban-text-{hex}").into_boxed_str()))
+            .debug_bounds(Box::leak(
+                format!("settings-row-ban-{hex}-text").into_boxed_str(),
+            ))
             .expect("the row's text is drawn");
-        let unban = vcx
-            .debug_bounds(Box::leak(format!("ban-unban-{hex}").into_boxed_str()))
+        let unban = button_at(vcx, t("settingsRedesign.bans.unban"))
             .expect("Unban is offered on every row");
         assert!(text.right() <= unban.left(), "the text ends left of Unban");
-        // The title and two short details take one line each; the reason takes several.
-        let one_line = |size| gpui::px(line_height(size, 1.4));
-        let unwrapped =
-            one_line(text::UI) + one_line(text::XS) * 3.0 + settings_layout::BAN_TEXT_GAP * 3.0;
+        // The hint (who, then the reason) takes several lines.
+        let hint = vcx
+            .debug_bounds(Box::leak(
+                format!("settings-row-ban-{hex}-hint").into_boxed_str(),
+            ))
+            .expect("the hint is drawn");
         assert!(
-            text.size.height > unwrapped + one_line(text::XS),
+            hint.size.height > gpui::px(line_height(text::BTN, 1.4) * 2.0),
             "the reason wraps"
         );
     }
@@ -2833,6 +2773,11 @@ mod tests {
         let c = CommunityId([7; 16]);
         let mut state = AppState::default();
         state.people.bans.insert(c, vec![ban(None)]);
+        // The component library's theme only (`crate::install` would pin the locale for the whole test binary).
+        cx.update(|cx| {
+            dilla_desktop_ui::theme::install(cx);
+            gpui_component::init(cx);
+        });
         let (_view, vcx) = cx.add_window_view(move |_, _| host(state, c));
         let w = vcx.update(|window, _| window.window_handle().window_id());
         vcx.update(|_, cx| {
@@ -2842,15 +2787,21 @@ mod tests {
         });
         vcx.update(|window, _| window.refresh());
         vcx.run_until_parked();
-        assert!(vcx.debug_bounds("bans-error").is_some(), "the alert shows");
-        let hex = UserId([2; 16]).hex();
         assert!(
-            vcx.debug_bounds(Box::leak(format!("ban-text-{hex}").into_boxed_str()))
-                .is_none(),
-            "the alert takes the list's place"
+            button_at(vcx, t("settingsRedesign.state.retry")).is_some(),
+            "Could not load shows with Try again"
         );
-        let retry = vcx.debug_bounds("bans-retry").expect("the retry shows");
-        vcx.simulate_click(retry.center(), gpui::Modifiers::none());
+        let hex = UserId([2; 16]).hex();
+        let row = |vcx: &mut gpui::VisualTestContext| {
+            vcx.debug_bounds(Box::leak(
+                format!("settings-row-ban-{hex}-text").into_boxed_str(),
+            ))
+        };
+        assert!(row(vcx).is_none(), "the alert takes the list's place");
+        let retry = button_at(vcx, t("settingsRedesign.state.retry"))
+            .expect("the retry shows")
+            .center();
+        vcx.simulate_click(retry, gpui::Modifiers::none());
         vcx.run_until_parked();
         vcx.update(|_, cx| {
             let u = ui(w, cx);
@@ -2859,11 +2810,7 @@ mod tests {
         });
         vcx.update(|window, _| window.refresh());
         vcx.run_until_parked();
-        assert!(vcx.debug_bounds("bans-error").is_none());
-        assert!(
-            vcx.debug_bounds(Box::leak(format!("ban-text-{hex}").into_boxed_str()))
-                .is_some(),
-            "the list is back"
-        );
+        assert!(button_at(vcx, t("settingsRedesign.state.retry")).is_none());
+        assert!(row(vcx).is_some(), "the list is back");
     }
 }

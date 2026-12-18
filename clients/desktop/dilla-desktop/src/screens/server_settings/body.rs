@@ -1557,11 +1557,10 @@ impl Body {
         let said = tf("chperm.saved", &[("name", &c.name)]);
         // The fields first, then the history depth (its own request), so a refused rename sends nothing else. Then
         // Advanced permissions, entry by entry, and only then the access picker (`save_access`, which reads the rows
-        // again and changes VIEW_CHANNEL alone): the grid's other bits stay, and on a VIEW clash the picker, which owns
-        // the would-hide guard, wins. Ruling (Task 15 review round 2): the picker owns VIEW_CHANNEL. While an access draft
-        // exists, `save_plan` sets VIEW on every entry to match the chips, so a View channel edit made in the grid is
-        // dropped. The Bot channel mark last. Each landed step leaves the draft, so a Save after a
-        // refusal sends only what is left. An access refusal is worded as the permissions' own.
+        // again and changes VIEW_CHANNEL alone): the grid's bits stay. The picker owns VIEW_CHANNEL, which it guards
+        // against hiding the channel: the grid never offers VIEW (`channel_grid_bits`). The Bot channel mark last.
+        // Each landed step leaves the draft, so a Save after a refusal sends only what is left. An access refusal is
+        // worded as the permissions' own.
         cx.spawn_in(window, async move |this, cx| {
             let mut result = Ok(());
             if let Some(update) = update {

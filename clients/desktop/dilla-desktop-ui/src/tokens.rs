@@ -449,6 +449,8 @@ pub mod settings {
     pub const SELECT_W: Pixels = px(160.0);
     /// The 170 wide select of METRICS.md's widths (a channel or a role: Welcome channel, Join role).
     pub const SELECT_W_CHANNEL: Pixels = px(170.0);
+    /// A section's own search field (Members, Bans): 260 wide, its count 12 to the right.
+    pub const SEARCH_W: Pixels = px(260.0);
     /// `--settings-select-chevron`: 12px
     pub const SELECT_CHEVRON: Pixels = px(12.0);
     /// `--settings-select-pad-left`: 10px
