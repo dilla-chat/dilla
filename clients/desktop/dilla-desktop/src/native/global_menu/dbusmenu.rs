@@ -19,11 +19,16 @@ pub struct Snapshot {
     pub root: Node,
 }
 
-/// A row the user clicked: which window's path it came in on, and the node id.
+/// A row the user clicked: which window's path it came in on, the node id, and the layout revision the id was
+/// checked against.
+///
+/// Obligation on the consumer (the pump on the UI thread): drop an activation whose `revision` is not the current
+/// one, even though ids are stable across rebuilds, because the row may have changed meaning or gone since.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Activation {
     pub slot: u32,
     pub id: i32,
+    pub revision: u32,
 }
 
 /// One interface instance, served at one window's path.
@@ -43,7 +48,10 @@ pub struct LayoutItem {
 
 fn owned<'a>(value: impl Into<Value<'a>>) -> OwnedValue {
     // Only a file descriptor cannot be owned; none is ever passed here.
-    OwnedValue::try_from(value.into()).unwrap_or_else(|_| OwnedValue::from(false))
+    OwnedValue::try_from(value.into()).unwrap_or_else(|_| {
+        debug_assert!(false, "a plain value always becomes an owned value");
+        OwnedValue::from(false)
+    })
 }
 
 /// The node's properties, limited to `names` when that is not empty.
@@ -81,7 +89,10 @@ fn structure(item: LayoutItem) -> OwnedValue {
         .build();
     match built {
         Ok(s) => owned(Value::Structure(s)),
-        Err(_) => owned(false),
+        Err(_) => {
+            debug_assert!(false, "the layout structure is well formed");
+            owned(false)
+        }
     }
 }
 
@@ -109,17 +120,21 @@ impl DbusMenu {
 
     /// Sends the activation when `id` is an enabled row.
     fn click(&self, id: i32) -> bool {
-        let known = {
+        // The revision is read under the same lock as the id check, so the pair is one consistent view.
+        let revision = {
             let snapshot = self.snapshot();
-            find(&snapshot.root, id).is_some_and(|n| n.kind == Kind::Standard && n.enabled)
+            find(&snapshot.root, id)
+                .is_some_and(|n| n.kind == Kind::Standard && n.enabled)
+                .then_some(snapshot.revision)
         };
-        if known {
+        if let Some(revision) = revision {
             let _ = self.events.send(Activation {
                 slot: self.slot,
                 id,
+                revision,
             });
         }
-        known
+        revision.is_some()
     }
 }
 
@@ -236,11 +251,11 @@ fn collect(node: &Node, names: &[String], out: &mut Vec<(i32, HashMap<String, Ow
 mod tests {
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-    use super::super::layout::{build, tests::sample};
+    use super::super::layout::{Ids, build, tests::sample};
     use super::*;
 
     fn menu() -> (DbusMenu, UnboundedReceiver<Activation>) {
-        let (root, _) = build(sample());
+        let (root, _) = build(sample(), &mut Ids::default());
         let (events, rx) = unbounded_channel();
         let menu = DbusMenu {
             snapshot: Arc::new(Mutex::new(Snapshot { revision: 7, root })),
@@ -346,7 +361,14 @@ mod tests {
         let (menu, mut rx) = menu();
         let data = owned(0i32);
         menu.event(2, "clicked".into(), data.try_clone().unwrap(), 0);
-        assert_eq!(rx.try_recv().unwrap(), Activation { slot: 4, id: 2 });
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Activation {
+                slot: 4,
+                id: 2,
+                revision: 7
+            }
+        );
 
         menu.event(2, "hovered".into(), data.try_clone().unwrap(), 0);
         menu.event(3, "clicked".into(), data.try_clone().unwrap(), 0); // separator
@@ -360,9 +382,76 @@ mod tests {
             (99, "clicked".into(), data.try_clone().unwrap(), 0),
         ]);
         assert_eq!(unknown, [99]);
-        assert_eq!(rx.try_recv().unwrap(), Activation { slot: 4, id: 5 });
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Activation {
+                slot: 4,
+                id: 5,
+                revision: 7
+            }
+        );
         assert!(rx.try_recv().is_err());
         assert!(!menu.about_to_show(1));
+    }
+
+    #[test]
+    fn the_reply_survives_the_wire() {
+        use zbus::zvariant::{Endian, serialized::Context, to_bytes};
+
+        let (menu, _rx) = menu();
+        let reply = menu.get_layout(0, -1, vec![]).unwrap();
+
+        // Two out-arguments: the message body is `u(ia{sv}av)`, not one wrapping struct.
+        let call = zbus::message::Message::method_call("/MenuBar/1", "GetLayout")
+            .unwrap()
+            .build(&())
+            .unwrap();
+        let message = zbus::message::Message::method_return(&call.header())
+            .unwrap()
+            .build(&reply)
+            .unwrap();
+        // zbus keeps the body as one tuple in memory (`(u(...))`), but the wire's SIGNATURE header field drops the outer
+        // parentheses: the length byte 11, then `u(ia{sv}av)`.
+        let raw: &[u8] = message.data();
+        let wire = b"\x0bu(ia{sv}av)\0";
+        assert!(raw.windows(wire.len()).any(|w| w == wire));
+        let nested = b"(u(ia{sv}av))";
+        assert!(!raw.windows(nested.len()).any(|w| w == nested));
+
+        let ctx = Context::new_dbus(Endian::Little, 0);
+        let bytes = to_bytes(ctx, &reply).unwrap();
+        let (back, _): ((u32, LayoutItem), usize) = bytes.deserialize().unwrap();
+        assert_eq!(back.0, 7);
+        let root = back.1;
+        assert_eq!(root.id, 0);
+        assert_eq!(count(&root), 10);
+        // Dilla -> "Start__at login" (id 5): the toggle properties arrive typed.
+        let dilla = layout_of(&root.children[0]);
+        let start = layout_of(&dilla.children[3]);
+        assert_eq!(start.id, 5);
+        assert_eq!(
+            start.props["toggle-type"].downcast_ref::<&str>().unwrap(),
+            "checkmark"
+        );
+        assert_eq!(
+            start.props["toggle-state"].downcast_ref::<i32>().unwrap(),
+            1
+        );
+        assert_eq!(
+            start.props["label"].downcast_ref::<&str>().unwrap(),
+            "Start__at login"
+        );
+        assert_eq!(
+            dilla.props["children-display"]
+                .downcast_ref::<&str>()
+                .unwrap(),
+            "submenu"
+        );
+        // The nested submenu (More, id 8) keeps its child.
+        let window = layout_of(&root.children[1]);
+        let more = layout_of(&window.children[1]);
+        assert_eq!(more.id, 8);
+        assert_eq!(layout_of(&more.children[0]).id, 9);
     }
 
     #[test]
