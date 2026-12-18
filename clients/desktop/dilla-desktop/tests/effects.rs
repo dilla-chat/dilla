@@ -2339,10 +2339,17 @@ fn a_covering_card_stops_shedding_under_battery_saver(cx: &mut TestAppContext) {
     assert!(piled(vcx, id) > 4.0);
     vcx.update(|_, cx| effects::set_low_power(true, cx));
     frames(vcx, 16, 2);
+    // (All the snow, the gone piles' included: under the card the piles have no ledge to be listed by.)
+    let before = vcx.update(|_, cx| layer::snow_total(id, cx));
     let tiles = stage_tiles(vcx, id);
     vcx.update(|window, cx| voice::toggle_tile_fullscreen(tiles[0].clone(), window, cx));
     redraw_screen(vcx, &app);
     frames(vcx, 16, 5);
+    let after = vcx.update(|_, cx| layer::snow_total(id, cx));
+    assert!(
+        (after - before).abs() < 1.0,
+        "none of it fell: {before} -> {after}"
+    );
     assert_eq!(
         vcx.update(|_, cx| layer::loose(id, cx)),
         0,

@@ -455,7 +455,8 @@ impl Field {
                         continue;
                     }
                     Pushed::Break { x, y, out } => {
-                        // (The piece is gone first, so the break makes at most the one slot it frees when the field is full.)
+                        // (The piece is gone first, so the break makes at most the one slot it frees when the field
+                        // is full.)
                         self.pieces.swap_remove(i);
                         self.burst(x, y, out, rng, solids);
                         continue;
@@ -699,7 +700,8 @@ enum Pushed {
     Keep,
     /// It reached a top or a side's corner band (it ends there, quietly), started inside, or boxes close it in.
     Gone,
-    /// It hit a side (below the corner band) or a bottom: it breaks there, like a flake (`out` is the way away from the box), and is gone.
+    /// It hit a side (below the corner band) or a bottom: it breaks there, like a flake (`out` is the way away from the
+    /// box), and is gone.
     Break { x: f32, y: f32, out: f32 },
 }
 

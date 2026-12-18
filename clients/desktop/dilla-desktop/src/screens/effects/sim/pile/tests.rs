@@ -470,10 +470,9 @@ fn a_gone_views_snow_falls_over_time() {
     }
     assert_eq!(piles.orphans(), 0, "the queue empties");
     assert_eq!(piles.lost(), 0.0, "nothing is lost");
-    // (A column's last flake rounds up, so a little more than the snow falls, never less.)
     // The bounds are exact: a column's last flake rounds up (at most one flake per column more), and a column under
     // KNOCK_MIN_H is not shed (at most that much per column less).
-    let columns = 800.0;
+    let columns: f32 = geoms.iter().map(|g| columns(g.w) as f32).sum();
     let fell = thrown as f32 * SNOW_PER_FLAKE;
     assert!(
         fell >= before - columns * KNOCK_MIN_H && fell <= before + columns * SNOW_PER_FLAKE,
@@ -870,6 +869,39 @@ fn a_knock_with_a_room_between_snow_and_flake_count_is_shared() {
     for t in &taken {
         assert!(*t > 0.0 && *t <= 1.5 * mean, "{taken:?}");
     }
+}
+
+/// A flake meets an over-cap column at the drawn (capped) surface, not at the stored one above it: it is not absorbed in the
+/// air over the visible pile, and it ends within a step of the drawn surface.
+#[test]
+fn a_flake_lands_on_the_drawn_surface_of_an_over_cap_column() {
+    let mut rng = EffectsRng::new(31);
+    let g = LedgeGeom {
+        x: 0.0,
+        top: 100.0,
+        w: 400.0,
+        max: 14.0,
+        room: 1000.0,
+        outline: Outline::Rounded(8.0),
+    };
+    let mut pile = Pile::new(g);
+    let c = pile.h.len() / 2;
+    let cap = pile.cap(c);
+    pile.h[c] = cap + 10.0;
+    let x = (c as f32 + 0.5) * g.w / pile.h.len() as f32;
+    let (stored, drawn) = (g.top - pile.h[c], g.top - cap);
+    assert!(stored < drawn - 5.0);
+    // Crossing the stored surface, high over the drawn pile: still in the air.
+    assert_eq!(
+        pile.land(x, stored - 0.5, stored + 0.5, 1.0, &mut rng),
+        Landing::Missed
+    );
+    // Crossing the drawn surface: it ends there (absorbed, as the column is full), within a step, never above it.
+    let hit = pile.land(x, drawn - 0.5, drawn + 0.5, 1.0, &mut rng);
+    assert!(
+        matches!(hit, Landing::Absorbed | Landing::PassThrough),
+        "{hit:?}"
+    );
 }
 
 /// m3: the pointer is not over a gone pile's old span: a brush there sheds nothing from it.

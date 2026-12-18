@@ -45,9 +45,22 @@ impl Global for Layers {}
 
 /// Sets up the gate (the real clock) and the session's budget. Once per app.
 pub fn install(cx: &mut App) {
-    cx.set_global(EffectsGate::Auto);
+    cx.set_global(gate_from_env(
+        cfg!(debug_assertions),
+        std::env::var("DILLA_EFFECTS").ok().as_deref(),
+    ));
     cx.set_global(SessionBudget::default());
     cx.set_global(Layers::default());
+}
+
+/// The gate a start gives: `DILLA_EFFECTS=off` turns the effects off in a debug build (to measure what they cost); a release
+/// build ignores the variable, as does any other value. (Pure, so a test can prove that without building a release.)
+pub fn gate_from_env(is_debug: bool, value: Option<&str>) -> EffectsGate {
+    if is_debug && value == Some("off") {
+        EffectsGate::Off
+    } else {
+        EffectsGate::Auto
+    }
 }
 
 /// Today's local date. Phase B takes the sounds' `seasonal::today` instead.
@@ -180,6 +193,23 @@ mod tests {
     use jiff::civil::date;
 
     /// The real clock is not asked, and nothing snows, in a test build on a December day.
+    #[test]
+    fn the_debug_env_only_turns_effects_off() {
+        assert_eq!(gate_from_env(true, Some("off")), EffectsGate::Off);
+        assert_eq!(
+            gate_from_env(false, Some("off")),
+            EffectsGate::Auto,
+            "a release build ignores it"
+        );
+        assert_eq!(gate_from_env(true, None), EffectsGate::Auto);
+        assert_eq!(
+            gate_from_env(true, Some("on")),
+            EffectsGate::Auto,
+            "it only turns effects off"
+        );
+        assert_eq!(gate_from_env(true, Some("OFF")), EffectsGate::Auto);
+    }
+
     #[test]
     fn scene_at_never_reads_the_clock_in_a_test_build() {
         let dec = date(2026, 12, 18);

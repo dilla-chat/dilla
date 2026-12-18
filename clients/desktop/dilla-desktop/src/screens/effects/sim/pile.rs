@@ -135,6 +135,12 @@ impl Pile {
         self.geom.top + self.dip(c) - self.h[c]
     }
 
+    /// Where column `c`'s snow is drawn: stored snow over the column's cap is not drawn (a pile reshaped narrower keeps its
+    /// amount, and what is over the cap falls as room frees), so a flake meets the pile at the drawn surface.
+    fn drawn_surface(&self, c: usize) -> f32 {
+        self.geom.top + self.dip(c) - self.h[c].min(self.cap(c))
+    }
+
     /// A falling piece of radius `r` moved from `prev_y` to `y` at `x`.
     pub fn land(&mut self, x: f32, prev_y: f32, y: f32, r: f32, rng: &mut EffectsRng) -> Landing {
         let g = &self.geom;
@@ -142,7 +148,7 @@ impl Pile {
             return Landing::Missed;
         }
         let c = (((x - g.x) / self.col_w()) as usize).min(self.h.len() - 1);
-        let s = self.surface(c);
+        let s = self.drawn_surface(c);
         if !(prev_y <= s && y >= s) || (y - prev_y).abs() > MAX_LAND_STEP {
             return Landing::Missed;
         }
@@ -416,7 +422,9 @@ pub struct Piles {
     entries: Vec<Entry>,
     /// How many pieces `out` may hold in all (the field's room); set by the layer each frame.
     limit: usize,
-    /// Snow released because more than `MAX_ORPHANS` gone piles waited, px (see [`Piles::lost`]): only that overflow.
+    /// Snow released because more than `MAX_ORPHANS` gone piles waited, px (see `Piles::lost`, tests only): only that
+    /// overflow.
+    #[cfg_attr(not(test), allow(dead_code))]
     lost: f32,
     /// Column heights are resampled through this (no allocation once it has grown).
     scratch: Vec<f32>,
@@ -489,6 +497,7 @@ impl Piles {
     }
 
     /// Snow lost, px: only when more than `MAX_ORPHANS` gone views' piles wait to fall, and the oldest are released.
+    #[cfg(test)]
     pub fn lost(&self) -> f32 {
         self.lost
     }

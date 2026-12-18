@@ -39,29 +39,30 @@ Rules decided by Jonas on 2026-12-18:
   never reduced for this. A scroll removes the flakes it moves into a box, it never drags them. Snow keeps falling in
   the margins around a focused tile. A card shown full screen covers the window: the snow pauses.
 - **Piled snow falls off whenever the layout or the view changes, all of it (Jonas, 2026-12-18).** On a resize, a
-  reflow, or a view change (channel, DM, server, screen or voice view), every piece of piled snow is thrown, from where
-  it lay, with no cap but the 900-piece budget (fragments count). A piece that would start inside a box is lifted just
-  above its top and arcs off, ignoring that box until it has passed its span or 600 ms; no piece vanishes at the start.
-  Loose pieces never rest or slide on a top: reaching one ends them. Nothing is thrown while a
-  viewer is open or a full-screen card covers the layer, or on Still.
-  A flake that a box moves onto (the box moved, not the flake) is replaced quietly, with no burst.
-  Snow is never thinned: what cannot fall at once stays (Jonas, 2026-12-18). The room in the 900 budget is shared by the
-  piles that shed, the same share of each. The rest stays piled on its box until the next reflow, following the ledge
-  (only snow over the cap falls as room frees). Snow from a view that is gone falls over the next seconds as room frees
-  up; none is lost (Jonas, 2026-12-18; not counting a residue under 0.4 px a column, and pieces boxed in by new content): a gone pile is kept (up to 256 gone piles, the oldest released first beyond
-  that, the only way snow is ever lost), not drawn, and sheds from where it lay; the frames run until it is down (four
-  piles at their still height, about 3 100 flakes, take about 8 s). A pile whose box changes width keeps the same amount of snow: narrower
-  piles grow taller, and what goes over the cap falls (follows "never thinned", 2026-12-18). Nothing is shed under a
-  viewer or a covering card, whatever else pauses the layer: the piles follow their boxes and the gone ones wait for the
-  resume (under Still they are dropped). Under battery
-  saver or your own media full screen the piled snow falls right away (only it moves, the layer is idle again when it is
+  reflow, or a view change (channel, DM, server, screen or voice view), every piece of piled snow is thrown, from
+  where it lay, with no cap but the 900-piece budget (fragments count). A piece that would start inside a box is
+  lifted just above its top and arcs off, ignoring that box until it has passed its span or 600 ms; no piece vanishes
+  at the start. Loose pieces never rest or slide on a top: reaching one ends them. Nothing is thrown while a viewer is
+  open or a full-screen card covers the layer, or on Still. A flake that a box moves onto (the box moved, not the
+  flake) is replaced quietly, with no burst. Snow is never thinned: what cannot fall at once stays (Jonas,
+  2026-12-18). The room in the 900 budget is shared by the piles that shed, the same share of each. The rest stays
+  piled on its box until the next reflow, following the ledge (only snow over the cap falls as room frees). Snow from
+  a view that is gone falls over the next seconds as room frees up; none is lost (Jonas, 2026-12-18; not counting a
+  residue under 0.4 px a column, and pieces boxed in by new content): a gone pile is kept (up to 256 gone piles, the
+  oldest released first beyond that, the only way snow is ever lost), not drawn, and sheds from where it lay; the
+  frames run until it is down (four piles at their still height, about 3 100 flakes, take about 8 s). A pile whose box
+  changes width keeps the same amount of snow: narrower piles grow taller, and what goes over the cap falls (follows
+  "never thinned", 2026-12-18). Nothing is shed under a viewer or a covering card, whatever else pauses the layer: the
+  piles follow their boxes and the gone ones wait for the resume (under Still they are dropped). Under battery saver
+  or your own media full screen the piled snow falls right away (only it moves, the layer is idle again when it is
   gone); a hidden window throws it on the resume. Past 96 fragments a flake that hits a side is removed with no burst.
-  Known limitation: a piece thrown off a wide box may sink into it before it fades; accepted for now (Jonas, 2026-12-18).
-  An inactive window keeps snowing; only a hidden window, battery saver, your own media full screen, an open viewer or a
-  covering card stop it (Jonas, 2026-12-18, for now).
+  Known limitation: a piece thrown off a wide box may sink into it before it fades; accepted for now (Jonas,
+  2026-12-18). An inactive window keeps snowing; only a hidden window, battery saver, your own media full screen, an
+  open viewer or a covering card stop it (Jonas, 2026-12-18, for now).
 - **No snow in the top bar.** Nothing is drawn, spawned or piled there, and it is the ceiling for loose pieces.
 - **No snow in the server rail** (the side menu with servers and messages). Its right edge is a wall (a flake that
-  hits it breaks); it has no ledges. The channel sidebar is not included. With no top bar or rail, behaviour is as before.
+  hits it breaks); it has no ledges. The channel sidebar is not included. With no top bar or rail, behaviour is as
+  before.
 - **An image or video shown full screen is always on top:** no snow is drawn while it is open, and frames stop.
 
 ## 2. Calendar
@@ -400,3 +401,20 @@ holidays. Never covers what you read."; `.offUntil` "off until {date}";
 6. Ledges: measure against the real components; use the table where they match and bring Jonas only the differences, in the plan.
 7. Title-bar button: yes, a "seasonal" button shown only while an effect is active, its icon matching the active theme (snowflake in winter, and so on); it toggles Seasonal effects like the Settings switch.
 8. Order: start the pure simulation and the layer now, in parallel with the settings redesign; wire the calendar, setting and toast once seasonal sounds land.
+
+## Known limits
+
+- The lift grace can attach to a different, new box: pieces may sink into it for up to 600 ms.
+- Occluded or scrolled-out ledges become gone piles and drop their snow over time.
+- The per-paint mouse listener closure is GPUI's own allocation.
+- A popover above a ledge (within 26 px) still brushes it.
+- The paused state is read one frame stale.
+- Fast loose pieces can tunnel through thin boxes.
+- Loose hits are tested at a point, not by the piece's radius.
+- Fuzzy rounding in columns under 1.6 px makes a little snow.
+- `knock_all`'s second pass can slightly exceed the share.
+- A short box hit from below differs between flakes and loose pieces (flakes only fall).
+- A piece thrown off a wide box on a resize or a view change may sink into it before it fades (accepted by Jonas,
+  2026-12-18).
+- The trailing side thins briefly during a big shake.
+- `shake_window_with`'s vertical sawtooth (a test helper only).
