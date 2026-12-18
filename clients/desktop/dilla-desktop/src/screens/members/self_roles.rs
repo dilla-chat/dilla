@@ -69,8 +69,11 @@ struct PanelUi {
     client: Option<Rc<Client>>,
     /// The page's own read after a change failed: the next change reads the list first.
     stale: bool,
-    /// Changes asked while another was on its way: sent, in order, once it answers.
+    /// Changes asked while another was on its way: sent, in order, from the first draw after it answers (that draw has
+    /// the newest list), one switch's latest ask only.
     queued: VecDeque<(CommunityId, Change)>,
+    /// The change on its way answered: the next draw sends the oldest queued one.
+    drain: bool,
     /// What Post role panel found missing, with the reactions and channel it was said for: shown in the Post row
     /// until either changes.
     missing: Option<(String, Vec<String>, Option<ChannelId>)>,
@@ -198,6 +201,13 @@ pub fn record_calls_for_tests(
     ui(w, cx).calls = Some(calls);
 }
 
+/// Tests (feature `test-hooks`): window `w`'s Self-service roles hear `role` offered (`on`) or not, as a click on its
+/// switch that lands before the switches are drawn off.
+#[cfg(feature = "test-hooks")]
+pub fn offer_for_tests(w: WindowId, community: CommunityId, role: RoleId, on: bool, cx: &mut App) {
+    send_change(w, community, Change::Offer(role, on), cx);
+}
+
 /// Tests (feature `test-hooks`): answers window `w`'s oldest change on its way: `Ok(read)` landed (and whether the
 /// page's read after it did), `Err(code)` failed. Returns whether one was waiting.
 #[cfg(feature = "test-hooks")]
@@ -222,17 +232,19 @@ pub fn answer_publish_for_tests(w: WindowId, ok: bool, cx: &mut App) -> bool {
 /// Sends one self-role change: while another is on its way it waits its turn (the switches are off meanwhile); its
 /// row then says Saved, or that it is back to on or off with Try again.
 fn send_change(w: WindowId, community: CommunityId, change: Change, cx: &mut App) {
-    if !begin_roles(w, cx) {
-        ui(w, cx).queued.push_back((community, change));
+    // A change for a server these settings no longer show goes nowhere.
+    if ui(w, cx).community != Some(community) {
+        return;
+    }
+    if !begin_roles(w, cx) || ui(w, cx).drain {
+        let row = change.row();
+        let queue = &mut ui(w, cx).queued;
+        queue.retain(|(_, c)| c.row() != row);
+        queue.push_back((community, change));
         return;
     }
     cx.refresh_windows();
-    let approved: Vec<RoleId> = ui(w, cx)
-        .state
-        .as_ref()
-        .and_then(|s| s.roles.self_roles.get(&community))
-        .map(|l| l.iter().map(|r| r.id).collect())
-        .unwrap_or_default();
+    let approved = live_approved(w, community, cx);
     let stale = ui(w, cx).stale;
     let finish = move |answer: Result<bool, String>, cx: &mut App| {
         finish_change(w, community, change, answer, cx);
@@ -293,7 +305,30 @@ fn send_change(w: WindowId, community: CommunityId, change: Change, cx: &mut App
     .detach();
 }
 
-/// A change answered: its row says so, and a change asked meanwhile goes.
+/// The approved list as it is now: the client's own state when there is a client, else the newest the section drew.
+fn live_approved(w: WindowId, community: CommunityId, cx: &mut App) -> Vec<RoleId> {
+    let state = match ui(w, cx).client.clone() {
+        Some(client) => Some(client.state().borrow().clone()),
+        None => ui(w, cx).state.clone(),
+    };
+    state
+        .as_ref()
+        .and_then(|s| s.roles.self_roles.get(&community))
+        .map(|l| l.iter().map(|r| r.id).collect())
+        .unwrap_or_default()
+}
+
+/// Sends the oldest queued change, from a draw after the last one answered (so `ui.state` is the newest list).
+fn drain_queue(w: WindowId, cx: &mut App) {
+    if !std::mem::take(&mut ui(w, cx).drain) {
+        return;
+    }
+    if let Some((c, next)) = ui(w, cx).queued.pop_front() {
+        send_change(w, c, next, cx);
+    }
+}
+
+/// A change answered: its row says so, and a change asked meanwhile goes on the next draw.
 fn finish_change(
     w: WindowId,
     community: CommunityId,
@@ -318,8 +353,8 @@ fn finish_change(
             settings_status::mark_failed(w, change.row(), previous.into(), again, cx);
         }
     }
-    if let Some((c, next)) = ui(w, cx).queued.pop_front() {
-        send_change(w, c, next, cx);
+    if !ui(w, cx).queued.is_empty() {
+        ui(w, cx).drain = true;
     }
     cx.refresh_windows();
 }
@@ -408,6 +443,7 @@ pub fn section(
     let state = ctx.state.clone();
     ui(w, cx).state = Some(state.clone());
     ui(w, cx).client = ctx.client.clone();
+    drain_queue(w, cx);
     let access = state.roles.access_of(community);
     let head = section_head(
         t("settingsRedesign.nav.group.people"),
@@ -864,8 +900,8 @@ mod tests {
         });
     }
 
-    /// Review (Task 19, 2): a change asked while another is on its way waits its turn and goes once the first answers,
-    /// its list built from the list as it is then.
+    /// Review (Task 19, 2): a change asked while another is on its way waits its turn and goes on the first draw after
+    /// the first answers, its list built from the list as it is then.
     #[cfg(feature = "test-hooks")]
     #[gpui::test]
     fn a_change_asked_while_busy_waits_its_turn(cx: &mut gpui::TestAppContext) {
@@ -891,6 +927,7 @@ mod tests {
             Some(Arc::new(s))
         };
         cx.update(|cx| {
+            ui(w, cx).community = Some(community);
             ui(w, cx).calls = Some(calls.clone());
             ui(w, cx).state = list(&[[1; 16]]);
             send_change(w, community, Change::Offer([2; 16], true), cx);
@@ -899,6 +936,8 @@ mod tests {
             // The first landed and the list now holds it.
             ui(w, cx).state = list(&[[1; 16], [2; 16]]);
             assert!(answer_for_tests(w, Ok(true), cx));
+            assert_eq!(calls.borrow().len(), 1, "it goes on the next draw");
+            drain_queue(w, cx);
             assert_eq!(
                 calls.borrow().last().cloned(),
                 Some(format!(

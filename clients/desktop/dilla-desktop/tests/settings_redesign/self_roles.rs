@@ -477,6 +477,51 @@ fn the_switches_are_off_while_a_change_is_on_its_way(cx: &mut TestAppContext) {
     );
 }
 
+/// Review (Task 19, re-review): a change queued behind one on its way is built from the list as it is once that one
+/// landed (the newest state, not the last draw's), so it keeps the change that landed; a second ask of the same switch
+/// replaces the first.
+#[gpui::test]
+fn a_queued_change_builds_from_the_newest_list(cx: &mut TestAppContext) {
+    let (view, vcx, calls) = open_recording(cx, midgard(true, true));
+    click_node(vcx, "Switch", "Deck");
+    redraw(vcx);
+    let w = window(vcx);
+    vcx.update(|_, cx| {
+        use dilla_desktop::screens::members::self_roles::offer_for_tests;
+        // Mast asked twice while Deck is on its way: the latest ask stands.
+        offer_for_tests(w, COMMUNITY, MAST, false, cx);
+        offer_for_tests(w, COMMUNITY, MAST, true, cx);
+    });
+    assert_eq!(calls.borrow().len(), 1, "Mast waits");
+    // Deck lands: the client's state says so before its answer comes, with no draw in between.
+    let mut s = midgard(true, true);
+    s.roles.self_roles.insert(
+        COMMUNITY,
+        [(CREW, "Crew"), (DECK, "Deck")]
+            .iter()
+            .map(|(id, name)| SelfRole {
+                id: *id,
+                name: (*name).into(),
+                position: 2,
+                self_selected: *id == CREW,
+            })
+            .collect(),
+    );
+    view.update(vcx, |v, cx| {
+        v.set_state(std::sync::Arc::new(s), cx);
+        assert!(dilla_desktop::screens::members::self_roles::answer_for_tests(w, Ok(true), cx));
+    });
+    redraw(vcx);
+    assert_eq!(
+        *calls.borrow(),
+        vec![
+            format!("configure {},{}", hex(&CREW), hex(&DECK)),
+            format!("configure {},{},{}", hex(&CREW), hex(&DECK), hex(&MAST)),
+        ],
+        "Deck stays, and Mast goes once"
+    );
+}
+
 /// Review (Task 19, 2): the read after a change failed: the next change reads the list first.
 #[gpui::test]
 fn a_failed_read_makes_the_next_change_read_first(cx: &mut TestAppContext) {
