@@ -39,12 +39,17 @@ const TOP_TO_BOTTOM: f32 = 180.0;
 /// Scratch capacities, allocated once.
 const LEDGES_CAP: usize = 128;
 const OUTLINE_CAP: usize = 1024;
+const PICTURES_CAP: usize = 32;
 
 fn color(hex: u32, alpha: f32) -> Hsla {
     let mut c: Rgba = rgb(hex);
     c.a = alpha;
     c.into()
 }
+
+/// What the last pass painted (tests): the flakes' boxes, and each pile's box with the lowest point of its straight run.
+#[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+pub type Painted = (Vec<Bounds<Pixels>>, Vec<(Bounds<Pixels>, f32)>);
 
 pub struct EffectsLayer {
     window: WindowId,
@@ -56,6 +61,14 @@ pub struct EffectsLayer {
     /// The smoothed height of each column of the pile being drawn, and the outline grown by one glow ring.
     thick: Vec<f32>,
     glow: Vec<(f32, f32)>,
+    /// This frame's picture boxes (the call's video): a flake over one is not drawn.
+    pictures: Vec<Bounds<Pixels>>,
+    /// What the last pass painted: the flakes' boxes and the piles' (tests).
+    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+    painted: Painted,
+    /// Flakes a picture hid, over the whole run (tests).
+    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+    hidden: usize,
     rng: EffectsRng,
     /// Since when the window has not been the active one.
     inactive_since: Option<Instant>,
@@ -181,6 +194,11 @@ impl EffectsLayer {
             ledges: Vec::with_capacity(LEDGES_CAP),
             loose: Vec::with_capacity(MAX_PIECES),
             outline: Vec::with_capacity(OUTLINE_CAP),
+            pictures: Vec::with_capacity(PICTURES_CAP),
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            painted: (Vec::new(), Vec::new()),
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            hidden: 0,
             thick: Vec::with_capacity(OUTLINE_CAP),
             glow: Vec::with_capacity(OUTLINE_CAP),
             rng,
@@ -255,6 +273,7 @@ impl EffectsLayer {
             self.idle = true;
             return;
         }
+        ledge::pictures(self.window, cx, &mut self.pictures);
         self.visible = window.is_visible();
         self.active = window.is_window_active();
         if self.active {
@@ -321,6 +340,11 @@ impl EffectsLayer {
     /// Everything is drawn in window coordinates: the layer's canvas fills the window's root, which sits at (0, 0), as the
     /// ledges' boxes and the flakes' positions are.
     fn paint(&mut self, window: &mut Window) {
+        #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+        {
+            self.painted.0.clear();
+            self.painted.1.clear();
+        }
         for pile in self.piles.iter() {
             if !pile.outline_thick(&mut self.outline, &mut self.thick) {
                 continue;
@@ -330,6 +354,36 @@ impl EffectsLayer {
                 if let Some(path) = polygon(&self.glow) {
                     window.paint_path(path, color(GLOW, alpha));
                 }
+            }
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            {
+                let (lo, hi) = self.outline.iter().fold(
+                    (point(f32::MAX, f32::MAX), point(f32::MIN, f32::MIN)),
+                    |(lo, hi), (x, y)| {
+                        (
+                            point(lo.x.min(*x), lo.y.min(*y)),
+                            point(hi.x.max(*x), hi.y.max(*y)),
+                        )
+                    },
+                );
+                // The lowest point along the straight run of the edge (a rounded edge curves down at its corners).
+                let radius = match pile.geom.outline {
+                    Outline::Rounded(r) => r,
+                    Outline::Circle => pile.geom.w,
+                };
+                let (from, to) = (pile.geom.x + radius, pile.geom.x + pile.geom.w - radius);
+                let straight = self
+                    .outline
+                    .iter()
+                    .filter(|(x, _)| *x >= from && *x <= to)
+                    .fold(f32::MIN, |m, (_, y)| m.max(*y));
+                self.painted.1.push((
+                    Bounds {
+                        origin: point(px(lo.x), px(lo.y)),
+                        size: size(px(hi.x - lo.x), px(hi.y - lo.y)),
+                    },
+                    straight,
+                ));
             }
             if let Some(path) = polygon(&self.outline) {
                 let (lo, hi) = self
@@ -355,6 +409,16 @@ impl EffectsLayer {
                     origin: point(px(p.x - p.r), px(p.y - p.r)),
                     size: size(px(p.r * 2.0), px(p.r * 2.0)),
                 };
+                // The call's pictures are over the snow: a flake behind one is not drawn.
+                if self.pictures.iter().any(|b| b.intersects(&bounds)) {
+                    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+                    {
+                        self.hidden += 1;
+                    }
+                    continue;
+                }
+                #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+                self.painted.0.push(bounds);
                 window.paint_quad(quad(
                     bounds,
                     px(p.r),
@@ -473,6 +537,16 @@ mod probes {
         out.into_iter().map(|(_, r, h)| (r, h)).collect()
     }
 
+    /// The boxes of the flakes and of the piles the last pass painted.
+    pub fn painted(window: WindowId, cx: &App) -> Option<Painted> {
+        Some(layer(window, cx)?.read(cx).painted.clone())
+    }
+
+    /// How many flakes a picture hid so far.
+    pub fn hidden(window: WindowId, cx: &App) -> usize {
+        layer(window, cx).map_or(0, |l| l.read(cx).hidden)
+    }
+
     /// How many times the layer asked for its own next frame.
     pub fn requests(window: WindowId, cx: &App) -> Option<u64> {
         Some(layer(window, cx)?.read(cx).requests)
@@ -504,7 +578,8 @@ mod probes {
 
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
 pub use probes::{
-    capacities, flake_target, frames, heights, motion, paused, pieces, piles, requests, seed, woken,
+    capacities, flake_target, frames, heights, hidden, motion, painted, paused, pieces, piles,
+    requests, seed, woken,
 };
 
 #[cfg(test)]

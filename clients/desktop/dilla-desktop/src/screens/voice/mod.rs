@@ -5301,6 +5301,14 @@ fn tile(
             .into(),
         ))
         .when_some(screen_name, |d, name| d.a11y(Role::Group, name))
+        .debug_selector({
+            let selector = format!(
+                "voice-tile-box-{}{}",
+                k.device.hex(),
+                if k.screen { "-screen" } else { "" }
+            );
+            move || selector.clone()
+        })
         .relative()
         .size_full()
         .overflow_hidden()
@@ -5319,6 +5327,14 @@ fn tile(
             );
             window.refresh();
         })
+        // Seasonal effects: snow piles on the card's top edge, its outer box (a speaking ring's border does not move it).
+        .child(dilla_desktop_ui::ledge::ledge_outset(
+            dilla_desktop_ui::ledge::LedgeKind::VoiceTile,
+            dilla_desktop_ui::ledge::LedgeShape::Rounded(radius::XL),
+            px(m::TILE_GAP),
+            if full { layer::late::FULL_SCREEN } else { 0 },
+            px(edge),
+        ))
         .child(
             gpui::canvas(
                 move |b, _, _| {

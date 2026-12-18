@@ -45,6 +45,8 @@ pub enum LedgeKind {
     MessageAvatar,
     MemberAvatar,
     ReactionChip,
+    /// A participant card of the voice stage (a person's camera or a share), on its outer box.
+    VoiceTile,
 }
 
 impl LedgeKind {
@@ -61,6 +63,7 @@ impl LedgeKind {
             LedgeKind::MessageAvatar => 5.0,
             LedgeKind::MemberAvatar => 4.0,
             LedgeKind::ReactionChip => 4.0,
+            LedgeKind::VoiceTile => 7.0,
         }
     }
 }
@@ -103,6 +106,8 @@ struct Store {
     /// The keys of `ledges`, for the collision check.
     keys: HashSet<u64>,
     viewport: Bounds<Pixels>,
+    /// The boxes of the call's pictures this frame (the video layer leaves them): falling snow is hidden by them.
+    pictures: Vec<Bounds<Pixels>>,
 }
 
 impl Store {
@@ -192,6 +197,29 @@ pub fn clear(window: WindowId, cx: &mut App) {
         s.ledges.clear();
         s.occluders.clear();
         s.keys.clear();
+        s.pictures.clear();
+    }
+}
+
+/// The video layer starts this frame's list of picture boxes.
+pub fn pictures_begin(window: WindowId, cx: &mut App) {
+    if let Some(s) = store(window, cx) {
+        s.pictures.clear();
+    }
+}
+
+/// A picture of the call is drawn in `bounds` (its visible box): no flake is drawn over it.
+pub fn picture(window: WindowId, bounds: Bounds<Pixels>, cx: &mut App) {
+    if let Some(s) = store(window, cx) {
+        s.pictures.push(bounds);
+    }
+}
+
+/// The picture boxes of this frame, into `out` (cleared first).
+pub fn pictures(window: WindowId, cx: &App, out: &mut Vec<Bounds<Pixels>>) {
+    out.clear();
+    if let Some(s) = cx.try_global::<Registry>().and_then(|r| r.0.get(&window)) {
+        out.extend_from_slice(&s.pictures);
     }
 }
 
@@ -239,9 +267,29 @@ fn register(
 /// A ledge: `kind`'s top edge is this element's box. Add it as a child of the component; it is absolute and fills it.
 /// Zero-cost while no store is open: its prepaint returns at once. `room` is the free space above the edge.
 pub fn ledge(kind: LedgeKind, shape: LedgeShape, room: Pixels, layer: usize) -> impl IntoElement {
+    ledge_outset(kind, shape, room, layer, Pixels::ZERO)
+}
+
+/// [`ledge`] on the host's outer box: `outset` is the host's border width, so a border that changes (a speaking ring) does
+/// not move the ledge.
+pub fn ledge_outset(
+    kind: LedgeKind,
+    shape: LedgeShape,
+    room: Pixels,
+    layer: usize,
+    outset: Pixels,
+) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
+            // A host's own clip is its padding box; its outer box (the border) is the host's, so the clip grows by `outset`.
             let clip = window.content_mask().bounds;
+            let clip = Bounds {
+                origin: point(clip.origin.x - outset, clip.origin.y - outset),
+                size: size(
+                    clip.size.width + outset * 2.0,
+                    clip.size.height + outset * 2.0,
+                ),
+            };
             register(window, cx, |s, owner, window| {
                 // A clip that starts above the edge bounds the room. One that starts at the edge is most often the
                 // host's own overflow box (a card that clips its picture), which says nothing of the room above.
@@ -275,6 +323,10 @@ pub fn ledge(kind: LedgeKind, shape: LedgeShape, room: Pixels, layer: usize) -> 
     )
     .absolute()
     .inset_0()
+    .top(-outset)
+    .left(-outset)
+    .right(-outset)
+    .bottom(-outset)
 }
 
 /// Something drawn over the window at deferred priority `layer`: ledges of a lower layer under its box hold nothing.

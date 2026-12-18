@@ -336,6 +336,16 @@ pub(super) fn notify_share_owners(window: WindowId, cx: &mut App) -> bool {
 }
 
 /// `window`'s layer painted these pictures in this draw: the screen shares among them are watched.
+/// Seasonal effects: the visible box of each picture drawn (not a meter): no flake of the snow is drawn over it.
+fn note_pictures<'a>(window: WindowId, slots: impl Iterator<Item = &'a Slot>, cx: &mut App) {
+    for slot in slots {
+        if matches!(slot.what, What::Picture { .. }) {
+            let visible = slot.bounds.intersect(&slot.mask.bounds);
+            dilla_desktop_ui::ledge::picture(window, visible, cx);
+        }
+    }
+}
+
 fn note_painted<'a>(window: WindowId, slots: impl Iterator<Item = &'a Slot>, cx: &mut App) {
     let s = state(window, cx);
     for slot in slots {
@@ -543,6 +553,8 @@ impl Element for LayerElement {
                 window.defer_draw(pass, Point::default(), priority, None);
             }
         }
+        // Seasonal effects: this frame's picture boxes start here (the late passes add theirs).
+        dilla_desktop_ui::ledge::pictures_begin(self.window, cx);
         if slots.is_empty() {
             return Vec::new();
         }
@@ -551,6 +563,7 @@ impl Element for LayerElement {
             .iter()
             .filter_map(|slot| Some((slot, slot.build(&images, window, cx)?)))
             .collect();
+        note_pictures(self.window, built.iter().map(|(slot, _)| *slot), cx);
         note_painted(self.window, built.iter().map(|(slot, _)| *slot), cx);
         built.into_iter().map(|(_, picture)| picture).collect()
     }
@@ -665,6 +678,7 @@ impl Element for LatePass {
             .iter()
             .filter_map(|slot| Some((slot, slot.build(&images, window, cx)?)))
             .collect();
+        note_pictures(self.window, built.iter().map(|(slot, _)| *slot), cx);
         note_painted(self.window, built.iter().map(|(slot, _)| *slot), cx);
         built.into_iter().map(|(_, picture)| picture).collect()
     }
