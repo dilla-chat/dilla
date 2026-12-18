@@ -1189,9 +1189,6 @@ impl Session {
             .expect("the window exists")
     }
 
-    /// The window's accessibility tree, as a screen reader would get it (Package 11): accessibility is switched on the
-    /// first time (as an assistive technology connecting does), then a frame is drawn and its tree serialized by
-    /// [`a11y_json`].
     /// Whether the window has a seasonal effects layer.
     fn effects_layer(&mut self) -> bool {
         self.frame();
@@ -1200,6 +1197,9 @@ impl Session {
             .update(|cx| crate::screens::effects::layer::pieces(window, cx).is_some())
     }
 
+    /// The window's accessibility tree, as a screen reader would get it (Package 11): accessibility is switched on the
+    /// first time (as an assistive technology connecting does), then a frame is drawn and its tree serialized by
+    /// [`a11y_json`].
     fn a11y(&mut self) -> String {
         let window = self.window();
         let _ = self

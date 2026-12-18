@@ -663,8 +663,14 @@ fn each_pause_stops_frames_and_resume_keeps_piles(cx: &mut TestAppContext) {
         vcx.run_until_parked();
         assert_eq!(paused(vcx, id), Some(PauseReason::OwnMediaFull));
         let (n, h) = (count(vcx, id), heights(vcx, id));
+        let asked = vcx.update(|_, cx| layer::requests(id, cx));
         frames(vcx, 16, 5);
         assert_eq!(count(vcx, id), n, "frames stopped");
+        assert_eq!(
+            vcx.update(|_, cx| layer::requests(id, cx)),
+            asked,
+            "the layer asked for none"
+        );
         vcx.update(|_, cx| {
             voice::ui_mut(id, cx).focused = None;
             effects::wake(id, cx);
@@ -683,8 +689,14 @@ fn each_pause_stops_frames_and_resume_keeps_piles(cx: &mut TestAppContext) {
         vcx.run_until_parked();
         assert_eq!(paused(vcx, id), Some(PauseReason::OwnMediaFull));
         let n = count(vcx, id);
+        let asked = vcx.update(|_, cx| layer::requests(id, cx));
         frames(vcx, 16, 5);
         assert_eq!(count(vcx, id), n);
+        assert_eq!(
+            vcx.update(|_, cx| layer::requests(id, cx)),
+            asked,
+            "the layer asked for none"
+        );
         vcx.update(|_, cx| voice::exit_tile_fullscreen(id, cx));
         vcx.run_until_parked();
         assert_eq!(paused(vcx, id), None);
@@ -715,24 +727,41 @@ fn the_budget_halves_the_flakes(cx: &mut TestAppContext) {
     assert_eq!(vcx.update(|_, cx| layer::flake_target(id, cx)), Some(65));
 }
 
-/// A long gap (a hidden window, a stall) restarts the measuring: it is not three slow frames.
+/// A real stall (a hidden window, a sleep) is not three slow frames: the measuring skips it.
 #[gpui::test]
 fn a_long_gap_is_not_a_slow_frame(cx: &mut TestAppContext) {
     let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
-    frames(vcx, 400, 6);
+    frames(vcx, 1500, 6);
     assert_eq!(vcx.update(|_, cx| layer::flake_target(id, cx)), Some(130));
 }
 
-/// Fixed at 7e: the layer appears mid-session (midnight, or the gate set with no refresh): the cached parts of the
-/// window draw again, so their ledges are in the store.
+/// A machine that draws at 8 fps still sees the snow move, and halves the flakes.
+#[gpui::test]
+fn on_a_slow_machine_the_snow_moves_and_the_budget_halves(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    let at =
+        |vcx: &mut VisualTestContext| vcx.update(|_, cx| layer::motion(id, cx)).expect("a layer");
+    frames(vcx, 120, 1);
+    let before = at(vcx);
+    frames(vcx, 120, 1);
+    assert_ne!(at(vcx), before, "the snow moved over a 120 ms frame");
+    frames(vcx, 120, 3);
+    assert_eq!(vcx.update(|_, cx| layer::flake_target(id, cx)), Some(65));
+}
+
+/// The layer appears mid-session (midnight, or the gate set with no refresh) when the window draws for another reason
+/// (here the part over the video layer: not the root's notify, which redraws the cached parts by itself): the cached
+/// parts draw again, so their ledges are in the store.
 #[gpui::test]
 fn a_layer_that_appears_mid_session_finds_the_cached_parts_ledges(cx: &mut TestAppContext) {
     let (app, vcx, id) = snow(cx, "messages/link-preview", EffectsGate::Off, true);
     vcx.run_until_parked();
     assert_eq!(count(vcx, id), None);
+    // The part over the video layer draws; the screen's part (with the composer) is cached and does not.
+    let (_, top) = vcx.update(|_, cx| app.read(cx).parts_for_tests());
     vcx.update(|_, cx| {
         cx.set_global(dec(24));
-        cx.notify(app.entity_id());
+        cx.notify(top);
     });
     vcx.run_until_parked();
     frames(vcx, 16, 2);
@@ -752,6 +781,7 @@ fn a_paused_layer_wakes_from_the_presence_poll(cx: &mut TestAppContext) {
     frames(vcx, 16, 1);
     assert_eq!(paused(vcx, id), Some(PauseReason::BatterySaver));
     let n = count(vcx, id);
+    let woken = vcx.update(|_, cx| layer::woken(id, cx)).expect("a layer");
     vcx.update(|_, cx| {
         app.update(cx, |a, cx| a.start_presence_poll_for_tests(id, cx));
         effects::set_low_power(false, cx);
@@ -759,7 +789,26 @@ fn a_paused_layer_wakes_from_the_presence_poll(cx: &mut TestAppContext) {
     vcx.executor().advance_clock(Duration::from_secs(31));
     vcx.run_until_parked();
     assert!(count(vcx, id) > n, "the poll woke the layer");
+    assert_eq!(
+        vcx.update(|_, cx| layer::woken(id, cx)),
+        Some(woken + 1),
+        "one poll, one wake"
+    );
     assert_eq!(paused(vcx, id), None);
+}
+
+/// An inactive window's pause still holds at the poll: no redraw of the root for it.
+#[gpui::test]
+fn the_poll_does_not_wake_a_layer_whose_window_is_inactive(cx: &mut TestAppContext) {
+    let (app, vcx, id) = snow(cx, "messages/link-preview", dec(24), false);
+    frames(vcx, 1000, 31);
+    assert_eq!(paused(vcx, id), Some(PauseReason::Inactive));
+    let woken = vcx.update(|_, cx| layer::woken(id, cx));
+    vcx.update(|_, cx| app.update(cx, |a, cx| a.start_presence_poll_for_tests(id, cx)));
+    vcx.executor().advance_clock(Duration::from_secs(31));
+    vcx.run_until_parked();
+    assert_eq!(vcx.update(|_, cx| layer::woken(id, cx)), woken);
+    assert_eq!(paused(vcx, id), Some(PauseReason::Inactive));
 }
 
 #[gpui::test]
@@ -786,6 +835,18 @@ fn a_pointer_move_does_not_wake_a_layer_whose_pause_holds(cx: &mut TestAppContex
         vcx.update(|_, cx| layer::woken(id, cx)),
         woken,
         "no move woke the layer"
+    );
+    // Control: once the pause is over, the next move wakes it, once.
+    vcx.update(|_, cx| effects::set_low_power(false, cx));
+    vcx.simulate_mouse_move(
+        gpui::point(px(300.0), px(300.0)),
+        None,
+        gpui::Modifiers::default(),
+    );
+    vcx.run_until_parked();
+    assert_eq!(
+        vcx.update(|_, cx| layer::woken(id, cx)),
+        woken.map(|w| w + 1)
     );
 }
 

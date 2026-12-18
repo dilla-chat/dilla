@@ -138,6 +138,22 @@ pub(crate) fn forget(window: WindowId, cx: &mut App) {
     dilla_desktop_ui::ledge::close(window, cx);
 }
 
+/// The window became the active one, or stopped being it.
+pub fn note_active(window: WindowId, active: bool, cx: &mut App) {
+    if let Some(layer) = layer_of(window, cx) {
+        layer.update(cx, |l, _| l.active = active);
+    }
+    wake(window, cx);
+}
+
+/// The window's frames are shown now, or are not.
+pub fn note_visible(window: WindowId, visible: bool, cx: &mut App) {
+    if let Some(layer) = layer_of(window, cx) {
+        layer.update(cx, |l, _| l.visible = visible);
+    }
+    wake(window, cx);
+}
+
 /// The layer of `window` looks again: the window became active, took input, or what pauses it changed. Does nothing
 /// while the layer is running (or has none), so it is cheap enough for every pointer move.
 pub fn wake(window: WindowId, cx: &mut App) {

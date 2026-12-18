@@ -300,12 +300,13 @@ impl AppView {
                 if !window.is_window_active() {
                     crate::screens::voice::window_deactivated(w, cx);
                 }
-                crate::screens::effects::wake(w, cx);
+                crate::screens::effects::note_active(w, window.is_window_active(), cx);
             }),
             _visibility: {
                 let w = crate::screens::voice::wid(window);
-                window
-                    .observe_window_visibility(move |_, _, cx| crate::screens::effects::wake(w, cx))
+                window.observe_window_visibility(move |visibility, _, cx| {
+                    crate::screens::effects::note_visible(w, visibility.is_visible(), cx)
+                })
             },
             _subscriptions: Vec::new(),
             video_layer: cx.new(|cx| crate::screens::voice::layer::VideoLayer::new(window, cx)),
@@ -2139,6 +2140,12 @@ impl AppView {
             self.body.read(cx).renders,
             self.top.read(cx).renders,
         )
+    }
+
+    /// Tests: the ids of the two cached parts (the screen with its chrome, and what sits over the video layer).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn parts_for_tests(&self) -> (gpui::EntityId, gpui::EntityId) {
+        (self.body.entity_id(), self.top.entity_id())
     }
 
     /// Tests: the window shows `shell`, as a started client's shell is shown.
