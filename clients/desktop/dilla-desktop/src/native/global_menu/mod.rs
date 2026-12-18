@@ -302,6 +302,17 @@ pub fn attach(window: &mut Window, cx: &mut App) {
     );
     if !matches!(served, Ok(true)) {
         log::warn!("dilla-desktop: a window was not exported to the global menu");
+        // Remember the failure, so a render does not try (and log) again: the button stays.
+        cx.global_mut::<GlobalMenu>().windows.insert(
+            id,
+            Registration {
+                handle,
+                slot,
+                path: String::new(),
+                registered: false,
+                xid: None,
+            },
+        );
         return;
     }
     let menu = cx.global_mut::<GlobalMenu>();
@@ -412,7 +423,8 @@ fn close_window(cx: &mut App, id: WindowId) {
     let Some(window) = cx.global_mut::<GlobalMenu>().windows.remove(&id) else {
         return;
     };
-    if let Some(conn) = conn {
+    // A window whose export failed has no path to remove.
+    if let Some(conn) = conn.filter(|_| !window.path.is_empty()) {
         let _ = conn
             .object_server()
             .remove::<DbusMenu, _>(window.path.as_str());
@@ -589,6 +601,57 @@ mod tests {
             .update(cx, |_, window, cx| shown(window, cx))
             .unwrap();
         assert!(shown_now, "a registrar alone does not hide the button");
+    }
+
+    /// A failed export is attempted once: later renders do not ask to attach again, and the button stays.
+    #[gpui::test]
+    fn a_failed_export_is_attempted_once(cx: &mut TestAppContext) {
+        let (conn, _peer) = p2p();
+        let window = cx.add_window(|_, cx| Root {
+            hit: false,
+            focus: cx.focus_handle(),
+        });
+        // The path is taken already, so serving it fails.
+        conn.object_server()
+            .at(
+                "/MenuBar/1",
+                DbusMenu {
+                    snapshot: Arc::new(Mutex::new(Snapshot {
+                        revision: 0,
+                        root: empty_root(),
+                    })),
+                    slot: 9,
+                    events: unbounded_channel().0,
+                },
+            )
+            .unwrap();
+        cx.update(|cx| cx.set_global(on(&conn)));
+        let wants = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| wants_attach(window, cx))
+                .unwrap()
+        };
+        assert!(wants(cx));
+        window
+            .update(cx, |_, window, cx| attach(window, cx))
+            .unwrap();
+        assert!(!wants(cx), "the failure is remembered");
+        assert!(
+            window
+                .update(cx, |_, window, cx| shown(window, cx))
+                .unwrap()
+        );
+        cx.update(|cx| set_registrar(true, cx));
+        assert!(
+            window
+                .update(cx, |_, window, cx| shown(window, cx))
+                .unwrap(),
+            "the button stays"
+        );
+        let id = window.window_id();
+        cx.update(|cx| close_window(cx, id));
+        assert!(cx.update(|cx| cx.global::<GlobalMenu>().windows.is_empty()));
+        assert!(served(&conn, "/MenuBar/1"), "the other owner's path stays");
     }
 
     #[gpui::test]

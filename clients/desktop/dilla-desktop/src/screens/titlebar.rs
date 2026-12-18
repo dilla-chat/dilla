@@ -1074,15 +1074,18 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[gpui::test]
     fn the_menu_button_goes_when_the_global_menu_has_the_window(cx: &mut gpui::TestAppContext) {
-        let (vcx, handle) = bar_in_session(cx, true, true, true);
+        let (vcx, _) = bar_in_session(cx, true, true, true);
         assert!(
             menu_buttons(vcx).is_empty(),
             "the global menu has the window"
         );
         #[cfg(feature = "automation")]
         {
-            let brand =
-                crate::automation::probed(handle.window_id(), "topbar-brand-box").expect("brand");
+            let brand = crate::automation::probed(
+                vcx.update(|w, _| w.window_handle().window_id()),
+                "topbar-brand-box",
+            )
+            .expect("brand");
             assert_eq!(f32::from(brand.left()), css::LEFT, "the brand is at 14px");
         }
 
@@ -1099,11 +1102,28 @@ mod tests {
         );
         #[cfg(feature = "automation")]
         {
-            let brand =
-                crate::automation::probed(handle.window_id(), "topbar-brand-box").expect("brand");
+            let brand = crate::automation::probed(
+                vcx.update(|w, _| w.window_handle().window_id()),
+                "topbar-brand-box",
+            )
+            .expect("brand");
             assert_eq!(f32::from(brand.left()), css::DESKTOP_LEFT);
         }
-        let _ = handle;
+    }
+
+    /// The focus is on the bar when the button goes: Tab and F10 still work.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn the_focus_survives_the_button_going(cx: &mut gpui::TestAppContext) {
+        let (vcx, _) = bar_in_session(cx, false, true, true);
+        assert_eq!(menu_buttons(vcx).len(), 1);
+        vcx.update(|window, _| window.activate_window());
+        vcx.simulate_keystrokes("tab");
+        vcx.update(|_, cx| crate::native::global_menu::set_registrar(true, cx));
+        assert!(menu_buttons(vcx).is_empty());
+        vcx.simulate_keystrokes("tab");
+        vcx.simulate_keystrokes("f10");
+        vcx.update(|window, cx| assert!(window_menu_open(window, cx), "F10 opened the menu"));
     }
 
     /// A failed export leaves the button: no window is ever without a menu.

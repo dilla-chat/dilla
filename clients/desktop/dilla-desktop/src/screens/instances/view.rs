@@ -799,8 +799,8 @@ pub fn manager_bar_left(mac: bool) -> f32 {
 
 /// The manager's own title bar (beta.5 manager.html `<header class="titlebar">`): "☰ dilla", the window menu's button,
 /// then "Your instances"; on Linux and Windows the window's buttons at the right (beta.5's `titleBarOverlay`). On macOS
-/// the system's menu bar has every row, so "dilla" is plain text there, and on KDE while the global menu has the window: no button, no tab stop. The bar is the
-/// window's drag region (a double click maximises).
+/// the system's menu bar has every row, so "dilla" is plain text there, and on KDE while the global menu has the
+/// window: no button, no tab stop. The bar is the window's drag region (a double click maximises).
 fn manager_titlebar(menu_open: bool, menu_button: bool) -> impl IntoElement {
     use crate::screens::titlebar::{
         CLOSE, DragPress, MAXIMIZE, MINIMIZE, OS_CAPTION, drag_press, press_window_menu,
