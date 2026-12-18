@@ -72,7 +72,7 @@ pub const UNREAD: &str = "—";
 /// The label of a call that is not idle (the spec's states table): connecting until `In` (a rejoin's wait and any other
 /// phase included), paused while `In` with a refused epoch, weak or bad once both the ping and the loss are read and
 /// `link_quality` says so, else connected.
-fn label_for(call: &OwnCall) -> PanelLabel {
+pub(super) fn label_for(call: &OwnCall) -> PanelLabel {
     match call.phase {
         CallPhase::In if call.paused() => PanelLabel::Paused,
         CallPhase::In => match (call.ping_ms, call.loss_pct) {

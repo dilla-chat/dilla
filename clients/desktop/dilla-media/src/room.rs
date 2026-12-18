@@ -500,6 +500,9 @@ fn pair_in_use(
         })
 }
 
+/// The ICE types a [`LinkPath`] holds, so a caller can match on a path without depending on livekit.
+pub use livekit::webrtc::stats::{IceCandidateType, IceServerTransportProtocol};
+
 /// The transport protocol of a local candidate, as the stats spell it (`udp`, `tcp`); anything else is `Other`, so a
 /// stats string is never echoed into a log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

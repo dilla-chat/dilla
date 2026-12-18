@@ -18,6 +18,7 @@ pub mod menu;
 pub mod panel;
 pub mod session;
 mod stage;
+pub mod stats;
 pub mod watching;
 mod your_share;
 
