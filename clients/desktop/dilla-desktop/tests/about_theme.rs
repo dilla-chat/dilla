@@ -1,0 +1,263 @@
+//! Seasonal sounds Task 6: the About theme (spec A1–A8). About & updates is drawn in a test window over the automation
+//! build's fake audio host; what the app's player has in its loop slot is read after each of its frames
+//! (`sounds::loop_seen`). The player is app-wide, so the tests run one at a time.
+#![cfg(feature = "automation")]
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use dilla_client::calls::CallPhase;
+use dilla_client::state::AppState;
+use dilla_client::state::voice::OwnCall;
+use dilla_desktop::screens::user_settings::{about, about_theme};
+use dilla_desktop::screens::voice_settings::sounds::{self, LoopSeen};
+use dilla_desktop::screens::voice_settings::testing::FakeHost;
+use dilla_desktop::slots::SlotCx;
+use gpui::{
+    Context, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext, VisualTestContext,
+    Window, div,
+};
+
+/// One test at a time plays to the app-wide player.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// About & updates, or (`about: false`) another section.
+struct Host {
+    ctx: SlotCx,
+    about: bool,
+}
+
+impl Render for Host {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = if self.about {
+            about::view(&self.ctx, window, cx)
+        } else {
+            div().child("Profile").into_any_element()
+        };
+        div().size_full().child(body)
+    }
+}
+
+fn state(phase: CallPhase, output_volume: u32) -> Arc<AppState> {
+    let mut s = AppState::default();
+    s.voice.call = OwnCall {
+        phase,
+        ..OwnCall::default()
+    };
+    s.voice_prefs.values.output_volume = output_volume;
+    Arc::new(s)
+}
+
+/// A fresh player on a fake host, then the window with About open (or not), over `state`.
+fn open(
+    cx: &mut TestAppContext,
+    state: Arc<AppState>,
+    about: bool,
+) -> (Entity<Host>, &mut VisualTestContext) {
+    cx.update(dilla_desktop::install);
+    sounds::set_host(Arc::new(FakeHost::new()));
+    sounds::set_output_device(None);
+    let (host, vcx) = cx.add_window_view(|_, _| Host {
+        ctx: SlotCx {
+            state,
+            ..SlotCx::default()
+        },
+        about,
+    });
+    vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(900.0)));
+    vcx.run_until_parked();
+    (host, vcx)
+}
+
+fn show_about(host: &Entity<Host>, vcx: &mut VisualTestContext, about: bool) {
+    host.update(vcx, |h, cx| {
+        h.about = about;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+}
+
+fn set_state(host: &Entity<Host>, vcx: &mut VisualTestContext, state: Arc<AppState>) {
+    host.update(vcx, |h, cx| {
+        h.ctx.state = state;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+}
+
+/// Waits (in real time: the player feeds the fake speaker every 10 ms) until the loop slot satisfies `done`.
+fn wait_for(
+    vcx: &mut VisualTestContext,
+    what: &str,
+    done: impl Fn(Option<LoopSeen>) -> bool,
+) -> Option<LoopSeen> {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        // An update flushes the app's effects, which releases the entities the last frame let go of (an app update: the
+        // window may be closed).
+        vcx.cx.update(|_| {});
+        vcx.run_until_parked();
+        let seen = sounds::loop_seen();
+        if done(seen) {
+            return seen;
+        }
+        assert!(Instant::now() < end, "{what}: the slot holds {seen:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn playing(vcx: &mut VisualTestContext) -> LoopSeen {
+    wait_for(vcx, "the theme plays", |s| s.is_some_and(|s| !s.fading)).expect("a loop")
+}
+
+fn silent(vcx: &mut VisualTestContext, what: &str) {
+    wait_for(vcx, what, |s| s.is_none());
+}
+
+/// Nothing starts for `for_ms`: the slot stays empty.
+fn stays_silent(vcx: &mut VisualTestContext, what: &str, for_ms: u64) {
+    let end = Instant::now() + Duration::from_millis(for_ms);
+    while Instant::now() < end {
+        vcx.cx.update(|_| {});
+        vcx.run_until_parked();
+        assert_eq!(sounds::loop_seen(), None, "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[gpui::test]
+fn opening_about_plays_from_the_start(cx: &mut TestAppContext) {
+    let _turn = lock();
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
+    let first = playing(vcx);
+    assert!(first.played < 48_000, "from the start: {first:?}");
+    assert_eq!(first.gain, about_theme::GAIN);
+    show_about(&host, vcx, false);
+    silent(vcx, "closed");
+}
+
+/// Open, close and open again at once: one loop, a new one, from sample 0.
+#[gpui::test]
+fn reopening_restarts_with_one_copy(cx: &mut TestAppContext) {
+    let _turn = lock();
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
+    std::thread::sleep(Duration::from_millis(300));
+    let first = playing(vcx);
+    show_about(&host, vcx, false);
+    show_about(&host, vcx, true);
+    let again =
+        wait_for(vcx, "the new loop", |s| s.is_some_and(|s| s.id != first.id)).expect("a loop");
+    assert!(!again.fading);
+    assert!(
+        again.played < first.played.max(48_000),
+        "from the start again: {again:?} after {first:?}"
+    );
+    show_about(&host, vcx, false);
+    silent(vcx, "closed");
+}
+
+/// Another section, or the window closing: the theme fades to silence.
+#[gpui::test]
+fn leaving_about_by_any_route_stops_it(cx: &mut TestAppContext) {
+    let _turn = lock();
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
+    playing(vcx);
+    show_about(&host, vcx, false);
+    let fading = wait_for(vcx, "a fade or silence", |s| s.is_none_or(|s| s.fading));
+    assert!(fading.is_none_or(|s| s.fading));
+    silent(vcx, "another section");
+
+    show_about(&host, vcx, true);
+    playing(vcx);
+    vcx.update(|window, _| window.remove_window());
+    vcx.run_until_parked();
+    silent(vcx, "the window closed");
+}
+
+#[gpui::test]
+fn call_sounds_off_is_silent(cx: &mut TestAppContext) {
+    let _turn = lock();
+    cx.update(|cx| cx.set_global(about_theme::LocalCallSounds(false)));
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
+    stays_silent(vcx, "Call sounds off", 300);
+    show_about(&host, vcx, false);
+}
+
+#[gpui::test]
+fn in_a_call_is_silent_and_a_call_starting_stops_it(cx: &mut TestAppContext) {
+    let _turn = lock();
+    let (host, vcx) = open(cx, state(CallPhase::In, 100), true);
+    stays_silent(vcx, "in a call", 300);
+    show_about(&host, vcx, false);
+    set_state(&host, vcx, state(CallPhase::Idle, 100));
+    show_about(&host, vcx, true);
+    playing(vcx);
+    set_state(&host, vcx, state(CallPhase::Joining, 100));
+    silent(vcx, "a call started");
+    show_about(&host, vcx, false);
+}
+
+/// A call that ends while About stays open does not bring the theme back; opening About again does.
+#[gpui::test]
+fn about_never_restarts_while_open_after_a_call_ends(cx: &mut TestAppContext) {
+    let _turn = lock();
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
+    playing(vcx);
+    set_state(&host, vcx, state(CallPhase::In, 100));
+    silent(vcx, "a call started");
+    set_state(&host, vcx, state(CallPhase::Idle, 100));
+    stays_silent(vcx, "the call ended, About still open", 300);
+    show_about(&host, vcx, false);
+    show_about(&host, vcx, true);
+    playing(vcx);
+    show_about(&host, vcx, false);
+    silent(vcx, "closed");
+}
+
+#[gpui::test]
+fn the_theme_is_decoded_once(cx: &mut TestAppContext) {
+    let _turn = lock();
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
+    playing(vcx);
+    for _ in 0..3 {
+        show_about(&host, vcx, false);
+        show_about(&host, vcx, true);
+    }
+    playing(vcx);
+    assert_eq!(about_theme::decode_count(), 1);
+    show_about(&host, vcx, false);
+    silent(vcx, "closed");
+}
+
+/// A3: half the file's level, times the output volume: at 50 % a quarter.
+#[gpui::test]
+fn the_volume_halves_and_follows_output_volume(cx: &mut TestAppContext) {
+    let _turn = lock();
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 50), true);
+    let seen = playing(vcx);
+    assert!((seen.gain - 0.25).abs() < 1e-6, "{seen:?}");
+    show_about(&host, vcx, false);
+    silent(vcx, "closed");
+}
+
+/// A6: a file that cannot be read leaves About drawn and silent.
+#[gpui::test]
+fn a_bad_about_file_opens_silently(cx: &mut TestAppContext) {
+    let _turn = lock();
+    assert!(about_theme::decode(b"junk").is_err());
+    cx.update(|cx| cx.set_global(about_theme::TestSamples(None)));
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
+    assert!(
+        vcx.debug_bounds("settings-row-about-updates-text")
+            .is_some(),
+        "About is drawn"
+    );
+    stays_silent(vcx, "no samples", 300);
+    show_about(&host, vcx, false);
+}

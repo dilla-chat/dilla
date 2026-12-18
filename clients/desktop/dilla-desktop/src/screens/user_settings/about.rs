@@ -256,7 +256,8 @@ fn startup_row() -> AnyElement {
 
 /// Draws the About & updates section.
 pub fn view(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let _ = ctx;
+    // The About theme plays while this section draws (seasonal sounds spec A2).
+    super::about_theme::keep(ctx, window, cx);
     let dilla = SettingsGroup::new("about-dilla", t("settingsRedesign.about.group.dilla"))
         .card(vec![version_row(window, cx), updates_row(window, cx)]);
     let startup = SettingsGroup::new(

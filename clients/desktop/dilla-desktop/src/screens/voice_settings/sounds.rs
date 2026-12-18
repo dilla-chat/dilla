@@ -13,8 +13,9 @@
 //! its first play, and played as authored. A seasonal file that does not decode plays the same cue from the default
 //! set ([`fallback`], S5); a default file that does not decode plays nothing. The ring is a few triangle tones under
 //! 300 ms, shaped by a 5 ms attack and release so none clicks: [`RING`] and [`PEAK`] are the table of sounds.ts and
-//! [`synth_ping`] makes the samples. [`Mixer`] schedules them and the [`Player`] thread feeds the speaker, which it
-//! opens on the first sound and closes after a few quiet seconds.
+//! [`synth_ping`] makes the samples. [`Mixer`] schedules them, over one loop slot (the About theme, spec A2: a sample-
+//! accurate loop, a [`LOOP_FADE_MS`] fade on stop, one copy at most), and the [`Player`] thread feeds the speaker, which
+//! it opens on the first sound and closes after a few quiet seconds.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -310,11 +311,63 @@ pub fn synth_ping() -> Vec<i16> {
 /// Frames (10 ms) between two pings of the ring.
 const RING_FRAMES: u64 = RING.every_ms / 10;
 
-/// The scheduler: what is queued to play, cut into the 10 ms frames the speaker is fed. It owns no clock; the caller
-/// takes a frame every 10 ms.
+/// How long a stopped loop takes to fade to silence (linear; seasonal sounds spec A2).
+pub const LOOP_FADE_MS: u32 = 200;
+/// [`LOOP_FADE_MS`] in samples.
+const LOOP_FADE: u32 = LOOP_FADE_MS * RATE / 1000;
+
+/// The ids of the loops started, app-wide, so a stop for a replaced loop finds nothing.
+static NEXT_LOOP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_loop_id() -> u64 {
+    NEXT_LOOP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The scheduler: what is queued to play, cut into the 10 ms frames the speaker is fed, over the one loop slot. It owns
+/// no clock; the caller takes a frame every 10 ms.
 pub struct Mixer {
     queued: VecDeque<i16>,
     ring: Option<RingRun>,
+    looping: Option<LoopRun>,
+    /// Samples the loop in the slot has played.
+    loop_played: u64,
+}
+
+/// The loop in the slot: `samples[at % len]` next, at `gain`, fading while `fade` counts down.
+struct LoopRun {
+    id: u64,
+    samples: Arc<[i16]>,
+    gain: f32,
+    at: usize,
+    /// Samples of the fade still to play, once stopped.
+    fade: Option<u32>,
+}
+
+impl LoopRun {
+    /// The next sample, or `None` once the fade is over.
+    fn next(&mut self) -> Option<f32> {
+        let level = match self.fade {
+            Some(0) => return None,
+            Some(left) => {
+                self.fade = Some(left - 1);
+                left as f32 / LOOP_FADE as f32
+            }
+            None => 1.0,
+        };
+        let s = *self.samples.get(self.at % self.samples.len().max(1))?;
+        self.at = (self.at + 1) % self.samples.len();
+        Some(f32::from(s) * self.gain * level)
+    }
+}
+
+/// What the loop slot holds, for tests (feature `test-hooks`): the loop's id, how many samples it has played, its gain
+/// and whether it is fading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LoopSeen {
+    pub id: u64,
+    pub played: u64,
+    pub gain: f32,
+    pub fading: bool,
 }
 
 struct RingRun {
@@ -335,7 +388,49 @@ impl Mixer {
         Self {
             queued: VecDeque::new(),
             ring: None,
+            looping: None,
+            loop_played: 0,
         }
+    }
+
+    /// Starts `samples` looping at `gain` from sample 0, replacing any loop at once (a fading one is cut): one copy
+    /// plays. Returns the loop's id for [`Mixer::stop_loop`].
+    pub fn start_loop(&mut self, samples: Arc<[i16]>, gain: f32) -> u64 {
+        let id = next_loop_id();
+        self.start_loop_as(id, samples, gain);
+        id
+    }
+
+    fn start_loop_as(&mut self, id: u64, samples: Arc<[i16]>, gain: f32) {
+        self.looping = (!samples.is_empty()).then_some(LoopRun {
+            id,
+            samples,
+            gain,
+            at: 0,
+            fade: None,
+        });
+        self.loop_played = 0;
+    }
+
+    /// Fades the loop out over [`LOOP_FADE_MS`] if the slot still holds `id`; the slot is free after.
+    pub fn stop_loop(&mut self, id: u64) {
+        if let Some(run) = self
+            .looping
+            .as_mut()
+            .filter(|r| r.id == id && r.fade.is_none())
+        {
+            run.fade = Some(LOOP_FADE);
+        }
+    }
+
+    /// The loop slot, as [`LoopSeen`].
+    pub fn loop_seen(&self) -> Option<LoopSeen> {
+        self.looping.as_ref().map(|r| LoopSeen {
+            id: r.id,
+            played: self.loop_played,
+            gain: r.gain,
+            fading: r.fade.is_some(),
+        })
     }
 
     /// Plays a cue from the default set now (what still plays is cut: the new sound replaces it; a running ring goes on
@@ -370,9 +465,9 @@ impl Mixer {
         self.ring.is_some()
     }
 
-    /// Nothing is queued and no ping is still to come.
+    /// Nothing is queued, no ping is still to come and no loop plays.
     pub fn idle(&self) -> bool {
-        self.queued.is_empty() && self.ring.is_none()
+        self.queued.is_empty() && self.ring.is_none() && self.looping.is_none()
     }
 
     /// The next 10 ms, or `None` while idle.
@@ -389,15 +484,30 @@ impl Mixer {
                 self.ring = None;
             }
         }
-        if self.queued.is_empty() {
+        if self.queued.is_empty() && self.looping.is_none() {
             return None;
         }
         let mut frame = [0i16; FRAME_SAMPLES];
         for slot in &mut frame {
-            match self.queued.pop_front() {
-                Some(s) => *slot = s,
-                None => break,
-            }
+            let cue = self.queued.pop_front().map_or(0.0, f32::from);
+            let looped = match self.looping.as_mut().map(LoopRun::next) {
+                Some(Some(s)) => {
+                    self.loop_played += 1;
+                    if self.looping.as_ref().is_some_and(|r| r.fade == Some(0)) {
+                        // The fade's last sample: the slot is free.
+                        self.looping = None;
+                    }
+                    s
+                }
+                Some(None) => {
+                    self.looping = None;
+                    0.0
+                }
+                None => 0.0,
+            };
+            *slot = (cue + looped)
+                .round()
+                .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
         }
         Some(frame)
     }
@@ -405,6 +515,8 @@ impl Mixer {
 
 enum Cmd {
     Play(SoundKind, Option<Theme>),
+    StartLoop(u64, Arc<[i16]>, f32),
+    StopLoop(u64),
     StartRing,
     StopRing,
     Output(Option<String>),
@@ -443,6 +555,18 @@ impl Player {
 
     pub fn start_ring(&self) {
         let _ = self.tx.send(Cmd::StartRing);
+    }
+
+    /// Starts `samples` looping at `gain` from sample 0, replacing any loop ([`Mixer::start_loop`]).
+    pub fn start_loop(&self, samples: Arc<[i16]>, gain: f32) -> u64 {
+        let id = next_loop_id();
+        let _ = self.tx.send(Cmd::StartLoop(id, samples, gain));
+        id
+    }
+
+    /// Fades the loop `id` out, if it still plays ([`Mixer::stop_loop`]).
+    pub fn stop_loop(&self, id: u64) {
+        let _ = self.tx.send(Cmd::StopLoop(id));
     }
 
     pub fn stop_ring(&self) {
@@ -484,6 +608,8 @@ fn run(host: Arc<dyn AudioHost>, mut output: Option<String>, rx: std::sync::mpsc
             match cmd {
                 Cmd::Play(kind, set) => mixer.play_in(kind, set),
                 Cmd::StartRing => mixer.start_ring(),
+                Cmd::StartLoop(id, samples, gain) => mixer.start_loop_as(id, samples, gain),
+                Cmd::StopLoop(id) => mixer.stop_loop(id),
                 Cmd::StopRing => mixer.stop_ring(),
                 Cmd::Output(device) => {
                     output = device;
@@ -504,7 +630,12 @@ fn run(host: Arc<dyn AudioHost>, mut output: Option<String>, rx: std::sync::mpsc
         if mixer.idle() && speaker.is_none() {
             continue;
         }
-        match mixer.next_frame() {
+        let frame = mixer.next_frame();
+        #[cfg(feature = "test-hooks")]
+        {
+            *lock(&LOOP_SEEN) = mixer.loop_seen();
+        }
+        match frame {
             Some(frame) => {
                 quiet_for = Duration::ZERO;
                 if speaker.is_none() && retry_at.is_none_or(|at| now >= at) {
@@ -570,6 +701,10 @@ fn lock<T>(m: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
 pub fn set_host(host: Arc<dyn AudioHost>) {
     super::set_audio_host(host);
     *lock(&PLAYER) = None;
+    #[cfg(feature = "test-hooks")]
+    {
+        *lock(&LOOP_SEEN) = None;
+    }
 }
 
 /// The output device the sounds play on (the `voice.output` setting; `None`: the system default). App-wide: the last
@@ -603,6 +738,28 @@ pub fn start_ring(_cx: &mut App) {
 /// Stops the ring.
 pub fn stop_ring(_cx: &mut App) {
     with_player(Player::stop_ring);
+}
+
+/// Starts `samples` looping at `gain` on the app's player ([`Mixer::start_loop`]); returns its id.
+pub fn start_loop(samples: Arc<[i16]>, gain: f32) -> u64 {
+    let mut id = 0;
+    with_player(|p| id = p.start_loop(samples, gain));
+    id
+}
+
+/// Fades the loop `id` out ([`Mixer::stop_loop`]).
+pub fn stop_loop(id: u64) {
+    with_player(|p| p.stop_loop(id));
+}
+
+/// The player's loop slot after its last frame (feature `test-hooks`).
+#[cfg(feature = "test-hooks")]
+static LOOP_SEEN: Mutex<Option<LoopSeen>> = Mutex::new(None);
+
+/// What the app's player's loop slot held after its last frame (feature `test-hooks`).
+#[cfg(feature = "test-hooks")]
+pub fn loop_seen() -> Option<LoopSeen> {
+    *lock(&LOOP_SEEN)
 }
 
 #[cfg(test)]
@@ -960,5 +1117,99 @@ mod tests {
         m.start_ring();
         m.play(SoundKind::Leave);
         assert!(m.ringing());
+    }
+
+    /// Every sample the mixer plays from now on, frame by frame, until it is idle (at most `limit` frames).
+    fn drain(m: &mut Mixer, limit: usize) -> Vec<i16> {
+        let mut out = Vec::new();
+        for _ in 0..limit {
+            match m.next_frame() {
+                Some(frame) => out.extend(frame),
+                None => break,
+            }
+        }
+        out
+    }
+
+    /// A2: the loop reads `samples[i % len]`: the last sample is followed by the first, with nothing between.
+    #[test]
+    fn the_loop_point_is_continuous() {
+        let mut m = Mixer::new();
+        let five: Arc<[i16]> = Arc::from(vec![1000i16, 2000, 3000, 4000, 5000]);
+        m.start_loop(five, 1.0);
+        let out = drain(&mut m, 3);
+        assert_eq!(out.len(), 3 * FRAME_SAMPLES);
+        for (i, s) in out.iter().enumerate() {
+            assert_eq!(*s, [1000, 2000, 3000, 4000, 5000][i % 5], "sample {i}");
+        }
+        assert!(!m.idle(), "a loop runs until it is stopped");
+    }
+
+    /// A2: a stop fades linearly to silence over 200 ms (9,600 samples), then frees the slot.
+    #[test]
+    fn a_stop_fades_over_200_ms() {
+        assert_eq!(LOOP_FADE_MS, 200);
+        let mut m = Mixer::new();
+        let id = m.start_loop(Arc::from(vec![10_000i16; 4_800]), 1.0);
+        drain(&mut m, 1);
+        m.stop_loop(id);
+        let out = drain(&mut m, 100);
+        let fade = (LOOP_FADE_MS * RATE / 1000) as usize;
+        assert_eq!(fade, 9_600);
+        assert!(
+            out.len() <= fade.div_ceil(FRAME_SAMPLES) * FRAME_SAMPLES,
+            "{} samples",
+            out.len()
+        );
+        assert!(out.windows(2).all(|w| w[1] <= w[0]), "it only falls");
+        for (k, s) in out.iter().enumerate().take(fade) {
+            let line = 10_000.0 * (1.0 - k as f32 / fade as f32);
+            assert!(
+                (f32::from(*s) - line).abs() <= 2.0,
+                "sample {k}: {s}, the line {line}"
+            );
+        }
+        assert!(
+            out[fade - 1..].iter().all(|s| s.abs() <= 2),
+            "silent at the end"
+        );
+        assert!(m.idle(), "the slot is free");
+        // A stop for a loop no longer in the slot does nothing.
+        let next = m.start_loop(Arc::from(vec![500i16; 10]), 1.0);
+        m.stop_loop(id);
+        assert_eq!(drain(&mut m, 1)[..10], [500; 10]);
+        assert_ne!(next, id);
+    }
+
+    /// A2: a new start replaces the loop at once, from sample 0: one copy, its fading tail cut.
+    #[test]
+    fn a_new_start_replaces_the_loop() {
+        let mut m = Mixer::new();
+        let first = m.start_loop(Arc::from(vec![9_000i16; 1_000]), 1.0);
+        drain(&mut m, 1);
+        m.stop_loop(first);
+        drain(&mut m, 1);
+        let ramp: Arc<[i16]> = Arc::from((0..2_000).map(|i| i as i16).collect::<Vec<_>>());
+        m.start_loop(ramp.clone(), 1.0);
+        let out = drain(&mut m, 2);
+        assert_eq!(
+            &out[..],
+            &ramp[..2 * FRAME_SAMPLES],
+            "the new loop alone, from 0"
+        );
+    }
+
+    /// A3: the loop plays at its gain, under a cue played at the same time.
+    #[test]
+    fn a_loop_plays_at_its_gain_under_a_cue() {
+        let mut m = Mixer::new();
+        m.start_loop(Arc::from(vec![8_000i16; 100]), 0.25);
+        assert!(drain(&mut m, 1).iter().all(|s| *s == 2_000));
+        m.play(SoundKind::Join);
+        let cue = cue_samples(SoundKind::Join);
+        let out = drain(&mut m, 1);
+        for (k, s) in out.iter().enumerate() {
+            assert_eq!(*s, cue[k].saturating_add(2_000), "sample {k}");
+        }
     }
 }
