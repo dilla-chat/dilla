@@ -432,6 +432,9 @@ pub struct VoiceUi {
     ptt_global: bool,
     /// Push to talk's chord and release delay, from the settings ([`set_ptt_key`]).
     ptt_key: Option<(dilla_client::features::voice_prefs::ptt::Chord, u32)>,
+    /// The key code (macOS `kVK_*`) of the key-down that pressed push to talk in the window, as the app's key monitor saw
+    /// it ([`crate::native::ptt_key_up`]): its key-up, which AppKit keeps from the window while Cmd is held, lets go.
+    ptt_code: Option<u16>,
     /// The DM call box's tile grid's width, logical px, as last laid out ([`dm_call_box`]): its column count follows it.
     dm_grid_w: f32,
     /// The tile shown full screen ([`toggle_tile_fullscreen`]).
@@ -3877,6 +3880,26 @@ fn ptt_let_go(w: WindowId, release_ms: u32, cx: &mut App) {
     .detach();
 }
 
+/// The app's key monitor saw a key-up made with Cmd held ([`crate::native::ptt_key_up`]), which AppKit keeps from the
+/// window: in each window whose push to talk that key pressed in the window (not the system-wide path), it lets go as the
+/// key-up would, with the release delay.
+pub fn ptt_key_up_seen(code: u16, cx: &mut App) {
+    let Some(areas) = cx.try_global::<VoiceAreas>() else {
+        return;
+    };
+    let held: Vec<(WindowId, u32)> = areas
+        .windows
+        .iter()
+        .filter(|(_, u)| {
+            in_a_call(u) && u.ptt.is_down() && !u.ptt_global && u.ptt_code == Some(code)
+        })
+        .filter_map(|(w, u)| u.ptt_key.as_ref().map(|(_, ms)| (*w, *ms)))
+        .collect();
+    for (w, release_ms) in held {
+        ptt_let_go(w, release_ms, cx);
+    }
+}
+
 /// Whether push to talk sends from `window` now (the key held, or let go less than the release delay ago).
 pub fn ptt_sending(window: WindowId, cx: &App) -> bool {
     ui_of(window, cx).is_some_and(|u| {
@@ -4003,7 +4026,9 @@ pub fn ptt_keys<E: InteractiveElement>(w: WindowId, root: E) -> E {
         if e.is_held || ui_of(w, cx).is_some_and(|u| u.ptt.is_down()) {
             return;
         }
-        ui_mut(w, cx).ptt.press();
+        let ui = ui_mut(w, cx);
+        ui.ptt.press();
+        ui.ptt_code = crate::native::ptt_key_up::take_key_down();
         if let Some(v) = voice(w, cx) {
             v.set_ptt_held(true);
         }
@@ -4022,6 +4047,26 @@ pub fn ptt_keys<E: InteractiveElement>(w: WindowId, root: E) -> E {
         }
         cx.stop_propagation();
         ptt_let_go(w, release_ms, cx);
+    })
+    // macOS sends the window no key-up for a key pressed with Cmd (in either release order), so a Cmd chord's release
+    // the window hears is Cmd's (the key's own, Cmd still held, comes through the key monitor: [`ptt_key_up_seen`]): a
+    // modifier the chord needs let go ends push to talk as the key's release does, with its delay. Modifiers the chord
+    // does not name change nothing. This must reach the root: no descendant may stop a modifier change's propagation.
+    .on_modifiers_changed(move |e: &gpui::ModifiersChangedEvent, _, cx| {
+        let Some((chord, release_ms)) = key_of(cx) else {
+            return;
+        };
+        if !ui_of(w, cx).is_some_and(|u| u.ptt.is_down()) {
+            return;
+        }
+        let m = &e.modifiers;
+        let let_go = (chord.ctrl && !m.control)
+            || (chord.alt && !m.alt)
+            || (chord.shift && !m.shift)
+            || (chord.cmd && !m.platform);
+        if let_go {
+            ptt_let_go(w, release_ms, cx);
+        }
     })
 }
 

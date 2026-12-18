@@ -46,6 +46,7 @@ pub mod permissions;
 #[cfg(windows)]
 mod pipe_windows;
 pub mod popup_menu;
+pub mod ptt_key_up;
 pub mod quit;
 pub mod single_instance;
 pub mod tray;
@@ -758,6 +759,7 @@ pub fn install(startup: Startup, host: Host, cx: &mut App) {
     menus::install(cx);
     quit::install(cx);
     links::install(cx);
+    ptt_key_up::install(cx);
     single_instance::install(primary, cx);
     for link in links {
         NativeShell::open_link(link, cx);
