@@ -393,8 +393,13 @@ fn activate(a: Activation, cx: &mut App) {
     let Some(action) = menu.actions.get(&a.id).map(|action| action.boxed_clone()) else {
         return;
     };
+    // The row's window is the target of a window action (Minimize, Zoom, Close, Full Screen), not the active one: on
+    // Wayland none is active while the shell's popup holds the keyboard. The action takes it as it runs; a click that
+    // finds no handler leaves it, so it is cleared once the dispatch has run.
+    cx.set_global(super::menus::MenuTarget(Some(handle)));
     // `dispatch_action` defers itself, so this is safe even inside the window's own dispatch.
     let _ = handle.update(cx, |_, window, cx| window.dispatch_action(action, cx));
+    cx.defer(|cx| cx.set_global(super::menus::MenuTarget(None)));
 }
 
 /// The registrar appeared or went: remember it and let every window's title bar ask [`shown`] again. One that appears
@@ -553,6 +558,53 @@ mod tests {
 
         send(cx, 1, 7, 3);
         assert!(hit(cx));
+    }
+
+    /// A Window or View row names its own window: with none active (Wayland, the shell's popup holding the keyboard) it
+    /// still acts there, and the target does not outlive the click.
+    #[gpui::test]
+    fn a_window_row_acts_on_its_window_without_an_active_one(cx: &mut TestAppContext) {
+        use super::super::menus::{MenuTarget, ToggleFullScreen, on_window};
+        let window = cx.add_window(|_, cx| Root {
+            hit: false,
+            focus: cx.focus_handle(),
+        });
+        let handle: AnyWindowHandle = window.into();
+        window
+            .update(cx, |root, window, cx| window.focus(&root.focus, cx))
+            .unwrap();
+        cx.update(|cx| {
+            cx.on_action(|_: &ToggleFullScreen, cx| on_window(cx, |w, _| w.toggle_fullscreen()));
+            assert!(cx.active_window().is_none());
+            let mut menu = GlobalMenu::default();
+            menu.actions.insert(9, Box::new(ToggleFullScreen));
+            menu.windows.insert(
+                handle.window_id(),
+                Registration {
+                    handle,
+                    slot: 1,
+                    path: "/MenuBar/1".to_owned(),
+                    registered: false,
+                    xid: None,
+                },
+            );
+            cx.set_global(menu);
+            activate(
+                Activation {
+                    slot: 1,
+                    id: 9,
+                    revision: 0,
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(
+            window
+                .update(cx, |_, window, _| window.is_fullscreen())
+                .unwrap()
+        );
+        assert!(cx.update(|cx| cx.global::<MenuTarget>().0.is_none()));
     }
 
     /// A session on `conn`, as `install` makes one.

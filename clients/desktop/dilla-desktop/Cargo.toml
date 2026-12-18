@@ -129,7 +129,7 @@ block2 = "0.6.2"
 # Linux backends (Linux uses ksni above).
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tray-icon = { version = "0.26.1", default-features = false }
-# The window's NSView (src/native/window_buttons.rs: the traffic lights per window mode) and its NSView or HWND
+# The window's NSView (src/native/window_buttons.rs: the traffic lights per window mode) and its HWND
 # (src/native/popup_menu.rs: the title bar's native menu) from GPUI's window handle. Already in the lock (through GPUI's
 # platforms).
 raw-window-handle = "0.6"

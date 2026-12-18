@@ -169,10 +169,12 @@ A release build on this machine, and the X11 session from SDDM's session menu.
    - The window's top bar has no ☰, and the brand sits 14 px in.
 2. **KDE Wayland, the instances manager focused.** The panel shows the same menus, and its title bar reads "dilla"
    without ☰.
-3. **Remove the Global Menu widget** (Edit Mode → remove), Dilla still running. ☰ comes back in both windows within
-   a second, with no restart.
-   - If it does not come back, run `busctl --user list | grep AppMenu` and note whether the registrar is still owned.
-   - Add the widget again: ☰ hides again, and the panel shows Dilla's menu.
+3. **Remove the Global Menu widget** (Edit Mode → remove), Dilla still running. The ☰ may stay hidden: it follows
+   who owns `com.canonical.AppMenu.Registrar`, and kded's appmenu module keeps owning it whatever the widget does.
+   - Run `busctl --user list | grep AppMenu` and record whether the registrar is still owned.
+   - Disable the module ("Application menus" in System Settings → Background Services): the registrar goes, and the ☰
+     comes back in both windows within a second, with no restart. Record what happens.
+   - Add the widget (or re-enable the module) again: ☰ hides again, and the panel shows Dilla's menu.
 4. **KDE X11 session.** Repeat 1 and 3. `xprop _KDE_NET_WM_APPMENU_OBJECT_PATH` on the Dilla window shows
    `/MenuBar/<n>`.
 5. **A change while open.** Toggle "Start Dilla at login" from the tray. The Global Menu's check follows

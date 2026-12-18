@@ -332,8 +332,8 @@ what the client still does not do.
   (release) builds only. On Linux and Windows, the ☰ button at the left of the title bar (and of "Dilla - your
   instances") opens the app menu, and F10 opens it too; Escape closes it and gives focus back. On macOS there is no ☰:
   the menu bar is the way in, and F10 does nothing. On KDE Plasma the Global Menu widget shows Dilla's Dilla, Edit,
-  View and Window menus, and the ☰ hides while the widget is there. Without the widget, or when KDE's menu service
-  goes away, the ☰ comes back without a restart. F11 (Control-⌘-F on macOS) toggles full screen. On macOS
+  View and Window menus, and the ☰ hides while KDE's menu service is running, which is the Global Menu widget or the
+  title-bar Application Menu button. F10 always opens the menu. F11 (Control-⌘-F on macOS) toggles full screen. On macOS
   the Dilla menu also has About Dilla, Settings… (⌘,), Services, Hide Dilla (⌘H), Hide Others (⌥⌘H), Show All and Quit
   Dilla (⌘Q, which asks first during a call as above); Window has Minimize (⌘M) and Bring All to Front. The sign-in and
   sign-up windows are moved by their top edge and closed with the × in their top-right corner, on every system.

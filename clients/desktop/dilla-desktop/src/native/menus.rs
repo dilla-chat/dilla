@@ -17,8 +17,8 @@
 //! GPUI draws a menu bar on macOS only; on Linux and Windows the same rows are in the tray.
 
 use gpui::{
-    Action, App, Application, KeyBinding, Menu, MenuItem, OsAction, SharedString, SystemMenuType,
-    actions,
+    Action, AnyWindowHandle, App, Application, Global, KeyBinding, Menu, MenuItem, OsAction,
+    SharedString, SystemMenuType, actions,
 };
 
 use super::{NativeShell, TrayItem};
@@ -65,11 +65,24 @@ pub fn prepare(app: &Application) {
     app.on_reopen(NativeShell::show_app);
 }
 
-/// Runs `f` on the window in front. An action runs inside that window's own key dispatch, which holds the window, so a
-/// direct update would fail: `f` waits for the effect cycle, when the window is free again.
-fn on_window(cx: &mut App, f: impl FnOnce(&mut gpui::Window, &mut App) + 'static) {
+/// The window a Global Menu click names, set just before its action is dispatched. A window action takes it, and the
+/// click clears what is left, so a stale one never reaches a later key press.
+#[derive(Default)]
+pub struct MenuTarget(pub Option<AnyWindowHandle>);
+
+impl Global for MenuTarget {}
+
+/// Runs `f` on the window a Global Menu click named, else the window in front (a key press). An action runs inside that
+/// window's own key dispatch, which holds the window, so a direct update would fail: `f` waits for the effect cycle,
+/// when the window is free again. The target is taken as the action runs, before the click clears what is left.
+pub(super) fn on_window(cx: &mut App, f: impl FnOnce(&mut gpui::Window, &mut App) + 'static) {
+    let target = if cx.has_global::<MenuTarget>() {
+        cx.global_mut::<MenuTarget>().0.take()
+    } else {
+        None
+    };
     cx.defer(move |cx| {
-        if let Some(window) = cx.active_window() {
+        if let Some(window) = target.or_else(|| cx.active_window()) {
             let _ = window.update(cx, |_, window, cx| f(window, cx));
         }
     });
