@@ -3102,6 +3102,79 @@ fn push_to_talk_takes_a_chord_with_modifiers(cx: &mut TestAppContext) {
     assert!(vcx.update(|_, cx| voice::ptt_sending(w, cx)), "Insert");
 }
 
+/// The modifier keys now held, as the platform reports a change of them (no key event).
+fn modifiers_now(vcx: &mut VisualTestContext, modifiers: gpui::Modifiers) {
+    vcx.simulate_event(gpui::ModifiersChangedEvent {
+        modifiers,
+        capslock: Default::default(),
+    });
+    vcx.run_until_parked();
+}
+
+/// macOS sends no key-up for a key let go while Cmd is held, so ⌘J let go J first (then ⌘) reaches the window only as
+/// Cmd's release: that release must end push to talk, or the mic stays open (2026-12-18, Jonas's ⌘J on the Mac).
+#[gpui::test]
+fn push_to_talk_on_a_cmd_chord_ends_when_cmd_is_let_go_without_a_key_up(cx: &mut TestAppContext) {
+    let (vcx, w, _) = field_host(cx);
+    vcx.update(|_, cx| voice::set_ptt_key(w, Some(("cmd-j".into(), 0)), cx));
+    key_down(vcx, "cmd-j");
+    assert!(vcx.update(|_, cx| voice::ptt_sending(w, cx)), "⌘J held");
+    // J's key-up never comes; only Cmd's release does.
+    modifiers_now(vcx, gpui::Modifiers::default());
+    assert!(
+        !vcx.update(|_, cx| voice::ptt_sending(w, cx)),
+        "⌘ let go: push to talk ends"
+    );
+}
+
+/// A modifier change that keeps every modifier the chord needs (Shift added to a held ⌘J) keeps push to talk held.
+#[gpui::test]
+fn push_to_talk_stays_held_while_the_chord_modifiers_stay_held(cx: &mut TestAppContext) {
+    let (vcx, w, _) = field_host(cx);
+    vcx.update(|_, cx| voice::set_ptt_key(w, Some(("cmd-j".into(), 0)), cx));
+    key_down(vcx, "cmd-j");
+    modifiers_now(
+        vcx,
+        gpui::Modifiers {
+            platform: true,
+            shift: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        vcx.update(|_, cx| voice::ptt_sending(w, cx)),
+        "⌘ still held: still sending"
+    );
+}
+
+/// A chord without modifiers is untouched by modifier changes: only its key's release ends it, as before.
+#[gpui::test]
+fn push_to_talk_without_modifiers_ignores_modifier_changes(cx: &mut TestAppContext) {
+    let (vcx, w, _) = field_host(cx);
+    vcx.update(|_, cx| voice::set_ptt_key(w, Some(("insert".into(), 0)), cx));
+    key_down(vcx, "insert");
+    modifiers_now(
+        vcx,
+        gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    modifiers_now(vcx, gpui::Modifiers::default());
+    assert!(
+        vcx.update(|_, cx| voice::ptt_sending(w, cx)),
+        "Shift pressed and let go: still sending"
+    );
+    vcx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("insert").unwrap(),
+    });
+    vcx.run_until_parked();
+    assert!(
+        !vcx.update(|_, cx| voice::ptt_sending(w, cx)),
+        "the key let go"
+    );
+}
+
 /// Package 9 (web ptt.ts refuses `getModifierState('AltGraph')`): on Linux AltGr (xkb's Level3) with the key never opens
 /// the mic, though gpui reports no modifier for it; the bare key still does once AltGr is let go.
 #[cfg(target_os = "linux")]

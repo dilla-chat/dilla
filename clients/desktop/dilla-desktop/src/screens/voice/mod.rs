@@ -4023,6 +4023,25 @@ pub fn ptt_keys<E: InteractiveElement>(w: WindowId, root: E) -> E {
         cx.stop_propagation();
         ptt_let_go(w, release_ms, cx);
     })
+    // macOS sends no key-up for a key pressed with Cmd (in either release order), so a Cmd chord's only release the
+    // window hears is Cmd's: a modifier the chord needs let go ends push to talk as the key's release does, with its
+    // delay. Modifiers the chord does not name change nothing.
+    .on_modifiers_changed(move |e: &gpui::ModifiersChangedEvent, _, cx| {
+        let Some((chord, release_ms)) = key_of(cx) else {
+            return;
+        };
+        if !ui_of(w, cx).is_some_and(|u| u.ptt.is_down()) {
+            return;
+        }
+        let m = &e.modifiers;
+        let let_go = (chord.ctrl && !m.control)
+            || (chord.alt && !m.alt)
+            || (chord.shift && !m.shift)
+            || (chord.cmd && !m.platform);
+        if let_go {
+            ptt_let_go(w, release_ms, cx);
+        }
+    })
 }
 
 // ---- the stage ----------------------------------------------------------------------------------------------------
