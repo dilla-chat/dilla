@@ -377,6 +377,16 @@ pub mod preview {
     pub const RULE: Pixels = px(3.0);
 }
 
+/// Connection statistics sizes (`--stats-<name>`): the popover header's 26px icon buttons and their glyph.
+pub mod stats {
+    use gpui::{Pixels, px};
+
+    /// `--stats-icon-button`: 26px
+    pub const ICON_BUTTON: Pixels = px(26.0);
+    /// `--stats-icon-button-glyph`: 14px
+    pub const ICON_BUTTON_GLYPH: Pixels = px(14.0);
+}
+
 /// Font families and weights (`--font-mono`, `--font-serif-italic`, `--weight-<name>`).
 pub mod font {
     use gpui::FontWeight;

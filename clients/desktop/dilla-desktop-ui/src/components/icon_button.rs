@@ -1,4 +1,4 @@
-//! `IconButton` (packages/ui/src/IconButton): a square icon control, 28, 32, 40 or 44px, with a tooltip that names it.
+//! `IconButton` (packages/ui/src/IconButton): a square icon control, 26, 28, 32, 40 or 44px, with a tooltip that names it.
 //! A toggle draws the accent glyph and a 2px bar under it (R27), never colour alone.
 
 use gpui::{
@@ -12,10 +12,12 @@ use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
 use crate::metrics::{OPACITY_DISABLED, focus_ring};
-use crate::tokens::{color, radius};
+use crate::tokens::{color, radius, stats};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum IconButtonSize {
+    /// The connection statistics header's Copy and Close (`stats::ICON_BUTTON`).
+    S26,
     S28,
     #[default]
     S32,
@@ -27,6 +29,7 @@ impl IconButtonSize {
     /// The box in CSS px.
     pub fn side(self) -> Pixels {
         match self {
+            Self::S26 => stats::ICON_BUTTON,
             Self::S28 => px(28.0),
             Self::S32 => px(32.0),
             Self::S40 => px(40.0),
@@ -37,6 +40,7 @@ impl IconButtonSize {
     /// The glyph (`GLYPH` in IconButton.tsx).
     pub fn glyph(self) -> Pixels {
         match self {
+            Self::S26 => stats::ICON_BUTTON_GLYPH,
             Self::S28 => px(15.0),
             Self::S32 => px(18.0),
             Self::S40 | Self::S44 => px(20.0),
@@ -224,6 +228,13 @@ mod tests {
         for (size, side, glyph) in sizes {
             assert_eq!((size.side(), size.glyph()), (px(side), px(glyph)));
         }
+    }
+
+    /// Connection statistics (2026-12-18): the popover header's Copy and Close are 26px with a 14px glyph.
+    #[test]
+    fn s26_is_26_square_with_a_14_glyph() {
+        assert_eq!(IconButtonSize::S26.side(), px(26.0));
+        assert_eq!(IconButtonSize::S26.glyph(), px(14.0));
     }
 
     /// A pressed toggle draws its 2px bar unless `pressed_mark(false)` drops it; an unpressed one draws none.

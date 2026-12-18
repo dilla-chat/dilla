@@ -9,6 +9,7 @@
 
 pub mod afk;
 pub mod badge;
+pub mod conn;
 pub mod cues;
 pub mod frames;
 pub mod keys;
@@ -17,6 +18,7 @@ pub mod menu;
 pub mod panel;
 pub mod session;
 mod stage;
+pub mod stats;
 pub mod watching;
 mod your_share;
 
@@ -56,9 +58,9 @@ use crate::{tracked, tracked_box};
 use session::MediaSession;
 use stage::{refresh_images, repaint_on_video};
 pub use your_share::{
-    YourShareAt, change_share, choose_share_sound, close_your_share, open_your_share,
-    set_share_quality, share_dialog_closed, sound_unsupported, stop_share, toggle_your_share,
-    your_share_sounds,
+    YourShareAt, change_share, choose_share_sound, close_your_share, close_your_share_quiet,
+    open_your_share, set_share_quality, share_dialog_closed, sound_unsupported, stop_share,
+    toggle_your_share, your_share_sounds,
 };
 
 /// What this client's microphone sends (`dilla_media`'s Opus encoder at 48 kHz): the own tile's codec stat.
@@ -111,6 +113,10 @@ mod m {
     pub const LINK_BAR_GAP: f32 = 2.0;
     pub const LINK_BAR_RADIUS: f32 = 1.0;
     pub const LINK_BAR_HEIGHTS: [f32; 3] = [5.0, 9.0, 13.0];
+    /// Connection stats spec, "The bars as a button": the button's 24px box (the smallest target the a11y lint allows)
+    /// around the 16x14 bars, and its -4px side margin that keeps the bars and the status row where they were.
+    pub const BARS_BUTTON: f32 = 24.0;
+    pub const BARS_BUTTON_BLEED: f32 = 4.0;
     /// Voice panel spec, Status block: the label's and the place line's 16px line height.
     pub const PANEL_LINE_H: f32 = 16.0;
     /// Voice panel spec, Layout: the panel at rest, 1px hairline + 10 + 34 + 8 + 32 + 10.
@@ -447,6 +453,10 @@ pub struct VoiceUi {
     open_route: Option<OpenRoute>,
     /// The call panel's name's focus: a Tab stop, a button that opens the call.
     dock_name_focus: Option<FocusHandle>,
+    /// The call panel's signal bars: the Connection details button's focus, a Tab stop before the name's.
+    dock_bars_focus: Option<FocusHandle>,
+    /// The connection statistics popover's state ([`stats::StatsUi`]).
+    pub stats: stats::StatsUi,
     /// The voice panel's timeline: its grow, rows, music section and exit ([`panel::PanelLife`]).
     panel: panel::PanelLife,
     /// When this window first saw the call connect (R8), for the panel's label swap, bar pop and line.
@@ -500,6 +510,16 @@ struct Sim {
     phase: Option<CallPhase>,
     /// This device's ping in ms, with a loss of 0 and a rate of (2, 56) (`voice-sim link <own person> <ms>`, R12).
     link: Option<u32>,
+    /// This device's packet loss in percent, when `voice-sim stats` set one (else the link's 0).
+    link_loss: Option<f32>,
+    /// The connection statistics' snapshot `voice-sim stats` made: the popover reads it while there is no media session
+    /// (a headless build has none) and the session holds none.
+    conn: Option<conn::ConnSnapshot>,
+    /// The media server's host the statistics show (`voice-sim stats`: a fixed fake one, a headless build has no client).
+    host: Option<String>,
+    /// How long the call has run, pinned for the statistics' "In this call for" (`voice-sim stats`: 12 min 34 s, never
+    /// the clock).
+    since: Option<std::time::Duration>,
     /// A share's quality badge, held still (`voice-sim quality <person> <setting>[/<live>]`, share quality badge Task 2):
     /// the simulated pictures come from no feed, which would measure them.
     badges: HashMap<StreamKey, frames::ShareBadge>,
@@ -567,7 +587,7 @@ impl Sim {
         }
         if let Some(ms) = self.link {
             s.voice.call.ping_ms = Some(ms);
-            s.voice.call.loss_pct = Some(0.0);
+            s.voice.call.loss_pct = Some(self.link_loss.unwrap_or(0.0));
             s.voice.call.rate_kbps = Some((2, 56));
         }
         if let Some(user) = self.paused {
@@ -1420,6 +1440,21 @@ pub fn simulate(
         ui.take_state(next);
         return Ok(());
     }
+    if what == "stats" {
+        // The connection statistics' numbers, held still: `voice-sim stats <good|weak|sharing>` (the frames' 2, 3 and 4).
+        let (ping, loss, snapshot) = stats_sim(person)?;
+        ui.sim.link = Some(ping);
+        ui.sim.link_loss = Some(loss);
+        if let Some(session) = &ui.session {
+            session.set_conn_snapshot(Some(snapshot.clone()));
+        }
+        ui.sim.conn = Some(snapshot);
+        ui.sim.host = Some("media.example.org".to_owned());
+        ui.sim.since = Some(std::time::Duration::from_secs(12 * 60 + 34));
+        let next = ui.sim.over(ui.state.clone());
+        ui.take_state(next);
+        return Ok(());
+    }
     let state = ui.state.clone();
     let found = state
         .voice
@@ -1502,6 +1537,7 @@ pub fn simulate(
                 .and_then(|p| p.parse::<u32>().ok())
                 .ok_or_else(|| "`voice-sim link <person> <ms>` needs a ping in ms".to_owned())?;
             ui.sim.link = Some(ms);
+            ui.sim.link_loss = None;
         }
         let next = ui.sim.over(ui.state.clone());
         ui.take_state(next);
@@ -1562,6 +1598,91 @@ pub fn simulate(
     ui.take_state(next);
     crate::screens::overlay::controller::OverlayController::sync(cx);
     Ok(())
+}
+
+/// `voice-sim stats <variant>`'s link and snapshot: the reference frames' numbers (the frames' VP9 is VP8 here).
+/// `good` is frame 2 (ping 3 ms over 2 to 5, jitter 1 ms, no loss, direct UDP, no reconnects), `weak` frame 3 (ping
+/// 248 ms over 44 to 302, jitter 41 ms, 3.1 % loss, relayed over TCP, 3 reconnects, 441 of 14 210 packets lost) and
+/// `sharing` frame 4 (good, and a 1920 x 1080 30 fps VP8 screen send at 2 400 kb/s).
+#[cfg(feature = "test-hooks")]
+fn stats_sim(variant: &str) -> Result<(u32, f32, conn::ConnSnapshot), String> {
+    use dilla_media::Limitation;
+    use dilla_media::room::{IceCandidateType, IceServerTransportProtocol, LinkPath, LinkProtocol};
+    let mic = |kbps, remote_lost| conn::MicLine {
+        mime: "audio/opus".to_owned(),
+        clock_hz: 48_000,
+        kbps: Some(kbps),
+        packets_sent: 14_210,
+        remote_lost: Some(remote_lost),
+    };
+    let good_pings: Vec<u32> = vec![
+        3, 4, 3, 3, 3, 5, 3, 3, 4, 3, 2, 2, 3, 3, 3, 4, 3, 2, 3, 2, 2, 3, 4, 3, 2, 3, 3, 3, 3, 4,
+        3, 2, 3, 2, 3, 4, 4, 3, 2, 3, 3, 4, 2, 4, 3, 3, 3, 2, 3, 3, 3, 3, 3, 3, 3, 2, 4, 3, 3, 3,
+    ];
+    let good = conn::ConnSnapshot {
+        jitter_ms: Some(1),
+        pings: good_pings,
+        mic: Some(mic(32, 0)),
+        receiving_kbps: Some(64),
+        people: 2,
+        videos: Vec::new(),
+        path: Some(LinkPath {
+            candidate: IceCandidateType::Host,
+            protocol: LinkProtocol::Udp,
+            relay: None,
+        }),
+        reconnects: 0,
+        reconnecting: false,
+        decrypt_failed: 0,
+        // No dock history and no seeded slots: all 60 points are real 1 s reads, so Copy has no "(earlier: every 2 s)"
+        // line.
+        earlier: Vec::new(),
+        seeded: 0,
+    };
+    match variant {
+        "good" => Ok((3, 0.0, good)),
+        "sharing" => Ok((
+            3,
+            0.0,
+            conn::ConnSnapshot {
+                videos: vec![conn::VideoLine {
+                    source: ShareKind::Screen,
+                    width: 1920,
+                    height: 1080,
+                    fps: 30.0,
+                    limit: Limitation::None,
+                    mime: "video/VP8".to_owned(),
+                    kbps: Some(2_400),
+                }],
+                ..good
+            },
+        )),
+        "weak" => Ok((
+            248,
+            3.1,
+            conn::ConnSnapshot {
+                jitter_ms: Some(41),
+                pings: vec![
+                    44, 302, 206, 177, 161, 148, 131, 152, 105, 232, 161, 219, 216, 172, 199, 163,
+                    240, 103, 115, 216, 197, 127, 172, 123, 210, 197, 95, 104, 227, 231, 169, 172,
+                    174, 242, 212, 233, 201, 102, 113, 154, 206, 101, 100, 169, 232, 199, 162, 183,
+                    173, 90, 203, 180, 128, 241, 114, 211, 105, 140, 158, 248,
+                ],
+                mic: Some(mic(18, 441)),
+                receiving_kbps: Some(51),
+                path: Some(LinkPath {
+                    candidate: IceCandidateType::Relay,
+                    protocol: LinkProtocol::Udp,
+                    relay: Some(IceServerTransportProtocol::Tcp),
+                }),
+                reconnects: 3,
+                ..good
+            },
+        )),
+        other => Err(format!(
+            "`voice-sim stats <good|weak|sharing>`, not `{other}`"
+        )),
+    }
 }
 
 /// CallStage.css:59-62: the n-th tile's `animation-delay` is 0, 1.5, 3, 4.5 then 6 times `--duration-stagger` (`nth-child`).
@@ -1737,12 +1858,20 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
         if let Some(s) = session_of(window, cx) {
             s.forget_kept();
         }
+        // The leave's Forget stopped the session's 1 s read, which a rejoin of the same call needs again.
+        if state.voice.call.next.is_some() {
+            stats::reassert(window, cx);
+        }
     }
     if ui_mut(window, cx).state.voice.call.phase != CallPhase::Idle
         && state.voice.call.phase == CallPhase::Idle
     {
         // The call ended: a tile shown full screen goes, and the window with it.
         exit_tile_fullscreen(window, cx);
+    }
+    // The call ended (a rejoin of the same call, `next` set, is not that): the statistics close and their 1 s read stops.
+    if state.voice.call.phase == CallPhase::Idle && state.voice.call.next.is_none() {
+        stats::close_quiet(window, cx);
     }
     let ui = ui_mut(window, cx);
     if ui.state.voice.call.phase != CallPhase::Idle && state.voice.call.phase == CallPhase::Idle {
@@ -3743,6 +3872,10 @@ pub fn dock(
     } else {
         Vec::new()
     };
+    // The connection statistics (the voice panel's signal bars) hang from the same corner, in every call.
+    let stats = live
+        .then(|| stats::popover(w, &drawn, window, cx))
+        .flatten();
     // "Your share", when the panel's share button opened it, hangs above that button.
     let yours = live
         .then(|| {
@@ -3761,7 +3894,11 @@ pub fn dock(
             .relative()
             .flex()
             .flex_col()
+            .child(stats::record_bounds(
+                ui_of(w, cx).map(|ui| ui.stats.dock_bounds.clone()),
+            ))
             .children(sounds)
+            .children(stats)
             .children(yours)
             .child(tracked_box(
                 "voice-dock",

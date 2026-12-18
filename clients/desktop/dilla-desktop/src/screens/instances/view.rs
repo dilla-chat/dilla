@@ -754,7 +754,11 @@ impl Render for ManagerView {
             .bg(color::BG)
             .flex()
             .flex_col()
-            .child(manager_titlebar(menu_open, menu_button))
+            .child(manager_titlebar(
+                menu_open,
+                menu_button,
+                window.is_maximized(),
+            ))
             .child(
                 div()
                     .id("instances-scroll")
@@ -801,12 +805,13 @@ pub fn manager_bar_left(mac: bool) -> f32 {
 /// then "Your instances"; on Linux and Windows the window's buttons at the right (beta.5's `titleBarOverlay`). On macOS
 /// the system's menu bar has every row, so "dilla" is plain text there, and on KDE while the global menu has the
 /// window: no button, no tab stop. The bar is the window's drag region (a double click maximises).
-fn manager_titlebar(menu_open: bool, menu_button: bool) -> impl IntoElement {
+fn manager_titlebar(menu_open: bool, menu_button: bool, maximized: bool) -> impl IntoElement {
     use crate::screens::titlebar::{
-        CLOSE, DragPress, MAXIMIZE, MINIMIZE, OS_CAPTION, drag_press, press_window_menu,
-        window_button,
+        CLOSE, DragPress, MINIMIZE, MINIMIZE_ICON, OS_CAPTION, drag_press, maximize_control,
+        press_window_menu, window_button,
     };
     use gpui::{MouseButton, MouseDownEvent, Pixels, WindowControlArea};
+    let (maximize_icon, maximize_name) = maximize_control(maximized);
     let mac = cfg!(target_os = "macos");
     let small = |s: &'static str, ink| {
         line(
@@ -854,15 +859,15 @@ fn manager_titlebar(menu_open: bool, menu_button: bool) -> impl IntoElement {
             .items_center()
             .child(window_button(
                 "instances-minimize",
-                IconName::Minimize,
+                MINIMIZE_ICON,
                 MINIMIZE,
                 false,
                 |w, _| w.minimize_window(),
             ))
             .child(window_button(
                 "instances-maximize",
-                IconName::Maximize,
-                MAXIMIZE,
+                maximize_icon,
+                maximize_name,
                 false,
                 |w, _| w.zoom_window(),
             ))

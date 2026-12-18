@@ -45,6 +45,7 @@ import { sharedHistory } from './sharedHistory.ts';
 import { archive } from './archive.ts';
 import { avatars } from './avatars.ts';
 import { soundboard } from './soundboard.ts';
+import { connectionStats } from './connectionStats.ts';
 import { emoji } from './emoji.ts';
 import { previews } from './previews.ts';
 export const en = {
@@ -113,6 +114,7 @@ export const en = {
   ...sharedHistory,
   ...avatars,
   ...soundboard,
+  ...connectionStats,
   ...emoji,
   ...previews,
   'settings.nav.privacy': 'Privacy',

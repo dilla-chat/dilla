@@ -297,7 +297,21 @@ fn menu_button(open: bool, host: gpui::SharedString) -> impl IntoElement {
 
 /// The window buttons' names (packages/web DesktopTitlebar.tsx holds them as literals; `strings.rs` has no key).
 pub(crate) const MINIMIZE: &str = "Minimize window";
-pub(crate) const MAXIMIZE: &str = "Maximize or restore window";
+pub(crate) const MAXIMIZE: &str = "Maximize window";
+pub(crate) const RESTORE: &str = "Restore window";
+
+/// The window controls' icons: minimize is a dash, maximize a square, and a maximized window offers restore (two
+/// stacked squares), as every desktop's standard caption does.
+pub(crate) const MINIMIZE_ICON: IconName = IconName::WindowMinimize;
+
+/// The maximize button's icon and name: restore while the window is maximized, maximize otherwise.
+pub(crate) fn maximize_control(maximized: bool) -> (IconName, &'static str) {
+    if maximized {
+        (IconName::WindowRestore, RESTORE)
+    } else {
+        (IconName::WindowMaximize, MAXIMIZE)
+    }
+}
 pub(crate) const CLOSE: &str = "Close window";
 /// The title bar's menu button (DesktopTitlebar.tsx `aria-label="Dilla menu"`).
 const MENU: &str = "Dilla menu";
@@ -349,6 +363,8 @@ pub(crate) fn drag_press(click_count: usize, zoomable: bool, os_caption: bool) -
 pub struct TitlebarModel {
     /// Draws the window's own buttons (and makes the bar a drag region): the shipping window, not a fixture.
     pub controls: bool,
+    /// The window is maximized: its maximize button then offers restore.
+    pub maximized: bool,
     /// The ⌘K / Ctrl K hint in the search field.
     pub search_hint: &'static str,
     /// The due reminders: the bell draws a count badge above 0.
@@ -676,18 +692,19 @@ pub fn render(
             .child(crate::automation::bounds_probe("topbar-end"));
     }
     if model.controls && !cfg!(target_os = "macos") {
+        let (maximize_icon, maximize_name) = maximize_control(model.maximized);
         end = end
             .child(window_button(
                 "window-minimize",
-                IconName::Minimize,
+                MINIMIZE_ICON,
                 MINIMIZE,
                 false,
                 |window, _| window.minimize_window(),
             ))
             .child(window_button(
                 "window-maximize",
-                IconName::Maximize,
-                MAXIMIZE,
+                maximize_icon,
+                maximize_name,
                 false,
                 |window, _| window.zoom_window(),
             ))
@@ -801,6 +818,22 @@ pub fn compact_chrome() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Jonas 2026-12-18 ("doesnt look like a minimize icon"): the controls are the standard window glyphs, not the
+    /// full-screen arrows, and a maximized window's button offers "Restore window" (a test window cannot maximize, so
+    /// the chooser is tested directly).
+    #[test]
+    fn the_window_controls_use_the_window_icons() {
+        assert_eq!(MINIMIZE_ICON, IconName::WindowMinimize);
+        assert_eq!(
+            maximize_control(false),
+            (IconName::WindowMaximize, "Maximize window")
+        );
+        assert_eq!(
+            maximize_control(true),
+            (IconName::WindowRestore, "Restore window")
+        );
+    }
 
     /// Task 8 review (I1, I3): on Windows a press on a drag surface is the caption's, so the app neither handles it (a
     /// handled caption press never starts the OS's move) nor zooms on a double click (the caption's own toggle would
@@ -922,6 +955,7 @@ mod tests {
             let bar = render(
                 &TitlebarModel {
                     controls: self.controls,
+                    maximized: false,
                     search_hint: "Ctrl K",
                     reminders_due: 0,
                     reminders_open: false,
