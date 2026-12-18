@@ -140,16 +140,25 @@ fn moved(now: u64, was: u64) -> u64 {
     if now >= was { now - was } else { now }
 }
 
-/// The 1 s reads while the statistics are open: the ping ring, and the last good read the next rates span from.
+/// Failed reads in a row a held snapshot covers: the next one shows unread values.
+const HOLD_FAILURES: u32 = 2;
+
+/// The 1 s reads while the statistics are open: the ping ring, the last good read the next rates span from, and the
+/// snapshot shown, held through a short run of failed reads.
 #[derive(Default)]
 pub struct ConnSampler {
     ring: PingRing,
     last: Option<(Instant, ConnRead)>,
+    /// The last good read's snapshot.
+    shown: Option<ConnSnapshot>,
+    /// Failed reads since the last good one.
+    failed: u32,
 }
 
 impl ConnSampler {
-    /// One read's snapshot. A failed read (`None`) adds no ping, shows its values unread and keeps the last good read,
-    /// so the next rate spans the gap. Rates are whole kb/s of the bytes since the last good read.
+    /// One read's snapshot. A failed read (`None`) adds no ping and keeps the last good read, so the next rate spans the
+    /// gap; it shows the last good snapshot (people, link health and decrypt failures fresh) for up to two failures in a
+    /// row, then unread values. Rates are whole kb/s of the bytes since the last good read.
     pub fn sample(
         &mut self,
         read: Option<ConnRead>,
@@ -166,9 +175,22 @@ impl ConnSampler {
             ..ConnSnapshot::default()
         };
         let Some(read) = read else {
+            // A failed read adds no sample: the panel holds what the last good read showed (the spec's "—" is for a
+            // value never read), refreshing what does not come from the stats, until the failures run on.
+            self.failed += 1;
+            if let Some(shown) = self.shown.as_ref().filter(|_| self.failed <= HOLD_FAILURES) {
+                snap = ConnSnapshot {
+                    people: snap.people,
+                    reconnects: snap.reconnects,
+                    reconnecting: snap.reconnecting,
+                    decrypt_failed: snap.decrypt_failed,
+                    ..shown.clone()
+                };
+            }
             snap.pings = self.ring.samples();
             return snap;
         };
+        self.failed = 0;
         if let Some(ms) = read.rtt_ms {
             self.ring.push(ms);
         }
@@ -203,6 +225,7 @@ impl ConnSampler {
             })
             .collect();
         self.last = Some((at, read));
+        self.shown = Some(snap.clone());
         snap
     }
 
@@ -353,6 +376,7 @@ mod tests {
     fn read(rtt: u32, mic_bytes: u64) -> ConnRead {
         ConnRead {
             rtt_ms: Some(rtt),
+            jitter_ms: Some(12),
             mic: Some(mic(mic_bytes)),
             ..ConnRead::default()
         }
@@ -400,13 +424,86 @@ mod tests {
         sample(&mut s, Some(read(20, 0)), t);
         let failed = sample(&mut s, None, t + Duration::from_secs(1));
         assert_eq!(failed.pings, vec![20], "no ping for a failed read");
-        assert_eq!(failed.mic, None, "its values are unread");
+        assert_eq!(failed.jitter_ms, Some(12), "the last good values are held");
+        assert_eq!(failed.mic.map(|m| m.packets_sent), Some(10));
         let next = sample(&mut s, Some(read(22, 8_000)), t + Duration::from_secs(2));
         assert_eq!(next.pings, vec![20, 22]);
         assert_eq!(
             next.mic.unwrap().kbps,
             Some(32),
             "8 000 bytes over the 2 s since the last good read"
+        );
+    }
+
+    /// The hold is bounded: the third failed read in a row shows unread values; a good read holds again.
+    #[test]
+    fn three_failed_reads_in_a_row_show_unread() {
+        let mut s = ConnSampler::default();
+        let t = Instant::now();
+        assert_eq!(
+            sample(&mut s, None, t).jitter_ms,
+            None,
+            "nothing read yet: unread"
+        );
+        sample(&mut s, Some(read(20, 0)), t);
+        let mut at = t;
+        let mut tick = || {
+            at += Duration::from_secs(1);
+            at
+        };
+        assert_eq!(
+            sample(&mut s, None, tick()).jitter_ms,
+            Some(12),
+            "first failure: held"
+        );
+        assert_eq!(
+            sample(&mut s, None, tick()).jitter_ms,
+            Some(12),
+            "second: held"
+        );
+        let third = s.sample(None, tick(), 3, LinkHealth::default(), 4);
+        assert_eq!(
+            (
+                third.jitter_ms,
+                third.mic.is_none(),
+                third.videos.is_empty()
+            ),
+            (None, true, true)
+        );
+        assert_eq!(
+            (third.pings, third.people, third.decrypt_failed),
+            (vec![20], 3, 4),
+            "the fresh parts stay"
+        );
+        sample(&mut s, Some(read(25, 4_000)), tick());
+        assert_eq!(
+            sample(&mut s, None, tick()).jitter_ms,
+            Some(12),
+            "a good read holds again"
+        );
+    }
+
+    /// A held snapshot refreshes what is not read from the stats: people, the link health and decrypt failures.
+    #[test]
+    fn a_held_snapshot_refreshes_people_and_health() {
+        let mut s = ConnSampler::default();
+        let t = Instant::now();
+        sample(&mut s, Some(read(20, 0)), t);
+        let health = LinkHealth {
+            reconnects: 1,
+            reconnecting: true,
+            channel: None,
+        };
+        let held = s.sample(None, t + Duration::from_secs(1), 5, health, 9);
+        assert_eq!(held.jitter_ms, Some(12));
+        assert_eq!(
+            (
+                held.people,
+                held.reconnects,
+                held.reconnecting,
+                held.decrypt_failed
+            ),
+            (5, 1, true, 9)
         );
     }
 

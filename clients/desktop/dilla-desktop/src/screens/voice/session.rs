@@ -2238,12 +2238,15 @@ async fn in_call(
                 }
                 cmd = commands.recv() => match cmd {
                     None => break,
-                    Some(Command::Forget) => pending.keep(Command::Forget),
-                    Some(Command::ConnStats(open)) => {
-                        pending.keep(Command::ConnStats(open));
+                    Some(c @ (Command::Forget | Command::ConnStats(_))) => {
+                        pending.keep(c);
+                        // Closed (or the window's call ended, which closes them): no tick, no sample, an empty slot,
+                        // and no read in flight that a quick reopening would sample.
+                        let open = pending.1.0;
                         conn_ticks.set_open(open);
                         if !open {
                             sampler.reset();
+                            conn_read = PingRead::stalling(super::conn::CONN_STALL);
                             *ctx.conn.lock().unwrap_or_else(|p| p.into_inner()) = None;
                         }
                     }
