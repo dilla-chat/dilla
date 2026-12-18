@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use dilla_client::Client;
+use dilla_client::features::bot_admin::BotAdmin;
 use dilla_client::features::channel_access::AccessDraft;
 use dilla_client::features::server_admin::{AdminError, Direction, Parent, Reply, ServerAdmin};
 use dilla_client::state::roles::RoleId;
@@ -71,14 +71,19 @@ pub type Answer<T> = Pin<Box<dyn Future<Output = Result<T, AdminError>>>>;
 /// The one the sections send to.
 #[derive(Clone)]
 pub enum Admin {
-    Client(Rc<Client>),
+    /// The client's handles (cheap `Arc`s), never the client itself: a save in flight must not keep the client alive
+    /// past sign-out or Forget, which unwrap it.
+    Client { server: ServerAdmin, bot: BotAdmin },
     #[cfg(feature = "test-hooks")]
     Test(Rc<TestAdmin>),
 }
 
 impl Admin {
     pub fn of(client: Option<&Rc<dilla_client::Client>>) -> Option<Self> {
-        client.map(|c| Self::Client(c.clone()))
+        client.map(|c| Self::Client {
+            server: c.server_admin(),
+            bot: c.bot_admin(),
+        })
     }
 
     fn send<T: 'static>(
@@ -89,9 +94,8 @@ impl Admin {
         real: impl FnOnce(&ServerAdmin) -> Reply<T>,
     ) -> Answer<T> {
         match self {
-            Self::Client(client) => {
+            Self::Client { server: admin, .. } => {
                 drop((call, ok));
-                let admin = &client.server_admin();
                 // A confirm dialog's action (leave, delete, hand over, revoke, remove the Giphy key) runs under
                 // `dilla_client::waited`, which is meant for a confirm dialog's request; an immediate one does not.
                 let reply = if dialog {
@@ -271,8 +275,7 @@ impl Admin {
         on: bool,
     ) -> Pin<Box<dyn Future<Output = Option<String>>>> {
         match self {
-            Self::Client(client) => {
-                let admin = client.bot_admin();
+            Self::Client { bot: admin, .. } => {
                 let reply = if on {
                     admin.mark_bot_channel(community, channel)
                 } else {

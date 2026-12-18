@@ -284,8 +284,6 @@ pub struct Body {
     dialogue: Dialogue,
     dialogue_busy: bool,
     dialogue_error: Option<SharedString>,
-    /// The edit dialog's "Bot channel" switch (ChannelEditFlow.tsx): a mark in flight, and why the last one failed.
-    bot_mark_error: Option<String>,
     /// The edit dialog's drafts that its Save sends (README §4): the Bot channel switch as changed (`None`: untouched),
     /// and the Advanced permissions entries as changed, in the order they were changed (both masks 0 removes one).
     bot_draft: Option<bool>,
@@ -321,7 +319,6 @@ pub struct Body {
     perm_added: Vec<(u8, [u8; 16])>,
     perm_open: Option<(u8, [u8; 16])>,
     perm_choice: Option<(u8, [u8; 16])>,
-    perm_busy: bool,
     perm_error: Option<SharedString>,
     /// The access picker's chips as the manager left them (Task 8): `None` while untouched, written by the edit view's
     /// Save ([`dilla_client::features::server_admin::ServerAdmin::save_access`]).
@@ -550,7 +547,6 @@ impl Body {
             dialogue: Dialogue::None,
             dialogue_busy: false,
             dialogue_error: None,
-            bot_mark_error: None,
             bot_draft: None,
             perm_draft: Vec::new(),
             releases_name,
@@ -575,7 +571,6 @@ impl Body {
             perm_added: Vec::new(),
             perm_open: None,
             perm_choice: None,
-            perm_busy: false,
             perm_error: None,
             access_draft: None,
             perm_advanced: false,
@@ -1288,7 +1283,6 @@ impl Body {
         self.perm_error = None;
         self.access_draft = None;
         self.bot_draft = None;
-        self.bot_mark_error = None;
         self.perm_draft.clear();
         self.perm_advanced = false;
         self.dialogue = Dialogue::Edit(channel);
@@ -1418,8 +1412,6 @@ impl Body {
         cx.notify();
     }
 
-    /// ChannelEditFlow.tsx `mark`: the "Bot channel" switch acts at once, beside the form (the mark is the instance's, not
-    /// a field of the channel); the catalog's next read shows it.
     /// The edit dialog's Bot channel switch: a change of the dialog's draft, sent by its Save (README §4).
     pub fn set_bot_channel(&mut self, channel: ChannelId, on: bool, cx: &mut Context<Self>) {
         let now = self
@@ -1427,7 +1419,6 @@ impl Body {
             .channel(channel)
             .is_some_and(|c| model::is_bot_channel(&self.state, c));
         self.bot_draft = (on != now).then_some(on);
-        self.bot_mark_error = None;
         cx.notify();
     }
 
@@ -1540,8 +1531,11 @@ impl Body {
             admin.update_channel(channel, name.as_deref(), topic.as_deref(), parent, slowmode)
         });
         let said = tf("chperm.saved", &[("name", &c.name)]);
-        // The fields first, then the history depth (its own request), then the access (`save_access`, the one write of the
-        // picker's draft), so a refused rename sends nothing else. An access refusal is worded as the permissions' own.
+        // The fields first, then the history depth (its own request), so a refused rename sends nothing else. Then
+        // Advanced permissions, entry by entry, and only then the access picker (`save_access`, which reads the rows
+        // again and changes VIEW_CHANNEL alone): the grid's other bits stay, and on a VIEW clash the picker, which owns
+        // the would-hide guard, wins. The Bot channel mark last. Each landed step leaves the draft, so a Save after a
+        // refusal sends only what is left. An access refusal is worded as the permissions' own.
         cx.spawn_in(window, async move |this, cx| {
             let mut result = Ok(());
             if let Some(update) = update {
@@ -1550,16 +1544,8 @@ impl Body {
             if let (Ok(()), Some(depth)) = (&result, history) {
                 result = admin.set_history_policy(channel, depth).await;
             }
-            let result = result.map_err(|e| edit_failure(&e));
+            let mut result = result.map_err(|e| edit_failure(&e));
             let saved_access = access.is_some() || !perms.is_empty();
-            let mut result = match (result, access) {
-                (Ok(()), Some(draft)) => admin
-                    .save_access(channel, draft)
-                    .await
-                    .map_err(|e| permission_error(&e)),
-                (result, _) => result,
-            };
-            // Advanced permissions, entry by entry, once the access is written (README §4: they wait for this Save).
             for (entry, (allow, deny)) in perms {
                 if result.is_err() {
                     break;
@@ -1568,12 +1554,27 @@ impl Body {
                     .set_overwrite(community, channel, entry, allow, deny)
                     .await
                     .map_err(|e| permission_error(&e));
+                if result.is_ok() {
+                    let _ = this.update(cx, |this, _| {
+                        this.perm_draft.retain(|(e, _)| *e != entry);
+                    });
+                }
             }
-            // The Bot channel mark last: its refusal is worded as the switch's own.
-            if let (Ok(()), Some(on)) = (&result, bot)
-                && let Some(code) = admin.mark_bot_channel(community, channel, on).await
-            {
-                result = Err(tf("bot.channel.error", &[("code", &code)]));
+            if let (Ok(()), Some(draft)) = (&result, access) {
+                result = admin
+                    .save_access(channel, draft)
+                    .await
+                    .map_err(|e| permission_error(&e));
+                if result.is_ok() {
+                    let _ = this.update(cx, |this, _| this.access_draft = None);
+                }
+            }
+            if let (Ok(()), Some(on)) = (&result, bot) {
+                if let Some(code) = admin.mark_bot_channel(community, channel, on).await {
+                    result = Err(tf("bot.channel.error", &[("code", &code)]));
+                } else {
+                    let _ = this.update(cx, |this, _| this.bot_draft = None);
+                }
             }
             let _ = this.update_in(cx, |this, _, cx| {
                 this.dialogue_busy = false;
@@ -1961,7 +1962,6 @@ impl Body {
 
     // ---- a channel's own permissions ----
 
-    /// ChannelPermissions.tsx `save`: one change at a time, each from the entry as it is when its turn comes.
     /// One cell of Advanced permissions: a change of the dialog's draft, sent by its Save (README §4). An entry whose
     /// overwrites are not read is never replaced (the web's `chperm.error.unread`).
     pub fn perm_set(
@@ -1973,6 +1973,10 @@ impl Body {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The grid is off while the dialog saves: a change then would be lost.
+        if self.dialogue_busy {
+            return;
+        }
         let Some(rows) =
             dilla_client::state::server_admin::overwrites_in(&self.state, self.community)
         else {
@@ -1999,6 +2003,9 @@ impl Body {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.dialogue_busy {
+            return;
+        }
         self.perm_added.retain(|a| *a != entry);
         if self.perm_open == Some(entry) {
             self.perm_open = None;

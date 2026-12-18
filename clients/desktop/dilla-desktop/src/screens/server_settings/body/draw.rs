@@ -800,11 +800,7 @@ impl Body {
             // One row layout for both switches: the label and its hint at the left, the switch at the right.
             body = body.child(
                 SettingsRow::new("bot-channel-row", t("bot.channel.toggle"))
-                    .hint(
-                        self.bot_mark_error
-                            .clone()
-                            .unwrap_or_else(|| t("bot.channel.toggleHint").to_owned()),
-                    )
+                    .hint(t("bot.channel.toggleHint"))
                     .child(
                         Toggle::new(
                             "bot-channel",
@@ -1144,7 +1140,7 @@ impl Body {
                         t("chperm.remove"),
                     )
                     .variant(ButtonVariant::Ghost)
-                    .disabled(!entry.editable || self.perm_busy)
+                    .disabled(!entry.editable || self.dialogue_busy)
                     .on_click(act_click(cx, move |this, window, cx| {
                         this.perm_remove(id, key, window, cx)
                     })),

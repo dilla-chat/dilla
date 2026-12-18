@@ -236,6 +236,59 @@ fn edit_dialog_saves_bot_channel_and_permissions_only_on_save(cx: &mut TestAppCo
     ));
 }
 
+/// Review C1: the access picker and Advanced permissions on one Save both land. The grid's entries go first and the
+/// access save (which reads the rows again and changes VIEW_CHANNEL alone) after them, so making the channel private
+/// and denying Send for @everyone both stay.
+#[gpui::test]
+fn picker_private_and_grid_edit_both_land(cx: &mut TestAppContext) {
+    let (view, vcx, test, state) = open(cx, "channel-permissions", ServerSection::Channels, |_| {});
+    let dev = channel(&state, "dev");
+    let body = body_of(&view, vcx);
+    vcx.update(|window, cx| body.update(cx, |b, cx| b.open_edit(dev, window, cx)));
+    let community = state.communities[0].id;
+    let everyone = state
+        .roles
+        .access_of(community)
+        .everyone_id
+        .expect("@everyone");
+    vcx.update(|window, cx| {
+        body.update(cx, |b, cx| {
+            b.access_remove(
+                dev,
+                dilla_desktop::screens::access_chips::EVERYONE_KEY,
+                window,
+                cx,
+            );
+            b.confirm_private(window, cx);
+            b.perm_set(
+                dev,
+                (0, everyone),
+                perm::SEND_MESSAGES,
+                Tri::Deny,
+                window,
+                cx,
+            );
+        })
+    });
+    redraw(vcx);
+    assert!(
+        body.read_with(vcx, |b, _| b.access_draft())
+            .is_some_and(|d| d.private)
+    );
+    click_in_dialog(vcx, "Button", t("admin.channel.save"));
+    redraw(vcx);
+    let calls = test.calls.borrow().clone();
+    let grid = calls
+        .iter()
+        .position(|c| matches!(c, AdminCall::SetOverwrite { .. }))
+        .expect("the grid's entry");
+    let access = calls
+        .iter()
+        .position(|c| *c == AdminCall::SaveAccess(dev))
+        .expect("the access");
+    assert!(grid < access, "the grid first, then the access: {calls:?}");
+}
+
 /// The Releases channel left Channels for Bot.
 #[gpui::test]
 fn releases_row_is_not_in_channels(cx: &mut TestAppContext) {
@@ -378,4 +431,126 @@ fn channels_emoji_a11y_lint_clean(cx: &mut TestAppContext) {
 
     let (_view, vcx, _test, _state) = open(cx, "emoji", ServerSection::Emoji, with_key);
     assert_eq!(tree_now(vcx).lint(), Vec::new(), "Emoji & GIFs");
+}
+
+// ---- the Releases channel row, for the Bot page ----
+
+/// A window holding the server settings and, beside them, what `server_settings::releases_row` draws from a child
+/// entity's render (as the Bot page will).
+struct ReleasesHost {
+    settings: Entity<ServerSettingsView>,
+    community: CommunityId,
+}
+
+impl gpui::Render for ReleasesHost {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{ParentElement as _, Styled as _};
+        let row = dilla_desktop::screens::server_settings::releases_row(self.community, window, cx);
+        gpui::div()
+            .size_full()
+            .flex()
+            .child(
+                gpui::div()
+                    .w(gpui::px(900.0))
+                    .h_full()
+                    .child(self.settings.clone()),
+            )
+            .child(gpui::div().flex_1().children(row))
+    }
+}
+
+fn releases<'a>(
+    cx: &'a mut TestAppContext,
+    name: &str,
+) -> (Entity<ServerSettingsView>, &'a mut VisualTestContext) {
+    use gpui::AppContext as _;
+    cx.update(dilla_desktop::install);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let state = fixture(name);
+    let community = state.communities[0].id;
+    let (host, vcx) = cx.add_window_view(|window, cx| {
+        let settings = cx.new(|cx| {
+            ServerSettingsView::new(
+                community,
+                Arc::new(state),
+                None,
+                dilla_desktop::screens::shell::Clock::Fixed {
+                    now: 1_800_000_000,
+                    utc: true,
+                },
+                Some(ServerSection::Overview),
+                window,
+                cx,
+            )
+        });
+        ReleasesHost {
+            settings,
+            community,
+        }
+    });
+    vcx.simulate_resize(gpui::size(gpui::px(1600.0), gpui::px(900.0)));
+    redraw(vcx);
+    redraw(vcx);
+    let settings = host.read_with(vcx, |h, _| h.settings.clone());
+    (settings, vcx)
+}
+
+/// `releases_row` draws the switch with its reason (held: its description), asks before turning off (Cancel keeps it
+/// on, nothing sent) and says a refused turn-on in an alert.
+#[gpui::test]
+fn releases_row_draws_the_switch_its_confirm_and_its_refusal(cx: &mut TestAppContext) {
+    let (_settings, vcx) = releases(cx, "releases-unavailable");
+    let switch = tree_now(vcx)
+        .find("Switch", t("admin.releases.label"))
+        .cloned()
+        .expect("the switch");
+    assert!(switch.disabled, "held");
+    assert!(
+        described(vcx, t("admin.releases.noBot")),
+        "the held switch says why"
+    );
+
+    let (settings, vcx) = releases(cx, "releases");
+    let on = |vcx: &mut VisualTestContext| {
+        let _ = tree_now(vcx);
+        vcx.update(|window, _| {
+            window
+                .a11y_tree_update()
+                .expect("accessibility is on")
+                .nodes
+                .iter()
+                .find(|(_, n)| {
+                    n.label() == Some(t("admin.releases.label")) && n.toggled().is_some()
+                })
+                .and_then(|(_, n)| n.toggled())
+                .map(|v| format!("{v:?}"))
+        })
+    };
+    assert_eq!(on(vcx).as_deref(), Some("True"));
+    click_node(vcx, "Switch", t("admin.releases.label"));
+    redraw(vcx);
+    assert!(
+        says(&tree_now(vcx), t("admin.releases.off.title")),
+        "turning off asks first"
+    );
+    click_in_dialog(vcx, "Button", t("admin.cancel"));
+    redraw(vcx);
+    assert!(!says(&tree_now(vcx), t("admin.releases.off.title")));
+    assert_eq!(on(vcx).as_deref(), Some("True"), "Cancel keeps it on");
+
+    let body = body_of(&settings, vcx);
+    body.update(vcx, |b, cx| b.fail_releases("E_FORBIDDEN", cx));
+    redraw(vcx);
+    let said = dilla_desktop::strings::tf("admin.releases.error.other", &[("code", "E_FORBIDDEN")]);
+    assert!(
+        tree_now(vcx)
+            .nodes
+            .iter()
+            .any(|n| n.role == "Alert" && n.name() == Some(said.as_str())),
+        "the refusal is an alert"
+    );
 }

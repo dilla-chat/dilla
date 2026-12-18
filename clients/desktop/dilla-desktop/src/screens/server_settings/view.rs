@@ -680,7 +680,11 @@ pub fn open_section(section: ServerSection, window: &mut Window, cx: &mut gpui::
 }
 
 /// The "Releases channel" row (and its confirm) of this window's server settings on `community`, for the Bot page
-/// (Task 20): it left Channels. `None`: no settings of that server are open in this window.
+/// (Task 20): it left Channels. `None`: no settings of that server are open in this window (or none have drawn yet).
+///
+/// It reads and updates the host [`ServerSettingsView`]'s body entity, so call it from the render of a child entity
+/// (the Bot page's own view), never synchronously inside `ServerSettingsView::render`, where the host is already being
+/// updated and reading it would panic.
 pub fn releases_row(
     community: CommunityId,
     window: &mut Window,
