@@ -2,3 +2,5 @@
 
 pub mod gate;
 pub mod sim;
+
+impl gpui::Global for gate::EffectsGate {}

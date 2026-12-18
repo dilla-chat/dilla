@@ -164,6 +164,7 @@ impl Pile {
         rng: &mut EffectsRng,
         out: &mut Vec<Piece>,
     ) {
+        let share = share.clamp(0.0, 1.0);
         let g = self.geom;
         if let Some((nx, ny)) = near
             && (nx < g.x - BRUSH_REACH
@@ -183,26 +184,36 @@ impl Pile {
                 continue;
             }
             let take = self.h[i] * share;
-            let y0 = self.surface(i);
-            self.h[i] -= take;
-            let flakes = (take / SNOW_PER_FLAKE).ceil() as usize;
-            for _ in 0..flakes {
-                if out.len() >= super::field::MAX_PIECES {
-                    break;
-                }
-                out.push(Piece {
-                    x: x + (rng.unit() - 0.5) * cw,
-                    y: y0 + rng.unit() * take,
-                    r: rng.range(LOOSE_R.0, LOOSE_R.1),
-                    alpha: LOOSE_ALPHA,
-                    vx: push * rng.range(LOOSE_PUSH.0, LOOSE_PUSH.1)
-                        + rng.range(-LOOSE_SCATTER, LOOSE_SCATTER),
-                    vy: -rng.unit() * LOOSE_LIFT,
-                    phase: 0.0,
-                    s: 1.0,
-                    loose: true,
-                });
+            self.shed(i, take, push, rng, out);
+        }
+    }
+
+    /// Takes `take` off column `i` and sends it falling as loose pieces (at most `MAX_PIECES` in `out`).
+    fn shed(&mut self, i: usize, take: f32, push: f32, rng: &mut EffectsRng, out: &mut Vec<Piece>) {
+        if take <= 0.0 {
+            return;
+        }
+        let cw = self.col_w();
+        let x = self.geom.x + (i as f32 + 0.5) * cw;
+        let y0 = self.surface(i);
+        self.h[i] -= take;
+        let flakes = (take / SNOW_PER_FLAKE).ceil() as usize;
+        for _ in 0..flakes {
+            if out.len() >= super::field::MAX_PIECES {
+                break;
             }
+            out.push(Piece {
+                x: x + (rng.unit() - 0.5) * cw,
+                y: y0 + rng.unit() * take,
+                r: rng.range(LOOSE_R.0, LOOSE_R.1),
+                alpha: LOOSE_ALPHA,
+                vx: push * rng.range(LOOSE_PUSH.0, LOOSE_PUSH.1)
+                    + rng.range(-LOOSE_SCATTER, LOOSE_SCATTER),
+                vy: -rng.unit() * LOOSE_LIFT,
+                phase: 0.0,
+                s: 1.0,
+                loose: true,
+            });
         }
     }
 
@@ -252,9 +263,14 @@ impl Pile {
     }
 
     /// Keeps every column within the (possibly smaller) cap after `max` or `room` changed.
-    fn clamp_to_cap(&mut self) {
+    /// What no longer fits falls off as loose pieces (spec: what leaves a ledge falls).
+    fn clamp_to_cap(&mut self, rng: &mut EffectsRng, out: &mut Vec<Piece>) {
         for c in 0..self.h.len() {
-            self.h[c] = self.h[c].min(self.cap(c));
+            let excess = self.h[c] - self.cap(c);
+            if excess > 0.0 {
+                self.shed(c, excess, 0.0, rng, out);
+                self.h[c] = self.h[c].min(self.cap(c));
+            }
         }
     }
 }
@@ -319,8 +335,11 @@ impl Piles {
                     }
                     e.seen = true;
                     if same_place(&e.pile.geom, &geom) {
-                        e.pile.geom = geom;
-                        e.pile.clamp_to_cap();
+                        // Keep the anchored x, top and w (a sub-threshold drift must not walk the pile off its
+                        // edge); only the limits follow.
+                        e.pile.geom.max = geom.max;
+                        e.pile.geom.room = geom.room;
+                        e.pile.clamp_to_cap(rng, out);
                     } else {
                         e.pile.drop_all(rng, out);
                         e.pile = Pile::new(geom);

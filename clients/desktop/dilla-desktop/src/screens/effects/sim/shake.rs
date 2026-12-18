@@ -25,12 +25,17 @@ pub struct ShakeDetector {
     last_t_ms: Option<f64>,
     /// Direction of the last fast movement (-1, 0, 1); a slow movement clears it.
     dir_was: i8,
+    /// Movement reported by samples with no time since the last timed one.
+    pending_dx: f32,
 }
 
 impl ShakeDetector {
     /// A horizontal origin sample. Returns the window's dx since the last sample and a knock on a reversal
     /// where both movements were faster than MIN_SPEED; push = -dir x (2 + |v| x 2).
     pub fn moved(&mut self, x: f32, t_ms: f64) -> (f32, Option<Knock>) {
+        if !x.is_finite() || !t_ms.is_finite() {
+            return (0.0, None);
+        }
         let Some(last_t) = self.last_t_ms else {
             self.last_x = x;
             self.last_t_ms = Some(t_ms);
@@ -40,16 +45,20 @@ impl ShakeDetector {
         let dt = (t_ms - last_t) as f32;
         self.last_x = x;
         if dt <= 0.0 {
+            // The move still shifts the snow, but the speed waits for a sample with time: it spans from the last
+            // timed sample's x.
+            self.pending_dx += dx;
             return (dx, None);
         }
         self.last_t_ms = Some(t_ms);
-        let v = dx / dt;
+        let dx_timed = std::mem::take(&mut self.pending_dx) + dx;
+        let v = dx_timed / dt;
         let speed = v.abs();
         if speed <= MIN_SPEED {
             self.dir_was = 0;
             return (dx, None);
         }
-        let dir: i8 = if dx > 0.0 { 1 } else { -1 };
+        let dir: i8 = if dx_timed > 0.0 { 1 } else { -1 };
         let reversed = self.dir_was != 0 && self.dir_was == -dir;
         self.dir_was = dir;
         let knock = reversed.then(|| Knock {
@@ -78,6 +87,32 @@ mod tests {
             out.push(d.moved(x, 10.0 * (i + 1) as f64).1);
         }
         out
+    }
+
+    #[test]
+    fn a_nan_sample_is_ignored() {
+        let mut d = ShakeDetector::default();
+        d.moved(0.0, 0.0);
+        d.moved(100.0, 10.0);
+        assert_eq!(d.moved(f32::NAN, 20.0), (0.0, None));
+        assert_eq!(d.moved(0.0, f32::NAN.into()), (0.0, None));
+    }
+
+    /// A sample with no time still reports its move, and the next timed speed spans from the last timed sample.
+    #[test]
+    fn an_untimed_sample_keeps_the_speed_honest() {
+        let mut d = ShakeDetector::default();
+        d.moved(0.0, 0.0);
+        assert_eq!(d.moved(100.0, 0.0), (100.0, None));
+        // 100 + 100 px over 100 ms is 2 px/ms right; then a fast move left reverses it
+        assert_eq!(d.moved(200.0, 100.0).0, 100.0);
+        let (_, knock) = d.moved(0.0, 200.0);
+        let k = knock.expect("a reversal");
+        assert!(
+            (k.share - knock_share(2.0)).abs() < 1e-6,
+            "left at 2 px/ms: {}",
+            k.share
+        );
     }
 
     #[test]

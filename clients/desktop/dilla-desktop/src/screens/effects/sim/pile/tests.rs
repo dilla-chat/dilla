@@ -225,8 +225,17 @@ fn the_outline_is_smoothed_and_empty_piles_have_none() {
     assert_eq!(pts.len(), 102);
     let top = pts[1..51].iter().map(|p| p.1).fold(f32::MAX, f32::min);
     assert!(top < 100.0 - 3.0);
-    // lower edge is at most 1.2 px under the base
-    assert!(pts[52..].iter().all(|p| p.1 <= 100.0 + 1.2 + 1e-4 + 8.0));
+    // the lower edge (right to left) is at most 1.2 px under each column's base (top + dip)
+    let n = p.heights().len();
+    for (j, pt) in pts[52..].iter().enumerate() {
+        let base = 100.0 + p.dip(n - 1 - j);
+        assert!(
+            pt.1 <= base + 1.2 + 1e-4,
+            "lower point {j}: {} > {}",
+            pt.1,
+            base + 1.2
+        );
+    }
 }
 
 #[test]
@@ -243,4 +252,60 @@ fn knocking_conserves_the_taken_snow_as_loose_pieces() {
     assert!((left - (total - knockable * 0.5)).abs() < 1e-3);
     assert!(out.len() as f32 >= (knockable * 0.5) / 1.6);
     assert!(out.iter().all(|f| f.loose && (f.alpha - 0.85).abs() < 1e-6));
+}
+
+#[test]
+fn a_shrinking_room_sends_the_excess_falling() {
+    let mut rng = EffectsRng::new(7);
+    let mut piles = Piles::new();
+    let mut out = Vec::new();
+    let g = geom(100.0, 8.0);
+    piles.sync([(1, g)].into_iter(), &mut rng, &mut out);
+    piles.iter_mut().for_each(Pile::fill_still);
+    let before: f32 = piles.iter().map(|p| p.heights().iter().sum::<f32>()).sum();
+    let covered = LedgeGeom { room: 1.0, ..g };
+    piles.sync([(1, covered)].into_iter(), &mut rng, &mut out);
+    let after: f32 = piles.iter().map(|p| p.heights().iter().sum::<f32>()).sum();
+    assert!(after < before, "clamped");
+    assert!(
+        !out.is_empty() && out.iter().all(|f| f.loose),
+        "the excess falls as loose snow"
+    );
+}
+
+#[test]
+fn a_sub_threshold_drift_keeps_the_pile_anchored() {
+    let mut rng = EffectsRng::new(7);
+    let mut piles = Piles::new();
+    let mut out = Vec::new();
+    let g = geom(100.0, 8.0);
+    piles.sync([(1, g)].into_iter(), &mut rng, &mut out);
+    // creeping by 0.01 px a frame within the tolerance: the anchor does not walk
+    for step in 1..=4 {
+        let drifted = LedgeGeom {
+            x: g.x + step as f32 * 0.01,
+            ..g
+        };
+        piles.sync([(1, drifted)].into_iter(), &mut rng, &mut out);
+    }
+    assert_eq!(piles.iter().next().expect("the pile").geom.x, g.x);
+    // the drift adds up against the anchor: past the tolerance the pile drops and re-anchors where the ledge is
+    for step in 5..=10 {
+        let drifted = LedgeGeom {
+            x: g.x + step as f32 * 0.01,
+            ..g
+        };
+        piles.sync([(1, drifted)].into_iter(), &mut rng, &mut out);
+    }
+    assert!(piles.iter().next().expect("the pile").geom.x > g.x + 0.05);
+}
+
+#[test]
+fn a_knock_share_above_one_takes_everything_and_no_more() {
+    let mut rng = EffectsRng::new(7);
+    let mut p = Pile::new(geom(100.0, 8.0));
+    p.fill_still();
+    let mut out = Vec::new();
+    p.knock(3.0, 0.0, None, &mut rng, &mut out);
+    assert!(p.heights().iter().all(|h| *h >= 0.0));
 }

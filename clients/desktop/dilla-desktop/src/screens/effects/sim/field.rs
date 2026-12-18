@@ -28,6 +28,8 @@ pub struct Field {
     h: f32,
     /// Set by `resize`: the next step respawns out-of-bounds pieces over the height, not at the top.
     respread: bool,
+    /// On the next step after growing, the chance that a falling piece is re-spread over the new area.
+    grow_share: f32,
 }
 
 /// Horizontal drift is `breeze + sway`; these are the prototype's numbers.
@@ -60,6 +62,7 @@ impl Field {
             w,
             h,
             respread: false,
+            grow_share: 0.0,
         };
         for _ in 0..target {
             let p = f.spawn(true, rng);
@@ -72,6 +75,13 @@ impl Field {
     /// height, on the next step.
     pub fn resize(&mut self, w: f32, h: f32) {
         if (w, h) != (self.w, self.h) {
+            let (old, new) = (self.w * self.h, w * h);
+            // Growing: the share of falling pieces that the new area would hold is spread into it at once.
+            self.grow_share = if new > old && new > 0.0 {
+                1.0 - old.max(0.0) / new
+            } else {
+                0.0
+            };
             self.w = w;
             self.h = h;
             self.respread = true;
@@ -112,12 +122,17 @@ impl Field {
     }
 
     pub fn step(&mut self, dt_ms: f32, piles: &mut Piles, rng: &mut EffectsRng) {
-        let dt = dt_ms.clamp(0.0, MAX_DT_MS);
+        let dt = if dt_ms.is_finite() {
+            dt_ms.clamp(0.0, MAX_DT_MS)
+        } else {
+            0.0
+        };
         let k = dt / FRAME_MS;
         self.t_ms += f64::from(dt);
         let t = self.t_ms;
         let breeze = BREEZE_BASE + BREEZE_SWING * (t * BREEZE_RATE).sin() as f32;
         let respread = std::mem::take(&mut self.respread);
+        let grow_share = std::mem::take(&mut self.grow_share);
         let mut live = self.pieces.iter().filter(|p| !p.loose).count();
         while live < self.target && self.pieces.len() < MAX_PIECES {
             let p = self.spawn(false, rng);
@@ -145,6 +160,9 @@ impl Field {
                     piles.land(p.x, prev_y, p.y, p.r, rng),
                     Landing::Settled | Landing::Absorbed
                 );
+            }
+            if !dead && !p.loose && grow_share > 0.0 && rng.unit() < grow_share {
+                p = self.spawn(true, rng);
             }
             if dead {
                 if p.loose || live > self.target {

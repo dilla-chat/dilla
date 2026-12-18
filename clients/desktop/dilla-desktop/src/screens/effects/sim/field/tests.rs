@@ -155,12 +155,25 @@ fn resizing_keeps_the_count_and_the_bounds() {
         assert!((-60.0..=460.0).contains(&p.x), "x {}", p.x);
         assert!((-44.0..=340.0).contains(&p.y), "y {}", p.y);
     }
-    // and growing again spreads over the new size over time without losing any
+    // the respawned pieces are spread over the new height, not queued in the spawn band above the top
+    let in_band = f.pieces().iter().filter(|p| p.y < -10.0).count();
+    assert!(
+        in_band * 5 < WINTER_FLAKES,
+        "{in_band} of {WINTER_FLAKES} above the top"
+    );
+    // growing again spreads a share into the new area at once, without losing any
     f.resize(1200.0, 900.0);
-    for _ in 0..10 {
-        f.step(16.7, &mut piles, &mut rng);
-    }
+    f.step(16.7, &mut piles, &mut rng);
     assert_eq!(f.pieces().len(), WINTER_FLAKES);
+    let new_area = f
+        .pieces()
+        .iter()
+        .filter(|p| p.x > 460.0 || p.y > 340.0)
+        .count();
+    assert!(
+        new_area * 4 > WINTER_FLAKES,
+        "only {new_area} in the grown area"
+    );
 }
 
 #[test]
@@ -188,4 +201,18 @@ fn shift_moves_only_falling_pieces_and_clear_falling_keeps_loose() {
     assert_eq!(f.pieces().len(), 1);
     assert!(f.pieces()[0].loose);
     let _ = &mut rng;
+}
+
+#[test]
+fn a_nan_dt_moves_nothing() {
+    let mut rng = EffectsRng::new(7);
+    let mut piles = Piles::new();
+    let mut f = Field::new(WINTER_FLAKES, 400.0, 300.0, &mut rng);
+    f.step(f32::NAN, &mut piles, &mut rng);
+    f.step(16.7, &mut piles, &mut rng);
+    assert!(
+        f.pieces()
+            .iter()
+            .all(|p| p.x.is_finite() && p.y.is_finite())
+    );
 }
