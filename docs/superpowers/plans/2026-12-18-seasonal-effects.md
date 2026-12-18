@@ -273,7 +273,7 @@ impl Field {
   pub fn set_target(&mut self, n: usize);
   pub fn step(&mut self, dt_ms: f32, piles: &mut Piles, rng: &mut EffectsRng);
   pub fn shift(&mut self, dx: f32, dy: f32);          // falling pieces only (moving through the snow)
-  pub fn throw(&mut self, loose: &[Piece]);           // never past MAX_PIECES
+  pub fn throw(&mut self, loose: &[Piece]);           // never past MAX_PIECES (fragments count; a reflow throws all, no cap: 2026-12-18)
   pub fn pieces(&self) -> &[Piece];
   pub fn clear_falling(&mut self);                     // still mode
 }

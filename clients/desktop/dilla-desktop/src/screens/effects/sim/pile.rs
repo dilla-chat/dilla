@@ -228,6 +228,9 @@ impl Pile {
                 phase: 0.0,
                 s: 1.0,
                 loose: true,
+                age: 0.0,
+                gx0: 0.0,
+                gx1: 0.0,
             });
         }
     }

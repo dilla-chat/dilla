@@ -1128,8 +1128,8 @@ fn focusing_a_card_moves_the_ledges(cx: &mut TestAppContext) {
     assert_ne!(before, after.iter().map(|r| r.bounds).collect::<Vec<_>>());
     let now = vcx.update(|_, cx| layer::pieces(id, cx)).expect("a layer");
     assert!(
-        now <= n + dilla_desktop::screens::effects::sim::THROW_CAP + 1,
-        "a reflow threw {} flakes at once",
+        now <= dilla_desktop::screens::effects::sim::MAX_PIECES,
+        "a reflow threw {} flakes at once, past the budget",
         now.saturating_sub(n)
     );
 }
@@ -1816,6 +1816,14 @@ fn a_full_screen_card_pauses_the_snow(cx: &mut TestAppContext) {
     redraw_screen(vcx, &app);
     frames(vcx, 16, 10);
     assert_eq!(paused(vcx, id), Some(PauseReason::Covered));
+    // Nothing of the snow is painted over the card: no frozen flake, no fragment.
+    let (flakes, _) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
+    assert!(
+        flakes.is_empty(),
+        "frozen flakes over the card: {}",
+        flakes.len()
+    );
+    assert!(vcx.update(|_, cx| layer::fragments(id, cx)).is_empty());
     let asked = vcx.update(|_, cx| layer::requests(id, cx));
     frames(vcx, 16, 20);
     assert_eq!(
@@ -1951,5 +1959,149 @@ fn the_add_icon_popover_is_an_occluder_over_the_snow(cx: &mut TestAppContext) {
     assert!(
         over.iter().any(|(l, b)| *l == 6 && b.size.width > px(50.0)),
         "the popover is an occluder: {over:?}"
+    );
+}
+
+/// The snow piled on `id` (px of height over all the columns): the number of loose pieces a throw of it makes is at least
+/// this over `SNOW_PER_FLAKE` (1.6).
+fn piled(vcx: &mut VisualTestContext, id: WindowId) -> f32 {
+    heights(vcx, id)
+        .iter()
+        .flat_map(|(_, h)| h.iter())
+        .sum::<f32>()
+}
+
+/// A1/A3: a view change (the cards go) throws all of the piled snow, from where the piles were, and none of it is removed
+/// in its first 10 frames; nothing is capped.
+#[gpui::test]
+fn a_view_change_throws_all_the_piled_snow_from_where_it_lay(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, false);
+    frames(vcx, 16, 900);
+    let before = piled(vcx, id);
+    assert!(before > 4.0, "snow is piled: {before}");
+    let cards: Vec<Bounds<Pixels>> = vcx
+        .update(|_, cx| layer::piles(id, cx))
+        .iter()
+        .map(|(r, _)| r.bounds)
+        .collect();
+    let loose_before = vcx.update(|_, cx| layer::loose(id, cx));
+    vcx.update(|_, cx| voice::ui_mut(id, cx).state = Arc::new(AppState::default()));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 1);
+    let thrown = vcx.update(|_, cx| layer::loose(id, cx)) - loose_before;
+    let expected = (before / 1.6) as usize;
+    assert!(
+        thrown + 2 >= expected,
+        "all of it is thrown: {thrown} pieces for {before} px (at least {expected})"
+    );
+    assert!(thrown > 10, "{thrown}");
+    // From where the piles lay: over the cards they were on (a frame of flight is a few px).
+    let xs = vcx.update(|_, cx| layer::loose_xs(id, cx));
+    for x in &xs {
+        assert!(
+            cards
+                .iter()
+                .any(|b| *x >= f32::from(b.origin.x) - 8.0 && *x <= f32::from(b.right()) + 8.0),
+            "a piece at x {x} is not from a pile: {cards:?}"
+        );
+    }
+    let cohort = vcx.update(|_, cx| layer::loose_aged(id, 0.0, 40.0, cx));
+    frames(vcx, 16, 9);
+    let alive = vcx.update(|_, cx| layer::loose_aged(id, 100.0, 300.0, cx));
+    assert!(
+        alive >= cohort,
+        "none removed in its first 10 frames: {cohort} -> {alive}"
+    );
+}
+
+/// A1: a resize that moves the piles throws everything too (the same path).
+#[gpui::test]
+fn a_resize_throws_all_the_piled_snow(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, false);
+    frames(vcx, 16, 900);
+    let before = piled(vcx, id);
+    assert!(before > 4.0);
+    let loose_before = vcx.update(|_, cx| layer::loose(id, cx));
+    vcx.simulate_resize(gpui::size(px(1000.0), px(700.0)));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 1);
+    let thrown = vcx.update(|_, cx| layer::loose(id, cx)) - loose_before;
+    assert!(thrown > 10, "the resize threw {thrown} pieces");
+    let cohort = vcx.update(|_, cx| layer::loose_aged(id, 0.0, 40.0, cx));
+    frames(vcx, 16, 9);
+    let alive = vcx.update(|_, cx| layer::loose_aged(id, 100.0, 300.0, cx));
+    // (A piece thrown from where a pile was can fall onto another box that is now under it: that ends it.)
+    assert!(
+        alive * 100 >= cohort * 95,
+        "none removed in its first 10 frames: {cohort} -> {alive}"
+    );
+}
+
+/// A3: nothing is thrown while paused (a viewer open), and none on Still: what is piled just goes.
+#[gpui::test]
+fn nothing_is_thrown_while_paused_or_still(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, false);
+    frames(vcx, 16, 900);
+    open_viewer(vcx, id);
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 3);
+    assert_eq!(paused(vcx, id), Some(PauseReason::ViewerOpen));
+    let loose = vcx.update(|_, cx| layer::loose(id, cx));
+    vcx.update(|_, cx| voice::ui_mut(id, cx).state = Arc::new(AppState::default()));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 3);
+    assert_eq!(
+        vcx.update(|_, cx| layer::loose(id, cx)),
+        loose,
+        "nothing falls under a viewer"
+    );
+    // Still: reduced motion draws no moving snow at all.
+    let (_, vcx, id) = snow_with(cx, "messages/link-preview", dec(24), true, true);
+    frames(vcx, 16, 30);
+    assert_eq!(vcx.update(|_, cx| layer::loose(id, cx)), 0);
+    assert_eq!(
+        vcx.update(|_, cx| layer::pieces(id, cx)),
+        Some(0),
+        "Still has no flakes"
+    );
+}
+
+/// M-f: the settings frame open in the real shell leaves no ghost bar or rail.
+#[gpui::test]
+fn the_settings_frame_leaves_no_ghost_rail_or_bar(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "user-settings/appearance", dec(24), true);
+    frames(vcx, 16, 5);
+    assert_eq!(vcx.update(|_, cx| ledge::exclusions(id, cx)), (0.0, None));
+}
+
+/// I-d: the GIF picker is a box and an occluder at its priority (2).
+#[gpui::test]
+fn the_gif_picker_is_a_box_over_the_snow(cx: &mut TestAppContext) {
+    let (app, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 16, 5);
+    let before = solid_boxes(vcx, id).len();
+    vcx.update(|_, cx| {
+        let u = dilla_desktop::screens::attachments::ui::ui(cx);
+        u.gif = Some(dilla_desktop::screens::attachments::ui::GifState {
+            channel: Some(ChannelId([3; 16])),
+            community: Some(CommunityId([1; 16])),
+            owner: Some(id),
+            ..Default::default()
+        });
+    });
+    redraw(vcx, &app);
+    frames(vcx, 16, 5);
+    let (_, over) = boxes(vcx, id);
+    let picker = over
+        .iter()
+        .find(|(l, b)| *l == 2 && b.size.width > px(200.0))
+        .map(|(_, b)| *b)
+        .expect("the picker is an occluder at layer 2");
+    let boxes_now = solid_boxes(vcx, id);
+    assert!(
+        boxes_now
+            .iter()
+            .any(|b| b.intersects(&picker) && (b.size.width - picker.size.width).abs() < px(2.0)),
+        "one solid box has the picker's size: {boxes_now:?} vs {picker:?} (before: {before})"
     );
 }

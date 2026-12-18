@@ -5330,21 +5330,7 @@ fn tile(
             window.refresh();
         })
         // The padding box's corner (tests: a selected card's wider border moves it, the outer box does not).
-        .when(
-            cfg!(any(test, feature = "automation", feature = "test-hooks")),
-            |tile| {
-                tile.child(div().absolute().top_0().left_0().debug_selector({
-                    let (device, screen) = (k.device, k.screen);
-                    move || {
-                        format!(
-                            "voice-tile-inner-{}{}",
-                            device.hex(),
-                            if screen { "-screen" } else { "" }
-                        )
-                    }
-                }))
-            },
-        )
+        .map(|tile| inner_probe(tile, k.device, k.screen))
         // Seasonal effects: snow piles on the card's top edge, its outer box (a speaking ring's border does not move it).
         .child(dilla_desktop_ui::ledge::ledge_outset(
             dilla_desktop_ui::ledge::LedgeKind::VoiceTile,
@@ -5862,6 +5848,24 @@ fn code_disclosure(w: WindowId, code: &str, cx: &mut App) -> AnyElement {
 /// The media notice over the tiles, or nothing while there is none.
 fn notice_or_none(state: &AppState) -> Option<AnyElement> {
     state.voice.notice.is_some().then(|| notice(state))
+}
+
+/// The padding box's corner (tests: a selected card's wider border moves it, the outer box does not): a zero-size
+/// element that only the tests' builds have.
+#[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+fn inner_probe<E: ParentElement>(tile: E, device: DeviceId, screen: bool) -> E {
+    tile.child(div().absolute().top_0().left_0().debug_selector(move || {
+        format!(
+            "voice-tile-inner-{}{}",
+            device.hex(),
+            if screen { "-screen" } else { "" }
+        )
+    }))
+}
+
+#[cfg(not(any(test, feature = "automation", feature = "test-hooks")))]
+fn inner_probe<E: ParentElement>(tile: E, _device: DeviceId, _screen: bool) -> E {
+    tile
 }
 
 /// One compact card of the DM call box (CallTile.tsx without `onFocusTile`): the media when a frame has come (16:9 at

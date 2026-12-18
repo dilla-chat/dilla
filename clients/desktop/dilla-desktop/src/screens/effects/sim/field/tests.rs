@@ -12,6 +12,9 @@ fn piece(x: f32, y: f32, loose: bool) -> Piece {
         phase: 0.3,
         s: 0.8,
         loose,
+        age: 0.0,
+        gx0: 0.0,
+        gx1: 0.0,
     }
 }
 
@@ -217,32 +220,22 @@ fn a_nan_dt_moves_nothing() {
     );
 }
 
-/// A reflow's throw is capped at the call site, thinned evenly: every pile keeps its share, none is dropped whole. The
-/// plain throw (a shake) takes them all, up to the maximum.
+/// A reflow throws every piece (Jonas, 2026-12-18): there is no cap but the 900 budget.
 #[test]
-fn a_capped_throw_is_even_across_the_piles() {
+fn a_throw_takes_every_piece_up_to_the_budget() {
     let mut rng = EffectsRng::new(3);
     let mut f = Field::new(0, 400.0, 300.0, &mut rng);
-    // 700 pieces from 4 piles, in key order: x ranges 0-100, 100-200, 200-300, 300-400.
     let loose: Vec<Piece> = (0..700)
-        .map(|i| {
-            piece(
-                (i / 175) as f32 * 100.0 + (i % 175) as f32 * 100.0 / 175.0,
-                10.0,
-                true,
-            )
-        })
+        .map(|i| piece(i as f32 * 0.5, 10.0, true))
         .collect();
-    f.throw_capped(&loose, THROW_CAP);
-    assert_eq!(f.pieces().len(), THROW_CAP);
-    for range in 0..4 {
-        let (lo, hi) = (range as f32 * 100.0, (range + 1) as f32 * 100.0);
-        let n = f.pieces().iter().filter(|p| p.x >= lo && p.x < hi).count();
-        assert!(n >= THROW_CAP / 4 - 2, "range {range} kept {n}");
-    }
+    f.throw(&loose);
+    assert_eq!(f.pieces().len(), 700, "every piece");
     let mut g = Field::new(0, 400.0, 300.0, &mut rng);
-    g.throw(&loose);
-    assert_eq!(g.pieces().len(), 700, "a plain throw takes every piece");
+    let many: Vec<Piece> = (0..2000)
+        .map(|i| piece(i as f32 * 0.2, 10.0, true))
+        .collect();
+    g.throw(&many);
+    assert_eq!(g.pieces().len(), MAX_PIECES);
 }
 
 // ---- Solid boxes ---------------------------------------------------------------------------------------------------
@@ -382,21 +375,16 @@ fn the_rail_edge_breaks_flakes() {
         vy: 1.0,
         ..piece(0.0, 0.0, false)
     });
-    // A drift to the left into the wall.
-    f.pieces[0].x = 56.0 + 1.4;
     f.step_in(16.7, &mut piles, &solids, &mut rng);
-    for _ in 0..3 {
-        f.step_in(16.7, &mut piles, &solids, &mut rng);
-    }
     assert!(f.pieces()[0].x >= 56.0, "never left of the wall");
-    // Force a hit: a flake just outside the wall, drifting into it.
+    // A flake just outside the wall's reach, drifting left into it (the sway is at its leftmost).
     let mut f = lone(Piece {
-        x: 57.0,
+        x: 58.55,
         y: 150.0,
+        r: 2.5,
+        phase: -std::f32::consts::FRAC_PI_2,
         ..piece(0.0, 0.0, false)
     });
-    f.pieces[0].x = 56.0 + 1.0;
-    f.pieces[0].r = 2.5;
     f.step_in(16.7, &mut piles, &solids, &mut rng);
     assert!(!f.frags().is_empty(), "it broke on the rail's edge");
     assert!(f.frags().iter().all(|fr| fr.x > 56.0));
@@ -594,7 +582,12 @@ fn nothing_is_ever_inside_a_box_over_2000_frames() {
         }
         f.step_in(16.7, &mut piles, &solids, &mut rng);
         for p in f.pieces() {
-            assert!(!inside(p, &solids), "frame {n}: inside a box: {p:?}");
+            // (A piece lifted onto a box ignores it for its grace.)
+            let graced = p.loose && p.gx1 > p.gx0 && p.age < GRACE_MS;
+            assert!(
+                graced || !inside(p, &solids),
+                "frame {n}: inside a box: {p:?}"
+            );
             if p.loose {
                 assert!(
                     p.y >= 40.0 - 0.01,
@@ -608,15 +601,49 @@ fn nothing_is_ever_inside_a_box_over_2000_frames() {
     }
 }
 
-/// A loose piece thrown inside a box is dropped.
+/// A loose piece thrown from inside a box starts straight above its top (not removed) and is still alive 10 frames on.
 #[test]
-fn a_loose_piece_thrown_inside_a_box_is_dropped() {
+fn a_loose_piece_thrown_inside_a_box_is_lifted_above_it() {
     let mut rng = EffectsRng::new(11);
     let solids = boxed(100.0, 100.0, 200.0, 300.0);
     let mut f = Field::new(0, 400.0, 300.0, &mut rng);
-    f.throw(&[piece(150.0, 150.0, true)]);
-    f.step_in(16.7, &mut Piles::new(), &solids, &mut rng);
-    assert!(f.pieces().iter().all(|p| !p.loose), "{:?}", f.pieces());
+    f.throw(&[piece(150.0, 150.0, true), piece(99.5, 180.0, true)]);
+    let mut piles = Piles::new();
+    f.step_in(16.7, &mut piles, &solids, &mut rng);
+    assert_eq!(f.pieces().len(), 2);
+    for p in f.pieces() {
+        assert!(p.y < 100.0, "above the box: {p:?}");
+    }
+    for _ in 0..9 {
+        f.step_in(16.7, &mut piles, &solids, &mut rng);
+    }
+    assert_eq!(f.pieces().len(), 2, "alive after 10 frames");
+}
+
+/// A loose piece flying down onto a top (it was not thrown from a pile on it) ends there, quietly: it never rests or
+/// slides along the top. (One thrown from a pile on a box ignores that box for its grace and then ends.)
+#[test]
+fn a_loose_piece_never_rests_or_slides_on_a_top() {
+    let mut rng = EffectsRng::new(12);
+    let solids = boxed(100.0, 100.0, 200.0, 300.0);
+    let mut f = Field::new(0, 400.0, 300.0, &mut rng);
+    f.throw(&[Piece {
+        vx: 0.6,
+        vy: 1.0,
+        ..piece(120.0, 70.0, true)
+    }]);
+    let mut piles = Piles::new();
+    let mut flat = 0;
+    for n in 0..60 {
+        f.step_in(16.7, &mut piles, &solids, &mut rng);
+        let Some(p) = f.pieces().first() else { break };
+        let _ = n;
+        if (p.y - (100.0 - HOLD)).abs() < 0.05 {
+            flat += 1;
+        }
+    }
+    assert!(f.pieces().is_empty(), "gone within 60 frames");
+    assert!(flat <= 2, "slid along the top for {flat} frames");
 }
 
 /// Spawns are at the top (just above the ceiling) or, over the height, under it; never inside a box nor left of the wall.
@@ -701,6 +728,277 @@ fn a_loose_piece_boxes_pushed_between_is_dropped() {
     // One that has an honest way out is put on the side it came from.
     let mut p = piece(150.0, 105.0, true);
     let one = boxed(100.0, 100.0, 200.0, 200.0);
-    assert!(push_out(&mut p, (150.0, 50.0), &one));
-    assert!(p.y < 100.0 && !inside(&p, &one));
+    assert!(!push_out(&mut p, (150.0, 50.0), &one), "a top ends it");
+    // A side bounces it back out.
+    let mut p = piece(101.0, 150.0, true);
+    p.vx = 1.0;
+    assert!(push_out(&mut p, (99.0, 150.0), &one));
+    assert!(p.x < 100.0 && !inside(&p, &one));
+}
+
+// ---- Fix round 6 ---------------------------------------------------------------------------------------------------
+
+/// I-c: the fragments count in the 900 budget on every path.
+#[test]
+fn fragments_count_against_the_budget() {
+    let mut rng = EffectsRng::new(13);
+    let solids = boxed(100.0, 100.0, 200.0, 300.0);
+    let mut f = Field::new(0, 400.0, 300.0, &mut rng);
+    for _ in 0..200 {
+        f.burst(100.0, 150.0, -1.0, &mut rng, &solids);
+    }
+    assert_eq!(f.frags().len(), MAX_FRAGS, "fragments are capped");
+    let many: Vec<Piece> = (0..2000)
+        .map(|i| piece(i as f32 * 0.2, 10.0, true))
+        .collect();
+    f.throw(&many);
+    f.step_in(16.7, &mut Piles::new(), &solids, &mut rng);
+    assert!(
+        f.pieces().len() + f.frags().len() <= MAX_PIECES,
+        "{} + {}",
+        f.pieces().len(),
+        f.frags().len()
+    );
+    // The falling flakes that fill up to the target count them too.
+    let mut g = Field::new(0, 400.0, 300.0, &mut rng);
+    g.set_target(MAX_PIECES);
+    for _ in 0..MAX_FRAGS {
+        g.burst(100.0, 150.0, -1.0, &mut rng, &solids);
+    }
+    g.step_in(16.7, &mut Piles::new(), &Solids::default(), &mut rng);
+    assert!(g.pieces().len() + g.frags().len() <= MAX_PIECES);
+}
+
+/// M-a: a flake falling between a low box and a taller neighbour lands on the low one, whatever the order they are in.
+#[test]
+fn a_top_beats_a_side_whatever_the_box_order() {
+    for flip in [false, true] {
+        let mut rng = EffectsRng::new(14);
+        let mut solids = Solids::with_capacity(4);
+        let low = Solid {
+            x0: 100.0,
+            y0: 100.0,
+            x1: 140.0,
+            y1: 300.0,
+        };
+        let tall = Solid {
+            x0: 140.0,
+            y0: 50.0,
+            x1: 180.0,
+            y1: 300.0,
+        };
+        if flip {
+            solids.push(tall);
+            solids.push(low);
+        } else {
+            solids.push(low);
+            solids.push(tall);
+        }
+        let mut piles = Piles::new();
+        let g = LedgeGeom {
+            x: 100.0,
+            top: 100.0,
+            w: 40.0,
+            max: 8.0,
+            room: 100.0,
+            outline: Outline::Rounded(0.0),
+        };
+        piles.sync([(1, g)].into_iter(), &mut rng, &mut Vec::new());
+        let mut f = lone(Piece {
+            x: 139.0,
+            y: 99.0,
+            vy: 13.0, // past the pile's landing step: only the box's contact can take it
+            phase: -std::f32::consts::FRAC_PI_2,
+            ..piece(0.0, 0.0, false)
+        });
+        f.step_in(16.7, &mut piles, &solids, &mut rng);
+        let h = piles.iter().next().unwrap().heights().to_vec();
+        assert!(
+            h[h.len() - 1] > 0.0,
+            "it landed on the low box's right end (flip {flip}): {h:?}"
+        );
+    }
+}
+
+/// M-b: a fragment never travels far, and has faded out when its life ends.
+#[test]
+fn a_fragment_stays_within_six_px() {
+    let mut rng = EffectsRng::new(15);
+    let solids = boxed(100.0, 0.0, 200.0, 900.0);
+    let mut f = Field::new(0, 400.0, 300.0, &mut rng);
+    for _ in 0..30 {
+        f.burst(100.0, 150.0, -1.0, &mut rng, &solids);
+    }
+    let start: Vec<(f32, f32)> = f.frags().iter().map(|f| (f.x, f.y)).collect();
+    let mut last = f.frags().to_vec();
+    let mut n = 0;
+    while !f.frags().is_empty() {
+        last = f.frags().to_vec();
+        f.step_in(16.7, &mut Piles::new(), &solids, &mut rng);
+        n += 1;
+        assert!(n < 40);
+    }
+    for (a, b) in start.iter().zip(&last) {
+        let d = ((a.0 - b.x).powi(2) + (a.1 - b.y).powi(2)).sqrt();
+        assert!(d <= 6.0, "travelled {d} px");
+        assert!(b.alpha() < 0.1, "faded before it goes: {}", b.alpha());
+    }
+}
+
+/// M-d: a spawned flake is never within its radius of a box's side.
+#[test]
+fn spawns_keep_a_radius_from_the_sides() {
+    let mut rng = EffectsRng::new(16);
+    let mut solids = boxed(100.0, 100.0, 300.0, 250.0);
+    solids.push(Solid {
+        x0: 320.0,
+        y0: 20.0,
+        x1: 330.0,
+        y1: 280.0,
+    });
+    let f = Field::new(0, 400.0, 300.0, &mut rng);
+    for _ in 0..3000 {
+        let p = f.spawn(true, &mut rng, &solids);
+        for s in solids.boxes() {
+            let near = p.y > s.y0 && p.y < s.y1 && p.x > s.x0 - p.r && p.x < s.x1 + p.r;
+            assert!(!near || p.y < 0.0, "{p:?} within r of {s:?}");
+        }
+    }
+}
+
+/// C1 again, starting inside the gap below the tops, with a small flake.
+#[test]
+fn nothing_is_trapped_in_the_gap_below_the_tops() {
+    let mut rng = EffectsRng::new(17);
+    let mut solids = Solids::with_capacity(4);
+    solids.push(Solid {
+        x0: 100.0,
+        y0: 100.0,
+        x1: 140.0,
+        y1: 300.0,
+    });
+    solids.push(Solid {
+        x0: 144.0,
+        y0: 100.0,
+        x1: 184.0,
+        y1: 300.0,
+    });
+    for x in [141.6, 142.0, 142.4] {
+        let mut piles = Piles::new();
+        let mut f = lone(Piece {
+            x,
+            y: 120.0,
+            r: 1.5,
+            vy: 0.6,
+            ..piece(0.0, 0.0, false)
+        });
+        f.target = 0;
+        let mut y = 120.0;
+        let mut ended = false;
+        for _ in 0..200 {
+            f.step_in(16.7, &mut piles, &solids, &mut rng);
+            let Some(p) = f.pieces().first().copied() else {
+                ended = true;
+                break;
+            };
+            if p.y < y - 0.5 || p.y > 300.0 {
+                ended = true;
+                break;
+            }
+            y = p.y;
+        }
+        assert!(ended, "trapped at x {x}");
+    }
+}
+
+/// A corner hit onto a full pile is absorbed quietly: no snow added, no burst, the flake comes again at the top.
+#[test]
+fn a_corner_hit_onto_a_full_pile_is_absorbed() {
+    let mut rng = EffectsRng::new(18);
+    let solids = boxed(100.0, 100.0, 200.0, 300.0);
+    let mut piles = pile_on_top(&mut rng);
+    for p in piles.iter_mut() {
+        p.fill_still();
+        for _ in 0..40 {
+            p.deposit(100.5, 2.5, &mut rng);
+        }
+    }
+    let before = snow_on(&piles);
+    let mut f = lone(Piece {
+        x: 98.45,
+        y: 102.0,
+        vy: 0.0,
+        ..piece(0.0, 0.0, false)
+    });
+    f.step_in(16.7, &mut piles, &solids, &mut rng);
+    assert!(f.frags().is_empty());
+    assert!(f.pieces()[0].y < 0.0);
+    assert!(
+        snow_on(&piles) <= before + 0.001,
+        "nothing was added to a full pile"
+    );
+}
+
+/// A flake that lands near the right end settles at the right end.
+#[test]
+fn a_landing_near_the_right_end_settles_there() {
+    let mut rng = EffectsRng::new(19);
+    let solids = boxed(100.0, 100.0, 200.0, 300.0);
+    let mut piles = pile_on_top(&mut rng);
+    let mut f = lone(Piece {
+        x: 201.55,
+        y: 102.0,
+        r: 1.5,
+        vy: 0.0,
+        phase: -std::f32::consts::FRAC_PI_2,
+        ..piece(0.0, 0.0, false)
+    });
+    f.step_in(16.7, &mut piles, &solids, &mut rng);
+    let h = piles.iter().next().unwrap().heights().to_vec();
+    assert!(h[h.len() - 1] > 0.0 && h[0] == 0.0, "{h:?}");
+    assert!(f.frags().is_empty());
+}
+
+/// A box that moves onto a flake replaces it quietly: no burst.
+#[test]
+fn a_box_moving_onto_a_flake_does_not_burst() {
+    let mut rng = EffectsRng::new(20);
+    let mut f = lone(Piece {
+        x: 99.0,
+        y: 150.0,
+        r: 1.5,
+        vy: 0.0,
+        ..piece(0.0, 0.0, false)
+    });
+    let mut piles = Piles::new();
+    // The flake sits within r of the wall already when the box arrives.
+    let solids = boxed(100.0, 100.0, 200.0, 300.0);
+    f.step_in(16.7, &mut piles, &solids, &mut rng);
+    assert!(f.frags().is_empty(), "quiet");
+    assert!(f.pieces()[0].y < 0.0);
+}
+
+/// No flake is ever pinned at a wall: tracking the flakes themselves, none keeps its x for more than two frames.
+#[test]
+fn no_flake_is_pinned_at_a_wall() {
+    let mut rng = EffectsRng::new(21);
+    let solids = boxed(100.0, 100.0, 200.0, 300.0);
+    let mut f = Field::new(400, 300.0, 400.0, &mut rng);
+    let mut piles = Piles::new();
+    let mut last: Vec<(f32, f32)> = Vec::new();
+    let mut same = vec![0u32; 2000];
+    for _ in 0..600 {
+        f.step_in(16.7, &mut piles, &solids, &mut rng);
+        for (i, p) in f.pieces().iter().enumerate() {
+            if let Some((x, _)) = last.get(i)
+                && *x == p.x
+            {
+                same[i] += 1;
+                assert!(same[i] <= 2, "a flake is pinned at x {x}");
+            } else {
+                same[i] = 0;
+            }
+        }
+        last = f.pieces().iter().map(|p| (p.x, p.y)).collect();
+    }
 }

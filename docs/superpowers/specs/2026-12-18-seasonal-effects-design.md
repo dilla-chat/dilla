@@ -36,6 +36,13 @@ Rules decided by Jonas on 2026-12-18:
   A box under a higher overlay is not solid. Loose pieces bounce off boxes. The budget is unchanged and flakes are
   never reduced for this. A scroll removes the flakes it moves into a box, it never drags them. Snow keeps falling in
   the margins around a focused tile. A card shown full screen covers the window: the snow pauses.
+- **Piled snow falls off whenever the layout or the view changes, all of it (Jonas, 2026-12-18).** On a resize, a
+  reflow, or a view change (channel, DM, server, screen or voice view), every piece of piled snow is thrown, from where
+  it lay, with no cap but the 900-piece budget (fragments count). A piece that would start inside a box is lifted just
+  above its top and arcs off, ignoring that box until it has passed its span or 600 ms; no piece vanishes at the start.
+  Loose pieces never rest or slide on a top: reaching one ends them. Nothing is thrown while the layer is paused (a
+  viewer open, a full-screen card) or on Still.
+  A flake that a box moves onto (the box moved, not the flake) is replaced quietly, with no burst.
 - **No snow in the top bar.** Nothing is drawn, spawned or piled there, and it is the ceiling for loose pieces.
 - **No snow in the server rail** (the side menu with servers and messages). Its right edge is a wall (a flake that
   hits it breaks); it has no ledges. The channel sidebar is not included. With no top bar or rail, behaviour is as before.

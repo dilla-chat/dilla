@@ -13,8 +13,7 @@ use gpui::{
 
 use super::sim::rules::{FrameBudget, Mode, PauseInputs, PauseReason, pause_reason};
 use super::sim::{
-    EffectsRng, Field, LedgeGeom, MAX_PIECES, Outline, Piece, Piles, Solid, Solids, THROW_CAP,
-    WINTER_FLAKES,
+    EffectsRng, Field, LedgeGeom, MAX_PIECES, Outline, Piece, Piles, Solid, Solids, WINTER_FLAKES,
 };
 
 /// The layer is drawn over everything, dialogs and menus included.
@@ -65,8 +64,8 @@ pub struct EffectsLayer {
     solid_boxes: Vec<Bounds<Pixels>>,
     /// A viewer (the lightbox, a video full screen) is open in the window: nothing of the snow is drawn.
     blank: bool,
-    /// The loose snow of piles that moved or went away: the only thing the field's capped reflow throw reads. (A shake's
-    /// loose snow must come in its own buffer, never this one: the cap is for reflows only.)
+    /// The loose snow of piles that moved or went away: all of it is thrown (Jonas, 2026-12-18), within the 900 budget.
+    /// (A shake's loose snow comes in its own buffer, never this one.)
     reflow_loose: Vec<Piece>,
     /// Whether a box covers the window below the top bar (a full-screen card): nothing of the snow is seen.
     covered: bool,
@@ -398,7 +397,7 @@ impl EffectsLayer {
         // The first frame after a start or a resume is not measured, nor one after a real stall.
         let measured = self.last_frame.is_some() && dt <= RESTART_MS;
         if !self.reflow_loose.is_empty() {
-            self.field.throw_capped(&self.reflow_loose, THROW_CAP);
+            self.field.throw(&self.reflow_loose);
             self.reflow_loose.clear();
         }
         self.field
@@ -554,7 +553,9 @@ impl EffectsLayer {
                         continue;
                     }
                     #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
-                    painted_frags.push(bounds);
+                    if f.y >= ceiling {
+                        painted_frags.push(bounds);
+                    }
                     window.paint_quad(quad(
                         bounds,
                         px(f.r),
@@ -701,6 +702,36 @@ mod probes {
         })
     }
 
+    /// How many loose (thrown) pieces the layer's field holds now.
+    pub fn loose(window: WindowId, cx: &App) -> usize {
+        layer(window, cx).map_or(0, |l| l.read(cx).field.loose_count())
+    }
+
+    /// How many loose pieces have flown for `lo..hi` ms.
+    pub fn loose_aged(window: WindowId, lo: f32, hi: f32, cx: &App) -> usize {
+        layer(window, cx).map_or(0, |l| {
+            l.read(cx)
+                .field
+                .pieces()
+                .iter()
+                .filter(|p| p.loose && p.age >= lo && p.age < hi)
+                .count()
+        })
+    }
+
+    /// The x positions of the loose pieces thrown in the last frame or two.
+    pub fn loose_xs(window: WindowId, cx: &App) -> Vec<f32> {
+        layer(window, cx).map_or_else(Vec::new, |l| {
+            l.read(cx)
+                .field
+                .pieces()
+                .iter()
+                .filter(|p| p.loose && p.age < 40.0)
+                .map(|p| p.x)
+                .collect()
+        })
+    }
+
     /// The boxes of the fragments the last pass painted.
     pub fn fragments(window: WindowId, cx: &App) -> Vec<Bounds<Pixels>> {
         layer(window, cx).map_or_else(Vec::new, |l| l.read(cx).painted_frags.clone())
@@ -742,8 +773,8 @@ mod probes {
 
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
 pub use probes::{
-    capacities, flake_target, fragments, frames, heights, hidden, hides_at, motion, painted,
-    paused, pieces, piles, requests, seed, woken,
+    capacities, flake_target, fragments, frames, heights, hidden, hides_at, loose, loose_aged,
+    loose_xs, motion, painted, paused, pieces, piles, requests, seed, woken,
 };
 
 #[cfg(test)]

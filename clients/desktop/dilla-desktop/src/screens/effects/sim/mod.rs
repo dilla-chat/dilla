@@ -9,7 +9,7 @@ pub mod shake;
 
 pub use field::{
     CORNER_BAND, FRAG_LIFE_MS, Field, Frag, MAX_DT_MS, MAX_FRAGS, MAX_PIECES, Piece, Solid, Solids,
-    THROW_CAP, WINTER_FLAKES,
+    WINTER_FLAKES,
 };
 pub use pile::{COLUMN_PX, Landing, LedgeGeom, MIN_LEDGE_W, Outline, Pile, Piles, STILL_SHARE};
 pub use rng::EffectsRng;
