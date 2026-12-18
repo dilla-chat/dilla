@@ -1539,7 +1539,15 @@ impl Body {
             );
             group = group.card(rows);
         }
-        let block = div().w_full().min_w_0().child(group);
+        let mut block = div().w_full().min_w_0().child(group);
+        // Not read yet: a skeleton where the rows will be.
+        if gifs.is_none() {
+            block = block.child(div().mt(settings::NOTE_TO_CARD).child(Skeleton::new(
+                "gifs-loading",
+                2,
+                t("settingsRedesign.state.loading.gifs"),
+            )));
+        }
         // The automation build records the group's bounds (the narrow-body test).
         #[cfg(feature = "automation")]
         let block = block

@@ -17,7 +17,7 @@ use dilla_desktop::screens::server_settings::{Body, ServerSettingsView};
 use dilla_desktop::screens::settings_host::Dest;
 use dilla_desktop::screens::settings_status;
 use dilla_desktop::slots::SectionId;
-use dilla_desktop::strings::t;
+use dilla_desktop::strings::{t, tf};
 use dilla_desktop_ui::components::settings::row::RowStatus;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
@@ -287,6 +287,72 @@ fn picker_private_and_grid_edit_both_land(cx: &mut TestAppContext) {
         .position(|c| *c == AdminCall::SaveAccess(dev))
         .expect("the access");
     assert!(grid < access, "the grid first, then the access: {calls:?}");
+    // The outcome, not only the order: the @everyone entry sent carries the Send deny.
+    assert!(
+        calls.iter().any(|c| matches!(
+            c,
+            AdminCall::SetOverwrite { channel, kind: 0, target, deny, .. }
+                if *channel == dev && *target == everyone && deny & perm::SEND_MESSAGES != 0
+        )),
+        "{calls:?}"
+    );
+}
+
+/// Review round 2: a Save refused part-way keeps only what did not land, and the next Save sends that remainder:
+/// the second overwrite onward, then the access, then the Bot channel mark.
+#[gpui::test]
+fn a_save_refused_part_way_retries_only_the_rest(cx: &mut TestAppContext) {
+    let (view, vcx, test, state) = open(cx, "channel-permissions", ServerSection::Channels, |_| {});
+    let dev = channel(&state, "dev");
+    let body = body_of(&view, vcx);
+    vcx.update(|window, cx| body.update(cx, |b, cx| b.open_edit(dev, window, cx)));
+    let community = state.communities[0].id;
+    let everyone = state
+        .roles
+        .access_of(community)
+        .everyone_id
+        .expect("@everyone");
+    // A second entry (any role id: the grid writes by target).
+    let other = [0x55; 16];
+    vcx.update(|window, cx| {
+        body.update(cx, |b, cx| {
+            b.perm_set(
+                dev,
+                (0, everyone),
+                perm::SEND_MESSAGES,
+                Tri::Deny,
+                window,
+                cx,
+            );
+            b.perm_set(dev, (0, other), perm::SEND_MESSAGES, Tri::Allow, window, cx);
+            b.access_remove(
+                dev,
+                dilla_desktop::screens::access_chips::EVERYONE_KEY,
+                window,
+                cx,
+            );
+            b.confirm_private(window, cx);
+            b.set_bot_channel(dev, true, cx);
+        })
+    });
+    redraw(vcx);
+    test.calls.borrow_mut().clear();
+    test.fail_after.set(Some(1));
+    click_in_dialog(vcx, "Button", t("admin.channel.save"));
+    redraw(vcx);
+    let first: Vec<_> = test.calls.borrow().clone();
+    assert_eq!(first.len(), 2, "one landed, the second refused: {first:?}");
+    assert!(matches!(first[0], AdminCall::SetOverwrite { target, .. } if target == everyone));
+    assert!(matches!(first[1], AdminCall::SetOverwrite { target, .. } if target == other));
+
+    test.calls.borrow_mut().clear();
+    click_in_dialog(vcx, "Button", t("admin.channel.save"));
+    redraw(vcx);
+    let again = test.calls.borrow().clone();
+    assert_eq!(again.len(), 3, "{again:?}");
+    assert!(matches!(again[0], AdminCall::SetOverwrite { target, .. } if target == other));
+    assert_eq!(again[1], AdminCall::SaveAccess(dev));
+    assert_eq!(again[2], AdminCall::MarkBotChannel(dev, true));
 }
 
 /// The Releases channel left Channels for Bot.
@@ -322,7 +388,25 @@ fn emoji_heading_counts_and_add(cx: &mut TestAppContext) {
 #[gpui::test]
 fn emoji_remove_title_names_the_emoji(cx: &mut TestAppContext) {
     let (_view, vcx, _test, _state) = open(cx, "emoji", ServerSection::Emoji, |_| {});
-    click_node(vcx, "Button", t("settingsRedesign.emojiGifs.remove"));
+    // Review M5: each Remove is named for its emoji ("Remove :party:").
+    let named: Vec<String> = tree_now(vcx)
+        .nodes
+        .iter()
+        .filter(|n| n.role == "Button")
+        .filter_map(|n| n.name().map(str::to_owned))
+        .filter(|l| l.starts_with("Remove :") && l.ends_with(':'))
+        .collect();
+    assert!(!named.is_empty(), "each Remove names its emoji");
+    let first = named[0].clone();
+    let emoji = first.trim_start_matches("Remove ").to_owned();
+    assert_eq!(
+        first,
+        tf(
+            "settingsRedesign.emojiGifs.removeNamed",
+            &[("name", emoji.trim_matches(':'))]
+        )
+    );
+    click_node(vcx, "Button", &first);
     redraw(vcx);
     let tree = tree_now(vcx);
     assert!(
@@ -353,6 +437,21 @@ fn giphy_key_remove_confirms(cx: &mut TestAppContext) {
     click_in_dialog(vcx, "Button", "Remove");
     redraw(vcx);
     assert_eq!(*test.calls.borrow(), vec![AdminCall::ClearGifKey]);
+}
+
+/// Review M6: GIF settings not read yet: the GIFs group with a skeleton, no rows.
+#[gpui::test]
+fn gifs_unread_show_a_skeleton(cx: &mut TestAppContext) {
+    let (_view, vcx, _test, _state) = open(cx, "gifs", ServerSection::Emoji, |s| {
+        s.server_admin.gifs.clear();
+    });
+    let tree = tree_now(vcx);
+    assert!(says(&tree, t("settingsRedesign.emojiGifs.group.gifs")));
+    assert!(
+        described(vcx, t("settingsRedesign.state.loading.gifs")),
+        "the skeleton says what loads"
+    );
+    assert!(!tree.has("Button", t("settingsRedesign.emojiGifs.replace")));
 }
 
 /// Rating saves at once and its row says Saved.

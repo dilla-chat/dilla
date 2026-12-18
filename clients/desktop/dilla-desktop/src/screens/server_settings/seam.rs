@@ -67,6 +67,28 @@ pub struct TestAdmin {
     pub join_role: std::cell::Cell<Option<RoleId>>,
     /// The test Bot leaves the Welcome requests unanswered (each is recorded, and comes back `Uncertain`).
     pub unanswered: std::cell::Cell<bool>,
+    /// `Some(n)`: after `n` more calls answer, the next one sent through [`Admin`] is refused, once.
+    pub fail_after: std::cell::Cell<Option<usize>>,
+}
+
+impl TestAdmin {
+    /// Whether the call being sent now is refused: always while `fail`, or once when `fail_after` runs out.
+    fn refuses(&self) -> bool {
+        if self.fail.get() {
+            return true;
+        }
+        match self.fail_after.get() {
+            Some(0) => {
+                self.fail_after.set(None);
+                true
+            }
+            Some(n) => {
+                self.fail_after.set(Some(n - 1));
+                false
+            }
+            None => false,
+        }
+    }
 }
 
 /// An answer on its way.
@@ -112,7 +134,7 @@ impl Admin {
             #[cfg(feature = "test-hooks")]
             Self::Test(test) => {
                 test.calls.borrow_mut().push(call);
-                let answer = if test.fail.get() {
+                let answer = if test.refuses() {
                     Err(AdminError {
                         status: 0,
                         code: "E_NETWORK".to_owned(),
@@ -298,7 +320,7 @@ impl Admin {
                 test.calls
                     .borrow_mut()
                     .push(AdminCall::MarkBotChannel(channel, on));
-                let failed = test.fail.get().then(|| "E_NETWORK".to_owned());
+                let failed = test.refuses().then(|| "E_NETWORK".to_owned());
                 Box::pin(async move { failed })
             }
         }

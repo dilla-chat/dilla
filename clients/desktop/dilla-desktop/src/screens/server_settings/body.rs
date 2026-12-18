@@ -203,6 +203,7 @@ impl JoinRoleDraft {
     /// w2-bot-review M-D4: Save found the installation changed since the page read it: nothing is sent, and the page
     /// says so (`admin.bot.error.conflict`) rather than staying dirty in silence.
     pub fn installation_changed(&mut self) {
+        self.bar_failure = false;
         self.error = Some(t("admin.bot.error.conflict").to_owned());
     }
 
@@ -906,6 +907,7 @@ impl Body {
             }
             if !fresh.is_some_and(|a| join_role_permitted(&a)) {
                 d.permitted = false;
+                d.bar_failure = false;
                 d.error = Some(t("admin.bot.error.forbidden").to_owned());
                 return;
             }
@@ -1556,7 +1558,9 @@ impl Body {
         // The fields first, then the history depth (its own request), so a refused rename sends nothing else. Then
         // Advanced permissions, entry by entry, and only then the access picker (`save_access`, which reads the rows
         // again and changes VIEW_CHANNEL alone): the grid's other bits stay, and on a VIEW clash the picker, which owns
-        // the would-hide guard, wins. The Bot channel mark last. Each landed step leaves the draft, so a Save after a
+        // the would-hide guard, wins. Ruling (Task 15 review round 2): the picker owns VIEW_CHANNEL. While an access draft
+        // exists, `save_plan` sets VIEW on every entry to match the chips, so a View channel edit made in the grid is
+        // dropped. The Bot channel mark last. Each landed step leaves the draft, so a Save after a
         // refusal sends only what is left. An access refusal is worded as the permissions' own.
         cx.spawn_in(window, async move |this, cx| {
             let mut result = Ok(());

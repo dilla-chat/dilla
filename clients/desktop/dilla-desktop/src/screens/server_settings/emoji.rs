@@ -697,6 +697,10 @@ impl Body {
                             SharedString::from(format!("emoji-remove-button-{i}")),
                             t("settingsRedesign.emojiGifs.remove"),
                         )
+                        .a11y_name(tf(
+                            "settingsRedesign.emojiGifs.removeNamed",
+                            &[("name", &row.shown)],
+                        ))
                         .variant(ButtonVariant::Danger)
                         .size(ButtonSize::SettingsRow)
                         .disabled(self.emoji.removing)
