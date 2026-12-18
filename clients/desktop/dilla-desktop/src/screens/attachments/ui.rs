@@ -1805,6 +1805,7 @@ pub fn toggle_video_fullscreen(key: CardKey, window: &mut Window, cx: &mut App) 
         focus,
         made_window_fullscreen: made,
     });
+    crate::screens::effects::wake(window_id(window), cx);
     cx.refresh_windows();
 }
 
@@ -1821,6 +1822,7 @@ pub fn end_video_fullscreen(cx: &mut App) {
         return;
     };
     crate::fullscreen::leave(f.owner, f.made_window_fullscreen, cx);
+    crate::screens::effects::wake(f.owner, cx);
     cx.refresh_windows();
 }
 
@@ -1847,6 +1849,7 @@ pub fn open_lightbox(
         client,
         owner,
     });
+    crate::screens::effects::wake(owner, cx);
     cx.refresh_windows();
 }
 
@@ -1951,7 +1954,12 @@ fn lightbox_showing_with(
 
 /// Closes the lightbox; the whole pictures it opened are let go (a GIF its card still plays stays for the card).
 pub fn close_lightbox(cx: &mut App) {
+    let owner = ui(cx).lightbox.as_ref().map(|l| l.owner);
     ui(cx).lightbox = None;
+    if let Some(owner) = owner {
+        // The snow was blanked under the viewer: it is drawn again at once, with what had settled.
+        crate::screens::effects::wake(owner, cx);
+    }
     let_go_lightbox(cx);
     cx.refresh_windows();
 }

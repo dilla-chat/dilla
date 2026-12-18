@@ -45,7 +45,6 @@ pub enum LedgeKind {
     CodeBlock,
     Dialog,
     Popover,
-    ServerIcon,
     MessageAvatar,
     MemberAvatar,
     ReactionChip,
@@ -63,7 +62,6 @@ impl LedgeKind {
             LedgeKind::CodeBlock => 6.0,
             LedgeKind::Dialog => 8.0,
             LedgeKind::Popover => 8.0,
-            LedgeKind::ServerIcon => 6.0,
             LedgeKind::MessageAvatar => 5.0,
             LedgeKind::MemberAvatar => 4.0,
             LedgeKind::ReactionChip => 4.0,
@@ -102,8 +100,22 @@ struct Occluder {
     bounds: Bounds<Pixels>,
 }
 
+/// A region of the window the snow keeps out of: the top bar (a ceiling) and the server rail (a wall at its right edge).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionKind {
+    TopBar,
+    Rail,
+}
+
+struct Region {
+    owner: EntityId,
+    kind: RegionKind,
+    bounds: Bounds<Pixels>,
+}
+
 #[derive(Default)]
 struct Store {
+    regions: Vec<Region>,
     owners: HashMap<EntityId, AnyWeakEntity>,
     ledges: Vec<(EntityId, LedgeRect)>,
     occluders: Vec<Occluder>,
@@ -119,6 +131,7 @@ impl Store {
     fn drop_owner(&mut self, owner: EntityId) {
         self.ledges.retain(|(o, _)| *o != owner);
         self.occluders.retain(|o| o.owner != owner);
+        self.regions.retain(|r| r.owner != owner);
         // In place: this runs at every draw of every owner, and a new set each time would allocate each time.
         self.keys.clear();
         self.keys.extend(self.ledges.iter().map(|(_, l)| l.key));
@@ -201,6 +214,7 @@ pub fn clear(window: WindowId, cx: &mut App) {
         s.owners.clear();
         s.ledges.clear();
         s.occluders.clear();
+        s.regions.clear();
         s.keys.clear();
         s.pictures.clear();
     }
@@ -395,6 +409,92 @@ pub fn occluder(layer: usize) -> impl IntoElement {
     .inset_0()
 }
 
+/// This element's box is a region the snow keeps out of ([`RegionKind`]): add it as a child of the top bar or the rail.
+/// It is absolute and fills it, takes no hit and has no node.
+pub fn region(kind: RegionKind) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            register(window, cx, |s, owner, _| {
+                s.regions.push(Region {
+                    owner,
+                    kind,
+                    bounds,
+                });
+            });
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// The top bar's bottom edge (0 with no top bar) and the rail's right edge (none without a rail), as drawn this frame.
+pub fn exclusions(window: WindowId, cx: &App) -> (f32, Option<f32>) {
+    let Some(s) = cx.try_global::<Registry>().and_then(|r| r.0.get(&window)) else {
+        return (0.0, None);
+    };
+    exclusions_of(s)
+}
+
+fn exclusions_of(s: &Store) -> (f32, Option<f32>) {
+    let mut ceiling = 0.0_f32;
+    let mut wall: Option<f32> = None;
+    for r in &s.regions {
+        match r.kind {
+            RegionKind::TopBar => ceiling = ceiling.max(f32::from(r.bounds.bottom())),
+            RegionKind::Rail => {
+                let right = f32::from(r.bounds.right());
+                wall = Some(wall.map_or(right, |w| w.max(right)));
+            }
+        }
+    }
+    (ceiling, wall)
+}
+
+/// The boxes of the ledge hosts drawn now (the visible part of each, in the window), into `out` (cleared first): what the
+/// snow cannot enter. A ledge counts as it does for [`visible`], but with no snow of its own it is a box all the same (a
+/// full-screen card at the window's top); one under an occluder of a higher layer is not.
+pub fn solids(window: WindowId, cx: &App, out: &mut Vec<Bounds<Pixels>>) {
+    out.clear();
+    let Some(s) = cx.try_global::<Registry>().and_then(|r| r.0.get(&window)) else {
+        return;
+    };
+    for (_, l) in &s.ledges {
+        if !on_screen(s, l) {
+            continue;
+        }
+        let b = l.bounds.intersect(&l.clip).intersect(&s.viewport);
+        if b.size.width > px(0.0) && b.size.height > px(0.0) {
+            out.push(b);
+        }
+    }
+}
+
+/// Whether the ledge's top edge is inside its clip and the window, and no occluder of a higher layer covers it.
+fn on_screen(s: &Store, l: &LedgeRect) -> bool {
+    let viewport = s.viewport;
+    let top = l.bounds.origin.y;
+    let (left, right) = (l.bounds.origin.x, l.bounds.right());
+    if edge_above_clip(top, l.clip.origin.y)
+        || top > l.clip.bottom()
+        || right <= l.clip.origin.x
+        || left >= l.clip.right()
+        || top < viewport.origin.y
+        || top > viewport.bottom()
+        || right <= viewport.origin.x
+        || left >= viewport.right()
+    {
+        return false;
+    }
+    let strip = Bounds {
+        origin: point(left, top - px(EDGE_STRIP)),
+        size: size(l.bounds.size.width, px(EDGE_STRIP * 2.0)),
+    };
+    !s.occluders
+        .iter()
+        .any(|o| o.layer > l.layer && o.bounds.intersects(&strip))
+}
+
 /// The ledges that may hold snow now: the top edge is inside its clip and the window, the box is at least
 /// [`MIN_WIDTH`] wide and no occluder of a higher layer covers the edge. Entries of owners that are gone are dropped
 /// first. Fills `out` (cleared first).
@@ -412,40 +512,20 @@ pub fn visible(window: WindowId, cx: &mut App, out: &mut Vec<LedgeRect>) {
         s.drop_owner(id);
     }
     let viewport = s.viewport;
+    let (ceiling, wall) = exclusions_of(s);
     for (_, l) in &s.ledges {
-        if l.bounds.size.width < px(MIN_WIDTH) {
+        if l.bounds.size.width < px(MIN_WIDTH) || !on_screen(s, l) {
             continue;
         }
         let top = l.bounds.origin.y;
-        let (left, right) = (l.bounds.origin.x, l.bounds.right());
-        if edge_above_clip(top, l.clip.origin.y)
-            || top > l.clip.bottom()
-            || right <= l.clip.origin.x
-            || left >= l.clip.right()
-        {
+        // None inside the rail, nor the top bar: no snow there.
+        if wall.is_some_and(|w| f32::from(l.bounds.origin.x) < w) {
             continue;
         }
-        if top < viewport.origin.y
-            || top > viewport.bottom()
-            || right <= viewport.origin.x
-            || left >= viewport.right()
-        {
-            continue;
-        }
-        let strip = Bounds {
-            origin: point(left, top - px(EDGE_STRIP)),
-            size: size(l.bounds.size.width, px(EDGE_STRIP * 2.0)),
-        };
-        if s.occluders
-            .iter()
-            .any(|o| o.layer > l.layer && o.bounds.intersects(&strip))
-        {
-            continue;
-        }
-        // The room above is the window's own at most: a card at the window's top has none, and its pile would be drawn
-        // out of the window (swallowing the snow that lands on it).
+        // The room above is the window's own at most (under the top bar, if there is one): a card at the window's top
+        // has none, and its pile would be drawn out of view (swallowing the snow that lands on it).
         // (A ledge whose own room is none, a popover hung against its opener, is kept: it simply holds no snow.)
-        let window_room = top - viewport.origin.y;
+        let window_room = top - viewport.origin.y.max(px(ceiling));
         if window_room < px(MIN_ROOM) {
             continue;
         }

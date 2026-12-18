@@ -10,6 +10,15 @@ pub mod media;
 pub mod ui;
 pub mod video;
 
+/// Whether an image or a video is shown full screen in `window` (the lightbox, or a video's full-screen view): the snow
+/// draws nothing then, it is always on top.
+pub fn viewer_open(window: gpui::WindowId, cx: &gpui::App) -> bool {
+    cx.try_global::<ui::AttachmentsUi>().is_some_and(|u| {
+        u.lightbox.as_ref().is_some_and(|l| l.owner == window)
+            || u.fullscreen.as_ref().is_some_and(|f| f.owner == window)
+    })
+}
+
 use std::rc::Rc;
 
 use dilla_client::features::attachments::{

@@ -690,6 +690,10 @@ pub fn render(
             bar.child(menu_button(model.menu_open, model.instance.clone().into()))
                 .children(menu)
         });
+    // Seasonal effects: the top bar is no place for snow, and a ceiling (Jonas, 2026-12-18).
+    let bar = bar.child(dilla_desktop_ui::ledge::region(
+        dilla_desktop_ui::ledge::RegionKind::TopBar,
+    ));
     #[cfg(feature = "automation")]
     let bar = bar.child(crate::automation::bounds_probe("shell-topbar"));
     if model.controls {

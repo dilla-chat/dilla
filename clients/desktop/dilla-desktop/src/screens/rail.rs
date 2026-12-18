@@ -9,7 +9,6 @@ use dilla_client::state::{AppState, CommunityId, mention_total};
 use gpui::{
     App, BoxShadow, ClickEvent, InteractiveElement, IntoElement, ParentElement, Pixels,
     SharedString, StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder,
-    px,
 };
 
 use dilla_desktop_ui::a11y::{Accessible, Role};
@@ -22,8 +21,6 @@ use dilla_desktop_ui::{Icon, IconName};
 
 use crate::screens::centred;
 
-/// The free room above a server tile's top edge that its ledge reports (the rail's gap between tiles).
-const TILE_LEDGE_ROOM: f32 = 6.0;
 use crate::strings::{t, tf};
 
 /// AppShell.css and CommunityRail.css.
@@ -439,18 +436,7 @@ pub fn render(
                         color::FG_2
                     },
                 ),
-            })
-            // Seasonal effects: the tile's top edge is a ledge, as round as the tile is now.
-            .child(dilla_desktop_ui::ledge::ledge(
-                dilla_desktop_ui::ledge::LedgeKind::ServerIcon,
-                if picked {
-                    dilla_desktop_ui::ledge::LedgeShape::Rounded(radius::XL)
-                } else {
-                    dilla_desktop_ui::ledge::LedgeShape::Circle
-                },
-                px(TILE_LEDGE_ROOM),
-                0,
-            ));
+            });
         #[cfg(feature = "automation")]
         let tile = tile.child(crate::automation::focus_probe(
             crate::screens::channel_list::probe_id("rail-server", &c.name),
@@ -536,7 +522,11 @@ pub fn render(
                 .bg(color::HAIRLINE_2),
         )
         .children(tiles)
-        .child(add);
+        .child(add)
+        // Seasonal effects: the rail is no place for snow, and its right edge is a wall (Jonas, 2026-12-18).
+        .child(dilla_desktop_ui::ledge::region(
+            dilla_desktop_ui::ledge::RegionKind::Rail,
+        ));
     #[cfg(feature = "automation")]
     let rail = rail.child(crate::automation::bounds_probe("shell-rail"));
     rail

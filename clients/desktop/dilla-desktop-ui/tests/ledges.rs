@@ -342,7 +342,6 @@ fn kinds_have_the_spec_heights() {
         (CodeBlock, 6.0),
         (Dialog, 8.0),
         (Popover, 8.0),
-        (ServerIcon, 6.0),
         (MessageAvatar, 5.0),
         (MemberAvatar, 4.0),
         (ReactionChip, 4.0),
@@ -499,4 +498,41 @@ fn the_room_is_at_most_the_windows_own(cx: &mut TestAppContext) {
     let got = visible(vcx, id);
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].room, px(5.0));
+}
+
+fn solids_of(vcx: &mut VisualTestContext, id: WindowId) -> Vec<Bounds<gpui::Pixels>> {
+    let mut out = Vec::new();
+    vcx.update(|_, cx| ledge::solids(id, cx, &mut out));
+    out
+}
+
+/// A ledge host is a solid box (its whole box, not only its top edge); one under an occluder of a higher layer is not, and a
+/// full-screen host at the window's top is one although it holds no snow of its own.
+#[gpui::test]
+fn a_host_is_a_solid_box_unless_something_covers_it(cx: &mut TestAppContext) {
+    let (_, vcx, id) = open_scene(
+        cx,
+        Scene::new(vec![Item::Ledge(10.0, 40.0, 100.0, 30.0, 0)]),
+    );
+    assert_eq!(
+        solids_of(vcx, id),
+        vec![Bounds::new(
+            point(px(10.0), px(40.0)),
+            size(px(100.0), px(30.0))
+        )]
+    );
+    let (_, vcx, id) = open_scene(
+        cx,
+        Scene::new(vec![
+            Item::Ledge(10.0, 40.0, 100.0, 30.0, 0),
+            Item::Occluder(0.0, 20.0, 300.0, 100.0, 1),
+        ]),
+    );
+    assert!(solids_of(vcx, id).is_empty(), "a hidden card is not solid");
+    let (_, vcx, id) = open_scene(
+        cx,
+        Scene::new(vec![Item::Ledge(0.0, 0.0, 1280.0, 800.0, 0)]),
+    );
+    assert!(visible(vcx, id).is_empty(), "no snow room above the window");
+    assert_eq!(solids_of(vcx, id).len(), 1, "but it is a box");
 }

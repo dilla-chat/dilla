@@ -13,7 +13,8 @@ use gpui::{
 
 use super::sim::rules::{FrameBudget, Mode, PauseInputs, PauseReason, pause_reason};
 use super::sim::{
-    EffectsRng, Field, LedgeGeom, MAX_PIECES, Outline, Piece, Piles, THROW_CAP, WINTER_FLAKES,
+    EffectsRng, Field, LedgeGeom, MAX_PIECES, Outline, Piece, Piles, Solid, Solids, THROW_CAP,
+    WINTER_FLAKES,
 };
 
 /// The layer is drawn over everything, dialogs and menus included.
@@ -42,6 +43,7 @@ const TOP_TO_BOTTOM: f32 = 180.0;
 const LEDGES_CAP: usize = 128;
 const OUTLINE_CAP: usize = 1024;
 const PICTURES_CAP: usize = 32;
+const SOLIDS_CAP: usize = 256;
 
 fn color(hex: u32, alpha: f32) -> Hsla {
     let mut c: Rgba = rgb(hex);
@@ -58,6 +60,11 @@ pub struct EffectsLayer {
     field: Field,
     piles: Piles,
     ledges: Vec<LedgeRect>,
+    /// What the snow cannot enter this frame: the ledge hosts' boxes, the rail's wall, the top bar's ceiling.
+    solids: Solids,
+    solid_boxes: Vec<Bounds<Pixels>>,
+    /// A viewer (the lightbox, a video full screen) is open in the window: nothing of the snow is drawn.
+    blank: bool,
     loose: Vec<Piece>,
     outline: Vec<(f32, f32)>,
     /// The smoothed height of each column of the pile being drawn, and the outline grown by one glow ring.
@@ -198,6 +205,9 @@ impl EffectsLayer {
             ledges: Vec::with_capacity(LEDGES_CAP),
             loose: Vec::with_capacity(MAX_PIECES),
             outline: Vec::with_capacity(OUTLINE_CAP),
+            solids: Solids::with_capacity(SOLIDS_CAP),
+            solid_boxes: Vec::with_capacity(SOLIDS_CAP),
+            blank: false,
             pictures: Vec::with_capacity(PICTURES_CAP),
             over: Vec::with_capacity(PICTURES_CAP),
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
@@ -239,6 +249,11 @@ impl EffectsLayer {
             {
                 return;
             }
+            Some(PauseReason::ViewerOpen)
+                if crate::screens::attachments::viewer_open(self.window, cx) =>
+            {
+                return;
+            }
             _ => {}
         }
         #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
@@ -260,6 +275,25 @@ impl EffectsLayer {
                     .iter()
                     .any(|(layer, b)| *layer > pic.layer && b.contains(&centre))
         })
+    }
+
+    /// This frame's solids, from the ledge hosts' boxes, the rail and the top bar (nothing allocates: the buffers stay).
+    fn fill_solids(&mut self, cx: &gpui::App) {
+        ledge::solids(self.window, cx, &mut self.solid_boxes);
+        let (ceiling, wall) = ledge::exclusions(self.window, cx);
+        self.solids.clear();
+        self.solids.set_ceiling(ceiling);
+        if let Some(wall) = wall {
+            self.solids.set_wall(wall);
+        }
+        for b in &self.solid_boxes {
+            self.solids.push(Solid {
+                x0: f32::from(b.origin.x),
+                y0: f32::from(b.origin.y),
+                x1: f32::from(b.right()),
+                y1: f32::from(b.bottom()),
+            });
+        }
     }
 
     fn low_power(cx: &gpui::App) -> bool {
@@ -307,8 +341,11 @@ impl EffectsLayer {
                 .map(|t| now.saturating_duration_since(t).as_millis() as u64),
             low_power: Self::low_power(cx),
             own_media_full: crate::screens::voice::own_media_shown_full(self.window, cx),
+            viewer_open: crate::screens::attachments::viewer_open(self.window, cx),
         });
+        self.blank = crate::screens::attachments::viewer_open(self.window, cx);
         ledge::visible(self.window, cx, &mut self.ledges);
+        self.fill_solids(cx);
         self.piles.sync(
             self.ledges.iter().map(|l| (l.key, geom(l))),
             &mut self.rng,
@@ -340,7 +377,8 @@ impl EffectsLayer {
             self.field.throw_capped(&self.loose, THROW_CAP);
             self.loose.clear();
         }
-        self.field.step(dt, &mut self.piles, &mut self.rng);
+        self.field
+            .step_in(dt, &mut self.piles, &self.solids, &mut self.rng);
         if !measured {
             self.budget.reset();
         }
@@ -362,6 +400,14 @@ impl EffectsLayer {
     /// Everything is drawn in window coordinates: the layer's canvas fills the window's root, which sits at (0, 0), as the
     /// ledges' boxes and the flakes' positions are.
     fn paint(&mut self, window: &mut Window) {
+        if self.blank {
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            {
+                self.painted.0.clear();
+                self.painted.1.clear();
+            }
+            return;
+        }
         #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
         {
             self.painted.0.clear();
@@ -431,6 +477,10 @@ impl EffectsLayer {
                     origin: point(px(p.x - p.r), px(p.y - p.r)),
                     size: size(px(p.r * 2.0), px(p.r * 2.0)),
                 };
+                // The top bar is no place for snow: nothing is drawn in it (a flake there is just above the edge, in wait).
+                if f32::from(bounds.origin.y) < self.solids.ceiling() {
+                    continue;
+                }
                 // The call's pictures are over the snow: a flake behind one is not drawn.
                 if self.hides(&bounds) {
                     #[cfg(any(test, feature = "automation", feature = "test-hooks"))]

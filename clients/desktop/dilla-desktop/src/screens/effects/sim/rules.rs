@@ -22,6 +22,8 @@ pub enum PauseReason {
     Inactive,
     BatterySaver,
     OwnMediaFull,
+    /// An image or video is shown full screen in the window: it is always on top, and nothing of the snow is drawn.
+    ViewerOpen,
 }
 
 pub struct PauseInputs {
@@ -29,6 +31,7 @@ pub struct PauseInputs {
     pub inactive_for_ms: Option<u64>,
     pub low_power: bool,
     pub own_media_full: bool,
+    pub viewer_open: bool,
 }
 
 pub const INACTIVE_MS: u64 = 30_000;
@@ -42,6 +45,8 @@ pub fn pause_reason(p: &PauseInputs) -> Option<PauseReason> {
         Some(PauseReason::BatterySaver)
     } else if p.own_media_full {
         Some(PauseReason::OwnMediaFull)
+    } else if p.viewer_open {
+        Some(PauseReason::ViewerOpen)
     } else {
         None
     }
@@ -107,6 +112,7 @@ mod tests {
             inactive_for_ms: None,
             low_power: false,
             own_media_full: false,
+            viewer_open: false,
         }
     }
 
@@ -129,6 +135,7 @@ mod tests {
             p(&|i| i.own_media_full = true),
             Some(PauseReason::OwnMediaFull)
         );
+        assert_eq!(p(&|i| i.viewer_open = true), Some(PauseReason::ViewerOpen));
     }
 
     #[test]

@@ -87,7 +87,6 @@ fn real_shape(kind: LedgeKind, shape: LedgeShape) -> bool {
                 || shape == Rounded(radius::LG)
                 || shape == Rounded(radius::XL)
         }
-        LedgeKind::ServerIcon => shape == Circle || shape == Rounded(radius::XL),
         LedgeKind::MessageAvatar | LedgeKind::MemberAvatar => shape == Circle,
         LedgeKind::ReactionChip => shape == Rounded(radius::ROW),
         LedgeKind::VoiceTile => shape == Rounded(radius::XL),
@@ -237,7 +236,6 @@ fn every_ledge_kind_registers_in_the_shell(cx: &mut TestAppContext) {
         LedgeKind::CodeBlock,
         LedgeKind::Dialog,
         LedgeKind::Popover,
-        LedgeKind::ServerIcon,
         LedgeKind::MessageAvatar,
         LedgeKind::MemberAvatar,
         LedgeKind::ReactionChip,
@@ -1315,7 +1313,9 @@ fn snow_shows_over_a_grid_picture_under_the_full_screen_view(cx: &mut TestAppCon
         hidden,
         "nothing hid a flake under the full-screen view"
     );
-    assert!(inside > 0, "flakes paint over the grid picture's old box");
+    // The full-screen card is a solid box over the whole window: no snow is inside it, so none is over the old grid box
+    // either (a picture never hides a flake: nothing is there to hide).
+    assert_eq!(inside, 0, "no flake inside the solid full-screen card");
 }
 
 /// A menu over a picture shows the snow over it again, in its own box.
@@ -1369,10 +1369,8 @@ fn snow_shows_over_a_picture_under_a_menu(cx: &mut TestAppContext) {
             .filter(|f| menu.contains(&f.center()) && share.contains(&f.center()))
             .count();
     }
-    assert!(
-        inside > 0,
-        "flakes paint over the picture where the menu is"
-    );
+    // The card is solid: no flake is inside it, so none is over the picture under the menu, and none was hidden.
+    assert_eq!(inside, 0, "no flake inside the solid card under the menu");
 }
 
 /// A late pass's picture (the full-screen view's) is over the snow too, and a picture that goes away leaves no box.
@@ -1565,4 +1563,190 @@ fn the_soundboard_picker_is_an_occluder_over_the_snow(cx: &mut TestAppContext) {
         over.iter().any(|(l, b)| *l == 3 && b.size.width > px(50.0)),
         "the picker is an occluder: {over:?}"
     );
+}
+
+// ---- Solid boxes, the top bar, the rail, and the viewers --------------------------------------------------------------
+
+/// Opens the lightbox on one image of the window's conversation (a drawn fixture has no client).
+fn open_viewer(vcx: &mut VisualTestContext, id: WindowId) {
+    let _ = id;
+    vcx.update(|window, cx| {
+        dilla_desktop::screens::attachments::ui::open_lightbox(
+            None,
+            ChannelId([3; 16]),
+            1,
+            vec![(0, "picture.png".to_owned(), 1000)],
+            0,
+            window,
+            cx,
+        );
+    });
+}
+
+/// The settled piles and the falling flakes of `name`, then a viewer over it: nothing of the snow is drawn, no frame is
+/// asked for; closed, the piles are back and the frames go on.
+fn viewer_blanks_the_snow(cx: &mut TestAppContext, name: &str) {
+    let (app, vcx, id) = snow(cx, name, dec(24), true);
+    frames(vcx, 16, 400);
+    let heights_before = heights(vcx, id);
+    assert!(
+        heights_before
+            .iter()
+            .any(|(_, h)| h.iter().any(|v| *v > 0.5)),
+        "piles"
+    );
+    let (flakes, piles) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
+    assert!(!flakes.is_empty() && !piles.is_empty(), "snow is drawn");
+    open_viewer(vcx, id);
+    redraw(vcx, &app);
+    frames(vcx, 16, 3);
+    assert_eq!(paused(vcx, id), Some(PauseReason::ViewerOpen));
+    let (flakes, piles) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
+    assert!(
+        flakes.is_empty() && piles.is_empty(),
+        "nothing drawn under the viewer"
+    );
+    let asked = vcx.update(|_, cx| layer::requests(id, cx));
+    frames(vcx, 16, 5);
+    assert_eq!(
+        vcx.update(|_, cx| layer::requests(id, cx)),
+        asked,
+        "no frame is asked for"
+    );
+    assert_eq!(heights(vcx, id), heights_before, "what settled is kept");
+    vcx.update(|_, cx| dilla_desktop::screens::attachments::ui::close_lightbox(cx));
+    vcx.run_until_parked();
+    frames(vcx, 16, 5);
+    assert_eq!(paused(vcx, id), None);
+    let (flakes, piles) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
+    assert!(!flakes.is_empty() && !piles.is_empty(), "the snow is back");
+}
+
+#[gpui::test]
+fn an_open_lightbox_is_always_on_top_of_the_snow(cx: &mut TestAppContext) {
+    viewer_blanks_the_snow(cx, "messages/link-preview");
+}
+
+#[gpui::test]
+fn a_viewer_opened_from_a_dm_hides_the_snow_too(cx: &mut TestAppContext) {
+    viewer_blanks_the_snow(cx, "dms/conversation");
+}
+
+/// The top bar and the server rail are snow-free: no flake centre, no pile in them over 600 frames, no ledge there, the
+/// ceiling is the bar's height and the wall the rail's width.
+#[gpui::test]
+fn the_top_bar_and_the_rail_hold_no_snow(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    let (ceiling, wall) = vcx.update(|_, cx| ledge::exclusions(id, cx));
+    // The bar's own height (a hairline under it may take a pixel).
+    assert!(
+        (ceiling - f32::from(dilla_desktop_ui::tokens::layout::TOPBAR)).abs() <= 1.5,
+        "{ceiling}"
+    );
+    assert_eq!(
+        wall,
+        Some(f32::from(dilla_desktop_ui::tokens::layout::RAIL))
+    );
+    let wall = wall.expect("a rail");
+    for r in visible(vcx, id) {
+        assert!(
+            f32::from(r.bounds.origin.y) >= ceiling,
+            "a ledge in the bar: {r:?}"
+        );
+        assert!(
+            f32::from(r.bounds.origin.x) >= wall,
+            "a ledge in the rail: {r:?}"
+        );
+    }
+    let mut drawn = 0;
+    for _ in 0..600 {
+        frames(vcx, 16, 1);
+        let (flakes, piles) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
+        for f in &flakes {
+            drawn += 1;
+            assert!(
+                f32::from(f.center().y) >= ceiling,
+                "a flake in the bar: {f:?}"
+            );
+            assert!(
+                f32::from(f.center().x) >= wall - 0.5,
+                "a flake in the rail: {f:?}"
+            );
+        }
+        for (p, _) in &piles {
+            assert!(f32::from(p.origin.y) >= ceiling && f32::from(p.origin.x) >= wall - 0.5);
+        }
+    }
+    assert!(drawn > 100, "snow fell elsewhere: {drawn}");
+}
+
+/// A card is solid: no flake is ever inside the grid's cards, and the snow still falls in the gaps around them.
+#[gpui::test]
+fn snow_falls_around_the_cards_not_through_them(cx: &mut TestAppContext) {
+    let (_, vcx, id) = two_card_stage(cx, false);
+    let tiles = stage_tiles(vcx, id);
+    let mut seen = 0;
+    for _ in 0..500 {
+        frames(vcx, 16, 1);
+        let boxes: Vec<_> = tiles.iter().map(|k| tile_box(vcx, k)).collect();
+        let (flakes, _) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
+        for f in &flakes {
+            seen += 1;
+            assert!(
+                !boxes.iter().any(|b| b.contains(&f.center())),
+                "a flake inside a card: {f:?}"
+            );
+        }
+    }
+    assert!(seen > 100, "snow falls in the gaps");
+}
+
+/// A smaller focused card is solid and the margins around it keep their snow; the full-screen card is solid and nothing is
+/// inside it.
+#[gpui::test]
+fn a_focused_card_leaves_its_margins_snowy_and_full_screen_is_solid(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, false);
+    let tiles = stage_tiles(vcx, id);
+    vcx.update(|_, cx| voice::ui_mut(id, cx).focused = Some(tiles[0].clone()));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 120);
+    let focused = tile_box(vcx, &tiles[0]);
+    let mut margins = 0;
+    for _ in 0..600 {
+        frames(vcx, 16, 1);
+        let (flakes, _) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
+        for f in &flakes {
+            assert!(
+                !focused.contains(&f.center()),
+                "a flake in the focused card"
+            );
+            let c = f.center();
+            if c.y > focused.origin.y
+                && c.y < focused.bottom()
+                && (c.x < focused.origin.x || c.x > focused.right())
+                && f32::from(c.x) > 400.0
+            {
+                margins += 1;
+            }
+        }
+    }
+    assert!(
+        margins > 0,
+        "snow falls in the margins beside the focused card"
+    );
+    // Full screen: the card is the whole window, and solid: nothing is inside it.
+    vcx.update(|window, cx| voice::toggle_tile_fullscreen(tiles[0].clone(), window, cx));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 60);
+    let card = tile_box(vcx, &tiles[0]);
+    for _ in 0..200 {
+        frames(vcx, 16, 1);
+        let (flakes, _) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
+        for f in &flakes {
+            assert!(
+                !card.contains(&f.center()),
+                "a flake over the full-screen card: {f:?}"
+            );
+        }
+    }
 }

@@ -22,6 +22,97 @@ pub struct Piece {
     pub loose: bool,
 }
 
+/// A solid box of the interface (a ledge's host, [`Solids`]), in window coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Solid {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+}
+
+/// What the snow cannot enter: the boxes of the interface's ledge hosts, a left wall (the server rail's right edge: a
+/// box from far left to `wall`), and a ceiling (the top bar's bottom edge: nothing is above it in view). Rebuilt each
+/// frame in buffers that are reused. Snow falls only in the gaps.
+#[derive(Debug)]
+pub struct Solids {
+    boxes: Vec<Solid>,
+    ceiling: f32,
+    wall: f32,
+}
+
+impl Default for Solids {
+    fn default() -> Self {
+        Self {
+            boxes: Vec::new(),
+            ceiling: 0.0,
+            wall: f32::NEG_INFINITY,
+        }
+    }
+}
+
+/// Far enough to the left and up that no flake is beyond it.
+const FAR: f32 = 1.0e5;
+
+impl Solids {
+    pub fn with_capacity(n: usize) -> Self {
+        Self {
+            boxes: Vec::with_capacity(n),
+            ..Self::default()
+        }
+    }
+
+    /// Forgets every box, the wall and the ceiling (the buffer stays).
+    pub fn clear(&mut self) {
+        self.boxes.clear();
+        self.ceiling = 0.0;
+        self.wall = f32::NEG_INFINITY;
+    }
+
+    pub fn push(&mut self, s: Solid) {
+        self.boxes.push(s);
+    }
+
+    /// Everything left of `x` is solid (the rail).
+    pub fn set_wall(&mut self, x: f32) {
+        self.wall = x;
+        self.boxes.push(Solid {
+            x0: -FAR,
+            y0: -FAR,
+            x1: x,
+            y1: FAR,
+        });
+    }
+
+    /// Nothing is in view above `y` (the top bar).
+    pub fn set_ceiling(&mut self, y: f32) {
+        self.ceiling = y.max(0.0);
+    }
+
+    pub fn ceiling(&self) -> f32 {
+        self.ceiling
+    }
+
+    pub fn wall(&self) -> f32 {
+        self.wall
+    }
+
+    pub fn boxes(&self) -> &[Solid] {
+        &self.boxes
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.boxes.capacity()
+    }
+
+    /// Whether `(x, y)` is strictly inside a box.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        self.boxes
+            .iter()
+            .any(|s| x > s.x0 && x < s.x1 && y > s.y0 && y < s.y1)
+    }
+}
+
 pub struct Field {
     pieces: Vec<Piece>,
     t_ms: f64,
@@ -52,6 +143,13 @@ const DEAD_ABOVE: f32 = -44.0;
 const DEAD_BELOW: f32 = 40.0;
 const LOOSE_GRAVITY: f32 = 0.14;
 const LOOSE_DRAG: f32 = 0.985;
+/// How far a flake that cannot land on a box's top rolls along it per frame, px (towards the nearer end).
+const ROLL: f32 = 3.0;
+/// A flake held on a top edge sits this far above it.
+const HOLD: f32 = 0.01;
+const EDGE_EPS: f32 = 0.01;
+/// Tries at a spawn spot that is not inside a box before the top is taken.
+const SPAWN_TRIES: usize = 6;
 
 impl Field {
     /// A field with `target` falling pieces, spread over the whole height.
@@ -67,7 +165,7 @@ impl Field {
             grow_share: 0.0,
         };
         for _ in 0..target {
-            let p = f.spawn(true, rng);
+            let p = f.spawn(true, rng, &Solids::default());
             f.pieces.push(p);
         }
         f
@@ -107,15 +205,35 @@ impl Field {
         self.pieces.capacity()
     }
 
-    fn spawn(&self, start: bool, rng: &mut EffectsRng) -> Piece {
+    /// A new flake: at the top (just above the ceiling, out of view) or, with `start`, over the height below the ceiling.
+    /// Never inside a box, nor left of the wall.
+    fn spawn(&self, start: bool, rng: &mut EffectsRng, solids: &Solids) -> Piece {
         let r = rng.range(R_RANGE.0, R_RANGE.1);
         let vy = 0.35 + r.min(R_RANGE.1) * 0.38 + rng.unit() * 0.25;
-        let x = rng.range(-SPAWN_X_MARGIN, self.w + SPAWN_X_MARGIN);
-        let y = if start {
-            rng.unit() * self.h
+        let ceiling = solids.ceiling();
+        let lo = (-SPAWN_X_MARGIN).max(solids.wall() + r);
+        let hi = (self.w + SPAWN_X_MARGIN).max(lo + 1.0);
+        let mut x = rng.range(lo, hi);
+        let mut y = if start {
+            ceiling + rng.unit() * (self.h - ceiling).max(0.0)
         } else {
-            rng.range(SPAWN_Y.0, SPAWN_Y.1)
+            ceiling + rng.range(SPAWN_Y.0, SPAWN_Y.1)
         };
+        for _ in 0..SPAWN_TRIES {
+            if !solids.contains(x, y) {
+                break;
+            }
+            x = rng.range(lo, hi);
+            y = if start {
+                ceiling + rng.unit() * (self.h - ceiling).max(0.0)
+            } else {
+                y
+            };
+        }
+        if solids.contains(x, y) {
+            // Crowded: the top is always free.
+            y = ceiling + SPAWN_Y.0;
+        }
         Piece {
             x,
             y,
@@ -129,14 +247,27 @@ impl Field {
         }
     }
 
-    fn is_dead(&self, p: &Piece) -> bool {
+    fn is_dead(&self, p: &Piece, ceiling: f32) -> bool {
         p.y > self.h + DEAD_BELOW
-            || p.y < DEAD_ABOVE
+            || p.y < ceiling + DEAD_ABOVE
             || p.x < -DEAD_MARGIN_X
             || p.x > self.w + DEAD_MARGIN_X
     }
 
     pub fn step(&mut self, dt_ms: f32, piles: &mut Piles, rng: &mut EffectsRng) {
+        self.step_in(dt_ms, piles, &Solids::default(), rng);
+    }
+
+    /// One step with `solids` in the way: a flake that meets a box's side stops there and slides down it; one that cannot
+    /// land on a top rolls off its nearer end; none is ever inside a box (one found inside, because a box appeared or
+    /// moved, is replaced at the top, out of view); loose pieces bounce off boxes and never go over the ceiling.
+    pub fn step_in(
+        &mut self,
+        dt_ms: f32,
+        piles: &mut Piles,
+        solids: &Solids,
+        rng: &mut EffectsRng,
+    ) {
         let dt = if dt_ms.is_finite() {
             dt_ms.clamp(0.0, MAX_DT_MS)
         } else {
@@ -150,7 +281,7 @@ impl Field {
         let grow_share = std::mem::take(&mut self.grow_share);
         let mut live = self.pieces.iter().filter(|p| !p.loose).count();
         while live < self.target && self.pieces.len() < MAX_PIECES {
-            let p = self.spawn(false, rng);
+            let p = self.spawn(false, rng, solids);
             self.pieces.push(p);
             live += 1;
         }
@@ -158,26 +289,36 @@ impl Field {
         let mut i = 0;
         while i < self.pieces.len() {
             let mut p = self.pieces[i];
-            let prev_y = p.y;
+            if !p.loose && solids.contains(p.x, p.y) {
+                // A box appeared (or moved, or the window resized) over it: it goes, and comes again at the top.
+                self.pieces[i] = self.spawn(false, rng, solids);
+                i += 1;
+                continue;
+            }
+            let (prev_x, prev_y) = (p.x, p.y);
             if p.loose {
                 p.vy += LOOSE_GRAVITY * k;
                 p.vx *= drag;
                 p.x += p.vx * k;
                 p.y += p.vy * k;
+                bounce(&mut p, solids);
             } else {
                 let sway = (t * SWAY_RATE * f64::from(p.s) + f64::from(p.phase)).sin() as f32;
                 p.x += (breeze + sway * SWAY_AMOUNT) * k;
                 p.y += p.vy * k;
             }
-            let mut dead = self.is_dead(&p);
+            let mut dead = self.is_dead(&p, solids.ceiling());
             if !dead && !p.loose {
                 dead = matches!(
                     piles.land(p.x, prev_y, p.y, p.r, rng),
                     Landing::Settled | Landing::Absorbed
                 );
             }
+            if !dead && !p.loose {
+                slide(&mut p, prev_x, k, solids);
+            }
             if !dead && !p.loose && grow_share > 0.0 && rng.unit() < grow_share {
-                p = self.spawn(true, rng);
+                p = self.spawn(true, rng, solids);
             }
             if dead {
                 if p.loose || live > self.target {
@@ -187,7 +328,7 @@ impl Field {
                     self.pieces.swap_remove(i);
                     continue;
                 }
-                p = self.spawn(respread, rng);
+                p = self.spawn(respread, rng, solids);
             }
             self.pieces[i] = p;
             i += 1;
@@ -228,6 +369,72 @@ impl Field {
     /// Still mode: nothing falls.
     pub fn clear_falling(&mut self) {
         self.pieces.retain(|p| p.loose);
+    }
+}
+
+/// A falling flake that ended a move over a box: from above it is held on the top and rolls to the nearer end; from a
+/// side it is put outside that wall (its drift into the wall stops, its fall goes on: it slides down the wall).
+fn slide(p: &mut Piece, prev_x: f32, k: f32, solids: &Solids) {
+    for _ in 0..2 {
+        let mut moved = false;
+        for s in solids.boxes() {
+            if p.y <= s.y0 || p.y >= s.y1 + p.r || p.x <= s.x0 - p.r || p.x >= s.x1 + p.r {
+                continue;
+            }
+            moved = true;
+            if prev_x > s.x0 - p.r + EDGE_EPS && prev_x < s.x1 + p.r - EDGE_EPS {
+                p.y = s.y0 - HOLD;
+                let dir = if p.x - s.x0 < s.x1 - p.x { -1.0 } else { 1.0 };
+                p.x += dir * ROLL * k;
+            } else if prev_x <= s.x0 - p.r + EDGE_EPS {
+                p.x = s.x0 - p.r;
+            } else {
+                p.x = s.x1 + p.r;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+}
+
+/// A loose piece is pushed out of any box by its nearest side and bounces off it (a top gives it a nudge towards the
+/// nearer end, so it slides off); it never goes over the ceiling.
+fn bounce(p: &mut Piece, solids: &Solids) {
+    if p.y < solids.ceiling() {
+        p.y = solids.ceiling();
+        p.vy = p.vy.abs() * 0.3;
+    }
+    for s in solids.boxes() {
+        if !(p.x > s.x0 && p.x < s.x1 && p.y > s.y0 && p.y < s.y1) {
+            continue;
+        }
+        let pens = [p.x - s.x0, s.x1 - p.x, p.y - s.y0, s.y1 - p.y];
+        let mut side = 0;
+        for (i, d) in pens.iter().enumerate() {
+            if *d < pens[side] {
+                side = i;
+            }
+        }
+        match side {
+            0 => {
+                p.x = s.x0 - HOLD;
+                p.vx = -p.vx.abs() * 0.3;
+            }
+            1 => {
+                p.x = s.x1 + HOLD;
+                p.vx = p.vx.abs() * 0.3;
+            }
+            2 => {
+                p.y = s.y0 - HOLD;
+                p.vy = -p.vy.abs() * 0.2;
+                p.vx += if p.x - s.x0 < s.x1 - p.x { -0.4 } else { 0.4 };
+            }
+            _ => {
+                p.y = s.y1 + HOLD;
+                p.vy = p.vy.abs() * 0.3;
+            }
+        }
     }
 }
 

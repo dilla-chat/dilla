@@ -21,9 +21,19 @@ avatars**.
 ## 1. Intent
 
 On holidays the whole app gets one light, playful effect that matches the seasonal sound set of that day.
-Things fall through the window, some settle on the top edges of parts of the interface, small decorations sit
+Things fall through the window and treat the interface's boxes as solid (see the rules below), some settle on the top edges of parts of the interface, small decorations sit
 on avatars and edges, and shaking the window or brushing with the pointer knocks things off. It never gets in
 the way of reading, clicking or a call, and one switch turns it off.
+
+Rules decided by Jonas on 2026-12-18:
+
+- **Boxes are solid.** The host box of every ledge kind (not the sidebar, member list or chat column) is solid. A
+  flake that drifts into a side stops at the wall and slides down it; one that cannot land on a full top rolls off
+  the nearer end and falls on outside; none is ever inside a box. A box under a higher overlay is not solid. A flake
+  found inside a box that appears is removed and comes again at the top. Loose pieces bounce off boxes.
+- **No snow in the top bar.** Nothing is drawn, spawned or piled there, and it is the ceiling for loose pieces.
+- **No snow in the server rail** (the side menu with servers and messages). Its right edge is a wall; it has no ledges.
+- **An image or video shown full screen is always on top:** no snow is drawn while it is open, and frames stop.
 
 ## 2. Calendar
 
@@ -92,7 +102,7 @@ the layer never searches for them per frame.
 | Embed, attachment card, image | 7 | rounded 8 | yes |
 | Code block | 6 | rounded 8 | yes |
 | Dialog and popover | 8 | rounded 12 | yes |
-| Server icon in the rail | 6 | rounded 12 | no |
+| ~~Server icon in the rail~~ | removed | | The rail is a no-snow region (Jonas, 2026-12-18). |
 | Message avatar (36) | 5 | circle | no |
 | Member list avatar (28) | 4 | circle | no |
 | Reaction chip | 4 | rounded 8 | no |
