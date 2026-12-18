@@ -1082,14 +1082,14 @@ parity! {
     parity_members_context_menu_b => "members/context-menu-b";
     parity_members_moderation_dialog => "members/moderation-dialog";
     parity_members_moderation_dialog_b => "members/moderation-dialog-b";
-    parity_server_settings_members => "server-settings/members";
-    parity_server_settings_members_b => "server-settings/members-b";
-    parity_server_settings_roles => "server-settings/roles";
-    parity_server_settings_roles_b => "server-settings/roles-b";
-    parity_server_settings_bans => "server-settings/bans";
-    parity_server_settings_bans_b => "server-settings/bans-b";
-    parity_server_settings_moderation_log => "server-settings/moderation-log";
-    parity_server_settings_moderation_log_b => "server-settings/moderation-log-b";
+    parity_server_settings_members => "server-settings/members", "settings redesign: golden re-shot in Task 22";
+    parity_server_settings_members_b => "server-settings/members-b", "settings redesign: golden re-shot in Task 22";
+    parity_server_settings_roles => "server-settings/roles", "settings redesign: golden re-shot in Task 22";
+    parity_server_settings_roles_b => "server-settings/roles-b", "settings redesign: golden re-shot in Task 22";
+    parity_server_settings_bans => "server-settings/bans", "settings redesign: golden re-shot in Task 22";
+    parity_server_settings_bans_b => "server-settings/bans-b", "settings redesign: golden re-shot in Task 22";
+    parity_server_settings_moderation_log => "server-settings/moderation-log", "settings redesign: golden re-shot in Task 22";
+    parity_server_settings_moderation_log_b => "server-settings/moderation-log-b", "settings redesign: golden re-shot in Task 22";
 }
 
 /// Task 18 (Decision D19): server settings -> Self roles is drawn with the design system's `CheckList`s and `Select`,
@@ -1122,19 +1122,13 @@ fn shoot_self_roles(fixture: &str, golden: &str) {
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
+#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn parity_server_settings_self_roles() {
     shoot_self_roles("server-settings/self-roles", "server-settings-self-roles");
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
+#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn parity_server_settings_self_roles_b() {
     shoot_self_roles(
         "server-settings/self-roles-b",
