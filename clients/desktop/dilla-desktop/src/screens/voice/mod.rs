@@ -3624,11 +3624,17 @@ pub fn person_avatar(
         .size(AvatarSize::Voice)
         .picture(picture)
         .speaking(speaking)
-        .shape(if bot {
-            AvatarShape::Bot
-        } else {
-            AvatarShape::Circle
-        })
+        .shape(avatar_shape(bot))
+}
+
+/// The one shape (and with it the colour) of a voice avatar, in the sidebar and on a stage tile: a Bot's is the brand
+/// square, a person's the circle in their name's colour.
+fn avatar_shape(bot: bool) -> AvatarShape {
+    if bot {
+        AvatarShape::Bot
+    } else {
+        AvatarShape::Circle
+    }
 }
 
 /// The user of `device` in `channel`'s call, `None` while that call does not list it.
@@ -3691,7 +3697,16 @@ fn person_row(win: WindowId, p: &Person, nav: Option<RowNav>, cx: &App) -> gpui:
             let selector = format!("voice-person-row-{}", p.user.hex());
             move || selector.clone()
         })
-        .child(div().flex_none().opacity(dim).child(avatar))
+        .child(
+            div()
+                .flex_none()
+                .opacity(dim)
+                .debug_selector({
+                    let selector = format!("voice-person-avatar-{}", p.user.hex());
+                    move || selector.clone()
+                })
+                .child(avatar),
+        )
         .child(
             div()
                 .flex_initial()
@@ -4994,6 +5009,13 @@ fn state_word_text(
     }
 }
 
+/// CallTile.tsx `silentByChoice`: a person who says they are muted or deafened, and sends no camera or screen, is not
+/// expected to send a frame. Jonas 2026-12-18: neither is a playback-only Bot while it plays nothing, so its idle tile
+/// says no "not heard yet" either.
+fn silent_by_choice(muted: bool, bot: bool, sends_video: bool) -> bool {
+    (muted || bot) && !sends_video
+}
+
 fn state_word(
     id: String,
     tile_state: TileState,
@@ -5155,6 +5177,8 @@ fn tile(
     let silent = silent && !own_share;
     let muted = p.is_some_and(|p| p.muted() || p.deafened());
     let deafened = p.is_some_and(VoiceParticipant::deafened);
+    // Jonas 2026-12-18: a Bot (playback only) is drawn as the sidebar draws it, with its face and its tag.
+    let bot = !k.screen && is_bot(state, Some(channel), k.user);
     // Task 14: a moderator's server mute or deafen has its own marker on the person's tile, which takes the place of the
     // person's own glyph it covers (a deafen covers both).
     let mod_bits = if k.screen {
@@ -5326,18 +5350,29 @@ fn tile(
             .items_center()
             .justify_center()
             .child(
-                Avatar::new(
-                    ElementId::Name(format!("voice-tile-face-{}", k.device.hex()).into()),
-                    name.clone(),
-                )
-                .size(face)
-                .picture(crate::screens::avatars::person_picture(
-                    win,
-                    k.user,
-                    is_bot(state, Some(channel), k.user),
-                    FetchPriority::Call,
-                    cx,
-                )),
+                div()
+                    .flex_none()
+                    .debug_selector({
+                        let selector = format!("voice-tile-face-{}", k.device.hex());
+                        move || selector.clone()
+                    })
+                    .child(
+                        // Jonas 2026-12-18: a Bot's face is the sidebar's (`avatar_shape`): the brand square, not the
+                        // colour its name would pick.
+                        Avatar::new(
+                            ElementId::Name(format!("voice-tile-face-{}", k.device.hex()).into()),
+                            name.clone(),
+                        )
+                        .size(face)
+                        .shape(avatar_shape(bot))
+                        .picture(crate::screens::avatars::person_picture(
+                            win,
+                            k.user,
+                            bot,
+                            FetchPriority::Call,
+                            cx,
+                        )),
+                    ),
             )
             .into_any_element(),
     };
@@ -5406,6 +5441,21 @@ fn tile(
                 title.into_any_element()
             }
         })
+        // VoiceChannelRow.tsx's tag after a Bot's name, as its sidebar row has it (Jonas 2026-12-18).
+        .when(bot, |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .debug_selector({
+                        let selector = format!("voice-tile-playback-only-{}", k.device.hex());
+                        move || selector.clone()
+                    })
+                    .child(dilla_desktop_ui::components::tag::Tag::new(
+                        ElementId::Name(format!("voice-tile-tag-{}", k.device.hex()).into()),
+                        dilla_desktop_ui::components::tag::TagKind::PlaybackOnly,
+                    )),
+            )
+        })
         .children(
             hint.as_ref()
                 .map(|(h, focus)| caption_hint(*h, focus, caption_text))
@@ -5432,7 +5482,7 @@ fn tile(
         .children(state_word(
             format!("voice-tile-state-{}", k.device.hex()),
             tile_state,
-            muted && !p.is_some_and(|p| p.video() || p.screen()),
+            silent_by_choice(muted, bot, p.is_some_and(|p| p.video() || p.screen())),
             caption_text,
             dilla_desktop_ui::text::root_line_height(caption_text),
         ))

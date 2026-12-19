@@ -45,10 +45,11 @@ Three states keep their words, because they are about trust and what you can hea
 | The tile says | What it means |
 |---|---|
 | "connecting" | They are joining; nothing of theirs is played yet |
-| "not heard yet" | They are in the call, and nothing from their device has been checked yet. It is not shown for someone who is muted or deafened and sends no camera or screen: their device sends nothing to check, so you see "muted" (or "deafened") and the glyph |
+| "not heard yet" | They are in the call, and nothing from their device has been checked yet. It is not shown for someone who is muted or deafened and sends no camera or screen: their device sends nothing to check, so you see "muted" (or "deafened") and the glyph. Nor is it shown for a music Bot, which is playback only and sends nothing while it plays nothing |
 | "unverified stream" | Something arrives in their name that is not one of the call's devices; nothing of it is shown or played |
 
-The `bot` tag stays as a word after the name. Whoever is speaking has a green ring around their avatar, in the
+The `bot` tag stays as a word after the name. A music Bot's tile carries the same **playback only** tag as its row in
+the channel list, and the same blue square avatar. Whoever is speaking has a green ring around their avatar, in the
 list and on their tile.
 
 **Speaking lights within a beat.** The app reads the level of the audio it plays (and, for yourself, of your own
