@@ -124,19 +124,41 @@ pub struct EffectsLayer {
     /// The "Shake it off" knocks still to come, with the ms since the command that each is due at, in order.
     command: Vec<(f32, Knock)>,
     command_ms: f32,
+    /// The window's root view: asked to draw again, with its cached parts, when the season goes (the top bar's button goes
+    /// with it).
+    root: gpui::EntityId,
+    /// The view the last frame saw (`super::note_view`); a change of it sheds every pile.
+    view: Option<u64>,
     /// How many of the command's knocks the layer has made (tests).
     #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
     command_knocks: u64,
 }
 
+/// A clip that cuts a ledge's box by more than this many px leaves only the visible span (less is the host's own border or
+/// a fractional scale's ulp).
+const CUT_TOLERANCE: f32 = 1.5;
+
+/// The pile geometry of a ledge: its box, or, when a clip (a scroller's edge) cuts it on a side, only the span that shows.
+/// The visible span of a cut ledge has a square outline: its rounded corners may be out of view, and a round one drawn at
+/// the cut would show snow curving away from where the tile goes on.
 fn geom(l: &LedgeRect) -> LedgeGeom {
+    let (left, right) = (f32::from(l.bounds.origin.x), f32::from(l.bounds.right()));
+    let (clip_left, clip_right) = (f32::from(l.clip.origin.x), f32::from(l.clip.right()));
+    let (x0, x1) = (left.max(clip_left), right.min(clip_right));
+    let cut = x0 - left > CUT_TOLERANCE || right - x1 > CUT_TOLERANCE;
+    let (x, w) = if cut && x1 > x0 {
+        (x0, x1 - x0)
+    } else {
+        (left, right - left)
+    };
     LedgeGeom {
-        x: f32::from(l.bounds.origin.x),
+        x,
         top: f32::from(l.bounds.origin.y),
-        w: f32::from(l.bounds.size.width),
+        w,
         max: l.kind.max(),
         room: f32::from(l.room),
         outline: match l.shape {
+            _ if cut => Outline::Rounded(0.0),
             LedgeShape::Rounded(r) => Outline::Rounded(f32::from(r)),
             LedgeShape::Circle => Outline::Circle,
         },
@@ -265,6 +287,8 @@ impl EffectsLayer {
             knocked: Vec::with_capacity(MAX_PIECES),
             command: Vec::new(),
             command_ms: 0.0,
+            view: None,
+            root: window.current_view(),
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
             command_knocks: 0,
         }
@@ -475,6 +499,15 @@ impl EffectsLayer {
             self.piles.clear();
             self.reflow_loose.clear();
             self.command.clear();
+            if mode == Mode::Off {
+                // The season ended (midnight into 7 January, the switch, Reduce motion): the root and its cached parts draw
+                // again, so the top bar's button goes with the snow, and the window drops this layer.
+                let root = self.root;
+                window.defer(cx, move |window, cx| {
+                    cx.notify(root);
+                    window.refresh();
+                });
+            }
             self.last_frame = None;
         }
         self.flakes = false;
@@ -512,6 +545,19 @@ impl EffectsLayer {
             );
         self.piles
             .set_limit(if sheds { self.field.room() } else { 0 });
+        // A new view (another channel, DM or server, the DM list, Activity) sheds every pile, even if its layout is the same
+        // as the last one's and so no ledge moved. The change waits while nothing may shed.
+        let view = super::view_of(self.window, cx);
+        if view != self.view {
+            if self.view.is_some() && sheds {
+                self.piles.set_limit(self.field.room());
+                self.piles
+                    .knock_all(1.0, 0.0, &mut self.rng, &mut self.reflow_loose);
+                self.view = view;
+            } else if self.view.is_none() || sheds {
+                self.view = view;
+            }
+        }
         self.piles.sync(
             self.ledges.iter().map(|l| (l.key, geom(l))),
             &mut self.rng,
@@ -1038,6 +1084,62 @@ pub use probes::{
 mod tests {
     use super::*;
     use crate::screens::effects::sim::{LedgeGeom, Outline, Pile};
+
+    fn rect(x: f32, w: f32, clip_x: f32, clip_w: f32, shape: LedgeShape) -> LedgeRect {
+        use gpui::{Bounds, point, size};
+        LedgeRect {
+            key: 1,
+            kind: dilla_desktop_ui::ledge::LedgeKind::VoiceTile,
+            shape,
+            bounds: Bounds::new(point(px(x), px(100.0)), size(px(w), px(80.0))),
+            clip: Bounds::new(point(px(clip_x), px(0.0)), size(px(clip_w), px(400.0))),
+            room: px(50.0),
+            layer: 0,
+        }
+    }
+
+    /// A tile half scrolled out of the filmstrip takes snow only over the part that shows (Copilot, PR #280).
+    #[test]
+    fn a_clipped_ledge_is_only_its_visible_span() {
+        // 0..200 under a clip that starts at 120: the visible span is 120..200.
+        let g = geom(&rect(
+            0.0,
+            200.0,
+            120.0,
+            500.0,
+            LedgeShape::Rounded(px(12.0)),
+        ));
+        assert_eq!((g.x, g.w), (120.0, 80.0));
+        assert!(
+            matches!(g.outline, Outline::Rounded(r) if r == 0.0),
+            "{:?}",
+            g.outline
+        );
+        // Out on the right: 400..600 under a clip that ends at 500.
+        let g = geom(&rect(400.0, 200.0, 0.0, 500.0, LedgeShape::Circle));
+        assert_eq!((g.x, g.w), (400.0, 100.0));
+        // A ledge in its clip keeps its box and its rounded shape.
+        let g = geom(&rect(
+            100.0,
+            200.0,
+            0.0,
+            500.0,
+            LedgeShape::Rounded(px(12.0)),
+        ));
+        assert_eq!((g.x, g.w), (100.0, 200.0));
+        assert!(matches!(g.outline, Outline::Rounded(r) if r == 12.0));
+        let g = geom(&rect(100.0, 200.0, 0.0, 500.0, LedgeShape::Circle));
+        assert!(matches!(g.outline, Outline::Circle));
+        // The host's own clip (an ulp or a border off) is not a cut.
+        let g = geom(&rect(
+            100.0,
+            200.0,
+            99.8,
+            200.4,
+            LedgeShape::Rounded(px(12.0)),
+        ));
+        assert_eq!((g.x, g.w), (100.0, 200.0));
+    }
 
     fn one_flake_in_the_middle() -> (Pile, f32) {
         let g = LedgeGeom {

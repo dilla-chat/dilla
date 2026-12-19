@@ -3187,3 +3187,132 @@ fn shake_it_off_is_not_listed_while_paused(cx: &mut TestAppContext) {
     open_palette_typing(vcx, id, "shake");
     assert!(palette_rows(vcx).iter().all(|l| l != "Shake it off"));
 }
+
+// ---- Copilot fix A: a view change sheds the piles ----
+
+/// The snow piled on the composer (px of height over its columns).
+fn composer_piled(vcx: &mut VisualTestContext, id: WindowId) -> f32 {
+    heights(vcx, id)
+        .iter()
+        .filter(|(k, _)| *k == LedgeKind::Composer)
+        .flat_map(|(_, h)| h.iter())
+        .sum()
+}
+
+/// Frames until the composer holds a pile over 60 px, and no new flakes after.
+fn composer_pile_up(vcx: &mut VisualTestContext, id: WindowId) -> f32 {
+    for _ in 0..200 {
+        frames(vcx, 16, 100);
+        if composer_piled(vcx, id) > 60.0 {
+            break;
+        }
+    }
+    let before = composer_piled(vcx, id);
+    assert!(before > 60.0, "snow is piled on the composer: {before}");
+    vcx.update(|_, cx| layer::stop_new_flakes(id, cx));
+    before
+}
+
+/// Two conversations drawn with the same layout keep the composer's key and geometry: the shed is the view's, not the
+/// geometry's.
+fn assert_switch_sheds(
+    vcx: &mut VisualTestContext,
+    id: WindowId,
+    before: f32,
+    switch: impl FnOnce(&mut VisualTestContext),
+) {
+    let loose_before = vcx.update(|_, cx| layer::loose(id, cx));
+    switch(vcx);
+    vcx.run_until_parked();
+    frames(vcx, 16, 1);
+    let after = composer_piled(vcx, id);
+    let thrown = vcx.update(|_, cx| layer::loose(id, cx)) as i64 - loose_before as i64;
+    // (A column under half a pixel is the dust a knock never takes.)
+    let tallest = heights(vcx, id)
+        .iter()
+        .filter(|(k, _)| *k == LedgeKind::Composer)
+        .flat_map(|(_, h)| h.iter().copied())
+        .fold(0.0, f32::max);
+    assert!(
+        tallest < 0.5,
+        "the composer's pile is thrown: {before} -> {after}, tallest column {tallest}"
+    );
+    assert!(thrown > 5, "its snow is loose: {thrown} pieces");
+}
+
+#[gpui::test]
+fn a_channel_switch_sheds_the_composer_pile(cx: &mut TestAppContext) {
+    let loaded = dilla_desktop::fixture::Fixture::load(&fixture("shell/categories"), None).unwrap();
+    let text: Vec<_> = loaded
+        .state
+        .channels
+        .iter()
+        .filter(|c| c.kind == 0 && c.community_id == loaded.state.channels[0].community_id)
+        .map(|c| c.id)
+        .collect();
+    assert!(text.len() >= 2, "two text channels");
+    let (app, vcx, id) = snow(cx, "shell/categories", dec(24), true);
+    let before = composer_pile_up(vcx, id);
+    let shell = vcx.update(|_, cx| app.read(cx).shell()).expect("the shell");
+    let other = text[1];
+    assert_switch_sheds(vcx, id, before, |vcx| {
+        vcx.update(|_, cx| shell.update(cx, |s, cx| s.select(other, cx)));
+    });
+}
+
+#[gpui::test]
+fn a_dm_switch_sheds_the_composer_pile(cx: &mut TestAppContext) {
+    use dilla_desktop::router::Route;
+    let loaded = dilla_desktop::fixture::Fixture::load(&fixture("dms/home"), None).unwrap();
+    let dms: Vec<_> = loaded.state.dms.all().iter().map(|d| d.id).collect();
+    assert!(dms.len() >= 2, "two DMs");
+    let (app, vcx, id) = snow(cx, "dms/home", dec(24), true);
+    let shell = vcx.update(|_, cx| app.read(cx).shell()).expect("the shell");
+    vcx.update(|_, cx| shell.update(cx, |s, cx| s.navigate(Route::Dm(dms[0]), cx)));
+    vcx.run_until_parked();
+    let before = composer_pile_up(vcx, id);
+    assert_switch_sheds(vcx, id, before, |vcx| {
+        vcx.update(|_, cx| shell.update(cx, |s, cx| s.navigate(Route::Dm(dms[1]), cx)));
+    });
+}
+
+// ---- Copilot fix C: the button goes with the season ----
+
+/// The title-bar button's nodes in the window's tree as last drawn: no refresh or draw of its own, so a cached part that
+/// was not drawn again still shows.
+fn seasonal_tree(vcx: &mut VisualTestContext) -> Vec<gpui::accesskit::Node> {
+    vcx.update(|window, _| {
+        window.a11y_tree_update().map_or_else(Vec::new, |u| {
+            u.nodes
+                .into_iter()
+                .filter(|(_, n)| {
+                    n.label() == Some("Seasonal effects")
+                        && n.role() == gpui::accesskit::Role::Button
+                })
+                .map(|(_, n)| n)
+                .collect()
+        })
+    })
+}
+
+/// 6 January to 7 January: the layer goes, and the cached title bar is drawn again without the button, with no other
+/// notify than the date's own.
+#[gpui::test]
+fn the_button_goes_on_7_january(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", Some(date(2027, 1, 6)), true);
+    frames(vcx, 16, 2);
+    assert_eq!(seasonal_buttons(vcx).len(), 1, "drawn on 6 January");
+    assert_eq!(seasonal_tree(vcx).len(), 1, "the tree shows it");
+    // Midnight: the date moves on with nothing redrawing the window (`set_date` would); the running layer's own frame
+    // sees it.
+    vcx.update(|_, cx| {
+        cx.set_global(DateOverride {
+            date: Some(date(2027, 1, 7)),
+            from_env: false,
+        })
+    });
+    frames(vcx, 16, 2);
+    vcx.run_until_parked();
+    assert_eq!(count(vcx, id), None, "the layer is gone");
+    assert!(seasonal_tree(vcx).is_empty(), "the button is gone");
+}

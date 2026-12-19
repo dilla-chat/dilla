@@ -1955,6 +1955,19 @@ impl ShellView {
     /// The conversation (the header, the log, the composer and the aside) or what takes its place: a call's stage,
     /// the mentions inbox, an empty view.
     fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        {
+            // The seasonal layer sheds its piles when this changes, even if the new view has the same layout.
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (
+                self.community,
+                self.channel,
+                self.dm_view,
+                self.activity_view,
+            )
+                .hash(&mut h);
+            crate::screens::effects::note_view(self.window_id, h.finish(), cx);
+        }
         let state = self.state.clone();
         let ctx = self.part_ctx(cx);
         let channel_record = self.open_channel_record();

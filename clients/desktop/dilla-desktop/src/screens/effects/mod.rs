@@ -110,6 +110,20 @@ pub fn shake_off(window: WindowId, cx: &mut App) {
     }
 }
 
+/// The conversation or view the window shows, as the shell last drew it (a hash: never read as an id, never logged).
+#[derive(Default)]
+struct ViewKey(Option<u64>);
+
+/// The shell tells the layer which view it draws (the server, the channel or DM, the Home, DM or Activity view). Two views
+/// with the same layout keep every ledge's key and geometry, so the piles would stay; a change of this key sheds them.
+pub fn note_view(window: WindowId, key: u64, cx: &mut App) {
+    crate::per_window::get_mut::<ViewKey>(window, cx).0 = Some(key);
+}
+
+fn view_of(window: WindowId, cx: &App) -> Option<u64> {
+    crate::per_window::get::<ViewKey>(window, cx)?.0
+}
+
 pub(crate) fn halved(cx: &App) -> bool {
     cx.try_global::<SessionBudget>().is_some_and(|b| b.halved)
 }
@@ -137,6 +151,12 @@ pub fn child(
         if slot.take().is_some() {
             cx.default_global::<Layers>().0.remove(&id);
             dilla_desktop_ui::ledge::close(id, cx);
+            // The cached parts draw again too: the season's top-bar button goes with the layer.
+            let root = window.current_view();
+            window.defer(cx, move |window, cx| {
+                cx.notify(root);
+                window.refresh();
+            });
         }
         return None;
     }
