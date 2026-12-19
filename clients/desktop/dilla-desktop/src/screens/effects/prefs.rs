@@ -2,16 +2,17 @@
 //! `effects.seasonalOffThrough`) and mirrored in the session ([`Local`]). Switching off lasts until the end of the current
 //! run of themed days, or of the next one, by seasonal sounds' rule (`crate::seasonal::switch`); there is no second rule.
 //!
-//! Like `voice_settings/seasonal.rs`: every change is written to [`Local`] first, then to the device file, unless the date
-//! is the env audition (`DateOverride::from_env`), whose state never reaches the file. A refused write puts [`Local`] back.
+//! The mirror, the device file, the env audition and the rollback are `crate::seasonal::off_through`'s, shared with
+//! seasonal sounds' switch: every change is written to [`Local`] first, then to the device file, unless the date is the
+//! env audition (`DateOverride::from_env`), whose state never reaches the file. A refused write puts [`Local`] back.
 
-use dilla_client::prefs::{EffectsPrefs, Prefs, PrefsError};
+use dilla_client::prefs::{EffectsPrefs, PrefsError};
 use gpui::{App, Global};
 use jiff::civil::Date;
 
-use crate::screens::voice::keys as voice_keys;
 use crate::seasonal::calendar::has_theme;
-use crate::seasonal::{DateOverride, switch, today};
+use crate::seasonal::off_through::Switch;
+use crate::seasonal::{switch, today};
 
 /// The session's mirror of the device file's switch. Made from the file at the first change, then written first on every
 /// change; all there is without a device file or during the env audition.
@@ -38,33 +39,30 @@ fn refused(cx: &App) -> bool {
     false
 }
 
-/// The device file, unless the date is the env audition (its state stays in the session).
-fn file(cx: &App) -> Option<Prefs> {
-    if cx.try_global::<DateOverride>().is_some_and(|o| o.from_env) {
-        return None;
-    }
-    voice_keys::device(cx)
-}
-
-fn file_off_through(prefs: &Prefs) -> Option<Date> {
-    EffectsPrefs::off_through(prefs).and_then(|day| day.parse().ok())
+fn mirror(cx: &App) -> Option<Option<Date>> {
+    cx.try_global::<Local>().map(|l| l.off_through)
 }
 
 /// The session's mirror, made from the device file the first time.
-fn local(cx: &mut App) -> &mut Local {
+fn mirror_mut(cx: &mut App) -> &mut Option<Date> {
     if !cx.has_global::<Local>() {
-        let off_through = voice_keys::device(cx).as_ref().and_then(file_off_through);
+        let off_through = SWITCH.read_device(cx);
         cx.set_global(Local { off_through });
     }
-    cx.global_mut::<Local>()
+    &mut cx.global_mut::<Local>().off_through
 }
+
+const SWITCH: Switch = Switch {
+    read: EffectsPrefs::off_through,
+    write: EffectsPrefs::set_off_through,
+    mirror,
+    mirror_mut,
+    refused,
+};
 
 /// The switch's last off day: the session's, else the device file's (a value that is not a date reads as none).
 pub fn off_through(cx: &App) -> Option<Date> {
-    match cx.try_global::<Local>() {
-        Some(local) => local.off_through,
-        None => voice_keys::device(cx).as_ref().and_then(file_off_through),
-    }
+    SWITCH.off_through(cx)
 }
 
 /// Whether seasonal effects are switched on today (the switch alone: not the season, not Reduce motion).
@@ -72,42 +70,24 @@ pub fn is_on(cx: &App) -> bool {
     switch::is_on(today(cx), off_through(cx))
 }
 
-/// Whether seasonal effects are switched on on `day`.
+/// Whether seasonal effects are switched on on `day`. A saved day too far ahead is judged from today, as in [`is_on`]
+/// (`switch::is_on_at`).
 pub fn is_on_at(day: Date, cx: &App) -> bool {
-    switch::is_on(day, off_through(cx))
-}
-
-/// Writes the switch: the session first, then the device file; a refused write puts the session's value back.
-fn write_off_through(through: Option<Date>, cx: &mut App) -> Result<(), PrefsError> {
-    let before = std::mem::replace(&mut local(cx).off_through, through);
-    let written = if refused(cx) {
-        Err(PrefsError::Io("refused".into()))
-    } else {
-        match file(cx) {
-            Some(prefs) => {
-                EffectsPrefs::set_off_through(&prefs, through.map(|d| d.to_string()).as_deref())
-            }
-            None => Ok(()),
-        }
-    };
-    if written.is_err() {
-        local(cx).off_through = before;
-    }
-    written
+    switch::is_on_at(today(cx), day, off_through(cx))
 }
 
 /// Switches seasonal effects off for this holiday or the next one, and the windows draw again; returns the last day it
 /// covers.
 pub fn turn_off(cx: &mut App) -> Result<Date, PrefsError> {
     let through = switch::off_through_for(today(cx), has_theme);
-    write_off_through(Some(through), cx)?;
+    SWITCH.write(Some(through), cx)?;
     cx.refresh_windows();
     Ok(through)
 }
 
 /// Switches seasonal effects on again, and the windows draw again.
 pub fn turn_on(cx: &mut App) -> Result<(), PrefsError> {
-    write_off_through(None, cx)?;
+    SWITCH.write(None, cx)?;
     cx.refresh_windows();
     Ok(())
 }
@@ -115,6 +95,9 @@ pub fn turn_on(cx: &mut App) -> Result<(), PrefsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screens::voice::keys as voice_keys;
+    use crate::seasonal::DateOverride;
+    use dilla_client::prefs::Prefs;
     use jiff::civil::date;
 
     fn on_day(day: Date, cx: &mut App) {
@@ -155,6 +138,25 @@ mod tests {
             on_day(date(2029, 3, 30), cx);
             assert_eq!(turn_off(cx).ok(), Some(date(2029, 4, 2)));
         });
+    }
+
+    /// B2 fix round 1: a saved day more than 400 days after today is stale and reads as on for every day, even one it
+    /// would be within 400 days of.
+    #[gpui::test]
+    fn a_far_value_reads_on_for_a_later_day_too(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("dilla-effects-far-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        cx.update(|cx| {
+            on_day(date(2027, 12, 24), cx);
+            let device = Prefs::app(&dir);
+            EffectsPrefs::set_off_through(&device, Some("2029-02-10")).unwrap();
+            voice_keys::use_device(device, cx);
+            assert_eq!(off_through(cx), Some(date(2029, 2, 10)));
+            assert!(is_on(cx));
+            assert!(is_on_at(date(2028, 12, 1), cx));
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]

@@ -5,7 +5,7 @@
 //! Every change is written to [`Local`] first, then to the device file, unless the date is the env audition
 //! (`DateOverride::from_env`), whose state never reaches the file. A refused switch write puts [`Local`]'s switch back.
 
-use dilla_client::prefs::{Prefs, PrefsError, SeasonalPrefs};
+use dilla_client::prefs::{PrefsError, SeasonalPrefs};
 use std::rc::Rc;
 
 use dilla_desktop_ui::components::toast::{
@@ -20,7 +20,8 @@ use crate::format::day_month;
 use crate::screens::voice::keys as voice_keys;
 use crate::seasonal::announce::{self, Parts, notice_key};
 use crate::seasonal::calendar::{Theme, has_theme};
-use crate::seasonal::{DateOverride, active_date, switch, today};
+use crate::seasonal::off_through::{Switch, file};
+use crate::seasonal::{active_date, switch, today};
 use crate::strings::{t, tf};
 
 /// The session's mirror of the device file's two seasonal values (S7). Made from the file at the first change, then
@@ -62,24 +63,12 @@ fn refused(cx: &App) -> bool {
     false
 }
 
-/// The device file, unless the date is the env audition (its state stays in the session).
-fn file(cx: &App) -> Option<Prefs> {
-    if cx.try_global::<DateOverride>().is_some_and(|o| o.from_env) {
-        return None;
-    }
-    voice_keys::device(cx)
-}
-
-fn file_off_through(prefs: &Prefs) -> Option<Date> {
-    SeasonalPrefs::off_through(prefs).and_then(|day| day.parse().ok())
-}
-
 /// The session's mirror, made from the device file the first time.
 fn local(cx: &mut App) -> &mut Local {
     if !cx.has_global::<Local>() {
         let device = voice_keys::device(cx);
         let made = Local {
-            off_through: device.as_ref().and_then(file_off_through),
+            off_through: device.as_ref().and_then(|p| SWITCH.read_file(p)),
             announced: device
                 .as_ref()
                 .map(SeasonalPrefs::announced)
@@ -90,12 +79,26 @@ fn local(cx: &mut App) -> &mut Local {
     cx.global_mut::<Local>()
 }
 
+fn mirror(cx: &App) -> Option<Option<Date>> {
+    cx.try_global::<Local>().map(|l| l.off_through)
+}
+
+fn mirror_mut(cx: &mut App) -> &mut Option<Date> {
+    &mut local(cx).off_through
+}
+
+/// The switch's key and mirror; the plumbing is `crate::seasonal::off_through`'s, shared with seasonal effects.
+const SWITCH: Switch = Switch {
+    read: SeasonalPrefs::off_through,
+    write: SeasonalPrefs::set_off_through,
+    mirror,
+    mirror_mut,
+    refused,
+};
+
 /// The switch's last off day: the session's, else the device file's (a value that is not a date reads as none).
 pub fn off_through(cx: &App) -> Option<Date> {
-    match cx.try_global::<Local>() {
-        Some(local) => local.off_through,
-        None => voice_keys::device(cx).as_ref().and_then(file_off_through),
-    }
+    SWITCH.off_through(cx)
 }
 
 /// The windows already announced: the device file's and the session's.
@@ -119,35 +122,16 @@ pub fn is_on(cx: &App) -> bool {
     switch::is_on(today(cx), off_through(cx))
 }
 
-/// Writes the switch: the session first, then the device file; a refused write puts the session's value back.
-fn write_off_through(through: Option<Date>, cx: &mut App) -> Result<(), PrefsError> {
-    let before = std::mem::replace(&mut local(cx).off_through, through);
-    let written = if refused(cx) {
-        Err(PrefsError::Io("refused".into()))
-    } else {
-        match file(cx) {
-            Some(prefs) => {
-                SeasonalPrefs::set_off_through(&prefs, through.map(|d| d.to_string()).as_deref())
-            }
-            None => Ok(()),
-        }
-    };
-    if written.is_err() {
-        local(cx).off_through = before;
-    }
-    written
-}
-
 /// Switches seasonal sounds off for this holiday or the next one; returns the last day it covers.
 pub fn turn_off(cx: &mut App) -> Result<Date, PrefsError> {
     let through = switch::off_through_for(today(cx), has_theme);
-    write_off_through(Some(through), cx)?;
+    SWITCH.write(Some(through), cx)?;
     Ok(through)
 }
 
 /// Switches seasonal sounds on again.
 pub fn turn_on(cx: &mut App) -> Result<(), PrefsError> {
-    write_off_through(None, cx)
+    SWITCH.write(None, cx)
 }
 
 /// The switch row's hint: what the switch does, or, while it is off, until when (the day after the last off day).

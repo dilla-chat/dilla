@@ -12,10 +12,17 @@ pub const FAR_AHEAD_DAYS: i64 = 400;
 
 /// Whether seasonal sounds are on: `off_through` is absent, before `today`, or more than [`FAR_AHEAD_DAYS`] ahead.
 pub fn is_on(today: Date, off_through: Option<Date>) -> bool {
+    is_on_at(today, today, off_through)
+}
+
+/// Whether the switch is on on `day`, as read on `today`: `off_through` is absent, before `day`, or more than
+/// [`FAR_AHEAD_DAYS`] after `today`. Staleness is measured from today, the day the value is read, so a stale value
+/// reads as on for every day asked about, not only for today.
+pub fn is_on_at(today: Date, day: Date, off_through: Option<Date>) -> bool {
     match off_through {
         None => true,
         Some(off) => {
-            off < today
+            off < day
                 || today
                     .checked_add(FAR_AHEAD_DAYS.days())
                     .is_ok_and(|far| off > far)
@@ -121,6 +128,29 @@ mod tests {
         assert!(!is_on(date(2027, 12, 24), Some(date(2027, 12, 26))));
         assert!(is_on(date(2027, 12, 24), None));
         assert!(is_on(date(2027, 12, 24), Some(date(2027, 12, 23))));
+    }
+
+    /// B2 fix round 1: on another day the switch reads as on `today` would, "too far ahead" measured from today, not
+    /// from that day.
+    #[test]
+    fn far_ahead_is_measured_from_today() {
+        let today = date(2027, 12, 24);
+        // More than 400 days after today (stale) but within 400 days of the day asked about: on.
+        assert!(is_on_at(today, date(2028, 12, 1), Some(date(2029, 2, 10))));
+        // The edge from today (2029-01-27) is a real switch-off: off through it, on after it.
+        let off = Some(date(2029, 1, 27));
+        assert!(!is_on_at(today, date(2028, 12, 1), off));
+        assert!(!is_on_at(today, date(2029, 1, 27), off));
+        assert!(is_on_at(today, date(2029, 1, 28), off));
+        // On today itself it is `is_on`.
+        for off in [
+            None,
+            Some(date(2027, 12, 23)),
+            Some(date(2028, 1, 6)),
+            Some(date(2029, 2, 10)),
+        ] {
+            assert_eq!(is_on_at(today, today, off), is_on(today, off), "{off:?}");
+        }
     }
 
     /// Review minors: with no run anywhere, a switch-off covers today alone.
