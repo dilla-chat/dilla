@@ -306,6 +306,12 @@ fn pattern(locale: &str) -> (Order, &'static [&'static str; 12]) {
     }
 }
 
+/// A day and its short month in en-GB's form, `26 Dec` or `1 Jan`: no leading zero and no year, whatever the locale
+/// (seasonal sounds' `{date}`, spec S11).
+pub fn day_month(date: Date) -> String {
+    format!("{} {}", date.day(), EN[(date.month() - 1) as usize])
+}
+
 pub fn day_in(ts: u64, zone: Zone, locale: &str) -> String {
     fmt_day(&at(ts, zone), locale)
 }
@@ -325,6 +331,14 @@ fn fmt_day(when: &DateTime, locale: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Seasonal sounds (spec S11): `{date}` is en-GB's day and short month, whatever the locale.
+    #[test]
+    fn day_month_is_en_gb_short() {
+        assert_eq!(day_month(jiff::civil::date(2027, 12, 26)), "26 Dec");
+        assert_eq!(day_month(jiff::civil::date(2028, 1, 1)), "1 Jan");
+        assert_eq!(day_month(jiff::civil::date(2029, 4, 2)), "2 Apr");
+    }
 
     /// A pinned zone is UTC at every instant, whatever the OS zone (the sign-in screen's "Changed Sep 28, 2026, 13:08" read
     /// 20:08 under `TZ=Asia/Tokyo` and 11:08 on a UTC runner before the pin).

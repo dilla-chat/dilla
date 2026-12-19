@@ -265,7 +265,7 @@ Settings → Voice & audio has these groups:
   the same for your speaker), in a call and during Let’s check, and uses System default. If the sound server restarts,
   Dilla goes back to the device you picked, or to the same System default device, and says nothing. If it fails again
   within five seconds, Dilla does not try it again: it uses System default and says so.
-- **Mic test**: **Let’s check** plays your microphone back to you live for up to ten seconds, through the same chain a
+- **Microphone**: **Let’s check** plays your microphone back to you live for up to ten seconds, through the same chain a
   call sends (echo cancellation and automatic gain, noise suppression, input volume and the sensitivity gate), on the
   output device you chose; wear headphones, or your speakers feed back into the microphone. Nothing is recorded or
   uploaded, and **Stop testing**, the ten seconds, leaving the screen or changing a device releases the microphone. The
@@ -279,9 +279,9 @@ Settings → Voice & audio has these groups:
   sent while you are not speaking: dilla listens for a voice (on your device; nothing leaves it) as well as for
   loudness. The gate opens on the first word (a short look-ahead keeps the word's start, which now begins about 20 ms later
   than before) and stays open 300 ms after you stop. The test plays you back the same way a call sends. Settings
-  never opens the microphone except during Let’s check, and Let’s check is not available during a call.
-- **Input mode**: **Voice activity** or **Push to talk** (above). Push to talk turns the sensitivity gate off: the key
-  decides.
+  never opens the microphone except during Let’s check, and Let’s check is not available during a call. **Input mode**
+  is **Voice activity** or **Push to talk** (above), with the push-to-talk key and its release delay. Push to talk turns
+  the sensitivity gate off: the key decides.
 - **Processing**: **Noise suppression** has **Automatic** (beta), **Lightweight** and **Off**. Lightweight uses RNNoise
   locally and remains the default, including existing On preferences; Automatic picks the best processor this device can
   run and falls back to RNNoise. The screen shows the effective processor and explains a fallback during a call. Off sends
@@ -289,8 +289,9 @@ Settings → Voice & audio has these groups:
   control** ("Evens out loud and quiet speech") are on unless you turn them off; a switch the system cannot apply is not
   shown. A change during a call applies at once: the microphone is captured again on the same connection, and the
   others notice nothing but the difference.
-- **Sounds**: **Call sounds** ("A sound when someone joins or leaves your call, or starts or stops a share or camera")
-  and **Ring for calls** ("Silent while your status is do not disturb"). They moved here from Notifications.
+- **Sounds**: **Call sounds** ("A sound when someone joins or leaves your call, or starts or stops a share or camera"),
+  **Ring for calls** ("Silent while your status is do not disturb") and **Seasonal sounds** (see "Sounds" below). Call
+  sounds and Ring for calls moved here from Notifications.
 - **Overlay**: **Show who’s speaking over other apps** and its **Corner**, off until you turn it on (see "Who's
   speaking, over your game" below).
 
@@ -318,7 +319,7 @@ switch says: "Shows over games and other apps while you’re in a call and Dilla
 screen, in a stream or a screen share, sees it too." So if you are about to share your whole screen, turn the overlay
 off first.
 
-![Settings → Voice & audio scrolled down: Processing, Sounds with Call sounds and Ring for calls on, then Overlay with the switch Show who’s speaking over other apps on ("Saved") and Corner set to Top left](screenshots/voice-settings-overlay.png)
+![Settings → Voice & audio scrolled down: Processing, Sounds with Call sounds, Ring for calls and Seasonal sounds on, then Overlay with the switch Show who’s speaking over other apps on ("Saved") and Corner set to Top left](screenshots/voice-settings-overlay.png)
 
 Where it works:
 
@@ -590,11 +591,39 @@ you hear the join only; if that join fails or never starts, you hear the leave i
 moment and resumes makes no sound, and neither does a call that restarts into the same channel after the connection
 gave up. If it is not restarted, you hear the leave. They never play for your mute or deafen, nor for your other devices or the
 people already in a call when you join it, nor while you are deafened. A muted direct message rings without sound, and
-so does every ring while your status is do not disturb. The share and camera sounds are silent while you are deafened or have "call sounds" off. The Bot joins and leaves without a sound. The sounds play on
+so does every ring while your status is do not disturb. The share and camera sounds are silent while you are deafened or have **Call sounds** off. The Bot joins and leaves without a sound. The sounds play on
 the speaker chosen in Settings → Voice & audio; if that speaker is no longer there, they play on the system's default speaker.
 
-To turn them off, open **Settings → notifications** and, under "sounds", switch off "call sounds" (joins, leaves, shares and cameras), "ring
-for calls", or both.
+To turn them off, open **Settings → Voice & audio**. Under **Sounds**, switch off **Call sounds** (joins, leaves, shares
+and cameras), **Ring for calls**, or both.
+
+### Seasonal sounds
+
+Four sounds have a new default set: someone joins, someone leaves, a share starts, a camera turns on. On a few days a
+year they play holiday versions instead:
+
+- New Year, 31 December and 1 January;
+- Valentine’s Day, 14 February;
+- April Fools’, 1 April;
+- Easter, Good Friday to Easter Monday;
+- Walpurgis Night, 30 April;
+- Midsummer, Midsummer Eve (the Friday between 19 and 25 June) and the day after;
+- Halloween, 31 October;
+- Lucia, 13 December;
+- Christmas, 24 to 26 December;
+- Dilla’s birthday, 23 September.
+
+When two fall on the same day, the one-day holiday plays: April Fools’ inside Easter, for example. Dilla’s birthday
+comes before any other.
+
+The first time you are at Dilla during a holiday, a toast says so, for example "Christmas sounds are on until 26 Dec.",
+with **Turn off**. It plays no sound and does not take the focus; Tab reaches **Turn off**. You see it once per
+holiday, and not at all while seasonal sounds or "Call sounds" are off.
+
+To switch them off, use **Turn off** in the toast or the **Seasonal sounds** switch in **Settings → Voice & audio**,
+under Sounds. It is off for this holiday (or, between holidays, the next one), then comes back on by itself; the row
+says when, for example "Off for this holiday. On again from 27 Dec.". The ring, and the sounds for stopping a share or
+a camera, are the same all year.
 
 ## Audio and video files
 

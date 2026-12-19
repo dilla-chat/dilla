@@ -323,6 +323,18 @@ static REGISTRY: &[Entry] = &[
                 &["ring", "ringtone", "incoming"],
             ),
             anchor(
+                "voice-seasonal-sounds",
+                "seasonal.row.label",
+                &[
+                    "holiday",
+                    "seasonal",
+                    "christmas",
+                    "easter",
+                    "halloween",
+                    "sound",
+                ],
+            ),
+            anchor(
                 "voice-overlay",
                 "signalSettings.voice.overlayShow",
                 &["overlay", "game"],

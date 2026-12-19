@@ -1,56 +1,55 @@
+headphones.
+-48 dB
 Ada
-Microphone test
-Not testing
 AD
-Let’s check
 @ada
-Talk normally. The bar is your level; the white line is where	Dilla starts sending your voice. Your voice plays back, so wear	headphones.
 ESC
 You
--48 dB
-Search settings
 -100 dB
 -50
 0 dB
-ACCOUNT
 level —
 threshold -48 dB
+Search settings
+Set sensitivity automatically
+ACCOUNT
+Dilla picks the threshold from your room noise. Turn off to drag	the line yourself.
 Profile
 Sign-in
-Set sensitivity automatically
-Dilla picks the threshold from your room noise. Turn off to drag	the line yourself.
-Devices & sync
-APP
 Input mode
 Voice activity
 Push to talk
-Notifications
 How Dilla knows you are talking
-Voice & audio
-Keyboard
+Devices & sync
+APP
 PROCESSING
-Appearance
+Notifications
 Noise suppression
+Voice & audio
 Automatic
 Lightweight
 Off
 Lower CPU, removes less
-PRIVACY & SAFETY
-Privacy
+Keyboard
 Echo cancellation
+Appearance
 Stops your speakers from feeding back into the mic
-Safety numbers
+PRIVACY & SAFETY
 Automatic gain control
-SUPPORT
+Privacy
 Evens out loud and quiet speech
-About & updates
-Diagnostics
+Safety numbers
 SOUNDS
-Dilla 0.2.0-alpha.43
+SUPPORT
+About & updates
 Call sounds
 A sound when someone joins or leaves your call, or starts or stops	a share or camera
+Diagnostics
+Dilla 0.2.0-alpha.43
 Ring for calls
 Silent while your status is do not disturb
+Seasonal sounds
+Holiday versions of the call sounds on a few days a year. Turning	them off lasts one holiday.
 OVERLAY
 Show who’s speaking over other apps
 Not available on this desktop: it doesn’t let apps draw over other	windows (GNOME doesn’t). KDE Plasma, Hyprland and Sway do.

@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2960] = [
+pub static STRINGS: [(&str, &str); 2979] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1687,6 +1687,25 @@ pub static STRINGS: [(&str, &str); 2960] = [
     ("search.palette.voiceSub", "{server} · voice"),
     ("search.placeholder", "Search channels, people and messages"),
     ("search.unavailable", "That message is no longer available"),
+    ("seasonal.row.hint", "Holiday versions of the call sounds on a few days a year. Turning them off lasts one holiday."),
+    ("seasonal.row.hintOffNext", "Off for the next holiday. On again from {date}."),
+    ("seasonal.row.hintOffNow", "Off for this holiday. On again from {date}."),
+    ("seasonal.row.label", "Seasonal sounds"),
+    ("seasonal.theme.aprilFools", "April Fools’"),
+    ("seasonal.theme.birthday", "Dilla’s birthday"),
+    ("seasonal.theme.christmas", "Christmas"),
+    ("seasonal.theme.easter", "Easter"),
+    ("seasonal.theme.halloween", "Halloween"),
+    ("seasonal.theme.lucia", "Lucia"),
+    ("seasonal.theme.midsummer", "Midsummer"),
+    ("seasonal.theme.newYear", "New Year"),
+    ("seasonal.theme.valentines", "Valentine’s Day"),
+    ("seasonal.theme.walpurgisNight", "Walpurgis Night"),
+    ("seasonal.toast.today", "{theme} sounds are on today."),
+    ("seasonal.toast.turnOff", "Turn off"),
+    ("seasonal.toast.turnOffFailed", "Seasonal sounds could not be turned off. Try again in Voice & audio."),
+    ("seasonal.toast.turnedOff", "{theme} sounds are off until {date}."),
+    ("seasonal.toast.until", "{theme} sounds are on until {date}."),
     ("send.tooLarge", "This message is too large to send. Send fewer files or remove a link preview."),
     ("serverNotify.body", "A server’s setting applies to its channels unless a channel has its own."),
     ("serverNotify.mode.all", "All messages"),

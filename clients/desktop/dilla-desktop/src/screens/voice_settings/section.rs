@@ -73,7 +73,7 @@ const CORNER_SELECT_W: f32 = 160.0;
 pub const PTT_ANCHOR: &str = "voice-ptt-key";
 
 /// The rows that keep a status, by id (the id of the row, and the key of its status).
-const ROWS: [&str; 16] = [
+const ROWS: [&str; 17] = [
     "voice-input",
     "voice-input-volume",
     "voice-output",
@@ -88,18 +88,20 @@ const ROWS: [&str; 16] = [
     "voice-agc",
     "voice-call-sounds",
     "voice-ring-sound",
+    "voice-seasonal-sounds",
     "voice-overlay",
     "voice-corner",
 ];
 
-/// What a row's control changes: one of the stored voice settings, the overlay's two device prefs, or one of the two sounds
-/// Notifications used to hold.
+/// What a row's control changes: one of the stored voice settings, the overlay's two device prefs, one of the two sounds
+/// Notifications used to hold, or the seasonal sounds switch (on or off).
 #[derive(Clone)]
 pub enum RowChange {
     Voice(Setting),
     OverlayOn(bool),
     Corner(OverlayCorner),
     Sound(Change),
+    Seasonal(bool),
 }
 
 /// What the device threads report to the view.
@@ -276,6 +278,23 @@ impl VoiceSection {
         ok
     }
 
+    /// The seasonal sounds switch (the device's, [`super::seasonal`]): false when the write was refused, the switch left
+    /// as it was. The row's refusal seam is the section's `refuse_writes`; the switch's own writes read
+    /// `seasonal::RefuseWrites`, so the two stay apart.
+    fn set_seasonal(&mut self, on: bool, cx: &mut Context<Self>) -> bool {
+        #[cfg(feature = "test-hooks")]
+        if self.refuse_writes {
+            return false;
+        }
+        let ok = if on {
+            super::seasonal::turn_on(cx).is_ok()
+        } else {
+            super::seasonal::turn_off(cx).is_ok()
+        };
+        cx.notify();
+        ok
+    }
+
     /// A sound switch's write: the client's preferences, else this view's own (a window without a client).
     fn write_sound(&mut self, change: Change) -> bool {
         match &self.ctx.client {
@@ -302,6 +321,7 @@ impl VoiceSection {
             RowChange::OverlayOn(on) => self.set_overlay_on(on, cx),
             RowChange::Corner(corner) => self.set_overlay_corner(corner, cx),
             RowChange::Sound(change) => self.write_sound(change),
+            RowChange::Seasonal(on) => self.set_seasonal(on, cx),
         };
         // The retry lives in the status store, which outlives this view: it holds the view weakly.
         let me = cx.weak_entity();
@@ -1238,6 +1258,27 @@ impl Render for VoiceSection {
                 )(window, cx);
             })
         };
+        let seasonal_on = super::seasonal::is_on(cx);
+        let seasonal_switch = {
+            let report = report.clone();
+            Toggle::new(
+                "voice-seasonal-sounds-switch",
+                t("seasonal.row.label"),
+                seasonal_on,
+            )
+            .fit(Fit::Row)
+            .on_change(move |on, window, cx| {
+                report(
+                    "voice-seasonal-sounds",
+                    RowChange::Seasonal(on),
+                    on_off(!on),
+                )(window, cx);
+            })
+        };
+        let seasonal_row = SettingsRow::new("voice-seasonal-sounds", t("seasonal.row.label"))
+            .hint(super::seasonal::row_hint(cx))
+            .status(status("voice-seasonal-sounds"))
+            .child(tracked_box("voice-seasonal-sounds-box", seasonal_switch));
         let call_row = SettingsRow::new("voice-call-sounds", t("settings.sound.voice"))
             .hint(t("settingsRedesign.voice.callSoundsHint"))
             .status(status("voice-call-sounds"))
@@ -1254,6 +1295,10 @@ impl Render for VoiceSection {
                     .status(status("voice-ring-sound"))
                     .child(tracked_box("voice-ring-sound-box", ring_switch)),
             ),
+            RevealTarget::row("voice-seasonal-sounds", move |ring| {
+                seasonal_row.ring(ring).into_any_element()
+            })
+            .into_any_element(),
         ];
 
         // ---- Overlay

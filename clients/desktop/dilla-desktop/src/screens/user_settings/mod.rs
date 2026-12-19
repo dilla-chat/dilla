@@ -12,6 +12,7 @@
 //! dialog says) and [`keyboard`] (the shortcuts table).
 
 pub mod about;
+pub mod about_theme;
 pub mod appearance;
 pub mod device_row;
 pub mod devices;

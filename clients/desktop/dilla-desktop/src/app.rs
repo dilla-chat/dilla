@@ -195,6 +195,14 @@ impl Screen {
     }
 }
 
+/// The instance a window shows, while its client runs ([`AppView::running`]).
+struct Running {
+    /// `None` only for a test's stand-in instance.
+    client: Option<Rc<Client>>,
+    call_sounds_on: bool,
+    in_call: bool,
+}
+
 /// The main window's root view.
 pub struct AppView {
     launch: Launch,
@@ -233,7 +241,10 @@ pub struct AppView {
     /// alpha.30 Task 20: every 30 s, input anywhere on the computer or a call reports activity
     /// ([`AppView::poll_presence`]).
     _presence_poll: Option<gpui::Task<()>>,
-    /// The window going inactive lets push to talk go at once (review B).
+    /// This window: the presence poll, which has no window, asks whether it is the active one (seasonal sounds S9).
+    window_id: gpui::WindowId,
+    /// The window going inactive lets push to talk go at once (review B); gaining focus is input, so the seasonal toast
+    /// is considered (S9).
     _activation: Subscription,
     /// The focused control went away (a drawn frame no longer has it): push to talk lets go (review B, re-review B2).
     _focus_lost: Subscription,
@@ -280,6 +291,7 @@ impl AppView {
             activity: Default::default(),
             window_input: None,
             _presence_poll: None,
+            window_id: window.window_handle().window_id(),
             _focus_lost: cx.on_focus_lost(window, |this: &mut Self, window, cx| {
                 let root = this.root_focus.clone();
                 crate::screens::voice::focus_lost(
@@ -289,12 +301,14 @@ impl AppView {
                     cx,
                 );
             }),
-            _activation: cx.observe_window_activation(window, |_, window, cx| {
+            _activation: cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 // The overlay hides while any window of the app has the focus.
                 crate::screens::overlay::controller::OverlayController::sync(cx);
                 let w = crate::screens::voice::wid(window);
                 crate::screens::voice::window_active(w, window.is_window_active(), cx);
-                if !window.is_window_active() {
+                if window.is_window_active() {
+                    this.seasonal_check(cx);
+                } else {
                     crate::screens::voice::window_deactivated(w, cx);
                 }
             }),
@@ -1176,6 +1190,10 @@ impl AppView {
         if let Some(id) = self.instance {
             crate::windows::keep_client(cx, id, client.clone());
         }
+        // At launch the window is often active before its client runs, when there was nothing to check (S9).
+        if window.is_window_active() {
+            self.seasonal_check(cx);
+        }
         // The Diagnostics section's instance fact and the connecting line's node: the server's host.
         if let Some(host) = cfg.server.host_str() {
             client.diagnostics().set_instance_name(host);
@@ -1862,6 +1880,7 @@ impl AppView {
         {
             client.members().presence_activity();
         }
+        self.seasonal_check(cx);
     }
 
     /// alpha.30 Task 20 (Jonas 2026-12-10): the person is here while the computer has had input in the last minute,
@@ -1890,20 +1909,75 @@ impl AppView {
     /// One presence poll: reports activity when the OS saw recent input, the account is in a call, or (the OS cannot
     /// say) this window had recent input.
     fn report_presence(&mut self, idle: Option<std::time::Duration>, cx: &mut Context<Self>) {
-        let Some(client) = self
-            .instance
-            .and_then(|id| crate::windows::running_client(cx, id))
-        else {
+        let Some(running) = self.running(cx) else {
             return;
         };
         let now = std::time::Instant::now();
-        let in_call =
-            client.state().borrow().voice.call.phase == dilla_client::calls::CallPhase::In;
         let window_input_ago = self
             .window_input
             .map(|at| now.saturating_duration_since(at));
-        if crate::native::idle::should_report(idle, in_call, window_input_ago) {
+        if let Some(client) = &running.client
+            && crate::native::idle::should_report(idle, running.in_call, window_input_ago)
+        {
             client.members().presence_activity();
+        }
+        // The seasonal toast asks whether the person is here, call or not: someone idle in a call over midnight is not
+        // (S9). And only in the active window: the poll has none of its own.
+        if crate::native::idle::should_report(idle, false, window_input_ago)
+            && cx.active_window().map(|w| w.window_id()) == Some(self.window_id)
+        {
+            crate::screens::voice_settings::seasonal::on_active(
+                self.window_id,
+                running.call_sounds_on,
+                cx,
+            );
+        }
+    }
+
+    /// One presence poll with `idle` as the OS's answer (tests: the poll itself runs in shipping windows only).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn presence_tick(&mut self, idle: Option<std::time::Duration>, cx: &mut Context<Self>) {
+        self.report_presence(idle, cx);
+    }
+
+    /// The instance this window shows, while its client runs: the client, its "Call sounds" and whether it is in a
+    /// call.
+    fn running(&self, cx: &gpui::App) -> Option<Running> {
+        if let Some(client) = self
+            .instance
+            .and_then(|id| crate::windows::running_client(cx, id))
+        {
+            let call_sounds_on = crate::screens::notify::sounds(&client.prefs()).0;
+            let in_call =
+                client.state().borrow().voice.call.phase == dilla_client::calls::CallPhase::In;
+            return Some(Running {
+                client: Some(client),
+                call_sounds_on,
+                in_call,
+            });
+        }
+        #[cfg(feature = "test-hooks")]
+        if let Some(test) =
+            cx.try_global::<crate::screens::voice_settings::seasonal::TestInstance>()
+        {
+            return Some(Running {
+                client: None,
+                call_sounds_on: test.call_sounds_on,
+                in_call: test.in_call,
+            });
+        }
+        None
+    }
+
+    /// The person is here in this window: the seasonal toast, if one is due (S9). Only a window that shows a running
+    /// instance asks.
+    fn seasonal_check(&self, cx: &mut gpui::App) {
+        if let Some(running) = self.running(cx) {
+            crate::screens::voice_settings::seasonal::on_active(
+                self.window_id,
+                running.call_sounds_on,
+                cx,
+            );
         }
     }
 
