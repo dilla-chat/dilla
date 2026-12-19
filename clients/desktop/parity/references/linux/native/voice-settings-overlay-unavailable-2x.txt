@@ -1,55 +1,55 @@
-headphones.
--48 dB
-Ada
-AD
-@ada
-ESC
-You
 -100 dB
 -50
 0 dB
+Ada
+AD
 level —
 threshold -48 dB
-Search settings
+@ada
+ESC
+You
 Set sensitivity automatically
-ACCOUNT
 Dilla picks the threshold from your room noise. Turn off to drag	the line yourself.
-Profile
-Sign-in
+Search settings
+ACCOUNT
 Input mode
 Voice activity
 Push to talk
 How Dilla knows you are talking
-Devices & sync
-APP
+Profile
+Sign-in
 PROCESSING
-Notifications
+Devices & sync
 Noise suppression
-Voice & audio
+APP
 Automatic
 Lightweight
 Off
 Lower CPU, removes less
-Keyboard
+Notifications
 Echo cancellation
-Appearance
+Voice & audio
 Stops your speakers from feeding back into the mic
-PRIVACY & SAFETY
+Keyboard
 Automatic gain control
-Privacy
+Appearance
 Evens out loud and quiet speech
-Safety numbers
+PRIVACY & SAFETY
+Privacy
 SOUNDS
-SUPPORT
-About & updates
+Safety numbers
 Call sounds
 A sound when someone joins or leaves your call, or starts or stops	a share or camera
-Diagnostics
-Dilla 0.2.0-alpha.43
+SUPPORT
+About & updates
 Ring for calls
+Diagnostics
 Silent while your status is do not disturb
+Dilla 0.2.0-alpha.43
 Seasonal sounds
 Holiday versions of the call sounds on a few days a year. Turning	them off lasts one holiday.
+Seasonal effects
+Winter: 1 December – 6 January.
 OVERLAY
 Show who’s speaking over other apps
 Not available on this desktop: it doesn’t let apps draw over other	windows (GNOME doesn’t). KDE Plasma, Hyprland and Sway do.

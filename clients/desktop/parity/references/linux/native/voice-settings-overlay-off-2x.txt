@@ -1,54 +1,52 @@
--48 dB
+level —
+threshold -48 dB
 Ada
 AD
 @ada
--100 dB
--50
-0 dB
+Set sensitivity automatically
 ESC
 You
-level —
-threshold -48 dB
-Search settings
-Set sensitivity automatically
 Dilla picks the threshold from your room noise. Turn off to drag	the line yourself.
-ACCOUNT
-Profile
+Search settings
 Input mode
 Voice activity
 Push to talk
-Sign-in
+ACCOUNT
 How Dilla knows you are talking
-Devices & sync
+Profile
+Sign-in
 PROCESSING
-APP
-Notifications
+Devices & sync
 Noise suppression
 Automatic
 Lightweight
 Off
 Lower CPU, removes less
-Voice & audio
-Keyboard
+APP
+Notifications
 Echo cancellation
 Stops your speakers from feeding back into the mic
-Appearance
+Voice & audio
+Keyboard
 Automatic gain control
-PRIVACY & SAFETY
 Evens out loud and quiet speech
-Privacy
-Safety numbers
+Appearance
+PRIVACY & SAFETY
 SOUNDS
-SUPPORT
+Privacy
 Call sounds
-About & updates
+Safety numbers
 A sound when someone joins or leaves your call, or starts or stops	a share or camera
-Diagnostics
+SUPPORT
+About & updates
 Ring for calls
-Dilla 0.2.0-alpha.43
 Silent while your status is do not disturb
+Diagnostics
 Seasonal sounds
+Dilla 0.2.0-alpha.43
 Holiday versions of the call sounds on a few days a year. Turning	them off lasts one holiday.
+Seasonal effects
+Winter: 1 December – 6 January.
 OVERLAY
 Show who’s speaking over other apps
 Shows over games and other apps while you’re in a call and Dilla	isn’t in front. Anyone who sees your whole screen, in a stream or	a screen share, sees it too.
