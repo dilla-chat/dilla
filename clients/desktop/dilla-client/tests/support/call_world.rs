@@ -54,22 +54,21 @@ pub fn unhex16(s: &str) -> [u8; 16] {
     out
 }
 
-/// The build this test binary belongs to: `target/<profile>`.
-fn profile_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    exe.parent().unwrap().parent().unwrap().to_path_buf()
-}
-
-/// Builds `args` once per process (an example or a binary the test spawns), in this build's profile.
-fn cargo_build(once: &'static std::sync::Once, args: &[&str]) {
-    once.call_once(|| {
-        let mut build = dilla_testkit::nested_cargo::command();
-        build.arg("build").args(args);
+/// Builds `args` once per process (an example or a binary the test spawns), in this build's profile, and returns
+/// where cargo put the executable named `target_name` (asked of cargo, not guessed from this test's own path).
+fn cargo_build(
+    once: &'static std::sync::OnceLock<PathBuf>,
+    args: &[&str],
+    target_name: &str,
+) -> PathBuf {
+    once.get_or_init(|| {
+        let mut args = args.to_vec();
         if !cfg!(debug_assertions) {
-            build.arg("--release");
+            args.push("--release");
         }
-        assert!(build.status().unwrap().success(), "cargo build {args:?}");
-    });
+        dilla_testkit::nested_cargo::build_executable(args, target_name)
+    })
+    .clone()
 }
 
 // ---- the instance ----
@@ -599,9 +598,12 @@ pub struct Driver {
 
 impl Driver {
     pub fn start(host: &Host) -> Driver {
-        static BUILT: std::sync::Once = std::sync::Once::new();
-        cargo_build(&BUILT, &["-p", "dilla-testkit", "--bin", "dilla-testkit"]);
-        let bin = profile_dir().join("dilla-testkit");
+        static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        let bin = cargo_build(
+            &BUILT,
+            &["-p", "dilla-testkit", "--bin", "dilla-testkit"],
+            "dilla-testkit",
+        );
         let mut child = Command::new(bin)
             .args(["web-driver", "--ds", &host.public, "--seed"])
             .arg((std::process::id() & 0xff_ffff).to_string())
@@ -675,9 +677,13 @@ impl MediaPeer {
     /// Builds `call-peer` (once per process). A test calls it before its call starts: a cold build takes minutes on
     /// CI, and a member that is in the call's signalling all that while with no room presence is one the instance
     /// acts on, so the build must not fall between a join and its media.
-    pub fn build() {
-        static BUILT: std::sync::Once = std::sync::Once::new();
-        cargo_build(&BUILT, &["-p", "dilla-media", "--example", "call-peer"]);
+    pub fn build() -> PathBuf {
+        static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        cargo_build(
+            &BUILT,
+            &["-p", "dilla-media", "--example", "call-peer"],
+            "call-peer",
+        )
     }
 
     /// [`MediaPeer::start`] with more `call-peer` arguments (`--muted 1`).
@@ -695,8 +701,7 @@ impl MediaPeer {
     }
 
     fn spawn(url: &str, token: &str, args: &[&str]) -> MediaPeer {
-        Self::build();
-        let bin = profile_dir().join("examples/call-peer");
+        let bin = Self::build();
         let mut child = Command::new(bin)
             .args(["--url", url, "--token", token])
             .args(args)

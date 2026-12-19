@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{Host, hex, repo_root};
+use super::{Host, hex};
 use crate::Client;
 use crate::calls::MediaEpoch;
 use crate::features::bot::RunOutcome;
@@ -125,25 +125,18 @@ pub struct Edge {
     pub audible: bool,
 }
 
-/// The build this test binary belongs to: `target/<profile>`.
-fn profile_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    exe.parent().unwrap().parent().unwrap().to_path_buf()
-}
-
 /// dilla-media's `call-peer` example, built once per process in this build's profile.
 fn call_peer() -> PathBuf {
-    static BUILT: std::sync::Once = std::sync::Once::new();
-    BUILT.call_once(|| {
-        let mut build = dilla_testkit::nested_cargo::command();
-        build.args(["build", "-p", "dilla-media", "--example", "call-peer"]);
-        build.current_dir(repo_root());
-        if !cfg!(debug_assertions) {
-            build.arg("--release");
-        }
-        assert!(build.status().unwrap().success(), "cargo build call-peer");
-    });
-    profile_dir().join("examples/call-peer")
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let mut args = vec!["-p", "dilla-media", "--example", "call-peer"];
+            if !cfg!(debug_assertions) {
+                args.push("--release");
+            }
+            dilla_testkit::nested_cargo::build_executable(args, "call-peer")
+        })
+        .clone()
 }
 
 /// A `call-peer` process: its stdin, and its stdout's JSON events.
