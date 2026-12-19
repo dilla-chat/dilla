@@ -401,6 +401,10 @@ holidays. Never covers what you read."; `.offUntil` "off until {date}";
 6. Ledges: measure against the real components; use the table where they match and bring Jonas only the differences, in the plan.
 7. Title-bar button: yes, a "seasonal" button shown only while an effect is active, its icon matching the active theme (snowflake in winter, and so on); it toggles Seasonal effects like the Settings switch.
 8. Order: start the pure simulation and the layer now, in parallel with the settings redesign; wire the calendar, setting and toast once seasonal sounds land.
+9. Winter goes into the shared sounds calendar (Jonas chose this knowing the sounds' runs then stretch through winter too, so turning sounds off on 24 Dec lasts until 6 Jan); the sounds' date tests change to match.
+10. After "Turn off": "{holiday} sounds and effects are off until {date}." / "{holiday} effects are off until {date}." / winter "Snow is off until 7 Jan."
+11. Under reduced motion the shared toast names sounds only (no effects or winter toast).
+12. Build to the real interface: each part reports its real shape and size (message avatars 30 px, square voice panel top, the real radii); the spec's snow heights stay.
 
 ## Known limits
 
