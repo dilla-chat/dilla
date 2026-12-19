@@ -44,7 +44,7 @@ About & updates
 Diagnostics
 level —
 threshold -50 dB
-Dilla 0.2.0-alpha.43
+Dilla 0.2.0-alpha.44
 Set sensitivity automatically
 Saved
 Drag the white line on the meter to set the threshold.
