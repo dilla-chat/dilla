@@ -21,6 +21,17 @@ use dilla_desktop::screens::members::may_moderate;
 use dilla_parity::Driver;
 use dilla_parity::screen::assert_screen;
 
+/// What the window drew under `id`: a debug selector, or an automation probe (the redesigned Roles page names its rows
+/// and options with probes).
+fn seen(
+    w: gpui::WindowId,
+    vcx: &mut gpui::VisualTestContext,
+    id: &'static str,
+) -> Option<gpui::Bounds<gpui::Pixels>> {
+    vcx.debug_bounds(id)
+        .or_else(|| dilla_desktop::automation::probed(w, id))
+}
+
 fn fixture_path(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../parity/fixtures")
@@ -705,6 +716,9 @@ fn the_roles_section_saves_through_the_window_and_makes_one_role_per_click(
     for _ in 0..5 {
         pump(vcx);
     }
+    // The redesigned page is long (display, then four permission groups) and scrolls: a tall window draws all of it
+    // inside the window, so a click reaches the Kick and Manage channels switches.
+    vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(3000.0)));
     app.update_in(vcx, |a, window, cx| {
         a.open_route(
             &Route::ServerSettings {
@@ -728,23 +742,27 @@ fn the_roles_section_saves_through_the_window_and_makes_one_role_per_click(
                 std::time::Instant::now() < deadline,
                 "{what} (status {:?}, kick {:?}/{:?})",
                 vcx.update(|_, cx| status(w, cx)),
-                vcx.debug_bounds("perm-kick"),
-                vcx.debug_bounds("perm-kick-on")
+                seen(w, vcx, "perm-kick"),
+                seen(w, vcx, "perm-kick-on")
             );
         }
     };
     let click = |vcx: &mut gpui::VisualTestContext, selector: &'static str| {
-        let at = vcx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is drawn"));
-        vcx.simulate_click(at.center(), gpui::Modifiers::none());
+        let at = seen(w, vcx, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
+        // A settings row's switch sits at its right end (12px padding, then the 36px track): click it, not the label.
+        let target = if selector.starts_with("perm-") || selector.starts_with("role-opt-") {
+            gpui::point(at.right() - gpui::px(30.0), at.center().y)
+        } else {
+            at.center()
+        };
+        vcx.simulate_click(target, gpui::Modifiers::none());
     };
     until(vcx, "the roles section with New role", &|vcx| {
-        vcx.debug_bounds("role-new").is_some()
+        seen(w, vcx, "role-new").is_some()
     });
 
     // I-E1: two clicks in a row (the second before the first answered: no task runs between them) make one role.
-    let at = vcx.debug_bounds("role-new").unwrap().center();
+    let at = seen(w, vcx, "role-new").unwrap().center();
     vcx.update(|window, cx| {
         for _ in 0..2 {
             let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
@@ -771,9 +789,14 @@ fn the_roles_section_saves_through_the_window_and_makes_one_role_per_click(
     });
     let name = t("serverSettings.roles.newName");
     let created = tf("roles.editor.created", &[("name", name)]);
+    // The redesigned page draws the permission groups as accordions, Moderation (Kick) closed: open them all.
     until(vcx, "the role is created and opened", &|vcx| {
         vcx.update(|_, cx| status(w, cx)) == Some((created.clone(), false))
-            && vcx.debug_bounds("perm-kick").is_some()
+            && seen(w, vcx, "roles-expand-all").is_some()
+    });
+    click(vcx, "roles-expand-all");
+    until(vcx, "the permission groups are open", &|vcx| {
+        seen(w, vcx, "perm-kick").is_some()
     });
     std::thread::sleep(Duration::from_secs(1));
     let made = rt.block_on(async {
@@ -795,10 +818,19 @@ fn the_roles_section_saves_through_the_window_and_makes_one_role_per_click(
 
     // I-E2: Kick (she holds it) switches on and saves through the section's queue.
     click(vcx, "perm-kick");
-    let saved = tf("roles.editor.saved", &[("name", name)]);
-    until(vcx, "Kick on and the saved line", &|vcx| {
-        vcx.debug_bounds("perm-kick-on").is_some()
-            && vcx.update(|_, cx| status(w, cx)) == Some((saved.clone(), false))
+    // The redesigned page says a saved permission on its own row ("Saved" in the row's status slot), not in the
+    // section's line.
+    use dilla_client::features::roles::perm::PermKey;
+    use dilla_desktop::screens::members::roles::row_key;
+    use dilla_desktop_ui::components::settings::row::RowStatus;
+    let row_status = |vcx: &mut gpui::VisualTestContext, key: PermKey| {
+        vcx.update(|_, cx| {
+            dilla_desktop::screens::settings_status::status(w, row_key(&new_id, key), cx)
+        })
+    };
+    until(vcx, "Kick on and its row saved", &|vcx| {
+        seen(w, vcx, "perm-kick-on").is_some()
+            && matches!(row_status(vcx, PermKey::Kick), RowStatus::Saved { .. })
     });
     rt.block_on(async {
         for _ in 0..40 {
@@ -816,14 +848,17 @@ fn the_roles_section_saves_through_the_window_and_makes_one_role_per_click(
         panic!("the owner sees the new role given kick");
     });
 
-    // A bit she lacks stays locked: the click sends nothing and the line still says saved.
+    // A bit she lacks stays locked: the click sends nothing and its row stays idle.
     click(vcx, "perm-manageChannels");
     for _ in 0..10 {
         pump(vcx);
     }
-    assert!(vcx.debug_bounds("perm-manageChannels").is_some());
-    assert!(vcx.debug_bounds("perm-manageChannels-on").is_none());
-    assert_eq!(vcx.update(|_, cx| status(w, cx)), Some((saved, false)));
+    assert!(seen(w, vcx, "perm-manageChannels").is_some());
+    assert!(seen(w, vcx, "perm-manageChannels-on").is_none());
+    assert!(matches!(
+        row_status(vcx, PermKey::ManageChannels),
+        RowStatus::Idle
+    ));
     rt.block_on(async {
         owner.roles().load_access(c).await.unwrap();
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -989,24 +1024,27 @@ fn a_role_shown_separately_gets_its_own_member_list_section(cx: &mut gpui::TestA
         }
     };
     let click = |vcx: &mut gpui::VisualTestContext, selector: &'static str| {
-        let at = vcx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is drawn"));
-        vcx.simulate_click(at.center(), gpui::Modifiers::none());
+        let at = seen(w, vcx, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
+        // A settings row's switch sits at its right end (12px padding, then the 36px track): click it, not the label.
+        let target = if selector.starts_with("perm-") || selector.starts_with("role-opt-") {
+            gpui::point(at.right() - gpui::px(30.0), at.center().y)
+        } else {
+            at.center()
+        };
+        vcx.simulate_click(target, gpui::Modifiers::none());
     };
     until(vcx, "the roles section", &|vcx| {
-        vcx.debug_bounds("role-new").is_some()
+        seen(w, vcx, "role-new").is_some()
     });
     // Open vip (the editor opens the top role, mods, first).
     vcx.update(|_, cx| dilla_desktop::screens::members::roles::select_role(w, vip, cx));
     until(vcx, "both boxes, enabled and unchecked", &|vcx| {
-        vcx.debug_bounds("role-opt-hoist").is_some()
-            && vcx.debug_bounds("role-opt-mentionable").is_some()
+        seen(w, vcx, "role-opt-hoist").is_some() && seen(w, vcx, "role-opt-mentionable").is_some()
     });
 
     click(vcx, "role-opt-hoist");
     until(vcx, "the box checked", &|vcx| {
-        vcx.debug_bounds("role-opt-hoist-on").is_some()
+        seen(w, vcx, "role-opt-hoist-on").is_some()
     });
     let mut shown = Vec::new();
     for _ in 0..80 {
@@ -1026,7 +1064,7 @@ fn a_role_shown_separately_gets_its_own_member_list_section(cx: &mut gpui::TestA
     let mut gone = false;
     for _ in 0..80 {
         pump(vcx);
-        if headings(&client).is_empty() && vcx.debug_bounds("role-opt-hoist").is_some() {
+        if headings(&client).is_empty() && seen(w, vcx, "role-opt-hoist").is_some() {
             gone = true;
             break;
         }

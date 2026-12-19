@@ -1287,19 +1287,39 @@ pub fn section(
                     if let Some(hint) = hint {
                         row = row.hint(hint);
                     }
-                    display = display.child(
-                        row.child(
-                            Toggle::new(
-                                SharedString::from(format!("role-opt-{key}-switch")),
-                                label,
-                                on,
-                            )
-                            .disabled(!o.editable)
-                            .on_change(move |next, _w, cx| {
-                                set_option(w, community, &option_view, id, key, next, cx);
-                            }),
-                        ),
+                    let row = row.child(
+                        Toggle::new(
+                            SharedString::from(format!("role-opt-{key}-switch")),
+                            label,
+                            on,
+                        )
+                        .disabled(!o.editable)
+                        .on_change(move |next, _w, cx| {
+                            set_option(w, community, &option_view, id, key, next, cx);
+                        }),
                     );
+                    #[cfg(feature = "automation")]
+                    let row = {
+                        // The automation build names each option row, with `-on` while on and `-locked` while read-only
+                        // (as the permission rows below it).
+                        let name = format!("role-opt-{key}");
+                        let mut wrap = div()
+                            .relative()
+                            .child(row)
+                            .child(crate::automation::bounds_probe(super::probe_id(&name)));
+                        if on {
+                            wrap = wrap.child(crate::automation::bounds_probe(super::probe_id(
+                                &format!("{name}-on"),
+                            )));
+                        }
+                        if !o.editable {
+                            wrap = wrap.child(crate::automation::bounds_probe(super::probe_id(
+                                &format!("{name}-locked"),
+                            )));
+                        }
+                        wrap
+                    };
+                    display = display.child(row);
                 }
             }
         }
