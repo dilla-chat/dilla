@@ -207,6 +207,7 @@ pub fn on_active(window: WindowId, call_sounds_on: bool, cx: &mut App) {
 /// The toast's Turn off: each half that was on goes off (sounds first, then effects), then one toast says until when,
 /// or which half could not be changed and where to try again. A half that worked stays off when the other fails.
 fn turn_off_from_toast(window: WindowId, a: &Announcement, parts: Parts, cx: &mut App) {
+    let parts = announce::effective(a, parts);
     let sounds = parts.sounds.then(|| turn_off(cx));
     let effects = parts.effects.then(|| effects::prefs::turn_off(cx));
     if matches!(sounds, Some(Err(_))) {

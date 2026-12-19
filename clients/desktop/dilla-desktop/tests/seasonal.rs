@@ -1185,3 +1185,56 @@ fn reduce_motion_names_sounds_only(cx: &mut TestAppContext) {
     assert_eq!(toast(vcx).as_deref(), Some(CHRISTMAS));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Fix round 1: with the effects switch off (and Reduce motion off), Christmas names sounds only, and a pure winter day
+/// shows no winter toast and records nothing.
+#[gpui::test]
+fn effects_off_names_sounds_only_and_hides_the_winter_toast(
+    cx: &mut TestAppContext,
+    cx_b: &mut TestAppContext,
+) {
+    let dir = root("effects-switch-off-christmas");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    vcx.update(|_, cx| effects_prefs::turn_off(cx))
+        .expect("effects off");
+    with_effects(vcx);
+    activate(vcx);
+    assert_eq!(toast(vcx).as_deref(), Some(CHRISTMAS));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = root("effects-switch-off-winter");
+    let (_view, vcx) = app(cx_b, &dir, Some(date(2027, 12, 14)), true, false);
+    vcx.update(|_, cx| effects_prefs::turn_off(cx))
+        .expect("effects off");
+    with_effects(vcx);
+    activate(vcx);
+    assert_eq!(shown(vcx), 0);
+    assert!(session_announced(vcx).is_empty());
+    assert!(file_announced(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Both writes refused: one error toast, the sounds one (the sounds half is reported first), and no success text.
+#[gpui::test]
+fn turn_off_both_with_both_writes_refused(cx: &mut TestAppContext) {
+    let dir = root("off-both-refused");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    with_effects(vcx);
+    activate(vcx);
+    vcx.update(|_, cx| {
+        cx.set_global(RefuseWrites(true));
+        cx.set_global(effects_prefs::RefuseWrites(true));
+    });
+    let before = shown(vcx);
+    click_node(vcx, "Button", "Turn off");
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("Seasonal sounds could not be turned off. Try again in Voice & audio.")
+    );
+    let w = wid(vcx);
+    assert_eq!(vcx.update(|_, cx| kind_in(w, cx)), Some(ToastKind::Error));
+    assert_eq!(shown(vcx), before + 1, "one toast, no success text after");
+    assert_eq!(vcx.update(|_, cx| off_through(cx)), None);
+    assert_eq!(effects_off_through(vcx), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}

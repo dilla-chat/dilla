@@ -41,10 +41,20 @@ pub struct Parts {
     pub effects: bool,
 }
 
+/// `parts` as the theme can have them: a theme without a sound set (winter) never has the sounds half, whatever was
+/// asked. Every reader of `Parts` (the toast's text, Turn off's writes) goes through this.
+pub fn effective(a: &Announcement, parts: Parts) -> Parts {
+    Parts {
+        sounds: parts.sounds && a.theme.has_sounds(),
+        effects: parts.effects,
+    }
+}
+
 /// The toast's string key, or `None` when nothing is on (nothing shows and nothing is recorded). Winter has no sound
 /// set: its toast is the effects half alone, whatever `parts.sounds` says. Otherwise the key names what is on: sounds
 /// and effects, sounds, or effects, each "today" for a single-day window and "until" for a longer one.
 pub fn notice_key(a: &Announcement, parts: Parts) -> Option<&'static str> {
+    let parts = effective(a, parts);
     if a.theme == Theme::Winter {
         return parts.effects.then_some("seasonal.toast.winter");
     }
@@ -62,6 +72,7 @@ pub fn notice_key(a: &Announcement, parts: Parts) -> Option<&'static str> {
 
 /// The string key of the toast that says what Turn off switched off, or `None` when nothing was on.
 pub fn turned_off_key(a: &Announcement, parts: Parts) -> Option<&'static str> {
+    let parts = effective(a, parts);
     if a.theme == Theme::Winter {
         return parts.effects.then_some("seasonal.toast.winterTurnedOff");
     }
@@ -283,6 +294,20 @@ mod tests {
         assert_eq!(notice_key(&winter, EFFECTS), Some("seasonal.toast.winter"));
         assert_eq!(notice_key(&winter, SOUNDS), None);
         assert_eq!(notice_key(&winter, NEITHER), None);
+    }
+
+    /// A theme without a sound set never has the sounds half, so the toast never names sounds and Turn off never
+    /// writes the sounds switch for it.
+    #[test]
+    fn a_theme_without_sounds_never_has_the_sounds_half() {
+        let winter = due(date(2027, 12, 2), &[]).expect("winter is due");
+        assert!(!winter.theme.has_sounds());
+        assert_eq!(effective(&winter, BOTH), EFFECTS);
+        assert_eq!(effective(&winter, SOUNDS), NEITHER);
+        assert_eq!(notice_key(&winter, SOUNDS), None);
+        assert_eq!(turned_off_key(&winter, SOUNDS), None);
+        let christmas = due(date(2027, 12, 24), &[]).expect("Christmas is due");
+        assert_eq!(effective(&christmas, BOTH), BOTH);
     }
 
     #[test]

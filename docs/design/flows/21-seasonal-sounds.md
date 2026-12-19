@@ -16,11 +16,11 @@ the prefix `seasonal.`, and `strings.flow21.test.ts` holds this list to that fil
 - **The toast.** The first time the person is at Dilla during a holiday (the window is active and they are here), a
   silent toast says so, "Christmas sounds are on until 26 Dec." or "April Fools’ sounds are on today.", with
   **Turn off**. It shows once per holiday, on one device; a holiday missed while away is not toasted later. It never
-  shows while "Call sounds" is off or the switch is already off.
+  shows once the switch is already off. "Call sounds" off gates the sounds half only.
   The toast is shared with seasonal effects and names what is on: "Christmas sounds and effects are on until 26 Dec.",
   "Christmas effects are on until 26 Dec." (effects only: "Call sounds" off), or, for winter, which has no sounds,
-  "It snows in Dilla until 6 January.". Turn off switches off each half that was on, and says so: "Christmas sounds and
-  effects are off until 7 Jan." or "Snow is off until 7 Jan.". Under Reduce motion the effects half is left out, and
+  "It snows in Dilla until 6 January." Turn off switches off each half that was on, and says so: "Christmas sounds and
+  effects are off until 7 Jan." or "Snow is off until 7 Jan." Under Reduce motion the effects half is left out, and
   the winter toast waits until Reduce motion is off.
 - **Dates** are the local date, and every window is inclusive. `{date}` is the day and short month, "26 Dec". The
   toast's "on until" is the window's last day; "off until" and "On again from" are the first day back.
