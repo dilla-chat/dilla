@@ -727,6 +727,11 @@ fn the_titlebar_is_a_drag_area_but_its_controls_are_not(cx: &mut TestAppContext)
     if !cfg!(target_os = "macos") {
         spans.extend([buttons(0.0), buttons(1.0), buttons(2.0)]);
     }
+    // The menu button at the bar's left end, where it is drawn (off macOS, and off KDE while the global menu has the
+    // window's menu).
+    if let Some(menu) = dilla_desktop::automation::probed(window, "window-menu") {
+        spans.push((f32::from(menu.left()), f32::from(menu.right())));
+    }
     let sweep = |vcx: &mut VisualTestContext, when: &str, reused: bool| {
         let mut x = 1.0;
         while x < width {

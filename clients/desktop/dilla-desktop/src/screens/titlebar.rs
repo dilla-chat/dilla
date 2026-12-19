@@ -270,7 +270,7 @@ fn menu_button(open: bool, host: gpui::SharedString) -> impl IntoElement {
                 .h(Pixels::from(1.5 * scale))
                 .bg(color::FG_2)
         }));
-    interactive(div().id("window-menu"))
+    let button = interactive(div().id("window-menu"))
         .a11y(Role::Button, MENU)
         .aria_expanded(open)
         .node_props(|n| n.set_has_popup(gpui::accesskit::HasPopup::Menu))
@@ -292,7 +292,11 @@ fn menu_button(open: bool, host: gpui::SharedString) -> impl IntoElement {
                 .tooltip_show_delay(SHOW_DELAY)
         })
         .on_click(|_: &ClickEvent, window, cx| press_window_menu(window, cx))
-        .child(glyph)
+        .child(glyph);
+    #[cfg(feature = "automation")]
+    let button = button.child(crate::automation::bounds_probe("window-menu"));
+    #[allow(clippy::let_and_return)] // a probe is added above in automation builds
+    button
 }
 
 /// The window buttons' names (packages/web DesktopTitlebar.tsx holds them as literals; `strings.rs` has no key).
