@@ -50,8 +50,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.151"
 # The OS data folders (native/packaging.rs: the data root, Roaming unpackaged and Local's package folder packaged), as
-# dilla-client's instances.rs finds them. Already in the lock.
-dirs = "6"
+# dilla-client's instances.rs finds them, with the same dirs.
+dirs = "7"
 # The updater (release plan Task 14b, src/updater/): the feed's Ed25519 signature, the assets' SHA-512 and the version
 # order. All already in the lock (dilla-core's ed25519-dalek 3.0 and its sha2 0.11).
 ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
