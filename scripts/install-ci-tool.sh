@@ -6,11 +6,11 @@ set -euo pipefail
 tool=${1:?usage: install-ci-tool.sh TOOL [--archive FILE]}
 case "$tool" in
   wasm-pack)
-    version=0.15.0
-    archive_name=wasm-pack-v0.15.0-x86_64-unknown-linux-musl.tar.gz
-    url=https://github.com/wasm-bindgen/wasm-pack/releases/download/v0.15.0/$archive_name
-    sha256=c09f971ecaed9a2efc80fdcea7a00ef6b53c7fadc8c57d1f61b53a6aa66b668a
-    prefix=wasm-pack-v0.15.0-x86_64-unknown-linux-musl
+    version=0.15.2
+    archive_name=wasm-pack-v0.15.2-x86_64-unknown-linux-musl.tar.gz
+    url=https://github.com/wasm-bindgen/wasm-pack/releases/download/v0.15.2/$archive_name
+    sha256=2de6f571dc0dcaa5e141930310b2ac63be16d93712f74897c110399a16203adf
+    prefix=wasm-pack-v0.15.2-x86_64-unknown-linux-musl
     binaries=(wasm-pack)
     ;;
   wasm-bindgen)
@@ -22,27 +22,27 @@ case "$tool" in
     binaries=(wasm-bindgen wasm-bindgen-test-runner wasm2es6js)
     ;;
   binaryen)
-    version=133
-    archive_name=binaryen-version_133-x86_64-linux.tar.gz
-    url=https://github.com/WebAssembly/binaryen/releases/download/version_133/$archive_name
-    sha256=2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
-    prefix=binaryen-version_133
+    version=134.a
+    archive_name=binaryen-version_134.a-x86_64-linux.tar.gz
+    url=https://github.com/WebAssembly/binaryen/releases/download/version_134.a/$archive_name
+    sha256=1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd
+    prefix=binaryen-version_134.a
     binaries=(bin/wasm-opt)
     ;;
   cargo-deny)
-    version=0.20.2
-    archive_name=cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
-    url=https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/$archive_name
-    sha256=9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
-    prefix=cargo-deny-0.20.2-x86_64-unknown-linux-musl
+    version=0.22.3
+    archive_name=cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
+    url=https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/$archive_name
+    sha256=f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+    prefix=cargo-deny-0.22.3-x86_64-unknown-linux-musl
     binaries=(cargo-deny)
     ;;
   golangci-lint)
-    version=2.14.0
-    archive_name=golangci-lint-2.14.0-linux-amd64.tar.gz
-    url=https://github.com/golangci/golangci-lint/releases/download/v2.14.0/$archive_name
-    sha256=ab90aeb7b066f92a33415b638a50fe5344bbb75a0d32ad30cc248d88f81032ab
-    prefix=golangci-lint-2.14.0-linux-amd64
+    version=2.16.0
+    archive_name=golangci-lint-2.16.0-linux-amd64.tar.gz
+    url=https://github.com/golangci/golangci-lint/releases/download/v2.16.0/$archive_name
+    sha256=9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758
+    prefix=golangci-lint-2.16.0-linux-amd64
     binaries=(golangci-lint)
     ;;
   sqlc)
@@ -73,10 +73,10 @@ case "$tool" in
     single=appimage-runtime-x86_64
     ;;
   nfpm)
-    version=2.48.0
-    archive_name=nfpm_2.48.0_Linux_x86_64.tar.gz
-    url=https://github.com/goreleaser/nfpm/releases/download/v2.48.0/$archive_name
-    sha256=6d7f9a28b2f397934403950fcbba83f598b08d02edbe79a0815b3b4897341750
+    version=2.49.2
+    archive_name=nfpm_2.49.2_Linux_x86_64.tar.gz
+    url=https://github.com/goreleaser/nfpm/releases/download/v2.49.2/$archive_name
+    sha256=494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
     prefix=
     binaries=(nfpm)
     ;;
@@ -119,7 +119,7 @@ fi
 case "$tool" in
   wasm-pack) "$bin_dir/wasm-pack" --version | grep -Fx "wasm-pack $version" ;;
   wasm-bindgen) "$bin_dir/wasm-bindgen" --version | grep -Fx "wasm-bindgen $version" ;;
-  binaryen) "$bin_dir/wasm-opt" --version | grep -Fx "wasm-opt version $version (version_$version)" ;;
+  binaryen) "$bin_dir/wasm-opt" --version | grep -Fx "wasm-opt version ${version%.a}" ;;  # 134.a reports plain "134"
   cargo-deny) "$bin_dir/cargo-deny" --version | grep -Fx "cargo-deny $version" ;;
   golangci-lint) "$bin_dir/golangci-lint" version | grep -F "version $version" ;;
   sqlc) "$bin_dir/sqlc" version | grep -Fx "v$version" ;;
