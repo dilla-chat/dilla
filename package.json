@@ -48,7 +48,7 @@
     "typescript": "5.9.3"
   },
   "overrides": {
-    "@vitest/mocker": "4.1.12",
+    "@vitest/mocker": "5.1.2",
     "typescript": "5.9.3"
   }
 }

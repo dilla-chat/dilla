@@ -31,10 +31,11 @@ export default defineConfig({
   optimizeDeps: {
     entries: ['index.html', '../src/audio/rnnoise-worklet.ts', '../src/worker/*.ts'],
     include: ['livekit-client', 'events', '@jitsi/rnnoise-wasm/dist/rnnoise-sync.js'],
-    esbuildOptions: { plugins: [{
+    rolldownOptions: { plugins: [{
       name: 'strip-rnnoise-inline-wasm',
-      setup(build) {
-        build.onLoad({ filter: rnnoiseSource }, (args) => ({ contents: stripUnusedInlineWasm(readFileSync(args.path, 'utf8')), loader: 'js' }));
+      load(id) {
+        if (rnnoiseSource.test(id)) return stripUnusedInlineWasm(readFileSync(id, 'utf8'));
+        return undefined;
       },
     }] },
   },
