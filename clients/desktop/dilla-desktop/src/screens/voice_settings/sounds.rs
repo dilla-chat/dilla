@@ -434,8 +434,9 @@ impl Mixer {
         if let Some(run) = self
             .looping
             .as_mut()
-            .filter(|r| r.id == id && r.fade.is_none())
+            .filter(|r| r.id == id && r.fade.is_none() && r.target != gain)
         {
+            // A request for the gain it already moves to leaves the ramp as it is.
             let samples = (ms * RATE / 1000).max(1) as f32;
             run.target = gain;
             run.step = (gain - run.gain) / samples;
@@ -1247,6 +1248,24 @@ mod tests {
         assert_eq!(*up.last().expect("frames"), 10_000, "back up");
         m.set_loop_gain(id + 99, 0.0, 1);
         assert_eq!(drain(&mut m, 1)[0], 10_000, "another id changes nothing");
+    }
+
+    /// A request for the gain the loop is already moving to changes nothing: a call's state updates all the time, and
+    /// each would otherwise restart the ramp so it never ended.
+    #[test]
+    fn the_same_target_does_not_restart_the_ramp() {
+        let mut m = Mixer::new();
+        let id = m.start_loop(Arc::from(vec![10_000i16; 100_000]), 1.0);
+        m.set_loop_gain(id, 0.4, LOOP_RAMP_MS);
+        let n = (LOOP_RAMP_MS * RATE / 1000) as usize;
+        let frames = n.div_ceil(FRAME_SAMPLES);
+        let mut out = Vec::new();
+        for _ in 0..frames {
+            out.extend(drain(&mut m, 1));
+            m.set_loop_gain(id, 0.4, LOOP_RAMP_MS);
+        }
+        out.extend(drain(&mut m, 1));
+        assert_eq!(*out.last().expect("frames"), 4_000, "settled on time");
     }
 
     /// A2: a new start replaces the loop at once, from sample 0: one copy, its fading tail cut.
