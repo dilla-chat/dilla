@@ -1,0 +1,101 @@
+# Daily dependency updates (CONTRIBUTING.md, "Dependency updates"). One grouped pull request per ecosystem per day:
+# a group for minor and patch updates and a separate one for majors, so a breaking major never holds back the rest.
+# Actions stay pinned as `uses: owner/repo@<sha> # vX`; Dependabot rewrites both the sha and the comment.
+# The Rust toolchain is not Dependabot's: .github/workflows/rust-toolchain-bump.yml.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+    commit-message:
+      prefix: deps
+    groups:
+      cargo-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+      cargo-major:
+        patterns: ["*"]
+        update-types: ["major"]
+    ignore:
+      # Replaced through [patch.crates-io] in Cargo.toml by a vendored fork (core/vendor, see core/vendor/README.md) or an
+      # upstream git revision. A bump would no longer match the patch (or silently drop it), so these move by hand, in
+      # the monthly check of the forks against upstream. core/vendor is excluded from the workspace and holds path
+      # crates, which Dependabot does not update.
+      - dependency-name: "libsqlite3-sys"
+      - dependency-name: "webrtc-sys"
+      - dependency-name: "libwebrtc"
+      - dependency-name: "livekit"
+      - dependency-name: "livekit-net"
+      - dependency-name: "gpui-pre*"
+      - dependency-name: "gpui-component"
+      - dependency-name: "openmls*"
+  - package-ecosystem: gomod
+    directory: "/"
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+    commit-message:
+      prefix: deps
+    groups:
+      gomod-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+      gomod-major:
+        patterns: ["*"]
+        update-types: ["major"]
+  # The root package.json and its workspaces (packages/media, packages/protocol-vectors, e2e) share one lockfile.
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+    commit-message:
+      prefix: deps
+    groups:
+      npm-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+      npm-major:
+        patterns: ["*"]
+        update-types: ["major"]
+  # The GPUI pixel proof, which gpui-proofs.yml installs on its own.
+  - package-ecosystem: npm
+    directory: "/experiments/gpui-pixel-proof"
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+    commit-message:
+      prefix: deps
+    groups:
+      npm-pixel-proof-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+      npm-pixel-proof-major:
+        patterns: ["*"]
+        update-types: ["major"]
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+    commit-message:
+      prefix: deps
+    groups:
+      actions-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+      actions-major:
+        patterns: ["*"]
+        update-types: ["major"]
