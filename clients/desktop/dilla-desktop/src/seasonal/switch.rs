@@ -47,17 +47,17 @@ mod tests {
 
     #[test]
     fn switching_off_lasts_one_run() {
+        // §13.9: winter counts as a holiday, so off in December lasts until 6 January.
         let off = off_through_for(date(2027, 12, 24), has_theme);
-        assert_eq!(off, date(2027, 12, 26));
-        assert!(!is_on(date(2027, 12, 26), Some(off)));
-        assert!(is_on(date(2027, 12, 27), Some(off)));
-        assert_eq!(set_for(date(2027, 12, 31), Some(off)), Some(Theme::NewYear));
+        assert_eq!(off, date(2028, 1, 6));
+        assert!(!is_on(date(2028, 1, 6), Some(off)));
+        assert!(is_on(date(2028, 1, 7), Some(off)));
+        assert_eq!(set_for(date(2027, 12, 31), Some(off)), None);
         assert_eq!(set_for(date(2027, 12, 25), Some(off)), None);
 
         let off = off_through_for(date(2027, 11, 10), has_theme);
-        assert_eq!(off, date(2027, 12, 13));
+        assert_eq!(off, date(2028, 1, 6));
         assert!(!is_on(date(2027, 12, 13), Some(off)));
-        assert!(is_on(date(2027, 12, 14), Some(off)));
         assert_eq!(set_for(date(2027, 12, 13), Some(off)), None);
 
         assert_eq!(
@@ -70,11 +70,11 @@ mod tests {
     fn new_year_is_one_run_across_the_year() {
         assert_eq!(
             off_through_for(date(2027, 12, 31), has_theme),
-            date(2028, 1, 1)
+            date(2028, 1, 6)
         );
         assert_eq!(
             off_through_for(date(2027, 12, 28), has_theme),
-            date(2028, 1, 1)
+            date(2028, 1, 6)
         );
         assert!(!is_on(date(2028, 1, 1), Some(date(2028, 1, 1))));
         assert!(is_on(date(2028, 1, 2), Some(date(2028, 1, 1))));
@@ -82,6 +82,7 @@ mod tests {
 
     #[test]
     fn default_vectors_with_no_switch() {
+        // Winter days (no sound set) and plain days play the default.
         for day in [date(2027, 12, 23), date(2028, 1, 2), date(2027, 6, 24)] {
             assert_eq!(set_for(day, None), None, "{day}");
         }
@@ -101,7 +102,7 @@ mod tests {
             assert_eq!(set_for(day, None), Some(theme), "{day}");
         }
         // Every theme's own window in 2027 plays it on a day it wins.
-        for entry in CALENDAR {
+        for entry in CALENDAR.iter().filter(|entry| entry.theme.has_sounds()) {
             let start = (1..=365)
                 .filter_map(|n| date(2027, 1, 1).checked_add(jiff::Span::new().days(n)).ok())
                 .find(|d| theme_for(*d) == Some(entry.theme));

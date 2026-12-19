@@ -11,10 +11,10 @@ use dilla_client::state::{
     AppState, Channel, ChannelGroupState, ChannelId, CommunityId, DeviceId, Member, UserId,
 };
 use dilla_desktop::app::{AppView, Launch};
-use dilla_desktop::screens::effects::gate::EffectsGate;
 use dilla_desktop::screens::effects::sim::rules::PauseReason;
 use dilla_desktop::screens::effects::{self, layer};
 use dilla_desktop::screens::voice;
+use dilla_desktop::seasonal::DateOverride;
 use dilla_desktop_ui::components::action_menu::{ActionMenu, MenuItem};
 use dilla_desktop_ui::components::dialog::Dialog;
 use dilla_desktop_ui::ledge::{self, LedgeKind, LedgeRect, LedgeShape};
@@ -23,6 +23,7 @@ use gpui::{
     Bounds, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled, TestAppContext,
     VisualTestContext, Window, WindowId, div, px,
 };
+use jiff::civil::{Date, date};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -372,31 +373,31 @@ fn ledges_sit_on_the_components_top_edge(cx: &mut TestAppContext) {
 
 // ---- Task A4: the layer ----
 
-fn dec(day: i8) -> EffectsGate {
-    EffectsGate::On(jiff::civil::date(2026, 12, day))
+fn dec(day: i8) -> Option<Date> {
+    Some(date(2026, 12, day))
 }
 
-/// A main window drawing `name`'s fixture, with `gate` set before it opens, the window active and the layer's flakes
+/// A main window drawing `name`'s fixture, with the seasonal `date` set before it opens, the window active and the layer's flakes
 /// seeded. The ledge store is the layer's own.
 fn snow<'a>(
     cx: &'a mut TestAppContext,
     name: &str,
-    gate: EffectsGate,
+    date: Option<Date>,
     active: bool,
 ) -> (Entity<AppView>, &'a mut VisualTestContext, WindowId) {
-    snow_with(cx, name, gate, active, false)
+    snow_with(cx, name, date, active, false)
 }
 
 /// [`snow`] with the reduced-motion setting `reduce` (a fixture window turns it on, so it is set after the window opens).
 fn snow_with<'a>(
     cx: &'a mut TestAppContext,
     name: &str,
-    gate: EffectsGate,
+    date: Option<Date>,
     active: bool,
     reduce: bool,
 ) -> (Entity<AppView>, &'a mut VisualTestContext, WindowId) {
     cx.update(dilla_desktop::install);
-    cx.update(|cx| effects::set_gate(gate, cx));
+    cx.update(|cx| effects::set_date(date, cx));
     let loaded = dilla_desktop::fixture::Fixture::load(&fixture(name), None)
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     let size = gpui::size(px(loaded.window.0), px(loaded.window.1));
@@ -445,7 +446,7 @@ fn paused(vcx: &mut VisualTestContext, id: WindowId) -> Option<PauseReason> {
 
 #[gpui::test]
 fn tests_never_snow_by_the_real_clock(cx: &mut TestAppContext) {
-    let (_, vcx, id) = snow(cx, "messages/link-preview", EffectsGate::Auto, true);
+    let (_, vcx, id) = snow(cx, "messages/link-preview", None, true);
     frames(vcx, 16, 5);
     assert_eq!(
         count(vcx, id),
@@ -456,15 +457,14 @@ fn tests_never_snow_by_the_real_clock(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn outside_winter_nothing_exists(cx: &mut TestAppContext) {
-    let gate = EffectsGate::On(jiff::civil::date(2026, 11, 30));
-    let (_, vcx, id) = snow(cx, "messages/link-preview", gate, true);
+    let (_, vcx, id) = snow(cx, "messages/link-preview", Some(date(2026, 11, 30)), true);
     frames(vcx, 16, 5);
     assert_eq!(count(vcx, id), None);
 }
 
 #[gpui::test]
-fn gate_off_creates_no_layer_and_no_frames(cx: &mut TestAppContext) {
-    let (_, vcx, id) = snow(cx, "messages/link-preview", EffectsGate::Off, true);
+fn no_date_creates_no_layer_and_no_frames(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", None, true);
     vcx.executor().advance_clock(Duration::from_secs(1));
     vcx.run_until_parked();
     assert_eq!(count(vcx, id), None);
@@ -482,6 +482,36 @@ fn gate_off_creates_no_layer_and_no_frames(cx: &mut TestAppContext) {
         !vcx.update(|_, cx| ledge::opened(id, cx)),
         "no store is open"
     );
+}
+
+/// Winter ends after 6 January: the layer and its frames go at the turn of the day, with no timer.
+#[gpui::test]
+fn winter_ends_after_6_january(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", Some(date(2027, 1, 6)), true);
+    frames(vcx, 16, 3);
+    assert!(count(vcx, id).is_some(), "6 January snows");
+    vcx.update(|_, cx| effects::set_date(Some(date(2027, 1, 7)), cx));
+    frames(vcx, 16, 3);
+    assert_eq!(count(vcx, id), None, "7 January does not");
+    assert_eq!(vcx.update(|_, cx| effects::layers_len(cx)), 0);
+    assert_eq!(pending(vcx), 0, "no frame is asked for");
+}
+
+/// The effects read the seasonal sounds' date seam: an override set directly (not through `set_date`) snows.
+#[gpui::test]
+fn the_seasonal_override_drives_effects(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", None, true);
+    assert_eq!(vcx.update(|_, cx| effects::layers_len(cx)), 0);
+    vcx.update(|_, cx| {
+        cx.set_global(DateOverride {
+            date: Some(date(2026, 12, 24)),
+            from_env: false,
+        });
+        cx.refresh_windows();
+    });
+    frames(vcx, 16, 3);
+    assert_eq!(vcx.update(|_, cx| effects::layers_len(cx)), 1);
+    assert!(count(vcx, id).is_some(), "a layer exists and draws");
 }
 
 /// Jonas, 2026-12-18: Reduce motion hides the season entirely, so the app looks normal. (Before it drew still piles.)
@@ -591,7 +621,7 @@ fn effects_never_take_focus(cx: &mut TestAppContext) {
     vcx.update(|window, cx| window.blur(cx));
     let on = walk(vcx);
     assert!(count(vcx, id).is_some());
-    vcx.update(|_, cx| effects::set_gate(EffectsGate::Off, cx));
+    vcx.update(|_, cx| effects::set_date(None, cx));
     redraw(vcx, &app);
     assert_eq!(count(vcx, id), None, "the layer is gone");
     vcx.update(|window, cx| window.blur(cx));
@@ -716,9 +746,9 @@ fn the_budget_halves_the_flakes(cx: &mut TestAppContext) {
     frames(vcx, 25, 1);
     assert_eq!(vcx.update(|_, cx| layer::flake_target(id, cx)), Some(65));
     // The session keeps it: a layer made later starts with half.
-    vcx.update(|_, cx| effects::set_gate(EffectsGate::Off, cx));
+    vcx.update(|_, cx| effects::set_date(None, cx));
     redraw(vcx, &app);
-    vcx.update(|_, cx| effects::set_gate(dec(24), cx));
+    vcx.update(|_, cx| effects::set_date(dec(24), cx));
     redraw(vcx, &app);
     assert_eq!(vcx.update(|_, cx| layer::flake_target(id, cx)), Some(65));
 }
@@ -745,7 +775,7 @@ fn on_a_slow_machine_the_snow_moves_and_the_budget_halves(cx: &mut TestAppContex
     assert_eq!(vcx.update(|_, cx| layer::flake_target(id, cx)), Some(65));
 }
 
-/// The layer appears mid-session (midnight, or the gate set with no refresh) when the window draws for another reason
+/// The layer appears mid-session (midnight, or the date set with no refresh) when the window draws for another reason
 /// (here the part over the video layer: not the root's notify, which redraws the cached parts by itself): the cached
 /// parts draw again, so their ledges are in the store.
 /// A stall (over `RESTART_MS`) is not a measured frame and breaks the run of slow ones: slow, stall, slow, slow does not
@@ -763,13 +793,16 @@ fn a_stall_breaks_the_run_of_slow_frames(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_layer_that_appears_mid_session_finds_the_cached_parts_ledges(cx: &mut TestAppContext) {
-    let (app, vcx, id) = snow(cx, "messages/link-preview", EffectsGate::Off, true);
+    let (app, vcx, id) = snow(cx, "messages/link-preview", None, true);
     vcx.run_until_parked();
     assert_eq!(count(vcx, id), None);
     // The part over the video layer draws; the screen's part (with the composer) is cached and does not.
     let (_, top) = vcx.update(|_, cx| app.read(cx).parts_for_tests());
     vcx.update(|_, cx| {
-        cx.set_global(dec(24));
+        cx.set_global(DateOverride {
+            date: dec(24),
+            from_env: false,
+        });
         cx.notify(top);
     });
     vcx.run_until_parked();
@@ -886,7 +919,7 @@ fn the_call_overlay_window_has_no_layer(cx: &mut TestAppContext) {
     use dilla_client::prefs::OverlayCorner;
     use dilla_desktop::screens::overlay::view::OverlayView;
     cx.update(dilla_desktop::install);
-    cx.update(|cx| effects::set_gate(dec(24), cx));
+    cx.update(|cx| effects::set_date(dec(24), cx));
     let (_main, vmain) = cx.add_window_view(|_, _| DockHost);
     let main = vmain.update(|window, _| window.window_handle().window_id());
     let (_, vcx) = cx.add_window_view(|_, _| OverlayView::new(main, OverlayCorner::TopRight));
@@ -2644,7 +2677,7 @@ fn nothing_reacts_under_reduced_motion(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn nothing_reacts_with_the_effects_off(cx: &mut TestAppContext) {
-    let (_, vcx, id) = snow_with(cx, "voice/stage-group", EffectsGate::Off, true, false);
+    let (_, vcx, id) = snow_with(cx, "voice/stage-group", None, true, false);
     frames(vcx, 16, 3);
     shake_window(vcx, id, "X11", 2.0, 3);
     vcx.simulate_mouse_move(

@@ -860,12 +860,9 @@ impl Session {
             _platform: platform,
         };
         if let Some(date) = effects {
-            session.cx.update(|cx| {
-                crate::screens::effects::set_gate(
-                    crate::screens::effects::gate::EffectsGate::On(date),
-                    cx,
-                )
-            });
+            session
+                .cx
+                .update(|cx| crate::screens::effects::set_date(Some(date), cx));
             // (The session is held with motion reduced, which hides the season: only an explicit opt-in sees it.)
             if std::env::var_os(EFFECTS_MOTION_VAR).is_some() {
                 session.cx.update(crate::screens::effects::force_motion);

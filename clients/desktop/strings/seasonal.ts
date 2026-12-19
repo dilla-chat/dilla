@@ -19,4 +19,5 @@ export const seasonal = {
   'seasonal.theme.lucia': 'Lucia',
   'seasonal.theme.christmas': 'Christmas',
   'seasonal.theme.birthday': 'Dilla’s birthday',
+  'seasonal.theme.winter': 'Winter',
 } as const;

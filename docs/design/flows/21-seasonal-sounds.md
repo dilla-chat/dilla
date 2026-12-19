@@ -10,8 +10,9 @@ the prefix `seasonal.`, and `strings.flow21.test.ts` holds this list to that fil
   play that holiday's version. Every other day they play the default set. Nothing else changes: not who hears a cue,
   not the ring, not the soundboard, not the share-off and camera-off sounds.
 - **The switch.** Voice & audio › Sounds has a "Seasonal sounds" switch. Turning it off lasts one holiday: its hint
-  then says when it comes back ("Off for this holiday. On again from 27 Dec."), and on that day it is on again by
-  itself. Turned off between holidays, it skips the next one.
+  then says when it comes back ("Off for this holiday. On again from 7 Jan."), and on that day it is on again by
+  itself. Turned off between holidays, it skips the next one. Winter counts as a holiday for the switch, so turning
+  sounds off in December lasts until 6 January.
 - **The toast.** The first time the person is at Dilla during a holiday (the window is active and they are here), a
   silent toast says so, "Christmas sounds are on until 26 Dec." or "April Fools’ sounds are on today.", with
   **Turn off**. It shows once per holiday, on one device; a holiday missed while away is not toasted later. It never
@@ -21,7 +22,7 @@ the prefix `seasonal.`, and `strings.flow21.test.ts` holds this list to that fil
 
 ### The windows
 
-Highest priority first: Dilla’s birthday, then the single-day holidays, then the multi-day ones.
+Highest priority first: Dilla’s birthday, then the single-day holidays, then the multi-day ones, then winter.
 
 | Holiday | Window | Toast |
 |---|---|---|
@@ -35,6 +36,7 @@ Highest priority first: Dilla’s birthday, then the single-day holidays, then t
 | Easter | Good Friday – Easter Monday | until |
 | Midsummer | Midsummer Eve (the Friday of 19–25 Jun) and the day after | until |
 | Christmas | 24 – 26 Dec | until |
+| Winter | 1 Dec – 6 Jan | (effects only, no sound set) |
 
 ## Copy
 
@@ -57,3 +59,4 @@ Highest priority first: Dilla’s birthday, then the single-day holidays, then t
 - `seasonal.theme.lucia='Lucia'`
 - `seasonal.theme.christmas='Christmas'`
 - `seasonal.theme.birthday='Dilla’s birthday'`
+- `seasonal.theme.winter='Winter'`

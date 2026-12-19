@@ -45,6 +45,8 @@ pub struct Parts {
 /// nothing is on, so nothing shows and nothing is recorded. Phase B adds the effects arms.
 pub fn notice_key(a: &Announcement, parts: Parts) -> Option<&'static str> {
     match parts {
+        // A theme without a sound set (winter) has no sounds half, whatever the switch says.
+        Parts { sounds: true, .. } if !a.theme.has_sounds() => None,
         Parts { sounds: true, .. } if a.single_day() => Some("seasonal.toast.today"),
         Parts { sounds: true, .. } => Some("seasonal.toast.until"),
         Parts { sounds: false, .. } => None,
@@ -171,14 +173,37 @@ mod tests {
 
     #[test]
     fn a_missed_window_is_never_due_later() {
-        assert_eq!(due(date(2027, 12, 14), &[]), None);
+        // Lucia's day has passed; winter's window, under it, is what is due.
+        let a = due(date(2027, 12, 14), &[]).expect("winter is due");
+        assert_eq!(
+            a,
+            Announcement {
+                theme: Theme::Winter,
+                start: date(2027, 12, 1),
+                end: date(2028, 1, 6),
+            }
+        );
+        assert_eq!(a.id(), "winter:2027-12-01");
+    }
+
+    #[test]
+    fn winter_is_announced_once_per_winter() {
+        let winter = due(date(2027, 12, 2), &[]).expect("winter is due");
+        let rec = record(&[], &winter, date(2027, 12, 2));
+        assert_eq!(due(date(2027, 12, 20), &rec), None);
+        assert_eq!(due(date(2028, 1, 5), &rec), None);
+        let christmas = due(date(2027, 12, 24), &rec).expect("Christmas is due");
+        assert_eq!(christmas.theme, Theme::Christmas);
+        let rec = record(&rec, &christmas, date(2027, 12, 24));
+        assert!(rec.contains(&"winter:2027-12-01".to_owned()), "{rec:?}");
+        assert_eq!(notice_key(&winter, SOUNDS), None);
     }
 
     #[test]
     fn nothing_is_due_on_a_plain_day() {
         for day in [
-            date(2027, 12, 23),
-            date(2028, 1, 2),
+            date(2027, 11, 30),
+            date(2028, 1, 7),
             date(2027, 6, 24),
             date(2027, 3, 3),
         ] {

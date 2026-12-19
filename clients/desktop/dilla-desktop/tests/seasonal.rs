@@ -214,7 +214,7 @@ fn a_garbled_or_far_saved_value_reads_on(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Off on Christmas Eve lasts through Boxing Day: "Saved", and the hint says when it is on again. On 27 Dec it is on.
+/// Off on Christmas Eve lasts through winter (6 Jan): "Saved", and the hint says when it is on again. On 7 Jan it is on.
 #[gpui::test]
 fn the_switch_comes_back_on_by_itself(cx: &mut TestAppContext) {
     let dir = root("comes-back");
@@ -223,13 +223,13 @@ fn the_switch_comes_back_on_by_itself(cx: &mut TestAppContext) {
     click_node(cx, "Switch", LABEL);
     assert!(saved_shows(cx), "the row says Saved");
     assert!(!switch_on(cx, LABEL));
-    assert!(hint_says(cx, "Off for this holiday. On again from 27 Dec."));
-    set_day(cx, date(2027, 12, 27), false);
+    assert!(hint_says(cx, "Off for this holiday. On again from 7 Jan."));
+    set_day(cx, date(2028, 1, 7), false);
     assert!(switch_on(cx, LABEL), "on again by itself");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Off on a day with no holiday covers the next one (Lucia, 13 Dec).
+/// Off on a day with no holiday covers the next one (winter, through 6 Jan).
 #[gpui::test]
 fn off_outside_a_holiday_covers_the_next_one(cx: &mut TestAppContext) {
     let dir = root("next");
@@ -238,7 +238,7 @@ fn off_outside_a_holiday_covers_the_next_one(cx: &mut TestAppContext) {
     assert!(!switch_on(cx, LABEL));
     assert!(hint_says(
         cx,
-        "Off for the next holiday. On again from 14 Dec."
+        "Off for the next holiday. On again from 7 Jan."
     ));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -253,7 +253,9 @@ fn while_off_every_cue_plays_default(cx: &mut TestAppContext) {
     set_day(cx, date(2027, 12, 25), false);
     assert_eq!(cx.update(|_, cx| current_set(cx)), None);
     set_day(cx, date(2027, 12, 31), false);
-    assert_eq!(cx.update(|_, cx| current_set(cx)), Some(Theme::NewYear));
+    assert_eq!(cx.update(|_, cx| current_set(cx)), None);
+    set_day(cx, date(2028, 1, 7), false);
+    assert_eq!(cx.update(|_, cx| current_set(cx)), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -285,7 +287,7 @@ fn a_test_override_persists_normally(cx: &mut TestAppContext) {
         Prefs::app(&dir)
             .get::<String>(SeasonalPrefs::OFF_THROUGH)
             .as_deref(),
-        Some("2027-12-26")
+        Some("2028-01-06")
     );
     click_node(cx, "Switch", LABEL);
     assert_eq!(SeasonalPrefs::off_through(&Prefs::app(&dir)), None);

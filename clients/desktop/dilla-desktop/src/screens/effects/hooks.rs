@@ -2,6 +2,18 @@
 //! in `effects/mod.rs`, and every use of it is gated the same way: a release build contains none of it.
 
 use gpui::{App, Global};
+use jiff::civil::Date;
+
+use crate::seasonal::DateOverride;
+
+/// Tests and automation: the seasonal date is `date` (no date: nothing seasonal), and the main windows draw again.
+pub fn set_date(date: Option<Date>, cx: &mut App) {
+    cx.set_global(DateOverride {
+        date,
+        from_env: false,
+    });
+    cx.refresh_windows();
+}
 
 /// Pins "the OS is in low-power mode" for the layer's pause check (the test platform has no power-mode setter).
 pub struct LowPowerOverride(pub bool);

@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2979] = [
+pub static STRINGS: [(&str, &str); 2980] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1701,6 +1701,7 @@ pub static STRINGS: [(&str, &str); 2979] = [
     ("seasonal.theme.newYear", "New Year"),
     ("seasonal.theme.valentines", "Valentine’s Day"),
     ("seasonal.theme.walpurgisNight", "Walpurgis Night"),
+    ("seasonal.theme.winter", "Winter"),
     ("seasonal.toast.today", "{theme} sounds are on today."),
     ("seasonal.toast.turnOff", "Turn off"),
     ("seasonal.toast.turnOffFailed", "Seasonal sounds could not be turned off. Try again in Voice & audio."),

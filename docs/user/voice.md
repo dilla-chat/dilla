@@ -622,7 +622,8 @@ holiday, and not at all while seasonal sounds or "Call sounds" are off.
 
 To switch them off, use **Turn off** in the toast or the **Seasonal sounds** switch in **Settings → Voice & audio**,
 under Sounds. It is off for this holiday (or, between holidays, the next one), then comes back on by itself; the row
-says when, for example "Off for this holiday. On again from 27 Dec.". The ring, and the sounds for stopping a share or
+says when, for example "Off for this holiday. On again from 7 Jan.". Winter counts as a holiday for the switch, so
+turning sounds off in December lasts until 6 January. The ring, and the sounds for stopping a share or
 a camera, are the same all year.
 
 ## Audio and video files

@@ -24,8 +24,9 @@ describe('flow 21 (seasonal sounds)', () => {
     assert.strictEqual(listed.size, pairs.length, 'no key is listed twice');
     assert.deepStrictEqual(own.map(([key]) => key).filter(k => !listed.has(k)), []);
     assert.deepStrictEqual([...listed].filter(k => !k.startsWith(PREFIX)), []);
-    assert.strictEqual(pairs.length, 19, 'spec S11: nineteen keys');
-    assert.strictEqual(own.length, 19);
+    assert.strictEqual(pairs.length, 20, 'spec S11 and Phase B: twenty keys');
+    assert.strictEqual(own.length, 20);
+    assert.ok(listed.has('seasonal.theme.winter'), 'winter is listed');
   });
 
   it('no value holds a forbidden word, "...", a straight apostrophe or "!"', () => {
@@ -55,6 +56,7 @@ describe('flow 21 (seasonal sounds)', () => {
     assert.strictEqual(en['seasonal.theme.walpurgisNight'], 'Walpurgis Night');
     assert.strictEqual(en['seasonal.theme.midsummer'], 'Midsummer');
     assert.strictEqual(en['seasonal.theme.lucia'], 'Lucia');
+    assert.strictEqual(en['seasonal.theme.winter'], 'Winter');
     for (const [key, value] of own) {
       assert.ok(!/valborg/i.test(value), `${key}: Valborg`);
       assert.ok(!/midsommar/i.test(value), `${key}: Midsommar`);
