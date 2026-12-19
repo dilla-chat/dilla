@@ -295,6 +295,18 @@ pub fn attachment_cards(
                 });
                 if let (Some(c), Some(k)) = (&ctx.client, thumb_key) {
                     ui::ensure_image(c, k, cx);
+                    // Jonas 2026-12-18: an image up to 10 MB then opens its whole file for the card, scaled to its
+                    // picture box in device pixels; the preview shows until it lands (a GIF keeps its own rules).
+                    let (bw, bh) = card::picture_box(IMAGE_W);
+                    let scale = window.scale_factor();
+                    let target = ((bw * scale).ceil() as u32, (bh * scale).ceil() as u32);
+                    ui::card_drawn(
+                        k,
+                        (&a.mime, a.size),
+                        target,
+                        || c.attachments().open(k.channel, k.seq, k.index, false),
+                        cx,
+                    );
                 }
                 let here = ui::window_id(window);
                 let (plays, moving) = match key.filter(|_| playable) {

@@ -1494,7 +1494,10 @@ sent is removed by the instance after a while (after 24 hours, unless the instan
 you attached is no longer on the server when the message is sent (an upload left for more than a day), the
 message says so and offers only discard; attach the file again.
 
-PNG, JPEG, WebP and GIF images show as a small preview made by the sender's app ("open {name}"). Audio and
+PNG, JPEG, WebP and GIF images show as a small preview made by the sender's app ("open {name}"). An image of up to
+10 MB then sharpens in place: once its card is on screen, the app downloads the whole file and shows it at the card's
+size, and the card does not move. A larger image keeps the small preview until you open it; a GIF follows its own rules
+(below). Audio and
 video files of the common types play in the conversation with **play {name}** ([Audio and video
 files](voice.md#audio-and-video-files)). Every other file, SVG included, shows as a card with its name, its size and
 **save**.
@@ -1507,8 +1510,8 @@ you open it, and a GIF that is standing still carries a small "GIF" mark.
 Opening an image shows it full size: **previous image** and **next image** (Arrow Left and Arrow Right) move
 between the images of the same message, **Save** saves it, **Close**, Escape or a click outside the picture closes it. A received file over
 25 MB shows "too large to open in a device"; one that could not be opened shows "could not open ({code})". The
-app downloads a file each time you open or save it and keeps no copy of opened files; the small previews come
-with the message. When a message with files is deleted, its files are deleted from the instance too.
+app downloads a file each time you open or save it (and an image of up to 10 MB when its card first shows) and keeps
+no copy of opened files on disk; the small previews come with the message. When a message with files is deleted, its files are deleted from the instance too.
 
 ### GIFs
 

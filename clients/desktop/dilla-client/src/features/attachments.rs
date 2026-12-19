@@ -350,31 +350,7 @@ const THUMB_DECODE_ALLOC: u64 = 512 * 1024 * 1024;
 /// encoder has none; this one takes the JPEG path (the `image` crate's WebP encoder is lossless only), which every
 /// client opens (thumb.ts `isThumbnailBytes`). `None` for bytes that do not decode as an image.
 pub fn make_thumbnail(bytes: &[u8]) -> Option<Thumbnail> {
-    // Only the first frame is decoded; its own size (any frame's, for a GIF) must fit the budget and the side cap.
-    let one_frame = if bytes.starts_with(b"GIF8") {
-        gif_frames(bytes).map(|(_, area)| area.saturating_mul(4))
-    } else {
-        decoded_size(bytes).map(|n| {
-            let frames = match image::guess_format(bytes) {
-                Ok(image::ImageFormat::Png) => png_frames(bytes),
-                Ok(image::ImageFormat::WebP) => webp_frames(bytes),
-                _ => 1,
-            };
-            n / frames.max(1)
-        })
-    };
-    if one_frame.is_none_or(|n| n > DECODE_BUDGET) {
-        return None;
-    }
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(THUMB_MAX_SIDE);
-    limits.max_image_height = Some(THUMB_MAX_SIDE);
-    limits.max_alloc = Some(THUMB_DECODE_ALLOC);
-    reader.limits(limits);
-    let img = reader.decode().ok()?;
+    let img = decode_first_frame(bytes)?;
     let (w, h) = (img.width(), img.height());
     for side in THUMB_SIDES {
         let scale = (f64::from(side) / f64::from(w.max(h))).min(1.0);
@@ -399,6 +375,64 @@ pub fn make_thumbnail(bytes: &[u8]) -> Option<Thumbnail> {
         }
     }
     Some(Thumbnail { bytes: None, w, h })
+}
+
+/// A picture's first frame scaled down (never up) to just cover `w` x `h` pixels, its aspect kept, as PNG bytes with its
+/// pixel size (Jonas 2026-12-18: an image card shows its whole file at the card's own device size, not only the small
+/// preview). It decodes under the preview's bounds ([`make_thumbnail`]'s); `None` for bytes that do not decode as an
+/// image, or whose headers name more than those bounds allow.
+pub fn cover_picture(bytes: &[u8], w: u32, h: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let img = decode_first_frame(bytes)?;
+    let (iw, ih) = (img.width().max(1), img.height().max(1));
+    let scale = (f64::from(w.max(1)) / f64::from(iw))
+        .max(f64::from(h.max(1)) / f64::from(ih))
+        .min(1.0);
+    let tw = ((f64::from(iw) * scale).round() as u32).max(1);
+    let th = ((f64::from(ih) * scale).round() as u32).max(1);
+    let small = if (tw, th) == (iw, ih) {
+        img.to_rgba8()
+    } else {
+        img.resize_exact(tw, th, image::imageops::FilterType::CatmullRom)
+            .to_rgba8()
+    };
+    let mut out = Vec::new();
+    let enc = image::codecs::png::PngEncoder::new_with_quality(
+        &mut out,
+        image::codecs::png::CompressionType::Fast,
+        image::codecs::png::FilterType::Adaptive,
+    );
+    small.write_with_encoder(enc).ok()?;
+    Some((out, tw, th))
+}
+
+/// A picture's first frame, decoded under the preview's bounds: that frame's own size (any frame's, for a GIF) must fit
+/// [`DECODE_BUDGET`] and each side [`THUMB_MAX_SIDE`], and the decoder allocates at most [`THUMB_DECODE_ALLOC`].
+fn decode_first_frame(bytes: &[u8]) -> Option<image::DynamicImage> {
+    // Only the first frame is decoded; its own size (any frame's, for a GIF) must fit the budget and the side cap.
+    let one_frame = if bytes.starts_with(b"GIF8") {
+        gif_frames(bytes).map(|(_, area)| area.saturating_mul(4))
+    } else {
+        decoded_size(bytes).map(|n| {
+            let frames = match image::guess_format(bytes) {
+                Ok(image::ImageFormat::Png) => png_frames(bytes),
+                Ok(image::ImageFormat::WebP) => webp_frames(bytes),
+                _ => 1,
+            };
+            n / frames.max(1)
+        })
+    };
+    if one_frame.is_none_or(|n| n > DECODE_BUDGET) {
+        return None;
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(THUMB_MAX_SIDE);
+    limits.max_image_height = Some(THUMB_MAX_SIDE);
+    limits.max_alloc = Some(THUMB_DECODE_ALLOC);
+    reader.limits(limits);
+    reader.decode().ok()
 }
 
 /// core-port.ts `AttachmentDescriptor` (the L-CORE-30 element). It holds the file's key: never logged, never published,
