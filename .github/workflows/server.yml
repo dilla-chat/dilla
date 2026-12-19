@@ -91,8 +91,8 @@ jobs:
 
   # The scripts server-release.yml ships (deploy/install.sh, deploy/install-bot.sh) and the Bot operation drift guard, with
   # their tests, so a server release is cut only from a commit whose installers passed here; beside them the generated
-  # desktop-auth bundle and profile-text tables, each against its sources. deploy/** is server, scripts/**
-  # forces everything: a server or shared change runs it, a desktop-only change does not.
+  # desktop-auth bundle and profile-text tables, each against its sources. deploy/** and the scripts it
+  # runs are server (PATH_RULES in scripts/ci-areas.mjs): a server or shared change runs it, a desktop-only change does not.
   server-scripts:
     needs: [changes]
     if: needs.changes.outputs.server != 'false' || needs.changes.outputs.shared != 'false'
