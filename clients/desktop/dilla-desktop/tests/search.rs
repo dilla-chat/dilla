@@ -234,8 +234,9 @@ impl Host {
 impl Render for Host {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         search::provide(window.window_handle().window_id(), self.env.clone(), cx);
-        // The layer is made when the season has a scene (the palette lists "Shake it off" only then); it is not drawn here.
-        let _ = dilla_desktop::screens::effects::child(&mut self.layer, window, cx);
+        // The layer is made when the season has a scene (the palette lists "Shake it off" only then), and drawn so that it
+        // reads the scene and its pauses.
+        let layer = dilla_desktop::screens::effects::child(&mut self.layer, window, cx);
         dilla_desktop_ui::ledge::begin(window, cx);
         let overlays = slots::overlays(&slots::SlotCx::default(), window, cx);
         div()
@@ -252,6 +253,7 @@ impl Render for Host {
                     .w(px(80.0))
                     .h(px(24.0)),
             )
+            .children(layer)
             .children(overlays)
     }
 }

@@ -96,9 +96,10 @@ pub fn icon_of(scene: Scene) -> IconName {
     }
 }
 
-/// Whether "Shake it off" is offered in `window`: it has a layer and the snow is moving.
+/// Whether "Shake it off" is offered in `window`: it has a layer, the snow is moving and nothing pauses it (battery saver, a
+/// hidden window), as a paused layer ignores the command.
 pub fn can_shake(window: WindowId, cx: &App) -> bool {
-    layer_of(window, cx).is_some() && mode(cx) == Mode::Moving
+    mode(cx) == Mode::Moving && layer_of(window, cx).is_some_and(|l| l.read(cx).reacts())
 }
 
 /// "Shake it off": four knocks of `window`'s snow ([`sim::shake::COMMAND`]), the window itself still. A paused layer does

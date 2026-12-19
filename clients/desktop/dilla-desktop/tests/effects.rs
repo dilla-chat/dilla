@@ -3133,3 +3133,57 @@ fn shake_it_off_does_nothing_while_paused(cx: &mut TestAppContext) {
     assert_eq!(vcx.update(|_, cx| layer::knocks(id, cx)), Some(0));
     assert!(piled(vcx, id) >= before - 0.01, "the pile is unchanged");
 }
+
+/// The labels the open palette lists.
+fn palette_rows(vcx: &mut VisualTestContext) -> Vec<String> {
+    vcx.update(|window, cx| {
+        dilla_desktop::screens::search::inspect(window, cx)
+            .map(|s| s.rows.into_iter().map(|(l, _)| l).collect())
+            .unwrap_or_default()
+    })
+}
+
+fn open_palette_typing(vcx: &mut VisualTestContext, id: WindowId, text: &str) {
+    vcx.update(|_, cx| dilla_desktop::screens::search::request_open_in(id, cx));
+    vcx.run_until_parked();
+    vcx.simulate_input(text);
+    vcx.run_until_parked();
+    frames(vcx, 16, 2);
+}
+
+/// Review round 1: the real Ctrl+K palette, open over the window, does not pause the layer, and choosing "Shake it off"
+/// through the shell's own navigation reaches the layer.
+#[gpui::test]
+fn shake_it_off_from_the_palette_knocks(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 16, 30);
+    open_palette_typing(vcx, id, "shake");
+    assert_eq!(
+        paused(vcx, id),
+        None,
+        "an open palette does not pause the snow"
+    );
+    assert_eq!(palette_rows(vcx), ["Shake it off"]);
+    assert_eq!(vcx.update(|_, cx| layer::knocks(id, cx)), Some(0));
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+    frames(vcx, 16, 30);
+    assert_eq!(
+        vcx.update(|_, cx| layer::knocks(id, cx)),
+        Some(4),
+        "the four knocks reached the layer"
+    );
+}
+
+/// A paused layer ignores the command, so the palette does not list it then.
+#[gpui::test]
+fn shake_it_off_is_not_listed_while_paused(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 16, 30);
+    vcx.update(|_, cx| effects::set_low_power(true, cx));
+    frames(vcx, 16, 2);
+    assert_eq!(paused(vcx, id), Some(PauseReason::BatterySaver));
+    assert!(!vcx.update(|_, cx| effects::can_shake(id, cx)));
+    open_palette_typing(vcx, id, "shake");
+    assert!(palette_rows(vcx).iter().all(|l| l != "Shake it off"));
+}

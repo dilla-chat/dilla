@@ -570,7 +570,8 @@ fn effects_add_no_accessibility_node() {
             app.wait_idle();
             let layer = app.effects_layer();
             let tree = app.a11y_tree();
-            (layer, tree.nodes.len(), lint(&tree))
+            let seasonal = tree.has("Button", "Seasonal effects");
+            (layer, tree.nodes.len(), lint(&tree), seasonal)
         };
         let off = tree(&[]);
         // A pinned date alone keeps the session's reduced motion, which hides the season: no layer (a seasonal golden
@@ -583,6 +584,11 @@ fn effects_add_no_accessibility_node() {
         ]);
         assert!(!off.0, "{name}: no layer without the variable");
         assert!(on.0, "{name}: the variables turn the layer on");
+        assert!(
+            on.3,
+            "{name}: the extra node is the Seasonal effects button"
+        );
+        assert!(!off.3 && !pinned.3, "{name}: no button outside the season");
         // The one node the season adds is the title bar's "Seasonal effects" button; the layer itself adds none.
         assert_eq!(
             (on.1 - 1, &on.2),

@@ -1055,7 +1055,7 @@ full screen is always on top of it.
 You can switch the snow off in three places. **Seasonal effects** in Settings → Voice & audio → Sounds turns it off until
 7 January. The snowflake button in the top bar, left of the bell, does the same with one click and turns it back on with
 another; it shows all season, on or off. The one notice that says "It snows in Dilla until 6 January." has a **Turn off**
-button too. With Reduce Motion on, the top bar's button is hidden, and the notice leaves the snow out.
+button too. With Reduce Motion on, the top bar's button is hidden, and the notice then mentions only the sounds.
 
 While it snows, press Ctrl+K (⌘K on a Mac) and choose **Shake it off** to knock the snow off the window's piles four
 times in a row, without moving the window.

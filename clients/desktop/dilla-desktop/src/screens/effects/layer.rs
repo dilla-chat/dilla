@@ -272,7 +272,7 @@ impl EffectsLayer {
 
     /// Whether the snow reacts to the person now: moving, and not paused for any reason (a viewer, a covering card, battery
     /// saver, own media full screen, a hidden window all leave the piles as they are).
-    fn reacts(&self) -> bool {
+    pub(super) fn reacts(&self) -> bool {
         self.mode == Mode::Moving && self.paused.is_none()
     }
 
