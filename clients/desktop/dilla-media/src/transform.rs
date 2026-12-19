@@ -328,6 +328,12 @@ impl CallMedia {
         self.lock().stats.clone()
     }
 
+    /// The frames dropped so far, over every reason: [`Stats::total_failed`] without cloning the stats under the lock the
+    /// SFrame path takes.
+    pub fn failed_total(&self) -> u64 {
+        self.lock().stats.total_failed()
+    }
+
     /// The devices (hex) at least one of whose frames authenticated.
     pub fn verified_devices(&self) -> HashSet<String> {
         self.lock().stats.verified.keys().cloned().collect()
@@ -758,6 +764,17 @@ mod layer_tests {
         assert!(seal(&media, handle, 9999).is_err(), "a 17th live layer");
         media.detached(live[0]);
         assert!(seal(&media, handle, 9999).is_ok(), "a freed layer is taken");
+    }
+
+    #[test]
+    fn failed_total_counts_every_dropped_frame() {
+        let media = media();
+        assert_eq!(media.failed_total(), 0);
+        // Two frames of senders that were never bound: dropped, whatever the reason.
+        assert!(seal(&media, 41, 1).is_err());
+        assert!(seal(&media, 42, 2).is_err());
+        assert_eq!(media.failed_total(), 2);
+        assert_eq!(media.failed_total(), media.stats().total_failed());
     }
 
     #[test]

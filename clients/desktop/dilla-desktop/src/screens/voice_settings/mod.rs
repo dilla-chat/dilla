@@ -7,6 +7,7 @@
 pub mod devices;
 pub mod keys;
 pub mod mic_test;
+pub mod seasonal;
 pub mod section;
 pub mod sounds;
 #[cfg(any(test, feature = "automation"))]

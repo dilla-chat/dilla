@@ -119,6 +119,9 @@ pub fn spin_at(elapsed: Duration, run: Duration) -> f32 {
 /// The CSS keyword `ease-out`: `cubic-bezier(0, 0, 0.58, 1)` (not the `--ease-out` token).
 pub const CSS_EASE_OUT: [f32; 4] = [0.0, 0.0, 0.58, 1.0];
 
+/// The CSS keyword `ease-in-out`: `cubic-bezier(0.42, 0, 0.58, 1)`, slow at both ends.
+pub const CSS_EASE_IN_OUT: [f32; 4] = [0.42, 0.0, 0.58, 1.0];
+
 /// `d-row-flash` (`0%, 30% { background: var(--accent-flash) } 100% { background: transparent }`, on the keyword
 /// `ease-out`, once): how much of the flash tint is left `elapsed` into a run of `run`, 1 to 0. It holds for 30% of the
 /// run, then fades. A run of zero has no flash.
@@ -2190,5 +2193,16 @@ mod tests {
             );
             assert_eq!(content.top(), clip.top(), "top aligned at {height}");
         }
+    }
+
+    #[test]
+    fn css_ease_in_out_is_the_keyword_curve() {
+        assert_eq!(CSS_EASE_IN_OUT, [0.42, 0.0, 0.58, 1.0]);
+        assert!(near(cubic_bezier(CSS_EASE_IN_OUT, 0.5), 0.5), "symmetric");
+        assert!(
+            cubic_bezier(CSS_EASE_IN_OUT, 0.1) < 0.1,
+            "slow at the start"
+        );
+        assert!(cubic_bezier(CSS_EASE_IN_OUT, 0.9) > 0.9, "slow at the end");
     }
 }

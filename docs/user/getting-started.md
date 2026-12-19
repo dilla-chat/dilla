@@ -78,9 +78,7 @@ to people who may manage the server: a link that never runs out is a standing wa
 **Copy** and "It can be used 10 times and expires in 7 days. The link is shown only once."; **Copy** puts it on your
 clipboard and files it under "Active links", where each link shows its uses and expiry and has **Revoke**.
 
-![Server settings → Invites: "Anyone with a link can join Midgard Crew.", Expires after (7 days) and Uses (10), Make
-invite link, and under "Active links" one link with "2 / 64 uses", "expires in 1 hour" and
-Revoke](screenshots/server-settings-invites.png)
+![Server settings → Invites: "Anyone with a link can join Midgard Crew.", Expires after (7 days) and Uses (10), Make invite link, and under "Active links" one link with "2 of 64 uses", "expires in 1 hour" and Revoke](screenshots/server-settings-invites.png)
 
 The **/invite** command, typed in the message field, makes a quick link (7 days, 10 uses) in a dialog:
 
@@ -144,11 +142,18 @@ whose roles allow it; the owner can do everything here.
 ### Server settings
 
 Open the **⌄** server menu beside the server's name and choose **Server settings**, or press the settings button
-in the top bar. Server settings is the full-screen settings workspace, the same one as your own settings, with the
-server's sections in its list. A section shows only to someone whose roles allow it: **overview** (manage the server),
-**channels** (manage channels), **emoji** (manage the server), **invites** (create invites) and **bans** (ban members). It opens on the
-first section you may see. **Leave server** is in **Overview**, and the owner sees **delete server** and **hand over server**
-too. Leaving a server lives here, not in the sidebar. Escape closes the workspace and focus goes back to where you came from.
+in the top bar and switch the list at the top from **You** to **Server**. Server settings is the full-screen
+settings workspace, the same one as your own settings, with the server's sections in its list, under these groups:
+
+- **Server**: Overview, Channels, and Emoji & GIFs.
+- **People**: Members, Roles, Self-service roles and Invites.
+- **Bot**: Bot, Music and New members.
+- **Moderation**: Bans and Moderation log.
+- Last, after a line: **Ownership** for the owner (hand over or delete the server), or **Leave server** for everyone else.
+
+A section shows only to someone whose roles allow it, and a group with nothing in it is left out. It opens on the first
+section you may see. Leaving a server lives here, not in the sidebar. The search field above the list finds a setting by
+name ([Search in Settings](#search-in-settings)). Escape closes the workspace and focus goes back to where you came from.
 
 **Overview** renames the server. Type under "Server name" ("Up to 255 characters (fewer for some letters). Everyone in the server, and the host,
 can read it.") and press **Save**: "Saving…", then "Saved." The field says why when it did not work: "Give the server
@@ -167,20 +172,20 @@ permission the row is not there.
 
 Under the name, **Overview** holds the **Inactive timeout** ("Idle computers in voice move to AFK after"): how long someone
 can sit idle in a voice channel on a computer before the server disconnects them and lists them as away in the server's AFK
-channel. Choose 1m, 5m (the default), 15m, 30m or 1h, and press **Save**. The same card ends with
-**Leave server** ("You can rejoin with a new invite"): **Leave** asks first; an owner is told to hand the server over or
-delete it instead.
+channel. Choose 1 min, 5 min (the default), 15 min, 30 min or 1 hour. The name, the icon and the timeout wait for **Save**
+in the bar that opens over the section. **Leave server** is not here any more: it has its own item at the end of the list
+("You can rejoin with a new invite"), and it asks first. An owner sees **Ownership** there instead, to hand the server
+over or delete it.
 There is no AFK channel to pick: every server has one called "AFK" ([Voice, calls and media
 files](voice.md#afk-channels)).
 
-![Server settings → Overview: the server name Midgard Crew, the Inactive timeout at 5m, and Leave server with
-Leave](screenshots/gpui-server-settings.png)
+![Server settings → Overview: the Server icon row, the server name Midgard Crew, and the Inactive timeout at 5 min](screenshots/gpui-server-settings.png)
 
 The field says why when saving did not work: "Someone else changed the server at the same time. Check the name and save
 again." means you should look at the name that is there now and save again.
 
 **Channels** lists the channels under their categories ("no category" holds the rest). Each row has **edit**, **move
-up**, **move down** and **delete**; the screen announces "{name} moved." after a move.
+up**, **move down** and **delete** as buttons you can see. A move applies at once, and the screen announces "{name} moved."
 
 - **new category** asks for a "Category name" ("Up to 100 characters (fewer for some letters). A category groups channels in the list; it holds no
   messages.") and **Create**.
@@ -195,7 +200,7 @@ up**, **move down** and **delete**; the screen announces "{name} moved." after a
   someone already saved stay with them. This cannot be undone." A voice channel is removed too and a call in it
   ends. Deleting a category keeps its channels, without a category. Focus starts on **Cancel**.
 
-**Emoji** (for people who may manage the server) holds the server's own emoji: "{n} of 250", and "This server has no
+**Emoji & GIFs** (for people who may manage the server) holds the server's own emoji under **Custom emoji**: "{n} of 250", and "This server has no
 custom emoji yet." when it has none. "Members use these in messages and reactions in this server only. A PNG, JPEG, WebP or GIF
 image up to 2 MB." **Add emoji** opens a dialog: choose an image, type a **Name** ("Members type it between colons"; 2
 to 32 letters, digits or underscores, and not one the server already has), see the **Preview at 20, 28 and 48 pixels**,
@@ -203,7 +208,10 @@ and **Save**. A still image may be up to 1024 × 1024. An animation may have up 
 Messages that use it will show its name instead." Everyone in the server sees the change in their picker. At 250
 the dialog says "This server has 250 emoji. Remove one to add another."
 
-![Server settings, Emoji: the list with each emoji's name and Remove](screenshots/emoji-server-settings.png)
+Under **GIFs**, the **Giphy key** and the **Rating** decide whether members can search GIFs in this server's channels. A
+key you set is never shown again; **Replace** sets a new one, and **Remove** asks "Remove the Giphy key?" first.
+
+![Server settings → Emoji & GIFs: the custom emoji with who added each and Remove, Add emoji, and under GIFs the Giphy key and Rating](screenshots/emoji-server-settings.png)
 
 ![The Add emoji dialog with an image chosen, its name, and the preview at three sizes](screenshots/emoji-add-dialog.png)
 
@@ -217,6 +225,10 @@ never" in the list.
 
 Invite links cannot be shown again. "The server keeps only a fingerprint of each link, so a link cannot be shown
 again. Make a new one to share." Copy a link when you make it; if it is lost, revoke it and make another.
+
+**Members** lists everyone in the server, grouped by role, with a count and a search field ("Search members"). The menu on
+each row has **Warn**, **Kick** and **Ban**, as far as your permissions allow. Kick and ban work as in
+[Members](#members) above.
 
 **Bans** lists who is banned from the server, with "banned by {name} on {date}", when it ends ("ends {date}" or
 "until lifted"), and the reason or "no reason given". A ban that has run out says "ended {date}; can join again". A
@@ -234,18 +246,22 @@ the features that post (welcome messages, announcements, role panels, polls, the
 Bot channel for them. A welcome for a new member that arrives while its channel is busy is posted once the channel
 settles, and never twice.
 
-**Server settings → Bot** is the Bot's section. It has a switch for each part of the Bot, a health line ("Commands
+**Server settings → Bot** is the Bot's section. It has a switch for each part of the Bot under **Capabilities**, a health line ("Commands
 are working", "Commands failing since 06:24" or "The Bot is offline since 06:24") with the Bot's command key, the list
 of Bot channels, and **Webhooks**. A webhook lets a script or a game server post into one Bot channel with a
 `curl` command. Its address is shown once when you create it. How to create one, what to send and what the answers
 mean are in [Bot commands](bot-commands.md#webhooks).
 
+The capability switches are one draft. Nothing is sent until you press **Save**, and saving asks for your second
+factor. **Disable** (in the Bot's menu) asks "Disable {bot}?" and only that, with no second factor. **Restart** shows
+"Restarting…", then says the Bot has not picked the restart up yet, and then says it restarted once it has. The
+**Releases channel** row is in this section too. While the Bot is not ready, **Music** says so and its settings stay
+locked.
+
 A command you cannot run yet stays in the picker, greyed, with the reason. See [Greyed
 commands](bot-commands.md#greyed-commands).
 
-![Server settings → Bot: Glenn, "Managed bot · online", with Restart and ⋯, a switch for each part of the Bot (Polls,
-Reminders and Welcome messages on), Voice access, "Commands are working", the Bot channel #bot-log, and Webhooks with
-Create webhook](screenshots/bot-admin-installed.png)
+![Server settings → Bot: Glenn, "Managed bot · online", with Restart and ⋯, "Commands are working", and under Capabilities a switch for each part of the Bot (Polls, Reminders and Welcome messages on)](screenshots/bot-admin-installed.png)
 
 ### The releases channel
 
@@ -253,11 +269,11 @@ A server can have a channel where the Bot posts the release notes of dilla itsel
 when the server or the app is updated. Nobody else can write in it. It needs the Bot to be installed in the server
 and ready, and your host to have left the feature on.
 
-![Server settings → Channels: "Releases channel", "The Bot posts dilla's release notes here. Nobody else can write in
-it.", the name "releases" and the switch on, and #releases listed among the channels](screenshots/server-settings-releases.png)
+![Server settings → Bot, scrolled to Channels: #releases with the tag BOT, then "Releases channel", "The Bot posts
+dilla's release notes here. Nobody else can write in it.", the name "releases" and the switch on](screenshots/server-settings-releases.png)
 
-- **Turning it on.** At the top of **Server settings → Channels**, the **Releases channel** row has a name field and a
-  switch. Type the name you want (it starts as "releases") and turn the switch on. The server makes the channel,
+- **Turning it on.** In **Server settings → Bot**, under **Channels**, the **Releases channel** row has a name field
+  and a switch. Type the name you want (it starts as "releases") and turn the switch on. The server makes the channel,
   the Bot joins it, and within a short while the newest server and desktop notes appear there. The switch is held, with
   the reason under it, when the Bot is not installed ("Install the Bot in this server to turn this on.") or your
   host has turned release posts off ("Release posts aren’t available on this server."). You need the right to
@@ -351,7 +367,7 @@ edit roles, and **manage channels** to change a channel. The owner can do everyt
 
 ### Make and edit roles
 
-In **server settings**, **roles** sits between **channels** and **invites** ("Members get the permissions of every
+In **server settings**, **Roles** is in the **People** group, under **Members** ("Members get the permissions of every
 role they hold."). Everyone can see every role, its permissions and who holds it; changing them needs manage roles.
 On the left is the list of roles, each with its colour dot and member count: "@everyone" first, then the others from
 the highest down, and **New role** under them. Picking a role opens it on
@@ -359,27 +375,35 @@ the right:
 
 - "Role name": up to 100 characters (fewer for some letters). It saves when you leave the field or press Enter.
   "@everyone" cannot be renamed.
-- "Colour": six swatches (pink, blue, amber, green, orange, grey; a role with another colour keeps it as a seventh,
-  "current colour"). The colour shows on the names of people who hold the role in the member list, and on the role's
-  chip in their profile card. The arrow keys move between swatches. A swatch saves at once.
-- Two check boxes under the name and colour, for every role except "@everyone": **Show separately in the member
+- "Colour" ("Shown on names and in the member list"): six swatches (pink, blue, amber, green, orange, grey; a role
+  with another colour keeps it as a seventh, "current colour"), then **no colour**. The colour shows on the names of
+  people who hold the role in the member list, and on the role's chip in their profile card. The arrow keys move
+  between swatches. A swatch saves at once.
+- Two switches under the name and colour, for every role except "@everyone": **Show separately in the member
   list** (the role gets its own group in the member list, for its members who are online; offline members stay under
   Offline; without it its holders are listed under their highest separate role, or under Online) and **Anyone can mention this role** (anyone can mention a role marked
-  mentionable; other roles can be mentioned only by members allowed to mention @everyone). A box saves at once. On a
+  mentionable; other roles can be mentioned only by members allowed to mention @everyone). A switch saves at once. On a
   role at or above your highest role, or without the manage roles permission, they show but cannot be changed.
-- "Permissions": four groups (General, Moderation, Voice, Music), each permission a switch with a hint. A switch
-  saves at once. Music has **Control music (DJ)**: "Play, queue, skip, stop and set volume with Glenn in voice". A
+- "Permissions": four groups (General, Moderation, Voice, Music), each one a section you open and close, with a
+  summary like "3 of 9 on" (or "1 did not save"). **Expand all** opens every group, then **Collapse all** closes them.
+  Each permission is a switch with a hint, and a switch saves at once. A permission that does nothing yet is marked
+  "No effect yet" and can still be switched. Music has **Control music (DJ)**: "Play, queue, skip, stop and set volume with Glenn in voice". A
   permission you do not hold cannot be switched: "You do not hold this permission, so you cannot give or take it." A
   role at or above your highest role cannot be changed at all.
+
+![Server settings → Roles: the roles crew and @everyone with New role on the left; crew open on the right with Move up,
+Move down and Delete role, Name and display (the name crew, the Colour swatches with blue chosen and "no colour" last,
+Show separately in the member list and Anyone can mention this role), then Permissions with Collapse all and General
+open, "4 of 9 on"](screenshots/settings-roles.png)
 
 **New role** makes "new role" (grey, with view channels and send messages) and opens it. A change says "Saving…",
 then "{name} saved."; a refusal says why under the editor ("Give the role a name.", "You cannot change this role.
 It is at or above your highest role, or it carries a permission you do not hold.", "This server already has 250
 roles, the most it can hold." …).
 
-The rest is in each role's menu (right-click, a long press, or Shift+F10 on the role): **Move up**, **Move down**,
-the same two options as the check boxes (**Show separately in the member list**, **Anyone can mention this role**)
-and **Delete role**, which asks "Delete {name}?": "Everyone who holds it loses it, and with it any channel it opened
+An open role's **Move up**, **Move down** and **Delete role** are buttons beside its name. Its menu (right-click, a
+long press, or Shift+F10 on the role) has them too, with the same two options as the switches (**Show separately in the member
+list**, **Anyone can mention this role**). **Delete** asks "Delete {name}?": "Everyone who holds it loses it, and with it any channel it opened
 for them. This cannot be undone." The screen announces "{name} moved." after a move.
 
 ### Permissions that do nothing yet
@@ -408,6 +432,16 @@ read. The rest work, with these notes:
 
 **administrator** gives every permission in every channel, whatever the channel's settings say. Give it only to people
 you would trust with the whole server.
+
+### Self-service roles
+
+**Server settings → Self-service roles** lists the roles members can give themselves. A switch on a role turns it on
+or off and saves at once, with "Saved" beside it; if it did not save, the switch goes back and offers **Try again**. Only
+roles below your own highest role and with no moderation permission can be offered.
+
+**Role panel** posts a message in a Bot channel, and members react to it to get a role. Give each role you want on the
+panel a reaction, choose the text channel, and press **Post role panel**. When something is missing, the panel says what:
+"Choose a text channel for the panel first." or "Give at least one role a reaction first."
 
 ### Give roles to people
 
@@ -691,8 +725,9 @@ The factor guards signing in on a **new** app, not message content.
 ![Settings → Sign-in: Password with Change, Authenticator app with Remove, the passkey Work laptop with Remove, Add
 passkey, and Backup codes "8 of 10 left" with New codes](screenshots/user-settings-sign-in.png)
 
-Open **Settings** (the settings button in the top bar), then **Sign-in**: "Password and second
-factors for new devices." The rows are:
+Open **Settings** (the settings button in the top bar), then **Sign-in** under **Account**: "Password and second
+factors for new devices." The rows are in two groups, **Password** and **Second factors** ("You need at least one.
+Changing any of these asks you to confirm it is you first."):
 
 - **Password**: "Changed" and the date (from the first change after this release; a password set earlier shows no date),
   with **Change** (or **Set password** when it has none). "Password changed." or "Password set." confirms it.
@@ -1142,15 +1177,16 @@ the key, a device sees new messages, not what was said before it joined.
 
 ## 7. Devices
 
-Open **settings**, then **Devices**. "Every device that holds your keys." Each row is a device, named by the name you
+Open **settings**, then **Devices & sync** under **Account**. "Every device that holds your keys, and what follows you
+between them." The page has **This device**, **Other devices** and **Sync**, the switch for [Sync](#sync). Each row is a device, named by the name you
 gave it or, without one, by the first eight characters of its id. Under the name, this device's row says "this device
 · active now · {id}" and carries the tag "this device"; another device's row says when it was last active and its id,
 for example "active 2 days ago · 8b20ce". The id stays on every row, because a name is held by the server and can be
 changed there. "not yet in the device list" marks a device that signed in with your password but was never added;
-"removed" marks one that was removed. **Rename** is in each row's menu (right-click, a long press, or Shift+F10).
+"removed" marks one that was removed. **Rename** is a button on each row, and in its menu too (right-click, a long press, or Shift+F10). With the keyboard,
+Tab to the row's actions and press Enter.
 
-![Settings → Devices: this device, "Dilla on Linux" with the tags DESKTOP · LINUX and THIS DEVICE, "this device ·
-active now" and Sign out, and a second device, "Ada's laptop", with its id and Remove](screenshots/user-settings-devices-named.png)
+![Settings → Devices & sync: under This device, "Dilla on Linux" with the tag THIS DEVICE, "Active now" and its id, Rename and Sign out; under Other devices, "Ada's laptop" with its id, Rename and Remove; then Sync, off](screenshots/user-settings-devices-named.png)
 
 - **remove** on another device: "Remove this device?" "The device is signed out everywhere and leaves every
   conversation. Enter your recovery key to confirm." **Remove** does it. A wrong key says "This is not the
@@ -1234,16 +1270,16 @@ It is named after its members, "A, B, C +n" when the names do not fit.
 Settings → **Notifications** ("What reaches you, and how.") has a row for the server you are in, "Notify me for" with
 **All**, **Mentions** or **Nothing**; **@everyone and @here** ("Notify when someone allowed to use them"); **Desktop
 notifications** on this device, which says "Blocked by the system. Allow notifications for dilla in the system
-settings." while the operating system blocks them; and, under **Sounds**, **Call sounds** (joins, leaves, shares and cameras) and **Ring for
-calls** (silent while your status is do not disturb). A channel's own notify mode is
+settings." while the operating system blocks them. **Call sounds** (joins, leaves, shares and cameras) and **Ring for
+calls** (silent while your status is do not disturb) moved to Settings → **Voice & audio**, where your speakers are
+chosen. A channel's own notify mode is
 in its row menu in the channel list. A muted channel still shows its mention badge ([Notifications for a
 server](#notifications-for-a-server)).
 
 What raises a notification, what it says and what a click does are in
 [Notifications](desktop.md#notifications) in the desktop guide.
 
-![Settings → Notifications: Midgard Crew set to Mentions, @everyone and @here on, Desktop notifications blocked by the
-system, and under Sounds both switches on](screenshots/notify-settings.png)
+![Settings → Notifications: under Servers, Midgard Crew set to Mentions and @everyone and @here on; under This device, Desktop notifications blocked by the system; and the line that call sounds and ringing moved to Voice & audio](screenshots/notify-settings.png)
 
 ## 9. Saying more
 
@@ -1527,14 +1563,13 @@ read it never contact giphy.com.
 Settings → **Profile** is the first section: "How people see you across your servers." It has a **Profile picture**
 (below) and three fields: **Display
 name** (up to 64 characters, and never empty), **Status message** (one line, up to 190 characters) and **Bio** (up to 500
-characters, with line breaks), and beside them a preview of your profile card as you type. There is no Save button: a
-change is saved a moment after you stop typing (Enter in the name or the status saves at once), and only what you changed
-is sent; emptying the status message or the bio clears it, and spaces at either end are dropped. "Saving…" then "Profile
-saved" confirm it, and your name, status and bio change at once in the member list and on your profile card. Text the
+characters, with line breaks), and beside them a preview of your profile card as you type. Your changes wait for **Save**
+in the bar over the section ("Unsaved changes"), which says "Saving…" and then "Saved". Only what you changed is sent;
+emptying the status message or the bio clears it, and spaces at either end are dropped. Your name, status and bio change at once in the member list and on your profile card. Text the
 server would refuse is named under its field as you type or paste: "That has characters dilla can’t show." (a tab, an
 invisible or direction-changing character, or a line break in the status message), "Too long.", or "Write something, or
 leave it empty." for only spaces; nothing is saved until it is fixed, and leaving the section asks first. If the save fails,
-"Could not save your profile. Try again." shows, what you typed stays, and the next change (or Enter) tries again.
+"Could not save your profile. Try again." shows, and what you typed stays, so you can press Save again.
 
 The status message shows on your profile card after your handle, and the bio shows under your name, with its line breaks.
 Both show to everyone who shares a server with you. "Name, status and bio are stored readable by the host, unlike
@@ -1565,9 +1600,7 @@ picture or move it with the arrow keys, zoom with **+** and **−** or the **Zoo
 
 ### Contacts and safety numbers
 
-![Settings → Privacy with three contacts, one state under each name: Björn "Verified", and Lin and Mira "Not compared
-yet" ("Safety number changed" shows the same way when a key changes), each with "Compare safety numbers with" and the
-name](screenshots/privacy-section.png)
+![Settings → Safety numbers with three people, a state beside each name: Björn "Verified", and Lin and Mira "Not compared yet" ("Safety number changed" shows the same way when a key changes), each with Compare](screenshots/privacy-section.png)
 
 Before this device shows a message, it checks that the device which sent it is on its owner's signed device list.
 The first key it sees for a person is kept as that person's key. **Settings → privacy** lists the people you share
@@ -1624,10 +1657,9 @@ removed. What they send under the new key waits, and shows once you compare the 
 a conversation starts again when you compare the new number (the steps above), or, in that one conversation only,
 when that person's changed device is removed from it ("You can send in this conversation after this member leaves.
 Their changed safety number is still unverified elsewhere."). **Compare safety numbers with {name}** on the alert
-opens the comparison; so does **Compare safety numbers with {name}** in Settings → Privacy.
+opens the comparison; so does **Compare safety numbers with {name}** in Settings → Safety numbers.
 
-![Settings → Privacy with Mira's safety number changed: her row says "Safety number changed" with Compare safety
-numbers with Mira](screenshots/privacy-changed.png)
+![Settings → Safety numbers with Mira's safety number changed: her row says "Safety number changed", with Compare](screenshots/privacy-changed.png)
 
 If no device list shows the new key, there is nothing to compare yet: the alert says "This contact’s safety number
 changed, but no device list shows the new key, so there is nothing to compare yet. Sending is paused where their
@@ -1675,7 +1707,7 @@ to…" field in the top bar opens it too.
 
 ### Sync
 
-![Settings → Sync: "Synced 5 minutes ago" with Sync now, the History backup row, and the note that audio devices, window layout and system-wide shortcuts stay on this device](screenshots/user-settings-sync-on.png)
+![Settings → Devices & sync: Sync on, "Synced 5 minutes ago" with Sync now, the History backup row, and the note that audio devices, window layout and system-wide shortcuts stay on this device](screenshots/user-settings-sync-on.png)
 
 Sync keeps the small things that make the app yours the same on every device you use. It is off until you turn it on,
 and the server cannot read any of it: it only keeps what your devices put there, in a form it cannot open.
@@ -1744,22 +1776,27 @@ still restores on a new device.
 
 ### Appearance
 
-**Settings → Appearance** sets the theme: "System", "Signal" (the dark default), "Light" or "High contrast". The
-choice applies at once and this device keeps it. Density and motion follow you to your other devices when
-[sync](#sync) is on; the theme stays per device.
+**Settings → Appearance** has **Layout**, the density (compact fits more messages and channels on screen), and
+**Motion**, **Animations**: "Match system", "Reduce" or "Full". "Reduce turns off movement across Dilla, except the
+microphone level." A choice applies at once and says "Saved". There is no theme to pick any more. Density and animations
+follow you to your other devices when [sync](#sync) is on.
 
 ### Keyboard
 
-**Settings → Keyboard** lists the shortcuts: "Control/⌘+K" (or "Control+/") opens search, "Control/⌘+Shift+M" mutes or
-unmutes and "Control/⌘+Shift+D" deafens or undeafens in a call.
-There are no single-key shortcuts.
+**Settings → Keyboard** has two groups. **Voice keys** ("Kept on this device."): **Mute** (Control/⌘+Shift+M) and
+**Deafen** (Control/⌘+Shift+D), each with **Change** and **Reset**; **Push to talk**, which shows its key and a **Voice &
+audio** button (the key is set only there, with its release delay); and last **Work in other apps** (the switch
+"Shortcuts work in other apps").
+**Fixed shortcuts**: **Open search** (Control/⌘+K), **Open search (alternate key)** (Control+/), **Open settings**
+(Control+, or ⌘+, on a Mac), then closing a window, jumping to the present, calling the open direct message and jumping
+to the first unread message. There are no single-key shortcuts.
 
 ### Diagnostics
 
 ![Settings → Diagnostics: Connection online, Generation 1, Instance dilla.test, Devices 2, Key packages, "No errors
 recorded" and Copy codes](screenshots/diagnostics-section.png)
 
-**Settings → diagnostics** shows the connection (online, connecting or offline), the instance's generation, the
+**Settings → Diagnostics** (under **Support**) shows the connection (online, connecting or offline), the instance's generation, the
 instance's name and the number of your devices. The app has no status bar, so these facts live here, and the line
 at the top of the app tells you when the link drops. Under them come the codes of the last 20 errors with the time each happened ("No errors recorded" when there are
 none). **Copy codes** copies those codes, one per line, and nothing else: no message, key or name, so you can paste
@@ -1822,21 +1859,58 @@ second copy, so two copies never fight over one conversation.
 
 ## Fullscreen settings and drafts
 
-Open the settings button in the top bar.
-Search within settings by setting name or a related word such as microphone, password
-or music. Search only lists sections you are allowed to use; it does not search
-member names, account data or configuration values.
+Open the settings button in the top bar, or press Control/⌘+,. Settings has two lists and a switch at the top: **You**
+and, when a server is open, **Server**. **You** holds:
 
-Theme, density, reduced motion, notifications, voice preferences and personal roles
-apply immediately. Configuration forms use **Save** and **Reset**. If you leave a
-changed form, choose **Keep editing** or **Discard changes**. Reset uses the latest
-confirmed values. If part of a server save fails, only the failed part remains to
-save. A pending bot request can continue after you leave; acceptance is not a
-confirmation that the bot has applied it.
+- **Account**: Profile, Sign-in, and Devices & sync.
+- **App**: Notifications, Voice & audio, Keyboard and Appearance.
+- **Privacy & safety**: Privacy and Safety numbers.
+- **Support**: About & updates and Diagnostics.
 
-Server settings group server configuration, people, automation and moderation.
+The server's list is in [Server settings](#server-settings). A call's bar stays at the top of the pane while you
+are in one, with **Return to call**.
+
+### Search in Settings
+
+The field above the list ("Search settings") finds a setting by its name or a related word, in both lists at once.
+Try "ring": it takes you to the call sounds and ringing in Voice & audio. Each result shows where it is, such as
+"You / Voice & audio", and Enter or a click opens it and rings the row. Escape clears the field; Escape again closes
+Settings. Search lists only what you are allowed to use. It does not search member names, account data or what you
+have typed or set.
+
+![Search settings with "ring" typed: "1 result", Ring for calls, under it "You / Voice & audio"](screenshots/settings-search.png)
+
+### Save, and saved at once
+
+Text you type waits for **Save**. A bar appears over the section with "Unsaved changes", **Save** and **Reset**, and says
+"Saving…", then "Saved". If you leave a changed form, choose **Keep editing** or **Discard changes**. If part of a server
+save fails, only the failed part stays to save. A choice such as a switch, a list or a key saves at once, and its row says
+"Saved". If it did not save, the row says it is back to what it was, with **Try again**. Profile saves with Save too; it no
+longer saves as you type.
+
+### What moved
+
+- Call sounds and ringing are in **Voice & audio**, where your speakers are chosen. Notifications links there. Beside
+  them, **Seasonal sounds** plays holiday versions of the call sounds on a few days a year; switching it off lasts one
+  holiday ([Seasonal sounds](voice.md#seasonal-sounds)).
+- The push-to-talk key is set only in **Voice & audio**. **Keyboard** shows it.
+- The Releases channel is in **Bot**.
+- **Leave server** has its own item, at the end of the server's list.
+- The Theme row is gone: Dilla has one theme.
+
+### About & updates and Safety numbers
+
+**About & updates** shows the Dilla version and your system, with **Copy**. It tells you whether Dilla is up to date and
+when it last checked, and **Check for updates** looks again. **Start Dilla at login** opens Dilla in the background when
+you sign in to the computer. A short tune plays while About is open, silent in a call or with Call sounds off.
+**Safety numbers** lists the people you share conversations with. **Compare** opens the
+comparison for a person ([Contacts and safety numbers](#contacts-and-safety-numbers)).
+
+### Music and the Bot
+
 Music contains who can DJ (the roles with **Control music (DJ)**, set in **Roles**),
-the bot's default volume and idle-leave time, and YouTube provider status.
+the bot's default volume and idle-leave time, and YouTube provider status. Its changes are one draft with **Save**,
+and they stay locked until the Bot is ready.
 Playback setup reports **Configured**, **Missing requirements** or **Unknown**.
 Refresh reads the runtime; observations older than a minute are stale. An older or
 offline bot may leave status unavailable while configuration remains usable.
@@ -1847,5 +1921,4 @@ See [Music](music.md) for setup and the Control music (DJ) permission.
 Participant volume and screen-share volume remain beside the participant/share.
 Channel collapse and conversation-search scope remain in their contextual controls.
 
-![Settings → Profile: the sections of You and of Midgard Crew on the left, Display name, Status message and Bio, and
-the card others see](screenshots/gpui-user-settings.png)
+![Settings → Profile: the You list on the left (Account, App, Privacy & safety, Support) with Search settings above it, then Profile picture, Display name, Status message and Bio, and the card others see](screenshots/gpui-user-settings.png)

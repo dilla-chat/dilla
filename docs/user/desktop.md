@@ -29,9 +29,9 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 
 ![The voice channel Lounge with Ada on the stage, the call panel above her user panel, and the call controls](screenshots/gpui-voice-stage.png)
 
-![Server settings, Overview: the server's name and AFK timeout](screenshots/gpui-server-settings.png)
+![Server settings → Overview: the server icon and name, and the Inactive timeout](screenshots/gpui-server-settings.png)
 
-![Your settings, Profile: display name, status and bio (drag its corner to make it taller), with the card others see](screenshots/gpui-user-settings.png)
+![Settings → Profile: profile picture, display name, status and bio (drag its corner to make it taller), with the card others see](screenshots/gpui-user-settings.png)
 
 ![The search palette with results for "bridge"](screenshots/gpui-search.png)
 
@@ -43,7 +43,7 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 
 ![The poll form over #general: question, answers, how long it stays open](screenshots/gpui-poll-form.png)
 
-![Server settings, Welcome messages after Load: the channel, the default message and the placeholders, not yet saved](screenshots/gpui-welcome-settings.png)
+![Server settings → New members: the Welcome channel, the message with its placeholders, the role given to new members. A Welcome never set up shows its default with no Save bar until you change something](screenshots/gpui-welcome-settings.png)
 
 ### What the app does
 
@@ -298,20 +298,21 @@ Control+/ stay Control there).
 | Control+Shift+D | ⌘+Shift+D | Deafens or undeafens, in a call or before the next one |
 | Control+End | Control+End | Jumps the open conversation to its newest message |
 | Control+Shift+Enter | ⌘+Shift+Enter | Starts the open direct message's call |
-| Push-to-talk key (Settings → Keyboard or Voice) | the same | Opens the microphone while held, in a call, when no text field has focus; with "Shortcuts work in other apps" on, from any window, a text field included (a key that types text cannot be the push-to-talk key) |
+| Push-to-talk key (Settings → Voice & audio) | the same | Opens the microphone while held, in a call, when no text field has focus; with "Shortcuts work in other apps" on, from any window, a text field included (a key that types text cannot be the push-to-talk key) |
 | Page Up, Page Down | the same | Scrolls the message log |
 | Shift+Page Up | Shift+Page Up | Jumps to the first unread message |
 | Up, in an empty composer | the same | Edits your newest message |
 | Control+C | ⌘+C | Copies the selected message text (in the message box it copies that field's selection) |
 | Shift+F10 or the menu key on a message | the same | Opens the message's menu (copy, copy text and its other actions) |
 | Enter on a link; Shift+F10 or the menu key on a link | the same | Opens the link; opens its menu (Open link, Copy link) |
+| F10 | Does nothing (the menu bar is used) | Opens the window menu on Linux and Windows; Escape closes it and gives focus back |
 | Enter, Shift+Enter | the same | Sends, starts a new line |
 | Tab, Shift+Tab | the same | Next and previous control; a dialog keeps them inside |
 | Escape | the same | Closes the open search, dialog, thread pane, lightbox or GIF picker |
 | Enter, Escape on an incoming ring | the same | Answers, declines |
 | Arrow Up, Arrow Down, Tab, Enter, Escape in the `/` list | the same | Chooses, completes, runs, closes |
 
-Settings → Keyboard lists seven of these, and lets you rebind mute, deafen and push to talk (**Change**, **Reset**; a chord Dilla already uses, or a key that types text without Control, Alt or ⌘ (on macOS without Control or ⌘), is refused with the reason). Mute and deafen keys are kept per device, the push-to-talk key per instance. [More in Voice](voice.md#rebinding-the-keys). A direct message's header has no call button: right-click the direct message in the list for its menu, which starts (or joins) its call and opens its pinned
+Settings → Keyboard lists seven of these, and lets you rebind mute and deafen (**Change**, **Reset**; a chord Dilla already uses, or a key that types text without Control, Alt or ⌘ (on macOS without Control or ⌘), is refused with the reason). Mute and deafen keys are kept per device, the push-to-talk key per instance and is set in **Settings → Voice & audio**, which Keyboard links to. [More in Voice & audio](voice.md#rebinding-the-keys). A direct message's header has no call button: right-click the direct message in the list for its menu, which starts (or joins) its call and opens its pinned
 messages.
 
 ### Platform notes
@@ -328,8 +329,11 @@ what the client still does not do.
   window. KeePassXC set to "confirm when passwords are retrieved" can still show its own confirmation. After a
   start at login the dock or launcher unread badge updates once a window is open. GNOME shows no tray without the
   AppIndicator extension, and then closing the last window quits, as before. Start at login is offered in installed
-  (release) builds only. The ☰ button at the left of the title bar (and of "Dilla - your instances") opens the app
-  menu (the system's own menu on macOS and Windows); F11 (Control-⌘-F on macOS) toggles full screen. On macOS
+  (release) builds only. On Linux and Windows, the ☰ button at the left of the title bar (and of "Dilla - your
+  instances") opens the app menu, and F10 opens it too; Escape closes it and gives focus back. On macOS there is no ☰:
+  the menu bar is the way in, and F10 does nothing. On KDE Plasma the Global Menu widget shows Dilla's Dilla, Edit,
+  View and Window menus, and the ☰ hides while KDE's menu service is running, which is the Global Menu widget or the
+  title-bar Application Menu button. F10 always opens the menu. F11 (Control-⌘-F on macOS) toggles full screen. On macOS
   the Dilla menu also has About Dilla, Settings… (⌘,), Services, Hide Dilla (⌘H), Hide Others (⌥⌘H), Show All and Quit
   Dilla (⌘Q, which asks first during a call as above); Window has Minimize (⌘M) and Bring All to Front. The sign-in and
   sign-up windows are moved by their top edge and closed with the × in their top-right corner, on every system.

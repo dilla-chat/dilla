@@ -77,6 +77,8 @@ use wayland_protocols::{
     wp::fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1},
     xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1,
 };
+// DILLA PATCH (global menu): KDE's appmenu, which links a window to its com.canonical.dbusmenu address.
+use wayland_protocols_plasma::appmenu::client::{org_kde_kwin_appmenu, org_kde_kwin_appmenu_manager};
 use wayland_protocols_plasma::blur::client::{org_kde_kwin_blur, org_kde_kwin_blur_manager};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 use xkbcommon::xkb::ffi::XKB_KEYMAP_FORMAT_TEXT_V1;
@@ -257,6 +259,8 @@ pub struct Globals {
     pub decoration_manager: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
     pub layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
     pub kde_blur_manager: Option<org_kde_kwin_blur_manager::OrgKdeKwinBlurManager>,
+    // DILLA PATCH (global menu): KDE's appmenu manager, when the compositor has one.
+    pub kde_appmenu_manager: Option<org_kde_kwin_appmenu_manager::OrgKdeKwinAppmenuManager>,
     pub background_effects_manager:
         Option<ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1>,
     pub text_input_manager: Option<zwp_text_input_manager_v3::ZwpTextInputManagerV3>,
@@ -309,6 +313,8 @@ impl Globals {
             decoration_manager: globals.bind(&qh, 1..=1, ()).ok(),
             layer_shell: globals.bind(&qh, 1..=5, ()).ok(),
             kde_blur_manager: globals.bind(&qh, 1..=1, ()).ok(),
+            // DILLA PATCH (global menu): version 2 adds the manager's `release`.
+            kde_appmenu_manager: globals.bind(&qh, 1..=2, ()).ok(),
             background_effects_manager: globals.bind(&qh, 1..=1, ()).ok(),
             text_input_manager: globals.bind(&qh, 1..=1, ()).ok(),
             gesture_manager: globals.bind(&qh, 1..=3, ()).ok(),
@@ -569,6 +575,30 @@ impl WaylandClientState {
         };
         activation.activate(startup_activation_token, surface);
     }
+}
+
+// DILLA PATCH (global menu): the Wayland client of this thread (the app's), for `set_kde_appmenu_address`. Weak: a
+// switch to headless drops the client, and the address then reaches no window.
+thread_local! {
+    static CURRENT: RefCell<Option<WaylandClientStatePtr>> = const { RefCell::new(None) };
+}
+
+/// DILLA PATCH (global menu): gives the window whose `wl_surface` is `surface` KDE's appmenu address (wayland.rs).
+/// False when there is no client on this thread, the compositor has no appmenu manager, or no window has that surface.
+pub(super) fn kde_appmenu_address(surface: *mut std::ffi::c_void, service: &str, path: &str) -> bool {
+    let Some(client) = CURRENT.with(|current| current.borrow().as_ref().and_then(|ptr| ptr.try_get_client())) else {
+        return false;
+    };
+    let Ok(state) = client.try_borrow() else {
+        return false;
+    };
+    let Some(manager) = state.globals.kde_appmenu_manager.as_ref() else {
+        return false;
+    };
+    state
+        .windows
+        .values()
+        .any(|window| window.set_kde_appmenu_address(surface, manager, &state.globals.qh, service, path))
 }
 
 /// This struct is required to conform to Rust's orphan rules, so we can dispatch on the state but hand the
@@ -1147,6 +1177,8 @@ impl WaylandConnection {
         // From here on, `Drop` removes whatever was registered if a later step fails.
         let client = Self(state);
         let pointer = WaylandClientStatePtr(Rc::downgrade(&client.0));
+        // DILLA PATCH (global menu): the client `set_kde_appmenu_address` reaches (this thread's).
+        CURRENT.with(|current| *current.borrow_mut() = Some(pointer.clone()));
 
         client.register_source(
             handle.insert_source(frame_ping_source, {
@@ -1678,6 +1710,9 @@ delegate_noop!(WaylandClientStatePtr: ignore ext_background_effect_manager_v1::E
 delegate_noop!(WaylandClientStatePtr: ignore ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1);
 delegate_noop!(WaylandClientStatePtr: ignore zwp_text_input_manager_v3::ZwpTextInputManagerV3);
 delegate_noop!(WaylandClientStatePtr: ignore org_kde_kwin_blur::OrgKdeKwinBlur);
+// DILLA PATCH (global menu): neither appmenu interface has events.
+delegate_noop!(WaylandClientStatePtr: ignore org_kde_kwin_appmenu_manager::OrgKdeKwinAppmenuManager);
+delegate_noop!(WaylandClientStatePtr: ignore org_kde_kwin_appmenu::OrgKdeKwinAppmenu);
 delegate_noop!(WaylandClientStatePtr: ignore wp_viewporter::WpViewporter);
 delegate_noop!(WaylandClientStatePtr: ignore wp_viewport::WpViewport);
 

@@ -1,29 +1,44 @@
-Profile
-Welcome messages
-Sign-in
+Midgard Crew
+MC
+BOT
+Server settings · Owner
+New members
 ESC
-Devices
-Open Bot settings
-Sync
-Choose a text channel and the message the bot posts when a member joins.
-Enable the welcome messages capability on a ready bot installation first.
-Notifications
-Create a text channel before configuring welcome messages.
-Voice
-Load welcome settings
-Keyboard
-Appearance
-Privacy
-Diagnostics
-MIDGARD CREW
+You
+Server
+What Glenn does when someone joins.
+Search settings
+Glenn is not ready, so these can’t be changed yet.
+SERVER
+Open Bot
 Overview
+Channels
+WELCOME MESSAGE
+Emoji & GIFs
+Welcome channel
+Choose a text ch…
+A Bot channel
+PEOPLE
+Members
+Message
+Up to 2,000 characters. Insert a placeholder:
 Roles
+{member}
+{server}
+{channel}
+Self-service roles
 Invites
+BOT
 Bot
 Music
-Channels
-GIFs
-Emoji
-Members
-Self-service roles
-Welcome messages
+New members
+Create a text channel before configuring welcome messages.
+MODERATION
+JOIN ROLE
+Bans
+Needs the Bot’s Roles capability.
+Moderation log
+Role given to new members
+No role
+Existing members are unchanged.
+Ownership

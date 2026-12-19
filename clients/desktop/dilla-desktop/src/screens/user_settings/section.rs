@@ -1,28 +1,30 @@
 //! The entity behind the Profile, Devices and Appearance sections: the form's fields, the open dialog and what is in flight.
 //! The views of each section are `impl UserSettings` in [`super::profile`], [`super::appearance`] and below (Devices).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, div,
+    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Styled, Subscription, Window, div,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use zeroize::Zeroizing;
 
 use dilla_client::ClientError;
+use dilla_client::features::profile::ProfilePatch;
 use dilla_client::state::DeviceId;
 use dilla_client::state::profile::DeviceEntry;
+use dilla_client::state::profile::{DensitySetting, MotionSetting};
 use dilla_desktop_ui::components::action_menu::MenuItem;
 use dilla_desktop_ui::components::banner::{Banner, BannerTone};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::dialog::{Dialog, DialogKind, InitialFocus};
-use dilla_desktop_ui::components::settings::frame::section_header;
-use dilla_desktop_ui::components::settings::frame::{FIELD_AIR, SECTION_GAP};
-use dilla_desktop_ui::components::settings::row::GroupPosition;
+use dilla_desktop_ui::components::settings::frame::FIELD_AIR;
+use dilla_desktop_ui::components::settings::frame::{Section, section_head};
+use dilla_desktop_ui::components::settings::group::SettingsGroup;
+use dilla_desktop_ui::components::settings::states::{CouldNotLoad, Skeleton};
 use dilla_desktop_ui::components::text_field::{Frame, TextField};
 use dilla_desktop_ui::components::toast::show_toast_in;
 use dilla_desktop_ui::text::{flow_paragraph, line};
@@ -30,10 +32,10 @@ use dilla_desktop_ui::tokens::{color, text};
 
 use super::device_row::DeviceRow;
 use super::devices::{
-    KeyEntry, RowAction, action_of, can_rename, client_gone_line, meta_of, ordered, own_tag,
-    refusal_line, rename_label, rename_start, short_id, title_of,
+    KeyEntry, RowAction, action_of, can_rename, client_gone_line, meta_of, ordered, refusal_line,
+    rename_label, rename_start, short_id, title_of,
 };
-use super::draft::{Fields, ProfileDraft, SAVE_AFTER_MS};
+use super::draft::{Fields, ProfileDraft};
 use crate::router::UserSection;
 use crate::slots::SlotCx;
 use crate::strings::{t, tf};
@@ -83,9 +85,11 @@ pub struct UserSettings {
     pub(super) display: Entity<InputState>,
     pub(super) status: Entity<InputState>,
     pub(super) bio: Entity<TextareaState>,
-    /// Set when the account's fields moved the draft: the inputs take its text at the next draw.
-    sync_inputs: bool,
-    autosave: u64,
+    /// Set when the account's fields moved the draft, or the draft bar's Reset (or Discard) put the baseline back: the
+    /// inputs take the draft's text at the next draw.
+    sync_inputs: Rc<Cell<bool>>,
+    /// The window this view draws in (its first frame records it).
+    pub(super) wid: Option<gpui::WindowId>,
     // Devices
     pub(super) dialog: Option<SettingsDialog>,
     rename: Entity<InputState>,
@@ -99,17 +103,57 @@ pub struct UserSettings {
     /// The section whose read failed, and its code (Profile, Devices and Appearance each say so in a banner, their own
     /// only).
     pub(super) load_error: Option<(UserSection, String)>,
+    /// The device list's read is in flight (Devices & sync shows its loading card).
+    devices_loading: bool,
     // Appearance
-    pub(super) appearance_pending: bool,
     /// The density chosen in a window without a client (a fixture's), shown instead of the store's; `None` with a client.
     pub(super) local_density: Option<dilla_client::state::profile::DensitySetting>,
     /// The motion choice kept the same way as [`Self::local_density`].
     pub(super) local_motion: Option<dilla_client::state::profile::MotionSetting>,
-    pub(super) appearance_failed: bool,
-    /// The settings host's guard asks for a save (its Save, or leaving with a change still to send): the request comes
-    /// back here, where the client is (integration 3: Profile registers with the Task 1b host's `SlotCx::workspace`).
-    save_requests: tokio::sync::mpsc::UnboundedSender<()>,
+    /// The draft bar's Save started a save of the Profile draft: its patch comes back here, where the client is
+    /// (Profile registers with the host's `SlotCx::workspace`).
+    save_requests: tokio::sync::mpsc::UnboundedSender<ProfilePatch>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What the Profile, Appearance and Devices & sync sections ask of the client: a Profile save, the density, the motion
+/// choice, a device's name (`Devices::rename`), a sync pass (`Sync::sync_now`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileCall {
+    Update(ProfilePatch),
+    Density(DensitySetting),
+    Motion(MotionSetting),
+    /// `client.devices().rename(id, label)`: `None` clears the name.
+    RenameDevice(DeviceId, Option<String>),
+    /// `client.sync().sync_now()`, which answers nothing: its reply is `Ok` at once.
+    SyncNow,
+    /// `client.devices().refresh()`: the device list read again (on opening, and Try again).
+    RefreshDevices,
+}
+
+/// The client's answer to a [`ProfileCall`].
+pub(super) type Reply = tokio::sync::oneshot::Receiver<Result<(), ClientError>>;
+
+/// Tests (feature `test-hooks`): the client stands in here for the Profile and Appearance sections of one window. Every
+/// call is recorded and answers at once: `Ok`, or a refusal while `fail` is set.
+#[cfg(feature = "test-hooks")]
+#[derive(Default)]
+pub struct TestProfile {
+    pub calls: RefCell<Vec<ProfileCall>>,
+    pub fail: Cell<bool>,
+    /// While set, a call gets no answer yet: its sender waits in `held` (a read still loading).
+    pub hold: Cell<bool>,
+    pub held: RefCell<Vec<tokio::sync::oneshot::Sender<Result<(), ClientError>>>>,
+}
+
+#[cfg(feature = "test-hooks")]
+#[derive(Default)]
+struct Seam(Option<Rc<TestProfile>>);
+
+/// Tests (feature `test-hooks`): `window`'s Profile and Appearance sections call `profile` instead of a client.
+#[cfg(feature = "test-hooks")]
+pub fn set_test_profile(window: gpui::WindowId, profile: Rc<TestProfile>, cx: &mut App) {
+    crate::per_window::get_mut::<Seam>(window, cx).0 = Some(profile);
 }
 
 fn code_of(e: &ClientError) -> String {
@@ -124,7 +168,9 @@ fn code_of(e: &ClientError) -> String {
 impl UserSettings {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let display = cx.new(|cx| InputState::new(window, cx));
-        let status = cx.new(|cx| InputState::new(window, cx));
+        let status = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t("settingsRedesign.profile.statusPlaceholder"))
+        });
         let bio = cx.new(|cx| TextareaState::new(window, cx));
         let rename = cx.new(|cx| InputState::new(window, cx));
         let key = cx.new(|cx| InputState::new(window, cx));
@@ -133,9 +179,10 @@ impl UserSettings {
             subs.push(cx.subscribe_in(
                 input,
                 window,
-                |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                |this: &mut Self, _, event: &InputEvent, _window, cx| match event {
                     InputEvent::Change => this.edited(cx),
-                    InputEvent::PressEnter { .. } => this.save_now(window, cx),
+                    // Enter in a one-line field is the draft bar's Save.
+                    InputEvent::PressEnter { .. } => this.save_from_enter(cx),
                     _ => {}
                 },
             ));
@@ -171,10 +218,13 @@ impl UserSettings {
                 }
             },
         ));
-        let (save_requests, mut asked) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (save_requests, mut asked) = tokio::sync::mpsc::unbounded_channel::<ProfilePatch>();
         cx.spawn(async move |this, cx| {
-            while asked.recv().await.is_some() {
-                if this.update(cx, |this, cx| this.start_save(cx)).is_err() {
+            while let Some(patch) = asked.recv().await {
+                if this
+                    .update(cx, |this, cx| this.send_profile(patch, cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -189,8 +239,8 @@ impl UserSettings {
             display,
             status,
             bio,
-            sync_inputs: true,
-            autosave: 0,
+            sync_inputs: Rc::new(Cell::new(true)),
+            wid: None,
             dialog: None,
             rename,
             key,
@@ -200,10 +250,9 @@ impl UserSettings {
             plain_busy: false,
             plain_error: None,
             load_error: None,
-            appearance_pending: false,
+            devices_loading: false,
             local_density: None,
             local_motion: None,
-            appearance_failed: false,
             _subscriptions: subs,
         }
     }
@@ -233,14 +282,15 @@ impl UserSettings {
             draft.fields != before
         };
         if moved {
-            self.sync_inputs = true;
+            self.sync_inputs.set(true);
         }
         self.register(which);
         self.request(which, cx);
     }
 
-    /// Profile's draft is the open section of the settings host's guard (Task 1b's `SlotCx::workspace`): attached once
-    /// (the guard keeps the first), its flags published every draw, so the footer, the prompt and every way out follow it.
+    /// Profile's draft is the open section of the settings host's guard (`SlotCx::workspace`): attached once (the guard
+    /// keeps the first), its flags published every draw and on every change, so the draft bar, the prompt and every way out
+    /// follow it. Nothing is ever sent but by the draft bar's Save (or Enter, which is that Save).
     fn register(&self, which: UserSection) {
         let Some(ws) = self.ctx.workspace.as_ref() else {
             return;
@@ -248,25 +298,96 @@ impl UserSettings {
         if which != UserSection::Profile {
             return;
         }
-        let (draft, asked) = (self.draft.clone(), self.save_requests.clone());
+        let (asked, sync) = (self.save_requests.clone(), self.sync_inputs.clone());
         ws.borrow_mut().attach(Box::new(super::draft::DraftSection {
             draft: self.draft.clone(),
-            // Answers whether there was nothing left to send; else the save is asked of the view, where the client is.
-            start_save: Rc::new(move || {
-                let nothing = !draft.borrow().evaluate().dirty;
-                if !nothing {
-                    let _ = asked.send(());
-                }
-                nothing
+            // The save was started: its patch is sent from the view, where the client is.
+            send: Rc::new(move |patch| {
+                let _ = asked.send(patch);
             }),
+            // Reset or Discard put the baseline back in the draft: the inputs follow at the next draw.
+            reset: Rc::new(move || sync.set(true)),
         }));
+        self.publish_profile();
+    }
+
+    /// Hands the Profile draft's flags to the host's guard (while Profile is the open section).
+    fn publish_profile(&self) {
+        if self.which != UserSection::Profile {
+            return;
+        }
+        let Some(ws) = self.ctx.workspace.as_ref() else {
+            return;
+        };
         let flags = self.draft.borrow().flags();
-        ws.borrow_mut().publish(flags);
+        // The guard may be in use (a Save it is running): the next draw's publish follows then.
+        if let Ok(mut ws) = ws.try_borrow_mut() {
+            ws.publish(flags);
+        }
+    }
+
+    /// Sends `call` to the client (or, in a test window, to its [`TestProfile`]); `None` with neither (a fixture's window).
+    pub(super) fn call(&self, call: ProfileCall, cx: &App) -> Option<Reply> {
+        #[cfg(feature = "test-hooks")]
+        if let Some(test) = self
+            .wid
+            .and_then(|w| crate::per_window::get::<Seam>(w, cx))
+            .and_then(|s| s.0.clone())
+        {
+            test.calls.borrow_mut().push(call);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if test.hold.get() {
+                test.held.borrow_mut().push(tx);
+                return Some(rx);
+            }
+            let _ = tx.send(if test.fail.get() {
+                Err(ClientError::Sync("E_NETWORK".into()))
+            } else {
+                Ok(())
+            });
+            return Some(rx);
+        }
+        let _ = cx;
+        let client = self.ctx.client.as_ref()?;
+        let profile = client.profile();
+        Some(match call {
+            ProfileCall::Update(patch) => profile.update(patch),
+            ProfileCall::Density(d) => profile.set_density(d),
+            ProfileCall::Motion(m) => profile.set_reduce_motion(m),
+            ProfileCall::RenameDevice(id, label) => {
+                dilla_client::waited(|| client.devices().rename(id, label))
+            }
+            ProfileCall::RefreshDevices => client.devices().refresh(),
+            ProfileCall::SyncNow => {
+                client.sync().sync_now();
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let _ = tx.send(Ok(()));
+                rx
+            }
+        })
     }
 
     /// What a section needs from the client, asked once per opening.
     fn request(&mut self, which: UserSection, cx: &mut Context<Self>) {
         if self.requested.contains(&which) {
+            return;
+        }
+        if which == UserSection::Devices {
+            // Through `call` (a test window records it); nothing without a client.
+            let Some(rx) = self.call(ProfileCall::RefreshDevices, cx) else {
+                return;
+            };
+            self.requested.push(which);
+            if self.load_error.as_ref().is_some_and(|(s, _)| *s == which) {
+                self.load_error = None;
+            }
+            self.devices_loading = true;
+            cx.spawn(async move |this, cx| {
+                let r = rx.await;
+                let _ = this.update(cx, |this, cx| this.loaded(which, r, cx));
+            })
+            .detach();
+            cx.notify();
             return;
         }
         let Some(client) = self.ctx.client.clone() else {
@@ -280,14 +401,6 @@ impl UserSettings {
         match which {
             UserSection::Profile => {
                 let rx = client.profile().load();
-                cx.spawn(async move |this, cx| {
-                    let r = rx.await;
-                    let _ = this.update(cx, |this, cx| this.loaded(which, r, cx));
-                })
-                .detach();
-            }
-            UserSection::Devices => {
-                let rx = client.devices().refresh();
                 cx.spawn(async move |this, cx| {
                     let r = rx.await;
                     let _ = this.update(cx, |this, cx| this.loaded(which, r, cx));
@@ -315,6 +428,9 @@ impl UserSettings {
         r: Result<Result<(), ClientError>, E>,
         cx: &mut Context<Self>,
     ) {
+        if which == UserSection::Devices {
+            self.devices_loading = false;
+        }
         match r {
             Ok(Err(e)) => self.load_error = Some((which, code_of(&e))),
             Ok(Ok(())) if self.load_error.as_ref().is_some_and(|(s, _)| *s == which) => {
@@ -365,66 +481,56 @@ impl UserSettings {
         if fields == self.draft.borrow().fields {
             return;
         }
+        // The draft only: nothing is sent until Save.
         self.draft.borrow_mut().edit(fields);
-        self.schedule_autosave(cx);
+        self.publish_profile();
         cx.notify();
     }
 
-    /// A valid change is saved [`SAVE_AFTER_MS`] after the last keystroke.
-    fn schedule_autosave(&mut self, cx: &mut Context<Self>) {
-        self.autosave += 1;
-        let generation = self.autosave;
-        if !self.draft.borrow().autosaves() {
-            return;
+    /// Enter in the display name or the status message: the draft bar's Save, through the guard.
+    fn save_from_enter(&mut self, cx: &mut Context<Self>) {
+        if let Some(ws) = self.ctx.workspace.clone()
+            && let Ok(mut ws) = ws.try_borrow_mut()
+        {
+            ws.save();
         }
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(SAVE_AFTER_MS))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.autosave == generation {
-                    this.start_save(cx);
-                }
-            });
-        })
-        .detach();
+        self.publish_profile();
+        cx.notify();
     }
 
-    fn save_now(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.autosave += 1;
-        self.start_save(cx);
-    }
-
-    /// Sends the form as it is now; `true` when there was nothing left to send.
-    pub(super) fn start_save(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(patch) = self.draft.borrow_mut().begin_save() else {
+    /// Sends a started save's patch (the draft is pending until the answer).
+    pub(super) fn send_profile(&mut self, patch: ProfilePatch, cx: &mut Context<Self>) {
+        let Some(rx) = self.call(ProfileCall::Update(patch), cx) else {
+            self.profile_save_failed("E_NETWORK");
+            self.publish_profile();
             cx.notify();
-            return !self.draft.borrow().evaluate().dirty;
+            return;
         };
-        let Some(client) = self.ctx.client.clone() else {
-            self.draft.borrow_mut().save_failed("E_NETWORK");
-            cx.notify();
-            return false;
-        };
-        let rx = client.profile().update(patch);
         cx.spawn(async move |this, cx| {
             let r = rx.await;
             let _ = this.update(cx, |this, cx| {
                 match r {
-                    Ok(Ok(())) => {
-                        if this.draft.borrow_mut().save_landed() {
-                            this.schedule_autosave(cx);
-                        }
-                    }
-                    Ok(Err(e)) => this.draft.borrow_mut().save_failed(&code_of(&e)),
-                    Err(_) => this.draft.borrow_mut().save_failed("E_NETWORK"),
+                    Ok(Ok(())) => this.draft.borrow_mut().save_landed(),
+                    Ok(Err(e)) => this.profile_save_failed(&code_of(&e)),
+                    Err(_) => this.profile_save_failed("E_NETWORK"),
                 }
+                this.publish_profile();
                 cx.notify();
             });
         })
         .detach();
+        self.publish_profile();
         cx.notify();
-        false
+    }
+
+    /// The sent save failed: the draft keeps the text and the reason, and the draft bar shows its failed state (README §4).
+    fn profile_save_failed(&mut self, code: &str) {
+        self.draft.borrow_mut().save_failed(code);
+        if let Some(ws) = self.ctx.workspace.as_ref()
+            && let Ok(mut ws) = ws.try_borrow_mut()
+        {
+            ws.save_failed();
+        }
     }
 
     // ---- Devices ----
@@ -599,12 +705,12 @@ impl UserSettings {
                 return;
             }
         };
-        let Some(client) = self.ctx.client.clone() else {
+        // `client.devices().rename(id, label)` (or, in a test window, its record); nothing without a client.
+        let Some(rx) = self.call(ProfileCall::RenameDevice(id, label), cx) else {
             return;
         };
         self.rename_busy = true;
         self.rename_error = None;
-        let rx = dilla_client::waited(|| client.devices().rename(id, label));
         cx.spawn_in(window, async move |this, cx| {
             let r = rx.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -645,88 +751,160 @@ impl UserSettings {
         rows
     }
 
+    /// One device's row: its name and tags, the meta line, the visible Rename (named by the device), its action (Sign out
+    /// for this device, Remove for the others: each opens its own confirm, unchanged) and the context menu.
+    fn device_row(&self, i: usize, d: &DeviceEntry, now: u64, cx: &mut Context<Self>) -> DeviceRow {
+        let this = cx.entity();
+        let id = d.id;
+        let browser = self.ctx.state.profile.fixture_browser.as_deref();
+        let name = title_of(d, browser);
+        let meta = meta_of(d, now);
+        let mut row = DeviceRow::new(("device", i), name.clone()).seen(meta.seen);
+        if let Some(state) = meta.state {
+            row = row.state(state);
+        }
+        // The automation build names the row's action (`device-<i>-action`, the fixtures' steps).
+        #[cfg(feature = "automation")]
+        {
+            row = row.action_probe(crate::screens::channel_list::probe_id(
+                "device",
+                &format!("{i}-action"),
+            ));
+        }
+        if d.own {
+            // The prototype: only the "This device" tag (the platform tag is gone with the redesign).
+            row = row.own_label(t("devices.thisBrowser"));
+        }
+        if can_rename(d) {
+            let open = this.clone();
+            row = row.rename(
+                t("devices.rename"),
+                tf("settingsRedesign.devices.renameNamed", &[("name", &name)]),
+                move |_, window, cx| {
+                    open.update(cx, |v, cx| {
+                        v.open_dialog(SettingsDialog::Rename(id), window, cx);
+                    });
+                },
+            );
+            let open = this.clone();
+            row = row.menu(
+                tf("signalSettings.menu.device", &[("name", &name)]),
+                vec![MenuItem::new("rename", t("devices.rename"))],
+                move |_, window, cx| {
+                    open.update(cx, |v, cx| {
+                        v.open_dialog(SettingsDialog::Rename(id), window, cx);
+                    });
+                },
+            );
+        }
+        if let Some(action) = action_of(d) {
+            let label = match action {
+                RowAction::SignOut => t("workspace.signOut"),
+                RowAction::Revoke | RowAction::RemoveUnlisted => t("devices.revoke"),
+            };
+            row = row.action(label, move |_, window, cx| {
+                this.update(cx, |v, cx| {
+                    let dialog = match action {
+                        RowAction::SignOut => SettingsDialog::SignOut,
+                        RowAction::Revoke => SettingsDialog::Revoke(id),
+                        RowAction::RemoveUnlisted => SettingsDialog::RemoveUnlisted(id),
+                    };
+                    v.open_dialog(dialog, window, cx);
+                });
+            });
+        }
+        row
+    }
+
+    /// Try again after the device list could not be read: the same read, once more.
+    fn reread_devices(&mut self, cx: &mut Context<Self>) {
+        self.requested.retain(|s| *s != UserSection::Devices);
+        self.request(UserSection::Devices, cx);
+    }
+
+    /// Devices & sync (README §5, the `s_devices` prototype): This device, Other devices (with its note; drawn while there
+    /// are any) and Sync, 28px apart under the section head. The Sync group is where `/settings/sync` opens (ruling R6).
     fn devices_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let now = self.ctx.clock.now();
-        let rows = self.rows();
-        let n = rows.len();
-        let this = cx.entity();
-        // workspace.css: in the settings frame the device list has no gap (`.d-settings-frame .dw-device-list { gap: 0 }`):
-        // its rows are one group, each after the first drawing the hairline between.
-        let mut list = div().flex().flex_col();
-        for (i, d) in rows.iter().enumerate() {
-            let id = d.id;
-            let meta = meta_of(d, now);
-            let mut row = DeviceRow::new(
-                ("device", i),
-                title_of(d, self.ctx.state.profile.fixture_browser.as_deref()),
-            )
-            .position(GroupPosition::of(i, n))
-            .seen(meta.seen);
-            if let Some(state) = meta.state {
-                row = row.state(state);
-            }
-            // The automation build names the row's action (`device-<i>-action`, the fixtures' steps).
-            #[cfg(feature = "automation")]
-            {
-                row = row.action_probe(crate::screens::channel_list::probe_id(
-                    "device",
-                    &format!("{i}-action"),
-                ));
-            }
+        let mut this_rows = Vec::new();
+        let mut other_rows = Vec::new();
+        for (i, d) in self.rows().iter().enumerate() {
+            let row = self.device_row(i, d, now, cx).into_any_element();
             if d.own {
-                if let Some(tag) = own_tag(self.ctx.state.profile.fixture_browser.as_deref()) {
-                    row = row.platform_label(tag);
-                }
-                row = row.own_label(t("devices.thisBrowser"));
+                this_rows.push(row);
+            } else {
+                other_rows.push(row);
             }
-            if let Some(action) = action_of(d) {
-                let this = this.clone();
-                let (label, danger) = match action {
-                    RowAction::SignOut => (t("workspace.signOut"), false),
-                    RowAction::Revoke | RowAction::RemoveUnlisted => (t("devices.revoke"), true),
-                };
-                row = row.action(label, danger, move |_, window, cx| {
-                    this.update(cx, |v, cx| {
-                        let dialog = match action {
-                            RowAction::SignOut => SettingsDialog::SignOut,
-                            RowAction::Revoke => SettingsDialog::Revoke(id),
-                            RowAction::RemoveUnlisted => SettingsDialog::RemoveUnlisted(id),
-                        };
-                        v.open_dialog(dialog, window, cx);
-                    });
-                });
-            }
-            if can_rename(d) {
-                let this = this.clone();
-                row = row.menu(
-                    tf(
-                        "signalSettings.menu.device",
-                        &[(
-                            "name",
-                            &title_of(d, self.ctx.state.profile.fixture_browser.as_deref()),
-                        )],
-                    ),
-                    vec![MenuItem::new("rename", t("devices.rename"))],
-                    move |_, window, cx| {
-                        this.update(cx, |v, cx| {
-                            v.open_dialog(SettingsDialog::Rename(id), window, cx);
-                        });
-                    },
-                );
-            }
-            list = list.child(row);
         }
-
-        let mut col = div()
+        let mut groups = div()
             .flex()
             .flex_col()
             .w_full()
-            .child(section_header(t("devices.title"), Some(t("devices.body"))));
-        // The frame steps a section's blocks a fixed 14px apart (`> * + *`), at every density.
-        if let Some(banner) = self.load_banner(UserSection::Devices, "devices-load-error") {
-            col = col.child(div().pb(gpui::px(SECTION_GAP)).child(banner));
+            .gap(dilla_desktop_ui::tokens::settings::GROUP_GAP);
+        if !this_rows.is_empty() {
+            groups = groups.child(crate::screens::settings_reveal::anchored_block(
+                "devices-this",
+                div()
+                    .debug_selector(|| "devices-group-this".to_owned())
+                    .child(
+                        SettingsGroup::new(
+                            "devices-this",
+                            t("settingsRedesign.devices.group.this"),
+                        )
+                        .card(this_rows),
+                    ),
+            ));
         }
-        col.child(list).into_any_element()
+        // README §9: while a list not yet known is read, a loading card; a read that failed, "Could not load devices."
+        // with Try again (the code is never said), over the rows already known. This device's row stays above either,
+        // so Sign out is always reachable.
+        let failed = self
+            .load_error
+            .as_ref()
+            .is_some_and(|(s, _)| *s == UserSection::Devices);
+        if self.devices_loading && self.ctx.state.profile.devices.is_empty() {
+            // states.png, the "Loading" cell: three rows.
+            groups = groups.child(Skeleton::new(
+                "devices-loading",
+                3,
+                t("settingsRedesign.state.loading.devices"),
+            ));
+        } else if failed {
+            let this = cx.entity().downgrade();
+            groups = groups.child(CouldNotLoad::new(
+                "devices-load-error",
+                t("settingsRedesign.state.couldNotLoad.devices"),
+                t("settingsRedesign.state.retry"),
+                move |_, cx| {
+                    let _ = this.update(cx, |v, cx| v.reread_devices(cx));
+                },
+            ));
+        }
+        if !other_rows.is_empty() {
+            groups = groups.child(
+                div()
+                    .debug_selector(|| "devices-group-other".to_owned())
+                    .child(
+                        SettingsGroup::new(
+                            "devices-other",
+                            t("settingsRedesign.devices.group.other"),
+                        )
+                        .note(t("settingsRedesign.devices.other.note"))
+                        .card(other_rows),
+                    ),
+            );
+        }
+        groups = groups.child(crate::screens::settings_reveal::RevealTarget::block(
+            "sync",
+            self.sync_group(cx),
+        ));
+
+        let section = Section::new(section_head(
+            t("settingsRedesign.nav.group.account"),
+            t("settingsRedesign.nav.devicesSync"),
+            t("settingsRedesign.devices.intro"),
+        ));
+        section.block(groups).into_div().into_any_element()
     }
 
     /// The subject line of a remove dialog: the device's name and the first characters of its id (a label is the server's to
@@ -807,6 +985,8 @@ impl UserSettings {
             )
             .open(renaming)
             .can_close(!self.rename_busy)
+            // README §7.3: in a dialog with a field, the focus starts in the field.
+            .initial_focus(InitialFocus::Handle(self.rename.read(cx).focus_handle(cx)))
             .body(field)
             .footer(save)
             .on_close(close.clone())
@@ -869,7 +1049,8 @@ impl UserSettings {
                 t("devices.removeUnlistedBody"),
                 t("devices.confirmRevoke"),
                 t("devices.working"),
-                t("settings.editing.keepEditing"),
+                // README §6: "Cancel" (was "Keep editing", which is the unsaved-changes prompt's alone).
+                t("factorSettings.cancel"),
             )
             .open(unlisted.is_some())
             .tone(Tone::Danger)
@@ -957,7 +1138,8 @@ impl UserSettings {
 impl Render for UserSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         dilla_desktop_ui::ledge::begin(window, cx);
-        if std::mem::take(&mut self.sync_inputs) {
+        self.wid = Some(window.window_handle().window_id());
+        if self.sync_inputs.replace(false) {
             let f = self.draft.borrow().fields.clone();
             self.display
                 .update(cx, |s, cx| s.set_value(f.display, window, cx));
@@ -966,15 +1148,18 @@ impl Render for UserSettings {
             self.bio.update(cx, |s, cx| s.set_value(f.bio, window, cx));
         }
         let body = match self.which {
-            UserSection::Profile => self.profile_view(window.window_handle().window_id(), cx),
+            UserSection::Profile => self.profile_view(window, cx),
+            // Devices & sync: the devices, then the Sync group (once its own section).
             UserSection::Devices => self.devices_view(cx),
-            UserSection::Appearance => self.appearance_view(cx),
-            UserSection::Sync => self.sync_view(cx),
+            UserSection::Appearance => self.appearance_view(window, cx),
             _ => div().into_any_element(),
         };
         let dialogs = match self.which {
-            UserSection::Devices => self.dialogs(window, cx),
-            UserSection::Sync => vec![self.sync_dialog(window, cx)],
+            UserSection::Devices => {
+                let mut all = self.dialogs(window, cx);
+                all.push(self.sync_dialog(window, cx));
+                all
+            }
             _ => Vec::new(),
         };
         div()

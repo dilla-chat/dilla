@@ -27,6 +27,7 @@ use dilla_desktop_ui::motion::{
 use dilla_desktop_ui::text::line;
 use dilla_desktop_ui::tokens::{color, font, motion, radius, text};
 use dilla_media::ShareKind;
+use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, WindowId, div, px, svg,
@@ -72,7 +73,7 @@ pub const UNREAD: &str = "—";
 /// The label of a call that is not idle (the spec's states table): connecting until `In` (a rejoin's wait and any other
 /// phase included), paused while `In` with a refused epoch, weak or bad once both the ping and the loss are read and
 /// `link_quality` says so, else connected.
-fn label_for(call: &OwnCall) -> PanelLabel {
+pub(super) fn label_for(call: &OwnCall) -> PanelLabel {
     match call.phase {
         CallPhase::In if call.paused() => PanelLabel::Paused,
         CallPhase::In => match (call.ping_ms, call.loss_pct) {
@@ -603,8 +604,16 @@ pub(super) fn draw(
         .h(px(m::STATUS_ROW_H))
         .pl(px(m::PANEL_ROW_INSET))
         .min_w_0()
-        .child(link_bars(&status, reduced, pop))
-        .child(status_block(state, &status, swap, live, w, window, cx))
+        .child(bars_button(
+            &status,
+            &state.voice.call,
+            reduced,
+            pop,
+            live,
+            window,
+            cx,
+        ))
+        .child(status_block(state, &status, swap, live, w, cx))
         .child(controls(state, live));
     let sound = crate::screens::soundboard::picker::button_info(w, state, cx);
     let (share_focus, share_bounds) = super::dock_share(w, cx);
@@ -832,15 +841,14 @@ fn link_bars(status: &PanelStatus, reduced: bool, pop: Option<Duration>) -> AnyE
 }
 
 /// The status block (spec, Status block): the label over the place line, as the button that opens the call
-/// (`voice-dock-name`, Jonas 2026-12-04: Enter and Space press it, "open the call in {where}"). Hovering or focusing it
-/// shows the connection details (R3: the rates live there only).
+/// (`voice-dock-name`, Jonas 2026-12-04: Enter and Space press it, "open the call in {where}"). It has no tooltip: the
+/// connection details (R3: the rates live there only) are the signal bars' ([`bars_button`]).
 fn status_block(
     state: &AppState,
     status: &PanelStatus,
     swap: Option<LabelSwap>,
     live: bool,
     w: WindowId,
-    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let call = &state.voice.call;
@@ -930,41 +938,124 @@ fn status_block(
         .rounded(radius::MD)
         .child(label)
         .child(stats);
-    let mut focused = false;
     if live {
         if super::ui_of(w, cx).is_some_and(|ui| ui.dock_name_focus.is_none()) {
             let handle = cx.focus_handle().tab_stop(true);
             super::ui_mut(w, cx).dock_name_focus = Some(handle);
         }
         if let Some(focus) = super::ui_of(w, cx).and_then(|ui| ui.dock_name_focus.clone()) {
-            focused = focus.is_focused(window);
             block = block.track_focus(&focus);
         }
         block = block
             .cursor_pointer()
             .focus_visible(|s| s.shadow(focus_ring()))
             .on_click(|_, window, cx| super::open_call(super::wid(window), cx))
-            // Enter and Space press it (handled here, so the key-up does not press it again).
+            // Enter and Space press it (handled here, so the key-up does not press it again). A key repeat is not a
+            // press: a held key opens the call once.
             .on_key_down(|e: &gpui::KeyDownEvent, window, cx| {
                 let k = &e.keystroke;
                 if matches!(k.key.as_str(), "enter" | "space") && !k.modifiers.modified() {
                     cx.stop_propagation();
-                    super::open_call(super::wid(window), cx);
+                    if !e.is_held {
+                        super::open_call(super::wid(window), cx);
+                    }
                 }
             });
     }
-    // R7: an inert panel has no handlers, so no details tooltip (its hover and Escape) either.
+    block.into_any_element()
+}
+
+/// The signal bars as a button (connection statistics spec, "The bars as a button"): `voice-dock-bars`, "Connection
+/// details", 24x24 with the bars centred and a -4px side margin, so the bars and the status row stay where they were. A
+/// press (click, Enter, Space) toggles the statistics; hover and the keyboard focus fill it `SURFACE_HI` (the focus
+/// draws the ring too), and while the statistics are open it keeps that fill with a 1px `HAIRLINE_2` edge. Its tooltip
+/// is the connection details with "Press for more" under them, shown on hover and on the keyboard's focus and not while
+/// the statistics are open. An inert panel (R7) draws the bars alone: no button, focus, handlers or tooltip.
+fn bars_button(
+    status: &PanelStatus,
+    call: &OwnCall,
+    reduced: bool,
+    pop: Option<Duration>,
+    live: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let w = super::wid(window);
+    let bars = link_bars(status, reduced, pop);
     if !live {
-        return block.into_any_element();
+        return bars;
     }
+    let open = super::stats::is_open(w, cx);
+    let mut button = div()
+        .id("voice-dock-bars")
+        .debug_selector(|| "voice-dock-bars".to_owned())
+        .a11y(Role::Button, t("voice.stats.bars"))
+        .aria_expanded(open)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(m::BARS_BUTTON))
+        .rounded(radius::MD)
+        .cursor_pointer()
+        .hover(|s| s.bg(color::SURFACE_HI))
+        .focus_visible(|s| s.bg(color::SURFACE_HI).shadow(focus_ring()))
+        .when(open, |b| {
+            b.bg(color::SURFACE_HI)
+                .border_1()
+                .border_color(color::HAIRLINE_2)
+        })
+        .child(
+            div()
+                .debug_selector(|| "voice-dock-bars-glyph".to_owned())
+                .flex_none()
+                .child(bars),
+        )
+        // Where the button is, so a press on it is its own toggle and not "a press outside" the statistics.
+        .child(super::stats::record_bounds(
+            super::ui_of(w, cx).map(|ui| ui.stats.bars_bounds.clone()),
+        ))
+        // The automation interface finds the button by name.
+        .child(super::stats::bounds("voice-dock-bars"));
+    if super::ui_of(w, cx).is_some_and(|ui| ui.dock_bars_focus.is_none()) {
+        let handle = cx.focus_handle().tab_stop(true);
+        super::ui_mut(w, cx).dock_bars_focus = Some(handle);
+    }
+    let mut focused = false;
+    if let Some(focus) = super::ui_of(w, cx).and_then(|ui| ui.dock_bars_focus.clone()) {
+        focused = focus.is_focused(window);
+        button = button.track_focus(&focus);
+    }
+    let button = button
+        .on_click(|_, window, cx| {
+            cx.stop_propagation();
+            super::stats::toggle(super::wid(window), window, cx);
+        })
+        // Enter and Space press it (handled here, so the key-up does not press it again). A key repeat is not a press.
+        .on_key_down(|e: &gpui::KeyDownEvent, window, cx| {
+            let k = &e.keystroke;
+            if matches!(k.key.as_str(), "enter" | "space") && !k.modifiers.modified() {
+                cx.stop_propagation();
+                if !e.is_held {
+                    super::stats::toggle(super::wid(window), window, cx);
+                }
+            }
+        });
     let rows = link_details(call)
         .into_iter()
         .map(|(key, value)| (SharedString::from(t(key)), SharedString::from(value)))
         .collect();
-    WithTooltip::new("voice-dock-details", "", &[], block)
-        .rows(rows)
-        .focus(focused)
-        .fill()
+    div()
+        .flex()
+        .flex_none()
+        .mx(-px(m::BARS_BUTTON_BLEED))
+        .child(
+            WithTooltip::new("voice-dock-details", "", &[], button)
+                .rows(rows)
+                .footer(SharedString::from(t("voice.stats.more")))
+                .focus(focused)
+                .hidden(open),
+        )
         .into_any_element()
 }
 
@@ -1726,8 +1817,8 @@ mod tests {
         assert!(!effects_running(Some(motion::DOCK_EDGE)));
     }
 
-    /// R7: an inert panel (`live == false`, a panel that is leaving) has no handlers: its status block shows no details
-    /// tooltip under the pointer, and nothing in it takes the focus from Tab.
+    /// R7: an inert panel (`live == false`, a panel that is leaving) has no handlers: it has no bars button, its status
+    /// block shows no details tooltip under the pointer, and nothing in it takes the focus from Tab.
     #[gpui::test]
     fn an_inert_panel_has_no_tooltip_and_no_tab_stops(cx: &mut gpui::TestAppContext) {
         use gpui::{Context, Render};
@@ -1754,6 +1845,10 @@ mod tests {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (_, vcx) = cx.add_window_view(|_, _| Inert);
         vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("voice-dock-bars").is_none(),
+            "no bars button"
+        );
         let name = vcx
             .debug_bounds("voice-dock-name")
             .expect("the status block");

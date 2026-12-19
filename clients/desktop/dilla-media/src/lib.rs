@@ -23,6 +23,7 @@ pub mod apm;
 pub mod app_audio;
 pub mod capture;
 pub mod capture_source;
+mod conn_stats;
 pub mod devices;
 pub mod ffi;
 pub mod gate;
@@ -42,6 +43,7 @@ pub mod voice;
 pub use capture_source::{
     CaptureSource, Frame, PixelFormat, Pull, ShareKind, ShareOptions, ShareResolution, TestPattern,
 };
+pub use conn_stats::*;
 pub use livekit::webrtc::peer_connection_factory::IceServer;
 pub use room::{
     AUDIBLE_RMS, AudioEdge, Call, CallOptions, LEVEL_ENDED, LinkRead, LiveKitToken, LocalVideos,
@@ -79,6 +81,11 @@ pub enum MediaEvent {
     SpeakerLost,
     /// The enhanced noise processor failed on a frame: that frame was silenced.
     EnhancedFailed,
+    /// The room's connection dropped and the SDK is reconnecting (connection statistics: the pill says "Connecting").
+    /// No notice is shown.
+    Reconnecting,
+    /// The room's connection came back after [`Reconnecting`](Self::Reconnecting): one reconnect counted.
+    Reconnected,
 }
 
 /// The call group's media keys, as `ClientCore::call_media_epoch` gives them for each epoch.

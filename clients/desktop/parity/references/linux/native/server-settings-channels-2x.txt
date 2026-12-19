@@ -1,36 +1,37 @@
+Midgard Crew
+MC
+SERVER
+Server settings · Owner
 Channels
-YOU
 ESC
-Profile
+You
+Server
+Categories and channels, in the order people see them. Moves apply at once.
+Search settings
 New category
-Sign-in
-Devices
-Releases channel
-releases
-Release posts aren’t available on this server.
-Sync
-Notifications
-No category
-Voice
-#ship-talk
-Keyboard
-#general
-Appearance
-Privacy
-AFK
-Diagnostics
-Text
-MIDGARD CREW
+SERVER
 Overview
-#dev
-Roles
-#design
-Invites
-Bot
-Voice
-Music
-Lounge
+NO CATEGORY
 Channels
-GIFs
-Emoji
+#ship-talk
+Emoji & GIFs
+#general
+PEOPLE
+AFK
 Members
+Roles
+TEXT
+Self-service roles
+Invites
+#dev
+BOT
+#design
+Bot
+Music
+VOICE
+New members
+Lounge
+MODERATION
+Bans
+Moderation log
+Ownership

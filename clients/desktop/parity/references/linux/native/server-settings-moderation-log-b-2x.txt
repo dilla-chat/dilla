@@ -1,24 +1,24 @@
+The Long Fellowshi…
+TL
+MODERATION
+Server settings · Moder…
 Moderation log
-YOU
 ESC
-Profile
-Load automatic cases
-Load manual evidence
-Load voice actions
-Sign-in
-Devices
-Sync
-Notifications
+You
+Server
+What moderators and the Bot did. Cases are private to moderators and kept for	90 days.
+Search settings
+Automatic
+Manual
 Voice
-Keyboard
-Appearance
-Privacy
-Diagnostics
-THE LONG FELLOWSHIP OF THE	NORTHERN HARBOUR
-Roles
-Invites
+PEOPLE
 Members
+Roles
 Self-service roles
-Moderation log
+Invites
+MODERATION
 Bans
-Ownership / Leave
+Loading the moderation log…
+Moderation log
+The newest 100 entries of each kind. Entries come from the Bot, so it needs to be	online.
+Leave server

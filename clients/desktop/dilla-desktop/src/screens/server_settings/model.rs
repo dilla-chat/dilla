@@ -101,55 +101,48 @@ pub fn visible(section: ServerSection, access: &Access) -> bool {
     }
     use ServerSection::*;
     match section {
-        Overview | Gifs | Emoji | Bot | Welcome | Music => access.manage_community,
+        // New members (the redesign's Welcome messages and Join roles) is Manage server's; its join-role group also
+        // needs Manage roles (`body::join_role_permitted`), as Join roles did.
+        Overview | Emoji | Bot | NewMembers | Music => access.manage_community,
         Channels => access.manage_channels,
         Roles => access.manage_roles,
         Invites => access.create_invite,
-        JoinRoles => access.manage_community && access.manage_roles,
         ModerationLog => access.view_audit_log,
         Bans => access.ban_members,
         Members | SelfRoles | Danger => true,
     }
 }
 
-/// registry.ts `wide`: the sections that use the 1024px column.
+/// The sections that use the wide column: the settings map's ([`crate::screens::settings_map::wide`]).
 pub fn wide(section: ServerSection) -> bool {
-    matches!(
-        section,
-        ServerSection::Channels
-            | ServerSection::Members
-            | ServerSection::ModerationLog
-            | ServerSection::Bans
-    )
+    crate::screens::settings_map::wide(crate::slots::SectionId::Server(section))
 }
 
 /// The group a section's nav row sits under (`workspace.group.*`).
 pub fn group_key(section: ServerSection) -> &'static str {
     use ServerSection::*;
     match section {
-        Overview | Channels | Gifs | Emoji => "workspace.group.server",
+        Overview | Channels | Emoji => "workspace.group.server",
         Members | Roles | Invites | SelfRoles => "workspace.group.people",
-        Bot | Welcome | JoinRoles | Music => "workspace.group.automation",
+        Bot | NewMembers | Music => "workspace.group.automation",
         ModerationLog | Bans => "workspace.group.moderation",
         Danger => "workspace.group.actions",
     }
 }
 
-/// settings/registry.ts `SETTINGS_ICONS`.
+/// settings/registry.ts `SETTINGS_ICONS`; the redesign's merged sections take the settings map's.
 pub fn icon_of(section: ServerSection) -> IconName {
     use ServerSection::*;
     match section {
         Overview => IconName::Server,
         Channels => IconName::Hash,
-        Gifs => IconName::Smile,
-        Emoji => IconName::SmilePlus,
+        Emoji => IconName::Smile,
         Members => IconName::Users,
         Roles => IconName::Shield,
         Invites => IconName::Link,
         SelfRoles => IconName::User,
         Bot => IconName::Bot,
-        Welcome => IconName::Megaphone,
-        JoinRoles => IconName::UserPlus,
+        NewMembers => IconName::UserPlus,
         Music => IconName::Music,
         ModerationLog => IconName::ScrollText,
         Bans => IconName::Ban,
@@ -157,12 +150,16 @@ pub fn icon_of(section: ServerSection) -> IconName {
     }
 }
 
-/// The label of a section (`workspace.<id>`).
+/// The label of a section (`workspace.<id>`); the redesign's merged sections take the settings map's ("Emoji & GIFs",
+/// "New members").
 pub fn label_of(section: ServerSection) -> &'static str {
-    if section == ServerSection::Emoji {
-        return t("emoji.section");
+    use crate::screens::settings_map;
+    match section {
+        ServerSection::Emoji | ServerSection::NewMembers => {
+            settings_map::label(crate::slots::SectionId::Server(section), false)
+        }
+        _ => t(&format!("workspace.{}", section.id())),
     }
-    t(&format!("workspace.{}", section.id()))
 }
 
 /// SettingsNavigation.tsx `navigationSections('server')`: the prototype's order first (Overview, Roles, Invites, Bot, Music),
@@ -275,31 +272,56 @@ pub fn category_slots(categories: &[&Channel], c: &Channel) -> (bool, bool) {
 /// 6½ days are left, instead of turning to "in 6 days" a second after it was made. A count that rounds up to the next unit
 /// is said in that unit (23 h 40 min is "in 1 day"), so the text never goes back up as time passes.
 pub fn in_time(expires: u64, now: u64) -> String {
+    match left_of(expires, now) {
+        Left::Minutes(m) => tf(
+            "serverSettings.invites.in.minutes",
+            &[("n", &m.to_string())],
+        ),
+        Left::Hours(1) => t("serverSettings.invites.in.hour").to_owned(),
+        Left::Hours(h) => tf("serverSettings.invites.in.hours", &[("n", &h.to_string())]),
+        Left::Days(1) => t("serverSettings.invites.in.day").to_owned(),
+        Left::Days(d) => tf("serverSettings.invites.in.days", &[("n", &d.to_string())]),
+    }
+}
+
+/// The time left as [`in_time`] rounds it, without its "in": "6 days", "3 hours", "12 minutes" (an invite row's
+/// "expires in {when}").
+pub fn time_left(expires: u64, now: u64) -> String {
+    match left_of(expires, now) {
+        Left::Minutes(1) => t("settingsRedesign.duration.minute").to_owned(),
+        Left::Minutes(m) => tf(
+            "settingsRedesign.duration.minutes",
+            &[("n", &m.to_string())],
+        ),
+        Left::Hours(1) => t("settingsRedesign.duration.hour").to_owned(),
+        Left::Hours(h) => tf("settingsRedesign.duration.hours", &[("n", &h.to_string())]),
+        Left::Days(1) => t("settingsRedesign.duration.day").to_owned(),
+        Left::Days(d) => tf("settingsRedesign.duration.days", &[("n", &d.to_string())]),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Left {
+    Minutes(u64),
+    Hours(u64),
+    Days(u64),
+}
+
+fn left_of(expires: u64, now: u64) -> Left {
     let left = expires.saturating_sub(now);
     let rounded = |unit: u64| (left + unit / 2) / unit;
-    let (days, hours) = if left >= 86_400 {
-        (rounded(86_400), 0)
+    if left >= 86_400 {
+        Left::Days(rounded(86_400))
     } else if left >= 3600 {
         match rounded(3600) {
-            24 => (1, 0),
-            h => (0, h),
+            24 => Left::Days(1),
+            h => Left::Hours(h),
         }
     } else {
         match rounded(60).max(1) {
-            60 => (0, 1),
-            m => {
-                return tf(
-                    "serverSettings.invites.in.minutes",
-                    &[("n", &m.to_string())],
-                );
-            }
+            60 => Left::Hours(1),
+            m => Left::Minutes(m),
         }
-    };
-    match (days, hours) {
-        (1, _) => t("serverSettings.invites.in.day").to_owned(),
-        (0, 1) => t("serverSettings.invites.in.hour").to_owned(),
-        (0, h) => tf("serverSettings.invites.in.hours", &[("n", &h.to_string())]),
-        (d, _) => tf("serverSettings.invites.in.days", &[("n", &d.to_string())]),
     }
 }
 
@@ -377,14 +399,33 @@ pub fn made_note(max_uses: u64, ttl_seconds: u64) -> String {
     )
 }
 
-/// One live link's texts: the masked code, the uses and the expiry.
+/// One live link's texts: the masked code, its one hint line ("3 of 10 uses · expires in 6 days · made by Ada") and
+/// its Revoke button's accessible name.
 pub struct InviteTexts {
     pub code: String,
-    pub uses: String,
-    pub expires: String,
+    pub meta: String,
+    pub revoke: String,
 }
 
-pub fn invite_texts(invite: &Invite, host: &str, now: u64) -> InviteTexts {
+/// `maker` is the name of who made the link, as the members list names them.
+pub fn invite_texts(invite: &Invite, host: &str, now: u64, maker: &str) -> InviteTexts {
+    let used = invite.uses.to_string();
+    let uses = if invite.max_uses == 0 {
+        tf("settingsRedesign.invites.usesUnlimited", &[("used", &used)])
+    } else {
+        tf(
+            "settingsRedesign.invites.usesOf",
+            &[("used", &used), ("max", &invite.max_uses.to_string())],
+        )
+    };
+    let expires = if invite.expires == 0 {
+        t("settingsRedesign.invites.neverExpires").to_owned()
+    } else {
+        tf(
+            "settingsRedesign.invites.expiresIn",
+            &[("when", &time_left(invite.expires, now))],
+        )
+    };
     let date = if invite.expires == 0 {
         t("serverSettings.invites.ttl.never").to_owned()
     } else {
@@ -392,25 +433,14 @@ pub fn invite_texts(invite: &Invite, host: &str, now: u64) -> InviteTexts {
     };
     InviteTexts {
         code: tf("serverSettings.invites.code", &[("host", host)]),
-        uses: tf(
-            "serverSettings.invites.uses.row",
-            &[
-                ("used", &invite.uses.to_string()),
-                (
-                    "max",
-                    &if invite.max_uses == 0 {
-                        t("serverSettings.invites.uses.unlimited").to_owned()
-                    } else {
-                        invite.max_uses.to_string()
-                    },
-                ),
-            ],
+        meta: tf(
+            "settingsRedesign.invites.meta",
+            &[("uses", &uses), ("expires", &expires), ("name", maker)],
         ),
-        expires: if invite.expires == 0 {
-            t("serverSettings.invites.expires.never").to_owned()
-        } else {
-            tf("serverSettings.invites.expires.row", &[("date", &date)])
-        },
+        revoke: tf(
+            "admin.invites.revokeLabel",
+            &[("name", maker), ("date", &date)],
+        ),
     }
 }
 
@@ -580,7 +610,8 @@ mod tests {
             }
         ));
         assert_eq!(group_key(ServerSection::Emoji), "workspace.group.server");
-        assert_eq!(label_of(ServerSection::Emoji), "Emoji");
+        // The settings redesign: Emoji & GIFs.
+        assert_eq!(label_of(ServerSection::Emoji), "Emoji & GIFs");
     }
 
     #[test]
@@ -588,21 +619,19 @@ mod tests {
         let manage = access(|a| a.manage_community = true);
         for s in [
             ServerSection::Overview,
-            ServerSection::Gifs,
             ServerSection::Emoji,
             ServerSection::Bot,
-            ServerSection::Welcome,
+            ServerSection::NewMembers,
             ServerSection::Music,
         ] {
             assert!(visible(s, &manage), "{s:?}");
         }
-        // Join roles need both.
-        assert!(!visible(ServerSection::JoinRoles, &manage));
+        // New members is Manage server's alone (its join-role group also needs Manage roles, inside the section).
         let both = access(|a| {
             a.manage_community = true;
             a.manage_roles = true;
         });
-        assert!(visible(ServerSection::JoinRoles, &both));
+        assert!(visible(ServerSection::NewMembers, &both));
         assert!(visible(ServerSection::Roles, &both));
         assert!(!visible(ServerSection::Channels, &both));
         assert!(visible(
@@ -643,14 +672,12 @@ mod tests {
                 "bot",
                 "music",
                 "channels",
-                "gifs",
                 "emoji",
                 "members",
                 "selfRoles",
-                "welcome",
-                "joinRoles",
-                "moderationLog",
+                "newMembers",
                 "bans",
+                "moderationLog",
                 "danger"
             ]
         );
@@ -724,6 +751,12 @@ mod tests {
         assert_eq!(in_time(1000 + 3600, 1000), "in 1 hour");
         assert_eq!(in_time(1000 + 3 * 3600, 1000), "in 3 hours");
         assert_eq!(in_time(1000 + 12 * 60, 1000), "in 12 minutes");
+        assert_eq!(time_left(1000 + 6 * 86_400, 1000), "6 days");
+        assert_eq!(time_left(1000 + 86_400, 1000), "1 day");
+        assert_eq!(time_left(1000 + 3 * 3600, 1000), "3 hours");
+        assert_eq!(time_left(1000 + 12 * 60, 1000), "12 minutes");
+        assert_eq!(time_left(1000 + 60, 1000), "1 minute");
+        assert_eq!(time_left(1000 + 3600, 1000), "1 hour");
     }
 
     #[test]
@@ -795,17 +828,17 @@ mod tests {
             created: 0,
             expires: 1000 + 2 * 86_400,
         };
-        let t = invite_texts(&invite, "d.example", 1000);
+        let t = invite_texts(&invite, "d.example", 1000, "Ada");
         assert_eq!(t.code, "d.example/i/••••");
-        assert_eq!(t.uses, "3 / 10 uses");
-        assert_eq!(t.expires, "expires in 2 days");
+        assert_eq!(t.meta, "3 of 10 uses · expires in 2 days · made by Ada");
+        assert_eq!(t.revoke, "revoke the link by Ada that expires in 2 days");
         let forever = Invite {
             max_uses: 0,
             expires: 0,
             ..invite
         };
-        let t = invite_texts(&forever, "d.example", 1000);
-        assert_eq!(t.uses, "3 / ∞ uses");
-        assert_eq!(t.expires, "expires never");
+        let t = invite_texts(&forever, "d.example", 1000, "Ada");
+        assert_eq!(t.meta, "3 uses, no limit · never expires · made by Ada");
+        assert_eq!(t.revoke, "revoke the link by Ada that expires never");
     }
 }

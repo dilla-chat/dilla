@@ -333,6 +333,41 @@ impl OverlayPrefs {
     }
 }
 
+/// Seasonal sounds' two values in the device's `desktop.json` (seasonal sounds spec S7): the last day a switch-off
+/// covers, and the holiday windows already announced. The app, not an instance, plays the sounds and shows the toast.
+pub struct SeasonalPrefs;
+
+impl SeasonalPrefs {
+    /// `"YYYY-MM-DD"`, absent while seasonal sounds are on.
+    pub const OFF_THROUGH: &'static str = "sounds.seasonalOffThrough";
+    /// `["<slug>:<window start>", …]`, for example `["christmas:2027-12-24"]`.
+    pub const ANNOUNCED: &'static str = "sounds.seasonalAnnounced";
+
+    /// The saved switch-off's last day, as written (the reader parses it).
+    pub fn off_through(prefs: &Prefs) -> Option<String> {
+        prefs.get::<String>(Self::OFF_THROUGH)
+    }
+
+    /// Saves the switch-off's last day; `None` (switched on) removes the key.
+    pub fn set_off_through(prefs: &Prefs, through: Option<&str>) -> Result<(), PrefsError> {
+        match through {
+            Some(day) => prefs.set(Self::OFF_THROUGH, &day),
+            None => prefs.remove(Self::OFF_THROUGH),
+        }
+    }
+
+    /// The announced windows (absent or not a list of strings: none).
+    pub fn announced(prefs: &Prefs) -> Vec<String> {
+        prefs
+            .get::<Vec<String>>(Self::ANNOUNCED)
+            .unwrap_or_default()
+    }
+
+    pub fn set_announced(prefs: &Prefs, ids: &[String]) -> Result<(), PrefsError> {
+        prefs.set(Self::ANNOUNCED, &ids)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,6 +503,55 @@ mod tests {
         assert_eq!(
             GlobalKeysPrefs::bound(&Prefs::app(&dir)).as_deref(),
             Some("mute=CTRL+SHIFT+m")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Seasonal sounds (S7): both keys round-trip in the device's file, `None` removes the switch's, neither names a
+    /// secret, and the overlay's keys survive a write.
+    #[test]
+    fn seasonal_prefs_round_trip_and_keep_other_keys() {
+        let dir = scratch("seasonal");
+        let prefs = Prefs::app(&dir);
+        OverlayPrefs::set_on(&prefs, true).unwrap();
+        OverlayPrefs::set_corner(&prefs, OverlayCorner::BottomRight).unwrap();
+        assert_eq!(SeasonalPrefs::off_through(&prefs), None);
+        assert!(SeasonalPrefs::announced(&prefs).is_empty());
+        SeasonalPrefs::set_off_through(&prefs, Some("2027-12-26")).unwrap();
+        let ids = vec![
+            "christmas:2027-12-24".to_owned(),
+            "new-year:2027-12-31".to_owned(),
+        ];
+        SeasonalPrefs::set_announced(&prefs, &ids).unwrap();
+        let again = Prefs::app(&dir);
+        assert_eq!(
+            SeasonalPrefs::off_through(&again).as_deref(),
+            Some("2027-12-26")
+        );
+        assert_eq!(SeasonalPrefs::announced(&again), ids);
+        assert_eq!(
+            again.get::<String>("sounds.seasonalOffThrough").as_deref(),
+            Some("2027-12-26")
+        );
+        SeasonalPrefs::set_off_through(&again, None).unwrap();
+        assert_eq!(SeasonalPrefs::off_through(&Prefs::app(&dir)), None);
+        assert_eq!(
+            Prefs::app(&dir).get::<Value>(SeasonalPrefs::OFF_THROUGH),
+            None
+        );
+        assert!(OverlayPrefs::on(&Prefs::app(&dir)));
+        assert_eq!(
+            OverlayPrefs::corner(&Prefs::app(&dir)),
+            OverlayCorner::BottomRight
+        );
+        assert_eq!(SeasonalPrefs::announced(&Prefs::app(&dir)), ids);
+        for key in [SeasonalPrefs::OFF_THROUGH, SeasonalPrefs::ANNOUNCED] {
+            assert!(!names_a_secret(key), "{key}");
+        }
+        again.set(SeasonalPrefs::ANNOUNCED, &"not a list").unwrap();
+        assert!(
+            SeasonalPrefs::announced(&again).is_empty(),
+            "not a list: none"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

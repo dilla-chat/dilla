@@ -741,6 +741,9 @@ impl Render for ManagerView {
         .then(|| {
             crate::screens::shell::resize::render(f32::from(size.width), f32::from(size.height))
         });
+        crate::screens::titlebar::note_menu_window(window, cx);
+        crate::native::attach_menu_later(window, cx);
+        let menu_button = crate::native::menu_button_shown(window, cx);
         let menu_open = crate::screens::titlebar::window_menu_open(window, cx);
         div()
             .id("instances")
@@ -752,7 +755,11 @@ impl Render for ManagerView {
             .bg(color::BG)
             .flex()
             .flex_col()
-            .child(manager_titlebar(menu_open))
+            .child(manager_titlebar(
+                menu_open,
+                menu_button,
+                window.is_maximized(),
+            ))
             .child(
                 div()
                     .id("instances-scroll")
@@ -796,14 +803,16 @@ pub fn manager_bar_left(mac: bool) -> f32 {
 }
 
 /// The manager's own title bar (beta.5 manager.html `<header class="titlebar">`): "☰ dilla", the window menu's button,
-/// then "Your instances"; on Linux and Windows the window's buttons at the right (beta.5's `titleBarOverlay`). The bar
-/// is the window's drag region (a double click maximises).
-fn manager_titlebar(menu_open: bool) -> impl IntoElement {
+/// then "Your instances"; on Linux and Windows the window's buttons at the right (beta.5's `titleBarOverlay`). On macOS
+/// the system's menu bar has every row, so "dilla" is plain text there, and on KDE while the global menu has the
+/// window: no button, no tab stop. The bar is the window's drag region (a double click maximises).
+fn manager_titlebar(menu_open: bool, menu_button: bool, maximized: bool) -> impl IntoElement {
     use crate::screens::titlebar::{
-        CLOSE, DragPress, MAXIMIZE, MINIMIZE, OS_CAPTION, drag_press, press_window_menu,
-        window_button,
+        CLOSE, DragPress, MINIMIZE, MINIMIZE_ICON, OS_CAPTION, drag_press, maximize_control,
+        press_window_menu, window_button,
     };
     use gpui::{MouseButton, MouseDownEvent, Pixels, WindowControlArea};
+    let (maximize_icon, maximize_name) = maximize_control(maximized);
     let mac = cfg!(target_os = "macos");
     let small = |s: &'static str, ink| {
         line(
@@ -813,31 +822,37 @@ fn manager_titlebar(menu_open: bool) -> impl IntoElement {
             ink,
         )
     };
-    let menu = div()
-        .id("instances-menu")
-        .a11y(Role::Button, "Dilla menu")
-        .aria_expanded(menu_open)
-        .node_props(|n| n.set_has_popup(gpui::accesskit::HasPopup::Menu))
-        .tab_index(0)
-        .flex()
-        .items_center()
-        .gap(Pixels::from(bar::BUTTON_GAP))
-        .h(Pixels::from(bar::BUTTON_H))
-        .px(Pixels::from(bar::BUTTON_PAD))
-        .ml(Pixels::from(-bar::BUTTON_PAD))
-        .rounded(Pixels::from(bar::BUTTON_RADIUS))
-        .cursor_pointer()
-        .focus_visible(|s| s.shadow(focus_ring()))
-        .hover(|s| s.bg(color::HOVER))
-        // Not part of the bar's drag area (Windows' caption hit test would take the press), as the title bar's buttons.
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, cx| {
-            window.prevent_default();
-            cx.stop_propagation();
-        })
-        .on_click(|_: &ClickEvent, window, cx| press_window_menu(window, cx))
-        .child(small("\u{2630}", color::FG_2).weight(font::WEIGHT_DISPLAY))
-        .child(small(copy::TITLEBAR_NAME, color::FG_2).weight(font::WEIGHT_DISPLAY));
+    let name = || small(copy::TITLEBAR_NAME, color::FG_2).weight(font::WEIGHT_DISPLAY);
+    let menu = if !menu_button {
+        div().id("instances-name").child(name()).into_any_element()
+    } else {
+        div()
+            .id("instances-menu")
+            .a11y(Role::Button, "Dilla menu")
+            .aria_expanded(menu_open)
+            .node_props(|n| n.set_has_popup(gpui::accesskit::HasPopup::Menu))
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .gap(Pixels::from(bar::BUTTON_GAP))
+            .h(Pixels::from(bar::BUTTON_H))
+            .px(Pixels::from(bar::BUTTON_PAD))
+            .ml(Pixels::from(-bar::BUTTON_PAD))
+            .rounded(Pixels::from(bar::BUTTON_RADIUS))
+            .cursor_pointer()
+            .focus_visible(|s| s.shadow(focus_ring()))
+            .hover(|s| s.bg(color::HOVER))
+            // Not part of the bar's drag area (Windows' caption hit test would take the press), as the title bar's buttons.
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(|_: &ClickEvent, window, cx| press_window_menu(window, cx))
+            .child(small("\u{2630}", color::FG_2).weight(font::WEIGHT_DISPLAY))
+            .child(name())
+            .into_any_element()
+    };
     let controls = (!mac).then(|| {
         div()
             .ml_auto()
@@ -845,15 +860,15 @@ fn manager_titlebar(menu_open: bool) -> impl IntoElement {
             .items_center()
             .child(window_button(
                 "instances-minimize",
-                IconName::Minimize,
+                MINIMIZE_ICON,
                 MINIMIZE,
                 false,
                 |w, _| w.minimize_window(),
             ))
             .child(window_button(
                 "instances-maximize",
-                IconName::Maximize,
-                MAXIMIZE,
+                maximize_icon,
+                maximize_name,
                 false,
                 |w, _| w.zoom_window(),
             ))

@@ -191,6 +191,13 @@ pub struct OpenSettings(pub Route);
 
 impl gpui::EventEmitter<OpenSettings> for ShellView {}
 
+/// The shell went to a settings route at an anchor (the sync prompt's Turn on sync: `/settings/sync`, Devices & sync at
+/// its Sync group): the app opens the settings there (`AppView::open_route_at`, plan 2026-12-17 Task 6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenSettingsAt(pub Route, pub &'static str);
+
+impl gpui::EventEmitter<OpenSettingsAt> for ShellView {}
+
 /// The shell: the signed-in client's state and what the person has selected.
 pub struct ShellView {
     state: Arc<AppState>,
@@ -683,6 +690,27 @@ impl ShellView {
         }
         self.history.push(route.clone());
         self.apply(&route, cx);
+    }
+
+    /// [`ShellView::navigate`] at an anchor: a settings route opens at that row or group (`Route::parse_with_anchor`).
+    pub fn navigate_at(
+        &mut self,
+        route: Route,
+        anchor: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        match anchor {
+            Some(anchor) if matches!(route, Route::Settings(_) | Route::ServerSettings { .. }) => {
+                cx.emit(OpenSettingsAt(route, anchor));
+            }
+            _ => self.navigate(route, cx),
+        }
+    }
+
+    /// The sync prompt's **Turn on sync**: Settings -> Devices & sync, scrolled to and focused on its Sync group.
+    pub fn open_sync(&mut self, cx: &mut Context<Self>) {
+        let (route, anchor) = crate::screens::user_settings::sync::open_target();
+        self.navigate_at(route, anchor, cx);
     }
 
     fn apply(&mut self, route: &Route, cx: &mut Context<Self>) {
@@ -2356,7 +2384,7 @@ impl Render for ShellView {
                         community,
                         channel: Some(channel),
                     },
-                    dms::Nav::Privacy => Route::Settings(Some(UserSection::Privacy)),
+                    dms::Nav::Privacy => Route::Settings(Some(UserSection::SafetyNumbers)),
                     dms::Nav::Devices => Route::Settings(Some(UserSection::Devices)),
                 };
                 let _ = nav.update(cx, |shell, cx| shell.navigate(route, cx));
@@ -2371,9 +2399,7 @@ impl Render for ShellView {
         banners.extend(crate::screens::user_settings::sync::banner(
             &ctx,
             Rc::new(move |_, cx| {
-                let _ = to_sync.update(cx, |shell, cx| {
-                    shell.navigate(crate::screens::user_settings::sync::open_route(), cx)
-                });
+                let _ = to_sync.update(cx, |shell, cx| shell.open_sync(cx));
             }),
         ));
         // What the search palette (23) draws with, and how it opens a result.
@@ -2549,14 +2575,21 @@ impl Render for ShellView {
         let (reminders_due, reminders_open) =
             crate::screens::commands::reminders::bell_state(wid, &state, cx);
         let bell_focus = crate::screens::commands::reminders::bell_focus(wid, cx);
+        if self.controls {
+            titlebar::note_menu_window(window, cx);
+            // After this frame, outside the borrows GPUI holds while it draws (the Wayland patch needs them free).
+            crate::native::attach_menu_later(window, cx);
+        }
         let titlebar = titlebar::render(
             &titlebar::TitlebarModel {
                 controls: self.controls,
+                maximized: window.is_maximized(),
                 search_hint: SEARCH_HINT,
                 reminders_due,
                 reminders_open,
                 bell_focus: Some(bell_focus),
                 menu_open: titlebar::window_menu_open(window, cx),
+                menu_button: crate::native::menu_button_shown(window, cx),
                 instance: self
                     .client
                     .as_ref()

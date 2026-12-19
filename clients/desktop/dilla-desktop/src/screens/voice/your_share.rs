@@ -100,6 +100,11 @@ pub fn open_your_share(
         return;
     }
     let list = ui.share_window.is_none() && ui.your_share.is_none();
+    // One of three at a time (connection statistics spec): the statistics and the soundboard's picker close, and the focus
+    // they held does not go back to their buttons.
+    super::stats::close_quiet(w, cx);
+    crate::screens::soundboard::picker::close_quiet(w, cx);
+    let Some(ui) = ui_of(w, cx) else { return };
     if ui.your_share_focus.is_none() {
         let (change, panel) = (cx.focus_handle().tab_stop(true), cx.focus_handle());
         let ui = ui_mut(w, cx);
@@ -137,6 +142,17 @@ fn list_apps(w: WindowId, cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// Closes "Your share" without moving the focus (another of the three popovers is opening and takes it).
+pub fn close_your_share_quiet(w: WindowId, cx: &mut App) {
+    if ui_of(w, cx).is_none_or(|ui| ui.your_share.is_none()) {
+        return;
+    }
+    let ui = ui_mut(w, cx);
+    ui.your_share = None;
+    ui.your_share_back = None;
+    cx.refresh_windows();
 }
 
 /// Closes "Your share"; focus goes back to the control that opened it.

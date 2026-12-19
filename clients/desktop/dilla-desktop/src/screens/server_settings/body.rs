@@ -129,6 +129,9 @@ pub struct JoinRoleDraft {
     pub busy: bool,
     /// The read's or the save's refusal, worded (`errorMessage`).
     pub error: Option<String>,
+    /// The error is a refused draft bar Save, which the bar's failed state says (README §4): no alert. A refusal that
+    /// says why (forbidden, installation changed) stays an alert.
+    pub bar_failure: bool,
     /// Set by the workspace's `save`; [`Body::flush_save`] sends it.
     pub save_requested: bool,
     /// This person may read and save the page ([`join_role_permitted`]), as of the last frame.
@@ -200,6 +203,7 @@ impl JoinRoleDraft {
     /// w2-bot-review M-D4: Save found the installation changed since the page read it: nothing is sent, and the page
     /// says so (`admin.bot.error.conflict`) rather than staying dirty in silence.
     pub fn installation_changed(&mut self) {
+        self.bar_failure = false;
         self.error = Some(t("admin.bot.error.conflict").to_owned());
     }
 
@@ -209,6 +213,7 @@ impl JoinRoleDraft {
             self.value = s.role;
         }
         self.error = None;
+        self.bar_failure = false;
     }
 }
 
@@ -244,6 +249,10 @@ enum Dialogue {
     PrivateAsk(ChannelId, bool),
     /// Turning the releases channel off asks first.
     ReleasesOff,
+    /// Revoking an invite link asks first (README §7).
+    Revoke(InviteId),
+    /// Removing the Giphy key asks first (README §7, O1).
+    RemoveGifKey,
 }
 
 /// A link made and not yet copied (shown once).
@@ -260,6 +269,9 @@ fn after_revoke(made: Option<Made>, revoked: InviteId) -> Option<Made> {
     made.filter(|m| m.id != revoked)
 }
 
+/// One Advanced permissions entry as the edit dialog's draft holds it: (kind, target) and its (allow, deny) masks.
+type PermDraft = ((u8, [u8; 16]), (u32, u32));
+
 pub struct Body {
     pub(super) community: CommunityId,
     pub(super) state: Arc<AppState>,
@@ -271,15 +283,18 @@ pub struct Body {
     pub join_role: Rc<RefCell<JoinRoleDraft>>,
     /// The Welcome page's draft, and its template field.
     pub welcome: Rc<RefCell<WelcomeDraft>>,
+    /// New members' Welcome read on open is queued for after the frame that asked for it.
+    pub(super) welcome_read_queued: bool,
     pub welcome_template: Entity<TextareaState>,
     pub name: Entity<InputState>,
     // The dialogs: one at a time, with their one action's state.
     dialogue: Dialogue,
     dialogue_busy: bool,
     dialogue_error: Option<SharedString>,
-    /// The edit dialog's "Bot channel" switch (ChannelEditFlow.tsx): a mark in flight, and why the last one failed.
-    bot_marking: bool,
-    bot_mark_error: Option<String>,
+    /// The edit dialog's drafts that its Save sends (README §4): the Bot channel switch as changed (`None`: untouched),
+    /// and the Advanced permissions entries as changed, in the order they were changed (both masks 0 removes one).
+    bot_draft: Option<bool>,
+    perm_draft: Vec<PermDraft>,
     /// The Channels section's "Releases channel" setting: its name field, the name the field shows untouched, a change in
     /// flight, and why the last one failed.
     pub(super) releases_name: Entity<InputState>,
@@ -299,21 +314,18 @@ pub struct Body {
     // The Channels list.
     move_error: Option<SharedString>,
     moving: bool,
-    // The overview's leave note for an owner.
-    owner_note: bool,
     // GIFs.
     gif_key: Entity<InputState>,
     gif_editing: bool,
     // Emoji (wire 10).
     pub(super) emoji: super::emoji::Panel,
     gif_busy: bool,
-    /// The Overview's Leave button's focus (the automation id `server-settings-leave`).
+    /// The Leave server section's Leave button's focus (the automation id `server-settings-leave`).
     leave_focus: gpui::FocusHandle,
     // The open channel's own permissions: entries just added (empty until set), the one open, the Add choice.
     perm_added: Vec<(u8, [u8; 16])>,
     perm_open: Option<(u8, [u8; 16])>,
     perm_choice: Option<(u8, [u8; 16])>,
-    perm_busy: bool,
     perm_error: Option<SharedString>,
     /// The access picker's chips as the manager left them (Task 8): `None` while untouched, written by the edit view's
     /// Save ([`dilla_client::features::server_admin::ServerAdmin::save_access`]).
@@ -331,6 +343,9 @@ pub struct Body {
     busy_invite: Option<InviteId>,
     host: String,
     requested: Vec<ServerSection>,
+    /// Tests (feature `test-hooks`): the server admin calls go here instead of to a client.
+    #[cfg(feature = "test-hooks")]
+    pub(super) test_admin: Option<Rc<super::seam::TestAdmin>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -534,13 +549,14 @@ impl Body {
             overview,
             join_role,
             welcome,
+            welcome_read_queued: false,
             welcome_template,
             name,
             dialogue: Dialogue::None,
             dialogue_busy: false,
             dialogue_error: None,
-            bot_marking: false,
-            bot_mark_error: None,
+            bot_draft: None,
+            perm_draft: Vec::new(),
             releases_name,
             releases_name_base,
             releases_busy: false,
@@ -555,7 +571,6 @@ impl Body {
             transfer_to: None,
             move_error: None,
             moving: false,
-            owner_note: false,
             gif_key,
             gif_editing: false,
             emoji: super::emoji::Panel::new(emoji_name),
@@ -564,7 +579,6 @@ impl Body {
             perm_added: Vec::new(),
             perm_open: None,
             perm_choice: None,
-            perm_busy: false,
             perm_error: None,
             access_draft: None,
             perm_advanced: false,
@@ -578,6 +592,8 @@ impl Body {
             busy_invite: None,
             host,
             requested: Vec::new(),
+            #[cfg(feature = "test-hooks")]
+            test_admin: None,
             _subscriptions: subscriptions,
         };
         // What the state already holds (a fixture's, or a running client's last snapshot) is the draft's baseline.
@@ -602,8 +618,10 @@ impl Body {
             self.client = client;
             self.load_access(cx);
         }
-        // The permissions came while Join roles is open (w2-fix1 re-review): it reads again, as the web's effect does.
-        if self.section == ServerSection::JoinRoles && self.join_role.borrow().needs_read(&access) {
+        // The permissions came while Join roles (New members' join-role group since the settings redesign) is open
+        // (w2-fix1 re-review): it reads again, as the web's effect does.
+        if self.section == ServerSection::NewMembers && self.join_role.borrow().needs_read(&access)
+        {
             self.load_join_role(cx);
         }
         let mut d = self.overview.borrow_mut();
@@ -630,7 +648,6 @@ impl Body {
             self.section = section;
             self.dialogue = Dialogue::None;
             self.emoji.reset();
-            self.owner_note = false;
         }
     }
 
@@ -643,7 +660,7 @@ impl Body {
         self.section
     }
 
-    fn notify_flags(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn notify_flags(&mut self, cx: &mut Context<Self>) {
         cx.notify();
     }
 
@@ -672,6 +689,46 @@ impl Body {
     }
 
     // ---- requests ----
+
+    /// Tests (feature `test-hooks`): this body's server admin calls are recorded by `test` instead of sent.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_test_admin(&mut self, test: Rc<super::seam::TestAdmin>) {
+        self.test_admin = Some(test);
+    }
+
+    /// Feature `test-hooks`: New members' drafts unread again, read anew from the test admin as on open (the Welcome
+    /// read at the next frame, the join role's now).
+    #[cfg(feature = "test-hooks")]
+    pub fn read_new_members_again(&mut self, cx: &mut Context<Self>) {
+        *self.welcome.borrow_mut() = super::welcome::WelcomeDraft::default();
+        *self.join_role.borrow_mut() = JoinRoleDraft::default();
+        self.load_join_role(cx);
+        cx.notify();
+    }
+
+    /// Who the sections send to: the client, or a test's stand-in; `None` with neither (a fixture).
+    pub(super) fn admin(&self) -> Option<super::seam::Admin> {
+        #[cfg(feature = "test-hooks")]
+        if let Some(test) = &self.test_admin {
+            return Some(super::seam::Admin::Test(test.clone()));
+        }
+        super::seam::Admin::of(self.client.as_ref())
+    }
+
+    /// [`Self::run`] for an answer of [`super::seam::Admin`].
+    fn run_answer<T: 'static>(
+        &mut self,
+        answer: super::seam::Answer<T>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<T, AdminError>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let result = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| then(this, result, window, cx));
+        })
+        .detach();
+    }
 
     /// Runs `reply` and hands its answer to `then` on the UI thread.
     fn run<T: 'static>(
@@ -724,7 +781,8 @@ impl Body {
         let admin = client.server_admin();
         let community = self.community;
         match section {
-            ServerSection::Gifs => {
+            // Emoji & GIFs (the settings redesign): the GIFs part's read, as the GIFs section's was.
+            ServerSection::Emoji => {
                 let reply = admin.load_gifs(community);
                 self.run(reply, window, cx, |_, _, _, cx| cx.notify());
             }
@@ -749,9 +807,10 @@ impl Body {
                 let reply = admin.load_releases(community);
                 self.run(reply, window, cx, |_, _, _, cx| cx.notify());
             }
-            ServerSection::JoinRoles => self.load_join_role(cx),
-            // The Welcome page reads on its Load button; what it depends on is the installation and the catalog.
-            ServerSection::Welcome => drop(client.bot_admin().refresh_installation(community)),
+            // New members (the settings redesign): the Welcome page reads on its Load button (what it depends on is the
+            // installation, which this read refreshes, and the catalog); the join-role group reads at once, as Join roles
+            // did (only with Manage server and Manage roles, `load_join_role`'s own gate).
+            ServerSection::NewMembers => self.load_join_role(cx),
             _ => {}
         }
     }
@@ -759,6 +818,28 @@ impl Body {
     /// BotSection.tsx's two reads for Join roles: the installation (`getBotInstallation`, which the page's readiness and its
     /// Bot setup button follow) and the join role (`getBotJoinRole`), with the roles the select offers.
     fn load_join_role(&mut self, cx: &mut Context<Self>) {
+        // A test's Bot answers at once, with the permissions the state holds.
+        #[cfg(feature = "test-hooks")]
+        if let Some(test) = self.test_admin.clone() {
+            let access = dilla_client::state::server_admin::access_in(&self.state, self.community);
+            let result = if join_role_permitted(&access) {
+                test.calls
+                    .borrow_mut()
+                    .push(super::seam::AdminCall::ReadJoinRole);
+                let installation = self
+                    .state
+                    .bot_admin
+                    .installation
+                    .get(&self.community)
+                    .map(|i| i.id);
+                Ok(Some(installation.map(|id| (test.join_role.get(), id))))
+            } else {
+                Ok(None)
+            };
+            self.join_role.borrow_mut().answer(result);
+            cx.notify();
+            return;
+        }
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -813,19 +894,45 @@ impl Body {
             }
             // w2-bot-review I-D1: the permissions are checked again at save, as the web's `saveJoinRole` does; they may
             // have been taken while the page was open.
-            let fresh = self.client.as_ref().map(|c| {
+            #[allow(unused_mut)]
+            let mut fresh = self.client.as_ref().map(|c| {
                 dilla_client::state::server_admin::access_in(&c.state().borrow(), self.community)
             });
+            #[cfg(feature = "test-hooks")]
+            if self.test_admin.is_some() {
+                fresh = Some(dilla_client::state::server_admin::access_in(
+                    &self.state,
+                    self.community,
+                ));
+            }
             if !fresh.is_some_and(|a| join_role_permitted(&a)) {
                 d.permitted = false;
+                d.bar_failure = false;
                 d.error = Some(t("admin.bot.error.forbidden").to_owned());
                 return;
             }
             d.busy = true;
             d.error = None;
+            d.bar_failure = false;
             (d.value, setting.installation)
         };
         cx.notify();
+        #[cfg(feature = "test-hooks")]
+        if let Some(test) = self.test_admin.clone() {
+            test.calls
+                .borrow_mut()
+                .push(super::seam::AdminCall::SetJoinRole(role));
+            let mut d = self.join_role.borrow_mut();
+            d.busy = false;
+            if test.fail.get() {
+                d.error = Some(tf("admin.bot.error.other", &[("code", "E_NETWORK")]));
+                d.bar_failure = true;
+            } else {
+                test.join_role.set(role);
+                d.loaded = Some(Some(JoinRoleSetting { role, installation }));
+            }
+            return;
+        }
         let Some(client) = self.client.clone() else {
             self.join_role.borrow_mut().busy = false;
             return;
@@ -851,7 +958,10 @@ impl Body {
                     Ok(_) => {
                         d.error = Some(tf("admin.bot.error.other", &[("code", "E_CONFLICT")]));
                     }
-                    Err(e) => d.error = Some(bot_error(&e)),
+                    Err(e) => {
+                        d.error = Some(bot_error(&e));
+                        d.bar_failure = true;
+                    }
                 }
                 cx.notify();
             });
@@ -925,18 +1035,17 @@ impl Body {
             )
         };
         cx.notify();
-        let Some(client) = self.client.clone() else {
+        let Some(admin) = self.admin() else {
             self.overview.borrow_mut().busy = false;
             return;
         };
-        let admin = client.server_admin();
         let community = self.community;
         let draft = self.overview.clone();
         cx.spawn_in(window, async move |this, cx| {
             let mut renamed = None;
             let mut failure: Option<(AdminError, bool)> = None;
             if let Some(name) = &rename {
-                match admin.rename(community, name).wait().await {
+                match admin.rename(community, name).await {
                     Ok(()) => renamed = Some(name.clone()),
                     Err(e) => failure = Some((e, false)),
                 }
@@ -945,7 +1054,7 @@ impl Body {
             if failure.is_none()
                 && let Some(seconds) = timeout
             {
-                match admin.set_afk(community, seconds).wait().await {
+                match admin.set_afk(community, seconds).await {
                     Ok(()) => saved_timeout = Some(seconds),
                     Err(e) => failure = Some((e, true)),
                 }
@@ -995,14 +1104,14 @@ impl Body {
         if self.dialogue_busy {
             return;
         }
-        let Some(client) = self.client.clone() else {
+        let Some(admin) = self.admin() else {
             return;
         };
         self.dialogue_busy = true;
         self.dialogue_error = None;
         let name = self.server_name();
-        let reply = dilla_client::waited(|| client.server_admin().leave(self.community));
-        self.run(reply, window, cx, move |this, result, _, cx| {
+        let reply = admin.leave(self.community);
+        self.run_answer(reply, window, cx, move |this, result, _, cx| {
             this.dialogue_busy = false;
             match result {
                 Ok(()) => {
@@ -1029,14 +1138,14 @@ impl Body {
         if self.dialogue_busy {
             return;
         }
-        let Some(client) = self.client.clone() else {
+        let Some(admin) = self.admin() else {
             return;
         };
         self.dialogue_busy = true;
         self.dialogue_error = None;
         let name = self.server_name();
-        let reply = dilla_client::waited(|| client.server_admin().delete_community(self.community));
-        self.run(reply, window, cx, move |this, result, _, cx| {
+        let reply = admin.delete_community(self.community);
+        self.run_answer(reply, window, cx, move |this, result, _, cx| {
             this.dialogue_busy = false;
             match result {
                 Ok(()) => {
@@ -1073,15 +1182,14 @@ impl Body {
         if self.dialogue_busy {
             return;
         }
-        let Some(client) = self.client.clone() else {
+        let Some(admin) = self.admin() else {
             return;
         };
         self.dialogue_busy = true;
         self.dialogue_error = None;
         let name = self.server_name();
-        let reply =
-            dilla_client::waited(|| client.server_admin().transfer_ownership(self.community, to));
-        self.run(reply, window, cx, move |this, result, _, cx| {
+        let reply = admin.transfer_ownership(self.community, to);
+        self.run_answer(reply, window, cx, move |this, result, _, cx| {
             this.dialogue_busy = false;
             match result {
                 Ok(()) => {
@@ -1121,7 +1229,7 @@ impl Body {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
+        let Some(admin) = self.admin() else {
             return;
         };
         if self.moving {
@@ -1133,8 +1241,8 @@ impl Body {
             .state
             .channel(channel)
             .map_or_else(String::new, |c| c.name.clone());
-        let reply = client.server_admin().move_channel(channel, direction);
-        self.run(reply, window, cx, move |this, result, _, cx| {
+        let reply = admin.move_channel(channel, direction);
+        self.run_answer(reply, window, cx, move |this, result, _, cx| {
             this.moving = false;
             match result {
                 Ok(()) => this.say(tf("admin.channels.moved", &[("name", &name)]), cx),
@@ -1198,6 +1306,8 @@ impl Body {
         self.perm_choice = None;
         self.perm_error = None;
         self.access_draft = None;
+        self.bot_draft = None;
+        self.perm_draft.clear();
         self.perm_advanced = false;
         self.dialogue = Dialogue::Edit(channel);
         if let Some(client) = self.client.clone() {
@@ -1326,38 +1436,47 @@ impl Body {
         cx.notify();
     }
 
-    /// ChannelEditFlow.tsx `mark`: the "Bot channel" switch acts at once, beside the form (the mark is the instance's, not
-    /// a field of the channel); the catalog's next read shows it.
-    fn mark_bot_channel(&mut self, channel: ChannelId, on: bool, cx: &mut Context<Self>) {
-        if self.bot_marking {
-            return;
-        }
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        self.bot_marking = true;
-        self.bot_mark_error = None;
-        let admin = client.bot_admin();
-        let reply = if on {
-            admin.mark_bot_channel(self.community, channel)
-        } else {
-            admin.unmark_bot_channel(self.community, channel)
-        };
-        cx.spawn(async move |this, cx| {
-            let answer = reply.await;
-            let _ = this.update(cx, |this, cx| {
-                this.bot_marking = false;
-                let code = match answer {
-                    Ok(Ok(())) => None,
-                    Ok(Err(e)) => Some(crate::screens::bot_admin::bot_page::refusal_of(&e).0),
-                    Err(_) => Some("E_DROPPED".to_owned()),
-                };
-                this.bot_mark_error = code.map(|code| tf("bot.channel.error", &[("code", &code)]));
-                cx.notify();
-            });
-        })
-        .detach();
+    /// The edit dialog's Bot channel switch: a change of the dialog's draft, sent by its Save (README §4).
+    pub fn set_bot_channel(&mut self, channel: ChannelId, on: bool, cx: &mut Context<Self>) {
+        let now = self
+            .state
+            .channel(channel)
+            .is_some_and(|c| model::is_bot_channel(&self.state, c));
+        self.bot_draft = (on != now).then_some(on);
         cx.notify();
+    }
+
+    /// The Bot channel switch as the dialog shows it: the draft, else the channel's own.
+    pub(super) fn bot_channel_shown(&self, c: &Channel) -> bool {
+        self.bot_draft
+            .unwrap_or_else(|| model::is_bot_channel(&self.state, c))
+    }
+
+    /// The channel's overwrites with the dialog's Advanced permissions draft applied (an entry at both masks 0 is gone).
+    pub(super) fn with_perm_draft(&self, channel: ChannelId, rows: &[Overwrite]) -> Vec<Overwrite> {
+        let mut out: Vec<Overwrite> = rows
+            .iter()
+            .filter(|o| o.channel == channel)
+            .copied()
+            .collect();
+        for ((kind, target), (allow, deny)) in &self.perm_draft {
+            out.retain(|o| !(o.kind == *kind && o.target == *target));
+            if *allow != 0 || *deny != 0 {
+                out.push(Overwrite {
+                    channel,
+                    kind: *kind,
+                    target: *target,
+                    allow: *allow,
+                    deny: *deny,
+                });
+            }
+        }
+        out
+    }
+
+    fn draft_perm(&mut self, entry: (u8, [u8; 16]), masks: (u32, u32)) {
+        self.perm_draft.retain(|(e, _)| *e != entry);
+        self.perm_draft.push((entry, masks));
     }
 
     /// ChannelEditFlow.tsx `submit`: only the fields that changed are sent; nothing changed closes the dialog.
@@ -1419,47 +1538,77 @@ impl Body {
         }
         let fields =
             name.is_some() || topic.is_some() || parent != Parent::Keep || slowmode.is_some();
-        if !fields && history.is_none() && access.is_none() {
+        let bot = self.bot_draft;
+        let perms = self.perm_draft.clone();
+        if !fields && history.is_none() && access.is_none() && bot.is_none() && perms.is_empty() {
             self.dialogue = Dialogue::None;
             cx.notify();
             return;
         }
-        let Some(client) = self.client.clone() else {
+        let Some(admin) = self.admin() else {
             return;
         };
         self.dialogue_busy = true;
         self.dialogue_error = None;
-        let admin = client.server_admin();
+        let community = self.community;
         let update = fields.then(|| {
             admin.update_channel(channel, name.as_deref(), topic.as_deref(), parent, slowmode)
         });
         let said = tf("chperm.saved", &[("name", &c.name)]);
-        // The fields first, then the history depth (its own request), then the access (`save_access`, the one write of the
-        // picker's draft), so a refused rename sends nothing else. An access refusal is worded as the permissions' own.
+        // The fields first, then the history depth (its own request), so a refused rename sends nothing else. Then
+        // Advanced permissions, entry by entry, and only then the access picker (`save_access`, which reads the rows
+        // again and changes VIEW_CHANNEL alone): the grid's bits stay. The picker owns VIEW_CHANNEL, which it guards
+        // against hiding the channel: the grid never offers VIEW (`channel_grid_bits`). The Bot channel mark last.
+        // Each landed step leaves the draft, so a Save after a refusal sends only what is left. An access refusal is
+        // worded as the permissions' own.
         cx.spawn_in(window, async move |this, cx| {
             let mut result = Ok(());
             if let Some(update) = update {
-                result = update.wait().await;
+                result = update.await;
             }
             if let (Ok(()), Some(depth)) = (&result, history) {
-                result = admin.set_history_policy(channel, depth).wait().await;
+                result = admin.set_history_policy(channel, depth).await;
             }
-            let result = result.map_err(|e| edit_failure(&e));
-            let saved_access = access.is_some();
-            let result = match (result, access) {
-                (Ok(()), Some(draft)) => admin
-                    .save_access(channel, draft)
-                    .wait()
+            let mut result = result.map_err(|e| edit_failure(&e));
+            let saved_access = access.is_some() || !perms.is_empty();
+            for (entry, (allow, deny)) in perms {
+                if result.is_err() {
+                    break;
+                }
+                result = admin
+                    .set_overwrite(community, channel, entry, allow, deny)
                     .await
-                    .map_err(|e| permission_error(&e)),
-                (result, _) => result,
-            };
+                    .map_err(|e| permission_error(&e));
+                if result.is_ok() {
+                    let _ = this.update(cx, |this, _| {
+                        this.perm_draft.retain(|(e, _)| *e != entry);
+                    });
+                }
+            }
+            if let (Ok(()), Some(draft)) = (&result, access) {
+                result = admin
+                    .save_access(channel, draft)
+                    .await
+                    .map_err(|e| permission_error(&e));
+                if result.is_ok() {
+                    let _ = this.update(cx, |this, _| this.access_draft = None);
+                }
+            }
+            if let (Ok(()), Some(on)) = (&result, bot) {
+                if let Some(code) = admin.mark_bot_channel(community, channel, on).await {
+                    result = Err(tf("bot.channel.error", &[("code", &code)]));
+                } else {
+                    let _ = this.update(cx, |this, _| this.bot_draft = None);
+                }
+            }
             let _ = this.update_in(cx, |this, _, cx| {
                 this.dialogue_busy = false;
                 match result {
                     Ok(()) => {
                         this.dialogue = Dialogue::None;
                         this.access_draft = None;
+                        this.bot_draft = None;
+                        this.perm_draft.clear();
                         if saved_access {
                             this.say(said, cx);
                         }
@@ -1838,101 +1987,56 @@ impl Body {
 
     // ---- a channel's own permissions ----
 
-    /// ChannelPermissions.tsx `save`: one change at a time, each from the entry as it is when its turn comes.
-    fn perm_change(
+    /// One cell of Advanced permissions: a change of the dialog's draft, sent by its Save (README §4). An entry whose
+    /// overwrites are not read is never replaced (the web's `chperm.error.unread`).
+    pub fn perm_set(
         &mut self,
         channel: ChannelId,
         entry: (u8, [u8; 16]),
         bit: u32,
         value: Tri,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        if self.perm_busy {
+        // The grid is off while the dialog saves: a change then would be lost.
+        if self.dialogue_busy {
             return;
         }
-        // Re-review N4: an entry whose overwrites are not read is never replaced (the web's `chperm.error.unread`).
-        let (allow, deny) = match dilla_client::features::server_admin::change_of(
-            &self.state,
-            self.community,
-            channel,
-            entry,
-            bit,
-            value,
-        ) {
-            Ok(masks) => masks,
-            Err(key) => {
-                self.perm_error = Some(t(key).into());
-                cx.notify();
-                return;
-            }
-        };
-        self.perm_busy = true;
-        self.perm_error = None;
-        let name = self
-            .state
-            .channel(channel)
-            .map_or_else(String::new, |c| c.name.clone());
-        let reply = client.server_admin().set_overwrite(
-            self.community,
-            channel,
-            entry.0,
-            entry.1,
-            allow,
-            deny,
-        );
-        self.run(reply, window, cx, move |this, result, _, cx| {
-            this.perm_busy = false;
-            match result {
-                Ok(()) => this.say(tf("chperm.saved", &[("name", &name)]), cx),
-                Err(e) => this.perm_error = Some(permission_error(&e).into()),
-            }
+        let Some(rows) =
+            dilla_client::state::server_admin::overwrites_in(&self.state, self.community)
+        else {
+            self.perm_error = Some(t("chperm.error.unread").into());
             cx.notify();
-        });
+            return;
+        };
+        let now = self
+            .with_perm_draft(channel, &rows)
+            .into_iter()
+            .find(|o| o.kind == entry.0 && o.target == entry.1)
+            .map(|o| (o.allow, o.deny));
+        let masks = dilla_client::features::server_admin::after_change(now, bit, value);
+        self.draft_perm(entry, masks);
+        self.perm_error = None;
         cx.notify();
     }
 
-    /// ChannelPermissions.tsx `remove`: both masks 0 deletes the entry.
+    /// ChannelPermissions.tsx `remove`: the entry leaves the draft's view; Save sends both masks 0, which deletes it.
     fn perm_remove(
         &mut self,
-        channel: ChannelId,
+        _channel: ChannelId,
         entry: (u8, [u8; 16]),
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        if self.perm_busy {
+        if self.dialogue_busy {
             return;
         }
-        self.perm_busy = true;
+        self.perm_added.retain(|a| *a != entry);
+        if self.perm_open == Some(entry) {
+            self.perm_open = None;
+        }
+        self.draft_perm(entry, (0, 0));
         self.perm_error = None;
-        let name = self
-            .state
-            .channel(channel)
-            .map_or_else(String::new, |c| c.name.clone());
-        let reply =
-            client
-                .server_admin()
-                .set_overwrite(self.community, channel, entry.0, entry.1, 0, 0);
-        self.run(reply, window, cx, move |this, result, _, cx| {
-            this.perm_busy = false;
-            match result {
-                Ok(()) => {
-                    this.perm_added.retain(|a| *a != entry);
-                    if this.perm_open == Some(entry) {
-                        this.perm_open = None;
-                    }
-                    this.say(tf("chperm.saved", &[("name", &name)]), cx);
-                }
-                Err(e) => this.perm_error = Some(permission_error(&e).into()),
-            }
-            cx.notify();
-        });
         cx.notify();
     }
 
@@ -1947,7 +2051,7 @@ impl Body {
             cx.notify();
             return;
         }
-        let Some(client) = self.client.clone() else {
+        let Some(admin) = self.admin() else {
             return;
         };
         if self.gif_busy {
@@ -1956,8 +2060,8 @@ impl Body {
         self.gif_busy = true;
         self.gif_error = None;
         self.gif_key.update(cx, |s, cx| s.set_value("", window, cx));
-        let reply = client.server_admin().set_gif_key(self.community, key);
-        self.run(reply, window, cx, |this, result, _window, cx| {
+        let reply = admin.set_gif_key(self.community, key);
+        self.run_answer(reply, window, cx, |this, result, _window, cx| {
             this.gif_busy = false;
             match result {
                 Ok(()) => {
@@ -1971,8 +2075,22 @@ impl Body {
         cx.notify();
     }
 
-    fn remove_gif_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
+    /// The server these settings are of.
+    pub fn community(&self) -> CommunityId {
+        self.community
+    }
+
+    /// The Giphy key's Remove asks first (README §7, O1).
+    pub(super) fn ask_remove_gif_key(&mut self, cx: &mut Context<Self>) {
+        if !self.gif_busy {
+            self.dialogue = Dialogue::RemoveGifKey;
+            self.dialogue_error = None;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn remove_gif_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(admin) = self.admin() else {
             return;
         };
         if self.gif_busy {
@@ -1980,37 +2098,60 @@ impl Body {
         }
         self.gif_busy = true;
         self.gif_error = None;
-        let reply = client.server_admin().clear_gif_key(self.community);
-        self.run(reply, window, cx, |this, result, _, cx| {
+        self.dialogue_error = None;
+        let reply = admin.clear_gif_key(self.community);
+        self.run_answer(reply, window, cx, |this, result, _, cx| {
             this.gif_busy = false;
             match result {
                 Ok(()) => {
                     this.gif_editing = false;
+                    this.dialogue = Dialogue::None;
                     this.say(t("gif.settings.removed").to_owned(), cx);
                 }
-                Err(e) => this.gif_error = Some(gif_error(&e).into()),
+                Err(e) => this.dialogue_error = Some(gif_error(&e).into()),
             }
             cx.notify();
         });
         cx.notify();
     }
 
-    fn pick_rating(&mut self, rating: GifRating, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
+    /// Rating saves at once (README §4): the row says Saved, or that it is back where it was, with Try again.
+    pub fn pick_rating(&mut self, rating: GifRating, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(admin) = self.admin() else {
             return;
         };
         if self.gif_busy {
             return;
         }
+        let previous = self
+            .state
+            .server_admin
+            .gifs
+            .get(&self.community)
+            .map(|g| g.rating)
+            .unwrap_or_default();
         self.gif_busy = true;
         self.gif_error = None;
-        let reply = client.server_admin().set_gif_rating(self.community, rating);
-        self.run(reply, window, cx, |this, result, _, cx| {
+        let reply = admin.set_gif_rating(self.community, rating);
+        let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), ()>>();
+        let this = cx.entity().downgrade();
+        let retry: crate::screens::settings_status::Retry = Rc::new(move |window, cx| {
+            let _ = this.update(cx, |b, cx| b.pick_rating(rating, window, cx));
+        });
+        crate::screens::settings_status::track(
+            rx,
+            (
+                crate::slots::SectionId::Server(ServerSection::Emoji),
+                "gif-rating".into(),
+            ),
+            SharedString::from(t(&format!("gif.rating.{}", previous.wire()))),
+            retry,
+            window,
+            cx,
+        );
+        self.run_answer(reply, window, cx, move |this, result, _, cx| {
             this.gif_busy = false;
-            match result {
-                Ok(()) => this.say(t("gif.settings.ratingSaved").to_owned(), cx),
-                Err(e) => this.gif_error = Some(gif_error(&e).into()),
-            }
+            let _ = tx.send(result.map_err(|_| ()));
             cx.notify();
         });
         cx.notify();
@@ -2077,33 +2218,52 @@ impl Body {
         cx.notify();
     }
 
-    fn revoke_invite(&mut self, invite: InviteId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+    /// Revoke asks first (README §7): the confirm opens on the link.
+    pub(super) fn ask_revoke(&mut self, invite: InviteId, cx: &mut Context<Self>) {
         if self.busy_invite.is_some() {
             return;
         }
+        self.dialogue = Dialogue::Revoke(invite);
+        self.dialogue_error = None;
+        cx.notify();
+    }
+
+    /// The revoke confirm's Revoke: the link stops working; the confirm closes, or says why it did not.
+    pub(super) fn revoke_invite(
+        &mut self,
+        invite: InviteId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy_invite.is_some() || self.dialogue_busy {
+            return;
+        }
+        let Some(admin) = self.admin() else {
+            return;
+        };
         self.busy_invite = Some(invite);
+        self.dialogue_busy = true;
+        self.dialogue_error = None;
         self.invite_message = None;
-        let reply = client.server_admin().revoke_invite(self.community, invite);
-        self.run(reply, window, cx, move |this, result, _, cx| {
+        let reply = admin.revoke_invite(self.community, invite);
+        self.run_answer(reply, window, cx, move |this, result, _, cx| {
             this.busy_invite = None;
+            this.dialogue_busy = false;
             match result {
                 Ok(()) => {
+                    this.dialogue = Dialogue::None;
                     this.made = after_revoke(this.made.take(), invite);
                     this.say(t("admin.invites.revoked").to_owned(), cx);
                 }
                 Err(e) => {
-                    this.invite_message = Some((
+                    this.dialogue_error = Some(
                         if e.forbidden() {
                             t("admin.invites.error.forbidden").to_owned()
                         } else {
                             tf("admin.invites.error.other", &[("code", &e.code)])
                         }
                         .into(),
-                        true,
-                    ));
+                    );
                 }
             }
             cx.notify();
@@ -2203,10 +2363,11 @@ impl Render for Body {
         let content: Vec<AnyElement> = match section {
             ServerSection::Overview => self.overview_section(window, cx),
             ServerSection::Channels => self.channels_section(window, cx),
-            ServerSection::Gifs => self.gifs_section(window, cx),
+            // Emoji & GIFs (the settings redesign): the custom emoji, then the GIFs body, each as it was drawn (the
+            // redesign's groups come later).
             ServerSection::Emoji => self.emoji_section(window, cx),
             ServerSection::Invites => self.invites_section(window, cx),
-            ServerSection::Welcome | ServerSection::JoinRoles => self.bot_page(section, window, cx),
+            ServerSection::NewMembers => self.new_members_page(window, cx),
             ServerSection::Danger => self.danger_section(window, cx),
             // Other areas' sections: their own hooks draw them.
             _ => Vec::new(),

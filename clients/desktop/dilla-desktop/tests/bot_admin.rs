@@ -814,3 +814,15 @@ async fn the_dock_follow_reads_the_bots_player_for_its_window() {
     bea.stand().await;
     drop(bea);
 }
+
+/// Bot not ready (`docs/design/settings-redesign/shots/server-08-bot.png`, `shots/states.png`): the installation failed
+/// (state 5), so the capability switches are held with the "not ready" note. Made on Linux as every native golden is;
+/// ignored until it is blessed there.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_bot_admin_not_ready() {
+    native("bot-admin/not-ready", "bot-admin-not-ready");
+}

@@ -1,35 +1,48 @@
-Emoji
-YOU
+Midgard Crew
+MC
+SERVER
+Server settings · Owner
+Emoji & GIFs
 ESC
-Members use these in messages and reactions in this server	only. A PNG, JPEG, WebP or GIF image up to 2 MB.
-Profile
-Sign-in
+You
+Server
+Custom emoji for this server, and GIF search in its channels.
+Search settings
+CUSTOM EMOJI
 3 of 250
 Add emoji
-Devices
-Sync
-:party:
-Ada
-Remove
-Notifications
-:blob:
-Ada
-Remove
-Voice
-:wave:
-Ada
-Remove
-Keyboard
-Appearance
-Privacy
-Diagnostics
-MIDGARD CREW
+SERVER
+Members use these in messages and reactions in this server only. A PNG, JPEG, WebP or	GIF image up to 2 MB.
 Overview
-Roles
-Invites
-Bot
-Music
+:party:
 Channels
-GIFs
-Emoji
+Remove
+Added by Ada
+Emoji & GIFs
+:blob:
+PEOPLE
+Remove
+Added by Ada
 Members
+:wave:
+Roles
+Remove
+Added by Ada
+Self-service roles
+Invites
+GIFS
+Members can search and send GIFs in this server’s channels. The key is used only to	ask Giphy for GIFs. Get a key at developers.giphy.com.
+BOT
+Bot
+Giphy key
+Music
+giphy api key
+New members
+save
+MODERATION
+Bans
+Rating
+pg-13
+The highest rating members can find
+Moderation log
+Ownership

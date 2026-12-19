@@ -120,7 +120,9 @@ fn settings_registry_covers_every_section_once() {
         (SectionId::User(UserSection::Profile), Area::UserSettings),
         (SectionId::User(UserSection::Signin), Area::Factors),
         (SectionId::User(UserSection::Devices), Area::UserSettings),
-        (SectionId::User(UserSection::Sync), Area::UserSettings),
+        // Plan 2026-12-17-settings-redesign Task 4: Sync is part of Devices; Safety numbers and About are new.
+        (SectionId::User(UserSection::SafetyNumbers), Area::Dms),
+        (SectionId::User(UserSection::About), Area::UserSettings),
         (SectionId::User(UserSection::Notifications), Area::Notify),
         (SectionId::User(UserSection::Voice), Area::VoiceSettings),
         (SectionId::User(UserSection::Keyboard), Area::UserSettings),
@@ -135,7 +137,6 @@ fn settings_registry_covers_every_section_once() {
             SectionId::Server(ServerSection::Channels),
             Area::ServerSettings,
         ),
-        (SectionId::Server(ServerSection::Gifs), Area::ServerSettings),
         (
             SectionId::Server(ServerSection::Emoji),
             Area::ServerSettings,
@@ -148,12 +149,9 @@ fn settings_registry_covers_every_section_once() {
         ),
         (SectionId::Server(ServerSection::SelfRoles), Area::Members),
         (SectionId::Server(ServerSection::Bot), Area::BotAdmin),
+        // Plan 2026-12-17-settings-redesign Task 4: GIFs is part of Emoji, Welcome and Join roles of New members.
         (
-            SectionId::Server(ServerSection::Welcome),
-            Area::ServerSettings,
-        ),
-        (
-            SectionId::Server(ServerSection::JoinRoles),
+            SectionId::Server(ServerSection::NewMembers),
             Area::ServerSettings,
         ),
         (SectionId::Server(ServerSection::Music), Area::BotAdmin),

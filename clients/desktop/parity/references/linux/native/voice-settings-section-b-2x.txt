@@ -1,64 +1,59 @@
-Voice
-YOU
+Ada
+AD
+APP
+@ada
+Voice & audio
 ESC
-Input, output and processing.
-Profile
-Sign-in
+You
+Your microphone and speakers, how your voice is sent, and the sounds calls	make.
+Search settings
 DEVICES
-Devices
+ACCOUNT
+Profile
 Input device
-Output device
-Sync
 System default
+Your microphone
+Sign-in
+Devices & sync
+Input volume
+100%
+APP
+Output device
 System default
 Notifications
-Volume
+Your speakers or headphones. Dilla’s sounds play here too.
+Voice & audio
+Output volume
 100%
-Volume
-100%
-Voice
 Keyboard
-MIC TEST
-Let’s check
 Appearance
-Talk normally. The bar is your level; the white line is where Dilla starts sending your voice. Your	voice plays back so you hear what others hear, so wear headphones.
+MICROPHONE
+PRIVACY & SAFETY
 Privacy
+Microphone test
+Not testing
+Let’s check
+Talk normally. The bar is your level; the white line is where	Dilla starts sending your voice. Your voice plays back, so wear	headphones.
+Safety numbers
 -50 dB
-Diagnostics
+SUPPORT
+About & updates
 -100 dB
 -50
 0 dB
-MIDGARD CREW
-Not testing
+Diagnostics
 level —
 threshold -50 dB
-Overview
-Roles
+Dilla 0.2.0-alpha.43
 Set sensitivity automatically
+Saved
 Drag the white line on the meter to set the threshold.
-Invites
-Bot
-INPUT MODE
-Music
+Input mode
+Saved
 Voice activity
 Push to talk
-Channels
-Shortcut
-Release delay
-GIFs
-200 ms
+How Dilla knows you are talking
+Push to talk key
 No key set
-Change
-Emoji
-Keeps sending this long after you let go, so word	endings aren’t cut.
-Works only while the Dilla window is active. Any key	that doesn’t type text, such as F5, Insert or	Ctrl+Space.
-Members
-Self-service roles
-Welcome messages
-PROCESSING
-Join roles
-Noise suppression
-Automatic
-Lightweight
-Off
-Lower CPU, removes less
+Set key
+Works only while the Dilla window is active. Any key that doesn’t	type text, such as F5, Insert or Ctrl+Space.

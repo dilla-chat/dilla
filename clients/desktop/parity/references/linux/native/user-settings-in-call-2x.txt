@@ -1,0 +1,51 @@
+Ada
+AD
+@ada
+In a call in Lounge
+Return to call
+ESC
+You
+APP
+Search settings
+Voice & audio
+Your microphone and speakers, how your voice is sent, and the sounds calls	make.
+ACCOUNT
+Profile
+DEVICES
+Sign-in
+Devices & sync
+Input device
+System default
+Your microphone
+APP
+Notifications
+Input volume
+100%
+Voice & audio
+Output device
+System default
+Keyboard
+Your speakers or headphones. Dilla’s sounds play here too.
+Appearance
+Output volume
+100%
+PRIVACY & SAFETY
+Privacy
+MICROPHONE
+Safety numbers
+Microphone test
+Not testing
+Let’s check
+SUPPORT
+Microphone testing is unavailable during a call.
+-48 dB
+About & updates
+Diagnostics
+-100 dB
+-50
+0 dB
+Dilla 0.2.0-alpha.43
+level —
+threshold -48 dB
+Set sensitivity automatically
+Dilla picks the threshold from your room noise. Turn off to drag	the line yourself.

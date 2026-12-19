@@ -1,52 +1,54 @@
+Midgard Crew
+MC
+PEOPLE
+Server settings · Owner
 Roles
-YOU
 ESC
-Members get the permissions of every role they hold.
-Profile
-Sign-in
-Role name
-@everyone
-3
-Colour
+You
+Server
+Members get the permissions of every role they hold. A higher role outranks	the ones below it, and you can change only roles below your own highest role.
+Search settings
 crew
-Devices
+Delete role
 crew
 1
-Sync
-Show separately in the member list
+SERVER
+Overview
+@everyone
+3
+Name and display
+blue
+Channels
 New role
-Notifications
+Role name
+Emoji & GIFs
+Highest first. @everyone is what	every member has.
+crew
+PEOPLE
+Members
+Colour
+Shown on names and in the member list
+Roles
+Self-service roles
+Show separately in the member list
+Invites
 Anyone can mention this role
+BOT
 People who may mention @everyone can mention any role.
-Voice
-GENERAL
-Keyboard
+Bot
+Music
+PERMISSIONS
+Expand all
+New members
+General
+4 of 9 on
+MODERATION
 View channels
-Appearance
+Bans
 See text and voice channels
-Privacy
+Moderation log
 Send messages
 Post in text channels
-Diagnostics
+Ownership
 Pin messages
-MIDGARD CREW
 Pin for everyone in a conversation
-Overview
-Mention @everyone and @here
-Roles
-Notifies the whole server
-Invites
-Attach files
-Send images and files.
-Bot
-Add reactions
-Music
-Has no effect in channels the host cannot read in this version.
-Channels
-Read message history
-Open the files sent in a channel. Messages from before someone	joined reach them only if a member’s device shares them, within the	channel’s history setting.
-GIFs
-Emoji
-Share history
-Members
-Their devices can send a channel’s history to new members.

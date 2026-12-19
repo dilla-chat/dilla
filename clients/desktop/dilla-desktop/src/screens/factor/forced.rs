@@ -16,7 +16,7 @@ use gpui::{
     Subscription, Window, div,
 };
 
-use dilla_desktop_ui::components::confirm_dialog::ConfirmDialog;
+use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 
 use super::setup::{FactorSetupView, Origin, SetupEvent};
 use crate::strings::t;
@@ -172,6 +172,7 @@ impl Render for ForcedFactorView {
                     t("devices.working"),
                     t("signin.cancel"),
                 )
+                .tone(Tone::Danger)
                 .open(self.confirm)
                 .busy(self.forgetting)
                 .error(self.forget_error.clone().map(Into::into))

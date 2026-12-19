@@ -21,9 +21,21 @@ use crate::tokens::{color, text};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tone {
-    #[default]
     Danger,
     Accent,
+    /// Neither destructive nor the accent action: a filled neutral confirm, the default (a destructive confirm says so
+    /// with `.tone(Tone::Danger)`).
+    #[default]
+    Neutral,
+}
+
+/// The confirm button's variant for a tone.
+pub fn confirm_variant(tone: Tone) -> ButtonVariant {
+    match tone {
+        Tone::Danger => ButtonVariant::Danger,
+        Tone::Accent => ButtonVariant::Accent,
+        Tone::Neutral => ButtonVariant::Neutral,
+    }
 }
 
 /// What the confirm button says and whether it can be pressed.
@@ -85,7 +97,7 @@ impl ConfirmDialog {
             confirm_label: confirm_label.into(),
             busy_label: busy_label.into(),
             cancel_label: cancel_label.into(),
-            tone: Tone::Danger,
+            tone: Tone::default(),
             busy: false,
             error: None,
             can_confirm: true,
@@ -197,10 +209,7 @@ impl RenderOnce for ConfirmDialog {
         } else {
             self.confirm_label
         };
-        let variant = match self.tone {
-            Tone::Danger => ButtonVariant::Danger,
-            Tone::Accent => ButtonVariant::Accent,
-        };
+        let variant = confirm_variant(self.tone);
         let mut confirm = Button::new((self.id.clone(), "confirm"), label)
             .variant(variant)
             .size(ButtonSize::Dialog)
@@ -211,13 +220,27 @@ impl RenderOnce for ConfirmDialog {
 
         // The body is the head's 12px --fg-2 line; its measure is the panel less the 18px sides and the avatar.
         let measure = 440.0 - 36.0 - if self.person.is_some() { 54.0 } else { 0.0 };
-        let description = div().flex().flex_col().children(paragraph(
-            &self.body,
-            text::UI,
-            crate::text::root_line_height(text::UI),
-            color::FG_2,
-            measure,
-        ));
+        let tone = match self.tone {
+            Tone::Danger => "danger",
+            Tone::Accent => "accent",
+            Tone::Neutral => "neutral",
+        };
+        let description = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .children(paragraph(
+                &self.body,
+                text::UI,
+                crate::text::root_line_height(text::UI),
+                color::FG_2,
+                measure,
+            ))
+            // A test can read the confirm's tone (`confirm-tone-{id}-danger`); the marker takes no room.
+            .child(div().absolute().debug_selector({
+                let selector = format!("confirm-tone-{}-{tone}", self.id);
+                move || selector.clone()
+            }));
 
         let mut dialog = Dialog::new(self.id.clone(), self.title, self.cancel_label)
             .open(self.open)
@@ -286,6 +309,23 @@ impl RenderOnce for ConfirmDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tokens::color;
+
+    #[test]
+    fn a_neutral_confirm_is_filled_without_the_accent() {
+        let p = super::super::button::dialog_palette(confirm_variant(Tone::Neutral), false);
+        assert_eq!((p.fg, p.bg), (color::FG, color::SURFACE_HI));
+        for c in [p.fg, p.bg, p.hover_bg, p.border] {
+            assert_ne!(c, color::ACCENT);
+            assert_ne!(c, color::ACCENT_2);
+            assert_ne!(c, color::DANGER);
+        }
+        assert_eq!(
+            Tone::default(),
+            Tone::Neutral,
+            "neutral unless a site says otherwise"
+        );
+    }
 
     #[test]
     fn the_confirm_button_is_off_while_busy_or_not_confirmable() {

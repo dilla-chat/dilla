@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use dilla_client::features::notify::NotifyMode;
 use dilla_client::state::{AppState, Community, CommunityId, UserId};
-use dilla_desktop::screens::notify::{Change, Sink, model, view};
+use dilla_desktop::screens::notify::{Actions, Change, Statuses, model, view};
 use dilla_desktop::screens::{FocusNext, FocusPrevious};
 use dilla_parity::screen::assert_screen;
 use gpui::{
@@ -126,9 +126,13 @@ struct Host {
 impl Render for Host {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let changes = self.changes.clone();
-        let sink: Sink = Rc::new(move |change, _| changes.borrow_mut().push(change));
+        let actions = Actions {
+            sink: Rc::new(move |change, _, _| changes.borrow_mut().push(change)),
+            pick: Rc::new(|_, _, _| {}),
+            open_voice: Rc::new(|_, _| {}),
+        };
         let empty = std::collections::HashMap::<String, String>::new();
-        let section = view(&model(&self.state, None, &empty), sink);
+        let section = view(&model(&self.state, None, &empty), actions, &Statuses::new());
         div()
             .id("host")
             .track_focus(&self.root)
@@ -160,8 +164,9 @@ fn press(cx: &mut gpui::VisualTestContext, key: &'static str) {
     cx.run_until_parked();
 }
 
-/// Tab goes server mode (the checked option holds the tab stop), @everyone, desktop notifications, call sounds,
-/// the ring; the arrows move the mode, Space flips a switch, and each reports exactly the change its control writes.
+/// Tab goes server select, server mode (the checked option holds the tab stop), @everyone, desktop notifications; the
+/// arrows move the mode, Space flips a switch, and each reports exactly the change its control writes. (Call sounds and the
+/// ring moved to Voice & audio: settings redesign Task 10, `tests/settings_redesign/notify_voice.rs`.)
 #[gpui::test]
 fn keyboard_notify_focus_order(cx: &mut TestAppContext) {
     cx.update(dilla_desktop::install);
@@ -177,7 +182,8 @@ fn keyboard_notify_focus_order(cx: &mut TestAppContext) {
     let root = _host.read_with(cx, |h, _| h.root.clone());
     cx.update(|window, cx| root.focus(window, cx));
 
-    cx.simulate_keystrokes("tab");
+    // The server select holds the first stop; the mode group is the second.
+    cx.simulate_keystrokes("tab tab");
     cx.simulate_keystrokes("right");
     cx.run_until_parked();
     assert_eq!(
@@ -190,8 +196,6 @@ fn keyboard_notify_focus_order(cx: &mut TestAppContext) {
     for (stop, want) in [
         ("@everyone", Change::EveryoneNotifies(SERVER, false)),
         ("desktop notifications", Change::Desktop(false)),
-        ("call sounds", Change::VoiceSounds(false)),
-        ("ring", Change::RingSound(false)),
     ] {
         cx.simulate_keystrokes("tab");
         press(cx, "space");
@@ -202,7 +206,7 @@ fn keyboard_notify_focus_order(cx: &mut TestAppContext) {
         );
         changes.borrow_mut().clear();
     }
-    cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+    cx.simulate_keystrokes("shift-tab");
     press(cx, "space");
     assert_eq!(
         changes.borrow().as_slice(),

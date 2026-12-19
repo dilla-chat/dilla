@@ -1,0 +1,73 @@
+// Connection statistics (2026-12-18): the voice panel's signal bars open a "Connection" popover (interface spec
+// 2026-12-18-connection-stats-design.md, plan Task 1). Reused, not repeated here: voice.dock.details.ping and .loss,
+// settings.voice.lightweight / .automatic / .off. The Route section's protection copy (the Encryption row, its values
+// and the decrypt-failures row) lives in privacy.ts (F10: every protection claim in the one reviewed file).
+export const connectionStats = {
+  // The popover, the bars button and its tooltip line.
+  'voice.stats.title': 'Connection',
+  'voice.stats.bars': 'Connection details',
+  'voice.stats.more': 'Press for more',
+  'voice.stats.copy': 'Copy statistics',
+  'voice.stats.close': 'Close',
+  'voice.stats.copied': 'Copied. Paste it into a bug report.',
+  'voice.stats.copiedSpoken': 'Copied.',
+  'voice.stats.footer': 'Measured on this device, once a second while this is open.',
+  // The quality pill.
+  'voice.stats.pill.good': 'Good',
+  'voice.stats.pill.weak': 'Weak',
+  'voice.stats.pill.bad': 'Bad',
+  'voice.stats.pill.connecting': 'Connecting',
+  'voice.stats.pill.paused': 'Paused',
+  // The tiles.
+  'voice.stats.tile.jitter': 'Jitter',
+  'voice.stats.unit.ms': 'ms',
+  'voice.stats.unit.pct': '%',
+  // The ping graph.
+  'voice.stats.graph.title': 'Ping · last 60 s',
+  'voice.stats.graph.range': 'min {min} · avg {avg} · max {max} ms',
+  'voice.stats.graph.name': 'Ping over the last 60 seconds: lowest {min}, average {avg}, highest {max} milliseconds.',
+  'voice.stats.graph.nameEmpty': 'Ping over the last 60 seconds: not read yet.',
+  // The hint, the first that applies.
+  'voice.stats.hint.loss': 'Packets are getting lost, so voices may cut out. A cable or a spot closer to the router usually helps.',
+  'voice.stats.hint.ping': 'Your ping is high, so others hear you late. Something else on your network may be using the line.',
+  'voice.stats.hint.jitter': 'Your connection is uneven, so voices may sound choppy.',
+  'voice.stats.hint.relay': 'Your network blocks a direct path, so the call is relayed. That adds delay.',
+  // Sections and rows.
+  'voice.stats.section.audio': 'Audio',
+  'voice.stats.section.share': 'Your share',
+  'voice.stats.section.camera': 'Your camera',
+  'voice.stats.section.route': 'Route',
+  'voice.stats.row.sending': 'Sending',
+  'voice.stats.row.receiving': 'Receiving',
+  'voice.stats.row.lostOut': 'Lost on the way out',
+  'voice.stats.row.noise': 'Noise suppression',
+  'voice.stats.row.codec': 'Codec and bitrate',
+  'voice.stats.row.heldBack': 'Held back by',
+  'voice.stats.row.server': 'Media server',
+  'voice.stats.row.path': 'Path',
+  'voice.stats.row.since': 'In this call for',
+  // Row values.
+  'voice.stats.audio.send': '{codec} · {khz} kHz · {rate}',
+  'voice.stats.people.one': '1 person · {rate}',
+  'voice.stats.people.other': '{n} people · {rate}',
+  'voice.stats.lost': '{lost} of {sent} packets',
+  'voice.stats.video.size': '{w} × {h} · {fps} fps',
+  'voice.stats.video.codec': '{codec} · {rate}',
+  'voice.stats.held.none': 'Nothing',
+  'voice.stats.held.bandwidth': 'Your upload speed',
+  'voice.stats.held.cpu': 'Your processor',
+  'voice.stats.held.other': 'Something else',
+  'voice.stats.path.direct': 'Direct · {proto}',
+  'voice.stats.path.relayed': 'Relayed · {proto}',
+  'voice.stats.proto.udp': 'UDP',
+  'voice.stats.proto.tcp': 'TCP',
+  'voice.stats.proto.tls': 'TLS',
+  // Units, durations and reconnects.
+  'voice.stats.kbps': '{n} kb/s',
+  'voice.stats.mbps': '{n} Mb/s',
+  'voice.stats.minutes': '{m} min',
+  'voice.stats.hours': '{h} h {m} min',
+  'voice.stats.reconnects.one': '1 reconnect',
+  'voice.stats.reconnects.other': '{n} reconnects',
+  'voice.stats.since': '{time} · {reconnects}',
+};

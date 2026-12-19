@@ -57,7 +57,8 @@ fn parity_diagnostics_section_b() {
 
 // ---- Keyboard (S6) ----------------------------------------------------------------------------------------------
 
-/// Tab through the section: the only stop is Copy codes (the facts are rows, not controls), and Enter on it is a press.
+/// Tab through the page until Copy codes: the search box and the nav come first, then the section's only stop (the facts are
+/// rows, not controls).
 /// The area has no shortcut of its own (settings/Keyboard.tsx lists none for Diagnostics).
 #[test]
 fn keyboard_diagnostics_focus_order() {
@@ -65,11 +66,18 @@ fn keyboard_diagnostics_focus_order() {
     let loaded = dilla_parity::fixture::load(&path, dilla_parity::Os::current())
         .unwrap_or_else(|e| panic!("{NEEDS_HOST}: {e}"));
     let mut app = dilla_parity::Driver::launch_fixture(&path, loaded.shot_path.as_deref(), &[]);
-    app.wait_for("diag-copy", Duration::from_secs(30));
+    app.wait_for("diag-copy-button", Duration::from_secs(30));
     let mut order = Vec::new();
-    for _ in 0..3 {
+    // The redesigned frame has the search box and the nav ahead of the section: walk until Copy codes, or give up.
+    for _ in 0..30 {
         app.press("tab");
         order.push(app.focused());
+        if order
+            .last()
+            .is_some_and(|f| f.as_deref() == Some("diag-copy-button"))
+        {
+            break;
+        }
     }
     let first = order
         .iter()

@@ -1,0 +1,54 @@
+Midgard Crew
+MC
+PEOPLE
+Server settings · Owner
+Roles
+ESC
+You
+Server
+Members get the permissions of every role they hold. A higher role outranks	the ones below it, and you can change only roles below your own highest role.
+Search settings
+crew
+Delete role
+crew
+1
+SERVER
+Overview
+@everyone
+3
+Name and display
+blue
+Channels
+New role
+Role name
+Emoji & GIFs
+Highest first. @everyone is what	every member has.
+crew
+PEOPLE
+Members
+Colour
+Shown on names and in the member list
+Roles
+Self-service roles
+Show separately in the member list
+Invites
+Anyone can mention this role
+BOT
+People who may mention @everyone can mention any role.
+Bot
+Music
+PERMISSIONS
+Expand all
+New members
+General
+4 of 9 on
+MODERATION
+Bans
+Moderation
+0 of 11 on
+Moderation log
+Voice
+0 of 8 on
+Ownership
+Music
+0 of 1 on

@@ -25,7 +25,7 @@ use dilla_client::state::{AppState, CommunityId};
 use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::a11y::{Accessible, Live, Role};
 use dilla_desktop_ui::components::action_menu::{ActionMenu, MenuItem};
-use dilla_desktop_ui::components::confirm_dialog::ConfirmDialog;
+use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::toast::show_toast_in;
 use dilla_desktop_ui::components::tooltip::{SHOW_DELAY, tooltip};
 use dilla_desktop_ui::components::voice_settings::slider::Slider;
@@ -291,6 +291,10 @@ fn ensure_focus(w: WindowId, window: &mut Window, cx: &mut App) {
 
 /// Opens the picker; focus goes to the search field (to the picker itself when it shows the empty card).
 pub fn open(w: WindowId, window: &mut Window, cx: &mut App) {
+    // One of three at a time (connection statistics spec): the statistics and "Your share" close, and the focus they held
+    // does not go back to their buttons.
+    crate::screens::voice::stats::close_quiet(w, cx);
+    crate::screens::voice::close_your_share_quiet(w, cx);
     ensure_focus(w, window, cx);
     let ui = ui_mut(w, cx);
     ui.open = true;
@@ -314,6 +318,17 @@ pub fn open(w: WindowId, window: &mut Window, cx: &mut App) {
         window.defer(cx, move |window, cx| target.focus(window, cx));
     }
     window.refresh();
+}
+
+/// Closes the picker (and its menu) without moving the focus (the statistics or "Your share" are opening and take it).
+pub fn close_quiet(w: WindowId, cx: &mut App) {
+    if ui_of(w, cx).is_none_or(|u| !u.open) {
+        return;
+    }
+    let ui = ui_mut(w, cx);
+    ui.open = false;
+    ui.menu = None;
+    cx.refresh_windows();
 }
 
 /// Closes the picker (and its menu); focus goes back to the button.
@@ -1184,6 +1199,7 @@ fn remove_dialog(w: WindowId, server: &str, cx: &App) -> Option<AnyElement> {
             t("soundboard.remove.confirm"),
             t("soundboard.remove.cancel"),
         )
+        .tone(Tone::Danger)
         .busy(d.busy)
         .error(d.error.clone().map(Into::into))
         .can_close(!d.busy)

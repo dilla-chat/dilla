@@ -412,6 +412,10 @@ fn icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
 // Linux: a StatusNotifierItem (ksni)
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// The global menu escapes its labels the same way (DBusMenu is the same protocol).
+#[cfg(target_os = "linux")]
+pub(crate) use os::escape;
+
 #[cfg(target_os = "linux")]
 mod os {
     use ksni::blocking::TrayMethods;
@@ -470,7 +474,7 @@ mod os {
     }
 
     /// DBusMenu reads `_` as the access-key marker: a literal one is doubled.
-    fn escape(label: &str) -> String {
+    pub(crate) fn escape(label: &str) -> String {
         label.replace('_', "__")
     }
 

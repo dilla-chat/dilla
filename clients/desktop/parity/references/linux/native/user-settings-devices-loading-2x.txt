@@ -1,0 +1,38 @@
+Ada
+AD
+ACCOUNT
+@ada
+Devices & sync
+ESC
+You
+Every device that holds your keys, and what follows you between them.
+Search settings
+THIS DEVICE
+ACCOUNT
+Chrome on Linux
+THIS DEVICE
+Rename
+Sign out
+Profile
+Active now · a6f2d8
+Sign-in
+Devices & sync
+APP
+Notifications
+Voice & audio
+Keyboard
+Appearance
+Loading devices…
+PRIVACY & SAFETY
+SYNC
+Privacy
+Sync
+OFF
+Safety numbers
+Turn on sync
+Your settings, read positions, blocks and verifications stay on	this device.
+SUPPORT
+About & updates
+Audio devices, window layout and system-wide shortcuts stay on this device.
+Diagnostics
+Dilla 0.2.0-alpha.43

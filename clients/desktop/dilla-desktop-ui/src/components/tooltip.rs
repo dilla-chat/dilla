@@ -113,10 +113,13 @@ pub const DETAILS_W: f32 = 200.0;
 const TIP_PAD_X: f32 = 8.0;
 const TIP_PAD_Y: f32 = 4.0;
 const TIP_LINE: f32 = 16.0;
+/// The details footer's rule is 1px high, with this much above and below it.
+const FOOTER_RULE: f32 = 1.0;
+pub const FOOTER_RULE_GAP: f32 = 6.0;
 
 /// The details tooltip's box: [`DETAILS_W`] wide, one row per `(label, value)`, the label left in `--fg-2` and the value
 /// right in `--fg`, 11px on 16px lines, in the tooltip's own box (fill, edge, radius, shadow).
-fn details_box(rows: &[(SharedString, SharedString)]) -> Div {
+fn details_box(rows: &[(SharedString, SharedString)], footer: Option<&SharedString>) -> Div {
     div()
         .debug_selector(|| "tip-details".to_owned())
         .flex()
@@ -143,6 +146,20 @@ fn details_box(rows: &[(SharedString, SharedString)]) -> Div {
                     line(value.clone(), text::XS, TIP_LINE, color::FG)
                         .probe(format!("tip-row-value-{i}")),
                 )
+        }))
+        .children(footer.map(|text| {
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .debug_selector(|| "tip-footer-rule".to_owned())
+                        .flex_none()
+                        .h(px(FOOTER_RULE))
+                        .my(px(FOOTER_RULE_GAP))
+                        .bg(color::CARD_EDGE),
+                )
+                .child(line(text.clone(), text::XS, TIP_LINE, color::FG_2).probe("tip-footer"))
         }))
 }
 
@@ -227,6 +244,10 @@ pub struct WithTooltip {
     priority: usize,
     /// Held shown ([`WithTooltip::open`]).
     open: bool,
+    /// The last line under the details rows ([`WithTooltip::footer`]).
+    footer: Option<SharedString>,
+    /// Never shown ([`WithTooltip::hidden`]).
+    hidden: bool,
 }
 
 impl WithTooltip {
@@ -249,7 +270,22 @@ impl WithTooltip {
             fill: false,
             priority: TIP_PRIORITY,
             open: false,
+            footer: None,
+            hidden: false,
         }
+    }
+
+    /// A last line under the details rows ([`WithTooltip::rows`]), after a 1px `--card-edge` rule with
+    /// [`FOOTER_RULE_GAP`] above and below it, in `--fg-2` ("Press for more" on the voice panel's bars).
+    pub fn footer(mut self, text: SharedString) -> Self {
+        self.footer = Some(text);
+        self
+    }
+
+    /// The tooltip never shows, whatever the pointer and the focus do (the bars' while the statistics they open are up).
+    pub fn hidden(mut self, hidden: bool) -> Self {
+        self.hidden = hidden;
+        self
     }
 
     /// The tooltip's box holds `content` in place of the label (a list: a share's watchers), in the tooltip's own fill,
@@ -317,7 +353,7 @@ impl RenderOnce for WithTooltip {
             (st, shown)
         });
         let focus_shown = focus_tip.as_ref().is_some_and(|(_, shown)| *shown);
-        let shown = self.open || state.read(cx).shown || focus_shown;
+        let shown = !self.hidden && (self.open || state.read(cx).shown || focus_shown);
         let (on_hover, on_press) = (state.clone(), state);
         let delay = self.delay;
         let mut root = div()
@@ -375,7 +411,7 @@ impl RenderOnce for WithTooltip {
         if shown {
             let tip = match (self.content, &self.rows) {
                 (Some(content), _) => content_box(content),
-                (None, Some(rows)) => details_box(rows),
+                (None, Some(rows)) => details_box(rows, self.footer.as_ref()),
                 (None, None) => tip_box(self.label, &self.chord),
             };
             root = root.child(TipLayer {
@@ -530,10 +566,13 @@ mod tests {
         struct Host;
         impl Render for Host {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().p(px(20.0)).child(details_box(&[
-                    ("Ping".into(), "3 ms".into()),
-                    ("Packet loss".into(), "0 %".into()),
-                ]))
+                div().p(px(20.0)).child(details_box(
+                    &[
+                        ("Ping".into(), "3 ms".into()),
+                        ("Packet loss".into(), "0 %".into()),
+                    ],
+                    None,
+                ))
             }
         }
         let (_, vcx) = cx.add_window_view(|_, _| Host);

@@ -21,6 +21,7 @@ pub mod print;
 pub mod release;
 pub mod router;
 pub mod screens;
+pub mod seasonal;
 pub mod slots;
 pub mod strings;
 pub mod updater;
@@ -133,6 +134,8 @@ pub fn install(cx: &mut App) {
     signal_theme(cx);
     keys::bind_all(cx);
     keys::register_all(cx);
+    // The date seam (seasonal sounds S13): reads the debug audition date once, in a debug build without test hooks.
+    seasonal::install(cx);
     // Task 21's Bot page asks for a fresh second factor through Task 26's step-up dialog (drawn by the overlays slot).
     cx.set_global(screens::bot_admin::bot_page::StepUp(std::rc::Rc::new(
         screens::factor::ask_step_up,

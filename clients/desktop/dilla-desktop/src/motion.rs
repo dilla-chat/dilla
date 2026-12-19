@@ -343,7 +343,7 @@ mod tests {
         use std::cell::Cell;
         use std::rc::Rc;
 
-        use dilla_desktop_ui::components::confirm_dialog::ConfirmDialog;
+        use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
         use gpui::{
             InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement, Render, Styled,
             div,
@@ -361,6 +361,7 @@ mod tests {
                     ConfirmDialog::new(
                         "held", "Delete?", "It goes.", "Delete", "Working", "Cancel",
                     )
+                    .tone(Tone::Danger)
                     .on_confirm(move |_, _| clicks.set(clicks.get() + 1))
                     .confirm_wrap(|b| {
                         div()

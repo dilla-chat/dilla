@@ -1,0 +1,38 @@
+Ada
+AD
+ACCOUNT
+@ada
+Profile
+ESC
+You
+How people see you across your servers.
+Search settings
+Profile picture
+AD
+Change
+ACCOUNT
+Choose an image, or drop one here.
+Profile
+Display name
+Sign-in
+Ada
+Devices & sync
+APP
+Status message
+Notifications
+What are you up to?
+Voice & audio
+Bio
+Keyboard
+Appearance
+PRIVACY & SAFETY
+Privacy
+Name, status and bio are stored readable by the host, unlike	messages.
+Safety numbers
+SUPPORT
+About & updates
+AD
+Diagnostics
+Ada
+@ada
+Dilla 0.2.0-alpha.43

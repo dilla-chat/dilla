@@ -130,11 +130,19 @@ pub enum IconName {
     Flag,
     SlidersHorizontal,
     CircleCheck,
+    EyeOff,
+    ShieldCheck,
+    Info,
+    UserCheck,
+    List,
+    WindowMinimize,
+    WindowMaximize,
+    WindowRestore,
 }
 
 impl IconName {
     /// Every icon, in the web design system's order.
-    pub const ALL: [IconName; 124] = [
+    pub const ALL: [IconName; 132] = [
         IconName::Mic,
         IconName::MicOff,
         IconName::Headphones,
@@ -259,6 +267,14 @@ impl IconName {
         IconName::Flag,
         IconName::SlidersHorizontal,
         IconName::CircleCheck,
+        IconName::EyeOff,
+        IconName::ShieldCheck,
+        IconName::Info,
+        IconName::UserCheck,
+        IconName::List,
+        IconName::WindowMinimize,
+        IconName::WindowMaximize,
+        IconName::WindowRestore,
     ];
 
     /// The icon's name in the web design system (`data-icon`), such as `volume-2`.
@@ -388,6 +404,14 @@ impl IconName {
             IconName::Flag => "flag",
             IconName::SlidersHorizontal => "sliders-horizontal",
             IconName::CircleCheck => "circle-check",
+            IconName::EyeOff => "eye-off",
+            IconName::ShieldCheck => "shield-check",
+            IconName::Info => "info",
+            IconName::UserCheck => "user-check",
+            IconName::List => "list",
+            IconName::WindowMinimize => "window-minimize",
+            IconName::WindowMaximize => "window-maximize",
+            IconName::WindowRestore => "window-restore",
         }
     }
 
@@ -518,6 +542,14 @@ impl IconName {
             IconName::Flag => "icons/flag.svg",
             IconName::SlidersHorizontal => "icons/sliders-horizontal.svg",
             IconName::CircleCheck => "icons/circle-check.svg",
+            IconName::EyeOff => "icons/eye-off.svg",
+            IconName::ShieldCheck => "icons/shield-check.svg",
+            IconName::Info => "icons/info.svg",
+            IconName::UserCheck => "icons/user-check.svg",
+            IconName::List => "icons/list.svg",
+            IconName::WindowMinimize => "icons/window-minimize.svg",
+            IconName::WindowMaximize => "icons/window-maximize.svg",
+            IconName::WindowRestore => "icons/window-restore.svg",
         }
     }
 
@@ -648,6 +680,14 @@ impl IconName {
             IconName::Flag => include_bytes!("../assets/icons/flag.svg"),
             IconName::SlidersHorizontal => include_bytes!("../assets/icons/sliders-horizontal.svg"),
             IconName::CircleCheck => include_bytes!("../assets/icons/circle-check.svg"),
+            IconName::EyeOff => include_bytes!("../assets/icons/eye-off.svg"),
+            IconName::ShieldCheck => include_bytes!("../assets/icons/shield-check.svg"),
+            IconName::Info => include_bytes!("../assets/icons/info.svg"),
+            IconName::UserCheck => include_bytes!("../assets/icons/user-check.svg"),
+            IconName::List => include_bytes!("../assets/icons/list.svg"),
+            IconName::WindowMinimize => include_bytes!("../assets/icons/window-minimize.svg"),
+            IconName::WindowMaximize => include_bytes!("../assets/icons/window-maximize.svg"),
+            IconName::WindowRestore => include_bytes!("../assets/icons/window-restore.svg"),
         }
     }
 }

@@ -393,6 +393,10 @@ struct Updater {
     found: Option<(String, String)>,
     /// A check (or its download) is running.
     running: bool,
+    /// When the last check ended with nothing newer (unix milliseconds): About & updates says when it looked.
+    checked_ms: Option<u64>,
+    /// A test's updater: a check sets its phase and starts no worker.
+    held: bool,
     _schedule: Option<Task<()>>,
 }
 
@@ -414,6 +418,8 @@ pub fn install(cx: &mut App) {
         manual: false,
         found: None,
         running: false,
+        checked_ms: None,
+        held: false,
         _schedule: None,
     });
     NativeShell::add_tray_section(
@@ -540,6 +546,70 @@ pub fn rows(phase: &Phase, installed: &Installed) -> Vec<TrayItem> {
     rows
 }
 
+fn now_ms() -> u64 {
+    u64::try_from(Timestamp::now().as_millisecond()).unwrap_or(0)
+}
+
+/// What the updater is doing now (read-only; [`Phase::Idle`] before the updater is installed).
+pub fn phase(cx: &App) -> Phase {
+    cx.try_global::<Updater>()
+        .map_or(Phase::Idle, |u| u.phase.clone())
+}
+
+/// How this copy is installed, as the updater holds it (what [`installed`] answered at start).
+pub fn installed_now(cx: &App) -> Installed {
+    cx.try_global::<Updater>()
+        .map_or(Installed::Manual, |u| u.installed.clone())
+}
+
+/// When the last check found nothing newer, in unix milliseconds; `None` before one has.
+pub fn last_checked_ms(cx: &App) -> Option<u64> {
+    cx.try_global::<Updater>().and_then(|u| u.checked_ms)
+}
+
+/// Runs `f` each time the updater's state changes (a view that shows it draws again).
+pub fn observe<T: 'static>(
+    cx: &mut gpui::Context<T>,
+    f: impl Fn(&mut T, &mut gpui::Context<T>) + 'static,
+) -> gpui::Subscription {
+    cx.observe_global::<Updater>(move |this, cx| f(this, cx))
+}
+
+/// "Restart to update": the quit the update applies at.
+pub fn restart_to_update(cx: &mut App) {
+    NativeShell::request_quit_for(QuitReason::UpdateRestart, cx);
+}
+
+/// Opens the release page of the version an update was found for.
+pub fn open_release_page(tag: &str, cx: &mut App) {
+    cx.open_url(&format!("{}/tag/{tag}", feed::RELEASES));
+}
+
+/// A test's updater: `installed` and `phase` as given, and no worker for a check.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn install_for_test(installed: Installed, phase: Phase, cx: &mut App) {
+    cx.set_global(Updater {
+        installed,
+        phase,
+        staged: None,
+        manual: false,
+        found: None,
+        running: false,
+        checked_ms: None,
+        held: true,
+        _schedule: None,
+    });
+}
+
+/// A test's way to move the updater to `phase` (and, for an up-to-date answer, the time it looked).
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn set_phase_for_test(phase: Phase, checked_ms: Option<u64>, cx: &mut App) {
+    cx.global_mut::<Updater>().checked_ms = checked_ms;
+    set_phase(phase, cx);
+}
+
 fn set_phase(phase: Phase, cx: &mut App) {
     let failed = matches!(phase, Phase::Failed { .. });
     cx.global_mut::<Updater>().phase = phase;
@@ -574,6 +644,9 @@ pub fn start_check(manual: bool, cx: &mut App) {
     // A ready update stays offered while the next check runs.
     if !matches!(previous, Phase::Ready { .. }) {
         set_phase(Phase::Checking, cx);
+    }
+    if cx.global::<Updater>().held {
+        return;
     }
     let (tx, mut rx) = mpsc::unbounded_channel::<Event>();
     let spawned = std::thread::Builder::new()
@@ -688,6 +761,7 @@ fn on_event(event: Event, cx: &mut App) {
         }
         Event::UpToDate => match phase {
             Phase::Checking => {
+                cx.global_mut::<Updater>().checked_ms = Some(now_ms());
                 set_phase(Phase::Idle, cx);
                 if manual {
                     notify(t("desktop.update.upToDate"), "", cx);

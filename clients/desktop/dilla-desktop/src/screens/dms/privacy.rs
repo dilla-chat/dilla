@@ -1,30 +1,31 @@
-//! Settings → Privacy (settings/Privacy.tsx; desktop polish 1, D10): the heading and its intro, the DM GIF consent
-//! (Task 12's `dm_gif_privacy`), then every contact this device pinned as one row of one bordered group, each with one
-//! quiet state line ([`TrustLine`]) and its Compare on the right. Which state a row is in is `state::trust::privacy_row`
-//! of the client's trust slice, which the client reads from the core only; this file decides only how it reads. No row
-//! shows a public key, and the first-seen paragraph is the comparison dialog's.
+//! You → Privacy (settings redesign Task 12, README §5): what leaves this device and who you have blocked. Two groups on
+//! the redesign's rows: "What leaves this device" (GIFs in direct messages, `attachments::dm_gif_privacy`, and Link
+//! previews, the `preview.links` pref) and "Blocked people" with its note, a row per person with Unblock (immediate, no
+//! confirm: blocking again undoes it), or the empty card.
 //!
-//! Automation ids: `privacy-heading`, `trust-<i>` (a contact's row), `privacy-compare-<i>` (row `i`'s Compare; a probe in
-//! the automation build).
+//! The contacts moved to Safety numbers ([`super::safety_numbers`]); what a contact's row says is still decided here, in
+//! one place: [`TrustLine`] and [`row_text`] read `state::trust::privacy_row` of the client's trust slice (which the
+//! client reads from the core only). No row shows a public key; the first-seen paragraph is the comparison dialog's.
+//!
+//! Automation ids: `privacy-compare-<i>` (row `i`'s Compare in Safety numbers; a probe in the automation build).
 
 use dilla_client::state::trust::{PrivacyRow, TrustSummary, privacy_row};
-use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, Styled, Window, div, px,
-};
+use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, Styled, Window, div};
 
-use dilla_desktop_ui::a11y::{Accessible, Role};
-use dilla_desktop_ui::components::dms::{TrustRow, TrustTone, trust_note};
-use dilla_desktop_ui::components::settings::frame::{section_header, section_width};
-use dilla_desktop_ui::components::settings::row::GroupPosition;
-use dilla_desktop_ui::components::{Button, ButtonVariant};
-use gpui::StatefulInteractiveElement as _;
+use dilla_desktop_ui::components::avatar::Avatar;
+use dilla_desktop_ui::components::dms::TrustTone;
+use dilla_desktop_ui::components::settings::frame::{Section, section_head};
+use dilla_desktop_ui::components::settings::group::SettingsGroup;
+use dilla_desktop_ui::components::settings::row::{Leading, SettingsRow};
+use dilla_desktop_ui::components::settings::states::EmptyCard;
+use dilla_desktop_ui::components::tag::TagTone;
+use dilla_desktop_ui::components::{Button, ButtonSize, ButtonVariant};
+use dilla_desktop_ui::tokens::settings::GROUP_GAP;
 
-use crate::slots::SlotCx;
+use crate::router::UserSection;
+use crate::screens::settings_status::{self, RowKey};
+use crate::slots::{SectionId, SlotCx};
 use crate::strings::{t, tf};
-
-use super::compare;
-
-struct Heading(gpui::FocusHandle);
 
 /// A contact's one state line (D10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +60,17 @@ impl TrustLine {
             Self::Unlisted => TrustTone::Warn,
         }
     }
+
+    /// The state as Safety numbers draws it (the prototype's tags): a tag in its tone on the name's line, except
+    /// Unlisted, a sentence, which is the row's reason in `--warn` where the hint goes (`None` here).
+    pub fn tag_tone(self) -> Option<TagTone> {
+        match self {
+            Self::Verified => Some(TagTone::Ok),
+            Self::NotCompared => Some(TagTone::Neutral),
+            Self::Changed => Some(TagTone::Danger),
+            Self::Unlisted => None,
+        }
+    }
 }
 
 /// The one line `row` reads as. A changed identity wins over every other state (it is the one that must be clear),
@@ -81,7 +93,8 @@ pub struct RowText {
     pub name: String,
     pub line: TrustLine,
     pub state: &'static str,
-    /// Compare's label: there is a key to compare in a shared conversation.
+    /// Compare's accessible name ("Compare safety numbers with {name}"): there is a key to compare in a shared
+    /// conversation. The button itself reads "Compare".
     pub compare: Option<String>,
     /// `privacy.noShared` in Compare's place.
     pub note: Option<&'static str>,
@@ -126,7 +139,7 @@ pub fn compare_handle(wid: gpui::WindowId, i: usize, cx: &mut App) -> gpui::Focu
 
 /// The automation probe of row `i`'s Compare: `privacy-compare-<i>`, interned so a row keeps one `&'static str`.
 #[cfg(feature = "automation")]
-fn compare_probe(i: usize) -> impl IntoElement {
+pub(super) fn compare_probe(i: usize) -> impl IntoElement {
     use std::cell::RefCell;
     thread_local! {
         // App-wide by design: interned automation ids (element names, never a client handle).
@@ -156,214 +169,160 @@ pub fn blocked_people(
     people
 }
 
-/// The space under "Blocked people"'s explanation, before its rows (a settings group's body gap, 12px).
-const BLOCKED_BODY_GAP: f32 = 12.0;
-
-/// "Blocked people" (T15): what a block does and that this list stays on this device, then one row per person with
-/// Unblock, or the empty line. Unblocking acts at once and says so.
-fn blocked_list(ctx: &SlotCx) -> AnyElement {
-    use dilla_desktop_ui::components::settings::frame::group_heading;
-    use dilla_desktop_ui::components::settings::row::SettingsRow;
-    use dilla_desktop_ui::tokens::{color, text};
+/// "Blocked people" (T15; README §5): what a block does and that this list stays on this device, then one row per person
+/// with Unblock, or the empty card. Unblocking acts at once, with no confirm, and says so (`members::set_blocked`).
+fn blocked_group(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
+    let wid = window.window_handle().window_id();
     let people = blocked_people(&ctx.state);
-    let n = people.len();
-    let rows = people.into_iter().enumerate().map(|(i, (name, user))| {
-        let (client, state) = (ctx.client.clone(), ctx.state.clone());
-        let button = Button::new(("privacy-unblock", i), t("block.unblock"))
-            .variant(ButtonVariant::Ghost)
-            .on_click(
-                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                    crate::screens::members::set_blocked(
-                        client.as_deref(),
-                        &state,
-                        user,
-                        false,
-                        window,
-                        cx,
-                    );
-                },
+    let group = SettingsGroup::new(
+        "privacy-blocked",
+        t("settingsRedesign.privacy.group.blocked"),
+    )
+    .note(t("block.listBody"));
+    if people.is_empty() {
+        // A list that could not be read is not an empty one (final wave, T9): say so instead.
+        let (selector, key) = if ctx.state.blocked_unreadable {
+            ("blocked-unreadable", "block.listUnreadable")
+        } else {
+            ("blocked-empty", "settingsRedesign.privacy.blockedEmpty")
+        };
+        return crate::screens::settings_reveal::anchored_block(
+            "privacy-blocked",
+            div()
+                .debug_selector(move || selector.to_owned())
+                .child(group.card(vec![EmptyCard::new(selector, t(key)).into_any_element()])),
+        );
+    }
+    let rows = people
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, user))| {
+            let (client, state) = (ctx.client.clone(), ctx.state.clone());
+            let button = Button::new(("privacy-unblock", i), t("block.unblock"))
+                .size(ButtonSize::SettingsRow)
+                .variant(ButtonVariant::Default)
+                .on_click(
+                    move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                        crate::screens::members::set_blocked(
+                            client.as_deref(),
+                            &state,
+                            user,
+                            false,
+                            window,
+                            cx,
+                        );
+                    },
+                );
+            let picture = crate::screens::avatars::user_picture(
+                wid,
+                user,
+                dilla_client::features::avatars::FetchPriority::Visible,
+                cx,
             );
-        SettingsRow::new(("privacy-blocked", i), name)
-            .position(GroupPosition::of(i, n))
-            .child(
+            let mut row = SettingsRow::new(
+                gpui::SharedString::from(format!("privacy-blocked-{i}")),
+                name.clone(),
+            )
+            .leading(Leading::Avatar(
+                Avatar::new(("privacy-blocked-avatar", i), name)
+                    .picture(picture)
+                    .into_any_element(),
+            ));
+            // The prototype's "@mira" under the name, when a shared server knows the person's username.
+            if let Some(username) = crate::screens::dms::home::member_anywhere(&ctx.state, user)
+                .map(|m| m.username.clone())
+                .filter(|u| !u.is_empty())
+            {
+                row = row.hint(tf("workspace.username", &[("username", &username)]));
+            }
+            row.child(
                 div()
-                    .relative()
-                    .flex()
-                    .flex_col()
                     .debug_selector(move || format!("blocked-{i}-unblock"))
                     .child(button),
             )
-    });
-    div()
-        .id("privacy-blocked")
-        .flex()
-        .flex_col()
-        .child(group_heading(t("block.listTitle")))
-        .child(
-            div()
-                .pb(px(BLOCKED_BODY_GAP))
-                .child(dilla_desktop_ui::text::flow_paragraph(
-                    t("block.listBody"),
-                    text::UI,
-                    dilla_desktop_ui::text::root_line_height(text::UI),
-                    color::FG_2,
-                )),
-        )
-        .child(if n == 0 {
-            // A list that could not be read is not an empty one (final wave, T9): say so instead.
-            let (selector, key) = if ctx.state.blocked_unreadable {
-                ("blocked-unreadable", "block.listUnreadable")
-            } else {
-                ("blocked-empty", "block.listEmpty")
-            };
-            div()
-                .debug_selector(move || selector.to_owned())
-                .child(dilla_desktop_ui::text::flow_paragraph(
-                    t(key),
-                    text::SM,
-                    dilla_desktop_ui::text::root_line_height(text::SM),
-                    color::FG_3,
-                ))
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .max_w(px(section_width(false)))
-                .children(rows)
-                .into_any_element()
+            .into_any_element()
         })
-        .into_any_element()
+        .collect();
+    crate::screens::settings_reveal::anchored_block("privacy-blocked", group.card(rows))
+}
+
+/// The Link previews row's key in `settings_status` (a fixed name, never a value).
+fn link_previews_key() -> RowKey {
+    (
+        SectionId::User(UserSection::Privacy),
+        "link-previews".into(),
+    )
 }
 
 /// Link previews row of Privacy (off by default, per device): whether this app opens the links its user writes to make a
-/// card for them. The hint says what that costs: the site sees this device's address.
-pub fn link_previews_row(ctx: &SlotCx) -> Option<AnyElement> {
+/// card for them. The hint says what that costs: the site sees this device's address. The switch writes the
+/// `preview.links` pref through the preview source at once, and the row says Saved.
+pub fn link_previews_row(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let source = crate::screens::messages::previews::source_for(ctx.client.as_ref())?;
     let on = source.enabled();
+    let wid = window.window_handle().window_id();
     Some(
         div()
             .debug_selector(|| "privacy-link-previews".to_owned())
-            .child(
-                dilla_desktop_ui::components::settings::row::SettingsRow::new(
-                    "privacy-link-previews",
-                    t("previews.setting"),
-                )
-                .icon(dilla_desktop_ui::IconName::Link)
-                .hint(t("previews.settingHelp"))
-                .child(
-                    div()
-                        .debug_selector(|| "privacy-link-previews-toggle".to_owned())
-                        .child(
-                            dilla_desktop_ui::components::toggle::Toggle::new(
-                                "privacy-link-previews-toggle",
-                                t("previews.setting"),
-                                on,
-                            )
-                            .fit(dilla_desktop_ui::components::toggle::Fit::Row)
-                            .on_change(move |v, _, cx| {
-                                source.set_enabled(v);
-                                cx.refresh_windows();
-                            }),
-                        ),
-                ),
-            )
+            .child(crate::screens::settings_reveal::anchored(
+                "privacy-link-previews",
+                SettingsRow::new("privacy-link-previews", t("previews.setting"))
+                    .hint(t("previews.settingHelp"))
+                    .status(settings_status::status(wid, link_previews_key(), cx))
+                    .child(
+                        div()
+                            .debug_selector(|| "privacy-link-previews-toggle".to_owned())
+                            .child(
+                                dilla_desktop_ui::components::toggle::Toggle::new(
+                                    "privacy-link-previews-toggle",
+                                    t("previews.setting"),
+                                    on,
+                                )
+                                .fit(dilla_desktop_ui::components::toggle::Fit::Row)
+                                .on_change(move |v, window, cx| {
+                                    // The pref is local and written at once: there is nothing to fail.
+                                    source.set_enabled(v);
+                                    settings_status::mark_saved(
+                                        window.window_handle().window_id(),
+                                        link_previews_key(),
+                                        cx,
+                                    );
+                                    cx.refresh_windows();
+                                }),
+                            ),
+                    ),
+            ))
             .into_any_element(),
     )
 }
 
 /// The Privacy section.
 pub fn section(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
-    let heading = window
-        .use_keyed_state("privacy-heading", cx, |_, cx| {
-            Heading(cx.focus_handle().tab_stop(false))
-        })
-        .read(cx)
-        .0
-        .clone();
-    let wid = window.window_handle().window_id();
-    compare::set_heading(wid, heading.clone(), cx);
-    if let Some(client) = &ctx.client {
-        client.trust().start();
-    }
-    let contacts = ctx.state.trust.contacts.clone();
-    let n = contacts.len();
-    let handles: Vec<gpui::FocusHandle> = (0..n).map(|i| compare_handle(wid, i, cx)).collect();
-    let rows: Vec<_> = contacts
+    let leaves: Vec<AnyElement> = crate::screens::attachments::dm_gif_privacy(ctx, window, cx)
         .into_iter()
-        .enumerate()
-        .map(|(i, record)| {
-            let text = row_text(&record);
-            let mut row = TrustRow::new(i, text.name, text.state, text.line.tone())
-                .position(GroupPosition::of(i, n))
-                .picture(crate::screens::avatars::user_picture(
-                    wid,
-                    record.user_id,
-                    dilla_client::features::avatars::FetchPriority::Visible,
-                    cx,
-                ));
-            if let Some(detail) = text.detail {
-                row = row.detail(detail);
-            }
-            if let Some(label) = text.compare {
-                let (record, client) = (record.clone(), ctx.client.clone());
-                let button = Button::new(("privacy-compare", i), label)
-                    .variant(ButtonVariant::Ghost)
-                    .focus_handle(&handles[i])
-                    .on_click(
-                        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                            compare::open(
-                                window.window_handle().window_id(),
-                                &record,
-                                client.clone(),
-                                cx,
-                            );
-                        },
-                    );
-                // The automation's probe over the button: a column of its own, so the button keeps its width.
-                let wrap = div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .debug_selector(move || format!("trust-{i}-compare"))
-                    .child(button);
-                #[cfg(feature = "automation")]
-                let wrap = wrap.child(compare_probe(i));
-                row = row.child(wrap);
-            } else if let Some(note) = text.note {
-                row = row.child(trust_note(note));
-            }
-            row
-        })
+        .chain(link_previews_row(ctx, window, cx))
         .collect();
+    let mut groups = div().flex().flex_col().gap(GROUP_GAP);
+    if !leaves.is_empty() {
+        groups = groups.child(
+            SettingsGroup::new("privacy-leaves", t("settingsRedesign.privacy.group.leaves"))
+                .card(leaves),
+        );
+    }
+    groups = groups.child(blocked_group(ctx, window, cx));
     div()
         .id("privacy")
         .flex()
         .flex_col()
         .child(
-            div()
-                .id("privacy-heading")
-                .a11y(Role::Heading, t("privacy.section"))
-                .aria_level(1)
-                .track_focus(&heading)
-                .child(section_header(
-                    t("privacy.section"),
-                    Some(t("privacy.body")),
-                )),
+            Section::new(section_head(
+                t("settingsRedesign.nav.group.privacy"),
+                t("privacy.section"),
+                t("settingsRedesign.privacy.intro"),
+            ))
+            .block(groups)
+            .into_div(),
         )
-        .children(crate::screens::attachments::dm_gif_privacy(ctx, window, cx))
-        .children(link_previews_row(ctx))
-        // One bordered group: the rows touch, hairlines between them, within the settings column's 720px.
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .max_w(px(section_width(false)))
-                .children(rows),
-        )
-        .child(blocked_list(ctx))
         .into_any_element()
 }
 
@@ -444,6 +403,16 @@ mod tests {
             assert_eq!(t(line.key()), copy);
             assert_eq!(line.tone(), tone);
         }
+    }
+
+    /// Safety numbers' tags (the prototype): changed in danger, verified in ok, first seen neutral; Unlisted is a
+    /// sentence, so the row's warn reason, not a tag.
+    #[test]
+    fn each_line_has_its_tag_tone() {
+        assert_eq!(TrustLine::Changed.tag_tone(), Some(TagTone::Danger));
+        assert_eq!(TrustLine::Verified.tag_tone(), Some(TagTone::Ok));
+        assert_eq!(TrustLine::NotCompared.tag_tone(), Some(TagTone::Neutral));
+        assert_eq!(TrustLine::Unlisted.tag_tone(), None);
     }
 
     /// No row shows a public key (D10): neither the pinned key nor a changed one is in any of a row's texts.

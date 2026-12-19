@@ -10,7 +10,7 @@ use crate::icon::Icon;
 use crate::icon_names::IconName;
 use crate::metrics::{OPACITY_DISABLED, focus_ring};
 use crate::text::line;
-use crate::tokens::{color, font, radius, text};
+use crate::tokens::{color, font, radius, settings, text};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -19,6 +19,9 @@ pub enum ButtonVariant {
     Accent,
     Danger,
     Ghost,
+    /// A dialog's confirm that is neither the accent nor destructive (a confirmation settings asks, Task 21): filled
+    /// `--surface-hi`, `--fg`, bold.
+    Neutral,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -38,6 +41,10 @@ pub enum ButtonSize {
     /// A list row's small action (`.d-invite-panel__revoke`): 28px of content in its 1px edge, 10px across, `--text-xs` at
     /// the body weight, radius `md`; a danger one is edged in `--danger-edge`.
     Row,
+    /// A settings row's button (METRICS.md Buttons): 30px, 12px across, `--text-btn`, a 13px icon and a 7px gap, radius
+    /// `md`. Its default is `--surface-2` on `--hairline-2` (hover `--surface-hi`), its ghost `--fg-strong` (hover
+    /// `--surface-hi`). The existing `Row` is the invite list's smaller action and stays as it is.
+    SettingsRow,
 }
 
 /// The colours of one state, resolved from the variant.
@@ -65,7 +72,7 @@ pub(crate) fn palette(variant: ButtonVariant, pressed: bool, disabled: bool) -> 
         };
     }
     match variant {
-        ButtonVariant::Default => Palette {
+        ButtonVariant::Default | ButtonVariant::Neutral => Palette {
             fg: color::FG,
             bg: clear,
             border: color::CONTROL_EDGE,
@@ -108,6 +115,13 @@ pub(crate) fn palette(variant: ButtonVariant, pressed: bool, disabled: bool) -> 
 pub(crate) fn dialog_palette(variant: ButtonVariant, disabled: bool) -> Palette {
     let clear = gpui::transparent_black();
     match variant {
+        ButtonVariant::Neutral => Palette {
+            fg: color::FG,
+            bg: color::SURFACE_HI,
+            border: clear,
+            hover_fg: color::FG,
+            hover_bg: color::HOVER_HI,
+        },
         ButtonVariant::Ghost | ButtonVariant::Default => Palette {
             fg: color::FG_CHIP,
             bg: clear,
@@ -133,6 +147,31 @@ pub(crate) fn dialog_palette(variant: ButtonVariant, disabled: bool) -> Palette 
     }
 }
 
+/// The settings row button's colours (METRICS.md): default `--surface-2` on `--hairline-2`, hover `--surface-hi`; ghost
+/// `--fg-strong`, hover `--surface-hi`; accent and danger as everywhere.
+pub(crate) fn settings_palette(variant: ButtonVariant, pressed: bool, disabled: bool) -> Palette {
+    let base = palette(variant, pressed, disabled);
+    if pressed {
+        return base;
+    }
+    match variant {
+        ButtonVariant::Default => Palette {
+            fg: color::FG,
+            bg: color::SURFACE_2,
+            border: color::HAIRLINE_2,
+            hover_fg: color::FG,
+            hover_bg: color::SURFACE_HI,
+        },
+        ButtonVariant::Ghost => Palette {
+            fg: color::FG_STRONG,
+            hover_fg: color::FG_STRONG,
+            hover_bg: color::SURFACE_HI,
+            ..base
+        },
+        _ => base,
+    }
+}
+
 pub(crate) type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 #[derive(IntoElement)]
@@ -149,6 +188,8 @@ pub struct Button {
     blocked: bool,
     on_click: Option<ClickHandler>,
     focus: Option<FocusHandle>,
+    /// The accessible name when the visible label alone does not tell the button apart (`aria-label`).
+    name: Option<SharedString>,
 }
 
 impl Button {
@@ -166,7 +207,15 @@ impl Button {
             blocked: false,
             on_click: None,
             focus: None,
+            name: None,
         }
+    }
+
+    /// `aria-label`: the name a screen reader reads instead of the visible label (one of many "Revoke" buttons says
+    /// which link it revokes).
+    pub fn a11y_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
     }
 
     /// `aria-disabled="true"`: the button draws at 0.4 opacity in its own colours (not the `:disabled` palette) and stays a
@@ -255,13 +304,19 @@ impl RenderOnce for Button {
         if dialog {
             p = dialog_palette(self.variant, self.disabled);
         }
+        if self.size == ButtonSize::SettingsRow {
+            p = settings_palette(self.variant, self.pressed == Some(true), self.disabled);
+        }
         let (height, pad, gap, size) = match self.size {
             ButtonSize::Sm => (22.0, 7.0, 8.0, text::XS),
             ButtonSize::Md => (32.0, 12.0, 8.0, text::BTN),
             ButtonSize::Bar => (28.0, 8.0, 6.0, text::XS),
             ButtonSize::Dialog => (
                 34.0,
-                if matches!(self.variant, ButtonVariant::Accent | ButtonVariant::Danger) {
+                if matches!(
+                    self.variant,
+                    ButtonVariant::Accent | ButtonVariant::Danger | ButtonVariant::Neutral
+                ) {
                     16.0
                 } else {
                     14.0
@@ -271,6 +326,12 @@ impl RenderOnce for Button {
             ),
             ButtonSize::Panel => (36.0, 14.0, 6.0, text::UI),
             ButtonSize::Row => (30.0, 10.0, 8.0, text::XS),
+            ButtonSize::SettingsRow => (
+                f32::from(settings::BUTTON),
+                f32::from(settings::BUTTON_PAD_X),
+                f32::from(settings::BUTTON_GAP),
+                text::BTN,
+            ),
         };
         if self.size == ButtonSize::Row && self.variant == ButtonVariant::Danger {
             p.border = color::DANGER_EDGE;
@@ -278,7 +339,10 @@ impl RenderOnce for Button {
         }
         let mut base = div()
             .id(self.id)
-            .a11y(Role::Button, self.label.clone())
+            .a11y(
+                Role::Button,
+                self.name.clone().unwrap_or_else(|| self.label.clone()),
+            )
             .flex()
             .flex_none()
             .items_center()
@@ -302,7 +366,7 @@ impl RenderOnce for Button {
             base = base.border_1().border_color(p.border);
         }
         if let Some(icon) = self.icon {
-            let glyph = if self.size == ButtonSize::Panel {
+            let glyph = if matches!(self.size, ButtonSize::Panel | ButtonSize::SettingsRow) {
                 13.0
             } else {
                 14.0
@@ -325,10 +389,15 @@ impl RenderOnce for Button {
             base = base.child(div().child(mark));
         }
         let weight = if (dialog
-            && matches!(self.variant, ButtonVariant::Accent | ButtonVariant::Danger))
+            && matches!(
+                self.variant,
+                ButtonVariant::Accent | ButtonVariant::Danger | ButtonVariant::Neutral
+            ))
             || self.size == ButtonSize::Panel
         {
             font::WEIGHT_DISPLAY
+        } else if self.size == ButtonSize::SettingsRow && self.variant == ButtonVariant::Accent {
+            font::WEIGHT_LABEL
         } else if self.size == ButtonSize::Row {
             font::WEIGHT_BODY
         } else {

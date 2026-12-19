@@ -1,72 +1,58 @@
-Voice
-YOU
-ESC
-Input, output and processing.
-Profile
-Sign-in
-DEVICES
-Devices
-Input device
-Output device
-Sync
-System default
-System default
-Notifications
-Volume
-100%
-Volume
-100%
-Voice
-Keyboard
-MIC TEST
-Let’s check
-Appearance
-Talk normally. The bar is your level; the white line is where Dilla starts sending your voice. Your	voice plays back so you hear what others hear, so wear headphones.
-Privacy
 -48 dB
-Diagnostics
+Ada
+AD
+@ada
 -100 dB
 -50
 0 dB
-MIDGARD CREW
-Not testing
+ESC
+You
 level —
 threshold -48 dB
-Overview
-Roles
+Search settings
 Set sensitivity automatically
-Dilla picks the threshold from your room noise. Turn off to drag the line yourself.
-Invites
-Bot
-INPUT MODE
-Music
+Dilla picks the threshold from your room noise. Turn off to drag	the line yourself.
+ACCOUNT
+Profile
+Input mode
 Voice activity
 Push to talk
-Channels
-GIFs
+Sign-in
+How Dilla knows you are talking
+Devices & sync
 PROCESSING
-Emoji
+APP
+Notifications
 Noise suppression
 Automatic
 Lightweight
 Off
-Members
 Lower CPU, removes less
-Self-service roles
+Voice & audio
+Keyboard
 Echo cancellation
 Stops your speakers from feeding back into the mic
-Welcome messages
+Appearance
 Automatic gain control
-Join roles
+PRIVACY & SAFETY
 Evens out loud and quiet speech
-Moderation log
-Bans
+Privacy
+Safety numbers
+SOUNDS
+SUPPORT
+Call sounds
+About & updates
+A sound when someone joins or leaves your call, or starts or stops	a share or camera
+Diagnostics
+Ring for calls
+Dilla 0.2.0-alpha.43
+Silent while your status is do not disturb
+Seasonal sounds
+Holiday versions of the call sounds on a few days a year. Turning	them off lasts one holiday.
 OVERLAY
-Ownership / Leave
 Show who’s speaking over other apps
-Shows over games and other apps while you’re in a call and Dilla isn’t in front. Anyone who sees	your whole screen, in a stream or a screen share, sees it too.
+Shows over games and other apps while you’re in a call and Dilla	isn’t in front. Anyone who sees your whole screen, in a stream or	a screen share, sees it too.
+Saved
 Corner
 Top left
-Top right
-Bottom left
-Bottom right
+Where the overlay sits on your screen

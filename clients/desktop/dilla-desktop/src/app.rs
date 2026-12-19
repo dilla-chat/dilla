@@ -36,9 +36,9 @@ use crate::screens::onboarding::{
     DoneView, OpenDilla, SignedUp, SignupCodes, SignupView, WantsSignIn,
 };
 use crate::screens::settings_host::{self, Dest, SettingsEvent, UserSettingsHost};
-use crate::screens::shell::{Clock, OpenSettings, ShellView};
+use crate::screens::shell::{Clock, OpenSettings, OpenSettingsAt, ShellView};
 use crate::screens::sign_in::{CreateInstead, SignInView, SignedIn};
-use crate::slots::SlotCx;
+use crate::slots::{SectionId, SlotCx};
 use crate::tracked;
 
 /// Where the app keeps its instances and their keys, or the fixture it draws instead.
@@ -195,6 +195,14 @@ impl Screen {
     }
 }
 
+/// The instance a window shows, while its client runs ([`AppView::running`]).
+struct Running {
+    /// `None` only for a test's stand-in instance.
+    client: Option<Rc<Client>>,
+    call_sounds_on: bool,
+    in_call: bool,
+}
+
 /// The main window's root view.
 pub struct AppView {
     launch: Launch,
@@ -220,6 +228,8 @@ pub struct AppView {
     shell: Option<Entity<ShellView>>,
     /// The shell's way to the user settings (`ShellView`'s `OpenSettings`): the host opens over it.
     shell_sub: Option<Subscription>,
+    /// The shell's way to the settings at an anchor (`OpenSettingsAt`, the sync prompt's Turn on sync).
+    shell_sub_at: Option<Subscription>,
     /// The window's root: it takes the focus when nothing else holds it, so every key reaches the root's handlers
     /// (push to talk, review I1).
     root_focus: gpui::FocusHandle,
@@ -231,7 +241,10 @@ pub struct AppView {
     /// alpha.30 Task 20: every 30 s, input anywhere on the computer or a call reports activity
     /// ([`AppView::poll_presence`]).
     _presence_poll: Option<gpui::Task<()>>,
-    /// The window going inactive lets push to talk go at once (review B).
+    /// This window: the presence poll, which has no window, asks whether it is the active one (seasonal sounds S9).
+    window_id: gpui::WindowId,
+    /// The window going inactive lets push to talk go at once (review B); gaining focus is input, so the seasonal toast
+    /// is considered (S9).
     _activation: Subscription,
     /// The focused control went away (a drawn frame no longer has it): push to talk lets go (review B, re-review B2).
     _focus_lost: Subscription,
@@ -281,10 +294,12 @@ impl AppView {
             factor_done: false,
             shell: None,
             shell_sub: None,
+            shell_sub_at: None,
             root_focus: cx.focus_handle(),
             activity: Default::default(),
             window_input: None,
             _presence_poll: None,
+            window_id: window.window_handle().window_id(),
             _focus_lost: cx.on_focus_lost(window, |this: &mut Self, window, cx| {
                 let root = this.root_focus.clone();
                 crate::screens::voice::focus_lost(
@@ -294,12 +309,14 @@ impl AppView {
                     cx,
                 );
             }),
-            _activation: cx.observe_window_activation(window, |_, window, cx| {
+            _activation: cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 // The overlay hides while any window of the app has the focus.
                 crate::screens::overlay::controller::OverlayController::sync(cx);
                 let w = crate::screens::voice::wid(window);
                 crate::screens::voice::window_active(w, window.is_window_active(), cx);
-                if !window.is_window_active() {
+                if window.is_window_active() {
+                    this.seasonal_check(cx);
+                } else {
                     crate::screens::voice::window_deactivated(w, cx);
                 }
                 crate::screens::effects::note_active(w, window.is_window_active(), cx);
@@ -341,6 +358,7 @@ impl AppView {
         };
         this._move_sub = Some(moves);
         if this.launch.shipping {
+            crate::screens::settings_host::mark_shipping_window(window, cx);
             this.keep_bounds(window, cx);
             // Tests and fixtures do not ask the OS about its input.
             this.poll_presence(crate::screens::voice::wid(window), cx);
@@ -479,6 +497,14 @@ impl AppView {
                     this.screen = Screen::Shell(shell);
                 }
                 crate::fixture::FixtureScreen::Settings { section } => {
+                    #[cfg(feature = "test-hooks")]
+                    if let Some(settings) = &fixture.spec.settings {
+                        crate::fixture::settings::hold(
+                            settings,
+                            window.window_handle().window_id(),
+                            cx,
+                        );
+                    }
                     let ctx = SlotCx {
                         state: Arc::new(fixture.state),
                         clock: Clock::Fixed {
@@ -783,16 +809,97 @@ impl AppView {
     /// The live route `Route::Settings(section)`: the user settings host over the current screen, or, when settings
     /// already shows, a switch of its section (Task 1b). Any other route is the shell's (Task 8, who owns history).
     pub fn open_route(&mut self, route: &Route, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_route_at(route, None, window, cx);
+    }
+
+    /// [`AppView::open_route`] at an anchor (`Route::parse_with_anchor`, ruling R6: `/settings/sync` is Devices & sync at
+    /// its Sync group): once the section shows, the anchor's row or group is brought into view and focused, and ringed
+    /// unless motion is reduced (plan 2026-12-17 Task 6, the path a search result takes).
+    pub fn open_route_at(
+        &mut self,
+        route: &Route,
+        anchor: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The section a route names, at the anchor: `dest` when the route has no anchor (or names another server, whose
+        // settings open on their own: then the anchor is asked for here, and the section it is in picks it up).
+        let at = |section: SectionId,
+                  dest: Dest,
+                  same: bool,
+                  window: &mut Window,
+                  cx: &mut gpui::App| match anchor {
+            Some(a) if same => Dest::Anchor(section, a),
+            Some(a) => {
+                crate::screens::settings_reveal::request(window.window_handle(), a, cx);
+                dest
+            }
+            None => dest,
+        };
+        // A settings route while a server's settings show goes through their guard (plan 2026-12-17 Task 5): its own
+        // sections switch in place, the person's own open the user settings, another server's its settings.
+        if let Screen::ServerSettings { view, .. } = &self.screen {
+            let view = view.clone();
+            let here = view.read(cx).community();
+            let dest = match route {
+                Route::Settings(section) => {
+                    let s = SectionId::User(section.unwrap_or(UserSection::Profile));
+                    Some(at(s, Dest::Section(s), true, window, cx))
+                }
+                // The route names its server: another server's section is kept (review finding 4).
+                Route::ServerSettings { community, section } => Some(match section {
+                    Some(s) => at(
+                        SectionId::Server(*s),
+                        Dest::ServerSection(*community, *s),
+                        *community == here,
+                        window,
+                        cx,
+                    ),
+                    None => Dest::Server(*community),
+                }),
+                _ => None,
+            };
+            if let Some(dest) = dest {
+                view.update(cx, |v, cx| v.request(dest, cx));
+            }
+            return;
+        }
         if let Route::ServerSettings { community, section } = route {
+            // Over the user settings the route goes through their guard, which hands it on to the app.
+            if let Screen::Settings { host, .. } = &self.screen {
+                let host = host.clone();
+                let open = host.read(cx).open_server();
+                // The route's own server, not the one the settings were opened over (review finding 4).
+                let dest = match section {
+                    Some(s) => at(
+                        SectionId::Server(*s),
+                        Dest::ServerSection(*community, *s),
+                        open == Some(*community),
+                        window,
+                        cx,
+                    ),
+                    None => Dest::Server(*community),
+                };
+                host.update(cx, |host, cx| host.request(dest, cx));
+                return;
+            }
+            if let Some(a) = anchor {
+                crate::screens::settings_reveal::request(window.window_handle(), a, cx);
+            }
             return self.show_server_settings(*community, *section, window, cx);
         }
         let Route::Settings(section) = route else {
             return;
         };
         if let Screen::Settings { host, .. } = &self.screen {
-            let section = section.unwrap_or(UserSection::Profile);
-            host.update(cx, |host, cx| host.request(Dest::Section(section), cx));
+            let host = host.clone();
+            let s = SectionId::User(section.unwrap_or(UserSection::Profile));
+            let dest = at(s, Dest::Section(s), true, window, cx);
+            host.update(cx, |host, cx| host.request(dest, cx));
             return;
+        }
+        if let Some(a) = anchor {
+            crate::screens::settings_reveal::request(window.window_handle(), a, cx);
         }
         // Over the shell, the host's sections draw with the shell's view (its state and client; Task 1b's merge item).
         let ctx = self
@@ -833,6 +940,15 @@ impl AppView {
                 cx,
             )
         });
+        // A row asked for before these settings were built (a search result or a route into this server's section from
+        // the shell, the user settings or another server's settings): building the view reset the section's open
+        // groups, so the section prepares for the row now (the Roles editor opens the group that holds it).
+        let wid = window.window_handle().window_id();
+        if let (Some(s), Some(anchor)) =
+            (section, crate::screens::settings_reveal::pending(wid, cx))
+        {
+            crate::screens::settings_host::prepare_anchor(SectionId::Server(s), anchor, wid, cx);
+        }
         let subscription =
             cx.subscribe_in(&view, window, |this, _, e: &ServerEvent, window, cx| {
                 match e {
@@ -852,7 +968,7 @@ impl AppView {
                         );
                         return;
                     }
-                    ServerEvent::Close | ServerEvent::OpenUser(_) => {}
+                    ServerEvent::Close | ServerEvent::OpenUser(_) | ServerEvent::Navigate(_) => {}
                 }
                 if let Screen::ServerSettings {
                     behind: Some(behind),
@@ -865,10 +981,19 @@ impl AppView {
                     let shell = shell.clone();
                     this.focus_shell(&shell, window, cx);
                 }
-                if let ServerEvent::OpenUser(section) = e {
-                    // The user settings replace the server's: no entrance (SettingsFrame.css:6).
-                    dilla_desktop_ui::components::settings::frame::mark_handoff(window, cx);
-                    this.open_route(&Route::Settings(Some(*section)), window, cx);
+                match e {
+                    ServerEvent::OpenUser(section) => {
+                        // The user settings replace the server's: no entrance (SettingsFrame.css:6).
+                        dilla_desktop_ui::components::settings::frame::mark_handoff(window, cx);
+                        this.open_route(&Route::Settings(Some(*section)), window, cx);
+                    }
+                    ServerEvent::Navigate(route @ Route::ServerSettings { .. }) => {
+                        dilla_desktop_ui::components::settings::frame::mark_handoff(window, cx);
+                        this.open_route(route, window, cx);
+                    }
+                    // Return to call: the shell goes to the call.
+                    ServerEvent::Navigate(route) => this.shell_to(route, cx),
+                    _ => {}
                 }
                 cx.notify();
             });
@@ -920,11 +1045,14 @@ impl AppView {
                     let shell = shell.clone();
                     this.focus_shell(&shell, window, cx);
                 }
-                // A server section chosen in the nav opens that server's settings over the shell.
+                // The switch's server opens that server's settings over the shell.
                 if matches!(route, Route::ServerSettings { .. }) {
                     // The server settings replace the user's: no entrance (SettingsFrame.css:6).
                     dilla_desktop_ui::components::settings::frame::mark_handoff(window, cx);
                     this.open_route(route, window, cx);
+                } else if matches!(route, Route::Channel { .. } | Route::Dm(_)) {
+                    // Return to call: the shell goes to the call (Close brings back the screen behind, as it was).
+                    this.shell_to(route, cx);
                 }
                 cx.notify();
             },
@@ -1094,6 +1222,10 @@ impl AppView {
         // The registry keeps the client: closing the window does not stop it (Task 27).
         if let Some(id) = self.instance {
             crate::windows::keep_client(cx, id, client.clone());
+        }
+        // At launch the window is often active before its client runs, when there was nothing to check (S9).
+        if window.is_window_active() {
+            self.seasonal_check(cx);
         }
         // The Diagnostics section's instance fact and the connecting line's node: the server's host.
         if let Some(host) = cfg.server.host_str() {
@@ -1523,6 +1655,7 @@ impl AppView {
         self.signup_codes = None;
         self.shell = None;
         self.shell_sub = None;
+        self.shell_sub_at = None;
         self._subscriptions.clear();
         self.screen = Screen::Starting;
         // An instance window's registry holds the client too (Task 27): it lets go, so the store can close.
@@ -1740,9 +1873,24 @@ impl AppView {
             window,
             |this, _, OpenSettings(route), window, cx| this.open_route(route, window, cx),
         ));
+        self.shell_sub_at = Some(cx.subscribe_in(
+            shell,
+            window,
+            |this, _, OpenSettingsAt(route, anchor), window, cx| {
+                this.open_route_at(route, Some(*anchor), window, cx)
+            },
+        ));
     }
 
     /// The keyboard works from the first frame: the shell's root holds the focus, so Tab and the shell's keys reach it.
+    /// The shell, shown again after the settings, goes to `route` (Return to call).
+    fn shell_to(&self, route: &Route, cx: &mut Context<Self>) {
+        if let Screen::Shell(shell) = &self.screen {
+            let route = route.clone();
+            shell.update(cx, |s, cx| s.navigate(route, cx));
+        }
+    }
+
     fn focus_shell(&self, shell: &Entity<ShellView>, window: &mut Window, cx: &mut Context<Self>) {
         let handle = gpui::Focusable::focus_handle(shell.read(cx), cx);
         window.focus(&handle, cx);
@@ -1766,6 +1914,7 @@ impl AppView {
         {
             client.members().presence_activity();
         }
+        self.seasonal_check(cx);
     }
 
     /// alpha.30 Task 20 (Jonas 2026-12-10): the person is here while the computer has had input in the last minute,
@@ -1808,20 +1957,75 @@ impl AppView {
     /// One presence poll: reports activity when the OS saw recent input, the account is in a call, or (the OS cannot
     /// say) this window had recent input.
     fn report_presence(&mut self, idle: Option<std::time::Duration>, cx: &mut Context<Self>) {
-        let Some(client) = self
-            .instance
-            .and_then(|id| crate::windows::running_client(cx, id))
-        else {
+        let Some(running) = self.running(cx) else {
             return;
         };
         let now = std::time::Instant::now();
-        let in_call =
-            client.state().borrow().voice.call.phase == dilla_client::calls::CallPhase::In;
         let window_input_ago = self
             .window_input
             .map(|at| now.saturating_duration_since(at));
-        if crate::native::idle::should_report(idle, in_call, window_input_ago) {
+        if let Some(client) = &running.client
+            && crate::native::idle::should_report(idle, running.in_call, window_input_ago)
+        {
             client.members().presence_activity();
+        }
+        // The seasonal toast asks whether the person is here, call or not: someone idle in a call over midnight is not
+        // (S9). And only in the active window: the poll has none of its own.
+        if crate::native::idle::should_report(idle, false, window_input_ago)
+            && cx.active_window().map(|w| w.window_id()) == Some(self.window_id)
+        {
+            crate::screens::voice_settings::seasonal::on_active(
+                self.window_id,
+                running.call_sounds_on,
+                cx,
+            );
+        }
+    }
+
+    /// One presence poll with `idle` as the OS's answer (tests: the poll itself runs in shipping windows only).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn presence_tick(&mut self, idle: Option<std::time::Duration>, cx: &mut Context<Self>) {
+        self.report_presence(idle, cx);
+    }
+
+    /// The instance this window shows, while its client runs: the client, its "Call sounds" and whether it is in a
+    /// call.
+    fn running(&self, cx: &gpui::App) -> Option<Running> {
+        if let Some(client) = self
+            .instance
+            .and_then(|id| crate::windows::running_client(cx, id))
+        {
+            let call_sounds_on = crate::screens::notify::sounds(&client.prefs()).0;
+            let in_call =
+                client.state().borrow().voice.call.phase == dilla_client::calls::CallPhase::In;
+            return Some(Running {
+                client: Some(client),
+                call_sounds_on,
+                in_call,
+            });
+        }
+        #[cfg(feature = "test-hooks")]
+        if let Some(test) =
+            cx.try_global::<crate::screens::voice_settings::seasonal::TestInstance>()
+        {
+            return Some(Running {
+                client: None,
+                call_sounds_on: test.call_sounds_on,
+                in_call: test.in_call,
+            });
+        }
+        None
+    }
+
+    /// The person is here in this window: the seasonal toast, if one is due (S9). Only a window that shows a running
+    /// instance asks.
+    fn seasonal_check(&self, cx: &mut gpui::App) {
+        if let Some(running) = self.running(cx) {
+            crate::screens::voice_settings::seasonal::on_active(
+                self.window_id,
+                running.call_sounds_on,
+                cx,
+            );
         }
     }
 

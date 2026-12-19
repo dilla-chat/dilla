@@ -15,12 +15,12 @@ use crate::icon::Icon;
 use crate::icon_names::IconName;
 use crate::metrics::{OPACITY_MUTED, focus_ring};
 use crate::text::{line, line_height};
-use crate::tokens::{color, font, radius, text};
+use crate::tokens::{color, font, radius, settings, text};
 
 type Leave = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Let's check / Stop testing: 32px (plus its border) high, radius 7, 12/700; `--accent` filled, or the danger outline
+/// Let's check / Stop testing, a settings button (METRICS.md): 30px high, radius 6, 11.5/700; `--accent` filled, or the danger outline
 /// while the test runs. Disabled while a call holds the microphone.
 #[derive(IntoElement)]
 pub struct CheckButton {
@@ -91,17 +91,17 @@ impl RenderOnce for CheckButton {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.0))
-            .h(px(34.0))
-            .px(px(14.0))
+            .gap(settings::BUTTON_GAP)
+            .h(settings::BUTTON)
+            .px(settings::BUTTON_PAD_X)
             .border_1()
             .border_color(edge)
-            .rounded(radius::SEG)
+            .rounded(radius::MD)
             .bg(bg)
             .focus_visible(|s| s.shadow(focus_ring()))
-            .child(Icon::new(icon).size(px(14.0)).color(fg))
+            .child(Icon::new(icon).size(px(13.0)).color(fg))
             .child(
-                line(self.label, text::UI, line_height(text::UI, 1.5), fg)
+                line(self.label, text::BTN, line_height(text::BTN, 1.5), fg)
                     .weight(font::WEIGHT_DISPLAY),
             );
         button = if self.disabled {
@@ -121,8 +121,8 @@ impl RenderOnce for CheckButton {
 /// What a key does while the capture button listens.
 pub type OnCaptureKey = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) + 'static>;
 
-/// The push-to-talk key: a 38px box (36px of content in a 1px border) showing the key, or "No key set", or "Press a key..."
-/// with the accent border and a 3px ring while it listens, and the 36px button beside it. The button takes the focus when
+/// The push-to-talk key: a 30px box (a settings button's height) showing the key, or "No key set", or "Press a key..."
+/// with the accent border and a 3px ring while it listens, and the 30px button beside it ("Set key", "Change" with a key). The button takes the focus when
 /// the capture starts and reads Cancel; every key but Tab goes to `on_key` while it listens, and leaving it cancels.
 #[derive(IntoElement)]
 pub struct KeyCapture {
@@ -217,27 +217,21 @@ impl RenderOnce for KeyCapture {
         };
         let mut key_box = div()
             .flex()
-            .flex_1()
+            .flex_none()
+            .min_w(px(110.0))
+            .px(settings::BUTTON_PAD_X)
             .items_center()
             .justify_center()
-            .h(px(38.0))
+            .h(settings::BUTTON)
             .border_1()
-            .rounded(radius::SEG)
+            .rounded(radius::MD)
             .bg(color::SURFACE_2)
             .border_color(if self.listening {
                 color::ACCENT
             } else {
                 color::CONTROL_EDGE_FIELD
             })
-            .child(
-                line(
-                    self.key_text,
-                    text::INPUT,
-                    line_height(text::INPUT, 1.5),
-                    fg,
-                )
-                .weight(weight),
-            );
+            .child(line(self.key_text, text::BTN, line_height(text::BTN, 1.5), fg).weight(weight));
         if self.listening {
             key_box = key_box.shadow(vec![gpui::BoxShadow {
                 color: color::ACCENT_RING,
@@ -257,11 +251,11 @@ impl RenderOnce for KeyCapture {
             .flex()
             .flex_none()
             .items_center()
-            .h(px(38.0))
-            .px(px(12.0))
+            .h(settings::BUTTON)
+            .px(settings::BUTTON_PAD_X)
             .border_1()
             .border_color(color::CONTROL_EDGE)
-            .rounded(radius::SEG)
+            .rounded(radius::MD)
             .cursor_pointer()
             .hover(|s| s.border_color(color::ACCENT))
             .focus_visible(|s| s.shadow(focus_ring()))

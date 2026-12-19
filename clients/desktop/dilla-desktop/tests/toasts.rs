@@ -55,13 +55,19 @@ fn every_window_calls(path: &str, text: &str) -> Vec<String> {
         .collect();
     let mut found = Vec::new();
     for (n, line) in code.iter().enumerate() {
-        let Some((at, call)) = ["show_toast_in(", "show_error_toast_in("]
-            .into_iter()
-            .find_map(|call| line.find(call).map(|at| (at, call)))
-        else {
+        let Some((at, call)) = [
+            "show_toast_in(",
+            "show_error_toast_in(",
+            "show_toast_with_action_in(",
+        ]
+        .into_iter()
+        .find_map(|call| line.find(call).map(|at| (at, call))) else {
             continue;
         };
-        if line.contains("pub fn show_toast_in(") || line.contains("pub fn show_error_toast_in(") {
+        if line.contains("pub fn show_toast_in(")
+            || line.contains("pub fn show_error_toast_in(")
+            || line.contains("pub fn show_toast_with_action_in(")
+        {
             continue;
         }
         let rest = &line[at + call.len()..];
@@ -120,6 +126,9 @@ fn the_every_window_guard_reads_the_argument() {
     assert_eq!(every_window_calls("src/a.rs", two_lines).len(), 1);
     assert!(every_window_calls("src/a.rs", named).is_empty());
     assert!(every_window_calls("src/a.rs", commented).is_empty());
+    let with_action =
+        "    toast::show_toast_with_action_in(None, t(\"x\"), ToastKind::Info, action, cx);";
+    assert_eq!(every_window_calls("src/a.rs", with_action).len(), 1);
     let allowed = "            show_toast_in(None, \"everywhere\", cx);";
     assert!(every_window_calls("x/src/lib.rs", allowed).is_empty());
     assert_eq!(every_window_calls("x/src/other.rs", allowed).len(), 1);

@@ -459,9 +459,9 @@ fn keyboard_instances_focus_order(cx: &mut TestAppContext) {
     // Connect (a button), the invite field, Join (a button), the list's one stop, then back around.
     assert_eq!(order[..3], ["other", "invite", "other"], "{order:?}");
     assert_eq!(order[3], "other", "the list is one stop: {order:?}");
-    // Then the title bar (manager.html's header comes before main): "☰ dilla", and on Linux and Windows the window's
-    // three buttons; then back around.
-    let back = if cfg!(target_os = "macos") { 5 } else { 8 };
+    // Then the title bar (manager.html's header comes before main): on Linux and Windows "☰ dilla" and the window's
+    // three buttons; macOS has no stop (its name is plain text, the menu bar is the system's); then back around.
+    let back = if cfg!(target_os = "macos") { 4 } else { 8 };
     assert!(
         order[4..back].iter().all(|o| *o == "other"),
         "the title bar: {order:?}"

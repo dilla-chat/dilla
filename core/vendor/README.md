@@ -414,6 +414,24 @@ now keeps the identifier (`app_id`, `chat.dilla.Dilla` from `window_app_id()`), 
 
 Keep this patch until gpui sends the app's desktop entry with its notifications.
 
+A fourth change (2026-12-18, the global menu), marked `DILLA PATCH (global menu)`: a Wayland window can name its
+`com.canonical.dbusmenu` address to KDE. On Plasma the Global Menu finds a Wayland window's menu through
+`org_kde_kwin_appmenu` (`wayland-protocols-plasma`'s `appmenu`, already built for the blur), and gpui keeps the window's
+`wl_surface` and its Wayland connection private. The other route, making the protocol object in the app from GPUI's raw
+handles, needs `unsafe` FFI and a second event queue reading GPUI's Wayland socket in the app (plan D4), so the crate
+does it. `src/linux/wayland/client.rs` binds `org_kde_kwin_appmenu_manager` (versions 1 to 2) beside the blur manager,
+adds its two no-event `delegate_noop!` lines, and keeps the thread's client in a thread-local (`CURRENT`, weak, so a
+switch to headless leaves nothing to reach). `src/linux/wayland/window.rs` keeps each window's `org_kde_kwin_appmenu`
+(made on the first address, re-used for a new one) and releases it in `Drop` before the surface goes, beside the blur.
+`src/linux/wayland.rs` adds the one public function, `set_kde_appmenu_address(surface, service, path) -> bool` (the
+surface is the window's raw handle; false without the manager or without such a window), re-exported from
+`src/linux.rs` and `src/gpui_linux.rs` beside `level3_shift_active`; without the `wayland` feature a stub answers false.
+The desktop's `src/native/global_menu/register.rs` calls it. Tested by hand on KWin (Plasma 6, `WAYLAND_DEBUG=1` shows
+`org_kde_kwin_appmenu_manager.create` and `set_address`); CI has no compositor, so, like the notification patch's
+window-less note, it is not pinned in `vendored_patches.rs`.
+
+Keep this patch until gpui exposes KDE's appmenu or the window's Wayland objects.
+
 ## Retired: sqlite-wasm-vfs 0.2.0
 
 Vendored from 2026-10-08 until the RUSTSEC-2026-0459 fix moved the browser core to sqlite-wasm-rs
@@ -561,3 +579,15 @@ Windows' `WM_NCHITTEST` handler calls) but nothing could run it. `TestWindow::si
 reads it for a test window, at the pointer's last position. Both live in the test platform, which a build without
 `test-support` does not compile. Test: `the_titlebar_is_a_drag_area_but_its_controls_are_not` in
 `clients/desktop/dilla-desktop/tests/shell.rs`. Keep it until upstream's test window exposes the hit test.
+
+A reused-paint change (Windows title-bar drag areas, 2026-12-18), marked `DILLA PATCH` in `src/window.rs`: `PaintIndex`
+gains `window_control_hitboxes_index`, filled by `paint_index()`, and `reuse_paint` copies that range of the rendered frame's
+`window_control_hitboxes` into the next frame (it copied the scene, listeners, cursors and tab stops, but not these, and
+`Frame::clear` empties the list every frame). Without it a frame that reuses a cached view's paint (the app view's own notify,
+every video frame in a call) left the title bar, which sits in cached views, with no drag hitbox, so Windows'
+`WM_NCHITTEST` answered client area and the window could not be moved until a full refresh. The hitbox ids stay valid
+because `reuse_prepaint` copies the hitboxes as they are. macOS and Linux move the window from mouse listeners, which were
+already copied. Tests: `a_cached_view_keeps_its_window_control_area_when_its_paint_is_reused` and
+`the_titlebar_is_a_drag_area_but_its_controls_are_not` (which sweeps the bar after a frame that reuses the cached shell) in
+`clients/desktop/dilla-desktop/tests/shell.rs`; the crate's own lib tests do not build from this copy (upstream's assets and
+dev-dependencies are not vendored), so the tests live in the client. Keep it until upstream's `reuse_paint` copies them.

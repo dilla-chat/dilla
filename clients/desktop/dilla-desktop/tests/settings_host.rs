@@ -10,8 +10,7 @@ use dilla_desktop::router::{Route, UserSection};
 use dilla_desktop::screens::settings_host::{
     self, Dest, SettingsEvent, UserSettingsHost, nav_items,
 };
-use dilla_desktop::slots::SlotCx;
-use dilla_desktop::strings::t;
+use dilla_desktop::slots::{SectionId, SlotCx};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 fn host(
@@ -87,21 +86,38 @@ fn the_nav_lists_the_registry_in_order_under_you() {
             "profile",
             "signin",
             "devices",
-            "sync",
             "notifications",
             "voice",
             "keyboard",
             "appearance",
             "privacy",
+            // Plan 2026-12-17-settings-redesign Task 4: Sync is part of Devices; Safety numbers and About are new.
+            "safetyNumbers",
+            "about",
             "diagnostics"
         ]
     );
-    assert!(
-        items
-            .iter()
-            .all(|i| i.group.as_deref() == Some(t("workspace.group.you")))
+    // Plan 2026-12-17-settings-redesign Task 5: the You host draws the section map's groups (design §2), not one "You".
+    let groups: Vec<_> = items.iter().map(|i| i.group.as_deref()).collect();
+    assert_eq!(
+        groups,
+        [
+            "Account",
+            "Account",
+            "Account",
+            "App",
+            "App",
+            "App",
+            "App",
+            "Privacy & safety",
+            "Privacy & safety",
+            "Support",
+            "Support"
+        ]
+        .map(Some)
     );
     assert_eq!(items[1].label.as_ref(), "Sign-in");
+    assert_eq!(items[2].label.as_ref(), "Devices & sync");
 }
 
 #[gpui::test]
@@ -127,7 +143,7 @@ fn opened_cold_escape_closes_to_the_root(cx: &mut TestAppContext) {
 fn a_clean_section_switches_at_once(cx: &mut TestAppContext) {
     let (host, vcx, routes) = host(cx, Some(UserSection::Profile), None);
     host.update(vcx, |h, cx| {
-        h.request(Dest::Section(UserSection::Devices), cx)
+        h.request(Dest::Section(SectionId::User(UserSection::Devices)), cx)
     });
     assert_eq!(section(&host, vcx), UserSection::Devices);
     assert_eq!(
@@ -146,14 +162,13 @@ fn a_dirty_draft_blocks_the_switch_until_discard(cx: &mut TestAppContext) {
         dirty: true,
         busy: false,
         can_save: true,
-        offer_save: false,
     });
     host.update(vcx, |_, cx| cx.notify());
     vcx.run_until_parked();
 
     // The nav asks; the prompt opens and nothing moved.
     host.update(vcx, |h, cx| {
-        h.request(Dest::Section(UserSection::Voice), cx)
+        h.request(Dest::Section(SectionId::User(UserSection::Voice)), cx)
     });
     vcx.run_until_parked();
     assert_eq!(section(&host, vcx), UserSection::Keyboard);
@@ -180,7 +195,7 @@ fn a_dirty_draft_blocks_the_switch_until_discard(cx: &mut TestAppContext) {
 
     // Discard: the draft resets and the section switches.
     host.update(vcx, |h, cx| {
-        h.request(Dest::Section(UserSection::Voice), cx)
+        h.request(Dest::Section(SectionId::User(UserSection::Voice)), cx)
     });
     vcx.run_until_parked();
     // The prompt opens on Cancel; Tab reaches Discard changes, Enter presses it.
@@ -198,6 +213,10 @@ fn a_dirty_draft_blocks_the_switch_until_discard(cx: &mut TestAppContext) {
 #[gpui::test]
 fn tab_reaches_the_nav_and_arrows_walk_it(cx: &mut TestAppContext) {
     let (host, vcx, routes) = host(cx, Some(UserSection::Signin), None);
+    // Plan 2026-12-17-settings-redesign Task 5: the walk starts at the audience switch, the side column's first stop;
+    // the nav's one stop is the next. Task 6: the search field sits between them (README §8: switch, search, list).
+    vcx.simulate_keystrokes("tab");
+    vcx.simulate_keystrokes("tab");
     vcx.simulate_keystrokes("tab");
     vcx.run_until_parked();
     assert_eq!(
@@ -242,7 +261,6 @@ fn hook(ctx: &SlotCx, resets: &Rc<RefCell<usize>>) {
         dirty: true,
         busy: false,
         can_save: true,
-        offer_save: false,
     });
 }
 
@@ -286,12 +304,11 @@ fn two_windows_have_two_guards(cx: &mut TestAppContext) {
 #[gpui::test]
 fn clicking_a_nav_row_selects_it(cx: &mut TestAppContext) {
     let (host, vcx, routes) = host(cx, Some(UserSection::Profile), None);
-    // Side column: 14px in, 28px down; the group heading takes 35px, each 34px row 36px with its gap: row 3 is Devices.
-    let left = panel_left(vcx);
-    vcx.simulate_click(
-        gpui::point(left + gpui::px(114.0), gpui::px(152.0)),
-        Default::default(),
-    );
+    // The Devices row where the side column draws it (the redesign's 32px rows; plan 2026-12-17 Task 3).
+    let devices = vcx
+        .debug_bounds("nav-item-devices")
+        .expect("the Devices row is drawn");
+    vcx.simulate_click(devices.center(), Default::default());
     vcx.run_until_parked();
     assert_eq!(section(&host, vcx), UserSection::Devices);
     assert_eq!(
@@ -436,4 +453,33 @@ fn panel_left(vcx: &mut VisualTestContext) -> gpui::Pixels {
         "the test window is {width:?} wide"
     );
     (width - gpui::px(1280.0)) / 2.0
+}
+
+/// Jonas, 2026-12-18 (the macOS release build): on macOS the side column starts below the traffic lights, which the
+/// settings frame is drawn under; Linux and Windows keep the column's own 20 (no inset).
+#[test]
+fn the_side_column_clears_the_macos_traffic_lights() {
+    use dilla_desktop::screens::settings_host::side_top_inset_on;
+    let (_, top, _, height) = dilla_desktop::MAC_TRAFFIC_LIGHTS;
+    assert!(
+        side_top_inset_on(true) >= top + height,
+        "the header starts below the lights"
+    );
+    assert_eq!(side_top_inset_on(false), 0.0);
+}
+
+/// The inset follows the window: the shipping window on macOS clears the lights; a test's or a fixture's window (and every
+/// window off macOS) keeps the column's own top, so the goldens match the web's frame on every platform.
+#[gpui::test]
+fn only_the_shipping_window_on_macos_takes_the_inset(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::settings_host::{
+        mark_shipping_window, side_top_inset, side_top_inset_on,
+    };
+    let (_view, vcx) = cx.add_window_view(|_, _| gpui::Empty);
+    assert_eq!(vcx.update(|window, cx| side_top_inset(window, cx)), 0.0);
+    vcx.update(|window, cx| mark_shipping_window(window, cx));
+    assert_eq!(
+        vcx.update(|window, cx| side_top_inset(window, cx)),
+        side_top_inset_on(cfg!(target_os = "macos"))
+    );
 }
