@@ -384,12 +384,18 @@ pub fn make_thumbnail(bytes: &[u8]) -> Option<Thumbnail> {
 pub fn cover_picture(bytes: &[u8], w: u32, h: u32) -> Option<(Vec<u8>, u32, u32)> {
     let img = decode_first_frame(bytes)?;
     let (iw, ih) = (img.width().max(1), img.height().max(1));
-    let scale = (f64::from(w.max(1)) / f64::from(iw))
-        .max(f64::from(h.max(1)) / f64::from(ih))
-        .min(1.0);
-    let tw = ((f64::from(iw) * scale).round() as u32).max(1);
-    let th = ((f64::from(ih) * scale).round() as u32).max(1);
-    let small = if (tw, th) == (iw, ih) {
+    let (cw, ch) = cover_crop(iw, ih, w, h);
+    // The centre crop of the box's aspect (what the card shows of it): an ultrawide picture then fits both sides of the
+    // box, never wider than it (nor than a GPU texture).
+    let img = if (cw, ch) == (iw, ih) {
+        img
+    } else {
+        img.crop_imm((iw - cw) / 2, (ih - ch) / 2, cw, ch)
+    };
+    let scale = (f64::from(w.max(1)) / f64::from(cw)).min(1.0);
+    let tw = ((f64::from(cw) * scale).round() as u32).clamp(1, w.max(1));
+    let th = ((f64::from(ch) * scale).round() as u32).clamp(1, h.max(1));
+    let small = if (tw, th) == (cw, ch) {
         img.to_rgba8()
     } else {
         img.resize_exact(tw, th, image::imageops::FilterType::CatmullRom)
@@ -403,6 +409,19 @@ pub fn cover_picture(bytes: &[u8], w: u32, h: u32) -> Option<(Vec<u8>, u32, u32)
     );
     small.write_with_encoder(enc).ok()?;
     Some((out, tw, th))
+}
+
+/// The centred crop of an `iw` x `ih` picture to the aspect of a `w` x `h` box: the whole picture when it already has
+/// that aspect (to the pixel), else its middle, full height for a wider one and full width for a taller one.
+fn cover_crop(iw: u32, ih: u32, w: u32, h: u32) -> (u32, u32) {
+    let aspect = f64::from(w.max(1)) / f64::from(h.max(1));
+    if f64::from(iw) / f64::from(ih) > aspect {
+        let cw = ((f64::from(ih) * aspect).round() as u32).clamp(1, iw);
+        (cw, ih)
+    } else {
+        let ch = ((f64::from(iw) / aspect).round() as u32).clamp(1, ih);
+        (iw, ch)
+    }
 }
 
 /// A picture's first frame, decoded under the preview's bounds: that frame's own size (any frame's, for a GIF) must fit
@@ -767,6 +786,11 @@ impl BlobCache {
         }
     }
 
+    /// A kept object, left where it is in the order (a peek is not an open).
+    fn peek(&self, key: BlobKey) -> Option<Arc<Vec<u8>>> {
+        self.state().kept.get(&key).cloned()
+    }
+
     fn forget(&self, key: BlobKey) {
         let mut s = self.state();
         if let Some(gone) = s.kept.remove(&key) {
@@ -889,6 +913,61 @@ impl BlobRoutes for CachedBlobs {
         cap: u64,
     ) -> Result<Option<Arc<Vec<u8>>>, ApiError> {
         self.cache.get(&*self.routes, (channel, blob), cap).await
+    }
+    async fn delete(&self, channel: ChannelId, blob: [u8; 32]) -> Result<(), ApiError> {
+        self.cache.forget((channel, blob));
+        self.routes.delete(channel, blob).await
+    }
+    async fn confirm(&self, channel: ChannelId, blob: [u8; 32]) -> Result<(), ApiError> {
+        self.routes.confirm(channel, blob).await
+    }
+}
+
+/// `routes` that read this session's [`BlobCache`] without changing it: a kept object is answered from it (not moved up
+/// its order), anything else is fetched and not kept. An image card's sharp picture opens through these (final review
+/// of #286): its whole file is scaled down and the result is what the card keeps, so it never pushes a playing GIF's
+/// object out of the cache (alpha.9's repeated downloads); the lightbox opens it again through [`cached`] routes.
+fn passing(routes: Arc<dyn BlobRoutes>, cache: &Arc<BlobCache>) -> Arc<dyn BlobRoutes> {
+    Arc::new(PassingBlobs {
+        routes,
+        cache: cache.clone(),
+    })
+}
+
+struct PassingBlobs {
+    routes: Arc<dyn BlobRoutes>,
+    cache: Arc<BlobCache>,
+}
+
+#[async_trait::async_trait]
+impl BlobRoutes for PassingBlobs {
+    async fn put(
+        &self,
+        channel: ChannelId,
+        blob: [u8; 32],
+        stored: Vec<u8>,
+    ) -> Result<(), ApiError> {
+        self.routes.put(channel, blob, stored).await
+    }
+    async fn get(
+        &self,
+        channel: ChannelId,
+        blob: [u8; 32],
+        cap: u64,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        let stored = self.get_shared(channel, blob, cap).await?;
+        Ok(stored.map(|s| s.as_ref().clone()))
+    }
+    async fn get_shared(
+        &self,
+        channel: ChannelId,
+        blob: [u8; 32],
+        cap: u64,
+    ) -> Result<Option<Arc<Vec<u8>>>, ApiError> {
+        if let Some(hit) = self.cache.peek((channel, blob)) {
+            return Ok(Some(hit));
+        }
+        Ok(self.routes.get(channel, blob, cap).await?.map(Arc::new))
     }
     async fn delete(&self, channel: ChannelId, blob: [u8; 32]) -> Result<(), ApiError> {
         self.cache.forget((channel, blob));
@@ -1413,8 +1492,33 @@ impl Attachments {
         index: u32,
         thumb: bool,
     ) -> tokio::sync::oneshot::Receiver<Result<Opened, ClientError>> {
+        self.open_through(self.routes(), channel, seq, index, thumb)
+    }
+
+    /// [`open`](Self::open) of the whole file for an image card's sharp picture: the same descriptor, fetch and
+    /// [`open_stored`], through routes that leave the session's cache as it is ([`passing`]).
+    pub fn open_for_card(
+        &self,
+        channel: ChannelId,
+        seq: u64,
+        index: u32,
+    ) -> tokio::sync::oneshot::Receiver<Result<Opened, ClientError>> {
+        let routes = passing(
+            Arc::new(InstanceBlobs(self.inner.api().clone())),
+            self.inner.blobs(),
+        );
+        self.open_through(routes, channel, seq, index, false)
+    }
+
+    fn open_through(
+        &self,
+        routes: Arc<dyn BlobRoutes>,
+        channel: ChannelId,
+        seq: u64,
+        index: u32,
+        thumb: bool,
+    ) -> tokio::sync::oneshot::Receiver<Result<Opened, ClientError>> {
         let inner = self.inner.clone();
-        let routes = self.routes();
         self.inner.spawn(async move {
             let g = Self::group_of(&inner, channel).await?;
             // The core's answer holds the file's key: it is wiped when dropped.
@@ -1660,6 +1764,34 @@ mod tests {
         let mut out = std::io::Cursor::new(Vec::new());
         img.write_to(&mut out, image::ImageFormat::Png).unwrap();
         out.into_inner()
+    }
+
+    /// Copilot on #286: an ultrawide (or very tall) picture is cropped to the card's aspect around its middle before it is
+    /// scaled, so the card's picture fits both sides of the box, never wider than it (nor than a GPU texture), and is
+    /// never scaled up; one of the box's aspect is only scaled.
+    #[test]
+    fn a_card_picture_is_cropped_to_the_box_s_aspect_and_never_scaled_up() {
+        let size = |w, h| {
+            let (bytes, tw, th) = cover_picture(&png(w, h), 556, 416).expect("decodes");
+            assert_eq!(
+                decoded_size(&bytes),
+                Some(u64::from(tw) * u64::from(th) * 4)
+            );
+            (tw, th)
+        };
+        for (w, h) in [(4000, 400), (400, 4000), (1200, 900), (40, 30)] {
+            let (tw, th) = size(w, h);
+            assert!(tw <= 556 && th <= 416, "{w}x{h} -> {tw}x{th}");
+            assert!(tw <= w && th <= h, "{w}x{h} never scaled up");
+            let aspect = f64::from(tw) / f64::from(th);
+            assert!(
+                (aspect - 556.0 / 416.0).abs() < 0.02,
+                "{w}x{h} -> {tw}x{th}"
+            );
+        }
+        assert_eq!(size(4000, 400), (535, 400), "the middle, full height");
+        assert_eq!(size(1200, 900), (556, 416));
+        assert_eq!(size(40, 30), (40, 30));
     }
 
     #[test]
@@ -1975,6 +2107,41 @@ mod tests {
         let routes = cached(fake.clone(), &cache);
         fetch(&*routes, ChannelId([8; 16]), &d).await.unwrap();
         assert_eq!(fake.caps.lock().unwrap().len(), 3);
+    }
+
+    /// Final review of #286: an image card's sharp fetch reads the cache but never fills it, so it cannot push a playing
+    /// GIF's object out: a kept object is answered without a GET (and keeps its place), anything else is fetched each
+    /// time and not kept.
+    #[tokio::test]
+    async fn a_card_s_sharp_fetch_leaves_the_cache_as_it_is() {
+        let fake = Arc::new(FakeBlobs::default());
+        let cache = Arc::new(BlobCache::default());
+        let channel = ChannelId([7; 16]);
+        let (gif, stored) = descriptor(b"a playing gif");
+        fake.stored.lock().unwrap().insert(gif.blob_id, stored);
+        let (photo, stored) = descriptor(b"a photo");
+        fake.stored.lock().unwrap().insert(photo.blob_id, stored);
+        fetch(&*cached(fake.clone(), &cache), channel, &gif)
+            .await
+            .unwrap();
+        assert_eq!(fake.caps.lock().unwrap().len(), 1);
+        let card = passing(fake.clone(), &cache);
+        assert_eq!(
+            &**fetch(&*card, channel, &gif).await.unwrap(),
+            b"a playing gif"
+        );
+        assert_eq!(fake.caps.lock().unwrap().len(), 1, "a kept object: no GET");
+        for n in 2..4 {
+            assert_eq!(&**fetch(&*card, channel, &photo).await.unwrap(), b"a photo");
+            assert_eq!(
+                fake.caps.lock().unwrap().len(),
+                n,
+                "never kept: asked again"
+            );
+        }
+        let s = cache.state();
+        assert_eq!(s.kept.len(), 1, "only the gif is kept");
+        assert!(s.kept.contains_key(&(channel, gif.blob_id)));
     }
 
     /// A failed or missing fetch is not kept: the next open asks again.

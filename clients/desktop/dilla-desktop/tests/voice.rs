@@ -1563,6 +1563,49 @@ fn an_idle_playback_only_bot_s_tile_says_no_not_heard_yet(cx: &mut TestAppContex
     );
 }
 
+/// Final review of #286: only an idle Bot is silent by design. While it plays (a track, not paused) and its frames are
+/// not heard, its tile warns as anyone's does; paused, it is idle again.
+#[gpui::test]
+fn a_playing_bot_s_unheard_tile_still_says_not_heard_yet(cx: &mut TestAppContext) {
+    use dilla_client::state::bot_admin::{MusicSnapshot, MusicState, MusicTrack, Repeat};
+    let playing = |paused: bool| {
+        let mut s = (*idle_bot_state()).clone();
+        s.bot_admin.music.insert(
+            VOICE,
+            MusicState::Available(MusicSnapshot {
+                revision: 1,
+                track: Some(MusicTrack {
+                    id: "t".into(),
+                    title: "Track".into(),
+                    artist: "Artist".into(),
+                    album: None,
+                    duration_ms: 60_000,
+                    requester: None,
+                }),
+                queue: Vec::new(),
+                queue_total: None,
+                position_ms: 0,
+                volume: 75,
+                paused,
+                shuffle: false,
+                repeat: Repeat::Off,
+                can_control: false,
+                clock: None,
+            }),
+        );
+        Arc::new(s)
+    };
+    let cx = host(cx, playing(false));
+    let bot = selector(format!("voice-tile-state-{}", DeviceId([102; 16]).hex()));
+    assert!(cx.debug_bounds(bot).is_some(), "playing, unheard: warned");
+    cx.update(|window, cx| {
+        voice::sync(voice::wid(window), playing(true), None, cx);
+        window.refresh();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(bot).is_none(), "paused: idle, no word");
+}
+
 /// Jonas 2026-12-18: a Bot's tile carries the sidebar's "playback only" tag; a person's tile does not.
 #[gpui::test]
 fn a_bot_s_tile_carries_the_playback_only_tag(cx: &mut TestAppContext) {

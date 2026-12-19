@@ -196,6 +196,42 @@ fn gif_visibility(key: CardKey, window_id: gpui::WindowId, plays: bool) -> gpui:
     .inset_0()
 }
 
+/// Copilot on #286: an image card asks for its sharp picture ([`ui::card_drawn`]) only as it paints at least partly
+/// inside the log's visible area, never for a row built but scrolled away; the box it is made for is the card's picture
+/// box in this window's device pixels.
+fn sharp_in_view(
+    thumb: ImageKey,
+    mime: String,
+    size: u64,
+    client: Rc<dilla_client::Client>,
+) -> gpui::Canvas<()> {
+    gpui::canvas(
+        move |bounds, window, cx| {
+            let seen = bounds.intersect(&window.content_mask().bounds);
+            if seen.size.width <= gpui::Pixels::ZERO || seen.size.height <= gpui::Pixels::ZERO {
+                return;
+            }
+            let (bw, bh) = card::picture_box(IMAGE_W);
+            let scale = window.scale_factor();
+            let target = ((bw * scale).ceil() as u32, (bh * scale).ceil() as u32);
+            ui::card_drawn(
+                thumb,
+                (&mime, size),
+                target,
+                move || {
+                    client
+                        .attachments()
+                        .open_for_card(thumb.channel, thumb.seq, thumb.index)
+                },
+                cx,
+            );
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// Placed after `window`'s message log, so it paints after every row: the playing GIFs of `window` that no card saw
 /// this frame let go of their decodes ([`ui::gifs_frame_done`]). It draws nothing.
 pub fn gifs_frame_end(window_id: gpui::WindowId) -> gpui::Canvas<()> {
@@ -293,21 +329,22 @@ pub fn attachment_cards(
                     index: k.index,
                     thumb: true,
                 });
-                if let (Some(c), Some(k)) = (&ctx.client, thumb_key) {
-                    ui::ensure_image(c, k, cx);
-                    // Jonas 2026-12-18: an image up to 10 MB then opens its whole file for the card, scaled to its
-                    // picture box in device pixels; the preview shows until it lands (a GIF keeps its own rules).
-                    let (bw, bh) = card::picture_box(IMAGE_W);
-                    let scale = window.scale_factor();
-                    let target = ((bw * scale).ceil() as u32, (bh * scale).ceil() as u32);
-                    ui::card_drawn(
-                        k,
-                        (&a.mime, a.size),
-                        target,
-                        || c.attachments().open(k.channel, k.seq, k.index, false),
-                        cx,
-                    );
-                }
+                // Jonas 2026-12-18: an image up to 10 MB then opens its whole file for the card, scaled to its picture box
+                // in device pixels, once the card is painted in view (`sharp_in_view`); the preview shows until the sharp
+                // picture is decoded (a GIF keeps its own rules).
+                let sharp_probe = match (&ctx.client, thumb_key) {
+                    (Some(c), Some(k)) => {
+                        ui::ensure_image(c, k, cx);
+                        if let Some(made) = ui::sharp_waiting(k, cx)
+                            && made.use_render_image(window, cx).is_some()
+                        {
+                            ui::promote_sharp(k, cx);
+                        }
+                        ui::sharpens(&a.mime, a.size)
+                            .then(|| sharp_in_view(k, a.mime.clone(), a.size, c.clone()))
+                    }
+                    _ => None,
+                };
                 let here = ui::window_id(window);
                 let (plays, moving) = match key.filter(|_| playable) {
                     Some(k) => ui::gif_frames(
@@ -392,6 +429,7 @@ pub fn attachment_cards(
                         open.map(|o| (tf("shell.attachment.open", &[("name", &name)]).into(), o)),
                     ))
                     .child(probe)
+                    .children(sharp_probe)
                     .children(
                         key.filter(|_| playable)
                             .map(|k| gif_visibility(k, here, plays)),

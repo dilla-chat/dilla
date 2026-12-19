@@ -5010,10 +5010,19 @@ fn state_word_text(
 }
 
 /// CallTile.tsx `silentByChoice`: a person who says they are muted or deafened, and sends no camera or screen, is not
-/// expected to send a frame. Jonas 2026-12-18: neither is a playback-only Bot while it plays nothing, so its idle tile
-/// says no "not heard yet" either.
-fn silent_by_choice(muted: bool, bot: bool, sends_video: bool) -> bool {
-    (muted || bot) && !sends_video
+/// expected to send a frame. Jonas 2026-12-18: neither is a playback-only Bot while it plays nothing (`idle_bot`), so its
+/// idle tile says no "not heard yet" either; while it plays, an unheard Bot is warned about as anyone is.
+fn silent_by_choice(muted: bool, idle_bot: bool, sends_video: bool) -> bool {
+    (muted || idle_bot) && !sends_video
+}
+
+/// Whether the music Bot of `channel` plays now: the player's snapshot (the one the now-playing bar reads) has a track
+/// and is not paused.
+fn music_plays(state: &AppState, channel: ChannelId) -> bool {
+    matches!(
+        state.bot_admin.music.get(&channel),
+        Some(dilla_client::state::bot_admin::MusicState::Available(s)) if s.track.is_some() && !s.paused
+    )
 }
 
 fn state_word(
@@ -5482,7 +5491,11 @@ fn tile(
         .children(state_word(
             format!("voice-tile-state-{}", k.device.hex()),
             tile_state,
-            silent_by_choice(muted, bot, p.is_some_and(|p| p.video() || p.screen())),
+            silent_by_choice(
+                muted,
+                bot && !music_plays(state, channel.id),
+                p.is_some_and(|p| p.video() || p.screen()),
+            ),
             caption_text,
             dilla_desktop_ui::text::root_line_height(caption_text),
         ))

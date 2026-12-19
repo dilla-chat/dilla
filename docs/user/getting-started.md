@@ -1496,8 +1496,9 @@ message says so and offers only discard; attach the file again.
 
 PNG, JPEG, WebP and GIF images show as a small preview made by the sender's app ("open {name}"). An image of up to
 10 MB then sharpens in place: once its card is on screen, the app downloads the whole file and shows it at the card's
-size, and the card does not move. A larger image keeps the small preview until you open it; a GIF follows its own rules
-(below). Audio and
+size (its middle, for a very wide or tall one), and the card does not move; the preview shows until the sharp picture
+is ready, and at most two cards download at once. A larger image, or one of more than 24 megapixels, keeps the small
+preview until you open it; a GIF follows its own rules (below). Audio and
 video files of the common types play in the conversation with **play {name}** ([Audio and video
 files](voice.md#audio-and-video-files)). Every other file, SVG included, shows as a card with its name, its size and
 **save**.
