@@ -200,36 +200,68 @@ fn call_sounds_off_is_silent(cx: &mut TestAppContext) {
     show_about(&host, vcx, false);
 }
 
+/// Waits until the loop `id` plays at `gain` (a ramp has ended), still not fading.
+fn at_gain(vcx: &mut VisualTestContext, id: u64, gain: f32) -> LoopSeen {
+    wait_for(vcx, &format!("gain {gain}"), |s| {
+        s.is_some_and(|s| s.id == id && !s.fading && (s.gain - gain).abs() < 1e-4)
+    })
+    .expect("a loop")
+}
+
+/// A4 (2026-12-19): About opened in a call plays at 0.4 times its gain.
 #[gpui::test]
-fn in_a_call_is_silent_and_a_call_starting_stops_it(cx: &mut TestAppContext) {
+fn in_a_call_at_open_it_plays_at_0_4_gain(cx: &mut TestAppContext) {
     let _turn = lock();
     ready_samples(cx);
     let (host, vcx) = open(cx, state(CallPhase::In, 100), true);
-    stays_silent(vcx, "in a call", 300);
-    show_about(&host, vcx, false);
-    set_state(&host, vcx, state(CallPhase::Idle, 100));
-    show_about(&host, vcx, true);
-    playing(vcx);
-    set_state(&host, vcx, state(CallPhase::Joining, 100));
-    silent(vcx, "a call started");
-    show_about(&host, vcx, false);
-}
-
-/// A call that ends while About stays open does not bring the theme back; opening About again does.
-#[gpui::test]
-fn about_never_restarts_while_open_after_a_call_ends(cx: &mut TestAppContext) {
-    let _turn = lock();
-    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
-    playing(vcx);
-    set_state(&host, vcx, state(CallPhase::In, 100));
-    silent(vcx, "a call started");
-    set_state(&host, vcx, state(CallPhase::Idle, 100));
-    stays_silent(vcx, "the call ended, About still open", 300);
-    show_about(&host, vcx, false);
-    show_about(&host, vcx, true);
-    playing(vcx);
+    let seen = playing(vcx);
+    assert!(
+        (seen.gain - about_theme::GAIN * 0.4).abs() < 1e-6,
+        "{seen:?}"
+    );
+    assert_eq!(about_theme::IN_CALL_GAIN_FACTOR, 0.4);
     show_about(&host, vcx, false);
     silent(vcx, "closed");
+}
+
+/// A call starting while it plays keeps the same loop playing (no restart) and ramps its gain down.
+#[gpui::test]
+fn a_call_starting_mid_play_lowers_the_gain_without_restarting(cx: &mut TestAppContext) {
+    let _turn = lock();
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
+    let first = playing(vcx);
+    assert_eq!(first.gain, about_theme::GAIN);
+    set_state(&host, vcx, state(CallPhase::Joining, 100));
+    let lowered = at_gain(vcx, first.id, about_theme::GAIN * 0.4);
+    assert!(lowered.played >= first.played, "not restarted: {lowered:?}");
+    show_about(&host, vcx, false);
+    silent(vcx, "closed");
+}
+
+/// The call ending ramps the same loop back to full gain; the theme never restarted.
+#[gpui::test]
+fn the_call_ending_restores_full_gain(cx: &mut TestAppContext) {
+    let _turn = lock();
+    let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
+    let first = playing(vcx);
+    set_state(&host, vcx, state(CallPhase::In, 100));
+    let low = at_gain(vcx, first.id, about_theme::GAIN * 0.4);
+    set_state(&host, vcx, state(CallPhase::Idle, 100));
+    let back = at_gain(vcx, first.id, about_theme::GAIN);
+    assert!(back.played >= low.played, "not restarted: {back:?}");
+    show_about(&host, vcx, false);
+    silent(vcx, "closed");
+}
+
+/// "Call sounds" off is silent, in a call or not.
+#[gpui::test]
+fn call_sounds_off_is_silent_in_a_call_too(cx: &mut TestAppContext) {
+    let _turn = lock();
+    ready_samples(cx);
+    cx.update(|cx| cx.set_global(about_theme::LocalCallSounds(false)));
+    let (host, vcx) = open(cx, state(CallPhase::In, 100), true);
+    stays_silent(vcx, "Call sounds off, in a call", 300);
+    show_about(&host, vcx, false);
 }
 
 #[gpui::test]
@@ -286,32 +318,34 @@ fn other_instance(
     tx
 }
 
-/// A call already on another running instance when About opens: silence.
+/// A call already on another running instance when About opens: it plays at the in-call gain.
 #[gpui::test]
-fn a_call_on_another_instance_at_open_is_silent(cx: &mut TestAppContext) {
+fn a_call_on_another_instance_at_open_plays_lowered(cx: &mut TestAppContext) {
     let _turn = lock();
     ready_samples(cx);
     let _other = other_instance(cx, CallPhase::In);
     let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
-    stays_silent(vcx, "another instance is in a call", 300);
+    let seen = playing(vcx);
+    assert!(
+        (seen.gain - about_theme::GAIN * 0.4).abs() < 1e-6,
+        "{seen:?}"
+    );
     show_about(&host, vcx, false);
 }
 
-/// A call starting on another running instance while the theme plays fades it out.
+/// A call starting, then ending, on another running instance moves the gain of the one loop.
 #[gpui::test]
-fn a_call_starting_on_another_instance_stops_it(cx: &mut TestAppContext) {
+fn a_call_on_another_instance_lowers_then_restores_the_gain(cx: &mut TestAppContext) {
     let _turn = lock();
     let other = other_instance(cx, CallPhase::Idle);
     let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
-    playing(vcx);
+    let first = playing(vcx);
     other.send_replace(state(CallPhase::Joining, 100));
-    let fading = wait_for(vcx, "the fade", |s| s.is_none_or(|s| s.fading));
-    assert!(
-        fading.is_some(),
-        "stopped with the fade, not cut: the slot was already empty"
-    );
-    silent(vcx, "a call started on another instance");
+    at_gain(vcx, first.id, about_theme::GAIN * 0.4);
+    other.send_replace(state(CallPhase::Idle, 100));
+    at_gain(vcx, first.id, about_theme::GAIN);
     show_about(&host, vcx, false);
+    silent(vcx, "closed");
 }
 
 /// "Call sounds" off in the instance's own preferences (a client's prefs source): silence.
@@ -373,9 +407,10 @@ fn closing_before_the_decode_ends_never_starts_it(cx: &mut TestAppContext) {
     stays_silent(vcx, "closed while decoding", 300);
 }
 
-/// A call starting in the window while the theme decodes: it never starts.
+/// A call starting and ending in the window while the theme decodes: it starts at full gain once the decode ends; a
+/// call still on then starts it lowered.
 #[gpui::test]
-fn a_call_while_decoding_never_starts_it(cx: &mut TestAppContext) {
+fn a_call_while_decoding_sets_the_gain_it_starts_at(cx: &mut TestAppContext) {
     let _turn = lock();
     cx.update(|cx| {
         cx.set_global(about_theme::TestDecodeDelay(Duration::from_secs(30)));
@@ -386,10 +421,14 @@ fn a_call_while_decoding_never_starts_it(cx: &mut TestAppContext) {
     });
     let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
     set_state(&host, vcx, state(CallPhase::Joining, 100));
-    set_state(&host, vcx, state(CallPhase::Idle, 100));
     vcx.executor().advance_clock(Duration::from_secs(31));
-    stays_silent(vcx, "a call came while decoding", 300);
+    let seen = playing(vcx);
+    assert!(
+        (seen.gain - about_theme::GAIN * 0.4).abs() < 1e-6,
+        "{seen:?}"
+    );
     show_about(&host, vcx, false);
+    silent(vcx, "closed");
 }
 
 /// "Call sounds" turned off while the theme decodes: it never starts (may_play must still hold when the decode ends).

@@ -316,6 +316,8 @@ const RING_FRAMES: u64 = RING.every_ms / 10;
 pub const LOOP_FADE_MS: u32 = 200;
 /// [`LOOP_FADE_MS`] in samples.
 const LOOP_FADE: u32 = LOOP_FADE_MS * RATE / 1000;
+/// How long a live gain change of the loop ([`Mixer::set_loop_gain`]) ramps, in the About theme's use (300 ms).
+pub const LOOP_RAMP_MS: u32 = 300;
 
 /// The ids of the loops started, app-wide, so a stop for a replaced loop finds nothing.
 static NEXT_LOOP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -334,11 +336,14 @@ pub struct Mixer {
     loop_played: u64,
 }
 
-/// The loop in the slot: `samples[at % len]` next, at `gain`, fading while `fade` counts down.
+/// The loop in the slot: `samples[at % len]` next, at `gain` (moving to `target` by `step` a sample), fading while
+/// `fade` counts down.
 struct LoopRun {
     id: u64,
     samples: Arc<[i16]>,
     gain: f32,
+    target: f32,
+    step: f32,
     at: usize,
     /// Samples of the fade still to play, once stopped.
     fade: Option<u32>,
@@ -355,6 +360,14 @@ impl LoopRun {
             }
             None => 1.0,
         };
+        if self.gain != self.target {
+            self.gain += self.step;
+            if (self.step >= 0.0 && self.gain >= self.target)
+                || (self.step <= 0.0 && self.gain <= self.target)
+            {
+                self.gain = self.target;
+            }
+        }
         let s = *self.samples.get(self.at % self.samples.len().max(1))?;
         self.at = (self.at + 1) % self.samples.len();
         Some(f32::from(s) * self.gain * level)
@@ -407,10 +420,26 @@ impl Mixer {
             id,
             samples,
             gain,
+            target: gain,
+            step: 0.0,
             at: 0,
             fade: None,
         });
         self.loop_played = 0;
+    }
+
+    /// Moves the gain of the loop `id` to `gain` linearly over `ms`, from where it is now, without restarting it (a
+    /// loop that is fading out, or no longer in the slot, is left alone).
+    pub fn set_loop_gain(&mut self, id: u64, gain: f32, ms: u32) {
+        if let Some(run) = self
+            .looping
+            .as_mut()
+            .filter(|r| r.id == id && r.fade.is_none())
+        {
+            let samples = (ms * RATE / 1000).max(1) as f32;
+            run.target = gain;
+            run.step = (gain - run.gain) / samples;
+        }
     }
 
     /// Fades the loop out over [`LOOP_FADE_MS`] if the slot still holds `id`; the slot is free after.
@@ -518,6 +547,7 @@ enum Cmd {
     Play(SoundKind, Option<Theme>),
     StartLoop(u64, Arc<[i16]>, f32),
     StopLoop(u64),
+    SetLoopGain(u64, f32, u32),
     StartRing,
     StopRing,
     Output(Option<String>),
@@ -563,6 +593,11 @@ impl Player {
         let id = next_loop_id();
         let _ = self.tx.send(Cmd::StartLoop(id, samples, gain));
         id
+    }
+
+    /// Moves the gain of the loop `id` over `ms` ([`Mixer::set_loop_gain`]).
+    pub fn set_loop_gain(&self, id: u64, gain: f32, ms: u32) {
+        let _ = self.tx.send(Cmd::SetLoopGain(id, gain, ms));
     }
 
     /// Fades the loop `id` out, if it still plays ([`Mixer::stop_loop`]).
@@ -611,6 +646,7 @@ fn run(host: Arc<dyn AudioHost>, mut output: Option<String>, rx: std::sync::mpsc
                 Cmd::StartRing => mixer.start_ring(),
                 Cmd::StartLoop(id, samples, gain) => mixer.start_loop_as(id, samples, gain),
                 Cmd::StopLoop(id) => mixer.stop_loop(id),
+                Cmd::SetLoopGain(id, gain, ms) => mixer.set_loop_gain(id, gain, ms),
                 Cmd::StopRing => mixer.stop_ring(),
                 Cmd::Output(device) => {
                     output = device;
@@ -746,6 +782,11 @@ pub fn start_loop(samples: Arc<[i16]>, gain: f32) -> u64 {
     let mut id = 0;
     with_player(|p| id = p.start_loop(samples, gain));
     id
+}
+
+/// Moves the gain of the loop `id` to `gain` over `ms`, without restarting it ([`Mixer::set_loop_gain`]).
+pub fn set_loop_gain(id: u64, gain: f32, ms: u32) {
+    with_player(|p| p.set_loop_gain(id, gain, ms));
 }
 
 /// Fades the loop `id` out ([`Mixer::stop_loop`]).
@@ -1180,6 +1221,32 @@ mod tests {
         m.stop_loop(id);
         assert_eq!(drain(&mut m, 1)[..10], [500; 10]);
         assert_ne!(next, id);
+    }
+
+    /// A4 (2026-12-19): a live gain change ramps linearly over its time, keeps the loop playing (no restart) and ignores
+    /// a loop no longer in the slot.
+    #[test]
+    fn a_gain_change_ramps_without_restarting() {
+        let mut m = Mixer::new();
+        let id = m.start_loop(Arc::from(vec![10_000i16; 100_000]), 1.0);
+        drain(&mut m, 1);
+        m.set_loop_gain(id, 0.4, LOOP_RAMP_MS);
+        let n = (LOOP_RAMP_MS * RATE / 1000) as usize;
+        let out = drain(&mut m, n.div_ceil(FRAME_SAMPLES) + 2);
+        assert!(out.windows(2).all(|w| w[1] <= w[0]), "it only falls");
+        for k in [0, n / 2, n - 1] {
+            let line = 10_000.0 * (1.0 - 0.6 * (k + 1) as f32 / n as f32);
+            assert!((f32::from(out[k]) - line).abs() <= 2.0, "sample {k}");
+        }
+        assert!(out[n..].iter().all(|s| *s == 4_000), "settled at 0.4");
+        let seen = m.loop_seen().expect("still in the slot");
+        assert_eq!(seen.gain, 0.4);
+        assert!(seen.played > n as u64, "not restarted: {seen:?}");
+        m.set_loop_gain(id, 1.0, LOOP_RAMP_MS);
+        let up = drain(&mut m, n.div_ceil(FRAME_SAMPLES) + 2);
+        assert_eq!(*up.last().expect("frames"), 10_000, "back up");
+        m.set_loop_gain(id + 99, 0.0, 1);
+        assert_eq!(drain(&mut m, 1)[0], 10_000, "another id changes nothing");
     }
 
     /// A2: a new start replaces the loop at once, from sample 0: one copy, its fading tail cut.

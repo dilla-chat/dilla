@@ -408,9 +408,15 @@ their authored level (S4).
 **A4. When it is silent (ruling; Jonas: no mute button of its own).**
 - "Muted" is the window's instance "Call sounds" switch off (`notify::Settings::voice_sounds_on`), the one app-wide
   switch for Dilla's own sounds. No running instance (a fixture window): local prefs, as the section reads them.
-- Any running instance in a call (`CallPhase` other than `Idle`) at open: it does not start.
-- A call starting while it plays (any running instance leaves `Idle`): it stops, with the fade, and does not restart
-  while About stays open.
+- ~~Any running instance in a call (`CallPhase` other than `Idle`) at open: it does not start. A call starting while it
+  plays (any running instance leaves `Idle`): it stops, with the fade, and does not restart while About stays open.~~
+  Replaced 2026-12-19 (Jonas): the theme is no longer silent in a call.
+- **In a call (2026-12-19, Jonas).** Any running instance in a call (`CallPhase` other than `Idle`): the loop plays at
+  `IN_CALL_GAIN_FACTOR = 0.4` times its normal gain (about -8 dB: faint on speakers, audible on a headset). A call
+  active when About opens starts at that level. A call starting while it plays does not stop it: the gain ramps down
+  over 300 ms (`sounds::set_loop_gain`, a live gain on the loop slot, so the tune never restarts), and back up over
+  300 ms when the call ends. "Call sounds" off is still silent, in a call or not.
+- Calls on instances started after About opened are not watched (as before, review M1): they do not lower it.
 
 **A5. Not seasonal (ruling).** No set, no date; the same theme all year.
 
@@ -418,10 +424,11 @@ their authored level (S4).
 `dilla: the About music cannot be read ({why}); About stays silent`. This is the one log line besides S5's.
 
 **A7. Strings and docs (ruling).** No new string. `docs/user/getting-started.md`'s About & updates paragraph gains one
-sentence: a short tune plays while About is open, silent in a call or with Call sounds off.
+sentence: a short tune plays while About is open, quieter in a call, silent with Call sounds off (2026-12-19; it was
+"silent in a call").
 
 - "Decoded once" is pinned by a `test-hooks` decode counter.
-- A call that ends while About stays open does not restart the theme.
+- A call that ends while About stays open ramps the theme back to full gain (2026-12-19; it did not restart it before).
 
 **A8. Hand checks for Jonas** (the handover's list, on the release build):
 1. Open About and listen through the loop point at 37 s: no click, gap or stutter.

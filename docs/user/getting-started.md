@@ -1910,7 +1910,7 @@ longer saves as you type.
 
 **About & updates** shows the Dilla version and your system, with **Copy**. It tells you whether Dilla is up to date and
 when it last checked, and **Check for updates** looks again. **Start Dilla at login** opens Dilla in the background when
-you sign in to the computer. A short tune plays while About is open, silent in a call or with Call sounds off.
+you sign in to the computer. A short tune plays while About is open, quieter in a call and silent with Call sounds off.
 **Safety numbers** lists the people you share conversations with. **Compare** opens the
 comparison for a person ([Contacts and safety numbers](#contacts-and-safety-numbers)).
 
