@@ -11,9 +11,13 @@ import { fileURLToPath } from 'node:url';
  * desktop-gpui-ok) always reports.
  *
  * Areas, one per product plus what they share:
- * - server: the Go server (internal/, cmd/, deploy/), and the two desktop files Go tests read.
+ * - server: the Go server (internal/, cmd/, deploy/), the two desktop files Go tests read, and the scripts server.yml's
+ *   server-scripts and Go jobs and the server release run.
  * - shared: what both products build from: core/, testkit/, protocol/, the Cargo and npm manifests, the protocol vectors.
- * - desktop: the GPUI desktop client (clients/desktop/), packages/media and the e2e media suite.
+ * - desktop: the GPUI desktop client (clients/desktop/), packages/media, the e2e media suite, and the scripts
+ *   desktop-gpui.yml and the desktop release flows run.
+ * Every file under scripts/ is named by a rule (the guard test in ci-areas.test.mjs): a script both products' CI
+ * runs, and CI machinery itself (this table, the workflow checker, ci:local, the release gates), is `ci`.
  * - server-contract: everything the test host (cmd/dilla-testhost) builds from: every Go package under internal/ and
  *   the module files. A change there runs the desktop client's integration shard against the real server
  *   (gpuiLinuxShards), never the macOS or Windows jobs.
@@ -53,7 +57,37 @@ export const DOC_RULES = [
   { areas: ['desktop'], patterns: ['docs/deploy/releases/v0.1.0-gpui14.md'] },
 ];
 export const PATH_RULES = [
-  { areas: ['ci'], patterns: ['.github/**', 'scripts/**', '.editorconfig', '.gitattributes', '.gitignore', '.gitleaks.toml'] },
+  { areas: ['ci'], patterns: ['.github/**', '.editorconfig', '.gitattributes', '.gitignore', '.gitleaks.toml'] },
+  // scripts/: each file under the areas whose CI runs or reads it (workflow steps, npm scripts, importers, the tests
+  // beside it). The `docs` job runs on every change and already runs every script test in test:ci-check, test:*-check
+  // and test:store-identity, so these rules add the product jobs a script feeds. A file no rule names fails the guard
+  // test in ci-areas.test.mjs (and would otherwise turn every area on).
+  // CI machinery: the area table, the workflow checker, ci:local, the push base, the watchdog, starved reruns, the
+  // same-tree check, the nightly issue and the release gates, which decide what runs.
+  { areas: ['ci'], patterns: ['scripts/ci-areas*', 'scripts/check-ci-workflow*', 'scripts/ci-local*', 'scripts/ci-push-base*', 'scripts/ci-rerun-starved*', 'scripts/ci-same-tree*', 'scripts/ci-watchdog*', 'scripts/ci-nightly-issue*', 'scripts/server-release-gate*', 'scripts/desktop-gpui-gate*'] },
+  // Steps of both workflows (server.yml's Go, rust-native and deny jobs; desktop-gpui.yml's gpui jobs) and of both release flows.
+  { areas: ['ci'], patterns: ['scripts/retry-on*', 'scripts/install-ci-tool*', 'scripts/ci-sccache-start.sh', 'scripts/check-glibc-max.sh'] },
+  // The release-notes rule of both release workflows (check-release-notes imports desktop-gpui-release-notes) and the
+  // repository-wide private-reference scan.
+  { areas: ['ci'], patterns: ['scripts/check-release-notes*', 'scripts/desktop-gpui-release-notes*', 'scripts/check-private-refs*'] },
+  // The Pages site: the GPUI update feeds (internal/desktopdownload serves their format) and the releases feed dillad
+  // reads (internal/releasefeed), published by desktop-sign.yml and releases-feed.yml.
+  { areas: ['ci'], patterns: ['scripts/desktop-gpui-feed*', 'scripts/desktop-gpui-pages*', 'scripts/pages-*', 'scripts/releases-feed*'] },
+  // Local tools for both products, run by no workflow: the cargo wrapper, the target/ cap, the toolchain doctor.
+  { areas: ['ci'], patterns: ['scripts/cargo.*', 'scripts/target-cap.mjs', 'scripts/doctor-rust.sh'] },
+  // desktop-gpui.yml's gpui job: the token and string generators' tests, the behaviour gates, the strings tests that
+  // import check-ui-copy's FORBIDDEN, the macOS audio-device probe; the emoji table generator (dilla-emoji).
+  { areas: ['desktop'], patterns: ['scripts/gen-gpui-*', 'scripts/behaviour-gates*', 'scripts/check-ui-copy*', 'scripts/gen-emoji-data.mjs', 'scripts/mac-*.swift'] },
+  // The desktop packaging, smoke and store steps of desktop-gpui.yml (gpui-linux, gpui-mac-package, gpui-win-package)
+  // and of desktop-release.yml, desktop-sign.yml and store-submit.yml; the Linux apt and LLVM installers only desktop jobs run.
+  { areas: ['desktop'], patterns: ['scripts/desktop-gpui-*', 'scripts/desktop-third-party*', 'scripts/check-desktop-release-binary*', 'scripts/check-exe-icon*', 'scripts/fetch-libwebrtc*', 'scripts/ci-hdiutil*', 'scripts/ci-llvm*', 'scripts/ci-apt-*', 'scripts/ci-audio-server.sh', 'scripts/msix-logos*', 'scripts/store-identity*', 'scripts/msstore-*'] },
+  // The desktop docs: the design brief, the user-docs screenshots and the tool that shoots them (docs job).
+  { areas: ['desktop'], patterns: ['scripts/check-design-brief*', 'scripts/check-docs-shots*', 'scripts/docs-shots-desktop*'] },
+  // server.yml's server-scripts job (the bot-ops and socket-route guards, the desktop-auth bundle) and its Go jobs (the
+  // shard splitter and its timings); the protocol-docs check against the Go routes; server-release.yml's notes.
+  { areas: ['server'], patterns: ['scripts/check-bot-operations*', 'scripts/check-socket-routes*', 'scripts/build-desktop-auth.mjs', 'scripts/go-shard*', 'scripts/check-protocol-docs*', 'scripts/server-release-notes*', 'scripts/testdata/server-release-notes/**'] },
+  // server-scripts' "profile-text tables are current" step: the generator and the fetch it downloads the inputs with.
+  { areas: ['server', 'text'], patterns: ['scripts/gen-profile-text-tables.mjs', 'scripts/fetch-retry*'] },
   { areas: ['server'], patterns: ['internal/**', 'cmd/**', 'go.mod', 'go.sum', 'sqlc*', 'deploy/**', '.golangci.yml', 'third_party/**'] },
   { areas: ['shared'], patterns: ['core/**', 'testkit/**', 'protocol/**', 'Cargo.*', 'rust-toolchain.toml', 'deny.toml', '.cargo/**', 'package.json', 'package-lock.json', '.nvmrc', 'packages/protocol-vectors/**'] },
   { areas: ['desktop'], patterns: ['clients/desktop/**', 'packages/media/**', 'e2e/**', 'experiments/**'] },
@@ -127,7 +161,8 @@ export const MIRRORED_WORKFLOWS = Object.fromEntries(Object.entries(WORKFLOWS).f
 const RUST_ARTIFACTS = { 'rust-native': ['server', 'shared'], 'rust-wasi': ['server', 'shared'] };
 export const JOB_GATES = {
   server: {
-    // deploy/** (server), scripts/** (every area) and the bot-ops sources: any server or shared change.
+    // deploy/** (server), the scripts it runs (server; the profile-text generator server and text) and the bot-ops
+    // sources: any server or shared change.
     'server-scripts': ['server', 'shared'],
     ...RUST_ARTIFACTS,
     vectors: ['shared'],
@@ -230,7 +265,7 @@ export function reachableOutputs(files = null) {
     try {
       list = trackedFiles();
     } catch {
-      list = ['docs/a.md', 'scripts/x.mjs', 'internal/x.go', 'core/x.rs', 'clients/desktop/x.rs', 'internal/api/x.go', 'no-rule-names-this'];
+      list = ['docs/a.md', 'scripts/ci-areas.mjs', 'internal/x.go', 'core/x.rs', 'clients/desktop/x.rs', 'internal/api/x.go', 'no-rule-names-this'];
     }
   }
   const singles = new Map();

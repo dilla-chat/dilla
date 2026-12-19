@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 // Fixtures live under one per-process root that is removed on exit.
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-areas-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
@@ -169,8 +169,35 @@ test('a shared change runs both products', () => {
   }
 });
 
-test('a workflow or script change runs everything', () => {
-  for (const file of ['.github/workflows/server.yml', '.github/workflows/desktop-gpui.yml', 'scripts/ci-areas.mjs', 'scripts/install-ci-tool.sh']) {
+test('every file under scripts/ is named by a PATH_RULE', () => {
+  const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]));
+  const files = walk(join(REPO_ROOT, 'scripts')).map((file) => relative(REPO_ROOT, file).split('\\').join('/'));
+  assert.ok(files.length > 100, `scripts/ holds ${files.length} files`);
+  const unmapped = files.filter((file) => !classifyFile(file).docs && classifyFile(file).unknown);
+  assert.deepEqual(unmapped, [], `map each to the areas whose CI runs or reads it (PATH_RULES in scripts/ci-areas.mjs): ${unmapped.join(', ')}`);
+});
+
+test('a desktop-only script runs the desktop jobs and no server job', () => {
+  for (const file of ['scripts/gen-gpui-tokens.test.mjs', 'scripts/gen-gpui-strings.mjs', 'scripts/desktop-gpui-package-win.ps1', 'scripts/check-ui-copy.mjs']) {
+    const outputs = areasFor([file]);
+    assert.deepEqual(outputs, out(['desktop']), file);
+    assert.deepEqual(ranJobs('server', outputs), [], file);
+    assert.deepEqual(ranJobs('desktop-gpui', outputs), Object.keys(JOB_GATES['desktop-gpui']), file);
+  }
+});
+
+test('a server-only script runs server-scripts and no desktop job', () => {
+  for (const file of ['scripts/check-socket-routes.mjs', 'scripts/go-shard.mjs', 'scripts/build-desktop-auth.mjs', 'scripts/gen-profile-text-tables.mjs']) {
+    const outputs = areasFor([file]);
+    assert.equal(outputs.server, true, file);
+    assert.ok(jobRuns('server', 'server-scripts', outputs), file);
+    assert.deepEqual(ranJobs('desktop-gpui', outputs), [], file);
+    assert.deepEqual(gpuiLinuxShards('pull_request', outputs), [], file);
+  }
+});
+
+test('a workflow or CI-machinery script change runs everything', () => {
+  for (const file of ['.github/workflows/server.yml', '.github/workflows/desktop-gpui.yml', 'scripts/ci-areas.mjs', 'scripts/ci-areas.test.mjs', 'scripts/check-ci-workflow.mjs', 'scripts/install-ci-tool.sh', 'scripts/server-release-gate.mjs']) {
     assert.deepEqual(areasFor([file]), ALL, file);
     for (const wf of WFS) assert.deepEqual(ranJobs(wf, areasFor([file])), Object.keys(JOB_GATES[wf]), `${wf}: ${file}`);
   }
