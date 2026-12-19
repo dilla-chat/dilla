@@ -391,13 +391,13 @@ impl Pile {
         scratch.clear();
         scratch.resize(n, 0.0);
         let (mf, nf) = (m as f32, n as f32);
-        for i in 0..m {
+        for (i, &h) in self.h.iter().enumerate() {
             let (lo, hi) = (i as f32 / mf, (i + 1) as f32 / mf);
             let j0 = ((lo * nf).floor() as usize).min(n - 1);
             let j1 = ((hi * nf).ceil() as usize).min(n);
             for (j, v) in scratch.iter_mut().enumerate().take(j1).skip(j0) {
                 let overlap = (hi.min((j + 1) as f32 / nf) - lo.max(j as f32 / nf)).max(0.0);
-                *v += self.h[i] * overlap;
+                *v += h * overlap;
             }
         }
         for v in scratch.iter_mut() {

@@ -156,7 +156,8 @@ test('the CI checker rejects a flow-style action step', () => {
 
 test('Rust CI and release setup use the pinned rustup toolchain without third-party helper actions', () => {
   const toolchain = readFileSync(join(REPO_ROOT, 'rust-toolchain.toml'), 'utf8');
-  assert.match(toolchain, /channel = "1\.98\.1"/);
+  // A whole release, never a moving name like "stable"; any release, so a toolchain bump needs no edit here.
+  assert.match(toolchain, /^channel = "\d+\.\d+\.\d+"$/m);
   for (const workflow of [REAL_CI, REAL_RELEASE]) {
     assert.doesNotMatch(workflow, /uses:\s*(?:dtolnay\/rust-toolchain|Swatinem\/rust-cache)@/);
     assert.match(workflow, /- run: rustup show active-toolchain/);
