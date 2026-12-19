@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use dilla_client::state::trust::{TrustState, TrustSummary};
 use dilla_client::state::{AppState, Member, UserId};
-use dilla_desktop::screens::dms::{compare, conversation, picker, privacy};
+use dilla_desktop::screens::dms::{compare, conversation, picker, privacy, safety_numbers};
 use dilla_desktop::screens::shell::Clock;
 use dilla_desktop::screens::{FocusNext, FocusPrevious};
 use dilla_desktop::slots::SlotCx;
@@ -44,7 +44,7 @@ fn state_with(contacts: Vec<TrustSummary>) -> AppState {
     }
 }
 
-/// A window with an opener, the Privacy section and the two overlays, as the shell draws them.
+/// A window with an opener, the Privacy and Safety numbers sections and the two overlays, as the shell draws them.
 struct Host {
     state: Arc<AppState>,
     opener: FocusHandle,
@@ -75,7 +75,13 @@ impl Render for Host {
                     .w(px(80.0))
                     .h(px(24.0)),
             )
-            .child(privacy::section(&ctx, window, cx))
+            // The settings frame's 720px content column; Task 12: the contacts are Safety numbers' own section now.
+            .child(
+                div()
+                    .w(px(720.0))
+                    .child(privacy::section(&ctx, window, cx))
+                    .child(safety_numbers::section(&ctx, window, cx)),
+            )
             .children(compare::compare_overlay(&self.state, window, cx))
             .children(picker::picker_overlay(&self.state, window, cx))
     }
@@ -619,11 +625,9 @@ fn privacy_text_is_masked() {
 /// key and toned states, and the comparison's instructions, once named no family, so GPUI drew them in the host's
 /// `.SystemUIFont` fallback (Adwaita Sans on the machine that blessed them, DejaVu Sans on the CI runner): their width
 /// moved every control column and the goldens failed on CI only.
+// Linux only: `one_system_font` searches /usr/share/fonts, which macOS and Windows do not have.
+#[cfg(target_os = "linux")]
 #[test]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "fontconfig is the Linux font source"
-)]
 fn native_trust_screens_do_not_depend_on_system_fonts() {
     let conf = dilla_parity::screen::one_system_font();
     let env = [("FONTCONFIG_FILE", conf.as_str())];
@@ -688,14 +692,15 @@ fn native_dms_identity_changed() {
     native_trust("dms/identity-changed", "dms-identity-changed");
 }
 
-/// Task 2c: Settings -> Privacy opens the comparison in the running app. The settings host replaces the shell, so it
-/// draws the compare dialog itself: clicking a row's Compare (`trust/privacy`, Björn's) shows `safety-compare-dialog`.
+/// Task 2c: Settings -> Safety numbers (Privacy until settings redesign Task 12) opens the comparison in the running app.
+/// The settings host replaces the shell, so it draws the compare dialog itself: clicking a row's Compare
+/// (`trust/privacy`, Björn's) shows `safety-compare-dialog`.
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "the headless renderer is Linux and macOS only"
 )]
-fn compare_opens_from_settings_privacy() {
+fn compare_opens_from_settings_safety_numbers() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../parity/fixtures/trust/privacy.json");
     let mut app = dilla_parity::Driver::launch_fixture(&fixture, None, &[]);
@@ -717,7 +722,7 @@ fn compare_opens_from_settings_privacy() {
     );
     assert!(
         app.element("privacy-compare-0").is_some(),
-        "the settings stay open on Privacy"
+        "the settings stay open on Safety numbers"
     );
 }
 
@@ -752,9 +757,10 @@ fn bounds(
     cx.debug_bounds(selector)
 }
 
-/// Desktop polish 1 Task 4 (D10): Settings -> Privacy draws each contact as one row of one bordered group: the avatar,
-/// the name over one state line, and Compare as a ghost button in the control slot on the right. The rows touch (no
-/// gap between them) and the list stays within the settings column's 720px. (That no row carries the public key is
+/// Desktop polish 1 Task 4 (D10), on the settings redesign's rows (Task 12): Settings -> Safety numbers draws each
+/// contact as one row of one card: the avatar, the name with its one state (a tag on the name's line; Unlisted, a
+/// sentence, the reason under it), and Compare in the control slot on the right. The rows touch (only the card's 1px
+/// hairline between them) and stay within the settings column's 720px. (That no row carries the public key is
 /// `screens::dms::privacy`'s `no_row_shows_a_key`.)
 #[gpui::test]
 fn each_contact_is_one_row_with_one_state(cx: &mut TestAppContext) {
@@ -784,19 +790,21 @@ fn each_contact_is_one_row_with_one_state(cx: &mut TestAppContext) {
         "trust-3-avatar",
         "trust-4-avatar",
     ];
+    // The row's text column: the name's line, then its hint or reason.
     const NAMES: [&str; 5] = [
-        "trust-0-name",
-        "trust-1-name",
-        "trust-2-name",
-        "trust-3-name",
-        "trust-4-name",
+        "settings-row-trust-0-text",
+        "settings-row-trust-1-text",
+        "settings-row-trust-2-text",
+        "settings-row-trust-3-text",
+        "settings-row-trust-4-text",
     ];
+    // The state: a tag on the name's line, or (Unlisted, row 3) the reason under the name.
     const STATES: [&str; 5] = [
-        "trust-0-state",
-        "trust-1-state",
-        "trust-2-state",
-        "trust-3-state",
-        "trust-4-state",
+        "settings-row-trust-0-tag",
+        "settings-row-trust-1-tag",
+        "settings-row-trust-2-tag",
+        "settings-row-trust-3-hint",
+        "settings-row-trust-4-tag",
     ];
     const COMPARES: [&str; 5] = [
         "trust-0-compare",
@@ -822,26 +830,36 @@ fn each_contact_is_one_row_with_one_state(cx: &mut TestAppContext) {
             "row {i}: the avatar left of the name"
         );
         assert!(
-            state.top() >= name.bottom(),
-            "row {i}: the state under the name"
+            state.top() >= name.top() && state.bottom() <= name.bottom(),
+            "row {i}: the state in the name's text column"
         );
+        if i == 3 {
+            assert!(
+                state.top() > name.top(),
+                "row {i}: the unlisted reason under the name"
+            );
+        } else {
+            assert!(
+                state.left() > name.left(),
+                "row {i}: the tag after the name, on its line"
+            );
+        }
         assert!(
             state.size.height < px(2.0 * 11.0 * 1.2),
             "row {i}: one state line, not a paragraph ({:?})",
             state.size.height
         );
         if let Some(bottom) = previous_bottom {
-            assert_eq!(
-                row.top(),
-                bottom,
-                "row {i} touches the row above it (one group)"
+            assert!(
+                row.top() >= bottom && row.top() - bottom <= px(1.0),
+                "row {i} touches the row above it, but for the card's hairline (one group)"
             );
         }
         previous_bottom = Some(row.bottom());
         match bounds(cx, COMPARES[i]) {
             Some(compare) => {
                 assert!(has_compare[i], "row {i} has no Compare");
-                assert!(compare.left() > state.right() && compare.left() > name.right());
+                assert!(compare.left() > state.right() && compare.left() >= name.right());
                 assert!(
                     row.right() - compare.right() <= px(17.0),
                     "row {i}: Compare in the control slot on the right"
@@ -926,8 +944,9 @@ fn a_changed_contact_without_a_key_says_why(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.run_until_parked();
-    let state = bounds(cx, "trust-0-state").expect("row 0's state line");
-    let detail = bounds(cx, "trust-0-detail").expect("row 0 says why there is nothing to compare");
+    let state = bounds(cx, "settings-row-trust-0-tag").expect("row 0's state");
+    let detail = bounds(cx, "settings-row-trust-0-hint")
+        .expect("row 0 says why there is nothing to compare");
     assert!(
         detail.top() >= state.bottom(),
         "the reason sits under the state"
@@ -945,7 +964,7 @@ fn a_changed_contact_without_a_key_says_why(cx: &mut TestAppContext) {
         "Compare with a key"
     );
     assert!(
-        bounds(cx, "trust-1-detail").is_none(),
+        bounds(cx, "settings-row-trust-1-hint").is_none(),
         "a row with Compare needs no reason"
     );
 }

@@ -171,6 +171,10 @@ pub struct RoleEditor {
     labels: EditorLabels,
     status: Option<(SharedString, bool)>,
     probe: Option<Probe>,
+    /// The settings redesign (Task 18): the list's note under it, and the editor column the screen builds (its header
+    /// and accordions) in place of the name, colours, options and permission grid.
+    list_note: Option<SharedString>,
+    editor: Option<gpui::AnyElement>,
 }
 
 impl RoleEditor {
@@ -204,7 +208,17 @@ impl RoleEditor {
             labels,
             status: None,
             probe: None,
+            list_note: None,
+            editor: None,
         }
+    }
+
+    /// The settings redesign's layout (METRICS.md §6): a 220px list, highest first, with `note` under it, 24 from
+    /// `editor`, which the screen builds.
+    pub fn redesign(mut self, note: impl Into<SharedString>, editor: impl IntoElement) -> Self {
+        self.list_note = Some(note.into());
+        self.editor = Some(editor.into_any_element());
+        self
     }
 
     /// One focus handle per role, then one for "New role" when it is offered.
@@ -335,6 +349,7 @@ fn ringed(c: gpui::Hsla, swatch: impl IntoElement) -> impl IntoElement {
 
 impl RenderOnce for RoleEditor {
     fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let redesign = self.editor.is_some();
         let id_text: SharedString = format!("{:?}", self.id).into();
         let rows_n = self.roles.len() + usize::from(self.on_new.is_some());
         let focus = Rc::new(self.focus);
@@ -377,8 +392,16 @@ impl RenderOnce for RoleEditor {
             let mut row = div()
                 .id(SharedString::from(format!("role-{}", role.id)))
                 .relative()
-                .h(ROW_H)
-                .px(ROW_PAD_X)
+                .h(if redesign {
+                    crate::tokens::settings::ROLE_ROW_H
+                } else {
+                    ROW_H
+                })
+                .px(if redesign {
+                    crate::tokens::settings::ROLE_ROW_PAD_X
+                } else {
+                    ROW_PAD_X
+                })
                 .flex()
                 .items_center()
                 .gap(ROW_GAP)
@@ -393,18 +416,32 @@ impl RenderOnce for RoleEditor {
                         .left_0()
                         .size_full(),
                 )
-                .child(div().flex_none().size(DOT).rounded(radius::PILL).bg(dot))
                 .child(
-                    div().flex_1().min_w_0().flex().child(
-                        line(
-                            role.name.clone(),
-                            text::SM,
-                            crate::text::root_line_height(text::SM),
-                            color::FG,
-                        )
-                        .ellipsis(),
-                    ),
+                    div()
+                        .flex_none()
+                        .size(if redesign {
+                            crate::tokens::settings::ROLE_DOT
+                        } else {
+                            DOT
+                        })
+                        .rounded(radius::PILL)
+                        .bg(dot),
                 )
+                .child(div().flex_1().min_w_0().flex().child({
+                    let name = line(
+                        role.name.clone(),
+                        text::SM,
+                        crate::text::root_line_height(text::SM),
+                        color::FG,
+                    )
+                    .ellipsis();
+                    // The current role is bold in the redesign.
+                    if redesign && selected {
+                        name.weight(font::WEIGHT_LABEL)
+                    } else {
+                        name
+                    }
+                }))
                 .child(line(
                     role.count.to_string(),
                     text::META,
@@ -413,6 +450,18 @@ impl RenderOnce for RoleEditor {
                 ));
             if selected {
                 row = row.bg(color::SURFACE_HI);
+                if redesign {
+                    // A 2px inset accent bar at the left.
+                    row = row.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left_0()
+                            .w(crate::tokens::settings::ROLE_BAR)
+                            .bg(color::ACCENT),
+                    );
+                }
             }
             if let Some(p) = &self.probe {
                 row = row.child(p(&format!("role-{}", role.id)));
@@ -497,6 +546,34 @@ impl RenderOnce for RoleEditor {
                 }
             });
             track = track.child(row);
+        }
+        if let Some(editor) = self.editor.take() {
+            let mut column = div()
+                .flex_none()
+                .w(crate::tokens::settings::ROLES_LIST_W)
+                .flex()
+                .flex_col()
+                .gap(crate::tokens::settings::NOTE_GAP)
+                .child(div().flex().child(track));
+            if let Some(note) = self.list_note.take() {
+                column = column.child(crate::a11y::paragraph(
+                    note.clone(),
+                    flow_paragraph(
+                        note,
+                        text::XS,
+                        crate::text::root_line_height(text::XS),
+                        color::FG_3,
+                    ),
+                ));
+            }
+            return div()
+                .id(self.id)
+                .flex()
+                .items_start()
+                .gap(crate::tokens::settings::ROLES_GAP)
+                .child(column)
+                .child(div().flex_1().min_w_0().child(editor))
+                .into_any_element();
         }
         // The column is 200px; the track is at least that, and as wide as its widest row's content.
         let list = div().flex_none().w(LIST_W).flex().child(track);
@@ -660,7 +737,85 @@ impl RenderOnce for RoleEditor {
             .gap(GRID_GAP)
             .child(list)
             .child(editor)
+            .into_any_element()
     }
+}
+
+/// The settings redesign's swatch (METRICS.md "Colour swatch"): 22 x 22, radius 6, 8 apart.
+const ROW_SWATCH: Pixels = px(22.);
+const ROW_SWATCH_GAP: Pixels = px(8.);
+/// The "no colour" swatch's ban glyph.
+const NONE_GLYPH: Pixels = px(12.);
+
+/// The chosen row swatch's ring (METRICS.md "Colour swatch"): a 2px `--surface` gap, then a 2px `--accent` ring, as two
+/// rounded squares behind the swatch (see [`ringed`]).
+fn row_ringed(swatch: impl IntoElement) -> impl IntoElement {
+    let layer = |inset: f32, fill: gpui::Hsla| {
+        div()
+            .absolute()
+            .top(px(-inset))
+            .left(px(-inset))
+            .size(ROW_SWATCH + px(2. * inset))
+            .rounded(radius::MD + px(inset))
+            .bg(fill)
+    };
+    div()
+        .relative()
+        .flex_none()
+        .size(ROW_SWATCH)
+        .child(layer(4., color::ACCENT))
+        .child(layer(2., color::SURFACE))
+        .child(swatch)
+}
+
+/// The colour swatches of the Roles Colour row as one radio group (server-05b-roles-all-open.png): 22px squares 8px
+/// apart, the chosen one ringed, each named and with its name as a tooltip. Colour `0` is "no colour": a 1px `--edge`
+/// square with the ban glyph. `on_color` hears a swatch other than the chosen one.
+pub fn swatches(
+    colors: Vec<(u32, SharedString)>,
+    chosen: u32,
+    on_color: Option<impl Fn(u32, &mut Window, &mut App) + 'static>,
+) -> gpui::AnyElement {
+    let on_color: Option<OnColor> = on_color.map(|f| Rc::new(f) as OnColor);
+    let mut group = div().flex().flex_none().items_center().gap(ROW_SWATCH_GAP);
+    for (value, name) in colors {
+        let mut swatch = div()
+            .id(SharedString::from(format!("role-colour-{value:06x}")))
+            .a11y(Role::RadioButton, name.clone())
+            .toggled(value == chosen)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(ROW_SWATCH)
+            .rounded(radius::MD)
+            .cursor_pointer()
+            .tab_index(0)
+            .focus_visible(|s| s.shadow(focus_ring()))
+            .tooltip(crate::components::tooltip::tooltip(name.clone(), &[]));
+        swatch = if value == 0 {
+            swatch
+                .border_1()
+                .border_color(color::EDGE)
+                .bg(color::SURFACE)
+                .child(Icon::new(IconName::Ban).size(NONE_GLYPH).color(color::FG_2))
+        } else {
+            swatch.bg(gpui::Hsla::from(rgb(value)))
+        };
+        if let Some(f) = on_color.clone() {
+            swatch = swatch.on_click(move |_: &ClickEvent, window, cx| {
+                if value != chosen {
+                    f(value, window, cx);
+                }
+            });
+        }
+        group = group.child(if value == chosen {
+            row_ringed(swatch).into_any_element()
+        } else {
+            swatch.into_any_element()
+        });
+    }
+    group.into_any_element()
 }
 
 /// One display check box row: the box, its label, and the hint under it as the box's description. One Tab stop, Space

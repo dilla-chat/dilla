@@ -377,6 +377,136 @@ pub mod preview {
     pub const RULE: Pixels = px(3.0);
 }
 
+/// Settings row, group and control sizes (`--settings-<name>`, METRICS.md).
+pub mod settings {
+    use gpui::{Pixels, px};
+
+    /// `--settings-row-min`: 58px
+    pub const ROW_MIN: Pixels = px(58.0);
+    /// `--settings-row-pad-y`: 13px
+    pub const ROW_PAD_Y: Pixels = px(13.0);
+    /// `--settings-row-pad-x`: 16px
+    pub const ROW_PAD_X: Pixels = px(16.0);
+    /// `--settings-text-gap`: 20px
+    pub const TEXT_GAP: Pixels = px(20.0);
+    /// `--settings-control-gap`: 8px
+    pub const CONTROL_GAP: Pixels = px(8.0);
+    /// `--settings-hint-max`: 460px
+    pub const HINT_MAX: Pixels = px(460.0);
+    /// `--settings-hint-gap`: 2px
+    pub const HINT_GAP: Pixels = px(2.0);
+    /// `--settings-stacked-top`: 14px
+    pub const STACKED_TOP: Pixels = px(14.0);
+    /// `--settings-stacked-bottom`: 16px
+    pub const STACKED_BOTTOM: Pixels = px(16.0);
+    /// `--settings-stacked-gap`: 10px
+    pub const STACKED_GAP: Pixels = px(10.0);
+    /// `--settings-tight-min`: 46px
+    pub const TIGHT_MIN: Pixels = px(46.0);
+    /// `--settings-tight-pad-y`: 8px
+    pub const TIGHT_PAD_Y: Pixels = px(8.0);
+    /// `--settings-tight-pad-right`: 10px
+    pub const TIGHT_PAD_RIGHT: Pixels = px(10.0);
+    /// `--settings-action-pad-y`: 12px
+    pub const ACTION_PAD_Y: Pixels = px(12.0);
+    /// `--settings-saved-gap`: 8px
+    pub const SAVED_GAP: Pixels = px(8.0);
+    /// `--settings-leading-gap`: 20px
+    pub const LEADING_GAP: Pixels = px(20.0);
+    /// `--settings-avatar`: 32px
+    pub const AVATAR: Pixels = px(32.0);
+    /// `--settings-picture`: 44px
+    pub const PICTURE: Pixels = px(44.0);
+    /// `--settings-server-icon`: 44px
+    pub const SERVER_ICON: Pixels = px(44.0);
+    /// `--settings-emoji-tile`: 32px
+    pub const EMOJI_TILE: Pixels = px(32.0);
+    /// `--settings-heading-gap`: 8px
+    pub const HEADING_GAP: Pixels = px(8.0);
+    /// `--settings-note-gap`: 6px
+    pub const NOTE_GAP: Pixels = px(6.0);
+    /// `--settings-note-to-card`: 10px
+    pub const NOTE_TO_CARD: Pixels = px(10.0);
+    /// `--settings-card-gap`: 12px
+    pub const CARD_GAP: Pixels = px(12.0);
+    /// `--settings-group-gap`: 28px
+    pub const GROUP_GAP: Pixels = px(28.0);
+    /// `--settings-footnote-gap`: 10px
+    pub const FOOTNOTE_GAP: Pixels = px(10.0);
+    /// `--settings-banner-above`: 16px
+    pub const BANNER_ABOVE: Pixels = px(16.0);
+    /// `--settings-menu-top`: 34px
+    pub const MENU_TOP: Pixels = px(34.0);
+    /// `--settings-segmented`: 30px
+    pub const SEGMENTED: Pixels = px(30.0);
+    /// `--settings-segmented-option`: 26px
+    pub const SEGMENTED_OPTION: Pixels = px(26.0);
+    /// `--settings-segmented-pad-x`: 11px
+    pub const SEGMENTED_PAD_X: Pixels = px(11.0);
+    /// `--settings-select-height`: 34px
+    pub const SELECT_HEIGHT: Pixels = px(34.0);
+    /// `--settings-select-chevron`: 12px
+    pub const SELECT_CHEVRON: Pixels = px(12.0);
+    /// `--settings-select-pad-left`: 10px
+    pub const SELECT_PAD_LEFT: Pixels = px(10.0);
+    /// `--settings-select-pad-right`: 30px
+    pub const SELECT_PAD_RIGHT: Pixels = px(30.0);
+    /// `--settings-button`: 30px
+    pub const BUTTON: Pixels = px(30.0);
+    /// `--settings-button-pad-x`: 12px
+    pub const BUTTON_PAD_X: Pixels = px(12.0);
+    /// `--settings-button-icon`: 13px
+    pub const BUTTON_ICON: Pixels = px(13.0);
+    /// `--settings-button-gap`: 7px
+    pub const BUTTON_GAP: Pixels = px(7.0);
+    /// `--settings-icon-button`: 30px
+    pub const ICON_BUTTON: Pixels = px(30.0);
+    /// `--settings-icon-button-glyph`: 14px
+    pub const ICON_BUTTON_GLYPH: Pixels = px(14.0);
+    /// `--settings-more-glyph`: 15px
+    pub const MORE_GLYPH: Pixels = px(15.0);
+    /// `--settings-hint-line`: 17px
+    pub const HINT_LINE: Pixels = px(17.0);
+    /// `--settings-select-w`: 160px
+    pub const SELECT_W: Pixels = px(160.0);
+    /// `--settings-select-w-channel`: 170px
+    pub const SELECT_W_CHANNEL: Pixels = px(170.0);
+    /// `--settings-small-field-w`: 72px
+    pub const SMALL_FIELD_W: Pixels = px(72.0);
+    /// `--settings-search-w`: 260px
+    pub const SEARCH_W: Pixels = px(260.0);
+    /// `--settings-accordion-gap`: 8px
+    pub const ACCORDION_GAP: Pixels = px(8.0);
+    /// `--settings-accordion-header`: 48px
+    pub const ACCORDION_HEADER: Pixels = px(48.0);
+    /// `--settings-accordion-inner-gap`: 10px
+    pub const ACCORDION_INNER_GAP: Pixels = px(10.0);
+    /// `--settings-accordion-chevron`: 14px
+    pub const ACCORDION_CHEVRON: Pixels = px(14.0);
+    /// `--settings-perm-bar-above`: 22px
+    pub const PERM_BAR_ABOVE: Pixels = px(22.0);
+    /// `--settings-perm-bar-below`: 8px
+    pub const PERM_BAR_BELOW: Pixels = px(8.0);
+    /// `--settings-roles-list-w`: 220px
+    pub const ROLES_LIST_W: Pixels = px(220.0);
+    /// `--settings-roles-gap`: 24px
+    pub const ROLES_GAP: Pixels = px(24.0);
+    /// `--settings-role-row-h`: 38px
+    pub const ROLE_ROW_H: Pixels = px(38.0);
+    /// `--settings-role-row-pad-x`: 12px
+    pub const ROLE_ROW_PAD_X: Pixels = px(12.0);
+    /// `--settings-role-dot`: 9px
+    pub const ROLE_DOT: Pixels = px(9.0);
+    /// `--settings-role-head-dot`: 10px
+    pub const ROLE_HEAD_DOT: Pixels = px(10.0);
+    /// `--settings-role-head-gap`: 8px
+    pub const ROLE_HEAD_GAP: Pixels = px(8.0);
+    /// `--settings-role-head-below`: 12px
+    pub const ROLE_HEAD_BELOW: Pixels = px(12.0);
+    /// `--settings-role-bar`: 2px
+    pub const ROLE_BAR: Pixels = px(2.0);
+}
+
 /// Connection statistics sizes (`--stats-<name>`): the popover header's 26px icon buttons and their glyph.
 pub mod stats {
     use gpui::{Pixels, px};
@@ -412,6 +542,8 @@ pub mod font {
 pub mod motion {
     use std::time::Duration;
 
+    /// `--duration-knob`: 150ms
+    pub const KNOB: Duration = Duration::from_millis(150);
     /// `--duration-toggle`: 240ms
     pub const TOGGLE: Duration = Duration::from_millis(240);
     /// `--duration-track`: 200ms

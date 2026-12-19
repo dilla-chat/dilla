@@ -191,6 +191,7 @@
   --emoji-picker-h: 420px;
   --emoji-picker-cell: 34px;
   --focus-ring: 2px solid var(--accent);
+  --duration-knob: 150ms;
   --duration-toggle: 240ms;
   --duration-track: 200ms;
   --duration-press: 120ms;

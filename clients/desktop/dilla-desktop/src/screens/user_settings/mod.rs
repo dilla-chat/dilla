@@ -1,4 +1,4 @@
-//! Area **user settings** (Task 16): the Profile, Devices, Appearance and Keyboard sections.
+//! Area **user settings** (Task 16): the Profile, Devices & sync, Appearance, Keyboard and About & updates sections.
 //!
 //! Ports: `packages/web/src/screens/settings/{Profile,Devices,RenameDialog,SignOut,KeyDialog,Appearance,Keyboard}.tsx`,
 //! `{device-name,device-platform}.ts` and `packages/ui/src/KeyboardTable`. The other user sections belong to other areas:
@@ -11,6 +11,7 @@
 //! The pure parts are testable without a window: [`draft`] (the Profile form's rules), [`devices`] (what each device row and
 //! dialog says) and [`keyboard`] (the shortcuts table).
 
+pub mod about;
 pub mod appearance;
 pub mod device_row;
 pub mod devices;
@@ -44,15 +45,18 @@ pub fn settings_section(
         which,
         UserSection::Profile
             | UserSection::Devices
-            | UserSection::Sync
             | UserSection::Appearance
             | UserSection::Keyboard
+            | UserSection::About
     ) {
         return gpui::Empty.into_any_element();
     }
     if which == UserSection::Keyboard {
         // Its own state: the voice rows' capture (desktop polish 1 Task 13).
         return keyboard::view(ctx, window, cx);
+    }
+    if which == UserSection::About {
+        return about::view(ctx, window, cx);
     }
     let view = window.use_keyed_state("user-settings", cx, |window, cx| {
         UserSettings::new(window, cx)

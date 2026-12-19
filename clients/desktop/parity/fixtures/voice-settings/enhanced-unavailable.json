@@ -46,7 +46,7 @@
     {
       "do": "click",
       "web": "role=radio[name=\"Lightweight\"]",
-      "gpui": "voice-noise"
+      "gpui": "voice-noise-box"
     },
     {
       "do": "key",

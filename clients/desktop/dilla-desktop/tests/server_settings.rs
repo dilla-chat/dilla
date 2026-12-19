@@ -31,7 +31,11 @@ fn parity(name: &str) {
 macro_rules! parity_tests {
     ($($test:ident => $state:literal),* $(,)?) => {$(
         #[test]
-        #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), ignore = "references are Linux and macOS only")]
+        // Every fixture of this list: the redesign's frame (plan 2026-12-17 Task 3) moves the shots.
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "macos")),
+            ignore = "references are Linux and macOS only"
+        )]
         fn $test() {
             parity($state);
         }
@@ -57,29 +61,39 @@ parity_tests! {
     parity_server_settings_join_roles_b => "join-roles-b",
 }
 
-/// BotSection.tsx's Join roles page with no Bot installation (a fixture is an instance with none): the section's title,
-/// the Bot setup button, the page's own heading and note, and why it cannot be set; no role select and nothing to save.
+/// New members' Join role with no Bot installation (a fixture is an instance with none): the control stays, off, and
+/// there is nothing to save.
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
     ignore = "the headless renderer is Linux only here"
 )]
-fn the_join_roles_page_without_a_bot_offers_its_setup_and_no_select() {
+fn the_join_role_without_a_bot_is_off_with_the_way_to_the_bot() {
+    use dilla_desktop::strings::t;
     let mut driver = dilla_parity::Driver::launch_fixture(&fixture("join-roles"), None, &[]);
     driver.wait_idle();
-    assert!(driver.element("join-role-select").is_none());
+    let tree = driver.a11y_tree();
+    assert!(
+        tree.find("ComboBox", t("settingsRedesign.newMembers.joinRole"))
+            .is_some_and(|n| n.disabled),
+        "the join role control is off"
+    );
+    assert!(
+        tree.find("Button", t("settingsRedesign.bot.openBot"))
+            .is_some(),
+        "the way to the Bot"
+    );
     assert!(driver.element("settings-save").is_none());
 }
 
-/// WelcomeSettingsPanel.tsx with no Bot (a fixture is an instance with none): the page says why it cannot be used by the
-/// panel's conditions (a Bot without the capability, no Bot channel), not the three lines it once always drew; the viewer
-/// is the owner, so there is no read-only line; and Load is there and disabled.
+/// New members with no Bot (a fixture is an instance with none): the warn banner, why the page cannot be used (no Bot
+/// channel), the controls off, and no Load step.
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
     ignore = "the headless renderer is Linux only here"
 )]
-fn the_welcome_page_without_a_bot_shows_why_and_a_disabled_load() {
+fn the_welcome_page_without_a_bot_shows_why_with_its_controls_off() {
     use dilla_desktop::strings::t;
     let mut driver = dilla_parity::Driver::launch_fixture(&fixture("welcome"), None, &[]);
     driver.wait_idle();
@@ -89,22 +103,36 @@ fn the_welcome_page_without_a_bot_shows_why_and_a_disabled_load() {
             .iter()
             .any(|n| n.label.as_deref().is_some_and(|l| l.contains(t(key))))
     };
-    assert!(has("admin.bot.welcomeSettings.requiresCapability"));
+    // The banner's copy past the Bot's name (`{bot}`), whatever the fixture calls it.
+    let not_ready = t("settingsRedesign.bot.notReady")
+        .split("{bot}")
+        .max_by_key(|part| part.len())
+        .unwrap_or_default()
+        .trim();
+    assert!(
+        tree.nodes.iter().any(|n| n.role == "Alert"
+            && n.label
+                .as_deref()
+                .is_some_and(|l| l.contains(not_ready))),
+        "the warn banner"
+    );
     assert!(has("admin.bot.welcomeSettings.noChannels"));
     assert!(!has("admin.bot.welcomeSettings.readOnly"));
-    let load = tree
-        .nodes
-        .iter()
-        .find(|n| {
-            n.role == "Button" && n.label.as_deref() == Some(t("admin.bot.welcomeSettings.load"))
-        })
-        .expect("the Load button");
-    assert!(load.disabled, "Load is disabled without a Bot");
+    assert!(
+        tree.find("Button", t("admin.bot.welcomeSettings.load"))
+            .is_none(),
+        "no Load step"
+    );
+    assert!(
+        tree.find("ComboBox", t("settingsRedesign.newMembers.channel"))
+            .is_some_and(|n| n.disabled),
+        "the channel select is off"
+    );
 }
 
-/// The loaded Welcome form (Task 38 fix round 1): the fixture's server has a ready Bot with the welcome capability and
-/// `general` marked; Load is enabled, and pressing it (a fixture has no Bot: it answers as one that never configured
-/// Welcome) shows the channel select, the template field with the default and Reload, and no Load button.
+/// New members reads on open (the settings redesign): the fixture's server has a ready Bot with the welcome capability
+/// and `general` marked; a fixture has no Bot, so the read answers as one that never configured Welcome. The channel
+/// select and the message field show at once, with no Load button and no "configured" line.
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
@@ -115,12 +143,11 @@ fn the_loaded_welcome_page_offers_the_channel_the_template_and_reload() {
     let mut driver = dilla_parity::Driver::launch_fixture(&fixture("welcome-loaded"), None, &[]);
     driver.wait_idle();
     let tree = driver.a11y_tree();
-    let named = |role: &str, key: &str| {
+    let has = |role: &str, key: &str| {
         tree.nodes
             .iter()
             .any(|n| n.role == role && n.label.as_deref() == Some(t(key)))
     };
-    // A Bot with the capability and a Bot channel: no reason is given, and Load is enabled before the click.
     let notes = |key: &str| {
         tree.nodes
             .iter()
@@ -128,35 +155,20 @@ fn the_loaded_welcome_page_offers_the_channel_the_template_and_reload() {
     };
     assert!(!notes("admin.bot.welcomeSettings.requiresCapability"));
     assert!(!notes("admin.bot.welcomeSettings.noChannels"));
-    assert!(named("Button", "admin.bot.welcomeSettings.load"));
-    driver.click("welcome-load");
-    driver.wait_idle();
-    let tree = driver.a11y_tree();
-    let has = |role: &str, key: &str| {
-        tree.nodes
-            .iter()
-            .any(|n| n.role == role && n.label.as_deref() == Some(t(key)))
-    };
     assert!(
         !has("Button", "admin.bot.welcomeSettings.load"),
-        "the form replaces Load"
+        "no Load step"
     );
     assert!(
-        has("ComboBox", "admin.bot.welcomeSettings.channel"),
+        has("ComboBox", "settingsRedesign.newMembers.channel"),
         "the channel select"
     );
     assert!(
-        has("MultilineTextInput", "admin.bot.welcomeSettings.template"),
-        "the template field"
+        has("MultilineTextInput", "settingsRedesign.newMembers.message"),
+        "the message field"
     );
-    assert!(has("Button", "admin.bot.welcomeSettings.reload"), "Reload");
-    // Read of a server with no configuration: the default template and the first Bot channel are the draft, so it is a
-    // change to save, and no "configured" line.
     assert!(
-        !tree
-            .nodes
-            .iter()
-            .any(|n| n.label.as_deref() == Some(t("admin.bot.welcomeSettings.configured"))),
+        !notes("admin.bot.welcomeSettings.configured"),
         "nothing is configured yet"
     );
 }
@@ -279,7 +291,7 @@ fn body_with(
 /// the draft holds the cut value.
 #[gpui::test]
 fn the_welcome_template_stops_at_2000_utf16_units(cx: &mut gpui::TestAppContext) {
-    let (body, cx) = body_in(cx, ServerSection::Welcome);
+    let (body, cx) = body_in(cx, ServerSection::NewMembers);
     // The form shows once the page is loaded; the textarea is then in the window to take the focus.
     let (draft, field) = body.read_with(cx, |b, _| (b.welcome.clone(), b.welcome_template.clone()));
     draft.borrow_mut().loaded = true;
@@ -351,8 +363,8 @@ fn parity_server_settings_welcome_loaded() {
     dilla_parity::screen::assert_native_screen(
         &fixture("welcome-loaded"),
         "server-settings-welcome-loaded",
+        // New members reads on open: no Load step to press.
         |app| {
-            app.click("welcome-load");
             app.wait_idle();
         },
     )
@@ -1270,7 +1282,7 @@ fn a_click_opens_each_edit_channel_select_and_picks_an_option() {
 #[test]
 #[cfg(feature = "automation")]
 fn a_settings_page_select_draws_its_list_over_the_page() {
-    let name = dilla_desktop::strings::t("gif.settings.rating");
+    let name = dilla_desktop::strings::t("settingsRedesign.emojiGifs.rating");
     let mut app = dilla_parity::Driver::launch_fixture(&fixture("gifs"), None, &[]);
     app.wait_idle();
     let tree = app.a11y_tree();
@@ -1469,14 +1481,13 @@ fn keyboard_server_settings_focus_order() {
             "bot",
             "music",
             "channels",
-            "gifs",
+            // Plan 2026-12-17-settings-redesign Task 4: the merged sections, in the redesign's section order.
             "emoji",
             "members",
             "selfRoles",
-            "welcome",
-            "joinRoles",
-            "moderationLog",
+            "newMembers",
             "bans",
+            "moderationLog",
             "danger"
         ]
     );
@@ -1506,15 +1517,16 @@ fn keyboard_server_settings_escape_and_lost_section() {
     );
 }
 
-/// Tab walks the Overview in its visual order and reaches the Leave button (`server-settings-leave`, registered by this
-/// area on its own focus handle); Shift+Tab walks back out of it. The nav and the fields are the shared components'.
+/// Tab walks Leave server in its visual order and reaches the Leave button (`server-settings-leave`, registered by this
+/// area on its own focus handle); Shift+Tab walks back out of it. The nav and the fields are the shared components'. The
+/// settings redesign (plan Task 14) moved Leave out of the Overview into its own section, a member's (`danger-b`).
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
     ignore = "the headless renderer is Linux only here"
 )]
 fn keyboard_server_settings_tab_reaches_leave_and_shift_tab_leaves_it() {
-    let mut driver = dilla_parity::Driver::launch_fixture(&fixture("overview"), None, &[]);
+    let mut driver = dilla_parity::Driver::launch_fixture(&fixture("danger-b"), None, &[]);
     driver.wait_idle();
     let mut forward = Vec::new();
     for _ in 0..40 {
@@ -2133,7 +2145,8 @@ fn a_settings_handoff_has_no_entrance_in_either_direction(cx: &mut gpui::TestApp
     );
     assert_eq!(handoff(vcx), Some(false), "opened fresh");
     // Server -> user.
-    click(vcx, "nav-item-profile");
+    // The redesign (plan 2026-12-17 Task 5): the audience switch moves between the two hosts.
+    click(vcx, "audience-you");
     assert_eq!(app.read_with(vcx, |a, _| a.screen_name()), "settings");
     assert_eq!(
         handoff(vcx),
@@ -2141,7 +2154,7 @@ fn a_settings_handoff_has_no_entrance_in_either_direction(cx: &mut gpui::TestApp
         "the user settings replace the server's"
     );
     // User -> server.
-    click(vcx, "nav-item-server:overview");
+    click(vcx, "audience-server");
     assert_eq!(
         app.read_with(vcx, |a, _| a.screen_name()),
         "server-settings"
@@ -2158,7 +2171,7 @@ fn a_settings_handoff_has_no_entrance_in_either_direction(cx: &mut gpui::TestApp
 #[gpui::test]
 fn welcome_is_clean_after_load(cx: &mut gpui::TestAppContext) {
     use dilla_client::features::bot_admin::WelcomeAnswer;
-    let (body, cx) = body_in(cx, ServerSection::Welcome);
+    let (body, cx) = body_in(cx, ServerSection::NewMembers);
     let draft = body.read_with(cx, |b, _| b.welcome.clone());
     let first = dilla_client::state::ChannelId([7; 16]);
     draft.borrow_mut().answer(
@@ -2219,6 +2232,48 @@ fn native_server_settings_welcome_b() {
 
 // ---- The Releases channel setting (Task 20) ----
 
+/// A fixture copy in the temp directory, removed when the test is done with it.
+#[cfg(feature = "automation")]
+struct TempFixture(PathBuf);
+
+#[cfg(feature = "automation")]
+impl std::ops::Deref for TempFixture {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+#[cfg(feature = "automation")]
+impl Drop for TempFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// `name`'s fixture opened on the Bot section, where the Releases row lives since the settings redesign (Task 20): a copy
+/// with the route changed, in the temp directory (one per test, so tests running together never share it), removed
+/// when the returned guard drops (keep it until the app is closed).
+#[cfg(feature = "automation")]
+fn on_bot_page(name: &str, test: &str) -> TempFixture {
+    let raw = std::fs::read_to_string(fixture(name)).expect("the fixture");
+    let mut json: serde_json::Value = serde_json::from_str(&raw).expect("fixture JSON");
+    json["route"] = serde_json::Value::String("/c/{midgard}/settings/bot".to_owned());
+    let path = std::env::temp_dir().join(format!(
+        "dilla-{name}-{test}-{}-bot.json",
+        std::process::id()
+    ));
+    std::fs::write(&path, json.to_string()).expect("the fixture copy");
+    TempFixture(path)
+}
+
+/// Scrolls the Bot page down to its Channels group, where the Releases row sits (below the window's first screen).
+fn show_releases(app: &mut dilla_parity::Driver) {
+    app.wait_for("bot-card", std::time::Duration::from_secs(60));
+    app.scroll("bot-card", -3000.0);
+    app.wait_idle();
+}
+
 /// The text on screen, line by line.
 #[cfg(feature = "automation")]
 fn lines_of(app: &mut dilla_parity::Driver) -> Vec<String> {
@@ -2231,7 +2286,11 @@ fn lines_of(app: &mut dilla_parity::Driver) -> Vec<String> {
 #[cfg(feature = "automation")]
 fn the_switch_shows_the_reason_when_unavailable() {
     use dilla_desktop::strings::t;
-    let mut app = dilla_parity::Driver::launch_fixture(&fixture("releases-unavailable"), None, &[]);
+    let copy = on_bot_page(
+        "releases-unavailable",
+        "the_switch_shows_the_reason_when_unavailable",
+    );
+    let mut app = dilla_parity::Driver::launch_fixture(&copy, None, &[]);
     app.wait_idle();
     let tree = app.a11y_tree();
     let switch = tree
@@ -2239,10 +2298,13 @@ fn the_switch_shows_the_reason_when_unavailable() {
         .expect("the releases switch");
     assert!(switch.disabled, "the switch is held");
     assert_eq!(switch.toggled.as_deref(), Some("False"));
+    show_releases(&mut app);
     assert!(lines_of(&mut app).contains(&t("admin.releases.noBot").to_owned()));
     drop(app);
-    let mut app = dilla_parity::Driver::launch_fixture(&fixture("channels"), None, &[]);
+    let copy2 = on_bot_page("channels", "the_switch_shows_the_reason_when_unavailable");
+    let mut app = dilla_parity::Driver::launch_fixture(&copy2, None, &[]);
     app.wait_idle();
+    show_releases(&mut app);
     let held = app
         .a11y_tree()
         .find("Switch", t("admin.releases.label"))
@@ -2256,8 +2318,10 @@ fn the_switch_shows_the_reason_when_unavailable() {
 #[cfg(feature = "automation")]
 fn turning_off_asks_first_and_keeps_the_channel() {
     use dilla_desktop::strings::{t, tf};
-    let mut app = dilla_parity::Driver::launch_fixture(&fixture("releases"), None, &[]);
+    let copy = on_bot_page("releases", "turning_off_asks_first_and_keeps_the_channel");
+    let mut app = dilla_parity::Driver::launch_fixture(&copy, None, &[]);
     app.wait_idle();
+    show_releases(&mut app);
     let on = |app: &mut dilla_parity::Driver| {
         app.a11y_tree()
             .find("Switch", t("admin.releases.label"))
@@ -2284,8 +2348,8 @@ fn turning_off_asks_first_and_keeps_the_channel() {
         "a cancelled confirm changes nothing"
     );
     assert!(
-        lines_of(&mut app).iter().any(|l| l == "releases"),
-        "the channel is still in the list"
+        lines_of(&mut app).iter().any(|l| l == "#releases"),
+        "the channel is still in the Bot channels"
     );
 }
 
@@ -2329,7 +2393,23 @@ fn a_typed_name_is_applied_when_releases_turns_on() {
 #[gpui::test]
 fn a_failed_turn_on_is_announced(cx: &mut gpui::TestAppContext) {
     use dilla_desktop::strings::tf;
-    let (body, vcx) = body_in(cx, ServerSection::Channels);
+    // The row is the Bot page's since the settings redesign (Task 20): the server settings open on Bot, whose page
+    // draws the body's Releases row.
+    cx.update(dilla_desktop::install);
+    let community = dilla_client::state::CommunityId([1; 16]);
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        dilla_desktop::screens::server_settings::ServerSettingsView::new(
+            community,
+            std::sync::Arc::new(managed_state(community)),
+            None,
+            dilla_desktop::screens::shell::Clock::Local,
+            Some(ServerSection::Bot),
+            window,
+            cx,
+        )
+    });
+    vcx.run_until_parked();
+    let body = view.read_with(vcx, |v, _| v.body());
     body.update(vcx, |b, cx| b.fail_releases("E_FORBIDDEN", cx));
     let said = tf("admin.releases.error.other", &[("code", "E_FORBIDDEN")]);
     vcx.update(|window, cx| {
@@ -2358,7 +2438,11 @@ fn a_failed_turn_on_is_announced(cx: &mut gpui::TestAppContext) {
 #[cfg(feature = "automation")]
 fn the_held_switch_is_described_by_its_reason() {
     use dilla_desktop::strings::t;
-    let mut app = dilla_parity::Driver::launch_fixture(&fixture("releases-unavailable"), None, &[]);
+    let copy = on_bot_page(
+        "releases-unavailable",
+        "the_held_switch_is_described_by_its_reason",
+    );
+    let mut app = dilla_parity::Driver::launch_fixture(&copy, None, &[]);
     app.wait_idle();
     let tree = app.a11y_tree();
     let switch = tree
@@ -2376,7 +2460,11 @@ fn the_held_switch_is_described_by_its_reason() {
 #[cfg(feature = "automation")]
 fn the_name_field_defaults_to_releases() {
     use dilla_desktop::strings::t;
-    let mut app = dilla_parity::Driver::launch_fixture(&fixture("releases-unavailable"), None, &[]);
+    let copy = on_bot_page(
+        "releases-unavailable",
+        "the_name_field_defaults_to_releases",
+    );
+    let mut app = dilla_parity::Driver::launch_fixture(&copy, None, &[]);
     app.wait_idle();
     let tree = app.a11y_tree();
     let field = tree
@@ -2390,7 +2478,8 @@ fn the_name_field_defaults_to_releases() {
 #[cfg(feature = "automation")]
 fn the_switch_is_keyboard_operable_and_announced() {
     use dilla_desktop::strings::t;
-    let mut app = dilla_parity::Driver::launch_fixture(&fixture("releases"), None, &[]);
+    let copy = on_bot_page("releases", "the_switch_is_keyboard_operable_and_announced");
+    let mut app = dilla_parity::Driver::launch_fixture(&copy, None, &[]);
     app.wait_idle();
     let mut reached = None;
     for _ in 0..40 {
@@ -2418,7 +2507,8 @@ fn the_switch_is_keyboard_operable_and_announced() {
     );
 }
 
-/// The Releases channel setting, on: a GPUI-only reference (`native/server-settings-releases`).
+/// The Releases channel setting, on, in Server settings › Bot (the redesign moved it there from Channels): a GPUI-only
+/// reference (`native/server-settings-releases`).
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
@@ -2428,7 +2518,7 @@ fn parity_server_settings_releases() {
     dilla_parity::screen::assert_native_screen(
         &fixture("releases"),
         "server-settings-releases",
-        |_| {},
+        show_releases,
     )
     .unwrap_or_else(|e| panic!("server-settings/releases differs from its golden shot: {e}"));
 }
@@ -2443,7 +2533,7 @@ fn parity_server_settings_releases_unavailable() {
     dilla_parity::screen::assert_native_screen(
         &fixture("releases-unavailable"),
         "server-settings-releases-unavailable",
-        |_| {},
+        show_releases,
     )
     .unwrap_or_else(|e| {
         panic!("server-settings/releases-unavailable differs from its golden shot: {e}")
@@ -2903,4 +2993,56 @@ fn native_server_settings_emoji_add() {
     .unwrap_or_else(|e| {
         panic!("native/server-settings-emoji-add differs from its golden shot: {e}")
     });
+}
+
+// ---- settings redesign Task 22: the sections and states with no golden yet ----
+//
+// GPUI goldens under `native/`, made on Linux as every native golden is (TOLERANCES.md "macOS"): each stays ignored until
+// its golden is blessed there, then its ignore goes.
+
+fn redesign_native(name: &str, golden: &str, prepare: impl FnOnce(&mut dilla_parity::Driver)) {
+    dilla_parity::screen::assert_native_screen(&fixture(name), golden, |app| {
+        app.wait_idle();
+        prepare(app);
+        app.wait_idle();
+    })
+    .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
+}
+
+/// Roles with every permission group open (`docs/design/settings-redesign/shots/server-05b-roles-all-open.png`): Expand
+/// all once.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_roles_all_open() {
+    redesign_native("roles", "server-settings-roles-all-open", |app| {
+        app.click("roles-expand-all");
+    });
+}
+
+/// Roles with every permission group closed (`shots/server-05c-roles-all-closed.png`): Expand all, then Collapse all.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_roles_all_closed() {
+    redesign_native("roles", "server-settings-roles-all-closed", |app| {
+        app.click("roles-expand-all");
+        app.wait_idle();
+        app.click("roles-expand-all");
+    });
+}
+
+/// The member's server view (`shots/states.png`, access): Mira, a member with no admin permission, opens Midgard's
+/// settings; the nav holds only what a member may open.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_member_view() {
+    redesign_native("overview-member", "server-settings-member-view", |_| {});
 }

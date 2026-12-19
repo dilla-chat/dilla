@@ -728,6 +728,21 @@ mod tests {
         assert_eq!(save_plan(CH, &rows, EVERYONE, &draft), [w(0, MUTED, 0, 0)]);
     }
 
+    /// The desktop's edit Save writes Advanced permissions before the access picker: a Send deny already on `@everyone`
+    /// stays when the picker makes the channel private, which adds the VIEW deny beside it.
+    #[test]
+    fn making_private_keeps_a_send_deny_on_everyone() {
+        let (roles, members) = (roles(), members());
+        let rows = [ow(0, EVERYONE, 0, perm::SEND_MESSAGES)];
+        let mut draft = draft_of(&access_view(CH, &rows, &ctx(&roles, &members), false));
+        draft.private = true;
+        draft.access.retain(|t| *t != ChipTarget::Everyone);
+        assert_eq!(
+            save_plan(CH, &rows, EVERYONE, &draft),
+            [w(0, EVERYONE, 0, perm::SEND_MESSAGES | V)]
+        );
+    }
+
     #[test]
     fn an_unchanged_draft_writes_nothing() {
         let (roles, members) = (roles(), members());

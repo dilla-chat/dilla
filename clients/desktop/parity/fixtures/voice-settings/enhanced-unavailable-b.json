@@ -63,12 +63,12 @@
     {
       "do": "click",
       "web": "role=switch[name=\"Echo cancellation\"]",
-      "gpui": "voice-echo"
+      "gpui": "voice-echo-box"
     },
     {
       "do": "click",
       "web": "role=radio[name=\"Lightweight\"]",
-      "gpui": "voice-noise"
+      "gpui": "voice-noise-box"
     },
     {
       "do": "key",

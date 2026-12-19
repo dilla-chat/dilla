@@ -13,6 +13,4 @@ export const sharedHistory = {
   'history.setting.hint': 'New members see this much history, checked against the server’s fingerprints.',
   'history.dmOptIn': 'Share this conversation’s history with people added later',
   'history.dmOptIn.hint': 'History is shared only if everyone here turns this on.',
-  'history.optInOn': '{name} turned on sharing history',
-  'history.optInOff': '{name} turned off sharing history',
 } as const;

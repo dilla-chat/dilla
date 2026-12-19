@@ -46,7 +46,7 @@ use gpui_component::input::{InputEvent, InputState, TextareaState};
 
 use dilla_desktop_ui::a11y::{Accessible, Live, Role};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
-use dilla_desktop_ui::components::confirm_dialog::ConfirmDialog;
+use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::dialog::Dialog;
 use dilla_desktop_ui::components::select::Select;
 use dilla_desktop_ui::components::settings::frame::SECTION_GAP;
@@ -1191,6 +1191,7 @@ pub fn overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyEle
                 copy::WORKING,
                 copy::CANCEL,
             )
+            .tone(Tone::Danger)
             .on_confirm(move |window, cx| {
                 answer_delete(w, Some(true), cx);
                 window.refresh();

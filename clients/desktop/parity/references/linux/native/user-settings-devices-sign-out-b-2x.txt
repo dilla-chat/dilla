@@ -1,39 +1,46 @@
-Devices
-YOU
+Ada
+AD
+ACCOUNT
+@ada
+Devices & sync
 ESC
-Every device that holds your keys.
-Profile
-Sign-in
-Chrom
+You
+Every device that holds your keys, and what follows you between them.
+Search settings
 Sign out and remove this device?
-Sign out
-active
-Devices
+THIS DEVICE
+ACCOUNT
+Chrome on L
 This device is removed from your account and its data here is	cleared. You can sign in again later with your password and	recovery key. Enter the key to confirm.
-Sync
-Unnam
+Sign out
+Profile
+Active now
+Sign-in
+Recovery key
+Devices & sync
+OTHER DEVICES
+Removing a dev
+APP
+0 of 52 characters
+Unnamed dev
+Notifications
 Remove
 5048c3
-Notifications
-Recovery key
-Voice
-Keyboard
-0 of 52 characters
-Appearance
-Privacy
+Voice & audio
 Close
 Sign out
+Keyboard
+SYNC
+Appearance
+Sync
+OFF
+Turn on sync
+Your settings, read positions, blocks and verifications stay on	this device.
+PRIVACY & SAFETY
+Privacy
+Audio devices, window layout and system-wide shortcuts stay on this device.
+Safety numbers
+SUPPORT
+About & updates
 Diagnostics
-MIDGARD CREW
-Overview
-Roles
-Invites
-Bot
-Music
-Channels
-GIFs
-Emoji
-Members
-Self-service roles
-Welcome messages
-Join roles
+Dilla 0.2.0-alpha.43

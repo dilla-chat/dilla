@@ -1,12 +1,15 @@
 //! Server settings → Roles: packages/web/src/screens/admin/RolesSection.tsx. The role list beside the selected role's
-//! editor (`RoleEditor`): its name, colour and permission toggles, every change saved at once through the client's roles
-//! API, one after another. Moving, deleting and the two display options sit in each role's context menu (Ruling X).
+//! editor (`RoleEditor`), as the settings redesign draws it (README §8b, Task 18): the list highest first, the editor's
+//! header with Move up, Move down and Delete role, and five accordions (Name and display, then the four permission
+//! groups). The name is a draft held by the settings guard; every other change saves at once through the client's roles
+//! API, one after another, and says so in its row.
 //!
 //! The gates are the web's, and advisory (the instance decides every request again): a role at or above my highest role
 //! (when I am not the owner) shows but cannot change, and a permission I do not hold, as the one resolver
 //! (`features::roles::perm::resolve_community`, through `held_bits`) answers it, cannot be given or taken.
 
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use dilla_client::Client;
@@ -19,37 +22,114 @@ use dilla_client::state::{AppState, CommunityId};
 use dilla_client::sync::api::ApiError;
 use gpui::{
     AnyElement, App, AppContext, Entity, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Point, SharedString, Styled, Subscription, Window, WindowId, div,
+    ParentElement, SharedString, Styled, Subscription, Window, WindowId, div,
 };
 use gpui_component::input::{InputEvent, InputState};
 
-use dilla_desktop_ui::components::action_menu::{ActionMenu, MenuItem};
+use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
+use dilla_desktop_ui::components::icon_button::{IconButton, IconButtonSize};
 use dilla_desktop_ui::components::members::role_editor::{
-    DisplayOptions, EditorLabels, EditorRole, PermGroup, PermToggle, RoleEditor,
+    EditorLabels, EditorRole, RoleEditor, swatches,
 };
-use dilla_desktop_ui::components::settings::frame::section_header_full;
+use dilla_desktop_ui::components::settings::accordion::Accordion;
+use dilla_desktop_ui::components::settings::frame::{Section as Page, section_head};
+use dilla_desktop_ui::components::settings::row::{RowStatus, SettingsRow};
+use dilla_desktop_ui::components::settings::states::Skeleton;
+use dilla_desktop_ui::components::tag::TagTone;
+use dilla_desktop_ui::components::text_field::TextField;
+use dilla_desktop_ui::components::toggle::Toggle;
+use dilla_desktop_ui::icon_names::IconName;
 use dilla_desktop_ui::text::line;
-use dilla_desktop_ui::tokens::{color, text};
+use dilla_desktop_ui::tokens::{color, font, radius, settings, text};
 
-use crate::slots::SlotCx;
+use crate::router::ServerSection;
+use crate::screens::settings_host::Dest;
+use crate::screens::settings_reveal::RevealTarget;
+use crate::screens::settings_status;
+use crate::slots::{SectionId, SlotCx};
 use crate::strings::{t, tf};
 
 use super::{ensure_loaded, hex, my_bits, request_role_delete, role_delete_dialog, ui};
+
+/// The four permission groups (Expand all acts on these only).
+const PERM_GROUPS: [&str; 4] = ["general", "moderation", "voice", "music"];
 
 /// RolesSection.tsx `NEW_ROLE_COLOR`: a new role is grey, with View channels and Send messages.
 pub const NEW_ROLE_COLOR: u32 = 0xB0_BEC5;
 pub const NEW_ROLE_ALLOW: u32 = perm::VIEW_CHANNEL | perm::SEND_MESSAGES;
 
-/// RolesSection.tsx `orderRoles`: @everyone first, then the other roles from the highest down (ties by id).
+/// The settings redesign's order (README §4, "highest first, @everyone last"): the roles from the highest down (ties by
+/// id), then @everyone.
 pub fn order_roles(all: &[RoleSummary], everyone: Option<RoleId>) -> Vec<RoleSummary> {
     let is_everyone = |r: &RoleSummary| Some(r.id) == everyone || r.position == 0;
     let mut rest: Vec<RoleSummary> = all.iter().filter(|r| !is_everyone(r)).cloned().collect();
     rest.sort_by(|a, b| b.position.cmp(&a.position).then(a.id.cmp(&b.id)));
-    all.iter()
-        .filter(|r| is_everyone(r))
-        .cloned()
-        .chain(rest)
+    rest.into_iter()
+        .chain(all.iter().filter(|r| is_everyone(r)).cloned())
         .collect()
+}
+
+/// The role editor's five accordions (README §8b), in order: Name and display, then the four permission groups.
+pub const GROUPS: [&str; 5] = ["display", "general", "moderation", "voice", "music"];
+
+/// The groups open when the settings open: Name and display, and General.
+pub fn default_open() -> BTreeSet<&'static str> {
+    ["display", "general"].into_iter().collect()
+}
+
+/// The permissions that do nothing yet ("Has no effect in this version."): still switchable, tagged "No effect yet".
+pub const NO_EFFECT: [PermKey; 5] = [
+    PermKey::ManageMessages,
+    PermKey::AuditLog,
+    PermKey::Mute,
+    PermKey::Move,
+    PermKey::Nicknames,
+];
+
+/// A permission group's summary: "6 of 9 on".
+pub fn summary(on: usize, total: usize) -> String {
+    tf(
+        "settingsRedesign.roles.summary",
+        &[("on", &on.to_string()), ("total", &total.to_string())],
+    )
+}
+
+/// The search anchor of a permission row: `role-perm-<key>`.
+pub fn perm_anchor(key: PermKey) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    // App-wide by design: one fixed name per permission, made once.
+    static ANCHORS: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    ANCHORS
+        .get_or_init(|| {
+            PermKey::ALL
+                .iter()
+                .map(|k| {
+                    let name: &'static str =
+                        Box::leak(format!("role-perm-{}", k.key()).into_boxed_str());
+                    (k.key(), name)
+                })
+                .collect()
+        })
+        .get(key.key())
+        .copied()
+        .unwrap_or("role-perm")
+}
+
+/// The permission group that holds `key`.
+fn group_of(key: PermKey) -> Option<&'static str> {
+    ROLE_PERM_GROUPS
+        .iter()
+        .find(|(_, keys)| keys.contains(&key))
+        .map(|(g, _)| *g)
+}
+
+/// A permission row's save status key: the role's own (a failure on Crew is never shown on Deck's row).
+pub fn row_key(role: &RoleId, key: PermKey) -> settings_status::RowKey {
+    (
+        SectionId::Server(ServerSection::Roles),
+        SharedString::from(format!("perm-{}-{}", hex(role), key.key())),
+    )
 }
 
 /// One permission row of the editor: the key, whether the role allows it, and its lock (`None`: may toggle).
@@ -292,11 +372,22 @@ impl RolesView {
 }
 
 /// A change saved after the ones before it (a fast run of toggles applies in order).
+#[derive(Clone)]
 struct Save {
     community: CommunityId,
     role: RoleId,
-    patch: RolePatch,
-    shown: String,
+    what: Change,
+}
+
+/// What a queued save changes.
+#[derive(Clone)]
+enum Change {
+    /// A whole patch (the name, the colour, a display option).
+    Patch(RolePatch),
+    /// One permission bit set to `on`: the patch is made when it is sent, from the role's allow then (with the bits
+    /// saved since and not yet in the state), so a retry or a save queued behind a failure carries no other bit. Its
+    /// row says Saved, or that it is back to on or off with Try again.
+    Perm { key: PermKey, on: bool },
 }
 
 /// An optimistic change, shown until the instance's own answer replaces the role (or the save fails).
@@ -332,14 +423,151 @@ pub struct RolesUi {
     status: Option<(String, bool)>,
     over: Option<Override>,
     awaiting: Option<RoleId>,
-    menu: Option<(CommunityId, RoleId, Point<Pixels>)>,
-    /// The two display check boxes' focus handles (show separately, mentionable).
-    option_focus: Vec<FocusHandle>,
     queue: VecDeque<Save>,
     saving: bool,
+    /// Permission bits saved and not yet in the state's role (its event is on its way): a later patch is made on top.
+    applied: Vec<Applied>,
+    /// The permission save on its way, and whether the state has shown its bit since it went: an ack for a bit the
+    /// state already showed (and someone may have flipped since) lays nothing over the state.
+    in_flight: Option<(Applied, bool)>,
+    /// The line a failed move put up: a move that lands takes this one away, never another alert.
+    move_line: Option<String>,
+    /// A move is on its way: another press waits for it.
+    moving: bool,
     /// A New role is on its way: another click is ignored until it answers, so one click makes one role (review I-E1).
     creating: bool,
     focus: Vec<FocusHandle>,
+    /// Which accordions are open: kept while the settings stay open, the default again when they open anew
+    /// ([`reset_open`]). Never persisted.
+    open: Option<BTreeSet<&'static str>>,
+    /// The name draft's link to the settings guard: Save and Reset ask here, the next draw does it.
+    name_asks: Rc<RefCell<NameAsks>>,
+    /// A role chosen while the name had a draft: opened once the draft is discarded.
+    pending_role: Option<RoleId>,
+    #[cfg(feature = "test-hooks")]
+    calls: Option<Rc<RefCell<Vec<String>>>>,
+    /// Tests: the role saves sent and waiting for the test's answer.
+    #[cfg(feature = "test-hooks")]
+    saves: Option<VecDeque<SaveAnswer>>,
+}
+
+/// A permission bit saved and not yet shown by the state: its community, role, permission and value.
+type Applied = (CommunityId, RoleId, PermKey, bool);
+
+/// Forgets the saved bits `state` shows, and those of roles it no longer has.
+fn prune(applied: &mut Vec<Applied>, state: &AppState) {
+    applied.retain(|(community, role, key, on)| {
+        state
+            .roles
+            .roles_of(*community)
+            .iter()
+            .find(|r| r.id == *role)
+            .is_some_and(|r| (r.allow & key.bit() != 0) != *on)
+    });
+}
+
+/// Whether `state` shows `entry`'s bit.
+fn shows(state: &AppState, (community, role, key, on): &Applied) -> bool {
+    state
+        .roles
+        .roles_of(*community)
+        .iter()
+        .find(|r| r.id == *role)
+        .is_some_and(|r| (r.allow & key.bit() != 0) == *on)
+}
+
+impl RolesUi {
+    /// A state seen: the saved bits it shows (or whose role it lost) are forgotten, and a save on its way notes that the
+    /// state showed its bit.
+    fn follow(&mut self, state: &AppState) {
+        prune(&mut self.applied, state);
+        if let Some((entry, seen)) = self.in_flight.as_mut()
+            && shows(state, entry)
+        {
+            *seen = true;
+        }
+    }
+}
+
+/// A new state: every window forgets the saved bits it shows and the roles it lost (an outside change after them is
+/// never undone by a later save).
+pub fn follow_state(state: &AppState, cx: &mut App) {
+    crate::per_window::each_mut::<RolesUi>(cx, |_, r| r.follow(state));
+}
+
+/// Tests (feature `test-hooks`): how many saved bits window `w` still lays over the state.
+#[cfg(feature = "test-hooks")]
+pub fn applied_for_tests(w: WindowId, cx: &mut App) -> usize {
+    roles_ui(w, cx).applied.len()
+}
+
+/// What finishes a save once its answer is in.
+#[cfg(feature = "test-hooks")]
+type SaveAnswer = Box<dyn FnOnce(Result<(), ApiError>, &mut App)>;
+
+/// What the settings guard asked of the role name's draft.
+#[derive(Default)]
+struct NameAsks {
+    save: bool,
+    reset: bool,
+}
+
+/// The role name's draft as the settings guard's open section.
+struct NameDraft(Rc<RefCell<NameAsks>>);
+
+impl crate::edit_state::Section for NameDraft {
+    fn save(&mut self) -> bool {
+        self.0.borrow_mut().save = true;
+        true
+    }
+
+    fn reset(&mut self) {
+        self.0.borrow_mut().reset = true;
+    }
+}
+
+/// Tests (feature `test-hooks`): window `w`'s role moves are written to `calls` ("up <hex>", "down <hex>"), and its role
+/// saves too ("save <hex> allow=<n>", "save <hex> patch"), each waiting for [`answer_save_for_tests`].
+#[cfg(feature = "test-hooks")]
+pub fn record_calls_for_tests(w: WindowId, calls: Rc<RefCell<Vec<String>>>, cx: &mut App) {
+    let r = roles_ui(w, cx);
+    r.calls = Some(calls);
+    r.saves = Some(VecDeque::new());
+}
+
+/// Tests (feature `test-hooks`): answers the oldest role save of window `w` sent while recording (`Err` with `code`).
+/// Returns whether one was waiting.
+#[cfg(feature = "test-hooks")]
+pub fn answer_save_for_tests(w: WindowId, failed: Option<&str>, cx: &mut App) -> bool {
+    let Some(finish) = roles_ui(w, cx).saves.as_mut().and_then(VecDeque::pop_front) else {
+        return false;
+    };
+    let answer = match failed {
+        None => Ok(()),
+        Some(code) => Err(ApiError {
+            status: 500,
+            code: code.to_owned(),
+            detail: String::new(),
+            retry_after_ms: None,
+            extra: Vec::new(),
+        }),
+    };
+    finish(answer, cx);
+    true
+}
+
+/// Tests (feature `test-hooks`): the moves of window `w` answer at once, `failed` with that code.
+#[cfg(feature = "test-hooks")]
+pub fn finish_move_for_tests(w: WindowId, failed: Option<&str>, name: &str, cx: &mut App) {
+    match failed {
+        None => moved(w, cx),
+        Some(code) => move_failed(w, name, code, cx),
+    }
+}
+
+/// Settings opened anew in window `w`: the accordions are the default again.
+pub fn reset_open(w: WindowId, cx: &mut App) {
+    roles_ui(w, cx).open = None;
 }
 
 fn roles_ui(w: WindowId, cx: &mut App) -> &mut RolesUi {
@@ -364,7 +592,42 @@ pub fn select_role(w: WindowId, role: RoleId, cx: &mut App) {
     r.draft = None;
     r.name_error = None;
     r.status = None;
-    r.menu = None;
+    cx.refresh_windows();
+}
+
+/// Opens whatever closed group of the role editor holds `anchor` in window `w`, so a search result or a link inside it can
+/// be scrolled to and ringed (README §8b): `role-perm-<key>` opens that permission's group.
+pub fn open_for_anchor(w: WindowId, anchor: &str, cx: &mut App) {
+    let Some(group) = PermKey::ALL
+        .iter()
+        .find(|k| perm_anchor(**k) == anchor)
+        .and_then(|k| group_of(*k))
+    else {
+        return;
+    };
+    let r = roles_ui(w, cx);
+    r.open.get_or_insert_with(default_open).insert(group);
+    cx.refresh_windows();
+}
+
+/// The open accordions of window `w`: the default since the settings opened.
+fn open_groups(w: WindowId, cx: &mut App) -> BTreeSet<&'static str> {
+    roles_ui(w, cx)
+        .open
+        .get_or_insert_with(default_open)
+        .clone()
+}
+
+fn set_open(w: WindowId, groups: &[&'static str], open: bool, cx: &mut App) {
+    let r = roles_ui(w, cx);
+    let set = r.open.get_or_insert_with(default_open);
+    for g in groups {
+        if open {
+            set.insert(g);
+        } else {
+            set.remove(g);
+        }
+    }
     cx.refresh_windows();
 }
 
@@ -400,27 +663,61 @@ fn client_of(w: WindowId, cx: &mut App) -> Option<(Rc<Client>, std::sync::Arc<Ap
 }
 
 /// Queues `patch` of `role` and starts the queue.
-fn save(
+fn save(w: WindowId, community: CommunityId, role: RoleId, patch: RolePatch, cx: &mut App) {
+    enqueue(
+        w,
+        Save {
+            community,
+            role,
+            what: Change::Patch(patch),
+        },
+        cx,
+    );
+}
+
+fn enqueue(w: WindowId, change: Save, cx: &mut App) {
+    roles_ui(w, cx).queue.push_back(change);
+    pump(w, cx);
+}
+
+/// The allow of `role` a permission save starts from: the state's, with the bits saved since that the state does not
+/// show yet (those it shows are forgotten).
+fn allow_now(
     w: WindowId,
+    state: &AppState,
     community: CommunityId,
     role: RoleId,
-    patch: RolePatch,
-    shown: String,
     cx: &mut App,
-) {
-    roles_ui(w, cx).queue.push_back(Save {
-        community,
-        role,
-        patch,
-        shown,
-    });
-    say(w, t("serverSettings.roles.saving").to_owned(), false, cx);
-    pump(w, cx);
+) -> Option<u32> {
+    let mut allow = state
+        .roles
+        .roles_of(community)
+        .iter()
+        .find(|r| r.id == role)?
+        .allow;
+    let r = roles_ui(w, cx);
+    r.follow(state);
+    for (_, id, k, on) in &r.applied {
+        if *id == role {
+            allow = if *on {
+                allow | k.bit()
+            } else {
+                allow & !k.bit()
+            };
+        }
+    }
+    Some(allow)
 }
 
 /// Sends the next queued change once the one before it has answered.
 fn pump(w: WindowId, cx: &mut App) {
-    let Some((client, _)) = client_of(w, cx) else {
+    #[cfg(feature = "test-hooks")]
+    let testing = roles_ui(w, cx).saves.is_some();
+    #[cfg(not(feature = "test-hooks"))]
+    let testing = false;
+    let ctx = ui(w, cx).ctx.clone();
+    let client = ctx.as_ref().and_then(|c| c.client.clone());
+    let Some(state) = ctx.map(|c| c.state).filter(|_| client.is_some() || testing) else {
         let r = roles_ui(w, cx);
         r.queue.clear();
         r.status = None;
@@ -433,32 +730,132 @@ fn pump(w: WindowId, cx: &mut App) {
     let Some(next) = r.queue.pop_front() else {
         return;
     };
+    let (community, role) = (next.community, next.role);
+    let patch = match &next.what {
+        Change::Patch(p) => p.clone(),
+        Change::Perm { key, on } => {
+            let Some(allow) = allow_now(w, &state, community, role, cx) else {
+                // The role is gone: its change goes nowhere, and says nothing.
+                let r = roles_ui(w, cx);
+                if r.over.as_ref().is_some_and(|o| o.base.id == role) {
+                    r.over = None;
+                }
+                settings_status::clear(w, row_key(&role, *key), cx);
+                cx.refresh_windows();
+                return pump(w, cx);
+            };
+            let to = if *on {
+                allow | key.bit()
+            } else {
+                allow & !key.bit()
+            };
+            RolePatch {
+                allow: Some(to),
+                ..RolePatch::default()
+            }
+        }
+    };
+    let r = roles_ui(w, cx);
     r.saving = true;
-    let Save {
-        community,
-        role,
-        patch,
-        shown,
-    } = next;
+    r.in_flight = match &next.what {
+        Change::Perm { key, on } => Some(((community, role, *key, *on), false)),
+        Change::Patch(_) => None,
+    };
+    let finish = move |answer: Result<(), ApiError>, cx: &mut App| finish_save(w, next, answer, cx);
+    #[cfg(feature = "test-hooks")]
+    if testing {
+        let what = patch
+            .allow
+            .map_or_else(|| "patch".to_owned(), |a| format!("allow={a}"));
+        let r = roles_ui(w, cx);
+        if let Some(calls) = &r.calls {
+            calls
+                .borrow_mut()
+                .push(format!("save {} {what}", hex(&role)));
+        }
+        if let Some(saves) = r.saves.as_mut() {
+            saves.push_back(Box::new(finish));
+        }
+        return;
+    }
+    let Some(client) = client else { return };
     let job = client
         .roles()
         .run(move |h| async move { h.update_role(community, role, patch).await });
     cx.spawn(async move |cx| {
         let answer = job.await;
-        cx.update(|cx| {
-            let r = roles_ui(w, cx);
-            r.saving = false;
-            match answer {
-                Ok(()) => say(w, tf("roles.editor.saved", &[("name", &shown)]), false, cx),
-                Err(e) => {
-                    r.over = None;
-                    say(w, refusal(&e), true, cx);
-                }
-            }
-            pump(w, cx);
-        });
+        cx.update(|cx| finish(answer, cx));
     })
     .detach();
+}
+
+/// A queued change answered: its row (a permission's) or the status line says so, and the next one goes.
+fn finish_save(w: WindowId, done: Save, answer: Result<(), ApiError>, cx: &mut App) {
+    // A failed bit goes back to what the state (with the saves since) holds now.
+    let now = match (&answer, ui(w, cx).ctx.clone()) {
+        (Err(_), Some(ctx)) => allow_now(w, &ctx.state, done.community, done.role, cx),
+        _ => None,
+    };
+    let state = ui(w, cx).ctx.as_ref().map(|c| c.state.clone());
+    let r = roles_ui(w, cx);
+    r.saving = false;
+    // The state showed this bit while it was on its way: it is the state's now (and may have been flipped since).
+    let seen = r.in_flight.take().is_some_and(|(_, seen)| seen);
+    let more = !r.queue.is_empty();
+    match (answer, &done.what) {
+        (Ok(()), Change::Perm { key, on }) => {
+            let (community, role, key, on) = (done.community, done.role, *key, *on);
+            r.applied.retain(|(_, id, k, _)| *id != role || *k != key);
+            if !seen {
+                r.applied.push((community, role, key, on));
+            }
+            if let Some(state) = &state {
+                prune(&mut r.applied, state);
+            }
+            settings_status::mark_saved(w, row_key(&role, key), cx);
+        }
+        (Ok(()), Change::Patch(_)) => r.status = None,
+        (Err(_), Change::Perm { key, on }) => {
+            // Only this bit goes back: the shown role keeps the changes queued after it (no flicker while they go).
+            if let Some(o) = r.over.as_mut().filter(|o| o.base.id == done.role) {
+                let was = now.unwrap_or(o.base.allow) & key.bit() != 0;
+                o.allow = if was {
+                    o.allow | key.bit()
+                } else {
+                    o.allow & !key.bit()
+                };
+            } else if !more {
+                r.over = None;
+            }
+            let previous = t(if *on {
+                "settingsRedesign.row.off"
+            } else {
+                "settingsRedesign.row.on"
+            });
+            let again = done.clone();
+            let (role, key, on) = (done.role, *key, *on);
+            let retry: settings_status::Retry = Rc::new(move |_w, cx| {
+                // Tried again: shown as asked, and sent after what is queued.
+                if let Some(o) = roles_ui(w, cx).over.as_mut().filter(|o| o.base.id == role) {
+                    o.allow = if on {
+                        o.allow | key.bit()
+                    } else {
+                        o.allow & !key.bit()
+                    };
+                }
+                enqueue(w, again.clone(), cx);
+            });
+            settings_status::mark_failed(w, row_key(&done.role, key), previous.into(), retry, cx);
+        }
+        (Err(e), Change::Patch(_)) => {
+            if !more {
+                r.over = None;
+            }
+            say(w, refusal(&e), true, cx);
+        }
+    }
+    cx.refresh_windows();
+    pump(w, cx);
 }
 
 /// Saves the typed name of the open role (on Enter and when the field loses focus).
@@ -495,8 +892,7 @@ fn commit_name(w: WindowId, cx: &mut App) {
         }
         Ok(Some(patch)) => {
             roles_ui(w, cx).name_error = None;
-            let shown = patch.name.clone().unwrap_or_default();
-            save(w, community, role, patch, shown, cx);
+            save(w, community, role, patch, cx);
         }
     }
 }
@@ -544,7 +940,8 @@ fn new_role(w: WindowId, community: CommunityId, cx: &mut App) {
     .detach();
 }
 
-/// Moves `role` one step (the role's context menu).
+/// Moves `role` one step (the editor header's Move up and Move down): one at a time; a success clears a failed move's
+/// line.
 fn move_role(
     w: WindowId,
     community: CommunityId,
@@ -552,55 +949,56 @@ fn move_role(
     direction: Direction,
     cx: &mut App,
 ) {
+    if roles_ui(w, cx).moving {
+        return;
+    }
+    #[cfg(feature = "test-hooks")]
+    if let Some(calls) = roles_ui(w, cx).calls.clone() {
+        let way = if matches!(direction, Direction::Up) {
+            "up"
+        } else {
+            "down"
+        };
+        calls.borrow_mut().push(format!("{way} {}", hex(&role.id)));
+        roles_ui(w, cx).moving = true;
+        return;
+    }
     let Some((client, _)) = client_of(w, cx) else {
         return;
     };
+    roles_ui(w, cx).moving = true;
     let id = role.id;
     let job = client
         .roles()
         .run(move |h| async move { h.move_role(community, id, direction).await });
     cx.spawn(async move |cx| {
-        if let Err(e) = job.await {
-            cx.update(|cx| {
-                say(
-                    w,
-                    tf(
-                        "roles.error.move",
-                        &[("name", &role.name), ("code", &e.code)],
-                    ),
-                    true,
-                    cx,
-                );
-            });
-        }
+        let answer = job.await;
+        cx.update(|cx| match answer {
+            Ok(()) => moved(w, cx),
+            Err(e) => move_failed(w, &role.name, &e.code, cx),
+        });
     })
     .detach();
 }
 
-fn on_menu(w: WindowId, community: CommunityId, id: RoleId, item: &str, cx: &mut App) {
-    roles_ui(w, cx).menu = None;
-    cx.refresh_windows();
-    let Some(ctx) = ui(w, cx).ctx.clone() else {
-        return;
-    };
-    let view = RolesView::of(&ctx.state, community, Some(id), None);
-    let Some(r) = view.ordered.iter().find(|r| r.id == id).cloned() else {
-        return;
-    };
-    let items = view.menu(id);
-    let has = |m: RoleMenu| items.contains(&m);
-    match item {
-        "up" if has(RoleMenu::Up) => move_role(w, community, r, Direction::Up, cx),
-        "down" if has(RoleMenu::Down) => move_role(w, community, r, Direction::Down, cx),
-        "hoist" | "mentionable" => {
-            let live = roles_ui(w, cx).over.clone().filter(|o| o.base == r);
-            let (_, _, hoist, mentionable) = Override::shown(live.as_ref(), &r);
-            let now = if item == "hoist" { hoist } else { mentionable };
-            set_option(w, community, &view, id, item, !now, cx);
-        }
-        "delete" if has(RoleMenu::Delete) => request_role_delete(w, community, id, r.name, cx),
-        _ => {}
+/// A move answered: the next press may go, and a failed move's line is gone.
+fn moved(w: WindowId, cx: &mut App) {
+    let r = roles_ui(w, cx);
+    r.moving = false;
+    if let Some(line) = r.move_line.take()
+        && r.status.as_ref().is_some_and(|(text, _)| *text == line)
+    {
+        r.status = None;
     }
+    cx.refresh_windows();
+}
+
+fn move_failed(w: WindowId, name: &str, code: &str, cx: &mut App) {
+    let line = tf("roles.error.move", &[("name", name), ("code", code)]);
+    let r = roles_ui(w, cx);
+    r.moving = false;
+    r.move_line = Some(line.clone());
+    say(w, line, true, cx);
 }
 
 /// Sets display option `option` (`"hoist"` or `"mentionable"`) of role `id` to `on`: the one path the role's menu and
@@ -628,7 +1026,6 @@ fn set_option(
     } else {
         mentionable = on;
     }
-    let name = role.name.clone();
     roles_ui(w, cx).over = Some(Override {
         base: role,
         allow,
@@ -636,7 +1033,7 @@ fn set_option(
         hoist,
         mentionable,
     });
-    save(w, community, id, patch, name, cx);
+    save(w, community, id, patch, cx);
 }
 
 /// The name a role is shown by (@everyone's is the copy's).
@@ -666,8 +1063,9 @@ fn name_input(w: WindowId, window: &mut Window, cx: &mut App) -> Entity<InputSta
                 r.name_error = None;
             }
         }
-        InputEvent::PressEnter { .. } | InputEvent::Blur => commit_name(w, cx),
-        InputEvent::Focus => {}
+        // The name is a draft (README §4): Enter is the draft bar's Save; leaving the field keeps the draft.
+        InputEvent::PressEnter { .. } => commit_name(w, cx),
+        InputEvent::Blur | InputEvent::Focus => {}
     });
     let r = roles_ui(w, cx);
     r.name = Some(input.clone());
@@ -675,7 +1073,10 @@ fn name_input(w: WindowId, window: &mut Window, cx: &mut App) -> Entity<InputSta
     input
 }
 
-/// The Roles section (`slots::settings_sections` → `members::settings_section`).
+/// The Roles section (`slots::settings_sections` → `members::settings_section`), as the settings redesign draws it
+/// (README §8b): the list (highest first, @everyone last) with its note, and the open role's editor: its header (Move
+/// up, Move down, Delete role), Name and display, then the "Permissions" bar and the four permission groups, each an
+/// accordion. The name is a draft held by the settings guard; every other change saves at once and says so in its row.
 pub fn section(
     w: WindowId,
     ctx: &SlotCx,
@@ -685,25 +1086,24 @@ pub fn section(
 ) -> AnyElement {
     ensure_loaded(w, "people", community, ctx.client.as_ref(), cx);
     let state = ctx.state.clone();
+    roles_ui(w, cx).follow(&state);
+    take_name_asks(w, cx);
     let chosen = ui(w, cx).role;
     let awaiting = roles_ui(w, cx).awaiting;
     let view = RolesView::of(&state, community, chosen, awaiting);
     if awaiting.is_some_and(|a| view.ordered.iter().any(|r| r.id == a)) {
         roles_ui(w, cx).awaiting = None;
     }
-    let head = section_header_full(t("roles.title"), Some(t("serverSettings.roles.body")));
+    let head = section_head(
+        t("settingsRedesign.nav.group.people"),
+        crate::screens::settings_map::label(SectionId::Server(ServerSection::Roles), false),
+        t("settingsRedesign.roles.intro"),
+    );
     let Some(role) = view.role.clone() else {
-        return div()
+        return Page::new(head)
+            .block(Skeleton::new("roles-loading", 3, t("roles.loading")))
+            .into_div()
             .id("settings-roles")
-            .flex()
-            .flex_col()
-            .child(head)
-            .child(line(
-                t("roles.loading"),
-                text::UI,
-                dilla_desktop_ui::text::root_line_height(text::UI),
-                color::FG_2,
-            ))
             .into_any_element();
     };
 
@@ -742,6 +1142,17 @@ pub fn section(
     }
     let read_only = is_everyone || !view.editable;
     input.update(cx, |s, cx| s.set_disabled(read_only, cx));
+    let typed = input.read(cx).value().to_string();
+    let dirty = typing && typed != shown;
+    let saving_name = roles_ui(w, cx).saving;
+    publish_name(
+        w,
+        ctx,
+        dirty,
+        saving_name,
+        view.name_patch(&typed).is_ok(),
+        cx,
+    );
 
     let rows: Vec<EditorRole> = view
         .ordered
@@ -753,28 +1164,6 @@ pub fn section(
             count: r.members,
         })
         .collect();
-    let bot = crate::screens::bot_admin::community_bot_name(&state, community);
-    let groups: Vec<PermGroup> = view
-        .permission_rows(allow)
-        .into_iter()
-        .map(|(group, keys)| PermGroup {
-            title: t(&format!("perm.group.{group}")).into(),
-            rows: keys
-                .into_iter()
-                .map(|(k, on, lock)| PermToggle {
-                    id: k.key().into(),
-                    label: t(&format!("perm.{}", k.key())).into(),
-                    hint: crate::screens::bot_admin::perm_hint(k.key(), &bot).into(),
-                    on,
-                    disabled: lock.is_some(),
-                    // RolesSection.tsx: the reason is drawn only on a role I may edit (a bit I do not hold).
-                    reason: (lock == Some(PermLock::NotHeld))
-                        .then(|| t("roles.editor.notHeld").into()),
-                })
-                .collect(),
-        })
-        .collect();
-
     let n = rows.len() + usize::from(view.can_manage);
     let focus = {
         let have = roles_ui(w, cx).focus.len();
@@ -782,13 +1171,6 @@ pub fn section(
         let r = roles_ui(w, cx);
         r.focus.extend(more);
         r.focus[..n].to_vec()
-    };
-    let option_focus = {
-        let have = roles_ui(w, cx).option_focus.len();
-        let more: Vec<FocusHandle> = (have..2).map(|_| cx.focus_handle()).collect();
-        let r = roles_ui(w, cx);
-        r.option_focus.extend(more);
-        r.option_focus.clone()
     };
     // The automation build names each row's focus by its element id.
     #[cfg(feature = "automation")]
@@ -799,27 +1181,321 @@ pub fn section(
         .chain(view.can_manage.then(|| "role-new".to_owned()))
         .zip(focus.iter())
         .map(|(id, h)| crate::automation::focus_probe(super::probe_id(&id), h).into_any_element())
-        .chain(
-            ["role-opt-hoist", "role-opt-mentionable"]
-                .into_iter()
-                .zip(option_focus.iter())
-                .map(|(id, h)| {
-                    crate::automation::focus_probe(super::probe_id(id), h).into_any_element()
-                }),
-        )
         .collect();
 
-    let status = roles_ui(w, cx)
-        .status
-        .clone()
-        .map(|(s, alert)| (SharedString::from(s), alert));
-    let name_error = roles_ui(w, cx).name_error.clone().map(SharedString::from);
-    let colours = (!is_everyone).then(|| {
+    let open = open_groups(w, cx);
+    let bot = crate::screens::bot_admin::community_bot_name(&state, community);
+    let mut editor = div().flex().flex_col().min_w_0();
+    editor = editor.child(editor_header(w, &view, &role, &shown, community));
+
+    // Name and display.
+    let colour_name = (!is_everyone).then(|| {
         dilla_client::features::members::signal_palette(colour)
             .into_iter()
-            .map(|(value, key)| (value, SharedString::from(t(&format!("roles.color.{key}")))))
-            .collect()
+            .find(|(v, _)| *v == colour)
+            .map_or_else(String::new, |(_, key)| {
+                t(&format!("roles.color.{key}")).to_owned()
+            })
     });
+    let display_summary = match &colour_name {
+        Some(name) if hoist => format!("{name}, {}", t("settingsRedesign.roles.shownSeparately")),
+        Some(name) => name.clone(),
+        None => shown.clone(),
+    };
+    let mut display = Accordion::new(
+        "roles-display",
+        t("settingsRedesign.roles.group.display"),
+        display_summary,
+    )
+    .open(open.contains("display"))
+    .on_toggle(move |on, _w, cx| set_open(w, &["display"], on, cx));
+    if open.contains("display") {
+        let name_error = roles_ui(w, cx).name_error.clone().map(SharedString::from);
+        let mut field =
+            TextField::new("role-name-field", t("roles.editor.name"), &input).disabled(read_only);
+        if let Some(e) = name_error {
+            field = field.error(e);
+        }
+        #[cfg(feature = "automation")]
+        {
+            // The typed name's line box for the R13 text mask.
+            field = field.text_overlay(crate::screens::composer::typed_line(
+                div().size_full(),
+                &input.read(cx).value(),
+                dilla_desktop_ui::text::root_line_height(text::INPUT),
+            ));
+        }
+        let name_row = div()
+            .px(settings::ROW_PAD_X)
+            .py(settings::ROW_PAD_Y)
+            .relative()
+            .child(field);
+        #[cfg(feature = "automation")]
+        let name_row = name_row.child(crate::automation::bounds_probe(super::probe_id(
+            "role-name",
+        )));
+        display = display.child(crate::screens::settings_reveal::anchored_block(
+            "role-name",
+            name_row,
+        ));
+        if !is_everyone {
+            // The six swatches (and a seventh for a colour of none of them), then "no colour" (server-05b).
+            let colours: Vec<(u32, SharedString)> =
+                dilla_client::features::members::signal_palette(colour)
+                    .into_iter()
+                    .chain(std::iter::once((0, "none")))
+                    .map(|(value, key)| {
+                        (value, SharedString::from(t(&format!("roles.color.{key}"))))
+                    })
+                    .collect();
+            let colour_view = Rc::new(view.clone());
+            let base = role.clone();
+            let on_colour = view.editable.then_some({
+                move |c: u32, _w: &mut Window, cx: &mut App| {
+                    if let Some(patch) = colour_view.color_patch(colour, c) {
+                        roles_ui(w, cx).over = Some(Override {
+                            base: base.clone(),
+                            allow,
+                            color: c,
+                            hoist,
+                            mentionable,
+                        });
+                        save(w, community, base.id, patch, cx);
+                    }
+                }
+            });
+            display = display.child(crate::screens::settings_reveal::anchored(
+                "role-colour",
+                SettingsRow::new("role-colour", t("roles.editor.color"))
+                    .hint(t("settingsRedesign.roles.colourHint"))
+                    .child(swatches(colours, colour, on_colour)),
+            ));
+            if let Some(o) = view.options(hoist, mentionable) {
+                for (key, label, hint, on) in [
+                    ("hoist", t("serverSettings.roles.menu.hoist"), None, o.hoist),
+                    (
+                        "mentionable",
+                        t("serverSettings.roles.menu.mentionable"),
+                        Some(t("roles.editor.mentionableHint")),
+                        o.mentionable,
+                    ),
+                ] {
+                    let option_view = Rc::new(view.clone());
+                    let id = role.id;
+                    let mut row =
+                        SettingsRow::new(SharedString::from(format!("role-opt-{key}")), label);
+                    if let Some(hint) = hint {
+                        row = row.hint(hint);
+                    }
+                    let row = row.child(
+                        Toggle::new(
+                            SharedString::from(format!("role-opt-{key}-switch")),
+                            label,
+                            on,
+                        )
+                        .disabled(!o.editable)
+                        .on_change(move |next, _w, cx| {
+                            set_option(w, community, &option_view, id, key, next, cx);
+                        }),
+                    );
+                    #[cfg(feature = "automation")]
+                    let row = {
+                        // The automation build names each option row, with `-on` while on and `-locked` while read-only
+                        // (as the permission rows below it).
+                        let name = format!("role-opt-{key}");
+                        let mut wrap = div()
+                            .relative()
+                            .child(row)
+                            .child(crate::automation::bounds_probe(super::probe_id(&name)));
+                        if on {
+                            wrap = wrap.child(crate::automation::bounds_probe(super::probe_id(
+                                &format!("{name}-on"),
+                            )));
+                        }
+                        if !o.editable {
+                            wrap = wrap.child(crate::automation::bounds_probe(super::probe_id(
+                                &format!("{name}-locked"),
+                            )));
+                        }
+                        wrap
+                    };
+                    display = display.child(row);
+                }
+            }
+        }
+    }
+    editor = editor.child(display);
+
+    // The "Permissions" bar: Expand all while a permission group is closed, else Collapse all.
+    let all_open = PERM_GROUPS.iter().all(|g| open.contains(g));
+    let bar_label = if all_open {
+        t("settingsRedesign.roles.collapseAll")
+    } else {
+        t("settingsRedesign.roles.expandAll")
+    };
+    editor = editor.child(
+        div()
+            .mt(settings::PERM_BAR_ABOVE)
+            .mb(settings::PERM_BAR_BELOW)
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(dilla_desktop_ui::a11y::heading(
+                3,
+                t("roles.editor.permissions"),
+                line(
+                    t("roles.editor.permissions").to_uppercase(),
+                    text::MICRO,
+                    dilla_desktop_ui::text::root_line_height(text::MICRO),
+                    color::FG_3,
+                )
+                .weight(font::WEIGHT_LABEL),
+            ))
+            .child({
+                let button = div().relative().child(
+                    Button::new("roles-expand-all", bar_label)
+                        .size(ButtonSize::SettingsRow)
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(move |_, _w, cx| set_open(w, &PERM_GROUPS, !all_open, cx)),
+                );
+                #[cfg(feature = "automation")]
+                let button = button.child(crate::automation::bounds_probe("roles-expand-all"));
+                button
+            }),
+    );
+
+    let perm_view = Rc::new(view.clone());
+    let mut groups = div().flex().flex_col().gap(settings::ACCORDION_GAP);
+    for (group, keys) in view.permission_rows(allow) {
+        let is_open = open.contains(group);
+        let on = keys.iter().filter(|(_, on, _)| *on).count();
+        let failed = keys
+            .iter()
+            .filter(|(k, _, _)| {
+                matches!(
+                    settings_status::status(w, row_key(&role.id, *k), cx),
+                    RowStatus::Failed { .. }
+                )
+            })
+            .count();
+        let failed = (!is_open && failed > 0).then(|| {
+            SharedString::from(if failed == 1 {
+                t("settingsRedesign.roles.summary.failed").to_owned()
+            } else {
+                tf(
+                    "settingsRedesign.roles.summary.failedOther",
+                    &[("n", &failed.to_string())],
+                )
+            })
+        });
+        let mut accordion = Accordion::new(
+            SharedString::from(format!("roles-perm-{group}")),
+            t(&format!("settingsRedesign.roles.group.{group}")),
+            summary(on, keys.len()),
+        )
+        .open(is_open)
+        .failed(failed)
+        .on_toggle(move |next, _w, cx| set_open(w, &[group], next, cx));
+        if is_open {
+            for (k, on, lock) in keys {
+                let label = t(&format!("perm.{}", k.key()));
+                let no_effect = NO_EFFECT.contains(&k);
+                let hint = if no_effect {
+                    t("settingsRedesign.roles.noEffectHint").to_owned()
+                } else {
+                    crate::screens::bot_admin::perm_hint(k.key(), &bot)
+                };
+                let status = settings_status::status(w, row_key(&role.id, k), cx);
+                let (view, base) = (perm_view.clone(), role.clone());
+                let anchor = perm_anchor(k);
+                let build = move |ring: bool| {
+                    let mut row =
+                        SettingsRow::new(SharedString::from(format!("perm-{}", k.key())), label)
+                            .hint(hint)
+                            .status(status)
+                            .ring(ring);
+                    if no_effect {
+                        row = row
+                            .tag(t("settingsRedesign.roles.noEffect"))
+                            .tag_tone(TagTone::Neutral);
+                    }
+                    // RolesSection.tsx: the reason is drawn only on a role I may edit (a bit I do not hold).
+                    if lock == Some(PermLock::NotHeld) {
+                        row = row.reason(t("roles.editor.notHeld").into());
+                    }
+                    let row = row.child(
+                        Toggle::new(
+                            SharedString::from(format!("perm-{}-switch", k.key())),
+                            label,
+                            on,
+                        )
+                        .disabled(lock.is_some())
+                        .on_change(move |next, _w, cx| {
+                            if let Some(patch) = view.permission_patch(allow, k, next) {
+                                roles_ui(w, cx).over = Some(Override {
+                                    base: base.clone(),
+                                    allow: patch.allow.unwrap_or(allow),
+                                    color: colour,
+                                    hoist,
+                                    mentionable,
+                                });
+                                enqueue(
+                                    w,
+                                    Save {
+                                        community,
+                                        role: base.id,
+                                        what: Change::Perm { key: k, on: next },
+                                    },
+                                    cx,
+                                );
+                            }
+                        }),
+                    );
+                    let wrap = div().relative().child(row);
+                    #[cfg(feature = "automation")]
+                    let wrap = {
+                        let id = format!("perm-{}", k.key());
+                        let mut wrap =
+                            wrap.child(crate::automation::bounds_probe(super::probe_id(&id)));
+                        if on {
+                            wrap = wrap.child(crate::automation::bounds_probe(super::probe_id(
+                                &format!("{id}-on"),
+                            )));
+                        }
+                        if lock.is_some() {
+                            wrap = wrap.child(crate::automation::bounds_probe(super::probe_id(
+                                &format!("{id}-locked"),
+                            )));
+                        }
+                        wrap
+                    };
+                    wrap.into_any_element()
+                };
+                accordion = accordion.child(RevealTarget::row(anchor, build));
+            }
+        }
+        // The automation build names each group (`roles-group-<group>`); closed, it is only its header.
+        let wrap = div().relative().child(accordion);
+        #[cfg(feature = "automation")]
+        let wrap = wrap.child(crate::automation::bounds_probe(super::probe_id(&format!(
+            "roles-group-{group}"
+        ))));
+        groups = groups.child(wrap);
+    }
+    editor = editor.child(groups);
+    if let Some((status, true)) = roles_ui(w, cx).status.clone() {
+        editor = editor.child(div().mt(settings::NOTE_GAP).child(
+            dilla_desktop_ui::a11y::paragraph(
+                status.clone(),
+                line(
+                    status,
+                    text::XS,
+                    dilla_desktop_ui::text::root_line_height(text::XS),
+                    color::DANGER,
+                ),
+            ),
+        ));
+    }
 
     let labels = EditorLabels {
         new_role: t("serverSettings.roles.new").into(),
@@ -829,109 +1505,32 @@ pub fn section(
         mentionable: t("serverSettings.roles.menu.mentionable").into(),
         mentionable_hint: t("roles.editor.mentionableHint").into(),
     };
-    let menu_view = Rc::new(view.clone());
-    let option_view = Rc::new(view.clone());
-    let perm_view = Rc::new(view.clone());
-    let colour_view = Rc::new(view.clone());
-    let role_id = role.id;
-    let (base, shown_for_save) = (
-        role.clone(),
-        if is_everyone {
-            t("roles.everyone").to_owned()
-        } else {
-            role.name.clone()
-        },
-    );
-    let base2 = base.clone();
-    let shown2 = shown_for_save.clone();
-    let mut editor = RoleEditor::new("role-editor", rows, hex(&role.id), &input, labels)
+    let mut list = RoleEditor::new("role-editor", rows, hex(&role.id), &input, labels)
         .focus(focus)
         .on_select(move |id, _w, cx| {
             if let Some(id) = unhex16(id) {
-                select_role(w, id, cx);
+                choose_role(w, id, cx);
             }
         })
-        .name_read_only(read_only)
-        .name_error(name_error)
-        .colors(colours, colour)
-        .on_color(move |c, _w, cx| {
-            if let Some(patch) = colour_view.color_patch(colour, c) {
-                roles_ui(w, cx).over = Some(Override {
-                    base: base.clone(),
-                    allow,
-                    color: c,
-                    hoist,
-                    mentionable,
-                });
-                save(w, community, role_id, patch, shown_for_save.clone(), cx);
-            }
-        })
-        .options(view.options(hoist, mentionable).map(|o| DisplayOptions {
-            hoist: o.hoist,
-            mentionable: o.mentionable,
-            editable: o.editable,
-        }))
-        .option_focus(option_focus)
-        .on_option(move |option, on, _w, cx| {
-            set_option(w, community, &option_view, role_id, option, on, cx);
-        })
-        .groups(groups)
-        .on_permission(move |key, on, _w, cx| {
-            let Some(k) = PermKey::ALL.iter().find(|k| k.key() == key) else {
-                return;
-            };
-            if let Some(patch) = perm_view.permission_patch(allow, *k, on) {
-                roles_ui(w, cx).over = Some(Override {
-                    base: base2.clone(),
-                    allow: patch.allow.unwrap_or(allow),
-                    color: colour,
-                    hoist,
-                    mentionable,
-                });
-                save(w, community, role_id, patch, shown2.clone(), cx);
-            }
-        })
-        .menu(
-            {
-                let v = menu_view.clone();
-                move |id| unhex16(id).is_some_and(|id| !v.menu(id).is_empty())
-            },
-            move |id, at, _w, cx| {
-                if let Some(id) = unhex16(id) {
-                    roles_ui(w, cx).menu = Some((community, id, at));
-                    cx.refresh_windows();
-                }
-            },
-        )
-        .status(status);
+        .redesign(t("settingsRedesign.roles.listNote"), editor);
     if view.can_manage {
-        editor = editor.on_new(move |_w, cx| new_role(w, community, cx));
+        list = list.on_new(move |_w, cx| new_role(w, community, cx));
     }
     #[cfg(feature = "automation")]
     {
-        // The typed name's line box for the R13 text mask.
-        editor = editor.name_overlay(crate::screens::composer::typed_line(
-            div().size_full(),
-            &input.read(cx).value(),
-            dilla_desktop_ui::text::root_line_height(text::INPUT),
-        ));
-        editor = editor.probe(Rc::new(|id: &str| {
+        list = list.probe(Rc::new(|id: &str| {
             crate::automation::bounds_probe(super::probe_id(id)).into_any_element()
         }));
     }
 
-    let mut root = div()
+    let mut root = Page::new(head)
+        .block(list)
+        .into_div()
         .id("settings-roles")
-        .flex()
-        .flex_col()
-        .child(head)
-        .child(editor);
+        .relative();
     #[cfg(feature = "automation")]
     {
-        root = root.relative().children(focus_probes);
-    }
-    if let Some(menu) = role_menu(w, &menu_view, cx) {
-        root = root.child(menu);
+        root = root.children(focus_probes);
     }
     if let Some(dialog) = role_delete_dialog(w, cx) {
         root = root.child(dialog);
@@ -939,53 +1538,162 @@ pub fn section(
     root.into_any_element()
 }
 
-/// The open role context menu, if any.
-fn role_menu(w: WindowId, view: &RolesView, cx: &mut App) -> Option<AnyElement> {
-    let (community, id, at) = roles_ui(w, cx).menu?;
-    let r = view.ordered.iter().find(|r| r.id == id)?;
-    let live = roles_ui(w, cx).over.clone().filter(|o| o.base == *r);
-    let (_, _, hoist, mentionable) = Override::shown(live.as_ref(), r);
-    let items: Vec<MenuItem> = view
-        .menu(id)
-        .into_iter()
-        .map(|m| match m {
-            RoleMenu::Up => MenuItem::new("up", t("serverSettings.roles.menu.up")),
-            RoleMenu::Down => MenuItem::new("down", t("serverSettings.roles.menu.down")),
-            RoleMenu::Hoist(_) => {
-                MenuItem::new("hoist", t("serverSettings.roles.menu.hoist")).check(hoist)
-            }
-            RoleMenu::Mentionable(_) => {
-                MenuItem::new("mentionable", t("serverSettings.roles.menu.mentionable"))
-                    .check(mentionable)
-            }
-            RoleMenu::Delete => MenuItem::new("delete", t("serverSettings.roles.menu.delete"))
-                .danger()
-                .sep(),
-        })
-        .collect();
-    if items.is_empty() {
-        roles_ui(w, cx).menu = None;
-        return None;
-    }
-    Some(
-        ActionMenu::new(
-            "role-menu",
-            tf("serverSettings.roles.menu", &[("name", &r.name)]),
-            items,
+/// The open role's header: its colour dot and name, then Move up, Move down and Delete role, each visible (no
+/// @everyone: it neither moves nor goes).
+fn editor_header(
+    w: WindowId,
+    view: &RolesView,
+    role: &RoleSummary,
+    shown: &str,
+    community: CommunityId,
+) -> AnyElement {
+    let dot = if role.color == 0 {
+        color::FG_2
+    } else {
+        gpui::rgb(role.color).into()
+    };
+    let mut header = div()
+        .mb(settings::ROLE_HEAD_BELOW)
+        .flex()
+        .items_center()
+        .gap(settings::ROLE_HEAD_GAP)
+        .child(
+            div()
+                .flex_none()
+                .size(settings::ROLE_HEAD_DOT)
+                .rounded(radius::PILL)
+                .bg(dot),
         )
-        .no_trigger(None)
-        .priority(dilla_desktop_ui::components::POPOVER_PRIORITY)
-        .open(true)
-        .at(at)
-        .on_open_change(move |open, _w, cx| {
-            if !open {
-                roles_ui(w, cx).menu = None;
-                cx.refresh_windows();
-            }
-        })
-        .on_select(move |item, _w, cx| on_menu(w, community, id, item, cx))
-        .into_any_element(),
-    )
+        .child(
+            div().flex_1().min_w_0().flex().child(
+                line(
+                    shown.to_owned(),
+                    text::MD,
+                    dilla_desktop_ui::text::root_line_height(text::MD),
+                    color::FG,
+                )
+                .weight(font::WEIGHT_LABEL)
+                .ellipsis(),
+            ),
+        );
+    if view.is_everyone(role) {
+        return header.into_any_element();
+    }
+    let items = view.menu(role.id);
+    let has = |m: RoleMenu| items.contains(&m);
+    for (key, icon, label, direction) in [
+        (
+            "up",
+            IconName::ArrowUp,
+            tf("settingsRedesign.roles.moveUpNamed", &[("name", shown)]),
+            Direction::Up,
+        ),
+        (
+            "down",
+            IconName::ArrowDown,
+            tf("settingsRedesign.roles.moveDownNamed", &[("name", shown)]),
+            Direction::Down,
+        ),
+    ] {
+        let allowed = has(if key == "up" {
+            RoleMenu::Up
+        } else {
+            RoleMenu::Down
+        });
+        let r = role.clone();
+        header = header.child(
+            IconButton::new(SharedString::from(format!("role-move-{key}")), icon, label)
+                .size(IconButtonSize::S30)
+                .disabled(!allowed)
+                .on_click(move |_, _w, cx| move_role(w, community, r.clone(), direction, cx)),
+        );
+    }
+    let (id, name) = (role.id, role.name.clone());
+    header = header.child(
+        // server-05b-roles-all-open.png: "Delete role", beside the role's own name in the header; a screen reader hears
+        // which role it deletes.
+        Button::new("role-delete", t("settingsRedesign.roles.delete"))
+            .a11y_name(tf(
+                "settingsRedesign.roles.deleteNamed",
+                &[("name", &role.name)],
+            ))
+            .size(ButtonSize::SettingsRow)
+            .variant(ButtonVariant::Danger)
+            .disabled(!has(RoleMenu::Delete))
+            .on_click(move |_, _w, cx| request_role_delete(w, community, id, name.clone(), cx)),
+    );
+    header.into_any_element()
+}
+
+/// A role chosen in the list: opened at once, unless the name has a draft, which the settings guard asks about first
+/// (the role opens once the draft is discarded).
+fn choose_role(w: WindowId, id: RoleId, cx: &mut App) {
+    let dirty_draft = roles_ui(w, cx).draft.is_some();
+    let workspace = ui(w, cx).ctx.as_ref().and_then(|c| c.workspace.clone());
+    if dirty_draft && let Some(ws) = workspace {
+        let held = ws
+            .borrow_mut()
+            .request(Dest::Section(SectionId::Server(ServerSection::Roles)));
+        if matches!(held, crate::edit_state::Nav::Prompt) {
+            roles_ui(w, cx).pending_role = Some(id);
+            cx.refresh_windows();
+            return;
+        }
+    }
+    select_role(w, id, cx);
+}
+
+/// Hands the name draft's flags to the settings guard (while Roles is the open section).
+fn publish_name(w: WindowId, ctx: &SlotCx, dirty: bool, busy: bool, valid: bool, cx: &mut App) {
+    let Some(ws) = ctx.workspace.as_ref() else {
+        return;
+    };
+    let asks = roles_ui(w, cx).name_asks.clone();
+    let mut ws = ws.borrow_mut();
+    ws.attach(Box::new(NameDraft(asks)));
+    ws.publish(crate::edit_state::Flags {
+        dirty,
+        busy: dirty && busy,
+        can_save: dirty && valid,
+    });
+}
+
+/// What the settings guard asked since the last draw: Save sends the typed name; Reset (or Discard) puts the role's
+/// name back and opens the role chosen meanwhile.
+fn take_name_asks(w: WindowId, cx: &mut App) {
+    let asks = roles_ui(w, cx).name_asks.clone();
+    let (save_asked, reset_asked) = {
+        let mut a = asks.borrow_mut();
+        (std::mem::take(&mut a.save), std::mem::take(&mut a.reset))
+    };
+    if save_asked {
+        commit_name(w, cx);
+        // Saved from the prompt: the role chosen meanwhile opens (a name refused keeps the draft and its role).
+        if roles_ui(w, cx).name_error.is_none()
+            && let Some(id) = roles_ui(w, cx).pending_role.take()
+        {
+            select_role(w, id, cx);
+        }
+    }
+    if reset_asked {
+        let r = roles_ui(w, cx);
+        r.draft = None;
+        r.name_error = None;
+        if let Some(id) = r.pending_role.take() {
+            select_role(w, id, cx);
+        }
+        cx.refresh_windows();
+    } else {
+        // Keep editing dropped the waiting role.
+        let prompt = ui(w, cx)
+            .ctx
+            .as_ref()
+            .and_then(|c| c.workspace.clone())
+            .is_some_and(|ws| ws.borrow().prompt_open());
+        if !prompt {
+            roles_ui(w, cx).pending_role = None;
+        }
+    }
 }
 
 #[cfg(test)]

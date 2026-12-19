@@ -148,6 +148,9 @@ pub fn open_overlay(
     let handle = cx
         .open_window(options, |window, cx| {
             setup = click_through(window);
+            if setup.is_ok() {
+                keep_out_of_captures(window);
+            }
             gpui::AppContext::new(cx, |_| OverlayView::new(main, corner))
         })
         .map_err(OverlayOpenError::Other)?;
@@ -206,6 +209,138 @@ fn click_through(window: &gpui::Window) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// What the overlay window asks of the system so that no screen share shows it. Jonas 2026-12-18 ("bug on windows,
+/// theres a border"): a Windows sharer's screen capture recorded the overlay, Windows 11's 1 px DWM border around its
+/// transparent window as a light rectangle over the game, and the names of who was speaking. Either request may be
+/// refused (Windows 10 draws no such border and has no attribute for it); a refusal never fails the open.
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
+trait CaptureHiding {
+    /// No frame of the system's around the window (Windows 11's DWM border).
+    fn drop_border(&mut self) -> bool;
+    /// The window is left out of every screen capture, shown on the monitor only.
+    fn exclude_from_capture(&mut self) -> bool;
+}
+
+/// What [`hide_from_capture`] got: whether each request was granted.
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Hidden {
+    border_dropped: bool,
+    excluded: bool,
+}
+
+/// Asks for both, the second whatever the first answered.
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
+fn hide_from_capture(sys: &mut impl CaptureHiding) -> Hidden {
+    let border_dropped = sys.drop_border();
+    let excluded = sys.exclude_from_capture();
+    Hidden {
+        border_dropped,
+        excluded,
+    }
+}
+
+/// Windows: the border colour `DWMWA_COLOR_NONE` (Windows 11; refused on Windows 10, which draws no such border) and
+/// the display affinity `WDA_EXCLUDEFROMCAPTURE` (Windows 10 2004+, the Store package's minimum 10.0.19041: shown on
+/// the monitor, absent from every capture; on older systems it would act as `WDA_MONITOR`, a black box).
+#[cfg(target_os = "windows")]
+struct Win32Hiding(windows_sys::Win32::Foundation::HWND);
+
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)] // dwmapi and user32 calls on GPUI's live HWND; the SAFETY notes are at the blocks.
+impl CaptureHiding for Win32Hiding {
+    fn drop_border(&mut self) -> bool {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DwmSetWindowAttribute,
+        };
+        let none: u32 = DWMWA_COLOR_NONE;
+        // SAFETY: `self.0` is GPUI's live window, used on its own thread inside its build closure; the attribute's value
+        // is a `u32` (a COLORREF) that outlives the call, and its size is passed with it.
+        let hr = unsafe {
+            DwmSetWindowAttribute(
+                self.0,
+                DWMWA_BORDER_COLOR as u32,
+                (&raw const none).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        hr >= 0
+    }
+
+    fn exclude_from_capture(&mut self) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+        };
+        // SAFETY: `self.0` is GPUI's live top-level window, owned by this process and used on its own thread; the call
+        // takes no pointers.
+        unsafe { SetWindowDisplayAffinity(self.0, WDA_EXCLUDEFROMCAPTURE) != 0 }
+    }
+}
+
+/// Windows: the overlay draws no DWM border and is in no screen capture ([`CaptureHiding`]). A refusal is logged and
+/// the overlay stays up: it still lets every click through.
+#[cfg(target_os = "windows")]
+fn keep_out_of_captures(window: &gpui::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+    let got = hide_from_capture(&mut Win32Hiding(hwnd));
+    if !got.border_dropped || !got.excluded {
+        log::info!(
+            "overlay: border dropped {}, out of captures {}",
+            got.border_dropped,
+            got.excluded
+        );
+    }
+}
+
+/// macOS: the panel draws no shadow already ([`click_through`]), so there is no border to drop; its sharing type
+/// `none` keeps it out of the captures that honour it.
+#[cfg(target_os = "macos")]
+struct MacHiding(objc2::rc::Retained<objc2_app_kit::NSWindow>);
+
+#[cfg(target_os = "macos")]
+impl CaptureHiding for MacHiding {
+    fn drop_border(&mut self) -> bool {
+        true
+    }
+
+    fn exclude_from_capture(&mut self) -> bool {
+        self.0
+            .setSharingType(objc2_app_kit::NSWindowSharingType::None);
+        self.0.sharingType() == objc2_app_kit::NSWindowSharingType::None
+    }
+}
+
+/// macOS: see [`MacHiding`]. A refusal is logged and the overlay stays up.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)] // One cast of GPUI's AppKit view handle to an NSView reference; its SAFETY note is at the cast.
+fn keep_out_of_captures(window: &gpui::Window) {
+    use objc2_app_kit::NSView;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: as in `click_through`: GPUI's live content NSView, on the main thread, inside the window's build closure.
+    let view: &NSView = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
+    let Some(ns_window) = view.window() else {
+        return;
+    };
+    if !hide_from_capture(&mut MacHiding(ns_window)).excluded {
+        log::info!("overlay: not out of captures");
+    }
 }
 
 /// macOS: GPUI's non-activating popup panel stops taking the mouse (every click and scroll goes to the window
@@ -273,6 +408,64 @@ fn corner_bounds(
         OverlayCorner::BottomRight => (right, bottom),
     };
     gpui::Bounds::new(gpui::Point { x, y }, size)
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    /// A system that grants or refuses each request, and notes what it was asked.
+    struct Fake {
+        border: bool,
+        capture: bool,
+        asked: Vec<&'static str>,
+    }
+
+    impl CaptureHiding for Fake {
+        fn drop_border(&mut self) -> bool {
+            self.asked.push("border");
+            self.border
+        }
+
+        fn exclude_from_capture(&mut self) -> bool {
+            self.asked.push("capture");
+            self.capture
+        }
+    }
+
+    /// Jonas 2026-12-18: the overlay's border and rows were in a Windows sharer's screen share. Both requests are made
+    /// on every open, the capture exclusion even where the border is refused (Windows 10), and each answer is kept.
+    #[test]
+    fn the_overlay_asks_for_no_border_and_no_capture_whatever_is_refused() {
+        for (border, capture) in [(true, true), (false, true), (true, false), (false, false)] {
+            let mut sys = Fake {
+                border,
+                capture,
+                asked: Vec::new(),
+            };
+            let got = hide_from_capture(&mut sys);
+            assert_eq!(sys.asked, ["border", "capture"], "{border} {capture}");
+            assert_eq!(
+                got,
+                Hidden {
+                    border_dropped: border,
+                    excluded: capture
+                }
+            );
+        }
+    }
+
+    /// The Win32 values the overlay passes: `DWMWA_BORDER_COLOR` (34) set to `DWMWA_COLOR_NONE`, and
+    /// `WDA_EXCLUDEFROMCAPTURE` (0x11; `WDA_MONITOR`'s 0x1 would show a black box in captures).
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_win32_values_are_the_documented_ones() {
+        use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE};
+        use windows_sys::Win32::UI::WindowsAndMessaging::WDA_EXCLUDEFROMCAPTURE;
+        assert_eq!(DWMWA_BORDER_COLOR, 34);
+        assert_eq!(DWMWA_COLOR_NONE, 0xFFFF_FFFE);
+        assert_eq!(WDA_EXCLUDEFROMCAPTURE, 0x11);
+    }
 }
 
 #[cfg(test)]

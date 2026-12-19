@@ -53,7 +53,7 @@ pub enum PictureOwner {
 }
 
 impl PictureOwner {
-    fn shape(self) -> AvatarShape {
+    pub fn shape(self) -> AvatarShape {
         match self {
             Self::Me => AvatarShape::Circle,
             Self::Server(_) => AvatarShape::Server,

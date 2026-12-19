@@ -35,6 +35,7 @@ import { profile } from './profile.ts';
 import { gif } from './gif.ts';
 import { storeNewer } from './storeNewer.ts';
 import { settingsWorkspace } from './settingsWorkspace.ts';
+import { settingsRedesign } from './settingsRedesign.ts';
 import { botCommand } from './botCommand.ts';
 import { utility } from './utility.ts';
 import { desktopUpdate } from './desktopUpdate.ts';
@@ -73,6 +74,7 @@ export const en = {
   ...desktopUpdate,
   ...botCommand,
   ...settingsWorkspace,
+  ...settingsRedesign,
   ...gif,
   ...storeNewer,
   ...privacy,
@@ -170,10 +172,6 @@ export const en = {
   'typing.one': '{name} is typing…',
   'typing.many': 'Several people are typing…',
   'boot.loading.status': 'Starting dilla',
-  'boot.unsupported.status': 'This window cannot keep dilla’s data',
-  'boot.unsupported.detail': 'dilla needs storage that lasts. Private windows and some privacy settings turn it off. Open this address in a normal window.',
-  'boot.otherTab.status': 'dilla is open in another tab',
-  'boot.otherTab.detail': 'Use that tab, or close it. This tab takes over as soon as the other one closes.',
   'boot.storeLost.status': 'This browser can no longer open its saved data',
   'boot.storeLost.detail': 'The key that opens dilla’s storage in this browser is gone, so the account on this device cannot be used here. Resetting clears this browser so you can sign up again.',
   'boot.storeLost.action': 'Reset this browser',

@@ -14,7 +14,7 @@ use crate::a11y::{Accessible, Role};
 use crate::metrics::{OPACITY_MUTED, focus_ring};
 use crate::roving::Roving;
 use crate::text::{line, root_line_height};
-use crate::tokens::{color, radius, text};
+use crate::tokens::{color, font, radius, settings, text};
 
 type PickHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 
@@ -34,6 +34,7 @@ pub struct Segmented {
     disabled: bool,
     tall: bool,
     stretch: bool,
+    settings: bool,
     on_change: Option<PickHandler>,
     /// An extra child of each option, by its value (the app's automation probe; the ui crate has none of its own).
     option_child: Option<OptionChild>,
@@ -63,6 +64,7 @@ impl Segmented {
             disabled: false,
             tall: false,
             stretch: false,
+            settings: false,
             on_change: None,
             option_child: None,
             label: None,
@@ -90,6 +92,13 @@ impl Segmented {
     /// The Voice page's input mode (`.d-voice-settings__mode .d-segmented__option`): 28px options, 12px across.
     pub fn tall(mut self, tall: bool) -> Self {
         self.tall = tall;
+        self
+    }
+
+    /// The settings redesign's group (METRICS.md): 30px overall, 26px options 11px across with 2px between them, the
+    /// `--hairline-2` edge on `--bg-2`, label `--text-btn`; the chosen option is `--accent` with a 600 `--accent-ink` label.
+    pub fn settings(mut self) -> Self {
+        self.settings = true;
         self
     }
 
@@ -125,11 +134,20 @@ impl RenderOnce for Segmented {
             .flex_none()
             // The options wrap as the web's do when the row is too narrow (`flex-wrap: wrap`).
             .flex_wrap()
-            .p(px(2.0))
-            .bg(color::SURFACE_2)
+            .p(px(if self.settings { 1.0 } else { 2.0 }))
+            .bg(if self.settings {
+                color::BG_2
+            } else {
+                color::SURFACE_2
+            })
             .border_1()
-            .border_color(color::CONTROL_EDGE_FIELD)
+            .border_color(if self.settings {
+                color::HAIRLINE_2
+            } else {
+                color::CONTROL_EDGE_FIELD
+            })
             .rounded(radius::SEG)
+            .when(self.settings, |g| g.gap(px(2.0)))
             .when(self.stretch, |g| g.w_full().gap(px(2.0)));
         group = group.on_key_down(move |event, window, cx| {
             let Some(from) = group_handles.iter().position(|h| h.is_focused(window)) else {
@@ -175,9 +193,17 @@ impl RenderOnce for Segmented {
                     o.flex_1().flex_basis(px(0.0)).justify_center()
                 })
                 .min_w(px(24.0))
-                .min_h(px(if self.tall { 28.0 } else { 26.0 }))
+                .min_h(px(if self.settings {
+                    f32::from(settings::SEGMENTED_OPTION)
+                } else if self.tall {
+                    28.0
+                } else {
+                    26.0
+                }))
                 // A stretched option is a button with no padding of its own (share.html), the UA's 6px across.
-                .px(px(if self.stretch {
+                .px(px(if self.settings {
+                    f32::from(settings::SEGMENTED_PAD_X)
+                } else if self.stretch {
                     6.0
                 } else if self.tall {
                     12.0
@@ -187,18 +213,20 @@ impl RenderOnce for Segmented {
                 // The web's label sits one pixel above the box's middle (the font's ascent rounds up in the browser, the
                 // frame in `parity/references/linux/native/user-settings-appearance-b-2x.png`, the native golden of the frame the web drew): 3px above and 5px below keeps the
                 // 26px box and lifts the label.
-                .pt(px(if self.tall { 0.0 } else { 3.0 }))
-                .pb(px(if self.tall { 0.0 } else { 5.0 }))
+                .pt(px(if self.tall || self.settings { 0.0 } else { 3.0 }))
+                .pb(px(if self.tall || self.settings { 0.0 } else { 5.0 }))
                 .rounded(radius::SEG - px(2.0))
                 .when(checked, |o| o.bg(color::ACCENT))
                 .focus_visible(|s| s.shadow(focus_ring()))
                 .relative()
-                .child(line(
-                    label.clone(),
-                    text::BTN,
-                    root_line_height(text::BTN),
-                    fg,
-                ))
+                .child({
+                    let l = line(label.clone(), text::BTN, root_line_height(text::BTN), fg);
+                    if self.settings && checked {
+                        l.weight(font::WEIGHT_LABEL)
+                    } else {
+                        l
+                    }
+                })
                 .children(self.option_child.as_ref().and_then(|f| f(value)))
                 // Tests find an option by `segmented-<group>-<value>`, and the checked one by its `-checked` suffix.
                 .debug_selector({
@@ -218,7 +246,11 @@ impl RenderOnce for Segmented {
                     }
                 });
             option = if disabled {
-                option.cursor_not_allowed().opacity(OPACITY_MUTED)
+                // A reader hears it cannot be changed (`aria-disabled`), as a held Switch or Select says.
+                option
+                    .cursor_not_allowed()
+                    .opacity(OPACITY_MUTED)
+                    .node_props(|n| n.set_disabled())
             } else if checked {
                 option.cursor_pointer()
             } else {

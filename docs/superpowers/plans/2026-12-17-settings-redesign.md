@@ -1743,7 +1743,8 @@ pub fn open_for_anchor(w, anchor: &str, cx);
     - Webhooks: "Create webhook" in the heading.
   - Capabilities are a section draft on the workspace (`SlotCx.workspace`). Save asks for step-up and then sends the
     set.
-  - Disable confirms (`Tone::Danger`), then asks for step-up.
+  - Disable confirms (`Tone::Danger`), then sends; no client-only step-up, since the disable route takes no token
+    (server-side step-up for Bot disable is a follow-up for Jonas).
   - Restart, Enable, Disable and Rename report their result in the card's hint.
   - The releases switch is immediate; turning it off confirms (`Tone::Accent`).
 - Music:
@@ -1758,7 +1759,7 @@ pub fn open_for_anchor(w, anchor: &str, cx);
   - Bot capabilities:
     - **`bot_capabilities_draft_asks_for_step_up_on_save`** (Review focus 1): toggling shows the draft bar and sends
       nothing; Save opens step-up; confirming sends one set; leaving with the draft asks first.
-    - `bot_disable_confirms_then_steps_up`.
+    - `bot_disable_confirms_then_sends`.
     - `bot_actions_report_in_card_hint`.
   - Releases:
     - `releases_row_lives_in_bot_channels_and_keeps_its_value`: today's releases channel name and switch show

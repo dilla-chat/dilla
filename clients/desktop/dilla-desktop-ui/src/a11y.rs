@@ -205,6 +205,14 @@ pub fn last_announcement(window: &Window, cx: &App) -> Option<SharedString> {
         .map(|(_, text, _)| text.clone())
 }
 
+/// Whether the latest announcement in `window` interrupts (assertive), for tests.
+pub fn last_announcement_assertive(window: &Window, cx: &App) -> Option<bool> {
+    let id = window.window_handle().window_id();
+    cx.try_global::<Announcements>()
+        .and_then(|a| a.by_window.get(&id))
+        .map(|(_, _, live)| matches!(live, Live::Assertive))
+}
+
 /// The number of the latest announcement in `window` (each announcement takes the next one), for tests: a repeat of
 /// the same text is still a new announcement.
 pub fn announcement_seq(window: &Window, cx: &App) -> Option<u64> {

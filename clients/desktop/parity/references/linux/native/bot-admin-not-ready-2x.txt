@@ -1,0 +1,56 @@
+Midgard Crew
+MC
+BOT
+Server settings · Owner
+Bot
+ESC
+You
+Server
+Glenn runs commands for Midgard Crew.
+Search settings
+GLENN
+SERVER
+Glenn
+BOT
+Restart
+Overview
+Managed bot · failed
+Channels
+Commands are working
+Emoji & GIFs
+PEOPLE
+CAPABILITIES
+Glenn is not ready, so these can’t be changed yet.
+Members
+Roles
+Music
+Play, queue, skip and volume in voice channels
+Self-service roles
+Invites
+Polls
+Poll cards with named voters, 2–10 answers
+BOT
+Reminders
+Bot
+Private one-time reminders for each member
+Music
+Welcome messages
+New members
+Greet new members in a channel you pick
+MODERATION
+Roles
+Bans
+Join roles and self-service role panels
+Moderation log
+Announcements
+Scheduled posts in announcement channels
+Ownership
+Warnings and timeouts
+Warn and timeout, logged in the moderation log
+Message removal
+Remove messages, logged in the moderation log
+Kick
+Kick members, logged in the moderation log
+Ban
+Ban members, logged in the moderation log
+VOICE

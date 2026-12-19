@@ -10,8 +10,14 @@ use gpui::{
     SharedString, Styled, div, px,
 };
 
+use gpui::StatefulInteractiveElement as _;
+
 use super::slider::Slider;
+use crate::a11y::{Accessible, Role};
+use crate::components::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::settings::frame::section_width;
+use crate::components::settings::row::{RowStatus, hint_color};
+use crate::components::settings::states::SavedSlot;
 use crate::metrics::LABEL_TRACKING_WIDE;
 use crate::text::{line, line_height, paragraph};
 use crate::tokens::{color, font, radius, text};
@@ -279,9 +285,9 @@ impl RenderOnce for StatusPill {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(7.0))
-            .h(px(28.0))
-            .px(px(10.0))
+            .gap(px(6.0))
+            .h(px(22.0))
+            .px(px(9.0))
             .border_1()
             .border_color(edge)
             .rounded(radius::PILL)
@@ -360,4 +366,142 @@ pub fn prompt(text_: Option<&str>, width: f32) -> Option<AnyElement> {
             .child(lines(t, text::XS, 1.5, color::FG, width - 15.0))
             .into_any_element()
     })
+}
+
+/// The settings redesign's slider control (METRICS.md "Slider"): the track 180 wide, then the readout 10 from it, 52 wide,
+/// right aligned, 11.5.
+pub const SLIDER_TRACK_W: f32 = 180.0;
+pub const SLIDER_READOUT_W: f32 = 52.0;
+pub const SLIDER_GAP: f32 = 10.0;
+
+pub fn slider_control(slider: Slider, readout: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(SLIDER_GAP))
+        .child(div().flex().flex_none().w(px(SLIDER_TRACK_W)).child(slider))
+        .child(
+            div()
+                .flex_none()
+                .w(px(SLIDER_READOUT_W))
+                .flex()
+                .justify_end()
+                .child(line(
+                    readout,
+                    text::BTN,
+                    line_height(text::BTN, 1.5),
+                    color::FG,
+                )),
+        )
+}
+
+/// The space between the mic test's text and its button (METRICS.md section 8, "Voice & audio").
+pub const TEST_TEXT_GAP: f32 = 12.0;
+
+/// The microphone test's stacked row (README section 3, METRICS.md section 8): the label with the status pill on its line
+/// and the hint under it, 12 apart from the test button, all on one line; then the meter with its scale, then the
+/// readouts. Padding 14 / 16 / 16, 10 between the parts. The text and the button keep the debug names `voice-test-text`
+/// and `voice-test-action`.
+pub fn mic_test_row(
+    label_: impl Into<SharedString>,
+    pill: impl IntoElement,
+    hint: impl Into<SharedString>,
+    action: impl IntoElement,
+    meter: impl IntoElement,
+    readout: impl IntoElement,
+    status: RowStatus,
+) -> Div {
+    let (label_, hint): (SharedString, SharedString) = (label_.into(), hint.into());
+    // What the row says about its last change, as a `SettingsRow` does: the Saved slot before the button, or the message
+    // in place of the hint with Try again.
+    let (hint, hint_ink, slot) = match status {
+        RowStatus::Idle => (hint, color::FG_2, None),
+        RowStatus::Saved { since, label } => (
+            hint,
+            color::FG_2,
+            Some(
+                SavedSlot::new((ElementId::from("voice-test"), "saved"), since, label)
+                    .into_any_element(),
+            ),
+        ),
+        RowStatus::Failed {
+            message,
+            retry_label,
+            on_retry,
+        } => (
+            message,
+            hint_color(true, false),
+            Some(
+                Button::new((ElementId::from("voice-test"), "retry"), retry_label)
+                    .variant(ButtonVariant::Default)
+                    .size(ButtonSize::SettingsRow)
+                    .on_click(move |_, window, cx| on_retry(window, cx))
+                    .into_any_element(),
+            ),
+        ),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .pt(crate::tokens::settings::STACKED_TOP)
+        .pb(crate::tokens::settings::STACKED_BOTTOM)
+        .px(crate::tokens::settings::ROW_PAD_X)
+        .gap(crate::tokens::settings::STACKED_GAP)
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(TEST_TEXT_GAP))
+                .child(
+                    div()
+                        .id("voice-test-label")
+                        .a11y(Role::Label, label_.clone())
+                        .aria_description(hint.clone())
+                        .debug_selector(|| "voice-test-text".to_owned())
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    line(label_, text::SM, line_height(text::SM, 1.6), color::FG)
+                                        .weight(font::WEIGHT_LABEL),
+                                )
+                                .child(pill),
+                        )
+                        .child(
+                            div()
+                                .mt(crate::tokens::settings::HINT_GAP)
+                                .max_w(crate::tokens::settings::HINT_MAX)
+                                .child(crate::text::flow_paragraph(
+                                    hint,
+                                    text::BTN,
+                                    17.0,
+                                    hint_ink,
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(crate::tokens::settings::SAVED_GAP)
+                        .children(slot)
+                        .child(
+                            div()
+                                .debug_selector(|| "voice-test-action".to_owned())
+                                .flex_none()
+                                .child(action),
+                        ),
+                ),
+        )
+        .child(meter)
+        .child(readout)
 }

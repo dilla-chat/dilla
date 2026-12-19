@@ -21,6 +21,17 @@ use dilla_desktop::screens::members::may_moderate;
 use dilla_parity::Driver;
 use dilla_parity::screen::assert_screen;
 
+/// What the window drew under `id`: a debug selector, or an automation probe (the redesigned Roles page names its rows
+/// and options with probes).
+fn seen(
+    w: gpui::WindowId,
+    vcx: &mut gpui::VisualTestContext,
+    id: &'static str,
+) -> Option<gpui::Bounds<gpui::Pixels>> {
+    vcx.debug_bounds(id)
+        .or_else(|| dilla_desktop::automation::probed(w, id))
+}
+
 fn fixture_path(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../parity/fixtures")
@@ -228,29 +239,29 @@ fn hex(id: &[u8]) -> String {
     id.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// RolesSection.tsx `orderRoles` and the open role: @everyone first, then the roles from the highest down; with nothing
-/// chosen the top role below @everyone opens (the web's two panes with the top role's editor open).
+/// The settings redesign's order and the open role: the roles from the highest down, then @everyone; with nothing chosen
+/// the top role opens.
 #[test]
-fn the_roles_section_lists_everyone_first_and_opens_the_top_role() {
+fn the_roles_section_lists_highest_first_everyone_last_and_opens_the_top_role() {
     use dilla_desktop::screens::members::roles::RolesView;
     let f = load("server-settings/roles-b");
     let c = f.state.communities[0].id;
     let view = RolesView::of(&f.state, c, None, None);
     let names: Vec<&str> = view.ordered.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names[0], "@everyone");
-    assert_eq!(names[1], "harbour masters of the northern fleet");
-    assert_eq!(names[2], "role number 14");
-    assert_eq!(names[15], "role number 01");
+    assert_eq!(names[0], "harbour masters of the northern fleet");
+    assert_eq!(names[1], "role number 14");
+    assert_eq!(names[14], "role number 01");
+    assert_eq!(names[15], "@everyone");
     assert_eq!(
         view.role.as_ref().map(|r| r.name.as_str()),
         Some("harbour masters of the northern fleet")
     );
     // A chosen role opens while it is listed; one that is gone falls back to the top role.
-    let low = view.ordered[15].id;
+    let low = view.ordered[14].id;
     let chosen = RolesView::of(&f.state, c, Some(low), None);
     assert_eq!(chosen.role.as_ref().map(|r| r.id), Some(low));
     let gone = RolesView::of(&f.state, c, Some([0xEE; 16]), None);
-    assert_eq!(gone.role.as_ref().map(|r| r.name.as_str()), Some(names[1]));
+    assert_eq!(gone.role.as_ref().map(|r| r.name.as_str()), Some(names[0]));
     let f = load("server-settings/roles");
     let c = f.state.communities[0].id;
     let view = RolesView::of(&f.state, c, None, None);
@@ -344,7 +355,7 @@ fn the_roles_section_locks_at_or_above_my_rank_and_the_bits_i_lack() {
         ]
     );
     // @everyone has a name and no colour of its own.
-    let everyone = view.ordered[0].clone();
+    let everyone = view.ordered.last().cloned().expect("@everyone");
     let view = RolesView::of(&f.state, c, Some(everyone.id), None);
     assert!(view.editable);
     assert_eq!(view.name_patch("all"), Ok(None));
@@ -366,6 +377,9 @@ fn the_roles_section_selects_a_role_and_locks_by_rank_in_the_window() {
     );
     let mut app = Driver::launch_fixture(&fixture_path("server-settings/roles-b"), None, &[]);
     app.wait_for(&format!("role-open-{top}"), Duration::from_secs(60));
+    app.wait_idle();
+    // Kick and Manage channels are in Moderation, closed until it is opened (README §8b): Expand all opens it.
+    app.click("roles-expand-all");
     app.wait_idle();
     assert!(app.element("perm-view-locked").is_some());
     assert!(app.element("perm-kick-locked").is_some());
@@ -702,6 +716,9 @@ fn the_roles_section_saves_through_the_window_and_makes_one_role_per_click(
     for _ in 0..5 {
         pump(vcx);
     }
+    // The redesigned page is long (display, then four permission groups) and scrolls: a tall window draws all of it
+    // inside the window, so a click reaches the Kick and Manage channels switches.
+    vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(3000.0)));
     app.update_in(vcx, |a, window, cx| {
         a.open_route(
             &Route::ServerSettings {
@@ -725,23 +742,27 @@ fn the_roles_section_saves_through_the_window_and_makes_one_role_per_click(
                 std::time::Instant::now() < deadline,
                 "{what} (status {:?}, kick {:?}/{:?})",
                 vcx.update(|_, cx| status(w, cx)),
-                vcx.debug_bounds("perm-kick"),
-                vcx.debug_bounds("perm-kick-on")
+                seen(w, vcx, "perm-kick"),
+                seen(w, vcx, "perm-kick-on")
             );
         }
     };
     let click = |vcx: &mut gpui::VisualTestContext, selector: &'static str| {
-        let at = vcx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is drawn"));
-        vcx.simulate_click(at.center(), gpui::Modifiers::none());
+        let at = seen(w, vcx, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
+        // A settings row's switch sits at its right end (12px padding, then the 36px track): click it, not the label.
+        let target = if selector.starts_with("perm-") || selector.starts_with("role-opt-") {
+            gpui::point(at.right() - gpui::px(30.0), at.center().y)
+        } else {
+            at.center()
+        };
+        vcx.simulate_click(target, gpui::Modifiers::none());
     };
     until(vcx, "the roles section with New role", &|vcx| {
-        vcx.debug_bounds("role-new").is_some()
+        seen(w, vcx, "role-new").is_some()
     });
 
     // I-E1: two clicks in a row (the second before the first answered: no task runs between them) make one role.
-    let at = vcx.debug_bounds("role-new").unwrap().center();
+    let at = seen(w, vcx, "role-new").unwrap().center();
     vcx.update(|window, cx| {
         for _ in 0..2 {
             let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
@@ -768,9 +789,14 @@ fn the_roles_section_saves_through_the_window_and_makes_one_role_per_click(
     });
     let name = t("serverSettings.roles.newName");
     let created = tf("roles.editor.created", &[("name", name)]);
+    // The redesigned page draws the permission groups as accordions, Moderation (Kick) closed: open them all.
     until(vcx, "the role is created and opened", &|vcx| {
         vcx.update(|_, cx| status(w, cx)) == Some((created.clone(), false))
-            && vcx.debug_bounds("perm-kick").is_some()
+            && seen(w, vcx, "roles-expand-all").is_some()
+    });
+    click(vcx, "roles-expand-all");
+    until(vcx, "the permission groups are open", &|vcx| {
+        seen(w, vcx, "perm-kick").is_some()
     });
     std::thread::sleep(Duration::from_secs(1));
     let made = rt.block_on(async {
@@ -792,10 +818,19 @@ fn the_roles_section_saves_through_the_window_and_makes_one_role_per_click(
 
     // I-E2: Kick (she holds it) switches on and saves through the section's queue.
     click(vcx, "perm-kick");
-    let saved = tf("roles.editor.saved", &[("name", name)]);
-    until(vcx, "Kick on and the saved line", &|vcx| {
-        vcx.debug_bounds("perm-kick-on").is_some()
-            && vcx.update(|_, cx| status(w, cx)) == Some((saved.clone(), false))
+    // The redesigned page says a saved permission on its own row ("Saved" in the row's status slot), not in the
+    // section's line.
+    use dilla_client::features::roles::perm::PermKey;
+    use dilla_desktop::screens::members::roles::row_key;
+    use dilla_desktop_ui::components::settings::row::RowStatus;
+    let row_status = |vcx: &mut gpui::VisualTestContext, key: PermKey| {
+        vcx.update(|_, cx| {
+            dilla_desktop::screens::settings_status::status(w, row_key(&new_id, key), cx)
+        })
+    };
+    until(vcx, "Kick on and its row saved", &|vcx| {
+        seen(w, vcx, "perm-kick-on").is_some()
+            && matches!(row_status(vcx, PermKey::Kick), RowStatus::Saved { .. })
     });
     rt.block_on(async {
         for _ in 0..40 {
@@ -813,14 +848,17 @@ fn the_roles_section_saves_through_the_window_and_makes_one_role_per_click(
         panic!("the owner sees the new role given kick");
     });
 
-    // A bit she lacks stays locked: the click sends nothing and the line still says saved.
+    // A bit she lacks stays locked: the click sends nothing and its row stays idle.
     click(vcx, "perm-manageChannels");
     for _ in 0..10 {
         pump(vcx);
     }
-    assert!(vcx.debug_bounds("perm-manageChannels").is_some());
-    assert!(vcx.debug_bounds("perm-manageChannels-on").is_none());
-    assert_eq!(vcx.update(|_, cx| status(w, cx)), Some((saved, false)));
+    assert!(seen(w, vcx, "perm-manageChannels").is_some());
+    assert!(seen(w, vcx, "perm-manageChannels-on").is_none());
+    assert!(matches!(
+        row_status(vcx, PermKey::ManageChannels),
+        RowStatus::Idle
+    ));
     rt.block_on(async {
         owner.roles().load_access(c).await.unwrap();
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -986,24 +1024,27 @@ fn a_role_shown_separately_gets_its_own_member_list_section(cx: &mut gpui::TestA
         }
     };
     let click = |vcx: &mut gpui::VisualTestContext, selector: &'static str| {
-        let at = vcx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is drawn"));
-        vcx.simulate_click(at.center(), gpui::Modifiers::none());
+        let at = seen(w, vcx, selector).unwrap_or_else(|| panic!("{selector} is drawn"));
+        // A settings row's switch sits at its right end (12px padding, then the 36px track): click it, not the label.
+        let target = if selector.starts_with("perm-") || selector.starts_with("role-opt-") {
+            gpui::point(at.right() - gpui::px(30.0), at.center().y)
+        } else {
+            at.center()
+        };
+        vcx.simulate_click(target, gpui::Modifiers::none());
     };
     until(vcx, "the roles section", &|vcx| {
-        vcx.debug_bounds("role-new").is_some()
+        seen(w, vcx, "role-new").is_some()
     });
     // Open vip (the editor opens the top role, mods, first).
     vcx.update(|_, cx| dilla_desktop::screens::members::roles::select_role(w, vip, cx));
     until(vcx, "both boxes, enabled and unchecked", &|vcx| {
-        vcx.debug_bounds("role-opt-hoist").is_some()
-            && vcx.debug_bounds("role-opt-mentionable").is_some()
+        seen(w, vcx, "role-opt-hoist").is_some() && seen(w, vcx, "role-opt-mentionable").is_some()
     });
 
     click(vcx, "role-opt-hoist");
     until(vcx, "the box checked", &|vcx| {
-        vcx.debug_bounds("role-opt-hoist-on").is_some()
+        seen(w, vcx, "role-opt-hoist-on").is_some()
     });
     let mut shown = Vec::new();
     for _ in 0..80 {
@@ -1023,7 +1064,7 @@ fn a_role_shown_separately_gets_its_own_member_list_section(cx: &mut gpui::TestA
     let mut gone = false;
     for _ in 0..80 {
         pump(vcx);
-        if headings(&client).is_empty() && vcx.debug_bounds("role-opt-hoist").is_some() {
+        if headings(&client).is_empty() && seen(w, vcx, "role-opt-hoist").is_some() {
             gone = true;
             break;
         }
@@ -1092,25 +1133,58 @@ parity! {
     parity_server_settings_moderation_log_b => "server-settings/moderation-log-b";
 }
 
-/// Task 18 (Decision D19): server settings -> Self roles is drawn with the design system's `CheckList`s and `Select`,
-/// not the browser's `<fieldset>`: the approve box is a check list of one 32px row per role under a label line (the
-/// 10px micro label at 1.5 plus its 6px gap), and no fieldset is drawn. (The rows themselves carry no automation id: the
-/// list's height is the label line plus its rows.)
+/// Server settings -> Self-service roles (settings redesign Task 19, superseding Task 18's check lists): the roles
+/// members can give themselves are a card of switch rows, one per approvable role, named by the role; no fieldset is
+/// drawn.
 #[test]
-fn self_roles_draw_checklists() {
+fn self_roles_draw_switch_rows() {
     let mut app = Driver::launch_fixture(&fixture_path("server-settings/self-roles"), None, &[]);
-    let list = app.wait_for("self-roles-approve", Duration::from_secs(60));
-    // The fixture's one approvable role is `crew`.
-    let label_line = 10.0 * 1.5 + 6.0;
-    assert!(
-        (list.height - (label_line + 32.0)).abs() < 0.01,
-        "a label line and one 32px row, got {}",
-        list.height
-    );
+    let group = app.wait_for("self-roles-approve", Duration::from_secs(60));
+    assert!(group.height > 0.0, "the offer group is drawn");
+    // The fixture's one approvable role is `crew`: one switch row, and only it, inside the offer group.
+    let tree = app.a11y_tree();
+    let (top, bottom) = (f64::from(group.y), f64::from(group.y + group.height));
+    let inside: Vec<_> = tree
+        .by_role("Switch")
+        .filter(|n| {
+            n.bounds
+                .is_some_and(|b| b[1] >= top && b[1] + b[3] <= bottom)
+        })
+        .collect();
+    assert_eq!(inside.len(), 1, "one switch row in the offer group");
+    assert_eq!(inside[0].name(), Some("crew"), "named for its role");
     assert!(
         app.element("self-roles-fieldset").is_none(),
         "no browser-style fieldset"
     );
+}
+
+/// The self-roles worlds approve roles for self-service (the GPUI-only `self_service`), so their Role panel draws the
+/// per-role reaction rows of `docs/design/settings-redesign/shots/server-06-selfroles.png`; a world approving none drew
+/// the panel with no reaction row at all.
+#[test]
+fn the_self_roles_fixtures_approve_roles_for_the_panel() {
+    for name in ["server-settings/self-roles", "server-settings/self-roles-b"] {
+        let f = load(name);
+        let c = f.state.communities[0].id;
+        let approved = f.state.roles.self_roles.get(&c).map_or(0, Vec::len);
+        assert!(approved >= 1, "{name}: {approved} approved");
+        // SelfRolesSection.tsx `panelEnabled`: a ready installation (state 3) with the Roles capability (4), and a Bot
+        // channel to post the panel in.
+        let bot = f.state.bot_admin.installation.get(&c);
+        assert!(
+            bot.is_some_and(|i| i.state == 3 && i.capabilities & 4 != 0),
+            "{name}: a ready Bot with Roles"
+        );
+        let channels = f
+            .state
+            .bot
+            .catalogs
+            .get(&c)
+            .and_then(|k| k.bot_channels.clone())
+            .unwrap_or_default();
+        assert!(!channels.is_empty(), "{name}: a Bot channel");
+    }
 }
 
 /// GPUI-only references (`native/`): the web's frame of these two worlds shows the browser's own fieldset, check boxes
@@ -1122,19 +1196,11 @@ fn shoot_self_roles(fixture: &str, golden: &str) {
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
 fn parity_server_settings_self_roles() {
     shoot_self_roles("server-settings/self-roles", "server-settings-self-roles");
 }
 
 #[test]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "references are Linux and macOS only"
-)]
 fn parity_server_settings_self_roles_b() {
     shoot_self_roles(
         "server-settings/self-roles-b",

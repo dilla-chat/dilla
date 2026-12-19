@@ -1,0 +1,35 @@
+Ada
+AD
+SUPPORT
+@ada
+About & updates
+ESC
+You
+The version you are running, and how it starts and updates.
+Search settings
+DILLA
+ACCOUNT
+Version
+Copy
+Profile
+Dilla 0.2.0-alpha.43 · Linux
+Sign-in
+Updates
+Check for updates
+Devices & sync
+Dilla has not checked for updates yet.
+APP
+STARTUP
+Notifications
+Voice & audio
+Start Dilla at login
+Opens Dilla in the background when you sign in to this computer.
+Keyboard
+Appearance
+PRIVACY & SAFETY
+Privacy
+Safety numbers
+SUPPORT
+About & updates
+Diagnostics
+Dilla 0.2.0-alpha.43

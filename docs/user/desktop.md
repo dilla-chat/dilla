@@ -29,9 +29,9 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 
 ![The voice channel Lounge with Ada on the stage, the call panel above her user panel, and the call controls](screenshots/gpui-voice-stage.png)
 
-![Server settings, Overview: the server's name and AFK timeout](screenshots/gpui-server-settings.png)
+![Server settings → Overview: the server icon and name, and the Inactive timeout](screenshots/gpui-server-settings.png)
 
-![Your settings, Profile: display name, status and bio (drag its corner to make it taller), with the card others see](screenshots/gpui-user-settings.png)
+![Settings → Profile: profile picture, display name, status and bio (drag its corner to make it taller), with the card others see](screenshots/gpui-user-settings.png)
 
 ![The search palette with results for "bridge"](screenshots/gpui-search.png)
 
@@ -43,7 +43,7 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 
 ![The poll form over #general: question, answers, how long it stays open](screenshots/gpui-poll-form.png)
 
-![Server settings, Welcome messages after Load: the channel, the default message and the placeholders, not yet saved](screenshots/gpui-welcome-settings.png)
+![Server settings → New members: the Welcome channel, the message with its placeholders, the role given to new members. A Welcome never set up shows its default with no Save bar until you change something](screenshots/gpui-welcome-settings.png)
 
 ### What the app does
 
@@ -298,7 +298,7 @@ Control+/ stay Control there).
 | Control+Shift+D | ⌘+Shift+D | Deafens or undeafens, in a call or before the next one |
 | Control+End | Control+End | Jumps the open conversation to its newest message |
 | Control+Shift+Enter | ⌘+Shift+Enter | Starts the open direct message's call |
-| Push-to-talk key (Settings → Keyboard or Voice) | the same | Opens the microphone while held, in a call, when no text field has focus; with "Shortcuts work in other apps" on, from any window, a text field included (a key that types text cannot be the push-to-talk key) |
+| Push-to-talk key (Settings → Voice & audio) | the same | Opens the microphone while held, in a call, when no text field has focus; with "Shortcuts work in other apps" on, from any window, a text field included (a key that types text cannot be the push-to-talk key) |
 | Page Up, Page Down | the same | Scrolls the message log |
 | Shift+Page Up | Shift+Page Up | Jumps to the first unread message |
 | Up, in an empty composer | the same | Edits your newest message |
@@ -312,7 +312,7 @@ Control+/ stay Control there).
 | Enter, Escape on an incoming ring | the same | Answers, declines |
 | Arrow Up, Arrow Down, Tab, Enter, Escape in the `/` list | the same | Chooses, completes, runs, closes |
 
-Settings → Keyboard lists seven of these, and lets you rebind mute, deafen and push to talk (**Change**, **Reset**; a chord Dilla already uses, or a key that types text without Control, Alt or ⌘ (on macOS without Control or ⌘), is refused with the reason). Mute and deafen keys are kept per device, the push-to-talk key per instance. [More in Voice](voice.md#rebinding-the-keys). A direct message's header has no call button: right-click the direct message in the list for its menu, which starts (or joins) its call and opens its pinned
+Settings → Keyboard lists seven of these, and lets you rebind mute and deafen (**Change**, **Reset**; a chord Dilla already uses, or a key that types text without Control, Alt or ⌘ (on macOS without Control or ⌘), is refused with the reason). Mute and deafen keys are kept per device, the push-to-talk key per instance and is set in **Settings → Voice & audio**, which Keyboard links to. [More in Voice & audio](voice.md#rebinding-the-keys). A direct message's header has no call button: right-click the direct message in the list for its menu, which starts (or joins) its call and opens its pinned
 messages.
 
 ### Platform notes

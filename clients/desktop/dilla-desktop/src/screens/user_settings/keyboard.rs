@@ -1,46 +1,50 @@
-//! Settings -> Keyboard (packages/web/src/screens/settings/Keyboard.tsx and packages/ui/src/KeyboardTable).
+//! Settings -> Keyboard (packages/web/src/screens/settings/Keyboard.tsx; the redesign's rows, plan 2026-12-17 Task 11).
 //!
-//! The section is a table of the shortcuts of [`super::keys::SHORTCUTS`], with push to talk's row after Deafen: each row is
-//! a setting row (at least 56px, 10px 16px of padding) in one 10px-radius group with hairlines between; the action
-//! (12.5/600) on the left and its keycaps (`KeyHint`) on the right. A chord such as `⌘+⇧+M` is one keycap per key; off
-//! macOS `⌘` is Ctrl and `⌥` is Alt.
-//!
-//! The three voice rows (mute, deafen, push to talk; desktop polish 1, D5) print the key bound now and carry **Change**
-//! and, once changed, **Reset**. Change listens for the next chord as the Voice section's push-to-talk button does
-//! ("Press a key…", Escape cancels, Tab leaves): a chord that types text, or that another shortcut uses ("Already used for
-//! {action}", D6), is refused with the reason under the table and the capture goes on. The keys are the instance's prefs
-//! ([`VoiceKeys`]); a fixture's window, which has no client, keeps them in the section.
-//!
-//! Above the table, one switch: "Shortcuts work in other apps" (#161, D3: the device's, off by default;
-//! `native::global_keys`). Where the session has no backend or no portal it is disabled with the reason; while it is on,
-//! each voice row's hint says what became of its shortcut (works, waiting for the system's dialog, the trigger the system
-//! assigned, or why not).
+//! Two groups of [`SettingsRow`]s. **Voice keys**: Mute and Deafen print the key bound now and carry **Change** and, once
+//! changed, **Reset**; Change listens for the next chord as the Voice section's push-to-talk key does ("Press a key…",
+//! Escape cancels, Tab leaves): a chord that types text, or that another shortcut uses ("Already used for {action}", D6), is
+//! refused in the row's hint and the capture goes on. A key that was accepted but not kept says so in its row
+//! ([`settings_status`]: the key it is back to, Try again). Push to talk is **read only** here: its keycaps, a hint, and a
+//! "Voice & audio" button that opens that section at its "Push to talk key" row ([`PTT_ANCHOR`]) through the host's guard.
+//! The last row of the group is the switch "Shortcuts work in other apps" (#161, D3: the device's, off by default;
+//! `native::global_keys`), still named that for a screen reader; where the session has no backend or no portal it is
+//! disabled with the reason, and while it is on each voice row's hint says what became of its shortcut. **Fixed
+//! shortcuts** lists [`super::keys::SHORTCUTS`]'s fixed rows, one keycap per key (`⌘` and `⌥` are Ctrl and Alt off macOS).
+//! The keys are the instance's prefs ([`VoiceKeys`]); a fixture's window, which has no client, keeps push to talk's in the
+//! section.
 
 use std::rc::Rc;
 
 use dilla_client::Client;
-use dilla_client::features::voice_prefs::Setting;
 use dilla_client::features::voice_prefs::ptt::{self, Capture, Chord, HeldModifiers};
-use dilla_desktop_ui::components::button::{Button, ButtonVariant};
+use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::key_hint::KeyHint;
 use dilla_desktop_ui::components::server_settings::layout as server_layout;
-use dilla_desktop_ui::components::settings::frame::{FIELD_AIR, SECTION_GAP, section_header};
-use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
-use dilla_desktop_ui::components::voice_settings::layout;
+use dilla_desktop_ui::components::settings::frame::{Section, section_head};
+use dilla_desktop_ui::components::settings::group::SettingsGroup;
+use dilla_desktop_ui::components::settings::row::SettingsRow;
 use dilla_desktop_ui::text::{line, root_line_height};
-use dilla_desktop_ui::tokens::{color, text};
+use dilla_desktop_ui::tokens::{color, settings, text};
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Subscription, Window, div, px,
+    AnyElement, App, Context, Entity, FocusHandle, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, Window, div,
 };
 
 use dilla_desktop_ui::components::toggle::{Fit, Toggle};
 
 use super::keys::{SHORTCUTS, Shortcut};
 use crate::native::global_keys::{self, Registration, Unsupported};
+use crate::router::UserSection;
+use crate::screens::notify;
+use crate::screens::settings_reveal;
+use crate::screens::settings_status::{self, Retry};
 use crate::screens::voice::keys::{self as voice_keys, Refusal, VoiceAction, VoiceKeys};
-use crate::slots::SlotCx;
+use crate::screens::voice_settings::section::PTT_ANCHOR;
+use crate::slots::{SectionId, SlotCx};
 use crate::strings::{t, tf};
+
+/// The section's id in `settings_status`'s keys.
+const SECTION: SectionId = SectionId::User(UserSection::Keyboard);
 
 /// `Keyboard.tsx` `caps`: a chord such as `⌘+⇧+M` is drawn as one keycap per key (`+` followed by nothing is a key).
 pub fn caps(chord: &str) -> Vec<String> {
@@ -90,6 +94,8 @@ pub fn is_apple() -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub action: &'static str,
+    /// The row's search anchor (`settings_index`: `keyboard-<action>`).
+    pub anchor: &'static str,
     pub keys: Vec<String>,
     /// The voice action the row rebinds; `None`: a fixed shortcut.
     pub voice: Option<VoiceAction>,
@@ -97,41 +103,75 @@ pub struct Row {
     pub changed: bool,
 }
 
-/// The rows of the table, in the order of [`SHORTCUTS`] with push to talk after Deafen, the voice rows on `keys`.
-pub fn rows(apple: bool, keys: &VoiceKeys) -> Vec<Row> {
-    let voice_row = |action: VoiceAction| {
-        let key = keys.get(action);
-        Row {
-            action: t(voice_keys::action_name(action)),
-            keys: key.map_or_else(Vec::new, |k| chord_keys(k, apple)),
-            voice: Some(action),
-            changed: key != VoiceKeys::default_of(action),
-        }
-    };
-    let mut out = Vec::new();
-    for s in &SHORTCUTS {
-        let s: &Shortcut = s;
-        match s.voice {
-            Some(action) => out.push(voice_row(action)),
-            None => out.push(Row {
-                action: t(s.action),
-                keys: platform_keys(t(s.chord), apple),
-                voice: None,
-                changed: false,
-            }),
-        }
-        if s.voice == Some(VoiceAction::Deafen) {
-            out.push(voice_row(VoiceAction::PushToTalk));
-        }
+/// The search anchor of the row whose action is the key `action` (`settings_index`: `keyboard-<action>`).
+fn anchor_of(action: &str) -> &'static str {
+    match action {
+        "signalSettings.keyboard.search" => "keyboard-search",
+        "signalSettings.keyboard.mute" => "keyboard-mute",
+        "signalSettings.keyboard.deafen" => "keyboard-deafen",
+        "signalSettings.keyboard.ptt" => "keyboard-ptt",
+        "signalSettings.keyboard.searchSlash" => "keyboard-search-slash",
+        "settingsRedesign.keyboard.openSettings" => "keyboard-open-settings",
+        "signalSettings.keyboard.close" => "keyboard-close",
+        "signalSettings.keyboard.jump" => "keyboard-jump",
+        "keyboard.dmCallAction" => "keyboard-dm-call",
+        _ => "keyboard-jump-unread",
     }
+}
+
+fn voice_row(action: VoiceAction, apple: bool, keys: &VoiceKeys) -> Row {
+    let key = keys.get(action);
+    Row {
+        action: t(voice_keys::action_name(action)),
+        anchor: anchor_of(voice_keys::action_name(action)),
+        keys: key.map_or_else(Vec::new, |k| chord_keys(k, apple)),
+        voice: Some(action),
+        changed: key != VoiceKeys::default_of(action),
+    }
+}
+
+/// The rows of Voice keys, in order: Mute, Deafen, Push to talk, on `keys`.
+pub fn voice_rows(apple: bool, keys: &VoiceKeys) -> Vec<Row> {
+    VoiceAction::ALL
+        .into_iter()
+        .map(|action| voice_row(action, apple, keys))
+        .collect()
+}
+
+/// The rows of Fixed shortcuts, in the order of [`SHORTCUTS`].
+pub fn fixed_rows(apple: bool) -> Vec<Row> {
+    SHORTCUTS
+        .iter()
+        .filter(|s: &&Shortcut| s.voice.is_none())
+        .map(|s| Row {
+            action: t(s.label),
+            anchor: anchor_of(s.action),
+            keys: platform_keys(t(s.chord), apple),
+            voice: None,
+            changed: false,
+        })
+        .collect()
+}
+
+/// Every row of the table, in the order the section draws them: the voice rows, then the fixed ones.
+pub fn rows(apple: bool, keys: &VoiceKeys) -> Vec<Row> {
+    let mut out = voice_rows(apple, keys);
+    out.extend(fixed_rows(apple));
     out
 }
 
-/// What the prompt under the table says about a refused chord.
+/// What the hint of a listening row says about a refused chord.
 pub fn refusal_text(refusal: Refusal) -> String {
     match refusal {
         Refusal::TypesText => t("settings.voice.pttRefused").to_owned(),
-        Refusal::UsedBy(action) => tf("signalSettings.keyboard.usedBy", &[("action", t(action))]),
+        Refusal::UsedBy(action) => {
+            // A shortcut of the table is named as its row is ("Open search"); a binding elsewhere by its own name.
+            let name = SHORTCUTS
+                .iter()
+                .find(|s| s.action == action)
+                .map_or(action, |s| s.label);
+            tf("signalSettings.keyboard.usedBy", &[("action", t(name))])
+        }
     }
 }
 
@@ -186,12 +226,12 @@ pub fn registration_note_on(registration: &Registration, input_monitoring: bool)
     }
 }
 
-/// The section's body: with the switch on it no longer says the shortcuts work only in Dilla's window (review M5).
+/// The section's intro: with the switch on it no longer says the shortcuts work only in Dilla's window (review M5).
 pub fn section_body(cx: &App) -> &'static str {
     if global_keys::on(cx) {
         t("signalSettings.keyboard.bodyGlobal")
     } else {
-        t("signalSettings.keyboard.body")
+        t("settingsRedesign.keyboard.intro")
     }
 }
 
@@ -214,20 +254,20 @@ pub fn ptt_prompt(cx: &App) -> &'static str {
     }
 }
 
-/// The switch "Shortcuts work in other apps" (D3: off by default; disabled with the reason where the session has no
-/// backend or no portal).
+/// The switch "Work in other apps" (D3: off by default; disabled with the reason where the session has no backend or no
+/// portal). The last row of Voice keys; the switch's accessible name stays "Shortcuts work in other apps".
 pub fn global_switch(cx: &App) -> SettingsRow {
     let support = global_keys::support(cx);
     let hint = match support {
         Some(Err(why)) => global_reason(why),
         _ => t("signalSettings.keyboard.globalHint"),
     };
-    SettingsRow::new("keyboard-global", t("signalSettings.keyboard.global"))
+    SettingsRow::new("keyboard-global", t("settingsRedesign.keyboard.otherApps"))
         .hint(hint)
         .child(
             Toggle::new(
                 "keyboard-global-switch",
-                t("signalSettings.keyboard.global"),
+                t("settingsRedesign.keyboard.otherAppsName"),
                 global_keys::on(cx),
             )
             .fit(Fit::Row)
@@ -237,25 +277,69 @@ pub fn global_switch(cx: &App) -> SettingsRow {
         )
 }
 
+/// "Voice & audio": that section through the host's guard (a draft asks first), then its "Push to talk key" row. Without a
+/// host in this window, the app's own route.
+///
+/// The "Push to talk key" row is drawn only in push-to-talk mode, and the Input mode row has no reveal anchor, so in another
+/// mode the section just opens ([`reveal_anchor`]).
+fn open_voice(ptt_mode: bool, window: &mut Window, cx: &mut App) {
+    let anchor = reveal_anchor(ptt_mode);
+    let reveal = move |window: &Window, cx: &mut App| {
+        if let Some(anchor) = anchor {
+            settings_reveal::request(window.window_handle(), anchor, cx);
+        }
+    };
+    if crate::screens::settings_host::open_user_section(UserSection::Voice, window, cx) {
+        reveal(window, cx);
+        return;
+    }
+    if let Some(Some(app)) = window.root::<crate::app::AppView>() {
+        app.update(cx, |app, cx| {
+            app.open_route(
+                &crate::router::Route::Settings(Some(UserSection::Voice)),
+                window,
+                cx,
+            );
+        });
+        reveal(window, cx);
+    }
+}
+
+/// The row of Voice & audio the button asks for: the push-to-talk key when that row is drawn, else none.
+pub fn reveal_anchor(ptt_mode: bool) -> Option<&'static str> {
+    ptt_mode.then_some(PTT_ANCHOR)
+}
+
+/// The status key of a voice row.
+fn row_key(action: VoiceAction) -> &'static str {
+    match action {
+        VoiceAction::Mute => "keyboard-mute",
+        VoiceAction::Deafen => "keyboard-deafen",
+        VoiceAction::PushToTalk => "keyboard-ptt",
+    }
+}
+
 /// The section's state: which voice row listens, why the last chord was refused, the Change buttons' focus, and push to
 /// talk's key in a window without a client. Mute and deafen are the device's (`voice::keys::bound`, Jonas 2026-11-30).
 pub struct KeyboardSection {
     client: Option<Rc<Client>>,
-    /// Push to talk's key in a fixture's window (no client to keep it); `None`: not changed here.
+    /// Push to talk's key in a fixture's window (no client to read it from); `None`: not shown.
     local_ptt: Option<Option<String>>,
     pub capturing: Option<VoiceAction>,
     /// The listening capture's token (`voice::keys::stop_listening`).
     token: Option<u64>,
     pub refusal: Option<Refusal>,
-    pub change: [FocusHandle; 3],
+    /// Mute's and deafen's Change buttons ([`index`]).
+    pub change: [FocusHandle; 2],
     _blur: Vec<Subscription>,
 }
 
-fn index(action: VoiceAction) -> usize {
+/// The Change button of a rebindable action; push to talk's key is not changed here.
+fn index(action: VoiceAction) -> Option<usize> {
     match action {
-        VoiceAction::Mute => 0,
-        VoiceAction::Deafen => 1,
-        VoiceAction::PushToTalk => 2,
+        VoiceAction::Mute => Some(0),
+        VoiceAction::Deafen => Some(1),
+        VoiceAction::PushToTalk => None,
     }
 }
 
@@ -264,17 +348,17 @@ impl KeyboardSection {
         let change = [
             cx.focus_handle().tab_stop(true),
             cx.focus_handle().tab_stop(true),
-            cx.focus_handle().tab_stop(true),
         ];
         // Leaving a row's button (Tab, a click elsewhere) ends that row's capture, not one another row started since.
-        let blur = VoiceAction::ALL
+        let blur = [VoiceAction::Mute, VoiceAction::Deafen]
             .into_iter()
-            .map(|action| {
-                cx.on_blur(&change[index(action)], window, move |this, _, cx| {
+            .filter_map(|action| {
+                let i = index(action)?;
+                Some(cx.on_blur(&change[i], window, move |this, _, cx| {
                     if this.capturing == Some(action) {
                         this.end_capture(cx);
                     }
-                })
+                }))
             })
             .collect();
         // Whether this session can have system-wide shortcuts (the portal is probed once per app).
@@ -304,6 +388,12 @@ impl KeyboardSection {
         }
     }
 
+    /// A window without a client (a fixture's) shows `chord` as push to talk's key.
+    pub fn show_fixture_ptt(&mut self, chord: Option<String>, cx: &mut Context<Self>) {
+        self.local_ptt = Some(chord);
+        cx.notify();
+    }
+
     /// The key `action` kept from before "Refuse all printable" (Jonas 2026-11-30) that no longer binds because it types
     /// text, as the row prints it (`-`, `§`): mute and deafen use their default meanwhile, push to talk has no key. The
     /// row says so and shows Reset until the key is changed or reset ([`VoiceKeys::dropped`]).
@@ -316,13 +406,16 @@ impl KeyboardSection {
     }
 
     /// Change: `action`'s row listens for the next chord (its button keeps the focus); pressed again it cancels. Another
-    /// row's capture ends first.
+    /// row's capture ends first. Push to talk is not changed here.
     pub fn toggle_capture(
         &mut self,
         action: VoiceAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(i) = index(action) else {
+            return;
+        };
         let again = self.capturing == Some(action);
         self.end_capture(cx);
         if again {
@@ -330,14 +423,14 @@ impl KeyboardSection {
         }
         self.capturing = Some(action);
         self.refusal = None;
-        let focus = self.change[index(action)].clone();
+        let focus = self.change[i].clone();
         focus.focus(window, cx);
         let (me, me_cancel) = (cx.weak_entity(), cx.weak_entity());
         self.token = Some(voice_keys::listen(
             window,
             &focus,
-            Rc::new(move |key, modifiers, _, cx| {
-                me.update(cx, |this, cx| this.capture_key(key, modifiers, cx))
+            Rc::new(move |key, modifiers, window, cx| {
+                me.update(cx, |this, cx| this.capture_key(key, modifiers, window, cx))
                     .is_ok()
             }),
             Rc::new(move |cx| {
@@ -355,7 +448,13 @@ impl KeyboardSection {
     }
 
     /// The next key of a capture: it binds, is refused (the capture goes on), or cancels.
-    pub fn capture_key(&mut self, key: &str, modifiers: HeldModifiers, cx: &mut Context<Self>) {
+    pub fn capture_key(
+        &mut self,
+        key: &str,
+        modifiers: HeldModifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(action) = self.capturing else {
             return;
         };
@@ -367,7 +466,7 @@ impl KeyboardSection {
                 match voice_keys::check_chord(&chord, &self.keys(cx), action, cx) {
                     Ok(()) => {
                         self.end_capture(cx);
-                        self.set(action, Some(&chord), cx);
+                        self.set(action, Some(&chord), window, cx);
                     }
                     Err(refusal) => self.refusal = Some(refusal),
                 }
@@ -387,41 +486,64 @@ impl KeyboardSection {
         }
     }
 
-    /// Writes `action`'s key (`None`: Reset, its default): mute and deafen on this device (bound in every window), push to
-    /// talk in the instance's prefs.
-    pub fn set(&mut self, action: VoiceAction, chord: Option<&str>, cx: &mut Context<Self>) {
-        let saved = if action == VoiceAction::PushToTalk {
-            match (&self.client, VoiceKeys::default().with(action, chord)) {
-                (_, Err(e)) => Err(e),
-                (Some(client), Ok(next)) => client
-                    .voice_prefs()
-                    .set(Setting::PttChord(next.ptt))
-                    .map(|_| ()),
-                (None, Ok(next)) => {
-                    self.local_ptt = Some(next.ptt);
-                    Ok(())
-                }
-            }
-        } else {
-            // The app's key; recorded for the account (ruling R20) once it is set here.
-            voice_keys::set_key(action, chord, cx).inspect(|()| {
-                if let Some(client) = &self.client
-                    && let Some(mark) = client.sync().record_key(action, chord)
-                {
-                    // Synced keys of this action wait until the state carries this record.
-                    voice_keys::set_locally(client.serial(), action, mark, cx);
-                }
-            })
-        };
-        if let Err(e) = saved {
-            log::warn!("keyboard: the voice key was not saved: {e}");
+    /// The key `action` shows now, as its row prints it (what a failed save is "back to").
+    fn label_of(&self, action: VoiceAction, cx: &App) -> SharedString {
+        match self.keys(cx).get(action) {
+            Some(k) => chord_keys(k, is_apple()).join("+").into(),
+            None => t("settings.voice.pttNone").into(),
         }
+    }
+
+    /// Writes `action`'s key (`None`: Reset, its default) on this device, bound in every window, and says in its row how it
+    /// went: "Saved", or the key it is back to with Try again, which writes it again. Push to talk is the Voice section's.
+    pub fn set(
+        &mut self,
+        action: VoiceAction,
+        chord: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index(action).is_none() {
+            return;
+        }
+        let previous = self.label_of(action, cx);
+        // The app's key; recorded for the account (ruling R20) once it is set here.
+        let saved = voice_keys::set_key(action, chord, cx).inspect(|()| {
+            if let Some(client) = &self.client
+                && let Some(mark) = client.sync().record_key(action, chord)
+            {
+                // Synced keys of this action wait until the state carries this record.
+                voice_keys::set_locally(client.serial(), action, mark, cx);
+            }
+        });
+        if saved.is_err() {
+            log::warn!("keyboard: a voice key was not saved");
+        }
+        // The retry lives in the status store, which outlives this view: it holds the view weakly.
+        let me = cx.weak_entity();
+        let chord: Option<String> = chord.map(str::to_owned);
+        let retry: Retry = Rc::new(move |window, cx| {
+            let chord = chord.clone();
+            me.update(cx, |this, cx| {
+                this.set(action, chord.as_deref(), window, cx)
+            })
+            .ok();
+        });
+        notify::follow(
+            saved.map(|_| ()),
+            (SECTION, row_key(action)),
+            previous,
+            retry,
+            window,
+            cx,
+        );
         cx.notify();
     }
 
+    /// The control of Mute's or Deafen's row: its keycaps (or the prompt), Reset once changed, and Change.
     fn voice_controls(&self, row: &Row, action: VoiceAction, me: &Entity<Self>) -> AnyElement {
         let listening = self.capturing == Some(action);
-        let i = index(action);
+        let i = index(action).unwrap_or_default();
         let key: AnyElement = if listening {
             line(
                 t("signalSettings.voice.pttListening"),
@@ -430,17 +552,8 @@ impl KeyboardSection {
                 color::FG,
             )
             .into_any_element()
-        } else if row.keys.is_empty() {
-            line(
-                t("settings.voice.pttNone"),
-                text::XS,
-                root_line_height(text::XS),
-                color::FG_2,
-            )
-            .into_any_element()
         } else {
-            let keys: Vec<&str> = row.keys.iter().map(String::as_str).collect();
-            KeyHint::new(("keyboard-keys-voice", i), &keys).into_any_element()
+            keycaps(("keyboard-keys-voice", i), &row.keys)
         };
         let change = {
             let me = me.clone();
@@ -452,6 +565,7 @@ impl KeyboardSection {
                     t("signalSettings.keyboard.change")
                 },
             )
+            .size(ButtonSize::SettingsRow)
             .focus_handle(&self.change[i])
             .on_click(move |_, window, cx| {
                 me.update(cx, |this, cx| this.toggle_capture(action, window, cx));
@@ -460,9 +574,10 @@ impl KeyboardSection {
         let reset = (row.changed && !listening).then(|| {
             let me = me.clone();
             Button::new(("keyboard-reset", i), t("signalSettings.keyboard.reset"))
+                .size(ButtonSize::SettingsRow)
                 .variant(ButtonVariant::Ghost)
-                .on_click(move |_, _, cx| {
-                    me.update(cx, |this, cx| this.set(action, None, cx));
+                .on_click(move |_, window, cx| {
+                    me.update(cx, |this, cx| this.set(action, None, window, cx));
                 })
         });
         div()
@@ -476,68 +591,132 @@ impl KeyboardSection {
     }
 }
 
+/// A chord's keycaps, or "No key set" when it has none.
+fn keycaps(id: (&'static str, usize), keys: &[String]) -> AnyElement {
+    if keys.is_empty() {
+        return line(
+            t("settings.voice.pttNone"),
+            text::XS,
+            root_line_height(text::XS),
+            color::FG_2,
+        )
+        .into_any_element();
+    }
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    KeyHint::new(id, &keys).into_any_element()
+}
+
 impl Render for KeyboardSection {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity();
-        let mut rows = rows(is_apple(), &self.keys(cx));
-        // A key that no longer binds (it types text) is named in its row's hint, with Reset.
-        let dropped: Vec<Option<String>> = rows
-            .iter()
-            .map(|row| row.voice.and_then(|a| self.dropped(a, cx)))
-            .collect();
-        for (row, dropped) in rows.iter_mut().zip(&dropped) {
-            row.changed |= dropped.is_some();
-        }
-        let n = rows.len();
-        let table =
-            rows.iter()
-                .enumerate()
-                .fold(div().flex().flex_col().w_full(), |table, (i, row)| {
-                    let control = match row.voice {
-                        Some(action) => self.voice_controls(row, action, &me),
-                        None => {
-                            let keys: Vec<&str> = row.keys.iter().map(String::as_str).collect();
-                            KeyHint::new(("keyboard-keys", i), &keys).into_any_element()
-                        }
-                    };
-                    let mut settings_row = SettingsRow::new(("keyboard-row", i), row.action)
-                        .position(GroupPosition::of(i, n));
-                    let dropped = dropped[i]
-                        .as_ref()
-                        .map(|key| tf("signalSettings.keyboard.dropped", &[("key", key)]));
-                    if let Some(note) = dropped.or_else(|| {
-                        row.voice
-                            .and_then(|a| global_keys::registration(a, cx))
-                            .map(|r| registration_note(&r))
-                    }) {
-                        settings_row = settings_row.hint(note);
-                    }
-                    table.child(settings_row.child(control))
-                });
-        let prompt = self.capturing.map(|_| match self.refusal {
-            Some(refusal) => refusal_text(refusal),
-            None => t("signalSettings.keyboard.prompt").to_owned(),
+        let apple = is_apple();
+        let wid = window.window_handle().window_id();
+        let keys = self.keys(cx);
+        let ptt_mode = self.client.as_ref().is_some_and(|c| {
+            c.voice_prefs().values().mode == dilla_client::features::voice_prefs::InputMode::Ptt
         });
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .child(section_header(t("keyboard.title"), Some(section_body(cx))))
-            .child(
+
+        // ---- Voice keys
+        let mut voice = Vec::new();
+        for mut row in voice_rows(apple, &keys) {
+            let Some(action) = row.voice else { continue };
+            let id = row_key(action);
+            // A key that no longer binds (it types text) is named in its row's hint, with Reset.
+            let dropped = self.dropped(action, cx);
+            row.changed |= dropped.is_some();
+            let registration = global_keys::registration(action, cx).map(|r| registration_note(&r));
+            let hint = if self.capturing == Some(action) {
+                Some(match self.refusal {
+                    Some(refusal) => refusal_text(refusal),
+                    None => t("signalSettings.keyboard.prompt").to_owned(),
+                })
+            } else if let Some(key) = &dropped {
+                Some(tf("signalSettings.keyboard.dropped", &[("key", key)]))
+            } else if action == VoiceAction::PushToTalk {
+                // Where its release delay is set, then what became of the shortcut in other apps.
+                let hint = t("settingsRedesign.keyboard.pttHint");
+                Some(match registration {
+                    Some(note) => format!("{hint}. {note}"),
+                    None => hint.to_owned(),
+                })
+            } else {
+                registration
+            };
+            let mut settings_row = SettingsRow::new(id, row.action)
+                .status(settings_status::status(wid, (SECTION, id.into()), cx));
+            if let Some(hint) = hint {
+                settings_row = settings_row.hint(hint);
+            }
+            let control = if action == VoiceAction::PushToTalk {
                 div()
-                    .debug_selector(|| "keyboard-global-wrap".to_owned())
-                    .child(global_switch(cx)),
-            )
-            .child(
+                    .flex()
+                    .items_center()
+                    .gap(server_layout::ROW_GAP)
+                    .child(keycaps(("keyboard-keys-voice", 2), &row.keys))
+                    .child(
+                        Button::new(
+                            "keyboard-open-voice",
+                            t("settingsRedesign.keyboard.openVoice"),
+                        )
+                        .size(ButtonSize::SettingsRow)
+                        .on_click(move |_, window, cx| open_voice(ptt_mode, window, cx)),
+                    )
+                    .into_any_element()
+            } else {
+                self.voice_controls(&row, action, &me)
+            };
+            voice.push(crate::screens::settings_reveal::anchored(
+                row.anchor,
+                settings_row.child(control),
+            ));
+        }
+        // The last row of the group: the switch, named "Shortcuts work in other apps".
+        voice.push(crate::screens::settings_reveal::anchored(
+            "keyboard-global",
+            global_switch(cx),
+        ));
+
+        // ---- Fixed shortcuts
+        let fixed: Vec<AnyElement> = fixed_rows(apple)
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                crate::screens::settings_reveal::anchored(
+                    row.anchor,
+                    SettingsRow::new(("keyboard-fixed", i), row.action)
+                        .child(keycaps(("keyboard-keys", i), &row.keys)),
+                )
+            })
+            .collect();
+
+        let head = section_head(
+            t("settingsRedesign.nav.group.app"),
+            t("keyboard.title"),
+            section_body(cx),
+        );
+        Section::new(head)
+            .block(
                 div()
-                    .debug_selector(|| "keyboard-table".to_owned())
-                    .mt(px(SECTION_GAP))
-                    .child(table),
+                    .flex()
+                    .flex_col()
+                    .gap(settings::GROUP_GAP)
+                    .child(
+                        SettingsGroup::new(
+                            "keyboard-voice",
+                            t("settingsRedesign.keyboard.group.voice"),
+                        )
+                        .note(t("settingsRedesign.keyboard.voiceNote"))
+                        .card(voice),
+                    )
+                    .child(
+                        SettingsGroup::new(
+                            "keyboard-fixed-group",
+                            t("settingsRedesign.keyboard.group.fixed"),
+                        )
+                        .card(fixed),
+                    ),
             )
-            .children(prompt.and_then(|p| {
-                layout::prompt(Some(&p), layout::group_inner())
-                    .map(|p| div().mt(px(FIELD_AIR)).child(p))
-            }))
+            .into_div()
     }
 }
 
@@ -560,7 +739,7 @@ pub fn section_view(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Entity<K
     view
 }
 
-/// The section: its heading and body, then the table.
+/// The section: its heading and body, then the two groups.
 pub fn view(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
     section_view(ctx, window, cx).into_any_element()
 }
@@ -568,6 +747,17 @@ pub fn view(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The button asks for the push-to-talk key row only where that row is drawn; a refusal names the row as drawn.
+    #[test]
+    fn the_button_reveals_the_ptt_row_only_in_ptt_mode_and_refusals_use_row_names() {
+        assert_eq!(reveal_anchor(true), Some(PTT_ANCHOR));
+        assert_eq!(reveal_anchor(false), None);
+        assert_eq!(
+            refusal_text(Refusal::UsedBy("signalSettings.keyboard.search")),
+            "Already used for Open search"
+        );
+    }
 
     #[test]
     fn a_chord_is_one_keycap_per_key() {
@@ -583,8 +773,8 @@ mod tests {
         assert_eq!(platform_keys("⌘+⇧+M", true), ["⌘", "⇧", "M"]);
     }
 
-    /// The Keyboard section lists exactly the bindings `keys.rs` registers: the same rows in the same order (push to talk
-    /// after Deafen), each chord a keystroke GPUI parses, no two rows on one keystroke.
+    /// The Keyboard section lists exactly the bindings `keys.rs` registers: the voice rows first (push to talk after
+    /// Deafen), then the fixed ones in the table's order, each chord a keystroke GPUI parses, no two rows on one keystroke.
     #[test]
     fn keyboard_table_matches_bindings() {
         let apple = false;
@@ -595,7 +785,7 @@ mod tests {
             .iter()
             .zip(SHORTCUTS.iter().filter(|s| s.voice.is_none()))
         {
-            assert_eq!(row.action, t(s.action));
+            assert_eq!(row.action, t(s.label));
             assert_eq!(row.keys, platform_keys(t(s.chord), apple));
             assert!(!row.keys.is_empty());
         }
@@ -607,20 +797,19 @@ mod tests {
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), SHORTCUTS.len(), "two rows share a keystroke");
-        // The printed keycaps of each row are the keystroke's keys: Ctrl for secondary, Shift, then the key. The voice
-        // rows print the same as the web's copy for their defaults.
-        assert_eq!(printed[0].keys, ["Ctrl", "K"]);
-        assert_eq!(printed[1].keys, ["Ctrl", "⇧", "M"]);
+        // The voice rows print the same as the web's copy for their defaults.
+        assert_eq!(printed[0].keys, ["Ctrl", "⇧", "M"]);
+        assert_eq!(printed[0].keys, platform_keys(t(SHORTCUTS[0].chord), apple));
         assert_eq!(printed[1].keys, platform_keys(t(SHORTCUTS[1].chord), apple));
-        assert_eq!(printed[2].keys, platform_keys(t(SHORTCUTS[2].chord), apple));
-        assert!(printed[3].keys.is_empty(), "push to talk has no key");
-        assert_eq!(printed[4].keys, ["Esc"]);
+        assert!(printed[2].keys.is_empty(), "push to talk has no key");
+        assert_eq!(printed[3].keys, ["Ctrl", "K"]);
         assert!(printed.iter().all(|r| !r.changed));
     }
 
-    /// The rows of `Keyboard.tsx` by their copy, with push to talk after Deafen and batch 4's jump to the first unread last.
+    /// The rows by their copy: Voice keys (Mute, Deafen, Push to talk), then Fixed shortcuts with the search rows named by
+    /// what they do and "Open settings" added.
     #[test]
-    fn the_rows_are_the_web_sections_seven_the_unread_jump_and_push_to_talk() {
+    fn the_rows_are_the_voice_keys_then_the_fixed_shortcuts() {
         let actions: Vec<&str> = rows(false, &VoiceKeys::default())
             .iter()
             .map(|r| r.action)
@@ -628,13 +817,14 @@ mod tests {
         assert_eq!(
             actions,
             [
-                "Search",
                 "Mute",
                 "Deafen",
                 "Push to talk",
+                "Open search",
+                "Open search (alternate key)",
+                "Open settings",
                 "Close a window",
                 "Jump to present",
-                "Open search",
                 "Call the open direct message",
                 "Jump to the first unread message",
             ]
@@ -649,13 +839,13 @@ mod tests {
             deafen: VoiceKeys::DEFAULT_DEAFEN.into(),
             ptt: Some("ctrl-space".into()),
         };
-        let off = rows(false, &keys);
-        assert_eq!(off[1].keys, ["Ctrl", "Alt", "F9"]);
-        assert!(off[1].changed && !off[2].changed);
-        assert_eq!(off[3].keys, ["Ctrl", "Space"]);
-        assert!(off[3].changed);
-        let mac = rows(true, &keys);
-        assert_eq!(mac[1].keys, ["⌘", "⌥", "F9"]);
+        let off = voice_rows(false, &keys);
+        assert_eq!(off[0].keys, ["Ctrl", "Alt", "F9"]);
+        assert!(off[0].changed && !off[1].changed);
+        assert_eq!(off[2].keys, ["Ctrl", "Space"]);
+        assert!(off[2].changed);
+        let mac = voice_rows(true, &keys);
+        assert_eq!(mac[0].keys, ["⌘", "⌥", "F9"]);
     }
 
     /// Task 15 review I4: on macOS a row waiting for, or denied, the Input Monitoring permission says where to allow it;
@@ -716,8 +906,8 @@ mod tests {
     #[test]
     fn a_refusal_names_its_reason() {
         assert_eq!(
-            refusal_text(Refusal::UsedBy("signalSettings.keyboard.search")),
-            "Already used for Search"
+            refusal_text(Refusal::UsedBy("signalSettings.keyboard.mute")),
+            "Already used for Mute"
         );
         assert_eq!(
             refusal_text(Refusal::TypesText),
@@ -810,7 +1000,9 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert_eq!(state(cx), (None, None, "ctrl-alt-f9".into()));
         // Reset: the default again, bound.
-        view.update(cx, |v, cx| v.set(VoiceAction::Mute, None, cx));
+        view.update_in(cx, |v, window, cx| {
+            v.set(VoiceAction::Mute, None, window, cx)
+        });
         assert_eq!(state(cx).2, VoiceKeys::DEFAULT_MUTE);
         assert_eq!(
             cx.update(|_, cx| voice_keys::bound(cx)),
@@ -820,7 +1012,7 @@ mod tests {
         cx.update(|_, cx| voice_keys::set_key(VoiceAction::Deafen, Some("shift-f10"), cx))
             .unwrap();
         assert_eq!(view.read_with(cx, |v, cx| v.keys(cx).deafen), "shift-f10");
-        let printed = view.read_with(cx, |v, cx| rows(false, &v.keys(cx))[2].keys.clone());
+        let printed = view.read_with(cx, |v, cx| rows(false, &v.keys(cx))[1].keys.clone());
         assert_eq!(printed, ["⇧", "F10"]);
         cx.update(|_, cx| voice_keys::set_key(VoiceAction::Deafen, None, cx))
             .unwrap();
@@ -867,7 +1059,9 @@ mod tests {
                 .is_empty(),
             "`-` is no binding"
         );
-        view.update(vcx, |v, cx| v.set(VoiceAction::Mute, None, cx));
+        view.update_in(vcx, |v, window, cx| {
+            v.set(VoiceAction::Mute, None, window, cx)
+        });
         assert_eq!(
             view.read_with(vcx, |v, cx| v.dropped(VoiceAction::Mute, cx)),
             None
@@ -942,7 +1136,7 @@ mod tests {
         );
         assert_eq!(
             vcx.update(|_, cx| section_body(cx)),
-            t("signalSettings.keyboard.body")
+            t("settingsRedesign.keyboard.intro")
         );
         vcx.update(|window, cx| {
             let w = crate::screens::voice::wid(window);
@@ -1030,48 +1224,5 @@ mod tests {
         assert!(cx.update(|cx| voice_keys::listening(cx)));
         second.update(cx, |v, _, cx| v.end_capture(cx)).unwrap();
         assert!(!cx.update(|cx| voice_keys::listening(cx)));
-    }
-
-    /// Jonas 2026-12-12, "move toggle to the top": "Shortcuts work in other apps" is drawn above the shortcut table, and
-    /// the first Tab reaches it before any row's control.
-    #[gpui::test]
-    fn the_global_switch_sits_above_the_shortcut_table(cx: &mut gpui::TestAppContext) {
-        cx.update(crate::install);
-        let (_, vcx) = cx.add_window_view(KeyboardSection::new);
-        vcx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
-        let switch = vcx
-            .debug_bounds("keyboard-global-wrap")
-            .expect("the switch");
-        let table = vcx.debug_bounds("keyboard-table").expect("the table");
-        assert!(
-            switch.top() < table.top(),
-            "the switch ({:?}) is above the table ({:?})",
-            switch.top(),
-            table.top()
-        );
-        // The app binds Tab to `FocusNext` at its root; the section alone is driven with the same call.
-        vcx.update(|window, cx| window.focus_next(cx));
-        let focused = vcx.update(|window, cx| {
-            window.activate_a11y_for_test();
-            window.refresh();
-            window.draw(cx).clear(cx);
-            let update = window.a11y_tree_update().expect("a tree");
-            update
-                .nodes
-                .iter()
-                .find(|(id, _)| *id == update.focus)
-                .map(|(_, n)| (n.role(), n.label().map(str::to_owned)))
-        });
-        assert_eq!(
-            focused,
-            Some((
-                gpui::accesskit::Role::Switch,
-                Some(t("signalSettings.keyboard.global").to_owned())
-            )),
-            "the first Tab reaches the switch"
-        );
     }
 }

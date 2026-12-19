@@ -1,31 +1,46 @@
-Channels
-YOU
+Greet new members in a channel you pick
+Midgard Crew
+MC
+Server settings · Owner
+Roles
 ESC
-Profile
-New category
-Sign-in
-Devices
+Join roles and self-service role panels
+You
+Server
+Announcements
+Search settings
+Scheduled posts in announcement channels
+SERVER
+Warnings and timeouts
+Overview
+Warn and timeout, logged in the moderation log
+Channels
+Message removal
+Emoji & GIFs
+Remove messages, logged in the moderation log
+PEOPLE
+Kick
+Members
+Kick members, logged in the moderation log
+Roles
+Ban
+Self-service roles
+Ban members, logged in the moderation log
+Invites
+VOICE
+BOT
+Voice access
+Bot
+Edit in Roles
+Glenn can connect and speak. It can’t hear microphones or see	screens.
+Music
+New members
+CHANNELS
+Mark a text channel as a Bot channel in its settings, under Channels.
+MODERATION
 Releases channel
+Bans
 releases
 Install the Bot in this server to turn this on.
-Sync
-Notifications
-No category
-Voice
-Lounge
-Keyboard
-#general
-Appearance
-Privacy
-AFK
-Diagnostics
-MIDGARD CREW
-Overview
-Roles
-Invites
-Bot
-Music
-Channels
-GIFs
-Emoji
-Members
+Moderation log
+Ownership

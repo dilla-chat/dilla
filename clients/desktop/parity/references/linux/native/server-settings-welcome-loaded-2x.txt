@@ -1,34 +1,42 @@
-Profile
-Welcome messages
-Sign-in
+Midgard Crew
+MC
+BOT
+Server settings · Owner
+New members
 ESC
-Devices
-Choose a text channel and the message the bot posts when a member joins.
-Sync
+You
+Server
+What Glenn does when someone joins.
+Search settings
+WELCOME MESSAGE
+SERVER
 Welcome channel
 general
-Notifications
-Welcome message
-Voice
-Keyboard
-Welcome {member} to {server}!
-Appearance
-Privacy
-Diagnostics
-Available placeholders: {member}, {server}, {channel}.
-MIDGARD CREW
-Reload settings
 Overview
-Roles
-Invites
-Bot
-Music
+A Bot channel
 Channels
-GIFs
-Emoji
+Message
+Emoji & GIFs
+Up to 2,000 characters. Insert a placeholder:
+{member}
+{server}
+{channel}
+PEOPLE
 Members
+Welcome {member} to {server}!
+Roles
 Self-service roles
-Not saved yet
-Reset
-Save
-Welcome messages
+Invites
+BOT
+Bot
+JOIN ROLE
+Needs the Bot’s Roles capability.
+Music
+Role given to new members
+New members
+No role
+Existing members are unchanged.
+MODERATION
+Bans
+Moderation log
+Ownership

@@ -26,21 +26,25 @@ use dilla_client::features::emoji::{
 };
 use dilla_client::state::UserId;
 use dilla_client::state::emoji::CustomEmoji;
+use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::a11y::{Accessible, Live, Role};
 use dilla_desktop_ui::components::avatar::{bury, sweep};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::dialog::{Dialog, DialogKind, InitialFocus};
 use dilla_desktop_ui::components::server_settings::layout;
-use dilla_desktop_ui::components::settings::frame::section_header;
+use dilla_desktop_ui::components::settings::frame::{Section, section_head};
+use dilla_desktop_ui::components::settings::group::SettingsGroup;
+use dilla_desktop_ui::components::settings::row::{Leading, SettingsRow};
+use dilla_desktop_ui::components::settings::states::EmptyCard;
 use dilla_desktop_ui::components::text_field::TextField;
 use dilla_desktop_ui::picture::rounded_picture;
 use dilla_desktop_ui::text::{line, root_line_height};
-use dilla_desktop_ui::tokens::{color, radius, text};
+use dilla_desktop_ui::tokens::settings;
+use dilla_desktop_ui::tokens::{color, text};
 use gpui::{
     AnyElement, Context, Entity, Focusable as _, ImageSource, InteractiveElement as _, IntoElement,
-    ObjectFit, ParentElement as _, Pixels, RenderImage, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    ObjectFit, ParentElement as _, Pixels, RenderImage, SharedString, Styled as _, Window, div, px,
 };
 use gpui_component::input::InputState;
 use zeroize::Zeroizing;
@@ -605,6 +609,8 @@ impl Body {
 
     // ---- drawing ----
 
+    /// Emoji & GIFs: the Custom emoji group (its count and Add emoji in the heading line, then a row per emoji) and the
+    /// GIFs group, where `…/settings/gifs` lands (ruling R6).
     pub(super) fn emoji_section(
         &mut self,
         window: &mut Window,
@@ -614,116 +620,137 @@ impl Body {
         let held: Vec<CustomEmoji> = self.emoji_held().to_vec();
         let rows = self.emoji_rows();
         let full = held.len() >= MAX_EMOJI_PER_COMMUNITY;
-        let mut out: Vec<AnyElement> =
-            vec![section_header(t("emoji.section"), Some(t("emoji.hint"))).into_any_element()];
 
-        // The count, and Add emoji (disabled at the limit).
-        let mut bar = div()
+        // The heading's right slot: the count, and Add emoji (off at the limit).
+        let mut right = div()
             .flex()
             .items_center()
-            .justify_between()
-            .gap(layout::FIELD_GAP)
-            .pb(layout::ROW_GAP)
-            .child(crate::tracked_box(
-                "emoji-count",
-                line(
-                    tf("emoji.count", &[("n", &held.len().to_string())]),
-                    text::BASE,
-                    root_line_height(text::BASE),
-                    color::FG,
-                ),
-            ));
+            .gap(settings::HEADING_GAP)
+            .child({
+                let count = tf(
+                    "settingsRedesign.emojiGifs.count",
+                    &[("n", &held.len().to_string())],
+                );
+                crate::tracked_box(
+                    "emoji-count",
+                    div()
+                        .id("emoji-count-text")
+                        .a11y(Role::Paragraph, count.clone())
+                        .child(line(
+                            count,
+                            text::XS,
+                            root_line_height(text::XS),
+                            color::FG_2,
+                        )),
+                )
+            });
         if manage {
-            bar = bar.child(crate::tracked_box(
+            right = right.child(crate::tracked_box(
                 "emoji-add",
                 Button::new("emoji-add-button", t("emoji.add"))
+                    .icon(IconName::Plus)
                     .variant(ButtonVariant::Accent)
+                    .size(ButtonSize::SettingsRow)
                     .disabled(full)
                     .on_click(act_click(cx, |this, window, cx| {
                         this.emoji_choose(window, cx)
                     })),
             ));
         }
-        out.push(bar.into_any_element());
-
+        let mut group =
+            SettingsGroup::new("emoji-custom", t("settingsRedesign.emojiGifs.group.emoji"))
+                .right(right)
+                .note(t("settingsRedesign.emojiGifs.emojiNote"));
+        let mut empty = None;
         if held.is_empty() {
-            out.push(
-                div()
-                    .child(line(
-                        t("emoji.empty"),
-                        text::UI,
-                        root_line_height(text::UI),
-                        color::FG_2,
-                    ))
-                    .into_any_element(),
-            );
+            empty = Some(EmptyCard::new("emoji-empty", t("emoji.empty")));
         } else {
             let wid = window.window_handle().window_id();
             let pictures: Vec<_> = {
                 let resolve = emoji_images::resolver(wid, &self.state, self.community, cx);
                 held.iter().map(|e| resolve(&e.name, &hex(&e.id))).collect()
             };
-            let mut card = div()
-                .flex()
-                .flex_col()
-                .border_1()
-                .border_color(color::HAIRLINE)
-                .rounded(radius::XL)
-                .overflow_hidden();
+            let mut list: Vec<AnyElement> = Vec::new();
             for (i, ((emoji, row), shown)) in held.iter().zip(&rows).zip(pictures).enumerate() {
                 let id = emoji.id;
-                let mut line_ = div()
-                    .id(SharedString::from(format!("emoji-row-view-{i}")))
-                    .a11y(Role::ListItem, tf("emoji.custom", &[("name", &row.shown)]))
-                    .flex()
-                    .items_center()
-                    .gap(layout::FIELD_GAP)
-                    .min_h(layout::LIST_ROW_H)
-                    .px(layout::LIST_PAD_X)
-                    .border_color(color::HAIRLINE)
-                    .when(i > 0, |r| r.border_t_1())
-                    .child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .w(px(ROW_IMAGE))
-                            .h(px(ROW_IMAGE))
-                            .child(emoji_images::inline(&shown, 0.0, 0.0, ROW_IMAGE, None)),
-                    )
-                    .child(div().flex_auto().min_w_0().child(line(
-                        format!(":{}:", row.shown),
-                        text::UI,
-                        root_line_height(text::UI),
-                        color::FG,
-                    )))
-                    .child(div().flex_none().child(line(
-                        row.uploader.clone(),
-                        text::XS,
-                        root_line_height(text::XS),
-                        color::FG_2,
-                    )));
+                let mut r = SettingsRow::new(
+                    SharedString::from(format!("emoji-row-view-{i}")),
+                    format!(":{}:", row.shown),
+                )
+                .leading(Leading::Emoji(
+                    div()
+                        .relative()
+                        .size_full()
+                        .child(emoji_images::inline(&shown, 0.0, 0.0, ROW_IMAGE, None))
+                        .into_any_element(),
+                ));
+                if !row.uploader.is_empty() {
+                    r = r.hint(tf(
+                        "settingsRedesign.emojiGifs.addedBy",
+                        &[("name", &row.uploader)],
+                    ));
+                }
                 if manage {
-                    line_ = line_.child(crate::tracked_box(
+                    r = r.child(crate::tracked_box(
                         track_id(format!("emoji-remove-{i}")),
                         Button::new(
                             SharedString::from(format!("emoji-remove-button-{i}")),
-                            t("emoji.remove"),
+                            t("settingsRedesign.emojiGifs.remove"),
                         )
+                        .a11y_name(tf(
+                            "settingsRedesign.emojiGifs.removeNamed",
+                            &[("name", &row.shown)],
+                        ))
                         .variant(ButtonVariant::Danger)
-                        .size(ButtonSize::Row)
+                        .size(ButtonSize::SettingsRow)
                         .disabled(self.emoji.removing)
                         .on_click(act_click(cx, move |this, _, cx| {
                             this.emoji_ask_remove(id, cx)
                         })),
                     ));
                 }
-                card = card.child(crate::tracked_box(
-                    track_id(format!("emoji-row-{i}")),
-                    div().w_full().child(line_),
-                ));
+                list.push(
+                    crate::tracked_box(track_id(format!("emoji-row-{i}")), div().w_full().child(r))
+                        .into_any_element(),
+                );
             }
-            out.push(card.into_any_element());
+            group = group.card(list);
         }
+        // The custom emoji group is the search anchor of Add emoji (`settings_index`).
+        let mut emoji_block =
+            div()
+                .flex()
+                .flex_col()
+                .child(crate::screens::settings_reveal::anchored_block(
+                    "emoji-add",
+                    group,
+                ));
+        if let Some(empty) = empty {
+            emoji_block = emoji_block.child(div().mt(settings::NOTE_TO_CARD).child(empty));
+        }
+
+        let mut gifs = self.gifs_section(window, cx).into_iter();
+        let mut blocks = div()
+            .flex()
+            .flex_col()
+            .gap(settings::GROUP_GAP)
+            .child(emoji_block);
+        if let Some(group) = gifs.next() {
+            blocks = blocks.child(crate::screens::settings_reveal::RevealTarget::block(
+                "gifs", group,
+            ));
+        }
+        let mut out: Vec<AnyElement> = vec![
+            Section::new(section_head(
+                t("settingsRedesign.nav.group.server"),
+                t("settingsRedesign.nav.emojiGifs"),
+                t("settingsRedesign.emojiGifs.intro"),
+            ))
+            .block(blocks)
+            .into_div()
+            .into_any_element(),
+        ];
+        out.extend(gifs);
         out.push(self.emoji_dialog(window, cx));
         out.push(self.emoji_confirm(cx));
         out
@@ -738,8 +765,11 @@ impl Body {
             .unwrap_or_default();
         ConfirmDialog::new(
             "emoji-remove-dialog",
-            t("emoji.remove"),
-            tf("emoji.removeConfirm", &[("name", &shown)]),
+            tf(
+                "settingsRedesign.emojiGifs.removeEmoji.title",
+                &[("name", &shown)],
+            ),
+            t("settingsRedesign.emojiGifs.removeEmoji.body"),
             t("emoji.remove"),
             t("emoji.removeBusy"),
             t("emoji.dialog.cancel"),

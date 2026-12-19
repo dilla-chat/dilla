@@ -1,30 +1,40 @@
-GIFs
-YOU
+Midgard Crew
+MC
+SERVER
+Server settings · Owner
+Emoji & GIFs
 ESC
-Profile
-GIFs (Giphy)
-Sign-in
-Members can search and send GIFs in this server’s channels.	The key stays on this instance, is never shown again and is	used only to ask Giphy for GIFs. Direct-message GIFs use a	shared server only after a privacy notice and consent.
-Devices
-Sync
-get a key at developers.giphy.com
-Notifications
-giphy api key
-Voice
-Keyboard
-save
-Appearance
-Privacy
-rating
-Diagnostics
-pg-13
-MIDGARD CREW
+You
+Server
+Custom emoji for this server, and GIF search in its channels.
+Search settings
+CUSTOM EMOJI
+0 of 250
+Add emoji
+SERVER
+Members use these in messages and reactions in this server only. A PNG, JPEG, WebP or	GIF image up to 2 MB.
 Overview
-Roles
-Invites
-Bot
-Music
 Channels
-GIFs
-Emoji
+This server has no custom emoji yet.
+Emoji & GIFs
+PEOPLE
+GIFS
 Members
+Members can search and send GIFs in this server’s channels. The key is used only to	ask Giphy for GIFs. Get a key at developers.giphy.com.
+Roles
+Giphy key
+Self-service roles
+giphy api key
+Invites
+save
+BOT
+Bot
+Rating
+pg-13
+The highest rating members can find
+Music
+New members
+MODERATION
+Bans
+Moderation log
+Ownership

@@ -22,18 +22,18 @@ MC
 SETTINGS
 OFFLINE — 2
 general
-Voice
+Microphone test
 Björn
 ↵
 BJ
 raids
-You / Voice
+You / Voice & audio
 offline
 AFK
-Let’s check
+Voice & audio
 Mira
 MI
-You / Voice
+You / Voice & audio
 offline
 ↑↓ move
 ↵ open

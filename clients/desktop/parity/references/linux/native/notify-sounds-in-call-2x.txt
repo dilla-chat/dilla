@@ -1,34 +1,41 @@
+Mira
+MI
+@mira
+In a call in Lounge
 Return to call
-YOU
 ESC
-Profile
-Sign-in
+You
+APP
+Search settings
 Notifications
-Devices
 What reaches you, and how.
-Sync
+ACCOUNT
+Profile
+SERVERS
 Midgard Crew
+Sign-in
+Devices & sync
+Notify me for
 All
 Mentions
 Nothing
-Notifications
-Notify me for
-Voice
+APP
 @everyone and @here
+Notifications
 Notify when someone allowed to use them
+Voice & audio
 Keyboard
-Desktop notifications
+THIS DEVICE
 Appearance
-Blocked by the system. Allow notifications for Dilla in the	system settings.
+Desktop notifications
+Blocked by the system. Allow notifications for Dilla in the system	settings.
+PRIVACY & SAFETY
 Privacy
+Call sounds and ringing moved to
+Voice & audio
+, where your speakers are chosen.
+Safety numbers
+SUPPORT
+About & updates
 Diagnostics
-SOUNDS
-Call sounds
-MIDGARD CREW
-A sound when you or someone else joins or leaves your call
-Invites
-Ring for calls
-Members
-Silent while your status is do not disturb
-Self-service roles
-Ownership / Leave
+Dilla 0.2.0-alpha.43

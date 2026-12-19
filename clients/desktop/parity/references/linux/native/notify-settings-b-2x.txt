@@ -1,41 +1,40 @@
+Ada
+AD
+APP
+@ada
 Notifications
-YOU
 ESC
+You
 What reaches you, and how.
+Search settings
+SERVERS
+Northern Lights …
+ACCOUNT
 Profile
-Sign-in
-Northern Lights Collective
+Notify me for
 All
 Mentions
 Nothing
-Notify me for
-Devices
-Sync
+Sign-in
 @everyone and @here
+Saved
+Devices & sync
 Notify when someone allowed to use them
+APP
 Notifications
+THIS DEVICE
+Voice & audio
 Desktop notifications
-Voice
-Blocked by the system. Allow notifications for Dilla in the	system settings.
+Blocked by the system. Allow notifications for Dilla in the system	settings.
 Keyboard
-SOUNDS
 Appearance
-Call sounds
+Call sounds and ringing moved to
+Voice & audio
+, where your speakers are chosen.
+PRIVACY & SAFETY
 Privacy
-A sound when you or someone else joins or leaves your call
+Safety numbers
+SUPPORT
+About & updates
 Diagnostics
-Ring for calls
-Silent while your status is do not disturb
-NORTHERN LIGHTS COLLECTIVE
-Overview
-Roles
-Invites
-Bot
-Music
-Channels
-GIFs
-Emoji
-Members
-Self-service roles
-Welcome messages
-Join roles
+Dilla 0.2.0-alpha.43

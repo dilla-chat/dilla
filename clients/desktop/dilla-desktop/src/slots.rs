@@ -35,7 +35,8 @@ pub struct SlotCx {
     pub channel: Option<ChannelId>,
     pub clock: Clock,
     /// The dirty-draft guard of the settings host that draws a settings section; `None` elsewhere. A section's hook
-    /// attaches and publishes through it (the host fills it per render).
+    /// attaches and publishes through it (the host fills it per render). Both settings hosts (You and a server) always
+    /// fill it, for their own sections and the slot sections (Roles, Bot, Music) alike (plan 2026-12-17 Task 5).
     pub workspace: Option<SettingsWorkspace>,
     /// The shell's composer field, so a banner's action can hand the focus back to it (Shell.tsx `dismissRemoved`);
     /// `None` outside the shell.
@@ -338,19 +339,20 @@ pub fn banners(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Vec<AnyElemen
     out
 }
 
-/// The user and server settings registries, in settings/registry.ts's order; each entry points into its area's module.
+/// The user and server settings registries, in the sections' order (the settings redesign's, `router`); each entry points
+/// into its area's module.
 pub fn settings_sections() -> Vec<SettingsSection> {
     let user = |section: UserSection| {
         let (area, view): (Area, SectionView) = match section {
             UserSection::Profile
             | UserSection::Devices
-            | UserSection::Sync
             | UserSection::Appearance
-            | UserSection::Keyboard => (Area::UserSettings, user_settings::settings_section),
+            | UserSection::Keyboard
+            | UserSection::About => (Area::UserSettings, user_settings::settings_section),
             UserSection::Signin => (Area::Factors, factor::settings_section),
             UserSection::Notifications => (Area::Notify, notify::settings_section),
             UserSection::Voice => (Area::VoiceSettings, voice_settings::settings_section),
-            UserSection::Privacy => (Area::Dms, dms::settings_section),
+            UserSection::Privacy | UserSection::SafetyNumbers => (Area::Dms, dms::settings_section),
             UserSection::Diagnostics => (Area::Diagnostics, diagnostics::settings_section),
         };
         SettingsSection {
@@ -363,11 +365,9 @@ pub fn settings_sections() -> Vec<SettingsSection> {
         let (area, view): (Area, SectionView) = match section {
             ServerSection::Overview
             | ServerSection::Channels
-            | ServerSection::Gifs
             | ServerSection::Emoji
             | ServerSection::Invites
-            | ServerSection::Welcome
-            | ServerSection::JoinRoles
+            | ServerSection::NewMembers
             | ServerSection::Danger => (Area::ServerSettings, server_settings::settings_section),
             ServerSection::Members
             | ServerSection::Roles

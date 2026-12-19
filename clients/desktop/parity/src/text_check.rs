@@ -198,7 +198,8 @@ fn whole_line_matches(expected: &str, drawn: &str) -> bool {
 /// The golden's platform labels as this platform's app prints them: each `(linux form, this platform's form)` pair, which the
 /// app derives from its own key-label formatter (`platform-labels` of the automation interface: no table lives here), is
 /// put through `expected`, longest first, wherever the linux form stands as a whole token ("Ctrl" in "Ctrl K" and "Ctrl⇧M",
-/// not in "Control" or "Ctrlx"). On Linux the pairs are empty.
+/// not in "Control" or "Ctrlx"). A line that ends partway into a one-word label is cut where it starts ([`cut_label_of`]).
+/// On Linux the pairs are empty.
 pub fn map_platform_labels(expected: &str, pairs: &[(String, String)]) -> String {
     let mut ordered: Vec<&(String, String)> = pairs
         .iter()
@@ -206,7 +207,7 @@ pub fn map_platform_labels(expected: &str, pairs: &[(String, String)]) -> String
         .collect();
     ordered.sort_by_key(|(l, _)| std::cmp::Reverse(l.chars().count()));
     let mut out = expected.to_owned();
-    for (linux, here) in ordered {
+    for (linux, here) in &ordered {
         let mut mapped = String::with_capacity(out.len());
         let mut rest = out.as_str();
         let mut before: Option<char> = None;
@@ -234,7 +235,36 @@ pub fn map_platform_labels(expected: &str, pairs: &[(String, String)]) -> String
         mapped.push_str(rest);
         out = mapped;
     }
-    out
+    out.split_inclusive('\n')
+        .map(|line| cut_label_of(line, &ordered))
+        .collect()
+}
+
+/// A line that ends partway into a one-word platform label ("Chrome on L", "Dilla on Li…": the row cut by a dialog over it or
+/// by its own "…") has no whole token to map, and this platform cuts its own form ("Chrome on m") elsewhere: the line is
+/// cut where the label starts ("Chrome on …"), so [`cut_matches`] compares what comes before it. Other lines are kept.
+fn cut_label_of(line: &str, pairs: &[&(String, String)]) -> String {
+    let (body, newline) = line.strip_suffix('\n').map_or((line, ""), |b| (b, "\n"));
+    let body = body.strip_suffix('…').unwrap_or(body);
+    let word = body
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric())
+        .last()
+        .map_or(body.len(), |(at, _)| at);
+    let (head, partial) = body.split_at(word);
+    let cut = !head.trim().is_empty()
+        && !partial.is_empty()
+        && pairs.iter().any(|(linux, _)| {
+            linux.chars().all(char::is_alphanumeric)
+                && linux.len() > partial.len()
+                && linux.starts_with(partial)
+        });
+    if cut {
+        format!("{head}…{newline}")
+    } else {
+        line.to_owned()
+    }
 }
 
 /// Compares the golden's sidecar `expected` with the strings `drawn`. The `Err` holds a unified line diff of the
@@ -440,6 +470,48 @@ mod tests {
             "⌘ K\n⌘\n⌘⇧M\nDilla on macOS\nControl panel\nCtrlx\n"
         );
         assert_eq!(map_platform_labels(golden, &[]), golden);
+    }
+
+    /// The devices-sign-out goldens (Linux): the own device's row behind the dialog shows "Chrome on L" / "Dilla on Li",
+    /// cut inside "Linux", so no whole token maps. A Mac draws its own label, "Chrome on macOS", cut by the same dialog: the
+    /// golden line is cut where the label starts, and the Mac's cut passes while another text does not.
+    #[test]
+    fn a_platform_label_cut_partway_compares_in_its_own_form() {
+        let pairs = vec![
+            ("LINUX".to_owned(), "MACOS".to_owned()),
+            ("Linux".to_owned(), "macOS".to_owned()),
+            ("Ctrl K".to_owned(), "⌘ K".to_owned()),
+        ];
+        let golden =
+            "Every device th\nChrome on L\nDilla on Li…\nDESKTOP · LI\nDilla on Linux\nL\nOnly C\n";
+        let mapped = map_platform_labels(golden, &pairs);
+        assert_eq!(
+            mapped,
+            "Every device th\nChrome on …\nDilla on …\nDESKTOP · …\nDilla on macOS\nL\nOnly C\n"
+        );
+        assert_eq!(map_platform_labels(golden, &[]), golden);
+        let mac = |row1: &str, row2: &str| {
+            let mut drawn = vec!["Every device th", row1, row2, "DESKTOP · MA"];
+            drawn.extend(["Dilla on macOS", "L", "Only C"]);
+            compare_text(&mapped, &lines(&drawn), TextRule::WholeLines)
+        };
+        mac("Chrome on m", "Dilla on ma").expect("the Mac's own label, cut by the dialog");
+        mac("Chrome on m…", "Dilla on ma…").expect("cut with an ellipsis");
+        mac("Chrome on", "Dilla on").expect("cut before its first letter");
+        assert!(
+            mac("Chromium on m", "Dilla on ma").is_err(),
+            "another browser"
+        );
+        assert!(mac("Chrome on m", "Dilla in ma").is_err(), "another text");
+        // Unmapped, the Linux golden's cut never matches the Mac's.
+        let drawn = lines(&["Chrome on m"]);
+        assert!(compare_text("Chrome on L\n", &drawn, TextRule::WholeLines).is_err());
+        compare_text(
+            &map_platform_labels("Chrome on L\n", &pairs),
+            &drawn,
+            TextRule::WholeLines,
+        )
+        .expect("mapped");
     }
 
     /// A chord's keycaps are separate lines: the pair for them maps the whole sequence and nothing else, so a Ctrl that is

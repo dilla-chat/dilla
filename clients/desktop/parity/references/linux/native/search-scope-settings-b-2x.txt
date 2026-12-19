@@ -34,11 +34,7 @@ SV
 Notify me for
 offline
 You / Notifications
-@everyone and @here
-You / Notifications
 Desktop notifications
-You / Notifications
-Join, leave and ring sounds
 You / Notifications
 ↑↓ move
 ↵ open

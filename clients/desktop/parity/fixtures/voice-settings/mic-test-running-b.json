@@ -63,7 +63,7 @@
     {
       "do": "click",
       "web": "role=switch[name=\"Set sensitivity automatically\"]",
-      "gpui": "voice-auto"
+      "gpui": "voice-auto-switch"
     },
     {
       "do": "click",

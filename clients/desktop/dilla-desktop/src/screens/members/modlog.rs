@@ -64,6 +64,8 @@ pub struct Log {
     pub automatic_more: bool,
     /// The Bot does not offer the voice page (an older Bot refused it): its source is not shown.
     pub voice_hidden: bool,
+    /// Server settings -> Moderation log asked for its first kind (Automatic) on open.
+    pub opened: bool,
     generation: u64,
 }
 
@@ -239,6 +241,27 @@ pub fn voice_line(
 struct WindowLog {
     log: Log,
     reader: usize,
+    /// Feature `test-hooks`: a test's Bot, which answers each page at once.
+    #[cfg(feature = "test-hooks")]
+    test_pages: Option<TestPages>,
+}
+
+/// A test's Bot (feature `test-hooks`): the page of `source` after the cursor.
+#[cfg(feature = "test-hooks")]
+pub type TestPages = std::rc::Rc<
+    dyn Fn(Source, Option<String>) -> Result<ModerationPage, dilla_client::ClientError>,
+>;
+
+/// Tests (feature `test-hooks`): `window`'s log reads its pages from `pages`, at once, with no client.
+#[cfg(feature = "test-hooks")]
+pub fn set_test_pages(window: gpui::WindowId, pages: TestPages, cx: &mut gpui::App) {
+    crate::per_window::get_mut::<WindowLog>(window, cx).test_pages = Some(pages);
+}
+
+/// The test Bot of `window`, if a test set one.
+#[cfg(feature = "test-hooks")]
+pub(super) fn test_pages(window: gpui::WindowId, cx: &gpui::App) -> Option<TestPages> {
+    crate::per_window::get::<WindowLog>(window, cx).and_then(|w| w.test_pages.clone())
 }
 
 /// A copy of `window`'s log, as the section draws it.

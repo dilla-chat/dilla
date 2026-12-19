@@ -1,0 +1,68 @@
+{
+  "name": "user-settings/in-call",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/settings/voice",
+  "clock": 1794481738,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "lounge",
+            "kind": "voice",
+            "name": "Lounge"
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "key": "m1",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481730,
+        "body": "morning"
+      }
+    ],
+    "calls": [
+      {
+        "channel": "midgard/lounge",
+        "participants": [
+          {
+            "person": "ada"
+          },
+          {
+            "person": "mira"
+          }
+        ]
+      }
+    ]
+  },
+  "steps": []
+}

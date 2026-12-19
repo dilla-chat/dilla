@@ -1,0 +1,26 @@
+Ada
+AD
+ACCOUNT
+@ada
+Profile
+ESC
+You
+How people see you across your servers.
+ring
+Profile picture
+AD
+Change
+1 RESULT
+Choose an image, or drop one here.
+AD
+Ring for calls
+You / Voice & audio
+Display name
+Ada
+@ada
+Ada
+Dilla 0.2.0-alpha.43
+Status message
+What are you up to?
+Bio
+Name, status and bio are stored readable by the host, unlike	messages.

@@ -1,34 +1,42 @@
+Midgard Crew
+MC
+PEOPLE
+Server settings · Owner
 Members
-YOU
 ESC
-Profile
+You
+Server
+Everyone in Midgard Crew. The menu on each row holds what you are allowed to	do.
+Search settings
+Search members
+3 members
+SERVER
+Overview
 ONLINE — 1
-Sign-in
+Channels
 Ada
+OWNER
+YOU
 AD
 idle
-Devices
+Emoji & GIFs
+PEOPLE
 OFFLINE — 2
+Members
 Björn
-Sync
 BJ
+Roles
 offline
-Notifications
+Self-service roles
 Mira
 MI
 offline
-Voice
-Keyboard
-Appearance
-Privacy
-Diagnostics
-MIDGARD CREW
-Overview
-Roles
 Invites
+BOT
 Bot
 Music
-Channels
-GIFs
-Emoji
-Members
+New members
+MODERATION
+Bans
+Moderation log
+Ownership

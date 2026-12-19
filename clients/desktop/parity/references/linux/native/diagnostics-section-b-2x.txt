@@ -1,31 +1,39 @@
+Mira
+MI
+SUPPORT
+@mira
 Diagnostics
-YOU
 ESC
+You
+Facts about this device’s connection. Useful when you report a problem.
+Search settings
+CONNECTION
+ACCOUNT
+Connection
+ONLINE
 Profile
 Sign-in
-Connection
-online
-Devices
 Generation
 1
-Sync
-Notifications
+Devices & sync
 Instance
 dilla.test
-Voice
-Devices
+APP
+Notifications
+Devices on this account
 2
+Voice & audio
 Keyboard
-Appearance
 Key packages
 –
+Appearance
+PRIVACY & SAFETY
+RECENT ERRORS
+Copy codes
 Privacy
 No errors recorded
+Safety numbers
+SUPPORT
+About & updates
 Diagnostics
-Copy codes
-Copy codes
-MIDGARD CREW
-Invites
-Members
-Self-service roles
-Ownership / Leave
+Dilla 0.2.0-alpha.43

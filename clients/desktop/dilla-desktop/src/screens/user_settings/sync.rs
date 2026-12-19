@@ -1,6 +1,11 @@
-//! Settings -> Sync (Part C wave 2, Task 10) and the one-time prompt over the shell to turn sync on.
+//! Settings -> Sync (Part C wave 2, Task 10; part of Devices & sync since the settings redesign) and the one-time prompt
+//! over the shell to turn sync on.
 //!
 //! The section draws from the app state (`AppState::account.sync`, ruling R22), never by polling:
+//!
+//! Since the settings redesign it is the Sync group of Devices & sync ([`UserSettings::sync_group`]): a "Sync" row with
+//! an On or Off tag ([`tag_of`]) whose hint starts with the status sentence ([`hint_of`]), and History backup with its
+//! usage as the row's value.
 //!
 //! - off: "Sync is off on this device." and **Turn on sync**, which opens the shared recovery-key dialog
 //!   ([`UserSettings::recovery_key_dialog`]). The key typed is read into `Zeroizing` only when it is confirmed and handed to
@@ -16,23 +21,24 @@
 use std::rc::Rc;
 use std::time::UNIX_EPOCH;
 
-use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Window};
+use gpui::{AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Window, div};
 use zeroize::Zeroizing;
 
 use dilla_client::features::sync::SyncError;
 use dilla_client::prefs::Prefs;
 use dilla_client::state::account::{SyncState, SyncStatus};
 use dilla_client::state::restore::ArchiveUsage;
+use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::banner::{Banner, BannerTone};
-use dilla_desktop_ui::components::button::{Button, ButtonVariant};
-use dilla_desktop_ui::components::settings::frame::{Section, section_header};
+use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
+use dilla_desktop_ui::components::settings::group::SettingsGroup;
 use dilla_desktop_ui::components::settings::row::SettingsRow;
-use dilla_desktop_ui::icon_names::IconName;
-use dilla_desktop_ui::text::flow_paragraph;
+use dilla_desktop_ui::components::tag::TagTone;
+use dilla_desktop_ui::text::{line, root_line_height};
 use dilla_desktop_ui::tokens::{color, text};
 
 use super::devices::time_ago;
-use super::section::{KeyDialog, SettingsDialog, UserSettings};
+use super::section::{KeyDialog, ProfileCall, SettingsDialog, UserSettings};
 use crate::screens::attachments::ui::format_size;
 use crate::slots::SlotCx;
 use crate::strings::{t, tf};
@@ -70,6 +76,33 @@ pub fn line_of(sync: &SyncState, now: u64) -> String {
         SyncStatus::Syncing => t("sync.syncing").to_owned(),
         SyncStatus::Failed(_) => t("sync.failed").to_owned(),
     }
+}
+
+/// The Sync row's tag: "On" (`--ok`) while this device syncs, else "Off" (neutral). Follows the row's button
+/// ([`action_of`]): a pass that failed or runs is still on.
+pub fn tag_of(sync: &SyncState) -> (&'static str, TagTone) {
+    match action_of(sync) {
+        SyncAction::TurnOn => (t("settingsRedesign.sync.off"), TagTone::Neutral),
+        SyncAction::SyncNow { .. } => (t("settingsRedesign.sync.on"), TagTone::Ok),
+    }
+}
+
+/// The Sync row's hint (README §5, the status moves here): on, the status sentence ([`line_of`]) then what sync does
+/// ("Synced 2 minutes ago. Your settings … follow you to your other devices."); off, only "Your settings … stay on this
+/// device." (the prototype and states.html: the Off tag says it is off).
+pub fn hint_of(sync: &SyncState, now: u64) -> String {
+    let rest = match action_of(sync) {
+        SyncAction::TurnOn => return t("settingsRedesign.sync.offHint").to_owned(),
+        SyncAction::SyncNow { .. } => t("sync.intro"),
+    };
+    let status = line_of(sync, now);
+    // "Synced 2 minutes ago" has no stop of its own; "Syncing…" and the others end theirs.
+    let stop = if status.ends_with(['.', '…']) {
+        ""
+    } else {
+        "."
+    };
+    format!("{status}{stop} {rest}")
 }
 
 /// Whether the History backup row shows: only while sync is on for this device (the page's own on/off, `action_of`), as
@@ -124,9 +157,15 @@ pub fn banner(ctx: &SlotCx, open: OpenSync) -> Option<AnyElement> {
     )
 }
 
-/// Where the prompt's Turn on sync takes the person: Settings -> Sync.
+/// Where the prompt's Turn on sync takes the person: Settings -> Devices & sync (its Sync rows, the settings redesign).
 pub fn open_route() -> crate::router::Route {
-    crate::router::Route::Settings(Some(crate::router::UserSection::Sync))
+    open_target().0
+}
+
+/// [`open_route`] with the anchor of its Sync group (`/settings/sync`, ruling R6): the settings open there, scrolled to
+/// and focused (plan 2026-12-17 Task 6).
+pub fn open_target() -> (crate::router::Route, Option<&'static str>) {
+    crate::router::Route::parse_with_anchor("/settings/sync")
 }
 
 /// [`banner`] for this device's sync state and instance prefs (`None`: no client) and the composer to hand the focus to.
@@ -158,52 +197,63 @@ pub fn banner_for(
 }
 
 impl UserSettings {
-    pub(super) fn sync_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The Sync group of Devices & sync (README §5): the "Sync" row with its On or Off tag, the status sentence in its hint
+    /// and the same button as before (Turn on sync opens the recovery-key dialog; Sync now runs a pass); while sync is on,
+    /// History backup with its usage as the row's value; the footnote of what stays on this device.
+    pub(super) fn sync_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let sync = self.ctx.state.account.sync.clone();
         let this = cx.entity();
         let button = match action_of(&sync) {
             SyncAction::TurnOn => Button::new("sync-turn-on", t("sync.turnOn"))
                 .variant(ButtonVariant::Accent)
+                .size(ButtonSize::SettingsRow)
                 .on_click(move |_, window, cx| {
                     this.update(cx, |v, cx| {
                         v.open_dialog(SettingsDialog::SyncKey, window, cx)
                     });
                 }),
             SyncAction::SyncNow { busy } => Button::new("sync-now", t("sync.now"))
+                .size(ButtonSize::SettingsRow)
                 .blocked(busy)
                 .on_click(move |_, _, cx| {
-                    this.update(cx, |v, _| v.sync_now());
+                    this.update(cx, |v, cx| v.sync_now(cx));
                 }),
         };
-        let row = SettingsRow::new("sync-status-row", line_of(&sync, self.ctx.clock.now()))
-            .icon(IconName::Repeat)
-            .child(button);
-        let mut section =
-            Section::new(section_header(t("sync.section"), Some(t("sync.intro")))).block(row);
-        let footnote = flow_paragraph(
-            t("sync.perDevice").to_owned(),
-            text::UI,
-            dilla_desktop_ui::text::root_line_height(text::UI),
-            color::FG_2,
-        );
+        let (tag, tone) = tag_of(&sync);
+        let mut rows = vec![
+            SettingsRow::new("sync-status-row", t("settingsRedesign.sync.label"))
+                .tag(tag)
+                .tag_tone(tone)
+                .hint(hint_of(&sync, self.ctx.clock.now()))
+                .child(button)
+                .into_any_element(),
+        ];
         if archive_row_shown(&sync) {
-            // A block, not a flush `paragraph`: the footnote sits the section's gap under the History backup card, as
-            // that card sits under the status row.
-            section = section
-                .block(
-                    SettingsRow::new("sync-archive-row", t("sync.archive")).hint(
-                        match archive_line(self.ctx.state.archive_usage) {
-                            Some(usage) => format!("{} {usage}", t("sync.archiveIntro")),
-                            None => t("sync.archiveIntro").to_owned(),
-                        },
-                    ),
-                )
-                .block(footnote);
-        } else {
-            // Without the card the footnote is the section's flush paragraph, as before the History backup row.
-            section = section.paragraph(footnote);
+            let mut archive = SettingsRow::new("sync-archive-row", t("sync.archive"))
+                .hint(t("sync.archiveIntro"));
+            if let Some(usage) = archive_line(self.ctx.state.archive_usage) {
+                // The row's value (`.val`: 12 `--fg-strong`), read as its own text.
+                archive = archive.child(
+                    div()
+                        .id("sync-archive-usage")
+                        .a11y(Role::Label, usage.clone())
+                        .child(line(
+                            usage,
+                            text::UI,
+                            root_line_height(text::UI),
+                            color::FG_STRONG,
+                        )),
+                );
+            }
+            rows.push(crate::screens::settings_reveal::anchored(
+                "sync-archive",
+                archive,
+            ));
         }
-        section.into_div().into_any_element()
+        SettingsGroup::new("devices-sync", t("settingsRedesign.devices.group.sync"))
+            .card(rows)
+            .footnote(t("sync.perDevice"))
+            .into_any_element()
     }
 
     /// The turn-on dialog: the shared recovery-key dialog, open while [`SettingsDialog::SyncKey`] is.
@@ -228,10 +278,9 @@ impl UserSettings {
         )
     }
 
-    fn sync_now(&self) {
-        if let Some(client) = &self.ctx.client {
-            client.sync().sync_now();
-        }
+    /// Sync now: `client.sync().sync_now()` (through [`UserSettings::call`], which a test window records).
+    fn sync_now(&self, cx: &App) {
+        let _ = self.call(ProfileCall::SyncNow, cx);
     }
 
     /// The turn-on dialog's confirm: the key typed goes to `Sync::turn_on` from a `Zeroizing` copy, never to a log.
@@ -357,7 +406,7 @@ mod tests {
         cx.update(crate::install);
         let (view, vcx) = cx.add_window_view(|window, cx| {
             let mut v = UserSettings::new(window, cx);
-            v.which = crate::router::UserSection::Sync;
+            v.which = crate::router::UserSection::Devices;
             v
         });
         view.update_in(vcx, |v, window, cx| {
@@ -457,8 +506,9 @@ mod tests {
         }
     }
 
-    /// T10 review fix 3: the prompt's wiring. Turn on sync runs the shell's opener, which goes to `/settings/sync`; Not now
-    /// keeps the dismissal in this device's prefs and the prompt is gone; a device that syncs never shows it.
+    /// T10 review fix 3: the prompt's wiring. Turn on sync runs the shell's opener, which goes to `/settings/devices`
+    /// (Devices & sync since the settings redesign); Not now keeps the dismissal in this device's prefs and the prompt is
+    /// gone; a device that syncs never shows it.
     #[gpui::test]
     fn the_banner_opens_sync_and_not_now_dismisses_it(cx: &mut gpui::TestAppContext) {
         use std::cell::Cell;
@@ -476,7 +526,8 @@ mod tests {
             open,
         });
         vcx.run_until_parked();
-        assert_eq!(open_route().path(), "/settings/sync");
+        // The settings redesign: Sync is part of Devices & sync.
+        assert_eq!(open_route().path(), "/settings/devices");
         let turn_on = vcx
             .debug_bounds("banner-sync-line-action")
             .expect("Turn on sync");

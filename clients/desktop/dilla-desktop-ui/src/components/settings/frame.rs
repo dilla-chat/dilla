@@ -2,8 +2,10 @@
 //! identity, the search, the nav) and the content pane sit in a grid of at most 1280px, centred; the close button is the
 //! window's, at its top right, with ESC under it.
 //!
-//! The content pane is a column: an optional call-activity bar, the scrolling body (36px 40px 60px; the section inside at
-//! most 720px, `wide` 1024px) and the sticky footer. **Focus** goes to the frame on opening and Tab stays inside; Escape
+//! The content pane is a column: an optional call-activity bar (the older hosts'), the scrolling body (METRICS.md: padding
+//! 36 / 96 / 110 / 44, narrow 28 / 64 / 110 / 24; the return-to-call bar first, then the section, at most 720px, `wide`
+//! 920px, left aligned) and the sticky footer. The redesign's draft bar floats over the bottom of the content column,
+//! fixed to the frame. **Focus** goes to the frame on opening and Tab stays inside; Escape
 //! and the close button call `on_close` (the host's dirty-draft guard, `edit_state`, decides); closing hands focus back to
 //! what had it. The frame fills its parent: render it last in the window's root.
 //!
@@ -21,6 +23,7 @@ use gpui::{
 use super::super::dialog::{
     HasOpenFocus, OVERLAY_CONTEXT, OpenFocus, TrapNext, TrapPrevious, sync_open_focus, trap_tab,
 };
+use super::nav::side;
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
@@ -71,15 +74,120 @@ pub fn last_frame_was_handoff(window: &Window, cx: &App) -> Option<bool> {
         .copied()
 }
 
+/// The scroll handle of each window's settings body (the frame registers it as it draws): a section brings a row that
+/// search or a link opened into view in it (README §8).
+#[derive(Default)]
+struct BodyScroll(std::collections::HashMap<gpui::WindowId, ScrollHandle>);
+
+impl gpui::Global for BodyScroll {}
+
+/// What [`reveal_in_body`] did for an element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyReveal {
+    /// No settings body is drawn in the window, or it has no size yet (its first frame): try again on the next one.
+    NotLaidOut,
+    /// The body scrolled; the element is in view on the next frame.
+    Moved,
+    /// The element is in view whole (or as much of it as the body shows).
+    InView,
+}
+
+/// Scrolls the window's settings body the least that shows `item` (window coordinates) whole, as `scrollIntoView({ block:
+/// 'nearest' })` does. A caller that gets [`BodyReveal::Moved`] or [`BodyReveal::NotLaidOut`] asks for another frame.
+pub fn reveal_in_body(item: gpui::Bounds<gpui::Pixels>, window: &Window, cx: &App) -> BodyReveal {
+    let Some(body) = cx
+        .try_global::<BodyScroll>()
+        .and_then(|b| b.0.get(&window.window_handle().window_id()))
+    else {
+        return BodyReveal::NotLaidOut;
+    };
+    let port = body.bounds();
+    if port.size.height <= px(0.0) {
+        return BodyReveal::NotLaidOut;
+    }
+    let offset = body.offset();
+    match super::nav::nearest_offset(
+        f32::from(offset.y),
+        (f32::from(item.top()), f32::from(item.bottom())),
+        (f32::from(port.top()), f32::from(port.bottom())),
+    ) {
+        Some(y) => {
+            body.set_offset(gpui::point(offset.x, px(y)));
+            BodyReveal::Moved
+        }
+        None => BodyReveal::InView,
+    }
+}
+
+fn register_body(handle: &ScrollHandle, window: &Window, cx: &mut App) {
+    let open: Vec<gpui::WindowId> = cx.windows().iter().map(|w| w.window_id()).collect();
+    let bodies = &mut cx.default_global::<BodyScroll>().0;
+    bodies.retain(|id, _| open.contains(id));
+    bodies.insert(window.window_handle().window_id(), handle.clone());
+}
+
 impl HasOpenFocus for Memory {
     fn open_focus(&mut self) -> &mut OpenFocus {
         &mut self.focus
     }
 }
 
-/// The content column's width: 720px, `wide` 1024px, never more than the pane.
+/// The frame's sizes (METRICS.md "Frame" and "Header and groups"), in px.
+pub mod layout {
+    /// The frame: at most 1280 wide, centred; the side column 240, the content pane the rest.
+    pub const FRAME_MAX: f32 = 1280.0;
+    pub const SIDE: f32 = super::super::nav::side::WIDTH;
+    /// Content padding: top 36, right 96 (clears the close button), bottom 110 (clears the draft bar), left 44.
+    pub const PAD_TOP: f32 = 36.0;
+    pub const PAD_RIGHT: f32 = 96.0;
+    pub const PAD_BOTTOM: f32 = 110.0;
+    pub const PAD_LEFT: f32 = 44.0;
+    /// Below this window width the frame is narrow: padding 28 / 64 / 110 / 24.
+    pub const NARROW_BELOW: f32 = 860.0;
+    pub const NARROW_PAD_TOP: f32 = 28.0;
+    pub const NARROW_PAD_RIGHT: f32 = 64.0;
+    pub const NARROW_PAD_BOTTOM: f32 = 110.0;
+    pub const NARROW_PAD_LEFT: f32 = 24.0;
+    /// The content column: 720, wide sections 920, left aligned.
+    pub const COLUMN: f32 = 720.0;
+    pub const COLUMN_WIDE: f32 = 920.0;
+    /// The return-to-call bar: at most 720, padding 8 / 8 / 8 / 12, radius 8, 20 above the header.
+    pub const CALL_BAR_MAX: f32 = 720.0;
+    pub const CALL_BAR_PAD: f32 = 8.0;
+    pub const CALL_BAR_PAD_LEFT: f32 = 12.0;
+    pub const CALL_BAR_RADIUS: f32 = 8.0;
+    pub const CALL_BAR_GAP: f32 = 20.0;
+    /// The draft bar, fixed to the frame: bottom 20, left 284 (the column's left edge), right at least 40, at most 720;
+    /// narrow, left 264 and right 20.
+    pub const DRAFT_BOTTOM: f32 = 20.0;
+    pub const DRAFT_LEFT: f32 = SIDE + PAD_LEFT;
+    pub const DRAFT_RIGHT: f32 = 40.0;
+    pub const DRAFT_LEFT_NARROW: f32 = SIDE + NARROW_PAD_LEFT;
+    pub const DRAFT_RIGHT_NARROW: f32 = 20.0;
+    pub const DRAFT_MAX: f32 = 720.0;
+    /// The section head: the title 4 under the crumb (line height 28), the intro 4 under the title (12 / 18, at most
+    /// 560), then 22 to the first group.
+    pub const HEAD_GAP: f32 = 4.0;
+    pub const TITLE_LEADING: f32 = 28.0;
+    pub const INTRO_LEADING: f32 = 18.0;
+    pub const INTRO_MAX: f32 = 560.0;
+    pub const HEAD_TO_GROUP: f32 = 22.0;
+    /// The close button (METRICS.md "Close button"): a 36 × 36 circle in 1px `hairline-2`, filled `bg`; its "ESC" caption
+    /// `text-chip` 9.5 in `fg-3`, tracking 0.08em.
+    pub const CLOSE_SIZE: f32 = 36.0;
+    pub const CLOSE_EDGE: gpui::Hsla = crate::tokens::color::HAIRLINE_2;
+    pub const CLOSE_FILL: gpui::Hsla = crate::tokens::color::BG;
+    pub const ESC_COLOR: gpui::Hsla = crate::tokens::color::FG_3;
+    pub const ESC_TRACKING: f32 = 0.08;
+}
+
+/// The content column's width: 720px, `wide` 920px, never more than the pane.
 pub fn section_width(wide: bool) -> f32 {
-    if wide { 1024.0 } else { 720.0 }
+    if wide {
+        layout::COLUMN_WIDE
+    } else {
+        layout::COLUMN
+    }
 }
 
 #[derive(IntoElement)]
@@ -89,14 +197,24 @@ pub struct SettingsFrame {
     close_label: SharedString,
     nav: Option<AnyElement>,
     identity: Option<AnyElement>,
+    audience: Option<AnyElement>,
     search: Option<AnyElement>,
+    version_line: Option<SharedString>,
     activity: Option<AnyElement>,
+    call_bar: Option<AnyElement>,
     body: Vec<AnyElement>,
     footer: Option<AnyElement>,
+    draft_bar: Option<AnyElement>,
     wide: bool,
+    /// Whether the frame is narrow; `None` decides it from the window (below 860 wide).
+    narrow: Option<bool>,
     on_close: Option<CloseHandler>,
+    /// Escape's first use before it closes (README §0: a menu, then the search, then the settings): `true` when used.
+    on_escape: Option<EscapeHandler>,
     /// The dialog's accessible name (the web's `aria-labelledby` title).
     title: SharedString,
+    /// Room at the side column's top for the window's own buttons (the macOS traffic lights), logical px.
+    top_inset: f32,
 }
 
 impl SettingsFrame {
@@ -107,12 +225,19 @@ impl SettingsFrame {
             close_label: close_label.into(),
             nav: None,
             identity: None,
+            audience: None,
             search: None,
+            version_line: None,
+            top_inset: 0.0,
             activity: None,
+            call_bar: None,
             body: Vec::new(),
             footer: None,
+            draft_bar: None,
             wide: false,
+            narrow: None,
             on_close: None,
+            on_escape: None,
             title: SharedString::default(),
         }
     }
@@ -160,11 +285,59 @@ impl SettingsFrame {
         self
     }
 
+    /// The audience switch ([`super::nav::AudienceSwitch`]), under the identity block.
+    pub fn audience(mut self, audience: impl IntoElement) -> Self {
+        self.audience = Some(audience.into_any_element());
+        self
+    }
+
+    /// Room at the side column's top for the window's own buttons, which the frame is drawn under (Jonas, 2026-12-18:
+    /// the macOS traffic lights covered the identity block). The column's top padding becomes at least `inset`.
+    pub fn top_inset(mut self, inset: f32) -> Self {
+        self.top_inset = inset;
+        self
+    }
+
+    /// The version line under the list (You only): "Dilla {version}", `text-meta` `--fg-3` over a 1px hairline.
+    pub fn version_line(mut self, version: impl Into<SharedString>) -> Self {
+        self.version_line = Some(version.into());
+        self
+    }
+
+    /// The return-to-call bar while a call runs: the first thing in the pane, 20 above the header, scrolling with the
+    /// content; the close button keeps its place. `bar` is its content ("In a call in …" and Return to call).
+    pub fn call_bar(mut self, bar: impl IntoElement) -> Self {
+        self.call_bar = Some(bar.into_any_element());
+        self
+    }
+
+    /// The floating draft bar ([`super::footer::DraftBar`]), fixed to the frame over the bottom of the content column.
+    pub fn draft_bar(mut self, bar: impl IntoElement) -> Self {
+        self.draft_bar = Some(bar.into_any_element());
+        self
+    }
+
+    /// Whether the frame is narrow (padding 28 / 64 / 110 / 24, the draft bar at 264 / 20). Unset, the frame is narrow
+    /// in a window below 860 wide.
+    pub fn narrow(mut self, narrow: bool) -> Self {
+        self.narrow = Some(narrow);
+        self
+    }
+
     pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(handler));
         self
     }
+
+    /// Escape that reached the frame (nothing inside used it, such as an open menu) goes here first; `true` when the
+    /// host used it (the search had text, say), and then the settings stay open.
+    pub fn on_escape(mut self, handler: impl Fn(&mut Window, &mut App) -> bool + 'static) -> Self {
+        self.on_escape = Some(Rc::new(handler));
+        self
+    }
 }
+
+type EscapeHandler = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
 impl ParentElement for SettingsFrame {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
@@ -222,6 +395,60 @@ fn header_at(title: impl Into<SharedString>, sub: Option<&str>, measure: f32) ->
         );
     }
     head
+}
+
+/// The redesign's section head (METRICS.md "Header and groups"): the crumb (`text-micro` 10 / 600 uppercase, tracking
+/// 0.12em, `--fg-3`), the title 4 under it (20 / 700, line height 28, an `<h2>`), the intro 4 under that (12 / 18
+/// `--fg-2`, at most 560 wide, a paragraph), then the 22 to the first group. Replaces [`section_header`] as each section
+/// moves to the redesign.
+pub fn section_head(
+    crumb: impl Into<SharedString>,
+    title: impl Into<SharedString>,
+    intro: impl Into<SharedString>,
+) -> gpui::Div {
+    let (crumb, title, intro): (SharedString, SharedString, SharedString) =
+        (crumb.into(), title.into(), intro.into());
+    div()
+        .flex()
+        .flex_col()
+        .pb(px(layout::HEAD_TO_GROUP))
+        .child(
+            div().debug_selector(|| "section-crumb".to_owned()).child(
+                line(
+                    crumb.to_uppercase(),
+                    text::MICRO,
+                    line_height(text::MICRO, 1.5),
+                    color::FG_3,
+                )
+                .weight(font::WEIGHT_LABEL)
+                .tracking(LABEL_TRACKING_WIDE),
+            ),
+        )
+        .child(
+            crate::a11y::heading(
+                2,
+                title.clone(),
+                line(title, text::HEADING, layout::TITLE_LEADING, color::FG)
+                    .weight(font::WEIGHT_DISPLAY),
+            )
+            .debug_selector(|| "section-title".to_owned())
+            .mt(px(layout::HEAD_GAP)),
+        )
+        .child(
+            crate::a11y::paragraph(
+                intro.clone(),
+                div().flex().flex_col().children(paragraph(
+                    &intro,
+                    text::UI,
+                    layout::INTRO_LEADING,
+                    color::FG_2,
+                    layout::INTRO_MAX,
+                )),
+            )
+            .debug_selector(|| "section-intro".to_owned())
+            .mt(px(layout::HEAD_GAP))
+            .max_w(px(layout::INTRO_MAX)),
+        )
 }
 
 /// The space between a section's blocks (`.d-settings-frame__body > section > * + * { margin-top: 14px }`).
@@ -323,6 +550,7 @@ impl RenderOnce for SettingsFrame {
                 h(window, cx);
             }
         };
+        let on_escape = self.on_escape;
 
         // The side column: identity, search, nav. Its scroll handle lets the nav bring its current item into view.
         let side_scroll = window
@@ -332,23 +560,76 @@ impl RenderOnce for SettingsFrame {
             .read(cx)
             .clone();
         super::nav::register_side(&side_scroll, window, cx);
+        // The scrolling body's handle, so a section can bring a row into view in it.
+        let body_scroll = window
+            .use_keyed_state((self.id.clone(), "body-scroll"), cx, |_, _| {
+                ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+        register_body(&body_scroll, window, cx);
+        // METRICS.md "Side column": padding 20 / 12 / 12, the blocks 12 apart: identity, audience switch, search, list,
+        // version line.
         let mut side = div()
             .id((self.id.clone(), "side"))
+            .debug_selector(|| "settings-side".to_owned())
             .track_scroll(&side_scroll)
             .flex()
             .flex_col()
             .flex_none()
-            .gap(px(2.0))
-            .w(px(240.0))
+            .gap(px(side::GAP))
+            .w(px(side::WIDTH))
             .h_full()
-            .px(px(14.0))
-            .py(px(28.0))
+            .px(px(side::PAD_X))
+            .pt(px(side::PAD_TOP.max(self.top_inset)))
+            .pb(px(side::PAD_BOTTOM))
             .border_r_1()
             .border_color(color::HAIRLINE)
             .overflow_y_scroll();
-        for part in [self.identity, self.search, self.nav].into_iter().flatten() {
+        for part in [self.identity, self.audience, self.search, self.nav]
+            .into_iter()
+            .flatten()
+        {
             side = side.child(div().flex_none().min_w_0().child(part));
         }
+        if let Some(version) = self.version_line {
+            side = side.child(
+                div()
+                    .debug_selector(|| "settings-version".to_owned())
+                    .flex_none()
+                    .pt(px(side::VERSION_PAD_TOP))
+                    .border_t_1()
+                    .border_color(color::HAIRLINE)
+                    .child(
+                        div()
+                            .debug_selector(|| "settings-version-text".to_owned())
+                            .child(line(
+                                version,
+                                text::META,
+                                line_height(text::META, 1.5),
+                                color::FG_3,
+                            )),
+                    ),
+            );
+        }
+        let narrow = self
+            .narrow
+            .unwrap_or(f32::from(window.viewport_size().width) < layout::NARROW_BELOW);
+        let (pad_top, pad_right, pad_bottom, pad_left) = if narrow {
+            (
+                layout::NARROW_PAD_TOP,
+                layout::NARROW_PAD_RIGHT,
+                layout::NARROW_PAD_BOTTOM,
+                layout::NARROW_PAD_LEFT,
+            )
+        } else {
+            (
+                layout::PAD_TOP,
+                layout::PAD_RIGHT,
+                layout::PAD_BOTTOM,
+                layout::PAD_LEFT,
+            )
+        };
 
         // The close button: a 36px ring in `--control-edge` with the x, ESC under it. With no activity bar it sits at the
         // panel's top right (the prototype's 22px from the top, 16px from the right); with one, it is the bar's last item,
@@ -381,18 +662,27 @@ impl RenderOnce for SettingsFrame {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(36.0))
+                    .debug_selector(|| "settings-close-ring".to_owned())
+                    .size(px(layout::CLOSE_SIZE))
                     .rounded(radius::PILL)
                     .border_1()
-                    .border_color(color::CONTROL_EDGE)
+                    .border_color(layout::CLOSE_EDGE)
+                    .bg(layout::CLOSE_FILL)
                     .child(Icon::new(IconName::X).size(px(16.0)).color(color::FG_2)),
             )
             .child(
-                line("ESC", text::CHIP, line_height(text::CHIP, 1.5), color::FG_2).tracking(0.1),
+                line(
+                    "ESC",
+                    text::CHIP,
+                    line_height(text::CHIP, 1.5),
+                    layout::ESC_COLOR,
+                )
+                .tracking(layout::ESC_TRACKING),
             );
 
         // The pane: the activity bar, the scrolling body, the sticky footer.
         let mut pane = div()
+            .debug_selector(|| "settings-pane".to_owned())
             .relative()
             .flex()
             .flex_col()
@@ -427,21 +717,48 @@ impl RenderOnce for SettingsFrame {
                     .children(close.take()),
             );
         }
+        // The return-to-call bar: the first thing in the pane, 20 above the header; it scrolls with the content.
+        let call_bar = self.call_bar.map(|bar| {
+            div()
+                .debug_selector(|| "settings-call-bar".to_owned())
+                .flex()
+                .items_center()
+                .flex_none()
+                .w_full()
+                .max_w(px(layout::CALL_BAR_MAX))
+                .mb(px(layout::CALL_BAR_GAP))
+                .pt(px(layout::CALL_BAR_PAD))
+                .pr(px(layout::CALL_BAR_PAD))
+                .pb(px(layout::CALL_BAR_PAD))
+                .pl(px(layout::CALL_BAR_PAD_LEFT))
+                .rounded(px(layout::CALL_BAR_RADIUS))
+                .border_1()
+                .border_color(color::OK_BORDER)
+                .bg(color::OK_SOFT)
+                .child(div().flex_1().min_w_0().child(bar))
+        });
         pane = pane.child(
             div()
                 .id((self.id.clone(), "body"))
+                .track_scroll(&body_scroll)
+                .flex()
+                .flex_col()
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .px(px(40.0))
-                .pt(px(36.0))
-                .pb(px(60.0))
+                .pt(px(pad_top))
+                .pr(px(pad_right))
+                .pb(px(pad_bottom))
+                .pl(px(pad_left))
+                .children(call_bar)
                 // SettingsFrame.css:30: the section rises in (`d-up` over `--duration-slow`) each time a section opens, not
                 // when its own content redraws: the entrance is keyed to the section's title.
                 .child(crate::motion::up_in(
                     div()
+                        .debug_selector(|| "settings-column".to_owned())
                         .flex()
                         .flex_col()
+                        .flex_none()
                         .gap(px(14.0))
                         .w_full()
                         .max_w(px(section_width(self.wide)))
@@ -469,6 +786,21 @@ impl RenderOnce for SettingsFrame {
             );
         }
 
+        // The draft bar floats over the bottom of the content column, fixed to the frame (not the scrolling body).
+        let draft_bar = self.draft_bar.map(|bar| {
+            let (left, right) = if narrow {
+                (layout::DRAFT_LEFT_NARROW, layout::DRAFT_RIGHT_NARROW)
+            } else {
+                (layout::DRAFT_LEFT, layout::DRAFT_RIGHT)
+            };
+            div()
+                .absolute()
+                .bottom(px(layout::DRAFT_BOTTOM))
+                .left(px(left))
+                .right(px(right))
+                .flex()
+                .child(div().w_full().max_w(px(layout::DRAFT_MAX)).child(bar))
+        });
         let (next_panel, prev_panel) = (panel.clone(), panel.clone());
         let frame = root
             .absolute()
@@ -480,13 +812,14 @@ impl RenderOnce for SettingsFrame {
             .child(crate::motion::modal_in_unless(
                 div()
                     .id((self.id.clone(), "panel"))
+                    .debug_selector(|| "settings-panel".to_owned())
                     .modal_dialog(self.title.clone())
                     .track_focus(&panel)
                     .key_context(OVERLAY_CONTEXT)
                     .relative()
                     .flex()
                     .w_full()
-                    .max_w(px(1280.0))
+                    .max_w(px(layout::FRAME_MAX))
                     .h_full()
                     .on_action(move |_: &TrapNext, window, cx| {
                         trap_tab(&next_panel, true, window, cx)
@@ -497,11 +830,14 @@ impl RenderOnce for SettingsFrame {
                     .on_key_down(move |event, window, cx| {
                         if event.keystroke.key == "escape" {
                             cx.stop_propagation();
-                            close_with(window, cx);
+                            if !on_escape.as_ref().is_some_and(|h| h(window, cx)) {
+                                close_with(window, cx);
+                            }
                         }
                     })
                     .child(side)
                     .child(pane)
+                    .children(draft_bar)
                     .children(
                         close.map(|c| c.absolute().top(px(CLOSE_TOP)).right(px(CLOSE_RIGHT))),
                     ),
@@ -520,9 +856,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_content_column_is_720_or_1024_wide() {
+    fn the_content_column_is_720_or_920_wide() {
         assert_eq!(section_width(false), 720.0);
-        assert_eq!(section_width(true), 1024.0);
+        assert_eq!(section_width(true), 920.0);
     }
 
     /// The frame open in a 1280x800 window, with a 32px "Return to call" as its activity or none.
