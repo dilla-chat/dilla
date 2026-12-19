@@ -208,17 +208,53 @@ fn click_through(window: &gpui::Window) -> anyhow::Result<()> {
             anyhow::bail!("could not put the window on top");
         }
     }
+    // A refusal fails nothing: the overlay still lets every click through.
+    if !borderless_popup(hwnd) {
+        log::info!("overlay: the borderless popup style was refused");
+    }
     Ok(())
+}
+
+/// Jonas 2026-12-19 (alpha.44): "theres a small white line on windows overlay when no one is speaking". GPUI makes a
+/// `PopUp` with the window style 0, `WS_OVERLAPPED`, which Windows always gives a caption and a border; GPUI's
+/// `WM_NCCALCSIZE` handler (gpui-pre-windows `handle_calc_client_size`) gives back only the top edge, so a 1 px frame
+/// line of the non-client area stays, seen on the empty transparent overlay. The style becomes `WS_POPUP` (kept: whether
+/// it is shown or disabled), which has no non-client area, and the frame is recomputed. GPUI's handler still runs for
+/// it: it only restores the top edge DefWindowProc already leaves alone for a popup, and the overlay is never maximized
+/// or full screen. Answers whether the style took.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)] // user32 calls on a live HWND; the SAFETY note is at the block.
+fn borderless_popup(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_DISABLED, WS_POPUP, WS_VISIBLE,
+    };
+    // SAFETY: `hwnd` is a live top-level window of this thread (GPUI's overlay inside its build closure, or a test's
+    // own window); the calls only read and set its style and recompute its frame, and take no pointers besides the
+    // handle (the null insert-after is ignored under `SWP_NOZORDER`).
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let want = WS_POPUP | (style & (WS_VISIBLE | WS_DISABLED));
+        SetWindowLongPtrW(hwnd, GWL_STYLE, want as isize);
+        let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, flags) != 0
+            && GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 == want
+    }
 }
 
 /// What the overlay window asks of the system so that no screen share shows it. Jonas 2026-12-18 ("bug on windows,
 /// theres a border"): a Windows sharer's screen capture recorded the overlay, Windows 11's 1 px DWM border around its
-/// transparent window as a light rectangle over the game, and the names of who was speaking. Either request may be
-/// refused (Windows 10 draws no such border and has no attribute for it); a refusal never fails the open.
+/// transparent window as a light rectangle over the game, and the names of who was speaking. Jonas 2026-12-19 (alpha.44,
+/// photos): while nobody speaks, a thin white line along the overlay's top edge over a dark game, and over a white page
+/// the empty window as a faint rectangle with DWM's drop shadow below and to the right: the frame and shadow DWM draws
+/// for a framed window, so its non-client rendering is turned off too (with [`borderless_popup`]'s style). Any request
+/// may be refused (Windows 10 draws no such border and has no attribute for it); a refusal never fails the open.
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 trait CaptureHiding {
     /// No frame of the system's around the window (Windows 11's DWM border).
     fn drop_border(&mut self) -> bool;
+    /// No non-client rendering of the system's: no frame edge and no drop shadow (DWM's for a framed window).
+    fn drop_frame_rendering(&mut self) -> bool;
     /// The window is left out of every screen capture, shown on the monitor only.
     fn exclude_from_capture(&mut self) -> bool;
 }
@@ -228,22 +264,25 @@ trait CaptureHiding {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Hidden {
     border_dropped: bool,
+    frame_dropped: bool,
     excluded: bool,
 }
 
-/// Asks for both, the second whatever the first answered.
+/// Asks for all three, each whatever the ones before answered.
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 fn hide_from_capture(sys: &mut impl CaptureHiding) -> Hidden {
     let border_dropped = sys.drop_border();
+    let frame_dropped = sys.drop_frame_rendering();
     let excluded = sys.exclude_from_capture();
     Hidden {
         border_dropped,
+        frame_dropped,
         excluded,
     }
 }
 
-/// Windows: the border colour `DWMWA_COLOR_NONE` (Windows 11; refused on Windows 10, which draws no such border) and
-/// the display affinity `WDA_EXCLUDEFROMCAPTURE` (Windows 10 2004+, the Store package's minimum 10.0.19041: shown on
+/// Windows: the border colour `DWMWA_COLOR_NONE` (Windows 11; refused on Windows 10, which draws no such border), the
+/// non-client rendering policy `DWMNCRP_DISABLED` (no frame edge, no drop shadow), and the display affinity `WDA_EXCLUDEFROMCAPTURE` (Windows 10 2004+, the Store package's minimum 10.0.19041: shown on
 /// the monitor, absent from every capture; on older systems it would act as `WDA_MONITOR`, a black box).
 #[cfg(target_os = "windows")]
 struct Win32Hiding(windows_sys::Win32::Foundation::HWND);
@@ -269,6 +308,24 @@ impl CaptureHiding for Win32Hiding {
         hr >= 0
     }
 
+    fn drop_frame_rendering(&mut self) -> bool {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DwmSetWindowAttribute,
+        };
+        let policy: i32 = DWMNCRP_DISABLED;
+        // SAFETY: `self.0` is GPUI's live window, used on its own thread inside its build closure; the attribute's value
+        // is an `i32` (a DWMNCRENDERINGPOLICY) that outlives the call, and its size is passed with it.
+        let hr = unsafe {
+            DwmSetWindowAttribute(
+                self.0,
+                DWMWA_NCRENDERING_POLICY as u32,
+                (&raw const policy).cast(),
+                std::mem::size_of::<i32>() as u32,
+            )
+        };
+        hr >= 0
+    }
+
     fn exclude_from_capture(&mut self) -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
@@ -279,7 +336,7 @@ impl CaptureHiding for Win32Hiding {
     }
 }
 
-/// Windows: the overlay draws no DWM border and is in no screen capture ([`CaptureHiding`]). A refusal is logged and
+/// Windows: the overlay draws no DWM border, frame or shadow and is in no screen capture ([`CaptureHiding`]). A refusal is logged and
 /// the overlay stays up: it still lets every click through.
 #[cfg(target_os = "windows")]
 fn keep_out_of_captures(window: &gpui::Window) {
@@ -293,10 +350,11 @@ fn keep_out_of_captures(window: &gpui::Window) {
     };
     let hwnd = win32.hwnd.get() as windows_sys::Win32::Foundation::HWND;
     let got = hide_from_capture(&mut Win32Hiding(hwnd));
-    if !got.border_dropped || !got.excluded {
+    if !got.border_dropped || !got.frame_dropped || !got.excluded {
         log::info!(
-            "overlay: border dropped {}, out of captures {}",
+            "overlay: border dropped {}, frame rendering dropped {}, out of captures {}",
             got.border_dropped,
+            got.frame_dropped,
             got.excluded
         );
     }
@@ -310,6 +368,10 @@ struct MacHiding(objc2::rc::Retained<objc2_app_kit::NSWindow>);
 #[cfg(target_os = "macos")]
 impl CaptureHiding for MacHiding {
     fn drop_border(&mut self) -> bool {
+        true
+    }
+
+    fn drop_frame_rendering(&mut self) -> bool {
         true
     }
 
@@ -417,6 +479,7 @@ mod capture_tests {
     /// A system that grants or refuses each request, and notes what it was asked.
     struct Fake {
         border: bool,
+        frame: bool,
         capture: bool,
         asked: Vec<&'static str>,
     }
@@ -427,28 +490,37 @@ mod capture_tests {
             self.border
         }
 
+        fn drop_frame_rendering(&mut self) -> bool {
+            self.asked.push("frame");
+            self.frame
+        }
+
         fn exclude_from_capture(&mut self) -> bool {
             self.asked.push("capture");
             self.capture
         }
     }
 
-    /// Jonas 2026-12-18: the overlay's border and rows were in a Windows sharer's screen share. Both requests are made
-    /// on every open, the capture exclusion even where the border is refused (Windows 10), and each answer is kept.
+    /// Jonas 2026-12-18: the overlay's border and rows were in a Windows sharer's screen share; 2026-12-19: a frame line
+    /// and DWM's drop shadow around the empty overlay. Every request is made on every open, each even where the ones
+    /// before were refused (Windows 10), and each answer is kept.
     #[test]
-    fn the_overlay_asks_for_no_border_and_no_capture_whatever_is_refused() {
-        for (border, capture) in [(true, true), (false, true), (true, false), (false, false)] {
+    fn the_overlay_asks_for_no_border_no_frame_and_no_capture_whatever_is_refused() {
+        for bits in 0..8u8 {
+            let (border, frame, capture) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
             let mut sys = Fake {
                 border,
+                frame,
                 capture,
                 asked: Vec::new(),
             };
             let got = hide_from_capture(&mut sys);
-            assert_eq!(sys.asked, ["border", "capture"], "{border} {capture}");
+            assert_eq!(sys.asked, ["border", "frame", "capture"], "{bits}");
             assert_eq!(
                 got,
                 Hidden {
                     border_dropped: border,
+                    frame_dropped: frame,
                     excluded: capture
                 }
             );
@@ -465,6 +537,83 @@ mod capture_tests {
         assert_eq!(DWMWA_BORDER_COLOR, 34);
         assert_eq!(DWMWA_COLOR_NONE, 0xFFFF_FFFE);
         assert_eq!(WDA_EXCLUDEFROMCAPTURE, 0x11);
+    }
+
+    /// Jonas 2026-12-19 ("a small white line on windows overlay when no one is speaking"): a window made as GPUI makes
+    /// the overlay (style 0, `WS_OVERLAPPED`, a topmost tool window) has a non-client frame; [`borderless_popup`] leaves
+    /// it none: its window rect is its client rect, and its style has no caption, border, sizing or dialog frame.
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[allow(unsafe_code)] // user32 calls on the test's own window; the SAFETY note is at the block.
+    fn the_overlay_window_has_no_frame_line() {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Graphics::Dwm::{DWMWA_NCRENDERING_ENABLED, DwmGetWindowAttribute};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GWL_STYLE, GetClientRect, GetWindowLongPtrW,
+            GetWindowRect, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+            WS_OVERLAPPED, WS_THICKFRAME,
+        };
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let size = |hwnd| {
+            let (mut outer, mut inner) = (RECT::default(), RECT::default());
+            // SAFETY: `hwnd` is the test's live window; both rects outlive the calls.
+            unsafe {
+                assert_ne!(GetWindowRect(hwnd, &mut outer), 0);
+                assert_ne!(GetClientRect(hwnd, &mut inner), 0);
+            }
+            (
+                (outer.right - outer.left, outer.bottom - outer.top),
+                (inner.right - inner.left, inner.bottom - inner.top),
+            )
+        };
+        // SAFETY: the predefined STATIC class needs no registration; the class name is NUL-terminated and outlives the
+        // call; the window is this thread's and is destroyed below.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_OVERLAPPED,
+                0,
+                0,
+                320,
+                200,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null(), "the test window opens");
+        let (outer, inner) = size(hwnd);
+        assert_ne!(
+            outer, inner,
+            "GPUI's PopUp style has a frame, so this test can fail"
+        );
+        assert!(borderless_popup(hwnd), "the style takes");
+        let (outer, inner) = size(hwnd);
+        assert_eq!(outer, inner, "no non-client pixels");
+        // SAFETY: as above.
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        for bit in [WS_CAPTION, WS_BORDER, WS_THICKFRAME, WS_DLGFRAME] {
+            assert_eq!(style & bit, 0, "style {style:#x} has {bit:#x}");
+        }
+        // DWM's non-client rendering (the frame edge and the drop shadow) is off once it is asked to be.
+        assert!(Win32Hiding(hwnd).drop_frame_rendering(), "the policy takes");
+        let mut enabled: i32 = 1;
+        // SAFETY: the test's live window; the out value is an `i32` (a BOOL) that outlives the call, its size passed.
+        let hr = unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_NCRENDERING_ENABLED as u32,
+                (&raw mut enabled).cast(),
+                std::mem::size_of::<i32>() as u32,
+            )
+        };
+        assert!(hr >= 0, "the attribute reads");
+        assert_eq!(enabled, 0, "no non-client rendering");
+        // SAFETY: the test's own window, destroyed once on the thread that made it.
+        unsafe { DestroyWindow(hwnd) };
     }
 }
 
