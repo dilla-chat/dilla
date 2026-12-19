@@ -343,7 +343,7 @@ fn note_pictures<'a>(window: WindowId, slots: impl Iterator<Item = &'a Slot>, cx
         if matches!(slot.what, What::Picture { .. }) {
             let visible = slot.bounds.intersect(&slot.mask.bounds);
             // An empty intersection gives a zero-size box at the clip's corner.
-            if visible.size.width > gpui::px(0.0) && visible.size.height > gpui::px(0.0) {
+            if visible.size.width > gpui::Pixels::ZERO && visible.size.height > gpui::Pixels::ZERO {
                 dilla_desktop_ui::ledge::picture(window, visible, slot.late.unwrap_or(0), cx);
             }
         }

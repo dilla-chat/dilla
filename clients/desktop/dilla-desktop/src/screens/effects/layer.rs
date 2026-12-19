@@ -137,6 +137,10 @@ pub struct EffectsLayer {
 /// A clip that cuts a ledge's box by more than this many px leaves only the visible span (less is the host's own border or
 /// a fractional scale's ulp).
 const CUT_TOLERANCE: f32 = 1.5;
+/// Extent of a mask that clips nothing on the right or below (logical px).
+const UNBOUNDED: f32 = 1.0e5;
+/// Side of the one-pixel box `hides_at` probes a flake position with (logical px).
+const PROBE_SIDE: f32 = 1.0;
 
 /// The pile geometry of a ledge: its box, or, when a clip (a scroller's edge) cuts it on a side, only the span that shows.
 /// The visible span of a cut ledge has a square outline: its rounded corners may be out of view, and a round one drawn at
@@ -731,8 +735,8 @@ impl EffectsLayer {
             let ceiling = self.solids.ceiling();
             let mask = ContentMask {
                 bounds: Bounds {
-                    origin: point(px(0.0), px(ceiling)),
-                    size: size(px(1.0e5), px(1.0e5)),
+                    origin: point(Pixels::ZERO, px(ceiling)),
+                    size: size(px(UNBOUNDED), px(UNBOUNDED)),
                 },
             };
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
@@ -938,8 +942,8 @@ mod probes {
     pub fn hides_at(window: WindowId, at: gpui::Point<Pixels>, cx: &App) -> bool {
         layer(window, cx).is_some_and(|l| {
             let bounds = Bounds {
-                origin: point(at.x - px(0.5), at.y - px(0.5)),
-                size: size(px(1.0), px(1.0)),
+                origin: point(at.x - px(PROBE_SIDE / 2.0), at.y - px(PROBE_SIDE / 2.0)),
+                size: size(px(PROBE_SIDE), px(PROBE_SIDE)),
             };
             l.read(cx).hides(&bounds)
         })
@@ -1085,15 +1089,25 @@ mod tests {
     use super::*;
     use crate::screens::effects::sim::{LedgeGeom, Outline, Pile};
 
+    /// Fixture geometry (logical px): tile top and height, clip height, headroom above, corner radius.
+    const TILE_Y: f32 = 100.0;
+    const TILE_H: f32 = 80.0;
+    const CLIP_H: f32 = 400.0;
+    const ROOM: f32 = 50.0;
+    const RADIUS: f32 = 12.0;
+
     fn rect(x: f32, w: f32, clip_x: f32, clip_w: f32, shape: LedgeShape) -> LedgeRect {
         use gpui::{Bounds, point, size};
         LedgeRect {
             key: 1,
             kind: dilla_desktop_ui::ledge::LedgeKind::VoiceTile,
             shape,
-            bounds: Bounds::new(point(px(x), px(100.0)), size(px(w), px(80.0))),
-            clip: Bounds::new(point(px(clip_x), px(0.0)), size(px(clip_w), px(400.0))),
-            room: px(50.0),
+            bounds: Bounds::new(point(px(x), px(TILE_Y)), size(px(w), px(TILE_H))),
+            clip: Bounds::new(
+                point(px(clip_x), Pixels::ZERO),
+                size(px(clip_w), px(CLIP_H)),
+            ),
+            room: px(ROOM),
             layer: 0,
         }
     }
@@ -1107,7 +1121,7 @@ mod tests {
             200.0,
             120.0,
             500.0,
-            LedgeShape::Rounded(px(12.0)),
+            LedgeShape::Rounded(px(RADIUS)),
         ));
         assert_eq!((g.x, g.w), (120.0, 80.0));
         assert!(
@@ -1124,7 +1138,7 @@ mod tests {
             200.0,
             0.0,
             500.0,
-            LedgeShape::Rounded(px(12.0)),
+            LedgeShape::Rounded(px(RADIUS)),
         ));
         assert_eq!((g.x, g.w), (100.0, 200.0));
         assert!(matches!(g.outline, Outline::Rounded(r) if r == 12.0));
@@ -1136,7 +1150,7 @@ mod tests {
             200.0,
             99.8,
             200.4,
-            LedgeShape::Rounded(px(12.0)),
+            LedgeShape::Rounded(px(RADIUS)),
         ));
         assert_eq!((g.x, g.w), (100.0, 200.0));
     }

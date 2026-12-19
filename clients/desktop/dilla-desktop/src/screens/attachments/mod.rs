@@ -832,7 +832,7 @@ fn overlays(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
             .child(dilla_desktop_ui::ledge::ledge(
                 dilla_desktop_ui::ledge::LedgeKind::Popover,
                 dilla_desktop_ui::ledge::LedgeShape::Rounded(radius::XL),
-                px(0.0),
+                gpui::Pixels::ZERO,
                 2,
             ))
             .child(dilla_desktop_ui::text::line(
@@ -886,7 +886,7 @@ fn overlays(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
                         .child(dilla_desktop_ui::ledge::ledge(
                             dilla_desktop_ui::ledge::LedgeKind::Popover,
                             dilla_desktop_ui::ledge::LedgeShape::Rounded(radius::XL),
-                            px(0.0),
+                            gpui::Pixels::ZERO,
                             2,
                         )),
                 ),
