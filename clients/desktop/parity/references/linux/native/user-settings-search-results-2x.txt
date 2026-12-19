@@ -19,7 +19,7 @@ Display name
 Ada
 @ada
 Ada
-Dilla 0.2.0-alpha.43
+Dilla 0.2.0-alpha.44
 Status message
 What are you up to?
 Bio

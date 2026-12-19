@@ -44,7 +44,7 @@ About & updates
 Diagnostics
 level -100 dB
 threshold -48 dB
-Dilla 0.2.0-alpha.43
+Dilla 0.2.0-alpha.44
 Set sensitivity automatically
 Dilla picks the threshold from your room noise. Turn off to drag	the line yourself.
 Input mode

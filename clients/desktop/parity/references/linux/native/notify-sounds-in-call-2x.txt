@@ -38,4 +38,4 @@ Safety numbers
 SUPPORT
 About & updates
 Diagnostics
-Dilla 0.2.0-alpha.43
+Dilla 0.2.0-alpha.44

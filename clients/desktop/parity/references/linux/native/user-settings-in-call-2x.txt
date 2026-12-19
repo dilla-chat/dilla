@@ -44,7 +44,7 @@ Diagnostics
 -100 dB
 -50
 0 dB
-Dilla 0.2.0-alpha.43
+Dilla 0.2.0-alpha.44
 level —
 threshold -48 dB
 Set sensitivity automatically
