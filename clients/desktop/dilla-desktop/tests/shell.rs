@@ -760,6 +760,30 @@ fn the_titlebar_is_a_drag_area_but_its_controls_are_not(cx: &mut TestAppContext)
     sweep(vcx, "after a full frame", false);
     sweep(vcx, "after a frame that reuses the cached shell", true);
 
+    // The seasonal button (in the season, left of the bell) is a control too: no drag area under it.
+    vcx.update(|_, cx| {
+        dilla_desktop::screens::effects::set_date(Some(jiff::civil::date(2026, 12, 24)), cx)
+    });
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let seasonal = probed("topbar-seasonal");
+    assert_eq!(
+        control_area_at(vcx, seasonal.center()),
+        None,
+        "the seasonal control is hit-tested as part of the drag area"
+    );
+    let mut x = f32::from(seasonal.left()) + 1.0;
+    while x < f32::from(seasonal.right()) - 1.0 {
+        vcx.simulate_mouse_move(point(px(x), mid), None, gpui::Modifiers::none());
+        assert_eq!(
+            vcx.hit_test_window_control(),
+            None,
+            "the seasonal control, at x = {x}"
+        );
+        x += 3.0;
+    }
+    vcx.update(|_, cx| dilla_desktop::screens::effects::set_date(None, cx));
+
     // The compact window's drag strip along the top, short of the close button in the corner (22 wide, 6 in).
     let mut launch = dilla_desktop::Launch::empty();
     launch.shipping = true;

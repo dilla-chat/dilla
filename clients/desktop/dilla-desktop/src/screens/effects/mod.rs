@@ -22,6 +22,7 @@ pub mod hooks;
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
 pub use hooks::{force_motion, set_date, set_hidden, set_low_power};
 
+use dilla_desktop_ui::IconName;
 use jiff::civil::Date;
 pub use layer::{EFFECTS_PRIORITY, EffectsLayer};
 use sim::Scene;
@@ -78,6 +79,34 @@ pub fn effects_on_at(day: Date, cx: &App) -> bool {
 /// What the layer does now: nothing (no scene, the switch off, or Reduce motion on), or snow falling.
 pub fn mode(cx: &App) -> Mode {
     rules::mode(scene(cx), reduced(cx))
+}
+
+/// The title-bar button: the season's scene and whether the switch is on, shown for the whole season (on or off) and hidden
+/// under Reduce motion.
+pub fn button(cx: &App) -> Option<(Scene, bool)> {
+    season(cx)
+        .filter(|_| !reduced(cx))
+        .map(|s| (s, prefs::is_on(cx)))
+}
+
+/// The button's glyph for `scene`.
+pub fn icon_of(scene: Scene) -> IconName {
+    match scene {
+        Scene::Winter => IconName::Snowflake,
+    }
+}
+
+/// Whether "Shake it off" is offered in `window`: it has a layer and the snow is moving.
+pub fn can_shake(window: WindowId, cx: &App) -> bool {
+    layer_of(window, cx).is_some() && mode(cx) == Mode::Moving
+}
+
+/// "Shake it off": four knocks of `window`'s snow ([`sim::shake::COMMAND`]), the window itself still. A paused layer does
+/// nothing.
+pub fn shake_off(window: WindowId, cx: &mut App) {
+    if let Some(layer) = layer_of(window, cx) {
+        layer.update(cx, |l, cx| l.command(cx));
+    }
 }
 
 pub(crate) fn halved(cx: &App) -> bool {

@@ -79,6 +79,8 @@ pub enum Navigate {
     ToggleMute,
     /// The "Message someone" action: the direct-message picker.
     StartDm,
+    /// The "Shake it off" action: four knocks of the window's snow.
+    ShakeItOff,
 }
 
 /// What opening a result came to.
@@ -517,6 +519,7 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             people: &[],
             afk: &afk,
             muted: false,
+            shake: crate::screens::effects::can_shake(wid, cx),
         },
         &value,
     );

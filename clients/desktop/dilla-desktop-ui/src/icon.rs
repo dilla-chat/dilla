@@ -62,8 +62,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn icon_count_is_132() {
-        assert_eq!(IconName::ALL.len(), 132);
+    fn icon_count_is_133() {
+        assert_eq!(IconName::ALL.len(), 133);
+    }
+
+    #[test]
+    fn the_snowflake_icon_is_vendored() {
+        assert_eq!(IconName::Snowflake.path(), "icons/snowflake.svg");
+        assert_eq!(IconName::Snowflake.name(), "snowflake");
     }
 
     #[test]

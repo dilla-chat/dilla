@@ -73,6 +73,8 @@ pub struct Inputs<'a> {
     pub afk: &'a HashSet<ChannelId>,
     /// This device is muted in a call (the action reads "Unmute").
     pub muted: bool,
+    /// "Shake it off" is offered: the window's snow is moving.
+    pub shake: bool,
 }
 
 /// `paletteGroups`: the groups of the providers for `query` (trimmed, lower case), the empty ones left out.
@@ -321,7 +323,7 @@ fn messages(inputs: &Inputs<'_>, q: &str) -> Option<Group> {
 /// Actions: things the app really does from here (open settings, mute in a call, message someone), found by their words.
 fn actions(inputs: &Inputs<'_>, q: &str) -> Option<Group> {
     let shortcut = crate::key_labels::mute_shortcut(crate::key_labels::IS_APPLE);
-    let all = [
+    let mut all = vec![
         (
             "settings",
             t("search.action.settings").to_owned(),
@@ -356,6 +358,16 @@ fn actions(inputs: &Inputs<'_>, q: &str) -> Option<Group> {
             Navigate::StartDm,
         ),
     ];
+    if inputs.shake {
+        all.push((
+            "shake",
+            t("effects.command.shake").to_owned(),
+            None,
+            IconName::Snowflake,
+            "snow shake winter seasonal",
+            Navigate::ShakeItOff,
+        ));
+    }
     Some(Group {
         id: "actions",
         label: t("search.group.actions").to_owned(),
@@ -503,6 +515,7 @@ mod tests {
                 people: &self.people,
                 afk: &self.afk,
                 muted: false,
+                shake: false,
             };
             groups(&inputs, query)
         }
@@ -724,6 +737,7 @@ mod tests {
             people: &[],
             afk: &f.afk,
             muted: true,
+            shake: false,
         };
         let gs = groups(&inputs, "microphone");
         let act = gs.iter().find(|g| g.id == "actions").unwrap();

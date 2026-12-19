@@ -136,6 +136,7 @@
  *   icons/flag.svg  9c3311394b68b0cba51c0857fd37f7aa9818ae3d594bc8b8ee5467420bb246d1
  *   icons/sliders-horizontal.svg  b1c8a0e7450237db9316296ce12307d6ed18070617bd0b94c1149ac5c05cdd84
  *   icons/circle-check.svg  511cfe28956bc5a9307ba2395dd196d87e770db42b389dd849e8c5d97ffd4109
+ *   icons/snowflake.svg  5176d01598f7822c131bb10d5a4dd536653935d3cf439c6200704473a49173b1
  *
  * Lucide's licence (LICENSE at 1.57.0):
  *
@@ -872,6 +873,20 @@ export const ICONS = {
     ['path', { d: 'M8 5h13' }],
     ['path', { d: 'M8 12h13' }],
     ['path', { d: 'M8 19h13' }],
+  ],
+  'snowflake': [
+    ['path', { d: 'm10 20-1.25-2.5L6 18' }],
+    ['path', { d: 'M10 4 8.75 6.5 6 6' }],
+    ['path', { d: 'm14 20 1.25-2.5L18 18' }],
+    ['path', { d: 'm14 4 1.25 2.5L18 6' }],
+    ['path', { d: 'm17 21-3-6h-4' }],
+    ['path', { d: 'm17 3-3 6 1.5 3' }],
+    ['path', { d: 'M2 12h6.5L10 9' }],
+    ['path', { d: 'm20 10-1.5 2 1.5 2' }],
+    ['path', { d: 'M22 12h-6.5L14 15' }],
+    ['path', { d: 'm4 10 1.5 2L4 14' }],
+    ['path', { d: 'm7 21 3-6-1.5-3' }],
+    ['path', { d: 'm7 3 3 6h4' }],
   ],
   // Dilla's own window-control glyphs (Jonas, 2026-12-18: standard minimize, maximize and restore), not from Lucide:
   // a line, a square, and two stacked squares, on the same 24 × 24 grid and stroke as the rest.

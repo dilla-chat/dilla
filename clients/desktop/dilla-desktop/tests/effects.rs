@@ -730,7 +730,8 @@ fn effects_never_take_focus(cx: &mut TestAppContext) {
     vcx.update(|window, cx| window.blur(cx));
     let on = walk(vcx);
     assert!(count(vcx, id).is_some());
-    vcx.update(|_, cx| effects::set_date(None, cx));
+    // The switch off (not the date gone): the title bar's seasonal button, a tab stop of its own, stays in both walks.
+    vcx.update(|_, cx| effects::prefs::turn_off(cx)).unwrap();
     redraw(vcx, &app);
     assert_eq!(count(vcx, id), None, "the layer is gone");
     vcx.update(|window, cx| window.blur(cx));
@@ -2980,4 +2981,155 @@ fn a_shake_during_a_reflow_drain_never_exceeds_the_room(cx: &mut TestAppContext)
         let frags = vcx.update(|_, cx| layer::fragments(id, cx)).len();
         assert!(pieces + frags <= 900, "{pieces} + {frags}");
     }
+}
+
+// ---- Task B5: the title-bar button and "Shake it off" ----
+
+/// The title-bar button's nodes (a Button named "Seasonal effects") in the window's tree, after two draws.
+fn seasonal_buttons(vcx: &mut VisualTestContext) -> Vec<gpui::accesskit::Node> {
+    vcx.update(|window, cx| {
+        window.activate_a11y_for_test();
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let u = window.a11y_tree_update().expect("a tree");
+        u.nodes
+            .into_iter()
+            .filter(|(_, n)| {
+                n.label() == Some("Seasonal effects") && n.role() == gpui::accesskit::Role::Button
+            })
+            .map(|(_, n)| n)
+            .collect()
+    })
+}
+
+fn seasonal_probe(id: WindowId) -> Option<Bounds<Pixels>> {
+    dilla_desktop::automation::probed(id, "topbar-seasonal")
+}
+
+fn press_seasonal(vcx: &mut VisualTestContext, id: WindowId) {
+    let at = seasonal_probe(id).expect("the button is drawn").center();
+    vcx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+    vcx.simulate_click(at, gpui::Modifiers::default());
+    vcx.run_until_parked();
+    frames(vcx, 16, 3);
+}
+
+fn toggled_true(node: &gpui::accesskit::Node) -> bool {
+    node.toggled() == Some(gpui::accesskit::Toggled::True)
+}
+
+#[gpui::test]
+fn the_seasonal_button_shows_only_in_the_season(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 16, 2);
+    assert!(seasonal_probe(id).is_some(), "drawn on 24 December");
+    let nodes = seasonal_buttons(vcx);
+    assert_eq!(nodes.len(), 1, "one Seasonal effects button");
+    assert!(toggled_true(&nodes[0]), "on");
+    // Before the season, and with no date at all, there is no button.
+    for day in [Some(date(2026, 11, 30)), None] {
+        vcx.update(|_, cx| effects::set_date(day, cx));
+        frames(vcx, 16, 2);
+        assert!(seasonal_buttons(vcx).is_empty(), "{day:?}");
+    }
+}
+
+#[gpui::test]
+fn the_button_toggles_seasonal_effects(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 16, 2);
+    press_seasonal(vcx, id);
+    assert!(!vcx.update(|_, cx| effects::prefs::is_on(cx)), "off");
+    assert_eq!(vcx.update(|_, cx| effects::layers_len(cx)), 0, "no layer");
+    let nodes = seasonal_buttons(vcx);
+    assert_eq!(nodes.len(), 1, "the button still shows");
+    assert!(!toggled_true(&nodes[0]), "toggled false");
+    press_seasonal(vcx, id);
+    assert!(vcx.update(|_, cx| effects::prefs::is_on(cx)), "on again");
+    assert_eq!(vcx.update(|_, cx| effects::layers_len(cx)), 1, "a layer");
+    assert!(toggled_true(&seasonal_buttons(vcx)[0]));
+}
+
+#[gpui::test]
+fn the_button_and_the_switch_agree(cx: &mut TestAppContext) {
+    let (_, vcx, _) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 16, 2);
+    // The switch in Voice & audio writes the same preference.
+    vcx.update(|_, cx| effects::prefs::turn_off(cx)).unwrap();
+    frames(vcx, 16, 2);
+    let nodes = seasonal_buttons(vcx);
+    assert_eq!(nodes.len(), 1);
+    assert!(!toggled_true(&nodes[0]), "off");
+}
+
+#[gpui::test]
+fn a_refused_button_write_shows_the_error(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 16, 2);
+    vcx.update(|_, cx| cx.set_global(effects::prefs::RefuseWrites(true)));
+    press_seasonal(vcx, id);
+    assert!(vcx.update(|_, cx| effects::prefs::is_on(cx)), "still on");
+    assert!(toggled_true(&seasonal_buttons(vcx)[0]));
+    let toast = vcx.update(|_, cx| {
+        dilla_desktop_ui::components::toast::current_in(id, cx).map(|s| s.to_string())
+    });
+    assert_eq!(
+        toast.as_deref(),
+        Some("Seasonal effects could not be changed. Try again in Voice & audio.")
+    );
+}
+
+#[gpui::test]
+fn no_button_or_command_under_reduce_motion(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow_with(cx, "messages/link-preview", dec(24), true, true);
+    frames(vcx, 16, 2);
+    assert!(seasonal_buttons(vcx).is_empty(), "no button");
+    assert!(!vcx.update(|_, cx| effects::can_shake(id, cx)));
+}
+
+/// Frames until a pile is over 4 px, and no new flakes after; returns the piled height.
+fn pile_up(vcx: &mut VisualTestContext, id: WindowId) -> f32 {
+    for _ in 0..40 {
+        frames(vcx, 16, 100);
+        if piled(vcx, id) > 4.0 {
+            break;
+        }
+    }
+    let before = piled(vcx, id);
+    assert!(before > 4.0, "snow is piled: {before}");
+    vcx.update(|_, cx| layer::stop_new_flakes(id, cx));
+    before
+}
+
+#[gpui::test]
+fn shake_it_off_knocks_four_times(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    let before = pile_up(vcx, id);
+    assert!(vcx.update(|_, cx| effects::can_shake(id, cx)));
+    let knocks = |vcx: &mut VisualTestContext| vcx.update(|_, cx| layer::knocks(id, cx));
+    assert_eq!(knocks(vcx), Some(0));
+    vcx.update(|_, cx| effects::shake_off(id, cx));
+    frames(vcx, 16, 1);
+    assert_eq!(knocks(vcx), Some(1), "the first knock is at once");
+    frames(vcx, 16, 19);
+    assert!(knocks(vcx).is_some_and(|n| n <= 3), "{:?}", knocks(vcx));
+    frames(vcx, 16, 30);
+    assert_eq!(knocks(vcx), Some(4));
+    let after = piled(vcx, id);
+    assert!(after < before, "{before} -> {after}");
+}
+
+#[gpui::test]
+fn shake_it_off_does_nothing_while_paused(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    let before = pile_up(vcx, id);
+    vcx.update(|_, cx| effects::set_hidden(true, cx));
+    frames(vcx, 16, 3);
+    vcx.update(|_, cx| effects::shake_off(id, cx));
+    vcx.update(|_, cx| effects::set_hidden(false, cx));
+    frames(vcx, 16, 40);
+    assert_eq!(vcx.update(|_, cx| layer::knocks(id, cx)), Some(0));
+    assert!(piled(vcx, id) >= before - 0.01, "the pile is unchanged");
 }

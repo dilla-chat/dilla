@@ -557,7 +557,7 @@ fn the_recovery_key_is_read_aloud_on_request_only() {
     );
 }
 
-/// The seasonal effects layer adds no node: the tree of a fixture drawn on a winter day (`DILLA_AUTOMATION_EFFECTS`, read
+/// The seasonal effects layer adds no node (only the title bar's button does): the tree of a fixture drawn on a winter day (`DILLA_AUTOMATION_EFFECTS`, read
 /// only by the automation build, with `DILLA_AUTOMATION_EFFECTS_MOTION` to keep motion on) is the tree of the same
 /// fixture drawn without, with the same lint.
 #[test]
@@ -583,8 +583,9 @@ fn effects_add_no_accessibility_node() {
         ]);
         assert!(!off.0, "{name}: no layer without the variable");
         assert!(on.0, "{name}: the variables turn the layer on");
+        // The one node the season adds is the title bar's "Seasonal effects" button; the layer itself adds none.
         assert_eq!(
-            (on.1, &on.2),
+            (on.1 - 1, &on.2),
             (off.1, &off.2),
             "{name}: the layer changed the accessibility tree"
         );

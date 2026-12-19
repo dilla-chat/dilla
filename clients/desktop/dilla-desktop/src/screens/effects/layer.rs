@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::sim::rules::{FrameBudget, Mode, PauseInputs, PauseReason, pause_reason};
-use super::sim::shake::ShakeDetector;
+use super::sim::shake::{COMMAND, Knock, ShakeDetector};
 use super::sim::{
     EffectsRng, Field, LedgeGeom, MAX_PIECES, Outline, Piece, Piles, Solid, Solids, WINTER_FLAKES,
 };
@@ -121,6 +121,12 @@ pub struct EffectsLayer {
     pointer: Option<(f32, f32)>,
     /// What a shake or a brush knocked off, thrown at once (never `reflow_loose`: that one holds the layout's own snow).
     knocked: Vec<Piece>,
+    /// The "Shake it off" knocks still to come, with the ms since the command that each is due at, in order.
+    command: Vec<(f32, Knock)>,
+    command_ms: f32,
+    /// How many of the command's knocks the layer has made (tests).
+    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+    command_knocks: u64,
 }
 
 fn geom(l: &LedgeRect) -> LedgeGeom {
@@ -257,6 +263,10 @@ impl EffectsLayer {
             last_size: (0.0, 0.0),
             pointer: None,
             knocked: Vec::with_capacity(MAX_PIECES),
+            command: Vec::new(),
+            command_ms: 0.0,
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            command_knocks: 0,
         }
     }
 
@@ -311,6 +321,40 @@ impl EffectsLayer {
             self.piles
                 .knock_all(k.share, k.push, &mut self.rng, &mut self.knocked);
             self.throw_knocked(cx);
+        }
+    }
+
+    /// "Shake it off": queues the command's knocks and runs the layer. A layer that does not react (paused) ignores it.
+    pub(super) fn command(&mut self, cx: &mut Context<Self>) {
+        if !self.reacts() {
+            return;
+        }
+        self.command.clear();
+        self.command.extend(COMMAND.iter().rev().copied());
+        self.command_ms = 0.0;
+        self.wake(cx);
+    }
+
+    /// Makes the command's knocks that are due after `dt` ms, thrown at once (inside a frame, which goes on to move them).
+    fn run_command(&mut self, dt: f32) {
+        if self.command.is_empty() {
+            return;
+        }
+        self.command_ms += dt;
+        while let Some(&(due, k)) = self.command.last() {
+            if due > self.command_ms {
+                break;
+            }
+            self.command.pop();
+            self.knock_limit();
+            self.piles
+                .knock_all(k.share, k.push, &mut self.rng, &mut self.knocked);
+            self.field.throw(&self.knocked);
+            self.knocked.clear();
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            {
+                self.command_knocks += 1;
+            }
         }
     }
 
@@ -430,6 +474,7 @@ impl EffectsLayer {
             self.mode = mode;
             self.piles.clear();
             self.reflow_loose.clear();
+            self.command.clear();
             self.last_frame = None;
         }
         self.flakes = false;
@@ -525,6 +570,7 @@ impl EffectsLayer {
             self.field.throw(&self.reflow_loose);
             self.reflow_loose.clear();
         }
+        self.run_command(dt);
         self.field
             .step_in(dt, &mut self.piles, &self.solids, &mut self.rng);
         if !measured {
@@ -750,6 +796,11 @@ mod probes {
     /// How many running frames the window's layer has had, or `None` without a layer.
     pub fn frames(window: WindowId, cx: &App) -> Option<u64> {
         Some(layer(window, cx)?.read(cx).frames)
+    }
+
+    /// How many knocks "Shake it off" has made in the window's layer, or `None` without a layer.
+    pub fn knocks(window: WindowId, cx: &App) -> Option<u64> {
+        Some(layer(window, cx)?.read(cx).command_knocks)
     }
 
     /// The columns of every pile, with the kind of the ledge it sits on.
@@ -979,7 +1030,7 @@ mod probes {
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
 pub use probes::{
     all_pieces, capacities, falling, fill_to, flake_target, fragments, frames, heights, hidden,
-    hides_at, loose, loose_aged, loose_xs, motion, orphans, painted, paused, pieces, piles,
+    hides_at, knocks, loose, loose_aged, loose_xs, motion, orphans, painted, paused, pieces, piles,
     requests, seed, snow_total, stop_new_flakes, woken,
 };
 

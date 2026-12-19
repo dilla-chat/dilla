@@ -969,6 +969,11 @@ impl ShellView {
                 self.navigate(Route::Settings(Some(section)), cx);
                 NavOutcome::Done
             }
+            // "Shake it off": the window's snow is knocked four times; the palette closes.
+            Navigate::ShakeItOff => {
+                crate::screens::effects::shake_off(self.window_id, cx);
+                NavOutcome::Done
+            }
             Navigate::ServerSettings { community, section } => {
                 if !self.state.communities.iter().any(|c| c.id == community) {
                     return NavOutcome::Gone;
@@ -2595,6 +2600,12 @@ impl Render for ShellView {
                     .as_ref()
                     .map(|c| c.instance().server.to_string())
                     .unwrap_or_default(),
+                seasonal: crate::screens::effects::button(cx).map(|(scene, on)| {
+                    titlebar::SeasonalButton {
+                        icon: crate::screens::effects::icon_of(scene),
+                        on,
+                    }
+                }),
             },
             &titlebar::TitlebarHandlers {
                 on_settings: Rc::new(move |_, cx| {
@@ -2606,6 +2617,20 @@ impl Render for ShellView {
                 }),
                 on_reminders: Rc::new(|window, cx| {
                     crate::screens::commands::reminders::bell_pressed(window, cx)
+                }),
+                on_seasonal: Rc::new(|window, cx| {
+                    let result = if crate::screens::effects::prefs::is_on(cx) {
+                        crate::screens::effects::prefs::turn_off(cx).map(|_| ())
+                    } else {
+                        crate::screens::effects::prefs::turn_on(cx)
+                    };
+                    if result.is_err() {
+                        dilla_desktop_ui::components::toast::show_error_toast_in(
+                            Some(window.window_handle().window_id()),
+                            t("effects.saveFailed"),
+                            cx,
+                        );
+                    }
                 }),
             },
             reminders,

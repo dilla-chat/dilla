@@ -19,6 +19,40 @@ pub fn knock_share(speed: f32) -> f32 {
     SHARE_MAX.min(SHARE_BASE + speed * SHARE_PER_SPEED)
 }
 
+/// "Shake it off" (the palette command): four knocks, each taking 0.6 of what is piled, pushing alternately right and left,
+/// 110 to 120 ms apart (spec §8.3, `seasons.reference.js`). Each entry is the delay in ms from the command; the window
+/// does not move.
+pub const COMMAND: [(f32, Knock); 4] = [
+    (
+        0.0,
+        Knock {
+            share: 0.6,
+            push: 3.2,
+        },
+    ),
+    (
+        110.0,
+        Knock {
+            share: 0.6,
+            push: -3.2,
+        },
+    ),
+    (
+        230.0,
+        Knock {
+            share: 0.6,
+            push: 3.2,
+        },
+    ),
+    (
+        350.0,
+        Knock {
+            share: 0.6,
+            push: -3.2,
+        },
+    ),
+];
+
 #[derive(Default)]
 pub struct ShakeDetector {
     last_x: f32,
@@ -87,6 +121,19 @@ mod tests {
             out.push(d.moved(x, 10.0 * (i + 1) as f64).1);
         }
         out
+    }
+
+    #[test]
+    fn the_command_is_four_alternating_knocks() {
+        let delays: Vec<f32> = COMMAND.iter().map(|(d, _)| *d).collect();
+        assert_eq!(delays, [0.0, 110.0, 230.0, 350.0]);
+        for pair in COMMAND.windows(2) {
+            let gap = pair[1].0 - pair[0].0;
+            assert!((110.0..=120.0).contains(&gap), "gap {gap}");
+            assert!(pair[0].1.push * pair[1].1.push < 0.0, "alternating");
+        }
+        assert!(COMMAND[0].1.push > 0.0, "starts positive");
+        assert!(COMMAND.iter().all(|(_, k)| (k.share - 0.6).abs() < 1e-6));
     }
 
     #[test]
