@@ -372,21 +372,37 @@ fn parity(name: &str) {
 }
 
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn parity_bot_admin_health_channels() {
     parity("bot-admin/health-channels.json");
 }
 
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn parity_bot_admin_health_channels_b() {
     parity("bot-admin/health-channels-b.json");
 }
 
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn parity_bot_admin_music() {
     parity("bot-admin/music.json");
 }
 
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn parity_bot_admin_music_b() {
     parity("bot-admin/music-b.json");
 }
@@ -603,6 +619,10 @@ async fn rename_refresh_disable() {
 /// with Polls, Reminders and Welcome messages on, the health line, #bot-log as the Bot channel and the webhooks group.
 /// The web's `bot-admin/health-channels` world has no Bot (its frame says "No bot is installed"), so this is native.
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_bot_admin_installed() {
     native("bot-admin/installed", "bot-admin-installed");
 }
@@ -799,6 +819,10 @@ async fn the_dock_follow_reads_the_bots_player_for_its_window() {
 /// (state 5), so the capability switches are held with the "not ready" note. Made on Linux as every native golden is;
 /// ignored until it is blessed there.
 #[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_bot_admin_not_ready() {
     native("bot-admin/not-ready", "bot-admin-not-ready");
 }
