@@ -715,12 +715,37 @@ pub fn reply_bar(ctx: &SlotCx, _window: &mut Window, cx: &mut App) -> Option<Any
     )
 }
 
+/// Seasonal effects: the window draws no thread pane or list (a voice channel has no aside): they hold no ledge.
+pub fn forget_ledges(window: WindowId, cx: &mut App) {
+    let w = per_window(window, cx);
+    let views = [
+        w.pane.as_ref().map(Entity::entity_id),
+        w.list_view.as_ref().map(Entity::entity_id),
+    ];
+    for id in views.into_iter().flatten() {
+        dilla_desktop_ui::ledge::forget(window, id, cx);
+    }
+}
+
 /// The thread pane (`slots::aside`): the open thread, else the channel's thread list while the header's button asked for
 /// it, else `None`.
 pub fn pane(_route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let here = wid(window);
-    let ctx = current(here, cx)?;
+    let Some(ctx) = current(here, cx) else {
+        forget_ledges(here, cx);
+        return None;
+    };
     let existing = per_window(here, cx).pane.clone();
+    // Seasonal effects: a pane that is not drawn now holds no ledge (its view stays, cached, until it is drawn again).
+    let thread_open = open_of(&ctx, cx).is_some();
+    if !thread_open && let Some(view) = &existing {
+        dilla_desktop_ui::ledge::forget(here, view.entity_id(), cx);
+    }
+    if (thread_open || !list_shown(&ctx, here, cx))
+        && let Some(list) = per_window(here, cx).list_view.clone()
+    {
+        dilla_desktop_ui::ledge::forget(here, list.entity_id(), cx);
+    }
     if open_of(&ctx, cx).is_none() {
         // A closed pane is unmounted in the web: its composer's picker starts empty the next time.
         if let Some(view) = existing {

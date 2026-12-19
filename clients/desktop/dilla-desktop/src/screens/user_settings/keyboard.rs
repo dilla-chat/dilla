@@ -608,6 +608,7 @@ fn keycaps(id: (&'static str, usize), keys: &[String]) -> AnyElement {
 
 impl Render for KeyboardSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         let me = cx.entity();
         let apple = is_apple();
         let wid = window.window_handle().window_id();

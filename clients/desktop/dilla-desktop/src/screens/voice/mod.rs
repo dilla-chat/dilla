@@ -824,6 +824,7 @@ pub fn toggle_tile_fullscreen(key: TileKey, window: &mut Window, cx: &mut App) {
         focus,
     });
     window.refresh();
+    crate::screens::effects::wake(w, cx);
 }
 
 /// The full-screen tile goes back to the stage (Escape, its button, the stream gone, the call ended), and the window out
@@ -838,6 +839,29 @@ pub fn exit_tile_fullscreen(w: WindowId, cx: &mut App) {
     };
     crate::fullscreen::leave(w, f.made_window, cx);
     cx.refresh_windows();
+    crate::screens::effects::wake(w, cx);
+}
+
+/// Whether `w` shows this device's own camera or share large: full screen, or as the stage's one focused tile among
+/// others. The seasonal effects pause then, so no snow is drawn over what you are sending.
+pub fn own_media_shown_full(w: WindowId, cx: &App) -> bool {
+    let Some(ui) = ui_of(w, cx) else {
+        return false;
+    };
+    let Some(own) = own_device(&ui.state) else {
+        return false;
+    };
+    if ui.fullscreen.as_ref().is_some_and(|f| f.key.device == own) {
+        return true;
+    }
+    let (Some(k), Some(channel)) = (ui.focused.as_ref(), ui.state.voice.call.channel) else {
+        return false;
+    };
+    // The cheap tests first: `tiles` allocates, so it is asked only of the one case that can pause the layer.
+    k.device == own && !media_hidden(&ui.state, channel) && {
+        let keys = tiles(&ui.state, channel);
+        keys.len() > 1 && keys.contains(k)
+    }
 }
 
 /// The tile `w` shows full screen, if any.
@@ -4609,6 +4633,10 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                             exit_tile_fullscreen(wid(window), cx);
                         }
                     })
+                    // Seasonal effects: nothing under the full-screen tile holds snow.
+                    .child(dilla_desktop_ui::ledge::occluder(
+                        menu::layer::FULL_SCREEN_VIEW,
+                    ))
                     .child(view),
             ),
         )
@@ -4898,6 +4926,7 @@ fn stage_key(key: &str, n: usize, window: WindowId, cx: &mut App) {
         }
         _ => {}
     }
+    crate::screens::effects::wake(window, cx);
 }
 
 /// This device's id on the stage: the room's own row when it lists one, else the account's (as [`tiles`] keys the own
@@ -5454,6 +5483,16 @@ fn tile(
             .into(),
         ))
         .when_some(screen_name, |d, name| d.a11y(Role::Group, name))
+        .debug_selector({
+            let (device, screen) = (k.device, k.screen);
+            move || {
+                format!(
+                    "voice-tile-box-{}{}",
+                    device.hex(),
+                    if screen { "-screen" } else { "" }
+                )
+            }
+        })
         .relative()
         .size_full()
         .overflow_hidden()
@@ -5472,6 +5511,16 @@ fn tile(
             );
             window.refresh();
         })
+        // The padding box's corner (tests: a selected card's wider border moves it, the outer box does not).
+        .map(|tile| inner_probe(tile, k.device, k.screen))
+        // Seasonal effects: snow piles on the card's top edge, its outer box (a speaking ring's border does not move it).
+        .child(dilla_desktop_ui::ledge::ledge_outset(
+            dilla_desktop_ui::ledge::LedgeKind::VoiceTile,
+            dilla_desktop_ui::ledge::LedgeShape::Rounded(radius::XL),
+            px(m::TILE_GAP),
+            if full { layer::late::FULL_SCREEN } else { 0 },
+            px(edge),
+        ))
         .child(
             gpui::canvas(
                 move |b, _, _| {
@@ -5521,6 +5570,7 @@ fn tile(
                     window.focus(&stage, cx);
                 }
                 window.refresh();
+                crate::screens::effects::wake(w, cx);
             }
         })
         .child(media)
@@ -5587,6 +5637,7 @@ fn tile_tools(edge: f32, key: TileKey, full: bool) -> AnyElement {
                         ui.user_focused = true;
                     }
                     window.refresh();
+                    crate::screens::effects::wake(w, cx);
                 })
                 .child(
                     Icon::new(IconName::LayoutGrid)
@@ -5979,6 +6030,24 @@ fn code_disclosure(w: WindowId, code: &str, cx: &mut App) -> AnyElement {
 /// The media notice over the tiles, or nothing while there is none.
 fn notice_or_none(state: &AppState) -> Option<AnyElement> {
     state.voice.notice.is_some().then(|| notice(state))
+}
+
+/// The padding box's corner (tests: a selected card's wider border moves it, the outer box does not): a zero-size
+/// element that only the tests' builds have.
+#[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+fn inner_probe<E: ParentElement>(tile: E, device: DeviceId, screen: bool) -> E {
+    tile.child(div().absolute().top_0().left_0().debug_selector(move || {
+        format!(
+            "voice-tile-inner-{}{}",
+            device.hex(),
+            if screen { "-screen" } else { "" }
+        )
+    }))
+}
+
+#[cfg(not(any(test, feature = "automation", feature = "test-hooks")))]
+fn inner_probe<E: ParentElement>(tile: E, _device: DeviceId, _screen: bool) -> E {
+    tile
 }
 
 /// One compact card of the DM call box (CallTile.tsx without `onFocusTile`): the media when a frame has come (16:9 at

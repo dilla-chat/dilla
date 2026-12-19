@@ -135,6 +135,7 @@ pub enum IconName {
     Info,
     UserCheck,
     List,
+    Snowflake,
     WindowMinimize,
     WindowMaximize,
     WindowRestore,
@@ -142,7 +143,7 @@ pub enum IconName {
 
 impl IconName {
     /// Every icon, in the web design system's order.
-    pub const ALL: [IconName; 132] = [
+    pub const ALL: [IconName; 133] = [
         IconName::Mic,
         IconName::MicOff,
         IconName::Headphones,
@@ -272,6 +273,7 @@ impl IconName {
         IconName::Info,
         IconName::UserCheck,
         IconName::List,
+        IconName::Snowflake,
         IconName::WindowMinimize,
         IconName::WindowMaximize,
         IconName::WindowRestore,
@@ -409,6 +411,7 @@ impl IconName {
             IconName::Info => "info",
             IconName::UserCheck => "user-check",
             IconName::List => "list",
+            IconName::Snowflake => "snowflake",
             IconName::WindowMinimize => "window-minimize",
             IconName::WindowMaximize => "window-maximize",
             IconName::WindowRestore => "window-restore",
@@ -547,6 +550,7 @@ impl IconName {
             IconName::Info => "icons/info.svg",
             IconName::UserCheck => "icons/user-check.svg",
             IconName::List => "icons/list.svg",
+            IconName::Snowflake => "icons/snowflake.svg",
             IconName::WindowMinimize => "icons/window-minimize.svg",
             IconName::WindowMaximize => "icons/window-maximize.svg",
             IconName::WindowRestore => "icons/window-restore.svg",
@@ -685,6 +689,7 @@ impl IconName {
             IconName::Info => include_bytes!("../assets/icons/info.svg"),
             IconName::UserCheck => include_bytes!("../assets/icons/user-check.svg"),
             IconName::List => include_bytes!("../assets/icons/list.svg"),
+            IconName::Snowflake => include_bytes!("../assets/icons/snowflake.svg"),
             IconName::WindowMinimize => include_bytes!("../assets/icons/window-minimize.svg"),
             IconName::WindowMaximize => include_bytes!("../assets/icons/window-maximize.svg"),
             IconName::WindowRestore => include_bytes!("../assets/icons/window-restore.svg"),

@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seasonal effects calendar</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=DM+Serif+Display:ital@1&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#5AA8E6}a:hover{color:#8CC4F0}
+button{font:inherit;border:0;margin:0;padding:0;background:none;color:inherit;cursor:pointer;text-align:left}
+button:focus-visible{outline:2px solid #5AA8E6;outline-offset:1px}
+.ib:hover{background:#1A1E25}
+.ab:hover{background:#1F242C;color:#E4E8EE}
+.hang:hover{background:#FF6E6E;color:#1A0606}
+.row:hover{background:#14171C;color:#E4E8EE}
+@keyframes sUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes sBar{0%,100%{transform:scaleY(.25)}50%{transform:scaleY(1)}}
+@keyframes barIn{0%{transform:scaleY(.2)}60%{transform:scaleY(1.3)}100%{transform:scaleY(1)}}
+@keyframes edge{0%{transform:scaleX(0);opacity:1}55%{transform:scaleX(1);opacity:1}100%{transform:scaleX(1);opacity:0}}
+@keyframes speak{0%,18%,46%,100%{box-shadow:0 0 0 2px #0B0D10,0 0 0 3.5px rgba(124,255,142,0)}22%,42%{box-shadow:0 0 0 2px #0B0D10,0 0 0 3.5px #7CFF8E}}
+</style>
+</head>
+<body>
+<div id="dc-root"></div>
+<template id="dc-tpl">
+<div style="width: 1680px; height: 1412px; box-sizing: border-box; padding: 40px; background: #08090B; color: #E4E8EE; font-family: 'JetBrains Mono',ui-monospace,monospace"><h1 style="margin: 0 0 6px; font-size: 20px; line-height: 28px; font-weight: 700">Seasonal effects: the calendar</h1><p style="margin: 0 0 24px; font-size: 12px; color: #8C939E">One effect per holiday, on the days the seasonal sounds already use. Try each in the live prototype with the row of buttons under the window.</p><table style="width: 100%; border-collapse: collapse; font-size: 11.5px; line-height: 17px; color: #B9BFC8; border: 1px solid #232831; border-radius: 10px; background: #0D1014; border-spacing: 0; overflow: hidden"><thead><tr><th style="text-align: left; padding: 10px 14px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E; width: 96px">Holiday</th><th style="text-align: left; padding: 10px 14px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E; width: 190px">Days</th><th style="text-align: left; padding: 10px 14px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E; width: 200px">What falls</th><th style="text-align: left; padding: 10px 14px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E; width: 210px">What lands</th><th style="text-align: left; padding: 10px 14px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E; width: 300px">A shake or a brush</th><th style="text-align: left; padding: 10px 14px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E">Also</th></tr></thead><tbody><tr><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; color: #E4E8EE; font-weight: 600; white-space: nowrap">Winter</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; white-space: nowrap">1 Dec to 6 Jan<div style="font-size: 10.5px; color: #767D89">effects only</div></td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Snow</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Soft piles on top edges, up to 9 px</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Piles fall off</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">The base for December. Lucia, Christmas and New Year take over on their days.</td></tr><tr><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; color: #E4E8EE; font-weight: 600; white-space: nowrap">Lucia</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; white-space: nowrap">13 Dec<div style="font-size: 10.5px; color: #767D89">same as sounds</div></td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Light snow</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Soft piles</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Candles go out one by one, each with its own wisp of smoke, and each relights on its own after 2 to 6 s. A shake takes most of them, never all at once. A brush puts out only the candle it touches.</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">A Lucia crown on every avatar: a lingonberry wreath with five lit candles (three on small avatars). An advent candle arch stands on the composer.</td></tr><tr><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; color: #E4E8EE; font-weight: 600; white-space: nowrap">Christmas</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; white-space: nowrap">24 to 26 Dec<div style="font-size: 10.5px; color: #767D89">same as sounds</div></td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Snow, a little heavier</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Soft piles</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Hats fly off one after another and come back one by one; the string of lights swings and single bulbs blink out. A brush darkens one bulb.</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">A Santa hat on every avatar. A string of coloured bulbs hangs under the title bar and chases slowly.</td></tr><tr><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; color: #E4E8EE; font-weight: 600; white-space: nowrap">New Year</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; white-space: nowrap">31 Dec to 1 Jan<div style="font-size: 10.5px; color: #767D89">same as sounds</div></td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Gold, silver and blue confetti that flips as it falls, and curling streamers</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Confetti lies on the edges</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Confetti is thrown back up</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Silent fireworks: a rocket climbs with a trail and bursts, round or weeping, every 1 to 2.5 s.</td></tr><tr><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; color: #E4E8EE; font-weight: 600; white-space: nowrap">Valentine’s</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; white-space: nowrap">14 Feb<div style="font-size: 10.5px; color: #767D89">same as sounds</div></td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Rose petals, rocking as they fall</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Petals lie on the edges</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Petals swirl off</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Now and then a glowing heart floats up. Touch it with the pointer and it pops.</td></tr><tr><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; color: #E4E8EE; font-weight: 600; white-space: nowrap">April Fools’</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; white-space: nowrap">1 Apr<div style="font-size: 10.5px; color: #767D89">same as sounds</div></td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Snow, falling upwards</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Piles hang under the bottom edges</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Piles fall off, upwards</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">The only joke: everything else behaves as in winter.</td></tr><tr><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; color: #E4E8EE; font-weight: 600; white-space: nowrap">Easter</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; white-space: nowrap">Good Friday to Easter Monday<div style="font-size: 10.5px; color: #767D89">same as sounds</div></td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">A few yellow and white feathers, drifting slowly</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Feathers lie on the edges</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Eggs wobble, then roll off one after another; some stay. Each new egg appears somewhere else, in another colour and pattern. A brush rolls one egg.</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Six to nine painted eggs sit on the wider edges, placed at random: five colours, three patterns, different sizes and tilts.</td></tr><tr><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; color: #E4E8EE; font-weight: 600; white-space: nowrap">Valborg</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; white-space: nowrap">30 Apr<div style="font-size: 10.5px; color: #767D89">same as sounds</div></td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Embers, rising from the fire and fading</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Nothing lands</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">The fire flares up and throws a shower of sparks</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">A small bonfire burns on top of the voice panel and warms that corner with a glow.</td></tr><tr><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; color: #E4E8EE; font-weight: 600; white-space: nowrap">Midsommar</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; white-space: nowrap">Midsummer Eve and Day<div style="font-size: 10.5px; color: #767D89">same as sounds</div></td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Flower petals and birch leaves</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Petals and leaves lie on the edges</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Flowers lose their petals one by one and each grows back on its own in 3 to 7 s, as another kind. A brush sheds only the flower it touches.</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">A flower crown on every avatar. Daisies, cornflowers, clover and buttercups grow along the wider edges and sway.</td></tr><tr><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; color: #E4E8EE; font-weight: 600; white-space: nowrap">Halloween</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; white-space: nowrap">31 Oct<div style="font-size: 10.5px; color: #767D89">same as sounds</div></td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Maple leaves, rocking as they fall</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Leaves lie on the edges</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Pumpkins roll off one after another and come back somewhere else with another face; the cobwebs are swept away and the spider flees to a new spot</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Jack-o’-lanterns flicker on the wider edges. Cobwebs grow in the top corners and a spider hangs from the title bar; it pulls up when the pointer comes near.</td></tr><tr><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; color: #E4E8EE; font-weight: 600; white-space: nowrap">Birthday</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top; white-space: nowrap">not decided<div style="font-size: 10.5px; color: #767D89">same as sounds</div></td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Confetti</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Confetti lies on the edges</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Balloons bounce and a few pop; party hats fly off and come back</td><td style="padding: 9px 14px; border-top: 1px solid #1A1D23; vertical-align: top">Balloons rise and gather under the title bar; touch one and it pops into confetti. A party hat on every avatar. Unscheduled until Dilla’s birthday has a date.</td></tr></tbody></table><div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; align-items: start; margin-top: 24px"><section style="border: 1px solid #232831; border-radius: 10px; background: #0D1014; padding: 16px 18px"><h3 style="margin: 0 0 10px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E">One calendar with the sounds</h3><ul style="margin: 0; padding-left: 16px; font-size: 12px; line-height: 18px; color: #B9BFC8"><li style="margin: 0 0 7px">The effects use the <b style="color: #E4E8EE; font-weight: 600">same resolver, days and priority</b> as the seasonal sounds: birthday first, then single-day holidays, then the longer ones. So 1 April 2029 shows April Fools’, with Easter the day before and after.</li><li style="margin: 0 0 7px"><b style="color: #E4E8EE; font-weight: 600">Winter</b> is new and effects-only. It is the lowest priority, so it fills December and the first days of January around Lucia, Christmas and New Year.</li><li style="margin: 0 0 7px">Resolved from the local date when the layer draws, never from a timer. The debug date override that auditions the sounds shows the effects too.</li></ul></section><section style="border: 1px solid #232831; border-radius: 10px; background: #0D1014; padding: 16px 18px"><h3 style="margin: 0 0 10px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E">Turning it off</h3><ul style="margin: 0; padding-left: 16px; font-size: 12px; line-height: 18px; color: #B9BFC8"><li style="margin: 0 0 7px">A second switch next to “Seasonal sounds”: <b style="color: #E4E8EE; font-weight: 600">“Seasonal effects”</b>. On by default.</li><li style="margin: 0 0 7px">It works <b style="color: #E4E8EE; font-weight: 600">like the sounds switch</b>: off covers the holiday that is on, or the next one, then it comes back on by itself. The row says when: “off until 27 Dec”.</li><li style="margin: 0 0 7px">Winter counts as one stretch with the holidays inside it: off on 10 December means off through 6 January.</li><li style="margin: 0 0 7px">The two switches are separate. Some people will want the sounds and not the snow.</li></ul></section><section style="border: 1px solid #232831; border-radius: 10px; background: #0D1014; padding: 16px 18px"><h3 style="margin: 0 0 10px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E">The notice</h3><ul style="margin: 0; padding-left: 16px; font-size: 12px; line-height: 18px; color: #B9BFC8"><li style="margin: 0 0 7px"><b style="color: #E4E8EE; font-weight: 600">One toast per holiday</b>, for both. With both on: “Christmas sounds and lights are on until 26 Dec.” with “Turn off”, which turns both off for this holiday. With one on, it names that one.</li><li style="margin: 0 0 7px">Same rules as the sounds toast: only to an active user, once per holiday, never for a holiday that was missed, silent.</li><li style="margin: 0 0 7px">Winter gets its own, once: “It snows in Dilla until 6 January.”</li></ul></section><section style="border: 1px solid #232831; border-radius: 10px; background: #0D1014; padding: 16px 18px"><h3 style="margin: 0 0 10px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E">What stays the same for all of them</h3><ul style="margin: 0; padding-left: 16px; font-size: 12px; line-height: 18px; color: #B9BFC8"><li style="margin: 0 0 7px">One layer above the app that never takes a click. Things land and stand only on the top edges of chosen parts (the list on the Snow rules board), in the gap above them. Hats and crowns sit on the upper rim of an avatar and never cover its middle.</li><li style="margin: 0 0 7px">Shake, brush and the “Shake it off” command work everywhere. What falls off does not land again.</li><li style="margin: 0 0 7px">Reduce motion: nothing moves. Still piles or a few things lying on the edges; hats, crowns, eggs and pumpkins sit still; candles, lights and the fire are steady; no fireworks, balloons or spider.</li><li style="margin: 0 0 7px">The same pauses and the same frame budget. Never more than one holiday’s effect at a time.</li></ul></section><b style="color: #E4E8EE; font-weight: 600">Nothing happens in unison.</b> Every candle, flower, egg, hat, bulb and balloon has its own timing, and where things appear, which colour and which kind is picked at random each time.</div></div>
+</template>
+<script>window.DC_PROPS = {};</script>
+<script>
+// Minimal stand-in for the canvas runtime, so a .dc.html artboard runs as one plain HTML file.
+// It renders the <template id="dc-tpl"> with the values Component.renderVals() returns, and renders again on setState.
+(function () {
+  const tpl = document.getElementById('dc-tpl');
+  const mount = document.getElementById('dc-root');
+  const EV = { onClick: 'click', onChange: 'input', onKeyDown: 'keydown' };
+  let comp;
+
+  window.DCLogic = class {
+    constructor() { this.props = window.DC_PROPS || {}; }
+    setState(patch) { this.state = Object.assign({}, this.state, patch); schedule(); }
+    forceUpdate() { schedule(); }
+  };
+
+  function look(scope, path) {
+    path = path.trim();
+    if (path === 'true') return true;
+    if (path === 'false') return false;
+    return path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), scope);
+  }
+  const WHOLE = /^\{\{\s*([\w.$]+)\s*\}\}$/;
+  const PART = /\{\{\s*([\w.$]+)\s*\}\}/g;
+
+  function build(node, scope, out) {
+    if (node.nodeType === 3) {
+      out.appendChild(document.createTextNode(node.nodeValue.replace(PART, (m, p) => { const x = look(scope, p); return x == null ? '' : x; })));
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'sc-if') {
+      const m = WHOLE.exec(node.getAttribute('value') || '');
+      if (m && look(scope, m[1])) node.childNodes.forEach((c) => build(c, scope, out));
+      return;
+    }
+    if (tag === 'sc-for') {
+      const m = WHOLE.exec(node.getAttribute('list') || '');
+      const as = node.getAttribute('as') || 'item';
+      (m ? look(scope, m[1]) || [] : []).forEach((item, i) => {
+        const inner = Object.assign({}, scope, { [as]: item, $index: i });
+        node.childNodes.forEach((c) => build(c, inner, out));
+      });
+      return;
+    }
+    const el = document.createElementNS(node.namespaceURI, node.tagName.toLowerCase() === node.tagName ? node.tagName : node.localName);
+    for (const a of Array.from(node.attributes)) {
+      const name = a.name, key = Object.keys(EV).find((k) => k.toLowerCase() === name);
+      const m = WHOLE.exec(a.value);
+      if (key) { const fn = m && look(scope, m[1]); if (typeof fn === 'function') el.addEventListener(EV[key], fn); continue; }
+      let val = m ? look(scope, m[1]) : a.value.replace(PART, (mm, p) => { const x = look(scope, p); return x == null ? '' : x; });
+      if (name === 'value' && (tag === 'input' || tag === 'textarea')) { el.value = val == null ? '' : val; if (tag === 'input') el.setAttribute('value', el.value); continue; }
+      if (name === 'disabled') { if (val !== false && val != null) el.setAttribute('disabled', ''); continue; }
+      if (val === undefined || val === null) continue;
+      el.setAttribute(name, String(val));
+    }
+    node.childNodes.forEach((c) => build(c, scope, el));
+    out.appendChild(el);
+  }
+
+  function pathOf(el) {
+    const p = [];
+    while (el && el !== mount) { const par = el.parentNode; if (!par) return null; p.unshift(Array.prototype.indexOf.call(par.children, el)); el = par; }
+    return el === mount ? p : null;
+  }
+  let queued = false;
+  function schedule() { if (queued) return; queued = true; Promise.resolve().then(() => { queued = false; render(); }); }
+
+  function render() {
+    const act = document.activeElement, path = act && mount.contains(act) ? pathOf(act) : null;
+    const sel = act && 'selectionStart' in act ? [act.selectionStart, act.selectionEnd] : null;
+    const scrolls = Array.from(mount.querySelectorAll('.pane,.nav')).map((e) => e.scrollTop);
+    const frag = document.createDocumentFragment();
+    tpl.content.childNodes.forEach((c) => build(c, comp.renderVals(), frag));
+    mount.replaceChildren(frag);
+    mount.querySelectorAll('.pane,.nav').forEach((e, i) => { e.scrollTop = scrolls[i] || 0; });
+    if (path) {
+      let el = mount;
+      for (const i of path) { el = el && el.children[i]; }
+      if (el && el.focus) { el.focus(); if (sel && el.setSelectionRange) { try { el.setSelectionRange(sel[0], sel[1]); } catch (e) {} } }
+    }
+  }
+
+  window.DC_START = function (Component) { comp = new Component(); window.DC = comp; if (comp.componentDidMount) comp.componentDidMount(); render(); };
+})();
+
+</script>
+<script>
+
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+
+DC_START(Component);
+</script>
+</body>
+</html>

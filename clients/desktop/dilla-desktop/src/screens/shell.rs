@@ -969,6 +969,11 @@ impl ShellView {
                 self.navigate(Route::Settings(Some(section)), cx);
                 NavOutcome::Done
             }
+            // "Shake it off": the window's snow is knocked four times; the palette closes.
+            Navigate::ShakeItOff => {
+                crate::screens::effects::shake_off(self.window_id, cx);
+                NavOutcome::Done
+            }
             Navigate::ServerSettings { community, section } => {
                 if !self.state.communities.iter().any(|c| c.id == community) {
                     return NavOutcome::Gone;
@@ -1950,6 +1955,19 @@ impl ShellView {
     /// The conversation (the header, the log, the composer and the aside) or what takes its place: a call's stage,
     /// the mentions inbox, an empty view.
     fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        {
+            // The seasonal layer sheds its piles when this changes, even if the new view has the same layout.
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (
+                self.community,
+                self.channel,
+                self.dm_view,
+                self.activity_view,
+            )
+                .hash(&mut h);
+            crate::screens::effects::note_view(self.window_id, h.finish(), cx);
+        }
         let state = self.state.clone();
         let ctx = self.part_ctx(cx);
         let channel_record = self.open_channel_record();
@@ -1968,6 +1986,7 @@ impl ShellView {
         });
         // Shell.tsx `channelAside`: a voice channel's stage (and the AFK page) has no aside beside it.
         let aside = if channel.is_some_and(|c| c.kind == 1) {
+            crate::screens::threads::forget_ledges(window.window_handle().window_id(), cx);
             None
         } else {
             slots::aside(self.route(), window, cx)
@@ -2117,21 +2136,37 @@ impl ShellView {
                 cx,
             )
         });
+        // Seasonal effects: the composer is a view of its own, drawn only by the last branch below; in every other one it
+        // holds no ledge (a popover it opened included).
+        let composer_gone = self.composer.entity_id();
+        let this_window = window.window_handle().window_id();
         let main = match takeover {
-            Some(stage) => main.child(div().flex_1().min_h_0().flex().flex_col().child(stage)),
+            Some(stage) => {
+                dilla_desktop_ui::ledge::forget(this_window, composer_gone, cx);
+                main.child(div().flex_1().min_h_0().flex().flex_col().child(stage))
+            }
             // Shell.tsx checks `noServerState` before it leaves `main` null, so the no-server view wins on `/dm` too.
             // The mentions inbox: the whole column, no header and no composer.
-            None if self.activity_view => main.child(div().flex_1().min_h_0().children(inbox)),
-            None if no_server => main.child(div().flex_1().min_h_0().relative().child(log)),
+            None if self.activity_view => {
+                dilla_desktop_ui::ledge::forget(this_window, composer_gone, cx);
+                main.child(div().flex_1().min_h_0().children(inbox))
+            }
+            None if no_server => {
+                dilla_desktop_ui::ledge::forget(this_window, composer_gone, cx);
+                main.child(div().flex_1().min_h_0().relative().child(log))
+            }
             // `/dm` with no conversation open: no header and no composer, and the column says what to do (Task 9; Shell.tsx
             // left it null).
-            None if dm_home_is_empty(self.dm_view, channel.is_some()) => main.child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .bg(color::BG)
-                    .child(dms::home::empty_view(self.community, self.client.clone())),
-            ),
+            None if dm_home_is_empty(self.dm_view, channel.is_some()) => {
+                dilla_desktop_ui::ledge::forget(this_window, composer_gone, cx);
+                main.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .bg(color::BG)
+                        .child(dms::home::empty_view(self.community, self.client.clone())),
+                )
+            }
             None => main
                 .child(header::render(
                     &header::HeaderModel {
@@ -2276,6 +2311,8 @@ impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "test-hooks")]
         super::redraws::drew(self.window_id, super::redraws::Panel::Shell);
+        // Seasonal effects: a dialog or menu the shell draws leaves its ledges anew each draw.
+        dilla_desktop_ui::ledge::begin(window, cx);
         self.parts.drew_shell();
         // Every notify of the shell draws its cached parts again (a call's frame redraws the video layer alone).
         if self.parts_observed.is_none() {
@@ -2576,6 +2613,12 @@ impl Render for ShellView {
                     .as_ref()
                     .map(|c| c.instance().server.to_string())
                     .unwrap_or_default(),
+                seasonal: crate::screens::effects::button(cx).map(|(scene, on)| {
+                    titlebar::SeasonalButton {
+                        icon: crate::screens::effects::icon_of(scene),
+                        on,
+                    }
+                }),
             },
             &titlebar::TitlebarHandlers {
                 on_settings: Rc::new(move |_, cx| {
@@ -2587,6 +2630,20 @@ impl Render for ShellView {
                 }),
                 on_reminders: Rc::new(|window, cx| {
                     crate::screens::commands::reminders::bell_pressed(window, cx)
+                }),
+                on_seasonal: Rc::new(|window, cx| {
+                    let result = if crate::screens::effects::prefs::is_on(cx) {
+                        crate::screens::effects::prefs::turn_off(cx).map(|_| ())
+                    } else {
+                        crate::screens::effects::prefs::turn_on(cx)
+                    };
+                    if result.is_err() {
+                        dilla_desktop_ui::components::toast::show_error_toast_in(
+                            Some(window.window_handle().window_id()),
+                            t("effects.saveFailed"),
+                            cx,
+                        );
+                    }
                 }),
             },
             reminders,

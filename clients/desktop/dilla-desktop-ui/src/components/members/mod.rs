@@ -21,6 +21,7 @@ use crate::components::avatar::{
 use crate::components::dialog::{TrapNext, TrapPrevious, trap_tab};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
+use crate::ledge::LedgeKind;
 use crate::metrics::{Density, LABEL_TRACKING, LABEL_TRACKING_WIDE, OPACITY_MUTED};
 use crate::roving::{Roving, opens_context_menu};
 use crate::text::{flow_paragraph, line, line_height};
@@ -100,6 +101,8 @@ pub fn role_tint(colour: Option<u32>, opacity: f32) -> Option<Hsla> {
 
 /// MemberList.css `.d-member-list__group[data-kind="offline"] .d-member-list__avatar { filter: grayscale(0.7) }`.
 pub const OFFLINE_GRAYSCALE: f32 = 0.7;
+/// The free room above a member row's avatar that its ledge reports (the row's own padding).
+const MEMBER_AVATAR_ROOM: f32 = 6.0;
 
 /// CSS `grayscale(amount)` (Filter Effects: the luminance matrix) applied to `c`.
 pub fn grayscale(c: Hsla, amount: f32) -> Hsla {
@@ -357,6 +360,7 @@ fn row(
         .child({
             let avatar = Avatar::new(SharedString::from(format!("{id}-avatar")), m.name.clone())
                 .size(AvatarSize::Member)
+                .ledge(LedgeKind::MemberAvatar, px(MEMBER_AVATAR_ROOM))
                 .shape(if m.is_bot {
                     AvatarShape::Bot
                 } else {

@@ -335,6 +335,18 @@ static REGISTRY: &[Entry] = &[
                 ],
             ),
             anchor(
+                "voice-seasonal-effects",
+                "effects.row.label",
+                &[
+                    "holiday",
+                    "seasonal",
+                    "snow",
+                    "winter",
+                    "effects",
+                    "animation",
+                ],
+            ),
+            anchor(
                 "voice-overlay",
                 "signalSettings.voice.overlayShow",
                 &["overlay", "game"],

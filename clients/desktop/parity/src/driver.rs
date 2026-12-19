@@ -479,6 +479,12 @@ impl Driver {
         self.expect_ok(&format!("key {key}"));
     }
 
+    /// Whether the window draws the seasonal effects layer (`DILLA_AUTOMATION_EFFECTS` and
+    /// `DILLA_AUTOMATION_EFFECTS_MOTION` turn it on).
+    pub fn effects_layer(&mut self) -> bool {
+        self.request("effects") == "ok on"
+    }
+
     /// The window's accessibility tree, as a screen reader gets it ([`crate::a11y`]). The first call switches
     /// accessibility on, as an assistive technology connecting does.
     pub fn a11y_tree(&mut self) -> crate::a11y::Tree {

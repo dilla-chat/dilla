@@ -941,6 +941,7 @@ pub fn open_user_section(section: UserSection, window: &mut Window, cx: &mut gpu
 
 impl Render for UserSettingsHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         let me = cx.entity().downgrade();
         let hosts = &mut cx.default_global::<OpenUserHosts>().0;
         hosts.retain(|_, h| h.upgrade().is_some());

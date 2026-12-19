@@ -804,7 +804,8 @@ fn error_probe(id: &'static str, refused: bool) -> Option<AnyElement> {
 const SAVE_FAILED: &str = "settings.editing.saveFailed";
 
 impl Render for SignupView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         let name = self.instance_name();
         let step_label = |n: u8| {
             tf(

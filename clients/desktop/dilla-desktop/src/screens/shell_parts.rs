@@ -37,7 +37,8 @@ pub struct ShellPart {
 impl Render for ShellPart {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
-        // What this part left the window's video layer at its last draw goes: it leaves it anew.
+        // What this part left the window's ledges and video layer at its last draw goes: it leaves it anew.
+        dilla_desktop_ui::ledge::begin(window, cx);
         super::voice::layer::begin(super::voice::wid(window), cx.entity_id(), cx);
         let part = self.part;
         match self.shell.upgrade() {

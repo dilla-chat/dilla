@@ -1179,6 +1179,8 @@ fn icon_popover(w: WindowId, d: &AddDialog) -> AnyElement {
         .grid_cols(m::ICON_COLS as u16)
         .gap(px(m::ICON_POP_GAP))
         .children(cells)
+        // Seasonal effects: the popover is over the snow, at its deferred priority.
+        .child(dilla_desktop_ui::ledge::occluder(6))
         .on_key_down(move |e, window, cx| {
             let k = &e.keystroke;
             if k.modifiers.modified() {

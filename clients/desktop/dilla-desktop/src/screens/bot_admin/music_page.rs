@@ -242,6 +242,8 @@ pub fn dj_role_to_open(roles: &[RoleSummary], access: &CommunityAccess) -> Optio
 
 impl Render for MusicPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
+        let _ = window;
         self.ensure_loaded();
         let community = self.ctx.community;
         let manager = self.is_manager();

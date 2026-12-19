@@ -397,7 +397,8 @@ impl Body {
         self.emoji_open(name, move || read_path(&path), window, cx);
     }
 
-    /// A file picked as `bytes` (already read).
+    /// A file picked as `bytes` (already read); only the tests' picker hook hands it over.
+    #[cfg(feature = "test-hooks")]
     fn emoji_pick(
         &mut self,
         name: String,

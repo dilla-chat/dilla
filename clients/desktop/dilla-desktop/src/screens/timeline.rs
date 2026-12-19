@@ -65,6 +65,8 @@ pub const GROUP_SECONDS: u64 = 7 * 60;
 /// MessageRow.css: the 44px gutter, the 30px avatar, 10px between the columns, 16px right of the content.
 const GUTTER: f32 = 44.0;
 const AVATAR: f32 = 30.0;
+/// The free room above a message avatar's top edge that its ledge reports.
+const AVATAR_LEDGE_ROOM: f32 = 6.0;
 const COLUMN_GAP: f32 = 10.0;
 const ROW_RIGHT: f32 = 16.0;
 /// The content's left edge: gutter, gap, avatar, gap.
@@ -1810,6 +1812,10 @@ fn draw_row(
                     name.clone(),
                 )
                 .size(AvatarSize::Msg)
+                .ledge(
+                    dilla_desktop_ui::ledge::LedgeKind::MessageAvatar,
+                    px(AVATAR_LEDGE_ROOM),
+                )
                 .picture(item.sender_user.and_then(|user| {
                     crate::screens::avatars::person_picture(
                         wid,

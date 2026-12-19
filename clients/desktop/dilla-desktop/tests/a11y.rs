@@ -556,3 +556,45 @@ fn the_recovery_key_is_read_aloud_on_request_only() {
         "the announcement leaves the tree again"
     );
 }
+
+/// The seasonal effects layer adds no node (only the title bar's button does): the tree of a fixture drawn on a winter day (`DILLA_AUTOMATION_EFFECTS`, read
+/// only by the automation build, with `DILLA_AUTOMATION_EFFECTS_MOTION` to keep motion on) is the tree of the same
+/// fixture drawn without, with the same lint.
+#[test]
+fn effects_add_no_accessibility_node() {
+    for name in ["messages/link-preview", "voice/stage"] {
+        let path = fixture(name);
+        let loaded = dilla_parity::fixture::load(&path, Os::current()).expect("the fixture loads");
+        let tree = |env: &[(&str, &str)]| {
+            let mut app = Driver::launch_fixture(&path, loaded.shot_path.as_deref(), env);
+            app.wait_idle();
+            let layer = app.effects_layer();
+            let tree = app.a11y_tree();
+            let seasonal = tree.has("Button", "Seasonal effects");
+            (layer, tree.nodes.len(), lint(&tree), seasonal)
+        };
+        let off = tree(&[]);
+        // A pinned date alone keeps the session's reduced motion, which hides the season: no layer (a seasonal golden
+        // pinned to a December day must not draw random snow).
+        let pinned = tree(&[("DILLA_AUTOMATION_EFFECTS", "2026-12-24")]);
+        assert!(!pinned.0, "{name}: a pinned date alone draws no layer");
+        let on = tree(&[
+            ("DILLA_AUTOMATION_EFFECTS", "2026-12-24"),
+            ("DILLA_AUTOMATION_EFFECTS_MOTION", "1"),
+        ]);
+        assert!(!off.0, "{name}: no layer without the variable");
+        assert!(on.0, "{name}: the variables turn the layer on");
+        assert!(
+            on.3,
+            "{name}: the extra node is the Seasonal effects button"
+        );
+        assert!(!off.3 && !pinned.3, "{name}: no button outside the season");
+        // The one node the season adds is the title bar's "Seasonal effects" button; the layer itself adds none.
+        assert_eq!(
+            (on.1 - 1, &on.2),
+            (off.1, &off.2),
+            "{name}: the layer changed the accessibility tree"
+        );
+        assert!(off.1 > 0, "{name}: the tree has nodes");
+    }
+}

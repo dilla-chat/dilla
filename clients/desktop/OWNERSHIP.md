@@ -208,6 +208,7 @@ There are two files: `<data_dir>/prefs.json` for the instance (`Client::prefs()`
 | `appearance.*` | 16 |
 | `instances.*` | 27 |
 | `sounds.*` (device file only) | seasonal sounds 5 |
+| `effects.*` (device file only) | seasonal effects B2 |
 
 Never put a secret in prefs: a key whose words include `token`, `key` or `secret` panics in debug builds, so the
 push-to-talk binding is `voice.pttChord`, not `voice.pttKey`.

@@ -727,6 +727,11 @@ fn the_titlebar_is_a_drag_area_but_its_controls_are_not(cx: &mut TestAppContext)
     if !cfg!(target_os = "macos") {
         spans.extend([buttons(0.0), buttons(1.0), buttons(2.0)]);
     }
+    // The menu button at the bar's left end, where it is drawn (off macOS, and off KDE while the global menu has the
+    // window's menu).
+    if let Some(menu) = dilla_desktop::automation::probed(window, "window-menu") {
+        spans.push((f32::from(menu.left()), f32::from(menu.right())));
+    }
     let sweep = |vcx: &mut VisualTestContext, when: &str, reused: bool| {
         let mut x = 1.0;
         while x < width {
@@ -754,6 +759,30 @@ fn the_titlebar_is_a_drag_area_but_its_controls_are_not(cx: &mut TestAppContext)
     };
     sweep(vcx, "after a full frame", false);
     sweep(vcx, "after a frame that reuses the cached shell", true);
+
+    // The seasonal button (in the season, left of the bell) is a control too: no drag area under it.
+    vcx.update(|_, cx| {
+        dilla_desktop::screens::effects::set_date(Some(jiff::civil::date(2026, 12, 24)), cx)
+    });
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let seasonal = probed("topbar-seasonal");
+    assert_eq!(
+        control_area_at(vcx, seasonal.center()),
+        None,
+        "the seasonal control is hit-tested as part of the drag area"
+    );
+    let mut x = f32::from(seasonal.left()) + 1.0;
+    while x < f32::from(seasonal.right()) - 1.0 {
+        vcx.simulate_mouse_move(point(px(x), mid), None, gpui::Modifiers::none());
+        assert_eq!(
+            vcx.hit_test_window_control(),
+            None,
+            "the seasonal control, at x = {x}"
+        );
+        x += 3.0;
+    }
+    vcx.update(|_, cx| dilla_desktop::screens::effects::set_date(None, cx));
 
     // The compact window's drag strip along the top, short of the close button in the corner (22 wide, 6 in).
     let mut launch = dilla_desktop::Launch::empty();

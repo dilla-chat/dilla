@@ -270,7 +270,7 @@ fn menu_button(open: bool, host: gpui::SharedString) -> impl IntoElement {
                 .h(Pixels::from(1.5 * scale))
                 .bg(color::FG_2)
         }));
-    interactive(div().id("window-menu"))
+    let button = interactive(div().id("window-menu"))
         .a11y(Role::Button, MENU)
         .aria_expanded(open)
         .node_props(|n| n.set_has_popup(gpui::accesskit::HasPopup::Menu))
@@ -292,7 +292,11 @@ fn menu_button(open: bool, host: gpui::SharedString) -> impl IntoElement {
                 .tooltip_show_delay(SHOW_DELAY)
         })
         .on_click(|_: &ClickEvent, window, cx| press_window_menu(window, cx))
-        .child(glyph)
+        .child(glyph);
+    #[cfg(feature = "automation")]
+    let button = button.child(crate::automation::bounds_probe("window-menu"));
+    #[allow(clippy::let_and_return)] // a probe is added above in automation builds
+    button
 }
 
 /// The window buttons' names (packages/web DesktopTitlebar.tsx holds them as literals; `strings.rs` has no key).
@@ -360,6 +364,13 @@ pub(crate) fn drag_press(click_count: usize, zoomable: bool, os_caption: bool) -
     }
 }
 
+/// The seasonal button: the scene's glyph, and whether the effects are on (the button reads pressed).
+#[derive(Clone, Copy, Debug)]
+pub struct SeasonalButton {
+    pub icon: IconName,
+    pub on: bool,
+}
+
 pub struct TitlebarModel {
     /// Draws the window's own buttons (and makes the bar a drag region): the shipping window, not a fixture.
     pub controls: bool,
@@ -380,6 +391,8 @@ pub struct TitlebarModel {
     pub menu_button: bool,
     /// The window's instance, the menu button's tooltip (beta.5 `info.instance`).
     pub instance: String,
+    /// The seasonal effects button, drawn before the bell while the season has one (hidden under Reduce motion).
+    pub seasonal: Option<SeasonalButton>,
 }
 
 #[derive(Clone)]
@@ -390,6 +403,8 @@ pub struct TitlebarHandlers {
     pub on_search: super::shell::Action,
     /// The bell was pressed: the reminders popover opens or closes.
     pub on_reminders: super::shell::Action,
+    /// The seasonal button was pressed: the effects switch flips.
+    pub on_seasonal: super::shell::Action,
 }
 
 /// TopBar.css `.d-topbar__badge`: 14px high, at least as wide, 2px in from the bell's top right, a 2px ring of the bar.
@@ -430,6 +445,38 @@ mod badge {
             )
             .into_any_element()
     }
+}
+
+/// The seasonal effects button (`seasons.reference.js`): the scene's glyph in a 28px square, accent on its soft ground while
+/// the effects are on, `--fg-2` on none while off. A control, never a ledge or a drag area.
+fn seasonal_button(
+    button: SeasonalButton,
+    on_seasonal: super::shell::Action,
+) -> impl IntoElement + use<> {
+    let on = button.on;
+    let mut element = interactive(div().id("topbar-seasonal"))
+        .a11y(Role::Button, t("effects.row.label"))
+        .toggled(on)
+        .tab_index(0)
+        .flex_none()
+        .cursor_pointer()
+        .rounded(radius::MD)
+        .focus_visible(|s| s.shadow(focus_ring()))
+        .tooltip(tooltip(t("effects.row.label"), &[]))
+        .tooltip_show_delay(SHOW_DELAY)
+        .on_click(move |_: &ClickEvent, window, cx| on_seasonal(window, cx))
+        .child(centred(
+            Pixels::from(css::BUTTON),
+            Icon::new(button.icon)
+                .size(Pixels::from(css::BUTTON_GLYPH))
+                .color(if on { color::ACCENT } else { color::FG_2 }),
+        ));
+    if on {
+        element = element.bg(color::ACCENT_SOFT);
+    }
+    #[cfg(feature = "automation")]
+    let element = element.child(crate::automation::bounds_probe("topbar-seasonal"));
+    element
 }
 
 /// The bell (`.d-topbar__bell`): its button, its due count and, while open, the reminders popover hanging under it.
@@ -666,6 +713,11 @@ pub fn render(
         .items_center()
         .justify_end()
         .gap(Pixels::from(css::END_GAP))
+        .children(
+            model
+                .seasonal
+                .map(|b| seasonal_button(b, handlers.on_seasonal.clone())),
+        )
         .child(bell(model, handlers.on_reminders.clone(), reminders, cx))
         .child(
             interactive(div().id("topbar-settings"))
@@ -745,6 +797,10 @@ pub fn render(
             bar.child(menu_button(model.menu_open, model.instance.clone().into()))
         })
         .when(model.controls, |bar| bar.children(menu));
+    // Seasonal effects: the top bar is no place for snow, and a ceiling (Jonas, 2026-12-18).
+    let bar = bar.child(dilla_desktop_ui::ledge::region(
+        dilla_desktop_ui::ledge::RegionKind::TopBar,
+    ));
     #[cfg(feature = "automation")]
     let bar = bar.child(crate::automation::bounds_probe("shell-topbar"));
     if model.controls {
@@ -963,11 +1019,13 @@ mod tests {
                     menu_open: false,
                     menu_button: crate::native::menu_button_shown(window, cx),
                     instance: String::new(),
+                    seasonal: None,
                 },
                 &TitlebarHandlers {
                     on_settings: noop.clone(),
                     on_search: noop.clone(),
-                    on_reminders: noop,
+                    on_reminders: noop.clone(),
+                    on_seasonal: noop,
                 },
                 None,
                 None,

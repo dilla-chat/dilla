@@ -214,7 +214,7 @@ fn a_garbled_or_far_saved_value_reads_on(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Off on Christmas Eve lasts through Boxing Day: "Saved", and the hint says when it is on again. On 27 Dec it is on.
+/// Off on Christmas Eve lasts through winter (6 Jan): "Saved", and the hint says when it is on again. On 7 Jan it is on.
 #[gpui::test]
 fn the_switch_comes_back_on_by_itself(cx: &mut TestAppContext) {
     let dir = root("comes-back");
@@ -223,13 +223,13 @@ fn the_switch_comes_back_on_by_itself(cx: &mut TestAppContext) {
     click_node(cx, "Switch", LABEL);
     assert!(saved_shows(cx), "the row says Saved");
     assert!(!switch_on(cx, LABEL));
-    assert!(hint_says(cx, "Off for this holiday. On again from 27 Dec."));
-    set_day(cx, date(2027, 12, 27), false);
+    assert!(hint_says(cx, "Off for this holiday. On again from 7 Jan."));
+    set_day(cx, date(2028, 1, 7), false);
     assert!(switch_on(cx, LABEL), "on again by itself");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Off on a day with no holiday covers the next one (Lucia, 13 Dec).
+/// Off on a day with no holiday covers the next one (winter, through 6 Jan).
 #[gpui::test]
 fn off_outside_a_holiday_covers_the_next_one(cx: &mut TestAppContext) {
     let dir = root("next");
@@ -238,7 +238,7 @@ fn off_outside_a_holiday_covers_the_next_one(cx: &mut TestAppContext) {
     assert!(!switch_on(cx, LABEL));
     assert!(hint_says(
         cx,
-        "Off for the next holiday. On again from 14 Dec."
+        "Off for the next holiday. On again from 7 Jan."
     ));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -253,7 +253,9 @@ fn while_off_every_cue_plays_default(cx: &mut TestAppContext) {
     set_day(cx, date(2027, 12, 25), false);
     assert_eq!(cx.update(|_, cx| current_set(cx)), None);
     set_day(cx, date(2027, 12, 31), false);
-    assert_eq!(cx.update(|_, cx| current_set(cx)), Some(Theme::NewYear));
+    assert_eq!(cx.update(|_, cx| current_set(cx)), None);
+    set_day(cx, date(2028, 1, 7), false);
+    assert_eq!(cx.update(|_, cx| current_set(cx)), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -285,7 +287,7 @@ fn a_test_override_persists_normally(cx: &mut TestAppContext) {
         Prefs::app(&dir)
             .get::<String>(SeasonalPrefs::OFF_THROUGH)
             .as_deref(),
-        Some("2027-12-26")
+        Some("2028-01-06")
     );
     click_node(cx, "Switch", LABEL);
     assert_eq!(SeasonalPrefs::off_through(&Prefs::app(&dir)), None);
@@ -402,6 +404,173 @@ fn seasonal_row_has_no_icon_and_is_a11y_clean(cx: &mut TestAppContext) {
         order.push(name);
     }
     panic!("Tab never reached Ring for calls: {order:?}");
+}
+
+// ---- Seasonal effects' row (flow 22): right after Seasonal sounds, the same grammar ----
+
+const EFFECTS: &str = "Seasonal effects";
+const EFFECTS_ROW: &str = "voice-seasonal-effects";
+
+fn effects_saved_shows(cx: &mut VisualTestContext) -> bool {
+    let _ = tree_now(cx);
+    cx.debug_bounds("settings-saved-voice-seasonal-effects-saved")
+        .is_some()
+}
+
+fn effects_hint(cx: &mut VisualTestContext) -> String {
+    let _ = tree_now(cx);
+    cx.update(|window, _| {
+        let update = window.a11y_tree_update().expect("accessibility is on");
+        update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(EFFECTS) && format!("{:?}", n.role()) == "Label")
+            .and_then(|(_, n)| n.description().map(str::to_owned))
+            .unwrap_or_default()
+    })
+}
+
+/// On by default, with the season as its hint; a click gives "Saved" and it is off.
+#[gpui::test]
+fn the_effects_switch_is_on_by_default_and_reads_saved(cx: &mut TestAppContext) {
+    let dir = root("effects-default");
+    let (_host, cx) = open(cx, &dir, Some((date(2027, 12, 24), false)));
+    assert!(switch_on(cx, EFFECTS), "on by default");
+    assert_eq!(effects_hint(cx), "Winter: 1 December \u{2013} 6 January.");
+    click_node(cx, "Switch", EFFECTS);
+    assert!(effects_saved_shows(cx), "the row says Saved");
+    assert!(!switch_on(cx, EFFECTS));
+    assert!(switch_on(cx, LABEL), "seasonal sounds are untouched");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn effects_off_on_24_december_says_7_jan(cx: &mut TestAppContext) {
+    let dir = root("effects-dec");
+    let (_host, cx) = open(cx, &dir, Some((date(2027, 12, 24), false)));
+    click_node(cx, "Switch", EFFECTS);
+    assert!(!switch_on(cx, EFFECTS));
+    assert!(effects_hint(cx).contains("Off for this holiday. On again from 7 Jan."));
+    set_day(cx, date(2028, 1, 7), false);
+    assert!(switch_on(cx, EFFECTS), "on again by itself");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn effects_off_in_november_names_the_next_holiday(cx: &mut TestAppContext) {
+    let dir = root("effects-nov");
+    let (_host, cx) = open(cx, &dir, Some((date(2027, 11, 10), false)));
+    click_node(cx, "Switch", EFFECTS);
+    assert!(!switch_on(cx, EFFECTS));
+    assert!(effects_hint(cx).contains("Off for the next holiday. On again from 7 Jan."));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn a_refused_effects_write_says_try_again(cx: &mut TestAppContext) {
+    let dir = root("effects-refused");
+    let (host, cx) = open(cx, &dir, Some((date(2027, 12, 24), false)));
+    let section = host.read_with(cx, |h, _| h.voice.clone().expect("drawn"));
+    section.update(cx, |s, _| s.refuse_writes = true);
+    click_node(cx, "Switch", EFFECTS);
+    assert!(switch_on(cx, EFFECTS), "the switch is drawn as before");
+    let status = cx.update(|window, cx| {
+        dilla_desktop::screens::settings_status::status(
+            window.window_handle().window_id(),
+            (SectionId::User(UserSection::Voice), EFFECTS_ROW.into()),
+            cx,
+        )
+    });
+    match status {
+        RowStatus::Failed { retry_label, .. } => assert_eq!(retry_label.as_ref(), "Try again"),
+        _ => panic!("the row says it failed"),
+    }
+    assert!(tree_now(cx).has("Button", "Try again"));
+    assert!(switch_on(cx, LABEL), "seasonal sounds are untouched");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// "snow" finds the anchor, and opening it rings the row.
+#[gpui::test]
+fn search_finds_seasonal_effects(cx: &mut TestAppContext) {
+    let found = search(false, "snow", &Access::default());
+    let first = found.first().expect("a result");
+    assert_eq!(first.anchor, Some(EFFECTS_ROW));
+    assert_eq!(first.label, EFFECTS);
+
+    cx.update(dilla_desktop::install);
+    let (_host, vcx) = cx.add_window_view(|_, cx| {
+        UserSettingsHost::new(
+            Some(UserSection::Voice),
+            None,
+            SlotCx {
+                state: Arc::new(AppState::default()),
+                ..SlotCx::default()
+            },
+            cx,
+        )
+    });
+    vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(800.0)));
+    vcx.update(|_, cx| cx.set_reduce_motion(false));
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        dilla_desktop::screens::settings_reveal::request(window.window_handle(), EFFECTS_ROW, cx)
+    });
+    for _ in 0..6 {
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+    }
+    assert!(
+        vcx.debug_bounds("settings-row-voice-seasonal-effects-ring")
+            .is_some(),
+        "the row rings"
+    );
+}
+
+/// The switch is named "Seasonal effects", Tab reaches it right after "Seasonal sounds", the row has no icon, and the
+/// tree lints clean.
+#[gpui::test]
+fn effects_row_follows_sounds_and_is_a11y_clean(cx: &mut TestAppContext) {
+    let dir = root("effects-a11y");
+    let (host, cx) = open(cx, &dir, Some((date(2027, 12, 24), false)));
+    let tree = tree_now(cx);
+    assert!(tree.has("Switch", EFFECTS));
+    let lint = tree.lint();
+    assert!(
+        lint.is_empty(),
+        "{:?}",
+        lint.iter()
+            .map(|v| (v.rule, v.node.clone()))
+            .collect::<Vec<_>>()
+    );
+    let text = |cx: &mut VisualTestContext, row: &'static str| {
+        cx.debug_bounds(row)
+            .unwrap_or_else(|| panic!("{row} is drawn"))
+            .left()
+    };
+    assert_eq!(
+        text(cx, "settings-row-voice-seasonal-effects-text"),
+        text(cx, "settings-row-voice-ring-sound-text"),
+        "no icon before the text"
+    );
+    let root_focus = host.read_with(cx, |h, _| h.root.clone());
+    cx.update(|w, cx| root_focus.focus(w, cx));
+    let mut order: Vec<String> = Vec::new();
+    for _ in 0..80 {
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        let tree = tree_now(cx);
+        let Some(name) = tree.focused().and_then(|n| n.name()).map(str::to_owned) else {
+            continue;
+        };
+        if order.last().map(String::as_str) == Some(LABEL) {
+            assert_eq!(name, EFFECTS, "after {LABEL}: {order:?}");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        order.push(name);
+    }
+    panic!("Tab never reached {LABEL}: {order:?}");
 }
 
 // ---- Task 7: the toast, once per holiday, only when the person is here (spec S9, S10) ----
@@ -878,5 +1047,194 @@ fn env_audition_toasts_but_writes_no_record(cx: &mut TestAppContext) {
         vec!["christmas:2027-12-24".to_owned()]
     );
     assert!(file_announced(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- Phase B Task B4: one toast for sounds and effects, and the winter toast ----
+
+use dilla_desktop::screens::effects::prefs as effects_prefs;
+
+/// The window shows effects (the other tests keep Reduce motion on, so their toasts name sounds only).
+fn with_effects(vcx: &mut VisualTestContext) {
+    vcx.update(|_, cx| cx.set_reduce_motion(false));
+}
+
+fn effects_off_through(vcx: &mut VisualTestContext) -> Option<Date> {
+    vcx.update(|_, cx| effects_prefs::off_through(cx))
+}
+
+#[gpui::test]
+fn the_toast_names_sounds_and_effects(cx: &mut TestAppContext) {
+    let dir = root("both");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    with_effects(vcx);
+    activate(vcx);
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("Christmas sounds and effects are on until 26 Dec.")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn call_sounds_off_names_effects_only(cx: &mut TestAppContext) {
+    let dir = root("effects-only");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), false, false);
+    with_effects(vcx);
+    activate(vcx);
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("Christmas effects are on until 26 Dec.")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn the_winter_toast_shows_once_per_winter(cx: &mut TestAppContext) {
+    let dir = root("winter-once");
+    let (view, vcx) = app(cx, &dir, Some(date(2027, 12, 2)), true, false);
+    with_effects(vcx);
+    activate(vcx);
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("It snows in Dilla until 6 January.")
+    );
+    assert_eq!(session_announced(vcx), vec!["winter:2027-12-01".to_owned()]);
+    assert_eq!(file_announced(&dir), vec!["winter:2027-12-01".to_owned()]);
+    set_day(vcx, date(2027, 12, 20), false);
+    tick(&view, vcx, Duration::from_secs(1));
+    assert_eq!(shown(vcx), 1, "no second winter toast");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn turn_off_both_from_the_toast(cx: &mut TestAppContext) {
+    let dir = root("off-both");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    with_effects(vcx);
+    activate(vcx);
+    click_node(vcx, "Button", "Turn off");
+    assert_eq!(vcx.update(|_, cx| off_through(cx)), Some(date(2028, 1, 6)));
+    assert_eq!(effects_off_through(vcx), Some(date(2028, 1, 6)));
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("Christmas sounds and effects are off until 7 Jan.")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn turn_off_winter_from_the_toast(cx: &mut TestAppContext) {
+    let dir = root("off-winter");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 2)), true, false);
+    with_effects(vcx);
+    activate(vcx);
+    click_node(vcx, "Button", "Turn off");
+    assert_eq!(toast(vcx).as_deref(), Some("Snow is off until 7 Jan."));
+    assert_eq!(effects_off_through(vcx), Some(date(2028, 1, 6)));
+    assert_eq!(
+        vcx.update(|_, cx| off_through(cx)),
+        None,
+        "sounds untouched"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn turn_off_both_with_a_refused_effects_write(cx: &mut TestAppContext) {
+    let dir = root("off-refused-effects");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    with_effects(vcx);
+    activate(vcx);
+    vcx.update(|_, cx| cx.set_global(effects_prefs::RefuseWrites(true)));
+    click_node(vcx, "Button", "Turn off");
+    assert_eq!(vcx.update(|_, cx| off_through(cx)), Some(date(2028, 1, 6)));
+    assert_eq!(effects_off_through(vcx), None, "effects still on");
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("Seasonal effects could not be changed. Try again in Voice & audio.")
+    );
+    let w = wid(vcx);
+    assert_eq!(vcx.update(|_, cx| kind_in(w, cx)), Some(ToastKind::Error));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn reduce_motion_hides_the_winter_toast_until_it_is_off(cx: &mut TestAppContext) {
+    let dir = root("winter-reduce");
+    let (view, vcx) = app(cx, &dir, Some(date(2027, 12, 2)), true, false);
+    activate(vcx);
+    assert_eq!(shown(vcx), 0);
+    assert!(session_announced(vcx).is_empty());
+    assert!(file_announced(&dir).is_empty());
+    with_effects(vcx);
+    tick(&view, vcx, Duration::from_secs(1));
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("It snows in Dilla until 6 January.")
+    );
+    assert_eq!(shown(vcx), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn reduce_motion_names_sounds_only(cx: &mut TestAppContext) {
+    let dir = root("reduce-sounds");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    activate(vcx);
+    assert_eq!(toast(vcx).as_deref(), Some(CHRISTMAS));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Fix round 1: with the effects switch off (and Reduce motion off), Christmas names sounds only, and a pure winter day
+/// shows no winter toast and records nothing.
+#[gpui::test]
+fn effects_off_names_sounds_only_and_hides_the_winter_toast(
+    cx: &mut TestAppContext,
+    cx_b: &mut TestAppContext,
+) {
+    let dir = root("effects-switch-off-christmas");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    vcx.update(|_, cx| effects_prefs::turn_off(cx))
+        .expect("effects off");
+    with_effects(vcx);
+    activate(vcx);
+    assert_eq!(toast(vcx).as_deref(), Some(CHRISTMAS));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = root("effects-switch-off-winter");
+    let (_view, vcx) = app(cx_b, &dir, Some(date(2027, 12, 14)), true, false);
+    vcx.update(|_, cx| effects_prefs::turn_off(cx))
+        .expect("effects off");
+    with_effects(vcx);
+    activate(vcx);
+    assert_eq!(shown(vcx), 0);
+    assert!(session_announced(vcx).is_empty());
+    assert!(file_announced(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Both writes refused: one error toast, the sounds one (the sounds half is reported first), and no success text.
+#[gpui::test]
+fn turn_off_both_with_both_writes_refused(cx: &mut TestAppContext) {
+    let dir = root("off-both-refused");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    with_effects(vcx);
+    activate(vcx);
+    vcx.update(|_, cx| {
+        cx.set_global(RefuseWrites(true));
+        cx.set_global(effects_prefs::RefuseWrites(true));
+    });
+    let before = shown(vcx);
+    click_node(vcx, "Button", "Turn off");
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("Seasonal sounds could not be turned off. Try again in Voice & audio.")
+    );
+    let w = wid(vcx);
+    assert_eq!(vcx.update(|_, cx| kind_in(w, cx)), Some(ToastKind::Error));
+    assert_eq!(shown(vcx), before + 1, "one toast, no success text after");
+    assert_eq!(vcx.update(|_, cx| off_through(cx)), None);
+    assert_eq!(effects_off_through(vcx), None);
     let _ = std::fs::remove_dir_all(&dir);
 }

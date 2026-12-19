@@ -20,6 +20,7 @@ use dilla_desktop_ui::tokens::{color, font, layout, radius, text};
 use dilla_desktop_ui::{Icon, IconName};
 
 use crate::screens::centred;
+
 use crate::strings::{t, tf};
 
 /// AppShell.css and CommunityRail.css.
@@ -521,7 +522,11 @@ pub fn render(
                 .bg(color::HAIRLINE_2),
         )
         .children(tiles)
-        .child(add);
+        .child(add)
+        // Seasonal effects: the rail is no place for snow, and its right edge is a wall (Jonas, 2026-12-18).
+        .child(dilla_desktop_ui::ledge::region(
+            dilla_desktop_ui::ledge::RegionKind::Rail,
+        ));
     #[cfg(feature = "automation")]
     let rail = rail.child(crate::automation::bounds_probe("shell-rail"));
     rail

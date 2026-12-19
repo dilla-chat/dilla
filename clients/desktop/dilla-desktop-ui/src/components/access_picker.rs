@@ -29,6 +29,7 @@ use super::tooltip::{Placement, SHOW_DELAY, tip_layer};
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
+use crate::ledge::{self, LedgeKind, LedgeShape};
 use crate::metrics::{focus_ring, shadow_1, shadow_menu};
 use crate::roving::{focus_handles, menu_next};
 use crate::text::{line, root_line_height};
@@ -390,6 +391,9 @@ impl gpui::EntityInputHandler for AddMemory {
         None
     }
 }
+
+/// The gap between the combo and its open list (`top_full` and `pt(2.0)`): the only room above the list.
+const POPUP_GAP: f32 = 2.0;
 
 impl RenderOnce for AccessPicker {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -934,6 +938,14 @@ impl AccessPicker {
                     .on_click(move |_, window, cx| pick(i, window, cx)),
             );
         }
+        let list = list
+            .child(ledge::ledge(
+                LedgeKind::Popover,
+                LedgeShape::Rounded(radius::MENU),
+                px(POPUP_GAP),
+                super::POPOVER_PRIORITY,
+            ))
+            .child(ledge::occluder(super::POPOVER_PRIORITY));
         combo = combo.child(
             deferred(
                 div()

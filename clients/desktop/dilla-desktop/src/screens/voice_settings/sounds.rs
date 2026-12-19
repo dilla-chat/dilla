@@ -134,6 +134,7 @@ fn slot(set: Option<Theme>) -> usize {
         Some(Theme::Lucia) => 8,
         Some(Theme::Christmas) => 9,
         Some(Theme::Birthday) => 10,
+        Some(Theme::Winter) => 0,
     }
 }
 

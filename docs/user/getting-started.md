@@ -1041,6 +1041,28 @@ not from the instance, and the newest 100 messages of a channel are shown first;
 a channel's history starts when this device joined it, unless a member's device shares the earlier messages with it
 ([History for new members](#history-for-new-members)).
 
+### In December Dilla snows a little
+
+From 1 December to 6 January snow falls over the desktop app and settles in a thin layer on the tops of things: the
+message box, call tiles, link cards, attachments and code blocks, reactions, and avatars in messages and the member list. It never covers the top
+bar or the server rail, and it never gets in the way of a click or the keyboard. Shake the window (drag its title bar
+quickly back and forth) or move the pointer through a pile to brush the snow off; it falls and settles again. On
+Wayland the window cannot tell where it is, so only brushing works there. With Reduce Motion on (Settings → Appearance →
+Motion, or your system's setting) the snow is turned off entirely and the app looks as it does outside winter. Battery
+saver, your own camera or screen share shown full screen, and a minimised window pause it, and an image or video shown
+full screen is always on top of it.
+
+You can switch the snow off in three places. **Seasonal effects** in Settings → Voice & audio → Sounds turns it off until
+7 January. The snowflake button in the top bar, left of the bell, does the same with one click and turns it back on with
+another; it shows all season, on or off. The one notice that says "It snows in Dilla until 6 January." has a **Turn off**
+button too. With Reduce Motion on, the top bar's button is hidden, and the notice then mentions only the sounds.
+
+While it snows, press Ctrl+K (⌘K on a Mac) and choose **Shake it off** to knock the snow off the window's piles four
+times in a row, without moving the window.
+
+Two things you may notice: snow thrown off a wide card may sink into it for a moment before it fades, and the snow
+on a box that scrolls away falls off over the next seconds.
+
 ## 5. When something is wrong
 
 ### You are no longer a member

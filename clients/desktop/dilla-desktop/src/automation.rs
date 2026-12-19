@@ -111,6 +111,12 @@ pub const HIDE_TEXT_VAR: &str = "DILLA_AUTOMATION_HIDE_TEXT";
 
 /// Set to `noop`, the session draws with GPUI's `NoopTextSystem` (no glyph at all): the glyph test's negative control.
 pub const TEXT_SYSTEM_VAR: &str = "DILLA_AUTOMATION_TEXT_SYSTEM";
+/// A date (`2026-12-24`): the session draws the seasonal effects as on that day. This module exists only with the
+/// `automation` feature, so no other build reads it.
+pub const EFFECTS_VAR: &str = "DILLA_AUTOMATION_EFFECTS";
+/// Set (with [`EFFECTS_VAR`]), the session draws the season although it holds motion reduced: only a test that needs the
+/// layer opts in. A pinned date alone keeps the session's motion, so a seasonal golden gets no random snow.
+pub const EFFECTS_MOTION_VAR: &str = "DILLA_AUTOMATION_EFFECTS_MOTION";
 
 /// Set, a shell fixture draws the shipping window's title bar (`ShellView::with_controls`): on macOS the bar's inset for
 /// the traffic lights, which a fixture otherwise leaves out to match the web's frame.
@@ -844,12 +850,24 @@ impl Session {
                 (window.into(), None)
             }
         };
+        let effects = std::env::var(EFFECTS_VAR)
+            .ok()
+            .and_then(|v| v.parse::<jiff::civil::Date>().ok());
         let mut session = Self {
             cx,
             window,
             fixture,
             _platform: platform,
         };
+        if let Some(date) = effects {
+            session
+                .cx
+                .update(|cx| crate::screens::effects::set_date(Some(date), cx));
+            // (The session is held with motion reduced, which hides the season: only an explicit opt-in sees it.)
+            if std::env::var_os(EFFECTS_MOTION_VAR).is_some() {
+                session.cx.update(crate::screens::effects::force_motion);
+            }
+        }
         let window = session.window;
         session.activate(window);
         session.frame();
@@ -1173,6 +1191,14 @@ impl Session {
         self.cx
             .update_window(window, |_, window, _| window.mouse_position())
             .expect("the window exists")
+    }
+
+    /// Whether the window has a seasonal effects layer.
+    fn effects_layer(&mut self) -> bool {
+        self.frame();
+        let window = self.window().window_id();
+        self.cx
+            .update(|cx| crate::screens::effects::layer::pieces(window, cx).is_some())
     }
 
     /// The window's accessibility tree, as a screen reader would get it (Package 11): accessibility is switched on the
@@ -1749,6 +1775,13 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
             json if json.is_empty() => "none".to_owned(),
             json => format!("ok {json}"),
         },
+        (Some("effects"), None, None) => {
+            if session.effects_layer() {
+                "ok on".to_owned()
+            } else {
+                "ok off".to_owned()
+            }
+        }
         (Some("fixture"), None, None) => match &session.fixture {
             Some(line) => format!("ok {line}"),
             None => "none".to_owned(),

@@ -23,6 +23,7 @@ use crate::a11y::{Accessible, Role};
 use crate::components::avatar::{Animate, AvatarPicture, picture_to_draw};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
+use crate::ledge::{self, LedgeKind, LedgeShape};
 use crate::metrics::{LABEL_TRACKING_WIDE, focus_ring, shadow_2};
 use crate::picture::rounded_picture;
 use crate::text::{line, line_height, root_line_height};
@@ -571,6 +572,8 @@ pub struct EmojiPicker {
     opener: Option<Bounds<Pixels>>,
     /// The tallest the panel may be (the room its host has in the window); `None`, [`PICKER_HEIGHT`].
     max_height: Option<f32>,
+    /// The deferred priority the picker is drawn at (its ledge's layer).
+    layer: usize,
     decorate: Option<Decorate>,
     _subscriptions: Vec<Subscription>,
 }
@@ -627,9 +630,15 @@ impl EmojiPicker {
             last_row: 0,
             opener: None,
             max_height: None,
+            layer: super::super::POPOVER_PRIORITY,
             decorate: None,
             _subscriptions: vec![subscription],
         }
+    }
+
+    /// The deferred priority the picker is drawn at: its ledge and what it covers sit in this layer.
+    pub fn set_layer(&mut self, layer: usize) {
+        self.layer = layer;
     }
 
     /// Where the opener is, so a press on it does not count as an outside press.
@@ -1132,6 +1141,8 @@ fn custom_picture(
 
 impl Render for EmojiPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Seasonal effects: this view leaves its own ledge and occluder, anew at each draw.
+        ledge::begin(window, cx);
         // The zone follows the real focus: a click into the search field, or onto the panel, moves it.
         let search_focus = self.input.read(cx).focus_handle(cx);
         if search_focus.is_focused(window) {
@@ -1260,9 +1271,21 @@ impl Render for EmojiPicker {
             None => panel,
         };
         let _ = view;
+        // Seasonal effects: the panel's top edge is a ledge (outside its own overflow box), and it covers what is under it.
+        let marks = div()
+            .absolute()
+            .size_full()
+            .child(ledge::ledge(
+                LedgeKind::Popover,
+                LedgeShape::Rounded(radius::XL),
+                // The picker hangs against what it opens from (the bar's edge, the composer), so there is no room above.
+                Pixels::ZERO,
+                self.layer,
+            ))
+            .child(ledge::occluder(self.layer));
         // The pop-in the other popovers use (`d-modal` over `--duration-spin`).
         crate::motion::modal_in(
-            div().child(panel),
+            div().child(panel).child(marks),
             SharedString::from(format!("{}-enter", self.id)),
             motion::SPIN,
             cx,

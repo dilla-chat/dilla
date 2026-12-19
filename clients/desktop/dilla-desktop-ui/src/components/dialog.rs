@@ -31,6 +31,7 @@ use gpui::{
 
 use super::button::{Button, ButtonSize, ButtonVariant};
 use crate::a11y::Accessible;
+use crate::ledge::{self, LedgeKind, LedgeShape};
 use crate::metrics::shadow_3;
 use crate::tokens::{color, font, motion, radius, text};
 
@@ -473,6 +474,9 @@ pub fn trap_tab(panel: &FocusHandle, forward: bool, window: &mut Window, cx: &mu
     }
 }
 
+/// The dialog's deferred priority: its panel's ledge sits here, and what is under the dialog is covered from here.
+const LEDGE_LAYER: usize = 10;
+
 impl RenderOnce for Dialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let memory =
@@ -660,6 +664,13 @@ impl RenderOnce for Dialog {
             );
         }
         panel_el = panel_el.child(div().flex_none().child(footer));
+        // Seasonal effects: the panel's top edge is a ledge, and the scrim and panel cover what is under them.
+        panel_el = panel_el.child(ledge::ledge(
+            LedgeKind::Dialog,
+            LedgeShape::Rounded(radius::XXL),
+            px(top_offset(f32::from(viewport.height))),
+            LEDGE_LAYER,
+        ));
         let (next_panel, prev_panel) = (panel.clone(), panel.clone());
         let panel_el = panel_el
             .on_action(move |_: &TrapNext, window, cx| trap_tab(&next_panel, true, window, cx))
@@ -694,11 +705,12 @@ impl RenderOnce for Dialog {
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         on_backdrop(window, cx)
                     })
+                    .child(ledge::occluder(LEDGE_LAYER))
                     .child(scrim)
                     .child(panel_el),
             ),
         )
-        .with_priority(10)
+        .with_priority(LEDGE_LAYER)
         .into_any_element()
     }
 }

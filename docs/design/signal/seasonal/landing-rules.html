@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snow rules</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=DM+Serif+Display:ital@1&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#5AA8E6}a:hover{color:#8CC4F0}
+button{font:inherit;border:0;margin:0;padding:0;background:none;color:inherit;cursor:pointer;text-align:left}
+button:focus-visible{outline:2px solid #5AA8E6;outline-offset:1px}
+.ib:hover{background:#1A1E25}
+.ab:hover{background:#1F242C;color:#E4E8EE}
+.hang:hover{background:#FF6E6E;color:#1A0606}
+.row:hover{background:#14171C;color:#E4E8EE}
+@keyframes sUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes sBar{0%,100%{transform:scaleY(.25)}50%{transform:scaleY(1)}}
+@keyframes barIn{0%{transform:scaleY(.2)}60%{transform:scaleY(1.3)}100%{transform:scaleY(1)}}
+@keyframes edge{0%{transform:scaleX(0);opacity:1}55%{transform:scaleX(1);opacity:1}100%{transform:scaleX(1);opacity:0}}
+@keyframes speak{0%,18%,46%,100%{box-shadow:0 0 0 2px #0B0D10,0 0 0 3.5px rgba(124,255,142,0)}22%,42%{box-shadow:0 0 0 2px #0B0D10,0 0 0 3.5px #7CFF8E}}
+</style>
+</head>
+<body>
+<div id="dc-root"></div>
+<template id="dc-tpl">
+<div style="width: 1280px; height: 880px; box-sizing: border-box; padding: 40px; background: #08090B; color: #E4E8EE; font-family: 'JetBrains Mono',ui-monospace,monospace"><h1 style="margin: 0 0 6px; font-size: 20px; line-height: 28px; font-weight: 700">Snow: the rules</h1><p style="margin: 0 0 24px; font-size: 12px; color: #8C939E">What the live prototype shows, and what it cannot.</p><div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; align-items: start"><section style="border: 1px solid #232831; border-radius: 10px; background: #0D1014; padding: 16px 18px"><h3 style="margin: 0 0 10px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E">When it snows</h3><ul style="margin: 0; padding-left: 16px; font-size: 12px; line-height: 18px; color: #B9BFC8"><li style="margin: 0 0 7px">Snow is the winter effect: <b style="color: #E4E8EE; font-weight: 600">1 December to 6 January</b>, by the device’s own date. The other holidays have their own effects on their own days: see the calendar board.</li><li style="margin: 0 0 7px">One switch: <b style="color: #E4E8EE; font-weight: 600">“Seasonal effects”</b>, next to “Seasonal sounds”. On by default; off lasts until the season ends.</li><li style="margin: 0 0 7px">When it starts, a small notice says “It snows in Dilla until 6 January.” with “Turn off”. Once per winter, and only to someone who is active.</li><li style="margin: 0 0 7px">A snowflake button in the title bar is in the prototype only, to make it easy to try.</li></ul></section><section style="border: 1px solid #232831; border-radius: 10px; background: #0D1014; padding: 16px 18px"><h3 style="margin: 0 0 10px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E">The snow</h3><ul style="margin: 0; padding-left: 16px; font-size: 12px; line-height: 18px; color: #B9BFC8"><li style="margin: 0 0 7px">One layer above the whole app that never takes a click, a hover or focus.</li><li style="margin: 0 0 7px"><b style="color: #E4E8EE; font-weight: 600">About 130 flakes</b> at once, 1 to 2.5 px, white at 45 to 95 %. Small ones fall slower. A slow breeze drifts them.</li><li style="margin: 0 0 7px">It falls over everything: the server rail, the lists, the conversation, dialogs.</li><li style="margin: 0 0 7px">No sound. No change to colours, text or layout. Nothing moves to make room for snow.</li></ul></section><section style="border: 1px solid #232831; border-radius: 10px; background: #0D1014; padding: 16px 18px"><h3 style="margin: 0 0 10px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E">Where it lands</h3><ul style="margin: 0; padding-left: 16px; font-size: 12px; line-height: 18px; color: #B9BFC8"><li style="margin: 0 0 7px">Only on the <b style="color: #E4E8EE; font-weight: 600">top edge</b> of chosen things: the voice panel, the composer, avatars, server icons, embeds, code blocks, reactions, cards and dialogs.</li><li style="margin: 0 0 7px">It sits <b style="color: #E4E8EE; font-weight: 600">above</b> the edge, in the gap over the thing, never on its content. A pile is at most 4 to 9 px high depending on the thing, and thins out toward the ends.</li><li style="margin: 0 0 7px">Round things get a round cap. Rounded corners are followed.</li><li style="margin: 0 0 7px">Not on text, list rows, buttons in a row, the title bar or anything under 20 px wide.</li><li style="margin: 0 0 7px">When a thing scrolls, moves, resizes or goes away, its snow falls off. Only what is on screen collects.</li></ul></section><section style="border: 1px solid #232831; border-radius: 10px; background: #0D1014; padding: 16px 18px"><h3 style="margin: 0 0 10px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E">Knocking it off</h3><ul style="margin: 0; padding-left: 16px; font-size: 12px; line-height: 18px; color: #B9BFC8"><li style="margin: 0 0 7px"><b style="color: #E4E8EE; font-weight: 600">Shake the window</b>: drag it back and forth. Each quick change of direction knocks 30 to 75 % off every pile, thrown the way the window was going. Three is a clean sweep.</li><li style="margin: 0 0 7px"><b style="color: #E4E8EE; font-weight: 600">Brush a pile</b> with the pointer and that part falls.</li><li style="margin: 0 0 7px">A command, “Shake off the snow”, in the command palette does the same as a shake.</li><li style="margin: 0 0 7px">Fallen snow drops out of the bottom of the window. It does not land again.</li><li style="margin: 0 0 7px">While the window is dragged, the falling snow stays where it was in the room, so the window moves through it.</li></ul></section><section style="border: 1px solid #232831; border-radius: 10px; background: #0D1014; padding: 16px 18px"><h3 style="margin: 0 0 10px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E">What the platform allows</h3><ul style="margin: 0; padding-left: 16px; font-size: 12px; line-height: 18px; color: #B9BFC8"><li style="margin: 0 0 7px">Shaking needs the window’s position as it moves. Windows, macOS and X11 report it.</li><li style="margin: 0 0 7px"><b style="color: #E4E8EE; font-weight: 600">Wayland does not tell an app where its window is</b>, as far as I know. There, brushing and the command are the ways to clear it. Claude Code should confirm this on KDE before building the shake.</li><li style="margin: 0 0 7px">If the position stops arriving during a drag, nothing happens. No guessing from the pointer.</li></ul></section><section style="border: 1px solid #232831; border-radius: 10px; background: #0D1014; padding: 16px 18px"><h3 style="margin: 0 0 10px; font-size: 10px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8C939E">Care</h3><ul style="margin: 0; padding-left: 16px; font-size: 12px; line-height: 18px; color: #B9BFC8"><li style="margin: 0 0 7px"><b style="color: #E4E8EE; font-weight: 600">Reduce motion</b>: no falling snow and no shake. Thin caps sit on things, still.</li><li style="margin: 0 0 7px">Hidden from screen readers. Contrast of text is unchanged because piles never cover content.</li><li style="margin: 0 0 7px">Paused when the window is hidden, minimised or not focused for 30 s, in battery saver, and while a screen share or camera of yours is live in full view.</li><li style="margin: 0 0 7px">One draw pass, no layout work per frame. If a frame takes too long three times in a row, halve the flakes.</li><li style="margin: 0 0 7px">Nothing is sent or stored except the one switch.</li></ul></section></div></div>
+</template>
+<script>window.DC_PROPS = {};</script>
+<script>
+// Minimal stand-in for the canvas runtime, so a .dc.html artboard runs as one plain HTML file.
+// It renders the <template id="dc-tpl"> with the values Component.renderVals() returns, and renders again on setState.
+(function () {
+  const tpl = document.getElementById('dc-tpl');
+  const mount = document.getElementById('dc-root');
+  const EV = { onClick: 'click', onChange: 'input', onKeyDown: 'keydown' };
+  let comp;
+
+  window.DCLogic = class {
+    constructor() { this.props = window.DC_PROPS || {}; }
+    setState(patch) { this.state = Object.assign({}, this.state, patch); schedule(); }
+    forceUpdate() { schedule(); }
+  };
+
+  function look(scope, path) {
+    path = path.trim();
+    if (path === 'true') return true;
+    if (path === 'false') return false;
+    return path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), scope);
+  }
+  const WHOLE = /^\{\{\s*([\w.$]+)\s*\}\}$/;
+  const PART = /\{\{\s*([\w.$]+)\s*\}\}/g;
+
+  function build(node, scope, out) {
+    if (node.nodeType === 3) {
+      out.appendChild(document.createTextNode(node.nodeValue.replace(PART, (m, p) => { const x = look(scope, p); return x == null ? '' : x; })));
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'sc-if') {
+      const m = WHOLE.exec(node.getAttribute('value') || '');
+      if (m && look(scope, m[1])) node.childNodes.forEach((c) => build(c, scope, out));
+      return;
+    }
+    if (tag === 'sc-for') {
+      const m = WHOLE.exec(node.getAttribute('list') || '');
+      const as = node.getAttribute('as') || 'item';
+      (m ? look(scope, m[1]) || [] : []).forEach((item, i) => {
+        const inner = Object.assign({}, scope, { [as]: item, $index: i });
+        node.childNodes.forEach((c) => build(c, inner, out));
+      });
+      return;
+    }
+    const el = document.createElementNS(node.namespaceURI, node.tagName.toLowerCase() === node.tagName ? node.tagName : node.localName);
+    for (const a of Array.from(node.attributes)) {
+      const name = a.name, key = Object.keys(EV).find((k) => k.toLowerCase() === name);
+      const m = WHOLE.exec(a.value);
+      if (key) { const fn = m && look(scope, m[1]); if (typeof fn === 'function') el.addEventListener(EV[key], fn); continue; }
+      let val = m ? look(scope, m[1]) : a.value.replace(PART, (mm, p) => { const x = look(scope, p); return x == null ? '' : x; });
+      if (name === 'value' && (tag === 'input' || tag === 'textarea')) { el.value = val == null ? '' : val; if (tag === 'input') el.setAttribute('value', el.value); continue; }
+      if (name === 'disabled') { if (val !== false && val != null) el.setAttribute('disabled', ''); continue; }
+      if (val === undefined || val === null) continue;
+      el.setAttribute(name, String(val));
+    }
+    node.childNodes.forEach((c) => build(c, scope, el));
+    out.appendChild(el);
+  }
+
+  function pathOf(el) {
+    const p = [];
+    while (el && el !== mount) { const par = el.parentNode; if (!par) return null; p.unshift(Array.prototype.indexOf.call(par.children, el)); el = par; }
+    return el === mount ? p : null;
+  }
+  let queued = false;
+  function schedule() { if (queued) return; queued = true; Promise.resolve().then(() => { queued = false; render(); }); }
+
+  function render() {
+    const act = document.activeElement, path = act && mount.contains(act) ? pathOf(act) : null;
+    const sel = act && 'selectionStart' in act ? [act.selectionStart, act.selectionEnd] : null;
+    const scrolls = Array.from(mount.querySelectorAll('.pane,.nav')).map((e) => e.scrollTop);
+    const frag = document.createDocumentFragment();
+    tpl.content.childNodes.forEach((c) => build(c, comp.renderVals(), frag));
+    mount.replaceChildren(frag);
+    mount.querySelectorAll('.pane,.nav').forEach((e, i) => { e.scrollTop = scrolls[i] || 0; });
+    if (path) {
+      let el = mount;
+      for (const i of path) { el = el && el.children[i]; }
+      if (el && el.focus) { el.focus(); if (sel && el.setSelectionRange) { try { el.setSelectionRange(sel[0], sel[1]); } catch (e) {} } }
+    }
+  }
+
+  window.DC_START = function (Component) { comp = new Component(); window.DC = comp; if (comp.componentDidMount) comp.componentDidMount(); render(); };
+})();
+
+</script>
+<script>
+
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+
+DC_START(Component);
+</script>
+</body>
+</html>

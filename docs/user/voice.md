@@ -290,7 +290,8 @@ Settings → Voice & audio has these groups:
   shown. A change during a call applies at once: the microphone is captured again on the same connection, and the
   others notice nothing but the difference.
 - **Sounds**: **Call sounds** ("A sound when someone joins or leaves your call, or starts or stops a share or camera"),
-  **Ring for calls** ("Silent while your status is do not disturb") and **Seasonal sounds** (see "Sounds" below). Call
+  **Ring for calls** ("Silent while your status is do not disturb"), **Seasonal sounds** (see "Sounds" below) and
+  **Seasonal effects** (see "Seasonal effects" below). Call
   sounds and Ring for calls moved here from Notifications.
 - **Overlay**: **Show who’s speaking over other apps** and its **Corner**, off until you turn it on (see "Who's
   speaking, over your game" below).
@@ -319,7 +320,7 @@ switch says: "Shows over games and other apps while you’re in a call and Dilla
 screen, in a stream or a screen share, sees it too." So if you are about to share your whole screen, turn the overlay
 off first.
 
-![Settings → Voice & audio scrolled down: Processing, Sounds with Call sounds, Ring for calls and Seasonal sounds on, then Overlay with the switch Show who’s speaking over other apps on ("Saved") and Corner set to Top left](screenshots/voice-settings-overlay.png)
+![Settings → Voice & audio scrolled down: Processing, Sounds with Call sounds, Ring for calls, Seasonal sounds and Seasonal effects on, then Overlay with the switch Show who’s speaking over other apps on ("Saved") and Corner set to Top left](screenshots/voice-settings-overlay.png)
 
 Where it works:
 
@@ -622,8 +623,17 @@ holiday, and not at all while seasonal sounds or "Call sounds" are off.
 
 To switch them off, use **Turn off** in the toast or the **Seasonal sounds** switch in **Settings → Voice & audio**,
 under Sounds. It is off for this holiday (or, between holidays, the next one), then comes back on by itself; the row
-says when, for example "Off for this holiday. On again from 27 Dec.". The ring, and the sounds for stopping a share or
+says when, for example "Off for this holiday. On again from 7 Jan.". Winter counts as a holiday for the switch, so
+turning sounds off in December lasts until 6 January. The ring, and the sounds for stopping a share or
 a camera, are the same all year.
+
+### Seasonal effects
+
+From 1 December to 6 January Dilla snows a little (see "In December Dilla snows a little" in Getting started). The
+**Seasonal effects** switch in **Settings → Voice & audio**, under Sounds, turns that off. It is on unless you turn it
+off, and it is kept per device. Turning it off lasts until the season ends (or, between seasons, the next one), then it
+comes back on by itself; the row says when, for example "Off for this holiday. On again from 7 Jan.". Its hint, while it
+is on, reads "Winter: 1 December – 6 January.". Seasonal sounds have their own switch.
 
 ## Audio and video files
 

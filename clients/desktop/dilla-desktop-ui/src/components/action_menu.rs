@@ -19,6 +19,7 @@ use super::dialog::{MENU_CONTEXT, MenuNext, MenuPrevious};
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
+use crate::ledge::{self, LedgeKind, LedgeShape};
 use crate::metrics::{LABEL_TRACKING_WIDE, focus_ring, shadow_menu, shadow_status};
 use crate::roving::menu_next;
 pub use crate::roving::opens_context_menu;
@@ -310,6 +311,9 @@ pub fn item_height(item: &MenuItem) -> f32 {
     if item.room { 30.0 } else { 32.0 }
 }
 
+/// The gap under the trigger of a menu that opens downward (`top_full` and `pt(2.0)`).
+const TRIGGER_GAP: f32 = 2.0;
+
 impl RenderOnce for ActionMenu {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let memory = window.use_keyed_state((self.id.clone(), "menu"), cx, |_, cx| Memory {
@@ -579,6 +583,28 @@ impl RenderOnce for ActionMenu {
             ));
         }
 
+        // Seasonal effects: the popup's top edge is a ledge (its own corner), and it covers what is under it.
+        let edge = match self.look {
+            MenuLook::Context => radius::MENU,
+            MenuLook::Status => radius::LG,
+        };
+        // The room above the popup is the gap its placement leaves: none for a menu anchored at a point, the `above` gap
+        // under a menu that opens upward, the trigger's 2px under one that opens downward.
+        let room = match self.at {
+            Some(_) if self.no_trigger => Pixels::ZERO,
+            _ => match self.above {
+                Some(gap) => gap,
+                None => px(TRIGGER_GAP),
+            },
+        };
+        let popup = popup
+            .child(ledge::ledge(
+                LedgeKind::Popover,
+                LedgeShape::Rounded(edge),
+                room,
+                self.priority,
+            ))
+            .child(ledge::occluder(self.priority));
         // ActionMenu.css:11: `d-modal` over `--duration-focus`; the status menu is `--duration-popover` (UserPanel.css:20).
         let run = match self.look {
             MenuLook::Context => motion::FOCUS,

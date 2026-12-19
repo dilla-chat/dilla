@@ -9,7 +9,7 @@ use jiff::civil::{Date, Weekday};
 /// run every year, so a calendar predicate always finds one.
 const SCAN_DAYS: i64 = 400;
 
-/// A holiday with its own sound set. Phase B (effects) appends `Winter`; nothing is reordered.
+/// A holiday with its own sound set, and `Winter` (effects only, Phase B): appended, nothing reordered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Theme {
     NewYear,
@@ -22,6 +22,7 @@ pub enum Theme {
     Lucia,
     Christmas,
     Birthday,
+    Winter,
 }
 
 impl Theme {
@@ -37,6 +38,7 @@ impl Theme {
         Theme::Lucia,
         Theme::Christmas,
         Theme::Birthday,
+        Theme::Winter,
     ];
 
     /// The asset folder and the announced-list prefix. Never shown: two keep the handover's Swedish names.
@@ -52,6 +54,7 @@ impl Theme {
             Theme::Lucia => "lucia",
             Theme::Christmas => "christmas",
             Theme::Birthday => "birthday",
+            Theme::Winter => "winter",
         }
     }
 
@@ -68,6 +71,7 @@ impl Theme {
             Theme::Lucia => "seasonal.theme.lucia",
             Theme::Christmas => "seasonal.theme.christmas",
             Theme::Birthday => "seasonal.theme.birthday",
+            Theme::Winter => "seasonal.theme.winter",
         }
     }
 
@@ -76,7 +80,7 @@ impl Theme {
         Theme::ALL.iter().copied().find(|theme| theme.slug() == s)
     }
 
-    /// Whether the theme has a sound set. All ten do; effects' `Winter` (Phase B) will not.
+    /// Whether the theme has a sound set. All the holidays do; `Winter` (effects only) does not.
     pub fn has_sounds(self) -> bool {
         match self {
             Theme::NewYear
@@ -89,6 +93,7 @@ impl Theme {
             | Theme::Lucia
             | Theme::Christmas
             | Theme::Birthday => true,
+            Theme::Winter => false,
         }
     }
 }
@@ -100,6 +105,8 @@ pub enum Tier {
     Birthday,
     SingleDay,
     MultiDay,
+    /// Winter: under every holiday, so it wins only the days between them.
+    Season,
 }
 
 /// When a theme is active.
@@ -121,7 +128,8 @@ pub struct Entry {
     pub tier: Tier,
 }
 
-/// The one table. The windows are the handover's, exactly; the birthday is 23 September (Jonas, 2026-12-18).
+/// The one table. The windows are the handover's, exactly; the birthday is 23 September (Jonas, 2026-12-18). Winter
+/// (effects Phase B) is 1 December to 6 January.
 pub const CALENDAR: &[Entry] = &[
     Entry {
         theme: Theme::NewYear,
@@ -204,6 +212,15 @@ pub const CALENDAR: &[Entry] = &[
             days: 1,
         },
         tier: Tier::Birthday,
+    },
+    Entry {
+        theme: Theme::Winter,
+        rule: Rule::Fixed {
+            month: 12,
+            day: 1,
+            days: 37,
+        },
+        tier: Tier::Season,
     },
 ];
 
@@ -397,19 +414,19 @@ mod tests {
             (date(2029, 4, 2), Some(Theme::Easter)),
             (date(2027, 12, 31), Some(Theme::NewYear)),
             (date(2028, 1, 1), Some(Theme::NewYear)),
-            (date(2028, 1, 2), None),
+            (date(2028, 1, 2), Some(Theme::Winter)),
             (date(2027, 6, 25), Some(Theme::Midsummer)),
             (date(2027, 6, 26), Some(Theme::Midsummer)),
             (date(2027, 6, 24), None),
             (date(2027, 12, 13), Some(Theme::Lucia)),
-            (date(2027, 12, 23), None),
+            (date(2027, 12, 23), Some(Theme::Winter)),
             (date(2027, 12, 24), Some(Theme::Christmas)),
             (date(2027, 9, 23), Some(Theme::Birthday)),
             (date(2027, 2, 14), Some(Theme::Valentines)),
             (date(2027, 4, 30), Some(Theme::WalpurgisNight)),
             (date(2027, 10, 31), Some(Theme::Halloween)),
             (date(2027, 12, 26), Some(Theme::Christmas)),
-            (date(2027, 12, 27), None),
+            (date(2027, 12, 27), Some(Theme::Winter)),
         ];
         for (day, theme) in cases {
             assert_eq!(theme_for(day), theme, "{day}");
@@ -464,10 +481,13 @@ mod tests {
             run_containing(date(2029, 4, 1), has_theme),
             Some((date(2029, 3, 30), date(2029, 4, 2)))
         );
-        assert_eq!(run_containing(date(2027, 12, 23), has_theme), None);
+        assert_eq!(
+            run_containing(date(2027, 12, 23), has_theme),
+            Some((date(2027, 12, 1), date(2028, 1, 6)))
+        );
         assert_eq!(
             next_run_after(date(2027, 11, 10), has_theme),
-            Some((date(2027, 12, 13), date(2027, 12, 13)))
+            Some((date(2027, 12, 1), date(2028, 1, 6)))
         );
     }
 
@@ -475,11 +495,11 @@ mod tests {
     fn the_year_end_is_one_run() {
         assert_eq!(
             run_containing(date(2028, 1, 1), has_theme),
-            Some((date(2027, 12, 31), date(2028, 1, 1)))
+            Some((date(2027, 12, 1), date(2028, 1, 6)))
         );
         assert_eq!(
             run_containing(date(2027, 12, 31), has_theme),
-            Some((date(2027, 12, 31), date(2028, 1, 1)))
+            Some((date(2027, 12, 1), date(2028, 1, 6)))
         );
     }
 
@@ -503,8 +523,10 @@ mod tests {
                 "{theme:?}"
             );
             assert_eq!(Theme::from_slug(theme.slug()), Some(theme));
-            assert!(theme.has_sounds(), "{theme:?}");
+            assert_eq!(theme.has_sounds(), theme != Theme::Winter, "{theme:?}");
         }
+        assert!(!Theme::Winter.has_sounds());
+        assert_eq!(Theme::from_slug("winter"), Some(Theme::Winter));
         assert_eq!(Theme::from_slug("valborg"), Some(Theme::WalpurgisNight));
         assert_eq!(Theme::WalpurgisNight.slug(), "valborg");
         assert_eq!(Theme::from_slug("midsommar"), Some(Theme::Midsummer));
@@ -531,6 +553,45 @@ mod tests {
         }
         assert!(Tier::Birthday < Tier::SingleDay);
         assert!(Tier::SingleDay < Tier::MultiDay);
+        assert_eq!(tier(Theme::Winter), Some(Tier::Season));
+        assert!(Tier::MultiDay < Tier::Season);
+    }
+
+    /// Phase B §2: winter fills 1 Dec – 6 Jan under the holidays, which still win their own days.
+    #[test]
+    fn the_section_2_sequence() {
+        for day in [
+            date(2027, 12, 12),
+            date(2027, 12, 14),
+            date(2027, 12, 23),
+            date(2027, 12, 27),
+            date(2027, 12, 30),
+            date(2028, 1, 2),
+            date(2028, 1, 6),
+        ] {
+            assert_eq!(theme_for(day), Some(Theme::Winter), "{day}");
+        }
+        assert_eq!(theme_for(date(2027, 12, 13)), Some(Theme::Lucia));
+        assert_eq!(theme_for(date(2027, 12, 24)), Some(Theme::Christmas));
+        assert_eq!(theme_for(date(2027, 12, 26)), Some(Theme::Christmas));
+        assert_eq!(theme_for(date(2027, 12, 31)), Some(Theme::NewYear));
+        assert_eq!(theme_for(date(2028, 1, 1)), Some(Theme::NewYear));
+        assert_eq!(theme_for(date(2027, 11, 30)), None);
+        assert_eq!(theme_for(date(2028, 1, 7)), None);
+        assert_eq!(theme_for(date(2029, 4, 1)), Some(Theme::AprilFools));
+        assert_eq!(theme_for(date(2029, 3, 31)), Some(Theme::Easter));
+        assert_eq!(theme_for(date(2029, 4, 2)), Some(Theme::Easter));
+    }
+
+    #[test]
+    fn winter_is_one_window_across_the_year() {
+        for day in [date(2027, 12, 1), date(2027, 12, 24), date(2028, 1, 6)] {
+            assert_eq!(
+                window_of(Theme::Winter, day),
+                Some((date(2027, 12, 1), date(2028, 1, 6))),
+                "{day}"
+            );
+        }
     }
 
     /// Review minors: the table and `ALL` list the themes in one order.

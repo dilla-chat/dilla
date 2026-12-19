@@ -248,13 +248,21 @@ pub struct AppView {
     _activation: Subscription,
     /// The focused control went away (a drawn frame no longer has it): push to talk lets go (review B, re-review B2).
     _focus_lost: Subscription,
+    /// The window hidden, minimised or shown again: the seasonal layer looks again.
+    _visibility: Subscription,
     _subscriptions: Vec<Subscription>,
+    /// The seasonal layer's watch of the window's position (a shake).
+    _move_sub: Option<Subscription>,
     /// The window's video layer (smooth video fix round 2): the call's pictures, drawn over the shell, which this view draws
     /// cached, so a frame redraws the pictures alone ([`crate::screens::voice::layer`]).
     video_layer: gpui::Entity<crate::screens::voice::layer::VideoLayer>,
     /// A notify of this view draws the cached shell and its own cached parts again (set up at the first draw, where this
     /// view's entity is alive).
     shell_observed: Option<Subscription>,
+    /// Whether the shell was the screen at the last draw: a change of screen clears the window's ledges.
+    ledge_shell: bool,
+    /// Seasonal effects: this window's layer, while a scene is on (`screens::effects::child`).
+    effects_layer: Option<Entity<crate::screens::effects::EffectsLayer>>,
     /// What this view draws, as two cached views (smooth video fix round 3): the screen with its chrome, under the video
     /// layer, and the quit question, live region and toasts over it. A call's frame redraws neither: this view's own draw
     /// is the root's frame alone.
@@ -311,10 +319,20 @@ impl AppView {
                 } else {
                     crate::screens::voice::window_deactivated(w, cx);
                 }
+                crate::screens::effects::note_active(w, window.is_window_active(), cx);
             }),
+            _visibility: {
+                let w = crate::screens::voice::wid(window);
+                window.observe_window_visibility(move |visibility, _, cx| {
+                    crate::screens::effects::note_visible(w, visibility.is_visible(), cx)
+                })
+            },
             _subscriptions: Vec::new(),
+            _move_sub: None,
             video_layer: cx.new(|cx| crate::screens::voice::layer::VideoLayer::new(window, cx)),
             shell_observed: None,
+            ledge_shell: false,
+            effects_layer: None,
             body: AppPart::new(cx.weak_entity(), false, cx),
             top: AppPart::new(cx.weak_entity(), true, cx),
             #[cfg(any(test, feature = "test-hooks"))]
@@ -324,11 +342,26 @@ impl AppView {
             #[cfg(feature = "test-hooks")]
             hold_shell: false,
         };
+        // The seasonal layer watches the window move (a shake); the same observer serves a test's and a fixture's window.
+        let moves = {
+            let w = crate::screens::voice::wid(window);
+            cx.observe_window_bounds(window, move |_, window, cx| {
+                let b = window.bounds();
+                crate::screens::effects::input::moved(
+                    w,
+                    (f32::from(b.origin.x), f32::from(b.origin.y)),
+                    (f32::from(b.size.width), f32::from(b.size.height)),
+                    crate::screens::effects::input::now_ms(),
+                    cx,
+                );
+            })
+        };
+        this._move_sub = Some(moves);
         if this.launch.shipping {
             crate::screens::settings_host::mark_shipping_window(window, cx);
             this.keep_bounds(window, cx);
             // Tests and fixtures do not ask the OS about its input.
-            this.poll_presence(cx);
+            this.poll_presence(crate::screens::voice::wid(window), cx);
         }
         #[cfg(feature = "automation")]
         if let Some(fixture) = this.launch.fixture.clone() {
@@ -1869,6 +1902,7 @@ impl AppView {
         if !window.is_window_active() {
             return;
         }
+        crate::screens::effects::wake(crate::screens::voice::wid(window), cx);
         let now = std::time::Instant::now();
         self.window_input = Some(now);
         if !self.activity.due(now) {
@@ -1887,7 +1921,7 @@ impl AppView {
     /// anywhere and not only in this window, or while they are in a call. Every 30 s the OS is asked off the UI thread
     /// ([`crate::native::idle::system_idle`], at most 1 s), and [`crate::native::idle::should_report`] decides; so the
     /// poll reports at most once per 30 s. The window's own input path above stays as it is.
-    fn poll_presence(&mut self, cx: &mut Context<Self>) {
+    fn poll_presence(&mut self, window: gpui::WindowId, cx: &mut Context<Self>) {
         self._presence_poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1897,13 +1931,27 @@ impl AppView {
                     .background_spawn(async { crate::native::idle::system_idle() })
                     .await;
                 if this
-                    .update(cx, |this, cx| this.report_presence(idle, cx))
+                    .update(cx, |this, cx| {
+                        // The seasonal layer looks again (a pause that may be over), as it does on input.
+                        crate::screens::effects::wake(window, cx);
+                        this.report_presence(idle, cx)
+                    })
                     .is_err()
                 {
                     return;
                 }
             }
         }));
+    }
+
+    /// Tests: the presence poll runs in this window as it does in a shipping one.
+    #[cfg(feature = "test-hooks")]
+    pub fn start_presence_poll_for_tests(
+        &mut self,
+        window: gpui::WindowId,
+        cx: &mut Context<Self>,
+    ) {
+        self.poll_presence(window, cx);
     }
 
     /// One presence poll: reports activity when the OS saw recent input, the account is in a call, or (the OS cannot
@@ -2007,6 +2055,12 @@ impl AppView {
         ));
     }
 
+    /// Whether the window saw a pointer move or a key while active (tests: a layer over it must not swallow the move).
+    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+    pub fn saw_input(&self) -> bool {
+        self.window_input.is_some()
+    }
+
     /// Keeps the workspace window's bounds in the app's preferences, a moment after the last move or resize.
     fn keep_bounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.launch.root.clone() else {
@@ -2066,6 +2120,16 @@ impl Render for AppView {
         }
         // Task 19b: this window's frame draws at its density's root line height.
         dilla_desktop_ui::metrics::Density::enter(window, cx);
+        // Seasonal effects: the layer opens the window's ledge store when it is made, so it comes before any `begin`.
+        let effects = crate::screens::effects::child(&mut self.effects_layer, window, cx);
+        // Seasonal effects: another screen holds none of the last one's ledges.
+        // The clear comes first: it drops every owner, this view too, which `begin` then leaves anew.
+        let on_shell = matches!(self.screen, Screen::Shell(_));
+        if on_shell != self.ledge_shell {
+            self.ledge_shell = on_shell;
+            dilla_desktop_ui::ledge::clear(crate::screens::voice::wid(window), cx);
+        }
+        dilla_desktop_ui::ledge::begin(window, cx);
         if self.shell_observed.is_none() {
             self.shell_observed = Some(cx.observe_self(|this, cx| {
                 if let Screen::Shell(shell) = &this.screen {
@@ -2139,7 +2203,9 @@ impl Render for AppView {
                             .left_0()
                             .size_full(),
                     ),
-                ),
+                )
+                // Seasonal effects: last, drawn deferred over everything, with no hitbox, focus or a11y node.
+                .children(effects),
         )
     }
 }
@@ -2304,6 +2370,12 @@ impl AppView {
         )
     }
 
+    /// Tests: the ids of the two cached parts (the screen with its chrome, and what sits over the video layer).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn parts_for_tests(&self) -> (gpui::EntityId, gpui::EntityId) {
+        (self.body.entity_id(), self.top.entity_id())
+    }
+
     /// Tests: the window shows `shell`, as a started client's shell is shown.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn show_shell_for_tests(&mut self, shell: Entity<ShellView>, cx: &mut Context<Self>) {
@@ -2338,6 +2410,7 @@ impl AppPart {
 impl Render for AppPart {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        dilla_desktop_ui::ledge::begin(window, cx);
         let top = self.top;
         match self.app.upgrade() {
             Some(app) => app.update(cx, |app, cx| {

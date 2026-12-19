@@ -192,6 +192,8 @@ fn state() -> Arc<AppState> {
 struct Host {
     env: SearchEnv,
     opener: FocusHandle,
+    /// The window's effects layer, if the season gives it one (as the app's view holds it).
+    layer: Option<Entity<dilla_desktop::screens::effects::EffectsLayer>>,
 }
 
 type Opened = Rc<RefCell<Vec<Navigate>>>;
@@ -224,6 +226,7 @@ impl Host {
                 }),
             },
             opener: cx.focus_handle().tab_stop(true),
+            layer: None,
         }
     }
 }
@@ -231,6 +234,10 @@ impl Host {
 impl Render for Host {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         search::provide(window.window_handle().window_id(), self.env.clone(), cx);
+        // The layer is made when the season has a scene (the palette lists "Shake it off" only then), and drawn so that it
+        // reads the scene and its pauses.
+        let layer = dilla_desktop::screens::effects::child(&mut self.layer, window, cx);
+        dilla_desktop_ui::ledge::begin(window, cx);
         let overlays = slots::overlays(&slots::SlotCx::default(), window, cx);
         div()
             .id("host")
@@ -246,6 +253,7 @@ impl Render for Host {
                     .w(px(80.0))
                     .h(px(24.0)),
             )
+            .children(layer)
             .children(overlays)
     }
 }
@@ -674,4 +682,73 @@ fn keyboard_search_enter_opens_a_channel_in_the_app() {
         app.element("search-input").is_none(),
         "choosing a result closes the palette"
     );
+}
+
+// ---- Task B5: "Shake it off" ------------------------------------------------------------------------------------------
+
+/// A palette host on `day` with motion forced (the test window's Reduce motion is the platform's), typed "shake".
+fn shake_host(
+    cx: &mut TestAppContext,
+    day: Option<jiff::civil::Date>,
+) -> (Entity<Host>, &mut VisualTestContext, Opened) {
+    cx.update(dilla_desktop::install);
+    cx.update(|cx| {
+        dilla_desktop::screens::effects::force_motion(cx);
+        dilla_desktop::screens::effects::set_date(day, cx);
+    });
+    let (host, vcx, opened) = host(cx, true);
+    vcx.run_until_parked();
+    (host, vcx, opened)
+}
+
+#[gpui::test]
+fn shake_it_off_is_listed_only_while_it_snows(cx: &mut TestAppContext) {
+    use jiff::civil::date;
+    let (_host, vcx, _) = shake_host(cx, Some(date(2026, 12, 24)));
+    open(vcx);
+    vcx.simulate_input("shake");
+    vcx.run_until_parked();
+    assert_eq!(
+        rows(vcx)
+            .iter()
+            .map(|(l, _)| l.as_str())
+            .collect::<Vec<_>>(),
+        ["Shake it off"],
+    );
+    assert_eq!(active(vcx).as_deref(), Some("act:shake"));
+    // The switch off: the layer is gone, so is the command.
+    vcx.update(|_, cx| dilla_desktop::screens::effects::prefs::turn_off(cx))
+        .unwrap();
+    vcx.run_until_parked();
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    open(vcx);
+    vcx.simulate_input("shake");
+    vcx.run_until_parked();
+    assert!(is_open(vcx));
+    assert!(rows(vcx).iter().all(|(l, _)| l != "Shake it off"));
+}
+
+#[gpui::test]
+fn shake_it_off_is_not_listed_without_a_season(cx: &mut TestAppContext) {
+    let (_host, vcx, _) = shake_host(cx, None);
+    open(vcx);
+    vcx.simulate_input("shake");
+    vcx.run_until_parked();
+    assert!(rows(vcx).iter().all(|(l, _)| l != "Shake it off"));
+}
+
+#[gpui::test]
+fn choosing_shake_it_off_closes_the_palette(cx: &mut TestAppContext) {
+    use jiff::civil::date;
+    let (_host, vcx, opened) = shake_host(cx, Some(date(2026, 12, 24)));
+    open(vcx);
+    vcx.simulate_input("shake");
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+    assert!(matches!(opened.borrow().as_slice(), [Navigate::ShakeItOff]));
+    assert!(!is_open(vcx), "the palette closes");
 }

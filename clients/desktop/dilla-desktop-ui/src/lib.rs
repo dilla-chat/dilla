@@ -6,6 +6,7 @@ pub mod components;
 pub mod icon;
 #[rustfmt::skip]
 pub mod icon_names;
+pub mod ledge;
 pub mod metrics;
 pub mod motion;
 pub mod picture;

@@ -1041,6 +1041,7 @@ impl BotPage {
 
 impl Render for BotPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        dilla_desktop_ui::ledge::begin(window, cx);
         self.ensure_loaded();
         let manager = self.is_manager();
         let community = self.ctx.community;

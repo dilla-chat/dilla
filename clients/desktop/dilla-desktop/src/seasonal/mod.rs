@@ -1,6 +1,6 @@
 //! The seasonal calendar, shared by seasonal sounds and seasonal effects (seasonal sounds spec S6, S15): which holiday a
-//! local date falls in, the one-holiday switch rule and whether a holiday's toast is due. The modules below are pure:
-//! no clock, no I/O, no gpui.
+//! local date falls in, the one-holiday switch rule and whether a holiday's toast is due. The modules below are pure
+//! (no clock, no I/O, no gpui), except `off_through`, the device-file glue both switches share.
 //!
 //! This file is the date seam (S13): the one place "today" is read. [`DateOverride`] replaces it, from a test or, in a
 //! debug build without `test-hooks`, from `DILLA_SEASONAL_DATE=YYYY-MM-DD` read once by [`install`]. A test build
@@ -8,6 +8,7 @@
 
 pub mod announce;
 pub mod calendar;
+pub mod off_through;
 pub mod switch;
 
 use gpui::{App, Global};
