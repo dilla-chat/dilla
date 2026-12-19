@@ -14,11 +14,11 @@ case "$tool" in
     binaries=(wasm-pack)
     ;;
   wasm-bindgen)
-    version=0.2.128
-    archive_name=wasm-bindgen-0.2.128-x86_64-unknown-linux-musl.tar.gz
-    url=https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.128/$archive_name
-    sha256=b51f0208fdff83515a787bd8ab9ac5865ed84dabb66d0c709957bb59793c645f
-    prefix=wasm-bindgen-0.2.128-x86_64-unknown-linux-musl
+    version=0.2.130
+    archive_name=wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz
+    url=https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/$archive_name
+    sha256=9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
+    prefix=wasm-bindgen-0.2.130-x86_64-unknown-linux-musl
     binaries=(wasm-bindgen wasm-bindgen-test-runner wasm2es6js)
     ;;
   binaryen)
