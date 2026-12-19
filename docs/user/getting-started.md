@@ -1050,7 +1050,8 @@ quickly back and forth) or move the pointer through a pile to brush the snow off
 Wayland the window cannot tell where it is, so only brushing works there. With Reduce Motion on (Settings → Appearance →
 Motion, or your system's setting) the snow is turned off entirely and the app looks as it does outside winter. Battery
 saver, your own camera or screen share shown full screen, and a minimised window pause it, and an image or video shown
-full screen is always on top of it.
+full screen is always on top of it. To switch the snow off, use **Seasonal effects** in Settings → Voice & audio →
+Sounds.
 
 Two things you may notice: snow thrown off a wide card may sink into it for a moment before it fades, and the snow
 on a box that scrolls away falls off over the next seconds.
