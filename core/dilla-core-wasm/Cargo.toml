@@ -23,7 +23,7 @@ vectors = ["dilla-core/vectors"]
 
 [dependencies]
 dilla-core = { path = "../dilla-core" }
-wasm-bindgen         = "0.2.128"
+wasm-bindgen         = "0.2.130"
 wasm-bindgen-futures = "0.4.54"
 js-sys               = "0.3.81"
 web-sys  = { version = "0.3.81", features = [

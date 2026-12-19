@@ -57,3 +57,19 @@ test('appimagetool and its runtime come from dated releases, never continuous', 
     assert.match(block, /^    sha256=[0-9a-f]{64}$/m, tool);
   }
 });
+
+// wasm-pack runs the wasm-bindgen CLI this script installs on the glue of the wasm-bindgen crate in Cargo.lock, and the
+// two must be one version: a `cargo update` that moved only the crate (PR #284: crate 0.2.130, CLI 0.2.128) made
+// wasm-pack fail, left packages/media without its wasm, and surfaced in the media call test as "E_WASM: worker error".
+test('the wasm-bindgen CLI is the version of the wasm-bindgen crate in Cargo.lock', () => {
+  const source = readFileSync(script, 'utf8');
+  const block = /^  wasm-bindgen\)\n([\s\S]*?)\n    ;;/m.exec(source)?.[1];
+  assert.ok(block, 'wasm-bindgen block');
+  const lock = readFileSync(join(dirname(script), '..', 'Cargo.lock'), 'utf8');
+  const locked = /^name = "wasm-bindgen"\nversion = "([^"]+)"$/m.exec(lock)?.[1];
+  assert.ok(locked, 'wasm-bindgen in Cargo.lock');
+  assert.equal(/^    version=(\S+)$/m.exec(block)?.[1], locked, 'bump the wasm-bindgen block (version, archive, url, prefix, sha256) with the crate');
+  for (const line of block.split('\n').filter((l) => /^    (archive_name|url|prefix)=/.test(l))) {
+    assert.ok(line.includes(`-${locked}-`) || line.includes(`/${locked}/`), line);
+  }
+});
