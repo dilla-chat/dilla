@@ -180,9 +180,20 @@ fn leaving_about_by_any_route_stops_it(cx: &mut TestAppContext) {
     silent(vcx, "the window closed");
 }
 
+/// Samples ready at once (no decode delay), so a broken gate would start the loop immediately.
+fn ready_samples(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.set_global(about_theme::TestSamples(Some(Arc::from(vec![
+            1000i16;
+            48_000
+        ]))))
+    });
+}
+
 #[gpui::test]
 fn call_sounds_off_is_silent(cx: &mut TestAppContext) {
     let _turn = lock();
+    ready_samples(cx);
     cx.update(|cx| cx.set_global(about_theme::LocalCallSounds(false)));
     let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
     stays_silent(vcx, "Call sounds off", 300);
@@ -192,6 +203,7 @@ fn call_sounds_off_is_silent(cx: &mut TestAppContext) {
 #[gpui::test]
 fn in_a_call_is_silent_and_a_call_starting_stops_it(cx: &mut TestAppContext) {
     let _turn = lock();
+    ready_samples(cx);
     let (host, vcx) = open(cx, state(CallPhase::In, 100), true);
     stays_silent(vcx, "in a call", 300);
     show_about(&host, vcx, false);
@@ -278,6 +290,7 @@ fn other_instance(
 #[gpui::test]
 fn a_call_on_another_instance_at_open_is_silent(cx: &mut TestAppContext) {
     let _turn = lock();
+    ready_samples(cx);
     let _other = other_instance(cx, CallPhase::In);
     let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
     stays_silent(vcx, "another instance is in a call", 300);
@@ -309,6 +322,7 @@ fn call_sounds_off_in_the_instance_prefs_is_silent(cx: &mut TestAppContext) {
         dilla_client::features::notify::KEY_SOUND_VOICE.to_owned(),
         "off".to_owned(),
     )]);
+    ready_samples(cx);
     cx.update(|cx| cx.set_global(about_theme::TestPrefs(prefs)));
     let (host, vcx) = open(cx, state(CallPhase::Idle, 100), true);
     stays_silent(vcx, "Call sounds off in the prefs", 300);

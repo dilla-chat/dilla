@@ -23,10 +23,13 @@ pub struct DateOverride {
 
 impl Global for DateOverride {}
 
-/// Reads `DILLA_SEASONAL_DATE` once, in a debug build without `test-hooks` only; a release build and every test build
-/// read no env var. A value that is not a date is ignored. An override already set (by a test) is kept.
+/// Reads `DILLA_SEASONAL_DATE` once, in a debug build that is neither a unit-test build nor `test-hooks` only; a
+/// release build and every test build read no env var. A value that is not a date is ignored. An override already set (by a test) is kept.
 pub fn install(cx: &mut App) {
-    if !cfg!(debug_assertions) || cfg!(feature = "test-hooks") || cx.has_global::<DateOverride>() {
+    if !cfg!(debug_assertions)
+        || cfg!(any(test, feature = "test-hooks"))
+        || cx.has_global::<DateOverride>()
+    {
         return;
     }
     let date = std::env::var("DILLA_SEASONAL_DATE")
