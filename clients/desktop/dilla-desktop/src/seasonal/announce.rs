@@ -171,8 +171,19 @@ mod tests {
         assert_eq!(rec, vec!["christmas:2027-12-24".to_owned()]);
     }
 
+    /// A sounds holiday missed on its own days is never toasted later: the day after Midsummer, nothing is due.
     #[test]
-    fn a_missed_window_is_never_due_later() {
+    fn a_missed_holiday_is_never_due_later() {
+        assert_eq!(
+            window_of(Theme::Midsummer, date(2027, 6, 26)),
+            Some((date(2027, 6, 25), date(2027, 6, 26)))
+        );
+        assert_eq!(due(date(2027, 6, 27), &[]), None);
+        assert_eq!(due(date(2027, 11, 1), &[]), None, "Halloween is over");
+    }
+
+    #[test]
+    fn winter_is_due_under_a_missed_lucia() {
         // Lucia's day has passed; winter's window, under it, is what is due.
         let a = due(date(2027, 12, 14), &[]).expect("winter is due");
         assert_eq!(

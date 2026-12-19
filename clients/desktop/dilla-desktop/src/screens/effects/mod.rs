@@ -150,3 +150,26 @@ pub fn wake(window: WindowId, cx: &mut App) {
 pub fn layers_len(cx: &App) -> usize {
     cx.try_global::<Layers>().map_or(0, |l| l.0.len())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Replaces the gate's `scene_at_never_reads_the_clock_in_a_test_build`: with no override a test build has no
+    /// seasonal date, so the scene (and the layer's mode) never come from the real clock, whatever the real day.
+    #[gpui::test]
+    fn a_test_build_never_resolves_the_scene_by_the_real_clock(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            assert_eq!(crate::seasonal::date_override(cx), None);
+            assert_eq!(crate::seasonal::active_date(cx), None);
+            assert_eq!(season(cx), None);
+            assert_eq!(scene(cx), None);
+            assert_eq!(mode(cx), Mode::Off);
+            // The same seam with a date: the calendar decides.
+            set_date(Some(jiff::civil::date(2026, 12, 24)), cx);
+            assert_eq!(scene(cx), Some(Scene::Winter));
+            set_date(None, cx);
+            assert_eq!(scene(cx), None);
+        });
+    }
+}
