@@ -137,6 +137,20 @@ evidence exists.
 that concluded `failure`, when at least one job never got a runner and no job really failed. A run with a real failure
 is never re-run.
 
+### Dependency updates
+
+Dependabot (`.github/dependabot.yml`) checks daily and opens at most one grouped pull request per ecosystem: Cargo, Go
+modules, npm (the root and its workspaces, plus `experiments/gpui-pixel-proof`) and GitHub Actions. Major versions come in
+a separate group per ecosystem, so a breaking major never holds back the minor and patch updates. Actions stay pinned as
+`uses: owner/repo@<sha> # vX`, and Dependabot rewrites both.
+
+Dependabot does not touch `rust-toolchain.toml`. `rust-toolchain-bump.yml` reads the latest stable Rust daily and, when it
+is newer than `channel`, opens one pull request, "deps: Rust toolchain <ver>", from `deps/rust-toolchain`. A pull request
+opened with `GITHUB_TOKEN` starts no CI, so close and reopen it to run CI before merging.
+
+The vendored forks in `core/vendor` (and the crates `[patch.crates-io]` replaces) are in the `ignore` list of the Cargo entry
+and move by hand: check them against upstream once a month. Each patch and its reason is in `core/vendor/README.md`.
+
 A release needs a green run of its own workflow on the tagged commit's tree. For `server-release.yml` that is a `server` run that
 is a push to `main`, never a pull request run (`scripts/server-release-gate.mjs`, which waits up to 150
 minutes for the commit's `server` run while it is still queued or in progress). The desktop client's tag workflow needs a
