@@ -78,7 +78,7 @@ test('the YAML subset reads a one-line flow mapping of scalars, as a matrix incl
 test('the CI workflows parse exactly as js-yaml reads them (when js-yaml is installed)', async (t) => {
   let yaml;
   try {
-    yaml = (await import('js-yaml')).default;
+    yaml = await import('js-yaml');
   } catch {
     t.skip('js-yaml is not installed');
     return;
