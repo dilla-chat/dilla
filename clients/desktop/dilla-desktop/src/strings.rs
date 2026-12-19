@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2980] = [
+pub static STRINGS: [(&str, &str); 2986] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -762,6 +762,12 @@ pub static STRINGS: [(&str, &str); 2980] = [
     ("diagnostics.slowRoutes.route", "Request"),
     ("diagnostics.title", "Diagnostics"),
     ("dialog.close", "Close"),
+    ("effects.command.shake", "Shake it off"),
+    ("effects.row.hint", "Winter: 1 December – 6 January."),
+    ("effects.row.hintOffNext", "Off for the next holiday. On again from {date}."),
+    ("effects.row.hintOffNow", "Off for this holiday. On again from {date}."),
+    ("effects.row.label", "Seasonal effects"),
+    ("effects.saveFailed", "Seasonal effects could not be changed. Try again in Voice & audio."),
     ("emoji.add", "Add emoji"),
     ("emoji.added", "Added :{name}:"),
     ("emoji.category.activities", "Activities"),

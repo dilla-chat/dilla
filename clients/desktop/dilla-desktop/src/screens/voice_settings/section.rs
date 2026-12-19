@@ -73,7 +73,7 @@ const CORNER_SELECT_W: f32 = 160.0;
 pub const PTT_ANCHOR: &str = "voice-ptt-key";
 
 /// The rows that keep a status, by id (the id of the row, and the key of its status).
-const ROWS: [&str; 17] = [
+const ROWS: [&str; 18] = [
     "voice-input",
     "voice-input-volume",
     "voice-output",
@@ -89,12 +89,13 @@ const ROWS: [&str; 17] = [
     "voice-call-sounds",
     "voice-ring-sound",
     "voice-seasonal-sounds",
+    "voice-seasonal-effects",
     "voice-overlay",
     "voice-corner",
 ];
 
 /// What a row's control changes: one of the stored voice settings, the overlay's two device prefs, one of the two sounds
-/// Notifications used to hold, or the seasonal sounds switch (on or off).
+/// Notifications used to hold, or the seasonal sounds or effects switch (on or off).
 #[derive(Clone)]
 pub enum RowChange {
     Voice(Setting),
@@ -102,6 +103,7 @@ pub enum RowChange {
     Corner(OverlayCorner),
     Sound(Change),
     Seasonal(bool),
+    Effects(bool),
 }
 
 /// What the device threads report to the view.
@@ -295,6 +297,22 @@ impl VoiceSection {
         ok
     }
 
+    /// The seasonal effects switch (the device's, `crate::screens::effects::prefs`): false when the write was refused, the
+    /// switch left as it was. The row's refusal seam is the section's `refuse_writes`, as the sounds row's.
+    fn set_effects(&mut self, on: bool, cx: &mut Context<Self>) -> bool {
+        #[cfg(feature = "test-hooks")]
+        if self.refuse_writes {
+            return false;
+        }
+        let ok = if on {
+            crate::screens::effects::prefs::turn_on(cx).is_ok()
+        } else {
+            crate::screens::effects::prefs::turn_off(cx).is_ok()
+        };
+        cx.notify();
+        ok
+    }
+
     /// A sound switch's write: the client's preferences, else this view's own (a window without a client).
     fn write_sound(&mut self, change: Change) -> bool {
         match &self.ctx.client {
@@ -322,6 +340,7 @@ impl VoiceSection {
             RowChange::Corner(corner) => self.set_overlay_corner(corner, cx),
             RowChange::Sound(change) => self.write_sound(change),
             RowChange::Seasonal(on) => self.set_seasonal(on, cx),
+            RowChange::Effects(on) => self.set_effects(on, cx),
         };
         // The retry lives in the status store, which outlives this view: it holds the view weakly.
         let me = cx.weak_entity();
@@ -1280,6 +1299,26 @@ impl Render for VoiceSection {
             .hint(super::seasonal::row_hint(cx))
             .status(status("voice-seasonal-sounds"))
             .child(tracked_box("voice-seasonal-sounds-box", seasonal_switch));
+        let effects_switch = {
+            let report = report.clone();
+            Toggle::new(
+                "voice-seasonal-effects-switch",
+                t("effects.row.label"),
+                crate::screens::effects::prefs::is_on(cx),
+            )
+            .fit(Fit::Row)
+            .on_change(move |on, window, cx| {
+                report(
+                    "voice-seasonal-effects",
+                    RowChange::Effects(on),
+                    on_off(!on),
+                )(window, cx);
+            })
+        };
+        let effects_row = SettingsRow::new("voice-seasonal-effects", t("effects.row.label"))
+            .hint(crate::screens::effects::prefs::row_hint(cx))
+            .status(status("voice-seasonal-effects"))
+            .child(tracked_box("voice-seasonal-effects-box", effects_switch));
         let call_row = SettingsRow::new("voice-call-sounds", t("settings.sound.voice"))
             .hint(t("settingsRedesign.voice.callSoundsHint"))
             .status(status("voice-call-sounds"))
@@ -1298,6 +1337,10 @@ impl Render for VoiceSection {
             ),
             RevealTarget::row("voice-seasonal-sounds", move |ring| {
                 seasonal_row.ring(ring).into_any_element()
+            })
+            .into_any_element(),
+            RevealTarget::row("voice-seasonal-effects", move |ring| {
+                effects_row.ring(ring).into_any_element()
             })
             .into_any_element(),
         ];

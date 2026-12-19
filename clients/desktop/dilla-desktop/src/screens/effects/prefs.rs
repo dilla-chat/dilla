@@ -8,11 +8,14 @@
 
 use dilla_client::prefs::{EffectsPrefs, PrefsError};
 use gpui::{App, Global};
+use jiff::ToSpan;
 use jiff::civil::Date;
 
+use crate::format::day_month;
 use crate::seasonal::calendar::has_theme;
 use crate::seasonal::off_through::Switch;
 use crate::seasonal::{switch, today};
+use crate::strings::{t, tf};
 
 /// The session's mirror of the device file's switch. Made from the file at the first change, then written first on every
 /// change; all there is without a device file or during the env audition.
@@ -74,6 +77,26 @@ pub fn is_on(cx: &App) -> bool {
 /// (`switch::is_on_at`).
 pub fn is_on_at(day: Date, cx: &App) -> bool {
     switch::is_on_at(today(cx), day, off_through(cx))
+}
+
+/// The switch row's hint: the season while it is on, or, while it is off, until when (the day after the last off day).
+/// Mirrors `voice_settings::seasonal::row_hint`.
+pub fn row_hint(cx: &App) -> String {
+    let today = today(cx);
+    let off = off_through(cx);
+    if switch::is_on(today, off) {
+        return t("effects.row.hint").to_owned();
+    }
+    let back = off
+        .and_then(|d| d.checked_add(1.day()).ok())
+        .map(day_month)
+        .unwrap_or_default();
+    let key = if has_theme(today) {
+        "effects.row.hintOffNow"
+    } else {
+        "effects.row.hintOffNext"
+    };
+    tf(key, &[("date", &back)])
 }
 
 /// Switches seasonal effects off for this holiday or the next one, and the windows draw again; returns the last day it

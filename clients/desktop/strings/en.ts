@@ -36,6 +36,7 @@ import { gif } from './gif.ts';
 import { storeNewer } from './storeNewer.ts';
 import { settingsWorkspace } from './settingsWorkspace.ts';
 import { settingsRedesign } from './settingsRedesign.ts';
+import { effects } from './effects.ts';
 import { seasonal } from './seasonal.ts';
 import { botCommand } from './botCommand.ts';
 import { utility } from './utility.ts';
@@ -77,6 +78,7 @@ export const en = {
   ...settingsWorkspace,
   ...settingsRedesign,
   ...seasonal,
+  ...effects,
   ...gif,
   ...storeNewer,
   ...privacy,

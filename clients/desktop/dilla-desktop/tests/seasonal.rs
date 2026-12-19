@@ -406,6 +406,173 @@ fn seasonal_row_has_no_icon_and_is_a11y_clean(cx: &mut TestAppContext) {
     panic!("Tab never reached Ring for calls: {order:?}");
 }
 
+// ---- Seasonal effects' row (flow 22): right after Seasonal sounds, the same grammar ----
+
+const EFFECTS: &str = "Seasonal effects";
+const EFFECTS_ROW: &str = "voice-seasonal-effects";
+
+fn effects_saved_shows(cx: &mut VisualTestContext) -> bool {
+    let _ = tree_now(cx);
+    cx.debug_bounds("settings-saved-voice-seasonal-effects-saved")
+        .is_some()
+}
+
+fn effects_hint(cx: &mut VisualTestContext) -> String {
+    let _ = tree_now(cx);
+    cx.update(|window, _| {
+        let update = window.a11y_tree_update().expect("accessibility is on");
+        update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(EFFECTS) && format!("{:?}", n.role()) == "Label")
+            .and_then(|(_, n)| n.description().map(str::to_owned))
+            .unwrap_or_default()
+    })
+}
+
+/// On by default, with the season as its hint; a click gives "Saved" and it is off.
+#[gpui::test]
+fn the_effects_switch_is_on_by_default_and_reads_saved(cx: &mut TestAppContext) {
+    let dir = root("effects-default");
+    let (_host, cx) = open(cx, &dir, Some((date(2027, 12, 24), false)));
+    assert!(switch_on(cx, EFFECTS), "on by default");
+    assert_eq!(effects_hint(cx), "Winter: 1 December \u{2013} 6 January.");
+    click_node(cx, "Switch", EFFECTS);
+    assert!(effects_saved_shows(cx), "the row says Saved");
+    assert!(!switch_on(cx, EFFECTS));
+    assert!(switch_on(cx, LABEL), "seasonal sounds are untouched");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn effects_off_on_24_december_says_7_jan(cx: &mut TestAppContext) {
+    let dir = root("effects-dec");
+    let (_host, cx) = open(cx, &dir, Some((date(2027, 12, 24), false)));
+    click_node(cx, "Switch", EFFECTS);
+    assert!(!switch_on(cx, EFFECTS));
+    assert!(effects_hint(cx).contains("Off for this holiday. On again from 7 Jan."));
+    set_day(cx, date(2028, 1, 7), false);
+    assert!(switch_on(cx, EFFECTS), "on again by itself");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn effects_off_in_november_names_the_next_holiday(cx: &mut TestAppContext) {
+    let dir = root("effects-nov");
+    let (_host, cx) = open(cx, &dir, Some((date(2027, 11, 10), false)));
+    click_node(cx, "Switch", EFFECTS);
+    assert!(!switch_on(cx, EFFECTS));
+    assert!(effects_hint(cx).contains("Off for the next holiday. On again from 7 Jan."));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn a_refused_effects_write_says_try_again(cx: &mut TestAppContext) {
+    let dir = root("effects-refused");
+    let (host, cx) = open(cx, &dir, Some((date(2027, 12, 24), false)));
+    let section = host.read_with(cx, |h, _| h.voice.clone().expect("drawn"));
+    section.update(cx, |s, _| s.refuse_writes = true);
+    click_node(cx, "Switch", EFFECTS);
+    assert!(switch_on(cx, EFFECTS), "the switch is drawn as before");
+    let status = cx.update(|window, cx| {
+        dilla_desktop::screens::settings_status::status(
+            window.window_handle().window_id(),
+            (SectionId::User(UserSection::Voice), EFFECTS_ROW.into()),
+            cx,
+        )
+    });
+    match status {
+        RowStatus::Failed { retry_label, .. } => assert_eq!(retry_label.as_ref(), "Try again"),
+        _ => panic!("the row says it failed"),
+    }
+    assert!(tree_now(cx).has("Button", "Try again"));
+    assert!(switch_on(cx, LABEL), "seasonal sounds are untouched");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// "snow" finds the anchor, and opening it rings the row.
+#[gpui::test]
+fn search_finds_seasonal_effects(cx: &mut TestAppContext) {
+    let found = search(false, "snow", &Access::default());
+    let first = found.first().expect("a result");
+    assert_eq!(first.anchor, Some(EFFECTS_ROW));
+    assert_eq!(first.label, EFFECTS);
+
+    cx.update(dilla_desktop::install);
+    let (_host, vcx) = cx.add_window_view(|_, cx| {
+        UserSettingsHost::new(
+            Some(UserSection::Voice),
+            None,
+            SlotCx {
+                state: Arc::new(AppState::default()),
+                ..SlotCx::default()
+            },
+            cx,
+        )
+    });
+    vcx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(800.0)));
+    vcx.update(|_, cx| cx.set_reduce_motion(false));
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        dilla_desktop::screens::settings_reveal::request(window.window_handle(), EFFECTS_ROW, cx)
+    });
+    for _ in 0..6 {
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+    }
+    assert!(
+        vcx.debug_bounds("settings-row-voice-seasonal-effects-ring")
+            .is_some(),
+        "the row rings"
+    );
+}
+
+/// The switch is named "Seasonal effects", Tab reaches it right after "Seasonal sounds", the row has no icon, and the
+/// tree lints clean.
+#[gpui::test]
+fn effects_row_follows_sounds_and_is_a11y_clean(cx: &mut TestAppContext) {
+    let dir = root("effects-a11y");
+    let (host, cx) = open(cx, &dir, Some((date(2027, 12, 24), false)));
+    let tree = tree_now(cx);
+    assert!(tree.has("Switch", EFFECTS));
+    let lint = tree.lint();
+    assert!(
+        lint.is_empty(),
+        "{:?}",
+        lint.iter()
+            .map(|v| (v.rule, v.node.clone()))
+            .collect::<Vec<_>>()
+    );
+    let text = |cx: &mut VisualTestContext, row: &'static str| {
+        cx.debug_bounds(row)
+            .unwrap_or_else(|| panic!("{row} is drawn"))
+            .left()
+    };
+    assert_eq!(
+        text(cx, "settings-row-voice-seasonal-effects-text"),
+        text(cx, "settings-row-voice-ring-sound-text"),
+        "no icon before the text"
+    );
+    let root_focus = host.read_with(cx, |h, _| h.root.clone());
+    cx.update(|w, cx| root_focus.focus(w, cx));
+    let mut order: Vec<String> = Vec::new();
+    for _ in 0..80 {
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        let tree = tree_now(cx);
+        let Some(name) = tree.focused().and_then(|n| n.name()).map(str::to_owned) else {
+            continue;
+        };
+        if order.last().map(String::as_str) == Some(LABEL) {
+            assert_eq!(name, EFFECTS, "after {LABEL}: {order:?}");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        order.push(name);
+    }
+    panic!("Tab never reached {LABEL}: {order:?}");
+}
+
 // ---- Task 7: the toast, once per holiday, only when the person is here (spec S9, S10) ----
 
 use dilla_desktop::app::{AppView, Launch};
