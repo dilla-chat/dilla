@@ -34,22 +34,42 @@ pub fn due(today: Date, announced: &[String]) -> Option<Announcement> {
     (!announced.contains(&id)).then_some(a)
 }
 
-/// What is on for the person. This plan always passes `effects: false`; Phase B fills it.
+/// What is on for the person: the sounds half and the effects half of a holiday's toast.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Parts {
     pub sounds: bool,
     pub effects: bool,
 }
 
-/// The toast's string key: `seasonal.toast.today` for a single-day window, else `seasonal.toast.until`; `None` when
-/// nothing is on, so nothing shows and nothing is recorded. Phase B adds the effects arms.
+/// The toast's string key, or `None` when nothing is on (nothing shows and nothing is recorded). Winter has no sound
+/// set: its toast is the effects half alone, whatever `parts.sounds` says. Otherwise the key names what is on: sounds
+/// and effects, sounds, or effects, each "today" for a single-day window and "until" for a longer one.
 pub fn notice_key(a: &Announcement, parts: Parts) -> Option<&'static str> {
-    match parts {
-        // A theme without a sound set (winter) has no sounds half, whatever the switch says.
-        Parts { sounds: true, .. } if !a.theme.has_sounds() => None,
-        Parts { sounds: true, .. } if a.single_day() => Some("seasonal.toast.today"),
-        Parts { sounds: true, .. } => Some("seasonal.toast.until"),
-        Parts { sounds: false, .. } => None,
+    if a.theme == Theme::Winter {
+        return parts.effects.then_some("seasonal.toast.winter");
+    }
+    let single = a.single_day();
+    match (parts.sounds, parts.effects) {
+        (true, true) if single => Some("seasonal.toast.bothToday"),
+        (true, true) => Some("seasonal.toast.bothUntil"),
+        (true, false) if single => Some("seasonal.toast.today"),
+        (true, false) => Some("seasonal.toast.until"),
+        (false, true) if single => Some("seasonal.toast.effectsToday"),
+        (false, true) => Some("seasonal.toast.effectsUntil"),
+        (false, false) => None,
+    }
+}
+
+/// The string key of the toast that says what Turn off switched off, or `None` when nothing was on.
+pub fn turned_off_key(a: &Announcement, parts: Parts) -> Option<&'static str> {
+    if a.theme == Theme::Winter {
+        return parts.effects.then_some("seasonal.toast.winterTurnedOff");
+    }
+    match (parts.sounds, parts.effects) {
+        (true, true) => Some("seasonal.toast.bothTurnedOff"),
+        (true, false) => Some("seasonal.toast.turnedOff"),
+        (false, true) => Some("seasonal.toast.effectsTurnedOff"),
+        (false, false) => None,
     }
 }
 
@@ -220,6 +240,78 @@ mod tests {
         ] {
             assert_eq!(due(day, &[]), None, "{day}");
         }
+    }
+
+    const BOTH: Parts = Parts {
+        sounds: true,
+        effects: true,
+    };
+    const EFFECTS: Parts = Parts {
+        sounds: false,
+        effects: true,
+    };
+    const NEITHER: Parts = Parts {
+        sounds: false,
+        effects: false,
+    };
+
+    #[test]
+    fn notice_key_names_what_is_on() {
+        let christmas = due(date(2027, 12, 24), &[]).expect("Christmas is due");
+        assert_eq!(
+            notice_key(&christmas, BOTH),
+            Some("seasonal.toast.bothUntil")
+        );
+        assert_eq!(notice_key(&christmas, SOUNDS), Some("seasonal.toast.until"));
+        assert_eq!(
+            notice_key(&christmas, EFFECTS),
+            Some("seasonal.toast.effectsUntil")
+        );
+        assert_eq!(notice_key(&christmas, NEITHER), None);
+        let lucia = due(date(2027, 12, 13), &[]).expect("Lucia is due");
+        assert_eq!(notice_key(&lucia, BOTH), Some("seasonal.toast.bothToday"));
+        assert_eq!(notice_key(&lucia, SOUNDS), Some("seasonal.toast.today"));
+        assert_eq!(
+            notice_key(&lucia, EFFECTS),
+            Some("seasonal.toast.effectsToday")
+        );
+        assert_eq!(notice_key(&lucia, NEITHER), None);
+        let winter = due(date(2027, 12, 2), &[]).expect("winter is due");
+        assert_eq!(winter.theme, Theme::Winter);
+        // The effects half wins even when the sounds half is also on (winter has no sound set).
+        assert_eq!(notice_key(&winter, BOTH), Some("seasonal.toast.winter"));
+        assert_eq!(notice_key(&winter, EFFECTS), Some("seasonal.toast.winter"));
+        assert_eq!(notice_key(&winter, SOUNDS), None);
+        assert_eq!(notice_key(&winter, NEITHER), None);
+    }
+
+    #[test]
+    fn turned_off_key_names_what_went_off() {
+        let christmas = due(date(2027, 12, 24), &[]).expect("Christmas is due");
+        assert_eq!(
+            turned_off_key(&christmas, BOTH),
+            Some("seasonal.toast.bothTurnedOff")
+        );
+        assert_eq!(
+            turned_off_key(&christmas, SOUNDS),
+            Some("seasonal.toast.turnedOff")
+        );
+        assert_eq!(
+            turned_off_key(&christmas, EFFECTS),
+            Some("seasonal.toast.effectsTurnedOff")
+        );
+        assert_eq!(turned_off_key(&christmas, NEITHER), None);
+        let winter = due(date(2027, 12, 2), &[]).expect("winter is due");
+        assert_eq!(
+            turned_off_key(&winter, BOTH),
+            Some("seasonal.toast.winterTurnedOff")
+        );
+        assert_eq!(
+            turned_off_key(&winter, EFFECTS),
+            Some("seasonal.toast.winterTurnedOff")
+        );
+        assert_eq!(turned_off_key(&winter, SOUNDS), None);
+        assert_eq!(turned_off_key(&winter, NEITHER), None);
     }
 
     #[test]

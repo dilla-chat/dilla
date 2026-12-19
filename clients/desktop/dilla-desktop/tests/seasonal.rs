@@ -1049,3 +1049,139 @@ fn env_audition_toasts_but_writes_no_record(cx: &mut TestAppContext) {
     assert!(file_announced(&dir).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- Phase B Task B4: one toast for sounds and effects, and the winter toast ----
+
+use dilla_desktop::screens::effects::prefs as effects_prefs;
+
+/// The window shows effects (the other tests keep Reduce motion on, so their toasts name sounds only).
+fn with_effects(vcx: &mut VisualTestContext) {
+    vcx.update(|_, cx| cx.set_reduce_motion(false));
+}
+
+fn effects_off_through(vcx: &mut VisualTestContext) -> Option<Date> {
+    vcx.update(|_, cx| effects_prefs::off_through(cx))
+}
+
+#[gpui::test]
+fn the_toast_names_sounds_and_effects(cx: &mut TestAppContext) {
+    let dir = root("both");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    with_effects(vcx);
+    activate(vcx);
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("Christmas sounds and effects are on until 26 Dec.")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn call_sounds_off_names_effects_only(cx: &mut TestAppContext) {
+    let dir = root("effects-only");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), false, false);
+    with_effects(vcx);
+    activate(vcx);
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("Christmas effects are on until 26 Dec.")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn the_winter_toast_shows_once_per_winter(cx: &mut TestAppContext) {
+    let dir = root("winter-once");
+    let (view, vcx) = app(cx, &dir, Some(date(2027, 12, 2)), true, false);
+    with_effects(vcx);
+    activate(vcx);
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("It snows in Dilla until 6 January.")
+    );
+    assert_eq!(session_announced(vcx), vec!["winter:2027-12-01".to_owned()]);
+    assert_eq!(file_announced(&dir), vec!["winter:2027-12-01".to_owned()]);
+    set_day(vcx, date(2027, 12, 20), false);
+    tick(&view, vcx, Duration::from_secs(1));
+    assert_eq!(shown(vcx), 1, "no second winter toast");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn turn_off_both_from_the_toast(cx: &mut TestAppContext) {
+    let dir = root("off-both");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    with_effects(vcx);
+    activate(vcx);
+    click_node(vcx, "Button", "Turn off");
+    assert_eq!(vcx.update(|_, cx| off_through(cx)), Some(date(2028, 1, 6)));
+    assert_eq!(effects_off_through(vcx), Some(date(2028, 1, 6)));
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("Christmas sounds and effects are off until 7 Jan.")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn turn_off_winter_from_the_toast(cx: &mut TestAppContext) {
+    let dir = root("off-winter");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 2)), true, false);
+    with_effects(vcx);
+    activate(vcx);
+    click_node(vcx, "Button", "Turn off");
+    assert_eq!(toast(vcx).as_deref(), Some("Snow is off until 7 Jan."));
+    assert_eq!(effects_off_through(vcx), Some(date(2028, 1, 6)));
+    assert_eq!(
+        vcx.update(|_, cx| off_through(cx)),
+        None,
+        "sounds untouched"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn turn_off_both_with_a_refused_effects_write(cx: &mut TestAppContext) {
+    let dir = root("off-refused-effects");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    with_effects(vcx);
+    activate(vcx);
+    vcx.update(|_, cx| cx.set_global(effects_prefs::RefuseWrites(true)));
+    click_node(vcx, "Button", "Turn off");
+    assert_eq!(vcx.update(|_, cx| off_through(cx)), Some(date(2028, 1, 6)));
+    assert_eq!(effects_off_through(vcx), None, "effects still on");
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("Seasonal effects could not be changed. Try again in Voice & audio.")
+    );
+    let w = wid(vcx);
+    assert_eq!(vcx.update(|_, cx| kind_in(w, cx)), Some(ToastKind::Error));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn reduce_motion_hides_the_winter_toast_until_it_is_off(cx: &mut TestAppContext) {
+    let dir = root("winter-reduce");
+    let (view, vcx) = app(cx, &dir, Some(date(2027, 12, 2)), true, false);
+    activate(vcx);
+    assert_eq!(shown(vcx), 0);
+    assert!(session_announced(vcx).is_empty());
+    assert!(file_announced(&dir).is_empty());
+    with_effects(vcx);
+    tick(&view, vcx, Duration::from_secs(1));
+    assert_eq!(
+        toast(vcx).as_deref(),
+        Some("It snows in Dilla until 6 January.")
+    );
+    assert_eq!(shown(vcx), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn reduce_motion_names_sounds_only(cx: &mut TestAppContext) {
+    let dir = root("reduce-sounds");
+    let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
+    activate(vcx);
+    assert_eq!(toast(vcx).as_deref(), Some(CHRISTMAS));
+    let _ = std::fs::remove_dir_all(&dir);
+}

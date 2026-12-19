@@ -17,8 +17,9 @@ use jiff::ToSpan;
 use jiff::civil::Date;
 
 use crate::format::day_month;
+use crate::screens::effects;
 use crate::screens::voice::keys as voice_keys;
-use crate::seasonal::announce::{self, Parts, notice_key};
+use crate::seasonal::announce::{self, Announcement, Parts, notice_key};
 use crate::seasonal::calendar::{Theme, has_theme};
 use crate::seasonal::off_through::{Switch, file};
 use crate::seasonal::{active_date, switch, today};
@@ -171,15 +172,16 @@ pub fn on_active(window: WindowId, call_sounds_on: bool, cx: &mut App) {
     };
     let parts = Parts {
         sounds: switch::is_on(today, off_through(cx)) && call_sounds_on && due.theme.has_sounds(),
-        effects: false,
+        effects: crate::screens::effects::effects_on_at(today, cx),
     };
     let Some(key) = notice_key(&due, parts) else {
         return;
     };
     let theme = t(due.theme.name_key());
     let text = tf(key, &[("theme", theme), ("date", &day_month(due.end))]);
+    let announcement = due.clone();
     let on_press: ToastPress = Rc::new(move |window: &mut Window, cx: &mut App| {
-        turn_off_from_toast(window.window_handle().window_id(), theme, cx);
+        turn_off_from_toast(window.window_handle().window_id(), &announcement, parts, cx);
         window.refresh();
     });
     show_toast_with_action_in(
@@ -202,20 +204,31 @@ pub fn on_active(window: WindowId, call_sounds_on: bool, cx: &mut App) {
     }
 }
 
-/// The toast's Turn off: what the switch does, then until when, or that it failed and where to try again.
-fn turn_off_from_toast(window: WindowId, theme: &str, cx: &mut App) {
-    match turn_off(cx) {
-        Ok(through) => {
-            let back = through
-                .checked_add(1.day())
-                .map(day_month)
-                .unwrap_or_default();
-            let text = tf(
-                "seasonal.toast.turnedOff",
-                &[("theme", theme), ("date", &back)],
-            );
-            show_toast_in(Some(window), text, cx);
-        }
-        Err(_) => show_error_toast_in(Some(window), t("seasonal.toast.turnOffFailed"), cx),
+/// The toast's Turn off: each half that was on goes off (sounds first, then effects), then one toast says until when,
+/// or which half could not be changed and where to try again. A half that worked stays off when the other fails.
+fn turn_off_from_toast(window: WindowId, a: &Announcement, parts: Parts, cx: &mut App) {
+    let sounds = parts.sounds.then(|| turn_off(cx));
+    let effects = parts.effects.then(|| effects::prefs::turn_off(cx));
+    if matches!(sounds, Some(Err(_))) {
+        show_error_toast_in(Some(window), t("seasonal.toast.turnOffFailed"), cx);
+        return;
     }
+    if matches!(effects, Some(Err(_))) {
+        show_error_toast_in(Some(window), t("effects.saveFailed"), cx);
+        return;
+    }
+    let through = [sounds, effects]
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .max();
+    let (Some(key), Some(through)) = (announce::turned_off_key(a, parts), through) else {
+        return;
+    };
+    let back = through
+        .checked_add(1.day())
+        .map(day_month)
+        .unwrap_or_default();
+    let text = tf(key, &[("theme", t(a.theme.name_key())), ("date", &back)]);
+    show_toast_in(Some(window), text, cx);
 }

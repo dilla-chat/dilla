@@ -24,8 +24,8 @@ describe('flow 21 (seasonal sounds)', () => {
     assert.strictEqual(listed.size, pairs.length, 'no key is listed twice');
     assert.deepStrictEqual(own.map(([key]) => key).filter(k => !listed.has(k)), []);
     assert.deepStrictEqual([...listed].filter(k => !k.startsWith(PREFIX)), []);
-    assert.strictEqual(pairs.length, 20, 'spec S11 and Phase B: twenty keys');
-    assert.strictEqual(own.length, 20);
+    assert.strictEqual(pairs.length, 28, 'spec S11 and Phase B: twenty-eight keys');
+    assert.strictEqual(own.length, 28);
     assert.ok(listed.has('seasonal.theme.winter'), 'winter is listed');
   });
 
@@ -45,6 +45,13 @@ describe('flow 21 (seasonal sounds)', () => {
       'seasonal.toast.until': ['{theme}', '{date}'],
       'seasonal.toast.today': ['{theme}'],
       'seasonal.toast.turnedOff': ['{theme}', '{date}'],
+      'seasonal.toast.bothUntil': ['{theme}', '{date}'],
+      'seasonal.toast.bothToday': ['{theme}'],
+      'seasonal.toast.effectsUntil': ['{theme}', '{date}'],
+      'seasonal.toast.effectsToday': ['{theme}'],
+      'seasonal.toast.bothTurnedOff': ['{theme}', '{date}'],
+      'seasonal.toast.effectsTurnedOff': ['{theme}', '{date}'],
+      'seasonal.toast.winterTurnedOff': ['{date}'],
     };
     for (const [key, value] of own) {
       const found = [...value.matchAll(/\{[^}]*\}/g)].map(m => m[0]).sort();

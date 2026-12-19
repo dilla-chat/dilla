@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2986] = [
+pub static STRINGS: [(&str, &str); 2994] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1708,11 +1708,19 @@ pub static STRINGS: [(&str, &str); 2986] = [
     ("seasonal.theme.valentines", "Valentine’s Day"),
     ("seasonal.theme.walpurgisNight", "Walpurgis Night"),
     ("seasonal.theme.winter", "Winter"),
+    ("seasonal.toast.bothToday", "{theme} sounds and effects are on today."),
+    ("seasonal.toast.bothTurnedOff", "{theme} sounds and effects are off until {date}."),
+    ("seasonal.toast.bothUntil", "{theme} sounds and effects are on until {date}."),
+    ("seasonal.toast.effectsToday", "{theme} effects are on today."),
+    ("seasonal.toast.effectsTurnedOff", "{theme} effects are off until {date}."),
+    ("seasonal.toast.effectsUntil", "{theme} effects are on until {date}."),
     ("seasonal.toast.today", "{theme} sounds are on today."),
     ("seasonal.toast.turnOff", "Turn off"),
     ("seasonal.toast.turnOffFailed", "Seasonal sounds could not be turned off. Try again in Voice & audio."),
     ("seasonal.toast.turnedOff", "{theme} sounds are off until {date}."),
     ("seasonal.toast.until", "{theme} sounds are on until {date}."),
+    ("seasonal.toast.winter", "It snows in Dilla until 6 January."),
+    ("seasonal.toast.winterTurnedOff", "Snow is off until {date}."),
     ("send.tooLarge", "This message is too large to send. Send fewer files or remove a link preview."),
     ("serverNotify.body", "A server’s setting applies to its channels unless a channel has its own."),
     ("serverNotify.mode.all", "All messages"),
