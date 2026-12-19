@@ -973,7 +973,7 @@ impl ureq::unversioned::transport::Transport for RestartingTransport {
                         }
                         next = NextTimeout {
                             after: Wait::Exact(left),
-                            reason: timeout.reason,
+                            ..timeout
                         };
                     }
                 }
@@ -3733,6 +3733,7 @@ mod tests {
             .await_input(NextTimeout {
                 after: Duration::from_secs(60).into(),
                 reason: ureq::Timeout::Global,
+                ..NextTimeout::default()
             })
             .unwrap_err();
         assert!(matches!(err, ureq::Error::Timeout(ureq::Timeout::Global)));
@@ -3768,6 +3769,7 @@ mod tests {
         let timeout = NextTimeout {
             after: Duration::from_secs(1).into(),
             reason: ureq::Timeout::Global,
+            ..NextTimeout::default()
         };
         let mut t = RestartingTransport::new(Box::new(Fake {
             buffers: LazyBuffers::new(64, 64),
