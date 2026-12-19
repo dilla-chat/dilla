@@ -212,7 +212,26 @@ fn click_through(window: &gpui::Window) -> anyhow::Result<()> {
     if !borderless_popup(hwnd) {
         log::info!("overlay: the borderless popup style was refused");
     }
+    remeasure_frame(hwnd);
     Ok(())
+}
+
+/// GPUI keeps the frame's size (window rect less client rect, gpui-pre-windows `WindowBorderOffset`) from the window's
+/// creation and counts it in `bounds()` and every move or resize; after [`borderless_popup`] it is stale (about 1 px).
+/// GPUI measures it again on `WM_SETTINGCHANGE` with a non-zero action (its `handle_system_settings_changed`); the
+/// action sent is `SPI_GETWHEELSCROLLLINES`, whose only other effect there is re-reading the wheel's settings. Final
+/// review of #286: no patch of the vendored GPUI is needed.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)] // One user32 call on a live HWND; the SAFETY note is at the block.
+fn remeasure_frame(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETWHEELSCROLLLINES, SendMessageW, WM_SETTINGCHANGE,
+    };
+    // SAFETY: `hwnd` is a live window of this thread; the message is sent to it alone (no broadcast), with a null
+    // `lParam`, which GPUI reads only when the action is zero.
+    unsafe {
+        SendMessageW(hwnd, WM_SETTINGCHANGE, SPI_GETWHEELSCROLLLINES as usize, 0);
+    }
 }
 
 /// Jonas 2026-12-19 (alpha.44): "theres a small white line on windows overlay when no one is speaking". GPUI makes a
@@ -221,23 +240,40 @@ fn click_through(window: &gpui::Window) -> anyhow::Result<()> {
 /// line of the non-client area stays, seen on the empty transparent overlay. The style becomes `WS_POPUP` (kept: whether
 /// it is shown or disabled), which has no non-client area, and the frame is recomputed. GPUI's handler still runs for
 /// it: it only restores the top edge DefWindowProc already leaves alone for a popup, and the overlay is never maximized
-/// or full screen. Answers whether the style took.
+/// or full screen. Copilot on #286: the window then keeps the client rect GPUI placed (its intended bounds, in screen
+/// pixels), now its whole rect, so no row aligned to the right or bottom sits inside the real edge; the move and resize
+/// send `WM_SIZE`, which GPUI's viewport follows. Answers whether the style took.
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)] // user32 calls on a live HWND; the SAFETY note is at the block.
 fn borderless_popup(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        GWL_STYLE, GetClientRect, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
         SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_DISABLED, WS_POPUP, WS_VISIBLE,
     };
     // SAFETY: `hwnd` is a live top-level window of this thread (GPUI's overlay inside its build closure, or a test's
-    // own window); the calls only read and set its style and recompute its frame, and take no pointers besides the
-    // handle (the null insert-after is ignored under `SWP_NOZORDER`).
+    // own window); the calls only read and set its style and place, read its client rect into locals that outlive
+    // them, and take no other pointers (the null insert-after is ignored under `SWP_NOZORDER`).
     unsafe {
+        let mut client = RECT::default();
+        let mut origin = POINT::default();
+        if GetClientRect(hwnd, &mut client) == 0 || ClientToScreen(hwnd, &mut origin) == 0 {
+            return false;
+        }
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         let want = WS_POPUP | (style & (WS_VISIBLE | WS_DISABLED));
         SetWindowLongPtrW(hwnd, GWL_STYLE, want as isize);
-        let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-        SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, flags) != 0
+        let flags = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE;
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            origin.x,
+            origin.y,
+            client.right - client.left,
+            client.bottom - client.top,
+            flags,
+        ) != 0
             && GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 == want
     }
 }
@@ -546,8 +582,9 @@ mod capture_tests {
     #[test]
     #[allow(unsafe_code)] // user32 calls on the test's own window; the SAFETY note is at the block.
     fn the_overlay_window_has_no_frame_line() {
-        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Foundation::{POINT, RECT};
         use windows_sys::Win32::Graphics::Dwm::{DWMWA_NCRENDERING_ENABLED, DwmGetWindowAttribute};
+        use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, GWL_STYLE, GetClientRect, GetWindowLongPtrW,
             GetWindowRect, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
@@ -590,7 +627,33 @@ mod capture_tests {
             outer, inner,
             "GPUI's PopUp style has a frame, so this test can fail"
         );
+        // The client rect GPUI placed (its intended bounds), in screen pixels.
+        let placed = {
+            let (mut client, mut origin) = (RECT::default(), POINT::default());
+            // SAFETY: the test's live window; the rect and point outlive the calls.
+            unsafe {
+                assert_ne!(GetClientRect(hwnd, &mut client), 0);
+                assert_ne!(ClientToScreen(hwnd, &mut origin), 0);
+            }
+            (origin.x, origin.y, client.right, client.bottom)
+        };
         assert!(borderless_popup(hwnd), "the style takes");
+        let mut whole = RECT::default();
+        // SAFETY: as above.
+        unsafe { assert_ne!(GetWindowRect(hwnd, &mut whole), 0) };
+        assert_eq!(
+            (
+                whole.left,
+                whole.top,
+                whole.right - whole.left,
+                whole.bottom - whole.top
+            ),
+            placed,
+            "the window is now exactly the client rect GPUI placed"
+        );
+        // GPUI measures its frame offset again on this message; with no frame left, that offset is 0, so its
+        // reported bounds are the window rect (GPUI adds the offset to the client rect).
+        remeasure_frame(hwnd);
         let (outer, inner) = size(hwnd);
         assert_eq!(outer, inner, "no non-client pixels");
         // SAFETY: as above.
