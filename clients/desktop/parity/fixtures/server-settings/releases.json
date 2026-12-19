@@ -5,7 +5,7 @@
     800
   ],
   "viewer": "ada",
-  "route": "/c/{midgard}/settings/channels",
+  "route": "/c/{midgard}/settings/bot",
   "clock": 1794481738,
   "world": {
     "people": [

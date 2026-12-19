@@ -1,44 +1,42 @@
+Ada Lindqvist-Bergs…
+AL
+ACCOUNT
+@ada
 Profile
-YOU
 ESC
+You
 How people see you across your servers.
-Profile
-Sign-in
+Search settings
 Profile picture
-Devices
 AL
 Change
+ACCOUNT
+Choose an image, or drop one here.
 AL
-Sync
+Profile
 Display name
-Ada Lindqvist-Bergström of	the Northern Release Train
-Notifications
-Ada Lindqvist-Bergström of the Northern Release Train
+Ada Lindqvist-Bergström	of the Northern Release	Train
+Sign-in
+Ada Lindqvist-Bergström of the Northern Release Tr
+Devices & sync
 @ada · Heads down until the 14th,	ping me for anything that blocks	the release train
-Voice
+APP
 Status message
+Notifications
+Heads down until the 14th, ping me for anything th
+Maintainer of the release	train.	On call every other week, so	expect slow replies on those.	Ask me about voice, the build	pipeline and why the staging	box is called Bifrost.
+Voice & audio
 Keyboard
-Maintainer of the release train.	On call every other week, so	expect slow replies on those. Ask	me about voice, the build	pipeline and why the staging box	is called Bifrost.
-Heads down until the 14th, ping me for anything that
-Appearance
 Bio
-Privacy
+Appearance
 Maintainer of the release train.
-Diagnostics
-On call every other week, so expect slow replies on
-those. Ask me about voice, the build pipeline and
-why the staging box is called Bifrost.
-MIDGARD CREW
+On call every other week, so expect slow replies
+on those. Ask me about voice, the build pipeline
+PRIVACY & SAFETY
+Privacy
 Name, status and bio are stored readable by the host, unlike	messages.
-Overview
-Roles
-Invites
-Bot
-Music
-Channels
-GIFs
-Emoji
-Members
-Self-service roles
-Welcome messages
-Join roles
+Safety numbers
+SUPPORT
+About & updates
+Diagnostics
+Dilla 0.2.0-alpha.43

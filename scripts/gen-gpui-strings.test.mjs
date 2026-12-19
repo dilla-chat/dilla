@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -61,19 +62,40 @@ test('copy_pass: sentence case, one name per action, Dilla in sentences, placeho
   assert.deepEqual(applyOverrides({ a: 'x' }, { a: 'y {member}' }, new Set(['a'])), { a: 'y {member}' });
 });
 
-test('no_web_wording_on_the_desktop: no key the desktop reads names the browser, a tab or a page reload', async () => {
-  const table = new Map(await entries());
-  const desktop = join(resolve(dirname(fileURLToPath(import.meta.url)), '..'), 'clients', 'desktop');
+/** The Rust the desktop ships under `root`: every `.rs` file but the generated table, build output and test files. */
+function shippedRust(root) {
   let src = '';
   const walk = (d) => {
     for (const f of readdirSync(d, { withFileTypes: true })) {
-      if (f.name === 'target' || f.name === 'strings.rs') continue;
+      if (f.name === 'target' || f.name === 'strings.rs' || (f.isDirectory() && f.name === 'tests')) continue;
       const p = join(d, f.name);
       if (f.isDirectory()) walk(p);
       else if (f.name.endsWith('.rs')) src += readFileSync(p, 'utf8');
     }
   };
-  walk(desktop);
+  walk(root);
+  return src;
+}
+
+test('shipped_rust: a key quoted only under tests/ is not read by the desktop', () => {
+  const root = mkdtempSync(join(tmpdir(), 'gpui-strings-'));
+  try {
+    mkdirSync(join(root, 'crate', 'src'), { recursive: true });
+    mkdirSync(join(root, 'crate', 'tests'), { recursive: true });
+    writeFileSync(join(root, 'crate', 'src', 'a.rs'), 't("a.shipped");');
+    writeFileSync(join(root, 'crate', 'tests', 'b.rs'), 't("a.testOnly");');
+    const src = shippedRust(root);
+    assert.ok(src.includes('"a.shipped"'));
+    assert.ok(!src.includes('"a.testOnly"'), 'test files ship no UI');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('no_web_wording_on_the_desktop: no key the desktop reads names the browser, a tab or a page reload', async () => {
+  const table = new Map(await entries());
+  const desktop = join(resolve(dirname(fileURLToPath(import.meta.url)), '..'), 'clients', 'desktop');
+  const src = shippedRust(desktop);
   // These name the system browser the desktop really opens (passkeys, single sign-on, the web app), or tab characters.
   const allowed = /^(factorSignin\.|factor\.passkey\.body$|factor\.error\.desktopUnsupported$|factorSettings\.stepUp\.passkeyUnsupported$|.*\.(topic|name|reason)Control$|create\.name\.control$)/;
   const web = /\bbrowsers?\b|\btabs?\b|reload the page|\bthis site\b/i;

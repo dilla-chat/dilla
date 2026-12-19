@@ -86,7 +86,8 @@
             ],
             "members": [
               "mira"
-            ]
+            ],
+            "self_service": true
           },
           {
             "id": "r01",
@@ -99,7 +100,8 @@
             ],
             "members": [
               "bjorn"
-            ]
+            ],
+            "self_service": true
           },
           {
             "id": "r02",
@@ -289,7 +291,15 @@
             "system": true,
             "position": 1073741824
           }
-        ]
+        ],
+        "bot": {
+          "capabilities": [
+            "roles"
+          ],
+          "botChannels": [
+            "general"
+          ]
+        }
       }
     ],
     "messages": [

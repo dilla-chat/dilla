@@ -1,31 +1,43 @@
-Devices
-YOU
+Ada
+AD
+ACCOUNT
+@ada
+Devices & sync
 ESC
-Every device that holds your keys.
-Profile
-Sign-in
+You
+Every device that holds your keys, and what follows you between them.
+Search settings
+THIS DEVICE
+ACCOUNT
 Chrome on Linux
 THIS DEVICE
+Rename
 Sign out
-active now · a6f2d8
-Devices
-Sync
+Profile
+Active now · a6f2d8
+Sign-in
+Devices & sync
+OTHER DEVICES
+Removing a device signs it out everywhere and needs your recovery key.
+APP
 Unnamed device
+Notifications
+Rename
 Remove
 5048c3
-Notifications
-Voice
+Voice & audio
 Keyboard
+SYNC
 Appearance
+Sync
+OFF
+Turn on sync
+Your settings, read positions, blocks and verifications stay on	this device.
+PRIVACY & SAFETY
 Privacy
+Audio devices, window layout and system-wide shortcuts stay on this device.
+Safety numbers
+SUPPORT
+About & updates
 Diagnostics
-MIDGARD CREW
-Overview
-Roles
-Invites
-Bot
-Music
-Channels
-GIFs
-Emoji
-Members
+Dilla 0.2.0-alpha.43

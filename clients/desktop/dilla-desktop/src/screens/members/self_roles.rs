@@ -23,7 +23,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Entity, InteractiveElement, IntoElement, ParentElement,
     SharedString, Styled, Window, WindowId, div,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::select::Select;
@@ -31,9 +31,10 @@ use dilla_desktop_ui::components::settings::frame::{Section, section_head};
 use dilla_desktop_ui::components::settings::group::SettingsGroup;
 use dilla_desktop_ui::components::settings::row::{Layout, SettingsRow};
 use dilla_desktop_ui::components::settings::states::{EmptyCard, SAVED_SHOWN, Skeleton};
-use dilla_desktop_ui::components::toggle::Toggle;
+use dilla_desktop_ui::components::text_field::SmallField;
+use dilla_desktop_ui::components::toggle::{Fit, Toggle};
 use dilla_desktop_ui::text::{line, root_line_height};
-use dilla_desktop_ui::tokens::{color, radius, settings, text};
+use dilla_desktop_ui::tokens::{color, settings, text};
 
 use super::{ensure_loaded, hex, sorted_roles};
 use crate::router::ServerSection;
@@ -360,19 +361,13 @@ fn finish_change(
     cx.refresh_windows();
 }
 
-/// A role's colour dot before its name.
-fn dot(colour: u32) -> AnyElement {
-    let c: gpui::Hsla = if colour == 0 {
+/// A role's colour dot before its name: the role's colour, `--fg-2` for none.
+fn dot(colour: u32) -> gpui::Hsla {
+    if colour == 0 {
         color::FG_2
     } else {
         gpui::rgb(colour).into()
-    };
-    div()
-        .flex_none()
-        .size(settings::ROLE_DOT)
-        .rounded(radius::PILL)
-        .bg(c)
-        .into_any_element()
+    }
 }
 
 /// One role row with its switch: `on_change(next)` hears the switch.
@@ -391,24 +386,20 @@ fn role_row(
 ) -> AnyElement {
     let key = row_key(list, &id);
     SettingsRow::new(key.1.clone(), name.to_owned())
+        .dot(dot(colour))
         .status(settings_status::status(w, key.clone(), cx))
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(settings::ROLE_HEAD_GAP)
-                .child(dot(colour))
-                .child(
-                    Toggle::new(
-                        SharedString::from(format!("{}-switch", key.1)),
-                        name.to_owned(),
-                        on,
-                    )
-                    .disabled(disabled)
-                    // The same role is in both lists: its group tells the two switches apart.
-                    .description(group)
-                    .on_change(on_change),
-                ),
+            Toggle::new(
+                SharedString::from(format!("{}-switch", key.1)),
+                name.to_owned(),
+                on,
+            )
+            .disabled(disabled)
+            // A row switch: its target padding hangs outside the row, so the track ends on the row's edge (server-06).
+            .fit(Fit::Row)
+            // The same role is in both lists: its group tells the two switches apart.
+            .description(group)
+            .on_change(on_change),
         )
         .into_any_element()
 }
@@ -561,6 +552,8 @@ fn panel_group(
     let enabled = panel_enabled(state, community);
     let channels = panel_channels(state, community);
     let locked = !enabled || ui(w, cx).pending.is_some();
+    let known = state.roles.roles_of(community);
+    let colour_of = |id: &RoleId| known.iter().find(|k| k.id == *id).map_or(0, |k| k.color);
     let mut rows: Vec<AnyElement> = Vec::new();
     for role in list {
         let input = ui(w, cx).emojis.get(&role.id).cloned();
@@ -572,12 +565,19 @@ fn panel_group(
                 i
             }
         };
+        // server-06-selfroles.png: a row with its reaction says what the field is; an empty one, that it is skipped.
+        let hint = if input.read(cx).value().trim().is_empty() {
+            t("settingsRedesign.selfRoles.reactionHint")
+        } else {
+            t("settingsRedesign.selfRoles.reaction")
+        };
         rows.push(
             SettingsRow::new(
                 SharedString::from(format!("panel-emoji-{}", hex(&role.id))),
                 role.name.clone(),
             )
-            .hint(t("settingsRedesign.selfRoles.reaction"))
+            .dot(dot(colour_of(&role.id)))
+            .hint(hint)
             .child(
                 div()
                     .debug_selector({
@@ -586,12 +586,16 @@ fn panel_group(
                     })
                     .w(settings::SMALL_FIELD_W)
                     .child(
-                        Input::new(&input)
-                            .aria_label(tf(
+                        SmallField::new(
+                            SharedString::from(format!("panel-emoji-{}-field", hex(&role.id))),
+                            &input,
+                            tf(
                                 "botCommand.rolepanel.emojiFor",
                                 &[("role", role.name.as_str())],
-                            ))
-                            .disabled(locked),
+                            ),
+                            settings::SMALL_FIELD_W,
+                        )
+                        .disabled(locked),
                     ),
             )
             .into_any_element(),
@@ -700,7 +704,6 @@ fn panel_group(
     )
     .note(t("settingsRedesign.selfRoles.panelNote"))
     .card(rows)
-    .footnote(t("settingsRedesign.selfRoles.reactionHint"))
     .into_any_element()
 }
 

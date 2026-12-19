@@ -1,0 +1,54 @@
+Ada
+AD
+APP
+@ada
+Voice & audio
+ESC
+You
+Your microphone and speakers, how your voice is sent, and the sounds calls	make.
+Search settings
+DEVICES
+ACCOUNT
+Profile
+Input device
+System default
+Your microphone
+Sign-in
+Devices & sync
+Input volume
+100%
+APP
+Output device
+System default
+Notifications
+Your speakers or headphones. Dilla’s sounds play here too.
+Voice & audio
+Output volume
+100%
+Keyboard
+Appearance
+MICROPHONE
+PRIVACY & SAFETY
+Privacy
+Microphone test
+Not testing
+Let’s check
+Talk normally. The bar is your level; the white line is where	Dilla starts sending your voice. Your voice plays back, so wear	headphones.
+Safety numbers
+-48 dB
+SUPPORT
+About & updates
+-100 dB
+-50
+0 dB
+Diagnostics
+level —
+threshold -48 dB
+Dilla 0.2.0-alpha.43
+Set sensitivity automatically
+Try again
+Couldn’t save that. It is back to on.
+Input mode
+Voice activity
+Push to talk
+How Dilla knows you are talking

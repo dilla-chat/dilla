@@ -286,24 +286,61 @@ pub fn server_identity(
     IdentityBlock::server(icon, name, role_line(state, community))
 }
 
-/// The audience switch: "You", and the open server's name when there is one; a choice goes through the host's guard.
+/// The windows that draw the OS's own window buttons: the shipping workspace window, not a test's or a fixture's (which
+/// match the web's frame, as the title bar does without `controls`).
+#[derive(Default)]
+struct ShippingWindows(std::collections::HashSet<gpui::WindowId>);
+
+impl gpui::Global for ShippingWindows {}
+
+/// Marks `window` as the shipping window, whose settings clear the macOS traffic lights ([`side_top_inset`]).
+pub fn mark_shipping_window(window: &Window, cx: &mut App) {
+    cx.default_global::<ShippingWindows>()
+        .0
+        .insert(window.window_handle().window_id());
+}
+
+/// Room at the side column's top for the macOS traffic lights (Jonas, 2026-12-18, the macOS release build: they covered
+/// the identity block). The frame is drawn under the window's transparent title bar, so in the shipping window on macOS
+/// the column starts one side gap under the lights ([`crate::MAC_TRAFFIC_LIGHTS`]). Linux and Windows draw their window
+/// controls elsewhere, and a fixture draws none: 0.
+pub fn side_top_inset(window: &Window, cx: &App) -> f32 {
+    let shipping = cx
+        .try_global::<ShippingWindows>()
+        .is_some_and(|w| w.0.contains(&window.window_handle().window_id()));
+    side_top_inset_on(cfg!(target_os = "macos") && shipping)
+}
+
+/// [`side_top_inset`] where `mac` says whether the window has the macOS traffic lights.
+pub fn side_top_inset_on(mac: bool) -> f32 {
+    if !mac {
+        return 0.0;
+    }
+    let (_, top, _, height) = crate::MAC_TRAFFIC_LIGHTS;
+    top + height + side::GAP
+}
+
+/// The audience switch: "You", and "Server" when a server is open (Jonas, 2026-12-18: not its name); a choice goes through
+/// the host's guard.
 pub fn audience_switch(
-    server: Option<String>,
+    has_server: bool,
     chosen: Audience,
     on_change: impl Fn(Audience, &mut Window, &mut App) + 'static,
 ) -> AudienceSwitch {
     AudienceSwitch::new(
         "settings-audience",
         t("settingsRedesign.audience.you"),
-        server.map(SharedString::from),
+        has_server.then(|| SharedString::from(t("settingsRedesign.audience.server"))),
         chosen,
     )
     .label(t("settingsRedesign.audience.label"))
     .on_change(on_change)
 }
 
-/// The gap between the call bar's line and its button.
-const CALL_BAR_GAP: f32 = 12.0;
+/// The gap between the call bar's dot, its line and its button (states.html `.callbar`: gap 10).
+const CALL_BAR_GAP: f32 = 10.0;
+/// The call bar's `--ok` dot (`.callbar i`: 7 x 7, round).
+const CALL_BAR_DOT: f32 = 7.0;
 
 /// The return-to-call bar's content while this device is in a call ("In a call in {channel}", Return to call); `None`
 /// out of one. `on_return` is the host's `Dest::Call` request.
@@ -327,6 +364,15 @@ pub fn call_bar(
             .w_full()
             .child(
                 div()
+                    .debug_selector(|| "settings-call-dot".into())
+                    .flex_none()
+                    .size(px(CALL_BAR_DOT))
+                    .rounded_full()
+                    .bg(color::OK),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "settings-call-text".into())
                     .flex_1()
                     .min_w_0()
                     .child(line(said, text::UI, root_line_height(text::UI), color::FG).ellipsis()),
@@ -358,15 +404,10 @@ pub fn draft_state<T>(ws: &Workspace<T>, saved: bool) -> Option<DraftState> {
     }
 }
 
-/// The draft bar's words. An unsaved default (no change of the person's) reads "Not saved yet".
-pub fn draft_labels(not_saved_yet: bool) -> DraftLabels {
+/// The draft bar's words.
+pub fn draft_labels() -> DraftLabels {
     DraftLabels {
-        unsaved: if not_saved_yet {
-            t("settings.editing.notSaved")
-        } else {
-            t("settingsRedesign.draft.unsaved")
-        }
-        .into(),
+        unsaved: t("settingsRedesign.draft.unsaved").into(),
         saving: t("settingsRedesign.draft.saving").into(),
         saved: t("settingsRedesign.draft.saved").into(),
         failed: t("settingsRedesign.draft.failed").into(),
@@ -422,12 +463,11 @@ impl SavedFlash {
 pub fn draft_bar(
     id: &'static str,
     state: DraftState,
-    not_saved_yet: bool,
     on_reset: impl Fn(&mut Window, &mut App) + 'static,
     on_save: impl Fn(&mut Window, &mut App) + 'static,
 ) -> DraftBar {
     DraftBar::new(id)
-        .labels(draft_labels(not_saved_yet))
+        .labels(draft_labels())
         .state(state)
         .on_reset(on_reset)
         .on_save(on_save)
@@ -977,20 +1017,16 @@ impl Render for UserSettingsHost {
             let ws = self.workspace.borrow();
             self.saved.follow(&ws, |h: &mut Self| &mut h.saved, cx)
         };
-        let (draft, not_saved_yet) = {
-            let ws = self.workspace.borrow();
-            (
-                draft_state(&ws, saved),
-                ws.footer().is_some_and(|f| f.not_saved_yet),
-            )
-        };
-        let server = open_server(&self.ctx.state, self.opened_over)
-            .and_then(|c| server_name(&self.ctx.state, c));
+        let draft = draft_state(&self.workspace.borrow(), saved);
+        let has_server = open_server(&self.ctx.state, self.opened_over)
+            .and_then(|c| server_name(&self.ctx.state, c))
+            .is_some();
         let mut frame = SettingsFrame::new("user-settings", t("settings.close"))
+            .top_inset(side_top_inset(window, cx))
             // The dialog is named by its open section (SettingsFrame.tsx `aria-labelledby` its title).
             .title(label(section))
             .identity(person_identity(&self.ctx.state, window, cx))
-            .audience(audience_switch(server, Audience::You, {
+            .audience(audience_switch(has_server, Audience::You, {
                 let this = this.clone();
                 move |a, window, cx| this.update(cx, |h, cx| h.ask(Dest::Audience(a), window, cx))
             }))
@@ -1023,7 +1059,6 @@ impl Render for UserSettingsHost {
             frame = frame.draft_bar(draft_bar(
                 "user-settings-draft",
                 state,
-                not_saved_yet,
                 move |_, cx| {
                     reset.update(cx, |h, cx| {
                         h.workspace.borrow_mut().reset();

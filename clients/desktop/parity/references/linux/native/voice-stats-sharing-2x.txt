@@ -1,0 +1,68 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+Lounge
+1 in voice
+Connection
+Good
+PING
+JITTER
+PACKET LOSS
+3
+ms
+1
+ms
+0.0
+%
+MC
+PING · LAST 60 S
+min 2 · avg 3 · max 5 ms
+AUDIO
+Sending
+Opus · 48 kHz · 32 kb/s
+opus 48k
+Receiving
+2 people · 64 kb/s
+Lost on the way out
+0 of 14 210 packets
+Noise suppression
+Lightweight
+YOUR SHARE
+AD
+Sending
+1920 × 1080 · 30 fps
+Codec and bitrate
+VP8 · 2.4 Mb/s
+Held back by
+Nothing
+ROUTE
+Media server
+media.example.org
+Ada (you)
+Path
+Direct · UDP
+Encryption
+End to end
+In this call for
+12 min · 0 reconnects
+Copied. Paste it into a bug report.
+Voice connected
+Lounge
+ · 3 ms
+Ada
+Lounge
+AD
+Mute
+Ctrl
+⇧
+M
+Deafen
+Ctrl
+⇧
+D
+Camera
+Share
+Leave
+in Lounge
+3 ms · ↑ 2 ↓ 56 kb/s

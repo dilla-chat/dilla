@@ -1,54 +1,52 @@
+Northern Lights Ph…
+NL
+BOT
+Server settings · Owner
 Bot
-YOU
 ESC
-Glenn runs commands for Northern Lights Photography Collective. Switch off what you don’t use and	its commands leave the picker.
-Profile
-Sign-in
+You
+Server
+Glenn runs commands for Northern Lights Photography Collective.
+Search settings
+GLENN
+SERVER
 Glenn
 BOT
-Devices
 Enable
+Overview
 No bot is installed for this server.
-Sync
+Channels
+CAPABILITIES
+Emoji & GIFs
+These switches aren’t saved on their own. Enable turns Glenn on with them.
+PEOPLE
 Music
-Notifications
+Members
 Play, queue, skip and volume in voice channels
-Voice
+Roles
 Polls
-Keyboard
+Self-service roles
 Poll cards with named voters, 2–10 answers
-Appearance
+Invites
 Reminders
 Private one-time reminders for each member
-Privacy
+BOT
+Bot
 Welcome messages
-Diagnostics
 Greet new members in a channel you pick
-NORTHERN LIGHTS	PHOTOGRAPHY COLLECTIVE
+Music
+New members
 Roles
 Join roles and self-service role panels
-Overview
+MODERATION
 Announcements
+Bans
 Scheduled posts in announcement channels
-Roles
+Moderation log
 Warnings and timeouts
-Invites
-Warn and timeout, logged in modlog
-Bot
+Warn and timeout, logged in the moderation log
+Ownership
 Message removal
-Remove messages, logged in modlog
-Music
+Remove messages, logged in the moderation log
 Kick
-Channels
-Kick members, logged in modlog
-GIFs
-Ban
-Emoji
-Ban members, logged in modlog
-Members
-Voice access
-Roles
-Glenn can connect and speak. It can’t hear microphones or see screens.
-Self-service roles
-Welcome messages
-Join roles
+Kick members, logged in the moderation log

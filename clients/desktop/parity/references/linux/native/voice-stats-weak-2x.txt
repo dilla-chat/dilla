@@ -1,0 +1,62 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+Lounge
+1 in voice
+Connection
+Weak
+PING
+JITTER
+PACKET LOSS
+248
+ms
+41
+ms
+3.1
+%
+MC
+PING · LAST 60 S
+min 44 · avg 171 · max 302 ms
+Packets are getting lost, so voices may cut	out. A cable or a spot closer to the router	usually helps.
+opus 48k
+AUDIO
+Sending
+Opus · 48 kHz · 18 kb/s
+Receiving
+2 people · 51 kb/s
+AD
+Lost on the way out
+441 of 14 210 packets
+Noise suppression
+Lightweight
+ROUTE
+Media server
+media.example.org
+Path
+Relayed · TCP
+Ada (you)
+Encryption
+End to end
+In this call for
+12 min · 3 reconnects
+Measured on this device, once a second while this is	open.
+Weak connection
+Lounge
+ · 248 ms
+Ada
+Lounge
+AD
+Mute
+Ctrl
+⇧
+M
+Deafen
+Ctrl
+⇧
+D
+Camera
+Share
+Leave
+in Lounge
+248 ms · ↑ 2 ↓ 56 kb/s

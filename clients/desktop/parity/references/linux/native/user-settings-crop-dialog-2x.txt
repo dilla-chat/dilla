@@ -1,37 +1,39 @@
-Profile
-YOU
-ESC
-How people see you across your servers.
-Profile
-Sign-in
-Profile picture
-Crop your picture
-Devices
-AD
-Chan
-Sync
-Display name
-Notifications
 Ada
-Voice
-Status message
+AD
+ACCOUNT
+@ada
+Profile
+ESC
+You
+How people see
+Crop your picture
+Search settings
+Pr
+AD
+ACCOUNT
+Ch
+Profile
+Display name
+Sign-in
+Ada
+Devices & sync
+APP
+Status messa
+Notifications
+What are
+Voice & audio
 Keyboard
-Appearance
 Bio
-Privacy
-Diagnostics
-MIDGARD CREW
+Appearance
 Zoom
-Name, status an	messages.
-Overview
+PRIVACY & SAFETY
 Drag or use the arrow keys to move. + and − zoom.
-Roles
+Privacy
+Name, status a	messages.
+Safety numbers
 Cancel
 Save
-Invites
-Bot
-Music
-Channels
-GIFs
-Emoji
-Members
+SUPPORT
+About & updates
+Diagnostics
+Dilla 0.2.0-alpha.43

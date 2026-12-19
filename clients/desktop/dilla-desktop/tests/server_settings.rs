@@ -32,7 +32,10 @@ macro_rules! parity_tests {
     ($($test:ident => $state:literal),* $(,)?) => {$(
         #[test]
         // Every fixture of this list: the redesign's frame (plan 2026-12-17 Task 3) moves the shots.
-        #[ignore = "settings redesign: golden re-shot in Task 22"]
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "macos")),
+            ignore = "references are Linux and macOS only"
+        )]
         fn $test() {
             parity($state);
         }
@@ -352,7 +355,10 @@ fn a_renamed_text_channel_is_slugged_as_it_is_typed(cx: &mut gpui::TestAppContex
 /// The loaded form as the app draws it (a GPUI-only reference: Jonas's "design, not pixels", ruling R34; the web's frame
 /// of this state needs a Bot whose clock agrees with the shooter's frozen one).
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn parity_server_settings_welcome_loaded() {
     dilla_parity::screen::assert_native_screen(
         &fixture("welcome-loaded"),
@@ -368,7 +374,10 @@ fn parity_server_settings_welcome_loaded() {
 /// Channels, the Midgard Crew of the long name (`channels-b`). A GPUI reference since desktop polish 1 (Jonas 2026-11-29):
 /// the copy pass's sentence-case labels ("No category", "Edit channel", "Off") differ from the web frame's.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn parity_server_settings_channels_b() {
     dilla_parity::screen::assert_native_screen(
         &fixture("channels-b"),
@@ -384,7 +393,10 @@ fn parity_server_settings_channels_b() {
 /// dialog sits at 12 %, its body scrolls under a fixed head and its Cancel and Save footer stays in the window, which the
 /// web's frame does not do.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_server_settings_channel_permissions() {
     dilla_parity::screen::assert_native_screen(
         &fixture("channel-permissions"),
@@ -400,7 +412,10 @@ fn native_server_settings_channel_permissions() {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_server_settings_channel_permissions_b() {
     dilla_parity::screen::assert_native_screen(
         &fixture("channel-permissions-b"),
@@ -418,7 +433,10 @@ fn native_server_settings_channel_permissions_b() {
 /// The access rows of a private channel, closed: @everyone and the one role it admits, each a right chevron and no `[ ]`.
 /// (An open row, its down chevron and View channels = Deny, are the next test's.)
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_server_settings_channel_permissions_private() {
     dilla_parity::screen::assert_native_screen(
         &fixture("channel-permissions-private"),
@@ -881,19 +899,28 @@ fn add_exception_opens_the_except_row_with_add_focused(cx: &mut gpui::TestAppCon
 /// The picker's goldens (GPUI-only references): a public channel (Everyone and its count), a private one (a role and a
 /// person), and a public one with an exception.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn parity_server_settings_channel_access_public() {
     access_golden("channel-access-public");
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn parity_server_settings_channel_access_private() {
     access_golden("channel-access-private");
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn parity_server_settings_channel_access_exceptions() {
     access_golden("channel-access-exceptions");
 }
@@ -920,7 +947,10 @@ fn picture_row_reply(app: &mut dilla_parity::Driver, command: &str) {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_server_settings_overview_icon() {
     dilla_parity::screen::assert_native_screen(
         &fixture("overview-icon"),
@@ -933,7 +963,10 @@ fn native_server_settings_overview_icon() {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_server_settings_overview_icon_error() {
     dilla_parity::screen::assert_native_screen(
         &fixture("overview-icon"),
@@ -955,7 +988,10 @@ fn native_server_settings_overview_icon_error() {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_user_settings_crop_dialog_server() {
     dilla_parity::screen::assert_native_screen_focused(
         &fixture("overview-no-icon"),
@@ -980,7 +1016,10 @@ fn native_user_settings_crop_dialog_server() {
 /// A GPUI-only reference (`native/server-settings-bot-channel`, the docs' Bot channel switch): the owner edits #dev, one
 /// of the Bot's channels, and its editor shows the Bot channel switch on.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_server_settings_bot_channel() {
     dilla_parity::screen::assert_native_screen(
         &fixture("bot-channel"),
@@ -997,7 +1036,10 @@ fn native_server_settings_bot_channel() {
 /// Part C wave 4 (Task 28), a GPUI-only reference (`native/server-settings-channel-history`): the owner edits #dev,
 /// whose history for new members reads "Last 7 days"; the setting sits under Slow mode with its hint.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_server_settings_channel_history() {
     dilla_parity::screen::assert_native_screen(
         &fixture("channel-history"),
@@ -2160,7 +2202,10 @@ fn welcome_is_clean_after_load(cx: &mut gpui::TestAppContext) {
 
 /// `welcome` as a GPUI reference since desktop polish 1 (Jonas 2026-11-29).
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_server_settings_welcome() {
     dilla_parity::screen::assert_native_screen(
         &fixture("welcome"),
@@ -2172,7 +2217,10 @@ fn native_server_settings_welcome() {
 
 /// `welcome-b` as a GPUI reference since desktop polish 1 (Jonas 2026-11-29).
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_server_settings_welcome_b() {
     dilla_parity::screen::assert_native_screen(
         &fixture("welcome-b"),
@@ -2220,7 +2268,6 @@ fn on_bot_page(name: &str, test: &str) -> TempFixture {
 }
 
 /// Scrolls the Bot page down to its Channels group, where the Releases row sits (below the window's first screen).
-#[cfg(feature = "automation")]
 fn show_releases(app: &mut dilla_parity::Driver) {
     app.wait_for("bot-card", std::time::Duration::from_secs(60));
     app.scroll("bot-card", -3000.0);
@@ -2460,26 +2507,33 @@ fn the_switch_is_keyboard_operable_and_announced() {
     );
 }
 
-/// The Releases channel setting, on: a GPUI-only reference (`native/server-settings-releases`).
+/// The Releases channel setting, on, in Server settings › Bot (the redesign moved it there from Channels): a GPUI-only
+/// reference (`native/server-settings-releases`).
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn parity_server_settings_releases() {
     dilla_parity::screen::assert_native_screen(
         &fixture("releases"),
         "server-settings-releases",
-        |_| {},
+        show_releases,
     )
     .unwrap_or_else(|e| panic!("server-settings/releases differs from its golden shot: {e}"));
 }
 
 /// The setting where the Bot is not installed: held, with its reason.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn parity_server_settings_releases_unavailable() {
     dilla_parity::screen::assert_native_screen(
         &fixture("releases-unavailable"),
         "server-settings-releases-unavailable",
-        |_| {},
+        show_releases,
     )
     .unwrap_or_else(|e| {
         panic!("server-settings/releases-unavailable differs from its golden shot: {e}")
@@ -2908,7 +2962,10 @@ fn add_is_disabled_at_250(cx: &mut gpui::TestAppContext) {
 /// Wire 10 (`native/server-settings-emoji`): Midgard's Emoji section for its owner: three emoji with their
 /// pictures, names and uploader, the count of 250 and Add emoji.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_server_settings_emoji() {
     dilla_parity::screen::assert_native_screen(&fixture("emoji"), "server-settings-emoji", |app| {
         app.wait_idle();
@@ -2919,7 +2976,10 @@ fn native_server_settings_emoji() {
 /// Wire 10 (`native/server-settings-emoji-add`): Add emoji on a picked PNG (`emoji-sim pick`): the dialog
 /// with the processed picture and the name filled from the file's, "cheers".
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_server_settings_emoji_add() {
     dilla_parity::screen::assert_native_screen(
         &fixture("emoji-add"),
@@ -2933,4 +2993,56 @@ fn native_server_settings_emoji_add() {
     .unwrap_or_else(|e| {
         panic!("native/server-settings-emoji-add differs from its golden shot: {e}")
     });
+}
+
+// ---- settings redesign Task 22: the sections and states with no golden yet ----
+//
+// GPUI goldens under `native/`, made on Linux as every native golden is (TOLERANCES.md "macOS"): each stays ignored until
+// its golden is blessed there, then its ignore goes.
+
+fn redesign_native(name: &str, golden: &str, prepare: impl FnOnce(&mut dilla_parity::Driver)) {
+    dilla_parity::screen::assert_native_screen(&fixture(name), golden, |app| {
+        app.wait_idle();
+        prepare(app);
+        app.wait_idle();
+    })
+    .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
+}
+
+/// Roles with every permission group open (`docs/design/settings-redesign/shots/server-05b-roles-all-open.png`): Expand
+/// all once.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_roles_all_open() {
+    redesign_native("roles", "server-settings-roles-all-open", |app| {
+        app.click("roles-expand-all");
+    });
+}
+
+/// Roles with every permission group closed (`shots/server-05c-roles-all-closed.png`): Expand all, then Collapse all.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_roles_all_closed() {
+    redesign_native("roles", "server-settings-roles-all-closed", |app| {
+        app.click("roles-expand-all");
+        app.wait_idle();
+        app.click("roles-expand-all");
+    });
+}
+
+/// The member's server view (`shots/states.png`, access): Mira, a member with no admin permission, opens Midgard's
+/// settings; the nav holds only what a member may open.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_member_view() {
+    redesign_native("overview-member", "server-settings-member-view", |_| {});
 }

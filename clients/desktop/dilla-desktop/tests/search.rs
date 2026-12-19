@@ -87,13 +87,11 @@ fn parity_search_results_b() {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn parity_search_scope_settings() {
     parity("scope-settings");
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
 fn parity_search_scope_settings_b() {
     parity("scope-settings-b");
 }

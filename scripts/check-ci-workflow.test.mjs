@@ -2028,6 +2028,17 @@ test('the Linux notification test keeps its private session bus and its Linux gu
   }
 });
 
+test('the Linux global-menu test keeps its private session bus and its Linux guard', () => {
+  for (const [what, from, to] of [
+    ['the private bus', 'run: dbus-run-session -- env DILLA_PRIVATE_BUS=1 cargo test -p dilla-desktop', 'run: cargo test -p dilla-desktop'],
+    ['the opt-in', 'dbus-run-session -- env DILLA_PRIVATE_BUS=1 cargo test -p dilla-desktop', 'dbus-run-session -- cargo test -p dilla-desktop'],
+    ['the Linux guard', "      - name: Linux global menu over D-Bus (private session bus)\n        if: runner.os == 'Linux' && !cancelled()", '      - name: Linux global menu over D-Bus (private session bus)\n        if: ${{ !cancelled() }}'],
+  ]) {
+    const problems = gpuiProblems((text) => { assert.ok(text.includes(from), what); return text.replace(from, to); });
+    assert.ok(problems.some((p) => p.includes('the linuxGlobalMenu step')), `${what}: ${problems.join('|')}`);
+  }
+});
+
 test('the macOS parity and VideoToolbox steps cannot lose a line, their guard or their nightly gate (macOS CI plan)', () => {
   const edits = [
     ['    cargo test -p dilla-desktop --features automation --locked --test video_player_shot\n', '', 'macParity'],

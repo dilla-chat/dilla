@@ -47,11 +47,23 @@ fn sources() -> Vec<(PathBuf, String)> {
 
 // ---- tones ----
 
-/// Where the builder that starts at byte `from` ends: the first `;` or `,` outside brackets, or the bracket that closes
-/// the expression it sits in.
+/// Where the builder that starts at byte `from` ends: the first `;` or `,` outside brackets and line comments, or the
+/// bracket that closes the expression it sits in.
 fn builder_end(text: &str, from: usize) -> usize {
     let mut depth = 0i32;
+    let mut comment = false;
+    let mut last = ' ';
     for (i, c) in text[from..].char_indices() {
+        let slash = last == '/' && c == '/';
+        last = c;
+        if comment {
+            comment = c != '\n';
+            continue;
+        }
+        if slash {
+            comment = true;
+            continue;
+        }
         match c {
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => {
@@ -166,6 +178,14 @@ fn everything() -> Access {
     }
 }
 
+/// The Channels anchors read in sentence case, as the desktop's own labels do ("New category", "Edit channel").
+#[test]
+fn channel_anchors_read_in_sentence_case() {
+    use dilla_desktop::strings::t;
+    assert_eq!(t("admin.channels.newCategory"), "New category");
+    assert_eq!(t("admin.channel.open"), "Edit channel");
+}
+
 /// Design §5's anchor table: each row, found by one of its words.
 #[test]
 fn new_anchors_found_by_their_keywords() {
@@ -174,7 +194,7 @@ fn new_anchors_found_by_their_keywords() {
         ("join leave share camera", false, "settings.sound.voice"),
         ("ringtone", false, "settings.sound.ring"),
         ("ptt shortcut", false, "settingsRedesign.voice.pttKey"),
-        ("mic test", false, "signalSettings.voice.testStart"),
+        ("mic test", false, "settingsRedesign.voice.micTest"),
         ("trust", false, "privacy.title"),
         ("build", false, "settingsRedesign.about.version"),
         ("upgrade", false, "settingsRedesign.about.updates"),
@@ -190,6 +210,13 @@ fn new_anchors_found_by_their_keywords() {
             "settingsRedesign.newMembers.channel",
         ),
         ("auto role", true, "settingsRedesign.newMembers.joinRole"),
+        (
+            "reduced motion",
+            false,
+            "settingsRedesign.appearance.animations",
+        ),
+        ("new category", true, "admin.channels.newCategory"),
+        ("edit channel", true, "admin.channel.open"),
     ] {
         let found = settings_index::search(server, query, &everything());
         assert!(
@@ -218,7 +245,9 @@ fn every_anchor_has_a_copy_label_and_static_words() {
         assert!(!keywords.is_empty(), "{id} has words");
         for w in keywords {
             assert!(
-                !w.is_empty() && w.chars().all(|c| c.is_lowercase() || c == ' ' || c == '-'),
+                !w.is_empty()
+                    && w.chars()
+                        .all(|c| c.is_lowercase() || c.is_ascii_digit() || c == ' ' || c == '-'),
                 "{id} ({section:?}): {w:?}"
             );
         }

@@ -1,30 +1,35 @@
+Ada
+AD
+ACCOUNT
+@ada
 Profile
-YOU
 ESC
+You
 How people see you across your servers.
-Profile
-Sign-in
+Search settings
 Profile picture
-Devices
 AD
 Change
+ACCOUNT
+Choose an image, or drop one here.
 AD
-Sync
+Profile
 Display name
 Ada
-Notifications
+Sign-in
 @ada
 Ada
-Voice
+Devices & sync
+APP
 Status message
+Notifications
+What are you up to?
+Voice & audio
 Keyboard
-Appearance
 Bio
+Appearance
+PRIVACY & SAFETY
 Privacy
-Diagnostics
-MIDGARD CREW
 Name, status and bio are stored readable by the host, unlike	messages.
-Overview
-Roles
-Invites
-Bot
+Safety numbers
+SUPPORT

@@ -110,9 +110,9 @@ fn window_id(vcx: &mut VisualTestContext) -> gpui::WindowId {
 
 // ---- results ----
 
-/// README §8: typing replaces the nav with the results under a count heading ("3 results"); each result is its label
-/// over its breadcrumb. "voi" finds Voice & audio, then its rows in the section's order (every row's breadcrumb holds
-/// "Voice"), up to the frame's 12 (Task 21: the full anchor list).
+/// README §8: typing replaces the nav with the results under a count heading; each result is its label over its
+/// breadcrumb. "voi" finds Voice & audio first; a row whose own words do not hold "voi" (Release delay, Corner) is not
+/// listed for its breadcrumb alone: the section stands for it (Task 21 review).
 #[gpui::test]
 fn typing_replaces_the_list_with_results_and_count(cx: &mut TestAppContext) {
     let (host, vcx, _) = lone_user_host(cx, UserSection::Profile, AppState::default(), None);
@@ -120,28 +120,20 @@ fn typing_replaces_the_list_with_results_and_count(cx: &mut TestAppContext) {
     search_for(vcx, "voi");
     let results = host.read_with(vcx, |h, _| h.search_results());
     let labels: Vec<&str> = results.iter().map(|f| f.label.as_str()).collect();
-    assert_eq!(
-        labels,
-        [
-            "Voice & audio",
-            "Let’s check",
-            "Push to talk key",
-            "Release delay",
-            "Corner",
-            "Input device",
-            "Input volume",
-            "Output device",
-            "Output volume",
-            "Set sensitivity automatically",
-            "Input mode",
-            "Noise suppression",
-        ]
-    );
-    assert!(
-        results
-            .iter()
-            .all(|f| f.breadcrumb == "You / Voice & audio")
-    );
+    assert_eq!(labels.first(), Some(&"Voice & audio"), "{labels:?}");
+    assert!(results[0].anchor.is_none(), "the section itself");
+    for breadcrumb_only in [
+        "Release delay",
+        "Corner",
+        "Input device",
+        "Noise suppression",
+    ] {
+        assert!(
+            !labels.contains(&breadcrumb_only),
+            "{breadcrumb_only}: {labels:?}"
+        );
+    }
+    assert!(labels.len() > 1 && labels.len() < 12, "{labels:?}");
     // The nav lists the results instead of the sections, under the count.
     assert_eq!(nav_links(vcx), labels);
     // The heading as drawn (the frame's text, read back from the painted lines inside it): the count, in capitals.
@@ -162,8 +154,11 @@ fn typing_replaces_the_list_with_results_and_count(cx: &mut TestAppContext) {
         settings_host::count_heading(results.len()).to_uppercase(),
         "the drawn heading"
     );
-    assert_eq!(drawn.join(" "), "12 RESULTS");
-    assert_eq!(settings_host::count_heading(results.len()), "12 results");
+    assert_eq!(
+        drawn.join(" "),
+        format!("{} RESULTS", results.len()),
+        "the drawn count"
+    );
     assert_eq!(settings_host::count_heading(3), "3 results");
     assert_eq!(settings_host::count_heading(1), "1 result");
     for f in &results {
@@ -176,6 +171,19 @@ fn typing_replaces_the_list_with_results_and_count(cx: &mut TestAppContext) {
             .expect("a breadcrumb line");
         assert!(label.bottom() <= crumb.top() + gpui::px(0.5), "{id}");
     }
+}
+
+/// Task 21 review: a row whose own words hold one term and its breadcrumb the other is found ("voice call" finds Call
+/// sounds); the index's own tests hold the server's "Leave voice when idle" under "voi".
+#[gpui::test]
+fn a_rows_own_words_rank_it_and_breadcrumbs_only_complete_a_query(cx: &mut TestAppContext) {
+    let (host, vcx, _) = lone_user_host(cx, UserSection::Profile, AppState::default(), None);
+    search_for(vcx, "voice call");
+    let found = host.read_with(vcx, |h, _| h.search_results());
+    assert!(
+        found.iter().any(|f| f.label == t("settings.sound.voice")),
+        "{found:?}"
+    );
 }
 
 /// README §8: both audiences from either side: from You, "roles" finds "{server} / Roles"; from the server, "profile"

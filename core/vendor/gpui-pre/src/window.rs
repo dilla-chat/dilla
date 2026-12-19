@@ -1083,6 +1083,9 @@ pub(crate) struct PaintIndex {
     cursor_styles_index: usize,
     accessed_element_states_index: usize,
     tab_handle_index: usize,
+    // DILLA PATCH (core/vendor/README.md, "gpui-pre 0.3.12"): the window-control hitboxes (the Windows title bar's drag
+    // area) painted in the range, which `reuse_paint` copies.
+    window_control_hitboxes_index: usize,
     line_layout_index: LineLayoutIndex,
 }
 
@@ -4388,6 +4391,7 @@ impl Window {
             cursor_styles_index: self.next_frame.cursor_styles.len(),
             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
             tab_handle_index: self.next_frame.tab_stops.paint_index(),
+            window_control_hitboxes_index: self.next_frame.window_control_hitboxes.len(),
             line_layout_index: self.text_system.layout_index(),
         }
     }
@@ -4418,6 +4422,15 @@ impl Window {
                 [range.start.mouse_listeners_index..range.end.mouse_listeners_index]
                 .iter_mut()
                 .map(|listener| listener.take()),
+        );
+        // DILLA PATCH (core/vendor/README.md, "gpui-pre 0.3.12"): the window-control hitboxes too. Their ids stay valid,
+        // because `reuse_prepaint` copies the hitboxes as they are; without this a frame that reuses a cached view's paint
+        // loses the Windows title bar's drag area (WM_NCHITTEST then answers client area).
+        self.next_frame.window_control_hitboxes.extend(
+            self.rendered_frame.window_control_hitboxes[range.start.window_control_hitboxes_index
+                ..range.end.window_control_hitboxes_index]
+                .iter()
+                .cloned(),
         );
         self.next_frame.accessed_element_states.extend(
             self.rendered_frame.accessed_element_states[range.start.accessed_element_states_index

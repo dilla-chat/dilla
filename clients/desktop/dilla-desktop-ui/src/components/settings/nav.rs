@@ -893,6 +893,25 @@ impl NavSearch {
     }
 }
 
+/// The search field's frame, the nav's and a section's (README §4): 32 high, the text 32 in, `--surface-2` inside a
+/// 1px `--edge`, the focus ring while `focused`; the typed text is `--fg`, as every text field's is.
+pub(super) fn search_frame(id: ElementId, focused: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex()
+        .items_center()
+        .h(px(side::SEARCH_H))
+        .pl(px(side::SEARCH_TEXT_LEFT - 1.0))
+        .pr(px(side::SEARCH_PAD_RIGHT - 1.0))
+        .rounded(radius::MD)
+        .border_1()
+        .border_color(color::EDGE)
+        .bg(color::SURFACE_2)
+        .text_color(color::FG)
+        .when(focused, |d| d.shadow(focus_ring()))
+}
+
 impl RenderOnce for NavSearch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let placeholder = self.placeholder.clone();
@@ -934,21 +953,9 @@ impl RenderOnce for NavSearch {
         fields.retain(|_, h| h.upgrade().is_some());
         fields.insert(window.window_handle().window_id(), handle.downgrade());
         let on_key = self.on_key.clone();
-        div()
-            .id(self.id.clone())
+        search_frame(self.id.clone(), focused)
             .debug_selector(|| "nav-search".to_owned())
-            .relative()
-            .flex()
-            .items_center()
             .w_full()
-            .h(px(side::SEARCH_H))
-            .pl(px(side::SEARCH_TEXT_LEFT - 1.0))
-            .pr(px(side::SEARCH_PAD_RIGHT - 1.0))
-            .rounded(radius::MD)
-            .border_1()
-            .border_color(color::EDGE)
-            .bg(color::SURFACE_2)
-            .when(focused, |d| d.shadow(focus_ring()))
             .capture_key_down(move |event, window, cx| {
                 if let Some(h) = &on_key
                     && h(&event.keystroke, window, cx)
@@ -1098,6 +1105,20 @@ impl RenderOnce for IdentityBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// states.png (search): the typed query is light, `--fg`, in the nav's field and a section's (the editor draws in the
+    /// colour its frame sets, else the theme's near-black).
+    #[test]
+    fn the_search_field_draws_its_text_in_fg() {
+        for focused in [false, true] {
+            let mut frame = search_frame("s".into(), focused);
+            assert_eq!(
+                frame.text_style().color,
+                Some(color::FG),
+                "focused: {focused}"
+            );
+        }
+    }
 
     #[test]
     fn the_current_item_scrolls_the_least_into_view() {

@@ -1417,10 +1417,16 @@ export const GPUI_PINNED_STEPS = {
     "  if: runner.os == 'Linux' && !cancelled()",
     '  run: dbus-run-session -- env DILLA_PRIVATE_BUS=1 cargo test -p gpui-pre-linux --locked system_notifications',
   ].join('\n'),
+  // The desktop's global-menu bus test claims the AppMenu registrar name and exports a menu: a private session bus only.
+  linuxGlobalMenu: [
+    '- name: Linux global menu over D-Bus (private session bus)',
+    "  if: runner.os == 'Linux' && !cancelled()",
+    '  run: dbus-run-session -- env DILLA_PRIVATE_BUS=1 cargo test -p dilla-desktop --locked --test global_menu_bus',
+  ].join('\n'),
 };
 
 /** The job(s) each GPUI_PINNED_STEPS entry must be in; an entry not named here belongs to the gpui-linux job. */
-const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], npm: ['gpui'], build: ['gpui', 'gpui-linux'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'] };
+const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], npm: ['gpui'], build: ['gpui', 'gpui-linux'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], linuxGlobalMenu: ['gpui'] };
 
 /** The GPUI crates' integration-test directories (relative to the repository root) and the `cargo test -p` crate each one's `--ignored` run names. */
 const GPUI_IGNORED_TEST_DIRS = [['clients/desktop/dilla-client/tests', 'dilla-client'], ['clients/desktop/dilla-desktop/tests', 'dilla-desktop'], ['clients/desktop/dilla-media/tests', 'dilla-media'], ['clients/desktop/dilla-desktop-ui/tests', 'dilla-desktop-ui'], ['clients/desktop/parity/tests', 'dilla-parity']];

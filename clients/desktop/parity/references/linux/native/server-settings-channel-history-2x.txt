@@ -1,49 +1,50 @@
+Midgard Crew
+MC
+SERVER
+Server settings · Owner
 Channels
-YOU
 ESC
-Profile
-New category
-Sign-in
+You
+Server
+Categories and
 Edit #dev
-Devices
-Releases ch
-releases
-Release posts
+Search settings
+New categ
+SERVER
 Channel name
-Sync
-dev
-Notifications
-No category
-Lowercase letters, numbers, - and _. Spaces become -.
-Voice
-Topic
-Lounge
-Keyboard
-#general
-Appearance
-Shown under the channel name. Up to 1024 characters (fewer for	some letters). The host can read it.
-Privacy
-#dev
-Slow mode
-Diagnostics
-Off
-AFK
-MIDGARD CREW
-How long each person waits between messages. People who may	bypass slow mode do not wait.
 Overview
-History for new members
+NO CATEGORY
+dev
+Channels
+Lounge
+Lowercase letters, numbers, - and _. Spaces become -.
+Emoji & GIFs
+Topic
+#general
+PEOPLE
+#dev
+Shown under the channel name. Up to 1024 characters (fewer for	some letters). The host can read it.
+Members
 Roles
-Last 7 days
+AFK
+Slow mode
+Self-service roles
+Off
 Invites
-New members see this much history, checked against the server’s	fingerprints.
+How long each person waits between messages. People who may	bypass slow mode do not wait.
+BOT
+History for new members
 Bot
+Last 7 days
 Music
+New members see this much history, checked against the server’s	fingerprints.
+New members
+MODERATION
 Bot channel
 The Bot joins this channel and can post here.
-Channels
+Bans
+Moderation log
 Permissions
-GIFs
-Emoji
+Ownership
 Cancel
 Save
-Members

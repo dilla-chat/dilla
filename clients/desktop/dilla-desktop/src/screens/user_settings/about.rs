@@ -16,15 +16,12 @@ use gpui::{
     Styled, Subscription, Task, Window, div,
 };
 
-use dilla_desktop_ui::a11y::paragraph;
 use dilla_desktop_ui::components::button::Button;
 use dilla_desktop_ui::components::button::ButtonSize;
 use dilla_desktop_ui::components::settings::frame::{Section, section_head};
 use dilla_desktop_ui::components::settings::group::SettingsGroup;
 use dilla_desktop_ui::components::settings::row::SettingsRow;
 use dilla_desktop_ui::components::toggle::{Fit, Toggle};
-use dilla_desktop_ui::text::{line, line_height};
-use dilla_desktop_ui::tokens::{color, text};
 
 use crate::native::autostart;
 use crate::router::UserSection;
@@ -97,6 +94,38 @@ pub fn version_line() -> String {
     )
 }
 
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0))
+}
+
+/// "Dilla is up to date. Checked {when} at {time}." for a check at `checked_ms`, read at `now_ms`: today, yesterday or the
+/// date (as the message day divider writes it), by calendar day in `zone`.
+pub fn checked_sentence(
+    checked_ms: u64,
+    now_ms: u64,
+    zone: crate::format::Zone,
+    locale: &str,
+) -> String {
+    let (ts, now) = (checked_ms / 1000, now_ms / 1000);
+    let time = crate::format::time_in(ts, zone);
+    let day = crate::format::day_divider_in(ts, now, zone, locale);
+    if day == t("layout.log.today") {
+        tf("settingsRedesign.about.upToDate", &[("time", &time)])
+    } else if day == t("layout.log.yesterday") {
+        tf(
+            "settingsRedesign.about.upToDateYesterday",
+            &[("time", &time)],
+        )
+    } else {
+        tf(
+            "settingsRedesign.about.upToDateOn",
+            &[("date", &day), ("time", &time)],
+        )
+    }
+}
+
 /// The Updates row's sentence for `phase` of a copy installed as `installed`; `checked_ms` is when the last check found
 /// nothing newer.
 pub fn updates_sentence(installed: &Installed, phase: &Phase, checked_ms: Option<u64>) -> String {
@@ -107,9 +136,11 @@ pub fn updates_sentence(installed: &Installed, phase: &Phase, checked_ms: Option
     }
     match phase {
         Phase::Idle => match checked_ms {
-            Some(ms) => tf(
-                "settingsRedesign.about.upToDate",
-                &[("time", &crate::format::time(ms / 1000))],
+            Some(ms) => checked_sentence(
+                ms,
+                now_ms(),
+                &crate::format::local_zone,
+                &crate::format::date_locale(),
             ),
             None => t("settingsRedesign.about.phase.idle").to_owned(),
         },
@@ -135,7 +166,7 @@ pub fn updates_sentence(installed: &Installed, phase: &Phase, checked_ms: Option
     }
 }
 
-/// The Version row: the line and its Copy button.
+/// The Version row (you-10-about.png): the line is the hint under "Version", Copy the row's control.
 fn version_row(window: &mut Window, cx: &mut App) -> AnyElement {
     let flag = copied_flag("about-copied", window, cx);
     let copied = flag.read(cx).on();
@@ -148,24 +179,16 @@ fn version_row(window: &mut Window, cx: &mut App) -> AnyElement {
     let copy = line_text.clone();
     crate::screens::settings_reveal::anchored(
         "about-version",
-        SettingsRow::new("about-version", t("settingsRedesign.about.version")).child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(paragraph(
-                    line_text.clone(),
-                    line(line_text, text::UI, line_height(text::UI, 1.5), color::FG_2),
-                ))
-                .child(
-                    Button::new("about-copy", label)
-                        .size(ButtonSize::SettingsRow)
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                            flag.update(cx, |c, cx| c.flash(cx));
-                        }),
-                ),
-        ),
+        SettingsRow::new("about-version", t("settingsRedesign.about.version"))
+            .hint(SharedString::from(line_text))
+            .child(
+                Button::new("about-copy", label)
+                    .size(ButtonSize::SettingsRow)
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                        flag.update(cx, |c, cx| c.flash(cx));
+                    }),
+            ),
     )
 }
 

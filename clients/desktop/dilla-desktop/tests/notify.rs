@@ -37,13 +37,19 @@ fn parity(name: &str) {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn parity_notify_settings() {
     parity("settings");
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn parity_notify_settings_b() {
     parity("settings-b");
 }
@@ -51,7 +57,10 @@ fn parity_notify_settings_b() {
 /// Live bug T9: the section in a call, a GPUI-only golden. "Sounds" holds "Call sounds" and "Ring for calls",
 /// and the close button sits in the "Return to call" bar, clear of its divider.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn parity_notify_sounds_in_call() {
     dilla_parity::screen::assert_native_screen(
         &fixture("sounds-in-call"),

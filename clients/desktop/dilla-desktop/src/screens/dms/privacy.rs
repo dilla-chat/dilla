@@ -219,7 +219,7 @@ fn blocked_group(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement 
                 dilla_client::features::avatars::FetchPriority::Visible,
                 cx,
             );
-            SettingsRow::new(
+            let mut row = SettingsRow::new(
                 gpui::SharedString::from(format!("privacy-blocked-{i}")),
                 name.clone(),
             )
@@ -227,8 +227,15 @@ fn blocked_group(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement 
                 Avatar::new(("privacy-blocked-avatar", i), name)
                     .picture(picture)
                     .into_any_element(),
-            ))
-            .child(
+            ));
+            // The prototype's "@mira" under the name, when a shared server knows the person's username.
+            if let Some(username) = crate::screens::dms::home::member_anywhere(&ctx.state, user)
+                .map(|m| m.username.clone())
+                .filter(|u| !u.is_empty())
+            {
+                row = row.hint(tf("workspace.username", &[("username", &username)]));
+            }
+            row.child(
                 div()
                     .debug_selector(move || format!("blocked-{i}-unblock"))
                     .child(button),

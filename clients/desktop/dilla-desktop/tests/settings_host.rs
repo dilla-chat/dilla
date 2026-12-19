@@ -162,7 +162,6 @@ fn a_dirty_draft_blocks_the_switch_until_discard(cx: &mut TestAppContext) {
         dirty: true,
         busy: false,
         can_save: true,
-        offer_save: false,
     });
     host.update(vcx, |_, cx| cx.notify());
     vcx.run_until_parked();
@@ -262,7 +261,6 @@ fn hook(ctx: &SlotCx, resets: &Rc<RefCell<usize>>) {
         dirty: true,
         busy: false,
         can_save: true,
-        offer_save: false,
     });
 }
 
@@ -455,4 +453,33 @@ fn panel_left(vcx: &mut VisualTestContext) -> gpui::Pixels {
         "the test window is {width:?} wide"
     );
     (width - gpui::px(1280.0)) / 2.0
+}
+
+/// Jonas, 2026-12-18 (the macOS release build): on macOS the side column starts below the traffic lights, which the
+/// settings frame is drawn under; Linux and Windows keep the column's own 20 (no inset).
+#[test]
+fn the_side_column_clears_the_macos_traffic_lights() {
+    use dilla_desktop::screens::settings_host::side_top_inset_on;
+    let (_, top, _, height) = dilla_desktop::MAC_TRAFFIC_LIGHTS;
+    assert!(
+        side_top_inset_on(true) >= top + height,
+        "the header starts below the lights"
+    );
+    assert_eq!(side_top_inset_on(false), 0.0);
+}
+
+/// The inset follows the window: the shipping window on macOS clears the lights; a test's or a fixture's window (and every
+/// window off macOS) keeps the column's own top, so the goldens match the web's frame on every platform.
+#[gpui::test]
+fn only_the_shipping_window_on_macos_takes_the_inset(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::settings_host::{
+        mark_shipping_window, side_top_inset, side_top_inset_on,
+    };
+    let (_view, vcx) = cx.add_window_view(|_, _| gpui::Empty);
+    assert_eq!(vcx.update(|window, cx| side_top_inset(window, cx)), 0.0);
+    vcx.update(|window, cx| mark_shipping_window(window, cx));
+    assert_eq!(
+        vcx.update(|window, cx| side_top_inset(window, cx)),
+        side_top_inset_on(cfg!(target_os = "macos"))
+    );
 }

@@ -25,6 +25,7 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.nav.leave='Leave server'`
 - `settingsRedesign.audience.label='Whose settings'`
 - `settingsRedesign.audience.you='You'`
+- `settingsRedesign.audience.server='Server'`
 - `settingsRedesign.identity.server='Server settings · {role}'`
 - `settingsRedesign.identity.role.owner='Owner'`
 - `settingsRedesign.identity.role.moderator='Moderator'`
@@ -236,7 +237,9 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.roles.noEffectHint='Kept for later. It changes nothing in this version.'`
 - `settingsRedesign.roles.moveUpNamed='Move {name} up'`
 - `settingsRedesign.roles.moveDownNamed='Move {name} down'`
-- `settingsRedesign.roles.deleteNamed='Delete {name}'`
+- `settingsRedesign.roles.delete='Delete role'`
+- `settingsRedesign.roles.deleteNamed='Delete {name}'` (the Delete role button's accessible name)
+- `settingsRedesign.roles.colourHint='Shown on names and in the member list'`
 - `settingsRedesign.roles.shownSeparately='shown separately'`
 - `settingsRedesign.selfRoles.intro='Roles members can give themselves.'`
 - `settingsRedesign.selfRoles.group.yours='Your roles'`

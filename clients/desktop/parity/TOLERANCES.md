@@ -73,6 +73,12 @@ pixel gate on macOS and scored 1.1925 % (run 50063196880). It gets a whole-frame
 1.78 % fallback-font defect, so on that one screen the whole-frame gate cannot catch a fallback font on macOS; the text
 sidecar and the glyph-presence gate still do (controller ruling, alpha.42).
 
+The GPUI-only goldens `native/members-profile-card-native` and `native/members-profile-card-picture` (made on Linux,
+Björn's profile card as the native app draws it, without and with a picture) get their own colour limit, 1.27 %: 2x
+the higher honest macOS score, 0.6331 % (0.6309 % for the picture; measured on a macOS 27 Mac in the settings redesign's
+Task 22, the coordinator's macOS run 0.6273 %). Both failed the shared 0.3 % at the merge-base as well: the avatar's
+scaled circle and the band, as on the other profile screens above, not a change of the redesign.
+
 **Margins.** The plan asks every limit to sit at least 2x above the worst honest screen and 2x below the defect. Whole
 frame clears both (2.2x / 2.2x). Chrome is 2.16x above honest but 1.5–1.8x below the shift; colour is 1.9x below the
 recoloured hairline, and the screens that score above 0.3 % honestly carry their own per-screen limits. **Jonas, 2026-11-16: accepted as measured; tighten later

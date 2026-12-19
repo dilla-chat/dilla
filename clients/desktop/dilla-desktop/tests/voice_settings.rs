@@ -1120,13 +1120,11 @@ mod parity {
     }
 
     #[test]
-    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_section() {
         check("section");
     }
 
     #[test]
-    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_section_b() {
         // Push to talk's field (the fixture's steps turn the mode to push to talk) says which keys bind since desktop
         // polish 1 (#162): a GPUI reference since then (Jonas 2026-11-29), its steps replayed as the web shooter did.
@@ -1144,7 +1142,6 @@ mod parity {
     }
 
     #[test]
-    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_input_open() {
         // The picker as the sound server lists it (the fixture's two microphones), the microphone list opened with
         // the keyboard: System default and the two descriptions, no reset notice. A GPUI-only golden.
@@ -1177,18 +1174,23 @@ mod parity {
     }
 
     #[test]
-    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_mic_test_running() {
         check("mic-test-running");
     }
 
-    /// The Overlay group sits below the section golden's fold: these fixtures use a taller window. A GPUI-only golden.
+    /// The Overlay group sits below the section golden's fold: these fixtures use a taller window, and since the settings
+    /// redesign (Call sounds and ringing joined the section) the page is scrolled down to the group. A GPUI-only golden.
     fn overlay_shot(state: &str, prepare: impl FnOnce(&mut dilla_parity::Driver)) {
         let path = fixture(&format!("overlay-{state}"));
         dilla_parity::screen::assert_native_screen(
             &path,
             &format!("voice-settings-overlay-{state}"),
-            prepare,
+            |app| {
+                app.wait_for("voice-auto-switch", std::time::Duration::from_secs(60));
+                app.scroll("voice-auto-switch", -1400.0);
+                app.wait_idle();
+                prepare(app);
+            },
         )
         .unwrap_or_else(|e| {
             panic!("voice-settings/overlay-{state} differs from its golden native/voice-settings-overlay-{state}: {e}")
@@ -1196,22 +1198,19 @@ mod parity {
     }
 
     #[test]
-    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_overlay_off() {
         overlay_shot("off", |_| {});
     }
 
     #[test]
-    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_overlay_on() {
         overlay_shot("on", |app| {
-            app.click("voice-overlay");
+            app.click("voice-overlay-box");
             app.wait_idle();
         });
     }
 
     #[test]
-    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_overlay_unavailable() {
         overlay_shot("unavailable", |app| {
             let reply = app.request("overlay-support no-layer-shell");
@@ -1221,19 +1220,16 @@ mod parity {
     }
 
     #[test]
-    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_mic_test_running_b() {
         check("mic-test-running-b");
     }
 
     #[test]
-    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_enhanced_unavailable() {
         check("enhanced-unavailable");
     }
 
     #[test]
-    #[ignore = "settings redesign: golden re-shot in Task 22"]
     fn parity_voice_settings_enhanced_unavailable_b() {
         check("enhanced-unavailable-b");
     }
@@ -1263,6 +1259,25 @@ fn lets_check_does_nothing_while_in_a_call(cx: &mut gpui::TestAppContext) {
     });
     assert!(section.read_with(cx, |s, _| s.local.test.testing));
     section.update(cx, |s, _| s.stop_test());
+}
+
+/// A call that starts while the microphone test runs takes the microphone: the test stops and releases the devices.
+#[gpui::test]
+fn a_call_starting_mid_test_stops_the_test(cx: &mut gpui::TestAppContext) {
+    let _turn = window::SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let (host, cx, _fake) = window::open(cx);
+    let section = window::section(&host, cx);
+    section.update(cx, |s, cx| s.toggle_test(cx));
+    assert!(section.read_with(cx, |s, _| s.local.test.testing));
+    section.update(cx, |s, cx| {
+        s.in_call = |_| true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        !section.read_with(cx, |s, _| s.local.test.testing),
+        "the call stopped the test"
+    );
 }
 
 /// R19 fix 3: leaving the section mid-test releases the microphone and the speaker.

@@ -634,6 +634,29 @@ mod tests {
         assert!(!ids(&f.groups("r")).contains(&"messages"));
     }
 
+    /// Task 21 review: Ctrl+K's settings group lists a row for its own words only, so "voi" opens with Voice & audio and
+    /// does not fill its eight with rows whose breadcrumb alone says "Voice" (Release delay, Corner).
+    #[test]
+    fn the_palette_lists_settings_rows_by_their_own_words() {
+        let f = Fixture::new();
+        let gs = f.groups("voi");
+        let settings = gs.iter().find(|g| g.id == "settings").expect("settings");
+        let labels: Vec<&str> = settings.items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(
+            labels[0],
+            t("settingsRedesign.nav.voiceAudio"),
+            "{labels:?}"
+        );
+        assert!(
+            !labels.contains(&t("signalSettings.voice.release")),
+            "{labels:?}"
+        );
+        assert!(
+            !labels.contains(&t("signalSettings.voice.overlayCornerLabel")),
+            "{labels:?}"
+        );
+    }
+
     #[test]
     fn a_message_row_reads_place_author_time_and_a_dm_hit_names_its_person() {
         let mut f = Fixture::new();

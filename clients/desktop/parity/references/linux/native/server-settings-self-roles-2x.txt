@@ -1,33 +1,40 @@
-YOU
+Midgard Crew
+MC
+PEOPLE
+Server settings · Owner
 Self-service roles
-Profile
 ESC
-Sign-in
-ALLOW MEMBERS TO ASSIGN THESE ROLES
+You
+Server
+Roles members can give themselves.
+Search settings
+YOUR ROLES
+SERVER
 crew
-Devices
-Publish a role panel
-Sync
-Enter a reaction emoji beside each approved role to include. Leave a role blank to skip	it. The ready bot posts a message in the selected channel.
-Notifications
-Voice
+Overview
+Channels
+ROLES MEMBERS CAN GIVE THEMSELVES
+Emoji & GIFs
+Only roles below your own highest, with no moderation permissions, can be offered.	Others are not listed.
+PEOPLE
+crew
+Members
+Roles
+ROLE PANEL
+Self-service roles
+The Bot posts a message in the channel. Members react to it to get a role.
+Invites
+crew
+Leave empty to skip this role
+BOT
+Bot
 Text channel
 Choose a channel
-Keyboard
-Appearance
-Publish role panel
-Privacy
-A ready bot installation with the Roles capability is required to publish a panel.
-Diagnostics
-No roles are self-service yet. Choose them below.
-MIDGARD CREW
-Overview
-Roles
-Invites
-Bot
 Music
-Channels
-GIFs
-Emoji
-Members
-Self-service roles
+A Bot channel
+New members
+Post role panel
+MODERATION
+Bans
+Moderation log
+Ownership

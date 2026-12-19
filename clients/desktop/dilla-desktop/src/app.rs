@@ -325,6 +325,7 @@ impl AppView {
             hold_shell: false,
         };
         if this.launch.shipping {
+            crate::screens::settings_host::mark_shipping_window(window, cx);
             this.keep_bounds(window, cx);
             // Tests and fixtures do not ask the OS about its input.
             this.poll_presence(cx);
@@ -463,6 +464,14 @@ impl AppView {
                     this.screen = Screen::Shell(shell);
                 }
                 crate::fixture::FixtureScreen::Settings { section } => {
+                    #[cfg(feature = "test-hooks")]
+                    if let Some(settings) = &fixture.spec.settings {
+                        crate::fixture::settings::hold(
+                            settings,
+                            window.window_handle().window_id(),
+                            cx,
+                        );
+                    }
                     let ctx = SlotCx {
                         state: Arc::new(fixture.state),
                         clock: Clock::Fixed {

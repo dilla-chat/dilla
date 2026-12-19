@@ -40,6 +40,8 @@ use livekit::webrtc::peer_connection_factory::IceServer;
 use livekit::webrtc::prelude::{
     AudioFrame, I420Buffer, RtcVideoSource, VideoFrame, VideoResolution, VideoRotation,
 };
+/// The ICE types a [`LinkPath`] holds, so a caller can match on a path without depending on livekit.
+pub use livekit::webrtc::stats::{IceCandidateType, IceServerTransportProtocol};
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_stream::native::NativeVideoStream;
 use tokio::sync::{mpsc, watch};
@@ -1530,7 +1532,7 @@ impl Call {
             remotes_tx,
             (tails.clone(), screen_sound.clone()),
             speaker.as_ref().map(|s| s.sink()),
-            ended_tx,
+            (ended_tx, events_tx.clone()),
         ))];
 
         let mut call = Call {
@@ -1940,6 +1942,11 @@ impl Call {
         self.media.stats()
     }
 
+    /// The frames this call's transform dropped, over every reason ([`CallMedia::failed_total`]): no copy of the stats.
+    pub fn failed_total(&self) -> u64 {
+        self.media.failed_total()
+    }
+
     /// Deafens or undeafens: every remote source plays silence (the echo reference with it), and
     /// nothing queues up meanwhile.
     /// WB security I1: the core's gate refused the call group's newest epoch, so every media key is dropped and
@@ -2004,6 +2011,45 @@ impl Call {
             &stats.publisher_stats,
             &stats.subscriber_stats,
         ))
+    }
+
+    /// One read for the connection statistics ([`crate::ConnRead`]): one `get_stats`, the local track ids of the
+    /// microphone and of the running camera and screen shares to tell their streams apart. `None` when the stats could
+    /// not be read. Logs nothing, not even a changed path.
+    pub async fn conn_read(&self) -> Option<crate::ConnRead> {
+        let stats = self.room().get_stats().await.ok()?;
+        Some(crate::ConnRead::of(
+            &stats.publisher_stats,
+            &stats.subscriber_stats,
+            &self.local_sources(),
+        ))
+    }
+
+    /// The local track ids of the microphone and of the running camera and screen shares.
+    fn local_sources(&self) -> crate::LocalSources {
+        let mic = self
+            .local
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|(track, _)| track.rtc_track().id());
+        let sids: Vec<(ShareKind, TrackSid)> = self
+            .shares
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|(kind, share)| (*kind, share.sid.clone()))
+            .collect();
+        let publications = self.room().local_participant().track_publications();
+        let track_of = |kind: ShareKind| {
+            let sid = &sids.iter().find(|(k, _)| *k == kind)?.1;
+            Some(publications.get(sid)?.track()?.rtc_track().id())
+        };
+        crate::LocalSources {
+            mic,
+            camera: track_of(ShareKind::Camera),
+            screen: track_of(ShareKind::Screen),
+        }
     }
 
     /// Logs the publisher's and the subscriber's connection path when it changed since the last one logged.
@@ -2816,6 +2862,16 @@ fn join_remote(list: &mut Vec<String>, identity: &str) -> bool {
     true
 }
 
+/// The media event of a room event about the connection: LiveKit's Reconnecting and Reconnected (connection
+/// statistics, Decision 5); any other room event has none.
+fn reconnect_event(e: &RoomEvent) -> Option<MediaEvent> {
+    match e {
+        RoomEvent::Reconnecting => Some(MediaEvent::Reconnecting),
+        RoomEvent::Reconnected => Some(MediaEvent::Reconnected),
+        _ => None,
+    }
+}
+
 async fn remote_tracks(
     mut events: mpsc::UnboundedReceiver<RoomEvent>,
     media: Arc<CallMedia>,
@@ -2823,7 +2879,10 @@ async fn remote_tracks(
     remotes: watch::Sender<Vec<String>>,
     (tails, screen_sound): (Tails, ScreenSound),
     playout: Option<PlayoutSink>,
-    ended: watch::Sender<Option<RoomEnd>>,
+    (ended, media_events): (
+        watch::Sender<Option<RoomEnd>>,
+        mpsc::UnboundedSender<MediaEvent>,
+    ),
 ) {
     let mut readers: HashMap<String, JoinHandle<()>> = HashMap::new();
     let mut why = None;
@@ -2957,6 +3016,11 @@ async fn remote_tracks(
             RoomEvent::ParticipantConnected(participant) => {
                 let identity = participant.identity().as_str().to_owned();
                 remotes.send_if_modified(|list| join_remote(list, &identity));
+            }
+            RoomEvent::Reconnecting | RoomEvent::Reconnected => {
+                if let Some(e) = reconnect_event(&event) {
+                    let _ = media_events.send(e);
+                }
             }
             RoomEvent::ParticipantDisconnected(participant) => {
                 let identity = participant.identity().as_str().to_owned();
@@ -3886,6 +3950,31 @@ mod end_tests {
         let (tx, rx) = watch::channel(None);
         end_room(&tx, None);
         assert_eq!(*rx.borrow(), Some(RoomEnd::Disconnected));
+    }
+}
+
+#[cfg(test)]
+mod reconnect_tests {
+    use super::*;
+
+    /// Connection statistics (Decision 5): LiveKit's Reconnecting and Reconnected reach the call's media events; a
+    /// participant joining is no connection event.
+    #[test]
+    fn reconnecting_and_reconnected_map_to_media_events() {
+        assert_eq!(
+            reconnect_event(&RoomEvent::Reconnecting),
+            Some(MediaEvent::Reconnecting)
+        );
+        assert_eq!(
+            reconnect_event(&RoomEvent::Reconnected),
+            Some(MediaEvent::Reconnected)
+        );
+        assert_eq!(
+            reconnect_event(&RoomEvent::ConnectionStateChanged(
+                livekit::ConnectionState::Connected
+            )),
+            None
+        );
     }
 }
 

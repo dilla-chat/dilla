@@ -165,8 +165,26 @@ fn mode_str(m: InputMode) -> &'static str {
     m.as_str()
 }
 
+/// Tests and fixtures (feature `test-hooks`): the Voice sections of a window refuse every write from the start.
+#[cfg(feature = "test-hooks")]
+#[derive(Default)]
+struct RefuseWrites(bool);
+
+/// Tests and fixtures (feature `test-hooks`): window `window`'s Voice sections, made from now on, refuse every write
+/// ([`VoiceSection::refuse_writes`]; a fixture's `settings.refuseVoiceWrites`).
+#[cfg(feature = "test-hooks")]
+pub fn refuse_writes_in(window: gpui::WindowId, cx: &mut App) {
+    crate::per_window::get_mut::<RefuseWrites>(window, cx).0 = true;
+}
+
 impl VoiceSection {
-    pub fn new(ctx: SlotCx, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(ctx: SlotCx, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        #[cfg(feature = "test-hooks")]
+        let refuse_writes =
+            crate::per_window::get::<RefuseWrites>(window.window_handle().window_id(), cx)
+                .is_some_and(|r| r.0);
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = window;
         let mut local = ctx.state.voice_prefs.clone();
         let mut monitor = None;
         let inbox: Arc<Mutex<Vec<Inbound>>> = Arc::default();
@@ -214,7 +232,7 @@ impl VoiceSection {
             overlay_corner,
             local_prefs: HashMap::new(),
             #[cfg(feature = "test-hooks")]
-            refuse_writes: false,
+            refuse_writes,
             capturing: false,
             refused: None,
             capture_token: None,
@@ -681,8 +699,12 @@ impl Render for VoiceSection {
         let me: Entity<Self> = cx.entity();
         let v = self.local.values.clone();
         let devices = self.local.devices.clone();
-        let test = self.local.test.clone();
         let in_call = self.in_call();
+        // A call that starts mid-test takes the microphone: the test stops and releases the devices.
+        if in_call && self.local.test.testing {
+            self.stop_test();
+        }
+        let test = self.local.test.clone();
         let handles = self.handles.clone();
         let wid = window.window_handle().window_id();
         let statuses: HashMap<&'static str, RowStatus> = ROWS

@@ -602,19 +602,12 @@ impl ServerSettingsView {
             let ws = self.workspace.borrow();
             self.saved.follow(&ws, |v: &mut Self| &mut v.saved, cx)
         };
-        let (state, not_saved_yet) = {
-            let ws = self.workspace.borrow();
-            (
-                host::draft_state(&ws, saved)?,
-                ws.footer().is_some_and(|f| f.not_saved_yet),
-            )
-        };
+        let state = host::draft_state(&self.workspace.borrow(), saved)?;
         let view = cx.entity().downgrade();
         let (save_view, reset_view) = (view.clone(), view);
         let bar = host::draft_bar(
             "server-settings-draft",
             state,
-            not_saved_yet,
             move |_window, app| {
                 let _ = reset_view.update(app, |this, cx| {
                     this.workspace.borrow_mut().reset();
@@ -783,7 +776,6 @@ impl Render for ServerSettingsView {
                     dirty: d.dirty(),
                     busy: d.busy,
                     can_save: d.dirty(),
-                    offer_save: false,
                 });
             }
             // New members: the Welcome page's draft and the Join role page's, each as its section had it, in one
@@ -831,7 +823,6 @@ impl Render for ServerSettingsView {
                     dirty: parts.welcome_dirty || parts.join_dirty,
                     busy: w.pending.is_some() || j.busy,
                     can_save: parts.can_save(),
-                    offer_save: w.offers_save(&inputs) && !parts.join_dirty,
                 });
             }
             _ => {}
@@ -865,6 +856,7 @@ impl Render for ServerSettingsView {
                 || t("admin.title").to_owned(),
                 |s| settings_map::label(SectionId::Server(s), access.owner).to_owned(),
             ))
+            .top_inset(host::side_top_inset(window, cx))
             .identity(host::server_identity(
                 &self.state,
                 self.community,
@@ -872,7 +864,7 @@ impl Render for ServerSettingsView {
                 cx,
             ))
             .audience(host::audience_switch(
-                server,
+                server.is_some(),
                 Audience::Server,
                 move |a, window, app| {
                     let _ =

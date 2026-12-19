@@ -418,6 +418,74 @@ fn a_landed_move_clears_a_failed_ones_line(cx: &mut TestAppContext) {
     assert!(!says(&tree_now(vcx), &failed));
 }
 
+/// server-05b-roles-all-open.png (METRICS.md, Colour swatch): the Colour row is one row, its label over the hint
+/// "Shown on names and in the member list" on the left and the swatches on the right, ending with "no colour", which
+/// clears the role's colour. The header's danger button reads "Delete role".
+#[gpui::test]
+fn the_colour_row_is_inline_with_its_hint_and_a_no_colour_swatch(cx: &mut TestAppContext) {
+    let (_view, vcx) = open(cx);
+    let tree = tree_now(vcx);
+    let label = tree
+        .find("Label", t("roles.editor.color"))
+        .expect("the Colour row");
+    let hint = vcx.update(|window, _| {
+        let update = window.a11y_tree_update().expect("accessibility is on");
+        update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(t("roles.editor.color")) && n.description().is_some())
+            .and_then(|(_, n)| n.description().map(str::to_owned))
+    });
+    assert_eq!(
+        hint.as_deref(),
+        Some(t("settingsRedesign.roles.colourHint")),
+        "the hint under the label"
+    );
+    let text = label.bounds.expect("drawn");
+    let radios: Vec<_> = tree.by_role("RadioButton").collect();
+    assert_eq!(radios.len(), 7, "six colours and no colour");
+    assert_eq!(
+        radios[6].name(),
+        Some(t("roles.color.none")),
+        "no colour last"
+    );
+    for r in &radios {
+        let b = r.bounds.expect("drawn");
+        assert!(
+            b[0] > text[0] + 300.0,
+            "right of the text: {b:?} vs {text:?}"
+        );
+        assert!(
+            b[1] >= text[1] - 20.0 && b[1] + b[3] <= text[1] + text[3] + 20.0,
+            "on the text's line, not under it: {b:?} vs {text:?}"
+        );
+        assert!(
+            (b[2] - 22.0).abs() < 0.5 && (b[3] - 22.0).abs() < 0.5,
+            "22 x 22: {b:?}"
+        );
+    }
+    // The button reads "Delete role"; a screen reader hears which role it deletes.
+    assert!(
+        tree.has(
+            "Button",
+            &tf("settingsRedesign.roles.deleteNamed", &[("name", "Crew")])
+        ),
+        "named for the role"
+    );
+    assert_eq!(t("settingsRedesign.roles.delete"), "Delete role");
+
+    // No colour clears it.
+    let w = window_of(vcx);
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    vcx.update(|_, cx| roles::record_calls_for_tests(w, calls.clone(), cx));
+    click_node(vcx, "RadioButton", t("roles.color.none"));
+    assert_eq!(
+        calls.borrow().as_slice(),
+        [format!("save {} patch", hexed(&CREW))],
+        "one save of the colour"
+    );
+}
+
 /// Whether the button named `name` is drawn disabled.
 fn disabled(vcx: &mut VisualTestContext, name: &str) -> bool {
     tree_now(vcx)
@@ -434,7 +502,7 @@ fn disabled(vcx: &mut VisualTestContext, name: &str) -> bool {
 
 /// Move up is off for the top role, Move down for the last movable one; for a manager who does not own the server a
 /// role at their rank is locked (both off) and one below it never moves over it. (Without Manage roles Roles is not
-/// offered at all.) The visible Delete label holds the role's name.
+/// offered at all.) The visible Delete label reads "Delete role", as the design's header does.
 #[gpui::test]
 fn move_buttons_follow_rank_and_authority(cx: &mut TestAppContext) {
     let up = |n: &str| tf("settingsRedesign.roles.moveUpNamed", &[("name", n)]);

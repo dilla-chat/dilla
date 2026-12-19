@@ -89,7 +89,10 @@ macro_rules! parity {
         #[test]
         // Every fixture of this list: the redesign's frame (plan 2026-12-17 Task 3) moves the shots. (An entry's own
         // `$why` would be a second ignore; Task 22 brings it back with the re-shot.)
-        #[ignore = "settings redesign: golden re-shot in Task 22"]
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "macos")),
+            ignore = "references are Linux and macOS only"
+        )]
         fn $test() {
             let report = dilla_parity::screen::assert_screen(&fixture_path($name))
                 .unwrap_or_else(|e| panic!("{} differs from its web reference: {e}", $name));
@@ -113,7 +116,10 @@ parity! {
 /// web shooter's `data-density` leaves it). A GPUI reference since desktop polish 1 (Jonas 2026-11-29): the copy pass's
 /// "Self-service roles" in the settings list differs from the web frame's "Self-assignable roles".
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn parity_user_settings_appearance_compact() {
     let report = dilla_parity::screen::assert_native_screen(
         &fixture_path("appearance-compact"),
@@ -221,7 +227,10 @@ fn crop_dialog_takes_the_keyboard_in_the_app() {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_user_settings_profile_picture() {
     dilla_parity::screen::assert_native_screen(
         &picture_fixture("profile-picture"),
@@ -234,7 +243,10 @@ fn native_user_settings_profile_picture() {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_user_settings_crop_dialog() {
     dilla_parity::screen::assert_native_screen(
         &picture_fixture("crop-dialog"),
@@ -245,7 +257,10 @@ fn native_user_settings_crop_dialog() {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_user_settings_crop_dialog_zoomed() {
     dilla_parity::screen::assert_native_screen_focused(
         &picture_fixture("crop-dialog"),
@@ -273,7 +288,10 @@ fn native_user_settings_crop_dialog_zoomed() {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_user_settings_profile_picture_error() {
     dilla_parity::screen::assert_native_screen(
         &picture_fixture("profile-picture"),
@@ -295,7 +313,10 @@ fn native_user_settings_profile_picture_error() {
 /// app, one passkey and eight backup codes left, from the factors slice the fixture fills (`fixture::factors`); the
 /// web's world has no reference of it.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_user_settings_sign_in() {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../parity/fixtures/user-settings/sign-in.json");
@@ -321,7 +342,10 @@ macro_rules! native_keyboard {
     ($($test:ident => $name:literal);* $(;)?) => {$(
         #[test]
         // Both fixtures: the redesign's frame (plan 2026-12-17 Task 3) moves the shots.
-        #[ignore = "settings redesign: golden re-shot in Task 22"]
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "macos")),
+            ignore = "references are Linux and macOS only"
+        )]
         fn $test() {
             let report = dilla_parity::screen::assert_native_screen(
                 &fixture_path($name),
@@ -347,7 +371,10 @@ native_keyboard! {
 /// Settings -> Privacy with two people blocked (a GPUI-only reference, batch 4): "Blocked people" with its note, and a row
 /// each for Lin and Mira with Unblock.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_user_settings_privacy_blocked() {
     let report = dilla_parity::screen::assert_native_screen(
         &fixture_path("privacy-blocked"),
@@ -404,7 +431,7 @@ fn keyboard_user_settings_focus_order(cx: &mut TestAppContext) {
 /// list in `keyboard_table_matches_bindings`).
 #[test]
 fn keyboard_user_settings_every_shortcut_is_a_keystroke() {
-    assert_eq!(SHORTCUTS.len(), 8);
+    assert_eq!(SHORTCUTS.len(), 9);
     for s in SHORTCUTS {
         let k = gpui::Keystroke::parse(s.keystroke).expect(s.keystroke);
         assert!(!k.key.is_empty(), "{}", s.keystroke);
@@ -432,6 +459,7 @@ fn keyboard_table_follows_the_registered_bindings(cx: &mut TestAppContext) {
             "signalSettings.keyboard.jump" => Some("dilla_shell::JumpToPresent"),
             "keyboard.dmCallAction" => Some("dilla_shell::CallOpenDm"),
             "keyboard.jumpUnreadAction" => Some("message_log::JumpUnread"),
+            "settingsRedesign.keyboard.openSettings" => Some("dilla_shell::OpenSettings"),
             other => panic!("{other}: a Settings -> Keyboard row this test does not know"),
         }
     };
@@ -450,6 +478,11 @@ fn keyboard_table_follows_the_registered_bindings(cx: &mut TestAppContext) {
             };
             let keystroke = match s.voice {
                 Some(action) => keys.get(action).unwrap().to_owned(),
+                None if s.action == "settingsRedesign.keyboard.openSettings"
+                    && cfg!(target_os = "macos") =>
+                {
+                    "cmd-,".to_owned()
+                }
                 None => s.keystroke.to_owned(),
             };
             let keystroke: &'static str = Box::leak(keystroke.into_boxed_str());
@@ -503,13 +536,27 @@ fn every_printed_chord_is_bound_on_every_platform(cx: &mut TestAppContext) {
         })
     }
     for s in SHORTCUTS {
-        let want = action_of(s.keystroke, cx);
+        // Open settings is one chord per OS (the shell binds Cmd+, on macOS, Ctrl+, elsewhere): this platform's own.
+        let own =
+            if s.action == "settingsRedesign.keyboard.openSettings" && cfg!(target_os = "macos") {
+                "cmd-,"
+            } else {
+                s.keystroke
+            };
+        let want = action_of(own, cx);
         if want.is_empty() {
             // Escape: the dialogs' own key listeners (see the test above).
             continue;
         }
         let chord = dilla_desktop::strings::t(s.chord);
         for apple in [true, false] {
+            // Open settings is one chord per OS (`shell::keys::settings_bindings`: Cmd+, on macOS, Ctrl+, elsewhere, so the
+            // app menu draws the right one): the platform's own printing is the one bound here.
+            if s.action == "settingsRedesign.keyboard.openSettings"
+                && apple != cfg!(target_os = "macos")
+            {
+                continue;
+            }
             let keystroke = platform_keys(chord, apple)
                 .iter()
                 .map(|c| part(c))
@@ -603,7 +650,10 @@ async fn appearance_density_saves_on_a_real_instance() {
 /// itself as the native app does ("Dilla on <os>") and the sign-up device is "Ada's laptop" (`fixture::devices`); the web
 /// references name the shooter's browser.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_user_settings_devices_named() {
     dilla_parity::screen::assert_native_screen(
         &fixture_path("devices-named"),
@@ -622,7 +672,10 @@ macro_rules! native_sync {
     ($($test:ident => $name:literal);* $(;)?) => {$(
         #[test]
         // Both fixtures: the redesign's frame (plan 2026-12-17 Task 3) moves the shots.
-        #[ignore = "settings redesign: golden re-shot in Task 22"]
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "macos")),
+            ignore = "references are Linux and macOS only"
+        )]
         fn $test() {
             let report = dilla_parity::screen::assert_native_screen(
                 &fixture_path($name),
@@ -650,7 +703,10 @@ native_sync! {
 /// The sign-out dialog over the list, at both sizes. A GPUI reference since desktop polish 1 (Jonas 2026-11-29): the dialog
 /// sits at 12 % and the recovery-key field has room over its label, which the web's frame does not.
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_user_settings_devices_sign_out() {
     dilla_parity::screen::assert_native_screen(
         &fixture_path("devices-sign-out"),
@@ -665,7 +721,10 @@ fn native_user_settings_devices_sign_out() {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_user_settings_devices_sign_out_b() {
     dilla_parity::screen::assert_native_screen(
         &fixture_path("devices-sign-out-b"),
@@ -682,7 +741,10 @@ fn native_user_settings_devices_sign_out_b() {
 }
 
 #[test]
-#[ignore = "settings redesign: golden re-shot in Task 22"]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_user_settings_devices_sign_out_named() {
     dilla_parity::screen::assert_native_screen(
         &fixture_path("devices-sign-out-named"),
@@ -997,4 +1059,181 @@ mod picture {
             "Change stays (disabled) while it saves"
         );
     }
+}
+
+// ---- settings redesign Task 22: the sections and states with no golden yet ----
+//
+// GPUI goldens under `native/`, made on Linux as every native golden is (TOLERANCES.md "macOS"): each stays ignored until
+// its golden is blessed there, then its ignore goes.
+
+fn redesign_native(name: &str, golden: &str, prepare: impl FnOnce(&mut Driver)) {
+    dilla_parity::screen::assert_native_screen(&fixture_path(name), golden, |app| {
+        app.wait_idle();
+        prepare(app);
+        app.wait_idle();
+    })
+    .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
+}
+
+/// Types `query` into Search settings, found by its accessible name, as a person clicks it and types.
+fn search_settings(app: &mut Driver, query: &str) {
+    let name = dilla_desktop::strings::t("settingsRedesign.search.placeholder");
+    let tree = app.a11y_tree();
+    let field = tree
+        .nodes
+        .iter()
+        .find(|n| n.name() == Some(name) || n.placeholder.as_deref() == Some(name))
+        .and_then(|n| n.bounds)
+        .expect("the Search settings field");
+    app.click_at(
+        (field[0] + field[2] / 2.0) as f32,
+        (field[1] + field[3] / 2.0) as f32,
+    );
+    app.type_text("-", query);
+}
+
+/// About & updates (`docs/design/settings-redesign/shots/you-10-about.png`): the version, updates and startup rows.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_about() {
+    redesign_native("about", "user-settings-about", |_| {});
+}
+
+/// Narrow width (`shots/states.png`, the narrow frame; `shots/you-01-profile.png` for the section): Profile at 800 wide,
+/// under the frame's 860 breakpoint, so the narrow padding.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_profile_narrow() {
+    redesign_native("profile-narrow", "user-settings-profile-narrow", |_| {});
+}
+
+/// Search results (`shots/states.png`, search): "ring" typed into Search settings, the nav listing the results under
+/// their count.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_search_results() {
+    redesign_native("search-results", "user-settings-search-results", |app| {
+        search_settings(app, "ring");
+    });
+}
+
+/// No results (`shots/states.png`, search): a query nothing matches, the nav saying so.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_search_empty() {
+    redesign_native("search-empty", "user-settings-search-empty", |app| {
+        search_settings(app, "zzqx");
+    });
+}
+
+// ---- settings redesign Task 22b: the states sheet's loading, failed-save and in-call cells ----
+
+/// The three fixtures hold their state: Devices with its list unread (and its read held open by the app), Voice with
+/// its writes refused, and Voice with the viewer in a call in Lounge.
+#[cfg(feature = "automation")]
+#[test]
+fn the_state_fixtures_hold_their_states() {
+    use dilla_client::testing::spec::SettingsRead;
+    use dilla_desktop::fixture::Fixture;
+    let load = |name: &str| {
+        Fixture::load(&fixture_path(name), None).unwrap_or_else(|e| panic!("{name}: {e}"))
+    };
+    let loading = load("devices-loading");
+    assert_eq!(
+        loading.spec.settings.as_ref().map(|s| s.loading.clone()),
+        Some(vec![SettingsRead::Devices])
+    );
+    assert!(
+        loading.state.profile.devices.is_empty(),
+        "the list is unread"
+    );
+    assert!(!loading.state.profile.devices_loaded);
+    // The app always knows its own device, so This device (and its Sign out) is drawn above the loading card.
+    assert!(
+        loading.state.account.device_id.is_some(),
+        "this device is known while the list loads"
+    );
+    let failed = load("save-failed");
+    assert!(
+        failed
+            .spec
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.refuse_voice_writes)
+    );
+    assert!(failed.route == dilla_desktop::router::Route::Settings(Some(UserSection::Voice)));
+    let call = load("in-call");
+    assert_eq!(
+        call.spec.settings, None,
+        "a call is the world's, not a settings state"
+    );
+    let lounge = call
+        .state
+        .voice
+        .call
+        .channel
+        .expect("the viewer is in a call");
+    assert_eq!(
+        call.state.channel(lounge).map(|c| c.name.as_str()),
+        Some("Lounge")
+    );
+}
+
+/// Loading (`docs/design/settings-redesign/shots/states.png`, the "Loading" cell): You › Devices & sync while the list is
+/// still being read: the loading card and its "Loading devices…" line. This device's row stays above it (README §9 in
+/// the section: Sign out is always reachable).
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_devices_loading() {
+    redesign_native("devices-loading", "user-settings-devices-loading", |app| {
+        let tree = app.a11y_tree();
+        let sign_out = dilla_desktop::strings::t("workspace.signOut");
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|n| n.role == "Button" && n.name() == Some(sign_out)),
+            "this device's Sign out is drawn above the loading card"
+        );
+    });
+}
+
+/// A change that did not save (`shots/states.png`, the "A change that did not save" cell). The sheet's row is Link
+/// previews, whose pref is local and cannot fail, so the app never draws it failed; Voice & audio's "Set sensitivity
+/// automatically", in the first screen, stands in, its write refused by the fixture: the switch snaps back, the hint reads
+/// "Couldn't save that. It is back to on." in `--danger`, and Try again sits before the switch.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_save_failed() {
+    redesign_native("save-failed", "user-settings-save-failed", |app| {
+        app.click("voice-auto-switch");
+    });
+}
+
+/// In a call (`shots/states.png`, the "In a call" cell; METRICS.md §1 "Return to call bar"): Voice & audio with the
+/// viewer in Lounge: the bar above the section title, and the microphone test off with its reason.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_in_call() {
+    redesign_native("in-call", "user-settings-in-call", |_| {});
 }

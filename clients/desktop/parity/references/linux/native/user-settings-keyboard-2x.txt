@@ -1,57 +1,58 @@
+Ada
+AD
+APP
+@ada
 Keyboard
-YOU
 ESC
+You
 Shortcuts work while the Dilla window is active.
+Search settings
+VOICE KEYS
+Kept on this device.
+ACCOUNT
 Profile
-Sign-in
-Shortcuts work in other apps
-System-wide shortcuts aren’t available here
-Devices
-Sync
-Search
-Ctrl
-K
-Notifications
-Voice
 Mute
 Ctrl
 ⇧
 M
 Change
-Keyboard
+Sign-in
+Devices & sync
 Deafen
 Ctrl
 ⇧
 D
 Change
-Appearance
-Privacy
+APP
 Push to talk
 No key set
-Change
+Voice & audio
+Notifications
+Set with its release delay in Voice & audio
+Voice & audio
+Work in other apps
+Keyboard
+System-wide shortcuts aren’t available here
+Appearance
+FIXED SHORTCUTS
+PRIVACY & SAFETY
+Privacy
+Open search
+Ctrl
+K
+Safety numbers
+Open search (alternate key)
+Ctrl
+/
+SUPPORT
+About & updates
+Open settings
+Ctrl
+,
 Diagnostics
+Dilla 0.2.0-alpha.43
 Close a window
 Esc
-MIDGARD CREW
-Overview
 Jump to present
 Ctrl
 End
-Roles
-Open search
-Ctrl
-/
-Invites
-Bot
-Call the open direct message
-Ctrl
-⇧
-Enter
-Music
-Channels
-Jump to the first unread message
-Shift
-Page Up
-GIFs
-Emoji
-Members

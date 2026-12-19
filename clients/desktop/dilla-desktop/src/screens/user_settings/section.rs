@@ -863,9 +863,10 @@ impl UserSettings {
             .as_ref()
             .is_some_and(|(s, _)| *s == UserSection::Devices);
         if self.devices_loading && self.ctx.state.profile.devices.is_empty() {
+            // states.png, the "Loading" cell: three rows.
             groups = groups.child(Skeleton::new(
                 "devices-loading",
-                2,
+                3,
                 t("settingsRedesign.state.loading.devices"),
             ));
         } else if failed {

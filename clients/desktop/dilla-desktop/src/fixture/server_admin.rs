@@ -26,7 +26,7 @@ pub(super) fn apply_bot(world: &WorldSpec, ids: Ids<'_>, state: &mut AppState) {
             community,
             Installation {
                 id: dilla_client::testing::spec::derive_id("installation", &server.id),
-                state: 3,
+                state: bot.installation_state.unwrap_or(3),
                 revision: 1,
                 user_id: None,
                 capabilities: bot.capability_bits(),

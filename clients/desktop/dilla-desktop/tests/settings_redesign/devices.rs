@@ -582,6 +582,37 @@ fn devices_load_shows_skeleton_then_could_not_load_with_try_again(cx: &mut TestA
     redraw(vcx);
     redraw(vcx);
     assert_eq!(reads(&test), 1, "the list is read on opening");
+    // states.png, the "Loading" cell: three grey rows, each with a control's block at its end, and the line
+    // "Loading devices…" drawn under the card.
+    assert!(
+        vcx.debug_bounds("devices-loading-row-2").is_some(),
+        "three rows"
+    );
+    assert!(
+        vcx.debug_bounds("devices-loading-row-3").is_none(),
+        "only three"
+    );
+    let row = vcx.debug_bounds("devices-loading-row-0").expect("a row");
+    let control = vcx
+        .debug_bounds("devices-loading-control-0")
+        .expect("the control's block");
+    assert!(
+        (f32::from(control.size.width) - 64.0).abs() < 0.5
+            && (f32::from(control.size.height) - 26.0).abs() < 0.5,
+        "64 x 26: {control:?}"
+    );
+    assert!(
+        f32::from(control.origin.x) > f32::from(row.origin.x) + f32::from(row.size.width) / 2.0,
+        "at the row's end"
+    );
+    let line = vcx
+        .debug_bounds("devices-loading-line")
+        .expect("the line is drawn");
+    let card = vcx.debug_bounds("devices-loading-row-2").expect("last row");
+    assert!(
+        line.origin.y >= card.origin.y + card.size.height,
+        "under the card"
+    );
     let tree = tree_now(vcx);
     assert!(
         tree.find("Status", t("settingsRedesign.state.loading.devices"))

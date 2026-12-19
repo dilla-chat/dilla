@@ -1,35 +1,36 @@
+Ada
+AD
+APP
+@ada
 Appearance
-YOU
 ESC
-Profile
-Sign-in
-Theme
-Signal
-Devices
+You
+How Dilla looks and moves on this device.
+Search settings
+LAYOUT
+ACCOUNT
 Density
 Regular
 Compact
-Sync
+Profile
+Compact fits more messages and channels on screen.
+Sign-in
+Devices & sync
+MOTION
+Animations
+APP
+Reduce turns off movement across Dilla, except the microphone	level.
+Match system
+Reduce
+Full
 Notifications
-Reduced motion
-Use system setting
-On
-Off
-Voice
+Voice & audio
 Keyboard
 Appearance
+PRIVACY & SAFETY
 Privacy
+Safety numbers
+SUPPORT
+About & updates
 Diagnostics
-MIDGARD CREW
-Overview
-Roles
-Invites
-Bot
-Music
-Channels
-GIFs
-Emoji
-Members
-Self-service roles
-Welcome messages
-Join roles
+Dilla 0.2.0-alpha.43

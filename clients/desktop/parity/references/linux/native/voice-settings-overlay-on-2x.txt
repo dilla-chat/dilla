@@ -1,72 +1,60 @@
-Voice
-YOU
-ESC
-Input, output and processing.
-Profile
-Sign-in
-DEVICES
-Devices
-Input device
-Output device
-Sync
-System default
-System default
-Notifications
-Volume
-100%
-Volume
-100%
-Voice
-Keyboard
-MIC TEST
+Microphone test
+Not testing
 Let’s check
-Appearance
-Talk normally. The bar is your level; the white line is where Dilla starts sending your voice. Your	voice plays back so you hear what others hear, so wear headphones.
-Privacy
+Ada
+AD
+Talk normally. The bar is your level; the white line is where	Dilla starts sending your voice. Your voice plays back, so wear	headphones.
+@ada
+ESC
+You
 -48 dB
-Diagnostics
+Search settings
 -100 dB
 -50
 0 dB
-MIDGARD CREW
-Not testing
+ACCOUNT
 level —
 threshold -48 dB
-Overview
-Roles
+Profile
 Set sensitivity automatically
-Dilla picks the threshold from your room noise. Turn off to drag the line yourself.
-Invites
-Bot
-INPUT MODE
-Music
+Sign-in
+Dilla picks the threshold from your room noise. Turn off to drag	the line yourself.
+Devices & sync
+Input mode
+APP
 Voice activity
 Push to talk
-Channels
-GIFs
+How Dilla knows you are talking
+Notifications
+Voice & audio
 PROCESSING
-Emoji
+Keyboard
 Noise suppression
+Appearance
 Automatic
 Lightweight
 Off
-Members
 Lower CPU, removes less
-Self-service roles
+PRIVACY & SAFETY
 Echo cancellation
+Privacy
 Stops your speakers from feeding back into the mic
-Welcome messages
+Safety numbers
 Automatic gain control
-Join roles
 Evens out loud and quiet speech
-Moderation log
-Bans
+SUPPORT
+About & updates
+SOUNDS
+Diagnostics
+Call sounds
+Dilla 0.2.0-alpha.43
+A sound when someone joins or leaves your call, or starts or stops	a share or camera
+Ring for calls
+Silent while your status is do not disturb
 OVERLAY
-Ownership / Leave
 Show who’s speaking over other apps
-Shows over games and other apps while you’re in a call and Dilla isn’t in front. Anyone who sees	your whole screen, in a stream or a screen share, sees it too.
+Shows over games and other apps while you’re in a call and Dilla	isn’t in front. Anyone who sees your whole screen, in a stream or	a screen share, sees it too.
+Saved
 Corner
 Top left
-Top right
-Bottom left
-Bottom right
+Where the overlay sits on your screen

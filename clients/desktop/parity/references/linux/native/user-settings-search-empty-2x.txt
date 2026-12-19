@@ -1,0 +1,24 @@
+Ada
+AD
+ACCOUNT
+@ada
+Profile
+ESC
+You
+How people see you across your servers.
+zzqx
+Profile picture
+No matching settings. Try	a setting name, such as	notifications or voice.
+AD
+Change
+Choose an image, or drop one here.
+AD
+Display name
+Ada
+Dilla 0.2.0-alpha.43
+@ada
+Ada
+Status message
+What are you up to?
+Bio
+Name, status and bio are stored readable by the host, unlike	messages.

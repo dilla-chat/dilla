@@ -190,7 +190,6 @@ const DIRTY: Flags = Flags {
     dirty: true,
     busy: false,
     can_save: true,
-    offer_save: false,
 };
 
 pub(crate) fn attach(ws: &SettingsWorkspace, lands: bool) -> Rc<RefCell<usize>> {
@@ -353,7 +352,7 @@ fn server_menu_opens_that_server_on_its_first_allowed_section(cx: &mut TestAppCo
     );
     assert_eq!(
         tabs(vcx),
-        vec![("You".to_owned(), false), ("Midgard Crew".to_owned(), true)]
+        vec![("You".to_owned(), false), ("Server".to_owned(), true)]
     );
     assert_eq!(
         nav_links(vcx).first().map(String::as_str),
@@ -366,21 +365,22 @@ fn server_menu_opens_that_server_on_its_first_allowed_section(cx: &mut TestAppCo
     );
 }
 
-/// The switch reads "You | Midgard Crew" and moves between the two hosts, each on its first section.
+/// The switch reads "You | Server" (Jonas, 2026-12-18: the plain word, not the server's name, which was cut short) and
+/// moves between the two hosts, each on its first section.
 #[gpui::test]
-fn switch_moves_between_audiences_with_the_server_name(cx: &mut TestAppContext) {
+fn switch_moves_between_you_and_server(cx: &mut TestAppContext) {
     let (app, vcx) = shell_app(cx);
     ctrl_comma(vcx);
     assert_eq!(
         tabs(vcx),
-        vec![("You".to_owned(), true), ("Midgard Crew".to_owned(), false)]
+        vec![("You".to_owned(), true), ("Server".to_owned(), false)]
     );
     assert!(nav_links(vcx).contains(&"Devices & sync".to_owned()));
     assert!(
         !nav_links(vcx).iter().any(|l| l == "Overview"),
         "no server section in the You nav"
     );
-    click_tab(vcx, "Midgard Crew");
+    click_tab(vcx, "Server");
     assert_eq!(screen(&app, vcx), "server-settings");
     let view = server_view(&app, vcx);
     assert_eq!(
@@ -389,7 +389,7 @@ fn switch_moves_between_audiences_with_the_server_name(cx: &mut TestAppContext) 
     );
     assert_eq!(
         tabs(vcx),
-        vec![("You".to_owned(), false), ("Midgard Crew".to_owned(), true)]
+        vec![("You".to_owned(), false), ("Server".to_owned(), true)]
     );
     click_tab(vcx, "You");
     assert_eq!(screen(&app, vcx), "settings");
@@ -419,7 +419,7 @@ fn no_server_open_shows_you_only(cx: &mut TestAppContext) {
     );
     assert_eq!(
         tabs(vcx),
-        vec![("You".to_owned(), true), ("Midgard".to_owned(), false)]
+        vec![("You".to_owned(), true), ("Server".to_owned(), false)]
     );
 }
 
@@ -498,7 +498,7 @@ fn take_way(app: &Entity<AppView>, vcx: &mut VisualTestContext, host: Host, way:
         Way::Switch => click_tab(
             vcx,
             match host {
-                Host::You => "Midgard Crew",
+                Host::You => "Server",
                 Host::Server => "You",
             },
         ),
@@ -1107,6 +1107,20 @@ fn return_to_call_bar_routes_to_the_call(cx: &mut TestAppContext) {
     };
     let (_host, vcx, routes) = lone_user_host(cx, UserSection::Voice, state.clone(), None);
     assert!(vcx.debug_bounds("settings-call-bar").is_some());
+    // states.html `.callbar i`: a 7 x 7 `--ok` dot, 10 before the line.
+    let dot = vcx
+        .debug_bounds("settings-call-dot")
+        .expect("the bar's dot");
+    let text = vcx
+        .debug_bounds("settings-call-text")
+        .expect("the bar's line");
+    assert!(
+        (f32::from(dot.size.width) - 7.0).abs() < 0.5
+            && (f32::from(dot.size.height) - 7.0).abs() < 0.5,
+        "7 x 7: {dot:?}"
+    );
+    let gap = f32::from(text.origin.x) - f32::from(dot.origin.x + dot.size.width);
+    assert!((gap - 10.0).abs() < 0.5, "10 before the line: {gap}");
     click_selector(vcx, "settings-return-call");
     assert_eq!(routes.borrow().last(), Some(&call));
 

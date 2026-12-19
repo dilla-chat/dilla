@@ -207,7 +207,6 @@ impl ProfileDraft {
             dirty: e.dirty,
             busy: self.pending,
             can_save: e.dirty && !self.pending && !e.invalid && !e.blank_display,
-            offer_save: false,
         }
     }
 
@@ -338,7 +337,6 @@ mod tests {
                 dirty: true,
                 busy: false,
                 can_save: true,
-                offer_save: false,
             }
         );
         let _ = d.begin_save().expect("a change");
@@ -348,7 +346,6 @@ mod tests {
                 dirty: true,
                 busy: true,
                 can_save: false,
-                offer_save: false,
             },
             "one save at a time"
         );

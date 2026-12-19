@@ -3,18 +3,16 @@
 //! value as it draws.
 
 use gpui::Focusable as _;
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window, div, px,
+    App, ElementId, Entity, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
+    div, px,
 };
 use gpui_component::input::{Input, InputState};
 
-use super::nav::side;
+use super::nav::{search_frame, side};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
-use crate::metrics::focus_ring;
-use crate::tokens::{color, radius, settings, text};
+use crate::tokens::{color, settings, text};
 
 #[derive(IntoElement)]
 pub struct SettingsSearch {
@@ -40,21 +38,9 @@ impl SettingsSearch {
 impl RenderOnce for SettingsSearch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focused = self.input.focus_handle(cx).contains_focused(window, cx);
-        div()
-            .id(self.id)
-            .relative()
-            .flex()
+        search_frame(self.id, focused)
             .flex_none()
-            .items_center()
             .w(settings::SEARCH_W)
-            .h(px(side::SEARCH_H))
-            .pl(px(side::SEARCH_TEXT_LEFT - 1.0))
-            .pr(px(side::SEARCH_PAD_RIGHT - 1.0))
-            .rounded(radius::MD)
-            .border_1()
-            .border_color(color::EDGE)
-            .bg(color::SURFACE_2)
-            .when(focused, |d| d.shadow(focus_ring()))
             .child(
                 div()
                     .absolute()

@@ -20,6 +20,8 @@ export const settingsRedesign = {
   'settingsRedesign.nav.leave': 'Leave server',
   'settingsRedesign.audience.label': 'Whose settings',
   'settingsRedesign.audience.you': 'You',
+  // The server side of the switch: the plain word, not the server's name, which the column cut short (Jonas, 2026-12-18).
+  'settingsRedesign.audience.server': 'Server',
   'settingsRedesign.identity.server': 'Server settings · {role}',
   'settingsRedesign.identity.role.owner': 'Owner',
   'settingsRedesign.identity.role.moderator': 'Moderator',
@@ -231,7 +233,9 @@ export const settingsRedesign = {
   'settingsRedesign.roles.noEffectHint': 'Kept for later. It changes nothing in this version.',
   'settingsRedesign.roles.moveUpNamed': 'Move {name} up',
   'settingsRedesign.roles.moveDownNamed': 'Move {name} down',
+  'settingsRedesign.roles.delete': 'Delete role',
   'settingsRedesign.roles.deleteNamed': 'Delete {name}',
+  'settingsRedesign.roles.colourHint': 'Shown on names and in the member list',
   'settingsRedesign.roles.shownSeparately': 'shown separately',
   'settingsRedesign.selfRoles.intro': 'Roles members can give themselves.',
   'settingsRedesign.selfRoles.group.yours': 'Your roles',

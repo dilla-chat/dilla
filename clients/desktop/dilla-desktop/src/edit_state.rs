@@ -23,9 +23,6 @@ pub struct Flags {
     pub dirty: bool,
     pub busy: bool,
     pub can_save: bool,
-    /// The draft is no change of the person's but is not saved yet (a never-configured Welcome's filled-in default,
-    /// review I3): the footer offers Save, and leaving does not ask, as nothing typed is lost.
-    pub offer_save: bool,
 }
 
 /// The open section's operations (the web's `SettingsEditState`).
@@ -61,8 +58,6 @@ pub struct Footer {
     pub busy: bool,
     /// The last save failed (the draft bar's danger state).
     pub failed: bool,
-    /// The draft is no change of the person's, only not saved yet ("Not saved yet").
-    pub not_saved_yet: bool,
 }
 
 /// The unsaved-changes prompt: a `ConfirmDialog` with the accent tone.
@@ -188,18 +183,15 @@ impl<T> Workspace<T> {
         self.prompt
     }
 
-    /// The footer, while the section is dirty or busy, or offers to save a draft that is not saved yet.
+    /// The footer, while the section is dirty or busy. A never-configured Welcome's filled-in default is neither: it shows
+    /// no bar until an edit, as the design draws it (Jonas, 2026-12-18, final review Q1).
     pub fn footer(&self) -> Option<Footer> {
-        let flags = self.flags.filter(|f| f.dirty || f.busy || f.offer_save)?;
+        let flags = self.flags.filter(|f| f.dirty || f.busy)?;
         Some(Footer {
             busy: flags.busy,
             failed: self.save_error,
-            not_saved_yet: !flags.dirty && !flags.busy,
             status: if self.save_error {
                 t("settings.editing.saveFailed")
-            } else if !flags.dirty && !flags.busy {
-                // An unsaved default is no change of the person's (T8: no "Unsaved changes" until an edit).
-                t("settings.editing.notSaved")
             } else {
                 t("settings.editing.unsaved")
             },
@@ -355,7 +347,6 @@ mod tests {
         dirty: true,
         busy: false,
         can_save: true,
-        offer_save: false,
     };
 
     /// e2e/web/search-settings.spec.ts "a dirty Profile draft survives Keep editing and is discarded only after confirmation".
@@ -380,29 +371,6 @@ mod tests {
         assert!(!ws.prompt_open());
     }
 
-    /// Review I3: a clean draft that is not saved yet (a never-configured Welcome's default) shows the footer with Save, and
-    /// leaving does not ask.
-    #[test]
-    fn an_unsaved_default_offers_save_without_holding_navigation() {
-        let offer = Flags {
-            dirty: false,
-            busy: false,
-            can_save: true,
-            offer_save: true,
-        };
-        let (mut ws, log) = open(offer, None, true);
-        let footer = ws.footer().expect("the footer offers Save");
-        assert!(footer.save_enabled);
-        assert_eq!(
-            footer.status, "Not saved yet",
-            "no \"Unsaved changes\" until an edit"
-        );
-        ws.save();
-        assert_eq!(log.borrow().saves, 1);
-        let (mut ws, _) = open(offer, None, true);
-        assert_eq!(ws.request("next"), Nav::Go("next"));
-    }
-
     #[test]
     fn a_clean_section_lets_go_at_once() {
         let (mut ws, _) = open(Flags::default(), None, true);
@@ -418,7 +386,6 @@ mod tests {
             dirty: false,
             busy: true,
             can_save: false,
-            offer_save: false,
         };
         let (mut ws, _) = open(busy, None, true);
         assert_eq!(ws.request("next"), Nav::Prompt);
@@ -475,7 +442,6 @@ mod tests {
                 dirty: true,
                 busy: false,
                 can_save: false,
-                offer_save: false,
             },
             None,
             true,
@@ -487,7 +453,6 @@ mod tests {
                 dirty: true,
                 busy: true,
                 can_save: true,
-                offer_save: false,
             },
             None,
             true,

@@ -688,6 +688,116 @@ fn post_says_what_is_missing_then_publishes(cx: &mut TestAppContext) {
     assert_eq!(post_hint(vcx), None, "published fades");
 }
 
+/// server-06-selfroles.png: "Leave empty to skip this role" is the hint of a reaction row whose field is empty (night
+/// owl), "Reaction that gives this role" that of one with its reaction typed (artist); no line of it sits under the card.
+#[gpui::test]
+fn the_skip_hint_is_an_empty_reaction_rows_hint(cx: &mut TestAppContext) {
+    let vcx = open(cx, with_panel());
+    let skip = t("settingsRedesign.selfRoles.reactionHint");
+    let reaction = t("settingsRedesign.selfRoles.reaction");
+    // The descriptions of the nodes named Crew (its Your roles, offer and reaction rows),
+    // and whether any node is named by the skip hint (a line of its own).
+    let crew = |vcx: &mut VisualTestContext, skip: &str| {
+        let _ = tree_now(vcx);
+        vcx.update(|window, _| {
+            let update = window.a11y_tree_update().expect("accessibility is on");
+            let described: Vec<String> = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.label() == Some("Crew"))
+                .filter_map(|(_, n)| n.description().map(str::to_owned))
+                .collect();
+            let own_line = update.nodes.iter().any(|(_, n)| n.label() == Some(skip));
+            (described, own_line)
+        })
+    };
+    let panel_row = |vcx: &mut VisualTestContext| {
+        crew(vcx, skip)
+            .0
+            .into_iter()
+            .find(|d| d == skip || d == reaction)
+    };
+    assert!(!crew(vcx, skip).1, "no line of its own under the card");
+    assert_eq!(
+        panel_row(vcx).as_deref(),
+        Some(skip),
+        "empty: the skip hint"
+    );
+    click_node(
+        vcx,
+        "TextInput",
+        &tf("botCommand.rolepanel.emojiFor", &[("role", "Crew")]),
+    );
+    vcx.simulate_input("🎉");
+    redraw(vcx);
+    assert_eq!(
+        panel_row(vcx).as_deref(),
+        Some(reaction),
+        "typed: what it is"
+    );
+}
+
+/// server-06-selfroles.png: a role's colour dot is before its name, on the label's line, in every list and in the role
+/// panel; nothing sits between the text and the switch.
+#[gpui::test]
+fn the_role_dot_is_before_the_name(cx: &mut TestAppContext) {
+    let vcx = open(cx, with_panel());
+    for row in [
+        format!("self-mine-{}", hex(&CREW)),
+        format!("self-offer-{}", hex(&CREW)),
+        format!("panel-emoji-{}", hex(&CREW)),
+    ] {
+        let at = |vcx: &mut VisualTestContext, s: String| {
+            let s: &'static str = Box::leak(s.into_boxed_str());
+            vcx.debug_bounds(s)
+                .unwrap_or_else(|| panic!("{s} is drawn"))
+        };
+        let dot = at(vcx, format!("settings-row-{row}-dot"));
+        let text = at(vcx, format!("settings-row-{row}-text"));
+        let label = at(vcx, format!("settings-row-{row}-label"));
+        assert!(
+            (f32::from(dot.origin.x) - f32::from(text.origin.x)).abs() < 0.5,
+            "{row}: the dot starts the text: {dot:?} {text:?}"
+        );
+        assert!(
+            f32::from(dot.origin.x + dot.size.width) + 7.5 < f32::from(label.origin.x) + 0.5,
+            "{row}: 8 before the name: {dot:?} {label:?}"
+        );
+        assert!(
+            (f32::from(dot.size.width) - 9.0).abs() < 0.5,
+            "{row}: 9 wide"
+        );
+    }
+}
+
+/// Design server-06: the switches of Your roles and Roles members can give themselves end on the same edge as the
+/// reaction field (the switch's 4px target padding hangs outside the row, as every settings switch's does).
+#[gpui::test]
+fn the_switches_end_on_the_reaction_fields_edge(cx: &mut TestAppContext) {
+    let vcx = open(cx, with_panel());
+    let field = vcx
+        .debug_bounds(Box::leak(
+            format!("settings-row-panel-emoji-{}-control", hex(&CREW)).into_boxed_str(),
+        ))
+        .expect("the reaction row's control");
+    let edge = f32::from(field.origin.x + field.size.width);
+    let tree = tree_now(vcx);
+    let switches: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|n| n.role == "Switch" && n.label.as_deref() == Some("Crew"))
+        .collect();
+    assert_eq!(switches.len(), 2, "Crew in both lists");
+    for s in switches {
+        let [x, _, w, _] = s.bounds.expect("bounds");
+        let track_right = (x + w) as f32 - 4.0;
+        assert!(
+            (track_right - edge).abs() < 0.5,
+            "the track ends at {track_right}, the field at {edge}"
+        );
+    }
+}
+
 #[gpui::test]
 fn self_roles_a11y_lint_clean(cx: &mut TestAppContext) {
     let vcx = open(cx, midgard(true, true));

@@ -1,42 +1,43 @@
+Midgard Crew of th…
+MC
+SERVER
+Server settings · Owner
 Overview
-YOU
 ESC
-Midgard Crew of the Northern Lights and the Very Long Winter	Nights Society
-Profile
-Sign-in
-Devices
+You
+Server
+The name and icon everyone sees, and when idle people move to AFK.
+Search settings
+IDENTITY
+SERVER
 Server icon
 MC
 Change
-Sync
-Server name
-Notifications
-Midgard Crew of the Nort
-Up to 255 characters (fewer for some letters). Everyone in	the server, and the host, can read it.
-Voice
-Inactive timeout
-1m
-5m
-15m
-30m
-1h
-Keyboard
-Idle computers in voice move to AFK after
-Appearance
-Leave server
-Leave
-You can rejoin with a new invite
-Privacy
-Diagnostics
-MIDGARD CREW OF THE	NORTHERN LIGHTS AND THE	VERY LONG WINTER NIGHTS	SOCIETY
 Overview
+PNG, JPEG, WebP or GIF, up to 10 MB
+Channels
+Server name
+Emoji & GIFs
+Midgard Crew of the Nort
+Up to 255 characters (fewer for some letters). Everyone in the	server, and the host, can read it.
+PEOPLE
+Members
+VOICE
 Roles
+Inactive timeout
+Self-service roles
+1 min
+5 min
+15 min
+30 min
+1 hour
+Idle computers in voice move to AFK after
 Invites
+BOT
 Bot
 Music
-Channels
-GIFs
-Emoji
-Members
-Self-service roles
-Welcome messages
+New members
+MODERATION
+Bans
+Moderation log
+Ownership

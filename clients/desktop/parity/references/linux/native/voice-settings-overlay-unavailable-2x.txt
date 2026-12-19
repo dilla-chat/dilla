@@ -1,67 +1,56 @@
-Voice
-YOU
-ESC
-Input, output and processing.
-Profile
-Sign-in
-DEVICES
-Devices
-Input device
-Output device
-Sync
-System default
-System default
-Notifications
-Volume
-100%
-Volume
-100%
-Voice
-Keyboard
-MIC TEST
+Ada
+Microphone test
+Not testing
+AD
 Let’s check
-Appearance
-Talk normally. The bar is your level; the white line is where Dilla starts sending your voice. Your	voice plays back so you hear what others hear, so wear headphones.
-Privacy
+@ada
+Talk normally. The bar is your level; the white line is where	Dilla starts sending your voice. Your voice plays back, so wear	headphones.
+ESC
+You
 -48 dB
-Diagnostics
+Search settings
 -100 dB
 -50
 0 dB
-MIDGARD CREW
-Not testing
+ACCOUNT
 level —
 threshold -48 dB
-Overview
-Roles
+Profile
+Sign-in
 Set sensitivity automatically
-Dilla picks the threshold from your room noise. Turn off to drag the line yourself.
-Invites
-Bot
-INPUT MODE
-Music
+Dilla picks the threshold from your room noise. Turn off to drag	the line yourself.
+Devices & sync
+APP
+Input mode
 Voice activity
 Push to talk
-Channels
-GIFs
+Notifications
+How Dilla knows you are talking
+Voice & audio
+Keyboard
 PROCESSING
-Emoji
+Appearance
 Noise suppression
 Automatic
 Lightweight
 Off
-Members
 Lower CPU, removes less
-Self-service roles
+PRIVACY & SAFETY
+Privacy
 Echo cancellation
 Stops your speakers from feeding back into the mic
-Welcome messages
+Safety numbers
 Automatic gain control
-Join roles
+SUPPORT
 Evens out loud and quiet speech
-Moderation log
-Bans
+About & updates
+Diagnostics
+SOUNDS
+Dilla 0.2.0-alpha.43
+Call sounds
+A sound when someone joins or leaves your call, or starts or stops	a share or camera
+Ring for calls
+Silent while your status is do not disturb
 OVERLAY
-Ownership / Leave
 Show who’s speaking over other apps
-Not available on this desktop: it doesn’t let apps draw over other windows (GNOME doesn’t). KDE	Plasma, Hyprland and Sway do.
+Not available on this desktop: it doesn’t let apps draw over other	windows (GNOME doesn’t). KDE Plasma, Hyprland and Sway do.
