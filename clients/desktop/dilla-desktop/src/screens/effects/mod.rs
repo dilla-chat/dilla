@@ -12,6 +12,7 @@ use gpui::{
 
 pub mod input;
 pub mod layer;
+pub mod prefs;
 pub mod season;
 pub mod sim;
 
@@ -21,6 +22,7 @@ pub mod hooks;
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
 pub use hooks::{force_motion, set_date, set_hidden, set_low_power};
 
+use jiff::civil::Date;
 pub use layer::{EFFECTS_PRIORITY, EffectsLayer};
 use sim::Scene;
 use sim::rules::{self, Mode};
@@ -52,18 +54,30 @@ pub fn season(cx: &App) -> Option<Scene> {
     crate::seasonal::active_date(cx).and_then(season::scene_for)
 }
 
-/// The scene drawn now, if any. Read at every draw, so it changes at midnight with no timer.
+/// The scene drawn now, if any: the season's, while the switch is on. Read at every draw, so it changes at midnight
+/// (and when the switch's last off day has passed) with no timer.
 pub fn scene(cx: &App) -> Option<Scene> {
-    season(cx)
+    season(cx).filter(|_| prefs::is_on(cx))
 }
 
-/// What the layer does now: nothing (no scene, or Reduce motion on), or snow falling.
-pub fn mode(cx: &App) -> Mode {
+/// Whether Reduce motion hides the effects (an automation session may force motion, see `hooks::force_motion`).
+pub fn reduced(cx: &App) -> bool {
     #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
-    let reduce = cx.reduce_motion() && !hooks::motion_forced(cx);
-    #[cfg(not(any(test, feature = "automation", feature = "test-hooks")))]
-    let reduce = cx.reduce_motion();
-    rules::mode(scene(cx), reduce)
+    if hooks::motion_forced(cx) {
+        return false;
+    }
+    cx.reduce_motion()
+}
+
+/// Whether effects show on `day`: the switch is on that day, Reduce motion does not hide them, and the calendar has a
+/// scene.
+pub fn effects_on_at(day: Date, cx: &App) -> bool {
+    prefs::is_on_at(day, cx) && !reduced(cx) && season::scene_for(day).is_some()
+}
+
+/// What the layer does now: nothing (no scene, the switch off, or Reduce motion on), or snow falling.
+pub fn mode(cx: &App) -> Mode {
+    rules::mode(scene(cx), reduced(cx))
 }
 
 pub(crate) fn halved(cx: &App) -> bool {
@@ -170,6 +184,28 @@ mod tests {
             assert_eq!(scene(cx), Some(Scene::Winter));
             set_date(None, cx);
             assert_eq!(scene(cx), None);
+        });
+    }
+
+    /// `effects_on_at` (B4's check): the switch on that day, no Reduce motion, and a scene on the calendar.
+    #[gpui::test]
+    fn effects_on_at_needs_the_switch_motion_and_a_scene(cx: &mut gpui::TestAppContext) {
+        use jiff::civil::date;
+        cx.update(|cx| {
+            cx.set_reduce_motion(false);
+            set_date(Some(date(2026, 12, 24)), cx);
+            assert!(effects_on_at(date(2026, 12, 24), cx));
+            assert!(!effects_on_at(date(2026, 11, 30), cx), "no scene");
+            prefs::turn_off(cx).unwrap();
+            assert!(!effects_on_at(date(2026, 12, 24), cx), "switched off");
+            assert!(effects_on_at(date(2027, 12, 24), cx), "next winter");
+            prefs::turn_on(cx).unwrap();
+            cx.set_reduce_motion(true);
+            assert!(reduced(cx));
+            assert!(!effects_on_at(date(2026, 12, 24), cx), "Reduce motion");
+            hooks::force_motion(cx);
+            assert!(!reduced(cx));
+            assert!(effects_on_at(date(2026, 12, 24), cx));
         });
     }
 }

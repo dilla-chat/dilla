@@ -368,6 +368,28 @@ impl SeasonalPrefs {
     }
 }
 
+/// Seasonal effects' switch in the device's `desktop.json`: the last day a switch-off covers (seasonal sounds' rule).
+/// Separate from [`SeasonalPrefs`]: effects and sounds switch apart.
+pub struct EffectsPrefs;
+
+impl EffectsPrefs {
+    /// `"YYYY-MM-DD"`, absent while seasonal effects are on.
+    pub const OFF_THROUGH: &'static str = "effects.seasonalOffThrough";
+
+    /// The saved switch-off's last day, as written (the reader parses it).
+    pub fn off_through(prefs: &Prefs) -> Option<String> {
+        prefs.get::<String>(Self::OFF_THROUGH)
+    }
+
+    /// Saves the switch-off's last day; `None` (switched on) removes the key.
+    pub fn set_off_through(prefs: &Prefs, through: Option<&str>) -> Result<(), PrefsError> {
+        match through {
+            Some(day) => prefs.set(Self::OFF_THROUGH, &day),
+            None => prefs.remove(Self::OFF_THROUGH),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -553,6 +575,42 @@ mod tests {
             SeasonalPrefs::announced(&again).is_empty(),
             "not a list: none"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Seasonal effects: the switch's key round-trips in the device's file, `None` removes it, it names no secret, and
+    /// seasonal sounds' keys survive a write.
+    #[test]
+    fn effects_prefs_round_trip_and_keep_other_keys() {
+        let dir = scratch("effects");
+        let prefs = Prefs::app(&dir);
+        SeasonalPrefs::set_off_through(&prefs, Some("2027-12-26")).unwrap();
+        let ids = vec!["christmas:2027-12-24".to_owned()];
+        SeasonalPrefs::set_announced(&prefs, &ids).unwrap();
+        assert_eq!(EffectsPrefs::off_through(&prefs), None);
+        EffectsPrefs::set_off_through(&prefs, Some("2028-01-06")).unwrap();
+        let again = Prefs::app(&dir);
+        assert_eq!(
+            EffectsPrefs::off_through(&again).as_deref(),
+            Some("2028-01-06")
+        );
+        assert_eq!(
+            again.get::<String>("effects.seasonalOffThrough").as_deref(),
+            Some("2028-01-06")
+        );
+        EffectsPrefs::set_off_through(&again, None).unwrap();
+        assert_eq!(EffectsPrefs::off_through(&Prefs::app(&dir)), None);
+        assert_eq!(
+            Prefs::app(&dir).get::<Value>(EffectsPrefs::OFF_THROUGH),
+            None
+        );
+        assert_eq!(
+            SeasonalPrefs::off_through(&Prefs::app(&dir)).as_deref(),
+            Some("2027-12-26")
+        );
+        assert_eq!(SeasonalPrefs::announced(&Prefs::app(&dir)), ids);
+        assert!(!names_a_secret(EffectsPrefs::OFF_THROUGH));
+        assert!(!names_a_secret("effects.seasonalOffThrough"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dilla_client::calls::CallPhase;
+use dilla_client::prefs::{EffectsPrefs, Prefs};
 use dilla_client::state::voice::{OwnCall, SfuRemote, VoiceParticipant, flags};
 use dilla_client::state::{
     AppState, Channel, ChannelGroupState, ChannelId, CommunityId, DeviceId, Member, UserId,
@@ -495,6 +496,114 @@ fn winter_ends_after_6_january(cx: &mut TestAppContext) {
     assert_eq!(count(vcx, id), None, "7 January does not");
     assert_eq!(vcx.update(|_, cx| effects::layers_len(cx)), 0);
     assert_eq!(pending(vcx), 0, "no frame is asked for");
+}
+
+// ---- Task B2: the switch ----
+
+/// A fresh device root for `tag`.
+fn device_root(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("dilla-effects-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a temp root");
+    dir
+}
+
+/// §11: switched off, the window has no layer, asks for no frame and holds no ledge.
+#[gpui::test]
+fn switch_off_creates_no_layer_and_no_frames(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 16, 3);
+    assert!(count(vcx, id).is_some(), "on by default, 24 December snows");
+    let through = vcx.update(|_, cx| effects::prefs::turn_off(cx));
+    assert_eq!(through.ok(), Some(date(2027, 1, 6)));
+    frames(vcx, 16, 3);
+    assert_eq!(count(vcx, id), None, "no layer");
+    assert_eq!(pending(vcx), 0, "no frame is asked for");
+    assert_eq!(
+        vcx.update(|_, cx| ledge::held(id, cx)),
+        0,
+        "no ledge is held"
+    );
+    assert_eq!(vcx.update(|_, cx| effects::layers_len(cx)), 0);
+    assert_eq!(vcx.update(|_, cx| effects::scene(cx)), None);
+    assert!(
+        vcx.update(|_, cx| effects::season(cx)).is_some(),
+        "the season itself is unchanged"
+    );
+}
+
+/// Switched on again, a new layer snows.
+#[gpui::test]
+fn switching_on_again_starts_fresh(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    vcx.update(|_, cx| effects::prefs::turn_off(cx)).unwrap();
+    frames(vcx, 16, 3);
+    assert_eq!(count(vcx, id), None);
+    vcx.update(|_, cx| effects::prefs::turn_on(cx)).unwrap();
+    frames(vcx, 16, 3);
+    assert_eq!(vcx.update(|_, cx| effects::layers_len(cx)), 1);
+    assert!(count(vcx, id).is_some(), "a layer exists again and draws");
+}
+
+/// A value that is not a date, or one more than 400 days ahead, reads as on.
+#[gpui::test]
+fn a_garbled_or_far_effects_value_reads_on(cx: &mut TestAppContext) {
+    let dir = device_root("garbled");
+    let (_, vcx, id) = snow(cx, "messages/link-preview", Some(date(2027, 12, 24)), true);
+    vcx.update(|_, cx| voice::keys::use_device(Prefs::app(&dir), cx));
+    for seed in ["nope", "2031-01-01"] {
+        vcx.update(|_, cx| {
+            let device = voice::keys::device(cx).expect("the device prefs");
+            device.set(EffectsPrefs::OFF_THROUGH, &seed).unwrap();
+            cx.refresh_windows();
+        });
+        frames(vcx, 16, 3);
+        assert!(vcx.update(|_, cx| effects::prefs::is_on(cx)), "{seed}");
+        assert_eq!(vcx.update(|_, cx| effects::layers_len(cx)), 1, "{seed}");
+        assert!(count(vcx, id).is_some(), "{seed}: a layer exists");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Under the env audition the switch lives in the session only: the device file never gets the key.
+#[gpui::test]
+fn the_env_audition_never_writes_the_effects_key(cx: &mut TestAppContext) {
+    let dir = device_root("audition");
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    vcx.update(|_, cx| {
+        voice::keys::use_device(Prefs::app(&dir), cx);
+        cx.set_global(DateOverride {
+            date: Some(date(2026, 12, 24)),
+            from_env: true,
+        });
+    });
+    let through = vcx.update(|_, cx| effects::prefs::turn_off(cx));
+    assert_eq!(through.ok(), Some(date(2027, 1, 6)));
+    assert!(
+        !vcx.update(|_, cx| effects::prefs::is_on(cx)),
+        "off for the session"
+    );
+    frames(vcx, 16, 3);
+    assert_eq!(count(vcx, id), None);
+    assert_eq!(
+        Prefs::app(&dir).get::<String>(EffectsPrefs::OFF_THROUGH),
+        None
+    );
+    let text = std::fs::read_to_string(dir.join("desktop.json")).unwrap_or_default();
+    assert!(!text.contains("effects.seasonalOffThrough"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A device file that refuses the write: `turn_off` fails and the switch stays on, and so does the snow.
+#[gpui::test]
+fn a_refused_write_keeps_the_switch(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    vcx.update(|_, cx| cx.set_global(effects::prefs::RefuseWrites(true)));
+    assert!(vcx.update(|_, cx| effects::prefs::turn_off(cx)).is_err());
+    assert!(vcx.update(|_, cx| effects::prefs::is_on(cx)));
+    assert_eq!(vcx.update(|_, cx| effects::prefs::off_through(cx)), None);
+    frames(vcx, 16, 3);
+    assert!(count(vcx, id).is_some(), "it still snows");
 }
 
 /// The effects read the seasonal sounds' date seam: an override set directly (not through `set_date`) snows.
