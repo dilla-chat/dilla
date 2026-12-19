@@ -16,7 +16,7 @@ use support::world;
 
 use dilla_parity::screen::assert_screen;
 use dilla_parity::{Driver, Os};
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{AppContext as _, TestAppContext, VisualTestContext};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -568,6 +568,74 @@ fn startup_and_sign_in_compact_window_expands_for_workspace(cx: &mut TestAppCont
     assert!(resizable);
 }
 
+/// A parent that caches its child view, as the app does for the screen: a notify of only the parent redraws the frame
+/// from the child's cached paint.
+struct CachedHost {
+    child: gpui::Entity<dilla_desktop::screens::shell::ShellView>,
+}
+
+impl gpui::Render for CachedHost {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::Styled as _;
+        self.child
+            .clone()
+            .cached(gpui::StyleRefinement::default().size_full())
+    }
+}
+
+/// A window-control area painted inside a cached view (the Windows title bar's drag area) survives a frame that only
+/// reuses that view's paint: `reuse_paint` copies the hitboxes, not only the quads and listeners.
+#[gpui::test]
+fn a_cached_view_keeps_its_window_control_area_when_its_paint_is_reused(cx: &mut TestAppContext) {
+    use gpui::{
+        Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+        Styled as _, Window, WindowControlArea, div, point, px,
+    };
+    struct Bar;
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .window_control_area(WindowControlArea::Drag)
+        }
+    }
+    struct Host {
+        bar: Entity<Bar>,
+    }
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                self.bar
+                    .clone()
+                    .cached(gpui::StyleRefinement::default().size(px(100.0))),
+            )
+        }
+    }
+    let (host, vcx) = cx.add_window_view(|_, cx| Host {
+        bar: cx.new(|_| Bar),
+    });
+    vcx.run_until_parked();
+    let at = point(px(50.0), px(50.0));
+    assert_eq!(
+        control_area_at(vcx, at),
+        Some(WindowControlArea::Drag),
+        "the first frame paints it"
+    );
+    for _ in 0..3 {
+        vcx.update(|_, cx| host.update(cx, |_, cx| cx.notify()));
+        vcx.run_until_parked();
+        assert_eq!(
+            control_area_at(vcx, at),
+            Some(WindowControlArea::Drag),
+            "a frame that reuses the cached view's paint keeps its drag area"
+        );
+    }
+}
+
 /// What the window answers the platform's window-control hit test (Windows' `WM_NCHITTEST`) with, the pointer at `at`.
 fn control_area_at(
     vcx: &mut VisualTestContext,
@@ -589,16 +657,20 @@ fn the_titlebar_is_a_drag_area_but_its_controls_are_not(cx: &mut TestAppContext)
         .expect("the fixture loads");
     cx.update(dilla_desktop::install);
     let state = std::sync::Arc::new(loaded.state);
-    let (_shell, vcx) = cx.add_window_view(move |window, cx| {
-        ShellView::new(
-            state,
-            None,
-            None,
-            Clock::Fixed { now: 0, utc: true },
-            window,
-            cx,
-        )
-        .with_controls(true)
+    // The shell sits in a caching parent, as in the app (`app.rs` caches the screen's view): a frame that notifies only the
+    // parent reuses the shell's paint.
+    let (host, vcx) = cx.add_window_view(move |window, cx| CachedHost {
+        child: cx.new(|cx| {
+            ShellView::new(
+                state,
+                None,
+                None,
+                Clock::Fixed { now: 0, utc: true },
+                window,
+                cx,
+            )
+            .with_controls(true)
+        }),
     });
     vcx.run_until_parked();
     vcx.update(|window, _| window.refresh());
@@ -635,6 +707,53 @@ fn the_titlebar_is_a_drag_area_but_its_controls_are_not(cx: &mut TestAppContext)
             "the {name} control is hit-tested as part of the drag area"
         );
     }
+
+    // The same, every 3 px along the bar. First as the pointer finds it (a hover change redraws the shell fresh), then
+    // with only the caching parent notified after every move, so each probe reads a frame that reuses the cached shell's
+    // paint (the bar's drag area used to vanish then, and Windows hit-tested the whole bar as client area).
+    let width = f32::from(vcx.update(|window, _| window.viewport_size().width));
+    let buttons = |n: f32| {
+        (
+            f32::from(end.right()) - 28.0 - 36.0 * n,
+            f32::from(end.right()) - 36.0 * n,
+        )
+    };
+    let settings = if cfg!(target_os = "macos") { 0.0 } else { 3.0 };
+    let mut spans = vec![
+        (f32::from(field.left()), f32::from(field.right())),
+        (f32::from(bell.left()), f32::from(bell.right())),
+        buttons(settings),
+    ];
+    if !cfg!(target_os = "macos") {
+        spans.extend([buttons(0.0), buttons(1.0), buttons(2.0)]);
+    }
+    let sweep = |vcx: &mut VisualTestContext, when: &str, reused: bool| {
+        let mut x = 1.0;
+        while x < width {
+            // A point within 1.5 px of a control's edge may round either way (the gaps between buttons are 8 px).
+            let near =
+                |a: f32, b: f32| (x > a - 1.5 && x < a + 1.5) || (x > b - 1.5 && x < b + 1.5);
+            let inside = spans.iter().any(|(a, b)| x >= *a && x <= *b);
+            if !spans.iter().any(|(a, b)| near(*a, *b)) {
+                let want = if inside {
+                    None
+                } else {
+                    Some(WindowControlArea::Drag)
+                };
+                vcx.simulate_mouse_move(point(px(x), mid), None, gpui::Modifiers::none());
+                if reused {
+                    // The move's own hover redraw has already happened; notifying only the parent then draws a frame
+                    // that reuses the cached shell, and that frame is the one hit-tested.
+                    vcx.update(|_, cx| host.update(cx, |_, cx| cx.notify()));
+                    vcx.run_until_parked();
+                }
+                assert_eq!(vcx.hit_test_window_control(), want, "{when}: at x = {x}");
+            }
+            x += 3.0;
+        }
+    };
+    sweep(vcx, "after a full frame", false);
+    sweep(vcx, "after a frame that reuses the cached shell", true);
 
     // The compact window's drag strip along the top, short of the close button in the corner (22 wide, 6 in).
     let mut launch = dilla_desktop::Launch::empty();
