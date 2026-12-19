@@ -250,8 +250,7 @@ long after you let go, so word endings are not cut; pressing the key again withi
 and **mute** closes it at once. While push to talk is in force the call panel says "hold {key} to talk" (for example
 "hold Pause to talk"), or "push to talk: no key set" with **set a key**, which opens Settings → Voice & audio.
 
-![Settings → Voice & audio: the input and output devices with their volumes, the mic test with Let’s check, its meter and
-threshold line, Set sensitivity automatically, Input mode, Noise suppression and Seasonal sounds](screenshots/voice-settings-section.png)
+![Settings → Voice & audio: the input and output devices with their volumes, the mic test with Let’s check, its meter and threshold line, Set sensitivity automatically, and Input mode](screenshots/voice-settings-section.png)
 
 Settings → Voice & audio has these groups:
 
@@ -320,7 +319,7 @@ switch says: "Shows over games and other apps while you’re in a call and Dilla
 screen, in a stream or a screen share, sees it too." So if you are about to share your whole screen, turn the overlay
 off first.
 
-![Settings → Voice & audio scrolled down: Processing, Sounds with Call sounds and Ring for calls on, then Overlay with the switch Show who’s speaking over other apps on ("Saved") and Corner set to Top left](screenshots/voice-settings-overlay.png)
+![Settings → Voice & audio scrolled down: Processing, Sounds with Call sounds, Ring for calls and Seasonal sounds on, then Overlay with the switch Show who’s speaking over other apps on ("Saved") and Corner set to Top left](screenshots/voice-settings-overlay.png)
 
 Where it works:
 
