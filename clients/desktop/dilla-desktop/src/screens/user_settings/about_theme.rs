@@ -6,9 +6,13 @@
 //! from sample 0 on every open, and fades out when About stops drawing ([`Playing`] is dropped with the view's keyed
 //! state: another section, Settings closed, the window closed).
 //!
-//! It stays silent when the window's instance has "Call sounds" off, or any running instance is in a call; a call
-//! starting while it plays stops it, and it does not start again until About is opened again (A4). It is the same all
-//! year (A5). A file that cannot be read leaves About silent and is logged once (A6).
+//! It stays silent when the window's instance has "Call sounds" off. In a call (any running instance's call phase not
+//! `Idle`) it plays at [`IN_CALL_GAIN_FACTOR`] times its normal gain (A4, Jonas 2026-12-19, replacing the ruling that
+//! it is silent in a call): a call starting while it plays keeps it going and ramps its gain down over
+//! [`sounds::LOOP_RAMP_MS`] (the tune does not restart), the call ending ramps it back up, and About opened in a call
+//! starts at the in-call level. Only the instances running when About opens are watched: a call on an instance started
+//! later, while About stays open, does not lower it (review M1). It is the same all year (A5). A file that cannot be
+//! read leaves About silent and is logged once (A6).
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -34,6 +38,9 @@ use crate::slots::SlotCx;
 pub const SAMPLES: usize = 1_797_120;
 /// The theme's level, times the window's output volume / 100 (A3).
 pub const GAIN: f32 = 0.5;
+
+/// The theme's level in a call, times its normal level: about -8 dB, faint on speakers and audible on a headset (A4).
+pub const IN_CALL_GAIN_FACTOR: f32 = 0.4;
 
 const OGG: &[u8] = include_bytes!("../../../../assets/music/about-theme.ogg");
 
@@ -133,9 +140,18 @@ pub fn samples() -> Option<Arc<[i16]>> {
         .clone()
 }
 
-/// Whether the theme may start: "Call sounds" is on and no running instance is in a call (A4).
-pub fn may_play(call_sounds_on: bool, any_call: bool) -> bool {
-    call_sounds_on && !any_call
+/// Whether the theme may start: "Call sounds" is on (A4). A call only lowers it ([`call_gain`]).
+pub fn may_play(call_sounds_on: bool) -> bool {
+    call_sounds_on
+}
+
+/// The theme's gain: `base` (the level times the output volume), times [`IN_CALL_GAIN_FACTOR`] in a call (A4).
+pub fn call_gain(base: f32, any_call: bool) -> f32 {
+    if any_call {
+        base * IN_CALL_GAIN_FACTOR
+    } else {
+        base
+    }
 }
 
 /// Tests (feature `test-hooks`): the theme's samples instead of the shipped file's (a file that cannot be read: `None`).
@@ -187,6 +203,13 @@ pub struct Playing {
     id: u64,
 }
 
+impl Playing {
+    /// Ramps the loop to `gain` over [`sounds::LOOP_RAMP_MS`], without restarting it.
+    fn set_gain(&self, gain: f32) {
+        sounds::set_loop_gain(self.id, gain, sounds::LOOP_RAMP_MS);
+    }
+}
+
 impl Drop for Playing {
     fn drop(&mut self) {
         sounds::stop_loop(self.id);
@@ -195,11 +218,13 @@ impl Drop for Playing {
 
 /// The About view's keyed state: the theme while it plays, the decode it waits for, and the watches of the running
 /// instances' calls. Only the instances running when About opens are watched; one started later while About stays
-/// open does not stop the theme (review M1).
+/// open does not lower the theme (review M1).
 pub struct AboutTheme {
     playing: Option<Playing>,
-    /// Stopped by a call: nothing starts again while About stays open.
-    stopped: bool,
+    /// The theme's level out of a call: its gain times the window's output volume.
+    base_gain: f32,
+    /// A call in the window's own instance now (its state arrives through [`keep`]).
+    window_call: bool,
     /// The running instances' states and the window's client, read again when the decode ends.
     states: Vec<tokio::sync::watch::Receiver<Arc<AppState>>>,
     client: Option<Rc<Client>>,
@@ -284,13 +309,14 @@ impl AboutTheme {
         let states = running_states(cx);
         let any_call = in_call(&ctx.state) || states.iter().any(|s| in_call(&s.borrow()));
         let (call_sounds, volume) = instance_sounds(ctx, cx);
-        let gain = GAIN * volume as f32 / 100.0;
+        let base_gain = GAIN * volume as f32 / 100.0;
+        let gain = call_gain(base_gain, any_call);
         // A test build plays only to an audio host a test gave: a fixture's About never sounds on the machine's speaker.
         let host_ok = !cfg!(any(test, feature = "test-hooks"))
             || crate::screens::voice_settings::audio_host_is_set();
         let mut playing = None;
         let mut decode = None;
-        if host_ok && may_play(call_sounds, any_call) {
+        if host_ok && may_play(call_sounds) {
             match ready_samples(cx) {
                 Some(samples) => playing = samples.map(|s| start(s, gain)),
                 // The first open decodes off the UI thread; About draws meanwhile.
@@ -298,34 +324,30 @@ impl AboutTheme {
                     let task = decoding(cx);
                     decode = Some(cx.spawn(async move |this, cx| {
                         let samples = task.await;
-                        let _ = this.update(cx, |theme: &mut AboutTheme, cx| {
-                            theme.decoded(samples, gain, cx)
-                        });
+                        let _ = this
+                            .update(cx, |theme: &mut AboutTheme, cx| theme.decoded(samples, cx));
                     }));
                 }
             }
         }
-        // The first call to start on any running instance stops the theme for as long as About stays open.
+        // A call starting or ending on any running instance moves the theme's gain, as long as About stays open.
         let calls = states
             .into_iter()
             .map(|mut state| {
                 cx.spawn(async move |this, cx| {
                     loop {
-                        let calling = in_call(&state.borrow_and_update());
-                        if calling {
-                            let _ = this.update(cx, |theme: &mut AboutTheme, _| theme.stop());
-                            break;
-                        }
                         if state.changed().await.is_err() {
                             break;
                         }
+                        let _ = this.update(cx, |theme: &mut AboutTheme, _| theme.sync_gain());
                     }
                 })
             })
             .collect();
         Self {
             playing,
-            stopped: false,
+            base_gain,
+            window_call: in_call(&ctx.state),
             states: running_states(cx),
             client: ctx.client.clone(),
             _decode: decode,
@@ -333,24 +355,32 @@ impl AboutTheme {
         }
     }
 
-    /// The decode ended: the theme starts if it still may ([`may_play`]: "Call sounds" on and no call now), and no call
-    /// stopped it meanwhile. (About closed meanwhile dropped this state, and the decode's task with it.)
-    fn decoded(&mut self, samples: Option<Arc<[i16]>>, gain: f32, cx: &App) {
-        let any_call = self.states.iter().any(|s| in_call(&s.borrow()));
-        if self.stopped
-            || self.playing.is_some()
-            || !may_play(call_sounds(self.client.as_ref(), cx), any_call)
-        {
-            return;
-        }
-        self.playing = samples.map(|s| start(s, gain));
+    /// Whether any running instance, or the window's own, is in a call now.
+    fn any_call(&self) -> bool {
+        self.window_call || self.states.iter().any(|s| in_call(&s.borrow()))
     }
 
-    /// Fades the theme out, or keeps it from starting; it does not start again while About stays open.
-    fn stop(&mut self) {
-        self.playing = None;
-        self.stopped = true;
-        self._decode = None;
+    /// The theme's gain now: its level, lowered in a call ([`call_gain`]).
+    fn gain(&self) -> f32 {
+        call_gain(self.base_gain, self.any_call())
+    }
+
+    /// A call started or ended: the playing theme ramps to the gain now, and keeps playing.
+    fn sync_gain(&mut self) {
+        let gain = self.gain();
+        if let Some(playing) = &self.playing {
+            playing.set_gain(gain);
+        }
+    }
+
+    /// The decode ended: the theme starts if "Call sounds" is still on, at the gain of the calls now.
+    /// (About closed meanwhile dropped this state, and the decode's task with it.)
+    fn decoded(&mut self, samples: Option<Arc<[i16]>>, cx: &App) {
+        if self.playing.is_some() || !may_play(call_sounds(self.client.as_ref(), cx)) {
+            return;
+        }
+        let gain = self.gain();
+        self.playing = samples.map(|s| start(s, gain));
     }
 
     /// Whether the theme plays.
@@ -360,11 +390,16 @@ impl AboutTheme {
 }
 
 /// Keeps the theme going while the About view draws: its keyed state starts it once per open, and is dropped (fading
-/// the theme out) when About stops drawing. The window's own state stops it when a call starts there.
+/// the theme out) when About stops drawing. The window's own state lowers it when a call starts there, and raises it
+/// when the call ends.
 pub fn keep(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Entity<AboutTheme> {
     let theme = window.use_keyed_state("about-theme", cx, |_, cx| AboutTheme::new(ctx, cx));
-    if in_call(&ctx.state) && !theme.read(cx).stopped {
-        theme.update(cx, |t, _| t.stop());
+    let calling = in_call(&ctx.state);
+    if theme.read(cx).window_call != calling {
+        theme.update(cx, |t, _| {
+            t.window_call = calling;
+            t.sync_gain();
+        });
     }
     theme
 }
@@ -397,10 +432,11 @@ mod tests {
     }
 
     #[test]
-    fn may_play_table() {
-        assert!(may_play(true, false));
-        assert!(!may_play(false, false), "Call sounds off");
-        assert!(!may_play(true, true), "in a call");
-        assert!(!may_play(false, true));
+    fn may_play_and_call_gain_table() {
+        assert!(may_play(true));
+        assert!(!may_play(false), "Call sounds off");
+        assert_eq!(IN_CALL_GAIN_FACTOR, 0.4);
+        assert_eq!(call_gain(0.5, false), 0.5);
+        assert!((call_gain(0.5, true) - 0.2).abs() < 1e-6, "in a call");
     }
 }
