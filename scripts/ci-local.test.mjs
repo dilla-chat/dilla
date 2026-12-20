@@ -29,7 +29,7 @@ const edit = (workflow, from, to) => {
   assert.ok(REAL[workflow].includes(from), `fixture sanity: ${workflow} has ${from}`);
   return { ...REAL, [workflow]: REAL[workflow].replace(from, to) };
 };
-const EVERYTHING = { server: true, shared: true, desktop: true, 'server-contract': true, text: true, code: true };
+const EVERYTHING = { server: true, shared: true, desktop: true, 'server-contract': true, text: true, lock: true, code: true };
 const job = (id) => JOBS.find((j) => j.id === id);
 
 // ---------------------------------------------------------------- parsing
