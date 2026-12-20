@@ -2342,6 +2342,7 @@ pub fn render(
     super::redraws::drew(
         window.window_handle().window_id(),
         super::redraws::Panel::Timeline,
+        cx,
     );
     let ui = ui::ui(window, cx);
     let density = Density::of(window, cx);

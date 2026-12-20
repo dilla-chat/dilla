@@ -1187,10 +1187,13 @@ fn the_popover_redraws_each_second_while_open_and_not_before(cx: &mut TestAppCon
     r.snap(calm());
     let draws = |r: &mut Rig<'_>| {
         let w = r.w;
-        dilla_desktop::screens::redraws::draws(
-            w,
-            dilla_desktop::screens::redraws::Panel::VoicePanel,
-        )
+        r.vcx.update(|_, cx| {
+            dilla_desktop::screens::redraws::draws(
+                w,
+                dilla_desktop::screens::redraws::Panel::VoicePanel,
+                cx,
+            )
+        })
     };
     let closed = draws(&mut r);
     r.vcx.executor().advance_clock(Duration::from_secs(3));

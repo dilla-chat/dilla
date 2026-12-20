@@ -129,8 +129,19 @@ function record(name: string, data: unknown): void {
 
 let keys: Keys;
 
+// The environment for this spec's nested `cargo build`, without the per-crate variables cargo set for the test
+// process that started it (`cargo test ... desktop_and_web_in_one_call`): a copy of testkit/src/nested_cargo.rs
+// `is_per_crate`, keep the two in step. Inherited, `CARGO_MANIFEST_DIR` re-ran `ring`'s build script and rebuilt
+// dilla-media and re-linked `call-peer` mid-run, under the sibling tests that spawn it (desktop-gpui run 50611225824).
+const PER_CRATE = ['CARGO_MANIFEST_DIR', 'CARGO_MANIFEST_PATH', 'CARGO_MANIFEST_LINKS', 'CARGO_CRATE_NAME', 'CARGO_BIN_NAME',
+  'CARGO_TARGET_TMPDIR', 'CARGO_PRIMARY_PACKAGE', 'OUT_DIR'];
+const PER_CRATE_PREFIXES = ['CARGO_PKG_', 'CARGO_BIN_EXE_', 'CARGO_CFG_'];
+const cargoEnv = () =>
+  Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+    !PER_CRATE.includes(name) && !PER_CRATE_PREFIXES.some((p) => name.startsWith(p))));
+
 test.beforeAll(() => {
-  execFileSync('cargo', ['build', '--locked', '-p', 'dilla-media', '--example', 'call-peer', '--example', 'call-keys'], { cwd: ROOT, stdio: 'inherit' });
+  execFileSync('cargo', ['build', '--locked', '-p', 'dilla-media', '--example', 'call-peer', '--example', 'call-keys'], { cwd: ROOT, stdio: 'inherit', env: cargoEnv() });
   keys = JSON.parse(execFileSync(join(EXAMPLES, 'call-keys'), { encoding: 'utf8' })) as Keys;
 });
 

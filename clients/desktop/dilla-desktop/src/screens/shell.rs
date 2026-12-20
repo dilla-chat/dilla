@@ -1648,6 +1648,7 @@ impl ShellView {
                 Part::Sidebar => super::redraws::Panel::Sidebar,
                 Part::Main | Part::Stage => super::redraws::Panel::Main,
             },
+            cx,
         );
         match part {
             Part::Sidebar => self.render_sidebar(window, cx),
@@ -2310,7 +2311,7 @@ impl ShellView {
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "test-hooks")]
-        super::redraws::drew(self.window_id, super::redraws::Panel::Shell);
+        super::redraws::drew(self.window_id, super::redraws::Panel::Shell, cx);
         // Seasonal effects: a dialog or menu the shell draws leaves its ledges anew each draw.
         dilla_desktop_ui::ledge::begin(window, cx);
         self.parts.drew_shell();
