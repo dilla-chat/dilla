@@ -20,6 +20,25 @@ var ErrTrap = errors.New("mlswasi: guest trapped")
 // handle would race whoever holds it now.
 var ErrReleased = errors.New("mlswasi: instance already released")
 
+// ErrUnknownExport is returned by Call for a name outside the module's API
+// exports, before the instance is touched.
+var ErrUnknownExport = errors.New("mlswasi: not an API export")
+
+// callableExports is what Call may invoke: RequiredExports without the ones only
+// the host calls. _initialize already ran at instantiation and traps on a second
+// run; dilla_alloc and dilla_free do not take Call's (ptr, len) request shape.
+// Either would poison the instance.
+var callableExports = func() map[string]struct{} {
+	hostOnly := map[string]bool{"_initialize": true, "dilla_alloc": true, "dilla_free": true}
+	m := make(map[string]struct{}, len(RequiredExports))
+	for _, name := range RequiredExports {
+		if !hostOnly[name] {
+			m[name] = struct{}{}
+		}
+	}
+	return m
+}()
+
 // Instance is one module instance. It is not safe for concurrent use: hold it
 // for the duration of a call sequence and Release it afterwards.
 type Instance struct {
@@ -138,6 +157,9 @@ func (i *Instance) invoke(ctx context.Context, name string, fn api.Function, par
 // response out of linear memory and frees both buffers. The returned slice is
 // owned by the caller and survives later guest calls.
 func (i *Instance) Call(ctx context.Context, export string, req []byte) ([]byte, error) {
+	if _, ok := callableExports[export]; !ok {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownExport, export)
+	}
 	if i.mod == nil {
 		return nil, ErrReleased
 	}
