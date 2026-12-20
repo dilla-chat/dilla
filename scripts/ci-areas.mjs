@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
@@ -27,6 +28,11 @@ import { fileURLToPath } from 'node:url';
  * depth, README.md and protocol/*.md included) set no area, so only each workflow's infrastructure
  * (WORKFLOWS[workflow].always: changes, server's docs, the watchdog, the barrier, desktop-gpui's same-tree check and the
  * ok check) runs.
+ *
+ * Cargo.lock is narrowed by package (lockAreas): when the only packages whose lock entries changed are reachable
+ * from desktop crates alone (clients/desktop/**: a version bump of dilla-desktop, a crate only the desktop pulls in),
+ * the lock counts as `desktop`, not `shared`. A package any other workspace crate (core/, testkit, a vendored
+ * path crate) reaches, one no crate reaches, and a lock that cannot be parsed or compared stay `shared`.
  *
  * Fail safe: a push without a push base, any other event that is not a pull request, a diff that cannot be computed,
  * an empty diff and a file no rule names all turn every area on. desktop-gpui.yml's push to main passes PUSH_BASE_SHA,
@@ -226,15 +232,112 @@ export function classifyFile(file) {
 
 const everything = () => ({ ...Object.fromEntries(AREAS.map((area) => [area, true])), code: true });
 
+/** Parses a Cargo.lock into its header and its packages, keyed `name version`; throws on anything it does not understand. */
+function parseLock(text) {
+  const [header, ...blocks] = text.split(/^\[\[package\]\][ \t]*\r?\n/m);
+  // Any other table (`[[patch.unused]]`, `[metadata]`) is a layout this does not know.
+  if (blocks.length === 0 || blocks.some((block) => /^\[/m.test(block))) throw new Error('unexpected lock layout');
+  const packages = new Map();
+  for (const block of blocks) {
+    const name = /^name = "([^"]+)"$/m.exec(block)?.[1];
+    const version = /^version = "([^"]+)"$/m.exec(block)?.[1];
+    if (name === undefined || version === undefined) throw new Error('package without name or version');
+    const deps = [...(/^dependencies = \[\n([\s\S]*?)^\]$/m.exec(block)?.[1] ?? '').matchAll(/^ "([^"]+)",$/gm)].map((m) => m[1]);
+    const key = `${name} ${version}`;
+    if (packages.has(key)) throw new Error(`duplicate package ${key}`);
+    packages.set(key, { name, local: !/^source = /m.test(block), deps, text: block.trimEnd() });
+  }
+  return { header, packages };
+}
+
+/**
+ * For each package key: true when a workspace crate that is not a desktop one reaches it, or no crate does (ambiguous).
+ * A workspace crate is a package without a `source` (the lock lists path crates, vendored ones included, that way).
+ */
+function sharedReach(packages, desktopNames) {
+  const byName = new Map();
+  for (const [key, pkg] of packages) byName.set(pkg.name, [...(byName.get(pkg.name) ?? []), key]);
+  const walk = (root) => {
+    const seen = new Set([root]);
+    for (const key of seen) {
+      for (const dep of packages.get(key).deps) {
+        const [name, version] = dep.split(' ');
+        const found = version === undefined ? byName.get(name) : [`${name} ${version}`];
+        if (!found || found.some((k) => !packages.has(k)) || (version === undefined && found.length !== 1)) throw new Error(`unresolved dependency ${dep}`);
+        for (const k of found) seen.add(k);
+      }
+    }
+    return seen;
+  };
+  const desktopReach = new Set();
+  const sharedReached = new Set();
+  for (const [key, pkg] of packages) {
+    if (pkg.local) for (const k of walk(key)) (desktopNames.has(pkg.name) ? desktopReach : sharedReached).add(k);
+  }
+  return new Map([...packages.keys()].map((key) => [key, sharedReached.has(key) || !desktopReach.has(key)]));
+}
+
+/**
+ * Whether a change of Cargo.lock from `base` to `head` touches only packages that the desktop crates (`desktopNames`,
+ * the package names under clients/desktop/) reach and no other workspace crate does. Every package that was added,
+ * removed or edited must be desktop-only in each lock it exists in, and the lock header must be unchanged. Anything
+ * unparseable or unresolvable, and a lock with no package changed, is false (`shared`).
+ */
+export function lockAreas(base, head, desktopNames) {
+  try {
+    const before = parseLock(base);
+    const after = parseLock(head);
+    if (before.header !== after.header) return false;
+    const changed = new Set();
+    for (const [key, pkg] of after.packages) if (before.packages.get(key)?.text !== pkg.text) changed.add(key);
+    for (const key of before.packages.keys()) if (!after.packages.has(key)) changed.add(key);
+    if (changed.size === 0) return false;
+    const reachBefore = sharedReach(before.packages, desktopNames);
+    const reachAfter = sharedReach(after.packages, desktopNames);
+    for (const key of changed) {
+      if (reachBefore.get(key) === true || reachAfter.get(key) === true) return false;
+      if (!before.packages.has(key) && !after.packages.has(key)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** `lock` returns the narrowing verdict; one that throws is a lock that cannot be compared, so not narrowed. */
+function lockNarrowed(lock) {
+  try {
+    return lock() === true;
+  } catch {
+    return false;
+  }
+}
+
+/** The package names of the crates under clients/desktop/ (a Cargo.toml there with a [package] name). */
+export function desktopCrateNames(root) {
+  const names = new Set();
+  const visit = (dir) => {
+    for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
+      if (entry.isDirectory() && entry.name !== 'node_modules' && entry.name !== 'target' && !entry.name.startsWith('.')) visit(`${dir}/${entry.name}`);
+    }
+    if (existsSync(join(root, dir, 'Cargo.toml'))) {
+      const name = /^\[package\][^[]*?^name\s*=\s*"([^"]+)"/ms.exec(readFileSync(join(root, dir, 'Cargo.toml'), 'utf8'))?.[1];
+      if (name) names.add(name);
+    }
+  };
+  visit('clients/desktop');
+  return names;
+}
+
 /**
  * The outputs for a list of changed files. `null` (the diff could not be computed), an empty list and an unnamed
  * file all fail safe to everything.
  */
-export function areasFor(files) {
+export function areasFor(files, { lock = null } = {}) {
   if (files === null || files.length === 0) return everything();
   const on = new Set();
   for (const file of files) {
-    const result = classifyFile(file);
+    const result = file === 'Cargo.lock' && lock !== null && lockNarrowed(lock) ? { areas: ['desktop'] } : classifyFile(file);
     if (result.unknown) return everything();
     for (const area of result.areas) {
       on.add(area);
@@ -295,11 +398,11 @@ export function reachableOutputs(files = null) {
  * passes one (desktop-gpui.yml only); any other push, the nightly schedule and a manual run run everything. `diff`
  * returns the changed paths as an array and may throw (an unreachable base: everything).
  */
-export function computeAreas({ eventName, baseSha, pushBaseSha, diff }) {
+export function computeAreas({ eventName, baseSha, pushBaseSha, diff, lock = null }) {
   const base = eventName === 'pull_request' ? baseSha : eventName === 'push' ? pushBaseSha : null;
   if (!base) return everything();
   try {
-    return areasFor(diff(base));
+    return areasFor(diff(base), { lock: lock === null ? null : () => lock(base) });
   } catch {
     return everything();
   }
@@ -308,9 +411,17 @@ export function computeAreas({ eventName, baseSha, pushBaseSha, diff }) {
 // --no-renames lists both paths of a rename, so moving code into docs/ is still a code change.
 const gitDiff = (base, head) => execFileSync('git', ['diff', '--name-only', '--no-renames', '-z', base, head], { encoding: 'utf8', maxBuffer: 64 << 20 }).split('\0').filter(Boolean);
 
+const gitShow = (rev, file) => execFileSync('git', ['show', `${rev}:${file}`], { encoding: 'utf8', maxBuffer: 64 << 20 });
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { EVENT_NAME, BASE_SHA, PUSH_BASE_SHA, HEAD_SHA = 'HEAD', GITHUB_OUTPUT } = process.env;
-  const outputs = computeAreas({ eventName: EVENT_NAME, baseSha: BASE_SHA, pushBaseSha: PUSH_BASE_SHA, diff: (base) => gitDiff(base, HEAD_SHA) });
+  const outputs = computeAreas({
+    eventName: EVENT_NAME,
+    baseSha: BASE_SHA,
+    pushBaseSha: PUSH_BASE_SHA,
+    diff: (base) => gitDiff(base, HEAD_SHA),
+    lock: (base) => lockAreas(gitShow(base, 'Cargo.lock'), gitShow(HEAD_SHA, 'Cargo.lock'), desktopCrateNames(process.cwd())),
+  });
   const lines = Object.entries(outputs).map(([name, value]) => `${name}=${value}`);
   console.error(`changes: ${lines.join(' ')}`);
   lines.push(`linux_shards=${JSON.stringify(gpuiLinuxShards(EVENT_NAME, outputs, { bot: process.env.WITH_BOT !== 'false' }))}`);
