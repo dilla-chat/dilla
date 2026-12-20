@@ -11,7 +11,9 @@
 //! it is silent in a call): a call starting while it plays keeps it going and ramps its gain down over
 //! [`sounds::LOOP_RAMP_MS`] (the tune does not restart), the call ending ramps it back up, and About opened in a call
 //! starts at the in-call level. Only the instances running when About opens are watched: a call on an instance started
-//! later, while About stays open, does not lower it (review M1). It is the same all year (A5). A file that cannot be
+//! later, while About stays open, does not lower it (review M1). While a call runs, the call's feeder plays the loop
+//! in the call's own speaker mix instead of the sounds player (`sounds::SharedLoop`, 2026-12-20), so the call's echo
+//! canceller removes it from the microphone; it moves there and back at the same sample. It is the same all year (A5). A file that cannot be
 //! read leaves About silent and is logged once (A6).
 
 use std::collections::HashMap;

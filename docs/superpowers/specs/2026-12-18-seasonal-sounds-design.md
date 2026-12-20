@@ -417,6 +417,18 @@ their authored level (S4).
   over 300 ms (`sounds::set_loop_gain`, a live gain on the loop slot, so the tune never restarts), and back up over
   300 ms when the call ends. "Call sounds" off is still silent, in a call or not.
 - Calls on instances started after About opened are not watched (as before, review M1): they do not lower it.
+- **Echo-cancelled in a call (2026-12-20, follow-up to PR #285).** The sounds player has its own output stream and
+  its own echo canceller, so the call's microphone could pick the tune up from the speakers and send it. While a call
+  runs, the tune plays in the call's own speaker mix instead (the `PlayoutSink` that is the call's echo-cancellation
+  render reference), as the soundboard's clips do. The loop is a `sounds::SharedLoop`: one position, gain ramp and
+  fade, read under a lock by whichever side plays it. The app's player publishes it (`sounds::current_loop`, a watch);
+  the call's loop offers it to its `SoundFeeder`, which claims it at the next sample and keeps it 100 ms ahead as the
+  source `about-theme` (no gain group: its gain is the loop's own). The player then plays none of it. When the call
+  ends the feeder gives it back at the first sample the call's speaker has not played (what it queued ahead is
+  rewound), so the tune never restarts, never plays twice and never skips. A new start (About reopened) ends the old
+  loop wherever it plays. "Call sounds" off starts nothing, so neither speaker plays it. Deafen silences the call's
+  mix, and the tune with it. This is local playout only: the call's speaker mix is never published (only the
+  microphone's capture is), so the tune reaches the call only acoustically, where the echo canceller removes it.
 
 **A5. Not seasonal (ruling).** No set, no date; the same theme all year.
 
