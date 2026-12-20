@@ -368,6 +368,8 @@ struct LoopRun {
     call: Option<u64>,
     /// Its fade ended, or a new start replaced it: nobody plays it any more.
     over: bool,
+    /// A new start replaced it (it never plays again, not even the tail of a fade).
+    cut: bool,
 }
 
 impl LoopRun {
@@ -438,6 +440,7 @@ impl SharedLoop {
                 played: 0,
                 call: None,
                 over: false,
+                cut: false,
             })))
         })
     }
@@ -461,6 +464,12 @@ impl SharedLoop {
     /// Its fade ended, or a new start replaced it.
     pub fn is_over(&self) -> bool {
         self.run().over
+    }
+
+    /// Over, and no call's feeder holds it: the player's slot may let it go.
+    fn is_done(&self) -> bool {
+        let r = self.run();
+        r.over && r.call.is_none()
     }
 
     /// The loop now, as [`LoopSeen`].
@@ -507,22 +516,28 @@ impl SharedLoop {
     }
 
     /// The feeder `feeder` lets go (its call ended, or it took another loop): the sounds player plays it again, from
-    /// the first of the `unheard` samples the feeder took and the speaker never played.
+    /// the first of the `unheard` samples the feeder took and the speaker never played. That includes the tail of a
+    /// fade the feeder took to its end, so a leave during a fade finishes it without a click; a replaced loop stays
+    /// over.
     pub fn release(&self, feeder: u64, unheard: usize) {
         let mut r = self.run();
         if r.call != Some(feeder) {
             return;
         }
         r.call = None;
-        if r.over {
+        if r.cut {
             return;
         }
         let unheard = unheard.min(r.played as usize);
+        if unheard == 0 {
+            return;
+        }
         let len = r.samples.len();
         r.at = (r.at + len - unheard % len) % len;
         r.played -= unheard as u64;
         if let Some(left) = r.fade {
             r.fade = Some((left + unheard as u32).min(LOOP_FADE));
+            r.over = false;
         }
     }
 
@@ -558,7 +573,9 @@ impl SharedLoop {
 
     /// Ends it at once (a new start replaces it).
     fn cut(&self) {
-        self.run().over = true;
+        let mut r = self.run();
+        r.over = true;
+        r.cut = true;
     }
 }
 
@@ -687,7 +704,7 @@ impl Mixer {
                 self.ring = None;
             }
         }
-        if self.looping.as_ref().is_some_and(SharedLoop::is_over) {
+        if self.looping.as_ref().is_some_and(SharedLoop::is_done) {
             self.looping = None;
         }
         let mut looped = [0f32; FRAME_SAMPLES];
@@ -695,7 +712,7 @@ impl Mixer {
             .looping
             .as_ref()
             .is_some_and(|l| l.mix_into(&mut looped));
-        if self.looping.as_ref().is_some_and(SharedLoop::is_over) {
+        if self.looping.as_ref().is_some_and(SharedLoop::is_done) {
             // The fade's last sample: the slot is free.
             self.looping = None;
         }

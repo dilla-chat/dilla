@@ -541,6 +541,8 @@ struct SoundFeed {
 /// player at its next sample and keeps it [`SOUND_LEAD`] ahead as [`THEME_SOURCE`], so the theme is in the echo
 /// canceller's render reference and a microphone on speakers does not send it to the call. When the feeder goes it
 /// gives the loop back to the sounds player at the first sample the speaker has not played ([`SoundFeeder::release_theme`]).
+/// The theme's slot is outside the soundboard's share ([`sound_slot_free`]): it takes any free slot, and the sounds
+/// still have their whole share while it plays.
 pub struct SoundFeeder {
     sink: dilla_media::playout::PlayoutSink,
     sounds: HashMap<String, SoundFeed>,
@@ -602,7 +604,8 @@ impl SoundFeeder {
                 self.offered = None;
                 return;
             }
-            if !self.sink.has_free_sound_slot() || !tune.claim(self.id) {
+            // The theme is outside the soundboard's share: any free slot will do (review minor 4).
+            if !self.sink.has_free_slot() || !tune.claim(self.id) {
                 return;
             }
             self.theme = Some(ThemeFeed {
@@ -617,6 +620,8 @@ impl SoundFeeder {
         let played = played_since(feed.started, now);
         if feed.tune.is_over() {
             if played >= feed.sent {
+                // The speaker has played the last of it: the player's slot lets it go.
+                feed.tune.release(self.id, 0);
                 self.sink.remove(THEME_SOURCE);
                 self.theme = None;
                 self.offered = None;
@@ -644,6 +649,11 @@ impl SoundFeeder {
         self.theme.is_some()
     }
 
+    /// Whether the theme holds a slot of the sink now.
+    fn theme_in_sink(&self) -> bool {
+        self.theme.as_ref().is_some_and(|t| t.sent > 0)
+    }
+
     /// Runs one of the player's commands at `now`.
     pub fn apply(&mut self, command: SoundCommand, now: Instant) {
         match command {
@@ -656,7 +666,7 @@ impl SoundFeeder {
                 // (final review M3): with none for them the play is skipped. A replace waits for the slot its
                 // predecessor gives back (the speaker empties it within a callback), and then starts from its first
                 // sample.
-                if !replacing && !self.sink.has_free_sound_slot() {
+                if !replacing && !sound_slot_free(&self.sink, self.theme_in_sink()) {
                     log::info!("soundboard: a sound was skipped: no free playout slot");
                     return;
                 }
@@ -698,11 +708,12 @@ impl SoundFeeder {
     /// Queues what is due of every sound, and of the theme, at `now`; a sound that has played out gives its slot back.
     pub fn feed(&mut self, now: Instant) {
         self.feed_theme(now);
+        let theme = self.theme_in_sink();
         let sink = &self.sink;
         self.sounds.retain(|source, feed| {
             let started = match feed.started {
                 Some(started) => started,
-                None if sink.has_free_sound_slot() => {
+                None if sound_slot_free(sink, theme) => {
                     sink.group(source, SOUND_GROUP);
                     *feed.started.insert(now)
                 }
@@ -755,6 +766,15 @@ impl Drop for SoundFeeder {
         self.release_theme(Instant::now());
         self.stop_all();
     }
+}
+
+/// Whether a soundboard sound may take a slot now: as `PlayoutSink::has_free_sound_slot`, with the theme's slot (when
+/// `theme` holds one) outside the count, so the theme never takes from the soundboard's share (review minor 4). The
+/// theme takes its slot from the voices' reserve instead: one of `VOICE_RESERVE` while About plays in a call.
+fn sound_slot_free(sink: &dilla_media::playout::PlayoutSink, theme: bool) -> bool {
+    use dilla_media::playout::{SLOTS, VOICE_RESERVE};
+    sink.has_free_slot()
+        && sink.sources().saturating_sub(usize::from(theme)) < SLOTS - VOICE_RESERVE
 }
 
 /// How many samples the speaker has played of a source started at `started`, by `now` (48 kHz).
@@ -2160,7 +2180,10 @@ async fn in_call(
     // The About theme moves into this call's speaker mix while it plays (A4, 2026-12-20), and back when the call ends.
     let mut theme = crate::screens::voice_settings::sounds::current_loop();
     if let Some(feeder) = sounds.as_mut() {
-        feeder.offer_theme(theme.borrow_and_update().clone(), Instant::now());
+        // The clone is taken first: the watch's read guard is let go before the loop's lock and the sink's are taken
+        // (review minor 1), so `Player::start_loop` never waits on them.
+        let current = theme.borrow_and_update().clone();
+        feeder.offer_theme(current, Instant::now());
     }
     let mut sound_tick = tokio::time::interval(SOUND_TICK);
     sound_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2362,7 +2385,8 @@ async fn in_call(
                     if changed.is_ok()
                         && let Some(feeder) = sounds.as_mut()
                     {
-                        feeder.offer_theme(theme.borrow_and_update().clone(), Instant::now());
+                        let current = theme.borrow_and_update().clone();
+                        feeder.offer_theme(current, Instant::now());
                     }
                 }
                 _ = sound_tick.tick(), if sounds.as_ref().is_some_and(|f| !f.is_idle()) => {
@@ -6158,5 +6182,113 @@ mod theme_feed {
         );
         let seen = m.loop_seen().expect("the same loop");
         assert_eq!((seen.id, seen.gain), (id, 0.4));
+    }
+
+    /// Review minor 3: the call ends while the fade's tail is still queued in the call's mix (the fade was taken but not
+    /// yet played). The player plays the rest of the fade from where the speaker stopped, so it ends without a click:
+    /// what plays is exactly what one speaker would have played.
+    #[test]
+    fn a_leave_during_the_fade_plays_the_rest_of_it_on_the_player() {
+        let reference = {
+            let mut m = Mixer::new();
+            let id = m.start_loop(Arc::from(vec![10_000i16; 48_000]), 1.0);
+            // The call's feeder takes 100 ms at full level before the stop reaches it.
+            let mut out = Vec::new();
+            for _ in 0..SOUND_LEAD / FRAME_SAMPLES {
+                out.extend(player_frame(&mut m).expect("full level"));
+            }
+            m.stop_loop(id);
+            while let Some(f) = player_frame(&mut m) {
+                out.extend(f);
+            }
+            out
+        };
+        let mut m = Mixer::new();
+        let id = m.start_loop(Arc::from(vec![10_000i16; 48_000]), 1.0);
+        let sink = PlayoutSink::default();
+        let mut feeder = SoundFeeder::new(sink.clone());
+        let t0 = Instant::now();
+        feeder.offer_theme(m.shared_loop(), t0);
+        m.stop_loop(id);
+        let mut all = Vec::new();
+        // 250 ms: the whole fade (200 ms after 100 ms queued at full level) has been taken, 50 ms of it not played.
+        for k in 1..=25u32 {
+            all.extend(heard(&sink, FRAME_SAMPLES));
+            feeder.feed(t0 + MS10 * k);
+        }
+        assert!(feeder.plays_theme(), "its tail still plays in the call");
+        feeder.release_theme(t0 + MS10 * 25);
+        while let Some(f) = player_frame(&mut m) {
+            all.extend(f);
+        }
+        assert_eq!(all.len(), reference.len());
+        assert_eq!(all, reference, "the fade goes on where it was, to silence");
+        assert!(m.idle(), "the player's slot is free after it");
+    }
+
+    /// Review minor 4: the theme is outside the soundboard's slot budget. With the sound share full it still moves
+    /// into the call's mix, and while it plays the soundboard still has its whole share.
+    #[test]
+    fn the_theme_and_the_soundboard_never_starve_each_other() {
+        use dilla_media::playout::{SLOTS, VOICE_RESERVE};
+        let share = SLOTS - VOICE_RESERVE;
+        let mut m = Mixer::new();
+        m.start_loop(Arc::from(vec![1_000i16; 48_000]), 1.0);
+        let sink = PlayoutSink::default();
+        for i in 0..share {
+            sink.push(&format!("voice{i}"), &[0; 10]);
+        }
+        let mut feeder = SoundFeeder::new(sink.clone());
+        let t0 = Instant::now();
+        feeder.offer_theme(m.shared_loop(), t0);
+        assert!(
+            feeder.plays_theme(),
+            "the full sound share does not keep it out"
+        );
+        assert_eq!(player_frame(&mut m), None, "not on the player");
+
+        let sink = PlayoutSink::default();
+        for i in 0..share - 1 {
+            sink.push(&format!("voice{i}"), &[0; 10]);
+        }
+        let mut feeder = SoundFeeder::new(sink.clone());
+        m.start_loop(Arc::from(vec![1_000i16; 48_000]), 1.0);
+        feeder.offer_theme(m.shared_loop(), t0);
+        assert!(feeder.plays_theme());
+        feeder.apply(
+            SoundCommand::Play {
+                source: "sound:a".into(),
+                samples: Arc::from(vec![500i16; 4_800]),
+            },
+            t0,
+        );
+        assert_eq!(
+            feeder.playing(),
+            BTreeSet::from(["sound:a".to_owned()]),
+            "the theme takes none of the soundboard's share"
+        );
+    }
+
+    /// Review minor 2: About reopened in a call with every other slot taken. The old theme's slot frees at the
+    /// speaker's next mix; the next tick moves the new loop into the call, so it is on the player one tick at most.
+    #[test]
+    fn a_reopen_in_a_full_call_mix_moves_in_on_the_next_tick() {
+        use dilla_media::playout::SLOTS;
+        let mut m = Mixer::new();
+        m.start_loop(Arc::from(vec![1_000i16; 48_000]), 1.0);
+        let sink = PlayoutSink::default();
+        for i in 0..SLOTS - 1 {
+            sink.push(&format!("voice{i}"), &[0; 10]);
+        }
+        let mut feeder = SoundFeeder::new(sink.clone());
+        let t0 = Instant::now();
+        feeder.offer_theme(m.shared_loop(), t0);
+        assert!(feeder.plays_theme());
+        m.start_loop(ramp(20_000), 1.0);
+        feeder.offer_theme(m.shared_loop(), t0 + MS10);
+        heard(&sink, FRAME_SAMPLES);
+        feeder.feed(t0 + MS10 * 2);
+        assert!(feeder.plays_theme(), "in the call's mix after one tick");
+        assert!(m.loop_seen().expect("the new loop").in_call);
     }
 }

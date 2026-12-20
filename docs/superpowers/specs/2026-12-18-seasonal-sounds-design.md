@@ -423,9 +423,12 @@ their authored level (S4).
   render reference), as the soundboard's clips do. The loop is a `sounds::SharedLoop`: one position, gain ramp and
   fade, read under a lock by whichever side plays it. The app's player publishes it (`sounds::current_loop`, a watch);
   the call's loop offers it to its `SoundFeeder`, which claims it at the next sample and keeps it 100 ms ahead as the
-  source `about-theme` (no gain group: its gain is the loop's own). The player then plays none of it. When the call
-  ends the feeder gives it back at the first sample the call's speaker has not played (what it queued ahead is
-  rewound), so the tune never restarts, never plays twice and never skips. A new start (About reopened) ends the old
+  source `about-theme` (no gain group: its gain is the loop's own). The player then plays none of it. The theme's slot
+  is outside the soundboard's share (it takes one of the voices' reserve), so the two never starve each other. When
+  the call ends the feeder gives it back at the first sample the call's speaker has not played (what it queued ahead
+  is rewound, a fade's queued tail included, so a leave mid-fade finishes the fade on the player without a click), so
+  the tune never restarts, never plays twice and never skips. About reopened in a call reaches the call's mix within
+  one 10 ms tick. A new start (About reopened) ends the old
   loop wherever it plays. "Call sounds" off starts nothing, so neither speaker plays it. Deafen silences the call's
   mix, and the tune with it. This is local playout only: the call's speaker mix is never published (only the
   microphone's capture is), so the tune reaches the call only acoustically, where the echo canceller removes it.

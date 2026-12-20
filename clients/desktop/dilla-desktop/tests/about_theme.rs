@@ -10,7 +10,7 @@ use dilla_client::calls::CallPhase;
 use dilla_client::state::AppState;
 use dilla_client::state::voice::OwnCall;
 use dilla_desktop::screens::user_settings::{about, about_theme};
-use dilla_desktop::screens::voice::session::SoundFeeder;
+use dilla_desktop::screens::voice::session::{SOUND_LEAD, SoundFeeder};
 use dilla_desktop::screens::voice_settings::sounds::{self, LoopSeen};
 use dilla_desktop::screens::voice_settings::testing::FakeHost;
 use dilla_desktop::slots::SlotCx;
@@ -495,26 +495,40 @@ fn in_a_call_the_theme_moves_into_the_call_mix_and_back(cx: &mut TestAppContext)
     let first = playing(vcx);
     assert!(!first.in_call);
     set_state(&host, vcx, state(CallPhase::In, 100));
-    let (mut feeder, sink) = call_feeder();
+    let tune = sounds::current_loop()
+        .borrow()
+        .clone()
+        .expect("the app's loop");
+    let sink = PlayoutSink::default();
+    let mut feeder = SoundFeeder::new(sink.clone());
+    let joined_at = Instant::now();
+    feeder.offer_theme(Some(tune.clone()), joined_at);
     assert!(feeder.plays_theme(), "the call's mix takes it");
-    let joined =
-        wait_for(vcx, "in the call's mix", |s| s.is_some_and(|s| s.in_call)).expect("a loop");
+    let joined = tune.seen();
+    assert!(joined.in_call);
     assert_eq!(joined.id, first.id, "not restarted");
-    assert!(joined.played >= first.played);
+    // The claim queued exactly the lead ahead; the player plays none of it from now on.
+    let at_join = joined.played - SOUND_LEAD as u64;
+    assert!(at_join >= first.played);
     let heard = call_plays(&mut feeder, &sink, 600);
     let low = (1000.0 * about_theme::GAIN * about_theme::IN_CALL_GAIN_FACTOR).round() as i16;
     assert_eq!(*heard.last().expect("samples"), low, "at 0.4 of its level");
     assert!(heard.iter().all(|s| *s > 0), "it plays throughout");
-    let before_leave = sounds::loop_seen().expect("a loop");
+    let left_at = Instant::now();
+    feeder.release_theme(left_at);
+    let back = tune.seen();
     drop(feeder);
-    set_state(&host, vcx, state(CallPhase::Idle, 100));
-    let back =
-        wait_for(vcx, "back in the player", |s| s.is_some_and(|s| !s.in_call)).expect("a loop");
+    assert!(!back.in_call);
     assert_eq!(back.id, first.id, "not restarted");
+    // Back on the player at the sample the call's speaker reached: the join's position plus the time in the call
+    // (the player may have taken one frame since the release).
+    let in_call = (left_at.duration_since(joined_at).as_secs_f64() * 48_000.0) as u64;
+    let want = at_join + in_call;
     assert!(
-        back.played + 4_800 >= before_leave.played,
-        "{back:?} after {before_leave:?}"
+        (want..=want + 480).contains(&back.played),
+        "{back:?}: want {want} (+1 frame)"
     );
+    set_state(&host, vcx, state(CallPhase::Idle, 100));
     assert_eq!(sink.sources(), 0, "the call's mix let it go");
     at_gain(vcx, first.id, about_theme::GAIN);
     show_about(&host, vcx, false);
