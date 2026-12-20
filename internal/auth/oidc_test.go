@@ -551,12 +551,15 @@ func TestOIDCFloorHoldsWhenKeysAndACaseVariantAreBothPresent(t *testing.T) {
 }
 
 // A JWKS endpoint that answers with anything but 200 is passed through as it
-// came: go-oidc reports its own error, and the login fails with it.
+// came, even with a body that is not a key set: go-oidc reports its own status
+// error, and the login fails with it.
 func TestOIDCPassesANon200KeySetThroughForGoOIDCToRefuse(t *testing.T) {
 	for _, status := range []int{http.StatusInternalServerError, http.StatusNotFound, http.StatusServiceUnavailable} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			idp, _ := fakeIDPServingStatus(t, func(set map[string]string) string {
-				return fmt.Sprintf(`{"keys":[%s]}`, set["test"])
+				// Not JSON: dilla's filter would refuse this with its own
+				// "auth: oidc key set" error if it ever read the body.
+				return "upstream error, not a key set"
 			}, status)
 			c := config.Default().Auth.OIDC
 			c.Enabled, c.Issuer, c.ClientID = true, idp.URL, "dilla"
