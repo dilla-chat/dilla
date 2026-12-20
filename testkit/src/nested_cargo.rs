@@ -19,7 +19,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 /// Whether cargo sets `name` for a running test, build script or `cargo run` child, rather than the
 /// user setting it.
@@ -105,7 +105,11 @@ fn build(args: &[OsString], target_name: &str) -> PathBuf {
 /// from, so every test process of one build shares one copy, and a rebuild gets a new name rather than overwriting a
 /// copy a running test may still spawn. The copy is written under a unique temporary name and renamed into place, so
 /// its path never names a partial file. The source is opened once and its length and time read from that open file,
-/// so a rebuild mid-copy cannot mix two builds. Copies and leftovers older than a day go ([`prune`]).
+/// so a rebuild mid-copy cannot mix two builds.
+///
+/// Nothing here removes a copy: a copy's age says nothing of whether a running test still spawns it (an old build's
+/// copy is reused as is), so any in-run pruning could take the path from under a test again. The copies live under the
+/// target directory, and `cargo clean` removes them.
 fn private_copy(built: &Path) -> io::Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut source = File::open(built)?;
@@ -155,29 +159,7 @@ fn private_copy(built: &Path) -> io::Result<PathBuf> {
             return Err(err);
         }
     }
-    prune(&dir, &dest);
     Ok(dest)
-}
-
-/// Removes the files in `dir` (copies, leftover temporary files) older than a day, `keep` aside: no test process lives
-/// that long, and each rebuild of a large example would otherwise leave one more copy behind. Best effort.
-fn prune(dir: &Path, keep: &Path) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let Some(day_ago) = SystemTime::now().checked_sub(Duration::from_secs(24 * 60 * 60)) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let old = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| t < day_ago);
-        if old && path != keep {
-            let _ = fs::remove_file(path);
-        }
-    }
 }
 
 /// The last `executable` of a `compiler-artifact` message for `target_name` in cargo's JSON `stdout`.
@@ -221,6 +203,35 @@ mod tests {
         assert_ne!(second, first);
         assert_eq!(fs::read(&first).unwrap(), b"build one");
         assert_eq!(fs::read(&second).unwrap(), b"build two, longer");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A copy over a day old that a new test process reuses stays when another build's copy is made (#293 review: an
+    /// age-based prune removed the reused path from under the test).
+    #[test]
+    fn a_reused_old_copy_survives_the_next_builds_copy() {
+        let dir = scratch("aged");
+        let built = dir.join("call-peer");
+        fs::write(&built, b"build one").unwrap();
+        let first = private_copy(&built).unwrap();
+        let two_days_ago =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
+        fs::File::options()
+            .write(true)
+            .open(&first)
+            .unwrap()
+            .set_modified(two_days_ago)
+            .unwrap();
+        assert_eq!(
+            private_copy(&built).unwrap(),
+            first,
+            "the old copy is reused"
+        );
+        fs::remove_file(&built).unwrap();
+        fs::write(&built, b"build two, longer").unwrap();
+        let second = private_copy(&built).unwrap();
+        assert_ne!(second, first);
+        assert_eq!(fs::read(&first).unwrap(), b"build one");
         fs::remove_dir_all(&dir).unwrap();
     }
 
