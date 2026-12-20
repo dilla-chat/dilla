@@ -373,7 +373,30 @@ struct LoopRun {
     /// A call's feeder that wants it but has no slot of the call's mix yet ([`SharedLoop::hold_silent`]): the player
     /// moves it on and plays none of it.
     held: Option<u64>,
+    /// The player's output stream: samples it queued and its speaker has not played yet ([`Mixer::player_output`]),
+    /// and those of the frame it mixed and has not queued yet. A claim delays the call's start by them.
+    player_queued: usize,
+    in_flight: usize,
+    /// Gain and stop requests so far: a release that goes back to an earlier state keeps the newer ones.
+    requests: u64,
 }
+
+/// The loop's state at one sample ([`SharedLoop::take`]): where a release goes back to.
+#[derive(Clone, Copy, Debug)]
+pub struct LoopMark {
+    at: usize,
+    gain: f32,
+    target: f32,
+    step: f32,
+    fade: Option<u32>,
+    played: u64,
+    over: bool,
+    requests: u64,
+}
+
+/// The most of the player's output a claim waits for: its speaker's queue cap (200 ms), past which the speaker drops
+/// the oldest.
+const PLAYER_PENDING_CAP: usize = RATE as usize / 5;
 
 impl LoopRun {
     /// The next sample, or `None` once it is over.
@@ -445,6 +468,9 @@ impl SharedLoop {
                 over: false,
                 cut: false,
                 held: None,
+                player_queued: 0,
+                in_flight: 0,
+                requests: 0,
             })))
         })
     }
@@ -510,24 +536,41 @@ impl SharedLoop {
         }
     }
 
-    /// The call feeder `feeder` plays it from now on, at the next sample; `false` if it is over or another feeder has
-    /// it.
-    pub fn claim(&self, feeder: u64) -> bool {
+    /// The call feeder `feeder` plays it from now on, at the next sample; `None` if it is over or another feeder has
+    /// it. Else how long the call's mix waits before that sample: what the player's stream still has of it, queued and
+    /// not played, so the two streams never overlap (the call's first sample follows the player's last).
+    pub fn claim(&self, feeder: u64) -> Option<usize> {
         let mut r = self.run();
         if r.over || r.call.is_some_and(|c| c != feeder) {
-            return false;
+            return None;
         }
+        let pending = if r.call.is_some() {
+            0
+        } else {
+            (r.player_queued + r.in_flight).min(PLAYER_PENDING_CAP)
+        };
         r.call = Some(feeder);
         r.held = None;
-        true
+        Some(pending)
     }
 
     /// The next `out.len()` samples for the feeder that claimed it, at its gain (the rest of `out` silent once it is
-    /// over); how many it played. Nothing for anyone else.
-    pub fn take(&self, feeder: u64, out: &mut [i16]) -> usize {
+    /// over); how many it played, and the state before the first of them (for [`SharedLoop::release`]). Nothing for
+    /// anyone else.
+    pub fn take(&self, feeder: u64, out: &mut [i16]) -> (usize, LoopMark) {
         let mut r = self.run();
+        let mark = LoopMark {
+            at: r.at,
+            gain: r.gain,
+            target: r.target,
+            step: r.step,
+            fade: r.fade,
+            played: r.played,
+            over: r.over,
+            requests: r.requests,
+        };
         if r.call != Some(feeder) {
-            return 0;
+            return (0, mark);
         }
         let mut n = 0;
         for slot in out.iter_mut() {
@@ -539,14 +582,15 @@ impl SharedLoop {
                 None => *slot = 0,
             }
         }
-        n
+        (n, mark)
     }
 
-    /// The feeder `feeder` lets go (its call ended, or it took another loop): the sounds player plays it again, from
-    /// the first of the `unheard` samples the feeder took and the speaker never played. That includes the tail of a
-    /// fade the feeder took to its end, so a leave during a fade finishes it without a click; a replaced loop stays
-    /// over.
-    pub fn release(&self, feeder: u64, unheard: usize) {
+    /// The feeder `feeder` lets go (its call ended, or it took another loop): the sounds player plays it again from
+    /// the first sample the call's speaker did not play, `from`: the state of a [`SharedLoop::take`] and how many of
+    /// that take's samples were played. Position, gain, ramp and fade go back to that sample together (the tail of a
+    /// fade the feeder took to its end too, so a leave mid-fade ends without a click), and a gain change or stop asked
+    /// for since is kept, from that sample on. `None`: it goes on as it is. A replaced loop stays over.
+    pub fn release(&self, feeder: u64, from: Option<(LoopMark, usize)>) {
         let mut r = self.run();
         if r.call != Some(feeder) {
             return;
@@ -555,17 +599,36 @@ impl SharedLoop {
         if r.cut {
             return;
         }
-        let unheard = unheard.min(r.played as usize);
-        if unheard == 0 {
-            return;
+        let Some((mark, skip)) = from else { return };
+        let (target, fading, requests) = (r.target, r.fade.is_some(), r.requests);
+        r.at = mark.at;
+        r.gain = mark.gain;
+        r.target = mark.target;
+        r.step = mark.step;
+        r.fade = mark.fade;
+        r.played = mark.played;
+        r.over = mark.over;
+        for _ in 0..skip {
+            if r.next().is_none() {
+                break;
+            }
         }
-        let len = r.samples.len();
-        r.at = (r.at + len - unheard % len) % len;
-        r.played -= unheard as u64;
-        if let Some(left) = r.fade {
-            r.fade = Some((left + unheard as u32).min(LOOP_FADE));
-            r.over = false;
+        if requests != mark.requests {
+            if r.target != target {
+                r.target = target;
+                r.step = (target - r.gain) / (LOOP_RAMP_MS * RATE / 1000) as f32;
+            }
+            if fading && r.fade.is_none() && !r.over {
+                r.fade = Some(LOOP_FADE);
+            }
         }
+    }
+
+    /// The player's output stream has `queued` samples it has not played yet (the frame just mixed is among them now).
+    fn player_output(&self, queued: usize) {
+        let mut r = self.run();
+        r.player_queued = queued;
+        r.in_flight = 0;
     }
 
     /// The player's share of a frame: the loop's next samples added to `out`, unless a call's feeder has it or it is
@@ -585,6 +648,7 @@ impl SharedLoop {
         for slot in out.iter_mut() {
             *slot += r.next().unwrap_or(0.0);
         }
+        r.in_flight = out.len();
         true
     }
 
@@ -592,6 +656,7 @@ impl SharedLoop {
         let mut r = self.run();
         // A loop that is fading out keeps its gain; a request for the gain it already moves to leaves the ramp as it is.
         if r.fade.is_none() && !r.over && r.target != gain {
+            r.requests += 1;
             let samples = (ms * RATE / 1000).max(1) as f32;
             r.target = gain;
             r.step = (gain - r.gain) / samples;
@@ -601,6 +666,7 @@ impl SharedLoop {
     fn stop(&self) {
         let mut r = self.run();
         if r.fade.is_none() && !r.over {
+            r.requests += 1;
             r.fade = Some(LOOP_FADE);
         }
     }
@@ -661,6 +727,13 @@ impl Mixer {
             old.cut();
         }
         self.looping = run;
+    }
+
+    /// The player's output stream has `queued` samples it has not played yet ([`SharedLoop::claim`] waits for them).
+    pub fn player_output(&mut self, queued: usize) {
+        if let Some(run) = &self.looping {
+            run.player_output(queued);
+        }
     }
 
     /// The loop in the slot, for a call's feeder to claim (tests; the app's player publishes it, [`current_loop`]).
@@ -949,6 +1022,12 @@ fn run(host: Arc<dyn AudioHost>, mut output: Option<String>, rx: std::sync::mpsc
                 }
             }
         }
+        // What the speaker has still to play: a call that takes the loop over starts after it, so the two never overlap.
+        let queued = speaker
+            .as_ref()
+            .and_then(|(_, sink)| sink.queued("sounds"))
+            .unwrap_or(0);
+        mixer.player_output(queued);
     }
 }
 

@@ -511,11 +511,15 @@ pub const SOUND_SLOT_WAIT: std::time::Duration = std::time::Duration::from_milli
 /// group: its gain is the loop's own (the About level times the output volume, lowered in a call).
 pub const THEME_SOURCE: &str = "about-theme";
 
-/// The About theme while this call's feeder plays it: the loop it claimed, when it took it, and how much it queued.
+/// The About theme while this call's feeder plays it: the loop it claimed and what it queued of it.
 struct ThemeFeed {
     tune: crate::screens::voice_settings::sounds::SharedLoop,
-    started: Instant,
-    sent: usize,
+    /// Samples pushed to the call's mix: the silence that waits for the player's stream (`pad`), then the theme.
+    pushed: usize,
+    pad: usize,
+    /// Where each take of the theme starts in what was pushed, and the loop's state before it: what a release goes
+    /// back to. Only the takes the speaker has not finished are kept.
+    marks: std::collections::VecDeque<(usize, crate::screens::voice_settings::sounds::LoopMark)>,
 }
 
 /// One playing sound: its samples and how far they are queued.
@@ -573,7 +577,6 @@ impl SoundFeeder {
     pub fn offer_theme(
         &mut self,
         tune: Option<crate::screens::voice_settings::sounds::SharedLoop>,
-        now: Instant,
     ) {
         let same = match (&self.offered, &tune) {
             (Some(a), Some(b)) => a.same(b),
@@ -581,18 +584,29 @@ impl SoundFeeder {
             _ => false,
         };
         if !same {
-            self.release_theme(now);
+            self.release_theme();
             self.offered = tune.filter(|t| !t.is_over());
         }
-        self.feed_theme(now);
+        self.feed_theme();
     }
 
-    /// Gives the theme back to the sounds player at `now`: it goes on from the first sample the speaker has not played
-    /// (what is still queued here is dropped with the source), so it neither repeats nor skips.
-    pub fn release_theme(&mut self, now: Instant) {
+    /// Gives the theme back to the sounds player: it goes on from the first sample the call's speaker has not played,
+    /// by what the mix has actually consumed (`PlayoutSink::queued`), with its gain, ramp and fade as they were at that
+    /// sample. What is still queued here is dropped with the source, so it neither repeats nor skips.
+    pub fn release_theme(&mut self) {
         if let Some(feed) = self.theme.take() {
-            let unheard = feed.sent.saturating_sub(played_since(feed.started, now));
-            feed.tune.release(self.id, unheard);
+            let queued = self.sink.queued(THEME_SOURCE).unwrap_or(0);
+            let first = feed.pushed.saturating_sub(queued);
+            let from = if first < feed.pad {
+                feed.marks.front().map(|(_, mark)| (*mark, 0))
+            } else {
+                feed.marks
+                    .iter()
+                    .rev()
+                    .find(|(at, _)| *at <= first)
+                    .map(|(at, mark)| (*mark, first - at))
+            };
+            feed.tune.release(self.id, from);
             self.sink.remove(THEME_SOURCE);
         }
         if let Some(tune) = self.offered.take() {
@@ -601,9 +615,10 @@ impl SoundFeeder {
         self.stalled = false;
     }
 
-    /// Claims the offered theme when it can (a free sound slot), and queues what is due of it at `now`; once it is over
-    /// (its fade ended, or it was replaced) its source goes when the speaker has played the last of it.
-    fn feed_theme(&mut self, now: Instant) {
+    /// Claims the offered theme when it can (a free slot), and keeps [`SOUND_LEAD`] of it queued ahead of the call's
+    /// speaker, by what the speaker has consumed; once it is over (its fade ended, or it was replaced) its source goes
+    /// when the speaker has played the last of it.
+    fn feed_theme(&mut self) {
         if self.theme.is_none() {
             let Some(tune) = &self.offered else { return };
             if tune.is_over() {
@@ -619,43 +634,58 @@ impl SoundFeeder {
                 }
                 return;
             }
-            if !tune.claim(self.id) {
+            let Some(pad) = tune.claim(self.id) else {
                 return;
-            }
+            };
             self.stalled = false;
+            // The call starts where the player's stream ends: first the silence of what that stream still plays.
+            let silence = [0i16; SOUND_FRAME];
+            let mut left = pad;
+            while left > 0 {
+                let n = left.min(SOUND_FRAME);
+                self.sink.push(THEME_SOURCE, &silence[..n]);
+                left -= n;
+            }
             self.theme = Some(ThemeFeed {
                 tune: tune.clone(),
-                started: now,
-                sent: 0,
+                pushed: pad,
+                pad,
+                marks: std::collections::VecDeque::new(),
             });
         }
         let Some(feed) = self.theme.as_mut() else {
             return;
         };
-        let played = played_since(feed.started, now);
+        let mut queued = self.sink.queued(THEME_SOURCE).unwrap_or(0);
         if feed.tune.is_over() {
-            if played >= feed.sent {
+            if queued == 0 {
                 // The speaker has played the last of it: the player's slot lets it go.
-                feed.tune.release(self.id, 0);
+                feed.tune.release(self.id, None);
                 self.sink.remove(THEME_SOURCE);
                 self.theme = None;
                 self.offered = None;
             }
             return;
         }
-        let due = played.saturating_add(SOUND_LEAD);
         let mut frame = [0i16; SOUND_FRAME];
-        while feed.sent < due {
-            let want = (due - feed.sent).min(SOUND_FRAME);
-            let got = feed.tune.take(self.id, &mut frame[..want]);
+        while queued < SOUND_LEAD {
+            let want = (SOUND_LEAD - queued).min(SOUND_FRAME);
+            let (got, mark) = feed.tune.take(self.id, &mut frame[..want]);
             if got == 0 {
                 break;
             }
+            feed.marks.push_back((feed.pushed, mark));
             self.sink.push(THEME_SOURCE, &frame[..got]);
-            feed.sent += got;
+            feed.pushed += got;
+            queued += got;
             if got < want {
                 break;
             }
+        }
+        // Only the take the first unplayed sample is in, and those after it, are still needed.
+        let first = feed.pushed.saturating_sub(queued);
+        while feed.marks.len() >= 2 && feed.marks[1].0 <= first {
+            feed.marks.pop_front();
         }
     }
 
@@ -666,7 +696,7 @@ impl SoundFeeder {
 
     /// Whether the theme holds a slot of the sink now.
     fn theme_in_sink(&self) -> bool {
-        self.theme.as_ref().is_some_and(|t| t.sent > 0)
+        self.theme.is_some() && self.sink.queued(THEME_SOURCE).is_some()
     }
 
     /// Runs one of the player's commands at `now`.
@@ -722,7 +752,7 @@ impl SoundFeeder {
 
     /// Queues what is due of every sound, and of the theme, at `now`; a sound that has played out gives its slot back.
     pub fn feed(&mut self, now: Instant) {
-        self.feed_theme(now);
+        self.feed_theme();
         let theme = self.theme_in_sink();
         let sink = &self.sink;
         self.sounds.retain(|source, feed| {
@@ -778,7 +808,7 @@ impl SoundFeeder {
 /// with it: none outlives its call.
 impl Drop for SoundFeeder {
     fn drop(&mut self) {
-        self.release_theme(Instant::now());
+        self.release_theme();
         self.stop_all();
     }
 }
@@ -790,12 +820,6 @@ fn sound_slot_free(sink: &dilla_media::playout::PlayoutSink, theme: bool) -> boo
     use dilla_media::playout::{SLOTS, VOICE_RESERVE};
     sink.has_free_slot()
         && sink.sources().saturating_sub(usize::from(theme)) < SLOTS - VOICE_RESERVE
-}
-
-/// How many samples the speaker has played of a source started at `started`, by `now` (48 kHz).
-fn played_since(started: Instant, now: Instant) -> usize {
-    (now.saturating_duration_since(started).as_secs_f64() * f64::from(dilla_media::noise::RATE))
-        as usize
 }
 
 /// The devices whose user plays a sound in this device's call at `now` (spec § 6: the speaking ring is driven from the
@@ -2198,7 +2222,7 @@ async fn in_call(
         // The clone is taken first: the watch's read guard is let go before the loop's lock and the sink's are taken
         // (review minor 1), so `Player::start_loop` never waits on them.
         let current = theme.borrow_and_update().clone();
-        feeder.offer_theme(current, Instant::now());
+        feeder.offer_theme(current);
     }
     let mut sound_tick = tokio::time::interval(SOUND_TICK);
     sound_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2401,7 +2425,7 @@ async fn in_call(
                         && let Some(feeder) = sounds.as_mut()
                     {
                         let current = theme.borrow_and_update().clone();
-                        feeder.offer_theme(current, Instant::now());
+                        feeder.offer_theme(current);
                     }
                 }
                 _ = sound_tick.tick(), if sounds.as_ref().is_some_and(|f| !f.is_idle()) => {
@@ -6033,8 +6057,12 @@ mod theme_feed {
         out
     }
 
+    /// The player's next frame, which its speaker plays at once (nothing stays queued on its stream) unless the test
+    /// reports otherwise ([`Mixer::player_output`]).
     fn player_frame(m: &mut Mixer) -> Option<Vec<i16>> {
-        m.next_frame().map(|f| f.to_vec())
+        let frame = m.next_frame().map(|f| f.to_vec());
+        m.player_output(0);
+        frame
     }
 
     /// In a call the theme's samples go to the call's speaker mix (the echo canceller's render reference), and the
@@ -6047,8 +6075,7 @@ mod theme_feed {
         assert_eq!(before[..3], [0, 1, 2]);
         let sink = PlayoutSink::default();
         let mut feeder = SoundFeeder::new(sink.clone());
-        let t0 = Instant::now();
-        feeder.offer_theme(m.shared_loop(), t0);
+        feeder.offer_theme(m.shared_loop());
         assert!(feeder.plays_theme());
         assert!(m.loop_seen().expect("still in the slot").in_call);
         assert_eq!(player_frame(&mut m), None, "the player plays none of it");
@@ -6074,13 +6101,13 @@ mod theme_feed {
         let sink = PlayoutSink::default();
         let mut feeder = SoundFeeder::new(sink.clone());
         let t0 = Instant::now();
-        feeder.offer_theme(m.shared_loop(), t0);
+        feeder.offer_theme(m.shared_loop());
         // Three 10 ms ticks of the call's speaker.
         for k in 1..=3u32 {
             all.extend(heard(&sink, FRAME_SAMPLES));
             feeder.feed(t0 + MS10 * k);
         }
-        feeder.release_theme(t0 + MS10 * 3);
+        feeder.release_theme();
         let seen = m.loop_seen().expect("the same loop");
         assert_eq!(seen.id, id, "not restarted");
         assert!(!seen.in_call);
@@ -6101,11 +6128,10 @@ mod theme_feed {
         m.start_loop(Arc::from(vec![1_000i16; 20_000]), 1.0);
         let sink = PlayoutSink::default();
         let mut feeder = SoundFeeder::new(sink.clone());
-        let t0 = Instant::now();
-        feeder.offer_theme(m.shared_loop(), t0);
+        feeder.offer_theme(m.shared_loop());
         let other_sink = PlayoutSink::default();
         let mut other = SoundFeeder::new(other_sink.clone());
-        other.offer_theme(m.shared_loop(), t0);
+        other.offer_theme(m.shared_loop());
         assert!(!other.plays_theme(), "one feeder at a time");
         assert_eq!(other_sink.sources(), 0);
         m.play(SoundKind::Join);
@@ -6119,7 +6145,7 @@ mod theme_feed {
 
         // About reopens: the new loop replaces the old one, which ends at once wherever it played.
         m.start_loop(ramp(20_000), 1.0);
-        feeder.offer_theme(m.shared_loop(), t0 + MS10);
+        feeder.offer_theme(m.shared_loop());
         assert_eq!(sink.sources(), 1);
         // The old source's slot is emptied by this mix; the new one plays from a free slot.
         let out = heard(&sink, FRAME_SAMPLES);
@@ -6135,7 +6161,7 @@ mod theme_feed {
         let sink = PlayoutSink::default();
         let mut feeder = SoundFeeder::new(sink.clone());
         let t0 = Instant::now();
-        feeder.offer_theme(None, t0);
+        feeder.offer_theme(None);
         feeder.feed(t0 + MS10);
         assert!(!feeder.plays_theme());
         assert!(feeder.is_idle());
@@ -6143,7 +6169,7 @@ mod theme_feed {
 
         let mut m = Mixer::new();
         let id = m.start_loop(Arc::from(vec![10_000i16; 48_000]), 1.0);
-        feeder.offer_theme(m.shared_loop(), t0);
+        feeder.offer_theme(m.shared_loop());
         m.stop_loop(id);
         let mut tail = Vec::new();
         for k in 1..=40u32 {
@@ -6168,7 +6194,7 @@ mod theme_feed {
         let sink = PlayoutSink::default();
         let mut feeder = SoundFeeder::new(sink.clone());
         let t0 = Instant::now();
-        feeder.offer_theme(m.shared_loop(), t0);
+        feeder.offer_theme(m.shared_loop());
         let factor = crate::screens::user_settings::about_theme::IN_CALL_GAIN_FACTOR;
         assert_eq!(factor, 0.4);
         m.set_loop_gain(id, factor, LOOP_RAMP_MS);
@@ -6223,7 +6249,7 @@ mod theme_feed {
         let sink = PlayoutSink::default();
         let mut feeder = SoundFeeder::new(sink.clone());
         let t0 = Instant::now();
-        feeder.offer_theme(m.shared_loop(), t0);
+        feeder.offer_theme(m.shared_loop());
         m.stop_loop(id);
         let mut all = Vec::new();
         // 250 ms: the whole fade (200 ms after 100 ms queued at full level) has been taken, 50 ms of it not played.
@@ -6232,7 +6258,7 @@ mod theme_feed {
             feeder.feed(t0 + MS10 * k);
         }
         assert!(feeder.plays_theme(), "its tail still plays in the call");
-        feeder.release_theme(t0 + MS10 * 25);
+        feeder.release_theme();
         while let Some(f) = player_frame(&mut m) {
             all.extend(f);
         }
@@ -6255,7 +6281,7 @@ mod theme_feed {
         }
         let mut feeder = SoundFeeder::new(sink.clone());
         let t0 = Instant::now();
-        feeder.offer_theme(m.shared_loop(), t0);
+        feeder.offer_theme(m.shared_loop());
         assert!(
             feeder.plays_theme(),
             "the full sound share does not keep it out"
@@ -6268,7 +6294,7 @@ mod theme_feed {
         }
         let mut feeder = SoundFeeder::new(sink.clone());
         m.start_loop(Arc::from(vec![1_000i16; 48_000]), 1.0);
-        feeder.offer_theme(m.shared_loop(), t0);
+        feeder.offer_theme(m.shared_loop());
         assert!(feeder.plays_theme());
         feeder.apply(
             SoundCommand::Play {
@@ -6297,10 +6323,10 @@ mod theme_feed {
         }
         let mut feeder = SoundFeeder::new(sink.clone());
         let t0 = Instant::now();
-        feeder.offer_theme(m.shared_loop(), t0);
+        feeder.offer_theme(m.shared_loop());
         assert!(feeder.plays_theme());
         m.start_loop(ramp(20_000), 1.0);
-        feeder.offer_theme(m.shared_loop(), t0 + MS10);
+        feeder.offer_theme(m.shared_loop());
         heard(&sink, FRAME_SAMPLES);
         feeder.feed(t0 + MS10 * 2);
         assert!(feeder.plays_theme(), "in the call's mix after one tick");
@@ -6321,7 +6347,7 @@ mod theme_feed {
         }
         let mut feeder = SoundFeeder::new(sink.clone());
         let t0 = Instant::now();
-        feeder.offer_theme(m.shared_loop(), t0);
+        feeder.offer_theme(m.shared_loop());
         assert!(!feeder.plays_theme(), "no slot for it");
         for k in 1..=3u32 {
             assert_eq!(player_frame(&mut m), None, "no theme sample on the player");
@@ -6348,5 +6374,109 @@ mod theme_feed {
             .collect();
         assert_eq!(call, want, "at the position it reached");
         assert_eq!(player_frame(&mut m), None);
+    }
+
+    /// Copilot 1: at a join the player's own stream still has queued what it mixed before the claim. The call's mix
+    /// waits for it, so the two speakers never play the theme at once and the call starts at the sample after the
+    /// player's last.
+    #[test]
+    fn the_join_starts_the_call_where_the_players_stream_ends() {
+        let mut m = Mixer::new();
+        m.start_loop(ramp(30_000), 1.0);
+        // The player's stream: three frames queued, the first played by its speaker.
+        let player = PlayoutSink::default();
+        for _ in 0..3 {
+            let f = player_frame(&mut m).expect("a frame");
+            player.push("sounds", &f);
+            m.player_output(player.queued("sounds").unwrap_or(0));
+        }
+        let first = heard(&player, FRAME_SAMPLES);
+        assert_eq!(first[..3], [0, 1, 2]);
+        m.player_output(player.queued("sounds").unwrap_or(0));
+
+        let sink = PlayoutSink::default();
+        let mut feeder = SoundFeeder::new(sink.clone());
+        let t0 = Instant::now();
+        feeder.offer_theme(m.shared_loop());
+        let (mut own, mut call) = (Vec::new(), Vec::new());
+        for k in 1..=6u32 {
+            assert_eq!(player_frame(&mut m), None, "the player mixes no more of it");
+            own.extend(heard(&player, FRAME_SAMPLES));
+            call.extend(heard(&sink, FRAME_SAMPLES));
+            feeder.feed(t0 + MS10 * k);
+        }
+        for (t, (o, c)) in own.iter().zip(&call).enumerate() {
+            assert!(*o == 0 || *c == 0, "both play at {t}: {o} and {c}");
+            assert_eq!(o + c, (FRAME_SAMPLES + t) as i16, "one unbroken run at {t}");
+        }
+        assert!(
+            own[2 * FRAME_SAMPLES..].iter().all(|s| *s == 0),
+            "the player's stream ended"
+        );
+        assert_eq!(
+            call[2 * FRAME_SAMPLES],
+            (3 * FRAME_SAMPLES) as i16,
+            "the call starts at the boundary"
+        );
+    }
+
+    /// Copilot 2: a leave between two speaker callbacks goes on at the sample the call's speaker actually reached
+    /// (its consumption, not the wall clock), so nothing repeats or is skipped.
+    #[test]
+    fn a_leave_between_callbacks_goes_on_at_the_sample_the_speaker_reached() {
+        let mut m = Mixer::new();
+        m.start_loop(ramp(30_000), 1.0);
+        let sink = PlayoutSink::default();
+        let mut feeder = SoundFeeder::new(sink.clone());
+        let t0 = Instant::now();
+        feeder.offer_theme(m.shared_loop());
+        let mut all = heard(&sink, 700);
+        // The wall clock says half a second; the speaker played 700 samples, then 333 more.
+        feeder.feed(t0 + MS10 * 50);
+        all.extend(heard(&sink, 333));
+        feeder.release_theme();
+        while all.len() < 3_000 {
+            all.extend(player_frame(&mut m).expect("on the player"));
+        }
+        let want: Vec<i16> = (0..all.len()).map(|i| i as i16).collect();
+        assert_eq!(all, want, "every sample once, in order");
+    }
+
+    /// Copilot 3: a leave in the middle of a gain ramp goes on at the level the call's speaker reached (the queued lead
+    /// had ramped further), and the ramp still ends on time.
+    #[test]
+    fn a_leave_mid_ramp_goes_on_at_the_level_the_speaker_reached() {
+        let mut m = Mixer::new();
+        let id = m.start_loop(Arc::from(vec![10_000i16; 100_000]), 1.0);
+        let sink = PlayoutSink::default();
+        let mut feeder = SoundFeeder::new(sink.clone());
+        let t0 = Instant::now();
+        feeder.offer_theme(m.shared_loop());
+        m.set_loop_gain(id, 0.4, LOOP_RAMP_MS);
+        let mut call = Vec::new();
+        // 150 ms: the lead at full level, then 50 ms of the ramp; the lead queued holds 100 ms more of it.
+        for k in 1..=15u32 {
+            call.extend(heard(&sink, FRAME_SAMPLES));
+            feeder.feed(t0 + MS10 * k);
+        }
+        feeder.release_theme();
+        let mut after = Vec::new();
+        for _ in 0..30 {
+            after.extend(player_frame(&mut m).expect("on the player"));
+        }
+        let last = i32::from(*call.last().expect("samples"));
+        assert!((8_900..9_100).contains(&last), "mid-ramp: {last}");
+        let next = i32::from(after[0]);
+        assert!((last - next).abs() <= 2, "no jump: {last} then {next}");
+        let n = (LOOP_RAMP_MS * sounds::RATE / 1000) as usize;
+        let rest = n - (call.len() - SOUND_LEAD);
+        assert!(
+            after[..rest].windows(2).all(|w| w[1] <= w[0]),
+            "it only falls"
+        );
+        assert!(
+            after[rest..].iter().all(|s| *s == 4_000),
+            "settled at 0.4 on time"
+        );
     }
 }

@@ -467,7 +467,7 @@ fn call_sounds_off_while_decoding_never_starts_it(cx: &mut TestAppContext) {
 fn call_feeder() -> (SoundFeeder, PlayoutSink) {
     let sink = PlayoutSink::default();
     let mut feeder = SoundFeeder::new(sink.clone());
-    feeder.offer_theme(sounds::current_loop().borrow().clone(), Instant::now());
+    feeder.offer_theme(sounds::current_loop().borrow().clone());
     (feeder, sink)
 }
 
@@ -501,29 +501,30 @@ fn in_a_call_the_theme_moves_into_the_call_mix_and_back(cx: &mut TestAppContext)
         .expect("the app's loop");
     let sink = PlayoutSink::default();
     let mut feeder = SoundFeeder::new(sink.clone());
-    let joined_at = Instant::now();
-    feeder.offer_theme(Some(tune.clone()), joined_at);
+    feeder.offer_theme(Some(tune.clone()));
     assert!(feeder.plays_theme(), "the call's mix takes it");
     let joined = tune.seen();
     assert!(joined.in_call);
     assert_eq!(joined.id, first.id, "not restarted");
-    // The claim queued exactly the lead ahead; the player plays none of it from now on.
-    let at_join = joined.played - SOUND_LEAD as u64;
-    assert!(at_join >= first.played);
     let heard = call_plays(&mut feeder, &sink, 600);
+    // The call's mix first waits out what the player's stream still had queued (the fake speaker plays nothing, so
+    // its whole cap), then plays the theme throughout.
+    let pad = heard.iter().take_while(|s| **s == 0).count();
+    assert!(pad <= 9_600, "at most the player's queue cap: {pad}");
     let low = (1000.0 * about_theme::GAIN * about_theme::IN_CALL_GAIN_FACTOR).round() as i16;
     assert_eq!(*heard.last().expect("samples"), low, "at 0.4 of its level");
-    assert!(heard.iter().all(|s| *s > 0), "it plays throughout");
-    let left_at = Instant::now();
-    feeder.release_theme(left_at);
+    assert!(heard[pad..].iter().all(|s| *s > 0), "it plays throughout");
+    // The claim took what fitted of the lead after the wait; the player plays none of it from now on.
+    let at_join = joined.played - SOUND_LEAD.saturating_sub(pad) as u64;
+    assert!(at_join >= first.played);
+    feeder.release_theme();
     let back = tune.seen();
     drop(feeder);
     assert!(!back.in_call);
     assert_eq!(back.id, first.id, "not restarted");
-    // Back on the player at the sample the call's speaker reached: the join's position plus the time in the call
-    // (the player may have taken one frame since the release).
-    let in_call = (left_at.duration_since(joined_at).as_secs_f64() * 48_000.0) as u64;
-    let want = at_join + in_call;
+    // Back on the player at the sample the call's speaker reached: the join's position plus the theme samples the
+    // call's mix played (the player may have taken one frame since the release).
+    let want = at_join + (heard.len() - pad) as u64;
     assert!(
         (want..=want + 480).contains(&back.played),
         "{back:?}: want {want} (+1 frame)"
@@ -544,14 +545,14 @@ fn about_opened_in_a_call_plays_in_the_call_mix(cx: &mut TestAppContext) {
     let sink = PlayoutSink::default();
     let mut feeder = SoundFeeder::new(sink.clone());
     let mut current = sounds::current_loop();
-    feeder.offer_theme(current.borrow_and_update().clone(), Instant::now());
+    feeder.offer_theme(current.borrow_and_update().clone());
     assert!(!feeder.plays_theme(), "nothing to play yet");
     show_about(&host, vcx, true);
     assert!(
         current.has_changed().unwrap_or(false),
         "About told the call"
     );
-    feeder.offer_theme(current.borrow_and_update().clone(), Instant::now());
+    feeder.offer_theme(current.borrow_and_update().clone());
     assert!(feeder.plays_theme());
     let seen =
         wait_for(vcx, "in the call's mix", |s| s.is_some_and(|s| s.in_call)).expect("a loop");

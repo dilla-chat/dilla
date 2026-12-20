@@ -710,10 +710,8 @@ fn the_about_theme_moves_into_the_call_mix_and_back() {
     );
     std::thread::sleep(Duration::from_millis(300));
     let fed = listener.pushed(THEME_SOURCE);
-    assert!(
-        fed >= SOUND_LEAD + RATE / 5,
-        "the call's loop keeps feeding it: {fed}"
-    );
+    // The recording sink is no speaker: nothing is consumed, so the feeder keeps exactly the lead queued, no more.
+    assert_eq!(fed, SOUND_LEAD, "kept the lead ahead of what is played");
 
     rt.block_on(b.voice().leave())
         .unwrap()

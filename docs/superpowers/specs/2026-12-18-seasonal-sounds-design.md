@@ -422,12 +422,17 @@ their authored level (S4).
   runs, the tune plays in the call's own speaker mix instead (the `PlayoutSink` that is the call's echo-cancellation
   render reference), as the soundboard's clips do. The loop is a `sounds::SharedLoop`: one position, gain ramp and
   fade, read under a lock by whichever side plays it. The app's player publishes it (`sounds::current_loop`, a watch);
-  the call's loop offers it to its `SoundFeeder`, which claims it at the next sample and keeps it 100 ms ahead as the
-  source `about-theme` (no gain group: its gain is the loop's own). The player then plays none of it. The theme's slot
-  is outside the soundboard's share (it takes one of the voices' reserve), so the two never starve each other. When
-  the call ends the feeder gives it back at the first sample the call's speaker has not played (what it queued ahead
-  is rewound, a fade's queued tail included, so a leave mid-fade finishes the fade on the player without a click), so
-  the tune never restarts, never plays twice and never skips. About reopened in a call reaches the call's mix within
+  the call's loop offers it to its `SoundFeeder`, which claims it at the next sample and keeps 100 ms of it queued
+  ahead of the call's speaker as the source `about-theme` (no gain group: its gain is the loop's own). The player then
+  plays none of it, and the call's mix first waits out what the player's own stream still has queued (the player
+  reports it after each frame, capped at 200 ms), so the two streams never overlap and the call starts at the sample
+  after the player's last. The theme's slot is outside the soundboard's share (it takes one of the voices' reserve), so
+  the two never starve each other. When the call ends the feeder gives it back at the first sample the call's speaker
+  has not played, by what the mix actually consumed (`PlayoutSink::queued`, a read-only count added to dilla-media's
+  playout for this; the publish path is untouched), not by the wall clock. Position, gain, ramp and fade go back to
+  that sample together (a mark per take), so a leave mid-ramp keeps the level and a leave mid-fade finishes the fade on
+  the player without a click; a gain change or stop asked for since is kept. The tune never restarts, never plays
+  twice and never skips. About reopened in a call reaches the call's mix within
   one 10 ms tick. While a call is up the tune never plays outside the call's mix: with every slot of the mix taken
   the player holds it silent (its position, fade and ramp go on; logged once per stall, `about theme: call mix full,
   held silent`), and the feeder claims it at that position when a slot frees. A new start (About reopened) ends the old
