@@ -1,14 +1,19 @@
 package auth
 
 import (
+	"bytes"
 	"context"
+	"crypto/rsa"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/go-jose/go-jose/v4"
 	"golang.org/x/oauth2"
 
 	"github.com/dilla-chat/dilla/internal/clock"
@@ -25,7 +30,8 @@ type OIDC struct {
 	clk    clock.Clock
 
 	discMu   sync.Mutex
-	provider *oidc.Provider // nil until a discovery SUCCEEDS; a failure is never cached
+	provider *oidc.Provider        // nil until a discovery SUCCEEDS; a failure is never cached
+	verifier *oidc.IDTokenVerifier // built with provider, over the one JWKS cache it keeps
 
 	mu      sync.Mutex
 	pending map[string]pendingLogin
@@ -107,22 +113,105 @@ const discoveryTimeout = 30 * time.Second
 // whose request was cancelled mid-discovery, disabled OIDC until a restart. The provider keeps the
 // context it was built with for its later JWKS fetches, so it is built on one that no request's
 // cancellation reaches, with a client timeout in place of the request's deadline.
-func (o *OIDC) discover(ctx context.Context) (*oidc.Provider, error) {
+//
+// The id_token verifier is built here too, once, so its JWKS cache lives as long as the provider.
+// Its key set fetches through minRSAKeyTransport, which drops RSA keys below minRSAModulusBits.
+func (o *OIDC) discover(ctx context.Context) (*oidc.Provider, *oidc.IDTokenVerifier, error) {
 	o.discMu.Lock()
 	defer o.discMu.Unlock()
 	if o.provider != nil {
-		return o.provider, nil
+		return o.provider, o.verifier, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("auth: oidc discovery for %s: %w", o.cfg.Issuer, err)
+		return nil, nil, fmt.Errorf("auth: oidc discovery for %s: %w", o.cfg.Issuer, err)
 	}
-	base := oidc.ClientContext(context.WithoutCancel(ctx), &http.Client{Timeout: discoveryTimeout})
+	detached := context.WithoutCancel(ctx)
+	base := oidc.ClientContext(detached, &http.Client{Timeout: discoveryTimeout})
 	p, err := oidc.NewProvider(base, o.cfg.Issuer)
 	if err != nil {
-		return nil, fmt.Errorf("auth: oidc discovery for %s: %w", o.cfg.Issuer, err)
+		return nil, nil, fmt.Errorf("auth: oidc discovery for %s: %w", o.cfg.Issuer, err)
 	}
+	keys := oidc.ClientContext(detached, &http.Client{
+		Timeout: discoveryTimeout, Transport: minRSAKeyTransport{base: http.DefaultTransport},
+	})
 	o.provider = p
-	return p, nil
+	o.verifier = p.VerifierContext(keys, &oidc.Config{ClientID: o.cfg.ClientID})
+	return p, o.verifier, nil
+}
+
+// minRSAModulusBits is the smallest RSA key dilla verifies an id_token with. Go's own floor is
+// 1024 bits (the rsa1024min godebug) and go-jose bounds only the top (4096); every major identity
+// provider signs with 2048 bits or more.
+const minRSAModulusBits = 2048
+
+// minRSAKeyTransport carries the key set's JWKS fetches and drops every RSA key smaller than
+// minRSAModulusBits from the set before go-oidc reads it. That is the same fate go-oidc gives a key
+// it cannot parse: the key is not in the set, so a token naming it fails signature verification and
+// no other key is tried in its place. Each key is parsed by go-jose, the parser go-oidc itself uses,
+// so the size checked is the size of the key that would have been used. Anything this cannot read
+// is passed through untouched, for go-oidc to refuse with its own error.
+//
+// It is the only path an RSA key enters by: go-oidc verifies only with keys from the JWKS, never
+// with a jwk embedded in the token header, which go-jose parses but nothing uses.
+type minRSAKeyTransport struct{ base http.RoundTripper }
+
+func (t minRSAKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return resp, err
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, fmt.Errorf("auth: read oidc key set: %w", err)
+	}
+	if kept, ok := dropSmallRSAKeys(body); ok {
+		body = kept
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	resp.ContentLength = int64(len(body))
+	resp.Header.Del("Content-Length")
+	return resp, nil
+}
+
+// dropSmallRSAKeys rewrites a JWKS document without its RSA keys below minRSAModulusBits. It
+// reports false, and the caller keeps the original, when the document is not a JWKS it can read.
+func dropSmallRSAKeys(body []byte) ([]byte, bool) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, false
+	}
+	var keys []json.RawMessage
+	if err := json.Unmarshal(doc["keys"], &keys); err != nil {
+		return nil, false
+	}
+	kept := make([]json.RawMessage, 0, len(keys))
+	for _, raw := range keys {
+		var jwk jose.JSONWebKey
+		if err := json.Unmarshal(raw, &jwk); err == nil {
+			var bits int
+			switch k := jwk.Key.(type) {
+			case *rsa.PublicKey:
+				bits = k.N.BitLen()
+			case *rsa.PrivateKey:
+				bits = k.N.BitLen()
+			}
+			if bits != 0 && bits < minRSAModulusBits {
+				continue
+			}
+		}
+		kept = append(kept, raw)
+	}
+	keysJSON, err := json.Marshal(kept)
+	if err != nil {
+		return nil, false
+	}
+	doc["keys"] = keysJSON
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
 }
 
 func (o *OIDC) oauthConfig(p *oidc.Provider) oauth2.Config {
@@ -139,7 +228,7 @@ func NewVerifierAndState() (string, string, string) {
 
 // AuthURL builds the authorization URL with PKCE S256 and the nonce.
 func (o *OIDC) AuthURL(ctx context.Context, state, nonce, verifier string) (string, error) {
-	p, err := o.discover(ctx)
+	p, _, err := o.discover(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -166,7 +255,7 @@ func (o *OIDC) AuthURLOffline(state, nonce, verifier string) (string, error) {
 // nonce (below) and the single use of the verifier (the handler deletes the
 // state row before calling this).
 func (o *OIDC) Exchange(ctx context.Context, code, verifier, nonce string) (string, string, string, error) {
-	p, err := o.discover(ctx)
+	p, idVerifier, err := o.discover(ctx)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -179,7 +268,7 @@ func (o *OIDC) Exchange(ctx context.Context, code, verifier, nonce string) (stri
 	if !ok || raw == "" {
 		return "", "", "", errors.New("auth: oidc response carried no id_token")
 	}
-	idToken, err := p.Verifier(&oidc.Config{ClientID: o.cfg.ClientID}).Verify(ctx, raw)
+	idToken, err := idVerifier.Verify(ctx, raw)
 	if err != nil {
 		return "", "", "", fmt.Errorf("auth: verify id_token: %w", err)
 	}
