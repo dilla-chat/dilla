@@ -552,6 +552,8 @@ pub struct SoundFeeder {
     offered: Option<crate::screens::voice_settings::sounds::SharedLoop>,
     /// The theme while this feeder plays it.
     theme: Option<ThemeFeed>,
+    /// The offered theme is held silent for want of a slot, and that stall was logged.
+    stalled: bool,
 }
 
 impl SoundFeeder {
@@ -562,6 +564,7 @@ impl SoundFeeder {
             id: crate::screens::voice_settings::sounds::next_feeder_id(),
             offered: None,
             theme: None,
+            stalled: false,
         }
     }
 
@@ -592,7 +595,10 @@ impl SoundFeeder {
             feed.tune.release(self.id, unheard);
             self.sink.remove(THEME_SOURCE);
         }
-        self.offered = None;
+        if let Some(tune) = self.offered.take() {
+            tune.unhold(self.id);
+        }
+        self.stalled = false;
     }
 
     /// Claims the offered theme when it can (a free sound slot), and queues what is due of it at `now`; once it is over
@@ -604,10 +610,19 @@ impl SoundFeeder {
                 self.offered = None;
                 return;
             }
-            // The theme is outside the soundboard's share: any free slot will do (review minor 4).
-            if !self.sink.has_free_slot() || !tune.claim(self.id) {
+            // The theme is outside the soundboard's share: any free slot will do (review minor 4). With none, it never
+            // plays outside the call's mix: the player holds it silent, moving on, until a slot frees.
+            if !self.sink.has_free_slot() {
+                if tune.hold_silent(self.id) && !self.stalled {
+                    self.stalled = true;
+                    log::info!("about theme: call mix full, held silent");
+                }
                 return;
             }
+            if !tune.claim(self.id) {
+                return;
+            }
+            self.stalled = false;
             self.theme = Some(ThemeFeed {
                 tune: tune.clone(),
                 started: now,
@@ -6290,5 +6305,48 @@ mod theme_feed {
         feeder.feed(t0 + MS10 * 2);
         assert!(feeder.plays_theme(), "in the call's mix after one tick");
         assert!(m.loop_seen().expect("the new loop").in_call);
+    }
+
+    /// Re-review (Important): every slot of the call's mix is taken. The theme must not play outside the call's mix:
+    /// the player plays none of it while its position goes on, and once a slot frees the feeder takes it up at the
+    /// exact position it has reached.
+    #[test]
+    fn a_full_call_mix_holds_the_theme_silent_then_claims_it_at_its_position() {
+        use dilla_media::playout::SLOTS;
+        let mut m = Mixer::new();
+        m.start_loop(ramp(30_000), 1.0);
+        let sink = PlayoutSink::default();
+        for i in 0..SLOTS {
+            sink.push(&format!("voice{i}"), &[0; 10]);
+        }
+        let mut feeder = SoundFeeder::new(sink.clone());
+        let t0 = Instant::now();
+        feeder.offer_theme(m.shared_loop(), t0);
+        assert!(!feeder.plays_theme(), "no slot for it");
+        for k in 1..=3u32 {
+            assert_eq!(player_frame(&mut m), None, "no theme sample on the player");
+            feeder.feed(t0 + MS10 * k);
+        }
+        let held = m.loop_seen().expect("still in the slot");
+        assert_eq!(
+            held.played,
+            3 * FRAME_SAMPLES as u64,
+            "its position goes on"
+        );
+        assert!(!held.in_call);
+
+        sink.remove("voice0");
+        heard(&sink, FRAME_SAMPLES);
+        feeder.feed(t0 + MS10 * 4);
+        assert!(
+            feeder.plays_theme(),
+            "a slot freed: the call's mix takes it"
+        );
+        let call = heard(&sink, FRAME_SAMPLES);
+        let want: Vec<i16> = (3 * FRAME_SAMPLES..4 * FRAME_SAMPLES)
+            .map(|i| i as i16)
+            .collect();
+        assert_eq!(call, want, "at the position it reached");
+        assert_eq!(player_frame(&mut m), None);
     }
 }

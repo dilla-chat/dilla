@@ -428,7 +428,9 @@ their authored level (S4).
   the call ends the feeder gives it back at the first sample the call's speaker has not played (what it queued ahead
   is rewound, a fade's queued tail included, so a leave mid-fade finishes the fade on the player without a click), so
   the tune never restarts, never plays twice and never skips. About reopened in a call reaches the call's mix within
-  one 10 ms tick. A new start (About reopened) ends the old
+  one 10 ms tick. While a call is up the tune never plays outside the call's mix: with every slot of the mix taken
+  the player holds it silent (its position, fade and ramp go on; logged once per stall, `about theme: call mix full,
+  held silent`), and the feeder claims it at that position when a slot frees. A new start (About reopened) ends the old
   loop wherever it plays. "Call sounds" off starts nothing, so neither speaker plays it. Deafen silences the call's
   mix, and the tune with it. This is local playout only: the call's speaker mix is never published (only the
   microphone's capture is), so the tune reaches the call only acoustically, where the echo canceller removes it.

@@ -370,6 +370,9 @@ struct LoopRun {
     over: bool,
     /// A new start replaced it (it never plays again, not even the tail of a fade).
     cut: bool,
+    /// A call's feeder that wants it but has no slot of the call's mix yet ([`SharedLoop::hold_silent`]): the player
+    /// moves it on and plays none of it.
+    held: Option<u64>,
 }
 
 impl LoopRun {
@@ -441,6 +444,7 @@ impl SharedLoop {
                 call: None,
                 over: false,
                 cut: false,
+                held: None,
             })))
         })
     }
@@ -481,6 +485,28 @@ impl SharedLoop {
             gain: r.gain,
             fading: r.fade.is_some(),
             in_call: r.call.is_some(),
+            held: r.held.is_some(),
+        }
+    }
+
+    /// The call feeder `feeder` wants it but the call's mix has no free slot: while a call is up the tune never plays
+    /// outside the call's mix, so the player moves it on (its position, fade and ramp) and plays none of it, until the
+    /// feeder claims it ([`SharedLoop::claim`]) or lets it go ([`SharedLoop::unhold`]). `false` if it is over or a
+    /// feeder plays it.
+    pub fn hold_silent(&self, feeder: u64) -> bool {
+        let mut r = self.run();
+        if r.over || r.call.is_some() {
+            return false;
+        }
+        r.held = Some(feeder);
+        true
+    }
+
+    /// The feeder `feeder` no longer holds it silent: the player plays it again.
+    pub fn unhold(&self, feeder: u64) {
+        let mut r = self.run();
+        if r.held == Some(feeder) {
+            r.held = None;
         }
     }
 
@@ -492,6 +518,7 @@ impl SharedLoop {
             return false;
         }
         r.call = Some(feeder);
+        r.held = None;
         true
     }
 
@@ -548,6 +575,13 @@ impl SharedLoop {
         if r.call.is_some() || r.over {
             return false;
         }
+        if r.held.is_some() {
+            // Held silent for a call: it moves on, and the player plays none of it.
+            for _ in 0..out.len() {
+                r.next();
+            }
+            return false;
+        }
         for slot in out.iter_mut() {
             *slot += r.next().unwrap_or(0.0);
         }
@@ -580,7 +614,7 @@ impl SharedLoop {
 }
 
 /// What the loop slot holds, for tests (feature `test-hooks`): the loop's id, how many samples it has played, its gain,
-/// whether it is fading and whether a call's feeder plays it.
+/// whether it is fading, whether a call's feeder plays it and whether one holds it silent (no slot yet).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LoopSeen {
     pub id: u64,
@@ -588,6 +622,7 @@ pub struct LoopSeen {
     pub gain: f32,
     pub fading: bool,
     pub in_call: bool,
+    pub held: bool,
 }
 
 struct RingRun {
