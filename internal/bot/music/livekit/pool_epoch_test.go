@@ -222,6 +222,40 @@ func TestAHangingCatchUpFailsAtItsDeadline(t *testing.T) {
 	}
 }
 
+// ctxRecordingEpochs records the context each epoch read ran under.
+type ctxRecordingEpochs struct {
+	*movingEpochs
+	record func(context.Context)
+}
+
+func (e *ctxRecordingEpochs) CallMediaEpoch(ctx context.Context, group id.ID) (native.CallMediaEpoch, error) {
+	e.record(ctx)
+	return e.movingEpochs.CallMediaEpoch(ctx, group)
+}
+
+// A track that ends while its check is in flight does not cancel the check's helper calls: a helper call cancelled
+// mid-request has an unknown outcome and kills the installation's one helper, which ended the next track and the room
+// at a queued-track switch (a_listener_joining_after_a_switch_hears_the_next_track, CI 2026-12-19).
+func TestATrackEndingMidCheckDoesNotCancelItsHelperCalls(t *testing.T) {
+	s, epochs, group := followRig(t)
+	track, end := context.WithCancel(context.Background())
+	defer end()
+	var during, read error
+	guards := CallGuards{CatchUp: func(ctx context.Context, _ id.ID) error {
+		end() // the track's input reached EOF while the catch-up was in the helper
+		during = ctx.Err()
+		return nil
+	}}
+	reads := &ctxRecordingEpochs{movingEpochs: epochs, record: func(ctx context.Context) { read = ctx.Err() }}
+	failures := 0
+	if _, err := s.followEpoch(track, guards, group, reads, epochs.epoch, &failures); err != nil {
+		t.Fatalf("the check of an ending track = %v", err)
+	}
+	if during != nil || read != nil {
+		t.Fatalf("the ending track cancelled its check's helper calls: catch-up %v, epoch read %v", during, read)
+	}
+}
+
 // Fix round 2 (N3): every tick admits the epoch again, so losing speak or readiness stops the current track.
 func TestEveryTickAdmitsTheUnchangedEpoch(t *testing.T) {
 	s, epochs, group := followRig(t)

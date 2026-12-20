@@ -964,7 +964,15 @@ func (s *Session) monitorPooled(ctx context.Context, groupID id.ID, epochs Epoch
 //
 // Every failed check is logged once (v0.1.0-bot2.2) with its attempt (the catch-up's consecutive failures; 1 for a
 // check that stops the track at once), its error_class and stage, and for a media_epoch failure its epoch_reason.
+//
+// The check runs detached from the track's cancellation. Its helper calls (the catch-up's group apply, the epoch read,
+// the counter reservation) go to the installation's one helper, and a helper call whose context is cancelled
+// mid-request has an unknown outcome, so the helper client kills the helper. A track that ended while its check was in
+// flight (its input reached EOF at a queued-track switch) took the helper down, and with it the next track and the
+// room. Each call stays bounded: the catch-up by catchUpDeadline, the others by the helper's call timeout; the monitor
+// sees the track's end once the check returns.
 func (s *Session) followEpoch(ctx context.Context, guards CallGuards, group id.ID, epochs EpochSource, active native.CallMediaEpoch, failures *int) (native.CallMediaEpoch, error) {
+	ctx = context.WithoutCancel(ctx)
 	failed := func(stage string, err error) (native.CallMediaEpoch, error) {
 		logCallGroupCheckFailed(ctx, 1, stage, err)
 		return active, err
