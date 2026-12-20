@@ -31,7 +31,10 @@ use dilla_client::testing::host::{
     sign_up, start, start_sfu_host_logging, wait_for,
 };
 use dilla_desktop::screens::soundboard::player::{Player, source_of};
-use dilla_desktop::screens::voice::session::{MediaSession, default_sources};
+use dilla_desktop::screens::voice::session::{
+    MediaSession, SOUND_LEAD, THEME_SOURCE, default_sources,
+};
+use dilla_desktop::screens::voice_settings::sounds;
 use dilla_media::playout::{PlayoutSink, Recorder, SinkCall};
 
 #[path = "support/media.rs"]
@@ -641,6 +644,97 @@ fn leaving_the_call_stops_a_playing_sound() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(listener.pushed(&source), pushed, "no frame after the leave");
 
+    drop(listener);
+    drop(rt);
+    drop((a, b));
+}
+
+/// About theme A4 (2026-12-20), through the session's real wiring: the call's loop watches the app's loop and moves
+/// it into bob's call mix as `about-theme` (the echo canceller's render reference) at the same position; the leave
+/// gives it back to the sounds player, still the same loop, and nothing more of it reaches the call's mix.
+#[test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+fn the_about_theme_moves_into_the_call_mix_and_back() {
+    init_log();
+    let _slot = media_slot();
+    let rt = runtime();
+    let (_host, people, c) = rt.block_on(world("sbe-theme", &["alice", "bob"]));
+    let (alice, bob) = (&people[0], &people[1]);
+    let (a, b) = rt.block_on(async { tokio::join!(start(alice), start(bob)) });
+    a.voice().start();
+    b.voice().start();
+    rt.block_on(async { tokio::join!(catalog_read(&a, c), catalog_read(&b, c)) });
+    let listener = Listener::start(&b);
+
+    // The sounds player on a machine with no speaker: it still takes its frames every 10 ms.
+    sounds::set_host(Arc::new(NoAudio));
+    let id = sounds::start_loop(Arc::from(vec![1_000i16; RATE]), 0.5);
+    let tune = sounds::current_loop()
+        .borrow()
+        .clone()
+        .expect("the app's loop");
+    assert_eq!(tune.id(), id);
+    let until_seen = |what: &str, pred: &dyn Fn(sounds::LoopSeen) -> bool| {
+        let deadline = Instant::now() + WAIT;
+        while !pred(tune.seen()) {
+            assert!(
+                Instant::now() < deadline,
+                "{what}: never ({:?})",
+                tune.seen()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        tune.seen()
+    };
+    let before = until_seen("the player plays it", &|s| s.played > 0 && !s.in_call);
+
+    rt.block_on(async {
+        let voice = room(&a, c).await;
+        room(&b, c).await;
+        join(&a, voice).await;
+        join(&b, voice).await;
+        sees(&b, UserId(alice.user_id)).await;
+    });
+    listener.until("the theme plays in B's call mix", WAIT, |l| {
+        l.pushed(THEME_SOURCE) > 0
+    });
+    let joined = until_seen("in the call", &|s| s.in_call);
+    assert_eq!(joined.id, id, "not restarted");
+    assert!(
+        joined.played >= before.played,
+        "{joined:?} after {before:?}"
+    );
+    assert!(
+        !listener.grouped(THEME_SOURCE),
+        "outside the soundboard's gain group"
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    let fed = listener.pushed(THEME_SOURCE);
+    // The recording sink is no speaker: nothing is consumed, so the feeder keeps exactly the lead queued, no more.
+    assert_eq!(fed, SOUND_LEAD, "kept the lead ahead of what is played");
+
+    rt.block_on(b.voice().leave())
+        .unwrap()
+        .expect("the leave lands");
+    listener.until("the leave takes it out of B's call mix", WAIT, |l| {
+        l.removed(THEME_SOURCE)
+    });
+    let back = until_seen("back on the player", &|s| !s.in_call);
+    assert_eq!(back.id, id, "not restarted");
+    assert!(back.played >= joined.played - SOUND_LEAD as u64);
+    let pushed = listener.pushed(THEME_SOURCE);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        listener.pushed(THEME_SOURCE),
+        pushed,
+        "no frame after the leave"
+    );
+    assert!(
+        tune.seen().played > back.played,
+        "the player plays it again"
+    );
+
+    sounds::stop_loop(id);
     drop(listener);
     drop(rt);
     drop((a, b));

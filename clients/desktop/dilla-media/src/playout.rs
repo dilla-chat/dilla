@@ -297,6 +297,15 @@ impl PlayoutSink {
         }
     }
 
+    /// How many samples of `source` are queued and not yet mixed; `None` while it holds no slot. Read-only: what the
+    /// device callback has played of a source is what was pushed less this (the About theme's handover, dilla-desktop).
+    pub fn queued(&self, source: &str) -> Option<usize> {
+        let keys = self.pool.keys.lock().unwrap_or_else(|p| p.into_inner());
+        keys.slots
+            .get(source)
+            .map(|i| self.pool.slots[*i].ring.len())
+    }
+
     /// How many sources hold a slot (tests).
     pub fn sources(&self) -> usize {
         self.pool

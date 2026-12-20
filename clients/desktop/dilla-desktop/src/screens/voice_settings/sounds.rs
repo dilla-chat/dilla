@@ -16,7 +16,9 @@
 //! 300 ms, shaped by a 5 ms attack and release so none clicks: [`RING`] and [`PEAK`] are the table of sounds.ts and
 //! [`synth_ping`] makes the samples. [`Mixer`] schedules them, over one loop slot (the About theme, spec A2: a sample-
 //! accurate loop, a [`LOOP_FADE_MS`] fade on stop, one copy at most), and the [`Player`] thread feeds the speaker, which
-//! it opens on the first sound and closes after a few quiet seconds.
+//! it opens on the first sound and closes after a few quiet seconds. The loop is a [`SharedLoop`]: while a call runs,
+//! the call's feeder takes it over into the call's own speaker mix (A4, 2026-12-20), so the call's echo canceller
+//! removes it from the microphone, and gives it back at the same sample when the call ends.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -346,13 +348,11 @@ fn next_loop_id() -> u64 {
 pub struct Mixer {
     queued: VecDeque<i16>,
     ring: Option<RingRun>,
-    looping: Option<LoopRun>,
-    /// Samples the loop in the slot has played.
-    loop_played: u64,
+    looping: Option<SharedLoop>,
 }
 
-/// The loop in the slot: `samples[at % len]` next, at `gain` (moving to `target` by `step` a sample), fading while
-/// `fade` counts down.
+/// The loop's state: `samples[at % len]` next, at `gain` (moving to `target` by `step` a sample), fading while `fade`
+/// counts down, and who plays it ([`SharedLoop`]).
 struct LoopRun {
     id: u64,
     samples: Arc<[i16]>,
@@ -362,15 +362,59 @@ struct LoopRun {
     at: usize,
     /// Samples of the fade still to play, once stopped.
     fade: Option<u32>,
+    /// Samples played (by the player or a call's feeder).
+    played: u64,
+    /// The call feeder that plays it now ([`SharedLoop::claim`]); `None`: the sounds player does.
+    call: Option<u64>,
+    /// Its fade ended, or a new start replaced it: nobody plays it any more.
+    over: bool,
+    /// A new start replaced it (it never plays again, not even the tail of a fade).
+    cut: bool,
+    /// A call's feeder that wants it but has no slot of the call's mix yet ([`SharedLoop::hold_silent`]): the player
+    /// moves it on and plays none of it.
+    held: Option<u64>,
+    /// The player's output stream: samples it queued and its speaker has not played yet ([`Mixer::player_output`]),
+    /// and those of the frame it mixed and has not queued yet. A claim delays the call's start by them.
+    player_queued: usize,
+    in_flight: usize,
+    /// Gain and stop requests so far: a release that goes back to an earlier state keeps the newer ones.
+    requests: u64,
 }
 
+/// The loop's state at one sample ([`SharedLoop::take`]): where a release goes back to.
+#[derive(Clone, Copy, Debug)]
+pub struct LoopMark {
+    at: usize,
+    gain: f32,
+    target: f32,
+    step: f32,
+    fade: Option<u32>,
+    played: u64,
+    over: bool,
+    requests: u64,
+}
+
+/// The most of the player's output a claim waits for: its speaker's queue cap (200 ms), past which the speaker drops
+/// the oldest.
+const PLAYER_PENDING_CAP: usize = RATE as usize / 5;
+
 impl LoopRun {
-    /// The next sample, or `None` once the fade is over.
+    /// The next sample, or `None` once it is over.
     fn next(&mut self) -> Option<f32> {
+        if self.over {
+            return None;
+        }
         let level = match self.fade {
-            Some(0) => return None,
+            Some(0) => {
+                self.over = true;
+                return None;
+            }
             Some(left) => {
                 self.fade = Some(left - 1);
+                if left == 1 {
+                    // The fade's last sample: the loop is over after it.
+                    self.over = true;
+                }
                 left as f32 / LOOP_FADE as f32
             }
             None => 1.0,
@@ -383,20 +427,268 @@ impl LoopRun {
                 self.gain = self.target;
             }
         }
-        let s = *self.samples.get(self.at % self.samples.len().max(1))?;
+        let s = self.samples[self.at];
         self.at = (self.at + 1) % self.samples.len();
+        self.played += 1;
         Some(f32::from(s) * self.gain * level)
     }
 }
 
-/// What the loop slot holds, for tests (feature `test-hooks`): the loop's id, how many samples it has played, its gain
-/// and whether it is fading.
+/// The loop slot's loop (the About theme), shared by the sounds player and a call's speaker mix (A4, 2026-12-20).
+/// Outside a call the player plays it; a running call's feeder (`screens::voice::session::SoundFeeder`) claims it, and
+/// from then on only that feeder reads it, into the call's own `PlayoutSink`: the call's echo canceller hears it as
+/// part of its render reference, so a microphone that picks it up from the speakers does not send it back. Both read
+/// the one position under the lock, so a handover in either direction goes on at the next sample: no restart, no
+/// second copy. The feeder gives back what it queued and the speaker has not played yet ([`SharedLoop::release`]).
+#[derive(Clone)]
+pub struct SharedLoop(Arc<Mutex<LoopRun>>);
+
+/// The call feeders' ids ([`SharedLoop::claim`]).
+static NEXT_FEEDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A new id for a feeder that claims loops ([`SharedLoop::claim`]).
+pub fn next_feeder_id() -> u64 {
+    NEXT_FEEDER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+impl SharedLoop {
+    /// `samples` looping at `gain` from sample 0, played by the sounds player; `None` for no samples.
+    fn new(id: u64, samples: Arc<[i16]>, gain: f32) -> Option<Self> {
+        (!samples.is_empty()).then(|| {
+            Self(Arc::new(Mutex::new(LoopRun {
+                id,
+                samples,
+                gain,
+                target: gain,
+                step: 0.0,
+                at: 0,
+                fade: None,
+                played: 0,
+                call: None,
+                over: false,
+                cut: false,
+                held: None,
+                player_queued: 0,
+                in_flight: 0,
+                requests: 0,
+            })))
+        })
+    }
+
+    fn run(&self) -> std::sync::MutexGuard<'_, LoopRun> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The loop's id ([`Mixer::start_loop`]).
+    pub fn id(&self) -> u64 {
+        self.run().id
+    }
+
+    /// Whether `other` is this loop.
+    pub fn same(&self, other: &SharedLoop) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Its fade ended, or a new start replaced it.
+    pub fn is_over(&self) -> bool {
+        self.run().over
+    }
+
+    /// Over, and no call's feeder holds it: the player's slot may let it go.
+    fn is_done(&self) -> bool {
+        let r = self.run();
+        r.over && r.call.is_none()
+    }
+
+    /// The loop now, as [`LoopSeen`].
+    pub fn seen(&self) -> LoopSeen {
+        let r = self.run();
+        LoopSeen {
+            id: r.id,
+            played: r.played,
+            gain: r.gain,
+            fading: r.fade.is_some(),
+            in_call: r.call.is_some(),
+            held: r.held.is_some(),
+        }
+    }
+
+    /// The call feeder `feeder` wants it but the call's mix has no free slot: while a call is up the tune never plays
+    /// outside the call's mix, so the player moves it on (its position, fade and ramp) and plays none of it, until the
+    /// feeder claims it ([`SharedLoop::claim`]) or lets it go ([`SharedLoop::unhold`]). `false` if it is over or a
+    /// feeder plays it.
+    pub fn hold_silent(&self, feeder: u64) -> bool {
+        let mut r = self.run();
+        if r.over || r.call.is_some() {
+            return false;
+        }
+        r.held = Some(feeder);
+        true
+    }
+
+    /// The feeder `feeder` no longer holds it silent: the player plays it again.
+    pub fn unhold(&self, feeder: u64) {
+        let mut r = self.run();
+        if r.held == Some(feeder) {
+            r.held = None;
+        }
+    }
+
+    /// The call feeder `feeder` plays it from now on, at the next sample; `None` if it is over or another feeder has
+    /// it. Else how long the call's mix waits before that sample: what the player's stream still has of it, queued and
+    /// not played, so the two streams never overlap (the call's first sample follows the player's last).
+    pub fn claim(&self, feeder: u64) -> Option<usize> {
+        let mut r = self.run();
+        if r.over || r.call.is_some_and(|c| c != feeder) {
+            return None;
+        }
+        let pending = if r.call.is_some() {
+            0
+        } else {
+            (r.player_queued + r.in_flight).min(PLAYER_PENDING_CAP)
+        };
+        r.call = Some(feeder);
+        r.held = None;
+        Some(pending)
+    }
+
+    /// The next `out.len()` samples for the feeder that claimed it, at its gain (the rest of `out` silent once it is
+    /// over); how many it played, and the state before the first of them (for [`SharedLoop::release`]). Nothing for
+    /// anyone else.
+    pub fn take(&self, feeder: u64, out: &mut [i16]) -> (usize, LoopMark) {
+        let mut r = self.run();
+        let mark = LoopMark {
+            at: r.at,
+            gain: r.gain,
+            target: r.target,
+            step: r.step,
+            fade: r.fade,
+            played: r.played,
+            over: r.over,
+            requests: r.requests,
+        };
+        if r.call != Some(feeder) {
+            return (0, mark);
+        }
+        let mut n = 0;
+        for slot in out.iter_mut() {
+            match r.next() {
+                Some(s) => {
+                    *slot = s.round().clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+                    n += 1;
+                }
+                None => *slot = 0,
+            }
+        }
+        (n, mark)
+    }
+
+    /// The feeder `feeder` lets go (its call ended, or it took another loop): the sounds player plays it again from
+    /// the first sample the call's speaker did not play, `from`: the state of a [`SharedLoop::take`] and how many of
+    /// that take's samples were played. Position, gain, ramp and fade go back to that sample together (the tail of a
+    /// fade the feeder took to its end too, so a leave mid-fade ends without a click), and a gain change or stop asked
+    /// for since is kept, from that sample on. `None`: it goes on as it is. A replaced loop stays over.
+    pub fn release(&self, feeder: u64, from: Option<(LoopMark, usize)>) {
+        let mut r = self.run();
+        if r.call != Some(feeder) {
+            return;
+        }
+        r.call = None;
+        if r.cut {
+            return;
+        }
+        let Some((mark, skip)) = from else { return };
+        let (target, fading, requests) = (r.target, r.fade.is_some(), r.requests);
+        r.at = mark.at;
+        r.gain = mark.gain;
+        r.target = mark.target;
+        r.step = mark.step;
+        r.fade = mark.fade;
+        r.played = mark.played;
+        r.over = mark.over;
+        for _ in 0..skip {
+            if r.next().is_none() {
+                break;
+            }
+        }
+        if requests != mark.requests {
+            if r.target != target {
+                r.target = target;
+                r.step = (target - r.gain) / (LOOP_RAMP_MS * RATE / 1000) as f32;
+            }
+            if fading && r.fade.is_none() && !r.over {
+                r.fade = Some(LOOP_FADE);
+            }
+        }
+    }
+
+    /// The player's output stream has `queued` samples it has not played yet (the frame just mixed is among them now).
+    fn player_output(&self, queued: usize) {
+        let mut r = self.run();
+        r.player_queued = queued;
+        r.in_flight = 0;
+    }
+
+    /// The player's share of a frame: the loop's next samples added to `out`, unless a call's feeder has it or it is
+    /// over; whether it played.
+    fn mix_into(&self, out: &mut [f32]) -> bool {
+        let mut r = self.run();
+        if r.call.is_some() || r.over {
+            return false;
+        }
+        if r.held.is_some() {
+            // Held silent for a call: it moves on, and the player plays none of it.
+            for _ in 0..out.len() {
+                r.next();
+            }
+            return false;
+        }
+        for slot in out.iter_mut() {
+            *slot += r.next().unwrap_or(0.0);
+        }
+        r.in_flight = out.len();
+        true
+    }
+
+    fn set_gain(&self, gain: f32, ms: u32) {
+        let mut r = self.run();
+        // A loop that is fading out keeps its gain; a request for the gain it already moves to leaves the ramp as it is.
+        if r.fade.is_none() && !r.over && r.target != gain {
+            r.requests += 1;
+            let samples = (ms * RATE / 1000).max(1) as f32;
+            r.target = gain;
+            r.step = (gain - r.gain) / samples;
+        }
+    }
+
+    fn stop(&self) {
+        let mut r = self.run();
+        if r.fade.is_none() && !r.over {
+            r.requests += 1;
+            r.fade = Some(LOOP_FADE);
+        }
+    }
+
+    /// Ends it at once (a new start replaces it).
+    fn cut(&self) {
+        let mut r = self.run();
+        r.over = true;
+        r.cut = true;
+    }
+}
+
+/// What the loop slot holds, for tests (feature `test-hooks`): the loop's id, how many samples it has played, its gain,
+/// whether it is fading, whether a call's feeder plays it and whether one holds it silent (no slot yet).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LoopSeen {
     pub id: u64,
     pub played: u64,
     pub gain: f32,
     pub fading: bool,
+    pub in_call: bool,
+    pub held: bool,
 }
 
 struct RingRun {
@@ -418,7 +710,6 @@ impl Mixer {
             queued: VecDeque::new(),
             ring: None,
             looping: None,
-            loop_played: 0,
         }
     }
 
@@ -426,57 +717,48 @@ impl Mixer {
     /// plays. Returns the loop's id for [`Mixer::stop_loop`].
     pub fn start_loop(&mut self, samples: Arc<[i16]>, gain: f32) -> u64 {
         let id = next_loop_id();
-        self.start_loop_as(id, samples, gain);
+        self.start_shared(SharedLoop::new(id, samples, gain));
         id
     }
 
-    fn start_loop_as(&mut self, id: u64, samples: Arc<[i16]>, gain: f32) {
-        self.looping = (!samples.is_empty()).then_some(LoopRun {
-            id,
-            samples,
-            gain,
-            target: gain,
-            step: 0.0,
-            at: 0,
-            fade: None,
-        });
-        self.loop_played = 0;
+    /// Puts `run` in the slot, cutting what was there (wherever it played).
+    fn start_shared(&mut self, run: Option<SharedLoop>) {
+        if let Some(old) = self.looping.take() {
+            old.cut();
+        }
+        self.looping = run;
+    }
+
+    /// The player's output stream has `queued` samples it has not played yet ([`SharedLoop::claim`] waits for them).
+    pub fn player_output(&mut self, queued: usize) {
+        if let Some(run) = &self.looping {
+            run.player_output(queued);
+        }
+    }
+
+    /// The loop in the slot, for a call's feeder to claim (tests; the app's player publishes it, [`current_loop`]).
+    pub fn shared_loop(&self) -> Option<SharedLoop> {
+        self.looping.clone()
     }
 
     /// Moves the gain of the loop `id` to `gain` linearly over `ms`, from where it is now, without restarting it (a
     /// loop that is fading out, or no longer in the slot, is left alone).
     pub fn set_loop_gain(&mut self, id: u64, gain: f32, ms: u32) {
-        if let Some(run) = self
-            .looping
-            .as_mut()
-            .filter(|r| r.id == id && r.fade.is_none() && r.target != gain)
-        {
-            // A request for the gain it already moves to leaves the ramp as it is.
-            let samples = (ms * RATE / 1000).max(1) as f32;
-            run.target = gain;
-            run.step = (gain - run.gain) / samples;
+        if let Some(run) = self.looping.as_ref().filter(|r| r.id() == id) {
+            run.set_gain(gain, ms);
         }
     }
 
     /// Fades the loop out over [`LOOP_FADE_MS`] if the slot still holds `id`; the slot is free after.
     pub fn stop_loop(&mut self, id: u64) {
-        if let Some(run) = self
-            .looping
-            .as_mut()
-            .filter(|r| r.id == id && r.fade.is_none())
-        {
-            run.fade = Some(LOOP_FADE);
+        if let Some(run) = self.looping.as_ref().filter(|r| r.id() == id) {
+            run.stop();
         }
     }
 
     /// The loop slot, as [`LoopSeen`].
     pub fn loop_seen(&self) -> Option<LoopSeen> {
-        self.looping.as_ref().map(|r| LoopSeen {
-            id: r.id,
-            played: self.loop_played,
-            gain: r.gain,
-            fading: r.fade.is_some(),
-        })
+        self.looping.as_ref().map(SharedLoop::seen)
     }
 
     /// Plays a cue from the default set now (what still plays is cut: the new sound replaces it; a running ring goes on
@@ -516,7 +798,7 @@ impl Mixer {
         self.queued.is_empty() && self.ring.is_none() && self.looping.is_none()
     }
 
-    /// The next 10 ms, or `None` while idle.
+    /// The next 10 ms, or `None` while idle. A loop a call's feeder plays adds nothing here.
     pub fn next_frame(&mut self) -> Option<[i16; FRAME_SAMPLES]> {
         if let Some(run) = &mut self.ring {
             run.frames += 1;
@@ -530,27 +812,24 @@ impl Mixer {
                 self.ring = None;
             }
         }
-        if self.queued.is_empty() && self.looping.is_none() {
+        if self.looping.as_ref().is_some_and(SharedLoop::is_done) {
+            self.looping = None;
+        }
+        let mut looped = [0f32; FRAME_SAMPLES];
+        let plays = self
+            .looping
+            .as_ref()
+            .is_some_and(|l| l.mix_into(&mut looped));
+        if self.looping.as_ref().is_some_and(SharedLoop::is_done) {
+            // The fade's last sample: the slot is free.
+            self.looping = None;
+        }
+        if self.queued.is_empty() && !plays {
             return None;
         }
         let mut frame = [0i16; FRAME_SAMPLES];
-        for slot in &mut frame {
+        for (slot, looped) in frame.iter_mut().zip(looped) {
             let cue = self.queued.pop_front().map_or(0.0, f32::from);
-            let looped = match self.looping.as_mut().map(LoopRun::next) {
-                Some(Some(s)) => {
-                    self.loop_played += 1;
-                    if self.looping.as_ref().is_some_and(|r| r.fade == Some(0)) {
-                        // The fade's last sample: the slot is free.
-                        self.looping = None;
-                    }
-                    s
-                }
-                Some(None) => {
-                    self.looping = None;
-                    0.0
-                }
-                None => 0.0,
-            };
             *slot = (cue + looped)
                 .round()
                 .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
@@ -561,7 +840,7 @@ impl Mixer {
 
 enum Cmd {
     Play(SoundKind, Option<Theme>),
-    StartLoop(u64, Arc<[i16]>, f32),
+    StartLoop(Option<SharedLoop>),
     StopLoop(u64),
     SetLoopGain(u64, f32, u32),
     StartRing,
@@ -604,10 +883,16 @@ impl Player {
         let _ = self.tx.send(Cmd::StartRing);
     }
 
-    /// Starts `samples` looping at `gain` from sample 0, replacing any loop ([`Mixer::start_loop`]).
+    /// Starts `samples` looping at `gain` from sample 0, replacing any loop ([`Mixer::start_loop`]), and publishes it
+    /// as the app's loop ([`current_loop`]), so a running call's feeder can claim it.
     pub fn start_loop(&self, samples: Arc<[i16]>, gain: f32) -> u64 {
         let id = next_loop_id();
-        let _ = self.tx.send(Cmd::StartLoop(id, samples, gain));
+        let run = SharedLoop::new(id, samples, gain);
+        // The replaced loop ends now, wherever it plays, before a feeder could see the new one: one copy at most.
+        if let Some(old) = CURRENT.send_replace(run.clone()) {
+            old.cut();
+        }
+        let _ = self.tx.send(Cmd::StartLoop(run));
         id
     }
 
@@ -660,7 +945,7 @@ fn run(host: Arc<dyn AudioHost>, mut output: Option<String>, rx: std::sync::mpsc
             match cmd {
                 Cmd::Play(kind, set) => mixer.play_in(kind, set),
                 Cmd::StartRing => mixer.start_ring(),
-                Cmd::StartLoop(id, samples, gain) => mixer.start_loop_as(id, samples, gain),
+                Cmd::StartLoop(run) => mixer.start_shared(run),
                 Cmd::StopLoop(id) => mixer.stop_loop(id),
                 Cmd::SetLoopGain(id, gain, ms) => mixer.set_loop_gain(id, gain, ms),
                 Cmd::StopRing => mixer.stop_ring(),
@@ -737,6 +1022,12 @@ fn run(host: Arc<dyn AudioHost>, mut output: Option<String>, rx: std::sync::mpsc
                 }
             }
         }
+        // What the speaker has still to play: a call that takes the loop over starts after it, so the two never overlap.
+        let queued = speaker
+            .as_ref()
+            .and_then(|(_, sink)| sink.queued("sounds"))
+            .unwrap_or(0);
+        mixer.player_output(queued);
     }
 }
 
@@ -754,6 +1045,9 @@ fn lock<T>(m: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
 pub fn set_host(host: Arc<dyn AudioHost>) {
     super::set_audio_host(host);
     *lock(&PLAYER) = None;
+    if let Some(old) = CURRENT.send_replace(None) {
+        old.cut();
+    }
     #[cfg(feature = "test-hooks")]
     {
         *lock(&LOOP_SEEN) = None;
@@ -808,6 +1102,16 @@ pub fn set_loop_gain(id: u64, gain: f32, ms: u32) {
 /// Fades the loop `id` out ([`Mixer::stop_loop`]).
 pub fn stop_loop(id: u64) {
     with_player(|p| p.stop_loop(id));
+}
+
+/// The app's loop ([`Player::start_loop`]): the last one started, which may be over. A call's feeder watches it
+/// ([`current_loop`]); this is the About view's way into the call's speaker mix.
+static CURRENT: std::sync::LazyLock<tokio::sync::watch::Sender<Option<SharedLoop>>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(None));
+
+/// Watches the app's loop: a call's feeder claims it while the call runs (`screens::voice::session::SoundFeeder`).
+pub fn current_loop() -> tokio::sync::watch::Receiver<Option<SharedLoop>> {
+    CURRENT.subscribe()
 }
 
 /// The player's loop slot after its last frame (feature `test-hooks`).

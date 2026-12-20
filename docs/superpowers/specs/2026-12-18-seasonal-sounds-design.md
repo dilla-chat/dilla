@@ -417,6 +417,28 @@ their authored level (S4).
   over 300 ms (`sounds::set_loop_gain`, a live gain on the loop slot, so the tune never restarts), and back up over
   300 ms when the call ends. "Call sounds" off is still silent, in a call or not.
 - Calls on instances started after About opened are not watched (as before, review M1): they do not lower it.
+- **Echo-cancelled in a call (2026-12-20, follow-up to PR #285).** The sounds player has its own output stream and
+  its own echo canceller, so the call's microphone could pick the tune up from the speakers and send it. While a call
+  runs, the tune plays in the call's own speaker mix instead (the `PlayoutSink` that is the call's echo-cancellation
+  render reference), as the soundboard's clips do. The loop is a `sounds::SharedLoop`: one position, gain ramp and
+  fade, read under a lock by whichever side plays it. The app's player publishes it (`sounds::current_loop`, a watch);
+  the call's loop offers it to its `SoundFeeder`, which claims it at the next sample and keeps 100 ms of it queued
+  ahead of the call's speaker as the source `about-theme` (no gain group: its gain is the loop's own). The player then
+  plays none of it, and the call's mix first waits out what the player's own stream still has queued (the player
+  reports it after each frame, capped at 200 ms), so the two streams never overlap and the call starts at the sample
+  after the player's last. The theme's slot is outside the soundboard's share (it takes one of the voices' reserve), so
+  the two never starve each other. When the call ends the feeder gives it back at the first sample the call's speaker
+  has not played, by what the mix actually consumed (`PlayoutSink::queued`, a read-only count added to dilla-media's
+  playout for this; the publish path is untouched), not by the wall clock. Position, gain, ramp and fade go back to
+  that sample together (a mark per take), so a leave mid-ramp keeps the level and a leave mid-fade finishes the fade on
+  the player without a click; a gain change or stop asked for since is kept. The tune never restarts, never plays
+  twice and never skips. About reopened in a call reaches the call's mix within
+  one 10 ms tick. While a call is up the tune never plays outside the call's mix: with every slot of the mix taken
+  the player holds it silent (its position, fade and ramp go on; logged once per stall, `about theme: call mix full,
+  held silent`), and the feeder claims it at that position when a slot frees. A new start (About reopened) ends the old
+  loop wherever it plays. "Call sounds" off starts nothing, so neither speaker plays it. Deafen silences the call's
+  mix, and the tune with it. This is local playout only: the call's speaker mix is never published (only the
+  microphone's capture is), so the tune reaches the call only acoustically, where the echo canceller removes it.
 
 **A5. Not seasonal (ruling).** No set, no date; the same theme all year.
 
@@ -425,7 +447,8 @@ their authored level (S4).
 
 **A7. Strings and docs (ruling).** No new string. `docs/user/getting-started.md`'s About & updates paragraph gains one
 sentence: a short tune plays while About is open, quieter in a call, silent with Call sounds off (2026-12-19; it was
-"silent in a call").
+"silent in a call"). A second sentence (2026-12-20): in a call it plays with the call's sound, so the echo
+cancellation keeps the microphone from sending it.
 
 - "Decoded once" is pinned by a `test-hooks` decode counter.
 - A call that ends while About stays open ramps the theme back to full gain (2026-12-19; it did not restart it before).
@@ -435,7 +458,13 @@ sentence: a short tune plays while About is open, quieter in a call, silent with
 2. Close About mid-note: a short fade, not a hard cut.
 3. Open, close and reopen quickly several times: only one copy plays, and it restarts from the beginning.
 4. Turn "Call sounds" off, open About: silence.
-5. Join a voice call, open About: silence; and start a call while it plays: it stops.
+5. Join a voice call, open About: the tune plays at the lower in-call level. Start a call while it plays: it keeps
+   going from the same place (no restart, no second copy) and ramps down over 300 ms. Leave the call: it goes on from
+   the same place and ramps back up.
+6. In a call on speakers (not a headset), with About open: the others do not hear the tune through your microphone
+   (the echo cancellation removes it).
+7. Deafen in a call with About open: the tune is silent with the rest of the call's sound. Undeafen: it plays again,
+   from where it would be by then.
 
 ## Testing (the vectors)
 
