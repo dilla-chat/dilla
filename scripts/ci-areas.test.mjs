@@ -8,7 +8,7 @@ process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { areasFor, classifyFile, computeAreas, gateExpression, gpuiLinuxShards, JOB_GATES, lockAreas, PATH_RULES, jobRuns, reachableOutputs, trackedFiles, WORKFLOWS } from './ci-areas.mjs';
+import { areasFor, classifyFile, computeAreas, gateExpression, gpuiLinuxShards, JOB_GATES, lockAreas, lockVerdict, manifestNames, PATH_RULES, jobRuns, reachableOutputs, trackedFiles, WORKFLOWS } from './ci-areas.mjs';
 import { parseYaml } from './ci-local-yaml.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./ci-areas.mjs', import.meta.url));
@@ -548,4 +548,45 @@ test('the CLI narrows Cargo.lock by package against the base', () => {
   assert.deepEqual(runCli(dir, { EVENT_NAME: 'pull_request', BASE_SHA: lockBase }), out(['server', 'shared', 'desktop']));
   // A base without a Cargo.lock cannot be compared: shared, as before.
   assert.deepEqual(runCli(dir, { EVENT_NAME: 'pull_request', BASE_SHA: base }), out(['server', 'shared', 'desktop']));
+});
+
+const sideOf = (lock, desktop = ['dilla-desktop'], other = ['dilla-core']) => ({ lock, manifests: { desktop: new Set(desktop), other: new Set(other) } });
+const verdict = (files, base, head) => areasFor(files, { lock: () => lockVerdict({ files, base, head }) });
+
+test('a Cargo.lock narrowing trusts the base revision, not the pull request', () => {
+  const files = ['Cargo.lock'];
+  const bump = [sideOf(lockOf()), sideOf(lockOf({ desktop: '0.2.1' }))];
+  assert.deepEqual(verdict(files, ...bump), out(['desktop']));
+  // A manifest under clients/desktop/ that claims dilla-core's name: the base's desktop crates are not the PR's.
+  const claimed = [sideOf(lockOf()), sideOf(lockOf({ core: '0.1.1' }), ['dilla-desktop', 'dilla-core'])];
+  assert.deepEqual(verdict(files, ...claimed), ALL_SHARED());
+  assert.deepEqual(verdict([...files, 'clients/desktop/dilla-core/Cargo.toml'], ...claimed), ALL_SHARED());
+  // Even when the PR only renames a desktop crate, or edits a desktop manifest, the lock is shared.
+  assert.deepEqual(verdict([...files, 'clients/desktop/dilla-desktop/Cargo.toml'], ...bump), out(['server', 'shared', 'desktop']));
+  // A desktop name that is also a crate outside clients/desktop/, in the base or in the head.
+  assert.deepEqual(verdict(files, sideOf(lockOf(), ['dilla-desktop', 'dilla-core']), sideOf(lockOf({ core: '0.1.1' }), ['dilla-desktop', 'dilla-core'])), ALL_SHARED());
+  assert.deepEqual(verdict(files, sideOf(lockOf()), sideOf(lockOf({ desktop: '0.2.1' }), ['dilla-desktop'], ['dilla-desktop'])), ALL_SHARED());
+});
+
+test('the manifests of a revision split into desktop crates and the rest', () => {
+  const texts = { 'clients/desktop/a/Cargo.toml': '[package]\nname = "a"\n', 'core/b/Cargo.toml': '[package]\nname = "b"\n', 'Cargo.toml': '[workspace]\nmembers = []\n', 'core/b/src/lib.rs': '' };
+  const names = manifestNames(Object.keys(texts), (path) => texts[path]);
+  assert.deepEqual([[...names.desktop], [...names.other]], [['a'], ['b']]);
+});
+
+test('the CLI ignores a pull request that renames a desktop crate to a core name', () => {
+  const { dir, git } = repo();
+  mkdirSync(join(dir, 'clients', 'desktop', 'dilla-desktop'), { recursive: true });
+  writeFileSync(join(dir, 'clients', 'desktop', 'dilla-desktop', 'Cargo.toml'), '[package]\nname = "dilla-desktop"\nversion = "0.2.0"\n');
+  mkdirSync(join(dir, 'core', 'dilla-core'), { recursive: true });
+  writeFileSync(join(dir, 'core', 'dilla-core', 'Cargo.toml'), '[package]\nname = "dilla-core"\nversion = "0.1.0"\n');
+  writeFileSync(join(dir, 'Cargo.lock'), lockOf());
+  git('add', '.');
+  git('commit', '-q', '-m', 'lock');
+  const lockBase = git('rev-parse', 'HEAD').trim();
+  // The same core change, narrowed or not by which crate the desktop manifest names.
+  writeFileSync(join(dir, 'Cargo.lock'), lockOf({ core: '0.1.1' }));
+  writeFileSync(join(dir, 'clients', 'desktop', 'dilla-desktop', 'Cargo.toml'), '[package]\nname = "dilla-core"\nversion = "0.2.0"\n');
+  git('commit', '-q', '-a', '-m', 'claim');
+  assert.deepEqual(runCli(dir, { EVENT_NAME: 'pull_request', BASE_SHA: lockBase }), out(['server', 'shared', 'desktop']));
 });

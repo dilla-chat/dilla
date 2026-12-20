@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 /**
@@ -30,7 +29,7 @@ import { fileURLToPath } from 'node:url';
  * ok check) runs.
  *
  * Cargo.lock is narrowed by package (lockAreas): when the only packages whose lock entries changed are reachable
- * from desktop crates alone (clients/desktop/**: a version bump of dilla-desktop, a crate only the desktop pulls in),
+ * from desktop crates alone (clients/desktop/**, as the base revision's manifests name them: a version bump of dilla-desktop, a crate only the desktop pulls in),
  * the lock counts as `desktop`, not `shared`. A package any other workspace crate (core/, testkit, a vendored
  * path crate) reaches, one no crate reaches, and a lock that cannot be parsed or compared stay `shared`.
  *
@@ -313,20 +312,36 @@ function lockNarrowed(lock) {
   }
 }
 
-/** The package names of the crates under clients/desktop/ (a Cargo.toml there with a [package] name). */
-export function desktopCrateNames(root) {
-  const names = new Set();
-  const visit = (dir) => {
-    for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
-      if (entry.isDirectory() && entry.name !== 'node_modules' && entry.name !== 'target' && !entry.name.startsWith('.')) visit(`${dir}/${entry.name}`);
-    }
-    if (existsSync(join(root, dir, 'Cargo.toml'))) {
-      const name = /^\[package\][^[]*?^name\s*=\s*"([^"]+)"/ms.exec(readFileSync(join(root, dir, 'Cargo.toml'), 'utf8'))?.[1];
-      if (name) names.add(name);
-    }
-  };
-  visit('clients/desktop');
-  return names;
+const DESKTOP_DIR = 'clients/desktop/';
+const isManifest = (file) => file === 'Cargo.toml' || file.endsWith('/Cargo.toml');
+const manifestName = (text) => /^\[package\][^[]*?^name\s*=\s*"([^"]+)"/ms.exec(text)?.[1];
+
+/**
+ * The crate names of one revision's manifests, split into the desktop crates (a Cargo.toml under clients/desktop/) and
+ * every other one. `paths` are the revision's file paths and `read(path)` the text of one.
+ */
+export function manifestNames(paths, read) {
+  const desktop = new Set();
+  const other = new Set();
+  for (const path of paths) {
+    if (!isManifest(path)) continue;
+    const name = manifestName(read(path));
+    if (name) (path.startsWith(DESKTOP_DIR) ? desktop : other).add(name);
+  }
+  return { desktop, other };
+}
+
+/**
+ * The verdict on a Cargo.lock change, narrowed to the desktop only when the desktop crates are what the BASE says they
+ * are: the names come from the base revision's manifests (a pull request must not name its own desktop crates), no
+ * manifest under clients/desktop/ changed, and no desktop name is also a crate outside clients/desktop/ in either
+ * revision. `base` and `head` are `{ lock, manifests }` (manifests as manifestNames returns them); `files` the changed paths.
+ */
+export function lockVerdict({ files, base, head }) {
+  if (files.some((file) => file.startsWith(DESKTOP_DIR) && isManifest(file))) return false;
+  const desktop = new Set([...base.manifests.desktop, ...head.manifests.desktop]);
+  for (const name of [...base.manifests.other, ...head.manifests.other]) if (desktop.has(name)) return false;
+  return lockAreas(base.lock, head.lock, base.manifests.desktop);
 }
 
 /**
@@ -402,7 +417,8 @@ export function computeAreas({ eventName, baseSha, pushBaseSha, diff, lock = nul
   const base = eventName === 'pull_request' ? baseSha : eventName === 'push' ? pushBaseSha : null;
   if (!base) return everything();
   try {
-    return areasFor(diff(base), { lock: lock === null ? null : () => lock(base) });
+    const files = diff(base);
+    return areasFor(files, { lock: lock === null ? null : () => lock(base, files) });
   } catch {
     return everything();
   }
@@ -412,6 +428,8 @@ export function computeAreas({ eventName, baseSha, pushBaseSha, diff, lock = nul
 const gitDiff = (base, head) => execFileSync('git', ['diff', '--name-only', '--no-renames', '-z', base, head], { encoding: 'utf8', maxBuffer: 64 << 20 }).split('\0').filter(Boolean);
 
 const gitShow = (rev, file) => execFileSync('git', ['show', `${rev}:${file}`], { encoding: 'utf8', maxBuffer: 64 << 20 });
+const gitPaths = (rev) => execFileSync('git', ['ls-tree', '-r', '-z', '--name-only', rev], { encoding: 'utf8', maxBuffer: 64 << 20 }).split('\0').filter(Boolean);
+const gitSide = (rev) => ({ lock: gitShow(rev, 'Cargo.lock'), manifests: manifestNames(gitPaths(rev), (path) => gitShow(rev, path)) });
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { EVENT_NAME, BASE_SHA, PUSH_BASE_SHA, HEAD_SHA = 'HEAD', GITHUB_OUTPUT } = process.env;
@@ -420,7 +438,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     baseSha: BASE_SHA,
     pushBaseSha: PUSH_BASE_SHA,
     diff: (base) => gitDiff(base, HEAD_SHA),
-    lock: (base) => lockAreas(gitShow(base, 'Cargo.lock'), gitShow(HEAD_SHA, 'Cargo.lock'), desktopCrateNames(process.cwd())),
+    lock: (base, files) => lockVerdict({ files, base: gitSide(base), head: gitSide(HEAD_SHA) }),
   });
   const lines = Object.entries(outputs).map(([name, value]) => `${name}=${value}`);
   console.error(`changes: ${lines.join(' ')}`);
