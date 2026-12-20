@@ -132,6 +132,13 @@ func defaultJWKS(set map[string]string) string {
 // bound), "rsa1024", "rsa2047" and "ec" (P-256). A nil jwks serves defaultJWKS.
 func fakeIDPServing(t *testing.T, jwks func(set map[string]string) string) (*httptest.Server, *idpHits) {
 	t.Helper()
+	return fakeIDPServingStatus(t, jwks, http.StatusOK)
+}
+
+// fakeIDPServingStatus is fakeIDPServing answering the JWKS request with the
+// given status code, the body as built by jwks.
+func fakeIDPServingStatus(t *testing.T, jwks func(set map[string]string) string, jwksStatus int) (*httptest.Server, *idpHits) {
+	t.Helper()
 	if jwks == nil {
 		jwks = defaultJWKS
 	}
@@ -221,6 +228,7 @@ func fakeIDPServing(t *testing.T, jwks func(set map[string]string) string) (*htt
 		}
 		set["ec"] = string(ec)
 		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(jwksStatus)
 		_, _ = io.WriteString(w, jwks(set))
 	})
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
@@ -520,11 +528,13 @@ func TestOIDCFloorHoldsForACaseVariantKeysMember(t *testing.T) {
 // When a set carries both "keys" and a case variant, encoding/json keeps the
 // member it reads last. Whichever that is, the weak key is never usable.
 func TestOIDCFloorHoldsWhenKeysAndACaseVariantAreBothPresent(t *testing.T) {
+	// Both members carry the strong and the weak key, so whichever member is
+	// read last, the weak key is dropped and the strong one stays.
 	for name, doc := range map[string]string{
-		"strong keys, weak Keys": `{"keys":[%[1]s],"Keys":[%[2]s]}`,
-		"weak Keys, strong keys": `{"Keys":[%[2]s],"keys":[%[1]s]}`,
-		"weak keys, strong Keys": `{"keys":[%[2]s],"Keys":[%[1]s]}`,
-		"strong Keys, weak keys": `{"Keys":[%[1]s],"keys":[%[2]s]}`,
+		"keys then Keys":           `{"keys":[%[2]s,%[1]s],"Keys":[%[2]s,%[1]s]}`,
+		"Keys then keys":           `{"Keys":[%[2]s,%[1]s],"keys":[%[2]s,%[1]s]}`,
+		"keys then Keys, reversed": `{"keys":[%[1]s,%[2]s],"Keys":[%[1]s,%[2]s]}`,
+		"Keys then keys, reversed": `{"Keys":[%[1]s,%[2]s],"keys":[%[1]s,%[2]s]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			o := newServedOIDC(t, func(set map[string]string) string {
@@ -532,6 +542,38 @@ func TestOIDCFloorHoldsWhenKeysAndACaseVariantAreBothPresent(t *testing.T) {
 			})
 			if _, subject, _, err := o.Exchange(context.Background(), "code-rsa1024", "verifier", "nonce"); err == nil {
 				t.Fatalf("a 1024-bit key verified a token (subject %q)", subject)
+			}
+			if _, subject, _, err := o.Exchange(context.Background(), "code-good", "verifier", "nonce"); err != nil || subject != "sub-123" {
+				t.Fatalf("the 2048-bit key: subject=%q, error=%v", subject, err)
+			}
+		})
+	}
+}
+
+// A JWKS endpoint that answers with anything but 200 is passed through as it
+// came, even with a body that is not a key set: go-oidc reports its own status
+// error, and the login fails with it.
+func TestOIDCPassesANon200KeySetThroughForGoOIDCToRefuse(t *testing.T) {
+	for _, status := range []int{http.StatusInternalServerError, http.StatusNotFound, http.StatusServiceUnavailable} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			idp, _ := fakeIDPServingStatus(t, func(set map[string]string) string {
+				// Not JSON: dilla's filter would refuse this with its own
+				// "auth: oidc key set" error if it ever read the body.
+				return "upstream error, not a key set"
+			}, status)
+			c := config.Default().Auth.OIDC
+			c.Enabled, c.Issuer, c.ClientID = true, idp.URL, "dilla"
+			c.RedirectURL = "https://chat.example/v1/auth/oidc/callback"
+			o := auth.NewOIDC(c, "secret", clock.System())
+			_, subject, _, err := o.Exchange(context.Background(), "code-good", "verifier", "nonce")
+			if err == nil {
+				t.Fatalf("a login verified against a key set answered with status %d (subject %q)", status, subject)
+			}
+			if strings.Contains(err.Error(), "auth: oidc key set") {
+				t.Fatalf("dilla's filter refused it instead of passing it through: %v", err)
+			}
+			if !strings.Contains(err.Error(), fmt.Sprint(status)) {
+				t.Fatalf("go-oidc's error does not name status %d: %v", status, err)
 			}
 		})
 	}

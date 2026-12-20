@@ -1047,7 +1047,8 @@ From 1 December to 6 January snow falls over the desktop app and settles in a th
 message box, call tiles, link cards, attachments and code blocks, reactions, and avatars in messages and the member list. It never covers the top
 bar or the server rail, and it never gets in the way of a click or the keyboard. Shake the window (drag its title bar
 quickly back and forth) or move the pointer through a pile to brush the snow off; it falls and settles again. On
-Wayland the window cannot tell where it is, so only brushing works there. With Reduce Motion on (Settings → Appearance →
+Wayland the compositor does not tell the app where the window is, so dragging cannot shake the snow off there. It works
+on X11, Windows and macOS. On Wayland, brush the snow with the pointer or choose **Shake it off** in Ctrl+K (see below). With Reduce Motion on (Settings → Appearance →
 Motion, or your system's setting) the snow is turned off entirely and the app looks as it does outside winter. Battery
 saver, your own camera or screen share shown full screen, and a minimised window pause it, and an image or video shown
 full screen is always on top of it.
