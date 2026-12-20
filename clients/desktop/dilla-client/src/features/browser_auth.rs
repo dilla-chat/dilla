@@ -700,6 +700,9 @@ mod tests {
             BrowserAuthError::Cancelled
         );
         assert!(started.elapsed() < Duration::from_secs(2));
+        // A poll already on the wire when the cancel fired can still reach the server just after it (seen on
+        // Windows CI, 2026-12-20): let it land, then count. The claim is that nothing new is sent.
+        tokio::time::sleep(Duration::from_millis(150)).await;
         let after = seen.lock().unwrap().len();
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(
