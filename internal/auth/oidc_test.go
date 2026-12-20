@@ -3,17 +3,21 @@ package auth_test
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -56,6 +60,44 @@ func newAuthRepo(t *testing.T) store.Repository {
 	return repo
 }
 
+// rsaKeys caches one generated key per size for the whole test binary: RSA key
+// generation is slow, and no test depends on a key being fresh.
+var rsaKeys struct {
+	sync.Mutex
+	bySize map[int]*rsa.PrivateKey
+}
+
+func testRSAKey(t *testing.T, bits int) *rsa.PrivateKey {
+	t.Helper()
+	rsaKeys.Lock()
+	defer rsaKeys.Unlock()
+	if k, ok := rsaKeys.bySize[bits]; ok {
+		return k
+	}
+	k, err := rsa.GenerateKey(rand.Reader, bits)
+	if err != nil {
+		t.Fatalf("generate %d-bit key: %v", bits, err)
+	}
+	if k.N.BitLen() != bits {
+		t.Fatalf("generated a %d-bit modulus, want %d", k.N.BitLen(), bits)
+	}
+	if rsaKeys.bySize == nil {
+		rsaKeys.bySize = map[int]*rsa.PrivateKey{}
+	}
+	rsaKeys.bySize[bits] = k
+	return k
+}
+
+// testECKey is a fresh P-256 key; EC generation is fast enough not to cache.
+func testECKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate P-256 key: %v", err)
+	}
+	return k
+}
+
 // fakeIDP serves a discovery document, a JWKS and a token endpoint, so the whole
 // flow is exercised without a network. The token endpoint switches on the `code`
 // form value, so one server serves the good case and the three refusals.
@@ -75,24 +117,40 @@ type idpHits struct{ discovery, token atomic.Int64 }
 // fakeIDPCounted is fakeIDP with those counters.
 func fakeIDPCounted(t *testing.T) (*httptest.Server, *idpHits) {
 	t.Helper()
+	return fakeIDPServing(t, nil)
+}
+
+// defaultJWKS is the set fakeIDP serves: every key it holds except the EC one,
+// under the lower-case "keys" member.
+func defaultJWKS(set map[string]string) string {
+	return `{"keys":[` + strings.Join([]string{set["test"], set["oversized"], set["rsa1024"], set["rsa2047"]}, ",") + `]}`
+}
+
+// fakeIDPServing is fakeIDPCounted with the JWKS body built by jwks from the
+// fake IdP's keys, each one marshalled as a JWK and filed under its kid:
+// "test" (RSA 2048, the ordinary key), "oversized" (RSA 4097, beyond go-jose's
+// bound), "rsa1024", "rsa2047" and "ec" (P-256). A nil jwks serves defaultJWKS.
+func fakeIDPServing(t *testing.T, jwks func(set map[string]string) string) (*httptest.Server, *idpHits) {
+	t.Helper()
+	if jwks == nil {
+		jwks = defaultJWKS
+	}
 	hits := &idpHits{}
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	signer, err := jose.NewSigner(
-		jose.SigningKey{Algorithm: jose.RS256, Key: key},
-		(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", "test"),
-	)
-	if err != nil {
-		t.Fatalf("new signer: %v", err)
-	}
+	key := testRSAKey(t, 2048)
+	ecKey := testECKey(t)
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	sign := func(t *testing.T, issuer, audience, nonce string) string {
+	signWith := func(t *testing.T, key *rsa.PrivateKey, kid, issuer, audience, nonce string) string {
 		t.Helper()
+		signer, err := jose.NewSigner(
+			jose.SigningKey{Algorithm: jose.RS256, Key: key},
+			(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", kid),
+		)
+		if err != nil {
+			t.Fatalf("new signer: %v", err)
+		}
 		now := time.Now()
 		claims := map[string]any{
 			"iss": issuer, "aud": audience, "sub": "sub-123", "email": "jonas@example",
@@ -112,12 +170,19 @@ func fakeIDPCounted(t *testing.T) (*httptest.Server, *idpHits) {
 		}
 		return raw
 	}
+	sign := func(t *testing.T, issuer, audience, nonce string) string {
+		t.Helper()
+		return signWith(t, key, "test", issuer, audience, nonce)
+	}
+	// RSA keys below dilla's 2048-bit floor. Go's own floor is 1024 bits, so
+	// without dilla's check both would verify a token.
+	weak := map[string]*rsa.PrivateKey{"rsa1024": testRSAKey(t, 1024), "rsa2047": testRSAKey(t, 2047)}
 
 	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		hits.discovery.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"issuer":%q,"authorization_endpoint":%q,"token_endpoint":%q,"jwks_uri":%q,`+
-			`"id_token_signing_alg_values_supported":["RS256"]}`,
+			`"id_token_signing_alg_values_supported":["RS256","ES256"]}`,
 			srv.URL, srv.URL+"/authorize", srv.URL+"/token", srv.URL+"/jwks")
 	})
 	// One byte past go-jose's 4096-bit parser bound (MaxRSAModulusBits): 4097 bits.
@@ -140,8 +205,23 @@ func fakeIDPCounted(t *testing.T) (*httptest.Server, *idpHits) {
 			t.Errorf("marshal oversized jwk: %v", err)
 			return
 		}
+		set := map[string]string{"test": string(good), "oversized": string(oversized)}
+		for _, kid := range []string{"rsa1024", "rsa2047"} {
+			small, err := json.Marshal(jose.JSONWebKey{Key: weak[kid].Public(), KeyID: kid, Algorithm: "RS256", Use: "sig"})
+			if err != nil {
+				t.Errorf("marshal %s jwk: %v", kid, err)
+				return
+			}
+			set[kid] = string(small)
+		}
+		ec, err := json.Marshal(jose.JSONWebKey{Key: ecKey.Public(), KeyID: "ec", Algorithm: "ES256", Use: "sig"})
+		if err != nil {
+			t.Errorf("marshal ec jwk: %v", err)
+			return
+		}
+		set["ec"] = string(ec)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"keys":[%s,%s]}`, good, oversized)
+		_, _ = io.WriteString(w, jwks(set))
 	})
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		hits.token.Add(1)
@@ -159,6 +239,57 @@ func fakeIDPCounted(t *testing.T) (*httptest.Server, *idpHits) {
 			idToken = sign(t, "https://evil.example", "dilla", "nonce")
 		case "code-wrong-nonce":
 			idToken = sign(t, srv.URL, "dilla", "not-the-nonce")
+		case "code-ec":
+			signer, err := jose.NewSigner(
+				jose.SigningKey{Algorithm: jose.ES256, Key: ecKey},
+				(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", "ec"),
+			)
+			if err != nil {
+				t.Fatalf("new ec signer: %v", err)
+			}
+			now := time.Now()
+			body, err := json.Marshal(map[string]any{
+				"iss": srv.URL, "aud": "dilla", "sub": "sub-ec", "nonce": "nonce",
+				"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			signed, err := signer.Sign(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if idToken, err = signed.CompactSerialize(); err != nil {
+				t.Fatal(err)
+			}
+		case "code-rsa1024", "code-rsa2047":
+			kid := strings.TrimPrefix(r.Form.Get("code"), "code-")
+			idToken = signWith(t, weak[kid], kid, srv.URL, "dilla", "nonce")
+		case "code-rsa1024-embedded":
+			// Signed by the weak key, which the header carries as its own jwk,
+			// under a kid the JWKS does not list.
+			signer, err := jose.NewSigner(
+				jose.SigningKey{Algorithm: jose.RS256, Key: weak["rsa1024"]},
+				(&jose.SignerOptions{EmbedJWK: true}).WithType("JWT").WithHeader("kid", "rsa1024-embedded"),
+			)
+			if err != nil {
+				t.Fatalf("new embedding signer: %v", err)
+			}
+			now := time.Now()
+			body, err := json.Marshal(map[string]any{
+				"iss": srv.URL, "aud": "dilla", "sub": "sub-123", "nonce": "nonce",
+				"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			signed, err := signer.Sign(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if idToken, err = signed.CompactSerialize(); err != nil {
+				t.Fatal(err)
+			}
 		case "code-private-jwk", "code-oversized-jwk", "code-oversized-jwks-kid":
 			parts := strings.Split(sign(t, srv.URL, "dilla", "nonce"), ".")
 			header := map[string]any{"alg": "RS256", "kid": "test", "typ": "JWT"}
@@ -293,7 +424,8 @@ func TestOIDCRejectsUnsafeEmbeddedRSAKeys(t *testing.T) {
 	c.Enabled, c.Issuer, c.ClientID = true, idp.URL, "dilla"
 	c.RedirectURL = "https://chat.example/v1/auth/oidc/callback"
 	o := auth.NewOIDC(c, "secret", clock.System())
-	// dilla has no RSA key check of its own: go-jose refuses these keys while
+	// dilla's own RSA check is only the 2048-bit floor (see
+	// TestOIDCRefusesRSAKeysBelow2048Bits): go-jose refuses these keys while
 	// parsing, and go-oidc only ever verifies with a key from the issuer's JWKS,
 	// never with one embedded in the token. What is pinned here is that each is
 	// refused, at the step that should refuse it, not the library's wording,
@@ -321,6 +453,142 @@ func TestOIDCRejectsUnsafeEmbeddedRSAKeys(t *testing.T) {
 	}
 	if _, subject, _, err := o.Exchange(context.Background(), "code-good", "verifier", "nonce"); err != nil || subject != "sub-123" {
 		t.Fatalf("ordinary signed login after refusals: subject=%q, error=%v", subject, err)
+	}
+}
+
+// dilla's floor for an RSA verification key is 2048 bits, above Go's own 1024.
+// A JWKS key below it is dropped from the set, as go-oidc drops a key it cannot
+// parse, so a token naming it fails signature verification; no other key is
+// tried in its place. A key embedded in the token header is never a
+// verification key (go-oidc verifies only with JWKS keys), so a token signed by
+// a weak key it carries itself fails the same way.
+func TestOIDCRefusesRSAKeysBelow2048Bits(t *testing.T) {
+	idp := fakeIDP(t)
+	c := config.Default().Auth.OIDC
+	c.Enabled, c.Issuer, c.ClientID = true, idp.URL, "dilla"
+	c.RedirectURL = "https://chat.example/v1/auth/oidc/callback"
+	o := auth.NewOIDC(c, "secret", clock.System())
+	for _, code := range []string{"code-rsa1024", "code-rsa2047", "code-rsa1024-embedded"} {
+		t.Run(code, func(t *testing.T) {
+			_, subject, _, err := o.Exchange(context.Background(), code, "verifier", "nonce")
+			if err == nil {
+				t.Fatalf("a token signed by an RSA key below 2048 bits was accepted (subject %q)", subject)
+			}
+			if !strings.Contains(err.Error(), "verify") || !strings.Contains(err.Error(), "signature") {
+				t.Fatalf("refused for the wrong reason: want a signature verification failure, got %v", err)
+			}
+		})
+	}
+	// The floor is inclusive: the fake IdP's ordinary key is exactly 2048 bits.
+	if bits := testRSAKey(t, 2048).N.BitLen(); bits != 2048 {
+		t.Fatalf("the ordinary key is %d bits, want 2048", bits)
+	}
+	if _, subject, _, err := o.Exchange(context.Background(), "code-good", "verifier", "nonce"); err != nil || subject != "sub-123" {
+		t.Fatalf("a 2048-bit key login after the refusals: subject=%q, error=%v", subject, err)
+	}
+}
+
+// newServedOIDC builds a client for a fake IdP whose JWKS body is jwks.
+func newServedOIDC(t *testing.T, jwks func(set map[string]string) string) *auth.OIDC {
+	t.Helper()
+	idp, _ := fakeIDPServing(t, jwks)
+	c := config.Default().Auth.OIDC
+	c.Enabled, c.Issuer, c.ClientID = true, idp.URL, "dilla"
+	c.RedirectURL = "https://chat.example/v1/auth/oidc/callback"
+	return auth.NewOIDC(c, "secret", clock.System())
+}
+
+// encoding/json matches a struct field's name case-insensitively, and go-oidc
+// decodes the JWKS into such a struct, so a set spelling its member "Keys" is
+// read as the key set. The 2048-bit floor must hold for it all the same.
+func TestOIDCFloorHoldsForACaseVariantKeysMember(t *testing.T) {
+	for _, member := range []string{"Keys", "KEYS", "kEyS"} {
+		t.Run(member, func(t *testing.T) {
+			o := newServedOIDC(t, func(set map[string]string) string {
+				return fmt.Sprintf(`{%q:[%s,%s]}`, member, set["rsa1024"], set["test"])
+			})
+			if _, subject, _, err := o.Exchange(context.Background(), "code-rsa1024", "verifier", "nonce"); err == nil {
+				t.Fatalf("a 1024-bit key under %q verified a token (subject %q)", member, subject)
+			}
+			if _, subject, _, err := o.Exchange(context.Background(), "code-good", "verifier", "nonce"); err != nil || subject != "sub-123" {
+				t.Fatalf("the 2048-bit key under %q: subject=%q, error=%v", member, subject, err)
+			}
+		})
+	}
+}
+
+// When a set carries both "keys" and a case variant, encoding/json keeps the
+// member it reads last. Whichever that is, the weak key is never usable.
+func TestOIDCFloorHoldsWhenKeysAndACaseVariantAreBothPresent(t *testing.T) {
+	for name, doc := range map[string]string{
+		"strong keys, weak Keys": `{"keys":[%[1]s],"Keys":[%[2]s]}`,
+		"weak Keys, strong keys": `{"Keys":[%[2]s],"keys":[%[1]s]}`,
+		"weak keys, strong Keys": `{"keys":[%[2]s],"Keys":[%[1]s]}`,
+		"strong Keys, weak keys": `{"Keys":[%[1]s],"keys":[%[2]s]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newServedOIDC(t, func(set map[string]string) string {
+				return fmt.Sprintf(doc, set["test"], set["rsa1024"])
+			})
+			if _, subject, _, err := o.Exchange(context.Background(), "code-rsa1024", "verifier", "nonce"); err == nil {
+				t.Fatalf("a 1024-bit key verified a token (subject %q)", subject)
+			}
+		})
+	}
+}
+
+// A body that is not a JWKS is refused by dilla's own transport, never handed
+// on as it came.
+func TestOIDCRefusesAKeySetThatDoesNotDecode(t *testing.T) {
+	for name, body := range map[string]string{
+		"not json":       `not json`,
+		"keys not array": `{"keys":"rsa1024"}`,
+		"truncated":      `{"keys":[`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newServedOIDC(t, func(map[string]string) string { return body })
+			_, _, _, err := o.Exchange(context.Background(), "code-good", "verifier", "nonce")
+			if err == nil {
+				t.Fatal("a login verified against a key set that does not decode")
+			}
+			if !strings.Contains(err.Error(), "auth: oidc key set") {
+				t.Fatalf("refused, but not by dilla's key-set filter: %v", err)
+			}
+		})
+	}
+}
+
+// The key set is read under a cap; a larger body is an error, even one whose
+// keys are fine.
+func TestOIDCRefusesAnOversizedKeySet(t *testing.T) {
+	o := newServedOIDC(t, func(set map[string]string) string {
+		return fmt.Sprintf(`{"keys":[%s],"pad":%q}`, set["test"], strings.Repeat("x", 1<<20))
+	})
+	_, _, _, err := o.Exchange(context.Background(), "code-good", "verifier", "nonce")
+	if err == nil {
+		t.Fatal("a login verified against a key set larger than the cap")
+	}
+	if !strings.Contains(err.Error(), "auth: oidc key set") {
+		t.Fatalf("refused, but not by dilla's key-set cap: %v", err)
+	}
+}
+
+// An ordinary set mixing strong and weak keys keeps only the strong ones, and
+// EC keys are not RSA keys: the floor leaves them alone.
+func TestOIDCKeepsStrongRSAAndECKeys(t *testing.T) {
+	o := newServedOIDC(t, func(set map[string]string) string {
+		return fmt.Sprintf(`{"keys":[%s,%s,%s,%s]}`, set["rsa1024"], set["test"], set["ec"], set["rsa2047"])
+	})
+	for _, code := range []string{"code-rsa1024", "code-rsa2047"} {
+		if _, subject, _, err := o.Exchange(context.Background(), code, "verifier", "nonce"); err == nil {
+			t.Fatalf("%s: a weak key verified a token (subject %q)", code, subject)
+		}
+	}
+	if _, subject, _, err := o.Exchange(context.Background(), "code-good", "verifier", "nonce"); err != nil || subject != "sub-123" {
+		t.Fatalf("RSA 2048 login: subject=%q, error=%v", subject, err)
+	}
+	if _, subject, _, err := o.Exchange(context.Background(), "code-ec", "verifier", "nonce"); err != nil || subject != "sub-ec" {
+		t.Fatalf("EC P-256 login: subject=%q, error=%v", subject, err)
 	}
 }
 

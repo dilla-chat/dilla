@@ -1124,3 +1124,50 @@ func TestCallRejectsPoisonedLeaseBeforeGuestInvocation(t *testing.T) {
 		t.Fatalf("poisoned lease invoked guest %d times", calls)
 	}
 }
+
+// Call reaches only the module's API exports. The reactor entry traps on a
+// second run (it already ran at instantiation), and the allocator pair does not
+// take Call's (ptr, len) request shape, so each would poison the instance; an
+// unknown name is no export at all. All are refused before the guest is touched.
+func TestCallRefusesNamesOutsideTheAPIWithoutPoisoningTheInstance(t *testing.T) {
+	var calls int
+	r := newTestRuntime(t, Options{PoolSize: 1, OnCall: func(string) { calls++ }})
+	inst, err := r.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.Release()
+	for _, name := range []string{"_initialize", "dilla_alloc", "dilla_free", "_start", "no_such_export", ""} {
+		_, err := inst.Call(t.Context(), name, nil)
+		if !errors.Is(err, ErrUnknownExport) {
+			t.Errorf("Call(%q) error = %v, want ErrUnknownExport", name, err)
+		}
+		if errors.Is(err, ErrTrap) || inst.poisoned {
+			t.Fatalf("Call(%q) poisoned the instance: %v", name, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("refused names reached the guest %d times", calls)
+	}
+	req, err := encodeRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inst.Call(t.Context(), "dilla_abi", req); err != nil {
+		t.Fatalf("the instance is unusable after the refused names: %v", err)
+	}
+}
+
+// Every API export a caller names is on the allowlist: all of RequiredExports
+// but the reactor entry and the allocator pair, which only the host invokes.
+func TestTheCallAllowlistIsTheRequiredAPIExports(t *testing.T) {
+	hostOnly := []string{"_initialize", "dilla_alloc", "dilla_free"}
+	for _, name := range RequiredExports {
+		if _, ok := callableExports[name]; ok == slices.Contains(hostOnly, name) {
+			t.Errorf("export %q: callable=%v, want %v", name, ok, !slices.Contains(hostOnly, name))
+		}
+	}
+	if want := len(RequiredExports) - len(hostOnly); len(callableExports) != want {
+		t.Fatalf("callableExports has %d names, want %d", len(callableExports), want)
+	}
+}
