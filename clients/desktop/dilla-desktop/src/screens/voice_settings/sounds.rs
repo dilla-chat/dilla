@@ -10,7 +10,8 @@
 //! Provenance: the set files are the sound handover's WAVs, converted to mono at import (S1: their two channels were
 //! identical, so the left one is kept losslessly) as 16-bit PCM at 48 kHz, as the speaker takes them. Every file is
 //! embedded, so a missing one fails the build, and a test decodes all of them. Each is decoded once per (set, cue), at
-//! its first play, and played as authored. A seasonal file that does not decode plays the same cue from the default
+//! its first play, and played at [`SET_GAIN`] (0.8 of the file, Jonas 2026-12-19); share-off and camera-off play as
+//! authored. A seasonal file that does not decode plays the same cue from the default
 //! set ([`fallback`], S5); a default file that does not decode plays nothing. The ring is a few triangle tones under
 //! 300 ms, shaped by a 5 ms attack and release so none clicks: [`RING`] and [`PEAK`] are the table of sounds.ts and
 //! [`synth_ping`] makes the samples. [`Mixer`] schedules them, over one loop slot (the About theme, spec A2: a sample-
@@ -216,14 +217,28 @@ pub fn cue_samples_in(kind: SoundKind, set: Option<Theme>) -> &'static [i16] {
     let wav = SETS[row][cue as usize];
     DECODED[row][cue as usize].get_or_init(|| {
         if row == 0 {
-            return default_or_silence(wav);
+            return with_set_gain(default_or_silence(wav));
         }
-        let decoded = decode_wav(wav);
+        // Scaled here, before the fallback: the default's samples it falls back to are scaled already.
+        let decoded = decode_wav(wav).map(with_set_gain);
         if let Err(why) = decoded {
             log::warn!("dilla: a seasonal sound cannot be read ({why}); the default plays");
         }
         fallback(decoded, cue_samples(kind))
     })
+}
+
+/// The gain of every set cue (the default's and each theme's), applied once as a file is decoded into [`DECODED`]:
+/// Jonas 2026-12-19, "can we lower all new sounds by 20%? not the about sound". Share-off, camera-off, the ring and the
+/// About theme keep their level.
+pub const SET_GAIN: f32 = 0.8;
+
+/// A set file's samples at [`SET_GAIN`], rounded (below 1, so nothing clips).
+fn with_set_gain(samples: Vec<i16>) -> Vec<i16> {
+    samples
+        .into_iter()
+        .map(|s| (f32::from(s) * SET_GAIN).round() as i16)
+        .collect()
 }
 
 /// A default file's samples, or none (logged) if it does not decode; the asset test makes that unreachable.
@@ -860,7 +875,7 @@ mod tests {
     }
 
     /// The 44 files of the sets: mono, 16-bit PCM, 48 kHz (`decode_wav` refuses anything else, so it is checked here,
-    /// never at run time), each a short cue (0.25 to 0.85 s), played as authored. The bounds are properties, not one
+    /// never at run time), each a short cue (0.25 to 0.85 s), played at [`SET_GAIN`]. The bounds are properties, not one
     /// file's numbers. Share-off and camera-off keep their own files and 0.25 to 0.45 s.
     #[test]
     fn every_set_decodes_as_a_short_cue() {
@@ -875,7 +890,7 @@ mod tests {
                     .unwrap_or_else(|why| panic!("{set:?} {cue:?}: {why}"));
                 assert_eq!(
                     cue_samples_in(kind, set),
-                    decoded.as_slice(),
+                    with_set_gain(decoded.clone()).as_slice(),
                     "{set:?} {kind:?}"
                 );
                 assert_cue(&format!("{set:?} {cue:?}"), &decoded, ms(250)..=ms(850));
@@ -896,6 +911,41 @@ mod tests {
             assert_eq!(cue_samples(kind), decoded.as_slice(), "{kind:?}");
             assert_cue(&format!("{kind:?}"), &decoded, ms(250)..=ms(450));
         }
+    }
+
+    /// Jonas 2026-12-19 ("can we lower all new sounds by 20%? not the about sound"): every set cue plays at 0.8 of its
+    /// file's samples (rounded, so within one step), the default's and each theme's; share-off, camera-off and the ring
+    /// play as before.
+    #[test]
+    fn the_set_cues_play_20_percent_quieter() {
+        for (set, wavs) in every_set() {
+            for (kind, cue) in SET_CUES {
+                let file = decode_wav(wavs[cue as usize]).expect("decodes");
+                let played = cue_samples_in(kind, set);
+                assert_eq!(played.len(), file.len(), "{set:?} {kind:?}");
+                for (p, f) in played.iter().zip(&file) {
+                    let want = f32::from(*f) * 0.8;
+                    assert!(
+                        (f32::from(*p) - want).abs() <= 1.0,
+                        "{set:?} {kind:?}: {p} for {f}"
+                    );
+                }
+                assert!(peak(played) < peak(&file), "{set:?} {kind:?} is quieter");
+            }
+        }
+        for (kind, wav) in [
+            (SoundKind::ShareOff, SHARE_OFF_WAV),
+            (SoundKind::CameraOff, CAMERA_OFF_WAV),
+        ] {
+            assert_eq!(
+                cue_samples(kind),
+                decode_wav(wav).expect("decodes").as_slice(),
+                "{kind:?} plays as authored"
+            );
+        }
+        assert_eq!(PEAK, 0.2, "the ring keeps its level");
+        let top = peak(&synth_ping());
+        assert!((top - PEAK).abs() < 0.01, "the ring's peak: {top}");
     }
 
     /// Each theme plays its own folder: its row of [`SETS`] holds the files under `sets/<slug>/` (read here at run
@@ -951,7 +1001,7 @@ mod tests {
         let join = include_bytes!("../../../../assets/sounds/sets/default/voice-join.wav");
         assert_eq!(
             cue_samples(SoundKind::Join),
-            decode_wav(join).expect("decodes").as_slice()
+            with_set_gain(decode_wav(join).expect("decodes")).as_slice()
         );
         assert_eq!(
             cue_samples(SoundKind::Join),

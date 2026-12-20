@@ -36,6 +36,12 @@ const DOWNLOAD: f32 = 28.0;
 /// `.d-attachment-card__text { line-height: 1.35 }`.
 const FILE_LEADING: f32 = 1.35;
 
+/// The picture's box inside an image tile of `width`: the tile less its 1px border on each side (logical px). An image
+/// card's whole picture is scaled down to cover it, in device pixels.
+pub fn picture_box(width: f32) -> (f32, f32) {
+    (width - 2.0, tile_height(width) - 2.0)
+}
+
 /// The tile's height for a width (`aspect-ratio: 4 / 3`).
 pub fn tile_height(w: f32) -> f32 {
     w * 3.0 / 4.0

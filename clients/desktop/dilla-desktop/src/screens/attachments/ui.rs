@@ -322,7 +322,7 @@ pub fn let_go_whole(key: ImageKey, holder: Holder, cx: &mut App) {
     }
     u.holders.remove(&key);
     let gone = u.drop_slot(key);
-    release_unshared(gone.into_iter().collect(), cx);
+    release_unshared(gone, cx);
 }
 
 /// The playing GIF card of the whole picture `key` paints at least half visible in `window` this frame: it holds its
@@ -360,6 +360,7 @@ pub fn gif_seen(key: ImageKey, window: WindowId, cx: &mut App) {
 /// minutes keep counting.
 pub fn gifs_frame_done(window: WindowId, cx: &mut App) {
     let u = ui(cx);
+    u.sharp_frames += 1;
     let mut gone = Vec::new();
     u.gif_cards.retain(|key, card| {
         let Some(at) = card.windows.iter().position(|s| s.window == window) else {
@@ -523,7 +524,7 @@ fn sweep_unheld(cx: &mut App) {
         .filter(|k| !k.thumb && !u.holders.contains_key(k))
         .copied()
         .collect();
-    let gone: Vec<Arc<Image>> = unheld.into_iter().filter_map(|k| u.drop_slot(k)).collect();
+    let gone: Vec<Arc<Image>> = unheld.into_iter().flat_map(|k| u.drop_slot(k)).collect();
     release_unshared(gone, cx);
 }
 
@@ -628,6 +629,17 @@ pub struct AttachmentsUi {
     pub holders: HashMap<ImageKey, Holders>,
     /// The decoded size (all frames, RGBA) of each landed picture of `images`, as its headers say.
     pub image_bytes: HashMap<ImageKey, u64>,
+    /// Each image card's sharp picture ([`card_drawn`]), by the thumbnail slot it takes: under way, landed, or failed
+    /// (the card keeps its preview and opens nothing again until that slot goes).
+    pub sharp: HashMap<ImageKey, Sharp>,
+    /// The sharp opens waiting for a free place ([`SHARP_IN_FLIGHT`]), oldest first.
+    pub sharp_queue: VecDeque<SharpOpen>,
+    /// The cards' sharp pictures made, waiting for GPUI's decode before they take their previews' slots
+    /// ([`promote_sharp`]): the preview shows until then, never a blank frame. With their decoded sizes.
+    pub sharp_decoded: HashMap<ImageKey, (Arc<Image>, u64)>,
+    /// Counts message-log frames ([`gifs_frame_done`]): a waiting sharp open whose card was not drawn since the last
+    /// one is dropped before it starts.
+    pub sharp_frames: u64,
     /// The GIF cards that play, by their whole picture: the windows that drew each and when it was last seen.
     pub gif_cards: HashMap<ImageKey, GifCard>,
     /// Counts sightings, draws and landings of playing GIFs: a playing GIF's `last_seen` orders the least recently
@@ -946,6 +958,13 @@ pub fn forget_owner(owner: u64, cx: &mut App) {
         pictures.extend(u.drop_slot(k));
     }
     u.image_bytes.retain(|k, _| k.client != owner);
+    u.sharp.retain(|k, _| k.client != owner);
+    pictures.extend(
+        u.sharp_decoded
+            .extract_if(|k, _| k.client == owner)
+            .map(|(_, (i, _))| i),
+    );
+    u.sharp_queue.retain(|o| o.thumb.client != owner);
     u.holders.retain(|k, _| k.client != owner);
     u.lightbox_current = u.lightbox_current.filter(|k| k.client != owner);
     u.lightbox_unfit.retain(|k, _| k.client != owner);
@@ -1049,14 +1068,19 @@ impl AttachmentsUi {
     }
 
     /// Drops the slot `key` with its decoded size and owner entry (an open in flight then lands nothing); answers its
-    /// picture when it had landed, for its decode to be released.
-    fn drop_slot(&mut self, key: ImageKey) -> Option<Arc<Image>> {
+    /// pictures that had landed (the slot's, and a card's sharp picture still waiting for its decode), for their decodes
+    /// to be released.
+    fn drop_slot(&mut self, key: ImageKey) -> Vec<Arc<Image>> {
         self.image_bytes.remove(&key);
+        // A card's sharp picture lives in its thumbnail's slot: it goes with it (an open under way then lands nothing).
+        self.sharp.remove(&key);
+        let waiting = self.sharp_decoded.remove(&key).map(|(i, _)| i);
         self.media_owners.remove(&MediaKey::Image(key));
-        match self.images.remove(&key) {
+        let landed = match self.images.remove(&key) {
             Some(Slot::Ready(i)) => Some(i),
             _ => None,
-        }
+        };
+        landed.into_iter().chain(waiting).collect()
     }
 }
 
@@ -1336,6 +1360,289 @@ pub fn ensure_image_from(key: ImageKey, rx: OpenAnswer, cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// Jonas 2026-12-18: an image card opens its whole file, for a picture as sharp as the card, up to this size (the
+/// attachment's own size, as its message says: nothing is downloaded to learn it); a bigger one keeps its preview until it
+/// is opened in the lightbox. No setting.
+pub const SHARP_MAX: u64 = 10 * 1024 * 1024;
+
+/// Final review of #286: a card's whole file is decoded only when its header names at most this many pixels (24 MP). A
+/// PNG under [`SHARP_MAX`] can name 8192 x 8192 (256 MB decoded); such a picture keeps its preview in the card, and the
+/// lightbox keeps its own bound.
+pub const SHARP_MAX_PIXELS: u64 = 24_000_000;
+
+/// Final review of #286: at most this many sharp pictures are fetched and decoded at once; the other cards wait in
+/// [`AttachmentsUi::sharp_queue`], so ten posted pictures never decode together on GPUI's shared background pool.
+pub const SHARP_IN_FLIGHT: usize = 2;
+
+/// An image card's sharp picture ([`AttachmentsUi::sharp`]), with the device-pixel box it is (or was) made for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sharp {
+    /// Waiting for a free place ([`SHARP_IN_FLIGHT`]), with its open's generation and the [`AttachmentsUi::sharp_frames`]
+    /// it was last drawn at: one not drawn since the last frame is dropped before it starts.
+    Queued {
+        generation: u64,
+        target: (u32, u32),
+        drawn: u64,
+    },
+    /// Its open and decode are under way.
+    Loading { generation: u64, target: (u32, u32) },
+    /// Made, waiting for GPUI's decode of it ([`AttachmentsUi::sharp_decoded`]); the preview shows meanwhile.
+    Decoded { target: (u32, u32) },
+    /// It took its preview's slot.
+    Ready { target: (u32, u32) },
+    /// It did not open or decode: the preview stays.
+    Failed,
+    /// Its header names more than [`SHARP_MAX_PIXELS`]: never decoded, the preview stays.
+    TooLarge,
+}
+
+/// A card's open, waiting in [`AttachmentsUi::sharp_queue`]: its preview's slot, its generation, and the open itself.
+pub struct SharpOpen {
+    thumb: ImageKey,
+    generation: u64,
+    open: Box<dyn FnOnce() -> OpenAnswer>,
+}
+
+/// What a sharp open came to.
+enum Sharpened {
+    /// The card's slot went while the file was fetched: nothing was decoded.
+    Dropped,
+    Failed,
+    TooLarge,
+    Ready(Arc<Image>, u64),
+}
+
+/// Whether an image card of `mime` and `size` bytes opens its whole file ([`card_drawn`]): a still image up to
+/// [`SHARP_MAX`]. A GIF keeps its own rules (it plays its whole file in its card, or shows its still).
+pub fn sharpens(mime: &str, size: u64) -> bool {
+    mime != "image/gif" && size <= SHARP_MAX
+}
+
+/// The image card of the preview `thumb` is drawn (so it is on screen; a message scrolled far off draws no card). Once
+/// the preview has landed, an image that [`sharpens`] opens its whole file once, through `open` (the lightbox's own open
+/// and decrypt, `Attachments::open_for_card`, which leaves the session's blob cache as it is), and its first frame is
+/// scaled down to cover `target` (the card's picture box in device pixels) off the UI thread. At most
+/// [`SHARP_IN_FLIGHT`] run at once; the rest wait, and one no longer drawn is dropped before it starts. The result takes
+/// the preview's slot: the card's box does not change, so nothing moves, and it is kept under the previews' bounds
+/// ([`THUMBS_KEPT`], [`THUMB_BYTES_KEPT`]). A card drawn again while it waits or opens (in another window too) opens
+/// nothing more; one drawn for another device-pixel box (a denser screen) is made again once, at that size. An open or
+/// a decode that fails leaves the preview, with one log line that names nothing.
+pub fn card_drawn(
+    thumb: ImageKey,
+    (mime, size): (&str, u64),
+    target: (u32, u32),
+    open: impl FnOnce() -> OpenAnswer + 'static,
+    cx: &mut App,
+) {
+    if !thumb.thumb || !sharpens(mime, size) {
+        return;
+    }
+    let u = ui(cx);
+    // A settled preview: shown, or (missing or unreadable) failed, which the whole file may still replace.
+    if !matches!(u.images.get(&thumb), Some(Slot::Ready(_) | Slot::Failed)) {
+        return;
+    }
+    let frames = u.sharp_frames;
+    match u.sharp.get_mut(&thumb) {
+        Some(Sharp::Queued { drawn, .. }) => {
+            *drawn = frames;
+            return;
+        }
+        Some(Sharp::Ready { target: made }) if *made != target => {}
+        Some(_) => return,
+        None => {}
+    }
+    u.opens += 1;
+    let generation = u.opens;
+    u.sharp.insert(
+        thumb,
+        Sharp::Queued {
+            generation,
+            target,
+            drawn: frames,
+        },
+    );
+    u.sharp_queue.push_back(SharpOpen {
+        thumb,
+        generation,
+        open: Box::new(open),
+    });
+    pump_sharp(cx);
+}
+
+/// Starts waiting sharp opens while fewer than [`SHARP_IN_FLIGHT`] run. One whose card was not drawn since the last
+/// frame, or whose preview's slot went, is dropped unstarted (its card queues it again when it is drawn).
+fn pump_sharp(cx: &mut App) {
+    loop {
+        let u = ui(cx);
+        let running = u
+            .sharp
+            .values()
+            .filter(|s| matches!(s, Sharp::Loading { .. }))
+            .count();
+        if running >= SHARP_IN_FLIGHT {
+            return;
+        }
+        let Some(next) = u.sharp_queue.pop_front() else {
+            return;
+        };
+        let Some(Sharp::Queued {
+            generation,
+            target,
+            drawn,
+        }) = u.sharp.get(&next.thumb).copied()
+        else {
+            continue;
+        };
+        if generation != next.generation {
+            continue;
+        }
+        let shown = matches!(
+            u.images.get(&next.thumb),
+            Some(Slot::Ready(_) | Slot::Failed)
+        );
+        if !shown || drawn + 1 < u.sharp_frames {
+            u.sharp.remove(&next.thumb);
+            continue;
+        }
+        u.sharp
+            .insert(next.thumb, Sharp::Loading { generation, target });
+        start_sharp(next, target, cx);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The previews whose whole file reached the decoder, on this thread (the tests drive one app per thread).
+    static SHARP_DECODES: std::cell::RefCell<Vec<ImageKey>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The whole file of a card, decoded and scaled down to `target`: refused unread past [`SHARP_MAX_PIXELS`] (or with no
+/// header to read).
+fn card_picture(bytes: &[u8], target: (u32, u32)) -> Sharpened {
+    match dilla_client::features::attachments::header_info(bytes) {
+        Some((w, h, _)) if u64::from(w) * u64::from(h) <= SHARP_MAX_PIXELS => {}
+        Some(_) => return Sharpened::TooLarge,
+        None => return Sharpened::Failed,
+    }
+    match dilla_client::features::attachments::cover_picture(bytes, target.0, target.1) {
+        Some((png, w, h)) => Sharpened::Ready(
+            Arc::new(Image::from_bytes(ImageFormat::Png, png)),
+            u64::from(w) * u64::from(h) * 4,
+        ),
+        None => Sharpened::Failed,
+    }
+}
+
+/// Runs one sharp open: the fetch, then (only while the card's slot and this open are still there) the decode off the UI
+/// thread; then the next waiting open starts.
+fn start_sharp(next: SharpOpen, target: (u32, u32), cx: &mut App) {
+    let SharpOpen {
+        thumb,
+        generation,
+        open,
+    } = next;
+    let rx = open();
+    cx.spawn(async move |cx| {
+        let answer = rx.await;
+        let live = cx.update(|cx| {
+            let u = ui(cx);
+            u.sharp.get(&thumb) == Some(&Sharp::Loading { generation, target })
+                && u.images.contains_key(&thumb)
+        });
+        // The decrypted file is `Zeroizing`: it is wiped when `opened` drops, after the scale-down, off the UI thread.
+        let outcome = match answer {
+            _ if !live => Sharpened::Dropped,
+            Ok(Ok(opened)) => {
+                #[cfg(test)]
+                SHARP_DECODES.with(|d| d.borrow_mut().push(thumb));
+                cx.background_spawn(async move { card_picture(&opened.bytes, target) })
+                    .await
+            }
+            _ => Sharpened::Failed,
+        };
+        cx.update(|cx| {
+            if land_sharp(generation, thumb, target, outcome, cx) {
+                cx.refresh_windows();
+            }
+            pump_sharp(cx);
+        });
+    })
+    .detach();
+}
+
+/// A card's sharp open came to `outcome`. Kept only while its open is still the one under way (a release, or the
+/// preview's slot going, drops it); a picture waits for GPUI's decode ([`promote_sharp`]). Answers whether the card
+/// should draw again.
+fn land_sharp(
+    generation: u64,
+    thumb: ImageKey,
+    target: (u32, u32),
+    outcome: Sharpened,
+    cx: &mut App,
+) -> bool {
+    let u = ui(cx);
+    if u.sharp.get(&thumb) != Some(&Sharp::Loading { generation, target }) {
+        return false;
+    }
+    let (image, bytes) = match outcome {
+        Sharpened::Ready(image, bytes) => (image, bytes),
+        Sharpened::Dropped => {
+            u.sharp.remove(&thumb);
+            return false;
+        }
+        Sharpened::TooLarge => {
+            u.sharp.insert(thumb, Sharp::TooLarge);
+            log::info!(
+                "attachments: an image card's picture is too large to sharpen; it keeps its preview"
+            );
+            return false;
+        }
+        Sharpened::Failed => {
+            u.sharp.insert(thumb, Sharp::Failed);
+            log::warn!(
+                "attachments: an image card's full picture did not open; it keeps its preview"
+            );
+            return false;
+        }
+    };
+    u.sharp.insert(thumb, Sharp::Decoded { target });
+    let replaced = u.sharp_decoded.insert(thumb, (image, bytes));
+    release_unshared(replaced.into_iter().map(|(i, _)| i).collect(), cx);
+    true
+}
+
+/// The sharp picture of the card of `thumb` made but not yet shown: the card asks GPUI to decode it
+/// (`Image::use_render_image`) and calls [`promote_sharp`] once that is done, so the preview shows until then.
+pub fn sharp_waiting(thumb: ImageKey, cx: &mut App) -> Option<Arc<Image>> {
+    ui(cx).sharp_decoded.get(&thumb).map(|(i, _)| i.clone())
+}
+
+/// The card of `thumb`'s sharp picture is decoded: it takes the preview's slot and decoded size, as the most recently
+/// used preview. Answers whether the card changed.
+pub fn promote_sharp(thumb: ImageKey, cx: &mut App) -> bool {
+    let u = ui(cx);
+    let Some(Sharp::Decoded { target }) = u.sharp.get(&thumb).copied() else {
+        return false;
+    };
+    let Some((image, bytes)) = u.sharp_decoded.remove(&thumb) else {
+        return false;
+    };
+    u.sharp.insert(thumb, Sharp::Ready { target });
+    let old = u.images.insert(thumb, Slot::Ready(image));
+    u.image_bytes.insert(thumb, bytes);
+    if !u.thumb_lru.contains(&thumb) {
+        u.thumb_lru.push_back(thumb);
+    }
+    u.touch_thumb(thumb);
+    let mut gone = u.evict_thumbs();
+    if let Some(Slot::Ready(old)) = old {
+        gone.push(old);
+    }
+    release_unshared(gone, cx);
+    true
 }
 
 /// Saves an attachment, `name` as its card shows it, where the person chooses (only after their action): the save dialog
@@ -3395,6 +3702,402 @@ mod tests {
         let mut out = std::io::Cursor::new(Vec::new());
         img.write_to(&mut out, image::ImageFormat::Png).unwrap();
         out.into_inner()
+    }
+
+    fn png_of(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(w, h, image::Rgb([9, 9, 9]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    /// The card's picture box at 2x (280 x 210 less the border).
+    const CARD_PX: (u32, u32) = (556, 416);
+
+    /// A card's preview landed, ready (its own 4 x 4 picture).
+    fn preview(cx: &mut App) -> (ImageKey, Arc<Image>) {
+        let k = ImageKey {
+            thumb: true,
+            ..image_key()
+        };
+        land_ready(k, 64, cx);
+        let Some(Slot::Ready(p)) = ui(cx).images.get(&k).cloned() else {
+            panic!("the preview landed");
+        };
+        (k, p)
+    }
+
+    fn shown(k: ImageKey, cx: &mut App) -> Option<Arc<Image>> {
+        match ui(cx).images.get(&k) {
+            Some(Slot::Ready(i)) => Some(i.clone()),
+            _ => None,
+        }
+    }
+
+    /// Jonas 2026-12-18: an image of at most 10 MB ends with its whole file, scaled to cover the card's device-pixel
+    /// box, in its card, in the preview's slot (so the card's box does not change).
+    #[gpui::test]
+    fn an_image_up_to_10_mb_ends_sharp_in_its_card(cx: &mut gpui::TestAppContext) {
+        let (tx, rx) = answer();
+        let (k, thumb_picture) = cx.update(|cx| {
+            let (k, thumb_picture) = preview(cx);
+            card_drawn(k, ("image/png", SHARP_MAX), CARD_PX, || rx, cx);
+            let u = ui(cx);
+            assert_eq!(
+                u.sharp.get(&k),
+                Some(&Sharp::Loading {
+                    generation: u.opens,
+                    target: CARD_PX
+                })
+            );
+            (k, thumb_picture)
+        });
+        tx.send(Ok(opened(png_of(1200, 900), "a.png", "image/png")))
+            .ok();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            // Copilot on #286: made, the sharp picture waits for GPUI's decode; the preview shows meanwhile, never a
+            // blank frame.
+            assert_eq!(
+                ui(cx).sharp.get(&k),
+                Some(&Sharp::Decoded { target: CARD_PX })
+            );
+            assert_eq!(shown(k, cx).map(|i| i.id()), Some(thumb_picture.id()));
+            assert!(sharp_waiting(k, cx).is_some());
+            assert!(promote_sharp(k, cx), "decoded: it takes the slot");
+            assert!(sharp_waiting(k, cx).is_none());
+            let image = shown(k, cx).expect("the card shows a picture");
+            // 1200 x 900, its middle 1200 x 898 (the box's aspect) scaled by 556 / 1200: 556 x 416.
+            assert_eq!(dimensions(&image), Some((556, 416)));
+            assert_eq!(ui(cx).image_bytes[&k], 556 * 416 * 4);
+            assert_eq!(
+                ui(cx).sharp.get(&k),
+                Some(&Sharp::Ready { target: CARD_PX })
+            );
+            assert_eq!(ui(cx).thumb_lru.back(), Some(&k), "kept as a preview is");
+        });
+    }
+
+    /// Jonas 2026-12-18: an image over 10 MB never opens its whole file from its card (the lightbox opens it, as
+    /// before), and a GIF keeps its own rules; at exactly 10 MB it opens.
+    #[gpui::test]
+    fn an_image_over_10_mb_never_opens_its_whole_file_from_its_card(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let (k, before) = preview(cx);
+            let opens = Rc::new(std::cell::Cell::new(0));
+            let open = || {
+                let opens = opens.clone();
+                move || {
+                    opens.set(opens.get() + 1);
+                    answer().1
+                }
+            };
+            card_drawn(k, ("image/jpeg", SHARP_MAX + 1), CARD_PX, open(), cx);
+            card_drawn(k, ("image/gif", 1024), CARD_PX, open(), cx);
+            assert_eq!(opens.get(), 0);
+            assert!(!ui(cx).sharp.contains_key(&k));
+            assert_eq!(shown(k, cx).map(|i| i.id()), Some(before.id()));
+            assert!(sharpens("image/jpeg", SHARP_MAX));
+            assert!(!sharpens("image/jpeg", SHARP_MAX + 1));
+            assert!(!sharpens("image/gif", 1));
+        });
+    }
+
+    /// A failed open (or bytes that do not decode) keeps the preview, and the card opens nothing again.
+    #[gpui::test]
+    fn a_failed_open_keeps_the_preview(cx: &mut gpui::TestAppContext) {
+        for good_answer in [false, true] {
+            let (tx, rx) = answer();
+            let (k, before) = cx.update(|cx| {
+                forget_owner(image_key().client, cx);
+                let (k, before) = preview(cx);
+                card_drawn(k, ("image/png", 1024), CARD_PX, || rx, cx);
+                (k, before)
+            });
+            if good_answer {
+                tx.send(Ok(opened(b"not a picture".to_vec(), "a.png", "image/png")))
+                    .ok();
+            } else {
+                drop(tx);
+            }
+            cx.run_until_parked();
+            cx.update(|cx| {
+                assert_eq!(shown(k, cx).map(|i| i.id()), Some(before.id()));
+                assert_eq!(ui(cx).sharp.get(&k), Some(&Sharp::Failed));
+                card_drawn(k, ("image/png", 1024), CARD_PX, || panic!("no retry"), cx);
+            });
+        }
+    }
+
+    /// Two cards of one attachment (one message drawn twice, or in two windows) open its whole file once.
+    #[gpui::test]
+    fn two_cards_of_one_attachment_open_it_once(cx: &mut gpui::TestAppContext) {
+        let (tx, rx) = answer();
+        let k = cx.update(|cx| {
+            let (k, _) = preview(cx);
+            card_drawn(k, ("image/png", 1024), CARD_PX, || rx, cx);
+            card_drawn(
+                k,
+                ("image/png", 1024),
+                CARD_PX,
+                || panic!("opened twice"),
+                cx,
+            );
+            k
+        });
+        tx.send(Ok(opened(png_of(40, 30), "a.png", "image/png")))
+            .ok();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            promote_sharp(k, cx);
+            card_drawn(
+                k,
+                ("image/png", 1024),
+                CARD_PX,
+                || panic!("opened again"),
+                cx,
+            );
+            // Smaller than the card: never scaled up.
+            assert_eq!(shown(k, cx).and_then(|i| dimensions(&i)), Some((40, 30)));
+        });
+    }
+
+    /// A card's preview landed, ready, for the message `seq`.
+    fn preview_at(seq: u64, cx: &mut App) -> (ImageKey, Arc<Image>) {
+        let k = ImageKey {
+            seq,
+            thumb: true,
+            ..image_key()
+        };
+        land_ready(k, 64, cx);
+        (k, shown(k, cx).expect("the preview landed"))
+    }
+
+    fn decoded(k: ImageKey) -> bool {
+        SHARP_DECODES.with(|d| d.borrow().contains(&k))
+    }
+
+    /// A PNG whose header names `w` x `h` and holds no pixels (its chunks' CRCs are right, so its header reads).
+    fn png_header(w: u32, h: u32) -> Vec<u8> {
+        fn crc(bytes: &[u8]) -> u32 {
+            let mut c = !0u32;
+            for b in bytes {
+                c ^= u32::from(*b);
+                for _ in 0..8 {
+                    c = if c & 1 != 0 {
+                        (c >> 1) ^ 0xEDB8_8320
+                    } else {
+                        c >> 1
+                    };
+                }
+            }
+            !c
+        }
+        let chunk = |kind: &[u8], data: &[u8]| {
+            let mut out = (data.len() as u32).to_be_bytes().to_vec();
+            let mut body = kind.to_vec();
+            body.extend_from_slice(data);
+            out.extend_from_slice(&body);
+            out.extend_from_slice(&crc(&body).to_be_bytes());
+            out
+        };
+        let mut ihdr = w.to_be_bytes().to_vec();
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        out.extend(chunk(b"IHDR", &ihdr));
+        out.extend(chunk(b"IDAT", &[0; 4]));
+        out.extend(chunk(b"IEND", &[]));
+        out
+    }
+
+    /// Final review of #286: a picture whose header names more than 24 MP is never decoded for its card (a PNG under
+    /// 10 MB can name 8192 x 8192); it keeps its preview.
+    #[gpui::test]
+    fn an_image_over_the_pixel_cap_never_decodes_and_keeps_its_preview(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tx, rx) = answer();
+        let (k, before) = cx.update(|cx| {
+            let (k, before) = preview_at(40, cx);
+            card_drawn(k, ("image/png", 1024), CARD_PX, || rx, cx);
+            (k, before)
+        });
+        tx.send(Ok(opened(png_header(6000, 5000), "a.png", "image/png")))
+            .ok();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(ui(cx).sharp.get(&k), Some(&Sharp::TooLarge));
+            assert_eq!(shown(k, cx).map(|i| i.id()), Some(before.id()));
+        });
+    }
+
+    /// Final review of #286: with many cards drawn at once, at most two sharp opens run (fetch and decode); the next
+    /// starts as one lands.
+    #[gpui::test]
+    fn at_most_two_sharp_opens_run_at_once(cx: &mut gpui::TestAppContext) {
+        let opened_count = Rc::new(std::cell::Cell::new(0));
+        let mut senders = Vec::new();
+        let keys = cx.update(|cx| {
+            (50..55)
+                .map(|seq| {
+                    let (k, _) = preview_at(seq, cx);
+                    let (tx, rx) = answer();
+                    senders.push(tx);
+                    let n = opened_count.clone();
+                    card_drawn(
+                        k,
+                        ("image/png", 1024),
+                        CARD_PX,
+                        move || {
+                            n.set(n.get() + 1);
+                            rx
+                        },
+                        cx,
+                    );
+                    k
+                })
+                .collect::<Vec<_>>()
+        });
+        let running = |cx: &mut App| {
+            keys.iter()
+                .filter(|k| matches!(ui(cx).sharp.get(k), Some(Sharp::Loading { .. })))
+                .count()
+        };
+        cx.update(|cx| {
+            assert_eq!(SHARP_IN_FLIGHT, 2);
+            assert_eq!((running(cx), opened_count.get()), (2, 2));
+        });
+        senders
+            .remove(0)
+            .send(Ok(opened(png_of(40, 30), "a.png", "image/png")))
+            .ok();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(
+                (running(cx), opened_count.get()),
+                (2, 3),
+                "the next started"
+            );
+            assert_eq!(
+                ui(cx).sharp.get(&keys[0]),
+                Some(&Sharp::Decoded { target: CARD_PX })
+            );
+        });
+    }
+
+    /// Final review of #286: a card whose slot goes while its file is fetched never decodes it, and its slot is not
+    /// filled again; a waiting card no longer drawn is dropped before it opens anything.
+    #[gpui::test]
+    fn a_card_gone_mid_fetch_never_decodes_and_a_waiting_one_off_screen_never_opens(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tx, rx) = answer();
+        let (_tx2, rx2) = answer();
+        let (gone, waiting) = cx.update(|cx| {
+            let (gone, _) = preview_at(60, cx);
+            let (busy, _) = preview_at(61, cx);
+            let (waiting, _) = preview_at(62, cx);
+            card_drawn(gone, ("image/png", 1024), CARD_PX, || rx, cx);
+            card_drawn(busy, ("image/png", 1024), CARD_PX, || rx2, cx);
+            card_drawn(
+                waiting,
+                ("image/png", 1024),
+                CARD_PX,
+                || panic!("a card off screen opened"),
+                cx,
+            );
+            assert!(matches!(
+                ui(cx).sharp.get(&waiting),
+                Some(Sharp::Queued { .. })
+            ));
+            // Two frames end with neither card drawn; the first card's slot goes (scrolled away, evicted).
+            gifs_frame_done(WindowId::from(WINDOW), cx);
+            gifs_frame_done(WindowId::from(WINDOW), cx);
+            let gone_pictures = ui(cx).drop_slot(gone);
+            release_unshared(gone_pictures, cx);
+            (gone, waiting)
+        });
+        tx.send(Ok(opened(png_of(40, 30), "a.png", "image/png")))
+            .ok();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(!decoded(gone), "its file never reached the decoder");
+            assert!(!ui(cx).images.contains_key(&gone), "its slot stays empty");
+            assert!(!ui(cx).sharp.contains_key(&gone));
+            assert!(!ui(cx).sharp.contains_key(&waiting), "dropped unstarted");
+        });
+    }
+
+    /// Final review of #286: a card drawn for another device-pixel box (moved to a denser screen) is made again, once,
+    /// at that size.
+    #[gpui::test]
+    fn a_denser_screen_sharpens_the_card_again_once(cx: &mut gpui::TestAppContext) {
+        let (tx, rx) = answer();
+        let k = cx.update(|cx| {
+            let (k, _) = preview_at(70, cx);
+            card_drawn(k, ("image/png", 1024), CARD_PX, || rx, cx);
+            k
+        });
+        tx.send(Ok(opened(png_of(1200, 900), "a.png", "image/png")))
+            .ok();
+        cx.run_until_parked();
+        let dense = (840, 630);
+        let (tx, rx) = answer();
+        cx.update(|cx| {
+            assert!(promote_sharp(k, cx));
+            card_drawn(k, ("image/png", 1024), CARD_PX, || panic!("same box"), cx);
+            card_drawn(k, ("image/png", 1024), dense, || rx, cx);
+            card_drawn(k, ("image/png", 1024), dense, || panic!("once"), cx);
+        });
+        tx.send(Ok(opened(png_of(1200, 900), "a.png", "image/png")))
+            .ok();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(promote_sharp(k, cx));
+            assert_eq!(shown(k, cx).and_then(|i| dimensions(&i)), Some((840, 630)));
+            assert_eq!(ui(cx).sharp.get(&k), Some(&Sharp::Ready { target: dense }));
+        });
+    }
+
+    /// Copilot on #286: a card whose preview is missing or unreadable (a settled `Failed` slot) still opens its whole
+    /// file once, and shows it; if that fails too, the card keeps its placeholder and opens nothing again.
+    #[gpui::test]
+    fn a_card_with_no_preview_still_sharpens_once(cx: &mut gpui::TestAppContext) {
+        for works in [true, false] {
+            let (tx, rx) = answer();
+            let k = cx.update(|cx| {
+                let k = ImageKey {
+                    seq: if works { 80 } else { 81 },
+                    thumb: true,
+                    ..image_key()
+                };
+                land(k, cx);
+                assert!(matches!(ui(cx).images.get(&k), Some(Slot::Failed)));
+                card_drawn(k, ("image/png", 1024), CARD_PX, || rx, cx);
+                k
+            });
+            let bytes = if works {
+                png_of(1200, 900)
+            } else {
+                b"not a picture".to_vec()
+            };
+            tx.send(Ok(opened(bytes, "a.png", "image/png"))).ok();
+            cx.run_until_parked();
+            cx.update(|cx| {
+                if works {
+                    assert!(promote_sharp(k, cx));
+                    assert_eq!(shown(k, cx).and_then(|i| dimensions(&i)), Some((556, 416)));
+                } else {
+                    assert_eq!(ui(cx).sharp.get(&k), Some(&Sharp::Failed));
+                    assert!(
+                        matches!(ui(cx).images.get(&k), Some(Slot::Failed)),
+                        "the placeholder"
+                    );
+                    card_drawn(k, ("image/png", 1024), CARD_PX, || panic!("no retry"), cx);
+                }
+            });
+        }
     }
 
     /// One second of silence, 16-bit mono WAV at 8 kHz.

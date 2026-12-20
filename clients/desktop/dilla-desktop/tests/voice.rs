@@ -1533,6 +1533,147 @@ fn a_bot_s_voice_row_says_playback_only(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("voice-person-playback-only").is_some());
 }
 
+/// Jonas 2026-12-18 (the music Bot's tile): a call of four where nobody's frames were heard yet; user 2 is a
+/// playback-only Bot, idle (it plays nothing), and user 3 a person who is silent. Neither speaks.
+fn idle_bot_state() -> Arc<AppState> {
+    let mut s = (*state(4)).clone();
+    s.members.get_mut(&COMMUNITY).unwrap()[2].kind = 1;
+    s.voice.speaking.clear();
+    s.voice.verified_peers.remove(&DeviceId([102; 16]));
+    s.voice.verified_peers.remove(&DeviceId([103; 16]));
+    Arc::new(s)
+}
+
+/// Jonas 2026-12-18: an idle playback-only Bot is silent by design, so its tile says no "not heard yet"; a person who
+/// is silent still does.
+#[gpui::test]
+fn an_idle_playback_only_bot_s_tile_says_no_not_heard_yet(cx: &mut TestAppContext) {
+    let cx = host(cx, idle_bot_state());
+    let bot = DeviceId([102; 16]).hex();
+    let person = DeviceId([103; 16]).hex();
+    assert!(
+        cx.debug_bounds(selector(format!("voice-tile-state-{bot}")))
+            .is_none(),
+        "the idle Bot's tile has no state word"
+    );
+    assert!(
+        cx.debug_bounds(selector(format!("voice-tile-state-{person}")))
+            .is_some(),
+        "a silent person's tile still says not heard yet"
+    );
+}
+
+/// Final review of #286: only an idle Bot is silent by design. While it plays (a track, not paused) and its frames are
+/// not heard, its tile warns as anyone's does; paused, it is idle again.
+#[gpui::test]
+fn a_playing_bot_s_unheard_tile_still_says_not_heard_yet(cx: &mut TestAppContext) {
+    use dilla_client::state::bot_admin::{MusicSnapshot, MusicState, MusicTrack, Repeat};
+    let playing = |paused: bool| {
+        let mut s = (*idle_bot_state()).clone();
+        s.bot_admin.music.insert(
+            VOICE,
+            MusicState::Available(MusicSnapshot {
+                revision: 1,
+                track: Some(MusicTrack {
+                    id: "t".into(),
+                    title: "Track".into(),
+                    artist: "Artist".into(),
+                    album: None,
+                    duration_ms: 60_000,
+                    requester: None,
+                }),
+                queue: Vec::new(),
+                queue_total: None,
+                position_ms: 0,
+                volume: 75,
+                paused,
+                shuffle: false,
+                repeat: Repeat::Off,
+                can_control: false,
+                clock: None,
+            }),
+        );
+        Arc::new(s)
+    };
+    let cx = host(cx, playing(false));
+    let bot = selector(format!("voice-tile-state-{}", DeviceId([102; 16]).hex()));
+    assert!(cx.debug_bounds(bot).is_some(), "playing, unheard: warned");
+    cx.update(|window, cx| {
+        voice::sync(voice::wid(window), playing(true), None, cx);
+        window.refresh();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(bot).is_none(), "paused: idle, no word");
+}
+
+/// Jonas 2026-12-18: a Bot's tile carries the sidebar's "playback only" tag; a person's tile does not.
+#[gpui::test]
+fn a_bot_s_tile_carries_the_playback_only_tag(cx: &mut TestAppContext) {
+    let cx = host(cx, idle_bot_state());
+    let bot = DeviceId([102; 16]).hex();
+    let person = DeviceId([103; 16]).hex();
+    assert!(
+        cx.debug_bounds(selector(format!("voice-tile-playback-only-{bot}")))
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds(selector(format!("voice-tile-playback-only-{person}")))
+            .is_none()
+    );
+}
+
+/// The colour (hue, saturation, lightness) of the largest solid quad painted inside the element `at`. Its alpha is left
+/// out: a stage tile fades in as it first draws.
+fn fill_inside(cx: &mut VisualTestContext, at: &'static str) -> (f32, f32, f32) {
+    let bounds = cx.debug_bounds(at).unwrap_or_else(|| panic!("{at} drew"));
+    cx.update(|window, _| {
+        let scale = window.painted_scale_factor();
+        window
+            .painted_quads()
+            .iter()
+            .filter_map(|q| {
+                let b = q.bounds;
+                let (x, y) = (b.origin.x.0 / scale, b.origin.y.0 / scale);
+                let (w, h) = (b.size.width.0 / scale, b.size.height.0 / scale);
+                let inside = x >= f32::from(bounds.left()) - 0.5
+                    && y >= f32::from(bounds.top()) - 0.5
+                    && x + w <= f32::from(bounds.right()) + 0.5
+                    && y + h <= f32::from(bounds.bottom()) + 0.5;
+                let fill = q.background.as_solid().map(|c| (c.h, c.s, c.l))?;
+                inside.then_some((w * h, fill))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, fill)| fill)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{at} at {bounds:?} has a filled quad; scale {scale}; quads {:?}",
+                    window
+                        .painted_quads()
+                        .iter()
+                        .map(|q| (q.bounds, q.background.as_solid()))
+                        .collect::<Vec<_>>()
+                )
+            })
+    })
+}
+
+/// Jonas 2026-12-18 ("blue in the sidebar, purple on the tile"): a Bot's tile avatar has its sidebar avatar's colour.
+#[gpui::test]
+fn a_bot_s_tile_avatar_has_its_sidebar_colour(cx: &mut TestAppContext) {
+    let cx = host(cx, idle_bot_state());
+    let user = UserId([2; 16]).hex();
+    let device = DeviceId([102; 16]).hex();
+    let sidebar = fill_inside(cx, selector(format!("voice-person-avatar-{user}")));
+    let tile = fill_inside(cx, selector(format!("voice-tile-face-{device}")));
+    assert_eq!(tile, sidebar);
+    // A person's tile keeps their own colour, so the comparison can fail.
+    let person = fill_inside(
+        cx,
+        selector(format!("voice-tile-face-{}", DeviceId([103; 16]).hex())),
+    );
+    assert_ne!(person, sidebar);
+}
+
 /// Package 8c (UserPanel.tsx `ptt`): in push-to-talk mode the mute button carries the PTT tag; otherwise it has none.
 #[gpui::test]
 fn the_user_panel_tags_push_to_talk(cx: &mut TestAppContext) {
