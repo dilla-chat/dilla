@@ -2814,7 +2814,7 @@ fn a_share_reaches_the_viewer_at(cx: &mut TestAppContext, tag: &'static str, fps
             (
                 Instant::now(),
                 voice::layer::renders(wb, cx),
-                panels.map(|p| redraws::draws(wb, p)),
+                panels.map(|p| redraws::draws(wb, p, cx)),
                 voice::ui_of(wb, cx).map_or(0, |u| u.video_draws_for_tests()),
             )
         })

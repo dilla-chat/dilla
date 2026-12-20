@@ -586,6 +586,7 @@ pub(super) fn draw(
     crate::screens::redraws::drew(
         window.window_handle().window_id(),
         crate::screens::redraws::Panel::VoicePanel,
+        cx,
     );
     let call = &state.voice.call;
     let status = panel_status(call, &place_of(state));
