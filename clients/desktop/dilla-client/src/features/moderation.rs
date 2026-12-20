@@ -422,22 +422,29 @@ impl Moderation {
             Value::Null => None,
             v => Some(uint(v).map_err(bad)?),
         };
-        self.publish_timeout(community, user, expires);
+        self.publish_timeout(community, user, expires).await;
         Ok(expires)
     }
 
-    fn publish_timeout(&self, community: CommunityId, user: UserId, expires: Option<u64>) {
-        self.inner.publish(move |s| {
-            let map = s.people.timeouts.entry(community).or_default();
-            match expires {
-                Some(at) => {
-                    map.insert(user, at);
+    /// Puts the member's timeout in this device's copy (`people.timeouts`), answered once the snapshot carrying it is
+    /// published: a delete right after [`Self::timeout_of`] or [`Self::timeout_for`] takes its path from the copy
+    /// ([`crate::features::messages::delete_path`]), and with a plain publish it could still read the copy without the
+    /// timeout and go as a fold the instance refuses. A stopped client has no copy left to show it in.
+    async fn publish_timeout(&self, community: CommunityId, user: UserId, expires: Option<u64>) {
+        let _ = self
+            .inner
+            .publish_settled(move |s| {
+                let map = s.people.timeouts.entry(community).or_default();
+                match expires {
+                    Some(at) => {
+                        map.insert(user, at);
+                    }
+                    None => {
+                        map.remove(&user);
+                    }
                 }
-                None => {
-                    map.remove(&user);
-                }
-            }
-        });
+            })
+            .await;
     }
 
     /// worker `setMemberTimeout` / `clearMemberTimeout`: `length` from now, or lifted with [`TimeoutLength::Clear`]. The
@@ -469,7 +476,7 @@ impl Moderation {
         self.listed(community)?;
         match send_timeout(self.inner.api(), community, user, request, expires).await {
             Ok(expires) => {
-                self.publish_timeout(community, user, expires);
+                self.publish_timeout(community, user, expires).await;
                 Ok(())
             }
             Err(e) => {

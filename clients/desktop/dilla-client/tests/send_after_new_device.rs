@@ -283,7 +283,7 @@ async fn after_a_new_device(
         1,
         "alice holds only bob's first leaf before the second device enrols"
     );
-    let hold = a.hold_trust_passes();
+    let hold = a.hold_trust_passes().await;
     let (b2, kc) = second_device(&host, &mut pb, tag).await;
     general(&b2, c).await;
     b2.open_channel(channel)
@@ -300,13 +300,18 @@ async fn after_a_new_device(
 }
 
 /// Runs `send` while alice's trust passes are held, and drops `hold` once the send was refused for the new device's
-/// leaf: the retry's pass then reads bob's new list and the send is queued. Answers what the send answered.
+/// leaf (alice's trust retries moved past `retries`): the retry's pass then reads bob's new list and the send is queued.
+/// Answers what the send answered.
+///
+/// `retries` is read before the send is made: a send starts when it is made (`spawn_send`), not when `send` is first
+/// polled, so it can be refused (and counted) before this runs. A count read here missed that refusal, and the hold was
+/// never dropped (CI 2026-12-19).
 async fn refused_once_then_sent<T>(
     a: &Client,
     hold: TrustHold,
+    retries: u64,
     send: impl std::future::Future<Output = T>,
 ) -> T {
-    let retries = a.trust_retries();
     let release = async {
         until(
             Duration::from_secs(20),
@@ -333,6 +338,7 @@ async fn a_reply_right_after_a_new_device_joined_is_delivered() {
     refused_once_then_sent(
         &a,
         hold,
+        retries,
         threads.reply(channel, before, "reply after".into()),
     )
     .await
@@ -365,6 +371,7 @@ async fn a_post_with_a_file_right_after_a_new_device_joined_is_delivered() {
     refused_once_then_sent(
         &a,
         hold,
+        retries,
         attachments.send(channel, "file after".into(), descriptors, None),
     )
     .await

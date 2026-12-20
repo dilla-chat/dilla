@@ -499,8 +499,9 @@ pub(crate) async fn refresh(engine: &super::Engine, now_s: u64) -> Option<tokio:
     engine
         .trust_pass
         .run(|| async {
+            // The pass counts as reading until it ends (the test hold waits it out).
             #[cfg(feature = "testing")]
-            engine.trust_pass_held().await;
+            let _reading = engine.trust_pass_held().await;
             if engine.stopped() {
                 return;
             }
