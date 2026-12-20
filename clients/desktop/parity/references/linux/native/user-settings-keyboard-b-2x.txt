@@ -50,7 +50,7 @@ Open settings
 Ctrl
 ,
 Diagnostics
-Dilla 0.2.0-alpha.44
+Dilla 0.2.0-alpha.45
 Close a window
 Esc
 Jump to present
