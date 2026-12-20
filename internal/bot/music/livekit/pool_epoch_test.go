@@ -256,6 +256,38 @@ func TestATrackEndingMidCheckDoesNotCancelItsHelperCalls(t *testing.T) {
 	}
 }
 
+// blockedEpochs is an epoch read stuck behind a busy priority gate: it returns only when its context ends.
+type blockedEpochs struct{ *movingEpochs }
+
+func (e *blockedEpochs) CallMediaEpoch(ctx context.Context, _ id.ID) (native.CallMediaEpoch, error) {
+	<-ctx.Done()
+	return native.CallMediaEpoch{}, ctx.Err()
+}
+
+// The detached check ignores the track's cancellation, so a call queued behind a busy gate must still end at the
+// check's own deadline instead of waiting for ever after the track and the Bot stopped.
+func TestADetachedCheckStuckBehindABusyGateEndsAtItsDeadline(t *testing.T) {
+	defer func(d time.Duration) { followEpochDeadline = d }(followEpochDeadline)
+	followEpochDeadline = 50 * time.Millisecond
+	s, epochs, group := followRig(t)
+	track, end := context.WithCancel(context.Background())
+	end() // the track is over; only the deadline can end the call
+	done := make(chan error, 1)
+	go func() {
+		failures := 0
+		_, err := s.followEpoch(track, CallGuards{}, group, &blockedEpochs{epochs}, epochs.epoch, &failures)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a check stuck in the gate = %v, want its deadline", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a detached check stuck behind a busy gate never ended")
+	}
+}
+
 // Fix round 2 (N3): every tick admits the epoch again, so losing speak or readiness stops the current track.
 func TestEveryTickAdmitsTheUnchangedEpoch(t *testing.T) {
 	s, epochs, group := followRig(t)
