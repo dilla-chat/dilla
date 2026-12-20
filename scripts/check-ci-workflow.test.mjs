@@ -418,6 +418,7 @@ const CHANGES_JOB = `  changes:
       desktop: \${{ steps.areas.outputs.desktop }}
       server-contract: \${{ steps.areas.outputs.server-contract }}
       text: \${{ steps.areas.outputs.text }}
+      lock: \${{ steps.areas.outputs.lock }}
       code: \${{ steps.areas.outputs.code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1724,7 +1725,7 @@ test('the CI workflow filters no paths at the trigger', () => {
 });
 
 test('if: always() stays forbidden in every job but the ok jobs and barriers, and in their steps', () => {
-  let problems = checkWorkflow(fixture(GOOD.replace("  deny:\n    needs: [changes]\n    if: needs.changes.outputs.shared != 'false'\n", '  deny:\n    needs: [changes]\n    if: always()\n')));
+  let problems = checkWorkflow(fixture(GOOD.replace("  deny:\n    needs: [changes]\n    if: needs.changes.outputs.shared != 'false' || needs.changes.outputs.lock != 'false'\n", '  deny:\n    needs: [changes]\n    if: always()\n')));
   assert.ok(problems.some((p) => p.includes('if: always()') && p.includes('R22')), problems.join('\n'));
   problems = checkWorkflow(fixture(GOOD.replace('      - run: echo ok\n', '      - if: always()\n        run: echo ok\n')));
   assert.ok(problems.some((p) => p.includes('if: always()') && p.includes('R22')), problems.join('\n'));

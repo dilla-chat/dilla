@@ -14,10 +14,10 @@ import { parseYaml } from './ci-local-yaml.mjs';
 const SCRIPT = fileURLToPath(new URL('./ci-areas.mjs', import.meta.url));
 const REPO_ROOT = join(dirname(SCRIPT), '..');
 
-const out = (on) => ({ server: false, shared: false, desktop: false, 'server-contract': false, text: false, code: on.length > 0, ...Object.fromEntries(on.map((area) => [area, true])) });
+const out = (on) => ({ server: false, shared: false, desktop: false, 'server-contract': false, text: false, lock: false, code: on.length > 0, ...Object.fromEntries(on.map((area) => [area, true])) });
 const NONE = out([]);
-const ALL = out(['server', 'shared', 'desktop', 'server-contract', 'text']);
-const ALL_SHARED = () => out(['server', 'shared', 'desktop']);
+const ALL = out(['server', 'shared', 'desktop', 'server-contract', 'text', 'lock']);
+const ALL_SHARED = () => out(['server', 'shared', 'desktop', 'lock']);
 const WFS = Object.keys(WORKFLOWS);
 // The gated jobs of one workflow that run for a set of outputs.
 const ranJobs = (workflow, outputs) => Object.keys(JOB_GATES[workflow]).filter((job) => jobRuns(workflow, job, outputs));
@@ -165,7 +165,7 @@ test('a server-only PR turns no desktop area on except through shared', () => {
 
 test('a shared change runs both products', () => {
   for (const file of ['core/dilla-core/src/lib.rs', 'Cargo.lock', 'testkit/src/main.rs', 'protocol/vectors/groups.json', 'deny.toml', 'packages/protocol-vectors/src/x.ts']) {
-    assert.deepEqual(areasFor([file]), out(['server', 'shared', 'desktop']), file);
+    assert.deepEqual(areasFor([file]), out(['server', 'shared', 'desktop', ...(file === 'Cargo.lock' ? ['lock'] : [])]), file);
     for (const job of ['vectors', 'deny', 'go', 'rust-native']) assert.ok(jobRuns('server', job, areasFor([file])), `${file}: ${job}`);
   }
 });
@@ -254,7 +254,7 @@ test('a gate fails safe: a job whose output is missing or empty runs', () => {
     for (const job of Object.keys(JOB_GATES[wf])) {
       assert.equal(jobRuns(wf, job, {}), true, job);
       assert.equal(jobRuns(wf, job, NONE), false, job);
-      assert.match(gateExpression(wf, job), /^needs\.changes\.outputs\.(server|shared|desktop|server-contract|text|code) != 'false'( \|\| needs\.changes\.outputs\.(server|shared|desktop|server-contract|text|code) != 'false')*$/, job);
+      assert.match(gateExpression(wf, job), /^needs\.changes\.outputs\.(server|shared|desktop|server-contract|text|lock|code) != 'false'( \|\| needs\.changes\.outputs\.(server|shared|desktop|server-contract|text|lock|code) != 'false')*$/, job);
     }
   }
 });
@@ -498,11 +498,11 @@ const lockNarrowedBy = (base, head) => areasFor(['Cargo.lock'], { lock: () => lo
 
 test('a Cargo.lock change that only touches desktop-side packages runs the desktop only', () => {
   // dilla-desktop's own version line: a release bump.
-  assert.deepEqual(lockNarrowedBy(lockOf(), lockOf({ desktop: '0.2.1' })), out(['desktop']));
+  assert.deepEqual(lockNarrowedBy(lockOf(), lockOf({ desktop: '0.2.1' })), out(['desktop', 'lock']));
   // A third-party crate only the desktop pulls in.
-  assert.deepEqual(lockNarrowedBy(lockOf(), lockOf({ gpu: '1.1.0' })), out(['desktop']));
+  assert.deepEqual(lockNarrowedBy(lockOf(), lockOf({ gpu: '1.1.0' })), out(['desktop', 'lock']));
   const desktopOnly = lockNarrowedBy(lockOf(), lockOf({ desktop: '0.2.1' }));
-  assert.deepEqual(ranJobs('server', desktopOnly), []);
+  assert.deepEqual(ranJobs('server', desktopOnly), ['deny']);
   assert.deepEqual(gpuiLinuxShards('pull_request', desktopOnly), ['client', 'desktop', 'media']);
 });
 
@@ -542,12 +542,12 @@ test('the CLI narrows Cargo.lock by package against the base', () => {
   const lockBase = git('rev-parse', 'HEAD').trim();
   writeFileSync(join(dir, 'Cargo.lock'), lockOf({ desktop: '0.2.1' }));
   git('commit', '-q', '-a', '-m', 'bump');
-  assert.deepEqual(runCli(dir, { EVENT_NAME: 'pull_request', BASE_SHA: lockBase }), out(['desktop']));
+  assert.deepEqual(runCli(dir, { EVENT_NAME: 'pull_request', BASE_SHA: lockBase }), out(['desktop', 'lock']));
   writeFileSync(join(dir, 'Cargo.lock'), lockOf({ desktop: '0.2.1', ring: '1.1.0' }));
   git('commit', '-q', '-a', '-m', 'ring');
-  assert.deepEqual(runCli(dir, { EVENT_NAME: 'pull_request', BASE_SHA: lockBase }), out(['server', 'shared', 'desktop']));
+  assert.deepEqual(runCli(dir, { EVENT_NAME: 'pull_request', BASE_SHA: lockBase }), out(['server', 'shared', 'desktop', 'lock']));
   // A base without a Cargo.lock cannot be compared: shared, as before.
-  assert.deepEqual(runCli(dir, { EVENT_NAME: 'pull_request', BASE_SHA: base }), out(['server', 'shared', 'desktop']));
+  assert.deepEqual(runCli(dir, { EVENT_NAME: 'pull_request', BASE_SHA: base }), out(['server', 'shared', 'desktop', 'lock']));
 });
 
 const sideOf = (lock, desktop = ['dilla-desktop'], other = ['dilla-core']) => ({ lock, manifests: { desktop: new Set(desktop), other: new Set(other) } });
@@ -556,13 +556,13 @@ const verdict = (files, base, head) => areasFor(files, { lock: () => lockVerdict
 test('a Cargo.lock narrowing trusts the base revision, not the pull request', () => {
   const files = ['Cargo.lock'];
   const bump = [sideOf(lockOf()), sideOf(lockOf({ desktop: '0.2.1' }))];
-  assert.deepEqual(verdict(files, ...bump), out(['desktop']));
+  assert.deepEqual(verdict(files, ...bump), out(['desktop', 'lock']));
   // A manifest under clients/desktop/ that claims dilla-core's name: the base's desktop crates are not the PR's.
   const claimed = [sideOf(lockOf()), sideOf(lockOf({ core: '0.1.1' }), ['dilla-desktop', 'dilla-core'])];
   assert.deepEqual(verdict(files, ...claimed), ALL_SHARED());
   assert.deepEqual(verdict([...files, 'clients/desktop/dilla-core/Cargo.toml'], ...claimed), ALL_SHARED());
   // Even when the PR only renames a desktop crate, or edits a desktop manifest, the lock is shared.
-  assert.deepEqual(verdict([...files, 'clients/desktop/dilla-desktop/Cargo.toml'], ...bump), out(['server', 'shared', 'desktop']));
+  assert.deepEqual(verdict([...files, 'clients/desktop/dilla-desktop/Cargo.toml'], ...bump), out(['server', 'shared', 'desktop', 'lock']));
   // A desktop name that is also a crate outside clients/desktop/, in the base or in the head.
   assert.deepEqual(verdict(files, sideOf(lockOf(), ['dilla-desktop', 'dilla-core']), sideOf(lockOf({ core: '0.1.1' }), ['dilla-desktop', 'dilla-core'])), ALL_SHARED());
   assert.deepEqual(verdict(files, sideOf(lockOf()), sideOf(lockOf({ desktop: '0.2.1' }), ['dilla-desktop'], ['dilla-desktop'])), ALL_SHARED());
@@ -588,5 +588,29 @@ test('the CLI ignores a pull request that renames a desktop crate to a core name
   writeFileSync(join(dir, 'Cargo.lock'), lockOf({ core: '0.1.1' }));
   writeFileSync(join(dir, 'clients', 'desktop', 'dilla-desktop', 'Cargo.toml'), '[package]\nname = "dilla-core"\nversion = "0.2.0"\n');
   git('commit', '-q', '-a', '-m', 'claim');
-  assert.deepEqual(runCli(dir, { EVENT_NAME: 'pull_request', BASE_SHA: lockBase }), out(['server', 'shared', 'desktop']));
+  assert.deepEqual(runCli(dir, { EVENT_NAME: 'pull_request', BASE_SHA: lockBase }), out(['server', 'shared', 'desktop', 'lock']));
+});
+
+test('a Cargo.lock layout the parser does not fully read stays shared', () => {
+  const base = lockOf();
+  const gpu = lockOf({ gpu: '1.1.0' });
+  assert.deepEqual(lockNarrowedBy(base, gpu), out(['desktop', 'lock']));
+  // An indented table header after a desktop-only package is not an edit of that package.
+  assert.deepEqual(lockNarrowedBy(base, `${gpu}\n [metadata]\nx = "y"\n`), ALL_SHARED());
+  assert.deepEqual(lockNarrowedBy(base, `${gpu}\n\t[[patch.unused]]\n`), ALL_SHARED());
+  // An unchanged dilla-core declaring its dependencies on one line: it reaches gpu, which the desktop also uses.
+  const inline = (text) => text.replace('dependencies = [\n "ring",\n "serde",\n]', 'dependencies = ["gpu", "ring", "serde"]');
+  assert.notEqual(inline(base), base);
+  assert.deepEqual(lockNarrowedBy(inline(base), inline(gpu)), ALL_SHARED());
+  // A field the parser does not know.
+  assert.deepEqual(lockNarrowedBy(base, gpu.replace('checksum = "aa"', 'checksum = "aa"\nunknown = "x"')), ALL_SHARED());
+});
+
+test('every Cargo.lock change runs cargo deny, narrowed to the desktop or not', () => {
+  const narrowed = lockNarrowedBy(lockOf(), lockOf({ desktop: '0.2.1' }));
+  assert.ok(jobRuns('server', 'deny', narrowed));
+  assert.equal(narrowed.shared, false);
+  assert.deepEqual(ranJobs('server', narrowed), ['deny']);
+  // Without the lock, a desktop-only change does not run deny.
+  assert.equal(jobRuns('server', 'deny', areasFor(['clients/desktop/dilla-desktop/src/app.rs'])), false);
 });

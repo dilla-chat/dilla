@@ -45,6 +45,7 @@ jobs:
       desktop: ${{ steps.areas.outputs.desktop }}
       server-contract: ${{ steps.areas.outputs.server-contract }}
       text: ${{ steps.areas.outputs.text }}
+      lock: ${{ steps.areas.outputs.lock }}
       code: ${{ steps.areas.outputs.code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -258,7 +259,7 @@ jobs:
 
   deny:
     needs: [changes]
-    if: needs.changes.outputs.shared != 'false'
+    if: needs.changes.outputs.shared != 'false' || needs.changes.outputs.lock != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

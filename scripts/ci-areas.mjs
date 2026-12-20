@@ -23,6 +23,8 @@ import { fileURLToPath } from 'node:url';
  *   (gpuiLinuxShards), never the macOS or Windows jobs.
  * - text: the profile-text tables: the generator, the tables and the rule, which the server-scripts step that
  *   regenerates them against unicode.org runs for.
+ * - lock: Cargo.lock changed, whatever packages it touches: the workspace's dependency policy (the deny job: advisories,
+ *   bans, licenses, sources) must run for every lock change, including the ones lockAreas narrows to the desktop.
  * `code` is true when anything other than docs changed. Docs-only changes (every file under docs/ or a *.md at any
  * depth, README.md and protocol/*.md included) set no area, so only each workflow's infrastructure
  * (WORKFLOWS[workflow].always: changes, server's docs, the watchdog, the barrier, desktop-gpui's same-tree check and the
@@ -38,7 +40,7 @@ import { fileURLToPath } from 'node:url';
  * the newest main commit with a green desktop-gpui push run (scripts/ci-push-base.mjs, ruling T4-b); server.yml never
  * does, so its main push runs every area.
  */
-export const AREAS = ['server', 'shared', 'desktop', 'server-contract', 'text'];
+export const AREAS = ['server', 'shared', 'desktop', 'server-contract', 'text', 'lock'];
 
 /**
  * The path tables. A pattern with a slash matches the whole path (`**` crosses directories, `*` does not); a pattern
@@ -94,6 +96,7 @@ export const PATH_RULES = [
   // server-scripts' "profile-text tables are current" step: the generator and the fetch it downloads the inputs with.
   { areas: ['server', 'text'], patterns: ['scripts/gen-profile-text-tables.mjs', 'scripts/fetch-retry*'] },
   { areas: ['server'], patterns: ['internal/**', 'cmd/**', 'go.mod', 'go.sum', 'sqlc*', 'deploy/**', '.golangci.yml', 'third_party/**'] },
+  { areas: ['lock'], patterns: ['Cargo.lock'] },
   { areas: ['shared'], patterns: ['core/**', 'testkit/**', 'protocol/**', 'Cargo.*', 'rust-toolchain.toml', 'deny.toml', '.cargo/**', 'package.json', 'package-lock.json', '.nvmrc', 'packages/protocol-vectors/**'] },
   { areas: ['desktop'], patterns: ['clients/desktop/**', 'packages/media/**', 'e2e/**', 'experiments/**'] },
   // What cmd/dilla-testhost builds from, which dilla-client's real-server suites run against. `go list -deps
@@ -114,12 +117,13 @@ export const PATH_RULES = [
  * drags in nothing of the other product.
  */
 export const FORCES = {
-  ci: ['server', 'shared', 'desktop', 'server-contract', 'text'],
+  ci: ['server', 'shared', 'desktop', 'server-contract', 'text', 'lock'],
   shared: ['server', 'desktop'],
   server: [],
   desktop: [],
   'server-contract': [],
   text: [],
+  lock: [],
 };
 
 /**
@@ -171,7 +175,8 @@ export const JOB_GATES = {
     'server-scripts': ['server', 'shared'],
     ...RUST_ARTIFACTS,
     vectors: ['shared'],
-    deny: ['shared'],
+    // cargo deny reads the whole lock: any Cargo.lock change runs it, even one narrowed to the desktop.
+    deny: ['shared', 'lock'],
     go: ['server'],
     'go-checks': ['server'],
     'go-native': ['server'],
@@ -235,13 +240,18 @@ const everything = () => ({ ...Object.fromEntries(AREAS.map((area) => [area, tru
 function parseLock(text) {
   const [header, ...blocks] = text.split(/^\[\[package\]\][ \t]*\r?\n/m);
   // Any other table (`[[patch.unused]]`, `[metadata]`) is a layout this does not know.
-  if (blocks.length === 0 || blocks.some((block) => /^\[/m.test(block))) throw new Error('unexpected lock layout');
+  if (blocks.length === 0 || blocks.some((block) => /^[ \t]*\[/m.test(block))) throw new Error('unexpected lock layout');
   const packages = new Map();
   for (const block of blocks) {
     const name = /^name = "([^"]+)"$/m.exec(block)?.[1];
     const version = /^version = "([^"]+)"$/m.exec(block)?.[1];
     if (name === undefined || version === undefined) throw new Error('package without name or version');
-    const deps = [...(/^dependencies = \[\n([\s\S]*?)^\]$/m.exec(block)?.[1] ?? '').matchAll(/^ "([^"]+)",$/gm)].map((m) => m[1]);
+    // Every line must be one the parser reads: a field it does not know, or a dependency list in another layout, would
+    // otherwise count as no dependencies and hide who reaches a package.
+    const list = /^dependencies = \[\r?\n((?: "[^"\r\n]+",\r?\n)*)\]$/m.exec(block);
+    const rest = block.replace(list?.[0] ?? '', '');
+    if (rest.split(/\r?\n/).some((line) => line !== '' && !/^(?:name|version|source|checksum) = "[^"]*"$/.test(line))) throw new Error('unreadable package field');
+    const deps = [...(list?.[1] ?? '').matchAll(/^ "([^"]+)",$/gm)].map((m) => m[1]);
     const key = `${name} ${version}`;
     if (packages.has(key)) throw new Error(`duplicate package ${key}`);
     packages.set(key, { name, local: !/^source = /m.test(block), deps, text: block.trimEnd() });
@@ -352,7 +362,7 @@ export function areasFor(files, { lock = null } = {}) {
   if (files === null || files.length === 0) return everything();
   const on = new Set();
   for (const file of files) {
-    const result = file === 'Cargo.lock' && lock !== null && lockNarrowed(lock) ? { areas: ['desktop'] } : classifyFile(file);
+    const result = file === 'Cargo.lock' && lock !== null && lockNarrowed(lock) ? { areas: ['desktop', 'lock'] } : classifyFile(file);
     if (result.unknown) return everything();
     for (const area of result.areas) {
       on.add(area);
