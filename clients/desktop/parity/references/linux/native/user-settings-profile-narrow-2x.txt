@@ -35,4 +35,4 @@ AD
 Diagnostics
 Ada
 @ada
-Dilla 0.2.0-alpha.44
+Dilla 0.2.0-alpha.45
