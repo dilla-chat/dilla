@@ -10,11 +10,16 @@
 //! (`CARGO`, `CARGO_HOME`, `CARGO_TARGET_DIR`, `CARGO_BUILD_*`, `RUSTFLAGS`, `CC`, ...).
 //!
 //! `dilla-parity` carries a copy of this (`clients/desktop/parity/src/driver.rs`): it has no
-//! dependency on the testkit, and gains none for a helper this small. Keep the two in step.
+//! dependency on the testkit, and gains none for a helper this small. Keep the two in step. So does
+//! `clients/desktop/dilla-media/browser/desktop-web-call.spec.ts` (`cargoEnv`), for its own `cargo build`.
 
-use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Whether cargo sets `name` for a running test, build script or `cargo run` child, rather than the
 /// user setting it.
@@ -48,19 +53,40 @@ pub fn command() -> Command {
     cargo
 }
 
-/// Runs `cargo build <args>` ([`command`]) and returns the executable cargo reports for the target named
-/// `target_name` (an example, a binary). A test must ask cargo: where an artifact lands is cargo's to decide
-/// (newer cargo splits the build directory the test binary runs from off the artifact directory), so a path
-/// guessed from `current_exe()` is not reliable. `args` carry the package, target and profile flags, e.g.
+/// Runs `cargo build <args>` ([`command`]) and returns a private copy of the executable cargo reports for the target
+/// named `target_name` (an example, a binary). A test must ask cargo: where an artifact lands is cargo's to decide
+/// (newer cargo splits the build directory the test binary runs from off the artifact directory), so a path guessed
+/// from `current_exe()` is not reliable. `args` carry the package, target and profile flags, e.g.
 /// `["-p", "dilla-media", "--example", "call-peer", "--release"]`; do not pass `build` or `--message-format`.
 ///
+/// The path returned is a copy ([`private_copy`]), not cargo's own file: any other cargo run that builds the same
+/// target (a parallel test's nested build, a spec's own `cargo build` under a different environment) re-links cargo's
+/// file and removes it for a moment while it does. A test that spawned cargo's path in that moment failed with
+/// `NotFound` (desktop-gpui run 50611225824: `desktop_and_web_in_one_call`'s spec rebuilt `call-peer` while
+/// `leaving_while_the_publisher_renegotiates_releases_every_frame_transformer` spawned it). No cargo run touches the
+/// copy, so its path stays valid for the whole test process.
+///
 /// # Panics
-/// When the build fails or cargo reports no executable for `target_name`.
+/// When the build fails, cargo reports no executable for `target_name`, or the copy cannot be made.
 pub fn build_executable<I, S>(args: I, target_name: &str) -> PathBuf
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    let args: Vec<OsString> = args.into_iter().map(|a| a.as_ref().to_owned()).collect();
+    let mut attempt = 1;
+    loop {
+        let built = build(&args, target_name);
+        match private_copy(&built) {
+            Ok(copy) => return copy,
+            // Another cargo run removed the file between this build and the copy: build (a no-op then), copy again.
+            Err(err) if err.kind() == io::ErrorKind::NotFound && attempt < 3 => attempt += 1,
+            Err(err) => panic!("copy {} for {target_name}: {err}", built.display()),
+        }
+    }
+}
+
+fn build(args: &[OsString], target_name: &str) -> PathBuf {
     let out = command()
         .arg("build")
         .args(args)
@@ -72,6 +98,86 @@ where
     assert!(out.status.success(), "cargo build for {target_name} failed");
     executable_of(&out.stdout, target_name)
         .unwrap_or_else(|| panic!("cargo reported no executable for {target_name}"))
+}
+
+/// A copy of the executable `built` that no cargo run replaces or removes: `.testkit-exe/<stem>-<len>-<mtime>[.ext]`
+/// beside it (inside the target directory, so `cargo clean` removes it). The name is keyed on the build it was copied
+/// from, so every test process of one build shares one copy, and a rebuild gets a new name rather than overwriting a
+/// copy a running test may still spawn. The copy is written under a unique temporary name and renamed into place, so
+/// its path never names a partial file. The source is opened once and its length and time read from that open file,
+/// so a rebuild mid-copy cannot mix two builds. Copies and leftovers older than a day go ([`prune`]).
+fn private_copy(built: &Path) -> io::Result<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut source = File::open(built)?;
+    let meta = source.metadata()?;
+    let mtime = meta
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let stem = built
+        .file_stem()
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "an executable has a file name")
+        })?
+        .to_string_lossy();
+    let ext = built
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let dir = built
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(".testkit-exe");
+    fs::create_dir_all(&dir)?;
+    let dest = dir.join(format!("{stem}-{}-{mtime}{ext}", meta.len()));
+    if fs::metadata(&dest).is_ok_and(|m| m.len() == meta.len()) {
+        return Ok(dest);
+    }
+    let tmp = dir.join(format!(
+        ".{stem}.{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = (|| {
+        let mut out = File::create(&tmp)?;
+        io::copy(&mut source, &mut out)?;
+        out.set_permissions(meta.permissions())?;
+        out.sync_all()
+    })();
+    if let Err(err) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, &dest) {
+        let _ = fs::remove_file(&tmp);
+        // Windows renames over no file a parallel process runs: that file is this same build's copy.
+        if !fs::metadata(&dest).is_ok_and(|m| m.len() == meta.len()) {
+            return Err(err);
+        }
+    }
+    prune(&dir, &dest);
+    Ok(dest)
+}
+
+/// Removes the files in `dir` (copies, leftover temporary files) older than a day, `keep` aside: no test process lives
+/// that long, and each rebuild of a large example would otherwise leave one more copy behind. Best effort.
+fn prune(dir: &Path, keep: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let Some(day_ago) = SystemTime::now().checked_sub(Duration::from_secs(24 * 60 * 60)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t < day_ago);
+        if old && path != keep {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 /// The last `executable` of a `compiler-artifact` message for `target_name` in cargo's JSON `stdout`.
@@ -86,8 +192,81 @@ fn executable_of(stdout: &[u8], target_name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{executable_of, is_per_crate};
+    use super::{executable_of, is_per_crate, private_copy};
     use std::ffi::OsStr;
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// A fresh directory under the temporary directory, for one test.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("testkit-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// cargo re-links its file (removes it, writes a new one) while a test holds the path: the test's copy stays, with
+    /// the old build in it, and the rebuild gets a copy of its own.
+    #[test]
+    fn a_copy_outlives_a_rebuild_of_its_source() {
+        let dir = scratch("rebuild");
+        let built = dir.join("call-peer");
+        fs::write(&built, b"build one").unwrap();
+        let first = private_copy(&built).unwrap();
+        assert_ne!(first, built);
+        fs::remove_file(&built).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), b"build one");
+        fs::write(&built, b"build two, longer").unwrap();
+        let second = private_copy(&built).unwrap();
+        assert_ne!(second, first);
+        assert_eq!(fs::read(&first).unwrap(), b"build one");
+        assert_eq!(fs::read(&second).unwrap(), b"build two, longer");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Parallel test processes (threads here) of one build share one copy, and each gets a path that exists and holds
+    /// the whole file, never a partial copy; no temporary file is left behind.
+    #[test]
+    fn parallel_copies_of_one_build_share_one_whole_file() {
+        let dir = scratch("parallel");
+        let built = dir.join("call-peer");
+        let body = vec![7u8; 4 << 20];
+        fs::write(&built, &body).unwrap();
+        let paths: Vec<PathBuf> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| s.spawn(|| private_copy(&built).unwrap()))
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for path in &paths {
+            assert_eq!(path, &paths[0]);
+            assert_eq!(fs::read(path).unwrap(), body);
+        }
+        let names: Vec<_> = fs::read_dir(paths[0].parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_copy_keeps_the_executable_bit_and_a_missing_source_is_not_found() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("mode");
+        let built = dir.join("call-peer");
+        fs::write(&built, b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(&built, fs::Permissions::from_mode(0o755)).unwrap();
+        let copy = private_copy(&built).unwrap();
+        assert_eq!(
+            fs::metadata(&copy).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        let err = private_copy(&dir.join("gone")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_executable_is_read_from_cargos_artifact_message() {
