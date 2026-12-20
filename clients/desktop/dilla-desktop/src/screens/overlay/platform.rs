@@ -242,7 +242,9 @@ fn remeasure_frame(hwnd: windows_sys::Win32::Foundation::HWND) {
 /// it: it only restores the top edge DefWindowProc already leaves alone for a popup, and the overlay is never maximized
 /// or full screen. Copilot on #286: the window then keeps the client rect GPUI placed (its intended bounds, in screen
 /// pixels), now its whole rect, so no row aligned to the right or bottom sits inside the real edge; the move and resize
-/// send `WM_SIZE`, which GPUI's viewport follows. Answers whether the style took.
+/// send `WM_SIZE`, which GPUI's viewport follows. Answers whether the style took: `WS_POPUP` set and no frame bit
+/// ([`FRAME_BITS`]) left. #286's Windows CI: the style read back is not the one set, as the system adds bits of its own
+/// to a top-level window (`WS_CLIPSIBLINGS` always), so it is never compared whole.
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)] // user32 calls on a live HWND; the SAFETY note is at the block.
 fn borderless_popup(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
@@ -250,7 +252,8 @@ fn borderless_popup(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClientRect, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_DISABLED, WS_POPUP, WS_VISIBLE,
+        SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+        WS_DISABLED, WS_POPUP, WS_VISIBLE,
     };
     // SAFETY: `hwnd` is a live top-level window of this thread (GPUI's overlay inside its build closure, or a test's
     // own window); the calls only read and set its style and place, read its client rect into locals that outlive
@@ -262,7 +265,9 @@ fn borderless_popup(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
             return false;
         }
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-        let want = WS_POPUP | (style & (WS_VISIBLE | WS_DISABLED));
+        // Kept: shown or disabled, the clipping bits, and the low word (the window class's own styles).
+        let kept = WS_VISIBLE | WS_DISABLED | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | 0xFFFF;
+        let want = WS_POPUP | (style & kept);
         SetWindowLongPtrW(hwnd, GWL_STYLE, want as isize);
         let flags = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE;
         SetWindowPos(
@@ -274,8 +279,31 @@ fn borderless_popup(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
             client.bottom - client.top,
             flags,
         ) != 0
-            && GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 == want
+            && is_borderless_popup(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32)
     }
+}
+
+/// The window style bits that give a window a non-client frame: a caption (`WS_CAPTION` is `WS_BORDER | WS_DLGFRAME`),
+/// a border, a sizing frame, a dialog frame, or a window menu (which only a caption shows).
+#[cfg(target_os = "windows")]
+const FRAME_BITS: [u32; 5] = {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_SYSMENU, WS_THICKFRAME,
+    };
+    [
+        WS_CAPTION,
+        WS_BORDER,
+        WS_THICKFRAME,
+        WS_DLGFRAME,
+        WS_SYSMENU,
+    ]
+};
+
+/// Whether `style` is a popup with no frame bit: what [`borderless_popup`] asks, whatever bits the system adds.
+#[cfg(target_os = "windows")]
+fn is_borderless_popup(style: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WS_POPUP;
+    style & WS_POPUP != 0 && FRAME_BITS.iter().all(|bit| style & bit == 0)
 }
 
 /// What the overlay window asks of the system so that no screen share shows it. Jonas 2026-12-18 ("bug on windows,
@@ -587,8 +615,7 @@ mod capture_tests {
         use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, GWL_STYLE, GetClientRect, GetWindowLongPtrW,
-            GetWindowRect, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-            WS_OVERLAPPED, WS_THICKFRAME,
+            GetWindowRect, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED, WS_POPUP,
         };
         let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
         let size = |hwnd| {
@@ -658,7 +685,8 @@ mod capture_tests {
         assert_eq!(outer, inner, "no non-client pixels");
         // SAFETY: as above.
         let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
-        for bit in [WS_CAPTION, WS_BORDER, WS_THICKFRAME, WS_DLGFRAME] {
+        assert_ne!(style & WS_POPUP, 0, "style {style:#x} is a popup");
+        for bit in FRAME_BITS {
             assert_eq!(style & bit, 0, "style {style:#x} has {bit:#x}");
         }
         // DWM's non-client rendering (the frame edge and the drop shadow) is off once it is asked to be.
