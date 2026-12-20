@@ -1037,11 +1037,13 @@ impl Client {
     }
 
     /// Feature `testing`: this client's trust passes wait before they read any device list until the answered guard is
-    /// dropped ([`crate::sync::Engine::hold_trust_passes`]); a test that panics releases them too.
+    /// dropped ([`crate::sync::Engine::hold_trust_passes`]); a test that panics releases them too. Answers once no pass
+    /// that started before the hold is still reading.
     #[cfg(feature = "testing")]
-    pub fn hold_trust_passes(&self) -> TrustHold {
-        self.inner.engine.hold_trust_passes();
-        TrustHold(Arc::clone(&self.inner.engine))
+    pub async fn hold_trust_passes(&self) -> TrustHold {
+        let hold = TrustHold(Arc::clone(&self.inner.engine));
+        self.inner.engine.hold_trust_passes().await;
+        hold
     }
 
     /// Feature `testing`: how many own rows the instance refused for good (the engine's `fold_refused` hook ran).

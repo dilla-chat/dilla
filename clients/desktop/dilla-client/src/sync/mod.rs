@@ -395,10 +395,31 @@ pub struct Engine {
     /// Held over a send's `send_prepare` and the push of its id onto `queued`, and over a drain's outbox read and the
     /// `queued` it ranks by ([`Engine::queue_prepared`], [`Engine::outbox_in_queue_order`]): local core calls only.
     prepare_gate: tokio::sync::Mutex<()>,
-    /// Feature `testing` ([`Engine::hold_trust_passes`]): while `true`, a trust pass (and a commit's Add check) waits
-    /// before it reads anything.
+    /// Feature `testing` ([`Engine::hold_trust_passes`]): while held, a trust pass (and a commit's Add check) waits
+    /// before it reads anything; the readers already past that wait are counted.
     #[cfg(feature = "testing")]
-    trust_hold: tokio::sync::watch::Sender<bool>,
+    trust_hold: tokio::sync::watch::Sender<TrustHoldState>,
+}
+
+/// Feature `testing`: [`Engine::hold_trust_passes`]'s state.
+#[cfg(feature = "testing")]
+#[derive(Default)]
+struct TrustHoldState {
+    /// The trust passes and Add checks wait.
+    held: bool,
+    /// The trust passes and Add checks reading now (each past its wait).
+    reading: u32,
+}
+
+/// Feature `testing`: one reader counted by [`Engine::trust_pass_held`], until dropped.
+#[cfg(feature = "testing")]
+pub(crate) struct TrustReading<'a>(&'a tokio::sync::watch::Sender<TrustHoldState>);
+
+#[cfg(feature = "testing")]
+impl Drop for TrustReading<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|h| h.reading -= 1);
+    }
 }
 
 fn key(g: &Gid) -> String {
@@ -443,7 +464,7 @@ impl Engine {
             prepare_gate: tokio::sync::Mutex::const_new(()),
             gateway: Mutex::new(None),
             #[cfg(feature = "testing")]
-            trust_hold: tokio::sync::watch::channel(false).0,
+            trust_hold: tokio::sync::watch::channel(TrustHoldState::default()).0,
         })
     }
 
@@ -1548,9 +1569,10 @@ impl Engine {
                     let a = arr(candidate, 3)?;
                     let (index, user, cached) = (uint(&a[0])?, bin16(&a[1])?, uint(&a[2])?);
                     // The Add check reads and ingests the candidate's list, as a trust pass does: the test hold parks
-                    // it too, or a new device's Add into an assets group would cache its list under the hold.
+                    // it too, or a new device's Add into an assets group would cache its list under the hold. It counts
+                    // as reading until this candidate's ingest is done.
                     #[cfg(feature = "testing")]
-                    self.trust_pass_held().await;
+                    let _reading = self.trust_pass_held().await;
                     let Ok((head, history)) =
                         trust::read_device_list_history(&self.api, &user, cached).await
                     else {
@@ -2446,22 +2468,43 @@ impl Engine {
     /// however fast another group's change would have read it (a pass waiting holds the single flight; the requests
     /// made meanwhile run as one pass after the release). A commit's Add check, the other reader of a peer's list
     /// (`commit_now`: the instance proposes a new device's Add into each assets group), waits too.
+    ///
+    /// Answers once no reader that started before the hold is still reading: such a pass (or Add check) is past its wait
+    /// and reads a peer's list at its own pace, so a list published after the hold could still be read by it, and the
+    /// leaf it names would be judged under the hold.
     #[cfg(feature = "testing")]
-    pub fn hold_trust_passes(&self) {
-        self.trust_hold.send_replace(true);
+    pub async fn hold_trust_passes(&self) {
+        self.trust_hold.send_modify(|h| h.held = true);
+        let mut rx = self.trust_hold.subscribe();
+        let _ = rx.wait_for(|h| h.reading == 0).await;
     }
 
     /// Feature `testing`: lets the trust passes [`Engine::hold_trust_passes`] held (and later ones) go.
     #[cfg(feature = "testing")]
     pub fn release_trust_passes(&self) {
-        self.trust_hold.send_replace(false);
+        self.trust_hold.send_modify(|h| h.held = false);
     }
 
-    /// Feature `testing`: waits while the trust passes are held ([`Engine::hold_trust_passes`]).
+    /// Feature `testing`: waits while the trust passes are held ([`Engine::hold_trust_passes`]), then counts this reader
+    /// as reading until the answered guard is dropped. The check and the count are one step, so a hold either sees this
+    /// reader or parks it.
     #[cfg(feature = "testing")]
-    pub(crate) async fn trust_pass_held(&self) {
+    pub(crate) async fn trust_pass_held(&self) -> TrustReading<'_> {
         let mut rx = self.trust_hold.subscribe();
-        let _ = rx.wait_for(|held| !*held).await;
+        loop {
+            let mut entered = false;
+            self.trust_hold.send_if_modified(|h| {
+                entered = !h.held;
+                if entered {
+                    h.reading += 1;
+                }
+                entered
+            });
+            if entered {
+                return TrustReading(&self.trust_hold);
+            }
+            let _ = rx.wait_for(|h| !h.held).await;
+        }
     }
 
     /// How many own rows the instance refused for good, each told to [`SyncHooks::fold_refused`] (feature `testing`).
