@@ -437,7 +437,8 @@ their authored level (S4).
 
 **A7. Strings and docs (ruling).** No new string. `docs/user/getting-started.md`'s About & updates paragraph gains one
 sentence: a short tune plays while About is open, quieter in a call, silent with Call sounds off (2026-12-19; it was
-"silent in a call").
+"silent in a call"). A second sentence (2026-12-20): in a call it plays with the call's sound, so the echo
+cancellation keeps the microphone from sending it.
 
 - "Decoded once" is pinned by a `test-hooks` decode counter.
 - A call that ends while About stays open ramps the theme back to full gain (2026-12-19; it did not restart it before).
@@ -447,7 +448,13 @@ sentence: a short tune plays while About is open, quieter in a call, silent with
 2. Close About mid-note: a short fade, not a hard cut.
 3. Open, close and reopen quickly several times: only one copy plays, and it restarts from the beginning.
 4. Turn "Call sounds" off, open About: silence.
-5. Join a voice call, open About: silence; and start a call while it plays: it stops.
+5. Join a voice call, open About: the tune plays at the lower in-call level. Start a call while it plays: it keeps
+   going from the same place (no restart, no second copy) and ramps down over 300 ms. Leave the call: it goes on from
+   the same place and ramps back up.
+6. In a call on speakers (not a headset), with About open: the others do not hear the tune through your microphone
+   (the echo cancellation removes it).
+7. Deafen in a call with About open: the tune is silent with the rest of the call's sound. Undeafen: it plays again,
+   from where it would be by then.
 
 ## Testing (the vectors)
 
