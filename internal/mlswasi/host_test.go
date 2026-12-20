@@ -59,13 +59,11 @@ func readAndFree(t *testing.T, inst *Instance, packed uint64) []byte {
 	return out
 }
 
-// The export section is the ABI contract. It also records a measured fact that
-// contradicts gap-19 item 8 and facts-wazero §3.1: a rustc 1.98.1 `cdylib` for
-// wasm32-wasip1 is linked with `--no-entry` and no crt object, so the module
-// exports the 17 dilla functions and `memory` and *no* `_initialize`. A guard
-// that demanded `_initialize` would reject this correct artifact, so New must
-// not; should a later build gain the reactor entry, this test says so.
-func TestModuleExportsTheWasiABIAndNoReactorEntry(t *testing.T) {
+// The export section is the ABI contract: the 26 dilla functions, `memory`, and
+// the WASI reactor entry _initialize, which rustc 1.100 links into a
+// wasm32-wasip1 `cdylib` from wasi-libc's crt1-reactor.o (rustc 1.98.1 linked no
+// crt object and the module had none). Anything else exported is a surprise.
+func TestModuleExportsTheWasiABIAndTheReactorEntry(t *testing.T) {
 	r := newTestRuntime(t, Options{PoolSize: 1})
 
 	exported := r.compiled.ExportedFunctions()
@@ -79,15 +77,78 @@ func TestModuleExportsTheWasiABIAndNoReactorEntry(t *testing.T) {
 		for name := range exported {
 			names = append(names, name)
 		}
-		t.Errorf("export section holds %d functions %v, want exactly the %d ABI exports",
+		t.Errorf("export section holds %d functions %v, want exactly the %d required exports",
 			len(exported), names, len(RequiredExports))
 	}
-	if _, ok := exported["_initialize"]; ok {
-		t.Error("this build exports _initialize after all: the module is a WASI reactor, " +
-			"so RequiredExports must gain the name and New must assert it")
+	if _, ok := exported["_initialize"]; !ok {
+		t.Error("dilla_core_wasi.wasm has no _initialize: wazero would silently skip the start " +
+			"function, and the guest's constructors would never run")
 	}
 	if len(r.compiled.ExportedMemories()) == 0 {
 		t.Error("dilla_core_wasi.wasm exports no memory")
+	}
+}
+
+// The reactor ABI demands _initialize exactly once, before any other export.
+// crt1-reactor.o's _initialize traps on a second call, which is the witness: an
+// instance the pool hands out, before anything has been called on it, must trap
+// on a further _initialize (so the host already ran it, during instantiation),
+// and instantiation succeeded (so it ran no more than once). The control arm
+// shows the trap is that once-flag and nothing else: an instance started
+// without it accepts exactly one _initialize.
+func TestInitializeRunsExactlyOnceBeforeTheFirstExport(t *testing.T) {
+	ctx := context.Background()
+	r := newTestRuntime(t, Options{PoolSize: 1})
+
+	inst, err := r.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	// Drive it through invoke, not mod.ExportedFunction(...).Call directly:
+	// invoke is what sets `poisoned`, and the deferred Release must not put a
+	// trapped instance back into the pool.
+	defer inst.Release()
+	if _, err := inst.invoke(ctx, "_initialize", inst.mod.ExportedFunction("_initialize")); !errors.Is(err, ErrTrap) {
+		t.Fatalf("_initialize on a fresh pooled instance returned %v, want ErrTrap: "+
+			"the host did not run it during instantiation, before the first export", err)
+	}
+	if !inst.poisoned {
+		t.Error("the trapped instance was not marked poisoned and would go back into the pool")
+	}
+
+	// Control: the same compiled module, started without _initialize.
+	mod, err := r.rt.InstantiateModule(ctx, r.compiled,
+		wazero.NewModuleConfig().WithName("").WithStartFunctions().WithSysWalltime().WithSysNanotime())
+	if err != nil {
+		t.Fatalf("control instantiate: %v", err)
+	}
+	defer mod.Close(ctx)
+	initialize := mod.ExportedFunction("_initialize")
+	if _, err := initialize.Call(ctx); err != nil {
+		t.Fatalf("the first _initialize on an instance started without it failed: %v", err)
+	}
+	if _, err := initialize.Call(ctx); err == nil {
+		t.Fatal("a second _initialize did not trap: the once-flag this test relies on is gone")
+	}
+}
+
+// wazero silently skips a start function the module does not export, so a
+// module without the reactor entry would run uninitialised. New must refuse it.
+func TestNewRefusesAModuleWithoutTheReactorEntry(t *testing.T) {
+	wasm := loadWasm(t)
+	// The export entry is the length-prefixed name followed by the function
+	// kind; renaming it in place keeps every section length intact.
+	entry := []byte("\x0b_initialize\x00")
+	if n := bytes.Count(wasm, entry); n != 1 {
+		t.Fatalf("found %d _initialize export entries, want 1", n)
+	}
+	renamed := bytes.Replace(wasm, entry, []byte("\x0b_initializX\x00"), 1)
+	_, err := New(context.Background(), renamed, Options{PoolSize: 1, CacheDir: sharedCacheDir(t)})
+	if err == nil {
+		t.Fatal("New accepted a module without _initialize")
+	}
+	if !strings.Contains(err.Error(), `missing export "_initialize"`) {
+		t.Errorf("New error = %v, want it to name _initialize", err)
 	}
 }
 
@@ -704,14 +765,15 @@ func TestNewNamesTheMissingExport(t *testing.T) {
 	}
 }
 
-func TestABIVersionIsTenAndTwentySixExportsAreRequired(t *testing.T) {
+func TestABIVersionIsTenAndTwentySixExportsAndTheReactorEntryAreRequired(t *testing.T) {
 	if ABIVersion != 10 {
 		t.Fatalf("ABIVersion = %d, want 10", ABIVersion)
 	}
-	if len(RequiredExports) != 26 {
-		t.Fatalf("RequiredExports has %d names, want 26", len(RequiredExports))
+	if len(RequiredExports) != 27 {
+		t.Fatalf("RequiredExports has %d names, want the 26 ABI exports and _initialize", len(RequiredExports))
 	}
 	for _, name := range []string{
+		"_initialize",
 		"device_list_entries",
 		"public_group_staged_group_info_validate",
 		"public_group_staged_discard",

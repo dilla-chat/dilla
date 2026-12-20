@@ -15,20 +15,19 @@
 //   - The export assertion below. wazero instantiates any well-formed module,
 //     and a build for the wrong target would only fail later, inside a call.
 //
-// The start-function story is the one place where the measured artifact
-// contradicts the notes this package was planned from. gap-19 item 8 and
-// facts-wazero §3.1 say a cdylib for wasm32-wasip1 is linked with
-// crt1-reactor.o and therefore exports _initialize, so the host should name it
-// with WithStartFunctions and assert the export. Measured on rustc 1.98.1 that
-// is false: rustc passes --no-entry and links no crt object, so the module's
-// export section holds the 17 dilla functions and `memory` and nothing else
-// (core/dilla-core-wasi/src/lib.rs records the same finding and the way to
-// reproduce it). Nothing is lost -- _initialize's only job is
-// __wasm_call_ctors and this graph registers no constructors -- but it means
-// RequiredExports must not contain _initialize, or New would reject the
-// correct artifact. startFunctions still names both spellings: wazero skips a
-// start function that does not exist, so naming them costs nothing today and
-// initialises a future build that does link crt1-reactor.o.
+// The module is a WASI reactor. Since rustc 1.100 a `cdylib` for
+// wasm32-wasip1 is linked with wasi-libc's crt1-reactor.o (rustc 1.98.1 passed
+// only --no-entry and linked no crt object, so its module had no _initialize),
+// and the module exports _initialize, which runs __wasm_call_ctors behind a
+// once-flag and traps on a second call. The reactor ABI requires the host to
+// call it exactly once, before any other export, or the guest's constructors
+// and the statics they set up have not run. The host does exactly that:
+// RequiredExports names _initialize, so New refuses a module without it
+// (wazero silently skips a start function the module does not export, which
+// would otherwise leave such a module uninitialised without a word), and every
+// instance names it in WithStartFunctions, so wazero runs it inside
+// InstantiateModule, once per instance, before the instance exists for any
+// caller. A trap in it fails the instantiation.
 //
 // api.Function.Call is not goroutine-safe and api.Memory.Read returns a view
 // that memory.grow invalidates, so the package hands out one instance per
@@ -74,9 +73,10 @@ import (
 // **9** adds bounded authenticated roster extraction. **10** adds strict Welcome recipient-ref inspection.
 const ABIVersion uint64 = 10
 
-// RequiredExports is the 26-export ABI v10 surface. New refuses any module that does not carry all
-// of them. _initialize is deliberately absent: see the package comment.
+// RequiredExports is the 26-export ABI v10 surface plus the WASI reactor entry _initialize. New
+// refuses any module that does not carry all of them: see the package comment.
 var RequiredExports = []string{
+	"_initialize",
 	"dilla_alloc",
 	"dilla_free",
 	"dilla_abi",
@@ -106,10 +106,9 @@ var RequiredExports = []string{
 }
 
 // startFunctions is what every instance, and the control arm of the clock test,
-// passes to WithStartFunctions. Naming a function the module does not export is
-// a no-op in wazero, so this is one list for both the current --no-entry
-// artifact (neither name exists) and a future reactor build (_initialize does).
-// It deliberately does not include _start: a cdylib has no main.
+// passes to WithStartFunctions: the reactor entry, which New has already
+// asserted the module exports. It deliberately does not include _start: a
+// cdylib has no main.
 var startFunctions = []string{"_initialize"}
 
 // ErrClosed is returned by Acquire or a retained instance's Call after Close.
@@ -243,8 +242,8 @@ func New(ctx context.Context, wasmBinary []byte, opts Options) (*Runtime, error)
 }
 
 // newInstance instantiates the compiled module. Start functions run once per
-// InstantiateModule, so a reactor entry point, if the artifact ever carries
-// one, runs exactly once here and is never called again by hand.
+// InstantiateModule, so the reactor entry _initialize runs exactly once here,
+// before the instance is returned to anyone, and is never called again by hand.
 func (r *Runtime) newInstance(ctx context.Context) (*Instance, error) {
 	cfg := wazero.NewModuleConfig().
 		WithName(""). // anonymous: many instances may share one runtime

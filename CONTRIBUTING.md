@@ -30,7 +30,7 @@ Install a user-scoped rustup once, without touching the system compiler:
 ```sh
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
   | sh -s -- -y --no-modify-path --default-toolchain none --profile minimal
-~/.cargo/bin/rustup toolchain install 1.98.1 --profile minimal \
+~/.cargo/bin/rustup toolchain install 1.100.1 --profile minimal \
   --component clippy --component rustfmt \
   --target wasm32-unknown-unknown --target wasm32-wasip1
 ```

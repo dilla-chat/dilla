@@ -125,18 +125,17 @@ impl UnitScope<'_> {
 
 impl DillaStorage {
     fn owns_open_unit(&self) -> bool {
-        if self.unit_state.load(Ordering::Acquire) != UNIT_OPEN {
-            return false;
-        }
+        let open = self.unit_state.load(Ordering::Acquire) == UNIT_OPEN;
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.unit_owner
+            open && self
+                .unit_owner
                 .lock()
                 .is_ok_and(|owner| *owner == Some(std::thread::current().id()))
         }
         #[cfg(target_arch = "wasm32")]
         {
-            true
+            open
         }
     }
 

@@ -12,10 +12,6 @@ ignore = [
   # wayland-backend), so dropping our direct use would not remove it. Follow-up: move
   # dilla-desktop-ui's glyph-coverage check to skrifa; lift this when GPUI moves off ttf-parser.
   { id = "RUSTSEC-2026-0192", reason = "transitively required by GPUI's text stack (fontdb, rustybuzz)" },
-  # chrono is unmaintained (published 2026-11-17, no safe upgrade), but GPUI itself requires it (gpui-pre,
-  # gpui-base, gpui-component), so dropping dilla-desktop's own use would not remove it. Follow-up: move
-  # dilla-desktop's dates and times to jiff or time; lift this when GPUI moves off chrono.
-  { id = "RUSTSEC-2026-0543", reason = "transitively required by GPUI (gpui-pre, gpui-base, gpui-component)" },
 ]
 
 [licenses]
@@ -108,14 +104,6 @@ reason = "convert_case 0.10.0 comes from derive_more-impl; the rest of the graph
 [[bans.skip]]
 crate = "annotate-snippets@0.11.5"
 reason = "annotate-snippets 0.11.5 comes from bindgen 0.72 (libspa-sys, pipewire-sys: the desktop's Linux application audio, GPUI parity Package 3); the rest of the graph uses a newer line. Build-time or Linux-only. Collapses when those upgrade."
-
-[[bans.skip]]
-crate = "convert_case@0.8.0"
-reason = "convert_case 0.8.0 comes from libspa 0.9 (the desktop's Linux application audio, GPUI parity Package 3); the rest of the graph uses a newer line. Build-time or Linux-only. Collapses when those upgrade."
-
-[[bans.skip]]
-crate = "nix@0.30.1"
-reason = "nix 0.30.1 comes from libspa and pipewire 0.9 (the desktop's Linux application audio, GPUI parity Package 3); the rest of the graph uses a newer line. Build-time or Linux-only. Collapses when those upgrade."
 
 [[bans.skip]]
 crate = "nom@7.1.3"
@@ -449,7 +437,27 @@ reason = "the Windows desktop build: older windows-rs lines come from gpui-base/
 
 [[bans.skip]]
 crate = "dirs@5.0.1"
-reason = "dirs 5.0.1 comes from zed-font-kit (GPUI desktop Linux backends and the macOS/Windows deny targets); the rest use 6.0.0. Collapses as those upgrade."
+reason = "dirs 5.0.1 comes from zed-font-kit (GPUI desktop Linux backends and the macOS/Windows deny targets); dilla-client and dilla-desktop use 7.0.0. Collapses as those upgrade."
+
+[[bans.skip]]
+crate = "dirs@6.0.0"
+reason = "dirs 6.0.0 comes from shellexpand 3.1.2 (its latest release); dilla-client and dilla-desktop use 7.0.0, the same code on the same dirs-sys 0.5. Collapses when shellexpand moves to dirs 7."
+
+[[bans.skip]]
+crate = "similar@2.7.0"
+reason = "similar 2.7.0 comes from gpui-component 0.9.1 (pinned with the vendored GPUI, on Dependabot's ignore list); dilla-parity uses 3.3.0. Collapses when gpui-component moves."
+
+[[bans.skip]]
+crate = "walkdir@2.5.1"
+reason = "walkdir 2.5.1 comes from criterion, globwalk, ignore, jni, minicov, notify, rust-embed and zed-font-kit (all at their latest compatible release); tract-nnef and tract-linalg use 3.1.1. Collapses as those upgrade."
+
+[[bans.skip]]
+crate = "windows-sys@0.61.2"
+reason = "windows-sys 0.61.2 comes from tokio, mio, rustix, socket2, tempfile, zbus, tray-icon, muda and others, and dilla-desktop's own Windows calls (paired with windows 0.62 and the gpui-pre-windows stack); async-io, async-signal and polling require 0.101.0. Collapses as those move to 0.101."
+
+[[bans.skip]]
+crate = "windows-link@0.2.1"
+reason = "windows-link 0.2.1 comes from windows-sys 0.61.2, windows-core 0.62, chrono, jiff, backtrace, libloading and parking_lot_core; windows-sys 0.101.0 uses 0.101.0. Collapses with windows-sys 0.61.2."
 
 [[bans.skip]]
 crate = "dirs-sys@0.4.1"
@@ -473,7 +481,7 @@ reason = "phf_shared 0.11.3 comes from phf, phf_codegen, phf_generator, string_c
 
 [[bans.skip]]
 crate = "windows-sys@0.48.0"
-reason = "windows-sys 0.48.0 comes from dirs-sys (GPUI desktop Linux backends and the macOS/Windows deny targets); the rest use 0.61.2. Collapses as those upgrade."
+reason = "windows-sys 0.48.0 comes from dirs-sys 0.4 (GPUI desktop Linux backends and the macOS/Windows deny targets); the rest use 0.61.2 and 0.101.0. Collapses as those upgrade."
 
 [[bans.skip]]
 crate = "windows-targets@0.48.5"

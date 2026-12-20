@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import { LINKED_LIBRARIES, neededLibraries, unknownLibraries } from './desktop-gpui-linux-deps.mjs';
 import { DEPENDS } from './desktop-gpui-aur.mjs';
 

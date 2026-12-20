@@ -626,10 +626,10 @@ func TestGifMediaEnforcesTheSizeCapOnTheBytesNotTheHeader(t *testing.T) {
 		w.Header().Set("Content-Type", "image/gif")
 		_, _ = w.Write(big) // chunked: no honest Content-Length is promised
 	}
-	for r, cap := range map[string]int{"preview": 100, "full": 200} {
+	for r, limit := range map[string]int{"preview": 100, "full": 200} {
 		status, body, _ := ge.get("/media/abc123XYZ?r=" + r)
 		if status == http.StatusOK || bytes.Contains(body, []byte("GIF89a")) {
-			t.Fatalf("%s over the %d-byte cap = %d, want a refusal with no GIF bytes", r, cap, status)
+			t.Fatalf("%s over the %d-byte cap = %d, want a refusal with no GIF bytes", r, limit, status)
 		}
 	}
 	ge.fake.media = func(w http.ResponseWriter, r *http.Request) {

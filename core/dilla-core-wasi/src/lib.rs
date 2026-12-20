@@ -1,30 +1,20 @@
 //! `dilla-core-wasi` — the wasm32-wasip1 binding of `dilla-core` (interfaces §2.10, R8, R9).
 //!
-//! **This module exports no `_initialize`, and needs none.** facts-wazero §3.1, gap-19 §0 items 6-8
-//! and interfaces §2.10 all say a `cdylib` for `wasm32-wasip1` is linked with `crt1-reactor.o` and
-//! therefore exports `_initialize`; measured on rustc 1.98.1 that is false. rustc passes `--no-entry`
-//! for a `cdylib` and links no crt object, so the built module's export section holds exactly the
-//! dilla exports plus `memory` — 26 + 1 entries at ABI v10 (the 24 `abi_export!` lines plus
-//! `dilla_alloc` and `dilla_free`), 17 + 1 when this was first measured at ABI v1 — there is no
-//! start section, and `__wasm_call_ctors` does
-//! not appear in the module at all. Nothing is lost: `_initialize`'s only job is `__wasm_call_ctors`,
-//! and this graph registers no constructors (gap-19 §2.1), so there is no startup hook to run.
+//! **This module is a WASI reactor: it exports `_initialize`, and the host calls it exactly once.**
+//! Since rustc 1.100, a `cdylib` for `wasm32-wasip1` is linked with wasi-libc's `crt1-reactor.o`
+//! next to `--no-entry` (`cargo rustc … -- --print link-args` shows it), so the export section holds
+//! the dilla exports, `memory` and `_initialize` — 26 + 1 + 1 entries at ABI v10 (the 24
+//! `abi_export!` lines plus `dilla_alloc` and `dilla_free`). `_initialize` runs `__wasm_call_ctors`
+//! behind a once-flag and traps on a second call. rustc 1.98.1 linked no crt object and its module
+//! had no `_initialize`; facts-wazero §3.1, gap-19 §0 items 6-8 and interfaces §2.10 described the
+//! reactor shape the toolchain now produces.
 //!
-//! Reproduce with `wasm-tools objdump --section export target/wasm32-wasip1/release/dilla_core_wasi.wasm`,
-//! or on a box with no wasm-tools by reading section id 7 of the file directly; a
-//! `strings -a … | grep -cE '^_initialize$'` over the release module answers `0`.
-//!
-//! Consequences for the host, which Plan B task 3 owns: `WithStartFunctions("_initialize")` names a
-//! function that does not exist, and wazero *silently skips* a missing start function, so the call is
-//! a no-op rather than an error — harmless here, but gap-19 item 8's "wrong target" guard
-//! (`CompiledModule.ExportedFunctions()` must contain `_initialize`) would reject this correct
-//! artifact, and an export-section assertion must expect the `abi_export!` names plus `memory` (24
-//! plus `memory` at ABI v10; `lint_policy::every_dispatch_arm_is_exported_from_the_module` keeps that
-//! list and `exports::dispatch` in step with each other), not plus
-//! `_initialize`. Getting a reactor entry back would mean linking `crt1-reactor.o` by hand
-//! (`-C link-arg=<sysroot>/lib/rustlib/wasm32-wasip1/lib/self-contained/crt1-reactor.o`, verified to
-//! work), which needs a toolchain-absolute path in `[target.wasm32-wasip1] rustflags` — exactly what
-//! `core/dilla-core/tests/workspace_policy.rs` forbids (D6, R7).
+//! Consequences for the host (`internal/mlswasi`): `RequiredExports` names `_initialize`, so a module
+//! without it is refused (wazero *silently skips* a missing start function), and every instance runs
+//! it through `WithStartFunctions("_initialize")` during instantiation, before any other export. An
+//! export-section assertion expects the `abi_export!` names plus `dilla_alloc`, `dilla_free`,
+//! `_initialize` and `memory` (`lint_policy::every_dispatch_arm_is_exported_from_the_module` keeps
+//! the `abi_export!` list and `exports::dispatch` in step with each other).
 //!
 //! `handles` is declared in step 8, `exports` in step 10 and `shims` in step 13 — each alongside the
 //! file it names, so the crate compiles after every step except the two deliberate red ones.

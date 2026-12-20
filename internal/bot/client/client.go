@@ -570,16 +570,26 @@ func parseAPIError(status int, code string, a []any) *APIError {
 			e.EventHighWater, _ = asUint(a[4])
 		}
 	case "E_VERSION":
-		e.WireVersions, _ = uints(a[3])
-		e.E2EEVersions, _ = uints(a[4])
-		e.MediaVersions, _ = uints(a[5])
+		// errorShape already admitted only the six-element form; the length is
+		// re-checked here so the bound is local to the indexing.
+		if len(a) == 6 {
+			e.WireVersions, _ = uints(a[3])
+			e.E2EEVersions, _ = uints(a[4])
+			e.MediaVersions, _ = uints(a[5])
+		}
 	case "E_COMMIT_CONFLICT":
-		e.WinningCommit, _ = asBytes(a[3], -1)
-		e.Proposals = copyByteRows(a[4])
+		if len(a) == 5 {
+			e.WinningCommit, _ = asBytes(a[3], -1)
+			e.Proposals = copyByteRows(a[4])
+		}
 	case "E_COMMIT_REQUIRED":
-		e.Proposals = copyByteRows(a[3])
+		if len(a) == 4 {
+			e.Proposals = copyByteRows(a[3])
+		}
 	case "E_COMMIT_INVALID":
-		e.Rule, _ = a[3].(string)
+		if len(a) == 4 {
+			e.Rule, _ = a[3].(string)
+		}
 	}
 	return e
 }

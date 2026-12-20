@@ -303,7 +303,7 @@ Everything the release downloads is pinned in the repository:
 - `scripts/fetch-libwebrtc.sh`: LiveKit's prebuilt libwebrtc per target (SHA-256). A `Cargo.lock` bump of
   `webrtc-sys-build` fails `scripts/fetch-libwebrtc.test.mjs` until the tag and digests are re-reviewed.
 - `scripts/install-ci-tool.sh`: `appimagetool` 1.9.1, the AppImage `type2-runtime` 20251108 (dated releases, never
-  `continuous`) and `nfpm` 2.48.0.
+  `continuous`) and `nfpm` 2.49.2.
 - `scripts/desktop-gpui-smoke-linux.sh`: beta.5's deb and rpm for the upgrade checks.
 - Actions by commit; `scripts/check-ci-workflow.mjs` pins each workflow's shape.
 

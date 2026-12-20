@@ -129,21 +129,11 @@ pub fn call_peer() -> PathBuf {
     static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     BUILT
         .get_or_init(|| {
-            let mut build = dilla_testkit::nested_cargo::command();
-            build.args(["build", "-p", "dilla-media", "--example", "call-peer"]);
+            let mut args = vec!["-p", "dilla-media", "--example", "call-peer"];
             if !cfg!(debug_assertions) {
-                build.arg("--release");
+                args.push("--release");
             }
-            assert!(
-                build.status().unwrap().success(),
-                "cargo build --example call-peer"
-            );
-            let exe = std::env::current_exe().unwrap();
-            exe.parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("examples/call-peer")
+            dilla_testkit::nested_cargo::build_executable(args, "call-peer")
         })
         .clone()
 }

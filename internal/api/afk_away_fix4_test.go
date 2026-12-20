@@ -31,7 +31,7 @@ func TestAFKUnseededClearHonoursAnInFlightMark(t *testing.T) {
 		},
 		"typing": func(a *awayEnv, c *api.Calls) { c.AFKActiveInChannel(t.Context(), a.member, a.ch) },
 	}
-	for name, clear := range clears {
+	for name, clearFn := range clears {
 		t.Run(name, func(t *testing.T) {
 			a := newAwayEnv(t)
 			probe := newAwayProbe(a.e.Repo)
@@ -48,7 +48,7 @@ func TestAFKUnseededClearHonoursAnInFlightMark(t *testing.T) {
 				once.Do(func() {
 					go func() {
 						defer close(cleared)
-						clear(a, c)
+						clearFn(a, c)
 					}()
 					// The clear either returns at once (its lookup missed the in-flight mark) or waits
 					// for the mark on awayMu; give it the time to do the former.

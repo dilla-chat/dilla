@@ -120,14 +120,28 @@ func fakeIDPCounted(t *testing.T) (*httptest.Server, *idpHits) {
 			`"id_token_signing_alg_values_supported":["RS256"]}`,
 			srv.URL, srv.URL+"/authorize", srv.URL+"/token", srv.URL+"/jwks")
 	})
+	// One byte past go-jose's 4096-bit parser bound (MaxRSAModulusBits): 4097 bits.
+	oversizedModulus := make([]byte, 513)
+	oversizedModulus[0] = 1
 	mux.HandleFunc("GET /jwks", func(w http.ResponseWriter, r *http.Request) {
-		set := jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
-			{Key: key.Public(), KeyID: "test", Algorithm: "RS256", Use: "sig"},
-		}}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(set); err != nil {
-			t.Errorf("encode jwks: %v", err)
+		good, err := json.Marshal(jose.JSONWebKey{Key: key.Public(), KeyID: "test", Algorithm: "RS256", Use: "sig"})
+		if err != nil {
+			t.Errorf("marshal jwk: %v", err)
+			return
 		}
+		// The set also carries an RSA key beyond the parser bound under its own
+		// kid. It must never become a verification key: a token naming it is
+		// refused, and the good key beside it keeps working.
+		oversized, err := json.Marshal(map[string]string{
+			"kty": "RSA", "kid": "oversized", "alg": "RS256", "use": "sig",
+			"n": base64.RawURLEncoding.EncodeToString(oversizedModulus), "e": "AQAB",
+		})
+		if err != nil {
+			t.Errorf("marshal oversized jwk: %v", err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"keys":[%s,%s]}`, good, oversized)
 	})
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		hits.token.Add(1)
@@ -145,20 +159,22 @@ func fakeIDPCounted(t *testing.T) (*httptest.Server, *idpHits) {
 			idToken = sign(t, "https://evil.example", "dilla", "nonce")
 		case "code-wrong-nonce":
 			idToken = sign(t, srv.URL, "dilla", "not-the-nonce")
-		case "code-private-jwk", "code-oversized-jwk":
+		case "code-private-jwk", "code-oversized-jwk", "code-oversized-jwks-kid":
 			parts := strings.Split(sign(t, srv.URL, "dilla", "nonce"), ".")
 			header := map[string]any{"alg": "RS256", "kid": "test", "typ": "JWT"}
 			jwk := map[string]string{"kty": "RSA", "n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()), "e": "AQAB"}
-			if r.Form.Get("code") == "code-private-jwk" {
+			switch r.Form.Get("code") {
+			case "code-private-jwk":
 				prime := make([]byte, 2048)
 				prime[0], prime[len(prime)-1] = 0x80, 1
 				jwk["p"] = base64.RawURLEncoding.EncodeToString(prime)
-			} else {
-				modulus := make([]byte, 513) // 4097 bits: just beyond the safe parser bound.
-				modulus[0] = 1
-				jwk["n"] = base64.RawURLEncoding.EncodeToString(modulus)
+				header["jwk"] = jwk
+			case "code-oversized-jwk":
+				jwk["n"] = base64.RawURLEncoding.EncodeToString(oversizedModulus)
+				header["jwk"] = jwk
+			default: // no embedded key: the kid names the JWKS's oversized entry
+				header["kid"] = "oversized"
 			}
-			header["jwk"] = jwk
 			rawHeader, err := json.Marshal(header)
 			if err != nil {
 				t.Fatal(err)
@@ -277,13 +293,29 @@ func TestOIDCRejectsUnsafeEmbeddedRSAKeys(t *testing.T) {
 	c.Enabled, c.Issuer, c.ClientID = true, idp.URL, "dilla"
 	c.RedirectURL = "https://chat.example/v1/auth/oidc/callback"
 	o := auth.NewOIDC(c, "secret", clock.System())
-	for _, tc := range []struct{ code, reason string }{
-		{"code-private-jwk", "private parameters"},
-		{"code-oversized-jwk", "modulus too large"},
+	// dilla has no RSA key check of its own: go-jose refuses these keys while
+	// parsing, and go-oidc only ever verifies with a key from the issuer's JWKS,
+	// never with one embedded in the token. What is pinned here is that each is
+	// refused, at the step that should refuse it, not the library's wording,
+	// except through go-jose's exported sentinel (go-oidc wraps with %v, so
+	// errors.Is cannot see it). go-jose v4.1.9 reports the modulus bound as
+	// ErrUnsupportedKeyType; v4.1.6 said "modulus too large".
+	for _, tc := range []struct{ code, step, reason string }{
+		// The header's jwk is parsed with the JWT and refused there.
+		{"code-private-jwk", "malformed jwt", "private parameters"},
+		{"code-oversized-jwk", "malformed jwt", jose.ErrUnsupportedKeyType.Error()},
+		// The JWKS's oversized entry is dropped when the set is parsed (go-oidc
+		// skips an ErrUnsupportedKeyType key rather than fail the set), so no key
+		// answers the kid and signature verification refuses the token.
+		{"code-oversized-jwks-kid", "verify", "signature"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
-			if _, _, _, err := o.Exchange(context.Background(), tc.code, "verifier", "nonce"); err == nil || !strings.Contains(err.Error(), tc.reason) {
-				t.Fatalf("unsafe embedded RSA key must be refused by the parser (%s), got %v", tc.reason, err)
+			_, subject, _, err := o.Exchange(context.Background(), tc.code, "verifier", "nonce")
+			if err == nil {
+				t.Fatalf("a token carrying an unsafe RSA key was accepted (subject %q)", subject)
+			}
+			if !strings.Contains(err.Error(), tc.step) || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("refused for the wrong reason: want %q and %q, got %v", tc.step, tc.reason, err)
 			}
 		})
 	}

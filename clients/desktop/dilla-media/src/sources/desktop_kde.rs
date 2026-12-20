@@ -862,7 +862,9 @@ fn capture(
     kwin.close();
     let _ = session.conn.flush();
     // Lets the stream's and the link's destruction reach the server before the next capture or the end.
-    pipe.mainloop.loop_().iterate(Duration::ZERO);
+    pipe.mainloop
+        .loop_()
+        .iterate(pw::loop_::Timeout::Finite(Duration::ZERO));
     end
 }
 
@@ -978,7 +980,9 @@ fn consume(
     let mut made: Vec<pw::link::Link> = Vec::new();
     let mut next_tick = Instant::now() + every.get();
     let end = loop {
-        pipe.mainloop.loop_().iterate(POLL);
+        pipe.mainloop
+            .loop_()
+            .iterate(pw::loop_::Timeout::Finite(POLL));
         if !session.poll() {
             break End::Failed;
         }

@@ -44,14 +44,14 @@ log = "0.4"
 # Message times, log timestamps and the updater feed's dates, in the local zone. Only what is used: `tz-system` finds the OS
 # zone (TZ, /etc/localtime, the Windows registry), `tzdb-zoneinfo` reads the zone rules from /usr/share/zoneinfo on Unix, and
 # `tzdb-bundle-platform` bundles them on Windows, which has no zoneinfo. (GPUI's own chrono use stays: RUSTSEC-2026-0543.)
-jiff = { version = "=0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+jiff = { version = "=0.2.46", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # The automation build's channel-view fixture (src/fixture.rs), and the updater's feed document (src/updater/feed.rs).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.151"
 # The OS data folders (native/packaging.rs: the data root, Roaming unpackaged and Local's package folder packaged), as
-# dilla-client's instances.rs finds them. Already in the lock.
-dirs = "6"
+# dilla-client's instances.rs finds them, with the same dirs.
+dirs = "7"
 # The updater (release plan Task 14b, src/updater/): the feed's Ed25519 signature, the assets' SHA-512 and the version
 # order. All already in the lock (dilla-core's ed25519-dalek 3.0 and its sha2 0.11).
 ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
@@ -66,7 +66,7 @@ sys-locale = "0.3.2"
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav"] }
 symphonia = { version = "0.5.5", default-features = false, features = ["aac", "flac", "isomp4", "mkv", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 # - Task 12's Opus: a pure-Rust port of libopus (BSD-3-Clause, no FFI), so no second libopus beside libwebrtc's.
-opus-pure = { version = "=0.2.3", default-features = false }
+opus-pure = { version = "=0.2.6", default-features = false }
 # - Task 12: the random names of videos handed to the system player.
 getrandom = "0.3"
 # Parity Package 12, inline video (Jonas 2026-11-15: before the switch; no FFmpeg of our own): libwebrtc's own decoders
@@ -74,7 +74,7 @@ getrandom = "0.3"
 # pure-Rust demuxers for the web's playable containers (MP4, WebM/Matroska).
 webrtc-sys = "=0.3.54"
 re_mp4 = { version = "=0.5.1", default-features = false }
-matroska-demuxer = "=0.8.1"
+matroska-demuxer = "=0.8.2"
 
 # The second-launch handover's peer check (native/single_instance.rs: SO_PEERCRED / getpeereid, getuid). Already in the
 # lock.

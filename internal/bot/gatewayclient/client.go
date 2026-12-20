@@ -524,8 +524,10 @@ func (c *Client) runConnection(parent context.Context, token string) (fresh bool
 		} else {
 			_ = ws.Close(websocket.StatusNormalClosure, "reconnect")
 		}
-		<-readerDone
-		<-writerDone
+		// Both pumps end with the connection we just closed; their errors are the
+		// echo of this teardown, and the reconnect decision was already made above.
+		awaitDone(readerDone)
+		awaitDone(writerDone)
 		if ackTimer != nil {
 			ackTimer.Stop()
 		}
@@ -977,4 +979,11 @@ func reconnectDelay(failures int, after time.Duration) time.Duration {
 		return after
 	}
 	return d + jitter
+}
+
+// awaitDone waits for a pump to finish and drops its error: after the
+// connection was closed on purpose the error only echoes that teardown.
+func awaitDone(done <-chan error) {
+	err := <-done
+	_ = err
 }

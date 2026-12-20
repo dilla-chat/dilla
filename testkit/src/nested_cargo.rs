@@ -13,7 +13,8 @@
 //! dependency on the testkit, and gains none for a helper this small. Keep the two in step.
 
 use std::ffi::OsStr;
-use std::process::Command;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 
 /// Whether cargo sets `name` for a running test, build script or `cargo run` child, rather than the
 /// user setting it.
@@ -47,10 +48,61 @@ pub fn command() -> Command {
     cargo
 }
 
+/// Runs `cargo build <args>` ([`command`]) and returns the executable cargo reports for the target named
+/// `target_name` (an example, a binary). A test must ask cargo: where an artifact lands is cargo's to decide
+/// (newer cargo splits the build directory the test binary runs from off the artifact directory), so a path
+/// guessed from `current_exe()` is not reliable. `args` carry the package, target and profile flags, e.g.
+/// `["-p", "dilla-media", "--example", "call-peer", "--release"]`; do not pass `build` or `--message-format`.
+///
+/// # Panics
+/// When the build fails or cargo reports no executable for `target_name`.
+pub fn build_executable<I, S>(args: I, target_name: &str) -> PathBuf
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let out = command()
+        .arg("build")
+        .args(args)
+        .arg("--message-format=json-render-diagnostics")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .output()
+        .expect("run cargo build");
+    assert!(out.status.success(), "cargo build for {target_name} failed");
+    executable_of(&out.stdout, target_name)
+        .unwrap_or_else(|| panic!("cargo reported no executable for {target_name}"))
+}
+
+/// The last `executable` of a `compiler-artifact` message for `target_name` in cargo's JSON `stdout`.
+fn executable_of(stdout: &[u8], target_name: &str) -> Option<PathBuf> {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == target_name)
+        .filter_map(|m| m["executable"].as_str().map(PathBuf::from))
+        .next_back()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_per_crate;
+    use super::{executable_of, is_per_crate};
     use std::ffi::OsStr;
+
+    #[test]
+    fn the_executable_is_read_from_cargos_artifact_message() {
+        let out = br#"{"reason":"compiler-artifact","target":{"name":"other"},"executable":"/x/other"}
+{"reason":"compiler-artifact","target":{"name":"call-peer"},"executable":null}
+{"reason":"compiler-artifact","target":{"name":"call-peer"},"executable":"/t/debug/examples/call-peer"}
+{"reason":"build-finished","success":true}
+not json
+"#;
+        assert_eq!(
+            executable_of(out, "call-peer"),
+            Some("/t/debug/examples/call-peer".into())
+        );
+        assert_eq!(executable_of(out, "missing"), None);
+    }
 
     #[test]
     fn per_crate_variables_go_and_the_users_configuration_stays() {

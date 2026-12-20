@@ -93,7 +93,7 @@ func supervise(ctx context.Context, source io.Reader, provider *media.LiveOpusPr
 		case <-ctx.Done():
 			cancel()
 			closeReader(source)
-			<-result
+			awaitProducer(result)
 			_ = provider.CloseInput()
 			return ctx.Err()
 		case <-timer.C:
@@ -103,7 +103,7 @@ func supervise(ctx context.Context, source io.Reader, provider *media.LiveOpusPr
 			}
 			cancel()
 			closeReader(source)
-			<-result
+			awaitProducer(result)
 			_ = provider.CloseInput()
 			return ErrStalled
 		case <-activity:
@@ -404,4 +404,11 @@ func closeReader(r io.Reader) {
 	if c, ok := r.(io.Closer); ok {
 		_ = c.Close()
 	}
+}
+
+// awaitProducer waits for a cancelled producer and drops its error: the caller
+// reports ctx.Err() or ErrStalled instead.
+func awaitProducer(result <-chan error) {
+	err := <-result
+	_ = err
 }
