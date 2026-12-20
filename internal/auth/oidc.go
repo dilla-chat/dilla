@@ -144,12 +144,22 @@ func (o *OIDC) discover(ctx context.Context) (*oidc.Provider, *oidc.IDTokenVerif
 // provider signs with 2048 bits or more.
 const minRSAModulusBits = 2048
 
+// maxKeySetBytes caps the JWKS body minRSAKeyTransport reads. A real key set is a few kilobytes;
+// a larger body is refused, not truncated.
+const maxKeySetBytes = 1 << 20
+
 // minRSAKeyTransport carries the key set's JWKS fetches and drops every RSA key smaller than
 // minRSAModulusBits from the set before go-oidc reads it. That is the same fate go-oidc gives a key
 // it cannot parse: the key is not in the set, so a token naming it fails signature verification and
 // no other key is tried in its place. Each key is parsed by go-jose, the parser go-oidc itself uses,
-// so the size checked is the size of the key that would have been used. Anything this cannot read
-// is passed through untouched, for go-oidc to refuse with its own error.
+// so the size checked is the size of the key that would have been used.
+//
+// It fails closed. The set is decoded exactly as go-oidc decodes it (see jwkSet), and go-oidc is
+// handed a freshly built document holding only the filtered keys, never the bytes the issuer sent:
+// forwarding those let a member spelled "Keys", which encoding/json also reads as the key set, carry
+// a weak key past a filter that looked up "keys" alone. A body that does not decode, or is larger
+// than maxKeySetBytes, is an error. A non-200 answer passes through for go-oidc to refuse, as it
+// does without this transport.
 //
 // It is the only path an RSA key enters by: go-oidc verifies only with keys from the JWKS, never
 // with a jwk embedded in the token header, which go-jose parses but nothing uses.
@@ -160,33 +170,43 @@ func (t minRSAKeyTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		return resp, err
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxKeySetBytes+1))
 	_ = resp.Body.Close()
 	if err != nil {
-		return nil, fmt.Errorf("auth: read oidc key set: %w", err)
+		return nil, fmt.Errorf("auth: oidc key set: read: %w", err)
 	}
-	if kept, ok := dropSmallRSAKeys(body); ok {
-		body = kept
+	if len(body) > maxKeySetBytes {
+		return nil, fmt.Errorf("auth: oidc key set: larger than %d bytes", maxKeySetBytes)
 	}
-	resp.Body = io.NopCloser(bytes.NewReader(body))
-	resp.ContentLength = int64(len(body))
+	kept, err := dropSmallRSAKeys(body)
+	if err != nil {
+		return nil, fmt.Errorf("auth: oidc key set: %w", err)
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(kept))
+	resp.ContentLength = int64(len(kept))
 	resp.Header.Del("Content-Length")
 	return resp, nil
 }
 
-// dropSmallRSAKeys rewrites a JWKS document without its RSA keys below minRSAModulusBits. It
-// reports false, and the caller keeps the original, when the document is not a JWKS it can read.
-func dropSmallRSAKeys(body []byte) ([]byte, bool) {
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return nil, false
+// jwkSet is the shape go-oidc decodes a JWKS into (jwkJSON.UnmarshalJSON in its jwks.go): a struct
+// whose one field is tagged "keys". encoding/json matches that name case-insensitively, and when a
+// document carries several case variants ("keys", "Keys", ...) the member read last wins. Decoding
+// through the same struct with the same package is what makes the keys filtered here the keys
+// go-oidc would have used, whichever member that is.
+type jwkSet struct {
+	Keys []json.RawMessage `json:"keys"`
+}
+
+// dropSmallRSAKeys decodes a JWKS as go-oidc does and builds a new document, {"keys":[...]} and
+// nothing else, without the RSA keys below minRSAModulusBits. A key go-jose cannot parse is kept
+// as it came, for go-oidc to skip or refuse exactly as it would have.
+func dropSmallRSAKeys(body []byte) ([]byte, error) {
+	var set jwkSet
+	if err := json.Unmarshal(body, &set); err != nil {
+		return nil, fmt.Errorf("decode: %w", err)
 	}
-	var keys []json.RawMessage
-	if err := json.Unmarshal(doc["keys"], &keys); err != nil {
-		return nil, false
-	}
-	kept := make([]json.RawMessage, 0, len(keys))
-	for _, raw := range keys {
+	kept := make([]json.RawMessage, 0, len(set.Keys))
+	for _, raw := range set.Keys {
 		var jwk jose.JSONWebKey
 		if err := json.Unmarshal(raw, &jwk); err == nil {
 			var bits int
@@ -202,16 +222,11 @@ func dropSmallRSAKeys(body []byte) ([]byte, bool) {
 		}
 		kept = append(kept, raw)
 	}
-	keysJSON, err := json.Marshal(kept)
+	out, err := json.Marshal(jwkSet{Keys: kept})
 	if err != nil {
-		return nil, false
+		return nil, fmt.Errorf("encode: %w", err)
 	}
-	doc["keys"] = keysJSON
-	out, err := json.Marshal(doc)
-	if err != nil {
-		return nil, false
-	}
-	return out, true
+	return out, nil
 }
 
 func (o *OIDC) oauthConfig(p *oidc.Provider) oauth2.Config {
