@@ -2870,8 +2870,19 @@ impl Published {
 }
 
 /// An offline client's [`Inner`] over `store` (no network), its snapshot `initial` for good (nothing applies what it
-/// publishes unless the test does, [`Published::apply`]). Call it inside a tokio runtime.
+/// publishes unless the test does, [`Published::apply`]), its removal gate open (a ready's feed read has ended). Call
+/// it inside a tokio runtime.
 pub(crate) fn offline_inner(
+    store: Arc<Mutex<rusqlite::Connection>>,
+    initial: AppState,
+) -> (Arc<Inner>, Published, tempfile::TempDir) {
+    let (inner, published, dir) = offline_inner_closed(store, initial);
+    open_removals(&inner);
+    (inner, published, dir)
+}
+
+/// [`offline_inner`] whose gate is as a client starts: no ready's feed read has ended.
+pub(crate) fn offline_inner_closed(
     store: Arc<Mutex<rusqlite::Connection>>,
     initial: AppState,
 ) -> (Arc<Inner>, Published, tempfile::TempDir) {
@@ -2957,9 +2968,9 @@ pub(crate) fn clear_removals(inner: &Inner, group: [u8; 16]) {
     gate(&inner.removals).cleared(&group);
 }
 
-/// Fix round 5: the one rule every reader of stored messages asks ([`stored_access`]). A community group shows its
-/// stored messages only while active, not owed and not held; while a ready's read is in flight it waits; a gone row
-/// shows nothing. A DM has no feed: any state but gone reads, waiting only for a ready's read.
+/// Task 1c: the one rule every reader of stored messages asks ([`stored_access`]). A gone row shows nothing; any other
+/// row is held while the gate holds it and waits while a ready's read is in flight; a community group also waits until
+/// the first ready's read has ended. The state decides nothing else: a resyncing (3) or joining (1) row reads.
 #[test]
 fn the_stored_messages_rule() {
     let g = [10u8; 16];
@@ -2976,23 +2987,32 @@ fn the_stored_messages_rule() {
     };
     let community = Some([8; 16]);
     let mut gate = RemovalGate::default();
-    assert_eq!(stored_access(&row(community, 2), &gate), StoredAccess::Read);
-    for state in [0, 1, 3, 4] {
+    assert_eq!(
+        stored_access(&row(community, 2), &gate),
+        StoredAccess::Wait,
+        "no ready's feed read yet"
+    );
+    assert_eq!(
+        stored_access(&row(None, 2), &gate),
+        StoredAccess::Read,
+        "a DM has no feed"
+    );
+    let (generation, started) = gate.start();
+    assert_eq!(stored_access(&row(None, 2), &gate), StoredAccess::Wait);
+    assert!(gate.read(generation, (started, HashMap::new())));
+    for state in [0, 1, 2, 3] {
         assert_eq!(
             stored_access(&row(community, state), &gate),
-            StoredAccess::Held,
+            StoredAccess::Read,
             "state {state}"
         );
     }
-    assert_eq!(stored_access(&row(None, 3), &gate), StoredAccess::Read);
+    assert_eq!(stored_access(&row(community, 4), &gate), StoredAccess::Held);
     assert_eq!(stored_access(&row(None, 4), &gate), StoredAccess::Held);
     gate.hold(g);
-    assert_eq!(stored_access(&row(community, 2), &gate), StoredAccess::Held);
+    assert_eq!(stored_access(&row(community, 3), &gate), StoredAccess::Held);
     gate.cleared(&g);
-    let (generation, started) = gate.start();
-    assert_eq!(stored_access(&row(community, 2), &gate), StoredAccess::Wait);
-    assert!(gate.read(generation, (started, HashMap::new())));
-    assert_eq!(stored_access(&row(community, 2), &gate), StoredAccess::Read);
+    assert_eq!(stored_access(&row(community, 3), &gate), StoredAccess::Read);
 }
 
 /// Fix round 5: an external join over a gone row (state 4 → 1, its history kept) is held while it joins, by the mark
@@ -3013,7 +3033,9 @@ fn a_gone_row_staged_joining_is_held_before_any_hold_reaches_the_gate() {
     };
     set_state(4);
     let owed = crate::sync::RemovalsOwed::default();
-    let gate = RemovalGate::with_owed(owed.clone());
+    let mut gate = RemovalGate::with_owed(owed.clone());
+    let (generation, started) = gate.start();
+    gate.read(generation, (started, HashMap::new()));
     let ((), turned) = owed.activating(&mut core, |_| vec![SEED_GROUP], |_| set_state(1));
     assert_eq!(turned, vec![SEED_GROUP]);
     let row = crate::sync::GroupRow::decode_one(&core.group_row(&SEED_GROUP).unwrap())
@@ -3027,4 +3049,146 @@ fn a_gone_row_staged_joining_is_held_before_any_hold_reaches_the_gate() {
         .unwrap()
         .unwrap();
     assert_eq!(stored_access(&row, &gate), StoredAccess::Held);
+}
+
+/// A ready's read of every removal feed ended with nothing unread ([`Update::RemovalsRead`]): the gate opens.
+pub(crate) fn open_removals(inner: &Inner) {
+    let mut g = gate(&inner.removals);
+    let (generation, started) = g.start();
+    g.read(generation, (started, HashMap::new()));
+}
+
+/// The snapshots `inner` reads.
+pub(crate) fn state_of(inner: &Inner) -> watch::Receiver<Arc<AppState>> {
+    inner.state.clone()
+}
+
+/// Task 1c: a channel whose group needs a resync (state 3: an apply failed, the membership was lost, a resync was
+/// discarded) keeps the timeline its read feed covers; it is not blanked until the next ready.
+#[tokio::test]
+async fn a_channel_needing_a_resync_keeps_its_timeline() {
+    let (store, _) = seeded_community_store();
+    let (mut p, _rx, _state, _core, _engine) = offline_publisher_on(store.clone());
+    p.state = seeded_state();
+    {
+        let mut g = gate(&p.removals);
+        let (generation, started) = g.start();
+        g.read(generation, (started, HashMap::new()));
+    }
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_groups SET state=3 WHERE group_id=?1",
+            [SEED_GROUP.as_slice()],
+        )
+        .unwrap();
+    p.refresh_channels(&HashSet::from([SEED_CHANNEL])).await;
+    let shown = p
+        .state
+        .timelines
+        .get(&ChannelId(SEED_CHANNEL))
+        .map(|t| t.bodies().join("|"));
+    assert!(
+        shown
+            .as_deref()
+            .is_some_and(|b| b.contains("the root message")),
+        "{shown:?}"
+    );
+}
+
+/// Task 1c: a held group's take-down clears everything shown of its stored messages: the timeline, pins, mention rows,
+/// search hits, thread summaries and list, and the open thread's replies. Another channel's are left.
+#[test]
+fn a_take_down_clears_everything_shown_of_the_channel() {
+    use crate::state::messages::{PinnedItem, Timeline};
+    use crate::state::search::SearchHit;
+    use crate::state::threads::{OpenThread, ThreadData, ThreadSummary};
+    use crate::state::unread::MentionRow;
+    let (held, other) = (ChannelId([7; 16]), ChannelId([9; 16]));
+    let root = MessageId([3; 16]);
+    let mut s = AppState::default();
+    for c in [held, other] {
+        s.timelines.insert(
+            c,
+            Timeline {
+                channel_id: c,
+                group: Default::default(),
+                items: Vec::new(),
+                has_earlier: false,
+            },
+        );
+        s.messages.pins.insert(
+            c,
+            vec![PinnedItem {
+                msg_id: root,
+                seq: 1,
+                sender_user: None,
+                excerpt: "pinned".into(),
+                pinned_by: UserId([1; 16]),
+                pinned_seq: 2,
+                ts: 0,
+                thread_root: None,
+            }],
+        );
+        s.mentions.rows.push(MentionRow {
+            channel: c,
+            community: None,
+            seq: 1,
+            msg_id: root,
+            thread_root: None,
+            sender: UserId([1; 16]),
+            ts: 0,
+            unread: true,
+            excerpt: "a mention".into(),
+        });
+        s.search.hits.push(SearchHit {
+            channel: c,
+            community: None,
+            seq: 1,
+            snippet: "a hit".into(),
+            author: None,
+            ts: None,
+            thread_root: None,
+        });
+        s.threads.summaries.insert(
+            c,
+            HashMap::from([(
+                root,
+                ThreadSummary {
+                    count: 1,
+                    last_ts: 0,
+                    unread: 0,
+                    mentions: 0,
+                },
+            )]),
+        );
+        s.threads.list.insert(c, Vec::new());
+    }
+    s.threads.open = Some(OpenThread {
+        channel: held,
+        root,
+    });
+    s.threads.threads.insert(
+        root,
+        ThreadData {
+            channel: held,
+            root: None,
+            replies: Vec::new(),
+            has_earlier: true,
+            count: 3,
+        },
+    );
+    take_down_stored(&mut s, held);
+    assert!(!s.timelines.contains_key(&held) && s.timelines.contains_key(&other));
+    assert!(!s.messages.pins.contains_key(&held) && s.messages.pins.contains_key(&other));
+    assert!(s.mentions.rows.iter().all(|r| r.channel == other) && s.mentions.rows.len() == 1);
+    assert!(s.search.hits.iter().all(|h| h.channel == other) && s.search.hits.len() == 1);
+    assert!(!s.threads.summaries.contains_key(&held) && s.threads.summaries.contains_key(&other));
+    assert!(!s.threads.list.contains_key(&held) && s.threads.list.contains_key(&other));
+    assert_eq!(
+        s.threads.threads[&root].count, 0,
+        "the open thread shows nothing of it"
+    );
+    assert!(s.threads.threads[&root].replies.is_empty());
 }

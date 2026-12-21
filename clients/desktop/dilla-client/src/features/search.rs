@@ -185,11 +185,12 @@ impl Search {
                 Ok(Vec::new())
             };
             // A failed search still ends "searching": the palette shows nothing found, and the caller gets the error.
-            let (hits, error) = match found {
+            let (hits, error): ((Vec<SearchHit>, Vec<crate::sync::GroupRow>), _) = match found {
                 Ok(hits) => (readable_hits(&inner, hits).await, None),
-                Err(e) => (Vec::new(), Some(e)),
+                Err(e) => ((Vec::new(), Vec::new()), Some(e)),
             };
-            inner.publish(move |s| settle(&mut s.search, request, hits));
+            let (hits, rows) = hits;
+            publish_hits(&inner, request, hits, rows);
             error.map_or(Ok(()), Err)
         })
     }
@@ -216,16 +217,42 @@ fn settle(search: &mut SearchState, request: u64, hits: Vec<SearchHit>) {
     }
 }
 
-/// `hits` without those whose channel's group may not be shown now: checked again just before they are published, as
-/// a group may be held after the search read it ([`Inner::stored_access`]).
-async fn readable_hits(inner: &Inner, hits: Vec<SearchHit>) -> Vec<SearchHit> {
+/// `hits` without those whose channel's group may not be shown now, and the group rows read for it: checked again
+/// after the core's search, as a group may be held after the search read it ([`Inner::stored_access`]); the publish
+/// checks once more ([`Inner::publish_checked`]).
+async fn readable_hits(
+    inner: &Inner,
+    hits: Vec<SearchHit>,
+) -> (Vec<SearchHit>, Vec<crate::sync::GroupRow>) {
     let rows = inner.engine().groups().await;
-    hits.into_iter()
+    let hits = hits
+        .into_iter()
         .filter(|h| {
             crate::state::channels::channel_group(h.channel, &rows)
                 .is_some_and(|g| inner.stored_access(g) == StoredAccess::Read)
         })
-        .collect()
+        .collect();
+    (hits, rows)
+}
+
+/// Publishes request `request`'s `hits` ([`settle`]), checked once more on the publisher's loop: a hold that landed
+/// after [`readable_hits`] drops its hits ([`Inner::publish_checked`]).
+fn publish_hits(
+    inner: &Inner,
+    request: u64,
+    hits: Vec<SearchHit>,
+    rows: Vec<crate::sync::GroupRow>,
+) {
+    inner.publish_checked(rows.clone(), move |s, readable| {
+        let hits = hits
+            .into_iter()
+            .filter(|h| {
+                crate::state::channels::channel_group(h.channel, &rows)
+                    .is_some_and(|g| readable(&g.group_id))
+            })
+            .collect();
+        settle(&mut s.search, request, hits);
+    });
 }
 
 /// Runs the core's search and resolves its hits.
@@ -524,11 +551,34 @@ mod tests {
             "held: no hit"
         );
         // A hit read before the hold is dropped before it is published.
-        assert!(readable_hits(&inner, found.clone()).await.is_empty());
+        assert!(readable_hits(&inner, found.clone()).await.0.is_empty());
         clear_removals(&inner, SEED_GROUP);
         let again = find(&inner, "root message").await.unwrap();
         assert_eq!(again.len(), 1);
         assert_eq!(again[0].channel, ChannelId(SEED_CHANNEL));
-        assert_eq!(readable_hits(&inner, found).await.len(), 1);
+        assert_eq!(readable_hits(&inner, found).await.0.len(), 1);
+    }
+
+    /// Task 1c: a hold that lands between a search's last check and its publish drops the hit on the publisher's loop.
+    #[tokio::test]
+    async fn a_hold_between_the_check_and_the_publish_drops_the_hit() {
+        use crate::client::tests::{
+            SEED_GROUP, hold_removals, offline_inner, seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, mut published, _dir) = offline_inner(store, seeded_state());
+        let found = find(&inner, "root message").await.unwrap();
+        let (hits, rows) = readable_hits(&inner, found).await;
+        assert_eq!(hits.len(), 1, "passed the check");
+        hold_removals(&inner, SEED_GROUP);
+        let mut state = seeded_state();
+        state.search.loading = true;
+        publish_hits(&inner, state.search.request, hits, rows);
+        published.apply(&mut state);
+        assert!(!state.search.loading, "the request settled");
+        assert!(
+            state.search.hits.is_empty(),
+            "with no hit of the held group"
+        );
     }
 }

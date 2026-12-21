@@ -670,12 +670,17 @@ async fn republish_timelines(inner: &Arc<Inner>) {
             TIMELINE_PAGE,
         ));
     }
-    inner.publish(move |state| {
+    // Inserted only if each group may still be shown on the publisher's loop; a held one is taken down.
+    inner.publish_checked(groups.clone(), move |state, readable| {
         for channel in held {
-            state.timelines.remove(&channel);
+            crate::client::take_down_stored(state, channel);
         }
         for t in fresh {
-            state.timelines.insert(t.channel_id, t);
+            let still = crate::state::channels::channel_group(t.channel_id, &groups)
+                .is_some_and(|g| readable(&g.group_id));
+            if still {
+                state.timelines.insert(t.channel_id, t);
+            }
         }
     });
 }

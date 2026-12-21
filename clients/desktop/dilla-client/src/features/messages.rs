@@ -304,15 +304,14 @@ impl Messages {
         let inner = self.inner.clone();
         self.inner.spawn(async move {
             let g = Self::group_of(&inner, channel).await?;
-            // A pin is a stored message: none of a group that may not be shown ([`Inner::stored_access`]).
-            let readable =
-                inner.engine().row(g).await.is_some_and(|row| {
-                    inner.stored_access(&row) == crate::client::StoredAccess::Read
-                });
-            if !readable {
-                inner.publish(move |s| {
-                    s.messages.pins.remove(&channel);
-                });
+            // A pin is a stored message: none of a group that may not be shown ([`Inner::stored_access`]). A held
+            // group's are taken down; one waiting for a ready's feed read keeps what it shows.
+            let row = inner.engine().row(g).await;
+            let access = row.as_ref().map(|row| inner.stored_access(row));
+            if access != Some(crate::client::StoredAccess::Read) {
+                if access != Some(crate::client::StoredAccess::Wait) {
+                    inner.publish(move |s| crate::client::take_down_stored(s, channel));
+                }
                 return Ok(());
             }
             let raw = try_core(inner.engine().core(), move |c| c.pins(&g))
@@ -320,8 +319,10 @@ impl Messages {
                 .map_err(|e| ClientError::Runtime(e.to_string()))?
                 .map_err(|e| ClientError::Sync(e.code.to_owned()))?;
             let items = decode_pins(&raw).map_err(|e| ClientError::Sync(e.to_string()))?;
-            inner.publish(move |s| {
-                s.messages.pins.insert(channel, items);
+            inner.publish_checked(row.into_iter().collect(), move |s, readable| {
+                if readable(&g) {
+                    s.messages.pins.insert(channel, items);
+                }
             });
             Ok(())
         })

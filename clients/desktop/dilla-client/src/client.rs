@@ -1532,6 +1532,54 @@ impl Inner {
         stored_access(row, &gate(&self.removals))
     }
 
+    /// [`Inner::stored_access`] to be asked later: inside a core call or a publish closure.
+    pub(crate) fn stored_check(&self) -> StoredCheck {
+        StoredCheck(self.removals.clone())
+    }
+
+    /// Moves each time the gate may have released a group ([`RemovalGate::released`]): a reader that skipped a group
+    /// while it waited reads it again.
+    pub(crate) fn removals_released(&self) -> u64 {
+        gate(&self.removals).released
+    }
+
+    /// [`Inner::publish`] of a change built from stored messages of the groups `rows`: `f` is given, on the publisher's
+    /// loop, whether each group may still be shown ([`stored_access`], asked there, after any hold queued before), so a
+    /// hold that lands between the read and the publish keeps the group's messages out.
+    pub(crate) fn publish_checked(
+        &self,
+        rows: Vec<GroupRow>,
+        f: impl FnOnce(&mut AppState, &dyn Fn(&[u8; 16]) -> bool) + Send + 'static,
+    ) {
+        let check = self.stored_check();
+        self.publish(move |s| {
+            let readable = |g: &[u8; 16]| {
+                rows.iter()
+                    .find(|r| r.group_id == *g)
+                    .is_some_and(|r| check.access(r) == StoredAccess::Read)
+            };
+            f(s, &readable);
+        });
+    }
+
+    /// [`Inner::publish_checked`], answered as [`Inner::publish_settled`].
+    pub(crate) async fn publish_settled_checked(
+        &self,
+        rows: Vec<GroupRow>,
+        f: impl FnOnce(&mut AppState, &dyn Fn(&[u8; 16]) -> bool) + Send + 'static,
+    ) -> Result<(), ClientError> {
+        let check = self.stored_check();
+        self.publish_settled(move |s| {
+            let readable = |g: &[u8; 16]| {
+                rows.iter()
+                    .find(|r| r.group_id == *g)
+                    .is_some_and(|r| check.access(r) == StoredAccess::Read)
+            };
+            f(s, &readable);
+        })
+        .await
+    }
+
     /// [`Inner::stored_access`] of `channel`'s text group ([`channel_group`]), `None` when this device holds none.
     pub(crate) async fn channel_access(
         &self,
@@ -2473,18 +2521,62 @@ pub(crate) enum StoredAccess {
 }
 
 /// The privacy rule for every reader of stored messages: no stored message of a community text group (kind 0 with a
-/// community) is shown before that group's removal feed has been read. A community group is readable only while active
-/// (state 2), not marked owed by the engine ([`RemovalsOwed`]: it turned active, or left gone, and its feed has not been
-/// read since) and not held by the gate. A gone row (state 4) of any group shows nothing. Other groups (DMs) have no
-/// feed: they wait only for a ready's read in flight, as every timeline does.
+/// community) is shown before that group's removal feed has been read. A gone row (state 4) shows nothing. Any other
+/// row is held while the gate holds it (its feed read failed, or the engine marked it owed: it turned active or left
+/// gone, [`RemovalsOwed`], and its feed has not been read since). It waits while a ready's read of every feed is in
+/// flight, and a community group also until the first one has ended (the start, offline). The row's state decides
+/// nothing else: a group needing a resync (state 3) keeps the history its read feed covers.
 fn stored_access(row: &GroupRow, gate: &RemovalGate) -> StoredAccess {
     let community = row.kind == 0 && row.community_id.is_some();
-    if row.state == 4 || (community && row.state != 2) || gate.holds(&row.group_id) {
+    if row.state == 4 || gate.holds(&row.group_id) {
         StoredAccess::Held
-    } else if gate.pending.is_some() {
+    } else if gate.pending.is_some() || (community && !gate.opened) {
         StoredAccess::Wait
     } else {
         StoredAccess::Read
+    }
+}
+
+/// [`stored_access`] for a reader off the publisher's loop: it can be asked inside a core call or a publish closure, so
+/// a hold that lands between a reader's check and its publish is seen ([`Inner::publish_checked`]).
+#[derive(Clone)]
+pub(crate) struct StoredCheck(SharedGate);
+
+impl StoredCheck {
+    pub(crate) fn access(&self, row: &GroupRow) -> StoredAccess {
+        stored_access(row, &gate(&self.0))
+    }
+
+    /// Inside a core call: whether `group`'s stored messages may be shown, its row as the core holds it now.
+    pub(crate) fn readable_in(&self, c: &dilla_core::client::ClientCore, group: &[u8; 16]) -> bool {
+        c.group_row(group)
+            .ok()
+            .and_then(|raw| GroupRow::decode_one(&raw).ok().flatten())
+            .is_some_and(|row| self.access(&row) == StoredAccess::Read)
+    }
+}
+
+/// Takes down everything shown of `channel`'s stored messages (its group is held, [`StoredAccess::Held`]): its timeline,
+/// pins, mention rows, search hits, thread summaries and list, and the open thread's replies if it is one of its (the
+/// pane then says its root cannot be shown).
+pub(crate) fn take_down_stored(s: &mut AppState, channel: ChannelId) {
+    s.timelines.remove(&channel);
+    s.messages.pins.remove(&channel);
+    s.mentions.rows.retain(|r| r.channel != channel);
+    s.search.hits.retain(|h| h.channel != channel);
+    s.threads.summaries.remove(&channel);
+    s.threads.list.remove(&channel);
+    if let Some(open) = s.threads.open.filter(|o| o.channel == channel) {
+        let empty = crate::state::threads::ThreadData {
+            channel,
+            root: None,
+            replies: Vec::new(),
+            has_earlier: false,
+            count: 0,
+        };
+        if s.threads.threads.get(&open.root) != Some(&empty) {
+            s.threads.threads.insert(open.root, empty);
+        }
     }
 }
 
@@ -2511,6 +2603,12 @@ struct RemovalGate {
     /// The engine's marks: a community group turned active whose feed has not been read since is held, whatever the
     /// gate's own sets hold (the mark is set in the core call that turns it active, before any message could hold it).
     owed: RemovalsOwed,
+    /// A ready's read of every removal feed has ended once: until it has (the start, offline), no community group's
+    /// stored messages are shown, whatever the store holds.
+    opened: bool,
+    /// Counts what may have released a group (a ready's read, a clearing, a retry): a reader that skipped a group
+    /// while it waited reads again when it moves ([`Inner::removals_released`]).
+    released: u64,
 }
 
 /// The answer of one read of removal feeds: when it started ([`RemovalGate::clock`]) and what is still unread.
@@ -2547,8 +2645,10 @@ impl RemovalGate {
     /// A ready's read ended: answers whether it was the newest one.
     fn read(&mut self, generation: u64, answers: FeedAnswers) -> bool {
         self.apply(answers);
+        self.released += 1;
         if self.pending == Some(generation) {
             self.pending = None;
+            self.opened = true;
             true
         } else {
             false
@@ -2570,6 +2670,7 @@ impl RemovalGate {
     }
 
     fn cleared(&mut self, group: &[u8; 16]) {
+        self.released += 1;
         self.clock += 1;
         self.cleared_at.insert(*group, self.clock);
         self.unread_at.remove(group);
@@ -2617,6 +2718,7 @@ impl RemovalGate {
 
     /// A retry ended. Its groups are taken off first (a group that read is not in the answers), then its answers.
     fn retried(&mut self, groups: &[[u8; 16]], answers: FeedAnswers) {
+        self.released += 1;
         self.retrying = false;
         let started = answers.0;
         for g in groups {
@@ -2645,6 +2747,7 @@ impl Publisher {
             let mut reread: HashSet<[u8; 16]> = HashSet::new();
             // The "load earlier" presses and the settled applies, answered once their snapshot is published.
             let mut earlier: Vec<oneshot::Sender<Result<(), ClientError>>> = Vec::new();
+            let released = gate(&self.removals).released;
             for update in batch {
                 match update {
                     Update::Group(g) => {
@@ -2835,6 +2938,15 @@ impl Publisher {
             }
             if structure {
                 self.load_structure();
+            }
+            // The gate may have released a group: the mentions inbox, which skips a held or waiting group's rows, is
+            // read again (the threads area's loop sees the move in its signature).
+            if gate(&self.removals).released != released
+                && let Some(inner) = self.inner.get().and_then(Weak::upgrade)
+            {
+                tokio::spawn(async move {
+                    let _ = crate::features::mentions::reload(&inner).await;
+                });
             }
             if reread_all {
                 let all: HashSet<[u8; 16]> = self
@@ -3460,7 +3572,7 @@ impl Publisher {
             };
             if access != StoredAccess::Read {
                 if access == StoredAccess::Held {
-                    self.state.timelines.remove(&id);
+                    take_down_stored(&mut self.state, id);
                 }
                 match failed {
                     Some(why) => {

@@ -33,6 +33,7 @@ use crate::state::threads::{OpenThread, ReplyTarget, ThreadData, ThreadListEntry
 use crate::state::{
     AppState, ChannelGroupState, ChannelId, DividerKey, MessageId, TIMELINE_PAGE, TimelineItem,
 };
+use crate::sync::GroupRow;
 use crate::sync::api::try_core;
 use crate::sync::value::{self, DecodeError, Rows, arr, at_least, bin16, opt, u53};
 
@@ -155,6 +156,8 @@ struct Signature {
     channels: Vec<ChannelLook>,
     open: Option<OpenThread>,
     pending: usize,
+    /// The removal gate's releases ([`Inner::removals_released`]): a group skipped while it waited is read on release.
+    released: u64,
 }
 
 /// One tracked channel: its group's (next seq, state) and how many rows its timeline shows.
@@ -362,13 +365,24 @@ impl Threads {
             // shown (`thread.rootMissing`), as the worker's `refreshThread` does for a null group.
             let read = read_thread(&inner, &me, open, None).await;
             let failed = read.as_ref().err().cloned();
+            // A group waiting for a ready's feed read keeps the pane loading: the loop reads it on release.
+            let waiting = matches!(&failed, Some(ClientError::Sync(code)) if code == REMOVALS_WAIT);
+            let rows = channel_rows(&inner, channel).await;
+            let group = rows.first().map(|r| r.group_id);
             let data = read.unwrap_or_else(|_| empty_thread(channel));
+            let checked = failed.is_none();
             // Only if no newer read of the thread has landed (a refresh's, started after this one).
             me.end_read(
                 order,
                 open,
-                Some(|| {
-                    inner.publish(move |s| {
+                (!waiting).then_some(|| {
+                    inner.publish_checked(rows, move |s, readable| {
+                        // What was read is shown only if its group may still be shown.
+                        let data = if checked && !group.is_some_and(|g| readable(&g)) {
+                            empty_thread(channel)
+                        } else {
+                            data
+                        };
                         if s.threads.open == Some(open)
                             && s.threads.threads.get(&open.root) != Some(&data)
                         {
@@ -466,8 +480,10 @@ impl Threads {
                 return Ok(());
             };
             let older = read_thread(&inner, &me, open, Some(oldest)).await?;
-            inner.publish(move |s| {
-                if s.threads.open != Some(open) {
+            let rows = channel_rows(&inner, open.channel).await;
+            let group = rows.first().map(|r| r.group_id);
+            inner.publish_checked(rows, move |s, readable| {
+                if s.threads.open != Some(open) || !group.is_some_and(|g| readable(&g)) {
                     return;
                 }
                 if let Some(now) = s.threads.threads.get_mut(&open.root) {
@@ -760,6 +776,7 @@ async fn signature(inner: &Arc<Inner>, me: &PerClient) -> Signature {
             .collect(),
         open: snap.threads.open,
         pending: me.sends.lock().map_or(0, |s| s.len()),
+        released: inner.removals_released(),
     }
 }
 
@@ -790,33 +807,39 @@ enum Unreadable {
 
 /// The text group of `channel`, if its stored messages may be read and shown now ([`Inner::stored_access`]).
 async fn readable_group_of(inner: &Inner, channel: ChannelId) -> Result<[u8; 16], Unreadable> {
+    readable_row_of(inner, channel).await.map(|r| r.group_id)
+}
+
+/// [`readable_group_of`], answering the group's row.
+async fn readable_row_of(inner: &Inner, channel: ChannelId) -> Result<GroupRow, Unreadable> {
     match inner.channel_access(channel).await {
         None => Err(Unreadable::Unknown),
-        Some((row, StoredAccess::Read)) => Ok(row.group_id),
+        Some((row, StoredAccess::Read)) => Ok(row),
         Some((_, StoredAccess::Wait)) => Err(Unreadable::Wait),
         Some((_, StoredAccess::Held)) => Err(Unreadable::Held),
     }
 }
 
-/// `channel`'s published thread data is taken down (its group is held, [`Unreadable::Held`]): its summaries, its list
-/// and the open thread's replies, if the open thread is one of its.
+/// Everything shown of `channel`'s stored messages is taken down: its group is held ([`Unreadable::Held`],
+/// [`crate::client::take_down_stored`]).
 fn take_down(inner: &Arc<Inner>, channel: ChannelId) {
-    let snap = inner.snapshot();
-    let open = snap.threads.open.filter(|o| o.channel == channel);
-    let shown = snap.threads.summaries.contains_key(&channel)
-        || snap.threads.list.contains_key(&channel)
-        || open.is_some_and(|o| snap.threads.threads.get(&o.root) != Some(&empty_thread(channel)));
-    if !shown {
-        return;
-    }
-    inner.publish(move |s| {
-        s.threads.summaries.remove(&channel);
-        s.threads.list.remove(&channel);
-        if let Some(open) = s.threads.open.filter(|o| o.channel == channel) {
-            s.threads.threads.insert(open.root, empty_thread(channel));
-        }
-    });
+    inner.publish(move |s| crate::client::take_down_stored(s, channel));
 }
+
+/// `channel`'s text group row, if this device holds one: the rows a checked publish asks about
+/// ([`Inner::publish_checked`]).
+async fn channel_rows(inner: &Inner, channel: ChannelId) -> Vec<GroupRow> {
+    inner
+        .channel_access(channel)
+        .await
+        .map(|(row, _)| vec![row])
+        .unwrap_or_default()
+}
+
+/// [`read_thread`]'s code for a group waiting for a ready's feed read (the pane stays loading).
+const REMOVALS_WAIT: &str = "E_REMOVALS_WAIT";
+/// [`read_thread`]'s code for a held group (the pane shows nothing of it).
+const REMOVALS_HELD: &str = "E_REMOVALS_UNREAD";
 
 /// The thread a pane shows when its root cannot be shown (`thread.rootMissing`).
 fn empty_thread(channel: ChannelId) -> ThreadData {
@@ -957,11 +980,12 @@ fn decode_list(raw: &[u8]) -> Result<Vec<ThreadListEntry>, DecodeError> {
 
 /// Publishes `list` as `channel`'s when it changed, unless the channel is no longer tracked: a read that answers after
 /// [`Threads::untrack`] must not bring the list back.
-fn publish_list(inner: &Arc<Inner>, channel: ChannelId, list: Vec<ThreadListEntry>) {
+fn publish_list(inner: &Arc<Inner>, row: GroupRow, channel: ChannelId, list: Vec<ThreadListEntry>) {
     let snap = inner.snapshot();
     if snap.threads.tracked.contains(&channel) && snap.threads.list.get(&channel) != Some(&list) {
-        inner.publish(move |s| {
-            if s.threads.tracked.contains(&channel) {
+        let group = row.group_id;
+        inner.publish_checked(vec![row], move |s, readable| {
+            if s.threads.tracked.contains(&channel) && readable(&group) {
                 s.threads.list.insert(channel, list);
             }
         });
@@ -970,11 +994,12 @@ fn publish_list(inner: &Arc<Inner>, channel: ChannelId, list: Vec<ThreadListEntr
 
 /// Reads `channel`'s thread list and publishes it when it changed.
 async fn read_list(inner: &Arc<Inner>, channel: ChannelId) {
-    let group = match readable_group_of(inner, channel).await {
-        Ok(group) => group,
+    let row = match readable_row_of(inner, channel).await {
+        Ok(row) => row,
         Err(Unreadable::Held) => return take_down(inner, channel),
         Err(_) => return,
     };
+    let group = row.group_id;
     let Ok(Ok(Ok(list))) = try_core(inner.engine().core(), move |c| {
         c.threads(&group).map(|raw| decode_list(&raw))
     })
@@ -982,7 +1007,7 @@ async fn read_list(inner: &Arc<Inner>, channel: ChannelId) {
     else {
         return;
     };
-    publish_list(inner, channel, list);
+    publish_list(inner, row, channel, list);
 }
 
 /// core-port `threadActivity`: `[[root, unread, mentions, last_read_seq]...]`, the threads with an unread reply.
@@ -1081,7 +1106,8 @@ async fn read_thread(
         .await
         .map_err(|why| match why {
             Unreadable::Unknown => ClientError::UnknownChannel,
-            Unreadable::Wait | Unreadable::Held => ClientError::Sync("E_REMOVALS_UNREAD".into()),
+            Unreadable::Wait => ClientError::Sync(REMOVALS_WAIT.into()),
+            Unreadable::Held => ClientError::Sync(REMOVALS_HELD.into()),
         })?;
     let root = open.root.0;
     let before = before.unwrap_or(0);
@@ -1170,14 +1196,16 @@ async fn refresh(inner: &Arc<Inner>, me: &PerClient, extra: Option<ChannelId>, f
     channels.sort();
     channels.dedup();
     for channel in channels {
-        let group = match readable_group_of(inner, channel).await {
-            Ok(group) => group,
+        // Held: taken down. Waiting for a ready's feed read: skipped, and read on release (the signature moves).
+        let row = match readable_row_of(inner, channel).await {
+            Ok(row) => row,
             Err(Unreadable::Held) => {
                 take_down(inner, channel);
                 continue;
             }
             Err(_) => continue,
         };
+        let group = row.group_id;
         me.reads.fetch_add(1, Ordering::AcqRel);
         // The list is a GROUP BY over every reply: only a channel whose list a window shows is read, in this same trip.
         let want_list = snap.threads.listing.contains(&channel);
@@ -1197,7 +1225,7 @@ async fn refresh(inner: &Arc<Inner>, me: &PerClient, extra: Option<ChannelId>, f
             .and_then(|raw| raw.ok())
             .and_then(|raw| decode_list(&raw).ok())
         {
-            publish_list(inner, channel, list);
+            publish_list(inner, row.clone(), channel, list);
         }
         if let Some(outbox) = outbox.ok().and_then(|raw| decode_outbox(&raw).ok()) {
             me.settle(group, &outbox.iter().map(|r| r.msg_id).collect());
@@ -1231,8 +1259,10 @@ async fn refresh(inner: &Arc<Inner>, me: &PerClient, extra: Option<ChannelId>, f
             });
         }
         if snap.threads.summaries.get(&channel) != Some(&fresh) {
-            inner.publish(move |s| {
-                s.threads.summaries.insert(channel, fresh);
+            inner.publish_checked(vec![row], move |s, readable| {
+                if readable(&group) {
+                    s.threads.summaries.insert(channel, fresh);
+                }
             });
         }
     }
@@ -1246,6 +1276,8 @@ async fn refresh(inner: &Arc<Inner>, me: &PerClient, extra: Option<ChannelId>, f
             me.end_read(order, open, None::<fn()>).await;
             return;
         }
+        let rows = channel_rows(inner, open.channel).await;
+        let group = rows.first().map(|r| r.group_id);
         // Only if no newer read of the thread has landed: it lands even when it changes nothing, so an older one still
         // under way does not land after it. What it changes is weighed against the live state, not `snap`.
         me.end_read(
@@ -1253,8 +1285,8 @@ async fn refresh(inner: &Arc<Inner>, me: &PerClient, extra: Option<ChannelId>, f
             open,
             read.ok().map(|newest| {
                 || {
-                    inner.publish(move |s| {
-                        if s.threads.open != Some(open) {
+                    inner.publish_checked(rows, move |s, readable| {
+                        if s.threads.open != Some(open) || !group.is_some_and(|g| readable(&g)) {
                             return;
                         }
                         let merged = with_earlier(newest, s.threads.threads.get(&open.root));
@@ -1628,6 +1660,62 @@ mod tests {
             listed.threads.list.get(&channel).map(Vec::len),
             Some(1),
             "the list shows once the feed is in"
+        );
+    }
+
+    /// Task 1c: a thread opened while a ready's feed read is in flight stays loading (nothing is published for it), and
+    /// the gate's release moves the loop's signature, whose refresh fills the pane with no user action.
+    #[tokio::test]
+    async fn a_thread_opened_while_waiting_fills_on_release() {
+        use crate::client::tests::{
+            SEED_CHANNEL, offline_inner_closed, open_removals, seeded_community_store,
+            seeded_state, state_of,
+        };
+        let (store, root) = seeded_community_store();
+        let channel = ChannelId(SEED_CHANNEL);
+        let open = OpenThread {
+            channel,
+            root: MessageId(root),
+        };
+        let mut shown = seeded_state();
+        shown.threads.tracked.insert(channel);
+        shown.threads.open = Some(open);
+        // No ready's feed read has ended yet: the community group waits.
+        let (inner, mut published, _dir) = offline_inner_closed(store, shown.clone());
+        let me = per_client(&inner);
+        let threads = Threads {
+            inner: inner.clone(),
+            state: state_of(&inner),
+            me: me.clone(),
+        };
+        threads
+            .open(channel, MessageId(root))
+            .await
+            .unwrap()
+            .unwrap_err();
+        let mut state = shown.clone();
+        published.apply(&mut state);
+        assert_eq!(state.threads.open, Some(open));
+        assert!(
+            !state.threads.threads.contains_key(&MessageId(root)),
+            "loading, not the empty thread"
+        );
+        let before = signature(&inner, &me).await;
+        open_removals(&inner);
+        assert_ne!(
+            signature(&inner, &me).await,
+            before,
+            "the release moves the signature"
+        );
+        // What the loop runs on a moved signature.
+        refresh(&inner, &me, None, ReadFrom::Loop).await;
+        published.apply(&mut state);
+        let filled = state.threads.threads.get(&MessageId(root)).expect("filled");
+        assert_eq!(filled.replies.len(), 1);
+        assert_eq!(filled.replies[0].body, "a reply in the thread");
+        assert!(
+            state.threads.summaries.contains_key(&channel),
+            "the summaries too"
         );
     }
 }

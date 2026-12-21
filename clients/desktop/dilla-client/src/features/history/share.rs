@@ -599,6 +599,16 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
         Ok(expires) => expires,
         Err(no) => return no,
     };
+    // The group may have been held since the first check (a feed read failed, it moved): nothing is built of it.
+    if engine
+        .row(g)
+        .await
+        .is_none_or(|row| inner.stored_access(&row) != crate::client::StoredAccess::Read)
+    {
+        return Outcome::RemovalsUnread;
+    }
+    // And once more in the core call that queues the type 7 ([`crate::client::StoredCheck::readable_in`]).
+    let check = inner.stored_check();
     // Build. From here on any failure leaves the claim to lapse.
     let built = match build(inner, w.request_id, &groups, depth, max_part).await {
         Ok(built) => built,
@@ -641,7 +651,8 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
         // The opt-ins once more, in the core call that writes the type 7: a withdrawal queued since the read above is
         // seen there, and one queued after it is ordered after the type 7.
         let gate = move |c: &ClientCore| {
-            opt_ins_now(c, &g).is_ok_and(|rows| all_opted_in(&required, &rows))
+            check.readable_in(c, &g)
+                && opt_ins_now(c, &g).is_ok_and(|rows| all_opted_in(&required, &rows))
         };
         return match engine
             .queue_history(g, w.request_id, w.joiner_device, built, gate)
@@ -653,7 +664,9 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
         };
     }
     let msg = match engine
-        .queue_history(g, w.request_id, w.joiner_device, built, |_| true)
+        .queue_history(g, w.request_id, w.joiner_device, built, move |c| {
+            check.readable_in(c, &g)
+        })
         .await
     {
         Ok(Some(msg)) => msg,
