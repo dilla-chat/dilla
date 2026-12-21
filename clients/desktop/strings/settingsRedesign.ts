@@ -91,6 +91,8 @@ export const settingsRedesign = {
   'settingsRedesign.voice.group.mic': 'Microphone',
   'settingsRedesign.voice.group.processing': 'Processing',
   'settingsRedesign.voice.group.sounds': 'Sounds',
+  'settingsRedesign.voice.appSoundsVolume': 'App sounds volume',
+  'settingsRedesign.voice.appSoundsVolumeHint': 'Call sounds, the ring, holiday sounds and the About tune. Not people’s voices or the soundboard.',
   'settingsRedesign.voice.group.overlay': 'Overlay',
   'settingsRedesign.voice.inputVolume': 'Input volume',
   'settingsRedesign.voice.outputVolume': 'Output volume',
