@@ -2986,33 +2986,74 @@ fn the_stored_messages_rule() {
         pending_commit: false,
     };
     let community = Some([8; 16]);
+    // The server [8; 16] and its channel [7; 16] with this group, listed.
+    let listed = seeded_state();
     let mut gate = RemovalGate::default();
     assert_eq!(
-        stored_access(&row(community, 2), &gate),
+        stored_access(&row(community, 2), &gate, &listed),
         StoredAccess::Wait,
         "no ready's feed read yet"
     );
     assert_eq!(
-        stored_access(&row(None, 2), &gate),
+        stored_access(&row(None, 2), &gate, &listed),
         StoredAccess::Read,
         "a DM has no feed"
     );
     let (generation, started) = gate.start();
-    assert_eq!(stored_access(&row(None, 2), &gate), StoredAccess::Wait);
+    assert_eq!(
+        stored_access(&row(None, 2), &gate, &listed),
+        StoredAccess::Wait
+    );
     assert!(gate.read(generation, (started, HashMap::new())));
     for state in [0, 1, 2, 3] {
         assert_eq!(
-            stored_access(&row(community, state), &gate),
+            stored_access(&row(community, state), &gate, &listed),
             StoredAccess::Read,
             "state {state}"
         );
     }
-    assert_eq!(stored_access(&row(community, 4), &gate), StoredAccess::Held);
-    assert_eq!(stored_access(&row(None, 4), &gate), StoredAccess::Held);
+    assert_eq!(
+        stored_access(&row(community, 4), &gate, &listed),
+        StoredAccess::Held
+    );
+    assert_eq!(
+        stored_access(&row(None, 4), &gate, &listed),
+        StoredAccess::Held
+    );
     gate.hold(g);
-    assert_eq!(stored_access(&row(community, 3), &gate), StoredAccess::Held);
+    assert_eq!(
+        stored_access(&row(community, 3), &gate, &listed),
+        StoredAccess::Held
+    );
     gate.cleared(&g);
-    assert_eq!(stored_access(&row(community, 3), &gate), StoredAccess::Read);
+    assert_eq!(
+        stored_access(&row(community, 3), &gate, &listed),
+        StoredAccess::Read
+    );
+    // Out of the server (left, kicked, banned), or its channel no longer listed with this group: held.
+    let mut out = listed.clone();
+    out.communities.clear();
+    assert_eq!(
+        stored_access(&row(community, 2), &gate, &out),
+        StoredAccess::Held
+    );
+    let mut hidden = listed.clone();
+    hidden.channels.clear();
+    assert_eq!(
+        stored_access(&row(community, 2), &gate, &hidden),
+        StoredAccess::Held
+    );
+    let mut moved = listed.clone();
+    moved.channels[0].text_group_id = Some(GroupId([11; 16]));
+    assert_eq!(
+        stored_access(&row(community, 2), &gate, &moved),
+        StoredAccess::Held
+    );
+    assert_eq!(
+        stored_access(&row(None, 2), &gate, &out),
+        StoredAccess::Read,
+        "a DM is in no server"
+    );
 }
 
 /// Fix round 5: an external join over a gone row (state 4 → 1, its history kept) is held while it joins, by the mark
@@ -3036,19 +3077,20 @@ fn a_gone_row_staged_joining_is_held_before_any_hold_reaches_the_gate() {
     let mut gate = RemovalGate::with_owed(owed.clone());
     let (generation, started) = gate.start();
     gate.read(generation, (started, HashMap::new()));
+    let listed = seeded_state();
     let ((), turned) = owed.activating(&mut core, |_| vec![SEED_GROUP], |_| set_state(1));
     assert_eq!(turned, vec![SEED_GROUP]);
     let row = crate::sync::GroupRow::decode_one(&core.group_row(&SEED_GROUP).unwrap())
         .unwrap()
         .unwrap();
     assert_eq!(row.state, 1);
-    assert_eq!(stored_access(&row, &gate), StoredAccess::Held);
+    assert_eq!(stored_access(&row, &gate, &listed), StoredAccess::Held);
     // Active, its mark still set (no feed read yet): still held.
     set_state(2);
     let row = crate::sync::GroupRow::decode_one(&core.group_row(&SEED_GROUP).unwrap())
         .unwrap()
         .unwrap();
-    assert_eq!(stored_access(&row, &gate), StoredAccess::Held);
+    assert_eq!(stored_access(&row, &gate, &listed), StoredAccess::Held);
 }
 
 /// A ready's read of every removal feed ended with nothing unread ([`Update::RemovalsRead`]): the gate opens.
@@ -3097,88 +3139,97 @@ async fn a_channel_needing_a_resync_keeps_its_timeline() {
     );
 }
 
-/// Task 1c: a held group's take-down clears everything shown of its stored messages: the timeline, pins, mention rows,
-/// search hits, thread summaries and list, and the open thread's replies. Another channel's are left.
-#[test]
-fn a_take_down_clears_everything_shown_of_the_channel() {
+/// Puts in `s` something of each kind a channel shows of its stored messages: a timeline, a pin, a mention row, a
+/// search hit, a thread summary and list (root `root`).
+fn show_stored(s: &mut AppState, c: ChannelId, root: MessageId) {
     use crate::state::messages::{PinnedItem, Timeline};
     use crate::state::search::SearchHit;
-    use crate::state::threads::{OpenThread, ThreadData, ThreadSummary};
+    use crate::state::threads::ThreadSummary;
     use crate::state::unread::MentionRow;
-    let (held, other) = (ChannelId([7; 16]), ChannelId([9; 16]));
-    let root = MessageId([3; 16]);
-    let mut s = AppState::default();
-    for c in [held, other] {
-        s.timelines.insert(
-            c,
-            Timeline {
-                channel_id: c,
-                group: Default::default(),
-                items: Vec::new(),
-                has_earlier: false,
-            },
-        );
-        s.messages.pins.insert(
-            c,
-            vec![PinnedItem {
-                msg_id: root,
-                seq: 1,
-                sender_user: None,
-                excerpt: "pinned".into(),
-                pinned_by: UserId([1; 16]),
-                pinned_seq: 2,
-                ts: 0,
-                thread_root: None,
-            }],
-        );
-        s.mentions.rows.push(MentionRow {
-            channel: c,
-            community: None,
-            seq: 1,
+    s.timelines.insert(
+        c,
+        Timeline {
+            channel_id: c,
+            group: Default::default(),
+            items: Vec::new(),
+            has_earlier: false,
+        },
+    );
+    s.messages.pins.insert(
+        c,
+        vec![PinnedItem {
             msg_id: root,
-            thread_root: None,
-            sender: UserId([1; 16]),
-            ts: 0,
-            unread: true,
-            excerpt: "a mention".into(),
-        });
-        s.search.hits.push(SearchHit {
-            channel: c,
-            community: None,
             seq: 1,
-            snippet: "a hit".into(),
-            author: None,
-            ts: None,
+            sender_user: None,
+            excerpt: "pinned".into(),
+            pinned_by: UserId([1; 16]),
+            pinned_seq: 2,
+            ts: 0,
             thread_root: None,
-        });
-        s.threads.summaries.insert(
-            c,
-            HashMap::from([(
-                root,
-                ThreadSummary {
-                    count: 1,
-                    last_ts: 0,
-                    unread: 0,
-                    mentions: 0,
-                },
-            )]),
-        );
-        s.threads.list.insert(c, Vec::new());
-    }
-    s.threads.open = Some(OpenThread {
-        channel: held,
-        root,
+        }],
+    );
+    s.mentions.rows.push(MentionRow {
+        channel: c,
+        community: None,
+        seq: 1,
+        msg_id: root,
+        thread_root: None,
+        sender: UserId([1; 16]),
+        ts: 0,
+        unread: true,
+        excerpt: "a mention".into(),
     });
+    s.search.hits.push(SearchHit {
+        channel: c,
+        community: None,
+        seq: 1,
+        snippet: "a hit".into(),
+        author: None,
+        ts: None,
+        thread_root: None,
+    });
+    s.threads.summaries.insert(
+        c,
+        HashMap::from([(
+            root,
+            ThreadSummary {
+                count: 1,
+                last_ts: 0,
+                unread: 0,
+                mentions: 0,
+            },
+        )]),
+    );
+    s.threads.list.insert(c, Vec::new());
+}
+
+/// Opens the thread `root` of `channel` in `s`, with replies shown.
+fn open_thread_of(s: &mut AppState, channel: ChannelId, root: MessageId) {
+    use crate::state::threads::{OpenThread, ThreadData};
+    s.threads.open = Some(OpenThread { channel, root });
     s.threads.threads.insert(
         root,
         ThreadData {
-            channel: held,
+            channel,
             root: None,
             replies: Vec::new(),
             has_earlier: true,
             count: 3,
         },
     );
+}
+
+/// Task 1c: a held group's take-down clears everything shown of its stored messages: the timeline, pins, mention rows,
+/// search hits, thread summaries and list, and the open thread's replies. Another channel's are left.
+#[test]
+fn a_take_down_clears_everything_shown_of_the_channel() {
+    let (held, other) = (ChannelId([7; 16]), ChannelId([9; 16]));
+    let root = MessageId([3; 16]);
+    let mut s = AppState::default();
+    for c in [held, other] {
+        show_stored(&mut s, c, root);
+    }
+    open_thread_of(&mut s, held, root);
     take_down_stored(&mut s, held);
     assert!(!s.timelines.contains_key(&held) && s.timelines.contains_key(&other));
     assert!(!s.messages.pins.contains_key(&held) && s.messages.pins.contains_key(&other));
@@ -3191,4 +3242,159 @@ fn a_take_down_clears_everything_shown_of_the_channel() {
         "the open thread shows nothing of it"
     );
     assert!(s.threads.threads[&root].replies.is_empty());
+}
+
+/// Task 1c fix round 1: the gate's release counter ([`RemovalGate::released`]) moves only when a group is let go: a
+/// read clearing a group nothing held (every applied message of a community group reads its feed) moves it not, so the
+/// mentions inbox and the tracked threads are not read again for it.
+#[test]
+fn only_a_real_release_moves_the_gate() {
+    let (g, h) = ([3u8; 16], [4u8; 16]);
+    let mut gate = RemovalGate::default();
+    let (generation, started) = gate.start();
+    let at = gate.released;
+    assert!(gate.read(generation, (started, HashMap::new())));
+    assert_ne!(gate.released, at, "the first read ends the wait");
+    let at = gate.released;
+    gate.cleared_by_read(&g, false);
+    assert_eq!(
+        gate.released, at,
+        "a readable group's read releases nothing"
+    );
+    gate.cleared_by_read(&g, true);
+    assert_ne!(
+        gate.released, at,
+        "a read that took the owed mark off releases"
+    );
+    gate.hold(g);
+    let at = gate.released;
+    gate.cleared_by_read(&g, false);
+    assert_ne!(gate.released, at, "a held group's read releases");
+    // A ready's read: the newest ends the wait; an older one releases only what it lets go.
+    let (old, old_started) = gate.start();
+    let (newest, started) = gate.start();
+    let at = gate.released;
+    assert!(!gate.read(old, (old_started, HashMap::new())));
+    assert_eq!(gate.released, at, "an older read with nothing let go");
+    assert!(gate.read(newest, (started, transient(&[h]))));
+    assert_ne!(gate.released, at);
+    // A retry: only a group leaving the unread set releases.
+    gate.hold(g);
+    let (_, at_tick, groups) = gate.next_retry().unwrap();
+    let at = gate.released;
+    gate.retried(&groups, (at_tick, transient(&[g, h])));
+    assert_eq!(gate.released, at, "still unread");
+    let (_, at_tick, groups) = gate.next_retry().unwrap();
+    gate.retried(&groups, (at_tick, transient(&[h])));
+    assert_ne!(gate.released, at, "g read");
+}
+
+/// Task 1c fix round 1: the publisher reads the mentions inbox again on a real release only
+/// ([`Update::RemovalsCleared`]): an applied message's feed read in a readable group does not reset the inbox.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mentions_reload_only_on_a_real_release() {
+    let (mut p, rx, _state_rx, _core, _engine) = offline_publisher();
+    let (inner, mut published, _dir) = offline_inner(
+        Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap())),
+        seeded_state(),
+    );
+    p.removals = inner.removals.clone();
+    let _ = p.inner.set(Arc::downgrade(&inner));
+    let updates = p.updates.clone();
+    tokio::spawn(p.run(rx));
+    let g = [0x31u8; 16];
+    // A reload asks the publisher to begin it ([`Inner::publish_settled`] on the inner's channel).
+    let reloads = |published: &mut Published| {
+        let mut n = 0;
+        while let Ok(u) = published.0.try_recv() {
+            if matches!(u, Update::ApplyPublished(..)) {
+                n += 1;
+            }
+        }
+        n
+    };
+    let settle = || async {
+        let (tx, rx) = oneshot::channel();
+        updates
+            .send(Update::ApplyPublished(Box::new(|_| {}), tx))
+            .unwrap();
+        let _ = rx.await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    };
+    updates.send(Update::RemovalsCleared(g, false)).unwrap();
+    settle().await;
+    assert_eq!(reloads(&mut published), 0, "nothing was released");
+    hold_removals(&inner, g);
+    updates.send(Update::RemovalsCleared(g, false)).unwrap();
+    settle().await;
+    assert_eq!(reloads(&mut published), 1, "the held group was released");
+    updates.send(Update::RemovalsCleared(g, true)).unwrap();
+    settle().await;
+    assert_eq!(reloads(&mut published), 1, "its owed mark was taken off");
+}
+
+/// Task 1c fix round 1: leaving (or being kicked from) a server takes down everything shown of its channels' stored
+/// messages (timeline, mention rows, search hits, pins, thread data), as a gone group does; and every reader off the
+/// publisher's loop holds the group by the same rule ([`Inner::stored_access`]).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaving_a_server_takes_down_what_its_channels_show() {
+    let channel = ChannelId(SEED_CHANNEL);
+    let (store, root) = seeded_community_store();
+    let root = MessageId(root);
+    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher_on(store.clone());
+    {
+        let mut g = gate(&p.removals);
+        let (generation, started) = g.start();
+        g.read(generation, (started, HashMap::new()));
+    }
+    let shown = |p: &mut Publisher| {
+        show_stored(&mut p.state, channel, root);
+        open_thread_of(&mut p.state, channel, root);
+    };
+    let taken_down = |s: &AppState| {
+        !s.timelines.contains_key(&channel)
+            && !s.messages.pins.contains_key(&channel)
+            && s.mentions.rows.iter().all(|r| r.channel != channel)
+            && s.search.hits.iter().all(|h| h.channel != channel)
+            && !s.threads.summaries.contains_key(&channel)
+            && !s.threads.list.contains_key(&channel)
+            && s.threads.threads[&root].count == 0
+    };
+    // Left (or kicked): the server is no longer listed.
+    p.state = seeded_state();
+    shown(&mut p);
+    p.state.communities.clear();
+    p.refresh_channels(&HashSet::from([SEED_CHANNEL])).await;
+    assert!(taken_down(&p.state), "out of the server");
+    // Its group gone (state 4): the early exit takes down the same.
+    p.state = seeded_state();
+    shown(&mut p);
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_groups SET state=4 WHERE group_id=?1",
+            rusqlite::params![SEED_GROUP.as_slice()],
+        )
+        .unwrap();
+    p.refresh_channels(&HashSet::from([SEED_CHANNEL])).await;
+    assert!(taken_down(&p.state), "a gone group");
+    // A reader off the loop (threads, pins, search, mentions) asks the same rule against the published snapshot.
+    let row = |state| crate::sync::GroupRow {
+        group_id: SEED_GROUP,
+        kind: 0,
+        community_id: Some(SEED_COMMUNITY),
+        target_id: SEED_CHANNEL,
+        state,
+        epoch: 1,
+        next_seq: 1,
+        proposals_pending: 0,
+        pending_commit: false,
+    };
+    let (inner, _published, _dir) = offline_inner(store.clone(), seeded_state());
+    assert_eq!(inner.stored_access(&row(2)), StoredAccess::Read);
+    let mut out = seeded_state();
+    out.communities.clear();
+    let (inner, _published, _dir) = offline_inner(store, out);
+    assert_eq!(inner.stored_access(&row(2)), StoredAccess::Held);
 }

@@ -1686,7 +1686,7 @@ impl SyncHooks for GateEvents {
     fn trust_changed(&self) {}
     fn connection(&self, _: ConnectionEvent) {}
     fn community_changed(&self, _: [u8; 16]) {}
-    fn removals_read(&self, _: [u8; 16]) {
+    fn removals_read(&self, _: [u8; 16], _: bool) {
         self.push("read");
     }
     fn removals_unread(&self, _: [u8; 16]) {

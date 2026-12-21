@@ -599,16 +599,12 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
         Ok(expires) => expires,
         Err(no) => return no,
     };
-    // The group may have been held since the first check (a feed read failed, it moved): nothing is built of it.
-    if engine
-        .row(g)
-        .await
-        .is_none_or(|row| inner.stored_access(&row) != crate::client::StoredAccess::Read)
-    {
-        return Outcome::RemovalsUnread;
-    }
-    // And once more in the core call that queues the type 7 ([`crate::client::StoredCheck::readable_in`]).
-    let check = inner.stored_check();
+    // The group may have been held since the first check (a feed read failed, it moved): nothing is built of it. And
+    // once more in the core call that queues the type 7 ([`crate::client::StoredCheck::readable_in`]).
+    let check = match still_readable(inner, g).await {
+        Ok(check) => check,
+        Err(no) => return no,
+    };
     // Build. From here on any failure leaves the claim to lapse.
     let built = match build(inner, w.request_id, &groups, depth, max_part).await {
         Ok(built) => built,
@@ -673,6 +669,17 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
         Ok(None) | Err(_) => return Outcome::SendFailed,
     };
     finish(inner, sharer, g, w, msg, expires, parts_bytes).await
+}
+
+/// After the claim, before the build: whether `g`'s stored messages may still be shared (a hold may have landed since
+/// the first check), with the check the core call that queues the type 7 asks again.
+async fn still_readable(inner: &Inner, g: [u8; 16]) -> Result<crate::client::StoredCheck, Outcome> {
+    match inner.engine().row(g).await {
+        Some(row) if inner.stored_access(&row) == crate::client::StoredAccess::Read => {
+            Ok(inner.stored_check())
+        }
+        _ => Err(Outcome::RemovalsUnread),
+    }
 }
 
 /// The type 7 is queued: waits until it was stored, then reports the request done.
@@ -1712,5 +1719,35 @@ mod tests {
             )
             .unwrap();
         assert!(opt_ins_now(&core, &OPT_GROUP).is_err());
+    }
+
+    /// Task 1c fix round 1: the check after the claim. A hold that lands between the claim and the build (a feed read
+    /// failed meanwhile) stops the share as `RemovalsUnread`; the group read again lets it go on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hold_between_the_claim_and_the_build_stops_the_share() {
+        use crate::client::tests::{
+            SEED_GROUP, clear_removals, hold_removals, offline_inner, seeded_community_store,
+            seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, _published, _dir) = offline_inner(store, seeded_state());
+        assert!(
+            still_readable(&inner, SEED_GROUP).await.is_ok(),
+            "readable as claimed"
+        );
+        hold_removals(&inner, SEED_GROUP);
+        assert!(matches!(
+            still_readable(&inner, SEED_GROUP).await,
+            Err(Outcome::RemovalsUnread)
+        ));
+        clear_removals(&inner, SEED_GROUP);
+        assert!(still_readable(&inner, SEED_GROUP).await.is_ok());
+        assert!(
+            matches!(
+                still_readable(&inner, [0x55; 16]).await,
+                Err(Outcome::RemovalsUnread)
+            ),
+            "a group this device does not hold is not shared"
+        );
     }
 }

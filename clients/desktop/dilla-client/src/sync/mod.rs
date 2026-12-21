@@ -276,8 +276,9 @@ pub trait SyncHooks: Send + Sync {
     /// stopped, and the client is to report itself failed rather than carry on with a lane that silently lost a job.
     fn failed(&self) {}
     /// A community group's removal feed was read to its end (the core holds every tombstone the instance has): its
-    /// timeline may be published again ([`Engine::recover_removals_all`] lists those whose read failed).
-    fn removals_read(&self, _group: Gid) {}
+    /// timeline may be published again ([`Engine::recover_removals_all`] lists those whose read failed). `mark` says
+    /// whether the read took the group's owed mark off ([`RemovalsOwed`]): it was held by it until now.
+    fn removals_read(&self, _group: Gid, _mark: bool) {}
     /// A community group's removal feed could not be read on an apply (its rows are stored): its timeline stays hidden
     /// until a later read of the feed succeeds ([`SyncHooks::removals_read`]), which the client retries.
     fn removals_unread(&self, _group: Gid) {}
@@ -467,10 +468,14 @@ impl RemovalsOwed {
     }
 
     /// `group`'s feed read, which started at `started`, succeeded: its mark is taken off unless it was set after.
-    fn read(&self, group: &Gid, started: u64) {
+    /// Answers whether a mark was taken off.
+    fn read(&self, group: &Gid, started: u64) -> bool {
         let mut owed = self.lock();
         if owed.marks.get(group).is_some_and(|at| *at <= started) {
             owed.marks.remove(group);
+            true
+        } else {
+            false
         }
     }
 }
@@ -1742,8 +1747,8 @@ impl Engine {
         };
         if read.is_ok() {
             // Taken off before the publisher hears of the read: once it releases the group, the mark is gone too.
-            self.removals_owed.read(&g, started);
-            self.hooks.removals_read(g);
+            let mark = self.removals_owed.read(&g, started);
+            self.hooks.removals_read(g, mark);
         }
         read
     }
@@ -1815,13 +1820,18 @@ impl Engine {
         let started = self.removals_owed.read_started();
         let Some(row) = self.row(g).await else {
             // No row: nothing stored to show.
-            self.removals_owed.read(&g, started);
+            if self.removals_owed.read(&g, started) {
+                self.hooks.removals_read(g, true);
+            }
             return Ok(());
         };
         if let Some(answer) = feed_unreadable(&row) {
             if row.kind != 0 || row.community_id.is_none() {
-                // No feed (a mark set for the scope of a call whose rows could not be read).
-                self.removals_owed.read(&g, started);
+                // No feed (a mark set for the scope of a call whose rows could not be read). Its readers are told: the
+                // mark held them.
+                if self.removals_owed.read(&g, started) {
+                    self.hooks.removals_read(g, true);
+                }
             }
             return answer;
         }
