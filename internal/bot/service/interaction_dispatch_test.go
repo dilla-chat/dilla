@@ -175,6 +175,23 @@ func TestSealedHandlerRefusalMapsStatus(t *testing.T) {
 	}
 }
 
+func TestSealedMusicNoteIsTheReplyBody(t *testing.T) {
+	d, h := sealedFixture(protocol.OpMusicEnqueue)
+	req := sealedRequest(protocol.OpMusicEnqueue, "never gonna")
+	req.ChannelID = interactionID(30)
+	h.results[protocol.OpMusicEnqueue] = []InteractionResult{{Status: interactionStatusUnavailable, Note: musicBotNotMemberNote}}
+	got := collect(d, req)
+	if len(got) != 2 || !got[1].Final || got[1].Status != 503 || string(got[1].Body) != musicBotNotMemberNote {
+		t.Fatalf("answers = %+v", got)
+	}
+	h.results[protocol.OpMusicEnqueue] = nil
+	h.err = errors.New("boom")
+	got = collect(d, req)
+	if len(got) != 2 || got[1].Status != 500 || string(got[1].Body) == musicBotNotMemberNote {
+		t.Fatalf("bare error = %+v", got)
+	}
+}
+
 func TestSealedPollCreatePostsWithTheCommandChannel(t *testing.T) {
 	d, h := sealedFixture(protocol.OpPollCreate)
 	req := sealedRequest(protocol.OpPollCreate, "Lunch?", "Soup | Salad", uint64(1), nil, nil)

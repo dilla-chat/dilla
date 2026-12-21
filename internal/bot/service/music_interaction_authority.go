@@ -159,6 +159,22 @@ func (a *CommunityMusicInteractionAuthority) BotCanSpeak(channel id.ID) bool {
 	return a.Authz.Allowed(a.CommunityID, channel, a.BotUser, musicPermissionConnect|musicPermissionSpeak, false)
 }
 
+// BotVoiceDenied reports whether the Bot itself lacks Connect or Speak in channel. A failed lookup reports false, so
+// the caller keeps the generic refusal.
+func (a *CommunityMusicInteractionAuthority) BotVoiceDenied(ctx context.Context, channel id.ID) bool {
+	if a == nil || channel.IsZero() {
+		return false
+	}
+	if a.Authz != nil {
+		return a.authzReady() == nil && !a.BotCanSpeak(channel)
+	}
+	if a.Session == nil {
+		return false
+	}
+	bits, err := a.Session.ChannelPermissions(ctx, channel)
+	return err == nil && bits&(musicPermissionConnect|musicPermissionSpeak) != musicPermissionConnect|musicPermissionSpeak
+}
+
 func (a *CommunityMusicInteractionAuthority) CurrentCall(ctx context.Context, channel id.ID) (MusicCallBinding, error) {
 	if err := a.valid(); err != nil || channel.IsZero() {
 		return MusicCallBinding{}, errors.New("invalid music authority binding")

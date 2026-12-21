@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"net/http"
 	"time"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
@@ -38,6 +39,24 @@ type MusicInteractionAuthority interface {
 	CanUse(context.Context, InteractionActor, MusicCallBinding) (bool, error)
 	CanDJ(context.Context, InteractionActor, MusicCallBinding) (bool, error)
 	CanEmergencyStop(context.Context, InteractionActor, MusicCallBinding) (bool, error)
+}
+
+// musicBotVoiceChecker is optionally implemented by an authority that can tell a Bot without Connect/Speak in the
+// channel apart from an actor who may not use the player.
+type musicBotVoiceChecker interface {
+	BotVoiceDenied(context.Context, id.ID) bool
+}
+
+const (
+	musicBotNotMemberNote = "I can't play in this channel because I'm not a member of it. Add me to this private channel with permission to view, connect and speak, then try /play again."
+	musicBotNoVoiceNote   = "I can see this channel but I'm not allowed to join or speak in its call. Give me the Connect and Speak permissions here, then try again."
+)
+
+// channelNotVisible reports the server's hidden-channel answer: the Bot has no view permission, which the API
+// gives as a 404 identical to a missing channel.
+func channelNotVisible(err error) bool {
+	var apiErr *client.APIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound
 }
 
 type musicStateStore interface {
@@ -232,6 +251,10 @@ func (h MusicInteractions) handle(ctx context.Context, actor InteractionActor, r
 	call, err := h.Authority.CurrentCall(ctx, channel)
 	group = call.GroupID
 	if err != nil {
+		if channelNotVisible(err) {
+			reason = "channel_not_visible"
+			return InteractionResult{Status: interactionStatusUnavailable, Note: musicBotNotMemberNote}, nil
+		}
 		return InteractionResult{}, err
 	}
 	reason = "no_current_call"
@@ -245,6 +268,10 @@ func (h MusicInteractions) handle(ctx context.Context, actor InteractionActor, r
 	}
 	reason = "forbidden"
 	if !allowed {
+		if checker, ok := h.Authority.(musicBotVoiceChecker); ok && checker.BotVoiceDenied(ctx, channel) {
+			reason = "bot_voice_denied"
+			return InteractionResult{Status: interactionStatusForbidden, Note: musicBotNoVoiceNote}, nil
+		}
 		return InteractionResult{Status: interactionStatusForbidden}, nil
 	}
 	if immediate {
@@ -538,6 +565,10 @@ func (h MusicInteractions) handle(ctx context.Context, actor InteractionActor, r
 		reason = "current_call_lookup"
 		current, err := h.Authority.CurrentCall(ctx, channel)
 		if err != nil {
+			if channelNotVisible(err) {
+				reason = "channel_not_visible"
+				return InteractionResult{Status: interactionStatusUnavailable, Note: musicBotNotMemberNote}, nil
+			}
 			return InteractionResult{}, err
 		}
 		reason = "call_changed"
