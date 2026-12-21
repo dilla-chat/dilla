@@ -1093,6 +1093,28 @@ fn a_hold_after_a_retry_started_is_not_released_by_it() {
     assert_eq!(groups, [g]);
 }
 
+/// Task 1 review, round 3: a rejoin holds a gone (state 4) row; the retries answer it not active (`feed_read`), so it
+/// stays held through them, and is released only once it is active again and its feed is read.
+#[test]
+fn a_held_gone_row_stays_held_until_active_and_read() {
+    let g = [10u8; 16];
+    let not_active = HashMap::from([(g, FeedFailure::Transient("E_GROUP_NOT_ACTIVE".into()))]);
+    let mut gate = RemovalGate::default();
+    gate.hold(g);
+    for _ in 0..4 {
+        let (wait, at, groups) = gate.next_retry().expect("retried");
+        assert!(
+            wait <= Duration::from_secs(300),
+            "backs off to 5 min at most"
+        );
+        gate.retried(&groups, (at, not_active.clone()));
+        assert!(!gate.readable(&g), "still held while gone");
+    }
+    // Active again: the activation's feed read succeeds (`removals_read`).
+    gate.cleared(&g);
+    assert!(gate.readable(&g));
+}
+
 /// Review fix (round 3): a group that is not active (state 0, 1, 3) is a transient failure, so it stays gated through
 /// every retry and is released only by a feed read that succeeded.
 #[test]

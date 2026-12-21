@@ -15,8 +15,8 @@ use super::requests::SocketRequests;
 use super::{
     COMMIT_RETRY_MAX, ConnectionEvent, CoreError, Engine, ExpectedGroup, JoinPort, JoinRetry,
     JoinStep, MEMBERSHIP_WAIT, Membership, SyncError, SyncHooks, UNFROZEN_POLL, end_open,
-    epoch_moved, group_info_epoch, join_named, join_one_again, join_retry, open_afresh,
-    open_resync, open_row, wait_unfrozen,
+    epoch_moved, feed_unreadable, group_info_epoch, join_named, join_one_again, join_retry,
+    open_afresh, open_resync, open_row, wait_unfrozen,
 };
 use crate::auth::AuthToken;
 use crate::gateway::frames::{self, Frame, Op, Value};
@@ -1560,4 +1560,49 @@ async fn a_backlog_that_keeps_failing_backs_off_and_a_stop_ends_it() {
     engine.stop();
     tokio::time::sleep(Duration::from_secs(1800)).await;
     assert_eq!(sink.heal_reads.load(Ordering::Acquire), reads, "stopped");
+}
+
+/// Task 1 review, round 3: a community group's feed is read only while it is active and settled. A gone row (state 4)
+/// is held like a registering, joining or resyncing one: it keeps its history and can turn active again over a rejoin,
+/// so an Ok here would release a held group whose history then shows with no feed read.
+#[test]
+fn a_gone_community_group_is_not_read_as_read() {
+    use super::removals::FeedFailure;
+    let row = |kind, community: Option<[u8; 16]>, state, pending_commit| super::GroupRow {
+        group_id: G,
+        kind,
+        community_id: community,
+        target_id: [7; 16],
+        state,
+        epoch: 1,
+        next_seq: 1,
+        proposals_pending: 0,
+        pending_commit,
+    };
+    for state in [0, 1, 3, 4] {
+        assert_eq!(
+            feed_unreadable(&row(0, Some([8; 16]), state, false)),
+            Some(Err(FeedFailure::Transient("E_GROUP_NOT_ACTIVE".into()))),
+            "state {state} is held"
+        );
+    }
+    assert_eq!(
+        feed_unreadable(&row(0, Some([8; 16]), 2, true)),
+        Some(Err(FeedFailure::Transient("E_COMMIT_PENDING".into())))
+    );
+    assert_eq!(
+        feed_unreadable(&row(0, Some([8; 16]), 2, false)),
+        None,
+        "read"
+    );
+    assert_eq!(
+        feed_unreadable(&row(0, None, 4, false)),
+        Some(Ok(())),
+        "no feed"
+    );
+    assert_eq!(
+        feed_unreadable(&row(1, Some([8; 16]), 4, false)),
+        Some(Ok(())),
+        "no feed"
+    );
 }

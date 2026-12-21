@@ -461,6 +461,26 @@ fn log_heal_failed(e: &SyncError) {
     );
 }
 
+/// [`Engine::feed_read`]'s answer for a row whose feed is not read now, or `None` for one it reads (an active, settled
+/// community group). A group that is not a community text group has no feed (Ok). Jonas (2026-11-13), stricter than
+/// the web: a community group that is registering, joining, waiting for a resync or gone keeps its history hidden
+/// until its feed is read. Nothing is requested now (the core cannot ingest into it); the retry reads it once the
+/// group is active again. A gone row (state 4) keeps its history and can turn active again (a rejoin over it), so it
+/// is held as well: its channel shows no timeline meanwhile anyway, and the retry is a local read every 5 min at most.
+fn feed_unreadable(row: &GroupRow) -> Option<Result<(), removals::FeedFailure>> {
+    use removals::FeedFailure;
+    if row.kind != 0 || row.community_id.is_none() {
+        return Some(Ok(()));
+    }
+    if row.state != 2 {
+        return Some(Err(FeedFailure::Transient("E_GROUP_NOT_ACTIVE".into())));
+    }
+    if row.pending_commit {
+        return Some(Err(FeedFailure::Transient("E_COMMIT_PENDING".into())));
+    }
+    None
+}
+
 fn key(g: &Gid) -> String {
     format!("g:{}", hex(g))
 }
@@ -1667,17 +1687,8 @@ impl Engine {
         let Some(row) = self.row(g).await else {
             return Ok(());
         };
-        if row.kind != 0 || row.community_id.is_none() || row.state == 4 {
-            return Ok(());
-        }
-        // Jonas (2026-11-13), stricter than the web: a community group that is registering, joining or waiting for a
-        // resync keeps its history hidden until its feed is read. Nothing is requested now (the core cannot ingest
-        // into it); the retry reads it once the group is active again. Its channel shows the group's state meanwhile.
-        if row.state != 2 {
-            return Err(FeedFailure::Transient("E_GROUP_NOT_ACTIVE".into()));
-        }
-        if row.pending_commit {
-            return Err(FeedFailure::Transient("E_COMMIT_PENDING".into()));
+        if let Some(answer) = feed_unreadable(&row) {
+            return answer;
         }
         let read = match self.recover_removals(g).await {
             Err(e) if self.membership_lost(g, &e).await => {
@@ -1923,14 +1934,18 @@ impl Engine {
     }
 
     /// Reads `g`'s removal feed on its lane now (coalesced). A read that succeeds releases its timeline
-    /// ([`SyncHooks::removals_read`]); one that fails leaves the group to the publisher's retry.
+    /// ([`SyncHooks::removals_read`]); one that fails is reported unread ([`SyncHooks::removals_unread`]), so the
+    /// publisher holds the group and retries it.
     pub fn request_removal_read(self: &Arc<Self>, g: Gid) {
         if self.stopped() {
             return;
         }
         let this = Arc::clone(self);
         self.lane_coalesce(&key(&g), "removal-read", async move {
-            let _ = this.feed_read(g).await;
+            // A read that failed holds the group (the publisher retries it), never only dropped.
+            if this.clone().feed_read(g).await.is_err() {
+                this.hooks.removals_unread(g);
+            }
         });
     }
 
