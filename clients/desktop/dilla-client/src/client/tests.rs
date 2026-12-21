@@ -3502,3 +3502,30 @@ async fn mentions_of_a_server_listed_later_appear_without_a_release() {
         "the root message"
     );
 }
+
+/// A gated group (a community group whose removal feeds were not read yet) moves no read marker: its messages are not
+/// shown, so they are not read; a gone row and a released group differ.
+#[test]
+fn a_gated_group_does_not_move_the_read_marker() {
+    let row = |state| GroupRow {
+        group_id: [1; 16],
+        kind: 1,
+        community_id: None,
+        target_id: [7; 16],
+        state,
+        epoch: 1,
+        next_seq: 5,
+        proposals_pending: 0,
+        pending_commit: false,
+    };
+    let state = AppState::default();
+    let mut gate = RemovalGate::default();
+    // A DM group is readable; a gone row is not.
+    assert!(!read_blocked(&row(2), &gate, &state));
+    assert!(read_blocked(&row(4), &gate, &state));
+    // A group the gate holds is not read until its release.
+    gate.unread.insert([1; 16]);
+    assert!(read_blocked(&row(2), &gate, &state));
+    gate.unread.clear();
+    assert!(!read_blocked(&row(2), &gate, &state));
+}

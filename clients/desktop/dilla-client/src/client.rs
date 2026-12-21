@@ -2537,6 +2537,12 @@ fn stored_access(row: &GroupRow, gate: &RemovalGate, state: &AppState) -> Stored
     }
 }
 
+/// Whether a read marker must not move for `row`'s group: its stored messages are not shown now ([`stored_access`] is
+/// not [`StoredAccess::Read`]), so they are not read either.
+fn read_blocked(row: &GroupRow, gate: &RemovalGate, state: &AppState) -> bool {
+    stored_access(row, gate, state) != StoredAccess::Read
+}
+
 /// Whether `state` lists `row`'s server, and its channel in that server with this group (or none named yet).
 fn listed(row: &GroupRow, state: &AppState) -> bool {
     let Some(c) = row.community_id else {
@@ -3842,6 +3848,10 @@ impl Publisher {
         else {
             return Ok(());
         };
+        // A gated group's messages are not shown, so they are not read either: the release re-runs reading.
+        if read_blocked(&group, &gate(&self.removals), &self.state) {
+            return Ok(());
+        }
         let g = group.group_id;
         let newest = try_core(&self.core, move |c| c.timeline(&g, 0, 1))
             .await

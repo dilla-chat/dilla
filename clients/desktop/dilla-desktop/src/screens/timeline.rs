@@ -1263,14 +1263,10 @@ fn welcome_text(channel: &str, dm: bool) -> (String, String) {
     }
 }
 
-/// The head's title and body for the log: the welcome, or while the timeline is not read yet (`Loading`) one line
-/// saying so, "loading messages…" or, when the gateway is not up, "waiting for the connection…". A waiting channel
-/// never reads as an empty one.
-fn head_text(channel: &str, dm: bool, head: LogHead, link: ConnectionStatus) -> (String, String) {
-    if head != LogHead::Loading {
-        return welcome_text(channel, dm);
-    }
-    (t(loading_key(link)).to_owned(), String::new())
+/// The head's title and body for the log: the welcome. A timeline not read yet draws [`loading_key`]'s one line instead
+/// (never the welcome of an empty channel).
+fn head_text(channel: &str, dm: bool) -> (String, String) {
+    welcome_text(channel, dm)
 }
 
 /// The line a log shows while its timeline is not read: loading when the gateway is up, else waiting for it.
@@ -2539,7 +2535,7 @@ pub fn render(
     let dm = state.dms.get(channel.id).is_some();
     // Conversation.tsx:396-399: the "load earlier" button in the welcome's place while the history has more.
     let head = log_head(state.timelines.get(&channel.id));
-    let head_texts = head_text(&channel.name, dm, LogHead::Welcome, state.connection.status);
+    let head_texts = head_text(&channel.name, dm);
     let (title, body_lines) = welcome_lines(&head_texts, width, density);
     let head_height = match head {
         LogHead::Earlier => EARLIER_HEIGHT + f32::from(density.group_gap()),
@@ -4537,15 +4533,19 @@ mod tests {
     /// down) and never draws the welcome of an empty channel; a loaded empty channel keeps its welcome.
     #[test]
     fn a_waiting_channel_says_so_and_is_not_welcomed() {
-        let welcome = head_text("general", false, LogHead::Welcome, ConnectionStatus::Online);
+        let welcome = head_text("general", false);
         assert_eq!(welcome.0, "Welcome to #general");
-        let loading = head_text("general", false, LogHead::Loading, ConnectionStatus::Online);
-        assert_eq!(loading, (t("shell.log.loading").to_owned(), String::new()));
+        assert_eq!(
+            t(loading_key(ConnectionStatus::Online)),
+            t("shell.log.loading")
+        );
         for link in [ConnectionStatus::Offline, ConnectionStatus::Connecting] {
-            let waiting = head_text("general", false, LogHead::Loading, link);
-            assert_eq!(waiting, (t("shell.log.waiting").to_owned(), String::new()));
+            assert_eq!(loading_key(link), "shell.log.waiting");
         }
-        for text in [&loading.0, &loading.1] {
+        for text in [
+            t(loading_key(ConnectionStatus::Online)),
+            t("shell.log.waiting"),
+        ] {
             assert!(!text.contains("Welcome") && !text.contains("start of"));
         }
         // The log draws that line as one muted note (the empty note's style), never as the welcome block.
@@ -4554,9 +4554,6 @@ mod tests {
         let (lines, height) = empty_note_lines(loading_key(ConnectionStatus::Online), 600.0);
         assert_eq!(lines.len(), 1);
         assert!(height < welcome_height(1, 0, Density::Regular));
-        // A DM waits the same way.
-        let dm = head_text("ana", true, LogHead::Loading, ConnectionStatus::Online);
-        assert_eq!(dm.0, t("shell.log.loading"));
     }
 
     /// Conversation.tsx:394-395: the note under the welcome, `emptyMade` for a channel this client made, none in a DM, with

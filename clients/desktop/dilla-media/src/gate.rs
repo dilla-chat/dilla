@@ -27,8 +27,8 @@ use std::collections::VecDeque;
 use crate::noise::FRAME_SAMPLES;
 use crate::voice::{Voice, VoiceStage};
 
-/// The automatic line before any room noise was measured (the prototype's resting -48 dB).
-pub const AUTO_START_DB: f32 = -48.0;
+/// The automatic line before any room noise was measured (the prototype's resting -38 dB).
+pub const AUTO_START_DB: f32 = -38.0;
 pub const MIN_DB: f32 = -100.0;
 pub const MAX_DB: f32 = 0.0;
 /// The automatic threshold sits this far above the noise floor...
@@ -546,9 +546,9 @@ mod tests {
     }
 
     #[test]
-    fn automatic_starts_at_minus_48_then_follows_the_floor_plus_18() {
+    fn automatic_starts_at_minus_38_then_follows_the_floor_plus_18() {
         let mut gate = SensitivityGate::default();
-        assert_eq!(gate.threshold(), -48.0);
+        assert_eq!(gate.threshold(), -38.0);
         // A room at -52 dB: after the first 100 ms block the floor is -52, the line -34.
         run(&mut gate, -52.0, 10, 0.0);
         assert_eq!(gate.threshold(), -34.0);

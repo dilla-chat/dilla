@@ -3977,9 +3977,7 @@ mod edge_tests {
         assert!(!*rx.borrow());
     }
 
-    /// R5 and test 7: a deafened speaker plays nothing and lights nothing; an unverified device's frames are never
-    /// played, so they light nothing either, and a device that stops being verified leaves the speaker (its ring dark at
-    /// R5 and test 7, with fix round 1's ruling: a deafened speaker plays nothing, but the voice it decoded still lights
+    /// A deafened speaker plays nothing, but the voice it decoded still lights
     /// the ring (a deafened person still sees who speaks). An unverified device's frames are never played or pushed, so
     /// they light nothing, and a device that stops being verified leaves the speaker and goes dark at once (mid-hold)
     /// until it is verified again.

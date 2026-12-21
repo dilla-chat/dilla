@@ -537,6 +537,19 @@ impl VoiceSection {
         setting: Setting,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
+        let outcome = self.try_set_inner(setting.clone(), cx);
+        if outcome.is_err() && matches!(setting, Setting::AppSoundsVolume(_)) {
+            // The drag already moved the live gain: a value that did not save goes back to the saved one.
+            sounds::set_app_volume(self.local.values.app_sounds_volume as u8);
+        }
+        outcome
+    }
+
+    fn try_set_inner(
+        &mut self,
+        setting: Setting,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
         #[cfg(feature = "test-hooks")]
         if self.refuse_writes {
             return Err("E_UNAVAILABLE");

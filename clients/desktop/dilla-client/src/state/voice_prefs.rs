@@ -5,7 +5,7 @@ use crate::features::voice_prefs::VoiceValues;
 
 /// The automatic line before any room noise was measured: `dilla_media::gate::AUTO_START_DB` (this crate does not link
 /// the media; dilla-media's `the_meter_s_resting_line_is_the_gate_s` keeps the two equal).
-pub const AUTO_START_DB: f32 = -48.0;
+pub const AUTO_START_DB: f32 = -38.0;
 
 /// One audio device as the settings list it: `id` is what the choice is stored as, `name` what the select shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,7 +36,7 @@ pub struct MicTestState {
     pub level_db: f32,
     /// The gate is open (its own decision, with its hold).
     pub open: bool,
-    /// The automatic threshold measured last, or the resting -48 dB.
+    /// The automatic threshold measured last, or the resting -38 dB.
     pub auto_db: f32,
     /// The processor line: what runs and why it fell back, if it did.
     pub processor: Option<ProcessorStatus>,

@@ -53,10 +53,9 @@ the channel list, and the same blue square avatar. Whoever is speaking has a gre
 list and on their tile.
 
 **Speaking lights within a beat.** The app reads the level of the audio it plays (and, for yourself, of your own
-microphone) and lights the dot as soon as someone speaks, without waiting for the instance to say so. Your own tile, sidebar entry and avatar ring light almost at once and go dark about a fifth of a second after you stop, only while your microphone is really sending: never
+microphone) and lights the dot as soon as someone speaks, without waiting for the instance to say so. Your own tile, sidebar entry and avatar ring light almost at once and go dark about half a second after you stop, only while your microphone is really sending: never
 while you are muted or paused, or while push to talk is up, and no dot lights for anyone while
-the call is paused for you. When a person's audio is not playing for you (their volume for you is
-0 %), the dot follows the instance's own report instead, which is about a second behind.
+the call is paused for you. The ring lights at 0 % too, from the audio dilla decodes (the same as while you are deafened), even though nothing plays.
 
 **Any sound from a microphone lights the ring.** A ring lights whenever sound from someone's microphone reaches you,
 even background noise, a cough or a short sound, and it still lights while you are deafened. Screen-share sound does not
@@ -281,10 +280,10 @@ Settings → Voice & audio has these groups:
   uploaded, and **Stop testing**, the ten seconds, leaving the screen or changing a device releases the microphone. The
   meter shows your level in 50 segments; the white line is the **sensitivity threshold**: dilla sends your voice only
   while the level is over it. The pill says "Not testing", "You’re being heard" or "Too quiet to send", with the level and
-  the threshold in dB beside it. With **Set sensitivity automatically** on (the default), dilla puts the line 15 dB over
-  your room's noise (between −70 and −30 dB) and keeps it there as the room changes, never raising it into your voice.
+  the threshold in dB beside it. With **Set sensitivity automatically** on (the default), dilla puts the line 18 dB over
+  your room's noise (between −38 and −30 dB) and keeps it there as the room changes. A voice quieter than −38 dBFS is cut.
   The automatic line is stricter than before: speech from across the room or from another room, and steady background
-  noise, no longer get through. If you talk softly and others can't hear you, turn it off and set the line yourself.
+  noise, no longer get through. If you talk softly and others can't hear you, turn it off and set the sensitivity yourself, or use push to talk.
   Turn it off to drag the line yourself, or move it with the arrow keys (1 dB) and Page Up and Page Down (10 dB). A
   voice under the line is not sent at all: while the gate is closed (and while you are muted) nothing leaves your
   device but a small keep-alive now and then, and the others hear silence. Keyboard clicks, fans and other noise are not
