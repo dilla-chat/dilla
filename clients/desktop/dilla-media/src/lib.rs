@@ -35,9 +35,9 @@ pub mod playout;
 pub mod probe;
 pub mod resample;
 pub mod ring;
-pub mod speaking;
 pub mod room;
 pub mod sources;
+pub mod speaking;
 pub mod tls;
 pub mod transform;
 pub mod voice;
@@ -48,9 +48,9 @@ pub use capture_source::{
 pub use conn_stats::*;
 pub use livekit::webrtc::peer_connection_factory::IceServer;
 pub use room::{
-    AUDIBLE_RMS, AudioEdge, Call, CallOptions, LinkRead, LiveKitToken, LocalVideos,
-    Mic, MicSwitch, Preview, RemoteFrame, RemoteLevels, RemoteVideos, RoomCloses, RoomEnd,
-    SELF_VIEW_FPS, StreamKey, gain_group, heard,
+    AUDIBLE_RMS, AudioEdge, Call, CallOptions, LinkRead, LiveKitToken, LocalVideos, Mic, MicSwitch,
+    Preview, RemoteFrame, RemoteLevels, RemoteVideos, RoomCloses, RoomEnd, SELF_VIEW_FPS,
+    StreamKey, gain_group, heard,
 };
 
 /// Which device an event is about.
