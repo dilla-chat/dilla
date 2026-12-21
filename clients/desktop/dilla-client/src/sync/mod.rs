@@ -1897,6 +1897,17 @@ impl Engine {
     /// drain are queued behind them.
     fn activate(self: Arc<Self>, g: Gid) -> BoxFut<()> {
         Box::pin(async move {
+            // A community group's stored history (a gone row keeps it, and a re-add turns it active again with no
+            // rejoin hold) is held before the group is first reported changed: no stored message is shown before its
+            // removal feed is read. The read below (or an apply's) releases it ([`SyncHooks::removals_read`]); a
+            // failed one leaves it held and retried.
+            if self
+                .row(g)
+                .await
+                .is_some_and(|r| r.kind == 0 && r.community_id.is_some())
+            {
+                self.hooks.removals_unread(g);
+            }
             self.hooks.group_changed(g);
             let frames = self.st().held.remove(&g).unwrap_or_default();
             let mut ordered: Vec<(u64, Frame)> = Vec::new();

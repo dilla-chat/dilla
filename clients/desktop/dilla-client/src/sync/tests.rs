@@ -186,6 +186,11 @@ fn engine(hooks: Arc<NoHooks>) -> Arc<Engine> {
 
 /// [`engine`] whose socket requests go through `socket` (a test attaches its own sink to it).
 fn engine_on(hooks: Arc<NoHooks>, socket: Arc<SocketRequests>) -> Arc<Engine> {
+    engine_hooked(hooks, socket)
+}
+
+/// [`engine_on`] with hooks of the test's own.
+fn engine_hooked(hooks: Arc<dyn SyncHooks>, socket: Arc<SocketRequests>) -> Arc<Engine> {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     let core: CoreHandle = Arc::new(Mutex::new(
         dilla_core::client::ClientCore::open(Arc::new(Mutex::new(conn))).unwrap(),
@@ -1074,13 +1079,21 @@ fn engine_with_active_group() -> Arc<Engine> {
 
 /// [`engine_with_active_group`] whose socket requests go through `socket`.
 fn engine_with_active_group_on(socket: Arc<SocketRequests>) -> Arc<Engine> {
-    let engine = engine_on(
+    engine_with_active_group_hooked(
         Arc::new(NoHooks {
             ready: AtomicUsize::new(0),
             down: AtomicUsize::new(0),
         }),
         socket,
-    );
+    )
+}
+
+/// [`engine_with_active_group_on`] with hooks of the test's own.
+fn engine_with_active_group_hooked(
+    hooks: Arc<dyn SyncHooks>,
+    socket: Arc<SocketRequests>,
+) -> Arc<Engine> {
+    let engine = engine_hooked(hooks, socket);
     // The Ed25519 base point: a valid public key for the instance signer.
     let mut signer = [0x66; 32];
     signer[0] = 0x58;
@@ -1369,6 +1382,8 @@ struct Backlog {
     message_fails: AtomicUsize,
     heal_reads: AtomicUsize,
     message_reads: AtomicUsize,
+    /// How many removal feed reads still fail with 503 (the rest answer an empty page at the asked cursor).
+    feed_fails: AtomicUsize,
     /// The `next_seq` the heal-state answers.
     next_seq: AtomicU64,
 }
@@ -1405,6 +1420,14 @@ impl super::requests::RequestSink for Backlog {
             }
         } else if route.contains("/handshakes?") {
             (200, Value::Array(Vec::new()).encode())
+        } else if let Some(query) = route.split("/moderation/removals?after=").nth(1) {
+            if take(&self.feed_fails) {
+                (503, Vec::new())
+            } else {
+                let after: u64 = query.split('&').next().unwrap().parse().unwrap();
+                let page = Value::Array(vec![Value::Array(Vec::new()), Value::Uint(after)]);
+                (200, page.encode())
+            }
         } else {
             (204, Vec::new())
         };
@@ -1430,6 +1453,7 @@ async fn backlog_engine(heal_fails: usize, message_fails: usize) -> (Arc<Engine>
         message_fails: AtomicUsize::new(message_fails),
         heal_reads: AtomicUsize::new(0),
         message_reads: AtomicUsize::new(0),
+        feed_fails: AtomicUsize::new(0),
         next_seq: AtomicU64::new(0),
     });
     socket.attach_sink(Some(sink.clone() as Arc<dyn super::requests::RequestSink>));
@@ -1605,4 +1629,99 @@ fn a_gone_community_group_is_not_read_as_read() {
         Some(Ok(())),
         "no feed"
     );
+}
+
+/// Hooks that record the removal gate's events and the group reports, in order.
+#[derive(Default)]
+struct GateEvents(Mutex<Vec<&'static str>>);
+
+impl GateEvents {
+    fn seen(&self) -> Vec<&'static str> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl SyncHooks for GateEvents {
+    fn group_changed(&self, _: [u8; 16]) {
+        self.0.lock().unwrap().push("changed");
+    }
+    fn membership(&self, _: [u8; 16], _: Membership) {}
+    fn trust_changed(&self) {}
+    fn connection(&self, _: ConnectionEvent) {}
+    fn community_changed(&self, _: [u8; 16]) {}
+    fn removals_read(&self, _: [u8; 16]) {
+        self.0.lock().unwrap().push("read");
+    }
+    fn removals_unread(&self, _: [u8; 16]) {
+        self.0.lock().unwrap().push("unread");
+    }
+}
+
+/// An engine holding the community group `G` active, its hooks recording, and its scripted instance whose first
+/// `feed_fails` removal feed reads fail.
+async fn gated_engine(feed_fails: usize) -> (Arc<Engine>, Arc<GateEvents>, Arc<Backlog>) {
+    let socket = SocketRequests::new();
+    let sink = Arc::new(Backlog {
+        socket: socket.clone(),
+        heal_fails: AtomicUsize::new(0),
+        message_fails: AtomicUsize::new(0),
+        heal_reads: AtomicUsize::new(0),
+        message_reads: AtomicUsize::new(0),
+        feed_fails: AtomicUsize::new(feed_fails),
+        next_seq: AtomicU64::new(0),
+    });
+    socket.attach_sink(Some(sink.clone() as Arc<dyn super::requests::RequestSink>));
+    socket.on_ready("one".into());
+    let events = Arc::new(GateEvents::default());
+    let engine = engine_with_active_group_hooked(events.clone(), socket);
+    (engine, events, sink)
+}
+
+/// Task 1b: a community group turned active (a gone row with its history re-added by a role change, no rejoin hold) is
+/// held before it is first reported changed, and released only by its feed read: the publisher's gate never finds its
+/// stored history readable before the feed is in.
+#[tokio::test(start_paused = true)]
+async fn an_activated_community_group_is_held_until_its_feed_is_read() {
+    let (engine, events, _sink) = gated_engine(0).await;
+    engine.clone().activate(G).await;
+    assert!(
+        eventually(Duration::from_secs(5), || events.seen().contains(&"read")).await,
+        "the feed was read: {:?}",
+        events.seen()
+    );
+    let seen = events.seen();
+    assert_eq!(
+        seen.first(),
+        Some(&"unread"),
+        "held before any report: {seen:?}"
+    );
+    let read = seen.iter().position(|e| *e == "read").unwrap();
+    assert!(
+        seen[read..].contains(&"changed"),
+        "reported changed once released: {seen:?}"
+    );
+    engine.stop();
+}
+
+/// Task 1b: the same activation whose feed read fails leaves the group held (never released, the failure reported
+/// unread again for the publisher's retry).
+#[tokio::test(start_paused = true)]
+async fn an_activated_community_group_whose_feed_fails_stays_held() {
+    let (engine, events, _sink) = gated_engine(usize::MAX).await;
+    engine.clone().activate(G).await;
+    assert!(
+        eventually(Duration::from_secs(5), || events
+            .seen()
+            .iter()
+            .filter(|e| **e == "unread")
+            .count()
+            >= 2)
+        .await,
+        "the failed read held it again: {:?}",
+        events.seen()
+    );
+    let seen = events.seen();
+    assert_eq!(seen.first(), Some(&"unread"), "{seen:?}");
+    assert!(!seen.contains(&"read"), "never released: {seen:?}");
+    engine.stop();
 }
