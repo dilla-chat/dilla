@@ -1042,6 +1042,40 @@ fn a_clearing_after_a_read_started_wins_over_its_answer() {
     assert!(gate.readable(&g));
 }
 
+/// Task 1 (after-reset batch): a group whose feed an apply could not read is held back until a read clears it.
+#[test]
+fn an_apply_unread_feed_holds_the_group_until_a_read() {
+    let g = [5u8; 16];
+    let mut gate = RemovalGate::default();
+    gate.unread(g);
+    assert!(!gate.readable(&g), "held back");
+    let (_, _, groups) = gate.next_retry().expect("a retry is armed");
+    assert_eq!(groups, [g]);
+    gate.cleared(&g);
+    assert!(gate.readable(&g), "released by the read");
+}
+
+/// Task 1 review (fail-open race): a retry reads G's feed (cleared), then the catch-up's apply on the same lane fails
+/// its read (unread); the retry's answer, which lists G as read, lands after that and must not release G.
+#[test]
+fn a_retry_that_started_before_an_apply_unread_does_not_release_it() {
+    let (g, h) = ([6u8; 16], [7u8; 16]);
+    let mut gate = RemovalGate::default();
+    gate.unread(g);
+    gate.unread(h);
+    let (_, started, groups) = gate.next_retry().expect("a retry is armed");
+    gate.cleared(&g);
+    gate.unread(g);
+    gate.retried(&groups, (started, HashMap::new()));
+    assert!(
+        !gate.readable(&g),
+        "the apply's failure came after the retry's read"
+    );
+    assert!(gate.readable(&h), "a group read by the retry is released");
+    let (_, _, groups) = gate.next_retry().expect("retried again");
+    assert!(groups.contains(&g));
+}
+
 /// Review fix (round 3): a group that is not active (state 0, 1, 3) is a transient failure, so it stays gated through
 /// every retry and is released only by a feed read that succeeded.
 #[test]

@@ -2417,6 +2417,9 @@ struct RemovalGate {
     /// (by an apply's or an open's own read) is stale.
     clock: u64,
     cleared_at: HashMap<[u8; 16], u64>,
+    /// The tick each group was last reported unread by an apply ([`RemovalGate::unread`]): a retry that started before
+    /// it does not release the group, whatever it read.
+    unread_at: HashMap<[u8; 16], u64>,
 }
 
 /// The answer of one read of removal feeds: when it started ([`RemovalGate::clock`]) and what is still unread.
@@ -2465,6 +2468,8 @@ impl RemovalGate {
 
     /// An apply's read of `group`'s feed failed: held back as a transient failure, so the retry reads it.
     fn unread(&mut self, group: [u8; 16]) {
+        self.clock += 1;
+        self.unread_at.insert(group, self.clock);
         let answers = HashMap::from([(group, FeedFailure::Transient("E_FEED_UNREAD".into()))]);
         self.apply((self.clock, answers));
     }
@@ -2472,6 +2477,7 @@ impl RemovalGate {
     fn cleared(&mut self, group: &[u8; 16]) {
         self.clock += 1;
         self.cleared_at.insert(*group, self.clock);
+        self.unread_at.remove(group);
         self.unread.remove(group);
         self.failed.remove(group);
         if self.unread.is_empty() {
@@ -2502,8 +2508,10 @@ impl RemovalGate {
     /// A retry ended. Its groups are taken off first (a group that read is not in the answers), then its answers.
     fn retried(&mut self, groups: &[[u8; 16]], answers: FeedAnswers) {
         self.retrying = false;
+        let started = answers.0;
         for g in groups {
-            if !answers.1.contains_key(g) {
+            // A group an apply reported unread after the retry started stays held: the retry's read came before it.
+            if !answers.1.contains_key(g) && self.unread_at.get(g).is_none_or(|at| *at <= started) {
                 self.unread.remove(g);
             }
         }
