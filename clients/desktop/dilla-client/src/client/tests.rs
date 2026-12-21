@@ -1076,6 +1076,23 @@ fn a_retry_that_started_before_an_apply_unread_does_not_release_it() {
     assert!(groups.contains(&g));
 }
 
+/// Task 1 review, round 2: a rejoin's hold ([`RemovalGate::hold`], as `joined_again` holds a server joined again) that
+/// lands after a retry started is not released by that retry's answer, even an empty one.
+#[test]
+fn a_hold_after_a_retry_started_is_not_released_by_it() {
+    let (g, h) = ([8u8; 16], [9u8; 16]);
+    let mut gate = RemovalGate::default();
+    gate.hold(h);
+    let (_, started, groups) = gate.next_retry().expect("a retry is armed");
+    gate.hold(g);
+    gate.retried(&groups, (started, HashMap::new()));
+    gate.retried(&[g], (started, HashMap::new()));
+    assert!(!gate.readable(&g), "held since after the retry started");
+    assert!(gate.readable(&h), "read by the retry");
+    let (_, _, groups) = gate.next_retry().expect("retried again");
+    assert_eq!(groups, [g]);
+}
+
 /// Review fix (round 3): a group that is not active (state 0, 1, 3) is a transient failure, so it stays gated through
 /// every retry and is released only by a feed read that succeeded.
 #[test]

@@ -2440,12 +2440,10 @@ impl RemovalGate {
                 continue;
             }
             match why {
-                FeedFailure::Transient(_) => {
-                    self.failed.remove(&g);
-                    self.unread.insert(g);
-                }
+                FeedFailure::Transient(_) => self.hold(g),
                 FeedFailure::Terminal(why) => {
                     self.unread.remove(&g);
+                    self.unread_at.remove(&g);
                     self.failed.insert(g, why);
                 }
             }
@@ -2466,12 +2464,18 @@ impl RemovalGate {
         }
     }
 
-    /// An apply's read of `group`'s feed failed: held back as a transient failure, so the retry reads it.
-    fn unread(&mut self, group: [u8; 16]) {
+    /// `group` is held back as a transient failure, retried with the backoff. Every hold goes through here: it is a
+    /// tick, so a retry that started before it does not release the group ([`RemovalGate::retried`]).
+    fn hold(&mut self, group: [u8; 16]) {
         self.clock += 1;
         self.unread_at.insert(group, self.clock);
-        let answers = HashMap::from([(group, FeedFailure::Transient("E_FEED_UNREAD".into()))]);
-        self.apply((self.clock, answers));
+        self.failed.remove(&group);
+        self.unread.insert(group);
+    }
+
+    /// An apply's read of `group`'s feed failed: held back as a transient failure, so the retry reads it.
+    fn unread(&mut self, group: [u8; 16]) {
+        self.hold(group);
     }
 
     fn cleared(&mut self, group: &[u8; 16]) {
@@ -3033,7 +3037,9 @@ impl Publisher {
                     })
                     .map(|r| r.group_id),
             );
-        self.removals.unread.extend(groups);
+        for g in groups {
+            self.removals.hold(g);
+        }
         self.retry_removals();
         // controller.ts `joinPath`: a server joined again resyncs what was refused while the account was out. This
         // client learns of the join from the list (it may have been made elsewhere), so a server the previous load
