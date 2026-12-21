@@ -98,6 +98,8 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.voice.group.overlay='Overlay'`
 - `settingsRedesign.voice.inputVolume='Input volume'`
 - `settingsRedesign.voice.outputVolume='Output volume'`
+- `settingsRedesign.voice.appSoundsVolume='App sounds volume'`
+- `settingsRedesign.voice.appSoundsVolumeHint='Call sounds, the ring, holiday sounds and the About tune. Not people’s voices or the soundboard.'`
 - `settingsRedesign.voice.inputHint='Your microphone'`
 - `settingsRedesign.voice.outputHint='Your speakers or headphones. Dilla’s sounds play here too.'`
 - `settingsRedesign.voice.micTest='Microphone test'`
