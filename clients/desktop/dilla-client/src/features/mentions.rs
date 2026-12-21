@@ -116,6 +116,12 @@ pub(crate) async fn reload(inner: &Arc<Inner>) -> Result<(), ClientError> {
 }
 
 impl Mentions {
+    /// The handle over `inner` (a test without a [`Client`]).
+    #[cfg(test)]
+    pub(crate) fn of(inner: Arc<Inner>) -> Self {
+        Self { inner }
+    }
+
     /// Reads the newest [`PAGE`] mentions and shows them in place of what the inbox held.
     pub fn load(&self) -> Done<()> {
         self.read(true)

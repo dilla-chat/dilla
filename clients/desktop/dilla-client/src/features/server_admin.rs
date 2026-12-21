@@ -2139,6 +2139,17 @@ fn end_removal(
 
 fn forget(inner: &Inner, community: CommunityId) {
     inner.publish(move |s| {
+        // Nothing of its channels' stored messages stays shown (mention rows, search hits, pins, thread data).
+        let gone: Vec<ChannelId> = s
+            .channels
+            .iter()
+            .filter(|c| c.community_id == community)
+            .map(|c| c.id)
+            .collect();
+        for channel in gone {
+            crate::client::take_down_stored(s, channel);
+            s.messages.unavailable.remove(&channel);
+        }
         s.communities.retain(|c| c.id != community);
         s.channels.retain(|c| c.community_id != community);
         s.members.remove(&community);
@@ -3150,5 +3161,26 @@ mod tests {
         assert_eq!(rows[0].allow, perm::VIEW_CHANNEL);
         assert!(decode_overwrites(&Value::Array(vec![row(2, 0)]).encode()).is_err());
         assert!(decode_overwrites(&Value::Array(vec![row(0, 1 << 30)]).encode()).is_err());
+    }
+
+    /// Task 1c fix round 2: forgetting a server (left, deleted) takes down everything its channels showed of their
+    /// stored messages: mention rows, search hits, pins and thread data.
+    #[tokio::test]
+    async fn forgetting_a_server_takes_down_what_its_channels_show() {
+        use crate::client::tests::{
+            SEED_CHANNEL, SEED_COMMUNITY, nothing_shown_of, offline_inner, open_thread_of,
+            seeded_community_store, seeded_state, show_stored,
+        };
+        use crate::state::MessageId;
+        let (store, _) = seeded_community_store();
+        let (inner, mut published, _dir) = offline_inner(store, seeded_state());
+        let (channel, root) = (ChannelId(SEED_CHANNEL), MessageId([3; 16]));
+        let mut s = seeded_state();
+        show_stored(&mut s, channel, root);
+        open_thread_of(&mut s, channel, root);
+        forget(&inner, CommunityId(SEED_COMMUNITY));
+        published.apply(&mut s);
+        assert!(s.communities.is_empty() && s.channels.is_empty());
+        assert!(nothing_shown_of(&s, channel, root));
     }
 }

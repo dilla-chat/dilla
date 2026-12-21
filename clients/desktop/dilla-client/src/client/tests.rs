@@ -3141,7 +3141,7 @@ async fn a_channel_needing_a_resync_keeps_its_timeline() {
 
 /// Puts in `s` something of each kind a channel shows of its stored messages: a timeline, a pin, a mention row, a
 /// search hit, a thread summary and list (root `root`).
-fn show_stored(s: &mut AppState, c: ChannelId, root: MessageId) {
+pub(crate) fn show_stored(s: &mut AppState, c: ChannelId, root: MessageId) {
     use crate::state::messages::{PinnedItem, Timeline};
     use crate::state::search::SearchHit;
     use crate::state::threads::ThreadSummary;
@@ -3204,7 +3204,7 @@ fn show_stored(s: &mut AppState, c: ChannelId, root: MessageId) {
 }
 
 /// Opens the thread `root` of `channel` in `s`, with replies shown.
-fn open_thread_of(s: &mut AppState, channel: ChannelId, root: MessageId) {
+pub(crate) fn open_thread_of(s: &mut AppState, channel: ChannelId, root: MessageId) {
     use crate::state::threads::{OpenThread, ThreadData};
     s.threads.open = Some(OpenThread { channel, root });
     s.threads.threads.insert(
@@ -3333,68 +3333,172 @@ async fn mentions_reload_only_on_a_real_release() {
     assert_eq!(reloads(&mut published), 1, "its owed mark was taken off");
 }
 
-/// Task 1c fix round 1: leaving (or being kicked from) a server takes down everything shown of its channels' stored
-/// messages (timeline, mention rows, search hits, pins, thread data), as a gone group does; and every reader off the
-/// publisher's loop holds the group by the same rule ([`Inner::stored_access`]).
+/// Whether `s` shows nothing of `channel`'s stored messages ([`show_stored`], [`open_thread_of`] with `root`).
+pub(crate) fn nothing_shown_of(s: &AppState, channel: ChannelId, root: MessageId) -> bool {
+    !s.timelines.contains_key(&channel)
+        && !s.messages.pins.contains_key(&channel)
+        && s.mentions.rows.iter().all(|r| r.channel != channel)
+        && s.search.hits.iter().all(|h| h.channel != channel)
+        && !s.threads.summaries.contains_key(&channel)
+        && !s.threads.list.contains_key(&channel)
+        && s.threads.threads[&root].count == 0
+        && s.threads.threads[&root].replies.is_empty()
+}
+
+/// A structure read listing [`seeded_state`]'s server and channel, less what `drop` leaves out.
+fn seeded_loaded(server: bool, channel: bool) -> Loaded {
+    let s = seeded_state();
+    Loaded {
+        communities: if server { s.communities } else { Vec::new() },
+        channels: if server && channel {
+            s.channels
+        } else {
+            Vec::new()
+        },
+        members: HashMap::new(),
+        private: HashMap::new(),
+        due: None,
+    }
+}
+
+/// Task 1c fix round 2: a structure read that no longer lists a server (left, kicked, banned), or lists the server
+/// without a channel (deleted, no longer visible), takes down everything its channels show of their stored messages:
+/// timeline, pins, mention rows, search hits and thread data. A channel still listed keeps what it shows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn leaving_a_server_takes_down_what_its_channels_show() {
+async fn a_structure_read_without_a_server_or_channel_takes_down_what_it_showed() {
     let channel = ChannelId(SEED_CHANNEL);
-    let (store, root) = seeded_community_store();
-    let root = MessageId(root);
-    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher_on(store.clone());
+    let root = MessageId([3; 16]);
+    for (server, kept, why) in [
+        (false, false, "the server is no longer listed"),
+        (true, false, "the channel was deleted"),
+        (true, true, "still listed"),
+    ] {
+        // The group is held (a store without it would be taken down as gone): the read gate is open.
+        let (store, _) = seeded_community_store();
+        let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher_on(store);
+        {
+            let mut g = gate(&p.removals);
+            let (generation, started) = g.start();
+            g.read(generation, (started, HashMap::new()));
+        }
+        p.state = seeded_state();
+        show_stored(&mut p.state, channel, root);
+        open_thread_of(&mut p.state, channel, root);
+        let seq = p.structure.start();
+        assert!(p.structure.lands(seq));
+        p.on_loaded(seeded_loaded(server, kept)).await;
+        if kept {
+            assert!(
+                p.state.mentions.rows.iter().any(|r| r.channel == channel),
+                "{why}"
+            );
+            assert!(
+                p.state.search.hits.iter().any(|h| h.channel == channel),
+                "{why}"
+            );
+            assert!(p.state.messages.pins.contains_key(&channel), "{why}");
+        } else {
+            assert!(nothing_shown_of(&p.state, channel, root), "{why}");
+        }
+    }
+}
+
+/// An [`Inner`] wired to the publisher `p` (its updates, gate, engine and the snapshots `state`), as the client builds
+/// it: what `inner` publishes, `p`'s loop applies.
+fn inner_of(
+    p: &Publisher,
+    state: watch::Receiver<Arc<AppState>>,
+) -> (Arc<Inner>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = Arc::new(Inner {
+        removals: p.removals.clone(),
+        link: p.link.clone(),
+        engine: p.engine.clone(),
+        api: p.api.clone(),
+        updates: p.updates.clone(),
+        state,
+        runtime: tokio::runtime::Handle::current(),
+        prefs: Prefs::instance(dir.path()),
+        upkeep: Upkeep::new(
+            p.core.clone(),
+            p.api.clone(),
+            tokio::runtime::Handle::current(),
+            [1; 16],
+            [2; 16],
+        ),
+        self_removed: Arc::default(),
+        blobs: Arc::default(),
+        sync_applier: crate::features::sync::Applier::default(),
+        sharer: Arc::default(),
+        receiver: Arc::default(),
+        soundboard: Arc::new(crate::features::soundboard::Runtime::new(
+            crate::features::soundboard::clips::ClipStore::memory(),
+        )),
+        pictures: Arc::new(crate::features::avatars::cache::ImageCache::memory()),
+        avatars: Arc::default(),
+        emoji: Arc::default(),
+        previews: Arc::default(),
+        taps: Taps::default(),
+    });
+    let _ = p.inner.set(Arc::downgrade(&inner));
+    (inner, dir)
+}
+
+/// Task 1c fix round 2: a reader that skipped a group because its channel was not listed yet (the mentions inbox before
+/// the first structure read) reads it again when the list lands, with no release of the gate: the newly listed channel
+/// moves the release counter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mentions_of_a_server_listed_later_appear_without_a_release() {
+    let (store, _) = seeded_community_store();
+    // The root is made another member's mention of this account (the core lists no own message).
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_messages SET sender_user=?2, mention=1 WHERE group_id=?1 AND thread_id IS NULL",
+            rusqlite::params![SEED_GROUP.as_slice(), [5u8; 16].as_slice()],
+        )
+        .unwrap();
+    let (mut p, rx, mut state_rx, _core, _engine) = offline_publisher_on(store);
     {
         let mut g = gate(&p.removals);
         let (generation, started) = g.start();
         g.read(generation, (started, HashMap::new()));
     }
-    let shown = |p: &mut Publisher| {
-        show_stored(&mut p.state, channel, root);
-        open_thread_of(&mut p.state, channel, root);
-    };
-    let taken_down = |s: &AppState| {
-        !s.timelines.contains_key(&channel)
-            && !s.messages.pins.contains_key(&channel)
-            && s.mentions.rows.iter().all(|r| r.channel != channel)
-            && s.search.hits.iter().all(|h| h.channel != channel)
-            && !s.threads.summaries.contains_key(&channel)
-            && !s.threads.list.contains_key(&channel)
-            && s.threads.threads[&root].count == 0
-    };
-    // Left (or kicked): the server is no longer listed.
-    p.state = seeded_state();
-    shown(&mut p);
-    p.state.communities.clear();
-    p.refresh_channels(&HashSet::from([SEED_CHANNEL])).await;
-    assert!(taken_down(&p.state), "out of the server");
-    // Its group gone (state 4): the early exit takes down the same.
-    p.state = seeded_state();
-    shown(&mut p);
-    store
-        .lock()
+    let mut unlisted = seeded_state();
+    unlisted.communities.clear();
+    unlisted.channels.clear();
+    p.state = unlisted;
+    let (inner, _dir) = inner_of(&p, state_rx.clone());
+    let seq = p.structure.start();
+    let updates = p.updates.clone();
+    tokio::spawn(p.run(rx));
+    crate::features::mentions::Mentions::of(inner.clone())
+        .load()
+        .await
         .unwrap()
-        .execute(
-            "UPDATE app_groups SET state=4 WHERE group_id=?1",
-            rusqlite::params![SEED_GROUP.as_slice()],
-        )
         .unwrap();
-    p.refresh_channels(&HashSet::from([SEED_CHANNEL])).await;
-    assert!(taken_down(&p.state), "a gone group");
-    // A reader off the loop (threads, pins, search, mentions) asks the same rule against the published snapshot.
-    let row = |state| crate::sync::GroupRow {
-        group_id: SEED_GROUP,
-        kind: 0,
-        community_id: Some(SEED_COMMUNITY),
-        target_id: SEED_CHANNEL,
-        state,
-        epoch: 1,
-        next_seq: 1,
-        proposals_pending: 0,
-        pending_commit: false,
-    };
-    let (inner, _published, _dir) = offline_inner(store.clone(), seeded_state());
-    assert_eq!(inner.stored_access(&row(2)), StoredAccess::Read);
-    let mut out = seeded_state();
-    out.communities.clear();
-    let (inner, _published, _dir) = offline_inner(store, out);
-    assert_eq!(inner.stored_access(&row(2)), StoredAccess::Held);
+    assert!(
+        state_rx.borrow_and_update().mentions.rows.is_empty(),
+        "not listed: nothing shown"
+    );
+    let released = inner.removals_released();
+    updates
+        .send(Update::Loaded(seq, Box::new(seeded_loaded(true, true))))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if !state_rx.borrow_and_update().mentions.rows.is_empty() {
+                break;
+            }
+            state_rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the mention appears once its server is listed");
+    assert_ne!(inner.removals_released(), released);
+    assert_eq!(
+        state_rx.borrow().mentions.rows[0].excerpt,
+        "the root message"
+    );
 }

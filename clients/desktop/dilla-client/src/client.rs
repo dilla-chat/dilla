@@ -2632,8 +2632,9 @@ struct RemovalGate {
     /// A ready's read of every removal feed has ended once: until it has (the start, offline), no community group's
     /// stored messages are shown, whatever the store holds.
     opened: bool,
-    /// Counts what may have released a group (a ready's read, a clearing, a retry): a reader that skipped a group
-    /// while it waited reads again when it moves ([`Inner::removals_released`]).
+    /// Counts what may have released a group (a ready's read, a clearing, a retry, a channel newly listed): a reader
+    /// that skipped a group while it waited, or while its channel was not listed, reads again when it moves
+    /// ([`Inner::removals_released`]).
     released: u64,
 }
 
@@ -3439,17 +3440,42 @@ impl Publisher {
             })
             .collect();
         let now: HashSet<CommunityId> = loaded.communities.iter().map(|c| c.id).collect();
-        // controller.ts `dropCommunity`: a server this account is no longer in shows none of its channels' timelines.
+        // controller.ts `dropCommunity`: a server this account is no longer in, or a channel deleted (or no longer
+        // visible) in one still listed, shows nothing of its stored messages: timeline, pins, mention rows, search
+        // hits, thread data ([`take_down_stored`]).
+        let listed_now: HashSet<ChannelId> = loaded
+            .channels
+            .iter()
+            .filter(|c| now.contains(&c.community_id))
+            .map(|c| c.id)
+            .collect();
         let dropped: Vec<ChannelId> = self
             .state
             .channels
             .iter()
-            .filter(|c| !now.contains(&c.community_id))
+            .filter(|c| !listed_now.contains(&c.id))
             .map(|c| c.id)
             .collect();
         for id in &dropped {
-            self.state.timelines.remove(id);
+            take_down_stored(&mut self.state, *id);
             self.state.messages.unavailable.remove(id);
+        }
+        // A channel listed now that was not: a reader that skipped its group as not listed ([`stored_access`]: the
+        // mentions inbox, the open thread) reads it again, as on a release.
+        let was: HashSet<ChannelId> = self
+            .state
+            .channels
+            .iter()
+            .filter(|c| {
+                self.state
+                    .communities
+                    .iter()
+                    .any(|x| x.id == c.community_id)
+            })
+            .map(|c| c.id)
+            .collect();
+        if listed_now.iter().any(|c| !was.contains(c)) {
+            gate(&self.removals).released += 1;
         }
         let names: HashMap<CommunityId, String> = loaded
             .communities
