@@ -397,3 +397,141 @@ async fn unread_counts() {
     })
     .await;
 }
+
+/// `person`'s group for `channel`, read from their store (their client stopped).
+fn group_of(person: &Person, channel: ChannelId) -> [u8; 16] {
+    let core = dilla_client::store::open_store(&person.cfg, person.kc.as_ref()).unwrap();
+    dilla_client::sync::GroupRow::decode_all(&core.groups().unwrap())
+        .unwrap()
+        .into_iter()
+        .find(|r| r.kind == 0 && r.target_id == channel.0)
+        .expect("the channel's group is held")
+        .group_id
+}
+
+/// What a locked-channel restart test sets up: a and b in `general` and in a private channel only b is let into; b's
+/// app closed (its client stopped), a posts three messages in each, past the instance's resume window. Answers the
+/// host, a's client (still running), the people, b's private group and the channels (open, private) with the bodies
+/// a posted.
+async fn locked_channel_while_b_is_away(
+    tag: &str,
+) -> (
+    Host,
+    Client,
+    Person,
+    Person,
+    [u8; 16],
+    [ChannelId; 2],
+    Vec<String>,
+) {
+    use dilla_client::features::signup::{NewChannelKind, PrivateAccess};
+    let (host, pa, pb, c) = two_people(tag).await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let open = general(&a, c).await;
+    general(&b, c).await;
+    both_in(&a, &b, open).await;
+    let private = PrivateAccess {
+        roles: Vec::new(),
+        members: vec![UserId(pb.user_id)],
+    };
+    let locked = a
+        .onboarding()
+        .create_channel_with(
+            dilla_client::state::CommunityId(c),
+            NewChannelKind::Text,
+            "locked",
+            None,
+            &[],
+            Some(&private),
+        )
+        .await
+        .expect("a makes the private channel");
+    wait_for(
+        &b,
+        Duration::from_secs(20),
+        "b sees the private channel",
+        |s| s.channel(locked).is_some(),
+    )
+    .await;
+    both_in(&a, &b, locked).await;
+    // Let b's joins settle (their activation catch-ups done), so the backlog is the ready's to read.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    // The app closed: the client stopped, not only its gateway.
+    tokio::task::spawn_blocking(move || b.stop()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let want: Vec<String> = (1..=3)
+        .map(|i| format!("while the app was closed {i}"))
+        .collect();
+    for channel in [open, locked] {
+        for text in &want {
+            a.send_text(channel, text.clone())
+                .await
+                .unwrap()
+                .expect("queued");
+        }
+    }
+    wait_for(&a, Duration::from_secs(10), "a's messages stored", |s| {
+        [open, locked].iter().all(|channel| {
+            s.timelines.get(channel).is_some_and(|t| {
+                want.iter()
+                    .all(|w| t.items.iter().any(|i| &i.body == w && i.seq.is_some()))
+            })
+        })
+    })
+    .await;
+    // Past the resume window (120 s on the instance's clock): b's next connection gets no parked frame.
+    let advanced = reqwest::Client::new()
+        .post(format!("{}/debug/clock", host.control))
+        .header("content-type", "application/json")
+        .body(r#"{"seconds":150}"#)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        advanced.status().is_success(),
+        "clock: {}",
+        advanced.status()
+    );
+    let group = group_of(&pb, locked);
+    (host, a, pa, pb, group, [open, locked], want)
+}
+
+/// b, started again, shows `want` in both channels within 20 s, with nothing more posted.
+async fn backlog_shows(b: &Client, author: [u8; 16], channels: [ChannelId; 2], want: &[String]) {
+    wait_for(b, Duration::from_secs(20), "both backlogs", |s| {
+        channels
+            .iter()
+            .all(|channel| bodies_from(s, *channel, author) == want)
+    })
+    .await;
+    assert!(
+        !dilla_client::client::read_faults::backlog_pending(b, channels[1]).await,
+        "the private channel's backlog is read"
+    );
+}
+
+/// Jonas (2026-12-20): a member who had the app closed saw no history in a locked channel until a new message arrived.
+/// The ready's catch-up of the private group fails once; it is retried on the backoff, so both backlogs show with no
+/// further post.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_locked_channel_backlog_shows_after_restart_without_a_new_message() {
+    let (_host, _a, pa, pb, group, channels, want) =
+        locked_channel_while_b_is_away("locked-backlog").await;
+    dilla_client::client::read_faults::fail_next_catch_up(pb.device_id, group, 1);
+    let b = start(&pb).await;
+    backlog_shows(&b, pa.user_id, channels, &want).await;
+}
+
+/// The same, with the private group's removal feed failing twice (503): the ready's feed read and the catch-up's own.
+/// The catch-up reads on, the timeline stays held until the feed reads, and the backlog shows with no further post.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_locked_channel_backlog_shows_after_restart_when_its_feed_failed() {
+    let (_host, _a, pa, pb, group, channels, want) =
+        locked_channel_while_b_is_away("locked-feed").await;
+    dilla_client::sync::removals::faults::fail_next_feed_reads_with(group, 2, 503, "E_UNAVAILABLE");
+    let b = start(&pb).await;
+    backlog_shows(&b, pa.user_id, channels, &want).await;
+}

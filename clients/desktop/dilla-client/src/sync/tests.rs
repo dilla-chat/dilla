@@ -1357,3 +1357,207 @@ async fn a_drain_between_prepare_and_queue_never_posts_the_new_row_first() {
         "the post order is the send order"
     );
 }
+
+// ---- the ready's backlog, retried until it is read (history.md § 3, fixes 1 and 2) ----
+
+/// An instance for the backlog tests: it answers `G`'s heal-state (the first `heal_fails` with 503) and its message and
+/// handshake pages (the first `message_fails` message pages with 503, the rest empty), counting each read; every other
+/// request is answered 204.
+struct Backlog {
+    socket: Arc<SocketRequests>,
+    heal_fails: AtomicUsize,
+    message_fails: AtomicUsize,
+    heal_reads: AtomicUsize,
+    message_reads: AtomicUsize,
+    /// The `next_seq` the heal-state answers.
+    next_seq: AtomicU64,
+}
+
+impl super::requests::RequestSink for Backlog {
+    fn send_now(&self, frame: Vec<u8>) -> Result<(), crate::seams::GatewayError> {
+        let f = frames::decode(&frame).expect("a request frame");
+        let id = f.payload[0].as_uint().expect("an id");
+        let route = f.payload[2].as_text().expect("a route").to_owned();
+        let take = |n: &AtomicUsize| {
+            n.try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_sub(1))
+                .is_ok()
+        };
+        let (status, body) = if route.ends_with("/heal-state") {
+            self.heal_reads.fetch_add(1, Ordering::AcqRel);
+            if take(&self.heal_fails) {
+                (503, Vec::new())
+            } else {
+                let state = Value::Array(vec![
+                    Value::Uint(1),
+                    Value::Uint(self.next_seq.load(Ordering::Acquire)),
+                    Value::Uint(1),
+                    Value::Uint(0),
+                    Value::Uint(0),
+                ]);
+                (200, state.encode())
+            }
+        } else if route.contains("/messages?") {
+            self.message_reads.fetch_add(1, Ordering::AcqRel);
+            if take(&self.message_fails) {
+                (503, Vec::new())
+            } else {
+                (200, Value::Array(Vec::new()).encode())
+            }
+        } else if route.contains("/handshakes?") {
+            (200, Value::Array(Vec::new()).encode())
+        } else {
+            (204, Vec::new())
+        };
+        let reply = frames::encode(&Frame {
+            op: Op::RESPONSE,
+            n: 0,
+            group_id: None,
+            payload: vec![Value::Uint(id), Value::Uint(status), Value::Bytes(body)],
+        })
+        .expect("a response frame");
+        let socket = self.socket.clone();
+        tokio::spawn(async move { socket.on_response(&reply) });
+        Ok(())
+    }
+}
+
+/// An engine holding `G` active, and its scripted instance (generation 1, `G` read to its local end).
+async fn backlog_engine(heal_fails: usize, message_fails: usize) -> (Arc<Engine>, Arc<Backlog>) {
+    let socket = SocketRequests::new();
+    let sink = Arc::new(Backlog {
+        socket: socket.clone(),
+        heal_fails: AtomicUsize::new(heal_fails),
+        message_fails: AtomicUsize::new(message_fails),
+        heal_reads: AtomicUsize::new(0),
+        message_reads: AtomicUsize::new(0),
+        next_seq: AtomicU64::new(0),
+    });
+    socket.attach_sink(Some(sink.clone() as Arc<dyn super::requests::RequestSink>));
+    socket.on_ready("one".into());
+    let engine = engine_with_active_group_on(socket);
+    let next_seq = engine.row(G).await.expect("G").next_seq;
+    sink.next_seq.store(next_seq, Ordering::Release);
+    (engine, sink)
+}
+
+/// The ready (generation 1) that lists `G`.
+fn ready_info() -> crate::gateway::ReadyInfo {
+    crate::gateway::ReadyInfo {
+        n: 1,
+        device_id: [2; 16],
+        user_id: [3; 16],
+        generation: 1,
+        resume_token: [4; 32],
+        wire: 10,
+        e2ee: 1,
+        media: 1,
+        keypackages_remaining: 10,
+        groups: Vec::new(),
+        boot_id: [5; 16],
+    }
+}
+
+/// Waits (in the paused clock) up to `within` for `done`.
+async fn eventually(within: Duration, done: impl Fn() -> bool) -> bool {
+    let end = tokio::time::Instant::now() + within;
+    while tokio::time::Instant::now() < end {
+        if done() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    done()
+}
+
+/// Jonas (2026-12-20): a member who had the app closed saw no history in a locked channel until a new message came. The
+/// ready's heal check of the group failed (503) and nothing read the backlog again. Now the heal check and the
+/// catch-up run again on the backoff (5 s first), with no frame of the group.
+#[tokio::test(start_paused = true)]
+async fn a_failed_heal_check_is_retried_without_a_new_frame() {
+    let (engine, sink) = backlog_engine(1, 0).await;
+    engine.on_ready(ready_info());
+    assert!(
+        eventually(Duration::from_secs(7), || sink
+            .message_reads
+            .load(Ordering::Acquire)
+            > 0)
+        .await,
+        "the backlog was read within the first backoff"
+    );
+    assert_eq!(sink.heal_reads.load(Ordering::Acquire), 2, "healed again");
+    // Read to its end: owed no longer, so nothing is read again.
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(sink.heal_reads.load(Ordering::Acquire), 2);
+    assert_eq!(sink.message_reads.load(Ordering::Acquire), 1);
+    engine.stop();
+}
+
+/// The ready's catch-up whose first page failed (503) is tried again on the backoff, heal check first.
+#[tokio::test(start_paused = true)]
+async fn a_failed_catch_up_page_is_retried() {
+    let (engine, sink) = backlog_engine(0, 1).await;
+    engine.on_ready(ready_info());
+    assert!(
+        eventually(Duration::from_secs(7), || sink
+            .message_reads
+            .load(Ordering::Acquire)
+            > 1)
+        .await,
+        "the backlog was read again within the first backoff"
+    );
+    assert_eq!(sink.heal_reads.load(Ordering::Acquire), 2, "healed again");
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(
+        sink.message_reads.load(Ordering::Acquire),
+        2,
+        "then settled"
+    );
+    engine.stop();
+}
+
+/// Review focus 1: a group that left state 2 (here: refused as no longer a member, so needing a resync) is owed nothing,
+/// however often its heal check would fail: no further reads.
+#[tokio::test(start_paused = true)]
+async fn a_group_that_left_is_not_retried() {
+    let (engine, sink) = backlog_engine(usize::MAX, 0).await;
+    engine.on_ready(ready_info());
+    assert!(
+        eventually(Duration::from_secs(2), || sink
+            .heal_reads
+            .load(Ordering::Acquire)
+            > 0)
+        .await,
+        "the ready's heal check ran"
+    );
+    engine
+        .resync_refused(G, &refused(404, "E_NOT_FOUND", None))
+        .await;
+    assert_eq!(engine.state_of(G).await, Some(3));
+    tokio::time::sleep(Duration::from_secs(1800)).await;
+    assert_eq!(
+        sink.heal_reads.load(Ordering::Acquire),
+        1,
+        "no further heal check"
+    );
+    assert_eq!(sink.message_reads.load(Ordering::Acquire), 0, "no catch-up");
+    assert!(
+        !engine.st().backlog_owed.contains_key(&G),
+        "the backlog is settled"
+    );
+    engine.stop();
+}
+
+/// The retry of a backlog whose heal check keeps failing backs off to 5 min and never spins; a stop cancels it.
+#[tokio::test(start_paused = true)]
+async fn a_backlog_that_keeps_failing_backs_off_and_a_stop_ends_it() {
+    let (engine, sink) = backlog_engine(usize::MAX, 0).await;
+    engine.on_ready(ready_info());
+    // 5 + 10 + 20 + 40 + 80 + 160 s, then every 300 s: by 20 min, 1 + 6 + 2 retries.
+    tokio::time::sleep(Duration::from_secs(1200)).await;
+    let reads = sink.heal_reads.load(Ordering::Acquire);
+    assert!((8..=10).contains(&reads), "{reads} heal checks in 20 min");
+    assert_eq!(engine.st().backlog_owed[&G].delay_ms, 300_000);
+    engine.stop();
+    tokio::time::sleep(Duration::from_secs(1800)).await;
+    assert_eq!(sink.heal_reads.load(Ordering::Acquire), reads, "stopped");
+}

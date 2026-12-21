@@ -183,6 +183,8 @@ enum Update {
     },
     /// A group's removal feed was read to its end ([`SyncHooks::removals_read`]).
     RemovalsCleared([u8; 16]),
+    /// A group's removal feed could not be read on an apply ([`SyncHooks::removals_unread`]): held back and retried.
+    RemovalsUnread([u8; 16]),
     /// A retry of `groups`' feeds ended; the answers are those still unread.
     RemovalsRetried {
         groups: Vec<[u8; 16]>,
@@ -477,6 +479,9 @@ impl SyncHooks for Hooks {
     }
     fn removals_read(&self, group: [u8; 16]) {
         let _ = self.tx.send(Update::RemovalsCleared(group));
+    }
+    fn removals_unread(&self, group: [u8; 16]) {
+        let _ = self.tx.send(Update::RemovalsUnread(group));
     }
     /// controller.ts `onUnexpectedWelcome`: the DM list is read again, so a DM another person opened is listed and its
     /// group joined at once rather than on the list's next poll.
@@ -1847,6 +1852,38 @@ pub mod read_faults {
     pub(crate) async fn catch_up(device: [u8; 16]) {
         pass((Point::CatchUp, device, [0; 16]), 1).await;
     }
+
+    /// How many catch-ups still fail, by device and group ([`fail_next_catch_up`]).
+    type Failing = HashMap<([u8; 16], [u8; 16]), u32>;
+    static FAILING: Mutex<Option<Failing>> = Mutex::new(None);
+
+    /// The next `n` catch-ups of `group` by `device`'s engine fail before they read anything, as a 503 `E_UNAVAILABLE`
+    /// answer to their first page would (the ready's catch-up of a locked channel that failed, history.md § 4).
+    pub fn fail_next_catch_up(device: [u8; 16], group: [u8; 16], n: u32) {
+        if n == 0 {
+            return;
+        }
+        FAILING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(HashMap::new)
+            .insert((device, group), n);
+    }
+
+    /// Whether this catch-up of `group` by `device` is to fail ([`fail_next_catch_up`]); takes one off the count.
+    pub(crate) fn catch_up_fails(device: [u8; 16], group: [u8; 16]) -> bool {
+        let mut failing = FAILING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(left) = failing.as_mut().and_then(|m| m.get_mut(&(device, group))) else {
+            return false;
+        };
+        *left -= 1;
+        if *left == 0 {
+            failing.as_mut().map(|m| m.remove(&(device, group)));
+        }
+        true
+    }
 }
 
 /// Reads the structure. `privacy` names the communities whose roles and overwrites are read too (`None`: every one); the
@@ -2426,6 +2463,12 @@ impl RemovalGate {
         }
     }
 
+    /// An apply's read of `group`'s feed failed: held back as a transient failure, so the retry reads it.
+    fn unread(&mut self, group: [u8; 16]) {
+        let answers = HashMap::from([(group, FeedFailure::Transient("E_FEED_UNREAD".into()))]);
+        self.apply((self.clock, answers));
+    }
+
     fn cleared(&mut self, group: &[u8; 16]) {
         self.clock += 1;
         self.cleared_at.insert(*group, self.clock);
@@ -2635,6 +2678,11 @@ impl Publisher {
                     Update::RemovalsCleared(g) => {
                         self.removals.cleared(&g);
                         groups.insert(g);
+                    }
+                    Update::RemovalsUnread(g) => {
+                        self.removals.unread(g);
+                        groups.insert(g);
+                        self.retry_removals();
                     }
                     Update::RemovalsRetried {
                         groups: tried,

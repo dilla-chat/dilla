@@ -278,6 +278,9 @@ pub trait SyncHooks: Send + Sync {
     /// A community group's removal feed was read to its end (the core holds every tombstone the instance has): its
     /// timeline may be published again ([`Engine::recover_removals_all`] lists those whose read failed).
     fn removals_read(&self, _group: Gid) {}
+    /// A community group's removal feed could not be read on an apply (its rows are stored): its timeline stays hidden
+    /// until a later read of the feed succeeds ([`SyncHooks::removals_read`]), which the client retries.
+    fn removals_unread(&self, _group: Gid) {}
     /// engine.ts `onUnexpectedWelcome`: a Welcome for a group this device does not expect was kept (a DM another person
     /// just opened). Once per group until the expected set changes; the client reads its DM list again.
     fn unexpected_welcome(&self, _group: Gid) {}
@@ -337,6 +340,9 @@ struct St {
     /// Any catch-up of a group that ends takes it off ([`Engine::backlog_done`]), whatever started it: it read to the
     /// end then (or gave up), which is all the list waits for.
     backlog_waiting: HashSet<Gid>,
+    /// The groups whose backlog the last ready owes until a catch-up reads it ([`Engine::retry_backlog`]): a failed
+    /// heal check or catch-up retries it on a backoff, so a backlog never waits for the group's next live frame.
+    backlog_owed: HashMap<Gid, BacklogOwed>,
     /// Tests: the last ready whose job ran to its end ([`Engine::ready_job_done`]).
     #[cfg(feature = "testing")]
     ready_job_done: u64,
@@ -357,6 +363,9 @@ struct St {
     /// Groups whose removal recovery already reset the trust memory for a moderator this ready (once per group per
     /// ready, as `trust_retried` bounds a send's trust retry).
     removal_trust_tried: HashSet<Gid>,
+    /// The same bound for the removal feed an apply reads ([`Engine::apply_hook`]), apart from the ready's own feed
+    /// read, which otherwise uses the one retry up before a catch-up's apply needs it.
+    apply_trust_tried: HashSet<Gid>,
     resync_tried: HashSet<Gid>,
     recovery_generation: HashMap<Gid, u64>,
     quiet: HashSet<Gid>,
@@ -371,6 +380,26 @@ struct St {
     join_all: JoinAllState,
     /// Wire 8: the assets groups this engine knows (from `GET …/assets-group`), each with its community.
     assets_groups: HashMap<Gid, Gid>,
+}
+
+/// Whose one trust retry per ready a removal feed read takes ([`Engine::recover_removals_with`]).
+#[derive(Clone, Copy)]
+enum TrustRetry {
+    /// A ready's, an open's, a removal frame's or the publisher's retry of the feed.
+    Read,
+    /// An apply's ([`Engine::apply_hook`]).
+    Apply,
+}
+
+/// One group's backlog still owed by the last ready ([`St::backlog_owed`]).
+#[derive(Default)]
+struct BacklogOwed {
+    /// The instance's `next_seq` from the last heal check: a catch-up that read to the end below it still owes.
+    target: Option<u64>,
+    /// The last retry's wait (5 s doubling to 5 min, [`crate::account::keypackages::next_delay_ms`]).
+    delay_ms: u64,
+    /// The armed retry, if one is.
+    timer: Option<AbortHandle>,
 }
 
 /// The sync engine of one client.
@@ -420,6 +449,16 @@ impl Drop for TrustReading<'_> {
     fn drop(&mut self) {
         self.0.send_modify(|h| h.reading -= 1);
     }
+}
+
+/// A heal check that failed, by its status and code only (never a group id): it holds the group's backlog and drains
+/// until the retry reads it.
+fn log_heal_failed(e: &SyncError) {
+    log::warn!(
+        "sync: a heal check failed: status {} code {}",
+        e.api().map_or(0, |a| a.status),
+        e.code()
+    );
 }
 
 fn key(g: &Gid) -> String {
@@ -508,6 +547,11 @@ impl Engine {
         }
         if let Some((_, t)) = st.trust_retry.take() {
             t.abort();
+        }
+        for (_, owed) in st.backlog_owed.drain() {
+            if let Some(t) = owed.timer {
+                t.abort();
+            }
         }
     }
 
@@ -906,6 +950,7 @@ impl Engine {
             st.resync_tried.clear();
             st.heal_blocked.clear();
             st.removal_trust_tried.clear();
+            st.apply_trust_tried.clear();
         }
         let this = Arc::clone(self);
         self.lane_spawn("w", async move {
@@ -927,6 +972,16 @@ impl Engine {
                         .map(|g| g.group_id)
                         .collect();
                     st.swept_gen = generation;
+                    for (_, owed) in st.backlog_owed.drain() {
+                        if let Some(t) = owed.timer {
+                            t.abort();
+                        }
+                    }
+                    st.backlog_owed = groups
+                        .iter()
+                        .filter(|g| g.state == 2)
+                        .map(|g| (g.group_id, BacklogOwed::default()))
+                        .collect();
                 }
             }
             for d in &info.groups {
@@ -946,20 +1001,28 @@ impl Engine {
                 let id = g.group_id;
                 if g.state == 2 {
                     match this.ensure_group_healed(g, info.generation).await {
-                        Ok(()) => {
+                        Ok(target) => {
+                            this.owe_through(id, target);
                             this.st().heal_blocked.remove(&id);
                             if !this.stopped() && this.state_of(id).await == Some(2) {
                                 this.request_catch_up(id);
                                 this.request_drain(id);
                             } else {
                                 this.backlog_done(id);
+                                this.backlog_settled(id);
                             }
                         }
                         // A 404 catch-up can still find a removed member; any other failed repair holds the group.
                         Err(e) if e.api().is_some_and(|a| a.status == 404) && !this.stopped() => {
                             this.request_catch_up(id)
                         }
-                        Err(_) => this.backlog_done(id),
+                        // Held, and tried again on the backoff: nothing else reads this backlog before the group's
+                        // next live frame.
+                        Err(e) => {
+                            log_heal_failed(&e);
+                            this.backlog_done(id);
+                            this.retry_backlog(id);
+                        }
                     }
                 } else if g.state == 3 && !this.st().resync_tried.contains(&id) {
                     let t = Arc::clone(&this);
@@ -980,12 +1043,12 @@ impl Engine {
         });
     }
 
-    /// engine.ts `ensureGroupHealed`.
+    /// engine.ts `ensureGroupHealed`. Answers the instance's `next_seq` of the group: the backlog's end.
     async fn ensure_group_healed(
         &self,
         group: &GroupRow,
         generation: u64,
-    ) -> Result<(), SyncError> {
+    ) -> Result<u64, SyncError> {
         let g = group.group_id;
         let status = self.api.get_group_heal_state(&g).await?;
         if status.generation != generation {
@@ -996,7 +1059,7 @@ impl Engine {
             )));
         }
         if !status.needs_heal {
-            return Ok(());
+            return Ok(status.next_seq);
         }
         let snapshot = with_core(&self.core, move |c| c.group_heal_snapshot(&g)).await?;
         {
@@ -1023,7 +1086,107 @@ impl Engine {
         {
             return Err(mismatch());
         }
-        Ok(())
+        Ok(confirmed.next_seq)
+    }
+
+    /// `g`'s backlog owed by the last ready ends at `next_seq` (its heal check's answer).
+    fn owe_through(&self, g: Gid, next_seq: u64) {
+        if let Some(owed) = self.st().backlog_owed.get_mut(&g) {
+            owed.target = Some(next_seq);
+        }
+    }
+
+    /// `g`'s backlog is owed no longer (read, or the group is no longer active): its retry is cancelled.
+    fn backlog_settled(&self, g: Gid) {
+        if let Some(t) = self.st().backlog_owed.remove(&g).and_then(|o| o.timer) {
+            t.abort();
+        }
+    }
+
+    /// Arms the retry of `g`'s owed backlog: 5 s after the first failure, doubling to 5 min, cancelled by
+    /// [`Engine::stop`] with the other timers. A group the last ready owes nothing, or whose retry is armed, is left.
+    fn retry_backlog(self: &Arc<Self>, g: Gid) {
+        if self.stopped() {
+            return;
+        }
+        let wait = {
+            let mut st = self.st();
+            let Some(owed) = st.backlog_owed.get_mut(&g) else {
+                return;
+            };
+            if owed.timer.is_some() {
+                return;
+            }
+            owed.delay_ms = crate::account::keypackages::next_delay_ms(owed.delay_ms);
+            Duration::from_millis(owed.delay_ms)
+        };
+        let handle = self.arm(wait, move |this| async move {
+            if let Some(owed) = this.st().backlog_owed.get_mut(&g) {
+                owed.timer = None;
+            }
+            let t = Arc::clone(&this);
+            this.lane_coalesce(&key(&g), "backlog", async move {
+                t.backlog_retry(g).await;
+            });
+        });
+        match self.st().backlog_owed.get_mut(&g) {
+            Some(owed) => owed.timer = Some(handle),
+            None => handle.abort(),
+        }
+    }
+
+    /// The retry [`Engine::retry_backlog`] armed, on `g`'s lane: the heal check again, then the catch-up (whose end
+    /// arms the next retry or settles the backlog). A group no longer active is owed nothing.
+    async fn backlog_retry(self: Arc<Self>, g: Gid) {
+        if self.stopped() || !self.st().backlog_owed.contains_key(&g) {
+            return;
+        }
+        let Some(row) = self.row(g).await.filter(|r| r.state == 2) else {
+            self.backlog_settled(g);
+            return;
+        };
+        let Some(generation) = self.st().ready.as_ref().map(|r| r.generation) else {
+            return;
+        };
+        match self.ensure_group_healed(&row, generation).await {
+            Ok(target) => {
+                self.owe_through(g, target);
+                self.st().heal_blocked.remove(&g);
+                if self.stopped() {
+                    return;
+                }
+                self.clone().catch_up_ended(g, Source::CatchUp).await;
+                self.request_drain(g);
+            }
+            Err(e) if e.api().is_some_and(|a| a.status == 404) && !self.stopped() => {
+                self.clone().catch_up_ended(g, Source::CatchUp).await;
+            }
+            Err(e) => {
+                log_heal_failed(&e);
+                self.retry_backlog(g);
+            }
+        }
+    }
+
+    /// A catch-up of `g` read to the end: the backlog the last ready owes is settled, unless the group is still below
+    /// its heal check's `next_seq` (retried then).
+    async fn backlog_read(self: &Arc<Self>, g: Gid) {
+        let target = match self.st().backlog_owed.get(&g) {
+            Some(owed) => owed.target,
+            None => return,
+        };
+        let next = self
+            .row(g)
+            .await
+            .filter(|r| r.state == 2)
+            .map(|r| r.next_seq);
+        match (next, target) {
+            (Some(next), Some(target)) if next < target => {
+                log::warn!("sync: a catch-up ended below the heal target: E_SYNC_BACKLOG_SHORT");
+                self.retry_backlog(g);
+            }
+            _ => self.backlog_settled(g),
+        }
     }
 
     /// engine.ts `frameJob`: the ordering rule. Below `next_seq`: a duplicate, dropped. Above it: a gap, caught up
@@ -1073,8 +1236,8 @@ impl Engine {
                     match self.clone().apply_hook(g, result, Source::Frame).await {
                         Ok(()) if active => self.arm_cursor(g),
                         Ok(()) => {}
-                        // engine.ts frameJob: a core refusal reports what the core holds and catches up; any other
-                        // failure (the removal feed) leaves the group unpublished until the next apply or ready.
+                        // engine.ts frameJob: a core refusal reports what the core holds and catches up (a removal
+                        // feed's failure is the hook's own: it reports the group unread and answers Ok).
                         Err(SyncError::Core(_)) => {
                             self.report_current(g);
                             self.request_catch_up(g);
@@ -1174,15 +1337,18 @@ impl Engine {
     pub fn catch_up_ended(self: Arc<Self>, g: Gid, source: Source) -> BoxFut<CatchUpEnd> {
         Box::pin(async move {
             #[cfg(feature = "testing")]
-            {
-                let device = self.st().ready.as_ref().map(|r| r.device_id);
-                if let Some(device) = device {
-                    crate::client::read_faults::catch_up(device).await;
-                }
+            let device = self.st().ready.as_ref().map(|r| r.device_id);
+            #[cfg(feature = "testing")]
+            if let Some(device) = device {
+                crate::client::read_faults::catch_up(device).await;
             }
             self.disarm_cursor(g);
             let mut carry: Option<u64> = None;
             let result: Result<(), SyncError> = async {
+                #[cfg(feature = "testing")]
+                if device.is_some_and(|d| crate::client::read_faults::catch_up_fails(d, g)) {
+                    return Err(SyncError::Api(ApiError::local(503, "E_UNAVAILABLE", "")));
+                }
                 loop {
                     if self.stopped() {
                         return Err(SyncError::Stopped);
@@ -1239,6 +1405,7 @@ impl Engine {
                     if self.st().lost_reported.contains(&g) {
                         self.report_membership(g, Membership::Member);
                     }
+                    self.backlog_read(g).await;
                     self.cursor_step(g).await;
                     CatchUpEnd::Read
                 }
@@ -1269,6 +1436,8 @@ impl Engine {
                     } else if lost {
                         self.relost(g);
                     }
+                    // A backlog the last ready owes is tried again (a group no longer active then settles it).
+                    self.retry_backlog(g);
                     if lost {
                         CatchUpEnd::NotMember
                     } else {
@@ -1291,8 +1460,9 @@ impl Engine {
     }
 
     /// engine.ts `applyHook`. A community group's removal feed is reconciled first (removals.rs): until it is, the
-    /// group is not reported changed, so a removed message's plaintext is never published. A failed reconciliation ends
-    /// the hook with its error, as the TS hook throws.
+    /// group is not reported changed, so a removed message's plaintext is never published. A failed reconciliation does
+    /// not end the hook (a catch-up reads its remaining pages): the group is reported unread instead
+    /// ([`SyncHooks::removals_unread`]), so the publisher keeps its timeline hidden and retries the feed.
     fn apply_hook(
         self: Arc<Self>,
         g: Gid,
@@ -1307,10 +1477,22 @@ impl Engine {
             if r.epoch_changed {
                 self.trust.lock().await.forget_group(&g);
             }
-            if self.is_community_group(g).await {
-                self.recover_removals(g).await?;
+            let feed_read = !self.is_community_group(g).await
+                || match self.recover_removals_with(g, TrustRetry::Apply).await {
+                    Ok(_) => true,
+                    Err(e) => {
+                        log::warn!(
+                            "sync: a removal feed read on apply failed: status {} code {}",
+                            e.api().map_or(0, |a| a.status),
+                            e.code()
+                        );
+                        self.hooks.removals_unread(g);
+                        false
+                    }
+                };
+            if feed_read {
+                self.hooks.group_changed(g);
             }
-            self.hooks.group_changed(g);
             // Wire 8: an assets group's catalog changes, and a call group's plays and stops.
             if let Some(assets) = r.assets.clone() {
                 self.hooks.assets_applied(assets);
@@ -1393,11 +1575,18 @@ impl Engine {
     /// The read leaves are forgotten at most once per group per ready (the annotations kept). A success is reported
     /// ([`SyncHooks::removals_read`]).
     async fn recover_removals(&self, g: Gid) -> Result<u64, SyncError> {
+        self.recover_removals_with(g, TrustRetry::Read).await
+    }
+
+    /// [`Engine::recover_removals`], its one trust retry per ready counted for `retry`'s caller.
+    async fn recover_removals_with(&self, g: Gid, retry: TrustRetry) -> Result<u64, SyncError> {
+        let first_try = |st: &mut St| match retry {
+            TrustRetry::Read => st.removal_trust_tried.insert(g),
+            TrustRetry::Apply => st.apply_trust_tried.insert(g),
+        };
         let read = match removals::recover_group(&self.core, &self.api, g).await {
             Err(SyncError::Core(e))
-                if e.code == "E_CORE_INPUT"
-                    && !self.stopped()
-                    && self.st().removal_trust_tried.insert(g) =>
+                if e.code == "E_CORE_INPUT" && !self.stopped() && first_try(&mut self.st()) =>
             {
                 self.forget_before_removal_retry().await;
                 self.refresh_trust().await;
@@ -2128,10 +2317,17 @@ impl Engine {
                 let g = this
                     .open_channel_flow(community, channel, text_group)
                     .await?;
-                if community.is_some() {
-                    this.open_removals(g).await?;
+                let removals = if community.is_some() {
+                    this.open_removals(g).await
+                } else {
+                    Ok(())
+                };
+                // An open catches an active group up too (coalesced on its lane): a backlog the ready's catch-up missed
+                // comes in now, not with the group's next live frame.
+                if this.state_of(g).await == Some(2) {
+                    this.request_catch_up(g);
                 }
-                Ok(g)
+                removals.map(|()| g)
             })
             .await
     }
