@@ -1,8 +1,8 @@
 //! Task 19's client tests for the voice settings area (standard procedure S2).
 //!
-//! The pure rules (the voice-activity gate, the speaking detector, push to talk, per-person volume, the preference keys)
+//! The pure rules (the voice-activity gate, push to talk, per-person volume, the preference keys)
 //! have unit tests beside their code (`src/features/voice_prefs/`), ported from the web's: `sensitivity.ts`,
-//! `speaking.ts`, `ptt.ts`, `volume.ts`, `voice-prefs.ts`. This file tests what the area publishes through a running
+//! `ptt.ts`, `volume.ts`, `voice-prefs.ts`. This file tests what the area publishes through a running
 //! client, against a real dillad: the values a person set are published into `AppState::voice_prefs`, survive the client's
 //! restart, and a client that never touched them shows the defaults.
 //!

@@ -64,6 +64,10 @@ struct Slot {
     clear: AtomicBool,
     /// The source's gain (f32 bits): its person's volume, 1.0 by default.
     gain: AtomicU32,
+    /// The loudest RMS (f32 bits, 0 to 1) of what the callback played of this source since the last
+    /// [`PlayoutSink::take_played`], after its gain: what the speaking ring reads ([`crate::speaking`]). A positive
+    /// f32's bits order as the number does, so the callback keeps the maximum with one `fetch_max`.
+    played: AtomicU32,
 }
 
 /// The most a source is amplified: 200 % of the person's volume times 200 % of the output volume.
@@ -87,6 +91,10 @@ struct Keys {
     groups: HashMap<String, String>,
     /// Each gain group's gain ([`PlayoutSink::set_gain`]); a group without one plays at 1.0.
     gains: HashMap<String, f32>,
+    /// The device whose speaking ring each source lights ([`PlayoutSink::lights`]): a remote device's microphone and its
+    /// screen share's sound. A source without one (a soundboard sound, the About theme) lights nobody. Kept after the
+    /// source ends, as `groups`.
+    rings: HashMap<String, String>,
 }
 
 impl Keys {
@@ -149,6 +157,7 @@ impl Default for PlayoutSink {
                         active: AtomicBool::new(false),
                         clear: AtomicBool::new(false),
                         gain: AtomicU32::new(1.0f32.to_bits()),
+                        played: AtomicU32::new(0),
                     })
                     .collect(),
                 keys: Mutex::new(Keys::default()),
@@ -269,6 +278,27 @@ impl PlayoutSink {
         }
     }
 
+    /// Makes `source` light `device`'s speaking ring whenever it plays over the line ([`take_played`](Self::take_played)).
+    pub fn lights(&self, source: &str, device: &str) {
+        let mut keys = self.pool.keys.lock().unwrap_or_else(|p| p.into_inner());
+        keys.rings.insert(source.to_owned(), device.to_owned());
+    }
+
+    /// The speaking ring's reading: fills `played` with each device that has a source in the speaker now
+    /// ([`lights`](Self::lights)) and the loudest 10 ms the callback played of any of them since the last reading, after
+    /// gain (0 for none: a deafened speaker, a source at 0 %, nothing queued). Every source's maximum starts over.
+    pub fn take_played(&self, played: &mut std::collections::BTreeMap<String, f32>) {
+        played.clear();
+        let keys = self.pool.keys.lock().unwrap_or_else(|p| p.into_inner());
+        for (source, i) in &keys.slots {
+            let level = f32::from_bits(self.pool.slots[*i].played.swap(0, Ordering::AcqRel));
+            if let Some(device) = keys.rings.get(source) {
+                let max = played.entry(device.clone()).or_insert(0.0);
+                *max = max.max(level);
+            }
+        }
+    }
+
     /// Plays every source of `group` at `gain` (0 is silence, 1 as received, at most [`MAX_GAIN`]):
     /// the per-person volume (call/volume.ts `gainOf`).
     pub fn set_gain(&self, group: &str, gain: f32) {
@@ -335,13 +365,19 @@ impl PlayoutSink {
 
     /// Mixes the next `out.len()` samples of every source, clamped. Real-time safe: no allocation
     /// and no lock.
+    ///
+    /// Each source's level of what it played (the RMS of the samples taken, after gain) is kept for the speaking ring
+    /// ([`take_played`](Self::take_played)); a device callback asks for 10 ms at a time, so it is a 10 ms frame's.
+    /// Nothing is measured while deafened: nothing plays.
     pub fn mix(&self, out: &mut [i16]) {
+        let deafened = self.pool.deafened.load(Ordering::Acquire);
         for part in out.chunks_mut(CHUNK) {
             let mut acc = [0i32; CHUNK];
             let mut tmp = [0i16; CHUNK];
             for slot in &self.pool.slots {
                 if slot.clear.load(Ordering::Acquire) {
                     slot.ring.skip(usize::MAX);
+                    slot.played.store(0, Ordering::Release);
                     // Reset only once the ring is empty: the slot is free from here.
                     slot.clear.store(false, Ordering::Release);
                 }
@@ -363,8 +399,20 @@ impl PlayoutSink {
                         *a += (f32::from(*s) * gain) as i32;
                     }
                 }
+                // `gain > 0` also keeps a -0.0 gain's sign bit out of the maximum's bits.
+                if n > 0 && !deafened && gain > 0.0 {
+                    let sum: f32 = tmp[..n]
+                        .iter()
+                        .map(|s| {
+                            let x = f32::from(*s) / 32768.0;
+                            x * x
+                        })
+                        .sum();
+                    let rms = (sum / n as f32).sqrt() * gain;
+                    slot.played.fetch_max(rms.to_bits(), Ordering::AcqRel);
+                }
             }
-            if self.pool.deafened.load(Ordering::Acquire) {
+            if deafened {
                 acc = [0; CHUNK];
             }
             for (o, a) in part.iter_mut().zip(acc) {

@@ -270,7 +270,7 @@ fn sfu_offers_av1_client_sends_vp8() {
 }
 
 /// Task 5 (session.ts `ownMeter`): the call's own microphone level is measured on what it sends. Alice joins in this
-/// process with a PCM microphone: a tone reads over the speaking threshold (dilla_client's `SPEAK_RMS`), silence under
+/// process with a PCM microphone: a tone reads over the meter's speech level (`SPEECH_RMS`, -34 dBFS), silence under
 /// it, and a muted microphone 0.
 #[test]
 #[ignore = "needs dilla-testhost (Go) and the WASI core"]
@@ -278,7 +278,8 @@ fn the_local_level_follows_what_the_microphone_sends() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use dilla_client::features::voice_prefs::speaking::SPEAK_RMS;
+    /// A level a tone reads over and silence under (the meter's old speaking threshold).
+    const SPEECH_RMS: f32 = 0.02;
     use dilla_media::noise::{FRAME_SAMPLES, NoiseMode, RATE};
     use tokio::sync::watch;
 
@@ -355,11 +356,11 @@ fn the_local_level_follows_what_the_microphone_sends() {
                 .expect("the call is live");
         });
     };
-    wait(&mut level, "a tone", |l| l > SPEAK_RMS);
+    wait(&mut level, "a tone", |l| l > SPEECH_RMS);
     loud.store(false, Ordering::SeqCst);
-    wait(&mut level, "silence", |l| l < SPEAK_RMS);
+    wait(&mut level, "silence", |l| l < SPEECH_RMS);
     loud.store(true, Ordering::SeqCst);
-    wait(&mut level, "a tone again", |l| l > SPEAK_RMS);
+    wait(&mut level, "a tone again", |l| l > SPEECH_RMS);
     // A mute tells the SFU from the call's runtime.
     rt.block_on(async { call.set_muted(true) });
     wait(&mut level, "0 while muted", |l| l == 0.0);

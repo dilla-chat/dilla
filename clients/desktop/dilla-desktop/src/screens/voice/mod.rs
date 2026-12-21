@@ -3653,6 +3653,10 @@ pub fn user_of(state: &AppState, device: DeviceId) -> Option<UserId> {
 }
 
 /// The people of `channel`'s call heard speaking: a person speaks while any of their devices does.
+///
+/// A device lit before its roster entry arrived (the first audio of a join can come a moment before the call's roster
+/// lists it) lights no person row until the entry lands: that short race is accepted (after-reset voice R6, step 7).
+/// The stage's tiles key by device and light at once.
 pub fn speaking_users(state: &AppState, channel: ChannelId) -> std::collections::BTreeSet<UserId> {
     state
         .voice

@@ -1286,6 +1286,8 @@ pub struct Call {
     events_tx: mpsc::UnboundedSender<MediaEvent>,
     events: Mutex<Option<mpsc::UnboundedReceiver<MediaEvent>>>,
     levels: watch::Receiver<RemoteLevels>,
+    /// The remote devices whose speaking ring is lit ([`Call::remote_speaking`]).
+    speaking: watch::Receiver<BTreeSet<String>>,
     /// The identities of the room's remote participants, verified or not (session.ts `remotes()`).
     remotes: watch::Receiver<Vec<String>>,
     tails: Tails,
@@ -1296,8 +1298,8 @@ pub struct Call {
     local_videos: watch::Sender<LocalVideos>,
     /// The level of what the microphone sends ([`Call::local_audio_level`]).
     local_level: watch::Sender<f32>,
-    /// The level of each 20 ms the microphone sends ([`Call::local_speaking_level`]).
-    local_speaking: watch::Sender<f32>,
+    /// This device's own speaking ring ([`Call::local_speaking`]).
+    local_speaking: watch::Sender<bool>,
     shares: Shares,
     app_audio: Arc<Mutex<Option<LocalAppAudio>>>,
     app_audio_ended: mpsc::UnboundedSender<()>,
@@ -1525,7 +1527,13 @@ impl Call {
         let screen_sound: ScreenSound = Arc::default();
         let muted = Arc::new(AtomicBool::new(options.muted));
         let (ended_tx, ended) = watch::channel(None);
-        let mut tasks = vec![tokio::spawn(remote_tracks(
+        let (speaking_tx, speaking) = watch::channel(BTreeSet::new());
+        let mut tasks = Vec::new();
+        // The rings follow what the speaker plays: without playout nothing plays, and nothing lights.
+        if let Some(speaker) = &speaker {
+            tasks.push(tokio::spawn(follow_rings(speaker.sink(), speaking_tx)));
+        }
+        tasks.push(tokio::spawn(remote_tracks(
             events,
             media.clone(),
             (levels_tx, videos_tx),
@@ -1533,7 +1541,7 @@ impl Call {
             (tails.clone(), screen_sound.clone()),
             speaker.as_ref().map(|s| s.sink()),
             (ended_tx, events_tx.clone()),
-        ))];
+        )));
 
         let mut call = Call {
             room: Some(room),
@@ -1550,6 +1558,7 @@ impl Call {
             events_tx,
             events: Mutex::new(Some(events_rx)),
             levels,
+            speaking,
             remotes,
             tails,
             screen_sound,
@@ -1557,7 +1566,7 @@ impl Call {
             videos,
             local_videos: watch::Sender::new(LocalVideos::new()),
             local_level: watch::Sender::new(0.0),
-            local_speaking: watch::Sender::new(0.0),
+            local_speaking: watch::Sender::new(false),
             shares: Shares::default(),
             app_audio: Arc::default(),
             app_audio_ended,
@@ -1906,10 +1915,21 @@ impl Call {
         self.local_level.subscribe()
     }
 
-    /// The level of each 20 ms this device's microphone sends (RMS, 0 to 1), after the voice gate as
-    /// [`Call::local_audio_level`] (a closed gate or a mute reads 0): one change per 20 ms sent, for the own speaking
-    /// ring, which cannot wait for the 100 ms meter window ([`LEVEL_ENDED`] once the feeder has ended). A number only.
-    pub fn local_speaking_level(&self) -> watch::Receiver<f32> {
+    /// The remote devices (hex) whose speaking ring is lit: any 10 ms the speaker played of any of a device's streams
+    /// (its microphone, its screen share's sound) at or over [`crate::speaking::RING_RMS`], after the person's and the
+    /// output's gain, lights it at once, for at least [`crate::speaking::RING_HOLD_MS`] ([`crate::speaking`]). Only a
+    /// verified device's audio is played, so only a verified device lights; one that stops being verified, or whose
+    /// streams all end, goes dark at once. Changes only when a ring turns on or off. Empty with playout off, and while
+    /// deafened or with no output device (nothing plays). Who speaks stays on this device: it is never logged.
+    pub fn remote_speaking(&self) -> watch::Receiver<BTreeSet<String>> {
+        self.speaking.clone()
+    }
+
+    /// This device's own speaking ring, by the remote rings' rule ([`crate::speaking`]) on what the microphone sends:
+    /// lit at the first sent 10 ms frame at or over [`crate::speaking::RING_RMS`] (after the gates and the mute, so a
+    /// closed gate or a mute sends zeros and lights nothing), dark [`crate::speaking::RING_HOLD_MS`] after the last one
+    /// and at once when the microphone's feeder ends. Changes only when the ring turns on or off.
+    pub fn local_speaking(&self) -> watch::Receiver<bool> {
         self.local_speaking.subscribe()
     }
 
@@ -2600,11 +2620,6 @@ impl LevelWindow {
         }
     }
 
-    /// The window of the own speaking ring (Task 8): 20 ms, the shortest the ring can use without lighting on a click.
-    pub(crate) fn speaking() -> Self {
-        Self::of(RATE as usize / 50)
-    }
-
     /// Adds one frame; answers the window's RMS once it holds its length (100 ms), and starts the next.
     pub(crate) fn push(&mut self, frame: &[i16]) -> Option<f32> {
         self.sum += frame
@@ -2679,9 +2694,10 @@ pub(crate) struct Feeder {
     stage: InputStage,
     input: watch::Receiver<InputConfig>,
     window: LevelWindow,
-    /// The 20 ms window of the own speaking ring, and its newest answer ([`Feeder::take_speaking`]).
-    speak_window: LevelWindow,
-    speaking: Option<f32>,
+    /// The own speaking ring ([`Feeder::speaking`]) on the frames' own clock: one frame is 10 ms.
+    ring: crate::speaking::Hold,
+    frames: u64,
+    lit: bool,
     muted_before: bool,
     /// Set when the capture switched (another device or noise mode): the stage starts over and measures the new room.
     restart: Arc<AtomicBool>,
@@ -2701,8 +2717,9 @@ impl Feeder {
             stage,
             input,
             window: LevelWindow::default(),
-            speak_window: LevelWindow::speaking(),
-            speaking: None,
+            ring: crate::speaking::Hold::default(),
+            frames: 0,
+            lit: false,
             muted_before: false,
             restart,
         }
@@ -2740,41 +2757,40 @@ impl Feeder {
             self.stage.process_samples(samples, voice);
         }
         self.muted_before = muted;
-        if let Some(rms) = self.speak_window.push(samples) {
-            self.speaking = Some(rms);
-        }
+        // The own ring measures each sent 10 ms frame, as the others' rings measure what they play of it.
+        let ms = self.frames as f64 * (FRAME_SAMPLES as f64 * 1000.0 / f64::from(RATE));
+        self.frames += 1;
+        self.lit = self.ring.update(frame_rms(samples), ms);
         self.window.push(samples)
     }
 
-    /// The RMS of the last 20 ms sent, once the last [`Feeder::frame`] completed one (every second frame); taken once.
-    pub(crate) fn take_speaking(&mut self) -> Option<f32> {
-        self.speaking.take()
+    /// Whether the own speaking ring is lit after the last [`Feeder::frame`]: a sent frame at or over
+    /// [`crate::speaking::RING_RMS`] within the last [`crate::speaking::RING_HOLD_MS`] of frames.
+    pub(crate) fn speaking(&self) -> bool {
+        self.lit
     }
 }
 
-/// The own speaking level once the microphone's feeder has ended: below any real level (an RMS is never negative), so
-/// the own ring goes dark at once instead of waiting for a later quiet level that no longer comes.
-pub const LEVEL_ENDED: f32 = -1.0;
+/// Darkens the own speaking ring once dropped: when the microphone's feeder ends, no frame is sent any more.
+struct DarkOnDrop(watch::Sender<bool>);
 
-/// Reads [`LEVEL_ENDED`] on its watch once dropped: the own speaking level when the microphone's feeder ends.
-struct ZeroOnDrop(watch::Sender<f32>);
-
-impl Drop for ZeroOnDrop {
+impl Drop for DarkOnDrop {
     fn drop(&mut self) {
-        self.0.send_replace(LEVEL_ENDED);
+        self.0.send_replace(false);
     }
 }
 
 /// Feeds the microphone's 10 ms frames (a device's [`MicFrame`]s or an application's samples) through the [`Feeder`]
-/// into the published source. The level of each 100 ms sent goes to `level`, that of each 20 ms to `speaking`.
+/// into the published source. The level of each 100 ms sent goes to `level`; the own speaking ring to `speaking`, on
+/// its edges only.
 async fn feed_pcm<F: Into<MicFrame>>(
     mut frames: mpsc::Receiver<F>,
     mut feeder: Feeder,
     source: NativeAudioSource,
-    (muted, level, speaking): (Arc<AtomicBool>, watch::Sender<f32>, watch::Sender<f32>),
+    (muted, level, speaking): (Arc<AtomicBool>, watch::Sender<f32>, watch::Sender<bool>),
 ) {
-    // However this task ends (frames stop, the capture fails, the call aborts it), the own ring reads ended.
-    let speaking = ZeroOnDrop(speaking);
+    // However this task ends (frames stop, the capture fails, the call aborts it), the own ring goes dark.
+    let speaking = DarkOnDrop(speaking);
     while let Some(frame) = frames.recv().await {
         let MicFrame { mut samples, voice } = frame.into();
         if samples.len() != FRAME_SAMPLES {
@@ -2787,9 +2803,10 @@ async fn feed_pcm<F: Into<MicFrame>>(
         if let Some(rms) = feeder.frame(&mut samples, voice, muted.load(Ordering::SeqCst)) {
             level.send_replace(rms);
         }
-        if let Some(rms) = feeder.take_speaking() {
-            speaking.0.send_replace(rms);
-        }
+        let lit = feeder.speaking();
+        speaking
+            .0
+            .send_if_modified(|on| std::mem::replace(on, lit) != lit);
         let frame = AudioFrame {
             data: samples.into(),
             sample_rate: RATE,
@@ -2961,6 +2978,8 @@ async fn remote_tracks(
                     let key = format!("{}:{}", hex(&device), publication.sid().as_str());
                     if let Some(p) = &playout {
                         p.group(&key, &gain_group(&hex(&device), slot == Slot::ScreenAudio));
+                        // Any audio played from a participant lights their ring, their screen share's sound too.
+                        p.lights(&key, &hex(&device));
                     }
                     let reader = tokio::spawn(read_audio(
                         t.rtc_track(),
@@ -3068,6 +3087,7 @@ async fn read_audio(
     let mut stream = NativeAudioStream::new(track, RATE as i32, 1);
     let mut window: Vec<f32> = Vec::with_capacity(RATE as usize / 10);
     let mut verified = VerifiedCache::default();
+    let mut played = Playback::default();
     while let Some(frame) = stream.next().await {
         // Stamped as the frame leaves the decoder. The web's analyser sits on the remote stream, a little later, so this
         // receive-side measure (the music gates' first audio) is a few ms earlier than the web's (w2-bot-review M-C2).
@@ -3091,19 +3111,98 @@ async fn read_audio(
             }
         }
         if let Some((sink, key)) = &playout {
-            sink.push(key, &frame.data);
+            played.frame(sink, key, &frame.data, || {
+                verified.get(|| media.is_verified(&device))
+            });
         }
         window.extend(frame.data.iter().map(|s| f32::from(*s) / 32768.0));
         if window.len() >= RATE as usize / 10 {
             let rms = (window.iter().map(|x| x * x).sum::<f32>() / window.len() as f32).sqrt();
             window.clear();
             // Only a device whose frames authenticated has a level (protocol/05 "verified").
-            if verified.refresh(|| media.is_verified(&device)) {
-                levels.send_modify(|l| {
-                    l.insert(device.clone(), rms);
-                });
+            let now = verified.refresh(|| media.is_verified(&device));
+            if let Some((sink, key)) = &playout {
+                played.verified(sink, key, now);
             }
+            levels.send_if_modified(|l| {
+                if now {
+                    l.insert(device.clone(), rms);
+                    true
+                } else {
+                    // No longer verified: its level goes, not left stale.
+                    l.remove(&device).is_some()
+                }
+            });
         }
+    }
+}
+
+/// One remote stream's playout, gated on the condition the ring and the level use (R5): only a verified device's
+/// frames are played, and so only a verified device lights its ring. A stream whose device stops being verified leaves
+/// the speaker at once ([`PlayoutSink::remove`]: what it queued is dropped, and its ring goes dark at the next reading);
+/// it takes a slot again with its next verified frame.
+///
+/// A frame of exact zeros (a closed gate's DTX silence) plays nothing and is not pushed: the device's verification is
+/// asked only for a frame with sound, so a quiet stream never touches the call's transform (w2-bot-review I-C1).
+#[derive(Default)]
+struct Playback {
+    /// The stream holds a slot in the speaker (it pushed since it was last verified).
+    in_speaker: bool,
+}
+
+impl Playback {
+    fn frame(
+        &mut self,
+        sink: &PlayoutSink,
+        key: &str,
+        samples: &[i16],
+        verified: impl FnOnce() -> bool,
+    ) {
+        if !self.in_speaker && samples.iter().all(|s| *s == 0) {
+            return;
+        }
+        if verified() {
+            sink.push(key, samples);
+            self.in_speaker = true;
+        }
+    }
+
+    /// The stream's device was asked again (each 100 ms): no longer verified, it leaves the speaker.
+    fn verified(&mut self, sink: &PlayoutSink, key: &str, verified: bool) {
+        if !verified && self.in_speaker {
+            sink.remove(key);
+            self.in_speaker = false;
+        }
+    }
+}
+
+/// How often the remote rings read what the speaker played: half a device callback's 10 ms, so a ring lights within
+/// about 5 ms of its frame being mixed.
+const RING_TICK: Duration = Duration::from_millis(5);
+
+/// Follows the remote speaking rings ([`Call::remote_speaking`]): every [`RING_TICK`] it reads what the speaker played
+/// of each device since the last reading ([`PlayoutSink::take_played`]) into a [`crate::speaking::RingDetector`], and
+/// publishes the devices lit when that changes. The reading's maximum and the 300 ms hold keep every frame over the
+/// line: a late tick sees it still, and a lit ring outlasts any watch coalescing.
+async fn follow_rings(sink: PlayoutSink, lit: watch::Sender<BTreeSet<String>>) {
+    let start = tokio::time::Instant::now();
+    let mut tick = tokio::time::interval(RING_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut rings = crate::speaking::RingDetector::default();
+    let mut played = BTreeMap::new();
+    loop {
+        tick.tick().await;
+        sink.take_played(&mut played);
+        let now_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let now = rings.update(&played, now_ms);
+        lit.send_if_modified(|set| {
+            if *set == now {
+                false
+            } else {
+                *set = now;
+                true
+            }
+        });
     }
 }
 
@@ -3730,28 +3829,81 @@ mod edge_tests {
         assert_eq!(window.push(&silent), Some(0.0));
     }
 
-    /// Task 8: the own speaking level is the RMS of each 20 ms sent (two frames), the meter's 100 ms window unchanged.
+    /// When the microphone's feeder ends (a switch, a lost device, the call), the own ring goes dark at once: no frame
+    /// is sent any more to end its hold.
     #[test]
-    fn the_own_level_is_the_rms_of_each_20_ms_sent() {
-        let mut window = LevelWindow::speaking();
-        let loud = tone(0.5);
-        assert_eq!(window.push(&loud), None);
-        let rms = window.push(&loud).expect("20 ms");
-        assert!((rms - 0.5 / 2f32.sqrt()).abs() < 0.01, "{rms}");
-        let silent = vec![0i16; 480];
-        assert_eq!(window.push(&silent), None);
-        assert_eq!(window.push(&silent), Some(0.0));
+    fn the_own_ring_goes_dark_when_the_feeder_ends() {
+        let (tx, rx) = watch::channel(true);
+        let guard = DarkOnDrop(tx);
+        assert!(*rx.borrow());
+        drop(guard);
+        assert!(!*rx.borrow());
     }
 
-    /// Fix round 2 (M2): when the microphone's feeder ends (a switch, a lost device, the call), the own level reads the
-    /// "ended" value, which the own ring treats as dark at once (a plain 0 would only start its quiet count).
+    /// R5 and test 7: a deafened speaker plays nothing and lights nothing; an unverified device's frames are never
+    /// played, so they light nothing either, and a device that stops being verified leaves the speaker (its ring dark at
+    /// the next reading) until it is verified again.
     #[test]
-    fn the_own_level_reads_ended_when_the_feeder_ends() {
-        let (tx, rx) = watch::channel(0.3f32);
-        let guard = ZeroOnDrop(tx);
-        assert_eq!(*rx.borrow(), 0.3);
-        drop(guard);
-        assert_eq!(*rx.borrow(), LEVEL_ENDED);
+    fn deafened_or_unverified_plays_nothing_and_lights_nothing() {
+        use crate::speaking::RingDetector;
+        let loud = tone(0.5);
+        let read = |sink: &PlayoutSink, ring: &mut RingDetector, ms: f64| {
+            let mut out = [0i16; 480];
+            sink.mix(&mut out);
+            let mut played = BTreeMap::new();
+            sink.take_played(&mut played);
+            (out, ring.update(&played, ms))
+        };
+        // Deafened: the frame is drained, unheard, and lights nothing.
+        let sink = PlayoutSink::default();
+        sink.lights("aa:1", "aa");
+        sink.set_deafened(true);
+        let mut ring = RingDetector::default();
+        let mut playback = Playback::default();
+        playback.frame(&sink, "aa:1", &loud, || true);
+        let (out, lit) = read(&sink, &mut ring, 0.0);
+        assert_eq!(out, [0; 480], "deafened: silence");
+        assert!(lit.is_empty(), "deafened: dark");
+        // Unverified: never pushed, so never played and never lit.
+        let sink = PlayoutSink::default();
+        sink.lights("bb:1", "bb");
+        let mut ring = RingDetector::default();
+        let mut playback = Playback::default();
+        for n in 0..10 {
+            playback.frame(&sink, "bb:1", &loud, || false);
+            let (out, lit) = read(&sink, &mut ring, f64::from(n) * 10.0);
+            assert_eq!(out, [0; 480], "unverified: nothing plays");
+            assert!(lit.is_empty(), "unverified: dark");
+        }
+        assert_eq!(sink.sources(), 0);
+        // Verified: played and lit; then no longer verified: out of the speaker and dark at once, mid-hold.
+        playback.frame(&sink, "bb:1", &loud, || true);
+        let (out, lit) = read(&sink, &mut ring, 100.0);
+        assert_ne!(out, [0; 480]);
+        assert!(lit.contains("bb"));
+        playback.frame(&sink, "bb:1", &loud, || true);
+        playback.verified(&sink, "bb:1", false);
+        let (out, lit) = read(&sink, &mut ring, 110.0);
+        assert_eq!(out, [0; 480], "what it queued is dropped");
+        assert!(lit.is_empty(), "dark at once, inside the 300 ms hold");
+        // Verified again: it plays and lights with its next frame.
+        playback.frame(&sink, "bb:1", &loud, || true);
+        assert!(read(&sink, &mut ring, 120.0).1.contains("bb"));
+    }
+
+    /// A closed gate's silence (exact zeros) is not pushed before the stream plays, and asks nothing of the transform.
+    #[test]
+    fn a_silent_stream_asks_nothing_and_takes_no_slot() {
+        let sink = PlayoutSink::default();
+        let mut playback = Playback::default();
+        let asked = std::cell::Cell::new(0u32);
+        for _ in 0..100 {
+            playback.frame(&sink, "aa:1", &[0; 480], || {
+                asked.set(asked.get() + 1);
+                true
+            });
+        }
+        assert_eq!((asked.get(), sink.sources()), (0, 0));
     }
 
     /// The receive-side first-audio measurement: an edge at each change between quiet and audible frames, none while a
@@ -4353,22 +4505,64 @@ mod gate_tests {
         (feeder, tx)
     }
 
-    /// Task 8: the feeder answers the meter every 100 ms and the own speaking level every 20 ms, both of what is sent
-    /// (a muted frame reads 0).
+    /// Task 8: the feeder answers the meter every 100 ms of what is sent (a muted frame reads 0), and a muted
+    /// microphone's zeros never light the own ring.
     #[test]
-    fn the_feeder_answers_the_meter_and_the_speaking_level_on_their_own_windows() {
-        let (mut feeder, _tx) = feeder(VAD);
-        let (mut meter, mut speaking) = (0, 0);
+    fn the_feeder_answers_the_meter_every_100_ms_and_a_mute_lights_nothing() {
+        let (mut feeder, _tx) = feeder(PTT);
+        let mut meter = 0;
         for _ in 0..10 {
-            let mut f = vec![0i16; 480];
+            let mut f = vec![8000i16; 480];
             if feeder.frame(&mut f, Voice::Unknown, true).is_some() {
                 meter += 1;
             }
-            if feeder.take_speaking() == Some(0.0) {
-                speaking += 1;
-            }
+            assert!(!feeder.speaking(), "muted: dark");
         }
-        assert_eq!((meter, speaking), (1, 5));
+        assert_eq!(meter, 1);
+    }
+
+    /// Test 8 (the own ring, the remote rings' rule): any sent 10 ms frame at or over `RING_RMS` lights it at once, and
+    /// it holds 300 ms (30 frames) after the last one; a frame under the line lights nothing.
+    #[test]
+    fn a_sent_frame_over_the_ring_line_lights_the_own_ring_at_once_and_holds_300_ms() {
+        use crate::speaking::RING_RMS;
+        let (mut feeder, _tx) = feeder(PTT);
+        // Just over the line: -59 dBFS of a constant (its RMS is its value).
+        let faint = (RING_RMS * 1.15 * 32768.0) as i16;
+        let under = (RING_RMS * 0.8 * 32768.0) as i16;
+        // Push to talk sends each frame one frame late (the gate's lookahead): the ring follows the frame sent.
+        let mut send = |level: i16| {
+            let mut f = vec![level; 480];
+            feeder.frame(&mut f, Voice::Unknown, false);
+            (f[0], feeder.speaking())
+        };
+        for _ in 0..20 {
+            assert!(!send(under).1, "under the line");
+        }
+        assert!(!send(faint).1, "not sent yet");
+        assert_eq!(
+            send(0),
+            (faint, true),
+            "lit by the one frame, as it is sent"
+        );
+        for n in 1..30 {
+            assert!(send(0).1, "held at {} ms", n * 10);
+        }
+        assert!(!send(0).1, "dark 300 ms after the frame");
+    }
+
+    /// The own ring reads what is sent, after the gate: a closed gate's zeros light nothing, however loud the room.
+    #[test]
+    fn a_closed_gate_never_lights_the_own_ring() {
+        let (mut feeder, _tx) = feeder(VAD);
+        for n in 0..100 {
+            let mut f: Vec<i16> = (0..480)
+                .map(|i| (((n * 480 + i) as f32 * 0.0576).sin() * 10_000.0) as i16)
+                .collect();
+            feeder.frame(&mut f, Voice::Frame(0.0), false);
+            assert!(silent(&f), "the gate sends zeros");
+            assert!(!feeder.speaking());
+        }
     }
 
     fn restartable(cfg: InputConfig) -> (Feeder, watch::Sender<InputConfig>, Arc<AtomicBool>) {

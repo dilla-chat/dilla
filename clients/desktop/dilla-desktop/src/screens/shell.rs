@@ -1865,7 +1865,8 @@ impl ShellView {
                     (VoiceValues::read(&c.prefs()).mode == InputMode::Ptt)
                         .then_some(state.voice.ptt_held)
                 }),
-                // Task 5: this device is in the speaking set while it speaks (voice/session.rs `OwnSpeaking`).
+                // Task 5: this device is in the speaking set while its own ring is lit and its microphone sends
+                // (voice/session.rs, `Call::local_speaking`).
                 speaking: state
                     .account
                     .device_id
