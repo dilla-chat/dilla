@@ -19,6 +19,8 @@ pub const NOISE: &str = "voice.noise";
 pub const NOISE_LAST: &str = "voice.noiseLast";
 pub const INPUT_VOLUME: &str = "voice.inputVolume";
 pub const OUTPUT_VOLUME: &str = "voice.outputVolume";
+/// The volume of the app's own sounds (cues, ring, holiday sounds, the About tune), 0..100 %; per device.
+pub const APP_SOUNDS_VOLUME: &str = "voice.appSoundsVolume";
 pub const SENSITIVITY_AUTO: &str = "voice.sensitivityAuto";
 pub const SENSITIVITY: &str = "voice.sensitivity";
 pub const PTT_RELEASE: &str = "voice.pttRelease";
@@ -243,6 +245,8 @@ pub struct VoiceValues {
     /// 0..200 %.
     pub input_volume: u32,
     pub output_volume: u32,
+    /// 0..100 %.
+    pub app_sounds_volume: u32,
     pub sensitivity_auto: bool,
     /// The manual threshold, -100..0 dB.
     pub sensitivity_db: i32,
@@ -269,6 +273,7 @@ impl Default for VoiceValues {
             output: None,
             input_volume: 100,
             output_volume: 100,
+            app_sounds_volume: 100,
             sensitivity_auto: true,
             sensitivity_db: -50,
             mode: InputMode::Vad,
@@ -291,6 +296,8 @@ pub enum Setting {
     Output(Option<String>),
     InputVolume(u32),
     OutputVolume(u32),
+    /// 0..100 %.
+    AppSoundsVolume(u32),
     SensitivityAuto(bool),
     Sensitivity(i32),
     Mode(InputMode),
@@ -366,6 +373,10 @@ impl VoiceValues {
             output: device(OUTPUT),
             input_volume: percent(INPUT_VOLUME, d.input_volume),
             output_volume: percent(OUTPUT_VOLUME, d.output_volume),
+            app_sounds_volume: prefs
+                .get::<u32>(APP_SOUNDS_VOLUME)
+                .filter(|v| *v <= 100)
+                .unwrap_or(d.app_sounds_volume),
             sensitivity_auto: prefs
                 .get::<bool>(SENSITIVITY_AUTO)
                 .unwrap_or(d.sensitivity_auto),
@@ -433,6 +444,12 @@ impl VoiceValues {
                     next.output_volume = *v;
                 }
             }
+            Setting::AppSoundsVolume(v) => {
+                if *v > 100 {
+                    return Err(VoiceError::Invalid);
+                }
+                next.app_sounds_volume = *v;
+            }
             Setting::SensitivityAuto(on) => next.sensitivity_auto = *on,
             Setting::Sensitivity(db) => {
                 if !(-100..=0).contains(db) {
@@ -497,6 +514,7 @@ impl VoiceValues {
             Setting::Output(_) => optional(OUTPUT, &next.output)?,
             Setting::InputVolume(_) => prefs.set(INPUT_VOLUME, &next.input_volume)?,
             Setting::OutputVolume(_) => prefs.set(OUTPUT_VOLUME, &next.output_volume)?,
+            Setting::AppSoundsVolume(_) => prefs.set(APP_SOUNDS_VOLUME, &next.app_sounds_volume)?,
             Setting::SensitivityAuto(_) => prefs.set(SENSITIVITY_AUTO, &next.sensitivity_auto)?,
             Setting::Sensitivity(_) => prefs.set(SENSITIVITY, &next.sensitivity_db)?,
             Setting::Mode(_) => prefs.set(MODE, &next.mode.as_str())?,
@@ -545,6 +563,22 @@ mod tests {
         assert_eq!(v.mode, InputMode::Vad);
         assert_eq!(v.noise, NoisePreference::Lightweight);
         assert_eq!(v.ptt_chord, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn app_sounds_volume_defaults_to_100_and_is_not_synced() {
+        let (dir, prefs) = temp();
+        assert_eq!(VoiceValues::read(&prefs).app_sounds_volume, 100);
+        assert!(!crate::features::sync::is_synced(APP_SOUNDS_VOLUME));
+        let v = VoiceValues::apply(&prefs, &Setting::AppSoundsVolume(40)).unwrap();
+        assert_eq!(v.app_sounds_volume, 40);
+        assert_eq!(
+            VoiceValues::apply(&prefs, &Setting::AppSoundsVolume(101)),
+            Err(VoiceError::Invalid)
+        );
+        prefs.set(APP_SOUNDS_VOLUME, &150u32).unwrap();
+        assert_eq!(VoiceValues::read(&prefs).app_sounds_volume, 100);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -671,6 +705,7 @@ mod tests {
             NOISE_LAST,
             INPUT_VOLUME,
             OUTPUT_VOLUME,
+            APP_SOUNDS_VOLUME,
             SENSITIVITY_AUTO,
             SENSITIVITY,
             PTT_RELEASE,

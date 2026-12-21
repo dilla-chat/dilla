@@ -73,11 +73,12 @@ const CORNER_SELECT_W: f32 = 160.0;
 pub const PTT_ANCHOR: &str = "voice-ptt-key";
 
 /// The rows that keep a status, by id (the id of the row, and the key of its status).
-const ROWS: [&str; 18] = [
+const ROWS: [&str; 19] = [
     "voice-input",
     "voice-input-volume",
     "voice-output",
     "voice-output-volume",
+    "voice-app-sounds-volume",
     "voice-test",
     "voice-auto",
     "voice-mode",
@@ -119,6 +120,7 @@ enum Inbound {
 pub struct Handles {
     pub input_volume: FocusHandle,
     pub output_volume: FocusHandle,
+    pub app_sounds_volume: FocusHandle,
     pub check: FocusHandle,
     pub threshold: FocusHandle,
     pub release: FocusHandle,
@@ -203,6 +205,7 @@ impl VoiceSection {
             }));
         }
         sounds::set_output_device(local.values.output.clone());
+        sounds::set_app_volume(local.values.app_sounds_volume as u8);
         // The device threads cannot wake the window: this task drains their reports on the foreground.
         cx.spawn(async move |this, cx| {
             loop {
@@ -216,6 +219,7 @@ impl VoiceSection {
         let handles = Handles {
             input_volume: cx.focus_handle().tab_stop(true),
             output_volume: cx.focus_handle().tab_stop(true),
+            app_sounds_volume: cx.focus_handle().tab_stop(true),
             check: cx.focus_handle().tab_stop(true),
             threshold: cx.focus_handle().tab_stop(true),
             release: cx.focus_handle().tab_stop(true),
@@ -551,6 +555,9 @@ impl VoiceSection {
                 let before = TestSettings::of(&self.local.values);
                 self.local.values = values;
                 let after = TestSettings::of(&self.local.values);
+                if matches!(setting, Setting::AppSoundsVolume(_)) {
+                    sounds::set_app_volume(self.local.values.app_sounds_volume as u8);
+                }
                 if matches!(setting, Setting::Output(_)) {
                     sounds::set_output_device(self.local.values.output.clone());
                     self.local.notices.retain(|n| {
@@ -861,6 +868,26 @@ impl Render for VoiceSection {
                     }
                 })
         };
+        let app_sounds_slider = {
+            let report = report.clone();
+            let value = v.app_sounds_volume;
+            let before: SharedString = format!("{value}%").into();
+            Slider::new("voice-app-sounds-volume-range", value as i32, 0, 100)
+                .reverts_on_commit(true)
+                .label(t("settingsRedesign.voice.appSoundsVolume"))
+                .focus_handle(&handles.app_sounds_volume)
+                .on_change(move |value, commit, window, cx| {
+                    // The sounds follow the pointer while it drags; the value saves on release (and on a key step).
+                    sounds::set_app_volume(value.clamp(0, 100) as u8);
+                    if commit {
+                        report(
+                            "voice-app-sounds-volume",
+                            RowChange::Voice(Setting::AppSoundsVolume(value as u32)),
+                            before.clone(),
+                        )(window, cx);
+                    }
+                })
+        };
         let devices_rows = vec![
             crate::screens::settings_reveal::anchored(
                 "voice-input",
@@ -914,6 +941,19 @@ impl Render for VoiceSection {
                         ),
                         format!("{}%", v.output_volume),
                     ),
+                )),
+            ),
+            crate::screens::settings_reveal::anchored(
+                "voice-app-sounds-volume",
+                SettingsRow::new(
+                    "voice-app-sounds-volume",
+                    t("settingsRedesign.voice.appSoundsVolume"),
+                )
+                .hint(t("settingsRedesign.voice.appSoundsVolumeHint"))
+                .status(status("voice-app-sounds-volume"))
+                .child(tracked_box(
+                    "voice-app-sounds-volume-box",
+                    layout::slider_control(app_sounds_slider, format!("{}%", v.app_sounds_volume)),
                 )),
             ),
         ];

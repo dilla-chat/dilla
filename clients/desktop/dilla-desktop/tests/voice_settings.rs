@@ -703,6 +703,7 @@ fn focus_name(host: &gpui::Entity<window::Host>, cx: &mut gpui::VisualTestContex
         for (name, handle) in [
             ("input-volume", &h.input_volume),
             ("output-volume", &h.output_volume),
+            ("app-sounds-volume", &h.app_sounds_volume),
             ("check", &h.check),
             ("threshold", &h.threshold),
             ("release", &h.release),
@@ -739,12 +740,13 @@ fn tab_order(
 fn keyboard_voice_settings_focus_order(cx: &mut gpui::TestAppContext) {
     let _turn = window::SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     let (host, cx, _fake) = window::open(cx);
-    let order = tab_order(&host, cx, 10);
+    let order = tab_order(&host, cx, 11);
     let expect = [
         "-",
         "input-volume",
         "-",
         "output-volume",
+        "app-sounds-volume",
         "check",
         "-",
         "-",
@@ -762,12 +764,13 @@ fn keyboard_voice_settings_focus_order(cx: &mut gpui::TestAppContext) {
         s.set(Setting::Mode(InputMode::Ptt), cx);
     });
     cx.run_until_parked();
-    let order = tab_order(&host, cx, 13);
+    let order = tab_order(&host, cx, 14);
     let expect = [
         "-",
         "input-volume",
         "-",
         "output-volume",
+        "app-sounds-volume",
         "check",
         "threshold",
         "-",
@@ -779,6 +782,30 @@ fn keyboard_voice_settings_focus_order(cx: &mut gpui::TestAppContext) {
         "-",
     ];
     assert_eq!(order, expect, "{order:?}");
+}
+
+/// The app sounds volume row sits right after Output volume, and moving it applies to the sounds at once.
+#[gpui::test]
+fn the_app_sounds_volume_row_follows_output_volume_and_applies(cx: &mut gpui::TestAppContext) {
+    use dilla_desktop::screens::search::settings_index;
+    use dilla_desktop::screens::voice_settings::sounds;
+    let ids: Vec<&str> = settings_index::anchors()
+        .map(|(_, id, _, _)| id)
+        .filter(|id| id.starts_with("voice-"))
+        .collect();
+    let at = ids
+        .iter()
+        .position(|id| *id == "voice-output-volume")
+        .unwrap();
+    assert_eq!(ids[at + 1], "voice-app-sounds-volume");
+    let _turn = window::SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let (host, cx, _fake) = window::open(cx);
+    let section = window::section(&host, cx);
+    section.update(cx, |s, cx| s.set(Setting::AppSoundsVolume(30), cx));
+    cx.run_until_parked();
+    assert_eq!(sounds::app_gain(), 0.3);
+    section.update(cx, |s, cx| s.set(Setting::AppSoundsVolume(100), cx));
+    assert_eq!(sounds::app_gain(), 1.0);
 }
 
 /// Binding the push-to-talk key captures the next chord, Escape cancels the capture, and a key that types text, or a chord

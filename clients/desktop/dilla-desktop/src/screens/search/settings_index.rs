@@ -296,6 +296,11 @@ static REGISTRY: &[Entry] = &[
                 &["speaker", "volume"],
             ),
             anchor(
+                "voice-app-sounds-volume",
+                "settingsRedesign.voice.appSoundsVolume",
+                &["sounds", "volume", "ring", "cues"],
+            ),
+            anchor(
                 "voice-auto",
                 "signalSettings.voice.auto",
                 &["sensitivity", "threshold", "gate"],

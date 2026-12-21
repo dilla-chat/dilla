@@ -204,6 +204,8 @@ pub fn keep_client(cx: &mut App, id: InstanceId, client: Rc<Client>) {
     // opens. One way only: the sound server may not be up yet at login, and an ALSA list resets nothing
     // (`migrate_devices`).
     let voice = client.voice_prefs();
+    // The saved app sounds volume, before the first cue or ring plays.
+    crate::screens::voice_settings::sounds::set_app_volume(voice.load().app_sounds_volume as u8);
     drop(crate::screens::voice_settings::devices::check_saved(
         crate::screens::voice_settings::audio_host(),
         move |devices| voice.migrate_devices(&devices),

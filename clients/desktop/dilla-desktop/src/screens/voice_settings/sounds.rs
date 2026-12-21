@@ -336,6 +336,37 @@ const LOOP_FADE: u32 = LOOP_FADE_MS * RATE / 1000;
 /// How long a live gain change of the loop ([`Mixer::set_loop_gain`]) ramps, in the About theme's use (300 ms).
 pub const LOOP_RAMP_MS: u32 = 300;
 
+/// The app sounds volume (`voice.appSoundsVolume`): the linear gain, f32 bits, that scales every sample the app's own
+/// sounds output (cues, the ring, the loop, also the loop a call plays). 1.0 until a value is applied.
+static APP_GAIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+/// The linear gain of a percent (0..100; more counts as 100).
+fn gain_of(percent: u8) -> f32 {
+    f32::from(percent.min(100)) / 100.0
+}
+
+/// Sets the app sounds volume, live: what the next frame and the call's next take already use.
+pub fn set_app_volume(percent: u8) {
+    APP_GAIN.store(
+        gain_of(percent).to_bits(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// The app sounds gain now (linear).
+pub fn app_gain() -> f32 {
+    f32::from_bits(APP_GAIN.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// `sample` at `gain`; the sample itself at 1.0.
+fn scaled(sample: i16, gain: f32) -> i16 {
+    if gain >= 1.0 {
+        sample
+    } else {
+        (f32::from(sample) * gain).round() as i16
+    }
+}
+
 /// The ids of the loops started, app-wide, so a stop for a replaced loop finds nothing.
 static NEXT_LOOP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -558,6 +589,11 @@ impl SharedLoop {
     /// over); how many it played, and the state before the first of them (for [`SharedLoop::release`]). Nothing for
     /// anyone else.
     pub fn take(&self, feeder: u64, out: &mut [i16]) -> (usize, LoopMark) {
+        self.take_at(feeder, out, app_gain())
+    }
+
+    /// [`SharedLoop::take`] at the app sounds gain `app`.
+    fn take_at(&self, feeder: u64, out: &mut [i16], app: f32) -> (usize, LoopMark) {
         let mut r = self.run();
         let mark = LoopMark {
             at: r.at,
@@ -576,7 +612,8 @@ impl SharedLoop {
         for slot in out.iter_mut() {
             match r.next() {
                 Some(s) => {
-                    *slot = s.round().clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+                    let s = s.round().clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+                    *slot = scaled(s, app);
                     n += 1;
                 }
                 None => *slot = 0,
@@ -800,6 +837,11 @@ impl Mixer {
 
     /// The next 10 ms, or `None` while idle. A loop a call's feeder plays adds nothing here.
     pub fn next_frame(&mut self) -> Option<[i16; FRAME_SAMPLES]> {
+        self.next_frame_at(app_gain())
+    }
+
+    /// [`Mixer::next_frame`] at the app sounds gain `app`, over the whole mix (cue, ring and loop).
+    fn next_frame_at(&mut self, app: f32) -> Option<[i16; FRAME_SAMPLES]> {
         if let Some(run) = &mut self.ring {
             run.frames += 1;
             if run.frames >= RING_FRAMES && run.pings < RING.cycles {
@@ -830,9 +872,10 @@ impl Mixer {
         let mut frame = [0i16; FRAME_SAMPLES];
         for (slot, looped) in frame.iter_mut().zip(looped) {
             let cue = self.queued.pop_front().map_or(0.0, f32::from);
-            *slot = (cue + looped)
+            let mixed = (cue + looped)
                 .round()
                 .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+            *slot = scaled(mixed, app);
         }
         Some(frame)
     }
@@ -1652,5 +1695,69 @@ mod tests {
         for (k, s) in out.iter().enumerate() {
             assert_eq!(*s, cue[k].saturating_add(2_000), "sample {k}");
         }
+    }
+
+    /// The peak of a Join cue played through `m` at app gain `app`.
+    fn cue_peak_at(app: f32) -> i16 {
+        let mut m = Mixer::new();
+        m.play(SoundKind::Join);
+        let mut peak = 0i16;
+        while let Some(f) = m.next_frame_at(app) {
+            peak = peak.max(f.iter().map(|s| s.saturating_abs()).max().unwrap_or(0));
+        }
+        peak
+    }
+
+    #[test]
+    fn the_app_volume_scales_cues_and_the_loop() {
+        assert_eq!(gain_of(50), 0.5);
+        assert_eq!(gain_of(100), 1.0);
+        let full = cue_peak_at(1.0);
+        let half = cue_peak_at(0.5);
+        assert!(
+            (i32::from(half) - i32::from(full) / 2).abs() <= 1,
+            "{half} vs {full}"
+        );
+        let mut m = Mixer::new();
+        m.start_loop(Arc::from(vec![8_000i16; 1_000]), 1.0);
+        let f = m.next_frame_at(0.5).expect("loop frame");
+        assert!(f.iter().all(|s| *s == 4_000));
+    }
+
+    #[test]
+    fn zero_app_volume_is_silent() {
+        assert_eq!(gain_of(0), 0.0);
+        assert_eq!(cue_peak_at(0.0), 0);
+        let mut m = Mixer::new();
+        m.start_ring();
+        let mut any = 0i16;
+        for _ in 0..300 {
+            if let Some(f) = m.next_frame_at(0.0) {
+                any = any.max(f.iter().map(|s| s.saturating_abs()).max().unwrap_or(0));
+            }
+        }
+        assert_eq!(any, 0, "the ring is silent");
+        let mut m = Mixer::new();
+        m.start_loop(Arc::from(vec![8_000i16; 1_000]), 1.0);
+        assert!(m.next_frame_at(0.0).expect("frame").iter().all(|s| *s == 0));
+        let run = m.shared_loop().expect("loop");
+        assert!(run.claim(7).is_some());
+        let mut out = [1i16; 20];
+        assert_eq!(run.take_at(7, &mut out, 0.0).0, 20);
+        assert!(out.iter().all(|s| *s == 0), "also in a call");
+    }
+
+    #[test]
+    fn the_app_volume_scales_the_loop_in_a_call() {
+        let mut m = Mixer::new();
+        m.start_loop(Arc::from(vec![8_000i16; 1_000]), 1.0);
+        let run = m.shared_loop().expect("loop");
+        assert!(run.claim(7).is_some());
+        let mut out = [0i16; 20];
+        assert_eq!(run.take_at(7, &mut out, 0.5).0, 20);
+        assert!(out.iter().all(|s| *s == 4_000), "{out:?}");
+        let mut out = [0i16; 20];
+        assert_eq!(run.take_at(7, &mut out, 1.0).0, 20);
+        assert!(out.iter().all(|s| *s == 8_000), "full volume is untouched");
     }
 }
