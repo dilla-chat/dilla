@@ -68,6 +68,19 @@ struct Slot {
     /// [`PlayoutSink::take_played`], after its gain: what the speaking ring reads ([`crate::speaking`]). A positive
     /// f32's bits order as the number does, so the callback keeps the maximum with one `fetch_max`.
     played: AtomicU32,
+    /// The loudest RMS (f32 bits) of what was pushed for this source since the last reading, before any gain: the frames
+    /// that reached the speaker decoded, whether or not they play (a deafened speaker, a person at 0 %, no output
+    /// device). Written by [`PlayoutSink::push`], never by the callback.
+    decoded: AtomicU32,
+}
+
+impl Slot {
+    /// The loudest of the slot's two levels since the last reading; both start over.
+    fn take_level(&self) -> f32 {
+        let played = f32::from_bits(self.played.swap(0, Ordering::AcqRel));
+        let decoded = f32::from_bits(self.decoded.swap(0, Ordering::AcqRel));
+        played.max(decoded)
+    }
 }
 
 /// The most a source is amplified: 200 % of the person's volume times 200 % of the output volume.
@@ -95,6 +108,13 @@ struct Keys {
     /// screen share's sound. A source without one (a soundboard sound, the About theme) lights nobody. Kept after the
     /// source ends, as `groups`.
     rings: HashMap<String, String>,
+    /// The slots of ringed sources removed ([`PlayoutSink::remove`]) whose levels the ring has not read since the
+    /// callback emptied them, and the device each lights: a burst mixed just before its stream ended still lights.
+    draining: HashMap<usize, String>,
+    /// Levels of removed sources folded in before their slot was read (it was handed to a new source), by device.
+    carry: HashMap<String, f32>,
+    /// The devices whose ring goes dark at once ([`PlayoutSink::remove_unverified`]).
+    dark: std::collections::BTreeSet<String>,
 }
 
 impl Keys {
@@ -158,6 +178,7 @@ impl Default for PlayoutSink {
                         clear: AtomicBool::new(false),
                         gain: AtomicU32::new(1.0f32.to_bits()),
                         played: AtomicU32::new(0),
+                        decoded: AtomicU32::new(0),
                     })
                     .collect(),
                 keys: Mutex::new(Keys::default()),
@@ -213,6 +234,12 @@ impl PlayoutSink {
                     return;
                 };
                 keys.refused.remove(source);
+                // What the slot's last source played and the ring has not read yet stays that source's device's.
+                let level = self.pool.slots[i].take_level();
+                if let Some(device) = keys.draining.remove(&i) {
+                    let carried = keys.carry.entry(device).or_insert(0.0);
+                    *carried = carried.max(level);
+                }
                 let gain = keys.gain_of(source);
                 self.pool.slots[i]
                     .gain
@@ -222,7 +249,12 @@ impl PlayoutSink {
                 i
             }
         };
-        self.pool.slots[index].ring.push(samples);
+        let slot = &self.pool.slots[index];
+        slot.ring.push(samples);
+        if keys.rings.contains_key(source) {
+            let rms = crate::room::frame_rms(samples);
+            slot.decoded.fetch_max(rms.to_bits(), Ordering::AcqRel);
+        }
     }
 
     /// Whether a new source would get a slot now, as [`push`](Self::push) looks for one: a slot the device callback has
@@ -247,8 +279,19 @@ impl PlayoutSink {
     }
 
     /// Forgets a source (its track ended): its slot is emptied by the device callback and then
-    /// free again.
+    /// free again. What it played before is still read by the ring ([`take_played`](Self::take_played)), so its
+    /// device's ring keeps its hold.
     pub fn remove(&self, source: &str) {
+        self.forget(source, false);
+    }
+
+    /// [`remove`](Self::remove) for a source whose device is no longer verified: its device's ring goes dark at the
+    /// next reading, held or not.
+    pub fn remove_unverified(&self, source: &str) {
+        self.forget(source, true);
+    }
+
+    fn forget(&self, source: &str, dark: bool) {
         #[cfg(any(test, feature = "testing"))]
         self.record(|| SinkCall::Remove(source.to_owned()));
         let mut keys = self.pool.keys.lock().unwrap_or_else(|p| p.into_inner());
@@ -257,6 +300,14 @@ impl PlayoutSink {
             let slot = &self.pool.slots[i];
             slot.active.store(false, Ordering::Release);
             slot.clear.store(true, Ordering::Release);
+            if let Some(device) = keys.rings.get(source).cloned() {
+                if dark {
+                    slot.take_level();
+                    keys.dark.insert(device);
+                } else {
+                    keys.draining.insert(i, device);
+                }
+            }
         }
     }
 
@@ -284,19 +335,38 @@ impl PlayoutSink {
         keys.rings.insert(source.to_owned(), device.to_owned());
     }
 
-    /// The speaking ring's reading: fills `played` with each device that has a source in the speaker now
-    /// ([`lights`](Self::lights)) and the loudest 10 ms the callback played of any of them since the last reading, after
-    /// gain (0 for none: a deafened speaker, a source at 0 %, nothing queued). Every source's maximum starts over.
-    pub fn take_played(&self, played: &mut std::collections::BTreeMap<String, f32>) {
-        played.clear();
-        let keys = self.pool.keys.lock().unwrap_or_else(|p| p.into_inner());
+    /// The speaking ring's reading ([`crate::speaking::Played`]): each device with a ringed source
+    /// ([`lights`](Self::lights)) in the speaker, or one removed since the last reading, and the loudest 10 ms of any of
+    /// them since then: what the callback played after gain, or what was pushed before gain, whichever is louder. So a
+    /// verified device's audio lights its ring whether or not it plays here (deafened, at 0 %, no output device).
+    /// Soundboard sounds and the theme have no ring and are never read. Every maximum starts over; the devices of
+    /// [`remove_unverified`](Self::remove_unverified) are said once in `dark`.
+    pub fn take_played(&self, out: &mut crate::speaking::Played) {
+        out.levels.clear();
+        out.dark.clear();
+        let mut keys = self.pool.keys.lock().unwrap_or_else(|p| p.into_inner());
+        let keys = &mut *keys;
+        let mut note = |device: &String, level: f32| {
+            let max = out.levels.entry(device.clone()).or_insert(0.0);
+            *max = max.max(level);
+        };
         for (source, i) in &keys.slots {
-            let level = f32::from_bits(self.pool.slots[*i].played.swap(0, Ordering::AcqRel));
+            let level = self.pool.slots[*i].take_level();
             if let Some(device) = keys.rings.get(source) {
-                let max = played.entry(device.clone()).or_insert(0.0);
-                *max = max.max(level);
+                note(device, level);
             }
         }
+        keys.draining.retain(|i, device| {
+            let slot = &self.pool.slots[*i];
+            // Once the callback emptied the slot nothing more is measured in it: this is its last reading.
+            let emptied = !slot.clear.load(Ordering::Acquire);
+            note(device, slot.take_level());
+            !emptied
+        });
+        for (device, level) in keys.carry.drain() {
+            note(&device, level);
+        }
+        std::mem::swap(&mut out.dark, &mut keys.dark);
     }
 
     /// Plays every source of `group` at `gain` (0 is silence, 1 as received, at most [`MAX_GAIN`]):
@@ -377,7 +447,6 @@ impl PlayoutSink {
             for slot in &self.pool.slots {
                 if slot.clear.load(Ordering::Acquire) {
                     slot.ring.skip(usize::MAX);
-                    slot.played.store(0, Ordering::Release);
                     // Reset only once the ring is empty: the slot is free from here.
                     slot.clear.store(false, Ordering::Release);
                 }

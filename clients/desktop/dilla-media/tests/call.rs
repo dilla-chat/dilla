@@ -1986,14 +1986,14 @@ fn next_part(bob: &mut support::live::Peer, part: &str, after: f64) -> f64 {
 /// 10 ms pull, and the ring reads what was played every 5 ms; 20 ms covers both.
 const RING_LAG_MS: f64 = 20.0;
 
-/// Test 9 (the maintainer's rule): every frame Alice decodes from Bob that is audible (over `AUDIBLE_RMS`, which is
-/// over `RING_RMS`) lights Bob's ring within `RING_LAG_MS`, and the ring stays lit at least `RING_HOLD_MS` after it:
-/// a voice, a 150 ms burst and steady -45 dBFS noise sent through an open gate, one whole script round.
+/// Test 9 (the maintainer's rule): every frame Alice decodes from Bob's microphone at or over `RING_RMS` (the
+/// ring-line edges, `Call::remote_ring_edges`) lights Bob's ring within `RING_LAG_MS`, and the ring stays lit at least
+/// `RING_HOLD_MS` after it: a voice, a 150 ms burst, steady -45 dBFS noise and -55 dBFS noise (under `AUDIBLE_RMS`,
+/// over the ring's line) sent through an open gate, one whole script round.
 #[test]
 #[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
 fn every_audible_edge_lights_the_ring() {
-    use dilla_media::speaking::{RING_HOLD_MS, RING_RMS};
-    const { assert!(dilla_media::AUDIBLE_RMS >= RING_RMS) };
+    use dilla_media::speaking::RING_HOLD_MS;
     let _serial = serial();
     let rt = call_runtime();
     let (call, mut bob, _host, b_dev) = seat_listener_with_scripted_bob(&rt, "ring");
@@ -2001,14 +2001,14 @@ fn every_audible_edge_lights_the_ring() {
     let start = next_part(&mut bob, "speech", wall_ms());
     call.clear_audio_edges();
     let ring = record_ring(&rt, &call, &b_dev);
-    let parts: Vec<f64> = ["burst", "noise", "speech"]
+    let parts: Vec<f64> = ["burst", "noise", "faint", "speech"]
         .iter()
         .map(|p| next_part(&mut bob, p, start))
         .collect();
     // The last hold ends before the edges are read.
     std::thread::sleep(Duration::from_millis(RING_HOLD_MS as u64 + 200));
     let edges: Vec<f64> = call
-        .remote_audio_edges()
+        .remote_ring_edges()
         .into_iter()
         .filter(|e| e.device == b_dev && e.audible)
         .map(|e| e.at_ms)
@@ -2024,14 +2024,18 @@ fn every_audible_edge_lights_the_ring() {
         }
     }
     eprintln!(
-        "{} audible edges, {} ring intervals over one round",
+        "{} edges over the ring's line, {} ring intervals over one round",
         edges.len(),
         lit.len()
     );
-    for (name, window) in [("the burst", &parts[0..2]), ("the noise", &parts[1..3])] {
+    for (name, window) in [
+        ("the burst", &parts[0..2]),
+        ("the -45 dBFS noise", &parts[1..3]),
+        ("the -55 dBFS noise", &parts[2..4]),
+    ] {
         assert!(
             edges.iter().any(|t| *t >= window[0] && *t < window[1]),
-            "{name} was not heard"
+            "{name} never reached the ring's line"
         );
     }
     let mut worst = 0.0f64;
@@ -2040,7 +2044,9 @@ fn every_audible_edge_lights_the_ring() {
             .iter()
             .find(|(on, off)| *on <= t + RING_LAG_MS && *off > *t)
         else {
-            panic!("an audible frame at {t} ms lit no ring within {RING_LAG_MS} ms: {lit:?}");
+            panic!(
+                "a frame over the ring's line at {t} ms lit no ring within {RING_LAG_MS} ms: {lit:?}"
+            );
         };
         worst = worst.max(on - t);
         assert!(

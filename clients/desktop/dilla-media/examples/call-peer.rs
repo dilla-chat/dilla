@@ -8,7 +8,8 @@
 //! It publishes a PCM microphone playing a sine at `--tone`, or the sounds of a `--script` (none: listen only), and
 //! plays nothing. A script prints {"event":"part","part":name,"t":unix ms} as each of its parts starts:
 //! - `ring`, over and over: 1 s of silence, the voice in tests/data/speech.wav, 1 s of silence, a 150 ms burst at
-//!   -15 dBFS (120 Hz), 1 s of silence, 2 s of white noise at -45 dBFS, 1 s of silence;
+//!   -15 dBFS (120 Hz), 1 s of silence, 2 s of white noise at -45 dBFS, 1 s of silence, 1 s of white noise at -55 dBFS
+//!   (under the call's `AUDIBLE_RMS`, over the ring's line), 1 s of silence;
 //! - `dtx`, over and over: the voice, then 3 s of silence (exact zeros, what a closed gate sends).
 //!
 //! stdin, one command per line:
@@ -114,6 +115,8 @@ fn script(name: &str) -> Vec<Part> {
             ("burst", tone(15, 120.0, -15.0)),
             quiet(100),
             ("noise", noise(200, -45.0)),
+            quiet(100),
+            ("faint", noise(100, -55.0)),
             quiet(100),
         ],
         "dtx" => vec![

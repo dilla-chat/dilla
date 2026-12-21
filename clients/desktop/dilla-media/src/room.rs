@@ -240,9 +240,53 @@ struct Heard {
     /// A measurement asked for the edges ([`Call::clear_audio_edges`]): before that none are kept, so a call that is
     /// never measured allocates nothing per edge (w2-bot-review M-C4). What is audible is followed either way.
     recording: bool,
+    /// The same edges at the speaking ring's line ([`Call::remote_ring_edges`]).
+    ring: EdgeLog,
+}
+
+/// Edges at one line, and the streams over it now.
+#[derive(Default)]
+struct EdgeLog {
+    edges: VecDeque<AudioEdge>,
+    audible: BTreeMap<String, String>,
+}
+
+impl EdgeLog {
+    fn record(&mut self, edge: AudioEdge, recording: bool) {
+        if edge.audible {
+            self.audible
+                .insert(edge.stream.clone(), edge.device.clone());
+        } else {
+            self.audible.remove(&edge.stream);
+        }
+        if !recording {
+            return;
+        }
+        if self.edges.len() == MAX_EDGES {
+            self.edges.pop_front();
+        }
+        self.edges.push_back(edge);
+    }
+
+    fn restart(&mut self, at_ms: f64) {
+        self.edges = self
+            .audible
+            .iter()
+            .map(|(stream, device)| AudioEdge {
+                device: device.clone(),
+                stream: stream.clone(),
+                at_ms,
+                audible: true,
+            })
+            .collect();
+    }
 }
 
 impl Heard {
+    fn record_ring(&mut self, edge: AudioEdge) {
+        self.ring.record(edge, self.recording);
+    }
+
     fn record(&mut self, edge: AudioEdge) {
         if edge.audible {
             self.audible
@@ -262,6 +306,7 @@ impl Heard {
     /// Forgets the edges; each stream audible now starts the new record with an audible edge at `at_ms`.
     fn restart(&mut self, at_ms: f64) {
         self.recording = true;
+        self.ring.restart(at_ms);
         self.edges = self
             .audible
             .iter()
@@ -284,18 +329,26 @@ struct EdgeTracker {
     device: String,
     stream: String,
     audible: bool,
+    /// Over the speaking ring's line (the ring-line edges).
+    ringing: bool,
 }
 
 impl Drop for EdgeTracker {
     fn drop(&mut self) {
-        if self.audible {
+        if self.audible || self.ringing {
             let mut heard = self.heard.lock().unwrap_or_else(|p| p.into_inner());
-            heard.record(AudioEdge {
+            let quiet = AudioEdge {
                 device: self.device.clone(),
                 stream: self.stream.clone(),
                 at_ms: wall_ms(),
                 audible: false,
-            });
+            };
+            if self.ringing {
+                heard.record_ring(quiet.clone());
+            }
+            if self.audible {
+                heard.record(quiet);
+            }
         }
     }
 }
@@ -332,7 +385,41 @@ fn edge_of(
     verified: impl FnOnce() -> bool,
     at_ms: f64,
 ) -> Option<AudioEdge> {
-    let now = frame_rms(samples) > AUDIBLE_RMS && verified();
+    edge_when(
+        frame_rms(samples) > AUDIBLE_RMS,
+        audible,
+        (device, stream),
+        verified,
+        at_ms,
+    )
+}
+
+/// [`edge_of`] at the speaking ring's line: a frame at or over [`crate::speaking::RING_RMS`] is loud (the
+/// ring-line edges, [`Call::remote_ring_edges`]).
+fn ring_edge_of(
+    audible: &mut bool,
+    ids: (&str, &str),
+    samples: &[i16],
+    verified: impl FnOnce() -> bool,
+    at_ms: f64,
+) -> Option<AudioEdge> {
+    edge_when(
+        frame_rms(samples) >= crate::speaking::RING_RMS,
+        audible,
+        ids,
+        verified,
+        at_ms,
+    )
+}
+
+fn edge_when(
+    loud: bool,
+    audible: &mut bool,
+    (device, stream): (&str, &str),
+    verified: impl FnOnce() -> bool,
+    at_ms: f64,
+) -> Option<AudioEdge> {
+    let now = loud && verified();
     (now != *audible).then(|| {
         *audible = now;
         AudioEdge {
@@ -1915,12 +2002,14 @@ impl Call {
         self.local_level.subscribe()
     }
 
-    /// The remote devices (hex) whose speaking ring is lit: any 10 ms the speaker played of any of a device's streams
-    /// (its microphone, its screen share's sound) at or over [`crate::speaking::RING_RMS`], after the person's and the
-    /// output's gain, lights it at once, for at least [`crate::speaking::RING_HOLD_MS`] ([`crate::speaking`]). Only a
-    /// verified device's audio is played, so only a verified device lights; one that stops being verified, or whose
-    /// streams all end, goes dark at once. Changes only when a ring turns on or off. Empty with playout off, and while
-    /// deafened or with no output device (nothing plays). Who speaks stays on this device: it is never logged.
+    /// The remote devices (hex) whose speaking ring is lit ([`crate::speaking`]): any 10 ms of a device's microphone at or
+    /// over [`crate::speaking::RING_RMS`], as the speaker played it (after the person's and the output's gain) or as it
+    /// reached the speaker decoded (before gain), lights it at once, for at least [`crate::speaking::RING_HOLD_MS`]. So
+    /// a ring lights while this device is deafened, has the person at 0 % or has no output device. A screen share's
+    /// sound lights nobody. Only a verified device's audio reaches the speaker, so only a verified device lights; one
+    /// that stops being verified goes dark at once, while one whose stream ends keeps the rest of its hold. Changes only
+    /// when a ring turns on or off. Empty with playout off (no speaker to read). Who speaks stays on this device: it is
+    /// never logged.
     pub fn remote_speaking(&self) -> watch::Receiver<BTreeSet<String>> {
         self.speaking.clone()
     }
@@ -1948,6 +2037,14 @@ impl Call {
     pub fn remote_audio_edges(&self) -> Vec<AudioEdge> {
         let heard = self.tails.lock().unwrap_or_else(|p| p.into_inner());
         heard.edges.iter().cloned().collect()
+    }
+
+    /// [`Call::remote_audio_edges`] at the speaking ring's line instead of [`AUDIBLE_RMS`]: each verified remote stream's
+    /// changes between decoded 10 ms frames under and at or over [`crate::speaking::RING_RMS`] (tests and diagnostics:
+    /// what a ring must follow). Cleared with the others ([`Call::clear_audio_edges`]).
+    pub fn remote_ring_edges(&self) -> Vec<AudioEdge> {
+        let heard = self.tails.lock().unwrap_or_else(|p| p.into_inner());
+        heard.ring.edges.iter().cloned().collect()
     }
 
     /// Forgets the edges seen so far (a measurement starts over): each stream audible now starts the new record with an
@@ -2978,8 +3075,9 @@ async fn remote_tracks(
                     let key = format!("{}:{}", hex(&device), publication.sid().as_str());
                     if let Some(p) = &playout {
                         p.group(&key, &gain_group(&hex(&device), slot == Slot::ScreenAudio));
-                        // Any audio played from a participant lights their ring, their screen share's sound too.
-                        p.lights(&key, &hex(&device));
+                        if lights_a_ring(slot) {
+                            p.lights(&key, &hex(&device));
+                        }
                     }
                     let reader = tokio::spawn(read_audio(
                         t.rtc_track(),
@@ -3083,6 +3181,7 @@ async fn read_audio(
         device: device.clone(),
         stream: key,
         audible: false,
+        ringing: false,
     };
     let mut stream = NativeAudioStream::new(track, RATE as i32, 1);
     let mut window: Vec<f32> = Vec::with_capacity(RATE as usize / 10);
@@ -3099,6 +3198,13 @@ async fn read_audio(
             || verified.get(|| media.is_verified(&device)),
             at_ms,
         );
+        let ring_edge = ring_edge_of(
+            &mut tracker.ringing,
+            (&device, &tracker.stream),
+            &frame.data,
+            || verified.get(|| media.is_verified(&device)),
+            at_ms,
+        );
         {
             let mut heard = tails.lock().unwrap_or_else(|p| p.into_inner());
             let tail = heard.tails.entry(device.clone()).or_default();
@@ -3108,6 +3214,9 @@ async fn read_audio(
             }
             if let Some(edge) = edge {
                 heard.record(edge);
+            }
+            if let Some(edge) = ring_edge {
+                heard.record_ring(edge);
             }
         }
         if let Some((sink, key)) = &playout {
@@ -3139,8 +3248,8 @@ async fn read_audio(
 
 /// One remote stream's playout, gated on the condition the ring and the level use (R5): only a verified device's
 /// frames are played, and so only a verified device lights its ring. A stream whose device stops being verified leaves
-/// the speaker at once ([`PlayoutSink::remove`]: what it queued is dropped, and its ring goes dark at the next reading);
-/// it takes a slot again with its next verified frame.
+/// the speaker at once ([`PlayoutSink::remove_unverified`]: what it queued is dropped, and its ring goes dark at the
+/// next reading); it takes a slot again with its next verified frame.
 ///
 /// A frame of exact zeros (a closed gate's DTX silence) plays nothing and is not pushed: the device's verification is
 /// asked only for a frame with sound, so a quiet stream never touches the call's transform (w2-bot-review I-C1).
@@ -3170,10 +3279,16 @@ impl Playback {
     /// The stream's device was asked again (each 100 ms): no longer verified, it leaves the speaker.
     fn verified(&mut self, sink: &PlayoutSink, key: &str, verified: bool) {
         if !verified && self.in_speaker {
-            sink.remove(key);
+            sink.remove_unverified(key);
             self.in_speaker = false;
         }
     }
+}
+
+/// Whether a remote audio track in `slot` lights its person's speaking ring: only the microphone does. A screen share's
+/// sound plays, and counts for the person's audio and meters, but lights nobody (Jonas, 2026-12-21: "mic only").
+pub(crate) fn lights_a_ring(slot: Slot) -> bool {
+    slot == Slot::Microphone
 }
 
 /// How often the remote rings read what the speaker played: half a device callback's 10 ms, so a ring lights within
@@ -3181,7 +3296,7 @@ impl Playback {
 const RING_TICK: Duration = Duration::from_millis(5);
 
 /// Follows the remote speaking rings ([`Call::remote_speaking`]): every [`RING_TICK`] it reads what the speaker played
-/// of each device since the last reading ([`PlayoutSink::take_played`]) into a [`crate::speaking::RingDetector`], and
+/// and was pushed of each device's microphone since the last reading ([`PlayoutSink::take_played`]) into a [`crate::speaking::RingDetector`], and
 /// publishes the devices lit when that changes. The reading's maximum and the 300 ms hold keep every frame over the
 /// line: a late tick sees it still, and a lit ring outlasts any watch coalescing.
 async fn follow_rings(sink: PlayoutSink, lit: watch::Sender<BTreeSet<String>>) {
@@ -3189,7 +3304,7 @@ async fn follow_rings(sink: PlayoutSink, lit: watch::Sender<BTreeSet<String>>) {
     let mut tick = tokio::time::interval(RING_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut rings = crate::speaking::RingDetector::default();
-    let mut played = BTreeMap::new();
+    let mut played = crate::speaking::Played::default();
     loop {
         tick.tick().await;
         sink.take_played(&mut played);
@@ -3842,19 +3957,22 @@ mod edge_tests {
 
     /// R5 and test 7: a deafened speaker plays nothing and lights nothing; an unverified device's frames are never
     /// played, so they light nothing either, and a device that stops being verified leaves the speaker (its ring dark at
-    /// the next reading) until it is verified again.
+    /// R5 and test 7, with fix round 1's ruling: a deafened speaker plays nothing, but the voice it decoded still lights
+    /// the ring (a deafened person still sees who speaks). An unverified device's frames are never played or pushed, so
+    /// they light nothing, and a device that stops being verified leaves the speaker and goes dark at once (mid-hold)
+    /// until it is verified again.
     #[test]
-    fn deafened_or_unverified_plays_nothing_and_lights_nothing() {
+    fn deafened_still_lights_unverified_plays_nothing_and_lights_nothing() {
         use crate::speaking::RingDetector;
         let loud = tone(0.5);
         let read = |sink: &PlayoutSink, ring: &mut RingDetector, ms: f64| {
             let mut out = [0i16; 480];
             sink.mix(&mut out);
-            let mut played = BTreeMap::new();
+            let mut played = crate::speaking::Played::default();
             sink.take_played(&mut played);
             (out, ring.update(&played, ms))
         };
-        // Deafened: the frame is drained, unheard, and lights nothing.
+        // Deafened: the frame is drained unheard, and lights the ring.
         let sink = PlayoutSink::default();
         sink.lights("aa:1", "aa");
         sink.set_deafened(true);
@@ -3863,7 +3981,7 @@ mod edge_tests {
         playback.frame(&sink, "aa:1", &loud, || true);
         let (out, lit) = read(&sink, &mut ring, 0.0);
         assert_eq!(out, [0; 480], "deafened: silence");
-        assert!(lit.is_empty(), "deafened: dark");
+        assert!(lit.contains("aa"), "deafened: still lit");
         // Unverified: never pushed, so never played and never lit.
         let sink = PlayoutSink::default();
         sink.lights("bb:1", "bb");
@@ -3936,6 +4054,25 @@ mod edge_tests {
         );
         let down = edge_of(&mut audible, ("d", "d:1"), &silent, || true, 6.0).expect("quiet");
         assert_eq!((down.at_ms, down.audible), (6.0, false));
+    }
+
+    /// The ring-line edges: a -55 dBFS frame (under `AUDIBLE_RMS`, over `RING_RMS`) makes a ring edge and no audible one.
+    #[test]
+    fn a_frame_over_the_ring_line_makes_a_ring_edge_only() {
+        let faint = tone(10f32.powf(-55.0 / 20.0) * 2f32.sqrt());
+        let (mut audible, mut ringing) = (false, false);
+        assert_eq!(
+            edge_of(&mut audible, ("d", "d:1"), &faint, || true, 1.0),
+            None
+        );
+        let up = ring_edge_of(&mut ringing, ("d", "d:1"), &faint, || true, 1.0)
+            .expect("over the ring line");
+        assert!(up.audible);
+        let mut heard = Heard::default();
+        heard.restart(0.0);
+        heard.record_ring(up);
+        assert_eq!(heard.ring.edges.len(), 1);
+        assert!(heard.edges.is_empty());
     }
 
     /// w2-bot-review I-C1: the reader never asks the call's transform (the lock the SFrame path takes) per decoded frame.
@@ -4037,6 +4174,7 @@ mod edge_tests {
             device: "d".into(),
             stream: "d:1".into(),
             audible: false,
+            ringing: false,
         };
         tails.lock().unwrap().record(edge("d:1", 1.0, true));
         tails.lock().unwrap().record(edge("d:2", 2.0, true));
