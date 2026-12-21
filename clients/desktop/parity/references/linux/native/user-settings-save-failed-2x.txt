@@ -27,28 +27,25 @@ Output volume
 100%
 Keyboard
 Appearance
-MICROPHONE
+App sounds volume
+100%
+Call sounds, the ring, holiday sounds and the About tune. Not	people’s voices or the soundboard.
 PRIVACY & SAFETY
 Privacy
+Safety numbers
+MICROPHONE
+SUPPORT
 Microphone test
 Not testing
 Let’s check
-Talk normally. The bar is your level; the white line is where	Dilla starts sending your voice. Your voice plays back, so wear	headphones.
-Safety numbers
--48 dB
-SUPPORT
 About & updates
+Talk normally. The bar is your level; the white line is where	Dilla starts sending your voice. Your voice plays back, so wear	headphones.
+Diagnostics
+-38 dB
+Dilla 0.2.0-alpha.45
 -100 dB
 -50
 0 dB
-Diagnostics
 level —
-threshold -48 dB
-Dilla 0.2.0-alpha.45
+threshold -38 dB
 Set sensitivity automatically
-Try again
-Couldn’t save that. It is back to on.
-Input mode
-Voice activity
-Push to talk
-How Dilla knows you are talking

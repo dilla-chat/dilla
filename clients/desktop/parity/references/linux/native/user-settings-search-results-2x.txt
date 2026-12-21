@@ -10,15 +10,17 @@ ring
 Profile picture
 AD
 Change
-1 RESULT
+2 RESULTS
 Choose an image, or drop one here.
 AD
 Ring for calls
 You / Voice & audio
 Display name
 Ada
+App sounds volume
 @ada
 Ada
+You / Voice & audio
 Dilla 0.2.0-alpha.45
 Status message
 What are you up to?
