@@ -1264,6 +1264,9 @@ pub fn popover(
             }
         })
         .child(content);
+    // The paint-order probe: the popover is drawn over the seasonal snow (tests).
+    #[cfg(feature = "test-hooks")]
+    let panel = panel.child(dilla_desktop_ui::ledge::paint_mark("voice-stats"));
     let panel = motion_in(panel, reduced, cx);
     #[cfg(feature = "test-hooks")]
     {

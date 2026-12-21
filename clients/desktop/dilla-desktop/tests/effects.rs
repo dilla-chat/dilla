@@ -3316,3 +3316,293 @@ fn the_button_goes_on_7_january(cx: &mut TestAppContext) {
     assert_eq!(count(vcx, id), None, "the layer is gone");
     assert!(seasonal_tree(vcx).is_empty(), "the button is gone");
 }
+
+// ---- Snow under every overlay; a dialog's pile on its own top edge (Jonas, 2026-12-21: "Keep piles on dialogs") ----
+
+/// One whole draw of the window, the paint-order probe cleared first: what painted, in order.
+fn paint_order(vcx: &mut VisualTestContext, id: WindowId) -> Vec<ledge::Painted> {
+    vcx.update(|_, cx| ledge::paint_order_clear(id, cx));
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    vcx.update(|_, cx| ledge::paint_order(id, cx))
+}
+
+/// The index of the snow's tree-level pass in the last draw `order` holds.
+fn snow_at(order: &[ledge::Painted]) -> usize {
+    order
+        .iter()
+        .rposition(|p| *p == ledge::Painted::Snow)
+        .unwrap_or_else(|| panic!("the snow painted: {order:?}"))
+}
+
+/// `name` painted in the last draw, after the snow's pass.
+fn assert_over_snow(order: &[ledge::Painted], name: &str, what: impl Fn(&ledge::Painted) -> bool) {
+    assert!(order.iter().any(&what), "{name} is drawn: {order:?}");
+    let snow = snow_at(order);
+    assert!(
+        order[snow + 1..].iter().any(&what),
+        "{name} is drawn over the snow: {order:?}"
+    );
+}
+
+/// The deferred priority dialogs (the quit question among them) and the search palette are drawn at.
+const DIALOG_LAYER: usize = 10;
+
+fn occluder_at(layer: usize) -> impl Fn(&ledge::Painted) -> bool {
+    move |p| matches!(p, ledge::Painted::Occluder { layer: l, .. } if *l == layer)
+}
+
+/// The connection stats popover, the person menu (an action menu), the toast, the quit question (a dialog) and the
+/// search palette are each painted over the falling snow and the tree's piles.
+#[gpui::test]
+fn snow_is_painted_under_every_overlay(cx: &mut TestAppContext) {
+    let (app, vcx, id) = two_card_stage(cx, false);
+    frames(vcx, 16, 30);
+    // The toast, in the top part.
+    vcx.update(|_, cx| dilla_desktop_ui::components::toast::show_toast_in(Some(id), "Copied", cx));
+    redraw_screen(vcx, &app);
+    let order = paint_order(vcx, id);
+    assert_over_snow(&order, "the toast", |p| *p == ledge::Painted::Mark("toast"));
+    // The connection stats popover: no occluder, so its own mark.
+    vcx.update(|window, cx| voice::stats::open(id, window, cx));
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 2);
+    let order = paint_order(vcx, id);
+    assert_over_snow(&order, "the stats popover", |p| {
+        *p == ledge::Painted::Mark("voice-stats")
+    });
+    // Flakes are still painted: under the popover, not culled by it.
+    let (flakes, _) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
+    assert!(!flakes.is_empty(), "snow falls");
+    vcx.update(|_, cx| voice::stats::close_quiet(id, cx));
+    // The person menu: an action menu at its priority.
+    let key = stage_tiles(vcx, id)
+        .into_iter()
+        .find(|k| !k.screen)
+        .expect("a card");
+    let card = tile_box(vcx, &key);
+    vcx.update(|_, cx| {
+        let channel = voice::ui_of(id, cx)
+            .expect("ui")
+            .state
+            .voice
+            .call
+            .channel
+            .expect("call");
+        voice::menu::open(
+            id,
+            key,
+            card.center(),
+            (channel, voice::menu::Origin::Stage),
+            cx,
+        );
+    });
+    redraw_screen(vcx, &app);
+    frames(vcx, 16, 2);
+    let order = paint_order(vcx, id);
+    assert_over_snow(
+        &order,
+        "the person menu",
+        occluder_at(voice::menu::layer::MENU),
+    );
+    // The quit question: a dialog, in the top part.
+    vcx.update(|_, cx| {
+        dilla_desktop::native::quit::show_state("active-call", cx).expect("the quit dialog")
+    });
+    redraw_screen(vcx, &app);
+    let order = paint_order(vcx, id);
+    assert_over_snow(&order, "the quit dialog", occluder_at(DIALOG_LAYER));
+    vcx.update(|_, cx| {
+        dilla_desktop::native::quit::answer(dilla_desktop::native::QuitAnswer::Stay, cx)
+    });
+    redraw_screen(vcx, &app);
+    // The search palette.
+    vcx.update(|_, cx| dilla_desktop::screens::search::request_open_in(id, cx));
+    redraw(vcx, &app);
+    let order = paint_order(vcx, id);
+    assert_over_snow(&order, "the search palette", occluder_at(DIALOG_LAYER));
+}
+
+/// A window with the effects layer and a dialog, with an open menu (a popover) in its body when `popover`.
+struct DialogStage {
+    effects: Option<Entity<effects::EffectsLayer>>,
+    dialog: bool,
+    popover: bool,
+}
+
+impl Render for DialogStage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // (Before `begin`: it opens the store.)
+        let effects = effects::child(&mut self.effects, window, cx);
+        ledge::begin(window, cx);
+        let mut body = div().h(px(160.0)).w_full();
+        if self.popover {
+            body = body.child(
+                ActionMenu::new(
+                    "effects-dialog-menu",
+                    "actions",
+                    vec![MenuItem::new("a", "One"), MenuItem::new("b", "Two")],
+                )
+                .priority(dilla_desktop_ui::components::POPOVER_PRIORITY)
+                .open(true),
+            );
+        }
+        div()
+            .size_full()
+            .children(
+                self.dialog
+                    .then(|| Dialog::new("effects-dialog", "A dialog", "Close").body(body)),
+            )
+            .children(effects)
+    }
+}
+
+/// A [`DialogStage`] in December with the snow moving, its flakes seeded.
+fn dialog_stage(
+    cx: &mut TestAppContext,
+    popover: bool,
+) -> (Entity<DialogStage>, &mut VisualTestContext, WindowId) {
+    cx.update(dilla_desktop::install);
+    cx.update(|cx| effects::set_date(dec(24), cx));
+    let (view, vcx) = cx.add_window_view(|_, _| DialogStage {
+        effects: None,
+        dialog: true,
+        popover,
+    });
+    vcx.update(|_, cx| cx.set_reduce_motion(false));
+    vcx.update(|window, _| window.activate_window());
+    vcx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+    vcx.run_until_parked();
+    let id = vcx.update(|window, _| window.window_handle().window_id());
+    vcx.update(|window, cx| {
+        cx.notify(view.entity_id());
+        window.refresh();
+    });
+    vcx.run_until_parked();
+    vcx.update(|_, cx| layer::seed(id, 7, cx));
+    (view, vcx, id)
+}
+
+/// The snow on the dialog's top edge, px.
+fn dialog_snow(vcx: &mut VisualTestContext, id: WindowId) -> f32 {
+    heights(vcx, id)
+        .iter()
+        .filter(|(k, _)| *k == LedgeKind::Dialog)
+        .flat_map(|(_, h)| h.iter())
+        .sum()
+}
+
+/// Frames until the dialog's top edge holds snow.
+fn pile_on_the_dialog(vcx: &mut VisualTestContext, id: WindowId) -> LedgeRect {
+    for _ in 0..40 {
+        frames(vcx, 16, 50);
+        if dialog_snow(vcx, id) > 4.0 {
+            break;
+        }
+    }
+    assert!(dialog_snow(vcx, id) > 4.0, "snow piled on the dialog");
+    visible(vcx, id)
+        .into_iter()
+        .find(|l| l.kind == LedgeKind::Dialog)
+        .expect("the dialog's ledge")
+}
+
+/// The piles the last pass painted on `ledge`'s top edge.
+fn piles_on(vcx: &mut VisualTestContext, id: WindowId, ledge: &LedgeRect) -> usize {
+    let (_, piles) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
+    piles
+        .iter()
+        .filter(|(b, _)| {
+            b.origin.x >= ledge.bounds.origin.x - px(1.0)
+                && b.right() <= ledge.bounds.right() + px(1.0)
+                && (f32::from(b.bottom()) - f32::from(ledge.bounds.origin.y)).abs() < 12.0
+        })
+        .count()
+}
+
+/// The dialog keeps its pile on its top edge, painted by the dialog's own ledge after the dialog's box (over it), and
+/// only there: the layer's tree-level pass does not paint it too.
+#[gpui::test]
+fn a_dialogs_pile_paints_above_the_dialog(cx: &mut TestAppContext) {
+    let (_, vcx, id) = dialog_stage(cx, false);
+    let edge = pile_on_the_dialog(vcx, id);
+    let order = paint_order(vcx, id);
+    let snow = snow_at(&order);
+    let dialog = order
+        .iter()
+        .rposition(occluder_at(DIALOG_LAYER))
+        .unwrap_or_else(|| panic!("the dialog painted: {order:?}"));
+    let pile = order
+        .iter()
+        .rposition(|p| {
+            matches!(
+                p,
+                ledge::Painted::Pile {
+                    kind: LedgeKind::Dialog,
+                    ..
+                }
+            )
+        })
+        .unwrap_or_else(|| panic!("the dialog's pile painted: {order:?}"));
+    assert!(snow < dialog, "the dialog is over the snow: {order:?}");
+    assert!(dialog < pile, "the pile is over the dialog: {order:?}");
+    assert_eq!(piles_on(vcx, id, &edge), 1, "one pile on the dialog's edge");
+}
+
+/// Review focus 4: a popover opened inside a dialog is painted over the dialog's pile.
+#[gpui::test]
+fn a_popover_inside_a_dialog_is_above_the_dialogs_pile(cx: &mut TestAppContext) {
+    let (_, vcx, id) = dialog_stage(cx, true);
+    pile_on_the_dialog(vcx, id);
+    let order = paint_order(vcx, id);
+    let pile = order
+        .iter()
+        .rposition(|p| {
+            matches!(
+                p,
+                ledge::Painted::Pile {
+                    kind: LedgeKind::Dialog,
+                    ..
+                }
+            )
+        })
+        .unwrap_or_else(|| panic!("the dialog's pile painted: {order:?}"));
+    let popover = order
+        .iter()
+        .rposition(occluder_at(dilla_desktop_ui::components::POPOVER_PRIORITY))
+        .unwrap_or_else(|| panic!("the popover painted: {order:?}"));
+    assert!(
+        pile < popover,
+        "the popover is over the dialog's pile: {order:?}"
+    );
+}
+
+/// Review focus 4: the pile goes with its dialog: nothing is painted where it lay, and no pile is kept for it.
+#[gpui::test]
+fn a_closed_dialog_leaves_no_pile(cx: &mut TestAppContext) {
+    let (view, vcx, id) = dialog_stage(cx, false);
+    let edge = pile_on_the_dialog(vcx, id);
+    assert_eq!(piles_on(vcx, id, &edge), 1, "the dialog holds its pile");
+    vcx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.dialog = false;
+            cx.notify();
+        });
+        window.refresh();
+    });
+    vcx.run_until_parked();
+    frames(vcx, 16, 3);
+    let order = paint_order(vcx, id);
+    assert!(
+        !order
+            .iter()
+            .any(|p| matches!(p, ledge::Painted::Pile { .. })),
+        "no overlay pile is painted: {order:?}"
+    );
+    assert_eq!(
+        piles_on(vcx, id, &edge),
+        0,
+        "nothing is painted where the dialog's pile lay"
+    );
+    assert_eq!(dialog_snow(vcx, id), 0.0, "no pile is kept for the dialog");
+}

@@ -361,6 +361,9 @@ impl RenderOnce for ToastHost {
                             ),
                         ),
                 };
+                // The paint-order probe: the toast is drawn over the seasonal snow (tests).
+                #[cfg(any(test, feature = "advances-seam"))]
+                let toast = toast.child(crate::ledge::paint_mark("toast"));
                 // Toast.css:7: `d-toast` over `--duration-toast`, each toast on its own.
                 region.child(crate::motion::toast_in(toast, enter, cx))
             }

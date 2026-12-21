@@ -1,5 +1,8 @@
-//! The effects layer: one per main window, the last child of `AppView`'s root. It draws the scene's snow in one paint
-//! pass (one `canvas`, `paint_quad` and `paint_path` inside it), takes no pointer event, no focus and no a11y node, and
+//! The effects layer: one per main window, a child of `AppView`'s root between the call's pictures and the top part (the
+//! toasts). It draws the scene's falling snow and the piles of the tree's ledges in one paint pass at tree level (one
+//! `canvas`, `paint_quad` and `paint_path` inside it), so every deferred draw (a popover, a menu, a dialog, the palette)
+//! and the toasts are over it. A dialog's or a popover's pile is painted by that overlay's own ledge, in its paint, from
+//! the piles this layer moves ([`ledge::set_pile_painter`]). It takes no pointer event, no focus and no a11y node, and
 //! asks for frames only while snow moves.
 
 use std::time::Instant;
@@ -7,18 +10,16 @@ use std::time::Instant;
 use dilla_desktop_ui::ledge::{self, LedgeRect, LedgeShape};
 use gpui::{
     Bounds, ContentMask, Context, DispatchPhase, Hsla, IntoElement, MouseMoveEvent, Path,
-    PathBuilder, Pixels, Render, Rgba, Styled, Window, WindowId, canvas, deferred,
-    linear_color_stop, linear_gradient, point, px, quad, rgb, size, transparent_black,
+    PathBuilder, Pixels, Render, Rgba, Styled, Window, WindowId, canvas, linear_color_stop,
+    linear_gradient, point, px, quad, rgb, size, transparent_black,
 };
 
 use super::sim::rules::{FrameBudget, Mode, PauseInputs, PauseReason, pause_reason};
 use super::sim::shake::{COMMAND, Knock, ShakeDetector};
 use super::sim::{
-    EffectsRng, Field, LedgeGeom, MAX_PIECES, Outline, Piece, Piles, Solid, Solids, WINTER_FLAKES,
+    EffectsRng, Field, LedgeGeom, MAX_PIECES, Outline, Piece, Pile, Piles, Solid, Solids,
+    WINTER_FLAKES,
 };
-
-/// The layer is drawn over everything, dialogs and menus included.
-pub const EFFECTS_PRIORITY: usize = usize::MAX;
 
 /// Winter's flakes: white.
 const FLAKE: u32 = 0xFFFFFF;
@@ -46,6 +47,7 @@ const LEDGES_CAP: usize = 128;
 const OUTLINE_CAP: usize = 1024;
 const PICTURES_CAP: usize = 32;
 const SOLIDS_CAP: usize = 256;
+const OVERLAYS_CAP: usize = 16;
 
 fn color(hex: u32, alpha: f32) -> Hsla {
     let mut c: Rgba = rgb(hex);
@@ -82,6 +84,10 @@ pub struct EffectsLayer {
     pictures: Vec<ledge::PictureBox>,
     /// This frame's occluders (layer, box): what is drawn over a picture shows the snow over it again.
     over: Vec<(usize, Bounds<Pixels>)>,
+    /// The ledges of a layer above 0 this frame (a dialog's, a popover's): each paints its own pile. The key and the snow
+    /// its pile holds; and the same of the last frame (a change asks the view that draws it to draw again).
+    overlays: Vec<Overlay>,
+    overlays_before: Vec<Overlay>,
     /// What the last pass painted: the flakes' boxes and the piles' (tests).
     #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
     painted: Painted,
@@ -132,6 +138,13 @@ pub struct EffectsLayer {
     /// How many of the command's knocks the layer has made (tests).
     #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
     command_knocks: u64,
+}
+
+/// A ledge of a layer above 0: its key and the snow drawn on it (px, 0 while nothing is drawn).
+#[derive(Clone, Copy)]
+struct Overlay {
+    key: u64,
+    snow: f32,
 }
 
 /// A clip that cuts a ledge's box by more than this many px leaves only the visible span (less is the host's own border or
@@ -232,6 +245,63 @@ fn fill_stops(min_y: f32, max_y: f32, edge_y: f32, ledge_max: f32) -> (Hsla, Hsl
     (at(min_y), at(max_y))
 }
 
+/// Paints `pile`'s glow and fill (the scratch buffers are the layer's). Returns the pile's box and the lowest point of its
+/// straight run (the `painted` probe), or `None` when it holds no snow.
+fn paint_pile(
+    pile: &Pile,
+    outline: &mut Vec<(f32, f32)>,
+    thick: &mut Vec<f32>,
+    glow: &mut Vec<(f32, f32)>,
+    window: &mut Window,
+) -> Option<(Bounds<Pixels>, f32)> {
+    if !pile.outline_thick(outline, thick) {
+        return None;
+    }
+    for (grow, alpha) in GLOW_RINGS {
+        glow_points(outline, thick, grow, glow);
+        if let Some(path) = polygon(glow) {
+            window.paint_path(path, color(GLOW, alpha));
+        }
+    }
+    let (lo, hi) = outline.iter().fold(
+        (point(f32::MAX, f32::MAX), point(f32::MIN, f32::MIN)),
+        |(lo, hi), (x, y)| {
+            (
+                point(lo.x.min(*x), lo.y.min(*y)),
+                point(hi.x.max(*x), hi.y.max(*y)),
+            )
+        },
+    );
+    // The lowest point along the straight run of the edge (a rounded edge curves down at its corners).
+    let radius = match pile.geom.outline {
+        Outline::Rounded(r) => r,
+        Outline::Circle => pile.geom.w,
+    };
+    let (from, to) = (pile.geom.x + radius, pile.geom.x + pile.geom.w - radius);
+    let straight = outline
+        .iter()
+        .filter(|(x, _)| *x >= from && *x <= to)
+        .fold(f32::MIN, |m, (_, y)| m.max(*y));
+    if let Some(path) = polygon(outline) {
+        let (top, edge) = fill_stops(lo.y, hi.y, pile.geom.top, pile.geom.max);
+        window.paint_path(
+            path,
+            linear_gradient(
+                TOP_TO_BOTTOM,
+                linear_color_stop(top, 0.0),
+                linear_color_stop(edge, 1.0),
+            ),
+        );
+    }
+    Some((
+        Bounds {
+            origin: point(px(lo.x), px(lo.y)),
+            size: size(px(hi.x - lo.x), px(hi.y - lo.y)),
+        },
+        straight,
+    ))
+}
+
 impl EffectsLayer {
     pub fn new(window_id: WindowId, window: &Window, cx: &mut Context<Self>) -> Self {
         let mut rng = EffectsRng::new(getrandom::u64().unwrap_or(0x5EED_5EED_5EED_5EED));
@@ -262,6 +332,8 @@ impl EffectsLayer {
             blank: false,
             pictures: Vec::with_capacity(PICTURES_CAP),
             over: Vec::with_capacity(PICTURES_CAP),
+            overlays: Vec::with_capacity(OVERLAYS_CAP),
+            overlays_before: Vec::with_capacity(OVERLAYS_CAP),
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
             painted: (Vec::new(), Vec::new()),
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
@@ -641,6 +713,69 @@ impl EffectsLayer {
         }
     }
 
+    /// After the frame: notes the ledges of a layer above 0 (a dialog's, a popover's), which paint their own piles, and
+    /// asks each view whose pile changed to draw again (a cached view would otherwise show its pile as it last drew it).
+    /// The window's ledges call back through the store's painter, set here once per layer.
+    fn note_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity_id();
+        if ledge::pile_painter_of(self.window, cx) != Some(me) {
+            let layer = cx.weak_entity();
+            ledge::set_pile_painter(
+                self.window,
+                me,
+                move |key, window, cx| {
+                    layer
+                        .update(cx, |l, _| l.paint_overlay_pile(key, window))
+                        .unwrap_or(false)
+                },
+                cx,
+            );
+        }
+        std::mem::swap(&mut self.overlays, &mut self.overlays_before);
+        self.overlays.clear();
+        for l in self.ledges.iter().filter(|l| l.layer > 0) {
+            let snow = if self.blank || self.mode == Mode::Off {
+                0.0
+            } else {
+                self.piles
+                    .get(l.key)
+                    .map_or(0.0, |p| p.heights().iter().sum::<f32>())
+            };
+            let before = self
+                .overlays_before
+                .iter()
+                .find(|o| o.key == l.key)
+                .map(|o| o.snow);
+            if before.map_or(snow > 0.0, |b| b != snow)
+                && let Some(owner) = ledge::owner_of(self.window, l.key, cx)
+            {
+                window.on_next_frame(move |_, cx| cx.notify(owner));
+            }
+            self.overlays.push(Overlay { key: l.key, snow });
+        }
+    }
+
+    /// The pile of the overlay's ledge `key`, painted in that ledge's paint (inside the overlay's deferred draw, so over its
+    /// box and under what is drawn after it). Whether any snow was painted.
+    fn paint_overlay_pile(&mut self, key: u64, window: &mut Window) -> bool {
+        if self.blank || self.mode == Mode::Off || !self.overlays.iter().any(|o| o.key == key) {
+            return false;
+        }
+        let Some(pile) = self.piles.get(key) else {
+            return false;
+        };
+        let painted = paint_pile(
+            pile,
+            &mut self.outline,
+            &mut self.thick,
+            &mut self.glow,
+            window,
+        );
+        #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+        self.painted.1.extend(painted);
+        painted.is_some()
+    }
+
     /// Everything is drawn in window coordinates: the layer's canvas fills the window's root, which sits at (0, 0), as the
     /// ledges' boxes and the flakes' positions are.
     fn paint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -672,63 +807,20 @@ impl EffectsLayer {
             self.painted.0.clear();
             self.painted.1.clear();
         }
-        for pile in self.piles.iter() {
-            if !pile.outline_thick(&mut self.outline, &mut self.thick) {
+        // The tree's piles; an overlay's ledge paints its own (`paint_overlay_pile`), over that overlay.
+        for (key, pile) in self.piles.iter_keyed() {
+            if self.overlays.iter().any(|o| o.key == key) {
                 continue;
             }
-            for (grow, alpha) in GLOW_RINGS {
-                glow_points(&self.outline, &self.thick, grow, &mut self.glow);
-                if let Some(path) = polygon(&self.glow) {
-                    window.paint_path(path, color(GLOW, alpha));
-                }
-            }
+            let _painted = paint_pile(
+                pile,
+                &mut self.outline,
+                &mut self.thick,
+                &mut self.glow,
+                window,
+            );
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
-            {
-                let (lo, hi) = self.outline.iter().fold(
-                    (point(f32::MAX, f32::MAX), point(f32::MIN, f32::MIN)),
-                    |(lo, hi), (x, y)| {
-                        (
-                            point(lo.x.min(*x), lo.y.min(*y)),
-                            point(hi.x.max(*x), hi.y.max(*y)),
-                        )
-                    },
-                );
-                // The lowest point along the straight run of the edge (a rounded edge curves down at its corners).
-                let radius = match pile.geom.outline {
-                    Outline::Rounded(r) => r,
-                    Outline::Circle => pile.geom.w,
-                };
-                let (from, to) = (pile.geom.x + radius, pile.geom.x + pile.geom.w - radius);
-                let straight = self
-                    .outline
-                    .iter()
-                    .filter(|(x, _)| *x >= from && *x <= to)
-                    .fold(f32::MIN, |m, (_, y)| m.max(*y));
-                self.painted.1.push((
-                    Bounds {
-                        origin: point(px(lo.x), px(lo.y)),
-                        size: size(px(hi.x - lo.x), px(hi.y - lo.y)),
-                    },
-                    straight,
-                ));
-            }
-            if let Some(path) = polygon(&self.outline) {
-                let (lo, hi) = self
-                    .outline
-                    .iter()
-                    .fold((f32::MAX, f32::MIN), |(lo, hi), (_, y)| {
-                        (lo.min(*y), hi.max(*y))
-                    });
-                let (top, edge) = fill_stops(lo, hi, pile.geom.top, pile.geom.max);
-                window.paint_path(
-                    path,
-                    linear_gradient(
-                        TOP_TO_BOTTOM,
-                        linear_color_stop(top, 0.0),
-                        linear_color_stop(edge, 1.0),
-                    ),
-                );
-            }
+            self.painted.1.extend(_painted);
         }
         if self.flakes || self.falling_only {
             // Nothing is drawn in the top bar: the flakes are clipped at its bottom edge (they come out of it, not pop in).
@@ -817,20 +909,22 @@ impl EffectsLayer {
 impl Render for EffectsLayer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
-        deferred(
-            canvas(
-                |_, _, _| (),
-                move |bounds, (), window, cx| {
-                    this.update(cx, |layer, cx| {
-                        layer.frame(bounds, window, cx);
-                        layer.paint(window, cx);
-                    });
-                },
-            )
-            .absolute()
-            .inset_0(),
+        // At tree level, not deferred: gpui paints the whole tree before any deferred draw, so every popover, menu, dialog
+        // and the palette is over the snow, and so is the top part (the toasts) drawn after this child.
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+                ledge::note_painted(window.window_handle().window_id(), ledge::Painted::Snow, cx);
+                this.update(cx, |layer, cx| {
+                    layer.frame(bounds, window, cx);
+                    layer.note_overlays(window, cx);
+                    layer.paint(window, cx);
+                });
+            },
         )
-        .with_priority(EFFECTS_PRIORITY)
+        .absolute()
+        .inset_0()
     }
 }
 
@@ -898,8 +992,9 @@ mod probes {
         Some(layer(window, cx)?.read(cx).field.pieces().len())
     }
 
-    /// The capacities of the piece buffer, the ledge, outline, loose, thickness, glow, picture and occluder scratch.
-    pub fn capacities(window: WindowId, cx: &App) -> Option<[usize; 11]> {
+    /// The capacities of the piece buffer, the ledge, outline, loose, thickness, glow, picture and occluder scratch, and
+    /// the overlay lists.
+    pub fn capacities(window: WindowId, cx: &App) -> Option<[usize; 13]> {
         let l = layer(window, cx)?;
         let l = l.read(cx);
         Some([
@@ -914,6 +1009,8 @@ mod probes {
             l.solids.capacity(),
             l.solid_boxes.capacity(),
             l.field.frag_capacity(),
+            l.overlays.capacity(),
+            l.overlays_before.capacity(),
         ])
     }
 

@@ -746,6 +746,13 @@ impl Piles {
             .map(|e| (e.key, &e.pile))
     }
 
+    /// The pile on the ledge with this key, if it is there (a gone pile is not).
+    pub fn get(&self, key: u64) -> Option<&Pile> {
+        let i = self.entries.binary_search_by_key(&key, |e| e.key).ok()?;
+        let e = &self.entries[i];
+        (!e.orphan).then_some(&e.pile)
+    }
+
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Pile> {
         self.entries
             .iter_mut()
