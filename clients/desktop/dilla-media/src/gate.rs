@@ -6,8 +6,14 @@
 //!
 //! One deviation from the web client, which ran the level gate on the voice gate's output (rnnoise-worklet.ts, then
 //! `DillaInputStage`): the level gate measures the frame as it comes, so its automatic line is the room's floor plus
-//! 15 dB rather than the voice gate's silence (-100 dB, a line pinned at -70 dB), and it still keeps out what RNNoise
-//! mistakes for a voice (white noise with soft bursts, `room_noise_alone_is_sent_as_silence`).
+//! 18 dB rather than the voice gate's silence (-100 dB, a line pinned at the lowest), and it still keeps out what
+//! RNNoise mistakes for a voice (white noise with soft bursts, `room_noise_alone_is_sent_as_silence`).
+//!
+//! A device microphone's level is the one measured ahead of the noise suppressor and gain control
+//! ([`crate::voice::MicFrame::level_db`]): distance shows up as level, so gain control must not lift a voice from
+//! another room over the line, nor the suppressor lower the room's floor under it (after-reset voice.md B.4). The
+//! line's rules are starting points that tests with synthetic and recorded fixtures hold, not values measured on real
+//! microphones.
 //!
 //! The call's feeder ([`crate::room`]) and Settings' microphone test both run this one [`InputStage`], so the meter's
 //! line shows the threshold the call uses.
@@ -26,17 +32,24 @@ pub const AUTO_START_DB: f32 = -48.0;
 pub const MIN_DB: f32 = -100.0;
 pub const MAX_DB: f32 = 0.0;
 /// The automatic threshold sits this far above the noise floor...
-const AUTO_MARGIN_DB: f32 = 15.0;
-/// ...but never below or above these: a dead-silent input still needs a voice, a loud room never needs a shout.
-const AUTO_MIN_DB: f32 = -70.0;
+const AUTO_MARGIN_DB: f32 = 18.0;
+/// ...but never below or above these: a dead-silent input still needs a near voice (speech from another room is about
+/// -55..-45 dBFS ahead of gain control), a loud room never needs a shout.
+const AUTO_MIN_DB: f32 = -55.0;
 const AUTO_MAX_DB: f32 = -30.0;
-/// The floor is the quietest frame of the last 1.5 s (15 blocks of 10 frames).
+/// The floor is the 20th percentile of the frames of the last 3 s, taken every 100 ms: a quiet frame among the room's
+/// noise, not its quietest (which sits well under the noise a voice competes with).
 const FLOOR_BLOCK_FRAMES: u32 = 10;
-const FLOOR_BLOCKS: usize = 15;
-/// The floor rises toward a louder room at most this fast.
-const FLOOR_RISE_DB_PER_S: f32 = 6.0;
-/// Attack is one frame; the gate stays open this long after the last frame over the line.
-pub const HOLD_MS: f64 = 300.0;
+const FLOOR_WINDOW_FRAMES: usize = 300;
+const FLOOR_PERCENTILE: f32 = 0.2;
+/// The floor rises toward a louder room at most this fast; it falls to a quieter one at once.
+const FLOOR_RISE_DB_PER_S: f32 = 3.0;
+/// The gate opens once this many of the last [`ATTACK_FRAMES`] frames were over the line (a click of one frame does not
+/// open it)...
+const ATTACK_OVER: u32 = 2;
+const ATTACK_FRAMES: u32 = 3;
+/// ...and stays open this long after the last frame over the line.
+pub const HOLD_MS: f64 = 200.0;
 /// One frame.
 pub const FRAME_MS: f64 = 10.0;
 /// The gate's ramps (sensitivity.ts `attackRampMs` and `releaseRampMs`), in samples at 48 kHz: 5 ms up, 60 ms down.
@@ -87,6 +100,21 @@ pub fn db_of(rms: f32) -> f32 {
     }
 }
 
+/// A 16-bit frame's level in dBFS ([`db_of`] of its RMS).
+pub fn frame_db(samples: &[i16]) -> f32 {
+    if samples.is_empty() {
+        return MIN_DB;
+    }
+    let sum: f32 = samples
+        .iter()
+        .map(|s| {
+            let x = f32::from(*s) / 32768.0;
+            x * x
+        })
+        .sum();
+    db_of((sum / samples.len() as f32).sqrt())
+}
+
 /// JavaScript's `Math.round`: halves go up.
 fn js_round(x: f32) -> f32 {
     (x + 0.5).floor()
@@ -96,9 +124,13 @@ fn js_round(x: f32) -> f32 {
 pub struct SensitivityGate {
     cfg: SensitivityConfig,
     floor: Option<f32>,
-    blocks: VecDeque<f32>,
-    block_min: f32,
+    /// The levels of the last [`FLOOR_WINDOW_FRAMES`] frames, oldest first.
+    window: VecDeque<f32>,
+    /// `window` sorted, once per block (kept to allocate once).
+    sorted: Vec<f32>,
     block_frames: u32,
+    /// Whether each of the last [`ATTACK_FRAMES`] frames was over the line, the newest in the lowest bit.
+    recent: u32,
     open: bool,
     last_over_ms: Option<f64>,
     last_ms: Option<f64>,
@@ -115,9 +147,10 @@ impl SensitivityGate {
         Self {
             cfg: cfg.sanitized(),
             floor: None,
-            blocks: VecDeque::new(),
-            block_min: MAX_DB,
+            window: VecDeque::with_capacity(FLOOR_WINDOW_FRAMES),
+            sorted: Vec::with_capacity(FLOOR_WINDOW_FRAMES),
             block_frames: 0,
+            recent: 0,
             open: false,
             last_over_ms: None,
             last_ms: None,
@@ -144,27 +177,28 @@ impl SensitivityGate {
         }
     }
 
-    /// The floor from every frame: each 100 ms block's minimum, the floor the minimum of the last 15 blocks.
+    /// The floor from every frame: every 100 ms, the 20th percentile of the last 3 s of frames; it falls at once and
+    /// rises at most [`FLOOR_RISE_DB_PER_S`].
     fn learn(&mut self, db: f32, dt_ms: f64) {
-        if db < self.block_min {
-            self.block_min = db;
+        if self.window.len() == FLOOR_WINDOW_FRAMES {
+            self.window.pop_front();
         }
+        self.window.push_back(db);
         self.block_frames += 1;
         if self.block_frames < FLOOR_BLOCK_FRAMES {
             return;
         }
-        self.blocks.push_back(self.block_min);
-        if self.blocks.len() > FLOOR_BLOCKS {
-            self.blocks.pop_front();
-        }
-        self.block_min = MAX_DB;
         let elapsed = f64::from(self.block_frames) * dt_ms;
         self.block_frames = 0;
-        let window_min = self.blocks.iter().copied().fold(f32::INFINITY, f32::min);
+        self.sorted.clear();
+        self.sorted.extend(self.window.iter().copied());
+        self.sorted.sort_unstable_by(f32::total_cmp);
+        let at = ((self.sorted.len() - 1) as f32 * FLOOR_PERCENTILE).round() as usize;
+        let quiet = self.sorted[at];
         self.floor = Some(match self.floor {
-            None => window_min,
-            Some(floor) if window_min <= floor => window_min,
-            Some(floor) => window_min.min(floor + FLOOR_RISE_DB_PER_S * (elapsed / 1000.0) as f32),
+            None => quiet,
+            Some(floor) if quiet <= floor => quiet,
+            Some(floor) => quiet.min(floor + FLOOR_RISE_DB_PER_S * (elapsed / 1000.0) as f32),
         });
     }
 
@@ -178,9 +212,12 @@ impl SensitivityGate {
         let threshold = self.threshold();
         if !self.cfg.enabled {
             self.open = true;
+            self.recent = 0;
             return true;
         }
-        if db >= threshold {
+        let over = db >= threshold;
+        self.recent = ((self.recent << 1) | u32::from(over)) & ((1 << ATTACK_FRAMES) - 1);
+        if over && (self.open || self.recent.count_ones() >= ATTACK_OVER) {
             self.open = true;
             self.last_over_ms = Some(now_ms);
         } else if self.open && self.last_over_ms.is_none_or(|over| now_ms - over > HOLD_MS) {
@@ -192,6 +229,7 @@ impl SensitivityGate {
     /// A mute: closed, the hold forgotten (the floor is kept: it is the room's).
     pub fn reset(&mut self) {
         self.open = false;
+        self.recent = 0;
         self.last_over_ms = None;
         self.last_ms = None;
     }
@@ -200,8 +238,7 @@ impl SensitivityGate {
     pub fn reset_floor(&mut self) {
         self.reset();
         self.floor = None;
-        self.blocks.clear();
-        self.block_min = MAX_DB;
+        self.window.clear();
         self.block_frames = 0;
     }
 }
@@ -257,7 +294,7 @@ impl Default for InputConfig {
     }
 }
 
-/// One frame through the stage: its level after the input volume, and the gate's decision on it.
+/// One frame through the stage: the level the gate decided on (after the input volume), and its decision.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Staged {
     pub db: f32,
@@ -266,15 +303,17 @@ pub struct Staged {
 
 /// The input stage (input-stage-worklet.ts `DillaInputStage`): per 10 ms frame the input volume, the frame's level and
 /// the level gate's decision, the voice gate ([`VoiceStage`]: a frame it does not let through is silenced at once), and
-/// the ramp of the envelope toward open (5 ms, both gates open) or closed (60 ms). The audio leaves one frame late, so
-/// the frame that opened the gate is sent whole (no clipped word start). With the gate off (push to talk) neither gate
-/// runs and the envelope stays open.
+/// the ramp of the envelope toward open (5 ms, both gates open) or closed (60 ms). The audio leaves two frames late, so
+/// the first of the two frames that opened the level gate is sent whole (no clipped word start). With the gate off
+/// (push to talk) neither gate runs, the envelope stays open and the audio leaves one frame late.
 #[derive(Clone, Debug)]
 pub struct InputStage {
     voice: VoiceStage,
     gate: SensitivityGate,
     gain: f32,
-    delayed: [f32; FRAME_SAMPLES],
+    /// The lookahead: the frame two frames ago, then the frame before. Push to talk uses the second alone (and keeps the
+    /// first silent, so nothing older is sent once a gate runs again).
+    delayed: [[f32; FRAME_SAMPLES]; 2],
     env: f32,
     target: f32,
     frames: u64,
@@ -286,7 +325,7 @@ impl InputStage {
             voice: VoiceStage::default(),
             gate: SensitivityGate::new(cfg.gate),
             gain: cfg.sanitized_gain(),
-            delayed: [0.0; FRAME_SAMPLES],
+            delayed: [[0.0; FRAME_SAMPLES]; 2],
             env: 0.0,
             target: 0.0,
             frames: 0,
@@ -309,20 +348,39 @@ impl InputStage {
         self.gate.threshold()
     }
 
-    /// One 10 ms frame in, with its voice probability; the previous one out through the envelope, in -1..1 before any
+    /// One 10 ms frame in, with its voice probability; an earlier one out through the envelope, in -1..1 before any
     /// clamp. `input` and `out` are [`FRAME_SAMPLES`] long. Under voice activity a frame without a probability
-    /// ([`Voice::Unknown`]) is not sent.
+    /// ([`Voice::Unknown`]) is not sent. The level gate measures `input` itself.
     pub fn process(&mut self, input: &[i16], voice: Voice, out: &mut [f32]) -> Staged {
+        self.process_measured(input, voice, None, out)
+    }
+
+    /// [`process`](Self::process) with the frame's level measured upstream (`level_db`, dBFS before the input volume:
+    /// a device microphone's level ahead of its suppressor and gain control, [`crate::voice::MicFrame::level_db`]);
+    /// `None` measures `input`.
+    pub fn process_measured(
+        &mut self,
+        input: &[i16],
+        voice: Voice,
+        level_db: Option<f32>,
+        out: &mut [f32],
+    ) -> Staged {
         let mut now = [0.0f32; FRAME_SAMPLES];
         for (slot, s) in now.iter_mut().zip(input) {
             *slot = (f32::from(*s) / 32768.0) * self.gain;
         }
         self.frames += 1;
         let now_ms = self.frames as f64 * FRAME_MS;
-        // The level gate on the frame as it comes, so its line stays the room's floor plus 15 dB (not the voice gate's
-        // silence): a soft sound RNNoise takes for a voice stays under it.
-        let sum: f32 = now.iter().map(|x| x * x).sum();
-        let db = db_of((sum / FRAME_SAMPLES as f32).sqrt());
+        // The level gate on the frame as it came (not the voice gate's silence), so its line stays the room's floor
+        // plus 18 dB: a soft sound RNNoise takes for a voice stays under it.
+        let db = match level_db {
+            Some(db) if db.is_finite() => db_of(10f32.powf(db / 20.0) * self.gain),
+            Some(_) => MIN_DB,
+            None => {
+                let sum: f32 = now.iter().map(|x| x * x).sum();
+                db_of((sum / FRAME_SAMPLES as f32).sqrt())
+            }
+        };
         let level = self.gate.update(db, now_ms);
         // The voice gate; `now` becomes the frame it releases (20 ms late for a frame's own probability).
         let voiced = !self.gate.enabled() || self.voice.process(&mut now, voice, now_ms);
@@ -332,7 +390,16 @@ impl InputStage {
             now.fill(0.0);
         }
         self.target = if open { 1.0 } else { 0.0 };
-        for (slot, delayed) in out.iter_mut().zip(self.delayed) {
+        // The level gate's lookahead is two frames (it opens on the second of two loud frames); push to talk's one.
+        let leaving = if self.gate.enabled() {
+            let next = self.delayed[1];
+            std::mem::replace(&mut self.delayed[0], next)
+        } else {
+            self.delayed[0] = [0.0; FRAME_SAMPLES];
+            self.delayed[1]
+        };
+        self.delayed[1] = now;
+        for (slot, delayed) in out.iter_mut().zip(leaving) {
             if self.env < self.target {
                 self.env = (self.env + 1.0 / ATTACK_SAMPLES).min(self.target);
             } else if self.env > self.target {
@@ -340,15 +407,24 @@ impl InputStage {
             }
             *slot = delayed * self.env;
         }
-        self.delayed = now;
         Staged { db, open }
     }
 
     /// [`process`](Self::process) in place on 16-bit samples, clamped: what the call sends. A closed gate whose ramp is
     /// down writes exact zeros.
     pub fn process_samples(&mut self, samples: &mut [i16], voice: Voice) -> Staged {
+        self.process_samples_measured(samples, voice, None)
+    }
+
+    /// [`process_samples`](Self::process_samples) with the level measured upstream ([`process_measured`](Self::process_measured)).
+    pub fn process_samples_measured(
+        &mut self,
+        samples: &mut [i16],
+        voice: Voice,
+        level_db: Option<f32>,
+    ) -> Staged {
         let mut out = [0.0f32; FRAME_SAMPLES];
-        let staged = self.process(samples, voice, &mut out);
+        let staged = self.process_measured(samples, voice, level_db, &mut out);
         for (s, x) in samples.iter_mut().zip(out) {
             *s = (x.clamp(-1.0, 1.0) * 32767.0).round() as i16;
         }
@@ -359,7 +435,7 @@ impl InputStage {
     /// gate's onset buffer and the envelope start over and both gates close; the measured room is kept.
     pub fn clear(&mut self) {
         self.voice.reset();
-        self.delayed = [0.0; FRAME_SAMPLES];
+        self.delayed = [[0.0; FRAME_SAMPLES]; 2];
         self.env = 0.0;
         self.target = 0.0;
         self.gate.reset();
@@ -407,18 +483,28 @@ mod tests {
             auto: false,
             threshold_db: -100.0,
         });
-        assert!(gate.update(-9.0, 1010.0));
+        assert!(
+            !gate.update(-9.0, 1010.0),
+            "one frame over the line is not enough"
+        );
+        assert!(gate.update(-9.0, 1020.0));
     }
 
     #[test]
-    fn one_frame_over_the_line_opens_and_the_hold_keeps_it_open() {
+    fn two_frames_of_three_over_the_line_open_and_the_hold_keeps_it_open() {
         let mut gate = manual(-50.0);
         let (_, now) = run(&mut gate, -90.0, 5, 0.0);
-        assert!(gate.update(-40.0, now + 10.0));
-        // Quiet again: open for the hold (300 ms), closed after it.
-        let (open, _) = run(&mut gate, -90.0, 30, now + 10.0);
-        assert!(open, "30 frames = 300 ms: still held");
-        assert!(!gate.update(-90.0, now + 10.0 + 310.0 + 10.0));
+        // One frame over the line (a click) does not open it; two of the last three do, a quiet one between them.
+        assert!(!gate.update(-40.0, now + 10.0), "one frame: a click");
+        let (open, now) = run(&mut gate, -90.0, 5, now + 10.0);
+        assert!(!open);
+        assert!(!gate.update(-40.0, now + 10.0));
+        assert!(!gate.update(-90.0, now + 20.0));
+        assert!(gate.update(-40.0, now + 30.0), "two of the last three");
+        // Quiet again: open for the hold (200 ms), closed after it.
+        let (open, _) = run(&mut gate, -90.0, 20, now + 30.0);
+        assert!(open, "20 frames = 200 ms: still held");
+        assert!(!gate.update(-90.0, now + 30.0 + 210.0));
     }
 
     #[test]
@@ -432,16 +518,16 @@ mod tests {
     }
 
     #[test]
-    fn automatic_starts_at_minus_48_then_follows_the_floor_plus_15() {
+    fn automatic_starts_at_minus_48_then_follows_the_floor_plus_18() {
         let mut gate = SensitivityGate::default();
         assert_eq!(gate.threshold(), -48.0);
-        // A room at -60 dB: after the first 100 ms block the floor is -60, the line -45.
-        run(&mut gate, -60.0, 10, 0.0);
-        assert_eq!(gate.threshold(), -45.0);
-        // Never below -70 or above -30.
+        // A room at -65 dB: after the first 100 ms block the floor is -65, the line -47.
+        run(&mut gate, -65.0, 10, 0.0);
+        assert_eq!(gate.threshold(), -47.0);
+        // Never below -55 or above -30.
         let mut quiet = SensitivityGate::default();
         run(&mut quiet, -100.0, 10, 0.0);
-        assert_eq!(quiet.threshold(), -70.0);
+        assert_eq!(quiet.threshold(), -55.0);
         let mut loud = SensitivityGate::default();
         run(&mut loud, -5.0, 10, 0.0);
         assert_eq!(loud.threshold(), -30.0);
@@ -450,21 +536,42 @@ mod tests {
     #[test]
     fn the_floor_rises_slowly_toward_a_louder_room() {
         let mut gate = SensitivityGate::default();
-        run(&mut gate, -80.0, 10, 0.0);
-        assert_eq!(gate.threshold(), -65.0);
-        // The window still holds the -80 block for 1.5 s, so the floor cannot rise yet.
-        run(&mut gate, -40.0, 100, 100.0);
-        assert_eq!(gate.threshold(), -65.0);
-        // After the window moved on, the floor rises at most 6 dB per second.
-        run(&mut gate, -40.0, 100, 1100.0);
-        let t = gate.threshold();
-        assert!(t > -65.0 && t < -25.0, "{t}");
+        let (_, now) = run(&mut gate, -70.0, 300, 0.0);
+        assert_eq!(gate.floor, Some(-70.0));
+        // While a fifth of the 3 s window is still the quiet room, its 20th percentile stays there...
+        let (_, now) = run(&mut gate, -40.0, 230, now);
+        assert_eq!(gate.floor, Some(-70.0));
+        // ...then the floor rises at most 3 dB per second, however much louder the room is (1.1 s here).
+        let (_, now) = run(&mut gate, -40.0, 110, now);
+        let floor = gate.floor.expect("a floor");
+        assert!(floor > -70.0 && floor <= -70.0 + 3.3 + 0.01, "{floor}");
+        // It falls to a quieter room at once, once a fifth of the window is quiet.
+        run(&mut gate, -90.0, 70, now);
+        assert_eq!(gate.floor, Some(-90.0));
+    }
+
+    /// After-reset voice.md C.6: in a room alternating -60 and -40 dB the floor is the quiet half (the 20th
+    /// percentile), not its average; and a dead-silent room's line never falls under -55 dB.
+    #[test]
+    fn the_floor_is_the_20th_percentile_and_the_line_never_falls_under_minus_55() {
+        let mut gate = SensitivityGate::default();
+        let mut now = 0.0;
+        for n in 0..400 {
+            now += FRAME_MS;
+            gate.update(if n % 2 == 0 { -60.0 } else { -40.0 }, now);
+        }
+        assert_eq!(gate.floor, Some(-60.0));
+        assert_eq!(gate.threshold(), -42.0);
+        let mut silent = SensitivityGate::default();
+        run(&mut silent, -100.0, 400, 0.0);
+        assert_eq!(silent.floor, Some(-100.0));
+        assert_eq!(silent.threshold(), -55.0);
     }
 
     #[test]
     fn reset_floor_measures_the_room_again() {
         let mut gate = SensitivityGate::default();
-        run(&mut gate, -60.0, 10, 0.0);
+        run(&mut gate, -70.0, 10, 0.0);
         gate.reset_floor();
         assert_eq!(gate.threshold(), AUTO_START_DB);
     }

@@ -6,7 +6,7 @@
 //!
 //! Where the probability comes from follows the web client:
 //! - Off and Standard (rnnoise-worklet.ts with onset-gate.ts's buffer): the probability of the frame that is sent,
-//!   after libwebrtc's suppressor; the audio waits two frames (20 ms) so a word's start is sent once the voice is
+//!   after libwebrtc's suppressor; the audio waits three frames (30 ms) so a word's start is sent once the voice is
 //!   recognised.
 //! - Enhanced (deepfilter-worker.ts with lookahead-gate.ts): the probability of the raw frame ahead of DeepFilterNet3,
 //!   which already delays its output by about three frames; the raw decision one frame late opens 20 ms before the
@@ -21,14 +21,18 @@ use nnnoiseless::DenoiseState;
 
 use crate::noise::FRAME_SAMPLES;
 
-/// gate.ts `VoiceGate`: the gate opens at this probability...
-pub const OPEN_AT: f32 = 0.6;
+/// The gate opens at this probability (gate.ts `VoiceGate` opened at 0.6; RNNoise gives clean near speech over 0.9 on
+/// its voiced frames, a dishwasher's clank or far speech rarely this much: after-reset voice.md B.4 item 6)...
+pub const OPEN_AT: f32 = 0.85;
 /// ...stays open while the probability is at least this...
-pub const CLOSE_AT: f32 = 0.3;
-/// ...and closes once it was under [`CLOSE_AT`] for longer than this.
-pub const VOICE_HOLD_MS: f64 = 300.0;
-/// onset-gate.ts: the audio waits this many frames (20 ms) when the probability is the frame's own.
-pub const ONSET_FRAMES: usize = 2;
+pub const CLOSE_AT: f32 = 0.5;
+/// ...and closes once it was under [`CLOSE_AT`] for longer than this...
+pub const VOICE_HOLD_MS: f64 = 200.0;
+/// ...or once no frame reached [`OPEN_AT`] for longer than this, however long the probability stays at or over
+/// [`CLOSE_AT`]: a steady noise RNNoise half takes for a voice cannot hold the microphone open.
+pub const STRONG_GAP_MS: f64 = 400.0;
+/// onset-gate.ts: the audio waits this many frames (30 ms) when the probability is the frame's own.
+pub const ONSET_FRAMES: usize = 3;
 
 /// One frame's voice probability as the input stage takes it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,20 +46,25 @@ pub enum Voice {
     Ahead(f32),
 }
 
-/// One processed 10 ms microphone frame (48 kHz mono) and its voice probability: what a device microphone
+/// One processed 10 ms microphone frame (48 kHz mono), its voice probability and its level: what a device microphone
 /// ([`crate::capture::Mic::take_frames`]) gives, the probability taken where its noise mode needs it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MicFrame {
     pub samples: Vec<i16>,
     pub voice: Voice,
+    /// The frame's level in dBFS after the echo canceller and before the noise suppressor and gain control
+    /// ([`crate::apm::Apm::process_capture`]): what the level gate decides on. `None`: the samples are as they came
+    /// (a PCM microphone), and the feeder measures them before its own processor.
+    pub level_db: Option<f32>,
 }
 
-/// Samples alone carry no probability.
+/// Samples alone carry no probability and no level.
 impl From<Vec<i16>> for MicFrame {
     fn from(samples: Vec<i16>) -> Self {
         Self {
             samples,
             voice: Voice::Unknown,
+            level_db: None,
         }
     }
 }
@@ -101,11 +110,12 @@ impl VoiceDetector {
 }
 
 /// gate.ts `VoiceGate` in voice activity: opens at [`OPEN_AT`], stays while the probability is at least [`CLOSE_AT`],
-/// and closes after [`VOICE_HOLD_MS`] under it.
+/// and closes after [`VOICE_HOLD_MS`] under it, or [`STRONG_GAP_MS`] after the last frame at [`OPEN_AT`].
 #[derive(Clone, Debug, Default)]
 pub struct VoiceGate {
     open: bool,
     silence_since: Option<f64>,
+    last_strong: Option<f64>,
 }
 
 impl VoiceGate {
@@ -113,12 +123,21 @@ impl VoiceGate {
         if probability >= OPEN_AT {
             self.open = true;
             self.silence_since = None;
-        } else if probability >= CLOSE_AT {
-            self.silence_since = None;
+            self.last_strong = Some(now_ms);
         } else if self.open {
-            let since = *self.silence_since.get_or_insert(now_ms);
-            if now_ms - since > VOICE_HOLD_MS {
+            let since = if probability >= CLOSE_AT {
+                None
+            } else {
+                Some(*self.silence_since.get_or_insert(now_ms))
+            };
+            let strong_gap = self
+                .last_strong
+                .is_none_or(|strong| now_ms - strong > STRONG_GAP_MS);
+            if strong_gap || since.is_some_and(|since| now_ms - since > VOICE_HOLD_MS) {
                 self.open = false;
+            }
+            if since.is_none() || !self.open {
+                self.silence_since = None;
             }
         }
         self.open
@@ -136,7 +155,7 @@ enum Kind {
     Ahead,
 }
 
-/// The voice gate ahead of the level gate: [`VoiceGate`] with onset-gate.ts's two-frame buffer for a frame's own
+/// The voice gate ahead of the level gate: [`VoiceGate`] with onset-gate.ts's buffer ([`ONSET_FRAMES`]) for a frame's own
 /// probability, or lookahead-gate.ts's one-frame-late decision for a raw probability ahead of the suppressor.
 #[derive(Clone, Debug)]
 pub struct VoiceStage {
@@ -161,7 +180,7 @@ impl Default for VoiceStage {
 
 impl VoiceStage {
     /// One frame (`frame`, [`FRAME_SAMPLES`] samples, -1..1) at `now_ms`, replaced in place by the frame the gate
-    /// decides on now: the one of two frames ago for a frame's own probability (onset-gate.ts), this one for a
+    /// decides on now: the one of [`ONSET_FRAMES`] frames ago for a frame's own probability (onset-gate.ts), this one for a
     /// probability ahead (lookahead-gate.ts). Answers whether the voice gate lets it through; the caller silences it
     /// otherwise.
     pub fn process(&mut self, frame: &mut [f32; FRAME_SAMPLES], voice: Voice, now_ms: f64) -> bool {
@@ -179,7 +198,7 @@ impl VoiceStage {
             self.kind = kind;
         }
         match kind {
-            // onset-gate.ts `process` in 'vad': the frame of two frames ago goes out while the gate is open.
+            // onset-gate.ts `process` in 'vad': the frame of `ONSET_FRAMES` frames ago goes out while the gate is open.
             Kind::Onset => {
                 let open = self.gate.update(probability, now_ms);
                 std::mem::swap(&mut self.history[self.index], frame);
@@ -221,35 +240,64 @@ mod tests {
         }
     }
 
-    /// gate.ts: opens at 0.6, holds while at least 0.3, closes 300 ms after it fell under 0.3.
+    /// Opens at 0.85, holds while at least 0.5, closes 200 ms after it fell under 0.5.
     #[test]
-    fn the_gate_opens_at_0_6_holds_over_0_3_and_closes_after_300_ms() {
+    fn the_gate_opens_at_0_85_holds_over_0_5_and_closes_after_200_ms() {
         let mut g = VoiceGate::default();
-        assert!(!g.update(0.5, 0.0), "0.5 does not open");
-        assert!(g.update(0.6, 10.0));
-        assert!(g.update(0.3, 20.0), "0.3 holds");
-        assert!(g.update(0.1, 30.0), "under 0.3: the hold starts");
-        assert!(g.update(0.1, 330.0), "300 ms: still held");
-        assert!(!g.update(0.1, 340.0), "over 300 ms: closed");
-        assert!(!g.update(0.5, 350.0), "0.5 does not open again");
+        assert!(!g.update(0.8, 0.0), "0.8 does not open");
+        assert!(g.update(0.85, 10.0));
+        assert!(g.update(0.5, 20.0), "0.5 holds");
+        assert!(g.update(0.4, 30.0), "under 0.5: the hold starts");
+        assert!(g.update(0.4, 230.0), "200 ms: still held");
+        assert!(!g.update(0.4, 240.0), "over 200 ms: closed");
+        assert!(!g.update(0.8, 250.0), "0.8 does not open again");
     }
 
-    /// audio-buffer.test.ts 'VAD onset buffer': at most 20 ms before the speech is sent, and nothing from before a
+    /// After-reset voice.md C.5 (a dishwasher RNNoise half takes for a voice): one strong frame, then a probability in
+    /// the stay band for 2 s. The gate holds at most 400 ms after the strong frame, then stays closed.
+    #[test]
+    fn the_stay_band_closes_after_400_ms_without_a_strong_frame() {
+        let mut g = VoiceGate::default();
+        assert!(g.update(0.9, 0.0));
+        let mut closed_at = None;
+        for n in 1..=200 {
+            let now = f64::from(n) * 10.0;
+            let open = g.update(0.7, now);
+            if open {
+                assert!(closed_at.is_none(), "opened again at {now} ms");
+            } else {
+                closed_at.get_or_insert(now);
+            }
+        }
+        assert_eq!(
+            closed_at,
+            Some(410.0),
+            "closed once 400 ms passed without a strong frame"
+        );
+        // A strong frame opens it again, and the 400 ms count from it.
+        assert!(g.update(0.9, 2010.0));
+        assert!(g.update(0.7, 2410.0));
+        assert!(!g.update(0.7, 2420.0));
+    }
+
+    /// audio-buffer.test.ts 'VAD onset buffer': at most 30 ms before the speech is sent, and nothing from before a
     /// reset.
     #[test]
-    fn the_onset_buffer_sends_the_20_ms_before_the_voice() {
+    fn the_onset_buffer_sends_the_30_ms_before_the_voice() {
         let mut s = VoiceStage::default();
         assert_eq!(pass(&mut s, 1.0, Voice::Frame(0.0), 0.0), 0.0);
         assert_eq!(pass(&mut s, 2.0, Voice::Frame(0.0), 10.0), 0.0);
+        assert_eq!(pass(&mut s, 3.0, Voice::Frame(0.0), 20.0), 0.0);
         assert_eq!(
-            pass(&mut s, 3.0, Voice::Frame(1.0), 20.0),
+            pass(&mut s, 4.0, Voice::Frame(1.0), 30.0),
             1.0,
-            "the frame of 20 ms before"
+            "the frame of 30 ms before"
         );
         s.reset();
-        assert_eq!(pass(&mut s, 4.0, Voice::Frame(1.0), 30.0), 0.0);
         assert_eq!(pass(&mut s, 5.0, Voice::Frame(1.0), 40.0), 0.0);
-        assert_eq!(pass(&mut s, 6.0, Voice::Frame(1.0), 50.0), 4.0);
+        assert_eq!(pass(&mut s, 6.0, Voice::Frame(1.0), 50.0), 0.0);
+        assert_eq!(pass(&mut s, 7.0, Voice::Frame(1.0), 60.0), 0.0);
+        assert_eq!(pass(&mut s, 8.0, Voice::Frame(1.0), 70.0), 5.0);
     }
 
     /// audio-enhanced.test.ts: the raw probability decides one frame late, and the enhanced audio is not delayed.

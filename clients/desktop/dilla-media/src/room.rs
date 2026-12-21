@@ -2824,8 +2824,21 @@ impl Feeder {
 
     /// Processes `samples` (one 10 ms frame, whose voice probability is `voice` unless this feeder has a detector of its
     /// own) in place into what is sent; answers the RMS of each 100 ms sent (after the noise suppression, the input
-    /// volume, the gates and the mute).
+    /// volume, the gates and the mute). The level gate measures `samples` ahead of this feeder's processor.
+    #[cfg(test)]
     pub(crate) fn frame(&mut self, samples: &mut [i16], voice: Voice, muted: bool) -> Option<f32> {
+        self.frame_at(samples, voice, None, muted)
+    }
+
+    /// [`Feeder::frame`] with the level the device chain measured ahead of its suppressor and gain control
+    /// ([`MicFrame::level_db`]); `None` measures `samples` ahead of this feeder's processor.
+    pub(crate) fn frame_at(
+        &mut self,
+        samples: &mut [i16],
+        voice: Voice,
+        level_db: Option<f32>,
+        muted: bool,
+    ) -> Option<f32> {
         if self.input.has_changed().unwrap_or(false) {
             self.stage.configure(*self.input.borrow_and_update());
         }
@@ -2840,6 +2853,8 @@ impl Feeder {
             }
         } else {
             let enhanced = self.processor.mode() == NoiseMode::Enhanced;
+            // The level gate's level as the frame came, ahead of the suppressor (after-reset voice.md B.4 item 1).
+            let level_db = level_db.unwrap_or_else(|| crate::gate::frame_db(samples));
             let mut voice = voice;
             if enhanced && let Some(detector) = &mut self.detector {
                 voice = Voice::Ahead(detector.probability(samples));
@@ -2851,7 +2866,8 @@ impl Feeder {
             if !enhanced && let Some(detector) = &mut self.detector {
                 voice = Voice::Frame(detector.probability(samples));
             }
-            self.stage.process_samples(samples, voice);
+            self.stage
+                .process_samples_measured(samples, voice, Some(level_db));
         }
         self.muted_before = muted;
         // The own ring measures each sent 10 ms frame, as the others' rings measure what they play of it.
@@ -2889,7 +2905,11 @@ async fn feed_pcm<F: Into<MicFrame>>(
     // However this task ends (frames stop, the capture fails, the call aborts it), the own ring goes dark.
     let speaking = DarkOnDrop(speaking);
     while let Some(frame) = frames.recv().await {
-        let MicFrame { mut samples, voice } = frame.into();
+        let MicFrame {
+            mut samples,
+            voice,
+            level_db,
+        } = frame.into();
         if samples.len() != FRAME_SAMPLES {
             log::warn!(
                 "dilla-media: a microphone frame of {} samples dropped",
@@ -2897,7 +2917,9 @@ async fn feed_pcm<F: Into<MicFrame>>(
             );
             continue;
         }
-        if let Some(rms) = feeder.frame(&mut samples, voice, muted.load(Ordering::SeqCst)) {
+        if let Some(rms) =
+            feeder.frame_at(&mut samples, voice, level_db, muted.load(Ordering::SeqCst))
+        {
             level.send_replace(rms);
         }
         let lit = feeder.speaking();
@@ -4620,7 +4642,7 @@ mod gate_tests {
     use crate::gate::SensitivityConfig;
 
     /// Voice activity with the automatic line (the default settings).
-    const VAD: InputConfig = InputConfig {
+    pub(super) const VAD: InputConfig = InputConfig {
         gain: 1.0,
         gate: SensitivityConfig {
             enabled: true,
@@ -4799,12 +4821,12 @@ mod gate_tests {
 
     /// The feeder as a call's microphone runs it by default: Settings -> Voice's defaults (voice activity, the
     /// automatic line, 100 %) on a Lightweight (libwebrtc) microphone, as `call_options(VoiceValues::default())`.
-    fn default_feeder() -> Feeder {
+    pub(super) fn default_feeder() -> Feeder {
         detecting_feeder(VAD, NoiseMode::Standard)
     }
 
     /// tests/data/speech.wav (a person saying "Front Center"; its licence beside it) as 10 ms frames.
-    fn speech_frames() -> Vec<Vec<i16>> {
+    pub(super) fn speech_frames() -> Vec<Vec<i16>> {
         let wav = include_bytes!("../tests/data/speech.wav");
         assert_eq!(&wav[36..40], b"data", "a plain 44-byte WAV header");
         let samples: Vec<i16> = wav[44..]
@@ -4822,10 +4844,10 @@ mod gate_tests {
     }
 
     /// After typing, a real voice is sent: the frame RNNoise first hears as a voice opens the gate, and what is sent
-    /// starts one frame later (the level stage's lookahead) with the frame 20 ms before it (the onset buffer,
+    /// starts two frames later (the level stage's lookahead) with the frame 30 ms before it (the onset buffer,
     /// onset-gate.ts), so no word start is clipped and nothing earlier goes out.
     #[test]
-    fn a_voice_after_typing_is_sent_within_the_onset_delay_and_one_frame() {
+    fn a_voice_after_typing_is_sent_within_the_onset_delay_and_the_lookahead() {
         let mut feeder = default_feeder();
         // The same frames through a second, identical chain, to find what the feeder's own chain hears.
         let mut probe = NoiseProcessor::new(NoiseMode::Standard).expect("the standard processor");
@@ -4857,25 +4879,25 @@ mod gate_tests {
         );
         let sent = send(&mut feeder, &speech);
         assert!(
-            sent[..=first].iter().all(|f| silent(f)),
+            sent[..first + LOOKAHEAD].iter().all(|f| silent(f)),
             "nothing is sent before the voice is heard"
         );
-        assert!(
-            !silent(&sent[first + 1]),
-            "sent one frame after it is heard"
-        );
-        // Whole, but for the stage's 16-bit round trip (x / 32768 * 32767).
-        let whole = sent[first + 2]
-            .iter()
-            .zip(&heard[first + 1 - crate::voice::ONSET_FRAMES].0)
-            .all(|(a, b)| (i32::from(*a) - i32::from(*b)).abs() <= 1);
-        assert!(whole, "the onset buffer's frames go out whole");
+        // Whole, but for the stage's 16-bit round trip (x / 32768 * 32767): the onset buffer's frames, from the one
+        // 30 ms before the voice was heard, leave two frames after it was.
+        for k in 0..crate::voice::ONSET_FRAMES {
+            let whole = sent[first + LOOKAHEAD + k]
+                .iter()
+                .zip(&heard[first + k - crate::voice::ONSET_FRAMES].0)
+                .all(|(a, b)| (i32::from(*a) - i32::from(*b)).abs() <= 1);
+            assert!(whole, "the onset buffer's frame {k} goes out whole");
+        }
         let voiced = heard
             .iter()
             .filter(|(_, p)| *p >= crate::voice::OPEN_AT)
             .count();
-        // The last three frames are still in the buffers when the recording ends.
-        let out = sent.iter().filter(|f| !silent(f)).count() + 3;
+        // The last frames are still in the buffers when the recording ends.
+        let out =
+            sent.iter().filter(|f| !silent(f)).count() + crate::voice::ONSET_FRAMES + LOOKAHEAD;
         assert!(
             out >= voiced,
             "{out} frames sent of a recording RNNoise hears as a voice in {voiced}"
@@ -4974,13 +4996,17 @@ mod gate_tests {
         );
     }
 
+    /// How many frames late the level stage sends a frame while a gate runs (it opens on the second of two loud
+    /// frames, and the first is sent whole).
+    const LOOKAHEAD: usize = 2;
+
     /// The voice gate open throughout for a feeder without a detector of its own: a probability of 1 ahead of each frame
     /// adds no onset delay, so a test of the level gate sees it alone (from the second frame on).
     const VOICED: Voice = Voice::Ahead(1.0);
 
     /// Runs `input` through the feeder unmuted, each frame [`VOICED`] (a feeder with a detector takes its own
     /// probability); answers what is sent, frame by frame.
-    fn send(feeder: &mut Feeder, input: &[Vec<i16>]) -> Vec<Vec<i16>> {
+    pub(super) fn send(feeder: &mut Feeder, input: &[Vec<i16>]) -> Vec<Vec<i16>> {
         input
             .iter()
             .map(|frame| {
@@ -4991,7 +5017,7 @@ mod gate_tests {
             .collect()
     }
 
-    fn silent(frame: &[i16]) -> bool {
+    pub(super) fn silent(frame: &[i16]) -> bool {
         frame.iter().all(|s| *s == 0)
     }
 
@@ -5016,9 +5042,9 @@ mod gate_tests {
         assert_eq!(levels, vec![0.0; 20], "the level of what is sent");
     }
 
-    /// With the voice gate open, speech over the line opens the level gate at its first frame, and that frame is sent
-    /// whole one frame late (the lookahead): no word start is clipped. After the speech the gate holds 300 ms, then the
-    /// room is silence again.
+    /// With the voice gate open, speech over the line opens the level gate at its second frame, and its first frame is
+    /// sent whole two frames late (the lookahead): no word start is clipped. After the speech the gate holds 200 ms,
+    /// then the room is silence again.
     #[test]
     fn speech_level_opens_the_gate() {
         let (mut feeder, _tx) = feeder(VAD);
@@ -5028,15 +5054,20 @@ mod gate_tests {
         // About -23 dBFS: well over the room's line.
         let speech: Vec<Vec<i16>> = (0..50).map(|_| synth.speech(0.1)).collect();
         let sent = send(&mut feeder, &speech);
-        // The frame the speech starts in sends the delayed room frame as the ramp opens; every later one sends the
-        // speech frame before it, whole.
-        for k in 1..speech.len() {
-            assert_eq!(sent[k], speech[k - 1], "speech frame {} sent whole", k - 1);
+        // The second speech frame opens the gate and sends the delayed room frame as the ramp opens; every later one
+        // sends the speech frame two before it, whole.
+        for k in LOOKAHEAD..speech.len() {
+            assert_eq!(
+                sent[k],
+                speech[k - LOOKAHEAD],
+                "speech frame {} sent whole",
+                k - LOOKAHEAD
+            );
         }
-        // Quiet again: the hold keeps the gate open 300 ms, the 60 ms release ramps it down, then nothing is sent.
+        // Quiet again: the hold keeps the gate open 200 ms, the 60 ms release ramps it down, then nothing is sent.
         let after: Vec<Vec<i16>> = (0..100).map(|_| synth.noise(-60.0)).collect();
         let sent = send(&mut feeder, &after);
-        assert!(!silent(&sent[5]), "the hold sends the room for 300 ms");
+        assert!(!silent(&sent[5]), "the hold sends the room for 200 ms");
         assert!(
             sent[40..].iter().all(|f| silent(f)),
             "closed after the hold"
@@ -5075,7 +5106,7 @@ mod gate_tests {
     }
 
     /// A switch to another input (input-stage-worklet.ts `restart`): the new room is measured from the start, so the
-    /// automatic line follows a noisier input within its first 100 ms instead of creeping up at 6 dB a second while the
+    /// automatic line follows a noisier input within its first 100 ms instead of creeping up at 3 dB a second while the
     /// old room's floor stays in the window; and nothing from before the switch is sent after it.
     #[test]
     fn a_switched_input_measures_its_room_again() {
@@ -5084,18 +5115,18 @@ mod gate_tests {
         let quiet: Vec<Vec<i16>> = (0..100).map(|_| synth.noise(-80.0)).collect();
         send(&mut feeder, &quiet);
         let quiet_line = feeder.stage.threshold();
-        assert!(quiet_line <= -65.0, "a quiet room's line: {quiet_line}");
+        assert!(quiet_line <= -55.0, "a quiet room's line: {quiet_line}");
         restart.store(true, Ordering::SeqCst);
         let noisy: Vec<Vec<i16>> = (0..10).map(|_| synth.noise(-50.0)).collect();
         let sent = send(&mut feeder, &noisy);
         assert!(sent.iter().all(|f| silent(f)), "the new room is not sent");
         let line = feeder.stage.threshold();
-        assert!((line + 35.0).abs() <= 1.0, "the new room's line: {line}");
+        assert!((line + 32.0).abs() <= 1.0, "the new room's line: {line}");
         assert!(!restart.load(Ordering::SeqCst), "the switch was taken up");
     }
 
     /// A new input setting (a manual line lowered from 0 dB to -100 dB, then the input volume) applies from the next
-    /// frame, in the call.
+    /// frame, in the call: the gate opens on the second frame over the new line, and the first leaves two frames late.
     #[test]
     fn a_new_input_setting_applies_at_the_next_frame() {
         let line = |threshold_db| InputConfig {
@@ -5116,7 +5147,10 @@ mod gate_tests {
         tx.send_replace(line(-100.0));
         let speech: Vec<Vec<i16>> = (0..3).map(|_| synth.speech(0.1)).collect();
         let sent = send(&mut feeder, &speech);
-        assert_eq!(sent[1], speech[0], "sent from the frame after the change");
+        assert_eq!(
+            sent[LOOKAHEAD], speech[0],
+            "sent from the frame after the change"
+        );
         // The input volume: 50 % halves what is sent.
         tx.send_replace(InputConfig {
             gain: 0.5,
@@ -5125,7 +5159,10 @@ mod gate_tests {
         let speech: Vec<Vec<i16>> = (0..3).map(|_| synth.speech(0.1)).collect();
         let sent = send(&mut feeder, &speech);
         let peak = |f: &[i16]| f.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
-        let ratio = f32::from(peak(&sent[2])) / f32::from(peak(&speech[1]));
+        let ratio = f32::from(peak(&sent[2])) / f32::from(peak(&speech[0]));
         assert!((ratio - 0.5).abs() < 0.01, "{ratio}");
     }
 }
+
+#[cfg(test)]
+mod strict_gate_tests;
