@@ -1093,26 +1093,106 @@ fn a_hold_after_a_retry_started_is_not_released_by_it() {
     assert_eq!(groups, [g]);
 }
 
-/// Task 1 review, round 3: a rejoin holds a gone (state 4) row; the retries answer it not active (`feed_read`), so it
-/// stays held through them, and is released only once it is active again and its feed is read.
+/// Fix round 4: a gone row (state 4) is no longer held. Its feed read answers it read ([`crate::sync::feed_unreadable`]),
+/// so the first retry releases it and the gate's one backoff starts again at 5 s for the next group held; held, it
+/// answered not active on every retry and kept that backoff at 5 min. A rejoin does not hold it either
+/// ([`rejoin_holds`]): the core call that turns it active again marks it owed.
 #[test]
-fn a_held_gone_row_stays_held_until_active_and_read() {
-    let g = [10u8; 16];
-    let not_active = HashMap::from([(g, FeedFailure::Transient("E_GROUP_NOT_ACTIVE".into()))]);
+fn a_gone_row_does_not_keep_the_backoff_at_5_min_for_another_group() {
+    let (gone, live, other) = ([10u8; 16], [11u8; 16], [12u8; 16]);
+    let community = CommunityId([8; 16]);
+    let row = |group_id, state| GroupRow {
+        group_id,
+        kind: 0,
+        community_id: Some(community.0),
+        target_id: [7; 16],
+        state,
+        epoch: 1,
+        next_seq: 1,
+        proposals_pending: 0,
+        pending_commit: false,
+    };
+    let rows = [row(gone, 4), row(live, 2)];
+    let channel = |id: u8, group| Channel {
+        id: ChannelId([id; 16]),
+        community_id: community,
+        kind: 0,
+        mode: 0,
+        name: String::new(),
+        topic: String::new(),
+        parent_id: None,
+        position: 0,
+        slowmode: 0,
+        text_group_id: Some(GroupId(group)),
+        group: crate::state::channels::ChannelGroupState::None,
+        private: false,
+    };
+    let channels = [channel(1, gone), channel(2, live)];
+    assert_eq!(
+        rejoin_holds(&[community], &channels, &rows),
+        HashSet::from([live]),
+        "a rejoin holds no gone row"
+    );
+    // A gone row held anyway (it was held while active, then removed): the retry answers it read.
+    let answers = |rows: &[GroupRow]| -> HashMap<[u8; 16], FeedFailure> {
+        rows.iter()
+            .filter_map(|r| match crate::sync::feed_unreadable(r) {
+                Some(Err(why)) => Some((r.group_id, why)),
+                _ => None,
+            })
+            .collect()
+    };
     let mut gate = RemovalGate::default();
-    gate.hold(g);
-    for _ in 0..4 {
-        let (wait, at, groups) = gate.next_retry().expect("retried");
-        assert!(
-            wait <= Duration::from_secs(300),
-            "backs off to 5 min at most"
-        );
-        gate.retried(&groups, (at, not_active.clone()));
-        assert!(!gate.readable(&g), "still held while gone");
-    }
-    // Active again: the activation's feed read succeeds (`removals_read`).
-    gate.cleared(&g);
+    gate.hold(gone);
+    let (wait, at, groups) = gate.next_retry().expect("retried");
+    assert_eq!(wait, Duration::from_secs(5));
+    gate.retried(&groups, (at, answers(&[row(gone, 4)])));
+    assert!(
+        gate.readable(&gone),
+        "released (it shows no timeline while gone)"
+    );
+    // The next group held starts the backoff again.
+    gate.hold(other);
+    let (wait, _, _) = gate.next_retry().expect("retried");
+    assert_eq!(wait, Duration::from_secs(5), "not pinned at 5 min");
+}
+
+/// Fix round 4 (activation TOCTOU), the Welcome path: a gone row with its stored history that a core call turns active
+/// again ([`crate::sync::RemovalsOwed::activating`], which wraps `welcomes_apply`) is unreadable to a refresh right
+/// after that call, before any hold reaches the gate (activate's is a message). The join path, and the mark's release
+/// by a feed read, are `sync::tests::a_joined_community_group_is_owed_from_its_join_until_its_feed_reads`.
+#[test]
+fn a_group_turned_active_is_unreadable_before_any_hold_reaches_the_gate() {
+    let g = [10u8; 16];
+    let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    let mut core = dilla_core::client::ClientCore::open(store.clone()).unwrap();
+    // The Ed25519 base point: a valid public key for the instance signer.
+    let mut signer = [0x66; 32];
+    signer[0] = 0x58;
+    core.signup_begin(&[1; 16]).unwrap();
+    core.signup_complete(&[2; 16], "dag", 1_800_000_000, &signer)
+        .unwrap();
+    core.group_create(&g, Some(&[8; 16]), &[7; 16], 1, &signer)
+        .unwrap();
+    core.group_registered(&g, 1).unwrap();
+    let set_state = |state: u8| {
+        store
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE app_groups SET state=?2 WHERE group_id=?1",
+                rusqlite::params![g.as_slice(), state],
+            )
+            .unwrap();
+    };
+    set_state(4);
+    let owed = crate::sync::RemovalsOwed::default();
+    let gate = RemovalGate::with_owed(owed.clone());
     assert!(gate.readable(&g));
+    // The Welcome's transition of a gone row (`UPDATE app_groups SET state=2`), inside the wrapped core call.
+    let ((), turned) = owed.activating(&mut core, |_| set_state(2));
+    assert_eq!(turned, vec![g]);
+    assert!(!gate.readable(&g), "the refresh finds it unreadable");
 }
 
 /// Review fix (round 3): a group that is not active (state 0, 1, 3) is a transient failure, so it stays gated through

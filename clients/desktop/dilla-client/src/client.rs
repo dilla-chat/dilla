@@ -41,7 +41,9 @@ use crate::store::{StoreError, open_store};
 use crate::sync::api::{Api, CoreHandle, Identity, SessionError, try_core, with_core};
 use crate::sync::removals::FeedFailure;
 use crate::sync::requests::SocketRequests;
-use crate::sync::{ConnectionEvent, Engine, ExpectedGroup, GroupRow, Membership, SyncHooks};
+use crate::sync::{
+    ConnectionEvent, Engine, ExpectedGroup, GroupRow, Membership, RemovalsOwed, SyncHooks,
+};
 
 /// Why a client action failed.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -891,6 +893,7 @@ impl Client {
                     crate::features::diagnostics::Diagnostics::of(inner).record_route(pattern, ms);
                 }
             })));
+        let removals = RemovalGate::with_owed(engine.removals_owed());
         let publisher = Publisher {
             state: initial,
             tx: state_tx,
@@ -919,7 +922,7 @@ impl Client {
             inner: area_inner,
             removals_due: false,
             structure: ReadOrder::default(),
-            removals: RemovalGate::default(),
+            removals,
             taps,
         };
         runtime.spawn(watch_poison(
@@ -2400,6 +2403,37 @@ fn lock_taps(taps: &Taps) -> std::sync::MutexGuard<'_, Vec<mpsc::UnboundedSender
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The text groups whose timelines wait for their removal feed after `rejoined` servers were joined again
+/// ([`Publisher::joined_again`]): each channel's group and each community text row of those servers, but no gone row
+/// (state 4). A gone row shows no timeline, its feed is not read while it is gone, and the core call that turns it
+/// active again marks it owed ([`crate::sync::RemovalsOwed`]); held, it kept the gate's one backoff at 5 min.
+fn rejoin_holds(
+    rejoined: &[CommunityId],
+    channels: &[Channel],
+    rows: &[GroupRow],
+) -> HashSet<[u8; 16]> {
+    let gone: HashSet<[u8; 16]> = rows
+        .iter()
+        .filter(|r| r.state == 4)
+        .map(|r| r.group_id)
+        .collect();
+    channels
+        .iter()
+        .filter(|c| rejoined.contains(&c.community_id))
+        .filter_map(|c| c.text_group_id.map(|g| g.0))
+        .chain(
+            rows.iter()
+                .filter(|r| {
+                    r.kind == 0
+                        && r.community_id
+                            .is_some_and(|c| rejoined.contains(&CommunityId(c)))
+                })
+                .map(|r| r.group_id),
+        )
+        .filter(|g| !gone.contains(g))
+        .collect()
+}
+
 /// What keeps a timeline unread until its removal feed is: a ready's read in flight (every timeline), and each group
 /// whose read failed or could not run (its timeline), retried with the key-package backoff.
 #[derive(Debug, Default)]
@@ -2420,6 +2454,9 @@ struct RemovalGate {
     /// The tick each group was last reported unread by an apply ([`RemovalGate::unread`]): a retry that started before
     /// it does not release the group, whatever it read.
     unread_at: HashMap<[u8; 16], u64>,
+    /// The engine's marks: a community group turned active whose feed has not been read since is held, whatever the
+    /// gate's own sets hold (the mark is set in the core call that turns it active, before any message could hold it).
+    owed: RemovalsOwed,
 }
 
 /// The answer of one read of removal feeds: when it started ([`RemovalGate::clock`]) and what is still unread.
@@ -2489,9 +2526,20 @@ impl RemovalGate {
         }
     }
 
+    /// The gate over the engine's marks ([`RemovalsOwed`]).
+    fn with_owed(owed: RemovalsOwed) -> Self {
+        Self {
+            owed,
+            ..Self::default()
+        }
+    }
+
     /// Whether `group`'s timeline may be read now.
     fn readable(&self, group: &[u8; 16]) -> bool {
-        self.pending.is_none() && !self.unread.contains(group) && !self.failed.contains_key(group)
+        self.pending.is_none()
+            && !self.unread.contains(group)
+            && !self.failed.contains_key(group)
+            && !self.owed.contains(group)
     }
 
     /// The next retry's wait, the tick it starts at and the groups it reads, unless one is out or nothing transient
@@ -3024,20 +3072,7 @@ impl Publisher {
         // out). The rejoin's activation reads it at once (`Engine::activate`); a group that stays active is
         // read by the retry, whose 404 resyncs a lost leaf first.
         let rows = self.engine.groups().await;
-        let groups = channels
-            .iter()
-            .filter(|c| rejoined.contains(&c.community_id))
-            .filter_map(|c| c.text_group_id.map(|g| g.0))
-            .chain(
-                rows.iter()
-                    .filter(|r| {
-                        r.kind == 0
-                            && r.community_id
-                                .is_some_and(|c| rejoined.contains(&CommunityId(c)))
-                    })
-                    .map(|r| r.group_id),
-            );
-        for g in groups {
+        for g in rejoin_holds(rejoined, channels, &rows) {
             self.removals.hold(g);
         }
         self.retry_removals();

@@ -191,9 +191,17 @@ fn engine_on(hooks: Arc<NoHooks>, socket: Arc<SocketRequests>) -> Arc<Engine> {
 
 /// [`engine_on`] with hooks of the test's own.
 fn engine_hooked(hooks: Arc<dyn SyncHooks>, socket: Arc<SocketRequests>) -> Arc<Engine> {
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    engine_and_store(hooks, socket).0
+}
+
+/// [`engine_hooked`] and its core's store connection (a test moves a row's state with it).
+fn engine_and_store(
+    hooks: Arc<dyn SyncHooks>,
+    socket: Arc<SocketRequests>,
+) -> (Arc<Engine>, Arc<Mutex<rusqlite::Connection>>) {
+    let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
     let core: CoreHandle = Arc::new(Mutex::new(
-        dilla_core::client::ClientCore::open(Arc::new(Mutex::new(conn))).unwrap(),
+        dilla_core::client::ClientCore::open(conn.clone()).unwrap(),
     ));
     let auth = AuthToken::new("token");
     let http =
@@ -210,7 +218,7 @@ fn engine_hooked(hooks: Arc<dyn SyncHooks>, socket: Arc<SocketRequests>) -> Arc<
         policy_version: 1,
         external_sender_pub: [0; 32],
     };
-    Engine::new(core, api, hooks, instance)
+    (Engine::new(core, api, hooks, instance), conn)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1093,7 +1101,15 @@ fn engine_with_active_group_hooked(
     hooks: Arc<dyn SyncHooks>,
     socket: Arc<SocketRequests>,
 ) -> Arc<Engine> {
-    let engine = engine_hooked(hooks, socket);
+    active_group_and_store(hooks, socket).0
+}
+
+/// [`engine_with_active_group_hooked`] and its core's store connection.
+fn active_group_and_store(
+    hooks: Arc<dyn SyncHooks>,
+    socket: Arc<SocketRequests>,
+) -> (Arc<Engine>, Arc<Mutex<rusqlite::Connection>>) {
+    let (engine, store) = engine_and_store(hooks, socket);
     // The Ed25519 base point: a valid public key for the instance signer.
     let mut signer = [0x66; 32];
     signer[0] = 0x58;
@@ -1106,7 +1122,7 @@ fn engine_with_active_group_hooked(
             .unwrap();
         core.group_registered(&G, 1).unwrap();
     }
-    engine
+    (engine, store)
 }
 
 /// Task 5, part 2 (the rejoin race's root cause): a member removed while offline restarts with his row still active
@@ -1586,11 +1602,11 @@ async fn a_backlog_that_keeps_failing_backs_off_and_a_stop_ends_it() {
     assert_eq!(sink.heal_reads.load(Ordering::Acquire), reads, "stopped");
 }
 
-/// Task 1 review, round 3: a community group's feed is read only while it is active and settled. A gone row (state 4)
-/// is held like a registering, joining or resyncing one: it keeps its history and can turn active again over a rejoin,
-/// so an Ok here would release a held group whose history then shows with no feed read.
+/// Task 1 review, rounds 3 and 4: a community group's feed is read only while it is active and settled; a registering,
+/// joining or resyncing one is held. A gone row (state 4) shows no timeline and is marked owed by the core call that
+/// turns it active again ([`super::RemovalsOwed`]), so it is not held: held, it kept the publisher's backoff at 5 min.
 #[test]
-fn a_gone_community_group_is_not_read_as_read() {
+fn a_community_group_is_read_only_while_active() {
     use super::removals::FeedFailure;
     let row = |kind, community: Option<[u8; 16]>, state, pending_commit| super::GroupRow {
         group_id: G,
@@ -1603,13 +1619,18 @@ fn a_gone_community_group_is_not_read_as_read() {
         proposals_pending: 0,
         pending_commit,
     };
-    for state in [0, 1, 3, 4] {
+    for state in [0, 1, 3] {
         assert_eq!(
             feed_unreadable(&row(0, Some([8; 16]), state, false)),
             Some(Err(FeedFailure::Transient("E_GROUP_NOT_ACTIVE".into()))),
             "state {state} is held"
         );
     }
+    assert_eq!(
+        feed_unreadable(&row(0, Some([8; 16]), 4, false)),
+        Some(Ok(())),
+        "a gone row is not held"
+    );
     assert_eq!(
         feed_unreadable(&row(0, Some([8; 16]), 2, true)),
         Some(Err(FeedFailure::Transient("E_COMMIT_PENDING".into())))
@@ -1631,35 +1652,64 @@ fn a_gone_community_group_is_not_read_as_read() {
     );
 }
 
-/// Hooks that record the removal gate's events and the group reports, in order.
+/// Hooks that record the removal gate's events and the group reports, in order, and, once `owed` is set, whether `G`
+/// was marked owed at each of them.
 #[derive(Default)]
-struct GateEvents(Mutex<Vec<&'static str>>);
+struct GateEvents {
+    seen: Mutex<Vec<&'static str>>,
+    owed: std::sync::OnceLock<super::RemovalsOwed>,
+    owed_seen: Mutex<Vec<bool>>,
+}
 
 impl GateEvents {
     fn seen(&self) -> Vec<&'static str> {
-        self.0.lock().unwrap().clone()
+        self.seen.lock().unwrap().clone()
+    }
+
+    fn owed_seen(&self) -> Vec<bool> {
+        self.owed_seen.lock().unwrap().clone()
+    }
+
+    fn push(&self, event: &'static str) {
+        if let Some(owed) = self.owed.get() {
+            self.owed_seen.lock().unwrap().push(owed.contains(&G));
+        }
+        self.seen.lock().unwrap().push(event);
     }
 }
 
 impl SyncHooks for GateEvents {
     fn group_changed(&self, _: [u8; 16]) {
-        self.0.lock().unwrap().push("changed");
+        self.push("changed");
     }
     fn membership(&self, _: [u8; 16], _: Membership) {}
     fn trust_changed(&self) {}
     fn connection(&self, _: ConnectionEvent) {}
     fn community_changed(&self, _: [u8; 16]) {}
     fn removals_read(&self, _: [u8; 16]) {
-        self.0.lock().unwrap().push("read");
+        self.push("read");
     }
     fn removals_unread(&self, _: [u8; 16]) {
-        self.0.lock().unwrap().push("unread");
+        self.push("unread");
     }
 }
 
 /// An engine holding the community group `G` active, its hooks recording, and its scripted instance whose first
 /// `feed_fails` removal feed reads fail.
 async fn gated_engine(feed_fails: usize) -> (Arc<Engine>, Arc<GateEvents>, Arc<Backlog>) {
+    let (engine, events, sink, _) = gated_engine_and_store(feed_fails).await;
+    (engine, events, sink)
+}
+
+/// [`gated_engine`] and its core's store connection.
+async fn gated_engine_and_store(
+    feed_fails: usize,
+) -> (
+    Arc<Engine>,
+    Arc<GateEvents>,
+    Arc<Backlog>,
+    Arc<Mutex<rusqlite::Connection>>,
+) {
     let socket = SocketRequests::new();
     let sink = Arc::new(Backlog {
         socket: socket.clone(),
@@ -1673,8 +1723,8 @@ async fn gated_engine(feed_fails: usize) -> (Arc<Engine>, Arc<GateEvents>, Arc<B
     socket.attach_sink(Some(sink.clone() as Arc<dyn super::requests::RequestSink>));
     socket.on_ready("one".into());
     let events = Arc::new(GateEvents::default());
-    let engine = engine_with_active_group_hooked(events.clone(), socket);
-    (engine, events, sink)
+    let (engine, store) = active_group_and_store(events.clone(), socket);
+    (engine, events, sink, store)
 }
 
 /// Task 1b: a community group turned active (a gone row with its history re-added by a role change, no rejoin hold) is
@@ -1724,4 +1774,107 @@ async fn an_activated_community_group_whose_feed_fails_stays_held() {
     assert_eq!(seen.first(), Some(&"unread"), "{seen:?}");
     assert!(!seen.contains(&"read"), "never released: {seen:?}");
     engine.stop();
+}
+
+/// Moves `G`'s row to `state` in the store, as the core's own transitions do (a removal leaves it gone, an external
+/// join stages it joining).
+fn set_state(store: &Mutex<rusqlite::Connection>, state: u8) {
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_groups SET state=?2 WHERE group_id=?1",
+            rusqlite::params![G.as_slice(), state],
+        )
+        .unwrap();
+}
+
+/// Fix round 4 (activation TOCTOU), the join path: `group_joined` marks the community group owed in the same core call
+/// that turns it active. activate's hold is a message, so the publisher's refresh before it lands finds the group
+/// unreadable only by the mark: it is set at the first report already. A failed feed read leaves the mark; a read that
+/// succeeds takes it off.
+#[tokio::test(start_paused = true)]
+async fn a_joined_community_group_is_owed_from_its_join_until_its_feed_reads() {
+    for feed_fails in [usize::MAX, 0] {
+        let (engine, events, _sink, store) = gated_engine_and_store(feed_fails).await;
+        let owed = engine.removals_owed();
+        events.owed.set(owed.clone()).unwrap();
+        // A gone row re-added over its stored history: its external join staged it (state 1).
+        set_state(&store, 1);
+        assert!(!owed.contains(&G));
+        super::JoinPort::joined(&engine, G, 1)
+            .await
+            .expect("joined");
+        assert_eq!(engine.state_of(G).await, Some(2));
+        let first = events.owed_seen();
+        assert_eq!(
+            first.first(),
+            Some(&true),
+            "owed before the first report: {:?}",
+            events.seen()
+        );
+        if feed_fails == 0 {
+            assert!(
+                eventually(Duration::from_secs(5), || events.seen().contains(&"read")).await,
+                "{:?}",
+                events.seen()
+            );
+            assert!(!owed.contains(&G), "a feed read takes the mark off");
+        } else {
+            assert!(
+                eventually(Duration::from_secs(5), || events
+                    .seen()
+                    .iter()
+                    .filter(|e| **e == "unread")
+                    .count()
+                    >= 2)
+                .await,
+                "{:?}",
+                events.seen()
+            );
+            assert!(owed.contains(&G), "a failed feed read leaves the mark");
+        }
+        engine.stop();
+    }
+}
+
+/// Fix round 4: [`super::RemovalsOwed::activating`] (the Welcome path wraps `welcomes_apply` in it) marks a gone
+/// community row the call turns active, and only such rows: one that was active before, or a group with no community,
+/// is not marked. A feed read that started before the mark does not take it off.
+#[tokio::test]
+async fn a_core_call_that_turns_a_gone_community_row_active_marks_it_owed() {
+    let (engine, store) =
+        active_group_and_store(Arc::new(GateEvents::default()), SocketRequests::new());
+    let owed = engine.removals_owed();
+    set_state(&store, 4);
+    let reactivate = |store: Arc<Mutex<rusqlite::Connection>>| {
+        move |_: &mut dilla_core::client::ClientCore| set_state(&store, 2)
+    };
+    let read_before = owed.read_started();
+    let ((), turned) = owed.activating(&mut engine.core.lock().unwrap(), reactivate(store.clone()));
+    assert_eq!(turned, vec![G]);
+    assert!(owed.contains(&G), "marked in the call");
+    // Already active: a second call that changes nothing marks nothing new.
+    let ((), again) = owed.activating(&mut engine.core.lock().unwrap(), reactivate(store.clone()));
+    assert!(again.is_empty());
+    owed.read(&G, read_before);
+    assert!(
+        owed.contains(&G),
+        "a read that started before the mark leaves it"
+    );
+    owed.read(&G, owed.read_started());
+    assert!(!owed.contains(&G), "a read after it takes it off");
+    // No community: no feed, no mark.
+    set_state(&store, 4);
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_groups SET community_id=NULL WHERE group_id=?1",
+            [G.as_slice()],
+        )
+        .unwrap();
+    let ((), dm) = owed.activating(&mut engine.core.lock().unwrap(), reactivate(store.clone()));
+    assert!(dm.is_empty());
+    assert!(!owed.contains(&G));
 }

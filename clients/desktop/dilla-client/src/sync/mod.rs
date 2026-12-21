@@ -402,6 +402,88 @@ struct BacklogOwed {
     timer: Option<AbortHandle>,
 }
 
+/// The community text groups (kind 0 with a community) that turned active and whose removal feed has not been read
+/// since. A group is marked in the same core call that turns it active (`welcomes_apply`, `group_joined`,
+/// `group_registered`), under the core's lock, so no read of the rows finds it active before it is marked. The mark is
+/// taken off only by a feed read of the group that started after it was set and succeeded
+/// ([`Engine::recover_removals_with`]). The publisher reads no timeline of a marked group: a gone row turned active
+/// again keeps its stored history, and none of it is shown before the moderator removals are in.
+#[derive(Clone, Debug, Default)]
+pub struct RemovalsOwed(Arc<Mutex<OwedMarks>>);
+
+#[derive(Debug, Default)]
+struct OwedMarks {
+    /// Each mark's tick: a feed read that started before it does not take it off.
+    marks: HashMap<Gid, u64>,
+    clock: u64,
+}
+
+impl RemovalsOwed {
+    fn lock(&self) -> std::sync::MutexGuard<'_, OwedMarks> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether `group` turned active and its removal feed has not been read since.
+    pub fn contains(&self, group: &Gid) -> bool {
+        self.lock().marks.contains_key(group)
+    }
+
+    /// Runs `f`, a core call that may turn groups active, and marks every community text group it turned active
+    /// (answered with `f`'s answer). It runs inside the core call's closure, so the core's lock is held throughout. A
+    /// row read that fails before the call marks every group active after it (fail closed); one that fails after it
+    /// finds nothing active, and so does the publisher's own read of the rows.
+    pub(crate) fn activating<T>(
+        &self,
+        c: &mut dilla_core::client::ClientCore,
+        f: impl FnOnce(&mut dilla_core::client::ClientCore) -> T,
+    ) -> (T, Vec<Gid>) {
+        let before = active_community_groups(c);
+        let out = f(c);
+        let turned: Vec<Gid> = active_community_groups(c)
+            .into_iter()
+            .filter(|g| !before.contains(g))
+            .collect();
+        self.mark(&turned);
+        (out, turned)
+    }
+
+    fn mark(&self, groups: &[Gid]) {
+        let mut owed = self.lock();
+        for g in groups {
+            owed.clock += 1;
+            let at = owed.clock;
+            owed.marks.insert(*g, at);
+        }
+    }
+
+    /// The tick a feed read starts at ([`RemovalsOwed::read`]).
+    fn read_started(&self) -> u64 {
+        self.lock().clock
+    }
+
+    /// `group`'s feed read, which started at `started`, succeeded: its mark is taken off unless it was set after.
+    fn read(&self, group: &Gid, started: u64) {
+        let mut owed = self.lock();
+        if owed.marks.get(group).is_some_and(|at| *at <= started) {
+            owed.marks.remove(group);
+        }
+    }
+}
+
+/// The active community text groups of the core's rows ([`RemovalsOwed::activating`]).
+fn active_community_groups(c: &dilla_core::client::ClientCore) -> HashSet<Gid> {
+    c.groups()
+        .ok()
+        .and_then(|raw| GroupRow::decode_all(&raw).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.kind == 0 && r.community_id.is_some() && r.state == 2)
+        .map(|r| r.group_id)
+        .collect()
+}
+
 /// The sync engine of one client.
 pub struct Engine {
     /// This engine, for the timers a `&self` method arms ([`Engine::arm_trust_retry`]).
@@ -424,6 +506,8 @@ pub struct Engine {
     /// Held over a send's `send_prepare` and the push of its id onto `queued`, and over a drain's outbox read and the
     /// `queued` it ranks by ([`Engine::queue_prepared`], [`Engine::outbox_in_queue_order`]): local core calls only.
     prepare_gate: tokio::sync::Mutex<()>,
+    /// The community groups turned active whose removal feed is still owed (the publisher's gate reads it).
+    removals_owed: RemovalsOwed,
     /// Feature `testing` ([`Engine::hold_trust_passes`]): while held, a trust pass (and a commit's Add check) waits
     /// before it reads anything; the readers already past that wait are counted.
     #[cfg(feature = "testing")]
@@ -463,13 +547,14 @@ fn log_heal_failed(e: &SyncError) {
 
 /// [`Engine::feed_read`]'s answer for a row whose feed is not read now, or `None` for one it reads (an active, settled
 /// community group). A group that is not a community text group has no feed (Ok). Jonas (2026-11-13), stricter than
-/// the web: a community group that is registering, joining, waiting for a resync or gone keeps its history hidden
-/// until its feed is read. Nothing is requested now (the core cannot ingest into it); the retry reads it once the
-/// group is active again. A gone row (state 4) keeps its history and can turn active again (a rejoin over it), so it
-/// is held as well: its channel shows no timeline meanwhile anyway, and the retry is a local read every 5 min at most.
-fn feed_unreadable(row: &GroupRow) -> Option<Result<(), removals::FeedFailure>> {
+/// the web: a community group that is registering, joining or waiting for a resync keeps its history hidden until its
+/// feed is read. Nothing is requested now (the core cannot ingest into it); the retry reads it once the group is
+/// active again. A gone row (state 4) is not held: no timeline is read for it, and the core call that turns it active
+/// again marks it owed ([`RemovalsOwed`]) until its feed is read. Holding it would keep the publisher's one backoff at
+/// 5 min for every other held group, as long as the row stays gone.
+pub(crate) fn feed_unreadable(row: &GroupRow) -> Option<Result<(), removals::FeedFailure>> {
     use removals::FeedFailure;
-    if row.kind != 0 || row.community_id.is_none() {
+    if row.kind != 0 || row.community_id.is_none() || row.state == 4 {
         return Some(Ok(()));
     }
     if row.state != 2 {
@@ -521,6 +606,7 @@ impl Engine {
             trust_retries: std::sync::atomic::AtomicU64::new(0),
             fold_refusals: std::sync::atomic::AtomicU64::new(0),
             prepare_gate: tokio::sync::Mutex::const_new(()),
+            removals_owed: RemovalsOwed::default(),
             gateway: Mutex::new(None),
             #[cfg(feature = "testing")]
             trust_hold: tokio::sync::watch::channel(TrustHoldState::default()).0,
@@ -531,6 +617,11 @@ impl Engine {
         self.st
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The community groups turned active whose removal feed is still owed: the publisher's gate holds their timelines.
+    pub fn removals_owed(&self) -> RemovalsOwed {
+        self.removals_owed.clone()
     }
 
     /// Stopped by [`Engine::stop`], or for good because the core's lock is poisoned (a core call panicked).
@@ -1604,6 +1695,7 @@ impl Engine {
             TrustRetry::Read => st.removal_trust_tried.insert(g),
             TrustRetry::Apply => st.apply_trust_tried.insert(g),
         };
+        let started = self.removals_owed.read_started();
         let read = match removals::recover_group(&self.core, &self.api, g).await {
             Err(SyncError::Core(e))
                 if e.code == "E_CORE_INPUT" && !self.stopped() && first_try(&mut self.st()) =>
@@ -1615,6 +1707,8 @@ impl Engine {
             other => other,
         };
         if read.is_ok() {
+            // Taken off before the publisher hears of the read: once it releases the group, the mark is gone too.
+            self.removals_owed.read(&g, started);
             self.hooks.removals_read(g);
         }
         read
@@ -1900,7 +1994,8 @@ impl Engine {
             // A community group's stored history (a gone row keeps it, and a re-add turns it active again with no
             // rejoin hold) is held before the group is first reported changed: no stored message is shown before its
             // removal feed is read. The read below (or an apply's) releases it ([`SyncHooks::removals_read`]); a
-            // failed one leaves it held and retried.
+            // failed one leaves it held and retried. This hold is a message: the core call that turned the group
+            // active already marked it owed ([`RemovalsOwed`]), which closes the gap until the publisher takes it.
             if self
                 .row(g)
                 .await
@@ -2162,9 +2257,18 @@ impl Engine {
     async fn apply_welcome_rows(self: &Arc<Self>, raw: Vec<u8>) {
         let expected = encode_expected(&self.expected());
         let page = raw.clone();
-        let Ok(Ok(outcomes)) = with_core(&self.core, move |c| c.welcomes_apply(&page, &expected))
-            .await
-            .map(|raw| Rows::of(&raw).map(|rows| rows.iter().cloned().collect::<Vec<_>>()))
+        let owed = self.removals_owed.clone();
+        // A community group the page turns active is marked in the same core call (no read of the rows between finds
+        // it active and unmarked), and held by the publisher's retry too, whatever its outcome.
+        let (applied, turned) = with_core(&self.core, move |c| {
+            owed.activating(c, |c| c.welcomes_apply(&page, &expected))
+        })
+        .await;
+        for g in turned {
+            self.hooks.removals_unread(g);
+        }
+        let Ok(Ok(outcomes)) =
+            applied.map(|raw| Rows::of(&raw).map(|rows| rows.iter().cloned().collect::<Vec<_>>()))
         else {
             return;
         };
@@ -2524,7 +2628,11 @@ impl Engine {
                             return Err(SyncError::from(e));
                         }
                     };
-                    with_core(&this.core, move |c| c.group_registered(&g, next)).await?;
+                    let owed = this.removals_owed.clone();
+                    with_core(&this.core, move |c| {
+                        owed.activating(c, |c| c.group_registered(&g, next)).0
+                    })
+                    .await?;
                     this.clone().activate(g).await;
                     Ok::<(), SyncError>(())
                 })
@@ -3473,7 +3581,13 @@ impl JoinPort for Arc<Engine> {
     }
 
     async fn joined(&self, g: Gid, seq: u64) -> Result<(), SyncError> {
-        with_core(&self.core, move |c| c.group_joined(&g, seq)).await?;
+        // Marked in the same core call as the join ([`RemovalsOwed`]): activate's hold is a message, and a refresh
+        // before the publisher takes it would find the group active with its stored history readable.
+        let owed = self.removals_owed.clone();
+        with_core(&self.core, move |c| {
+            owed.activating(c, |c| c.group_joined(&g, seq)).0
+        })
+        .await?;
         *self.st().recovery_generation.entry(g).or_default() += 1;
         self.clone().activate(g).await;
         Ok(())
