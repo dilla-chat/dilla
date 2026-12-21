@@ -214,6 +214,8 @@ async fn fetch(
         .await
         .into_iter()
         .filter(|g| g.kind == 0)
+        // A mention's excerpt is a stored message: none of a group that may not be shown ([`Inner::stored_access`]).
+        .filter(|g| inner.stored_access(g) == crate::client::StoredAccess::Read)
         .map(|g| {
             (
                 g.group_id,

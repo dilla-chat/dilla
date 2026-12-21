@@ -402,12 +402,13 @@ struct BacklogOwed {
     timer: Option<AbortHandle>,
 }
 
-/// The community text groups (kind 0 with a community) that turned active and whose removal feed has not been read
-/// since. A group is marked in the same core call that turns it active (`welcomes_apply`, `group_joined`,
-/// `group_registered`), under the core's lock, so no read of the rows finds it active before it is marked. The mark is
-/// taken off only by a feed read of the group that started after it was set and succeeded
-/// ([`Engine::recover_removals_with`]). The publisher reads no timeline of a marked group: a gone row turned active
-/// again keeps its stored history, and none of it is shown before the moderator removals are in.
+/// The community text groups (kind 0 with a community) whose stored history may not be shown yet: each turned active,
+/// or left gone (state 4, whose row keeps its history: an external join stages it joining, then the join's round trip
+/// runs), and its removal feed has not been read since. A group is marked in the same core call that moves it
+/// (`welcomes_apply`, `group_join_external`, `group_joined`, `group_registered`), under the core's lock, so no read of
+/// the rows finds it moved before it is marked. The mark is taken off only by a feed read of the group that started
+/// after it was set and succeeded ([`Engine::recover_removals_with`]), or by a read that finds the group has no feed
+/// ([`Engine::feed_read`]). The publisher and every reader of stored messages show nothing of a marked group.
 #[derive(Clone, Debug, Default)]
 pub struct RemovalsOwed(Arc<Mutex<OwedMarks>>);
 
@@ -425,26 +426,28 @@ impl RemovalsOwed {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Whether `group` turned active and its removal feed has not been read since.
+    /// Whether `group`'s stored history waits for its removal feed (it moved, and its feed has not been read since).
     pub fn contains(&self, group: &Gid) -> bool {
         self.lock().marks.contains_key(group)
     }
 
-    /// Runs `f`, a core call that may turn groups active, and marks every community text group it turned active
-    /// (answered with `f`'s answer). It runs inside the core call's closure, so the core's lock is held throughout. A
-    /// row read that fails before the call marks every group active after it (fail closed); one that fails after it
-    /// finds nothing active, and so does the publisher's own read of the rows.
+    /// Runs `f`, a core call that may move groups, and marks every community text group it moved out of gone (to any
+    /// state) or into active ([`owed_after`]); answers `f`'s answer and the groups marked. It runs inside the core
+    /// call's closure, so the core's lock is held throughout. A row read that fails before the call marks every
+    /// community group not gone after it; one that fails after it marks every group of the call's `scope` (the groups
+    /// `f`'s answer names): both fail closed.
     pub(crate) fn activating<T>(
         &self,
         c: &mut dilla_core::client::ClientCore,
+        scope: impl FnOnce(&T) -> Vec<Gid>,
         f: impl FnOnce(&mut dilla_core::client::ClientCore) -> T,
     ) -> (T, Vec<Gid>) {
-        let before = active_community_groups(c);
+        let before = community_states(c);
         let out = f(c);
-        let turned: Vec<Gid> = active_community_groups(c)
-            .into_iter()
-            .filter(|g| !before.contains(g))
-            .collect();
+        let turned = match community_states(c) {
+            Some(after) => owed_after(before.as_ref(), &after),
+            None => scope(&out),
+        };
         self.mark(&turned);
         (out, turned)
     }
@@ -472,15 +475,46 @@ impl RemovalsOwed {
     }
 }
 
-/// The active community text groups of the core's rows ([`RemovalsOwed::activating`]).
-fn active_community_groups(c: &dilla_core::client::ClientCore) -> HashSet<Gid> {
-    c.groups()
-        .ok()
-        .and_then(|raw| GroupRow::decode_all(&raw).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|r| r.kind == 0 && r.community_id.is_some() && r.state == 2)
-        .map(|r| r.group_id)
+/// Each community text group's state in the core's rows, or `None` when they cannot be read.
+fn community_states(c: &dilla_core::client::ClientCore) -> Option<HashMap<Gid, u8>> {
+    let raw = c.groups().ok()?;
+    let rows = GroupRow::decode_all(&raw).ok()?;
+    Some(
+        rows.into_iter()
+            .filter(|r| r.kind == 0 && r.community_id.is_some())
+            .map(|r| (r.group_id, r.state))
+            .collect(),
+    )
+}
+
+/// The community groups a core call moved so that their stored history waits for the feed: out of gone (to any state),
+/// or into active from any other state (a new row included). With no `before` (its read failed), every group not gone
+/// after the call.
+fn owed_after(before: Option<&HashMap<Gid, u8>>, after: &HashMap<Gid, u8>) -> Vec<Gid> {
+    after
+        .iter()
+        .filter(|(g, now)| match before {
+            None => **now != 4,
+            Some(before) => {
+                let was = before.get(*g).copied();
+                (was == Some(4) && **now != 4) || (**now == 2 && was != Some(2))
+            }
+        })
+        .map(|(g, _)| *g)
+        .collect()
+}
+
+/// The groups a `welcomes_apply` answer names (its outcomes `[id, group, outcome, ..]`): the scope of its mark when the
+/// rows cannot be read after it ([`RemovalsOwed::activating`]).
+fn welcome_groups(answer: &Result<Vec<u8>, CoreError>) -> Vec<Gid> {
+    let Ok(raw) = answer else {
+        return Vec::new();
+    };
+    let Ok(rows) = Rows::of(raw) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|o| arr(o, 4).ok().and_then(|a| bin16(&a[1]).ok()))
         .collect()
 }
 
@@ -1778,10 +1812,17 @@ impl Engine {
         if self.stopped() {
             return Err(FeedFailure::Transient("E_SYNC_STOPPED".into()));
         }
+        let started = self.removals_owed.read_started();
         let Some(row) = self.row(g).await else {
+            // No row: nothing stored to show.
+            self.removals_owed.read(&g, started);
             return Ok(());
         };
         if let Some(answer) = feed_unreadable(&row) {
+            if row.kind != 0 || row.community_id.is_none() {
+                // No feed (a mark set for the scope of a call whose rows could not be read).
+                self.removals_owed.read(&g, started);
+            }
             return answer;
         }
         let read = match self.recover_removals(g).await {
@@ -2261,7 +2302,7 @@ impl Engine {
         // A community group the page turns active is marked in the same core call (no read of the rows between finds
         // it active and unmarked), and held by the publisher's retry too, whatever its outcome.
         let (applied, turned) = with_core(&self.core, move |c| {
-            owed.activating(c, |c| c.welcomes_apply(&page, &expected))
+            owed.activating(c, welcome_groups, |c| c.welcomes_apply(&page, &expected))
         })
         .await;
         for g in turned {
@@ -2629,10 +2670,14 @@ impl Engine {
                         }
                     };
                     let owed = this.removals_owed.clone();
-                    with_core(&this.core, move |c| {
-                        owed.activating(c, |c| c.group_registered(&g, next)).0
+                    let (registered, turned) = with_core(&this.core, move |c| {
+                        owed.activating(c, |_| vec![g], |c| c.group_registered(&g, next))
                     })
-                    .await?;
+                    .await;
+                    for t in turned {
+                        this.hooks.removals_unread(t);
+                    }
+                    registered?;
                     this.clone().activate(g).await;
                     Ok::<(), SyncError>(())
                 })
@@ -3557,17 +3602,31 @@ impl JoinPort for Arc<Engine> {
             })
             .await;
         }
-        with_core(&self.core, move |c| {
-            c.group_join_external(
-                &eg.group_id,
-                eg.community_id.as_ref(),
-                &eg.channel_id,
-                eg.policy_version,
-                &info,
-                &tree,
+        // A gone row's join stages it joining (state 1) over its stored history, and stays so through the join's round
+        // trip: it is marked in this core call ([`RemovalsOwed`]) and held by the publisher's retry.
+        let owed = self.removals_owed.clone();
+        let g = eg.group_id;
+        let (staged, turned) = with_core(&self.core, move |c| {
+            owed.activating(
+                c,
+                |_| vec![g],
+                |c| {
+                    c.group_join_external(
+                        &eg.group_id,
+                        eg.community_id.as_ref(),
+                        &eg.channel_id,
+                        eg.policy_version,
+                        &info,
+                        &tree,
+                    )
+                },
             )
         })
-        .await
+        .await;
+        for t in turned {
+            self.hooks.removals_unread(t);
+        }
+        staged
     }
 
     async fn post_external(&self, g: Gid, body: Vec<u8>) -> Result<(u64, u64), ApiError> {
@@ -3584,10 +3643,14 @@ impl JoinPort for Arc<Engine> {
         // Marked in the same core call as the join ([`RemovalsOwed`]): activate's hold is a message, and a refresh
         // before the publisher takes it would find the group active with its stored history readable.
         let owed = self.removals_owed.clone();
-        with_core(&self.core, move |c| {
-            owed.activating(c, |c| c.group_joined(&g, seq)).0
+        let (joined, turned) = with_core(&self.core, move |c| {
+            owed.activating(c, |_| vec![g], |c| c.group_joined(&g, seq))
         })
-        .await?;
+        .await;
+        for t in turned {
+            self.hooks.removals_unread(t);
+        }
+        joined?;
         *self.st().recovery_generation.entry(g).or_default() += 1;
         self.clone().activate(g).await;
         Ok(())

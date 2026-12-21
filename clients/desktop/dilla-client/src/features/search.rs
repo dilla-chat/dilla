@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dilla_core::client::ClientCore;
 use tokio::sync::oneshot;
 
-use crate::client::{Client, ClientError, Inner};
+use crate::client::{Client, ClientError, Inner, StoredAccess};
 use crate::gateway::frames::Value;
 use crate::state::search::{SearchHit, SearchState};
 use crate::state::{AppState, ChannelId, CommunityId, MessageId, TimelineItemState, UserId};
@@ -186,7 +186,7 @@ impl Search {
             };
             // A failed search still ends "searching": the palette shows nothing found, and the caller gets the error.
             let (hits, error) = match found {
-                Ok(hits) => (hits, None),
+                Ok(hits) => (readable_hits(&inner, hits).await, None),
                 Err(e) => (Vec::new(), Some(e)),
             };
             inner.publish(move |s| settle(&mut s.search, request, hits));
@@ -216,6 +216,18 @@ fn settle(search: &mut SearchState, request: u64, hits: Vec<SearchHit>) {
     }
 }
 
+/// `hits` without those whose channel's group may not be shown now: checked again just before they are published, as
+/// a group may be held after the search read it ([`Inner::stored_access`]).
+async fn readable_hits(inner: &Inner, hits: Vec<SearchHit>) -> Vec<SearchHit> {
+    let rows = inner.engine().groups().await;
+    hits.into_iter()
+        .filter(|h| {
+            crate::state::channels::channel_group(h.channel, &rows)
+                .is_some_and(|g| inner.stored_access(g) == StoredAccess::Read)
+        })
+        .collect()
+}
+
 /// Runs the core's search and resolves its hits.
 async fn find(inner: &Arc<Inner>, query: &str) -> Result<Vec<SearchHit>, ClientError> {
     let core = inner.engine().core().clone();
@@ -235,6 +247,8 @@ async fn find(inner: &Arc<Inner>, query: &str) -> Result<Vec<SearchHit>, ClientE
         .await
         .into_iter()
         .filter(|g| g.kind == 0)
+        // No hit of a group whose stored messages may not be shown ([`Inner::stored_access`]).
+        .filter(|g| inner.stored_access(g) == StoredAccess::Read)
         .map(|g| (g.group_id, g))
         .collect();
     let snapshot = inner.snapshot();
@@ -490,5 +504,31 @@ mod tests {
     fn terms_fold_case_and_accents_and_split_on_punctuation() {
         assert_eq!(terms("Café-lamp, ÅNGSTRÖM!"), ["cafe", "lamp", "angstrom"]);
         assert_eq!(terms("  ?! "), Vec::<String>::new());
+    }
+
+    /// Fix round 5 (the privacy rule app-wide): a search finds no message of a community group whose removal feed is
+    /// held, at the core's search or just before the hits are published; once the feed is read, it does.
+    #[tokio::test]
+    async fn a_held_groups_messages_are_not_found_until_its_feed_is_read() {
+        use crate::client::tests::{
+            SEED_CHANNEL, SEED_GROUP, clear_removals, hold_removals, offline_inner,
+            seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, _published, _dir) = offline_inner(store, seeded_state());
+        let found = find(&inner, "root message").await.unwrap();
+        assert_eq!(found.len(), 1, "readable: found");
+        hold_removals(&inner, SEED_GROUP);
+        assert!(
+            find(&inner, "root message").await.unwrap().is_empty(),
+            "held: no hit"
+        );
+        // A hit read before the hold is dropped before it is published.
+        assert!(readable_hits(&inner, found.clone()).await.is_empty());
+        clear_removals(&inner, SEED_GROUP);
+        let again = find(&inner, "root message").await.unwrap();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].channel, ChannelId(SEED_CHANNEL));
+        assert_eq!(readable_hits(&inner, found).await.len(), 1);
     }
 }

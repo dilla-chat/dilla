@@ -304,6 +304,17 @@ impl Messages {
         let inner = self.inner.clone();
         self.inner.spawn(async move {
             let g = Self::group_of(&inner, channel).await?;
+            // A pin is a stored message: none of a group that may not be shown ([`Inner::stored_access`]).
+            let readable =
+                inner.engine().row(g).await.is_some_and(|row| {
+                    inner.stored_access(&row) == crate::client::StoredAccess::Read
+                });
+            if !readable {
+                inner.publish(move |s| {
+                    s.messages.pins.remove(&channel);
+                });
+                return Ok(());
+            }
             let raw = try_core(inner.engine().core(), move |c| c.pins(&g))
                 .await
                 .map_err(|e| ClientError::Runtime(e.to_string()))?

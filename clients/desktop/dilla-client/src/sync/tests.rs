@@ -1851,11 +1851,19 @@ async fn a_core_call_that_turns_a_gone_community_row_active_marks_it_owed() {
         move |_: &mut dilla_core::client::ClientCore| set_state(&store, 2)
     };
     let read_before = owed.read_started();
-    let ((), turned) = owed.activating(&mut engine.core.lock().unwrap(), reactivate(store.clone()));
+    let ((), turned) = owed.activating(
+        &mut engine.core.lock().unwrap(),
+        |_| Vec::new(),
+        reactivate(store.clone()),
+    );
     assert_eq!(turned, vec![G]);
     assert!(owed.contains(&G), "marked in the call");
     // Already active: a second call that changes nothing marks nothing new.
-    let ((), again) = owed.activating(&mut engine.core.lock().unwrap(), reactivate(store.clone()));
+    let ((), again) = owed.activating(
+        &mut engine.core.lock().unwrap(),
+        |_| Vec::new(),
+        reactivate(store.clone()),
+    );
     assert!(again.is_empty());
     owed.read(&G, read_before);
     assert!(
@@ -1874,7 +1882,98 @@ async fn a_core_call_that_turns_a_gone_community_row_active_marks_it_owed() {
             [G.as_slice()],
         )
         .unwrap();
-    let ((), dm) = owed.activating(&mut engine.core.lock().unwrap(), reactivate(store.clone()));
+    let ((), dm) = owed.activating(
+        &mut engine.core.lock().unwrap(),
+        |_| Vec::new(),
+        reactivate(store.clone()),
+    );
     assert!(dm.is_empty());
     assert!(!owed.contains(&G));
+}
+
+/// Fix round 5: an external join over a gone row stages it joining (state 1, `group_join_external`) with its stored
+/// history; the stage marks it owed in the same core call, and it stays owed while joining (its feed cannot be read)
+/// and through the join, until the feed read after the activation takes the mark off.
+#[tokio::test(start_paused = true)]
+async fn an_external_join_over_a_gone_row_is_owed_until_its_feed_reads() {
+    let (engine, events, _sink, store) = gated_engine_and_store(0).await;
+    let owed = engine.removals_owed();
+    set_state(&store, 4);
+    // `group_join_external`'s move of a gone row (UPDATE app_groups SET state=1, was_gone=1).
+    let stage = {
+        let store = store.clone();
+        move |_: &mut dilla_core::client::ClientCore| set_state(&store, 1)
+    };
+    let ((), turned) = owed.activating(&mut engine.core.lock().unwrap(), |_| vec![G], stage);
+    assert_eq!(turned, vec![G], "left gone: marked");
+    assert!(owed.contains(&G));
+    // Joining: its feed is not read, the mark stays.
+    assert!(engine.clone().feed_read(G).await.is_err());
+    assert!(owed.contains(&G), "owed while joining");
+    super::JoinPort::joined(&engine, G, 1)
+        .await
+        .expect("joined");
+    assert!(
+        eventually(Duration::from_secs(5), || events.seen().contains(&"read")).await,
+        "{:?}",
+        events.seen()
+    );
+    assert!(
+        !owed.contains(&G),
+        "the feed read after the join takes it off"
+    );
+    engine.stop();
+}
+
+/// Fix round 5: when the rows cannot be read after the call, every group of the call's scope is marked (fail closed);
+/// a mark on a group with no feed is taken off by its feed read, which finds none.
+#[tokio::test]
+async fn a_call_whose_rows_cannot_be_read_after_it_marks_its_scope() {
+    let (engine, store) =
+        active_group_and_store(Arc::new(GateEvents::default()), SocketRequests::new());
+    let owed = engine.removals_owed();
+    let other = [44u8; 16];
+    // The call breaks the rows' read after it (the table is gone): its scope, [G, other], is marked.
+    let drop_rows = {
+        let store = store.clone();
+        move |_: &mut dilla_core::client::ClientCore| {
+            store
+                .lock()
+                .unwrap()
+                .execute_batch("ALTER TABLE app_groups RENAME TO app_groups_gone")
+                .unwrap();
+        }
+    };
+    let ((), turned) = owed.activating(
+        &mut engine.core.lock().unwrap(),
+        |_| vec![G, other],
+        drop_rows,
+    );
+    assert_eq!(turned, vec![G, other]);
+    assert!(owed.contains(&G) && owed.contains(&other));
+    store
+        .lock()
+        .unwrap()
+        .execute_batch("ALTER TABLE app_groups_gone RENAME TO app_groups")
+        .unwrap();
+    // `other` has no row: its read takes the mark off. `G` is a community group: only a feed read does.
+    assert!(engine.clone().feed_read(other).await.is_ok());
+    assert!(!owed.contains(&other));
+    assert!(owed.contains(&G));
+}
+
+/// Fix round 5: [`super::owed_after`]: out of gone (to any state) or into active is owed; a group already active, or
+/// moving between other states, is not; with no `before`, every group not gone is.
+#[test]
+fn what_a_call_leaves_owed() {
+    let (a, b, c, d, e) = ([1u8; 16], [2u8; 16], [3u8; 16], [4u8; 16], [5u8; 16]);
+    use std::collections::HashMap;
+    let before = HashMap::from([(a, 4), (b, 2), (c, 0), (d, 3)]);
+    let after = HashMap::from([(a, 1), (b, 2), (c, 1), (d, 2), (e, 2)]);
+    let mut owed = super::owed_after(Some(&before), &after);
+    owed.sort();
+    assert_eq!(owed, vec![a, d, e]);
+    let mut all = super::owed_after(None, &HashMap::from([(a, 4), (b, 1), (c, 2)]));
+    all.sort();
+    assert_eq!(all, vec![b, c]);
 }

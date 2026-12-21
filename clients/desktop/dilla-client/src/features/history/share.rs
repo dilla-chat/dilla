@@ -66,6 +66,9 @@ pub enum Outcome {
     NotAParticipant,
     /// This device holds no active text group of the channel.
     NoGroup,
+    /// The channel's group may not show its stored messages yet (its removal feed is not read,
+    /// [`crate::client::Inner::stored_access`]): nothing of it is shared, so no removed message leaves this device.
+    RemovalsUnread,
     /// The group could not be read up to the joiner's join epoch.
     EpochBehind,
     /// Check 2: this device trusts no signed list of the joiner.
@@ -122,6 +125,7 @@ impl Outcome {
             Self::NoShareHistory => "NO_SHARE_HISTORY",
             Self::NotAParticipant => "NOT_A_PARTICIPANT",
             Self::NoGroup => "NO_GROUP",
+            Self::RemovalsUnread => "REMOVALS_UNREAD",
             Self::EpochBehind => "EPOCH_BEHIND",
             Self::JoinerListUntrusted => "JOINER_LIST_UNTRUSTED",
             Self::JoinerDeviceUnlisted => "JOINER_DEVICE_UNLISTED",
@@ -511,6 +515,9 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
     let Some(active) = held.iter().find(|g| g.state == 2).cloned() else {
         return Outcome::NoGroup;
     };
+    if inner.stored_access(&active) != crate::client::StoredAccess::Read {
+        return Outcome::RemovalsUnread;
+    }
     let g = active.group_id;
     let dm = active.community_id.is_none();
 
