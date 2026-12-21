@@ -1270,12 +1270,16 @@ fn head_text(channel: &str, dm: bool, head: LogHead, link: ConnectionStatus) -> 
     if head != LogHead::Loading {
         return welcome_text(channel, dm);
     }
-    let key = if link == ConnectionStatus::Online {
+    (t(loading_key(link)).to_owned(), String::new())
+}
+
+/// The line a log shows while its timeline is not read: loading when the gateway is up, else waiting for it.
+fn loading_key(link: ConnectionStatus) -> &'static str {
+    if link == ConnectionStatus::Online {
         "shell.log.loading"
     } else {
         "shell.log.waiting"
-    };
-    (t(key).to_owned(), String::new())
+    }
 }
 
 fn welcome_lines(texts: &(String, String), width: f32, d: Density) -> (Vec<Line>, Vec<Line>) {
@@ -2535,27 +2539,28 @@ pub fn render(
     let dm = state.dms.get(channel.id).is_some();
     // Conversation.tsx:396-399: the "load earlier" button in the welcome's place while the history has more.
     let head = log_head(state.timelines.get(&channel.id));
-    let head_texts = head_text(&channel.name, dm, head, state.connection.status);
+    let head_texts = head_text(&channel.name, dm, LogHead::Welcome, state.connection.status);
     let (title, body_lines) = welcome_lines(&head_texts, width, density);
     let head_height = match head {
         LogHead::Earlier => EARLIER_HEIGHT + f32::from(density.group_gap()),
-        LogHead::Welcome | LogHead::Loading => {
-            welcome_height(title.len(), body_lines.len(), density)
-        }
+        LogHead::Welcome => welcome_height(title.len(), body_lines.len(), density),
+        // A log not read yet is one muted line, not a welcome.
+        LogHead::Loading => 0.0,
     };
-    // Conversation.tsx:394-395: the note under the welcome when the loaded log is empty.
-    let note = (head == LogHead::Welcome)
-        .then(|| {
-            empty_note(
-                state,
-                channel.id,
-                dm,
-                shown.len() + privates.len(),
-                state.timelines.contains_key(&channel.id),
-            )
-        })
-        .flatten()
-        .map(|key| (key, empty_note_lines(key, width)));
+    // Conversation.tsx:394-395: the note under the welcome when the loaded log is empty; while the log loads, its one
+    // muted line in the note's style (loading, or waiting for the connection).
+    let note = match head {
+        LogHead::Welcome => empty_note(
+            state,
+            channel.id,
+            dm,
+            shown.len() + privates.len(),
+            state.timelines.contains_key(&channel.id),
+        ),
+        LogHead::Loading => Some(loading_key(state.connection.status)),
+        LogHead::Earlier => None,
+    }
+    .map(|key| (key, empty_note_lines(key, width)));
     let head_height = head_height + note.as_ref().map_or(0.0, |(_, (_, h))| *h);
     let shapes: Vec<RowShape> = shown.iter().map(Shown::shape).collect();
     let (_, rows_end) = row_tops(0.0, &shapes, density);
@@ -2590,8 +2595,10 @@ pub fn render(
         );
         y += head_height;
     } else {
-        let glyph = if dm { IconName::AtSign } else { IconName::Hash };
-        y += placer.welcome(y, glyph, (title, body_lines), head_texts, width);
+        if head == LogHead::Welcome {
+            let glyph = if dm { IconName::AtSign } else { IconName::Hash };
+            y += placer.welcome(y, glyph, (title, body_lines), head_texts, width);
+        }
         if let Some((key, (lines, height))) = note {
             let lh = dilla_desktop_ui::text::root_line_height(text::SM);
             let text_height = height - EMPTY_NOTE_BOTTOM;
@@ -4541,6 +4548,12 @@ mod tests {
         for text in [&loading.0, &loading.1] {
             assert!(!text.contains("Welcome") && !text.contains("start of"));
         }
+        // The log draws that line as one muted note (the empty note's style), never as the welcome block.
+        assert_eq!(loading_key(ConnectionStatus::Online), "shell.log.loading");
+        assert_eq!(loading_key(ConnectionStatus::Offline), "shell.log.waiting");
+        let (lines, height) = empty_note_lines(loading_key(ConnectionStatus::Online), 600.0);
+        assert_eq!(lines.len(), 1);
+        assert!(height < welcome_height(1, 0, Density::Regular));
         // A DM waits the same way.
         let dm = head_text("ana", true, LogHead::Loading, ConnectionStatus::Online);
         assert_eq!(dm.0, t("shell.log.loading"));
