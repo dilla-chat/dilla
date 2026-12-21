@@ -33,9 +33,11 @@ pub const MIN_DB: f32 = -100.0;
 pub const MAX_DB: f32 = 0.0;
 /// The automatic threshold sits this far above the noise floor...
 const AUTO_MARGIN_DB: f32 = 18.0;
-/// ...but never below or above these: a dead-silent input still needs a near voice (speech from another room is about
-/// -55..-45 dBFS ahead of gain control), a loud room never needs a shout.
-const AUTO_MIN_DB: f32 = -55.0;
+/// ...but never below or above these: a dead-silent input still needs a near voice, a loud room never needs a shout. The
+/// lower bound keeps out a voice from across the room or the next one (Jonas, 2026-12-21: "Stricter"; its loud frames
+/// reach about -40 dBFS ahead of gain control), and asks a near voice for about -38 dBFS: a soft talker sets a manual
+/// line or uses push to talk.
+const AUTO_MIN_DB: f32 = -38.0;
 const AUTO_MAX_DB: f32 = -30.0;
 /// The floor is the 20th percentile of the frames of the last 3 s, taken every 100 ms: a quiet frame among the room's
 /// noise, not its quietest (which sits well under the noise a voice competes with).
@@ -44,12 +46,14 @@ const FLOOR_WINDOW_FRAMES: usize = 300;
 const FLOOR_PERCENTILE: f32 = 0.2;
 /// The floor rises toward a louder room at most this fast; it falls to a quieter one at once.
 const FLOOR_RISE_DB_PER_S: f32 = 3.0;
-/// The gate opens once this many of the last [`ATTACK_FRAMES`] frames were over the line (a click of one frame does not
-/// open it)...
+/// On the automatic line the gate opens once this many of the last [`ATTACK_FRAMES`] frames were over it (a click of
+/// one frame does not open it)...
 const ATTACK_OVER: u32 = 2;
 const ATTACK_FRAMES: u32 = 3;
-/// ...and stays open this long after the last frame over the line.
+/// ...and stays open this long after the last frame over it.
 pub const HOLD_MS: f64 = 200.0;
+/// A manual line keeps the web client's timing: it opens on one frame over it and holds this long.
+pub const MANUAL_HOLD_MS: f64 = 300.0;
 /// One frame.
 pub const FRAME_MS: f64 = 10.0;
 /// The gate's ramps (sensitivity.ts `attackRampMs` and `releaseRampMs`), in samples at 48 kHz: 5 ms up, 60 ms down.
@@ -166,6 +170,16 @@ impl SensitivityGate {
         self.cfg.enabled
     }
 
+    /// How many frames late the input stage sends: two on the automatic line (it opens on the second of two loud
+    /// frames, and the first is sent whole), one on a manual line or under push to talk.
+    fn lookahead(&self) -> usize {
+        if self.cfg.enabled && self.cfg.auto {
+            2
+        } else {
+            1
+        }
+    }
+
     /// The threshold in force: the manual one, or the automatic one from the measured floor.
     pub fn threshold(&self) -> f32 {
         if !self.cfg.auto {
@@ -217,10 +231,15 @@ impl SensitivityGate {
         }
         let over = db >= threshold;
         self.recent = ((self.recent << 1) | u32::from(over)) & ((1 << ATTACK_FRAMES) - 1);
-        if over && (self.open || self.recent.count_ones() >= ATTACK_OVER) {
+        let (attack, hold) = if self.cfg.auto {
+            (ATTACK_OVER, HOLD_MS)
+        } else {
+            (1, MANUAL_HOLD_MS)
+        };
+        if over && (self.open || self.recent.count_ones() >= attack) {
             self.open = true;
             self.last_over_ms = Some(now_ms);
-        } else if self.open && self.last_over_ms.is_none_or(|over| now_ms - over > HOLD_MS) {
+        } else if self.open && self.last_over_ms.is_none_or(|over| now_ms - over > hold) {
             self.open = false;
         }
         self.open
@@ -303,16 +322,17 @@ pub struct Staged {
 
 /// The input stage (input-stage-worklet.ts `DillaInputStage`): per 10 ms frame the input volume, the frame's level and
 /// the level gate's decision, the voice gate ([`VoiceStage`]: a frame it does not let through is silenced at once), and
-/// the ramp of the envelope toward open (5 ms, both gates open) or closed (60 ms). The audio leaves two frames late, so
-/// the first of the two frames that opened the level gate is sent whole (no clipped word start). With the gate off
-/// (push to talk) neither gate runs, the envelope stays open and the audio leaves one frame late.
+/// the ramp of the envelope toward open (5 ms, both gates open) or closed (60 ms). On the automatic line the audio leaves
+/// two frames late, so the first of the two frames that opened the level gate is sent whole (no clipped word start); on
+/// a manual line, which opens on one frame, it leaves one frame late. With the gate off (push to talk) neither gate runs,
+/// the envelope stays open and the audio leaves one frame late.
 #[derive(Clone, Debug)]
 pub struct InputStage {
     voice: VoiceStage,
     gate: SensitivityGate,
     gain: f32,
-    /// The lookahead: the frame two frames ago, then the frame before. Push to talk uses the second alone (and keeps the
-    /// first silent, so nothing older is sent once a gate runs again).
+    /// The lookahead: the frame two frames ago, then the frame before. A manual line and push to talk use the second
+    /// alone (and keep the first silent, so nothing older is sent once the automatic line runs again).
     delayed: [[f32; FRAME_SAMPLES]; 2],
     env: f32,
     target: f32,
@@ -390,8 +410,8 @@ impl InputStage {
             now.fill(0.0);
         }
         self.target = if open { 1.0 } else { 0.0 };
-        // The level gate's lookahead is two frames (it opens on the second of two loud frames); push to talk's one.
-        let leaving = if self.gate.enabled() {
+        // The automatic line's lookahead is two frames (it opens on the second of two loud frames); the others' one.
+        let leaving = if self.gate.lookahead() == 2 {
             let next = self.delayed[1];
             std::mem::replace(&mut self.delayed[0], next)
         } else {
@@ -483,25 +503,33 @@ mod tests {
             auto: false,
             threshold_db: -100.0,
         });
-        assert!(
-            !gate.update(-9.0, 1010.0),
-            "one frame over the line is not enough"
-        );
-        assert!(gate.update(-9.0, 1020.0));
+        assert!(gate.update(-9.0, 1010.0));
     }
 
     #[test]
-    fn two_frames_of_three_over_the_line_open_and_the_hold_keeps_it_open() {
+    fn one_frame_over_the_line_opens_and_the_hold_keeps_it_open() {
         let mut gate = manual(-50.0);
         let (_, now) = run(&mut gate, -90.0, 5, 0.0);
-        // One frame over the line (a click) does not open it; two of the last three do, a quiet one between them.
-        assert!(!gate.update(-40.0, now + 10.0), "one frame: a click");
+        assert!(gate.update(-40.0, now + 10.0));
+        // Quiet again: open for the hold (300 ms), closed after it.
+        let (open, _) = run(&mut gate, -90.0, 30, now + 10.0);
+        assert!(open, "30 frames = 300 ms: still held");
+        assert!(!gate.update(-90.0, now + 10.0 + 310.0 + 10.0));
+    }
+
+    /// The automatic line: one frame over it (a click) does not open it, two of the last three do; it holds 200 ms.
+    #[test]
+    fn on_the_automatic_line_two_frames_of_three_open_and_the_hold_is_200_ms() {
+        let mut gate = SensitivityGate::default();
+        let (_, now) = run(&mut gate, -90.0, 300, 0.0);
+        let line = gate.threshold();
+        let over = line + 10.0;
+        assert!(!gate.update(over, now + 10.0), "one frame: a click");
         let (open, now) = run(&mut gate, -90.0, 5, now + 10.0);
         assert!(!open);
-        assert!(!gate.update(-40.0, now + 10.0));
+        assert!(!gate.update(over, now + 10.0));
         assert!(!gate.update(-90.0, now + 20.0));
-        assert!(gate.update(-40.0, now + 30.0), "two of the last three");
-        // Quiet again: open for the hold (200 ms), closed after it.
+        assert!(gate.update(over, now + 30.0), "two of the last three");
         let (open, _) = run(&mut gate, -90.0, 20, now + 30.0);
         assert!(open, "20 frames = 200 ms: still held");
         assert!(!gate.update(-90.0, now + 30.0 + 210.0));
@@ -521,13 +549,13 @@ mod tests {
     fn automatic_starts_at_minus_48_then_follows_the_floor_plus_18() {
         let mut gate = SensitivityGate::default();
         assert_eq!(gate.threshold(), -48.0);
-        // A room at -65 dB: after the first 100 ms block the floor is -65, the line -47.
-        run(&mut gate, -65.0, 10, 0.0);
-        assert_eq!(gate.threshold(), -47.0);
-        // Never below -55 or above -30.
+        // A room at -52 dB: after the first 100 ms block the floor is -52, the line -34.
+        run(&mut gate, -52.0, 10, 0.0);
+        assert_eq!(gate.threshold(), -34.0);
+        // Never below -38 or above -30.
         let mut quiet = SensitivityGate::default();
         run(&mut quiet, -100.0, 10, 0.0);
-        assert_eq!(quiet.threshold(), -55.0);
+        assert_eq!(quiet.threshold(), -38.0);
         let mut loud = SensitivityGate::default();
         run(&mut loud, -5.0, 10, 0.0);
         assert_eq!(loud.threshold(), -30.0);
@@ -550,22 +578,22 @@ mod tests {
         assert_eq!(gate.floor, Some(-90.0));
     }
 
-    /// After-reset voice.md C.6: in a room alternating -60 and -40 dB the floor is the quiet half (the 20th
-    /// percentile), not its average; and a dead-silent room's line never falls under -55 dB.
+    /// After-reset voice.md C.6: in a room alternating -55 and -35 dB the floor is the quiet half (the 20th
+    /// percentile), not its average; and a dead-silent room's line never falls under -38 dB.
     #[test]
-    fn the_floor_is_the_20th_percentile_and_the_line_never_falls_under_minus_55() {
+    fn the_floor_is_the_20th_percentile_and_the_line_never_falls_under_minus_38() {
         let mut gate = SensitivityGate::default();
         let mut now = 0.0;
         for n in 0..400 {
             now += FRAME_MS;
-            gate.update(if n % 2 == 0 { -60.0 } else { -40.0 }, now);
+            gate.update(if n % 2 == 0 { -55.0 } else { -35.0 }, now);
         }
-        assert_eq!(gate.floor, Some(-60.0));
-        assert_eq!(gate.threshold(), -42.0);
+        assert_eq!(gate.floor, Some(-55.0));
+        assert_eq!(gate.threshold(), -37.0);
         let mut silent = SensitivityGate::default();
         run(&mut silent, -100.0, 400, 0.0);
         assert_eq!(silent.floor, Some(-100.0));
-        assert_eq!(silent.threshold(), -55.0);
+        assert_eq!(silent.threshold(), -38.0);
     }
 
     #[test]

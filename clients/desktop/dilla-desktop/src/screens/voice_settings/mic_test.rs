@@ -238,8 +238,8 @@ fn processor_of(mode: NoiseMode) -> Processor {
     }
 }
 
-/// The call's own input stage ([`InputStage`]: input volume, voice gate, level gate, ramp, one frame late) and the
-/// meter's level every 50 ms.
+/// The call's own input stage ([`InputStage`]: input volume, voice gate, level gate, ramp, one or two frames late) and
+/// the meter's level every 50 ms.
 struct Stage {
     input: InputStage,
     frames: u64,

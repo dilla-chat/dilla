@@ -164,15 +164,20 @@ fn a_steady_dishwasher_is_not_sent() {
 /// The near and far voice over a quiet room (-60 dBFS): 3 s of room, then the recording scaled by `db` mixed into the
 /// room. Answers the frames of the voice.
 fn voice_in_a_room(db: f32) -> (Vec<Vec<i16>>, std::ops::Range<usize>) {
+    voice_in_a_room_at(-60.0, db)
+}
+
+/// [`voice_in_a_room`] in a room at `room_db` dBFS.
+fn voice_in_a_room_at(room_db: f32, db: f32) -> (Vec<Vec<i16>>, std::ops::Range<usize>) {
     let mut rng = Rng::new();
-    let mut frames = room(&mut rng, -60.0, 300);
+    let mut frames = room(&mut rng, room_db, 300);
     let start = frames.len();
     for f in speech_frames() {
-        frames.push(add(&scaled(&f, db), &to_i16(&rng.noise(-60.0))));
+        frames.push(add(&scaled(&f, db), &to_i16(&rng.noise(room_db))));
     }
     let end = frames.len();
     // The tail the buffers still hold.
-    frames.extend(room(&mut rng, -60.0, 50));
+    frames.extend(room(&mut rng, room_db, 50));
     (frames, start..end)
 }
 
@@ -181,12 +186,10 @@ fn voice_sent(sent: &[Vec<i16>], voice: &std::ops::Range<usize>) -> f32 {
     sent_count(&sent[voice.start..]) as f32 / voice.len() as f32
 }
 
-/// A voice from another room: the recording this far down. The recording is hot (its loud frames at -25..-14 dBFS),
-/// so 35 dB down puts its loud frames at -60..-49 dBFS, voice.md's "another room". voice.md proposed 25 dB down: with
-/// these values that is still sent (measured: about half of it on both chains; 30 dB down: none on the default
-/// feeder, about 40 % on the live chain, whose room measures 3 dB quieter after the high-pass filter). Its peaks then
-/// sit over a quiet room's line (floor plus 18 dB): only a higher line keeps it out.
-const FAR_DB: f32 = -35.0;
+/// A voice from across the room or the next one: the recording this far down. The recording is hot (its loud frames
+/// at -25..-14 dBFS), so 25 dB down its loud frames reach about -40 dBFS: over the floor plus 18 dB of a quiet room,
+/// kept out by the automatic line's lower bound (-38 dB; Jonas, 2026-12-21: "Stricter").
+const FAR_DB: f32 = -25.0;
 
 /// C.2: the recording [`FAR_DB`] down (a voice from another room) over a quiet room is not sent (at most 5 % of its
 /// frames); at its own level (near) at least a quarter is, the bar speech has always had.
@@ -235,7 +238,8 @@ fn a_short_burst_tail_is_bounded() {
             sent_count(&sent[start..]),
             last.map(|l| l as i64 + 1 - (end + LAG) as i64)
         );
-        if let Some(last) = last {
+        let last = last.unwrap_or_else(|| panic!("{name}: the burst was not sent at all"));
+        {
             assert!(last >= start, "{name}: the room before the burst was sent");
             assert!(
                 last < end + LAG + 25,
@@ -297,4 +301,35 @@ fn the_live_level_is_taken_ahead_of_gain_control() {
         lifted >= 6.0,
         "gain control lifted the voice {lifted:.1} dB"
     );
+}
+
+/// Round 1 (Jonas: "Stricter"): in a quiet room (a floor about -70 dBFS ahead of gain control, its line at the lower
+/// bound) a voice 25 or 35 dB down is not sent (at most 5 % of its frames) on the default feeder and on the live chain;
+/// the near voice is (at least a quarter).
+#[test]
+fn in_a_quiet_room_far_speech_is_not_sent_near_speech_is() {
+    for (name, chain) in [
+        (
+            "default",
+            (|f: &[Vec<i16>]| send(&mut default_feeder(), f)) as fn(&[Vec<i16>]) -> Vec<Vec<i16>>,
+        ),
+        ("live", |f: &[Vec<i16>]| live_feeder().send(f)),
+    ] {
+        let (near, voice) = voice_in_a_room_at(-70.0, 0.0);
+        let near_sent = voice_sent(&chain(&near), &voice);
+        println!("quiet room, {name}: near {near_sent:.2} of the voice sent");
+        assert!(
+            near_sent >= 0.25,
+            "{name}: near: {near_sent:.2} of the voice sent"
+        );
+        for db in [-25.0, -35.0] {
+            let (far, voice) = voice_in_a_room_at(-70.0, db);
+            let far_sent = voice_sent(&chain(&far), &voice);
+            println!("quiet room, {name}: {db} dB down {far_sent:.2} of the voice sent");
+            assert!(
+                far_sent <= 0.05,
+                "{name}: {db} dB down: {far_sent:.2} of the voice sent"
+            );
+        }
+    }
 }

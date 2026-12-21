@@ -5024,7 +5024,7 @@ mod gate_tests {
     /// Room noise and soft keyboard clicks under the line are never sent: every frame is silence (which the encoder's DTX
     /// turns into no packet at all), and the level the own tile reads is 0. RNNoise takes this white noise with its
     /// bursts for a voice after a while; the level gate in series still keeps it out, its line the room's floor plus
-    /// 15 dB.
+    /// its margin.
     #[test]
     fn room_noise_alone_is_sent_as_silence() {
         let mut feeder = detecting_feeder(VAD, NoiseMode::Off);
@@ -5115,7 +5115,7 @@ mod gate_tests {
         let quiet: Vec<Vec<i16>> = (0..100).map(|_| synth.noise(-80.0)).collect();
         send(&mut feeder, &quiet);
         let quiet_line = feeder.stage.threshold();
-        assert!(quiet_line <= -55.0, "a quiet room's line: {quiet_line}");
+        assert!(quiet_line <= -38.0, "a quiet room's line: {quiet_line}");
         restart.store(true, Ordering::SeqCst);
         let noisy: Vec<Vec<i16>> = (0..10).map(|_| synth.noise(-50.0)).collect();
         let sent = send(&mut feeder, &noisy);
@@ -5126,7 +5126,7 @@ mod gate_tests {
     }
 
     /// A new input setting (a manual line lowered from 0 dB to -100 dB, then the input volume) applies from the next
-    /// frame, in the call: the gate opens on the second frame over the new line, and the first leaves two frames late.
+    /// frame, in the call.
     #[test]
     fn a_new_input_setting_applies_at_the_next_frame() {
         let line = |threshold_db| InputConfig {
@@ -5147,10 +5147,7 @@ mod gate_tests {
         tx.send_replace(line(-100.0));
         let speech: Vec<Vec<i16>> = (0..3).map(|_| synth.speech(0.1)).collect();
         let sent = send(&mut feeder, &speech);
-        assert_eq!(
-            sent[LOOKAHEAD], speech[0],
-            "sent from the frame after the change"
-        );
+        assert_eq!(sent[1], speech[0], "sent from the frame after the change");
         // The input volume: 50 % halves what is sent.
         tx.send_replace(InputConfig {
             gain: 0.5,
@@ -5159,7 +5156,7 @@ mod gate_tests {
         let speech: Vec<Vec<i16>> = (0..3).map(|_| synth.speech(0.1)).collect();
         let sent = send(&mut feeder, &speech);
         let peak = |f: &[i16]| f.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
-        let ratio = f32::from(peak(&sent[2])) / f32::from(peak(&speech[0]));
+        let ratio = f32::from(peak(&sent[2])) / f32::from(peak(&speech[1]));
         assert!((ratio - 0.5).abs() < 0.01, "{ratio}");
     }
 }
