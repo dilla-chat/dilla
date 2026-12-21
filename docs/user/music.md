@@ -99,3 +99,10 @@ command to request a fresh connection.
 
 When a call ends while a track is playing, the Bot leaves that track paused where it was and does not start the next
 one by itself. Play it again when you want it.
+
+## When the Bot can't play
+
+If you ask for music and the Bot can't play it, it tells you why. The usual reasons: the voice channel is private and
+the Bot is not a member of it, or the Bot is not allowed to join or speak there. The reply says what to change: add the
+Bot to the private channel, or give it permission to connect and speak in the channel. Only you see that reply.
+

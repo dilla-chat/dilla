@@ -262,6 +262,11 @@ or a second-factor confirmation) unlocks after about 15 seconds if its request c
 that go over HTTP; those fail on their own, longer timeout. A message you type while offline still waits and sends
 when the connection returns. Escape closes the confirmation in the members pane (kick, ban, timeout).
 
+Server channels wait when the app starts. Until the app has checked the server for messages a moderator removed while
+you were away, a server channel shows "loading" instead of its history. This normally takes a second or two. Offline, a
+server channel shows that it is waiting for the connection, and it stays that way until the connection returns: you never
+see a message a moderator removed while the app was closed. Direct messages are not affected.
+
 ### Logs
 
 When something fails (a call that does not join, an update that does not apply), the app's log says why. It is a

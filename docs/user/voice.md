@@ -54,9 +54,13 @@ list and on their tile.
 
 **Speaking lights within a beat.** The app reads the level of the audio it plays (and, for yourself, of your own
 microphone) and lights the dot as soon as someone speaks, without waiting for the instance to say so. Your own tile, sidebar entry and avatar ring light almost at once and go dark about a fifth of a second after you stop, only while your microphone is really sending: never
-while you are muted, deafened or paused, or while push to talk is up, and no dot lights for anyone while
-the call is paused for you. When a person's audio is not playing for you (you are deafened, or their volume for you is
+while you are muted or paused, or while push to talk is up, and no dot lights for anyone while
+the call is paused for you. When a person's audio is not playing for you (their volume for you is
 0 %), the dot follows the instance's own report instead, which is about a second behind.
+
+**Any sound from a microphone lights the ring.** A ring lights whenever sound from someone's microphone reaches you,
+even background noise, a cough or a short sound, and it still lights while you are deafened. Screen-share sound does not
+light anyone's ring: only microphones do.
 
 Each person's tile has "volume for {name}": it changes how loud that person is for you only, from 0 % to 200 %. The
 value shows beside it, and the mark in the middle is 100 %, the volume they arrive at. The volume sits at the foot of the
@@ -229,6 +233,9 @@ they work while another window has focus too. The switch is kept per device and 
 With the switch off, a push-to-talk key held when the window loses focus is released; with it on, it stays held until
 you let go.
 
+If you talk softly, or use a quiet laptop microphone and others can't hear you, set a manual sensitivity: in
+Settings → Voice & audio, turn off **Set sensitivity automatically** and drag the line lower. Or use push to talk.
+
 When push to talk is on, the mute button in the user panel carries a small "PTT" tag.
 
 **Voice activity** is the default: the microphone sends while your voice is over the sensitivity line (below). To use
@@ -257,7 +264,9 @@ Settings → Voice & audio has these groups:
 
 - **Devices**: **Input device** and **Output device** ("System default" unless you pick one), each with its **Volume**
   (0 to 200 %, 100 % unless you change it). The input volume is applied on this device before your voice is encrypted;
-  the output volume scales everyone you hear. A call plays on the output device you picked: change it during a call and
+  the output volume scales everyone you hear. Right under Output volume is **App sounds volume** (0 to 100 %, 100 % unless
+  you change it): it sets how loud dilla's own sounds are (call sounds, the ring, holiday sounds and the About tune). It does
+  not change people's voices, screen-share sound or the soundboard. Each device keeps its own setting. A call plays on the output device you picked: change it during a call and
   the sound moves at once. If that device cannot be opened, the call plays on System default and says "Your speaker
   could not be opened. Dilla is using System default." On Linux, Input device and Output device list what your
   desktop's sound settings list (PipeWire or PulseAudio), by the same names. System default follows the default you set
@@ -274,6 +283,8 @@ Settings → Voice & audio has these groups:
   while the level is over it. The pill says "Not testing", "You’re being heard" or "Too quiet to send", with the level and
   the threshold in dB beside it. With **Set sensitivity automatically** on (the default), dilla puts the line 15 dB over
   your room's noise (between −70 and −30 dB) and keeps it there as the room changes, never raising it into your voice.
+  The automatic line is stricter than before: speech from across the room or from another room, and steady background
+  noise, no longer get through. If you talk softly and others can't hear you, turn it off and set the line yourself.
   Turn it off to drag the line yourself, or move it with the arrow keys (1 dB) and Page Up and Page Down (10 dB). A
   voice under the line is not sent at all: while the gate is closed (and while you are muted) nothing leaves your
   device but a small keep-alive now and then, and the others hear silence. Keyboard clicks, fans and other noise are not
