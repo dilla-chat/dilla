@@ -288,6 +288,34 @@ impl Bits {
         }
     }
 
+    /// One step of the loose pieces only (battery saver, own media full screen: what fell off a moved ledge keeps falling
+    /// while everything else holds still). The effect's time does not move. A loose piece ends as in [`Bits::step`].
+    pub fn step_loose(&mut self, dt_ms: f32, kinds: &[BitKind], solids: &Solids) {
+        let (dt, k) = frame_k(dt_ms);
+        let t = self.t_ms;
+        let ceiling = solids.ceiling();
+        let mut i = 0;
+        while i < self.bits.len() {
+            let mut b = self.bits[i];
+            if !b.loose {
+                i += 1;
+                continue;
+            }
+            let Some(kind) = kinds.get(usize::from(b.kind)).copied() else {
+                self.bits.swap_remove(i);
+                continue;
+            };
+            step_bit(&mut b, &kind, t, k);
+            b.age += dt;
+            if self.out(&b, kind.dir, ceiling) || solids.contains(b.x, b.y) {
+                self.bits.swap_remove(i);
+                continue;
+            }
+            self.bits[i] = b;
+            i += 1;
+        }
+    }
+
     /// Every piece in the air for which `ended` holds comes back as a new one (an ember that burnt out near the top).
     pub fn recycle(
         &mut self,

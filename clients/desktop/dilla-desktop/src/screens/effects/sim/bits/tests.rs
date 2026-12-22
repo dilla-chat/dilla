@@ -141,3 +141,29 @@ fn the_target_count_stays_in_the_air() {
     bits.step(16.7, &k, &solids, None, |_, _, _| false, &mut rng);
     assert_eq!(bits.len(), 5);
 }
+
+/// Battery saver: only the loose pieces move, the effect's time holds, and a loose piece ends below the window.
+#[test]
+fn a_loose_only_step_moves_the_loose_pieces_alone() {
+    let k = [kind(1.0, true)];
+    let solids = Solids::default();
+    let mut bits = Bits::new(800.0, 600.0);
+    bits.set_room(MAX_PIECES);
+    assert!(bits.push(held(400.0, 300.0, 0.0)));
+    assert!(bits.push(Bit {
+        loose: true,
+        vy: -1.0,
+        ..held(500.0, 300.0, -1.0)
+    }));
+    let t = bits.t_ms();
+    let still = bits.all()[0];
+    bits.step_loose(16.7, &k, &solids);
+    assert_eq!(bits.all()[0], still, "the falling piece holds still");
+    assert!(bits.all()[1].y < 300.0, "the loose one flies up first");
+    assert_eq!(bits.t_ms(), t, "the time holds");
+    for _ in 0..600 {
+        bits.step_loose(16.7, &k, &solids);
+    }
+    assert_eq!(bits.loose(), 0, "it left below the window");
+    assert_eq!(bits.falling(), 1);
+}

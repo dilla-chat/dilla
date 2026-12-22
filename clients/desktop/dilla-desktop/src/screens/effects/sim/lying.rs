@@ -210,10 +210,28 @@ impl Lying {
     /// Brings the ledges in line with `spots`: a spot that moved (by more than 0.05 px) or went away drops what it holds
     /// as loose pieces into `out`, as long as `out` holds fewer than `room`; past it they are dropped quietly (they are
     /// not snow). The spot starts empty. Allocates nothing.
-    pub fn sync(&mut self, spots: &[Spot], room: usize, out: &mut Vec<Bit>, rng: &mut EffectsRng) {
+    ///
+    /// With `hold` (nothing may shed: a viewer or a covering card), nothing falls, as with the piles: a moved spot keeps
+    /// what lies on it (it follows, less what no longer fits its width) and a gone one is held until the next sync
+    /// without `hold`, which drops it.
+    pub fn sync(
+        &mut self,
+        spots: &[Spot],
+        room: usize,
+        hold: bool,
+        out: &mut Vec<Bit>,
+        rng: &mut EffectsRng,
+    ) {
         for e in &mut self.entries {
             let now = spots.iter().find(|s| s.key == e.spot.key);
             if now.is_some_and(|s| same_place(&e.spot, s)) {
+                continue;
+            }
+            if hold {
+                if let Some(s) = now {
+                    e.lies.retain(|l| l.x <= s.w);
+                    e.spot = *s;
+                }
                 continue;
             }
             for lie in e.lies.drain(..) {
@@ -225,8 +243,10 @@ impl Lying {
                 e.spot = *s;
             }
         }
-        self.entries
-            .retain(|e| spots.iter().any(|s| s.key == e.spot.key));
+        if !hold {
+            self.entries
+                .retain(|e| spots.iter().any(|s| s.key == e.spot.key));
+        }
     }
 
     /// A knock: each piece falls with chance `part`, pushed `push`, within the limit.

@@ -145,6 +145,9 @@ pub fn keeps_piles(from: Scene, to: Scene) -> bool {
 }
 
 /// A holiday's own state (decorations, lights, the fire...), beside the snow and the bits.
+// One per window's layer, made at midnight and kept in place: the variants' sizes differ (a stub is empty), and boxing
+// them would only add an indirection to every step.
+#[allow(clippy::large_enum_variant)]
 pub enum Extra {
     None,
     Lucia(lucia::State),

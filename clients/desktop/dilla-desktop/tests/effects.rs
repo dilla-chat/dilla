@@ -2348,6 +2348,118 @@ fn a_gone_views_snow_falls_over_time_and_the_queue_empties(cx: &mut TestAppConte
     assert_eq!(vcx.update(|_, cx| layer::orphans(id, cx)), 0);
 }
 
+/// How many pieces lie on the window's ledges, all told.
+fn lying_total(vcx: &mut VisualTestContext, id: WindowId) -> usize {
+    vcx.update(|_, cx| layer::lying(id, cx))
+        .iter()
+        .map(|(_, n)| *n)
+        .sum()
+}
+
+/// How many pieces lie on the composer (it sits at the window's bottom: a shorter window moves it).
+fn on_composer(vcx: &mut VisualTestContext, id: WindowId) -> usize {
+    vcx.update(|_, cx| layer::lying(id, cx))
+        .iter()
+        .filter(|(k, _)| *k == LedgeKind::Composer)
+        .map(|(_, n)| *n)
+        .sum()
+}
+
+/// A holiday whose pieces lie on the ledges (Valentine's roses), the composer's among them, and the window's size.
+fn holiday_with_lying(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<AppView>,
+    &mut VisualTestContext,
+    WindowId,
+    gpui::Size<Pixels>,
+) {
+    let (app, vcx, id) = holiday(cx, "messages/link-preview", Scene::Valentines, dec(24));
+    for _ in 0..120 {
+        frames(vcx, 16, 50);
+        if on_composer(vcx, id) > 1 {
+            break;
+        }
+    }
+    assert!(on_composer(vcx, id) > 1, "roses lie on the composer");
+    let size = vcx.update(|window, _| window.viewport_size());
+    (app, vcx, id, size)
+}
+
+/// C0 fix I1: under battery saver, what lies on a moved ledge keeps falling and is drawn until it leaves; then the layer
+/// is idle again.
+#[gpui::test]
+fn a_lying_piece_falls_off_a_moved_ledge_under_battery_saver(cx: &mut TestAppContext) {
+    let (_, vcx, id, size) = holiday_with_lying(cx);
+    vcx.update(|_, cx| effects::set_low_power(true, cx));
+    frames(vcx, 16, 2);
+    assert_eq!(paused(vcx, id), Some(PauseReason::BatterySaver));
+    let before = lying_total(vcx, id);
+    vcx.simulate_resize(gpui::size(size.width, size.height - px(120.0)));
+    vcx.run_until_parked();
+    let asked = vcx.update(|_, cx| layer::requests(id, cx));
+    frames(vcx, 16, 2);
+    assert_eq!(
+        on_composer(vcx, id),
+        0,
+        "the composer moved and dropped its roses"
+    );
+    assert!(lying_total(vcx, id) < before);
+    let loose = parts(vcx, id)[4];
+    assert!(loose > 0, "they fall");
+    assert!(
+        vcx.update(|_, cx| layer::requests(id, cx)) > asked,
+        "frames run while they fall"
+    );
+    assert!(
+        vcx.update(|_, cx| layer::painted_bits(id, cx)) > 0,
+        "and they are drawn"
+    );
+    let falling = parts(vcx, id)[1];
+    frames(vcx, 16, 600);
+    assert_eq!(parts(vcx, id)[4], 0, "they are gone");
+    assert_eq!(
+        parts(vcx, id)[1],
+        falling,
+        "the rest of the holiday held still"
+    );
+    let asked = vcx.update(|_, cx| layer::requests(id, cx));
+    frames(vcx, 16, 5);
+    assert_eq!(
+        vcx.update(|_, cx| layer::requests(id, cx)),
+        asked,
+        "idle again"
+    );
+}
+
+/// C0 fix M-c: under a viewer nothing is shed: what lies on a moved ledge stays on it (it follows, as the piles do),
+/// nothing falls, no frame runs; closed, it is still there.
+#[gpui::test]
+fn a_viewer_keeps_what_lies_on_a_moved_ledge(cx: &mut TestAppContext) {
+    let (app, vcx, id, size) = holiday_with_lying(cx);
+    open_viewer(vcx, id);
+    redraw(vcx, &app);
+    frames(vcx, 16, 3);
+    let before = lying_total(vcx, id);
+    vcx.simulate_resize(gpui::size(size.width, size.height - px(120.0)));
+    vcx.run_until_parked();
+    frames(vcx, 16, 3);
+    assert_eq!(parts(vcx, id)[4], 0, "nothing falls under it");
+    assert_eq!(lying_total(vcx, id), before, "none is lost");
+    assert!(on_composer(vcx, id) > 1, "the composer's stay on it");
+    let asked = vcx.update(|_, cx| layer::requests(id, cx));
+    frames(vcx, 16, 10);
+    assert_eq!(
+        vcx.update(|_, cx| layer::requests(id, cx)),
+        asked,
+        "no frame runs"
+    );
+    vcx.update(|_, cx| dilla_desktop::screens::attachments::ui::close_lightbox(cx));
+    vcx.run_until_parked();
+    frames(vcx, 16, 2);
+    assert!(lying_total(vcx, id) >= before, "it is still there");
+}
+
 /// I1: a viewer (or a covering card) blocks shedding whatever else pauses the layer: under battery saver the old view's
 /// snow is held, nothing falls unseen, no frame runs; when it is gone again the snow comes back or falls, none lost.
 #[gpui::test]

@@ -161,6 +161,9 @@ pub struct EffectsLayer {
     /// The pieces in the air that no picture hides, for this paint.
     shown_bits: Vec<Bit>,
     pen: Pen,
+    /// How many pieces in the air the last paint drew (tests).
+    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+    painted_bits: usize,
 }
 
 /// A ledge of a layer above 0: its key, the snow drawn on it (px, 0 while nothing is drawn) and how many pieces lie on
@@ -443,6 +446,8 @@ impl EffectsLayer {
             ended: Vec::with_capacity(ENDED_CAP),
             shown_bits: Vec::with_capacity(MAX_PIECES),
             pen: Pen::new(),
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            painted_bits: 0,
         }
     }
 
@@ -851,15 +856,17 @@ impl EffectsLayer {
             &mut self.rng,
             &mut self.reflow_loose,
         );
-        // What lies on a ledge that moved or went falls (within the room while snow may fall; else it goes quietly). Worn
-        // and rooted decorations follow their ledges in the holiday's own step.
+        // What lies on a ledge that moved or went falls, within the room, while snow may fall. While nothing may shed
+        // (a viewer, a covering card) it is kept as the piles are: it follows a moved ledge, a gone one's is held. Worn and
+        // rooted decorations follow their ledges in the holiday's own step.
         self.spots.clear();
         self.spots
             .extend(self.ledges.iter().map(spot).filter(|s| s.w >= MIN_LEDGE_W));
         self.share_room();
         let room = if sheds { self.bits_room() } else { 0 };
+        let hold = mode == Mode::Moving && !sheds;
         self.lying
-            .sync(&self.spots, room, &mut self.loose_bits, &mut self.rng);
+            .sync(&self.spots, room, hold, &mut self.loose_bits, &mut self.rng);
         self.throw_loose_bits();
         let running = mode == Mode::Moving && self.paused.is_none();
         if !running {
@@ -874,7 +881,8 @@ impl EffectsLayer {
                 && (!self.reflow_loose.is_empty()
                     || self.field.loose_count() > 0
                     || self.piles.orphans() > 0
-                    || !self.field.frags().is_empty())
+                    || !self.field.frags().is_empty()
+                    || self.bits.loose() > 0)
             {
                 // The layout changed under a window that is visible but paused: the piled snow falls right away
                 // (only it moves), and the layer is idle again when it is gone.
@@ -888,6 +896,8 @@ impl EffectsLayer {
                 // (A window throttled to under 1 fps still moves its snow: the step clamps its dt.)
                 self.field
                     .step_loose(dt, &mut self.piles, &self.solids, &mut self.rng);
+                // What fell off a moved ledge falls too; the rest of the holiday holds still.
+                self.bits.step_loose(dt, self.recipe().bits, &self.solids);
                 self.last_frame = Some(now);
                 self.falling_only = true;
                 self.idle = false;
@@ -1087,6 +1097,10 @@ impl EffectsLayer {
     /// overlay's paints its own), the holiday's decorations, then (while it moves) the pieces in the air that no picture
     /// hides, the falling decorations and the sparks.
     fn paint_holiday(&mut self, window: &mut Window) {
+        #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+        {
+            self.painted_bits = 0;
+        }
         if matches!(self.extra, Extra::None) && self.bits.is_empty() && self.lying.is_empty() {
             return;
         }
@@ -1100,8 +1114,9 @@ impl EffectsLayer {
         let t = self.bits.t_ms();
         let kinds = self.recipe().bits;
         self.shown_bits.clear();
-        if self.flakes {
-            for b in self.bits.all() {
+        // Moving: every piece in the air. Falling only (battery saver, own media): the loose ones alone, as with the snow.
+        if self.flakes || self.falling_only {
+            for b in self.bits.all().iter().filter(|b| self.flakes || b.loose) {
                 let bounds = Bounds {
                     origin: point(px(b.x - b.r), px(b.y - b.r)),
                     size: size(px(b.r * 2.0), px(b.r * 2.0)),
@@ -1114,13 +1129,19 @@ impl EffectsLayer {
         let overlays = &self.overlays;
         let world = world(&self.field, &self.solids, &self.spots, &[], t);
         let (extra, lying, pen) = (&self.extra, &self.lying, &mut self.pen);
+        #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+        {
+            self.painted_bits = self.shown_bits.len();
+        }
         let (shown, bodies, fx, flakes) = (&self.shown_bits, &self.bodies, &self.fx, self.flakes);
+        let spots = &self.spots;
         window.with_content_mask(Some(mask), |window| {
             paint::paint_lying(
                 extra,
-                lying
-                    .iter()
-                    .filter(|(s, _)| !overlays.iter().any(|o| o.key == s.key)),
+                // (A ledge held while gone is not drawn: it has no place this frame.)
+                lying.iter().filter(|(s, _)| {
+                    !overlays.iter().any(|o| o.key == s.key) && spots.iter().any(|p| p.key == s.key)
+                }),
                 kinds,
                 &world,
                 pen,
@@ -1128,8 +1149,10 @@ impl EffectsLayer {
                 t,
             );
             paint::paint_extra(extra, &world, pen, window, t);
-            if flakes {
+            if !shown.is_empty() {
                 paint::paint_bits(extra, shown, kinds, &world, pen, window, t);
+            }
+            if flakes {
                 paint::paint_bodies(extra, bodies, &world, pen, window, t);
                 paint::paint_fx(extra, fx, pen, window);
             }
@@ -1578,6 +1601,11 @@ mod probes {
         out
     }
 
+    /// How many pieces in the air the last paint drew.
+    pub fn painted_bits(window: WindowId, cx: &App) -> usize {
+        layer(window, cx).map_or(0, |l| l.read(cx).painted_bits)
+    }
+
     /// The pieces of each kind: snow and its fragments, bits in the air (falling or rising), sparks, bodies, and loose
     /// bits (lying pieces in flight).
     pub fn parts(window: WindowId, cx: &App) -> [usize; 5] {
@@ -1598,8 +1626,8 @@ mod probes {
 pub use probes::{
     all_pieces, bits, capacities, decor, falling, fill_to, flake_target, fragments, frames,
     heights, hidden, hides_at, knocks, loose, loose_aged, loose_xs, lying, motion, orphans,
-    painted, parts, paused, pieces, piles, requests, scene, seed, snow_total, stop_new_flakes,
-    woken,
+    painted, painted_bits, parts, paused, pieces, piles, requests, scene, seed, snow_total,
+    stop_new_flakes, woken,
 };
 
 #[cfg(test)]

@@ -188,12 +188,12 @@ fn a_ledge_that_moves_or_disappears_drops_what_it_holds() {
     assert!(one > 5 && two > 5);
     let mut out = Vec::new();
     // Still: nothing falls.
-    lying.sync(&spots, MAX_PIECES, &mut out, &mut rng);
+    lying.sync(&spots, MAX_PIECES, false, &mut out, &mut rng);
     assert!(out.is_empty());
     // The first moves by 3 px, the second goes.
     spots[0].top += 3.0;
     spots.truncate(1);
-    lying.sync(&spots, MAX_PIECES, &mut out, &mut rng);
+    lying.sync(&spots, MAX_PIECES, false, &mut out, &mut rng);
     assert_eq!(out.len(), one + two);
     assert!(out.iter().all(|b| b.loose && b.vy < 0.0));
     assert!(
@@ -207,10 +207,10 @@ fn a_ledge_that_moves_or_disappears_drops_what_it_holds() {
     let held = lying.on(1).len();
     spots[0].x += 0.04;
     out.clear();
-    lying.sync(&spots, MAX_PIECES, &mut out, &mut rng);
+    lying.sync(&spots, MAX_PIECES, false, &mut out, &mut rng);
     assert_eq!(lying.on(1).len(), held);
     spots[0].x += 1.0;
-    lying.sync(&spots, 3, &mut out, &mut rng);
+    lying.sync(&spots, 3, false, &mut out, &mut rng);
     assert_eq!(out.len(), 3);
     assert!(lying.is_empty());
 }
@@ -251,4 +251,35 @@ fn brushing_takes_80_percent_within_16_px() {
         lying.brush(100.0, 100.0 + 23.0, 1.2, &mut rng, &mut out);
     }
     assert!(out.is_empty());
+}
+
+/// M-c: while nothing may shed (a viewer, a covering card), a moved ledge keeps what lies on it and a gone one is held,
+/// as the piles are; the next sync without `hold` drops what is still gone.
+#[test]
+fn held_ledges_keep_what_lies_on_them() {
+    let mut spots = vec![wide(), spot(2, 300.0, 200.0, Outline::Rounded(8.0))];
+    let mut rng = EffectsRng::new(5);
+    let mut lying = Lying::new();
+    for _ in 0..400 {
+        cross(&mut lying, &spots, rng.range(10.0, 190.0), 2.0, &mut rng);
+        cross(&mut lying, &spots, rng.range(310.0, 490.0), 2.0, &mut rng);
+    }
+    let (one, two) = (lying.on(1).len(), lying.on(2).len());
+    assert!(one > 5 && two > 5);
+    let mut out = Vec::new();
+    spots[0].top += 40.0;
+    let gone = spots.pop().expect("two spots");
+    lying.sync(&spots, MAX_PIECES, true, &mut out, &mut rng);
+    assert!(out.is_empty(), "nothing falls");
+    assert_eq!(lying.on(1).len(), one, "the moved ledge keeps its pieces");
+    assert_eq!(lying.on(2).len(), two, "the gone ledge's are held");
+    let (spot, _) = lying.iter().find(|(s, _)| s.key == 1).expect("ledge 1");
+    assert_eq!(spot.top, spots[0].top, "they follow it");
+    // Back again unmoved: nothing falls; then gone without `hold`: it drops.
+    spots.push(gone);
+    lying.sync(&spots, MAX_PIECES, false, &mut out, &mut rng);
+    assert!(out.is_empty());
+    spots.pop();
+    lying.sync(&spots, MAX_PIECES, false, &mut out, &mut rng);
+    assert_eq!(out.len(), two);
 }
