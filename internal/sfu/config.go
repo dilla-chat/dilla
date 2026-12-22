@@ -26,6 +26,7 @@
 //   - webhook.api_key is the keys map's own key, from the same field, or InitializeServer fails with
 //     ErrWebHookMissingAPIKey.
 //   - turn.enabled: false is LiveKit's default and is written so the file reads against the spec.
+//   - agents.endpoints.disabled: true keeps LiveKit 1.14's agent HTTP handler off; dilla runs no agents.
 //   - subscription_limit_audio/video are never rendered: they refuse a subscription statically,
 //     they do not select the loudest six (DEV-04).
 //
@@ -240,6 +241,8 @@ func (c Config) YAML() (string, error) {
 		}
 	}
 	b.WriteString("turn:\n  enabled: false\n")
+	// dilla runs no LiveKit agents, so LiveKit 1.14's agent HTTP routes are unused surface.
+	b.WriteString("agents:\n  endpoints:\n    disabled: true\n")
 	return b.String(), nil
 }
 
