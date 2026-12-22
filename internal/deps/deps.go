@@ -6,7 +6,7 @@
 // LiveKit SFU out of every ordinary compile.
 //
 // Build the package explicitly to prove the whole pinned tree still compiles
-// with the three pion `replace` directives:
+// with the two pion `replace` directives:
 //
 //	CGO_ENABLED=0 go build -tags dillapins ./internal/deps
 //

@@ -44,7 +44,7 @@ func LooksLikeSTUN(b []byte) bool {
 // not "fix" this by dropping the embedding: ConnectionState() would go with it,
 // and r.TLS would be nil.
 //
-// One accepted loss: pion/turn v5.0.13's Server.readListener does
+// One accepted loss: pion/turn v5.1.4's Server.readListener does
 // `tlsConn, ok := conn.(*tls.Conn)`, and a *peekConn is not a *tls.Conn, so
 // turn.RequestAttributes.TLS stays nil on the TURN branch. dilla's TURN auth
 // handler is HMAC over the username and never reads it, but a future "require a

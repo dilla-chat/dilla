@@ -13,21 +13,24 @@ require (
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/libdns/libdns v1.1.1
-	github.com/livekit/livekit-server v1.13.7
-	// B13: interfaces.md §3.5 pins protocol v1.51.1-0.20260905133529-a4f4b5c0c23f
-	// and server-sdk-go v2.18.1. That pair does not compile — v2.18.1 requires
-	// protocol v1.49.0, MVS lifts protocol to livekit-server v1.13.7's v1.51.1,
-	// and server-sdk-go's sipclient.go then returns the wrong type. The two
-	// pseudo-versions below are the pair verified to build on 2026-09-23.
-	github.com/livekit/protocol v1.51.1-0.20260910121219-271d9cde3897
-	github.com/livekit/server-sdk-go/v2 v2.18.2-0.20260922130803-2088dabd3442
+	github.com/livekit/livekit-server v1.14.1
+	// B13: the protocol / server-sdk-go pair is chosen, not tidied.
+	//   - protocol is livekit-server v1.14.1's own requirement (a pseudo-version,
+	//     MVS's answer): v1.56.0 is below livekit-server's floor and is refused.
+	//   - server-sdk-go v2.20.1 went back to upstream pion on dtls/v3 and does
+	//     not compile against the webrtc-pion fork (dtls/v4) the replace forces.
+	//   - v2.20.0 is the last tag on the fork line (dtls/v4, warp forks).
+	//   - Move to the next server-sdk-go that builds on dtls/v4 without
+	//     pion/webrtc/v5.
+	github.com/livekit/protocol v1.56.1-0.20261215180639-74479d5d92ba
+	github.com/livekit/server-sdk-go/v2 v2.20.0
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/pion/logging v0.2.4
-	github.com/pion/rtp v1.10.5
-	github.com/pion/stun/v3 v3.1.7
-	github.com/pion/transport/v4 v4.1.0
-	github.com/pion/turn/v5 v5.0.13
-	github.com/pion/webrtc/v4 v4.2.19
+	github.com/pion/rtp v1.10.6
+	github.com/pion/stun/v4 v4.0.1
+	github.com/pion/transport/v5 v5.1.6
+	github.com/pion/turn/v5 v5.1.4
+	github.com/pion/webrtc/v4 v4.2.26
 	github.com/pires/go-proxyproto v0.16.0
 	github.com/pquerna/otp v1.5.0
 	github.com/pressly/goose/v3 v3.30.2
@@ -60,6 +63,7 @@ require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/d5/tengo/v2 v2.17.0 // indirect
 	github.com/dennwc/iters v1.2.2 // indirect
+	github.com/dunglas/httpsfv v1.1.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/elliotchance/orderedmap/v3 v3.3.0 // indirect
 	github.com/florianl/go-tc v0.4.8 // indirect
@@ -95,8 +99,8 @@ require (
 	github.com/letsencrypt/pebble/v2 v2.10.3 // indirect
 	github.com/lithammer/shortuuid/v4 v4.3.0 // indirect
 	github.com/livekit/mageutil v0.0.0-20250511045019-0f1ff63f7731 // indirect
-	github.com/livekit/mediatransportutil v0.0.0-20260821083140-f234b534b095 // indirect
-	github.com/livekit/psrpc v0.7.7 // indirect
+	github.com/livekit/mediatransportutil v0.0.0-20261116220501-6af81419a977 // indirect
+	github.com/livekit/psrpc v0.8.3-0.20261130174834-3a5e18b97e27 // indirect
 	github.com/mackerelio/go-osstat v0.2.9 // indirect
 	github.com/magefile/mage v1.17.2 // indirect
 	github.com/mattn/go-colorable v0.1.16 // indirect
@@ -111,27 +115,31 @@ require (
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/nats-io/nats.go v1.56.0 // indirect
 	github.com/nats-io/nkeys v0.5.1 // indirect
-	github.com/nats-io/nuid v1.0.1 // indirect
 	github.com/ncruces/go-strftime v1.2.2 // indirect
 	github.com/nyaruka/phonenumbers v1.8.1 // indirect
-	github.com/ory/dockertest/v4 v4.0.1 // indirect
 	github.com/pandatix/go-abnf v0.5.5 // indirect
 	github.com/petermattis/goid v0.0.0-20261217195242-a75ce129392c // indirect
 	github.com/philhofer/fwd v1.2.1 // indirect
-	github.com/pion/datachannel v1.6.2 // indirect
-	github.com/pion/dtls/v3 v3.1.8 // indirect
-	github.com/pion/ice/v4 v4.4.0 // indirect
-	github.com/pion/interceptor v0.1.47 // indirect
-	github.com/pion/mdns/v2 v2.2.0 // indirect
+	github.com/pion/datachannel v1.6.4 // indirect
+	github.com/pion/dtls/v3 v3.1.15 // indirect
+	github.com/pion/dtls/v4 v4.0.2 // indirect
+	github.com/pion/ice/v4 v4.4.8 // indirect
+	github.com/pion/interceptor v0.1.51 // indirect
+	github.com/pion/mdns/v2 v2.2.2 // indirect
 	github.com/pion/randutil v0.1.0 // indirect
-	github.com/pion/rtcp v1.2.17 // indirect
-	github.com/pion/sctp v1.11.1 // indirect
-	github.com/pion/sdp/v3 v3.0.19 // indirect
-	github.com/pion/srtp/v3 v3.0.13 // indirect
+	github.com/pion/rtcp v1.2.20 // indirect
+	github.com/pion/sctp v1.12.1 // indirect
+	github.com/pion/sdp/v3 v3.0.20 // indirect
+	github.com/pion/srtp/v3 v3.1.3 // indirect
+	github.com/pion/stun/v3 v3.1.7 // indirect
+	github.com/pion/transport/v4 v4.1.3 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/prometheus/common v0.74.0 // indirect
 	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/puzpuzpuz/xsync/v4 v4.5.2 // indirect
+	github.com/quic-go/qpack v0.6.0 // indirect
+	github.com/quic-go/quic-go v0.64.1 // indirect
+	github.com/quic-go/webtransport-go v0.13.0 // indirect
 	github.com/redis/go-redis/v9 v9.24.1 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rogpeppe/go-internal v1.16.0 // indirect
@@ -174,14 +182,11 @@ require (
 	modernc.org/memory v1.13.2 // indirect
 )
 
-// Copied verbatim from livekit-server v1.13.7's own go.mod (lines 167, 169,
-// 171). Go ignores `replace` in dependencies, so without these three
-// github.com/livekit/livekit-server/pkg/rtc does not compile.
-replace github.com/pion/webrtc/v4 => github.com/livekit/webrtc-pion/v4 v4.2.18-warp.1
+// Copied verbatim from livekit-server v1.14.1's own go.mod (lines 185-187).
+// Go ignores `replace` in dependencies, so without these two
+// github.com/livekit/livekit-server/pkg/rtc does not compile. 1.14.1 ships no
+// dtls replace: pion/dtls/v4 is upstream. On every livekit-server bump, diff
+// its replace block against this one and copy it verbatim.
+replace github.com/pion/webrtc/v4 => github.com/livekit/webrtc-pion/v4 v4.2.25-warp.5
 
-replace github.com/pion/dtls/v3 => github.com/livekit/dtls/v3 v3.1.5-warp.1
-
-replace github.com/pion/ice/v4 => github.com/livekit/ice/v4 v4.4.0-warp.2
-
-// Pion's published permission timer race fix, backported without the transport/v5 API migration.
-replace github.com/pion/turn/v5 => ./third_party/pion-turn
+replace github.com/pion/ice/v4 => github.com/livekit/ice/v4 v4.4.8-warp.5

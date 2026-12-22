@@ -296,7 +296,7 @@ func TestServeStartsTheSFU(t *testing.T) {
 	}
 	// A join with a client-chosen protocol number, as LiveKit records it: serve's /metrics merge must
 	// not carry the label (branch review SFU-1).
-	lkprom.RecordSessionJoinLatency(4242, time.Millisecond)
+	lkprom.RecordSessionJoinLatency("4242", time.Millisecond)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr+"/metrics", nil)
 	if err != nil {
 		t.Fatal(err)

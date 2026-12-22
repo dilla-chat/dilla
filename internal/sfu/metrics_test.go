@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -109,9 +110,9 @@ func TestClientChosenLabelsCannotGrowTheServedMetrics(t *testing.T) {
 	}
 	served := LiveKitGatherer(prometheus.DefaultGatherer)
 	feed := func(n int) {
-		lkprom.RecordSessionJoinLatency(n, time.Millisecond)
-		lkprom.RecordSessionStartTime(n, false, time.Millisecond)
-		lkprom.RecordSessionDuration(n, time.Second)
+		lkprom.RecordSessionJoinLatency(strconv.Itoa(n), time.Millisecond)
+		lkprom.RecordSessionStartTime(strconv.Itoa(n), false, livekit.ClientInfo_JS, time.Millisecond)
+		lkprom.RecordSessionDuration(strconv.Itoa(n), time.Second)
 		lkprom.RecordPublishTime(fmt.Sprintf("C%d", n), livekit.TrackSource(1000+n), livekit.TrackType(1000+n),
 			time.Millisecond, livekit.ClientInfo_SDK(1000+n), livekit.ParticipantInfo_Kind(1000+n))
 		lkprom.RecordSubscribeTime("", livekit.TrackSource_MICROPHONE, livekit.TrackType_AUDIO, time.Millisecond,

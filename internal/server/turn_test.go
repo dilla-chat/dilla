@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pion/stun/v3"
+	"github.com/pion/stun/v4"
 	"github.com/pion/turn/v5"
 
 	"github.com/dilla-chat/dilla/internal/clock"
@@ -99,8 +99,8 @@ func TestAtMostTwoAllocationsPerDevice(t *testing.T) {
 	}
 }
 
-// pion v5.0.13 hands both handlers the user id the auth handler returned —
-// the device id — not the REST username (internal/server/turn.go:212 and
+// pion v5.1.4 hands both handlers the user id the auth handler returned —
+// the device id — not the REST username (internal/server/turn.go:205 and
 // allocation_manager.go:279-281). The wired handlers take either spelling, and
 // the release half is wired too: without it a device would be capped for the
 // life of the process after allocations_per_device calls.
@@ -659,10 +659,12 @@ func TestAnExpiredCredentialStillBindsButCannotAllocate(t *testing.T) {
 		t.Fatal("an expired credential allocated")
 	}
 	clk.Advance(90 * time.Second) // 3 min 30 s after issue: past max_allocation_age
-	// The refusal is the auth handler's (400), not the peer filter's (403): peer B is admitted.
+	// The refusal is the auth handler's, not the peer filter's (403): peer B is admitted. pion/turn
+	// >= 5.1.3 answers an auth-handler refusal with 401 and a fresh nonce (internal/server/util.go,
+	// v5.1.4: respondWithNonce(stun.CodeUnauthorized)); 5.0.13 answered 400.
 	if _, err := relay.WriteTo([]byte("past-max-age"), peerB.LocalAddr()); err == nil ||
-		!strings.Contains(err.Error(), "CreatePermission error response (error 400") {
-		t.Fatalf("a CreatePermission past max_allocation_age = %v, want the auth handler's 400", err)
+		!strings.Contains(err.Error(), "CreatePermission error response (error 401") {
+		t.Fatalf("a CreatePermission past max_allocation_age = %v, want the auth handler's 401", err)
 	}
 	select {
 	case got := <-gotB:
