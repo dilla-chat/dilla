@@ -4965,7 +4965,7 @@ mod gate_tests {
     }
 
     /// gpui13 Task 7 (Jonas, live on 2026-12-05: "we hear noise from the keyboards without the other person lighting up
-    /// as sending"): key clicks over the level line, faster than its 300 ms hold, are not sent. Only a voice opens voice
+    /// as sending"): key clicks over the level line, faster than its 400 ms hold, are not sent. Only a voice opens voice
     /// activity, as RNNoise's voice probability did in the web client (gate.ts `VoiceGate`).
     #[test]
     fn key_clicks_over_the_line_are_not_sent() {
@@ -5071,7 +5071,7 @@ mod gate_tests {
             "a soft word ending 350 ms on is still sent"
         );
         assert!(
-            sent[60..].iter().all(|f| silent(f)),
+            sent[50..].iter().all(|f| silent(f)),
             "closed after the hold"
         );
     }
