@@ -1112,3 +1112,15 @@ otherwise.
     - (a) Keep the shipped shared toast ("Christmas sounds and effects are on until 26 Dec.").
     - (b) Add one line per holiday (ten new strings).
     - Recommended: (a). Spec §3 and Phase B already shipped it.
+
+## Jonas answers (2026-12-22) — these override the recommendations above
+
+- **2: (a).** Early alpha: C0 + C1 with the after-reset batch (PR #294) released by 23 Dec; C2 in a second alpha by 30 Dec.
+  C3–C10 follow on the normal schedule.
+- **3: (b) Scale to fit.** Every worn item (hat, crown, Lucia candles and flame, party hat, flower crown) is drawn at
+  `min(s, room / natural_height)` so its top never rises more than the avatar's reported room (6 px) above the rim.
+  Test in C0 `sim/spots.rs`: `a_worn_item_never_rises_above_the_room` (Santa hat on a 30 px avatar, room 6 → top at
+  most 6 px above the rim; on a 36 px avatar with room 20 → drawn at `s = 1`, unscaled).
+- **4: (a).** Falling pieces land on boxes; hearts, embers and fireworks pass in front.
+- **6: (b).** Worn and rooted things follow their ledge; lying pieces, eggs and pumpkins fall.
+- **1, 5, 7, 8, 9, 10, 11:** not asked; the recommendation stands as a controller ruling.
