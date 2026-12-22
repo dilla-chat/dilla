@@ -167,3 +167,34 @@ fn a_loose_only_step_moves_the_loose_pieces_alone() {
     assert_eq!(bits.loose(), 0, "it left below the window");
     assert_eq!(bits.falling(), 1);
 }
+
+/// C0 minor M-a: a boxed piece that settles and falls onto a box from above lands on it (it is gone from the air and a new
+/// one comes at the top); it does not fade where it hit. One that meets a side, or does not settle, still fades.
+#[test]
+fn a_settling_bit_that_falls_onto_a_box_from_above_lands_on_it() {
+    let mut settling = kind(1.0, true);
+    settling.settles = true;
+    let solids = boxed();
+    let mut rng = EffectsRng::new(6);
+    let mut bits = Bits::new(800.0, 600.0);
+    bits.set_target(1);
+    // Just above the box's top, falling into it.
+    bits.push(held(150.0, 99.9, 3.0));
+    bits.step(16.7, &[settling], &solids, None, |_, _, _| false, &mut rng);
+    let b = bits.all()[0];
+    assert_eq!(b.age, 0.0, "it does not fade: {b:?}");
+    assert!(b.y < 0.0, "it landed and a new one is at the top: {b:?}");
+    // A side hit of the same kind still fades where it was.
+    let mut bits = Bits::new(800.0, 600.0);
+    bits.set_target(1);
+    bits.push(held(99.9, 150.0, 1.0));
+    bits.step(16.7, &[settling], &solids, None, |_, _, _| false, &mut rng);
+    assert!(bits.all()[0].age > 0.0, "a side hit fades");
+    // A piece that does not settle fades from above too.
+    let plain = kind(1.0, true);
+    let mut bits = Bits::new(800.0, 600.0);
+    bits.set_target(1);
+    bits.push(held(150.0, 99.9, 3.0));
+    bits.step(16.7, &[plain], &solids, None, |_, _, _| false, &mut rng);
+    assert!(bits.all()[0].age > 0.0, "a piece that never settles fades");
+}

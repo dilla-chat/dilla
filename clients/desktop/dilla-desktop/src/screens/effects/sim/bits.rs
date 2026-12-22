@@ -206,8 +206,9 @@ impl Bits {
 
     /// One step. New pieces come in until `target` are in the air (within the room). A settling piece asks `land`
     /// whether it lies down (it is gone from the air, and a new one comes). A piece that left the window comes back on
-    /// its far side: a falling one at the top, a rising one at the bottom. A falling boxed piece that meets a box fades out
-    /// where it was over `FADE_MS`, then comes back at the top. Risers pass in front of boxes. A loose piece never lands:
+    /// its far side: a falling one at the top, a rising one at the bottom. A settling boxed piece that falls onto a box from
+    /// above lands on it; any other falling boxed piece that meets a box fades out where it was over `FADE_MS`, then comes
+    /// back at the top. Risers pass in front of boxes. A loose piece never lands:
     /// it ends when it meets a box or leaves the window.
     pub fn step(
         &mut self,
@@ -266,6 +267,15 @@ impl Bits {
                 step_bit(&mut b, &kind, t, k);
                 let mut gone = self.out(&b, kind.dir, ceiling);
                 if !gone && kind.settles && kind.dir > 0.0 && land(&b, py, rng) {
+                    gone = true;
+                }
+                // A settling piece that falls onto a box from above lands on it (it is gone from the air, as on a ledge).
+                if !gone
+                    && kind.boxed
+                    && kind.settles
+                    && kind.dir > 0.0
+                    && solids.enters_from_above(px, py, b.x, b.y)
+                {
                     gone = true;
                 }
                 if !gone && kind.boxed && kind.dir > 0.0 && solids.contains(b.x, b.y) {

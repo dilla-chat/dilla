@@ -80,6 +80,9 @@ pub struct EffectsLayer {
     reflow_loose: Vec<Piece>,
     /// Whether a box covers the window below the top bar (a full-screen card): nothing of the snow is seen.
     covered: bool,
+    /// A midnight into a scene without snow came while a viewer or a covering card was over the piles: they are kept
+    /// under it and thrown (knocked off) once nothing blocks.
+    throw_piles: bool,
     outline: Vec<(f32, f32)>,
     /// The smoothed height of each column of the pile being drawn, and the outline grown by one glow ring.
     thick: Vec<f32>,
@@ -399,6 +402,7 @@ impl EffectsLayer {
             ledges: Vec::with_capacity(LEDGES_CAP),
             reflow_loose: Vec::with_capacity(MAX_PIECES),
             covered: false,
+            throw_piles: false,
             outline: Vec::with_capacity(OUTLINE_CAP),
             solids: Solids::with_capacity(SOLIDS_CAP),
             solid_boxes: Vec::with_capacity(SOLIDS_CAP),
@@ -500,12 +504,14 @@ impl EffectsLayer {
     }
 
     /// Midnight (or the first frame): the scene is now `scene`. The falling snow's target follows its recipe; piles stay only
-    /// if both scenes pile (else every one is knocked off, as a view change does, or cleared while nothing may shed); the
+    /// if both scenes pile (else every one is knocked off, as a view change does; kept and knocked off later while a viewer
+    /// or a covering card is over them, and cleared only while nothing runs at all); the
     /// old holiday's pieces and state go quietly, and the new one's state is made.
     fn switch_scene(
         &mut self,
         scene: Scene,
         sheds: bool,
+        hold: bool,
         halved: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -520,6 +526,9 @@ impl EffectsLayer {
                 self.piles.set_limit(self.field.room());
                 self.piles
                     .knock_all(1.0, 0.0, &mut self.rng, &mut self.reflow_loose);
+            } else if hold {
+                // Under a viewer or a covering card: the piles stay under it and are thrown when it closes.
+                self.throw_piles = true;
             } else {
                 self.piles.clear();
             }
@@ -859,9 +868,17 @@ impl EffectsLayer {
         if let Some(scene) = super::scene(cx)
             && self.scene != Some(scene)
         {
-            self.switch_scene(scene, sheds, super::halved(cx), window, cx);
+            let hold = mode == Mode::Moving && !sheds;
+            self.switch_scene(scene, sheds, hold, super::halved(cx), window, cx);
             self.piles
                 .set_limit(if sheds { self.field.room() } else { 0 });
+        }
+        // Piles a midnight into a snowless scene left under a viewer are thrown as soon as nothing blocks.
+        if self.throw_piles && sheds {
+            self.throw_piles = false;
+            self.piles.set_limit(self.field.room());
+            self.piles
+                .knock_all(1.0, 0.0, &mut self.rng, &mut self.reflow_loose);
         }
         // A new view (another channel, DM or server, the DM list, Activity) sheds every pile, even if its layout is the same
         // as the last one's and so no ledge moved. The change waits while nothing may shed.
