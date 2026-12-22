@@ -181,12 +181,16 @@ mod tests {
     use super::*;
     use gpui::{Bounds, point, px, size};
 
+    /// The call picture's box: left, top, width, height.
+    const TILE: (f32, f32, f32, f32) = (100.0, 100.0, 200.0, 120.0);
+
     fn tile() -> dilla_desktop_ui::ledge::PictureBox {
+        let (x, y, w, h) = TILE;
         dilla_desktop_ui::ledge::PictureBox {
             layer: 0,
             bounds: Bounds {
-                origin: point(px(100.0), px(100.0)),
-                size: size(px(200.0), px(120.0)),
+                origin: point(px(x), px(y)),
+                size: size(px(w), px(h)),
             },
         }
     }
