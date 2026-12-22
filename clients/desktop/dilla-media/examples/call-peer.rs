@@ -8,8 +8,8 @@
 //! It publishes a PCM microphone playing a sine at `--tone`, or the sounds of a `--script` (none: listen only), and
 //! plays nothing. A script prints {"event":"part","part":name,"t":unix ms} as each of its parts starts:
 //! - `ring`, over and over: 1 s of silence, the voice in tests/data/speech.wav, 1 s of silence, a 150 ms burst at
-//!   -15 dBFS (120 Hz), 1 s of silence, 2 s of white noise at -45 dBFS, 1 s of silence, 1 s of white noise at -55 dBFS
-//!   (under the call's `AUDIBLE_RMS`, over the ring's line), 1 s of silence;
+//!   -15 dBFS (120 Hz), 1 s of silence, 2 s of white noise at -45 dBFS, 1 s of silence, the voice again turned down to a
+//!   -48 dBFS loudest frame (under the call's `AUDIBLE_RMS`, partly over the ring's line), 1 s of silence;
 //! - `dtx`, over and over: the voice, then 3 s of silence (exact zeros, what a closed gate sends).
 //!
 //! stdin, one command per line:
@@ -71,6 +71,30 @@ fn speech_frames() -> Vec<Vec<i16>> {
         .collect()
 }
 
+/// The loudest 10 ms frame of [`faint_speech`], in dBFS: under the call's `AUDIBLE_RMS` (about -46 dBFS).
+const FAINT_PEAK_DBFS: f64 = -48.0;
+
+/// The voice of [`speech_frames`] turned down until its loudest 10 ms frame is at [`FAINT_PEAK_DBFS`]: a quiet talker,
+/// with about a third of its frames over the ring's line (-60 dBFS). A voice and not steady noise: the microphone's
+/// Opus DTX takes steady noise this far under the script's loud parts for silence and, depending on how the 20 ms
+/// packets fall on the script, sends none of it.
+fn faint_speech() -> Vec<Vec<i16>> {
+    let frames = speech_frames();
+    let rms = |f: &[i16]| {
+        (f.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / f.len() as f64).sqrt() / 32768.0
+    };
+    let loudest = frames.iter().map(|f| rms(f)).fold(0.0, f64::max);
+    let gain = 10f64.powf(FAINT_PEAK_DBFS / 20.0) / loudest;
+    frames
+        .iter()
+        .map(|f| {
+            f.iter()
+                .map(|&s| (f64::from(s) * gain).round() as i16)
+                .collect()
+        })
+        .collect()
+}
+
 /// One part of a `--script`: its name and its 10 ms frames.
 type Part = (&'static str, Vec<Vec<i16>>);
 
@@ -116,7 +140,7 @@ fn script(name: &str) -> Vec<Part> {
             quiet(100),
             ("noise", noise(200, -45.0)),
             quiet(100),
-            ("faint", noise(100, -55.0)),
+            ("faint", faint_speech()),
             quiet(100),
         ],
         "dtx" => vec![
