@@ -496,6 +496,10 @@ fn voice_rows_show_saved_and_failed(cx: &mut TestAppContext) {
     );
 }
 
+/// The threshold meter's accessible name. Matched by name: Voice & audio has more sliders than the two volumes (App sounds
+/// volume comes before the meter), so "any other slider" is not the meter.
+const THRESHOLD_METER: &str = "Sensitivity threshold";
+
 /// The numeric value of the slider named `name` (the threshold meter when `name` is None), as the accessibility tree holds it.
 fn slider_value(cx: &mut VisualTestContext, name: Option<&str>) -> f64 {
     let _ = tree_now(cx);
@@ -510,7 +514,7 @@ fn slider_value(cx: &mut VisualTestContext, name: Option<&str>) -> f64 {
                 n.role() == gpui::accesskit::Role::Slider
                     && match name {
                         Some(name) => n.label() == Some(name),
-                        None => !matches!(n.label(), Some("Input volume" | "Output volume")),
+                        None => n.label() == Some(THRESHOLD_METER),
                     }
             })
             .and_then(|(_, n)| n.numeric_value())
@@ -582,10 +586,7 @@ fn a_refused_threshold_release_puts_the_line_back_and_the_test_row_says_so(
         tree_now(cx)
             .nodes
             .iter()
-            .find(|n| {
-                n.role == "Slider"
-                    && !matches!(n.label.as_deref(), Some("Input volume" | "Output volume"))
-            })
+            .find(|n| n.role == "Slider" && n.label.as_deref() == Some(THRESHOLD_METER))
             .and_then(|n| n.bounds)
             .expect("the threshold meter")
     };
