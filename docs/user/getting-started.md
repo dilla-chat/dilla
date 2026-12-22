@@ -1064,6 +1064,13 @@ times in a row, without moving the window.
 Two things you may notice: snow thrown off a wide card may sink into it for a moment before it fades, and the snow
 on a box that scrolls away falls off over the next seconds.
 
+### Holiday effects
+
+On some holidays the season brings something of its own. Turn it off like the snow.
+
+- **Christmas** (24–26 December): Santa hats on avatars and a string of lights under the top bar. Shake the window and
+  some hats fly off; they come back by themselves.
+
 ## 5. When something is wrong
 
 ### You are no longer a member
