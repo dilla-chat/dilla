@@ -4,7 +4,7 @@
 Ada
 AD
 level —
-threshold -48 dB
+threshold -38 dB
 @ada
 ESC
 You

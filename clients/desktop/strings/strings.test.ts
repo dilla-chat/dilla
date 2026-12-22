@@ -85,7 +85,8 @@ describe('the copy rules', () => {
     // Releases task 10 adds the five shell.message.heading/list/cell/namedLink keys (reading markdown aloud).
     // Desktop alpha.32 adds shell.composer.channels and shell.composer.channelsTitle, the `#` channel list in the composer.
     // The emoji picker (2026-12-16) drops the 33 shell.emoji.* keys (the fixed 32 reactions and the grid's label): emoji.ts names every emoji.
-    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 210);
+    // The after-reset batch (2026-12-21) adds shell.log.waiting, the log's line while it waits for the connection.
+    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 211);
   });
   it('holds the conversation copy of L-COPY-03: chrome lower case, dialogs and refusals sentence case', () => {
     assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.emoji.'))).length, 0);

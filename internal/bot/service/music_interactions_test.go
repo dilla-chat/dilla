@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -71,12 +72,17 @@ type musicInteractionAuthorityFake struct {
 	djAfterFirst   *bool
 	user           bool
 	emergency      bool
+	callErr        error
+	botVoiceDenied bool
 	callChecks     int
 	roleChecks     int
 }
 
 func (a *musicInteractionAuthorityFake) CurrentCall(_ context.Context, channel id.ID) (MusicCallBinding, error) {
 	a.callChecks++
+	if a.callErr != nil {
+		return MusicCallBinding{}, a.callErr
+	}
 	if a.callChecks > 1 && a.callAfterFirst != nil {
 		a.call = *a.callAfterFirst
 	}
@@ -88,6 +94,9 @@ func (a *musicInteractionAuthorityFake) CurrentCall(_ context.Context, channel i
 }
 func (a *musicInteractionAuthorityFake) CanUse(context.Context, InteractionActor, MusicCallBinding) (bool, error) {
 	return a.user, nil
+}
+func (a *musicInteractionAuthorityFake) BotVoiceDenied(context.Context, id.ID) bool {
+	return a.botVoiceDenied
 }
 func (a *musicInteractionAuthorityFake) CanDJ(context.Context, InteractionActor, MusicCallBinding) (bool, error) {
 	a.roleChecks++
@@ -630,6 +639,9 @@ func (a *musicFaultAuthority) CurrentCall(ctx context.Context, channel id.ID) (M
 	if a.fault == "current_call_lookup" && a.calls == a.at {
 		return MusicCallBinding{}, errors.New("lookup failed")
 	}
+	if a.fault == "channel_not_visible" && a.calls == a.at {
+		return MusicCallBinding{}, fmt.Errorf("channel call: %w", &client.APIError{Status: http.StatusNotFound})
+	}
 	return a.MusicInteractionAuthority.CurrentCall(ctx, channel)
 }
 func (a *musicFaultAuthority) CanUse(ctx context.Context, actor InteractionActor, call MusicCallBinding) (bool, error) {
@@ -676,7 +688,8 @@ func TestMusicRefusalsLogReason(t *testing.T) {
 		name, reason string
 		status       uint64
 	}{
-		{"dependency", "dependency_or_context", 9}, {"call lookup", "current_call_lookup", 9}, {"call recheck", "current_call_lookup", 9},
+		{"dependency", "dependency_or_context", 9}, {"call lookup", "current_call_lookup", 9}, {"channel hidden", "channel_not_visible", 5},
+		{"channel hidden recheck", "channel_not_visible", 5}, {"call recheck", "current_call_lookup", 9},
 		{"no call", "no_current_call", 5}, {"can use lookup", "can_use_lookup", 9}, {"cannot use", "forbidden", 2},
 		{"search no resolver", "provider_unavailable", 5}, {"search no args", "invalid_args", 5}, {"search arg type", "invalid_args", 5},
 		{"search resolve", "resolve_failed", 5}, {"search too many", "resolve_failed", 5}, {"search encode", "search_encode", 5},
@@ -710,6 +723,10 @@ func TestMusicRefusalsLogReason(t *testing.T) {
 				h.Store = nil
 			case "call lookup":
 				fault.fault = "current_call_lookup"
+			case "channel hidden":
+				fault.fault = "channel_not_visible"
+			case "channel hidden recheck":
+				fault.fault, fault.at = "channel_not_visible", 2
 			case "call recheck":
 				fault.fault, fault.at = "current_call_lookup", 2
 			case "no call":
@@ -1169,5 +1186,38 @@ func TestMusicSkipFallbackHonorsStaleGuardAfterFinalAuthorization(t *testing.T) 
 				}
 			}
 		})
+	}
+}
+
+func TestMusicBotExplainsWhyItCannotPlay(t *testing.T) {
+	channel, community := id.New(), id.New()
+	run := func(authority *musicInteractionAuthorityFake) InteractionResult {
+		store := &musicInteractionStoreFake{snapshot: persistence.Snapshot{State: music.InitialState()}}
+		h := MusicInteractions{Store: store, Authority: authority, CommunityID: community, InstallationID: id.New()}
+		req := protocol.Request{CommunityID: community, ChannelID: &channel, Revision: uint64Ptr(0), Args: []any{"https://youtu.be/abcdefghijk"}}
+		result, err := h.handle(t.Context(), InteractionActor{User: id.New()}, req, protocol.OpMusicEnqueue)
+		if err != nil {
+			t.Fatalf("handle error = %v", err)
+		}
+		return result
+	}
+	call := MusicCallBinding{CallID: id.New(), ChannelID: channel, Active: true}
+	hidden := run(&musicInteractionAuthorityFake{callErr: &client.APIError{Status: http.StatusNotFound}})
+	if hidden.Status != interactionStatusUnavailable || hidden.Note != musicBotNotMemberNote {
+		t.Fatalf("hidden channel = %+v", hidden)
+	}
+	noVoice := run(&musicInteractionAuthorityFake{call: call, botVoiceDenied: true})
+	if noVoice.Status != interactionStatusForbidden || noVoice.Note != musicBotNoVoiceNote {
+		t.Fatalf("bot without connect/speak = %+v", noVoice)
+	}
+	actorDenied := run(&musicInteractionAuthorityFake{call: call})
+	if actorDenied.Status != interactionStatusForbidden || actorDenied.Note != "" {
+		t.Fatalf("actor denied = %+v", actorDenied)
+	}
+	// Any other lookup error stays internal.
+	h := MusicInteractions{Store: &musicInteractionStoreFake{}, Authority: &musicInteractionAuthorityFake{callErr: &client.APIError{Status: http.StatusInternalServerError}}, CommunityID: community}
+	req := protocol.Request{CommunityID: community, ChannelID: &channel}
+	if _, err := h.handle(t.Context(), InteractionActor{User: id.New()}, req, protocol.OpMusicEnqueue); err == nil {
+		t.Fatal("a 500 lookup error must stay an error")
 	}
 }

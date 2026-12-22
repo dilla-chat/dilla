@@ -27,7 +27,7 @@
 //!
 //! Part keys stay in the core's zeroized answer and are never decoded here; errors and diagnostics carry codes only.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -66,6 +66,9 @@ pub enum Outcome {
     NotAParticipant,
     /// This device holds no active text group of the channel.
     NoGroup,
+    /// The channel's group may not show its stored messages yet (its removal feed is not read,
+    /// [`crate::client::Inner::stored_access`]): nothing of it is shared, so no removed message leaves this device.
+    RemovalsUnread,
     /// The group could not be read up to the joiner's join epoch.
     EpochBehind,
     /// Check 2: this device trusts no signed list of the joiner.
@@ -122,6 +125,7 @@ impl Outcome {
             Self::NoShareHistory => "NO_SHARE_HISTORY",
             Self::NotAParticipant => "NOT_A_PARTICIPANT",
             Self::NoGroup => "NO_GROUP",
+            Self::RemovalsUnread => "REMOVALS_UNREAD",
             Self::EpochBehind => "EPOCH_BEHIND",
             Self::JoinerListUntrusted => "JOINER_LIST_UNTRUSTED",
             Self::JoinerDeviceUnlisted => "JOINER_DEVICE_UNLISTED",
@@ -325,6 +329,10 @@ pub(crate) fn all_opted_in(required: &BTreeSet<[u8; 16]>, opt_ins: &[OptIn]) -> 
 #[derive(Default)]
 pub(crate) struct Sharer {
     busy: Mutex<HashSet<[u8; 16]>>,
+    /// Requests stopped only because their group's stored messages could not be read yet (the start's feed read, a
+    /// feed retry: [`Outcome::RemovalsUnread`]), by request: answered again, every check run anew, when the gate
+    /// releases a group ([`on_released`]). At most [`PARKED_MAX`].
+    parked: Mutex<HashMap<[u8; 16], Wanted>>,
     /// Woken whenever a group's rows or outbox changed: a share waiting for its type 7 to be stored looks again.
     changed: tokio::sync::Notify,
     #[cfg(feature = "testing")]
@@ -347,6 +355,47 @@ impl Sharer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&request);
+    }
+
+    /// Keeps `w` to answer again once its group may be read (`park`), or forgets it (any other outcome).
+    /// Kept without the depth the request named: a moderator may narrow the channel's history while it waits, so the
+    /// replay reads the policy again ([`policy`], which fails closed as `PolicyUnknown` when it does not read).
+    fn park(&self, w: Wanted, park: bool) {
+        let mut parked = self
+            .parked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !park {
+            parked.remove(&w.request_id);
+        } else if parked.len() < PARKED_MAX || parked.contains_key(&w.request_id) {
+            parked.insert(
+                w.request_id,
+                Wanted {
+                    depth_wire: None,
+                    ..w
+                },
+            );
+        }
+    }
+
+    /// The parked requests, taken out (each is parked again if it is still blocked).
+    fn take_parked(&self) -> Vec<Wanted> {
+        self.parked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+            .map(|(_, w)| w)
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn parked(&self) -> Vec<[u8; 16]> {
+        self.parked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect()
     }
 
     /// A group's rows or outbox changed (the engine's hook).
@@ -462,13 +511,34 @@ pub(crate) fn on_ready(inner: &Arc<Inner>) {
     }));
 }
 
-/// One request, start to end, unless another task is already on it.
+/// The most requests kept for a group that cannot be read yet ([`Sharer::park`]); more are left to the next ready.
+const PARKED_MAX: usize = 64;
+
+/// The gate released a group ([`crate::client::Inner::removals_released`] moved): every request parked as
+/// [`Outcome::RemovalsUnread`] is answered again, one at a time, with every check.
+pub(crate) fn on_released(inner: &Arc<Inner>) {
+    let parked = inner.sharer().take_parked();
+    if parked.is_empty() {
+        return;
+    }
+    let inner2 = inner.clone();
+    drop(inner.spawn(async move {
+        for wanted in parked {
+            answer(&inner2, wanted).await;
+        }
+        Ok::<(), crate::ClientError>(())
+    }));
+}
+
+/// One request, start to end, unless another task is already on it. A request stopped only because its group cannot
+/// be read yet is parked for the next release ([`on_released`]).
 async fn answer(inner: &Arc<Inner>, wanted: Wanted) {
     let sharer = inner.sharer().clone();
     if !sharer.begin(wanted.request_id) {
         return;
     }
     let outcome = share(inner, &sharer, &wanted).await;
+    sharer.park(wanted, outcome == Outcome::RemovalsUnread);
     sharer.end(wanted.request_id);
     record(inner, outcome);
 }
@@ -511,6 +581,9 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
     let Some(active) = held.iter().find(|g| g.state == 2).cloned() else {
         return Outcome::NoGroup;
     };
+    if inner.stored_access(&active) != crate::client::StoredAccess::Read {
+        return Outcome::RemovalsUnread;
+    }
     let g = active.group_id;
     let dm = active.community_id.is_none();
 
@@ -592,6 +665,12 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
         Ok(expires) => expires,
         Err(no) => return no,
     };
+    // The group may have been held since the first check (a feed read failed, it moved): nothing is built of it. And
+    // once more in the core call that queues the type 7 ([`crate::client::StoredCheck::readable_in`]).
+    let check = match still_readable(inner, g).await {
+        Ok(check) => check,
+        Err(no) => return no,
+    };
     // Build. From here on any failure leaves the claim to lapse.
     let built = match build(inner, w.request_id, &groups, depth, max_part).await {
         Ok(built) => built,
@@ -634,7 +713,8 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
         // The opt-ins once more, in the core call that writes the type 7: a withdrawal queued since the read above is
         // seen there, and one queued after it is ordered after the type 7.
         let gate = move |c: &ClientCore| {
-            opt_ins_now(c, &g).is_ok_and(|rows| all_opted_in(&required, &rows))
+            check.readable_in(c, &g)
+                && opt_ins_now(c, &g).is_ok_and(|rows| all_opted_in(&required, &rows))
         };
         return match engine
             .queue_history(g, w.request_id, w.joiner_device, built, gate)
@@ -646,13 +726,26 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
         };
     }
     let msg = match engine
-        .queue_history(g, w.request_id, w.joiner_device, built, |_| true)
+        .queue_history(g, w.request_id, w.joiner_device, built, move |c| {
+            check.readable_in(c, &g)
+        })
         .await
     {
         Ok(Some(msg)) => msg,
         Ok(None) | Err(_) => return Outcome::SendFailed,
     };
     finish(inner, sharer, g, w, msg, expires, parts_bytes).await
+}
+
+/// After the claim, before the build: whether `g`'s stored messages may still be shared (a hold may have landed since
+/// the first check), with the check the core call that queues the type 7 asks again.
+async fn still_readable(inner: &Inner, g: [u8; 16]) -> Result<crate::client::StoredCheck, Outcome> {
+    match inner.engine().row(g).await {
+        Some(row) if inner.stored_access(&row) == crate::client::StoredAccess::Read => {
+            Ok(inner.stored_check())
+        }
+        _ => Err(Outcome::RemovalsUnread),
+    }
 }
 
 /// The type 7 is queued: waits until it was stored, then reports the request done.
@@ -1692,5 +1785,114 @@ mod tests {
             )
             .unwrap();
         assert!(opt_ins_now(&core, &OPT_GROUP).is_err());
+    }
+
+    /// Task 1c fix round 1: the check after the claim. A hold that lands between the claim and the build (a feed read
+    /// failed meanwhile) stops the share as `RemovalsUnread`; the group read again lets it go on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hold_between_the_claim_and_the_build_stops_the_share() {
+        use crate::client::tests::{
+            SEED_GROUP, clear_removals, hold_removals, offline_inner, seeded_community_store,
+            seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, _published, _dir) = offline_inner(store, seeded_state());
+        assert!(
+            still_readable(&inner, SEED_GROUP).await.is_ok(),
+            "readable as claimed"
+        );
+        hold_removals(&inner, SEED_GROUP);
+        assert!(matches!(
+            still_readable(&inner, SEED_GROUP).await,
+            Err(Outcome::RemovalsUnread)
+        ));
+        clear_removals(&inner, SEED_GROUP);
+        assert!(still_readable(&inner, SEED_GROUP).await.is_ok());
+        assert!(
+            matches!(
+                still_readable(&inner, [0x55; 16]).await,
+                Err(Outcome::RemovalsUnread)
+            ),
+            "a group this device does not hold is not shared"
+        );
+    }
+
+    /// Copilot round (PR #294): a request stopped only because its group cannot be read yet (the start's feed read)
+    /// is kept, and answered again from the first check on a release ([`on_released`]); any other outcome forgets it.
+    /// (Offline, a request past the gate waits on the instance, so the re-answer is shown still blocked.)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_blocked_by_the_gate_is_answered_again_on_release() {
+        use crate::client::tests::{
+            SEED_CHANNEL, offline_inner_closed, seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, mut published, _dir) = offline_inner_closed(store, seeded_state());
+        let wanted = Wanted {
+            request_id: [0x21; 16],
+            channel_id: SEED_CHANNEL,
+            joiner_user: JOINER,
+            joiner_device: DEVICE,
+            join_epoch: 1,
+            depth_wire: Some(1),
+        };
+        answer(&inner, wanted).await;
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        assert_eq!(
+            state.diagnostics.history_shares.get("REMOVALS_UNREAD"),
+            Some(&1)
+        );
+        assert_eq!(inner.sharer().parked(), vec![wanted.request_id], "kept");
+        on_released(&inner);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                published.apply(&mut state);
+                if state.diagnostics.history_shares.get("REMOVALS_UNREAD") == Some(&2) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("answered again, every check run");
+        assert_eq!(
+            inner.sharer().parked(),
+            vec![wanted.request_id],
+            "still blocked: kept"
+        );
+        // Another outcome forgets it.
+        inner.sharer().park(wanted, false);
+        assert!(inner.sharer().parked().is_empty());
+        on_released(&inner);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        published.apply(&mut state);
+        assert_eq!(
+            state.diagnostics.history_shares.get("REMOVALS_UNREAD"),
+            Some(&2)
+        );
+    }
+
+    /// Re-review of 2af19c486: a parked request forgets the depth its listing named, so its replay reads the channel's
+    /// policy anew (a moderator may have narrowed it meanwhile).
+    #[test]
+    fn a_parked_request_reads_the_policy_again() {
+        let sharer = Sharer::default();
+        let wanted = Wanted {
+            request_id: [0x22; 16],
+            channel_id: [7; 16],
+            joiner_user: JOINER,
+            joiner_device: DEVICE,
+            join_epoch: 1,
+            depth_wire: Some(0x7fff),
+        };
+        sharer.park(wanted, true);
+        let replayed = sharer.take_parked();
+        assert_eq!(
+            replayed,
+            vec![Wanted {
+                depth_wire: None,
+                ..wanted
+            }]
+        );
     }
 }

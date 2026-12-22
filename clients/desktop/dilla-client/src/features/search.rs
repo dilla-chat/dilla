@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dilla_core::client::ClientCore;
 use tokio::sync::oneshot;
 
-use crate::client::{Client, ClientError, Inner};
+use crate::client::{Client, ClientError, Inner, StoredAccess};
 use crate::gateway::frames::Value;
 use crate::state::search::{SearchHit, SearchState};
 use crate::state::{AppState, ChannelId, CommunityId, MessageId, TimelineItemState, UserId};
@@ -185,11 +185,12 @@ impl Search {
                 Ok(Vec::new())
             };
             // A failed search still ends "searching": the palette shows nothing found, and the caller gets the error.
-            let (hits, error) = match found {
-                Ok(hits) => (hits, None),
-                Err(e) => (Vec::new(), Some(e)),
+            let (hits, error): ((Vec<SearchHit>, Vec<crate::sync::GroupRow>), _) = match found {
+                Ok(hits) => (readable_hits(&inner, hits).await, None),
+                Err(e) => ((Vec::new(), Vec::new()), Some(e)),
             };
-            inner.publish(move |s| settle(&mut s.search, request, hits));
+            let (hits, rows) = hits;
+            publish_hits(&inner, request, hits, rows);
             error.map_or(Ok(()), Err)
         })
     }
@@ -216,48 +217,115 @@ fn settle(search: &mut SearchState, request: u64, hits: Vec<SearchHit>) {
     }
 }
 
-/// Runs the core's search and resolves its hits.
+/// `hits` without those whose channel's group may not be shown now, and the group rows read for it: checked again
+/// after the core's search, as a group may be held after the search read it ([`Inner::stored_access`]); the publish
+/// checks once more ([`Inner::publish_checked`]).
+async fn readable_hits(
+    inner: &Inner,
+    hits: Vec<SearchHit>,
+) -> (Vec<SearchHit>, Vec<crate::sync::GroupRow>) {
+    let rows = inner.engine().groups().await;
+    let hits = hits
+        .into_iter()
+        .filter(|h| {
+            crate::state::channels::channel_group(h.channel, &rows)
+                .is_some_and(|g| inner.stored_access(g) == StoredAccess::Read)
+        })
+        .collect();
+    (hits, rows)
+}
+
+/// Publishes request `request`'s `hits` ([`settle`]), checked once more on the publisher's loop: a hold that landed
+/// after [`readable_hits`] drops its hits ([`Inner::publish_checked`]).
+fn publish_hits(
+    inner: &Inner,
+    request: u64,
+    hits: Vec<SearchHit>,
+    rows: Vec<crate::sync::GroupRow>,
+) {
+    inner.publish_checked(rows.clone(), move |s, readable| {
+        let hits = hits
+            .into_iter()
+            .filter(|h| {
+                crate::state::channels::channel_group(h.channel, &rows)
+                    .is_some_and(|g| readable(&g.group_id))
+            })
+            .collect();
+        settle(&mut s.search, request, hits);
+    });
+}
+
+/// The most core pages one search reads ([`find`]): hits of groups that may not be shown are skipped past, so they
+/// cannot starve the readable ones, up to this bound.
+const MAX_SEARCH_PAGES: usize = 10;
+
+/// Runs the core's search and resolves its hits. The core answers [`MAX_HITS`] at a time, newest group first: a page
+/// whose hits are of groups that may not be shown (held, waiting, not listed) is read past, a held group skipped whole,
+/// until [`MAX_HITS`] readable hits are found, the core has no more, or [`MAX_SEARCH_PAGES`] were read.
 async fn find(inner: &Arc<Inner>, query: &str) -> Result<Vec<SearchHit>, ClientError> {
     let core = inner.engine().core().clone();
-    let q = query.to_owned();
-    let raw = try_core(&core, move |c| c.search(2, None, &q, None, MAX_HITS as u32))
-        .await
-        .map_err(|e| ClientError::Sync(e.to_string()))?;
-    // A query the core refuses (more than 8 terms, no letters or digits) finds nothing, as the web page shows "nothing
-    // matches".
-    let Ok(raw) = raw else {
-        return Ok(Vec::new());
-    };
-    let raw_hits = decode_hits(&raw).map_err(|e| ClientError::Sync(e.to_string()))?;
     let groups: HashMap<[u8; 16], _> = inner
         .engine()
         .groups()
         .await
         .into_iter()
         .filter(|g| g.kind == 0)
+        // No hit of a group whose stored messages may not be shown ([`Inner::stored_access`]).
+        .filter(|g| inner.stored_access(g) == StoredAccess::Read)
         .map(|g| (g.group_id, g))
         .collect();
     let snapshot = inner.snapshot();
     // Where each hit goes: a channel this client lists, or a direct message (a group with no community).
-    let mut placed = Vec::new();
-    for h in raw_hits {
-        let Some(g) = groups.get(&h.group) else {
-            continue;
-        };
+    let place = |h: &RawHit| -> Option<(ChannelId, Option<CommunityId>)> {
+        let g = groups.get(&h.group)?;
         let channel = ChannelId(g.target_id);
         let community = match g.community_id {
             Some(c) => {
-                let known = snapshot
+                snapshot
                     .channel(channel)
-                    .is_some_and(|ch| ch.community_id == CommunityId(c));
-                if !known {
-                    continue;
-                }
+                    .is_some_and(|ch| ch.community_id == CommunityId(c))
+                    .then_some(())?;
                 Some(CommunityId(c))
             }
             None => None,
         };
-        placed.push((h, channel, community));
+        Some((channel, community))
+    };
+    let mut placed = Vec::new();
+    let mut before: Option<(u64, [u8; 16], u64)> = None;
+    for _ in 0..MAX_SEARCH_PAGES {
+        let q = query.to_owned();
+        let raw = try_core(&core, move |c| {
+            c.search(2, None, &q, before, MAX_HITS as u32)
+        })
+        .await
+        .map_err(|e| ClientError::Sync(e.to_string()))?;
+        // A query the core refuses (more than 8 terms, no letters or digits) finds nothing, as the web page shows
+        // "nothing matches".
+        let Ok(raw) = raw else {
+            break;
+        };
+        let raw_hits = decode_hits(&raw).map_err(|e| ClientError::Sync(e.to_string()))?;
+        let Some(last) = raw_hits.last() else {
+            break;
+        };
+        // The next page starts after the last hit; past the whole of its group when that group is not shown.
+        before = Some(if groups.contains_key(&last.group) {
+            (0, last.group, last.seq)
+        } else {
+            (0, last.group, 0)
+        });
+        for h in raw_hits {
+            if placed.len() == MAX_HITS {
+                break;
+            }
+            if let Some((channel, community)) = place(&h) {
+                placed.push((h, channel, community));
+            }
+        }
+        if placed.len() == MAX_HITS {
+            break;
+        }
     }
     let wanted: Vec<([u8; 16], u64, Option<[u8; 16]>)> = placed
         .iter()
@@ -490,5 +558,89 @@ mod tests {
     fn terms_fold_case_and_accents_and_split_on_punctuation() {
         assert_eq!(terms("Café-lamp, ÅNGSTRÖM!"), ["cafe", "lamp", "angstrom"]);
         assert_eq!(terms("  ?! "), Vec::<String>::new());
+    }
+
+    /// Fix round 5 (the privacy rule app-wide): a search finds no message of a community group whose removal feed is
+    /// held, at the core's search or just before the hits are published; once the feed is read, it does.
+    #[tokio::test]
+    async fn a_held_groups_messages_are_not_found_until_its_feed_is_read() {
+        use crate::client::tests::{
+            SEED_CHANNEL, SEED_GROUP, clear_removals, hold_removals, offline_inner,
+            seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, _published, _dir) = offline_inner(store, seeded_state());
+        let found = find(&inner, "root message").await.unwrap();
+        assert_eq!(found.len(), 1, "readable: found");
+        hold_removals(&inner, SEED_GROUP);
+        assert!(
+            find(&inner, "root message").await.unwrap().is_empty(),
+            "held: no hit"
+        );
+        // A hit read before the hold is dropped before it is published.
+        assert!(readable_hits(&inner, found.clone()).await.0.is_empty());
+        clear_removals(&inner, SEED_GROUP);
+        let again = find(&inner, "root message").await.unwrap();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].channel, ChannelId(SEED_CHANNEL));
+        assert_eq!(readable_hits(&inner, found).await.0.len(), 1);
+    }
+
+    /// Task 1c: a hold that lands between a search's last check and its publish drops the hit on the publisher's loop.
+    #[tokio::test]
+    async fn a_hold_between_the_check_and_the_publish_drops_the_hit() {
+        use crate::client::tests::{
+            SEED_GROUP, hold_removals, offline_inner, seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, mut published, _dir) = offline_inner(store, seeded_state());
+        let found = find(&inner, "root message").await.unwrap();
+        let (hits, rows) = readable_hits(&inner, found).await;
+        assert_eq!(hits.len(), 1, "passed the check");
+        hold_removals(&inner, SEED_GROUP);
+        let mut state = seeded_state();
+        state.search.loading = true;
+        publish_hits(&inner, state.search.request, hits, rows);
+        published.apply(&mut state);
+        assert!(!state.search.loading, "the request settled");
+        assert!(
+            state.search.hits.is_empty(),
+            "with no hit of the held group"
+        );
+    }
+
+    /// Copilot round (PR #294): the core answers 50 hits at a time, newest group first, before this client drops a
+    /// held group's. A held group with more hits than one page no longer starves a readable group: its hits are
+    /// skipped past, and the readable group's hit is found.
+    #[tokio::test]
+    async fn a_held_groups_hits_do_not_starve_a_readable_one() {
+        use crate::client::tests::{
+            SEED_GROUP, hold_removals, offline_inner, seed_signer, seeded_community_store,
+            seeded_state, send_own,
+        };
+        let (store, _) = seeded_community_store();
+        let dm = [9u8; 16];
+        {
+            let mut core = dilla_core::client::ClientCore::open(store.clone()).unwrap();
+            for seq in 3..(3 + MAX_HITS as u64 + 5) {
+                send_own(&mut core, SEED_GROUP, seq, "a needle in the server", None);
+            }
+            // A DM group, ordered after the server's (the core reads newest group id first).
+            core.group_create(&dm, None, &[0x44; 16], 1, &seed_signer())
+                .unwrap();
+            core.group_registered(&dm, 1).unwrap();
+            send_own(&mut core, dm, 1, "a needle in the dm", None);
+        }
+        let (inner, _published, _dir) = offline_inner(store, seeded_state());
+        let found = find(&inner, "needle").await.unwrap();
+        assert_eq!(
+            found.len(),
+            MAX_HITS,
+            "the server's own hits fill the page while it reads"
+        );
+        hold_removals(&inner, SEED_GROUP);
+        let found = find(&inner, "needle").await.unwrap();
+        assert_eq!(found.len(), 1, "only the DM's hit: {}", found.len());
+        assert_eq!(found[0].channel, ChannelId([0x44; 16]));
     }
 }

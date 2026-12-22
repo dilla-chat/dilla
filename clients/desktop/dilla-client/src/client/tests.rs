@@ -649,7 +649,7 @@ fn offline_publisher_on(
         inner: Arc::default(),
         removals_due: false,
         structure: ReadOrder::default(),
-        removals: RemovalGate::default(),
+        removals: Arc::new(Mutex::new(RemovalGate::with_owed(engine.removals_owed()))),
         taps: Taps::default(),
     };
     (publisher, rx, state_rx, core, engine)
@@ -1042,6 +1042,159 @@ fn a_clearing_after_a_read_started_wins_over_its_answer() {
     assert!(gate.readable(&g));
 }
 
+/// Task 1 (after-reset batch): a group whose feed an apply could not read is held back until a read clears it.
+#[test]
+fn an_apply_unread_feed_holds_the_group_until_a_read() {
+    let g = [5u8; 16];
+    let mut gate = RemovalGate::default();
+    gate.unread(g);
+    assert!(!gate.readable(&g), "held back");
+    let (_, _, groups) = gate.next_retry().expect("a retry is armed");
+    assert_eq!(groups, [g]);
+    gate.cleared(&g);
+    assert!(gate.readable(&g), "released by the read");
+}
+
+/// Task 1 review (fail-open race): a retry reads G's feed (cleared), then the catch-up's apply on the same lane fails
+/// its read (unread); the retry's answer, which lists G as read, lands after that and must not release G.
+#[test]
+fn a_retry_that_started_before_an_apply_unread_does_not_release_it() {
+    let (g, h) = ([6u8; 16], [7u8; 16]);
+    let mut gate = RemovalGate::default();
+    gate.unread(g);
+    gate.unread(h);
+    let (_, started, groups) = gate.next_retry().expect("a retry is armed");
+    gate.cleared(&g);
+    gate.unread(g);
+    gate.retried(&groups, (started, HashMap::new()));
+    assert!(
+        !gate.readable(&g),
+        "the apply's failure came after the retry's read"
+    );
+    assert!(gate.readable(&h), "a group read by the retry is released");
+    let (_, _, groups) = gate.next_retry().expect("retried again");
+    assert!(groups.contains(&g));
+}
+
+/// Task 1 review, round 2: a rejoin's hold ([`RemovalGate::hold`], as `joined_again` holds a server joined again) that
+/// lands after a retry started is not released by that retry's answer, even an empty one.
+#[test]
+fn a_hold_after_a_retry_started_is_not_released_by_it() {
+    let (g, h) = ([8u8; 16], [9u8; 16]);
+    let mut gate = RemovalGate::default();
+    gate.hold(h);
+    let (_, started, groups) = gate.next_retry().expect("a retry is armed");
+    gate.hold(g);
+    gate.retried(&groups, (started, HashMap::new()));
+    gate.retried(&[g], (started, HashMap::new()));
+    assert!(!gate.readable(&g), "held since after the retry started");
+    assert!(gate.readable(&h), "read by the retry");
+    let (_, _, groups) = gate.next_retry().expect("retried again");
+    assert_eq!(groups, [g]);
+}
+
+/// Fix round 4: a gone row (state 4) is no longer held. Its feed read answers it read ([`crate::sync::feed_unreadable`]),
+/// so the first retry releases it and the gate's one backoff starts again at 5 s for the next group held; held, it
+/// answered not active on every retry and kept that backoff at 5 min. A rejoin does not hold it either
+/// ([`rejoin_holds`]): the core call that turns it active again marks it owed.
+#[test]
+fn a_gone_row_does_not_keep_the_backoff_at_5_min_for_another_group() {
+    let (gone, live, other) = ([10u8; 16], [11u8; 16], [12u8; 16]);
+    let community = CommunityId([8; 16]);
+    let row = |group_id, state| GroupRow {
+        group_id,
+        kind: 0,
+        community_id: Some(community.0),
+        target_id: [7; 16],
+        state,
+        epoch: 1,
+        next_seq: 1,
+        proposals_pending: 0,
+        pending_commit: false,
+    };
+    let rows = [row(gone, 4), row(live, 2)];
+    let channel = |id: u8, group| Channel {
+        id: ChannelId([id; 16]),
+        community_id: community,
+        kind: 0,
+        mode: 0,
+        name: String::new(),
+        topic: String::new(),
+        parent_id: None,
+        position: 0,
+        slowmode: 0,
+        text_group_id: Some(GroupId(group)),
+        group: crate::state::channels::ChannelGroupState::None,
+        private: false,
+    };
+    let channels = [channel(1, gone), channel(2, live)];
+    assert_eq!(
+        rejoin_holds(&[community], &channels, &rows),
+        HashSet::from([live]),
+        "a rejoin holds no gone row"
+    );
+    // A gone row held anyway (it was held while active, then removed): the retry answers it read.
+    let answers = |rows: &[GroupRow]| -> HashMap<[u8; 16], FeedFailure> {
+        rows.iter()
+            .filter_map(|r| match crate::sync::feed_unreadable(r) {
+                Some(Err(why)) => Some((r.group_id, why)),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut gate = RemovalGate::default();
+    gate.hold(gone);
+    let (wait, at, groups) = gate.next_retry().expect("retried");
+    assert_eq!(wait, Duration::from_secs(5));
+    gate.retried(&groups, (at, answers(&[row(gone, 4)])));
+    assert!(
+        gate.readable(&gone),
+        "released (it shows no timeline while gone)"
+    );
+    // The next group held starts the backoff again.
+    gate.hold(other);
+    let (wait, _, _) = gate.next_retry().expect("retried");
+    assert_eq!(wait, Duration::from_secs(5), "not pinned at 5 min");
+}
+
+/// Fix round 4 (activation TOCTOU), the Welcome path: a gone row with its stored history that a core call turns active
+/// again ([`crate::sync::RemovalsOwed::activating`], which wraps `welcomes_apply`) is unreadable to a refresh right
+/// after that call, before any hold reaches the gate (activate's is a message). The join path, and the mark's release
+/// by a feed read, are `sync::tests::a_joined_community_group_is_owed_from_its_join_until_its_feed_reads`.
+#[test]
+fn a_group_turned_active_is_unreadable_before_any_hold_reaches_the_gate() {
+    let g = [10u8; 16];
+    let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    let mut core = dilla_core::client::ClientCore::open(store.clone()).unwrap();
+    // The Ed25519 base point: a valid public key for the instance signer.
+    let mut signer = [0x66; 32];
+    signer[0] = 0x58;
+    core.signup_begin(&[1; 16]).unwrap();
+    core.signup_complete(&[2; 16], "dag", 1_800_000_000, &signer)
+        .unwrap();
+    core.group_create(&g, Some(&[8; 16]), &[7; 16], 1, &signer)
+        .unwrap();
+    core.group_registered(&g, 1).unwrap();
+    let set_state = |state: u8| {
+        store
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE app_groups SET state=?2 WHERE group_id=?1",
+                rusqlite::params![g.as_slice(), state],
+            )
+            .unwrap();
+    };
+    set_state(4);
+    let owed = crate::sync::RemovalsOwed::default();
+    let gate = RemovalGate::with_owed(owed.clone());
+    assert!(gate.readable(&g));
+    // The Welcome's transition of a gone row (`UPDATE app_groups SET state=2`), inside the wrapped core call.
+    let ((), turned) = owed.activating(&mut core, |_| Vec::new(), |_| set_state(2));
+    assert_eq!(turned, vec![g]);
+    assert!(!gate.readable(&g), "the refresh finds it unreadable");
+}
+
 /// Review fix (round 3): a group that is not active (state 0, 1, 3) is a transient failure, so it stays gated through
 /// every retry and is released only by a feed read that succeeded.
 #[test]
@@ -1364,6 +1517,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
     socket.on_ready("one".into());
     let dir = tempfile::tempdir().unwrap();
     let inner = Arc::new(Inner {
+        removals: p.removals.clone(),
         link: p.link.clone(),
         engine,
         api: p.api.clone(),
@@ -1390,6 +1544,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
         avatars: Arc::default(),
         emoji: Arc::default(),
         previews: Arc::default(),
+        pins_waiting: Arc::default(),
         taps: Taps::default(),
     });
     let client = Client {
@@ -1497,6 +1652,7 @@ fn offline_client_tapped(
         let (core, api, engine) = offline_parts_on(conn, tx.clone());
         let (_state_tx, state_rx) = watch::channel(Arc::new(AppState::default()));
         Arc::new(Inner {
+            removals: Arc::new(Mutex::new(RemovalGate::with_owed(engine.removals_owed()))),
             link: offline_link(engine.clone(), tx.clone()),
             engine,
             api: api.clone(),
@@ -1517,6 +1673,7 @@ fn offline_client_tapped(
             avatars: Arc::default(),
             emoji: Arc::default(),
             previews: Arc::default(),
+            pins_waiting: Arc::default(),
             taps: Taps::default(),
         })
     };
@@ -2441,19 +2598,22 @@ async fn a_not_member_reported_after_the_first_list_rejoins_its_server_once() {
     p.on_membership(g, Membership::Resyncing).await;
     lands(&mut p, loaded).await;
     assert_eq!(p.first_list_resyncs, HashMap::from([(g, midgard)]));
-    assert!(p.removals.unread.is_empty(), "not known joined again yet");
+    assert!(
+        gate(&p.removals).unread.is_empty(),
+        "not known joined again yet"
+    );
 
     p.on_membership(g, Membership::NotMember).await;
     assert!(p.first_list_resyncs.is_empty());
     assert!(
-        p.removals.unread.contains(&g.0),
+        gate(&p.removals).unread.contains(&g.0),
         "the server is joined again"
     );
     assert!(p.late_rejoined.contains(&midgard));
 
-    p.removals.unread.clear();
+    gate(&p.removals).unread.clear();
     p.on_membership(g, Membership::NotMember).await;
-    assert!(p.removals.unread.is_empty(), "once");
+    assert!(gate(&p.removals).unread.is_empty(), "once");
 }
 
 /// The window is the ready's resyncs still out at the first list: a not-member reported later in the session (a resync
@@ -2468,7 +2628,7 @@ async fn a_not_member_after_the_first_list_window_is_no_rejoin() {
     );
     p.on_membership(g, Membership::Resyncing).await;
     p.on_membership(g, Membership::NotMember).await;
-    assert!(p.removals.unread.is_empty());
+    assert!(gate(&p.removals).unread.is_empty());
     assert!(p.late_rejoined.is_empty());
 }
 
@@ -2481,7 +2641,7 @@ async fn a_member_report_ends_the_first_list_window() {
     p.on_membership(g, Membership::Member).await;
     assert!(p.first_list_resyncs.is_empty());
     p.on_membership(g, Membership::NotMember).await;
-    assert!(p.removals.unread.is_empty());
+    assert!(gate(&p.removals).unread.is_empty());
 }
 
 /// A server a later list leaves out (a kick) is out of the window: its late not-member is no rejoin.
@@ -2500,7 +2660,7 @@ async fn a_server_a_later_list_drops_is_no_late_rejoin() {
     lands(&mut p, empty).await;
     assert!(p.first_list_resyncs.is_empty());
     p.on_membership(g, Membership::NotMember).await;
-    assert!(p.removals.unread.is_empty());
+    assert!(gate(&p.removals).unread.is_empty());
 }
 
 /// The report landing before the first list: that list counts the server joined again at once (`before == None`), and
@@ -2511,7 +2671,7 @@ async fn a_not_member_before_the_first_list_rejoins_at_that_list() {
     p.on_membership(g, Membership::Resyncing).await;
     p.on_membership(g, Membership::NotMember).await;
     lands(&mut p, loaded).await;
-    assert!(p.removals.unread.contains(&g.0));
+    assert!(gate(&p.removals).unread.contains(&g.0));
     assert!(p.first_list_resyncs.is_empty());
 }
 
@@ -2631,4 +2791,787 @@ fn merged_emoji_settings_apply_and_invalid_ones_are_ignored() {
         0,
         "applying records nothing"
     );
+}
+
+// ---- Fix round 5: a store holding a community group's messages, read with no network ----
+
+/// The community, channel and group of [`seeded_community_store`].
+pub(crate) const SEED_COMMUNITY: [u8; 16] = [8; 16];
+pub(crate) const SEED_CHANNEL: [u8; 16] = [7; 16];
+pub(crate) const SEED_GROUP: [u8; 16] = [10; 16];
+
+/// A store whose core holds the active community group [`SEED_GROUP`] of [`SEED_CHANNEL`], with two own confirmed
+/// messages: a root "the root message" and a thread reply to it, "a reply in the thread". Answers the store and the
+/// root's id.
+pub(crate) fn seeded_community_store() -> (Arc<Mutex<rusqlite::Connection>>, [u8; 16]) {
+    let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    let mut core = dilla_core::client::ClientCore::open(store.clone()).unwrap();
+    let signer = seed_signer();
+    core.signup_begin(&[1; 16]).unwrap();
+    core.signup_complete(&[2; 16], "dag", 1_800_000_000, &signer)
+        .unwrap();
+    core.group_create(
+        &SEED_GROUP,
+        Some(&SEED_COMMUNITY),
+        &SEED_CHANNEL,
+        1,
+        &signer,
+    )
+    .unwrap();
+    core.group_registered(&SEED_GROUP, 1).unwrap();
+    let mut send = |seq: u64, body: &str, thread: Option<[u8; 16]>| {
+        send_own(&mut core, SEED_GROUP, seq, body, thread)
+    };
+    let root = send(1, "the root message", None);
+    send(2, "a reply in the thread", Some(root));
+    drop(core);
+    (store, root)
+}
+
+/// Stores an own confirmed message `body` at `seq` in `group` (a reply in `thread`): its id.
+pub(crate) fn send_own(
+    core: &mut dilla_core::client::ClientCore,
+    group: [u8; 16],
+    seq: u64,
+    body: &str,
+    thread: Option<[u8; 16]>,
+) -> [u8; 16] {
+    use dilla_core::cbor::Encoder;
+    let mut e = Encoder::new();
+    e.array(5)
+        .uint(0)
+        .opt_bytes(None)
+        .text(body)
+        .array(0)
+        .opt_bytes(thread.as_ref().map(|t| t.as_slice()));
+    let prepared = core
+        .send_prepare(&group, &e.into_vec(), 1_800_000_000)
+        .unwrap();
+    let msg = crate::sync::value::Rows::of(&prepared)
+        .ok()
+        .and_then(|rows| {
+            rows.iter()
+                .next()
+                .and_then(|v| crate::sync::value::bin16(v).ok())
+        })
+        .expect("send_prepare answers [msg_id]");
+    core.send_encrypt(&msg).unwrap();
+    let mut answer = Encoder::new();
+    answer
+        .array(3)
+        .uint(seq)
+        .bytes(&[seq as u8; 32])
+        .uint(1_800_000_000 + seq);
+    core.send_confirm(&msg, &answer.into_vec()).unwrap();
+    msg
+}
+
+/// The instance signer [`seeded_community_store`] signed up with (the Ed25519 base point).
+pub(crate) fn seed_signer() -> [u8; 32] {
+    let mut signer = [0x66; 32];
+    signer[0] = 0x58;
+    signer
+}
+
+/// What an offline client publishes, applied by the test ([`offline_inner`]).
+pub(crate) struct Published(mpsc::UnboundedReceiver<Update>);
+
+impl Published {
+    /// Applies every change published so far to `state`.
+    pub(crate) fn apply(&mut self, state: &mut AppState) {
+        while let Ok(u) = self.0.try_recv() {
+            if let Update::Apply(f) = u {
+                f(state);
+            }
+        }
+    }
+}
+
+/// An offline client's [`Inner`] over `store` (no network), its snapshot `initial` for good (nothing applies what it
+/// publishes unless the test does, [`Published::apply`]), its removal gate open (a ready's feed read has ended). Call
+/// it inside a tokio runtime.
+pub(crate) fn offline_inner(
+    store: Arc<Mutex<rusqlite::Connection>>,
+    initial: AppState,
+) -> (Arc<Inner>, Published, tempfile::TempDir) {
+    let (inner, published, dir) = offline_inner_closed(store, initial);
+    open_removals(&inner);
+    (inner, published, dir)
+}
+
+/// [`offline_inner`] whose gate is as a client starts: no ready's feed read has ended.
+pub(crate) fn offline_inner_closed(
+    store: Arc<Mutex<rusqlite::Connection>>,
+    initial: AppState,
+) -> (Arc<Inner>, Published, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (core, api, engine) = offline_parts_on(store, tx.clone());
+    let (state_tx, state_rx) = watch::channel(Arc::new(initial));
+    // Kept: a dropped sender leaves the receiver's value, but the snapshot is read through it.
+    std::mem::forget(state_tx);
+    let inner = Arc::new(Inner {
+        removals: Arc::new(Mutex::new(RemovalGate::with_owed(engine.removals_owed()))),
+        link: offline_link(engine.clone(), tx.clone()),
+        engine,
+        api: api.clone(),
+        updates: tx,
+        state: state_rx,
+        runtime: tokio::runtime::Handle::current(),
+        prefs: Prefs::instance(dir.path()),
+        upkeep: Upkeep::new(
+            core,
+            api,
+            tokio::runtime::Handle::current(),
+            [1; 16],
+            [2; 16],
+        ),
+        self_removed: Arc::default(),
+        blobs: Arc::default(),
+        sync_applier: crate::features::sync::Applier::default(),
+        sharer: Arc::default(),
+        receiver: Arc::default(),
+        soundboard: Arc::new(crate::features::soundboard::Runtime::new(
+            crate::features::soundboard::clips::ClipStore::memory(),
+        )),
+        pictures: Arc::new(crate::features::avatars::cache::ImageCache::memory()),
+        avatars: Arc::default(),
+        emoji: Arc::default(),
+        previews: Arc::default(),
+        pins_waiting: Arc::default(),
+        taps: Taps::default(),
+    });
+    (inner, Published(rx), dir)
+}
+
+/// The app state of a ready account listing [`SEED_COMMUNITY`] and its text channel [`SEED_CHANNEL`].
+pub(crate) fn seeded_state() -> AppState {
+    AppState {
+        account: crate::state::AccountState {
+            phase: AccountPhase::Ready,
+            user_id: Some(UserId([2; 16])),
+            device_id: Some(DeviceId([1; 16])),
+            ..Default::default()
+        },
+        communities: vec![crate::state::channels::Community {
+            id: CommunityId(SEED_COMMUNITY),
+            name: String::new(),
+            owner: UserId([2; 16]),
+            policy_version: 1,
+        }],
+        channels: vec![Channel {
+            id: ChannelId(SEED_CHANNEL),
+            community_id: CommunityId(SEED_COMMUNITY),
+            kind: 0,
+            mode: 0,
+            name: String::new(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            slowmode: 0,
+            text_group_id: Some(GroupId(SEED_GROUP)),
+            group: crate::state::channels::ChannelGroupState::None,
+            private: false,
+        }],
+        ..AppState::default()
+    }
+}
+
+/// The publisher's gate holds `group` (a feed read failed: [`Update::RemovalsUnread`]).
+pub(crate) fn hold_removals(inner: &Inner, group: [u8; 16]) {
+    gate(&inner.removals).unread(group);
+}
+
+/// `group`'s feed was read ([`Update::RemovalsCleared`]).
+pub(crate) fn clear_removals(inner: &Inner, group: [u8; 16]) {
+    gate(&inner.removals).cleared(&group);
+}
+
+/// Task 1c: the one rule every reader of stored messages asks ([`stored_access`]). A gone row shows nothing; any other
+/// row is held while the gate holds it and waits while a ready's read is in flight; a community group also waits until
+/// the first ready's read has ended. The state decides nothing else: a resyncing (3) or joining (1) row reads.
+#[test]
+fn the_stored_messages_rule() {
+    let g = [10u8; 16];
+    let row = |community: Option<[u8; 16]>, state| GroupRow {
+        group_id: g,
+        kind: 0,
+        community_id: community,
+        target_id: [7; 16],
+        state,
+        epoch: 1,
+        next_seq: 1,
+        proposals_pending: 0,
+        pending_commit: false,
+    };
+    let community = Some([8; 16]);
+    // The server [8; 16] and its channel [7; 16] with this group, listed.
+    let listed = seeded_state();
+    let mut gate = RemovalGate::default();
+    assert_eq!(
+        stored_access(&row(community, 2), &gate, &listed),
+        StoredAccess::Wait,
+        "no ready's feed read yet"
+    );
+    assert_eq!(
+        stored_access(&row(None, 2), &gate, &listed),
+        StoredAccess::Read,
+        "a DM has no feed"
+    );
+    let (generation, started) = gate.start();
+    assert_eq!(
+        stored_access(&row(None, 2), &gate, &listed),
+        StoredAccess::Wait
+    );
+    assert!(gate.read(generation, (started, HashMap::new())));
+    for state in [0, 1, 2, 3] {
+        assert_eq!(
+            stored_access(&row(community, state), &gate, &listed),
+            StoredAccess::Read,
+            "state {state}"
+        );
+    }
+    assert_eq!(
+        stored_access(&row(community, 4), &gate, &listed),
+        StoredAccess::Held
+    );
+    assert_eq!(
+        stored_access(&row(None, 4), &gate, &listed),
+        StoredAccess::Held
+    );
+    gate.hold(g);
+    assert_eq!(
+        stored_access(&row(community, 3), &gate, &listed),
+        StoredAccess::Held
+    );
+    gate.cleared(&g);
+    assert_eq!(
+        stored_access(&row(community, 3), &gate, &listed),
+        StoredAccess::Read
+    );
+    // Out of the server (left, kicked, banned), or its channel no longer listed with this group: held.
+    let mut out = listed.clone();
+    out.communities.clear();
+    assert_eq!(
+        stored_access(&row(community, 2), &gate, &out),
+        StoredAccess::Held
+    );
+    let mut hidden = listed.clone();
+    hidden.channels.clear();
+    assert_eq!(
+        stored_access(&row(community, 2), &gate, &hidden),
+        StoredAccess::Held
+    );
+    let mut moved = listed.clone();
+    moved.channels[0].text_group_id = Some(GroupId([11; 16]));
+    assert_eq!(
+        stored_access(&row(community, 2), &gate, &moved),
+        StoredAccess::Held
+    );
+    assert_eq!(
+        stored_access(&row(None, 2), &gate, &out),
+        StoredAccess::Read,
+        "a DM is in no server"
+    );
+}
+
+/// Fix round 5: an external join over a gone row (state 4 → 1, its history kept) is held while it joins, by the mark
+/// its stage set ([`crate::sync::RemovalsOwed::activating`]), before any hold reaches the gate.
+#[test]
+fn a_gone_row_staged_joining_is_held_before_any_hold_reaches_the_gate() {
+    let (store, _) = seeded_community_store();
+    let mut core = dilla_core::client::ClientCore::open(store.clone()).unwrap();
+    let set_state = |state: u8| {
+        store
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE app_groups SET state=?2 WHERE group_id=?1",
+                rusqlite::params![SEED_GROUP.as_slice(), state],
+            )
+            .unwrap();
+    };
+    set_state(4);
+    let owed = crate::sync::RemovalsOwed::default();
+    let mut gate = RemovalGate::with_owed(owed.clone());
+    let (generation, started) = gate.start();
+    gate.read(generation, (started, HashMap::new()));
+    let listed = seeded_state();
+    let ((), turned) = owed.activating(&mut core, |_| vec![SEED_GROUP], |_| set_state(1));
+    assert_eq!(turned, vec![SEED_GROUP]);
+    let row = crate::sync::GroupRow::decode_one(&core.group_row(&SEED_GROUP).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, 1);
+    assert_eq!(stored_access(&row, &gate, &listed), StoredAccess::Held);
+    // Active, its mark still set (no feed read yet): still held.
+    set_state(2);
+    let row = crate::sync::GroupRow::decode_one(&core.group_row(&SEED_GROUP).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored_access(&row, &gate, &listed), StoredAccess::Held);
+}
+
+/// A ready's read of every removal feed ended with nothing unread ([`Update::RemovalsRead`]): the gate opens.
+pub(crate) fn open_removals(inner: &Inner) {
+    let mut g = gate(&inner.removals);
+    let (generation, started) = g.start();
+    g.read(generation, (started, HashMap::new()));
+}
+
+/// The snapshots `inner` reads.
+pub(crate) fn state_of(inner: &Inner) -> watch::Receiver<Arc<AppState>> {
+    inner.state.clone()
+}
+
+/// Task 1c: a channel whose group needs a resync (state 3: an apply failed, the membership was lost, a resync was
+/// discarded) keeps the timeline its read feed covers; it is not blanked until the next ready.
+#[tokio::test]
+async fn a_channel_needing_a_resync_keeps_its_timeline() {
+    let (store, _) = seeded_community_store();
+    let (mut p, _rx, _state, _core, _engine) = offline_publisher_on(store.clone());
+    p.state = seeded_state();
+    {
+        let mut g = gate(&p.removals);
+        let (generation, started) = g.start();
+        g.read(generation, (started, HashMap::new()));
+    }
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_groups SET state=3 WHERE group_id=?1",
+            [SEED_GROUP.as_slice()],
+        )
+        .unwrap();
+    p.refresh_channels(&HashSet::from([SEED_CHANNEL])).await;
+    let shown = p
+        .state
+        .timelines
+        .get(&ChannelId(SEED_CHANNEL))
+        .map(|t| t.bodies().join("|"));
+    assert!(
+        shown
+            .as_deref()
+            .is_some_and(|b| b.contains("the root message")),
+        "{shown:?}"
+    );
+}
+
+/// Puts in `s` something of each kind a channel shows of its stored messages: a timeline, a pin, a mention row, a
+/// search hit, a thread summary and list (root `root`).
+pub(crate) fn show_stored(s: &mut AppState, c: ChannelId, root: MessageId) {
+    use crate::state::messages::{PinnedItem, Timeline};
+    use crate::state::search::SearchHit;
+    use crate::state::threads::ThreadSummary;
+    use crate::state::unread::MentionRow;
+    s.timelines.insert(
+        c,
+        Timeline {
+            channel_id: c,
+            group: Default::default(),
+            items: Vec::new(),
+            has_earlier: false,
+        },
+    );
+    s.messages.pins.insert(
+        c,
+        vec![PinnedItem {
+            msg_id: root,
+            seq: 1,
+            sender_user: None,
+            excerpt: "pinned".into(),
+            pinned_by: UserId([1; 16]),
+            pinned_seq: 2,
+            ts: 0,
+            thread_root: None,
+        }],
+    );
+    s.mentions.rows.push(MentionRow {
+        channel: c,
+        community: None,
+        seq: 1,
+        msg_id: root,
+        thread_root: None,
+        sender: UserId([1; 16]),
+        ts: 0,
+        unread: true,
+        excerpt: "a mention".into(),
+    });
+    s.search.hits.push(SearchHit {
+        channel: c,
+        community: None,
+        seq: 1,
+        snippet: "a hit".into(),
+        author: None,
+        ts: None,
+        thread_root: None,
+    });
+    s.threads.summaries.insert(
+        c,
+        HashMap::from([(
+            root,
+            ThreadSummary {
+                count: 1,
+                last_ts: 0,
+                unread: 0,
+                mentions: 0,
+            },
+        )]),
+    );
+    s.threads.list.insert(c, Vec::new());
+}
+
+/// Opens the thread `root` of `channel` in `s`, with replies shown.
+pub(crate) fn open_thread_of(s: &mut AppState, channel: ChannelId, root: MessageId) {
+    use crate::state::threads::{OpenThread, ThreadData};
+    s.threads.open = Some(OpenThread { channel, root });
+    s.threads.threads.insert(
+        root,
+        ThreadData {
+            channel,
+            root: None,
+            replies: Vec::new(),
+            has_earlier: true,
+            count: 3,
+        },
+    );
+}
+
+/// Task 1c: a held group's take-down clears everything shown of its stored messages: the timeline, pins, mention rows,
+/// search hits, thread summaries and list, and the open thread's replies. Another channel's are left.
+#[test]
+fn a_take_down_clears_everything_shown_of_the_channel() {
+    let (held, other) = (ChannelId([7; 16]), ChannelId([9; 16]));
+    let root = MessageId([3; 16]);
+    let mut s = AppState::default();
+    for c in [held, other] {
+        show_stored(&mut s, c, root);
+    }
+    open_thread_of(&mut s, held, root);
+    take_down_stored(&mut s, held);
+    assert!(!s.timelines.contains_key(&held) && s.timelines.contains_key(&other));
+    assert!(!s.messages.pins.contains_key(&held) && s.messages.pins.contains_key(&other));
+    assert!(s.mentions.rows.iter().all(|r| r.channel == other) && s.mentions.rows.len() == 1);
+    assert!(s.search.hits.iter().all(|h| h.channel == other) && s.search.hits.len() == 1);
+    assert!(!s.threads.summaries.contains_key(&held) && s.threads.summaries.contains_key(&other));
+    assert!(!s.threads.list.contains_key(&held) && s.threads.list.contains_key(&other));
+    assert_eq!(
+        s.threads.threads[&root].count, 0,
+        "the open thread shows nothing of it"
+    );
+    assert!(s.threads.threads[&root].replies.is_empty());
+}
+
+/// Task 1c fix round 1: the gate's release counter ([`RemovalGate::released`]) moves only when a group is let go: a
+/// read clearing a group nothing held (every applied message of a community group reads its feed) moves it not, so the
+/// mentions inbox and the tracked threads are not read again for it.
+#[test]
+fn only_a_real_release_moves_the_gate() {
+    let (g, h) = ([3u8; 16], [4u8; 16]);
+    let mut gate = RemovalGate::default();
+    let (generation, started) = gate.start();
+    let at = gate.released;
+    assert!(gate.read(generation, (started, HashMap::new())));
+    assert_ne!(gate.released, at, "the first read ends the wait");
+    let at = gate.released;
+    gate.cleared_by_read(&g, false);
+    assert_eq!(
+        gate.released, at,
+        "a readable group's read releases nothing"
+    );
+    gate.cleared_by_read(&g, true);
+    assert_ne!(
+        gate.released, at,
+        "a read that took the owed mark off releases"
+    );
+    gate.hold(g);
+    let at = gate.released;
+    gate.cleared_by_read(&g, false);
+    assert_ne!(gate.released, at, "a held group's read releases");
+    // A ready's read: the newest ends the wait; an older one releases only what it lets go.
+    let (old, old_started) = gate.start();
+    let (newest, started) = gate.start();
+    let at = gate.released;
+    assert!(!gate.read(old, (old_started, HashMap::new())));
+    assert_eq!(gate.released, at, "an older read with nothing let go");
+    assert!(gate.read(newest, (started, transient(&[h]))));
+    assert_ne!(gate.released, at);
+    // A retry: only a group leaving the unread set releases.
+    gate.hold(g);
+    let (_, at_tick, groups) = gate.next_retry().unwrap();
+    let at = gate.released;
+    gate.retried(&groups, (at_tick, transient(&[g, h])));
+    assert_eq!(gate.released, at, "still unread");
+    let (_, at_tick, groups) = gate.next_retry().unwrap();
+    gate.retried(&groups, (at_tick, transient(&[h])));
+    assert_ne!(gate.released, at, "g read");
+}
+
+/// Task 1c fix round 1: the publisher reads the mentions inbox again on a real release only
+/// ([`Update::RemovalsCleared`]): an applied message's feed read in a readable group does not reset the inbox.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mentions_reload_only_on_a_real_release() {
+    let (mut p, rx, _state_rx, _core, _engine) = offline_publisher();
+    let (inner, mut published, _dir) = offline_inner(
+        Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap())),
+        seeded_state(),
+    );
+    p.removals = inner.removals.clone();
+    let _ = p.inner.set(Arc::downgrade(&inner));
+    let updates = p.updates.clone();
+    tokio::spawn(p.run(rx));
+    let g = [0x31u8; 16];
+    // A reload asks the publisher to begin it ([`Inner::publish_settled`] on the inner's channel).
+    let reloads = |published: &mut Published| {
+        let mut n = 0;
+        while let Ok(u) = published.0.try_recv() {
+            if matches!(u, Update::ApplyPublished(..)) {
+                n += 1;
+            }
+        }
+        n
+    };
+    let settle = || async {
+        let (tx, rx) = oneshot::channel();
+        updates
+            .send(Update::ApplyPublished(Box::new(|_| {}), tx))
+            .unwrap();
+        let _ = rx.await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    };
+    updates.send(Update::RemovalsCleared(g, false)).unwrap();
+    settle().await;
+    assert_eq!(reloads(&mut published), 0, "nothing was released");
+    hold_removals(&inner, g);
+    updates.send(Update::RemovalsCleared(g, false)).unwrap();
+    settle().await;
+    assert_eq!(reloads(&mut published), 1, "the held group was released");
+    updates.send(Update::RemovalsCleared(g, true)).unwrap();
+    settle().await;
+    assert_eq!(reloads(&mut published), 1, "its owed mark was taken off");
+}
+
+/// Whether `s` shows nothing of `channel`'s stored messages ([`show_stored`], [`open_thread_of`] with `root`).
+pub(crate) fn nothing_shown_of(s: &AppState, channel: ChannelId, root: MessageId) -> bool {
+    !s.timelines.contains_key(&channel)
+        && !s.messages.pins.contains_key(&channel)
+        && s.mentions.rows.iter().all(|r| r.channel != channel)
+        && s.search.hits.iter().all(|h| h.channel != channel)
+        && !s.threads.summaries.contains_key(&channel)
+        && !s.threads.list.contains_key(&channel)
+        && s.threads.threads[&root].count == 0
+        && s.threads.threads[&root].replies.is_empty()
+}
+
+/// A structure read listing [`seeded_state`]'s server and channel, less what `drop` leaves out.
+fn seeded_loaded(server: bool, channel: bool) -> Loaded {
+    let s = seeded_state();
+    Loaded {
+        communities: if server { s.communities } else { Vec::new() },
+        channels: if server && channel {
+            s.channels
+        } else {
+            Vec::new()
+        },
+        members: HashMap::new(),
+        private: HashMap::new(),
+        due: None,
+    }
+}
+
+/// Task 1c fix round 2: a structure read that no longer lists a server (left, kicked, banned), or lists the server
+/// without a channel (deleted, no longer visible), takes down everything its channels show of their stored messages:
+/// timeline, pins, mention rows, search hits and thread data. A channel still listed keeps what it shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_structure_read_without_a_server_or_channel_takes_down_what_it_showed() {
+    let channel = ChannelId(SEED_CHANNEL);
+    let root = MessageId([3; 16]);
+    for (server, kept, why) in [
+        (false, false, "the server is no longer listed"),
+        (true, false, "the channel was deleted"),
+        (true, true, "still listed"),
+    ] {
+        // The group is held (a store without it would be taken down as gone): the read gate is open.
+        let (store, _) = seeded_community_store();
+        let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher_on(store);
+        {
+            let mut g = gate(&p.removals);
+            let (generation, started) = g.start();
+            g.read(generation, (started, HashMap::new()));
+        }
+        p.state = seeded_state();
+        show_stored(&mut p.state, channel, root);
+        open_thread_of(&mut p.state, channel, root);
+        let seq = p.structure.start();
+        assert!(p.structure.lands(seq));
+        p.on_loaded(seeded_loaded(server, kept)).await;
+        if kept {
+            assert!(
+                p.state.mentions.rows.iter().any(|r| r.channel == channel),
+                "{why}"
+            );
+            assert!(
+                p.state.search.hits.iter().any(|h| h.channel == channel),
+                "{why}"
+            );
+            assert!(p.state.messages.pins.contains_key(&channel), "{why}");
+        } else {
+            assert!(nothing_shown_of(&p.state, channel, root), "{why}");
+        }
+    }
+}
+
+/// An [`Inner`] wired to the publisher `p` (its updates, gate, engine and the snapshots `state`), as the client builds
+/// it: what `inner` publishes, `p`'s loop applies.
+fn inner_of(
+    p: &Publisher,
+    state: watch::Receiver<Arc<AppState>>,
+) -> (Arc<Inner>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = Arc::new(Inner {
+        removals: p.removals.clone(),
+        link: p.link.clone(),
+        engine: p.engine.clone(),
+        api: p.api.clone(),
+        updates: p.updates.clone(),
+        state,
+        runtime: tokio::runtime::Handle::current(),
+        prefs: Prefs::instance(dir.path()),
+        upkeep: Upkeep::new(
+            p.core.clone(),
+            p.api.clone(),
+            tokio::runtime::Handle::current(),
+            [1; 16],
+            [2; 16],
+        ),
+        self_removed: Arc::default(),
+        blobs: Arc::default(),
+        sync_applier: crate::features::sync::Applier::default(),
+        sharer: Arc::default(),
+        receiver: Arc::default(),
+        soundboard: Arc::new(crate::features::soundboard::Runtime::new(
+            crate::features::soundboard::clips::ClipStore::memory(),
+        )),
+        pictures: Arc::new(crate::features::avatars::cache::ImageCache::memory()),
+        avatars: Arc::default(),
+        emoji: Arc::default(),
+        previews: Arc::default(),
+        pins_waiting: Arc::default(),
+        taps: Taps::default(),
+    });
+    let _ = p.inner.set(Arc::downgrade(&inner));
+    (inner, dir)
+}
+
+/// Task 1c fix round 2: a reader that skipped a group because its channel was not listed yet (the mentions inbox before
+/// the first structure read) reads it again when the list lands, with no release of the gate: the newly listed channel
+/// moves the release counter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mentions_of_a_server_listed_later_appear_without_a_release() {
+    let (store, _) = seeded_community_store();
+    // The root is made another member's mention of this account (the core lists no own message).
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_messages SET sender_user=?2, mention=1 WHERE group_id=?1 AND thread_id IS NULL",
+            rusqlite::params![SEED_GROUP.as_slice(), [5u8; 16].as_slice()],
+        )
+        .unwrap();
+    let (mut p, rx, mut state_rx, _core, _engine) = offline_publisher_on(store);
+    {
+        let mut g = gate(&p.removals);
+        let (generation, started) = g.start();
+        g.read(generation, (started, HashMap::new()));
+    }
+    let mut unlisted = seeded_state();
+    unlisted.communities.clear();
+    unlisted.channels.clear();
+    p.state = unlisted;
+    let (inner, _dir) = inner_of(&p, state_rx.clone());
+    let seq = p.structure.start();
+    let updates = p.updates.clone();
+    tokio::spawn(p.run(rx));
+    crate::features::mentions::Mentions::of(inner.clone())
+        .load()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        state_rx.borrow_and_update().mentions.rows.is_empty(),
+        "not listed: nothing shown"
+    );
+    let released = inner.removals_released();
+    updates
+        .send(Update::Loaded(seq, Box::new(seeded_loaded(true, true))))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if !state_rx.borrow_and_update().mentions.rows.is_empty() {
+                break;
+            }
+            state_rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the mention appears once its server is listed");
+    assert_ne!(inner.removals_released(), released);
+    assert_eq!(
+        state_rx.borrow().mentions.rows[0].excerpt,
+        "the root message"
+    );
+}
+
+/// A gated group (a community group whose removal feeds were not read yet) moves no read marker: its messages are not
+/// shown, so they are not read; a gone row and a released group differ.
+#[test]
+fn a_gated_group_does_not_move_the_read_marker() {
+    let row = |state| GroupRow {
+        group_id: [1; 16],
+        kind: 1,
+        community_id: None,
+        target_id: [7; 16],
+        state,
+        epoch: 1,
+        next_seq: 5,
+        proposals_pending: 0,
+        pending_commit: false,
+    };
+    let state = AppState::default();
+    let mut gate = RemovalGate::default();
+    // A DM group is readable; a gone row is not.
+    assert!(!read_blocked(&row(2), &gate, &state));
+    assert!(read_blocked(&row(4), &gate, &state));
+    // A group the gate holds is not read until its release.
+    gate.unread.insert([1; 16]);
+    assert!(read_blocked(&row(2), &gate, &state));
+    gate.unread.clear();
+    assert!(!read_blocked(&row(2), &gate, &state));
+}
+
+/// Copilot round (PR #294): what `refresh_channels` read for a channel is asked again just before the loop publishes
+/// ([`Publisher::take_down_held`]): a group held while the reads waited on the core is taken down, a readable one kept.
+#[tokio::test]
+async fn a_group_held_during_the_refresh_reads_is_taken_down_before_the_publish() {
+    let channel = ChannelId(SEED_CHANNEL);
+    let root = MessageId([3; 16]);
+    let (store, _) = seeded_community_store();
+    let (mut p, _rx, _state_rx, _core, engine) = offline_publisher_on(store);
+    {
+        let mut g = gate(&p.removals);
+        let (generation, started) = g.start();
+        g.read(generation, (started, HashMap::new()));
+    }
+    p.state = seeded_state();
+    show_stored(&mut p.state, channel, root);
+    open_thread_of(&mut p.state, channel, root);
+    let rows = engine.groups().await;
+    let channels = HashSet::from([SEED_CHANNEL]);
+    p.take_down_held(&channels, &rows);
+    assert!(p.state.timelines.contains_key(&channel), "readable: kept");
+    // A hold lands while the reads wait (a feed read failed, or the engine marked the group owed).
+    gate(&p.removals).unread(SEED_GROUP);
+    p.take_down_held(&channels, &rows);
+    assert!(nothing_shown_of(&p.state, channel, root));
 }

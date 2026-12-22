@@ -24,7 +24,7 @@ pub use hooks::{force_motion, set_date, set_hidden, set_low_power};
 
 use dilla_desktop_ui::IconName;
 use jiff::civil::Date;
-pub use layer::{EFFECTS_PRIORITY, EffectsLayer};
+pub use layer::EffectsLayer;
 use sim::Scene;
 use sim::rules::{self, Mode};
 

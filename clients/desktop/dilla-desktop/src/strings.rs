@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2994] = [
+pub static STRINGS: [(&str, &str); 2997] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -2250,6 +2250,8 @@ pub static STRINGS: [(&str, &str); 2994] = [
     ("settingsRedesign.timeout.clear", "Clear the timeout"),
     ("settingsRedesign.timeout.length", "Length"),
     ("settingsRedesign.version.line", "Dilla {version}"),
+    ("settingsRedesign.voice.appSoundsVolume", "App sounds volume"),
+    ("settingsRedesign.voice.appSoundsVolumeHint", "Call sounds, the ring, holiday sounds and the About tune. Not people’s voices or the soundboard."),
     ("settingsRedesign.voice.callSoundsHint", "A sound when someone joins or leaves your call, or starts or stops a share or camera"),
     ("settingsRedesign.voice.change", "Change"),
     ("settingsRedesign.voice.cornerHint", "Where the overlay sits on your screen"),
@@ -2361,6 +2363,7 @@ pub static STRINGS: [(&str, &str); 2994] = [
     ("shell.log.emptyMade", "nothing here yet."),
     ("shell.log.label", "messages in #{channel}"),
     ("shell.log.loading", "loading messages…"),
+    ("shell.log.waiting", "waiting for the connection…"),
     ("shell.log.welcome", "Welcome to #{channel}"),
     ("shell.log.welcomeBody", "This is the start of #{channel}."),
     ("shell.log.welcomeDmBody", "This is the start of your conversation."),

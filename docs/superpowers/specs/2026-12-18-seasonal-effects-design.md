@@ -98,8 +98,10 @@ unscheduled until it has a date.
 
 ## 4. The layer
 
-- One layer above each main window's whole content, including dialogs and popovers. Secondary windows (the
-  call overlay) have none.
+- One layer over each main window's own content, and under every popup, menu, dialog, palette, tooltip and toast
+  (Jonas, 2026-12-21: "the popup is not over the fallen snow"). A dialog or popover keeps its pile on its top edge
+  ("Keep piles on dialogs"): that pile is painted with the overlay, over its box and under anything opened over it,
+  and goes when it closes. Secondary windows (the call overlay) have none.
 - It takes no pointer events and no focus and is absent from the accessibility tree.
 - One draw pass per frame; no element per particle. While nothing is animating (effect off, paused, reduced
   motion) no frame is requested.

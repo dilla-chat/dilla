@@ -630,13 +630,22 @@ async fn republish_timelines(inner: &Arc<Inner>) {
     let groups = inner.engine().groups().await;
     let core = inner.engine().core().clone();
     let mut fresh = Vec::new();
+    let mut held = Vec::new();
     for (channel, timeline) in &s.timelines {
-        let Some(g) = crate::state::channels::channel_group(*channel, &groups)
-            .filter(|g| g.state != 4)
-            .map(|g| g.group_id)
-        else {
+        // Only a timeline whose stored messages may be shown is read again ([`Inner::stored_access`]); a held one is
+        // taken down, one waiting for a ready's read is left as it is.
+        let Some(row) = crate::state::channels::channel_group(*channel, &groups) else {
             continue;
         };
+        match inner.stored_access(row) {
+            crate::client::StoredAccess::Read => {}
+            crate::client::StoredAccess::Wait => continue,
+            crate::client::StoredAccess::Held => {
+                held.push(*channel);
+                continue;
+            }
+        }
+        let g = row.group_id;
         let Ok((rows, outbox)) = try_core(&core, move |c| {
             (c.timeline(&g, 0, TIMELINE_PAGE), c.outbox(&g))
         })
@@ -661,9 +670,17 @@ async fn republish_timelines(inner: &Arc<Inner>) {
             TIMELINE_PAGE,
         ));
     }
-    inner.publish(move |state| {
+    // Inserted only if each group may still be shown on the publisher's loop; a held one is taken down.
+    inner.publish_checked(groups.clone(), move |state, readable| {
+        for channel in held {
+            crate::client::take_down_stored(state, channel);
+        }
         for t in fresh {
-            state.timelines.insert(t.channel_id, t);
+            let still = crate::state::channels::channel_group(t.channel_id, &groups)
+                .is_some_and(|g| readable(&g.group_id));
+            if still {
+                state.timelines.insert(t.channel_id, t);
+            }
         }
     });
 }
@@ -765,6 +782,44 @@ mod tests {
         assert_eq!(
             dm_group_state(ChannelId([102; 16]), &[g]),
             ChannelGroupState::None
+        );
+    }
+
+    /// Fix round 5 (the privacy rule app-wide): a trust republish reads no timeline of a community group whose removal
+    /// feed is held, and takes down the one shown; once the feed is read, it reads it again.
+    #[tokio::test]
+    async fn a_trust_republish_skips_a_held_group() {
+        use crate::client::tests::{
+            SEED_CHANNEL, SEED_GROUP, clear_removals, hold_removals, offline_inner,
+            seeded_community_store, seeded_state,
+        };
+        let channel = crate::state::ChannelId(SEED_CHANNEL);
+        let mut shown = seeded_state();
+        shown.timelines.insert(
+            channel,
+            crate::state::messages::Timeline {
+                channel_id: channel,
+                group: Default::default(),
+                items: Vec::new(),
+                has_earlier: false,
+            },
+        );
+        let (store, _) = seeded_community_store();
+        let (inner, mut published, _dir) = offline_inner(store, shown.clone());
+        hold_removals(&inner, SEED_GROUP);
+        republish_timelines(&inner).await;
+        let mut state = shown.clone();
+        published.apply(&mut state);
+        assert!(!state.timelines.contains_key(&channel), "held: taken down");
+
+        clear_removals(&inner, SEED_GROUP);
+        republish_timelines(&inner).await;
+        let mut state = shown.clone();
+        published.apply(&mut state);
+        assert_eq!(
+            state.timelines.get(&channel).map(|t| t.bodies()),
+            Some(vec!["the root message"]),
+            "read again once the feed is in"
         );
     }
 }

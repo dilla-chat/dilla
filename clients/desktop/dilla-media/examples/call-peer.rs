@@ -2,10 +2,15 @@
 //! (tests/live.rs) and the browser interop spec (browser/desktop-call.spec.ts).
 //!
 //! ```text
-//! call-peer --url WS --token JWT [--tone HZ] [--noise off|standard|enhanced]
+//! call-peer --url WS --token JWT [--tone HZ | --script ring|dtx] [--noise off|standard|enhanced]
 //! ```
 //!
-//! It publishes a PCM microphone playing a sine at `--tone` (none: listen only) and plays nothing.
+//! It publishes a PCM microphone playing a sine at `--tone`, or the sounds of a `--script` (none: listen only), and
+//! plays nothing. A script prints {"event":"part","part":name,"t":unix ms} as each of its parts starts:
+//! - `ring`, over and over: 1 s of silence, the voice in tests/data/speech.wav, 1 s of silence, a 150 ms burst at
+//!   -15 dBFS (120 Hz), 1 s of silence, 2 s of white noise at -45 dBFS, 1 s of silence, 1 s of white noise at -55 dBFS
+//!   (under the call's `AUDIBLE_RMS`, over the ring's line), 1 s of silence;
+//! - `dtx`, over and over: the voice, then 3 s of silence (exact zeros, what a closed gate sends).
 //!
 //! stdin, one command per line:
 //!   epoch <epoch> <base key hex> <own leaf> <leaf>:<device hex>,...   the call group's keys
@@ -47,6 +52,101 @@ use zeroize::Zeroizing;
 
 fn emit(v: serde_json::Value) {
     println!("{v}");
+}
+
+/// The voice of tests/data/speech.wav (48 kHz mono 16-bit, a plain 44-byte header) as 10 ms frames.
+fn speech_frames() -> Vec<Vec<i16>> {
+    let wav = include_bytes!("../tests/data/speech.wav");
+    let samples: Vec<i16> = wav[44..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .collect();
+    samples
+        .as_chunks::<FRAME_SAMPLES>()
+        .0
+        .iter()
+        .map(|f| f.to_vec())
+        .collect()
+}
+
+/// One part of a `--script`: its name and its 10 ms frames.
+type Part = (&'static str, Vec<Vec<i16>>);
+
+/// The parts of the script `name`, played over and over.
+fn script(name: &str) -> Vec<Part> {
+    let quiet = |frames: usize| ("quiet", vec![vec![0i16; FRAME_SAMPLES]; frames]);
+    let tone = |frames: usize, hz: f64, dbfs: f64| -> Vec<Vec<i16>> {
+        let amp = 10f64.powf(dbfs / 20.0) * 2f64.sqrt() * 32767.0;
+        (0..frames)
+            .map(|f| {
+                (0..FRAME_SAMPLES)
+                    .map(|i| {
+                        let t = (f * FRAME_SAMPLES + i) as f64 / f64::from(RATE);
+                        ((TAU * hz * t).sin() * amp) as i16
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let noise = |frames: usize, dbfs: f64| -> Vec<Vec<i16>> {
+        // Uniform white noise: its RMS is its peak over the square root of 3.
+        let peak = 10f64.powf(dbfs / 20.0) * 3f64.sqrt() * 32767.0;
+        let mut seed = 0x9e37_79b9u32;
+        (0..frames)
+            .map(|_| {
+                (0..FRAME_SAMPLES)
+                    .map(|_| {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 17;
+                        seed ^= seed << 5;
+                        ((f64::from(seed) / f64::from(u32::MAX) * 2.0 - 1.0) * peak) as i16
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    match name {
+        "ring" => vec![
+            quiet(100),
+            ("speech", speech_frames()),
+            quiet(100),
+            ("burst", tone(15, 120.0, -15.0)),
+            quiet(100),
+            ("noise", noise(200, -45.0)),
+            quiet(100),
+            ("faint", noise(100, -55.0)),
+            quiet(100),
+        ],
+        "dtx" => vec![
+            ("speech", speech_frames()),
+            ("silence", vec![vec![0i16; FRAME_SAMPLES]; 300]),
+        ],
+        _ => panic!("--script ring|dtx"),
+    }
+}
+
+/// Plays the script `name` into `tx`, one frame per 10 ms, saying each part as it starts.
+async fn play_script(name: String, tx: mpsc::Sender<Vec<i16>>) {
+    let parts = script(&name);
+    let mut tick = tokio::time::interval(Duration::from_millis(10));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut index = 0;
+    loop {
+        let (part, frames) = &parts[index];
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+        emit(json!({"event": "part", "part": part, "t": wall}));
+        for frame in frames {
+            tick.tick().await;
+            if tx.send(frame.clone()).await.is_err() {
+                return;
+            }
+        }
+        index = (index + 1) % parts.len();
+    }
 }
 
 fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
@@ -192,6 +292,7 @@ async fn main() {
     let mut url = String::new();
     let mut token = String::new();
     let mut tone: Option<f64> = None;
+    let mut scripted: Option<String> = None;
     let mut noise = NoiseMode::Off;
     let mut muted = false;
     let mut args = std::env::args().skip(1);
@@ -201,6 +302,7 @@ async fn main() {
             "--url" => url = v,
             "--token" => token = v,
             "--tone" => tone = Some(v.parse().expect("--tone")),
+            "--script" => scripted = Some(v),
             "--muted" => muted = v == "1",
             "--noise" => {
                 noise = match v.as_str() {
@@ -239,8 +341,13 @@ async fn main() {
         });
     }
 
-    let mic = match tone {
-        Some(hz) => {
+    let mic = match (tone, scripted) {
+        (_, Some(name)) => {
+            let (tx, rx) = mpsc::channel::<Vec<i16>>(50);
+            tokio::spawn(play_script(name, tx));
+            Mic::Pcm { frames: rx, noise }
+        }
+        (Some(hz), None) => {
             let (tx, rx) = mpsc::channel::<Vec<i16>>(50);
             tokio::spawn(async move {
                 let mut n: u64 = 0;
@@ -261,7 +368,7 @@ async fn main() {
             });
             Mic::Pcm { frames: rx, noise }
         }
-        None => Mic::None,
+        (None, None) => Mic::None,
     };
     let call = match Call::join_with(
         LiveKitToken {

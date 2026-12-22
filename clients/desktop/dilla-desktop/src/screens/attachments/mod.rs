@@ -877,14 +877,8 @@ fn overlays(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
             .border_color(color::LINE_STRONG)
             .rounded(radius::XL)
             .occlude()
-            // Seasonal effects: the notice is over the page, and a box for the snow.
+            // Seasonal effects: the notice is over the page, and a box for the snow (its ledge is the last child, below).
             .child(dilla_desktop_ui::ledge::occluder(2))
-            .child(dilla_desktop_ui::ledge::ledge(
-                dilla_desktop_ui::ledge::LedgeKind::Popover,
-                dilla_desktop_ui::ledge::LedgeShape::Rounded(radius::XL),
-                gpui::Pixels::ZERO,
-                2,
-            ))
             .child(dilla_desktop_ui::text::line(
                 t("gif.dm.title"),
                 text::MD,
@@ -917,7 +911,14 @@ fn overlays(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
                         .variant(dilla_desktop_ui::components::button::ButtonVariant::Ghost)
                         .on_click(move |_, _, cx| ui::dismiss_dm_notice(here, cx)),
                     ),
-            );
+            )
+            // The notice's top edge: its pile is painted by this last child, over the notice.
+            .child(dilla_desktop_ui::ledge::ledge(
+                dilla_desktop_ui::ledge::LedgeKind::Popover,
+                dilla_desktop_ui::ledge::LedgeShape::Rounded(radius::XL),
+                gpui::Pixels::ZERO,
+                2,
+            ));
         out.push(
             deferred(anchored().snap_to_window().child(notice))
                 .with_priority(2)

@@ -2195,6 +2195,9 @@ impl Render for AppView {
                 // The call's pictures, over the shell and under what is drawn deferred (menus, dialogs, a tile's caption).
                 // Only over the shell: another screen (a lock, a gate, signed out) shows no picture of a call.
                 .children(video_layer)
+                // Seasonal effects: at tree level over the pictures, under every deferred draw (menus, dialogs, the
+                // palette) and under the top part (the toasts), with no hitbox, focus or a11y node.
+                .children(effects)
                 .child(
                     self.top.clone().cached(
                         gpui::StyleRefinement::default()
@@ -2203,9 +2206,7 @@ impl Render for AppView {
                             .left_0()
                             .size_full(),
                     ),
-                )
-                // Seasonal effects: last, drawn deferred over everything, with no hitbox, focus or a11y node.
-                .children(effects),
+                ),
         )
     }
 }

@@ -15,8 +15,8 @@ use super::requests::SocketRequests;
 use super::{
     COMMIT_RETRY_MAX, ConnectionEvent, CoreError, Engine, ExpectedGroup, JoinPort, JoinRetry,
     JoinStep, MEMBERSHIP_WAIT, Membership, SyncError, SyncHooks, UNFROZEN_POLL, end_open,
-    epoch_moved, group_info_epoch, join_named, join_one_again, join_retry, open_afresh,
-    open_resync, open_row, wait_unfrozen,
+    epoch_moved, feed_unreadable, group_info_epoch, join_named, join_one_again, join_retry,
+    open_afresh, open_resync, open_row, wait_unfrozen,
 };
 use crate::auth::AuthToken;
 use crate::gateway::frames::{self, Frame, Op, Value};
@@ -186,9 +186,22 @@ fn engine(hooks: Arc<NoHooks>) -> Arc<Engine> {
 
 /// [`engine`] whose socket requests go through `socket` (a test attaches its own sink to it).
 fn engine_on(hooks: Arc<NoHooks>, socket: Arc<SocketRequests>) -> Arc<Engine> {
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    engine_hooked(hooks, socket)
+}
+
+/// [`engine_on`] with hooks of the test's own.
+fn engine_hooked(hooks: Arc<dyn SyncHooks>, socket: Arc<SocketRequests>) -> Arc<Engine> {
+    engine_and_store(hooks, socket).0
+}
+
+/// [`engine_hooked`] and its core's store connection (a test moves a row's state with it).
+fn engine_and_store(
+    hooks: Arc<dyn SyncHooks>,
+    socket: Arc<SocketRequests>,
+) -> (Arc<Engine>, Arc<Mutex<rusqlite::Connection>>) {
+    let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
     let core: CoreHandle = Arc::new(Mutex::new(
-        dilla_core::client::ClientCore::open(Arc::new(Mutex::new(conn))).unwrap(),
+        dilla_core::client::ClientCore::open(conn.clone()).unwrap(),
     ));
     let auth = AuthToken::new("token");
     let http =
@@ -205,7 +218,7 @@ fn engine_on(hooks: Arc<NoHooks>, socket: Arc<SocketRequests>) -> Arc<Engine> {
         policy_version: 1,
         external_sender_pub: [0; 32],
     };
-    Engine::new(core, api, hooks, instance)
+    (Engine::new(core, api, hooks, instance), conn)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1074,13 +1087,29 @@ fn engine_with_active_group() -> Arc<Engine> {
 
 /// [`engine_with_active_group`] whose socket requests go through `socket`.
 fn engine_with_active_group_on(socket: Arc<SocketRequests>) -> Arc<Engine> {
-    let engine = engine_on(
+    engine_with_active_group_hooked(
         Arc::new(NoHooks {
             ready: AtomicUsize::new(0),
             down: AtomicUsize::new(0),
         }),
         socket,
-    );
+    )
+}
+
+/// [`engine_with_active_group_on`] with hooks of the test's own.
+fn engine_with_active_group_hooked(
+    hooks: Arc<dyn SyncHooks>,
+    socket: Arc<SocketRequests>,
+) -> Arc<Engine> {
+    active_group_and_store(hooks, socket).0
+}
+
+/// [`engine_with_active_group_hooked`] and its core's store connection.
+fn active_group_and_store(
+    hooks: Arc<dyn SyncHooks>,
+    socket: Arc<SocketRequests>,
+) -> (Arc<Engine>, Arc<Mutex<rusqlite::Connection>>) {
+    let (engine, store) = engine_and_store(hooks, socket);
     // The Ed25519 base point: a valid public key for the instance signer.
     let mut signer = [0x66; 32];
     signer[0] = 0x58;
@@ -1093,7 +1122,7 @@ fn engine_with_active_group_on(socket: Arc<SocketRequests>) -> Arc<Engine> {
             .unwrap();
         core.group_registered(&G, 1).unwrap();
     }
-    engine
+    (engine, store)
 }
 
 /// Task 5, part 2 (the rejoin race's root cause): a member removed while offline restarts with his row still active
@@ -1356,4 +1385,595 @@ async fn a_drain_between_prepare_and_queue_never_posts_the_new_row_first() {
         [0, 1, 2, 3, 4, 5],
         "the post order is the send order"
     );
+}
+
+// ---- the ready's backlog, retried until it is read (history.md § 3, fixes 1 and 2) ----
+
+/// An instance for the backlog tests: it answers `G`'s heal-state (the first `heal_fails` with 503) and its message and
+/// handshake pages (the first `message_fails` message pages with 503, the rest empty), counting each read; every other
+/// request is answered 204.
+struct Backlog {
+    socket: Arc<SocketRequests>,
+    heal_fails: AtomicUsize,
+    message_fails: AtomicUsize,
+    heal_reads: AtomicUsize,
+    message_reads: AtomicUsize,
+    /// How many removal feed reads still fail with 503 (the rest answer an empty page at the asked cursor).
+    feed_fails: AtomicUsize,
+    /// The `next_seq` the heal-state answers.
+    next_seq: AtomicU64,
+}
+
+impl super::requests::RequestSink for Backlog {
+    fn send_now(&self, frame: Vec<u8>) -> Result<(), crate::seams::GatewayError> {
+        let f = frames::decode(&frame).expect("a request frame");
+        let id = f.payload[0].as_uint().expect("an id");
+        let route = f.payload[2].as_text().expect("a route").to_owned();
+        let take = |n: &AtomicUsize| {
+            n.try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_sub(1))
+                .is_ok()
+        };
+        let (status, body) = if route.ends_with("/heal-state") {
+            self.heal_reads.fetch_add(1, Ordering::AcqRel);
+            if take(&self.heal_fails) {
+                (503, Vec::new())
+            } else {
+                let state = Value::Array(vec![
+                    Value::Uint(1),
+                    Value::Uint(self.next_seq.load(Ordering::Acquire)),
+                    Value::Uint(1),
+                    Value::Uint(0),
+                    Value::Uint(0),
+                ]);
+                (200, state.encode())
+            }
+        } else if route.contains("/messages?") {
+            self.message_reads.fetch_add(1, Ordering::AcqRel);
+            if take(&self.message_fails) {
+                (503, Vec::new())
+            } else {
+                (200, Value::Array(Vec::new()).encode())
+            }
+        } else if route.contains("/handshakes?") {
+            (200, Value::Array(Vec::new()).encode())
+        } else if let Some(query) = route.split("/moderation/removals?after=").nth(1) {
+            if take(&self.feed_fails) {
+                (503, Vec::new())
+            } else {
+                let after: u64 = query.split('&').next().unwrap().parse().unwrap();
+                let page = Value::Array(vec![Value::Array(Vec::new()), Value::Uint(after)]);
+                (200, page.encode())
+            }
+        } else {
+            (204, Vec::new())
+        };
+        let reply = frames::encode(&Frame {
+            op: Op::RESPONSE,
+            n: 0,
+            group_id: None,
+            payload: vec![Value::Uint(id), Value::Uint(status), Value::Bytes(body)],
+        })
+        .expect("a response frame");
+        let socket = self.socket.clone();
+        tokio::spawn(async move { socket.on_response(&reply) });
+        Ok(())
+    }
+}
+
+/// An engine holding `G` active, and its scripted instance (generation 1, `G` read to its local end).
+async fn backlog_engine(heal_fails: usize, message_fails: usize) -> (Arc<Engine>, Arc<Backlog>) {
+    let socket = SocketRequests::new();
+    let sink = Arc::new(Backlog {
+        socket: socket.clone(),
+        heal_fails: AtomicUsize::new(heal_fails),
+        message_fails: AtomicUsize::new(message_fails),
+        heal_reads: AtomicUsize::new(0),
+        message_reads: AtomicUsize::new(0),
+        feed_fails: AtomicUsize::new(0),
+        next_seq: AtomicU64::new(0),
+    });
+    socket.attach_sink(Some(sink.clone() as Arc<dyn super::requests::RequestSink>));
+    socket.on_ready("one".into());
+    let engine = engine_with_active_group_on(socket);
+    let next_seq = engine.row(G).await.expect("G").next_seq;
+    sink.next_seq.store(next_seq, Ordering::Release);
+    (engine, sink)
+}
+
+/// The ready (generation 1) that lists `G`.
+fn ready_info() -> crate::gateway::ReadyInfo {
+    crate::gateway::ReadyInfo {
+        n: 1,
+        device_id: [2; 16],
+        user_id: [3; 16],
+        generation: 1,
+        resume_token: [4; 32],
+        wire: 10,
+        e2ee: 1,
+        media: 1,
+        keypackages_remaining: 10,
+        groups: Vec::new(),
+        boot_id: [5; 16],
+    }
+}
+
+/// Waits (in the paused clock) up to `within` for `done`.
+async fn eventually(within: Duration, done: impl Fn() -> bool) -> bool {
+    let end = tokio::time::Instant::now() + within;
+    while tokio::time::Instant::now() < end {
+        if done() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    done()
+}
+
+/// Jonas (2026-12-20): a member who had the app closed saw no history in a locked channel until a new message came. The
+/// ready's heal check of the group failed (503) and nothing read the backlog again. Now the heal check and the
+/// catch-up run again on the backoff (5 s first), with no frame of the group.
+#[tokio::test(start_paused = true)]
+async fn a_failed_heal_check_is_retried_without_a_new_frame() {
+    let (engine, sink) = backlog_engine(1, 0).await;
+    engine.on_ready(ready_info());
+    assert!(
+        eventually(Duration::from_secs(7), || sink
+            .message_reads
+            .load(Ordering::Acquire)
+            > 0)
+        .await,
+        "the backlog was read within the first backoff"
+    );
+    assert_eq!(sink.heal_reads.load(Ordering::Acquire), 2, "healed again");
+    // Read to its end: owed no longer, so nothing is read again.
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(sink.heal_reads.load(Ordering::Acquire), 2);
+    assert_eq!(sink.message_reads.load(Ordering::Acquire), 1);
+    engine.stop();
+}
+
+/// The ready's catch-up whose first page failed (503) is tried again on the backoff, heal check first.
+#[tokio::test(start_paused = true)]
+async fn a_failed_catch_up_page_is_retried() {
+    let (engine, sink) = backlog_engine(0, 1).await;
+    engine.on_ready(ready_info());
+    assert!(
+        eventually(Duration::from_secs(7), || sink
+            .message_reads
+            .load(Ordering::Acquire)
+            > 1)
+        .await,
+        "the backlog was read again within the first backoff"
+    );
+    assert_eq!(sink.heal_reads.load(Ordering::Acquire), 2, "healed again");
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(
+        sink.message_reads.load(Ordering::Acquire),
+        2,
+        "then settled"
+    );
+    engine.stop();
+}
+
+/// Review focus 1: a group that left state 2 (here: refused as no longer a member, so needing a resync) is owed nothing,
+/// however often its heal check would fail: no further reads.
+#[tokio::test(start_paused = true)]
+async fn a_group_that_left_is_not_retried() {
+    let (engine, sink) = backlog_engine(usize::MAX, 0).await;
+    engine.on_ready(ready_info());
+    assert!(
+        eventually(Duration::from_secs(2), || sink
+            .heal_reads
+            .load(Ordering::Acquire)
+            > 0)
+        .await,
+        "the ready's heal check ran"
+    );
+    engine
+        .resync_refused(G, &refused(404, "E_NOT_FOUND", None))
+        .await;
+    assert_eq!(engine.state_of(G).await, Some(3));
+    tokio::time::sleep(Duration::from_secs(1800)).await;
+    assert_eq!(
+        sink.heal_reads.load(Ordering::Acquire),
+        1,
+        "no further heal check"
+    );
+    assert_eq!(sink.message_reads.load(Ordering::Acquire), 0, "no catch-up");
+    assert!(
+        !engine.st().backlog_owed.contains_key(&G),
+        "the backlog is settled"
+    );
+    engine.stop();
+}
+
+/// The retry of a backlog whose heal check keeps failing backs off to 5 min and never spins; a stop cancels it.
+#[tokio::test(start_paused = true)]
+async fn a_backlog_that_keeps_failing_backs_off_and_a_stop_ends_it() {
+    let (engine, sink) = backlog_engine(usize::MAX, 0).await;
+    engine.on_ready(ready_info());
+    // 5 + 10 + 20 + 40 + 80 + 160 s, then every 300 s: by 20 min, 1 + 6 + 2 retries.
+    tokio::time::sleep(Duration::from_secs(1200)).await;
+    let reads = sink.heal_reads.load(Ordering::Acquire);
+    assert!((8..=10).contains(&reads), "{reads} heal checks in 20 min");
+    assert_eq!(engine.st().backlog_owed[&G].delay_ms, 300_000);
+    engine.stop();
+    tokio::time::sleep(Duration::from_secs(1800)).await;
+    assert_eq!(sink.heal_reads.load(Ordering::Acquire), reads, "stopped");
+}
+
+/// Task 1 review, rounds 3 and 4: a community group's feed is read only while it is active and settled; a registering,
+/// joining or resyncing one is held. A gone row (state 4) shows no timeline and is marked owed by the core call that
+/// turns it active again ([`super::RemovalsOwed`]), so it is not held: held, it kept the publisher's backoff at 5 min.
+#[test]
+fn a_community_group_is_read_only_while_active() {
+    use super::removals::FeedFailure;
+    let row = |kind, community: Option<[u8; 16]>, state, pending_commit| super::GroupRow {
+        group_id: G,
+        kind,
+        community_id: community,
+        target_id: [7; 16],
+        state,
+        epoch: 1,
+        next_seq: 1,
+        proposals_pending: 0,
+        pending_commit,
+    };
+    for state in [0, 1, 3] {
+        assert_eq!(
+            feed_unreadable(&row(0, Some([8; 16]), state, false)),
+            Some(Err(FeedFailure::Transient("E_GROUP_NOT_ACTIVE".into()))),
+            "state {state} is held"
+        );
+    }
+    assert_eq!(
+        feed_unreadable(&row(0, Some([8; 16]), 4, false)),
+        Some(Ok(())),
+        "a gone row is not held"
+    );
+    assert_eq!(
+        feed_unreadable(&row(0, Some([8; 16]), 2, true)),
+        Some(Err(FeedFailure::Transient("E_COMMIT_PENDING".into())))
+    );
+    assert_eq!(
+        feed_unreadable(&row(0, Some([8; 16]), 2, false)),
+        None,
+        "read"
+    );
+    assert_eq!(
+        feed_unreadable(&row(0, None, 4, false)),
+        Some(Ok(())),
+        "no feed"
+    );
+    assert_eq!(
+        feed_unreadable(&row(1, Some([8; 16]), 4, false)),
+        Some(Ok(())),
+        "no feed"
+    );
+}
+
+/// Hooks that record the removal gate's events and the group reports, in order, and, once `owed` is set, whether `G`
+/// was marked owed at each of them.
+#[derive(Default)]
+struct GateEvents {
+    seen: Mutex<Vec<&'static str>>,
+    owed: std::sync::OnceLock<super::RemovalsOwed>,
+    owed_seen: Mutex<Vec<bool>>,
+}
+
+impl GateEvents {
+    fn seen(&self) -> Vec<&'static str> {
+        self.seen.lock().unwrap().clone()
+    }
+
+    fn owed_seen(&self) -> Vec<bool> {
+        self.owed_seen.lock().unwrap().clone()
+    }
+
+    fn push(&self, event: &'static str) {
+        if let Some(owed) = self.owed.get() {
+            self.owed_seen.lock().unwrap().push(owed.contains(&G));
+        }
+        self.seen.lock().unwrap().push(event);
+    }
+}
+
+impl SyncHooks for GateEvents {
+    fn group_changed(&self, _: [u8; 16]) {
+        self.push("changed");
+    }
+    fn membership(&self, _: [u8; 16], _: Membership) {}
+    fn trust_changed(&self) {}
+    fn connection(&self, _: ConnectionEvent) {}
+    fn community_changed(&self, _: [u8; 16]) {}
+    fn removals_read(&self, _: [u8; 16], _: bool) {
+        self.push("read");
+    }
+    fn removals_unread(&self, _: [u8; 16]) {
+        self.push("unread");
+    }
+}
+
+/// An engine holding the community group `G` active, its hooks recording, and its scripted instance whose first
+/// `feed_fails` removal feed reads fail.
+async fn gated_engine(feed_fails: usize) -> (Arc<Engine>, Arc<GateEvents>, Arc<Backlog>) {
+    let (engine, events, sink, _) = gated_engine_and_store(feed_fails).await;
+    (engine, events, sink)
+}
+
+/// [`gated_engine`] and its core's store connection.
+async fn gated_engine_and_store(
+    feed_fails: usize,
+) -> (
+    Arc<Engine>,
+    Arc<GateEvents>,
+    Arc<Backlog>,
+    Arc<Mutex<rusqlite::Connection>>,
+) {
+    let socket = SocketRequests::new();
+    let sink = Arc::new(Backlog {
+        socket: socket.clone(),
+        heal_fails: AtomicUsize::new(0),
+        message_fails: AtomicUsize::new(0),
+        heal_reads: AtomicUsize::new(0),
+        message_reads: AtomicUsize::new(0),
+        feed_fails: AtomicUsize::new(feed_fails),
+        next_seq: AtomicU64::new(0),
+    });
+    socket.attach_sink(Some(sink.clone() as Arc<dyn super::requests::RequestSink>));
+    socket.on_ready("one".into());
+    let events = Arc::new(GateEvents::default());
+    let (engine, store) = active_group_and_store(events.clone(), socket);
+    (engine, events, sink, store)
+}
+
+/// Task 1b: a community group turned active (a gone row with its history re-added by a role change, no rejoin hold) is
+/// held before it is first reported changed, and released only by its feed read: the publisher's gate never finds its
+/// stored history readable before the feed is in.
+#[tokio::test(start_paused = true)]
+async fn an_activated_community_group_is_held_until_its_feed_is_read() {
+    let (engine, events, _sink) = gated_engine(0).await;
+    engine.clone().activate(G).await;
+    assert!(
+        eventually(Duration::from_secs(5), || events.seen().contains(&"read")).await,
+        "the feed was read: {:?}",
+        events.seen()
+    );
+    let seen = events.seen();
+    assert_eq!(
+        seen.first(),
+        Some(&"unread"),
+        "held before any report: {seen:?}"
+    );
+    let read = seen.iter().position(|e| *e == "read").unwrap();
+    assert!(
+        seen[read..].contains(&"changed"),
+        "reported changed once released: {seen:?}"
+    );
+    engine.stop();
+}
+
+/// Task 1b: the same activation whose feed read fails leaves the group held (never released, the failure reported
+/// unread again for the publisher's retry).
+#[tokio::test(start_paused = true)]
+async fn an_activated_community_group_whose_feed_fails_stays_held() {
+    let (engine, events, _sink) = gated_engine(usize::MAX).await;
+    engine.clone().activate(G).await;
+    assert!(
+        eventually(Duration::from_secs(5), || events
+            .seen()
+            .iter()
+            .filter(|e| **e == "unread")
+            .count()
+            >= 2)
+        .await,
+        "the failed read held it again: {:?}",
+        events.seen()
+    );
+    let seen = events.seen();
+    assert_eq!(seen.first(), Some(&"unread"), "{seen:?}");
+    assert!(!seen.contains(&"read"), "never released: {seen:?}");
+    engine.stop();
+}
+
+/// Moves `G`'s row to `state` in the store, as the core's own transitions do (a removal leaves it gone, an external
+/// join stages it joining).
+fn set_state(store: &Mutex<rusqlite::Connection>, state: u8) {
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_groups SET state=?2 WHERE group_id=?1",
+            rusqlite::params![G.as_slice(), state],
+        )
+        .unwrap();
+}
+
+/// Fix round 4 (activation TOCTOU), the join path: `group_joined` marks the community group owed in the same core call
+/// that turns it active. activate's hold is a message, so the publisher's refresh before it lands finds the group
+/// unreadable only by the mark: it is set at the first report already. A failed feed read leaves the mark; a read that
+/// succeeds takes it off.
+#[tokio::test(start_paused = true)]
+async fn a_joined_community_group_is_owed_from_its_join_until_its_feed_reads() {
+    for feed_fails in [usize::MAX, 0] {
+        let (engine, events, _sink, store) = gated_engine_and_store(feed_fails).await;
+        let owed = engine.removals_owed();
+        events.owed.set(owed.clone()).unwrap();
+        // A gone row re-added over its stored history: its external join staged it (state 1).
+        set_state(&store, 1);
+        assert!(!owed.contains(&G));
+        super::JoinPort::joined(&engine, G, 1)
+            .await
+            .expect("joined");
+        assert_eq!(engine.state_of(G).await, Some(2));
+        let first = events.owed_seen();
+        assert_eq!(
+            first.first(),
+            Some(&true),
+            "owed before the first report: {:?}",
+            events.seen()
+        );
+        if feed_fails == 0 {
+            assert!(
+                eventually(Duration::from_secs(5), || events.seen().contains(&"read")).await,
+                "{:?}",
+                events.seen()
+            );
+            assert!(!owed.contains(&G), "a feed read takes the mark off");
+        } else {
+            assert!(
+                eventually(Duration::from_secs(5), || events
+                    .seen()
+                    .iter()
+                    .filter(|e| **e == "unread")
+                    .count()
+                    >= 2)
+                .await,
+                "{:?}",
+                events.seen()
+            );
+            assert!(owed.contains(&G), "a failed feed read leaves the mark");
+        }
+        engine.stop();
+    }
+}
+
+/// Fix round 4: [`super::RemovalsOwed::activating`] (the Welcome path wraps `welcomes_apply` in it) marks a gone
+/// community row the call turns active, and only such rows: one that was active before, or a group with no community,
+/// is not marked. A feed read that started before the mark does not take it off.
+#[tokio::test]
+async fn a_core_call_that_turns_a_gone_community_row_active_marks_it_owed() {
+    let (engine, store) =
+        active_group_and_store(Arc::new(GateEvents::default()), SocketRequests::new());
+    let owed = engine.removals_owed();
+    set_state(&store, 4);
+    let reactivate = |store: Arc<Mutex<rusqlite::Connection>>| {
+        move |_: &mut dilla_core::client::ClientCore| set_state(&store, 2)
+    };
+    let read_before = owed.read_started();
+    let ((), turned) = owed.activating(
+        &mut engine.core.lock().unwrap(),
+        |_| Vec::new(),
+        reactivate(store.clone()),
+    );
+    assert_eq!(turned, vec![G]);
+    assert!(owed.contains(&G), "marked in the call");
+    // Already active: a second call that changes nothing marks nothing new.
+    let ((), again) = owed.activating(
+        &mut engine.core.lock().unwrap(),
+        |_| Vec::new(),
+        reactivate(store.clone()),
+    );
+    assert!(again.is_empty());
+    owed.read(&G, read_before);
+    assert!(
+        owed.contains(&G),
+        "a read that started before the mark leaves it"
+    );
+    owed.read(&G, owed.read_started());
+    assert!(!owed.contains(&G), "a read after it takes it off");
+    // No community: no feed, no mark.
+    set_state(&store, 4);
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_groups SET community_id=NULL WHERE group_id=?1",
+            [G.as_slice()],
+        )
+        .unwrap();
+    let ((), dm) = owed.activating(
+        &mut engine.core.lock().unwrap(),
+        |_| Vec::new(),
+        reactivate(store.clone()),
+    );
+    assert!(dm.is_empty());
+    assert!(!owed.contains(&G));
+}
+
+/// Fix round 5: an external join over a gone row stages it joining (state 1, `group_join_external`) with its stored
+/// history; the stage marks it owed in the same core call, and it stays owed while joining (its feed cannot be read)
+/// and through the join, until the feed read after the activation takes the mark off.
+#[tokio::test(start_paused = true)]
+async fn an_external_join_over_a_gone_row_is_owed_until_its_feed_reads() {
+    let (engine, events, _sink, store) = gated_engine_and_store(0).await;
+    let owed = engine.removals_owed();
+    set_state(&store, 4);
+    // `group_join_external`'s move of a gone row (UPDATE app_groups SET state=1, was_gone=1).
+    let stage = {
+        let store = store.clone();
+        move |_: &mut dilla_core::client::ClientCore| set_state(&store, 1)
+    };
+    let ((), turned) = owed.activating(&mut engine.core.lock().unwrap(), |_| vec![G], stage);
+    assert_eq!(turned, vec![G], "left gone: marked");
+    assert!(owed.contains(&G));
+    // Joining: its feed is not read, the mark stays.
+    assert!(engine.clone().feed_read(G).await.is_err());
+    assert!(owed.contains(&G), "owed while joining");
+    super::JoinPort::joined(&engine, G, 1)
+        .await
+        .expect("joined");
+    assert!(
+        eventually(Duration::from_secs(5), || events.seen().contains(&"read")).await,
+        "{:?}",
+        events.seen()
+    );
+    assert!(
+        !owed.contains(&G),
+        "the feed read after the join takes it off"
+    );
+    engine.stop();
+}
+
+/// Fix round 5: when the rows cannot be read after the call, every group of the call's scope is marked (fail closed);
+/// a mark on a group with no feed is taken off by its feed read, which finds none.
+#[tokio::test]
+async fn a_call_whose_rows_cannot_be_read_after_it_marks_its_scope() {
+    let (engine, store) =
+        active_group_and_store(Arc::new(GateEvents::default()), SocketRequests::new());
+    let owed = engine.removals_owed();
+    let other = [44u8; 16];
+    // The call breaks the rows' read after it (the table is gone): its scope, [G, other], is marked.
+    let drop_rows = {
+        let store = store.clone();
+        move |_: &mut dilla_core::client::ClientCore| {
+            store
+                .lock()
+                .unwrap()
+                .execute_batch("ALTER TABLE app_groups RENAME TO app_groups_gone")
+                .unwrap();
+        }
+    };
+    let ((), turned) = owed.activating(
+        &mut engine.core.lock().unwrap(),
+        |_| vec![G, other],
+        drop_rows,
+    );
+    assert_eq!(turned, vec![G, other]);
+    assert!(owed.contains(&G) && owed.contains(&other));
+    store
+        .lock()
+        .unwrap()
+        .execute_batch("ALTER TABLE app_groups_gone RENAME TO app_groups")
+        .unwrap();
+    // `other` has no row: its read takes the mark off. `G` is a community group: only a feed read does.
+    assert!(engine.clone().feed_read(other).await.is_ok());
+    assert!(!owed.contains(&other));
+    assert!(owed.contains(&G));
+}
+
+/// Fix round 5: [`super::owed_after`]: out of gone (to any state) or into active is owed; a group already active, or
+/// moving between other states, is not; with no `before`, every group not gone is.
+#[test]
+fn what_a_call_leaves_owed() {
+    let (a, b, c, d, e) = ([1u8; 16], [2u8; 16], [3u8; 16], [4u8; 16], [5u8; 16]);
+    use std::collections::HashMap;
+    let before = HashMap::from([(a, 4), (b, 2), (c, 0), (d, 3)]);
+    let after = HashMap::from([(a, 1), (b, 2), (c, 1), (d, 2), (e, 2)]);
+    let mut owed = super::owed_after(Some(&before), &after);
+    owed.sort();
+    assert_eq!(owed, vec![a, d, e]);
+    let mut all = super::owed_after(None, &HashMap::from([(a, 4), (b, 1), (c, 2)]));
+    all.sort();
+    assert_eq!(all, vec![b, c]);
 }

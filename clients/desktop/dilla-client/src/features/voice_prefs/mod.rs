@@ -1,8 +1,9 @@
 //! Area **voice settings** (Task 19): devices, sensitivity, noise mode, push-to-talk key, per-user volume.
 //!
-//! Ports: packages/web/src/call/{devices,keys,ptt,speaking,volume,voice-prefs}.ts and
-//! packages/media/src/audio/sensitivity.ts. The pure rules live in the submodules ([`ptt`], [`speaking`], [`volume`],
-//! [`values`]; the sensitivity gate is `dilla_media::gate`, the one the call and the microphone test run); this file is the handle the UI and the call use: it reads and writes the device's `voice.*`
+//! Ports: packages/web/src/call/{devices,keys,ptt,volume,voice-prefs}.ts and
+//! packages/media/src/audio/sensitivity.ts. The pure rules live in the submodules ([`ptt`], [`volume`],
+//! [`values`]; the sensitivity gate is `dilla_media::gate`, the one the call and the microphone test run; the speaking ring is
+//! `dilla_media::speaking`, which measures what the call plays and sends); this file is the handle the UI and the call use: it reads and writes the device's `voice.*`
 //! preferences and publishes them, the devices the host lists, the microphone test and the audio notices into
 //! [`AppState::voice_prefs`](crate::state::AppState).
 //!
@@ -15,7 +16,6 @@ use crate::client::{Client, Inner};
 use crate::state::voice_prefs::{AudioDevice, AudioDevices, AudioNotice, MicTestState};
 
 pub mod ptt;
-pub mod speaking;
 pub mod values;
 pub mod volume;
 

@@ -11,6 +11,7 @@ use tokio::sync::oneshot;
 use crate::client::{Client, ClientError, Inner};
 use crate::state::unread::{MentionRow, MentionsInbox};
 use crate::state::{ChannelId, CommunityId, MessageId, UserId};
+use crate::sync::GroupRow;
 use crate::sync::api::try_core;
 use crate::sync::value::{DecodeError, Rows, arr, bin16, opt, text, u53, uint};
 
@@ -115,6 +116,12 @@ pub(crate) async fn reload(inner: &Arc<Inner>) -> Result<(), ClientError> {
 }
 
 impl Mentions {
+    /// The handle over `inner` (a test without a [`Client`]).
+    #[cfg(test)]
+    pub(crate) fn of(inner: Arc<Inner>) -> Self {
+        Self { inner }
+    }
+
     /// Reads the newest [`PAGE`] mentions and shows them in place of what the inbox held.
     pub fn load(&self) -> Done<()> {
         self.read(true)
@@ -153,8 +160,9 @@ impl Mentions {
             let failed = read.as_ref().err().cloned();
             let again: Arc<Mutex<bool>> = Arc::default();
             let again_in = again.clone();
+            let groups = read.as_ref().map(|p| p.groups.clone()).unwrap_or_default();
             inner
-                .publish_settled(move |s| {
+                .publish_settled_checked(groups.clone(), move |s, readable| {
                     let inbox = &mut s.mentions;
                     inbox.loading = false;
                     let reread = inbox.finish_read();
@@ -167,7 +175,11 @@ impl Mentions {
                                 *inbox = MentionsInbox::default();
                             }
                             inbox.loaded = true;
-                            inbox.rows.extend(page.rows);
+                            // Checked again here: a hold that landed after the read keeps its rows out.
+                            inbox.rows.extend(page.rows.into_iter().filter(|r| {
+                                crate::state::channels::channel_group(r.channel, &groups)
+                                    .is_some_and(|g| readable(&g.group_id))
+                            }));
                             inbox.more = page.more;
                             inbox.cursor = page.cursor.or(inbox.cursor);
                         }
@@ -188,40 +200,118 @@ struct Page {
     rows: Vec<MentionRow>,
     more: bool,
     cursor: Option<(u64, [u8; 16], u64)>,
+    /// The group rows the page was checked against: the publish checks them again ([`Inner::publish_checked`]).
+    groups: Vec<GroupRow>,
 }
 
-/// One page after `cursor`: [`PAGE`] + 1 rows are asked for, the extra one says whether more follow.
+/// How many core pages one [`fetch`] reads at most while it skips rows it may not show.
+const MAX_SCANS: usize = 20;
+
+/// The rows one [`fetch`] keeps, over the core pages it reads ([`MAX_SCANS`] at most).
+struct Scan {
+    kept: Vec<RawMention>,
+    /// The cursor after the last row read.
+    at: Option<Cursor>,
+    more: bool,
+}
+
+impl Scan {
+    fn new(cursor: Option<Cursor>) -> Self {
+        Self {
+            kept: Vec::new(),
+            at: cursor,
+            more: false,
+        }
+    }
+
+    /// Takes one core page (of up to [`PAGE`] + 1 rows), keeping the rows of the groups `keep` lets through. Answers
+    /// whether another page is to be read: more than [`PAGE`] rows kept, or a page that was not full, ends the scan;
+    /// the `last` page allowed that still leaves rows says more follow.
+    fn take(
+        &mut self,
+        read: Vec<RawMention>,
+        keep: &dyn Fn(&[u8; 16]) -> bool,
+        last: bool,
+    ) -> bool {
+        let full = read.len() > PAGE;
+        for r in read {
+            self.at = Some((r.ts, r.group, r.seq));
+            if keep(&r.group) {
+                self.kept.push(r);
+            }
+        }
+        if self.kept.len() > PAGE {
+            self.more = true;
+            return false;
+        }
+        if full && last {
+            self.more = true;
+        }
+        full && !last
+    }
+
+    /// The page: at most [`PAGE`] rows, whether more follow, and the next cursor (the last row kept, or past the rows
+    /// read when the scan budget ran out first).
+    fn finish(mut self, cursor: Option<Cursor>) -> (Vec<RawMention>, bool, Option<Cursor>) {
+        let next = if self.kept.len() > PAGE {
+            self.kept.truncate(PAGE);
+            self.kept.last().map(|r| (r.ts, r.group, r.seq))
+        } else if self.more {
+            self.at
+        } else {
+            self.kept.last().map(|r| (r.ts, r.group, r.seq)).or(cursor)
+        };
+        (self.kept, self.more, next)
+    }
+}
+
+/// One page after `cursor`: [`PAGE`] rows this account may see, and one more to say whether more follow. A mention's
+/// excerpt is a stored message: a row of a group whose stored messages may not be shown ([`Inner::stored_access`]), or
+/// of a channel the client does not list, is skipped before the page is cut, so a page is short only at the end; the
+/// next cursor is the last row kept.
 async fn fetch(
     inner: &Arc<Inner>,
     cursor: Option<(u64, [u8; 16], u64)>,
 ) -> Result<Page, ClientError> {
-    let (ts, group, seq) = cursor.unwrap_or((0, [0; 16], 0));
-    let want = u32::try_from(PAGE + 1).unwrap_or(u32::MAX);
-    let raw = try_core(inner.engine().core(), move |c| {
-        c.mentions(ts, &group, seq, want)
-    })
-    .await
-    .map_err(|e| ClientError::Sync(e.to_string()))?
-    .map_err(|e| ClientError::Sync(e.code.to_owned()))?;
-    let mut read =
-        decode_mentions(&raw).map_err(|e| ClientError::Sync(format!("E_CORE_DECODE: {e}")))?;
-    let more = read.len() > PAGE;
-    read.truncate(PAGE);
-    let next = read.last().map(|r| (r.ts, r.group, r.seq));
-    let channel_of: HashMap<[u8; 16], (ChannelId, Option<CommunityId>)> = inner
-        .engine()
-        .groups()
-        .await
-        .into_iter()
+    let groups = inner.engine().groups().await;
+    let snapshot = inner.snapshot();
+    let channel_of: HashMap<[u8; 16], (ChannelId, Option<CommunityId>)> = groups
+        .iter()
         .filter(|g| g.kind == 0)
-        .map(|g| {
-            (
-                g.group_id,
-                (ChannelId(g.target_id), g.community_id.map(CommunityId)),
-            )
+        .filter(|g| inner.stored_access(g) == crate::client::StoredAccess::Read)
+        .filter_map(|g| {
+            let channel = ChannelId(g.target_id);
+            match g.community_id {
+                // A server's channel only if the client lists the server and the channel in it (as search does).
+                Some(c) => {
+                    let known = snapshot.communities.iter().any(|x| x.id.0 == c)
+                        && snapshot
+                            .channel(channel)
+                            .is_some_and(|ch| ch.community_id == CommunityId(c));
+                    known.then_some((g.group_id, (channel, Some(CommunityId(c)))))
+                }
+                None => Some((g.group_id, (channel, None))),
+            }
         })
         .collect();
-    let rows = read
+    let want = u32::try_from(PAGE + 1).unwrap_or(u32::MAX);
+    let mut scan = Scan::new(cursor);
+    for n in 0..MAX_SCANS {
+        let (ts, group, seq) = scan.at.unwrap_or((0, [0; 16], 0));
+        let raw = try_core(inner.engine().core(), move |c| {
+            c.mentions(ts, &group, seq, want)
+        })
+        .await
+        .map_err(|e| ClientError::Sync(e.to_string()))?
+        .map_err(|e| ClientError::Sync(e.code.to_owned()))?;
+        let read =
+            decode_mentions(&raw).map_err(|e| ClientError::Sync(format!("E_CORE_DECODE: {e}")))?;
+        if !scan.take(read, &|g| channel_of.contains_key(g), n + 1 == MAX_SCANS) {
+            break;
+        }
+    }
+    let (kept, more, next) = scan.finish(cursor);
+    let rows = kept
         .into_iter()
         .filter_map(|r| {
             let (channel, community) = *channel_of.get(&r.group)?;
@@ -242,6 +332,7 @@ async fn fetch(
         rows,
         more,
         cursor: next,
+        groups,
     })
 }
 
@@ -315,5 +406,85 @@ mod tests {
         let shown = format!("{row:?}");
         assert!(!shown.contains("secret"), "{shown}");
         assert!(shown.contains("<12 bytes>"));
+    }
+
+    fn mention(n: u64, group: [u8; 16]) -> RawMention {
+        RawMention {
+            group,
+            seq: n,
+            msg_id: [n as u8; 16],
+            thread_root: None,
+            sender: [1; 16],
+            ts: 1_000 - n,
+            unread: true,
+            excerpt: String::new(),
+        }
+    }
+
+    /// Task 1c: rows of groups that may not be shown are skipped before the page is cut, so a page is full while rows
+    /// remain: every other row held over three core pages still gives [`PAGE`] rows, more to follow, and a cursor at the
+    /// last row kept.
+    #[test]
+    fn a_page_is_full_while_shown_rows_remain() {
+        let (shown, held) = ([1u8; 16], [2u8; 16]);
+        let keep = |g: &[u8; 16]| *g == shown;
+        let mut scan = Scan::new(None);
+        let mut n = 0;
+        let mut pages = 0;
+        loop {
+            let page: Vec<RawMention> = (0..=PAGE as u64)
+                .map(|_| {
+                    n += 1;
+                    mention(n, if n % 2 == 0 { shown } else { held })
+                })
+                .collect();
+            pages += 1;
+            if !scan.take(page, &keep, false) {
+                break;
+            }
+        }
+        assert_eq!(pages, 2);
+        let (rows, more, cursor) = scan.finish(None);
+        assert_eq!(rows.len(), PAGE);
+        assert!(rows.iter().all(|r| r.group == shown));
+        assert!(more);
+        let last = rows.last().unwrap();
+        assert_eq!(cursor, Some((last.ts, last.group, last.seq)));
+        // A last page that is not full ends the inbox: no more, the cursor at the last kept row.
+        let mut tail = Scan::new(None);
+        assert!(!tail.take(vec![mention(1, held), mention(2, shown)], &keep, false));
+        let (rows, more, _) = tail.finish(None);
+        assert_eq!((rows.len(), more), (1, false));
+        // Only held rows in a full page: read on, never a falsely empty page that says the inbox is done.
+        let mut skipping = Scan::new(None);
+        let all_held: Vec<RawMention> = (0..=PAGE as u64).map(|i| mention(i, held)).collect();
+        assert!(skipping.take(all_held, &keep, false), "reads the next page");
+    }
+
+    /// Task 1c: the inbox shows no stored excerpt before the first ready's feed read has ended (the start, offline);
+    /// once it has, the mention is there.
+    #[tokio::test]
+    async fn mentions_wait_for_the_first_feed_read() {
+        use crate::client::tests::{
+            SEED_GROUP, offline_inner_closed, open_removals, seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        // The root is made another member's mention of this account (the core lists no own message).
+        store
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE app_messages SET sender_user=?2, mention=1 WHERE group_id=?1 AND thread_id IS NULL",
+                rusqlite::params![SEED_GROUP.as_slice(), [5u8; 16].as_slice()],
+            )
+            .unwrap();
+        let (inner, _published, _dir) = offline_inner_closed(store, seeded_state());
+        let page = fetch(&inner, None).await.unwrap();
+        assert!(page.rows.is_empty(), "before the first feed read");
+        assert!(!page.more);
+        open_removals(&inner);
+        let page = fetch(&inner, None).await.unwrap();
+        assert_eq!(page.rows.len(), 1, "after it");
+        assert_eq!(page.rows[0].excerpt, "the root message");
     }
 }

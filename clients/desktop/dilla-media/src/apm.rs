@@ -3,6 +3,13 @@
 //! vendored webrtc-sys exposes (`livekit::webrtc::native::apm`): no new native build and no
 //! network fetch.
 //!
+//! It runs as two modules in series (the vendored webrtc-sys builds one libwebrtc `AudioProcessing` per
+//! [`AudioProcessingModule`], so two are independent instances): the front one is the high-pass filter and AEC3, the
+//! back one the noise suppressor and AGC2. The microphone's level is measured between them
+//! ([`Apm::process_capture`]'s answer, carried as [`crate::voice::MicFrame::level_db`]), so the input stage's level
+//! gate decides on the level as it reached the microphone: gain control cannot lift far speech or a room's noise over
+//! the line, and the suppressor cannot lower the room's floor under it (after-reset voice.md B.4 item 1).
+//!
 //! One [`Apm`] is shared by a call's microphone ([`crate::capture::Mic`], the capture side) and
 //! its speaker ([`crate::playout::Speaker`], the render side: every frame that is played is handed
 //! over as the echo reference). Both sides run on worker threads, never in a device's real-time
@@ -17,7 +24,10 @@ use crate::MediaError;
 use crate::noise::{FRAME_SAMPLES, RATE};
 
 struct Inner {
-    module: AudioProcessingModule,
+    /// The high-pass filter and the echo canceller: the module that takes the render reference and the stream delay.
+    front: AudioProcessingModule,
+    /// The noise suppressor and gain control, after the level was measured.
+    back: AudioProcessingModule,
     noise_suppression: bool,
     flags: ApmFlags,
     /// The stream delay last handed to the module (`None`: not yet, or the module was rebuilt).
@@ -51,10 +61,15 @@ impl Default for ApmFlags {
     }
 }
 
-fn build(noise_suppression: bool, flags: ApmFlags) -> AudioProcessingModule {
-    // Echo cancellation and gain control as `flags` say, the high-pass filter always; noise suppression only for
-    // `NoiseMode::Standard` (the web client's `noiseSuppression` constraint).
-    AudioProcessingModule::new(flags.echo, flags.agc, true, noise_suppression)
+/// The front module: the high-pass filter always, echo cancellation as `flags` say.
+fn build_front(flags: ApmFlags) -> AudioProcessingModule {
+    AudioProcessingModule::new(flags.echo, false, true, false)
+}
+
+/// The back module: gain control as `flags` say; noise suppression only for `NoiseMode::Standard` (the web client's
+/// `noiseSuppression` constraint).
+fn build_back(noise_suppression: bool, flags: ApmFlags) -> AudioProcessingModule {
+    AudioProcessingModule::new(false, flags.agc, false, noise_suppression)
 }
 
 #[derive(Clone)]
@@ -73,7 +88,8 @@ impl Apm {
         Self {
             shared: Arc::new(Shared {
                 inner: Mutex::new(Inner {
-                    module: build(noise_suppression, ApmFlags::default()),
+                    front: build_front(ApmFlags::default()),
+                    back: build_back(noise_suppression, ApmFlags::default()),
                     noise_suppression,
                     flags: ApmFlags::default(),
                     applied_delay_ms: None,
@@ -88,22 +104,23 @@ impl Apm {
         self.shared.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Switches the standard noise suppressor on or off. A change rebuilds the module (the echo
-    /// canceller re-converges); the same setting is a no-op.
+    /// Switches the standard noise suppressor on or off. A change rebuilds the back module (the echo canceller keeps
+    /// its state); the same setting is a no-op.
     pub fn set_noise_suppression(&self, on: bool) {
         let mut inner = self.lock();
         if inner.noise_suppression != on {
-            inner.module = build(on, inner.flags);
+            inner.back = build_back(on, inner.flags);
             inner.noise_suppression = on;
-            inner.applied_delay_ms = None;
         }
     }
 
-    /// Switches echo cancellation and gain control. A change rebuilds the module; the same flags are a no-op.
+    /// Switches echo cancellation and gain control. A change rebuilds both modules (the echo canceller
+    /// re-converges); the same flags are a no-op.
     pub fn set_flags(&self, flags: ApmFlags) {
         let mut inner = self.lock();
         if inner.flags != flags {
-            inner.module = build(inner.noise_suppression, flags);
+            inner.front = build_front(flags);
+            inner.back = build_back(inner.noise_suppression, flags);
             inner.flags = flags;
             inner.applied_delay_ms = None;
         }
@@ -125,8 +142,9 @@ impl Apm {
         self.lock().applied_delay_ms
     }
 
-    /// Processes one 10 ms microphone frame in place.
-    pub fn process_capture(&self, frame: &mut [i16]) -> Result<(), MediaError> {
+    /// Processes one 10 ms microphone frame in place; answers its level in dBFS ([`crate::gate::db_of`]) after the
+    /// high-pass filter and the echo canceller, before the noise suppressor and gain control.
+    pub fn process_capture(&self, frame: &mut [i16]) -> Result<f32, MediaError> {
         check(frame)?;
         let delay = (self.shared.capture_ms.load(Ordering::Relaxed)
             + self.shared.render_ms.load(Ordering::Relaxed))
@@ -134,15 +152,21 @@ impl Apm {
         let mut inner = self.lock();
         if inner.applied_delay_ms != Some(delay) {
             inner
-                .module
+                .front
                 .set_stream_delay_ms(delay as i32)
                 .map_err(|e| MediaError::Audio(e.message))?;
             inner.applied_delay_ms = Some(delay);
         }
         inner
-            .module
+            .front
             .process_stream(frame, RATE as i32, 1)
-            .map_err(|e| MediaError::Audio(e.message))
+            .map_err(|e| MediaError::Audio(e.message))?;
+        let level_db = crate::gate::frame_db(frame);
+        inner
+            .back
+            .process_stream(frame, RATE as i32, 1)
+            .map_err(|e| MediaError::Audio(e.message))?;
+        Ok(level_db)
     }
 
     /// Hands one 10 ms frame that is about to be played to the echo canceller as its reference.
@@ -152,7 +176,7 @@ impl Apm {
         let mut copy = [0i16; FRAME_SAMPLES];
         copy.copy_from_slice(frame);
         self.lock()
-            .module
+            .front
             .process_reverse_stream(&mut copy, RATE as i32, 1)
             .map_err(|e| MediaError::Audio(e.message))
     }

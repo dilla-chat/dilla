@@ -31,21 +31,22 @@ Output volume
 100%
 PRIVACY & SAFETY
 Privacy
-MICROPHONE
+App sounds volume
+100%
+Call sounds, the ring, holiday sounds and the About tune. Not	people’s voices or the soundboard.
 Safety numbers
+SUPPORT
+About & updates
+MICROPHONE
+Diagnostics
 Microphone test
 Not testing
 Let’s check
-SUPPORT
 Microphone testing is unavailable during a call.
--48 dB
-About & updates
-Diagnostics
+-38 dB
+Dilla 0.2.0-alpha.45
 -100 dB
 -50
 0 dB
-Dilla 0.2.0-alpha.45
 level —
-threshold -48 dB
-Set sensitivity automatically
-Dilla picks the threshold from your room noise. Turn off to drag	the line yourself.
+threshold -38 dB

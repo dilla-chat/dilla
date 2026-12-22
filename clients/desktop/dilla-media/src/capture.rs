@@ -2,7 +2,7 @@
 //! module (echo cancellation against what the speaker plays, gain control, high-pass filter and,
 //! for `Standard`, the standard noise suppressor) and, for `Enhanced`, DeepFilterNet3 after it.
 //! The processed frames go to whoever feeds the call's `NativeAudioSource`
-//! ([`Mic::take_frames`]), each with RNNoise's voice probability for voice activity ([`crate::voice`]): of the processed
+//! ([`Mic::take_frames`]), each with its level ahead of the suppressor and gain control ([`MicFrame::level_db`]) and RNNoise's voice probability for voice activity ([`crate::voice`]): of the processed
 //! frame for `Off` and `Standard`, of the frame ahead of DeepFilterNet3 for `Enhanced`: after the audio processing
 //! module (echo cancellation, gain control, high-pass filter, no suppressor), as the web client's deepfilter-worker.ts
 //! took it on the browser's capture with its echo cancellation and gain control and without noise suppression.
@@ -196,12 +196,17 @@ impl Worker {
     fn frames_out(&mut self) {
         while self.pending.len() >= FRAME_SAMPLES {
             let mut frame: Vec<i16> = self.pending.drain(..FRAME_SAMPLES).collect();
-            // A frame that cannot be processed is silenced: never the raw microphone.
+            // A frame that cannot be processed is silenced: never the raw microphone. Its level is taken before the
+            // suppressor and gain control (`Apm::process_capture`), for the input stage's level gate.
             let processed = self.config.apm.process_capture(&mut frame);
-            if let Err(e) = &processed {
-                log::warn!("dilla-media: capture processing: {e}");
-                frame.fill(0);
-            }
+            let level_db = match &processed {
+                Ok(db) => *db,
+                Err(e) => {
+                    log::warn!("dilla-media: capture processing: {e}");
+                    frame.fill(0);
+                    crate::gate::MIN_DB
+                }
+            };
             // Enhanced: the voice probability of the frame ahead of DeepFilterNet3, whose own delay is the lookahead
             // (lookahead-gate.ts).
             let ahead = self.dfn.is_some().then(|| self.voice.probability(&frame));
@@ -226,6 +231,7 @@ impl Worker {
                 .try_send(MicFrame {
                     samples: frame,
                     voice,
+                    level_db: Some(level_db),
                 })
                 .is_err()
             {

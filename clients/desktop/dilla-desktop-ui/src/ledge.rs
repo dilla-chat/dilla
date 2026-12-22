@@ -17,9 +17,15 @@
 //! Layers compare as plain numbers: an occluder covers a ledge of a lower layer. gpui paints a deferred draw nested in
 //! another above it whatever its priority, so a component drawn that way (a popover in a dialog) must pass a layer
 //! above its parent's for the numbers to say what the screen shows.
+//!
+//! Who paints a pile: the effects layer paints the falling snow and the piles of layer 0 at tree level, under every
+//! deferred draw (Jonas, 2026-12-21: "the popup is not over the fallen snow"). A ledge of a higher layer (a dialog's, a
+//! popover's) paints its own pile in its paint, through the window's [`set_pile_painter`]: it is the last child of its
+//! overlay, so the pile is over that overlay's box and under whatever is drawn after it (a popover opened in the dialog).
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use gpui::{
     AnyWeakEntity, App, Bounds, Context, EntityId, Global, IntoElement, Pixels, Styled, Window,
@@ -113,8 +119,17 @@ struct Region {
     bounds: Bounds<Pixels>,
 }
 
+/// Paints the pile of the ledge with this key in the current paint, and says whether it painted any snow (the effects layer
+/// sets it, [`set_pile_painter`]).
+pub type PilePainter = Rc<dyn Fn(u64, &mut Window, &mut App) -> bool>;
+
 #[derive(Default)]
 struct Store {
+    /// The window's effects layer (its entity) and what paints a ledge's own pile for it.
+    painter: Option<(EntityId, PilePainter)>,
+    /// What painted, in order, since the test cleared it (tests: the paint-order probe).
+    #[cfg(any(test, feature = "advances-seam"))]
+    order: Vec<Painted>,
     regions: Vec<Region>,
     owners: HashMap<EntityId, AnyWeakEntity>,
     ledges: Vec<(EntityId, LedgeRect)>,
@@ -220,6 +235,125 @@ pub fn clear(window: WindowId, cx: &mut App) {
     }
 }
 
+/// The effects layer `layer` paints the piles of the ledges of a layer above 0 with `painter` from now on. The ledge
+/// calls it in its own paint; nothing is painted while the store holds none.
+pub fn set_pile_painter(
+    window: WindowId,
+    layer: EntityId,
+    painter: impl Fn(u64, &mut Window, &mut App) -> bool + 'static,
+    cx: &mut App,
+) {
+    if let Some(s) = store(window, cx) {
+        s.painter = Some((layer, Rc::new(painter)));
+    }
+}
+
+/// The effects layer whose painter the store holds, if any.
+pub fn pile_painter_of(window: WindowId, cx: &App) -> Option<EntityId> {
+    cx.try_global::<Registry>()?
+        .0
+        .get(&window)?
+        .painter
+        .as_ref()
+        .map(|(l, _)| *l)
+}
+
+/// The view that drew the ledge with this key (its draw paints the ledge's own pile, see [`set_pile_painter`]).
+pub fn owner_of(window: WindowId, key: u64, cx: &App) -> Option<EntityId> {
+    let s = cx.try_global::<Registry>()?.0.get(&window)?;
+    s.ledges.iter().find(|(_, l)| l.key == key).map(|(o, _)| *o)
+}
+
+/// A ledge of a layer above 0 paints its pile: the store's painter does it, in this paint.
+fn paint_own_pile(key: u64, window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let Some(painter) = store(id, cx).and_then(|s| s.painter.as_ref().map(|(_, p)| p.clone()))
+    else {
+        return;
+    };
+    let painted = painter(key, window, cx);
+    #[cfg(any(test, feature = "advances-seam"))]
+    if painted && let Some(s) = store(id, cx) {
+        let kind = s
+            .ledges
+            .iter()
+            .find(|(_, l)| l.key == key)
+            .map(|(_, l)| (l.kind, l.layer));
+        if let Some((kind, layer)) = kind {
+            s.note(Painted::Pile { kind, layer });
+        }
+    }
+    #[cfg(not(any(test, feature = "advances-seam")))]
+    let _ = painted;
+}
+
+/// What the paint-order probe saw paint (tests).
+#[cfg(any(test, feature = "advances-seam"))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Painted {
+    /// The effects layer's tree-level pass: the falling snow and the piles of layer 0.
+    Snow,
+    /// An occluder of this layer, over this box.
+    Occluder {
+        layer: usize,
+        bounds: Bounds<Pixels>,
+    },
+    /// A ledge's own pile, of this kind and layer.
+    Pile { kind: LedgeKind, layer: usize },
+    /// A [`paint_mark`].
+    Mark(&'static str),
+}
+
+/// How many entries the paint-order probe keeps (the oldest half goes past it): a long run never grows it without bound.
+#[cfg(any(test, feature = "advances-seam"))]
+const ORDER_CAP: usize = 4096;
+
+#[cfg(any(test, feature = "advances-seam"))]
+impl Store {
+    fn note(&mut self, what: Painted) {
+        if self.order.len() >= ORDER_CAP {
+            self.order.drain(..ORDER_CAP / 2);
+        }
+        self.order.push(what);
+    }
+}
+
+/// The paint-order probe notes `what` as painted now (tests).
+#[cfg(any(test, feature = "advances-seam"))]
+pub fn note_painted(window: WindowId, what: Painted, cx: &mut App) {
+    if let Some(s) = store(window, cx) {
+        s.note(what);
+    }
+}
+
+/// The paint-order probe starts over (tests): clear it, draw, read [`paint_order`].
+#[cfg(any(test, feature = "advances-seam"))]
+pub fn paint_order_clear(window: WindowId, cx: &mut App) {
+    if let Some(s) = store(window, cx) {
+        s.order.clear();
+    }
+}
+
+/// What painted since [`paint_order_clear`], in order (tests).
+#[cfg(any(test, feature = "advances-seam"))]
+pub fn paint_order(window: WindowId, cx: &App) -> Vec<Painted> {
+    cx.try_global::<Registry>()
+        .and_then(|r| r.0.get(&window))
+        .map_or_else(Vec::new, |s| s.order.clone())
+}
+
+/// An element that notes [`Painted::Mark`] when it paints (tests): add it to what has no occluder (a toast, a popover).
+#[cfg(any(test, feature = "advances-seam"))]
+pub fn paint_mark(name: &'static str) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, (), window, cx| {
+            note_painted(window.window_handle().window_id(), Painted::Mark(name), cx);
+        },
+    )
+    .absolute()
+}
+
 /// A picture of the call: its visible box and the deferred priority its draw sits at (0 for the layer's own).
 #[derive(Clone, Copy, Debug)]
 pub struct PictureBox {
@@ -275,21 +409,21 @@ fn key_of(owner: EntityId, id: &impl Hash, kind: LedgeKind) -> u64 {
 }
 
 /// Notes the element's box for the view drawing it. Returns at once while no store is open.
-fn register(
+fn register<R>(
     window: &mut Window,
     cx: &mut App,
-    leave: impl FnOnce(&mut Store, EntityId, &mut Window),
-) {
+    leave: impl FnOnce(&mut Store, EntityId, &mut Window) -> R,
+) -> Option<R> {
     let id = window.window_handle().window_id();
     if !is_open(id, cx) {
-        return;
+        return None;
     }
     let owner = window.current_view();
     let viewport = Bounds {
         origin: point(px(0.0), px(0.0)),
         size: window.viewport_size(),
     };
-    let Some(s) = store(id, cx) else { return };
+    let s = store(id, cx)?;
     if cfg!(debug_assertions) && !s.owners.contains_key(&owner) {
         panic!(
             "ledge::begin was not called by the view that draws this ledge (view {owner:?}); call it at the top of \
@@ -297,7 +431,7 @@ fn register(
         );
     }
     s.viewport = viewport;
-    leave(s, owner, window);
+    Some(leave(s, owner, window))
 }
 
 /// `room` bounded by the `above` the edge has over its clip's top; within [`EDGE_TOLERANCE`] of it counts as at the clip (the
@@ -330,6 +464,9 @@ fn edge_above_clip(top: Pixels, clip_top: Pixels) -> bool {
 
 /// A ledge: `kind`'s top edge is this element's box. Add it as a child of the component; it is absolute and fills it.
 /// Zero-cost while no store is open: its prepaint returns at once. `room` is the free space above the edge.
+///
+/// A ledge of a `layer` above 0 (in a dialog or a popover) paints its own pile (see the module's notes): make it the
+/// overlay's last child, outside any box that clips, so the pile is over the overlay and nothing of it covers the pile.
 pub fn ledge(kind: LedgeKind, shape: LedgeShape, room: Pixels, layer: usize) -> impl IntoElement {
     ledge_outset(kind, shape, room, layer, Pixels::ZERO)
 }
@@ -355,6 +492,7 @@ pub fn ledge_outset(
                 ),
             };
             register(window, cx, |s, owner, window| {
+                let mut kept = 0;
                 // A clip that starts above the edge bounds the room. One that starts at the edge is most often the
                 // host's own overflow box (a card that clips its picture), which says nothing of the room above.
                 // (Within half a pixel counts as at the edge: at a fractional scale the clip is an ulp off.)
@@ -364,6 +502,7 @@ pub fn ledge_outset(
                     while !s.keys.insert(key) {
                         key = key.wrapping_add(1);
                     }
+                    kept = key;
                     s.ledges.push((
                         owner,
                         LedgeRect {
@@ -377,9 +516,16 @@ pub fn ledge_outset(
                         },
                     ));
                 });
-            });
+                kept
+            })
+            // Only an overlay's ledge paints its pile; the layer's own pass paints those of the tree.
+            .filter(|_| layer > 0)
         },
-        |_, (), _, _| {},
+        |_, key: Option<u64>, window, cx| {
+            if let Some(key) = key {
+                paint_own_pile(key, window, cx);
+            }
+        },
     )
     .absolute()
     .inset_0()
@@ -402,8 +548,18 @@ pub fn occluder(layer: usize) -> impl IntoElement {
                     bounds,
                 });
             });
+            bounds
         },
-        |_, (), _, _| {},
+        move |_, bounds, window, cx| {
+            #[cfg(any(test, feature = "advances-seam"))]
+            note_painted(
+                window.window_handle().window_id(),
+                Painted::Occluder { layer, bounds },
+                cx,
+            );
+            #[cfg(not(any(test, feature = "advances-seam")))]
+            let _ = (bounds, window, cx);
+        },
     )
     .absolute()
     .inset_0()
@@ -414,7 +570,7 @@ pub fn occluder(layer: usize) -> impl IntoElement {
 pub fn region(kind: RegionKind) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
-            register(window, cx, |s, owner, _| {
+            let _ = register(window, cx, |s, owner, _| {
                 s.regions.push(Region {
                     owner,
                     kind,

@@ -24,8 +24,8 @@ use dilla_client::features::utilities::polls;
 use dilla_client::state::bot::PollCheck;
 use dilla_client::state::bot_admin::{MusicMarker, music_marker};
 use dilla_client::state::{
-    AppState, Channel, ChannelId, CommunityId, Member, Timeline, TimelineItem, TimelineItemState,
-    UserId,
+    AppState, Channel, ChannelId, CommunityId, ConnectionStatus, Member, Timeline, TimelineItem,
+    TimelineItemState, UserId,
 };
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
@@ -1263,18 +1263,26 @@ fn welcome_text(channel: &str, dm: bool) -> (String, String) {
     }
 }
 
-fn welcome_lines(channel: &str, dm: bool, width: f32, d: Density) -> (Vec<Line>, Vec<Line>) {
-    let inner = width - 2.0 * WELCOME_X;
-    let (title, body) = if dm {
-        (channel.to_owned(), t("shell.log.welcomeDmBody").to_owned())
+/// The head's title and body for the log: the welcome. A timeline not read yet draws [`loading_key`]'s one line instead
+/// (never the welcome of an empty channel).
+fn head_text(channel: &str, dm: bool) -> (String, String) {
+    welcome_text(channel, dm)
+}
+
+/// The line a log shows while its timeline is not read: loading when the gateway is up, else waiting for it.
+fn loading_key(link: ConnectionStatus) -> &'static str {
+    if link == ConnectionStatus::Online {
+        "shell.log.loading"
     } else {
-        (
-            tf("shell.log.welcome", &[("channel", channel)]),
-            tf("shell.log.welcomeBody", &[("channel", channel)]),
-        )
-    };
+        "shell.log.waiting"
+    }
+}
+
+fn welcome_lines(texts: &(String, String), width: f32, d: Density) -> (Vec<Line>, Vec<Line>) {
+    let inner = width - 2.0 * WELCOME_X;
+    let (title, body) = texts;
     let title = paragraph(
-        &title,
+        title,
         text::WELCOME,
         welcome_title_line(d),
         color::FG,
@@ -1283,7 +1291,7 @@ fn welcome_lines(channel: &str, dm: bool, width: f32, d: Density) -> (Vec<Line>,
     .into_iter()
     .map(|l| l.weight(font::WEIGHT_DISPLAY))
     .collect();
-    let body = paragraph(&body, text::UI, welcome_body_line(d), color::FG_2, inner);
+    let body = paragraph(body, text::UI, welcome_body_line(d), color::FG_2, inner);
     (title, body)
 }
 
@@ -2525,28 +2533,30 @@ pub fn render(
     motion::end_scope(cx);
     // A DM's log: its channel record is the DM's (Shell.tsx: the at-sign and the DM's name).
     let dm = state.dms.get(channel.id).is_some();
-    let (title, body_lines) = welcome_lines(&channel.name, dm, width, density);
     // Conversation.tsx:396-399: the "load earlier" button in the welcome's place while the history has more.
     let head = log_head(state.timelines.get(&channel.id));
+    let head_texts = head_text(&channel.name, dm);
+    let (title, body_lines) = welcome_lines(&head_texts, width, density);
     let head_height = match head {
         LogHead::Earlier => EARLIER_HEIGHT + f32::from(density.group_gap()),
-        LogHead::Welcome | LogHead::Loading => {
-            welcome_height(title.len(), body_lines.len(), density)
-        }
+        LogHead::Welcome => welcome_height(title.len(), body_lines.len(), density),
+        // A log not read yet is one muted line, not a welcome.
+        LogHead::Loading => 0.0,
     };
-    // Conversation.tsx:394-395: the note under the welcome when the loaded log is empty.
-    let note = (head == LogHead::Welcome)
-        .then(|| {
-            empty_note(
-                state,
-                channel.id,
-                dm,
-                shown.len() + privates.len(),
-                state.timelines.contains_key(&channel.id),
-            )
-        })
-        .flatten()
-        .map(|key| (key, empty_note_lines(key, width)));
+    // Conversation.tsx:394-395: the note under the welcome when the loaded log is empty; while the log loads, its one
+    // muted line in the note's style (loading, or waiting for the connection).
+    let note = match head {
+        LogHead::Welcome => empty_note(
+            state,
+            channel.id,
+            dm,
+            shown.len() + privates.len(),
+            state.timelines.contains_key(&channel.id),
+        ),
+        LogHead::Loading => Some(loading_key(state.connection.status)),
+        LogHead::Earlier => None,
+    }
+    .map(|key| (key, empty_note_lines(key, width)));
     let head_height = head_height + note.as_ref().map_or(0.0, |(_, (_, h))| *h);
     let shapes: Vec<RowShape> = shown.iter().map(Shown::shape).collect();
     let (_, rows_end) = row_tops(0.0, &shapes, density);
@@ -2581,14 +2591,10 @@ pub fn render(
         );
         y += head_height;
     } else {
-        let glyph = if dm { IconName::AtSign } else { IconName::Hash };
-        y += placer.welcome(
-            y,
-            glyph,
-            (title, body_lines),
-            welcome_text(&channel.name, dm),
-            width,
-        );
+        if head == LogHead::Welcome {
+            let glyph = if dm { IconName::AtSign } else { IconName::Hash };
+            y += placer.welcome(y, glyph, (title, body_lines), head_texts, width);
+        }
         if let Some((key, (lines, height))) = note {
             let lh = dilla_desktop_ui::text::root_line_height(text::SM);
             let text_height = height - EMPTY_NOTE_BOTTOM;
@@ -4521,6 +4527,33 @@ mod tests {
         assert_eq!(log_head(None), LogHead::Loading);
         assert_eq!(log_head(Some(&timeline(true))), LogHead::Earlier);
         assert_eq!(log_head(Some(&timeline(false))), LogHead::Welcome);
+    }
+
+    /// A channel still waiting for its history says so (loading, or waiting for the connection when the gateway is
+    /// down) and never draws the welcome of an empty channel; a loaded empty channel keeps its welcome.
+    #[test]
+    fn a_waiting_channel_says_so_and_is_not_welcomed() {
+        let welcome = head_text("general", false);
+        assert_eq!(welcome.0, "Welcome to #general");
+        assert_eq!(
+            t(loading_key(ConnectionStatus::Online)),
+            t("shell.log.loading")
+        );
+        for link in [ConnectionStatus::Offline, ConnectionStatus::Connecting] {
+            assert_eq!(loading_key(link), "shell.log.waiting");
+        }
+        for text in [
+            t(loading_key(ConnectionStatus::Online)),
+            t("shell.log.waiting"),
+        ] {
+            assert!(!text.contains("Welcome") && !text.contains("start of"));
+        }
+        // The log draws that line as one muted note (the empty note's style), never as the welcome block.
+        assert_eq!(loading_key(ConnectionStatus::Online), "shell.log.loading");
+        assert_eq!(loading_key(ConnectionStatus::Offline), "shell.log.waiting");
+        let (lines, height) = empty_note_lines(loading_key(ConnectionStatus::Online), 600.0);
+        assert_eq!(lines.len(), 1);
+        assert!(height < welcome_height(1, 0, Density::Regular));
     }
 
     /// Conversation.tsx:394-395: the note under the welcome, `emptyMade` for a channel this client made, none in a DM, with

@@ -318,6 +318,7 @@ export const en = {
   'shell.readable': 'Readable by this server',
   'shell.log.label': 'messages in #{channel}',
   'shell.log.loading': 'loading messages…',
+  'shell.log.waiting': 'waiting for the connection…',
   'shell.log.empty': 'nothing here yet. Messages sent before this browser joined are not shown.',
   // Task 7 (README §5.5): the start of a conversation, over its first message.
   'shell.log.welcome': 'Welcome to #{channel}',

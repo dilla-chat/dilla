@@ -11,6 +11,7 @@
 //! - [`capture`], [`playout`], [`apm`]: the device microphone and speaker with echo cancellation
 //!   (libwebrtc's audio processing module, the render side fed by the speaker), and the enhanced
 //!   noise mode on the device microphone.
+//! - [`speaking`]: the speaking ring's rule, one for every ring: what is played (or sent) over -60 dBFS lights it.
 //! - [`resample`]: the streaming linear resampler the devices and the soundboard's clips share.
 //! - [`noise`]: the microphone's noise suppression modes (off, standard, enhanced).
 //! - [`gate`], [`voice`]: the microphone's input stage: voice activity on RNNoise's voice probability, then the level
@@ -36,6 +37,7 @@ pub mod resample;
 pub mod ring;
 pub mod room;
 pub mod sources;
+pub mod speaking;
 pub mod tls;
 pub mod transform;
 pub mod voice;
@@ -46,9 +48,9 @@ pub use capture_source::{
 pub use conn_stats::*;
 pub use livekit::webrtc::peer_connection_factory::IceServer;
 pub use room::{
-    AUDIBLE_RMS, AudioEdge, Call, CallOptions, LEVEL_ENDED, LinkRead, LiveKitToken, LocalVideos,
-    Mic, MicSwitch, Preview, RemoteFrame, RemoteLevels, RemoteVideos, RoomCloses, RoomEnd,
-    SELF_VIEW_FPS, StreamKey, gain_group, heard,
+    AUDIBLE_RMS, AudioEdge, Call, CallOptions, LinkRead, LiveKitToken, LocalVideos, Mic, MicSwitch,
+    Preview, RemoteFrame, RemoteLevels, RemoteVideos, RoomCloses, RoomEnd, SELF_VIEW_FPS,
+    StreamKey, gain_group, heard,
 };
 
 /// Which device an event is about.

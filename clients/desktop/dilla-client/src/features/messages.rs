@@ -162,6 +162,64 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// [`Messages::load_pins`]'s read.
+async fn read_pins(inner: Arc<Inner>, channel: ChannelId) -> Result<(), ClientError> {
+    let g = Messages::group_of(&inner, channel).await?;
+    pins_of(inner, channel, g).await
+}
+
+/// The pins of `channel`'s opened group `g`, unless the group may not be shown now: then they are read again on a
+/// release ([`on_released`]).
+async fn pins_of(inner: Arc<Inner>, channel: ChannelId, g: [u8; 16]) -> Result<(), ClientError> {
+    let waiting = |inner: &Inner, on: bool| {
+        let mut w = inner
+            .pins_waiting()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if on {
+            w.insert(channel, g);
+        } else {
+            w.remove(&channel);
+        }
+    };
+    // A pin is a stored message: none of a group that may not be shown ([`Inner::stored_access`]). A held group's are
+    // taken down; one waiting for a ready's feed read keeps what it shows. Either is read again on a release.
+    let row = inner.engine().row(g).await;
+    let access = row.as_ref().map(|row| inner.stored_access(row));
+    if access != Some(crate::client::StoredAccess::Read) {
+        waiting(&inner, true);
+        if access != Some(crate::client::StoredAccess::Wait) {
+            inner.publish(move |s| crate::client::take_down_stored(s, channel));
+        }
+        return Ok(());
+    }
+    waiting(&inner, false);
+    let raw = try_core(inner.engine().core(), move |c| c.pins(&g))
+        .await
+        .map_err(|e| ClientError::Runtime(e.to_string()))?
+        .map_err(|e| ClientError::Sync(e.code.to_owned()))?;
+    let items = decode_pins(&raw).map_err(|e| ClientError::Sync(e.to_string()))?;
+    inner.publish_checked(row.into_iter().collect(), move |s, readable| {
+        if readable(&g) {
+            s.messages.pins.insert(channel, items);
+        }
+    });
+    Ok(())
+}
+
+/// The gate released a group: the pins asked while their group could not be read are read again (every check anew).
+pub(crate) fn on_released(inner: &Arc<Inner>) {
+    let channels: Vec<(ChannelId, [u8; 16])> = inner
+        .pins_waiting()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain()
+        .collect();
+    for (channel, g) in channels {
+        drop(inner.spawn(pins_of(inner.clone(), channel, g)));
+    }
+}
+
 /// The fold types of envelope.rs.
 const EDIT: u8 = 1;
 const DELETE: u8 = 2;
@@ -299,21 +357,11 @@ impl Messages {
 
     /// Reads the channel's pins into [`crate::state::messages::MessagesState::pins`]. The caller asks: when the pins
     /// dialog opens and after it unpins; a pin that folds while the dialog is open shows at the next open (no refresh
-    /// is wired to the fold).
+    /// is wired to the fold). Asked while the channel's group cannot be read, the pins are read again once the gate
+    /// releases a group ([`on_released`]).
     pub fn load_pins(&self, channel: ChannelId) -> oneshot::Receiver<Result<(), ClientError>> {
         let inner = self.inner.clone();
-        self.inner.spawn(async move {
-            let g = Self::group_of(&inner, channel).await?;
-            let raw = try_core(inner.engine().core(), move |c| c.pins(&g))
-                .await
-                .map_err(|e| ClientError::Runtime(e.to_string()))?
-                .map_err(|e| ClientError::Sync(e.code.to_owned()))?;
-            let items = decode_pins(&raw).map_err(|e| ClientError::Sync(e.to_string()))?;
-            inner.publish(move |s| {
-                s.messages.pins.insert(channel, items);
-            });
-            Ok(())
-        })
+        self.inner.spawn(read_pins(inner, channel))
     }
 
     /// Tells the channel the person starts (`on`) or stops typing (`gateway.sendTyping`, controller.ts `typing`): an
@@ -561,5 +609,41 @@ mod tests {
             None,
             "another channel's thread"
         );
+    }
+
+    /// Copilot round (PR #294): pins asked while the channel's group waits for the first feed read show nothing, and
+    /// are read again when the gate releases (no second open needed).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pins_asked_while_waiting_are_read_on_release() {
+        use crate::client::tests::{
+            SEED_CHANNEL, SEED_GROUP, offline_inner_closed, open_removals, seeded_community_store,
+            seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, mut published, _dir) = offline_inner_closed(store, seeded_state());
+        let channel = ChannelId(SEED_CHANNEL);
+        // The read after the channel's group is opened (opening waits on the instance, offline).
+        pins_of(inner.clone(), channel, SEED_GROUP).await.unwrap();
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        assert!(
+            !state.messages.pins.contains_key(&channel),
+            "waiting: none read"
+        );
+        assert!(inner.pins_waiting().lock().unwrap().contains_key(&channel));
+        open_removals(&inner);
+        on_released(&inner);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                published.apply(&mut state);
+                if state.messages.pins.contains_key(&channel) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the pins are read once the gate opened");
+        assert!(inner.pins_waiting().lock().unwrap().is_empty());
     }
 }

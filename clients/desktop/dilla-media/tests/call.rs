@@ -1827,3 +1827,293 @@ fn two_runtimes_each_await_only_their_own_dropped_calls_rooms() {
         panic!("{live} frame transformers still alive 5 s after both runtimes shut down");
     }
 }
+
+// ---- The speaking ring follows the audio played (after-reset batch, Task 2) ----
+//
+// Jonas, 2026-12-20: "people are sending audio without being lit up with a green ring, this cannot happen." Alice is
+// the listener here, a `Call` in this process that plays through a clocked speaker (one 10 ms pull every 10 ms, as a
+// device does); Bob is a `call-peer` playing a script through an open gate. Counters, levels and times only, never
+// audio or who speaks.
+
+/// An audio host whose speaker pulls 10 ms every 10 ms on a thread of its own, on an absolute schedule (so it neither
+/// drifts behind the decoder nor runs ahead of it), and plays the samples nowhere. No microphone.
+struct Clocked;
+
+/// A clocked speaker's stream: its thread stops when it is dropped.
+struct Pulling(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl dilla_media::devices::Running for Pulling {}
+
+impl Drop for Pulling {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl dilla_media::devices::AudioHost for Clocked {
+    fn list(&self) -> dilla_media::devices::DeviceList {
+        dilla_media::devices::DeviceList::default()
+    }
+
+    fn open_input(
+        &self,
+        _: Option<&dilla_media::devices::DeviceId>,
+        _: dilla_media::devices::InputSink,
+        _: dilla_media::devices::OnLost,
+    ) -> Result<Box<dyn dilla_media::devices::Running>, dilla_media::MediaError> {
+        Err(dilla_media::MediaError::Audio("no microphone".into()))
+    }
+
+    fn open_output(
+        &self,
+        _: Option<&dilla_media::devices::DeviceId>,
+        mut source: dilla_media::devices::OutputSource,
+        _: dilla_media::devices::OnLost,
+    ) -> Result<Box<dyn dilla_media::devices::Running>, dilla_media::MediaError> {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let mut out = [0i16; FRAME_SAMPLES];
+            let mut n = 0u32;
+            while !stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                source(&mut out);
+                n += 1;
+                let next = start + Duration::from_millis(10) * n;
+                std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            }
+        });
+        Ok(Box::new(Pulling(stop)))
+    }
+}
+
+/// Seats Alice, listening through a [`Clocked`] speaker, with Bob playing `--script <script>`; waits until Bob's device
+/// is verified (it has a level).
+fn seat_listener_with_scripted_bob(
+    rt: &tokio::runtime::Runtime,
+    script: &str,
+) -> (
+    dilla_media::Call,
+    support::live::Peer,
+    support::live::Host,
+    String,
+) {
+    let host = support::live::start_host();
+    let (_group, alice, bob, _) = call_raw_bob();
+    let (a_dev, b_dev) = (hex(&alice.device), hex(&bob.device));
+    let room = hex(&CALL);
+    let (url, a_token) = support::live::token(&host.control, &room, &a_dev);
+    let (_, b_token) = support::live::token(&host.control, &room, &b_dev);
+    let mut bob_peer = support::live::Peer::start_with(&url, &b_token, &["--script", script]);
+    bob_peer.epoch(&support::live::bob_epoch(&bob));
+    let feed = EpochFeed::new();
+    feed.publish(alice_epoch(&alice));
+    let call = rt
+        .block_on(dilla_media::Call::join_on(
+            dilla_media::LiveKitToken {
+                url,
+                token: zeroize::Zeroizing::new(a_token),
+                ice_servers: Vec::new(),
+            },
+            feed as std::sync::Arc<dyn EpochKeys>,
+            dilla_media::CallOptions {
+                mic: dilla_media::Mic::None,
+                playout: true,
+                key_timeout: Duration::from_secs(30),
+                ..dilla_media::CallOptions::default()
+            },
+            std::sync::Arc::new(Clocked),
+        ))
+        .expect("Alice joins");
+    bob_peer.next("connected", Duration::from_secs(30));
+    let mut levels = call.remote_audio_levels();
+    rt.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            levels.wait_for(|l| l.contains_key(&b_dev)),
+        )
+        .await
+        .expect("Alice hears Bob within 30 s")
+        .expect("the call is live");
+    });
+    (call, bob_peer, host, b_dev)
+}
+
+/// The wall clock in Unix milliseconds, as `AudioEdge::at_ms` stamps a decoded frame.
+fn wall_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+/// Records each change of `device`'s ring in `call.remote_speaking()` as (Unix ms, lit), from now on.
+fn record_ring(
+    rt: &tokio::runtime::Runtime,
+    call: &dilla_media::Call,
+    device: &str,
+) -> std::sync::Arc<Mutex<Vec<(f64, bool)>>> {
+    let changes = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let mut rings = call.remote_speaking();
+    let (device, out) = (device.to_owned(), changes.clone());
+    rt.spawn(async move {
+        let mut lit = rings.borrow_and_update().contains(&device);
+        out.lock().unwrap().push((wall_ms(), lit));
+        while rings.changed().await.is_ok() {
+            let now = rings.borrow_and_update().contains(&device);
+            if now != lit {
+                lit = now;
+                out.lock().unwrap().push((wall_ms(), lit));
+            }
+        }
+    });
+    changes
+}
+
+/// Bob's next script part named `part` that started after `after` (Unix ms; the parts he played before are passed
+/// over); answers when it started.
+fn next_part(bob: &mut support::live::Peer, part: &str, after: f64) -> f64 {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let e = bob.next("part", deadline.saturating_duration_since(Instant::now()));
+        let t = e["t"].as_f64().expect("a time");
+        if e["part"] == part && t > after {
+            return t;
+        }
+    }
+}
+
+/// How late a ring may light after its frame left the decoder: the frame waits in the speaker's queue for the next
+/// 10 ms pull, and the ring reads what was played every 5 ms; 20 ms covers both.
+const RING_LAG_MS: f64 = 20.0;
+
+/// Test 9 (the maintainer's rule): every frame Alice decodes from Bob's microphone at or over `RING_RMS` (the
+/// ring-line edges, `Call::remote_ring_edges`) lights Bob's ring within `RING_LAG_MS`, and the ring stays lit at least
+/// `RING_HOLD_MS` after it: a voice, a 150 ms burst, steady -45 dBFS noise and -55 dBFS noise (under `AUDIBLE_RMS`,
+/// over the ring's line) sent through an open gate, one whole script round.
+#[test]
+#[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
+fn every_audible_edge_lights_the_ring() {
+    use dilla_media::speaking::RING_HOLD_MS;
+    let _serial = serial();
+    let rt = call_runtime();
+    let (call, mut bob, _host, b_dev) = seat_listener_with_scripted_bob(&rt, "ring");
+    // One whole round, from a speech part to the next.
+    let start = next_part(&mut bob, "speech", wall_ms());
+    call.clear_audio_edges();
+    let ring = record_ring(&rt, &call, &b_dev);
+    let parts: Vec<f64> = ["burst", "noise", "faint", "speech"]
+        .iter()
+        .map(|p| next_part(&mut bob, p, start))
+        .collect();
+    // The last hold ends before the edges are read.
+    std::thread::sleep(Duration::from_millis(RING_HOLD_MS as u64 + 200));
+    let edges: Vec<f64> = call
+        .remote_ring_edges()
+        .into_iter()
+        .filter(|e| e.device == b_dev && e.audible)
+        .map(|e| e.at_ms)
+        .collect();
+    let ring = ring.lock().unwrap().clone();
+    // The ring's lit intervals, the last one open-ended while it is still lit.
+    let mut lit: Vec<(f64, f64)> = Vec::new();
+    for (at, on) in &ring {
+        if *on {
+            lit.push((*at, f64::INFINITY));
+        } else if let Some(last) = lit.last_mut() {
+            last.1 = *at;
+        }
+    }
+    eprintln!(
+        "{} edges over the ring's line, {} ring intervals over one round",
+        edges.len(),
+        lit.len()
+    );
+    for (name, window) in [
+        ("the burst", &parts[0..2]),
+        ("the -45 dBFS noise", &parts[1..3]),
+        ("the -55 dBFS noise", &parts[2..4]),
+    ] {
+        assert!(
+            edges.iter().any(|t| *t >= window[0] && *t < window[1]),
+            "{name} never reached the ring's line"
+        );
+    }
+    let mut worst = 0.0f64;
+    for t in &edges {
+        let Some((on, off)) = lit
+            .iter()
+            .find(|(on, off)| *on <= t + RING_LAG_MS && *off > *t)
+        else {
+            panic!(
+                "a frame over the ring's line at {t} ms lit no ring within {RING_LAG_MS} ms: {lit:?}"
+            );
+        };
+        worst = worst.max(on - t);
+        assert!(
+            *off >= t + RING_HOLD_MS,
+            "the ring lit by the frame at {t} ms went dark after {} ms",
+            off - t
+        );
+    }
+    eprintln!("the latest ring lit {worst:.1} ms after its frame left the decoder");
+    rt.block_on(call.leave());
+}
+
+/// Test 10 (review focus 2: no ring stuck on): a closed gate sends exact zeros, which DTX turns into no packets and
+/// sealed comfort-noise frames. Everything Alice decodes over 2 s of Bob's silence, after his voice, stays under
+/// `RING_RMS` (comfort noise and concealment included), and his ring goes dark within its hold and stays dark.
+#[test]
+#[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
+fn dtx_silence_decodes_under_ring_rms() {
+    use dilla_media::speaking::{RING_HOLD_MS, RING_RMS};
+    let _serial = serial();
+    let rt = call_runtime();
+    let (call, mut bob, _host, b_dev) = seat_listener_with_scripted_bob(&rt, "dtx");
+    let spoken = next_part(&mut bob, "speech", wall_ms());
+    let mut rings = call.remote_speaking();
+    rt.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            rings.wait_for(|s| s.contains(&b_dev)),
+        )
+        .await
+        .expect("Bob's voice lights his ring")
+        .expect("the call is live");
+    });
+    let silence = next_part(&mut bob, "silence", spoken);
+    rt.block_on(async {
+        tokio::time::timeout(
+            Duration::from_millis(RING_HOLD_MS as u64 + 700),
+            rings.wait_for(|s| !s.contains(&b_dev)),
+        )
+        .await
+        .expect("Bob's ring goes dark once his voice stops")
+        .expect("the call is live");
+    });
+    let ring = record_ring(&rt, &call, &b_dev);
+    let mut loudest = 0.0f32;
+    // Two 1 s tails of what Alice decoded: 0.3 s to 1.3 s and 1.3 s to 2.3 s into the silence.
+    for at in [1300.0, 2300.0] {
+        std::thread::sleep(Duration::from_secs_f64(
+            ((silence + at - wall_ms()) / 1000.0).max(0.0),
+        ));
+        let tail = call.remote_audio_tail(&b_dev).expect("Bob is verified");
+        for frame in tail.as_chunks::<FRAME_SAMPLES>().0 {
+            loudest = loudest.max(dilla_media::room::frame_rms(frame));
+        }
+    }
+    eprintln!(
+        "the loudest 10 ms decoded in 2 s of silence: {:.1} dBFS",
+        20.0 * f64::from(loudest.max(1e-9)).log10()
+    );
+    assert!(
+        loudest < RING_RMS,
+        "comfort noise or concealment at {loudest} reaches the ring's line"
+    );
+    let ring = ring.lock().unwrap().clone();
+    assert!(
+        ring.iter().all(|(_, on)| !on),
+        "Bob's ring lit in his silence: {ring:?}"
+    );
+    rt.block_on(call.leave());
+}

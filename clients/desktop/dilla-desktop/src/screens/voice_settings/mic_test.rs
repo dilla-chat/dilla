@@ -238,8 +238,8 @@ fn processor_of(mode: NoiseMode) -> Processor {
     }
 }
 
-/// The call's own input stage ([`InputStage`]: input volume, voice gate, level gate, ramp, one frame late) and the
-/// meter's level every 50 ms.
+/// The call's own input stage ([`InputStage`]: input volume, voice gate, level gate, ramp, one or two frames late) and
+/// the meter's level every 50 ms.
 struct Stage {
     input: InputStage,
     frames: u64,
@@ -255,17 +255,19 @@ impl Stage {
         }
     }
 
-    /// One 10 ms frame in with its voice probability (the capture's, as the call takes it), one out (the previous one,
-    /// through the gates' envelope) at the loopback's volume. `level` is set every 50 ms.
+    /// One 10 ms frame in with its voice probability and its level (the capture's, as the call takes them), one out
+    /// (an earlier one, through the gates' envelope) at the loopback's volume. `level` is set every 50 ms.
     fn process(
         &mut self,
         input: &[i16],
-        voice: Voice,
+        (voice, level_db): (Voice, Option<f32>),
         settings: &TestSettings,
         level: &mut Option<TestEvent>,
     ) -> [i16; FRAME_SAMPLES] {
         let mut staged = [0.0f32; FRAME_SAMPLES];
-        let Staged { db, open } = self.input.process(input, voice, &mut staged);
+        let Staged { db, open } = self
+            .input
+            .process_measured(input, voice, level_db, &mut staged);
         self.frames += 1;
         self.peak = self.peak.max(db);
         if self.frames.is_multiple_of(LEVEL_EVERY) {
@@ -453,7 +455,12 @@ fn run(
         match frames.try_recv() {
             Ok(frame) => {
                 let mut level = None;
-                let out = stage.process(&frame.samples, frame.voice, &settings, &mut level);
+                let out = stage.process(
+                    &frame.samples,
+                    (frame.voice, frame.level_db),
+                    &settings,
+                    &mut level,
+                );
                 sink.push(SOURCE, &out);
                 if let Some(level) = level {
                     on_event(level);

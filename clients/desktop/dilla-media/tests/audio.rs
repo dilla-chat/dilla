@@ -1879,6 +1879,12 @@ fn device_frames_carry_their_voice_probability() {
             }
         };
         assert_eq!(frame.samples.len(), FRAME_SAMPLES);
+        // And its level for the level gate, taken ahead of the suppressor and gain control: silence reads as silence.
+        assert!(
+            frame.level_db.is_some_and(|db| db <= -90.0),
+            "{mode:?}: the level of silence is {:?}",
+            frame.level_db
+        );
         match (mode, frame.voice) {
             (NoiseMode::Enhanced, Voice::Ahead(p))
             | (NoiseMode::Off | NoiseMode::Standard, Voice::Frame(p)) => {
