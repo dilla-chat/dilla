@@ -1054,8 +1054,8 @@ saver, your own camera or screen share shown full screen, and a minimised window
 full screen is always on top of it.
 
 You can switch the snow off in three places. **Seasonal effects** in Settings → Voice & audio → Sounds turns it off until
-7 January. The snowflake button in the top bar, left of the bell, does the same with one click and turns it back on with
-another; it shows all season, on or off. The one notice that says "It snows in Dilla until 6 January." has a **Turn off**
+7 January. The snowflake button in the top bar, left of the bell (a tree at Christmas), does the same with one click and
+turns it back on with another; it shows all season, on or off. The one notice that says "It snows in Dilla until 6 January." has a **Turn off**
 button too. With Reduce Motion on, the top bar's button is hidden, and the notice then mentions only the sounds.
 
 While it snows, press Ctrl+K (⌘K on a Mac) and choose **Shake it off** to knock the snow off the window's piles four
@@ -1069,7 +1069,7 @@ on a box that scrolls away falls off over the next seconds.
 On some holidays the season brings something of its own. Turn it off like the snow.
 
 - **Christmas** (24–26 December): Santa hats on avatars and a string of lights under the top bar. Shake the window and
-  some hats fly off; they come back by themselves.
+  some hats fly off, or move the pointer across a hat to knock it off; they come back by themselves.
 
 ## 5. When something is wrong
 
