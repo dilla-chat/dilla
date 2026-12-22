@@ -1043,7 +1043,7 @@ a channel's history starts when this device joined it, unless a member's device 
 
 ### In December Dilla snows a little
 
-From 1 December to 6 January snow falls over the desktop app and settles in a thin layer on the tops of things: the
+From 1 December to 6 January, except on New Year's Eve and New Year's Day, snow falls over the desktop app and settles in a thin layer on the tops of things: the
 message box, call tiles, link cards, attachments and code blocks, reactions, and avatars in messages and the member list. It never covers the top
 bar or the server rail, and it never gets in the way of a click or the keyboard. Shake the window (drag its title bar
 quickly back and forth) or move the pointer through a pile to brush the snow off; it falls and settles again. On
@@ -1070,6 +1070,8 @@ On some holidays the season brings something of its own. Turn it off like the sn
 
 - **Christmas** (24–26 December): Santa hats on avatars and a string of lights under the top bar. Shake the window and
   some hats fly off, or move the pointer across a hat to knock it off; they come back by themselves.
+- **New Year** (31 December – 1 January): confetti and silent fireworks instead of snow. The confetti settles on the same
+  tops of things as the snow does, and shaking the window or moving the pointer through it throws it up again.
 
 ## 5. When something is wrong
 
