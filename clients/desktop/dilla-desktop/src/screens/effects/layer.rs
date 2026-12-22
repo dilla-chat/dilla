@@ -530,6 +530,10 @@ impl EffectsLayer {
                 self.piles.set_limit(self.field.room());
                 self.piles
                     .knock_all(1.0, 0.0, &mut self.rng, &mut self.reflow_loose);
+                if !recipe.piles {
+                    // (A knock leaves columns under `KNOCK_MIN_H` that are still drawn: a scene without piles has none.)
+                    self.piles.clear();
+                }
             } else if hold {
                 // Under a viewer or a covering card: the piles stay under it and are thrown when it closes.
                 self.throw_piles = true;
@@ -883,6 +887,9 @@ impl EffectsLayer {
             self.piles.set_limit(self.field.room());
             self.piles
                 .knock_all(1.0, 0.0, &mut self.rng, &mut self.reflow_loose);
+            if !self.recipe().piles {
+                self.piles.clear();
+            }
         }
         // A new view (another channel, DM or server, the DM list, Activity) sheds every pile, even if its layout is the same
         // as the last one's and so no ledge moved. The change waits while nothing may shed.

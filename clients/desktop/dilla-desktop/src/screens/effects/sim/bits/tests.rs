@@ -168,22 +168,33 @@ fn a_loose_only_step_moves_the_loose_pieces_alone() {
     assert_eq!(bits.falling(), 1);
 }
 
-/// C0 minor M-a: a boxed piece that settles and falls onto a box from above lands on it (it is gone from the air and a new
-/// one comes at the top); it does not fade where it hit. One that meets a side, or does not settle, still fades.
+/// C0 minor M-a (review I2): a settling piece that falls onto a box from above lies down when `land` takes it (a new one
+/// comes at the top). When `land` refuses it (a full ledge, the ends, the failed roll, no spot) it passes the box top and
+/// keeps falling in front of it: it neither fades nor vanishes. One that meets a side, or does not settle, still fades.
 #[test]
-fn a_settling_bit_that_falls_onto_a_box_from_above_lands_on_it() {
+fn a_refused_settling_bit_falls_on_through_the_box_top() {
     let mut settling = kind(1.0, true);
     settling.settles = true;
     let solids = boxed();
     let mut rng = EffectsRng::new(6);
+    // Taken: gone from the air, a new one at the top.
     let mut bits = Bits::new(800.0, 600.0);
     bits.set_target(1);
-    // Just above the box's top, falling into it.
     bits.push(held(150.0, 99.9, 3.0));
-    bits.step(16.7, &[settling], &solids, None, |_, _, _| false, &mut rng);
+    bits.step(16.7, &[settling], &solids, None, |_, _, _| true, &mut rng);
+    assert!(bits.all()[0].y < 0.0, "it lay down: {:?}", bits.all()[0]);
+    // Refused (a full ledge): it enters the box and keeps falling, alive, never fading.
+    let mut bits = Bits::new(800.0, 600.0);
+    bits.set_target(1);
+    bits.push(held(150.0, 99.9, 3.0));
+    for _ in 0..6 {
+        bits.step(16.7, &[settling], &solids, None, |_, _, _| false, &mut rng);
+        let b = bits.all()[0];
+        assert_eq!(b.age, 0.0, "it never fades: {b:?}");
+    }
     let b = bits.all()[0];
-    assert_eq!(b.age, 0.0, "it does not fade: {b:?}");
-    assert!(b.y < 0.0, "it landed and a new one is at the top: {b:?}");
+    assert!(b.y > 100.0 && b.y < 200.0, "falling inside the box: {b:?}");
+    assert_eq!(bits.len(), 1);
     // A side hit of the same kind still fades where it was.
     let mut bits = Bits::new(800.0, 600.0);
     bits.set_target(1);

@@ -84,6 +84,8 @@ fn piles_kept_under_a_viewer_are_thrown_when_it_closes(cx: &mut TestAppContext) 
         vcx.update(|_, cx| layer::loose(id, cx)) > 0,
         "the piles were knocked off, as a midnight does"
     );
+    frames(vcx, 16, 500);
+    assert_eq!(snow_total(vcx, id), 0.0, "no film is left");
 }
 
 /// Midnight: the date moves on with nothing redrawing the window; the running layer's own frame sees it.
@@ -101,7 +103,6 @@ fn midnight(vcx: &mut VisualTestContext, day: Option<Date>) {
 fn midnight_into_new_year_throws_every_pile(cx: &mut TestAppContext) {
     let (_, vcx, id) = snow(cx, "messages/link-preview", dec(30), true);
     pile_up(vcx, id);
-    let piled0 = snow_total(vcx, id);
     assert_eq!(scene(vcx, id), Some(Scene::Winter));
     assert!(vcx.update(|_, cx| layer::bits(id, cx)).is_empty());
     midnight(vcx, dec(31));
@@ -116,17 +117,9 @@ fn midnight_into_new_year_throws_every_pile(cx: &mut TestAppContext) {
         vcx.update(|_, cx| layer::loose(id, cx)) > 0,
         "the piles were thrown"
     );
-    // Within 8 s every flake has left, and no pile is left but a film no knock takes (columns under 0.4 px).
+    // Within 8 s every flake has left and no pile is left.
     frames(vcx, 16, 500);
-    let tallest = heights(vcx, id)
-        .iter()
-        .flat_map(|(_, h)| h.iter().copied())
-        .fold(0.0_f32, f32::max);
-    assert!(
-        tallest < 0.4 && snow_total(vcx, id) < piled0 / 2.0,
-        "the piles went: {piled0} -> {}, tallest column {tallest}",
-        snow_total(vcx, id)
-    );
+    assert_eq!(snow_total(vcx, id), 0.0, "no snow is left");
     assert_eq!(vcx.update(|_, cx| layer::parts(id, cx))[0], 0, "no flake");
     let bits = vcx.update(|_, cx| layer::bits(id, cx));
     assert!(bits.len() >= 20, "confetti is in the air: {}", bits.len());
