@@ -745,7 +745,7 @@ fn each_pause_stops_frames_and_resume_keeps_piles(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_budget_halves_the_flakes(cx: &mut TestAppContext) {
-    let (app, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    let (app, vcx, id) = snow(cx, "messages/link-preview", dec(20), true);
     assert_eq!(vcx.update(|_, cx| layer::flake_target(id, cx)), Some(130));
     // Three intervals of 25 ms halve them (the layer was already running: its first frame was drawn).
     frames(vcx, 25, 1);
@@ -760,7 +760,7 @@ fn the_budget_halves_the_flakes(cx: &mut TestAppContext) {
     // The session keeps it: a layer made later starts with half.
     vcx.update(|_, cx| effects::set_date(None, cx));
     redraw(vcx, &app);
-    vcx.update(|_, cx| effects::set_date(dec(24), cx));
+    vcx.update(|_, cx| effects::set_date(dec(20), cx));
     redraw(vcx, &app);
     assert_eq!(vcx.update(|_, cx| layer::flake_target(id, cx)), Some(65));
 }
@@ -768,7 +768,7 @@ fn the_budget_halves_the_flakes(cx: &mut TestAppContext) {
 /// A real stall (a hidden window, a sleep) is not three slow frames: the measuring skips it.
 #[gpui::test]
 fn a_long_gap_is_not_a_slow_frame(cx: &mut TestAppContext) {
-    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(20), true);
     frames(vcx, 1500, 6);
     assert_eq!(vcx.update(|_, cx| layer::flake_target(id, cx)), Some(130));
 }
@@ -776,7 +776,7 @@ fn a_long_gap_is_not_a_slow_frame(cx: &mut TestAppContext) {
 /// A machine that draws at 8 fps still sees the snow move, and halves the flakes.
 #[gpui::test]
 fn on_a_slow_machine_the_snow_moves_and_the_budget_halves(cx: &mut TestAppContext) {
-    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(20), true);
     let at =
         |vcx: &mut VisualTestContext| vcx.update(|_, cx| layer::motion(id, cx)).expect("a layer");
     frames(vcx, 120, 1);
@@ -794,7 +794,7 @@ fn on_a_slow_machine_the_snow_moves_and_the_budget_halves(cx: &mut TestAppContex
 /// halve the flakes.
 #[gpui::test]
 fn a_stall_breaks_the_run_of_slow_frames(cx: &mut TestAppContext) {
-    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(20), true);
     frames(vcx, 120, 2);
     frames(vcx, 1500, 1);
     frames(vcx, 120, 2);
@@ -1055,7 +1055,7 @@ fn two_card_stage_with(
     share: bool,
     reduce: bool,
 ) -> (Entity<AppView>, &mut VisualTestContext, WindowId) {
-    let (app, vcx, id) = snow_with(cx, "voice/stage-group", dec(24), true, reduce);
+    let (app, vcx, id) = snow_with(cx, "voice/stage-group", dec(20), true, reduce);
     // The fixture's call, with the other people's devices sending (they get cards) and, with `share`, one's screen.
     let mut state =
         vcx.update(|_, cx| (*voice::ui_of(id, cx).expect("a voice area").state).clone());

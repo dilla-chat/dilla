@@ -243,8 +243,8 @@ mod tests {
             assert_eq!(season(cx), None);
             assert_eq!(scene(cx), None);
             assert_eq!(mode(cx), Mode::Off);
-            // The same seam with a date: the calendar decides.
-            set_date(Some(jiff::civil::date(2026, 12, 24)), cx);
+            // The same seam with a date: the calendar decides (20 December: plain winter; 24-26 are Christmas).
+            set_date(Some(jiff::civil::date(2026, 12, 20)), cx);
             assert_eq!(scene(cx), Some(Scene::Winter));
             set_date(None, cx);
             assert_eq!(scene(cx), None);
