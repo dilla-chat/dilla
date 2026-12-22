@@ -358,6 +358,8 @@ impl Sharer {
     }
 
     /// Keeps `w` to answer again once its group may be read (`park`), or forgets it (any other outcome).
+    /// Kept without the depth the request named: a moderator may narrow the channel's history while it waits, so the
+    /// replay reads the policy again ([`policy`], which fails closed as `PolicyUnknown` when it does not read).
     fn park(&self, w: Wanted, park: bool) {
         let mut parked = self
             .parked
@@ -366,7 +368,13 @@ impl Sharer {
         if !park {
             parked.remove(&w.request_id);
         } else if parked.len() < PARKED_MAX || parked.contains_key(&w.request_id) {
-            parked.insert(w.request_id, w);
+            parked.insert(
+                w.request_id,
+                Wanted {
+                    depth_wire: None,
+                    ..w
+                },
+            );
         }
     }
 
@@ -1861,6 +1869,30 @@ mod tests {
         assert_eq!(
             state.diagnostics.history_shares.get("REMOVALS_UNREAD"),
             Some(&2)
+        );
+    }
+
+    /// Re-review of 2af19c486: a parked request forgets the depth its listing named, so its replay reads the channel's
+    /// policy anew (a moderator may have narrowed it meanwhile).
+    #[test]
+    fn a_parked_request_reads_the_policy_again() {
+        let sharer = Sharer::default();
+        let wanted = Wanted {
+            request_id: [0x22; 16],
+            channel_id: [7; 16],
+            joiner_user: JOINER,
+            joiner_device: DEVICE,
+            join_epoch: 1,
+            depth_wire: Some(0x7fff),
+        };
+        sharer.park(wanted, true);
+        let replayed = sharer.take_parked();
+        assert_eq!(
+            replayed,
+            vec![Wanted {
+                depth_wire: None,
+                ..wanted
+            }]
         );
     }
 }
