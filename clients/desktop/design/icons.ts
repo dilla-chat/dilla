@@ -137,6 +137,11 @@
  *   icons/sliders-horizontal.svg  b1c8a0e7450237db9316296ce12307d6ed18070617bd0b94c1149ac5c05cdd84
  *   icons/circle-check.svg  511cfe28956bc5a9307ba2395dd196d87e770db42b389dd849e8c5d97ffd4109
  *   icons/snowflake.svg  5176d01598f7822c131bb10d5a4dd536653935d3cf439c6200704473a49173b1
+ *   icons/tree-pine.svg  2a5355ea52f1f4e09a5ffa733004850c7f65d94f3cdfc67e27147291add1e510
+ *   icons/egg.svg  afcf00a3eee35fabb8b168260f51a6f6caa0f21122e5642da1e158131ff1f624
+ *   icons/flower.svg  21c29003800dac5751f4e15095d5219674c75a7725af354a5509a033be98962b
+ *   icons/ghost.svg  7ce25bb1e5017bb490cd7159b770dbfc292aee8cfcbd2474ece14334d5a252b2
+ *   icons/cake.svg  397d2865b0d0ff7344d516b9a049cf8b92408115656e51a7de244b3fa97a7c41
  *
  * Lucide's licence (LICENSE at 1.57.0):
  *
@@ -887,6 +892,42 @@ export const ICONS = {
     ['path', { d: 'm4 10 1.5 2L4 14' }],
     ['path', { d: 'm7 21 3-6-1.5-3' }],
     ['path', { d: 'm7 3 3 6h4' }],
+  ],
+  // Phase C: the title-bar button's glyph per holiday (For Jonas 1).
+  'tree-pine': [
+    ['path', { d: 'm17 14 3 3.3a1 1 0 0 1-.7 1.7H4.7a1 1 0 0 1-.7-1.7L7 14h-.3a1 1 0 0 1-.7-1.7L9 9h-.2A1 1 0 0 1 8 7.3L12 3l4 4.3a1 1 0 0 1-.8 1.7H15l3 3.3a1 1 0 0 1-.7 1.7H17Z' }],
+    ['path', { d: 'M12 22v-3' }],
+  ],
+  'egg': [
+    ['path', { d: 'M12 2C8 2 4 8 4 14a8 8 0 0 0 16 0c0-6-4-12-8-12' }],
+  ],
+  'flower': [
+    ['circle', { cx: '12', cy: '12', r: '3' }],
+    ['path', { d: 'M12 16.5A4.5 4.5 0 1 1 7.5 12 4.5 4.5 0 1 1 12 7.5a4.5 4.5 0 1 1 4.5 4.5 4.5 4.5 0 1 1-4.5 4.5' }],
+    ['path', { d: 'M12 7.5V9' }],
+    ['path', { d: 'M7.5 12H9' }],
+    ['path', { d: 'M16.5 12H15' }],
+    ['path', { d: 'M12 16.5V15' }],
+    ['path', { d: 'm8 8 1.88 1.88' }],
+    ['path', { d: 'M14.12 9.88 16 8' }],
+    ['path', { d: 'm8 16 1.88-1.88' }],
+    ['path', { d: 'M14.12 14.12 16 16' }],
+  ],
+  'ghost': [
+    ['path', { d: 'M15 10v1' }],
+    ['path', { d: 'M7.528 20.472a1.6 1.6 0 012.277 0l1.057 1.056a1.6 1.6 0 002.276 0l1.057-1.056a1.6 1.6 0 012.277 0l1.114 1.114a1.4 1.4 0 002.414-1V10a8 8 0 00-16 0v10.586a1.4 1.4 0 002.414 1z' }],
+    ['path', { d: 'M9 10v1' }],
+  ],
+  'cake': [
+    ['path', { d: 'M20 21v-8a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8' }],
+    ['path', { d: 'M4 16s.5-1 2-1 2.5 2 4 2 2.5-2 4-2 2.5 2 4 2 2-1 2-1' }],
+    ['path', { d: 'M2 21h20' }],
+    ['path', { d: 'M7 8v3' }],
+    ['path', { d: 'M12 8v3' }],
+    ['path', { d: 'M17 8v3' }],
+    ['path', { d: 'M7 4h.01' }],
+    ['path', { d: 'M12 4h.01' }],
+    ['path', { d: 'M17 4h.01' }],
   ],
   // Dilla's own window-control glyphs (Jonas, 2026-12-18: standard minimize, maximize and restore), not from Lucide:
   // a line, a square, and two stacked squares, on the same 24 × 24 grid and stroke as the rest.

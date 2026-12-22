@@ -773,3 +773,80 @@ async fn a_reply_landing_as_the_thread_closes_stays_unread() {
         "the pane closed before the read marked the thread: the reply stays unread"
     );
 }
+
+/// Nightly 2026-12-22 (thread_mark_unread_holds_until_the_pane_closes_or_another_thread_opens): a refresh's read of the
+/// open thread that started before "Mark unread" held it went on to mark the thread read after the hold, so the marked
+/// replies were read again and a reply arriving under the hold counted one, not two. Mark unread lands while such a read
+/// is under way (it has taken the head, with a new reply, unmarked): the read must not mark the thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn mark_unread_landing_during_a_read_of_the_open_thread_holds() {
+    use dilla_client::client::read_faults;
+    let (_host, pa, pb, c) = two_people("unread-thread-hold-race").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+    b_posts(&a, &b, ch, &["root"]).await;
+    let s = wait_for(&a, WAIT, "the root listed", |s| {
+        msg_of(s, ch, "root").is_some()
+    })
+    .await;
+    let root = msg_of(&s, ch, "root").unwrap();
+    a.focus(Some(ch));
+    wait_for(&a, WAIT, "the root read", |s| s.unread_of(ch) == 0).await;
+    a.threads().track(ch);
+    for reply in ["r1", "r2"] {
+        b.threads()
+            .send_in_thread(ch, root, reply.into())
+            .await
+            .unwrap()
+            .expect("queued");
+    }
+    wait_for(&a, WAIT, "two unread replies", |s| {
+        s.threads.summary(ch, root).is_some_and(|x| x.unread == 2)
+    })
+    .await;
+    a.threads().open(ch, root).await.unwrap().expect("opens");
+    let s = wait_for(&a, WAIT, "the thread read", |s| {
+        s.threads.summary(ch, root).is_some_and(|x| x.unread == 0)
+            && reply_seq(s, root, "r2").is_some()
+    })
+    .await;
+    let second = reply_seq(&s, root, "r2").unwrap();
+
+    // r3 lands; A's refresh of the open thread holds once it took the head, with r3, unmarked.
+    let mut hold = read_faults::hold_thread_read(pa.device_id, root.0, second);
+    b.threads()
+        .send_in_thread(ch, root, "r3".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    tokio::time::timeout(WAIT, hold.engaged())
+        .await
+        .expect("A's read of the open thread holds");
+    // Mark unread from r2 while that read is under way: r2 and r3 are unread.
+    a.threads()
+        .mark_unread(ch, root, second)
+        .await
+        .unwrap()
+        .expect("marks unread");
+    drop(hold);
+
+    // The held read goes on and must not read the thread: r4 under the hold makes three.
+    b.threads()
+        .send_in_thread(ch, root, "r4".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    let s = wait_for(&a, WAIT, "the reply on the summary", |s| {
+        s.threads.summary(ch, root).is_some_and(|x| x.count == 4)
+    })
+    .await;
+    assert_eq!(
+        s.threads.summary(ch, root).map(|x| x.unread),
+        Some(3),
+        "Mark unread held the thread: r2, r3 and r4 stay unread"
+    );
+}

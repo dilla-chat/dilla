@@ -1988,8 +1988,10 @@ const RING_LAG_MS: f64 = 20.0;
 
 /// Test 9 (the maintainer's rule): every frame Alice decodes from Bob's microphone at or over `RING_RMS` (the
 /// ring-line edges, `Call::remote_ring_edges`) lights Bob's ring within `RING_LAG_MS`, and the ring stays lit at least
-/// `RING_HOLD_MS` after it: a voice, a 150 ms burst, steady -45 dBFS noise and -55 dBFS noise (under `AUDIBLE_RMS`,
-/// over the ring's line) sent through an open gate, one whole script round.
+/// `RING_HOLD_MS` after it: a voice, a 150 ms burst, steady -45 dBFS noise and the voice turned down to a -48 dBFS
+/// loudest frame (under `AUDIBLE_RMS`, partly over the ring's line) sent through an open gate, one whole script round.
+/// The faint part is a voice, not steady noise: the microphone's Opus DTX took -55 dBFS white noise for silence and, on
+/// about half the runs (as the 20 ms packets fell on the script), sent none of it, so no frame of it reached the line.
 #[test]
 #[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
 fn every_audible_edge_lights_the_ring() {
@@ -2031,7 +2033,7 @@ fn every_audible_edge_lights_the_ring() {
     for (name, window) in [
         ("the burst", &parts[0..2]),
         ("the -45 dBFS noise", &parts[1..3]),
-        ("the -55 dBFS noise", &parts[2..4]),
+        ("the faint voice", &parts[2..4]),
     ] {
         assert!(
             edges.iter().any(|t| *t >= window[0] && *t < window[1]),

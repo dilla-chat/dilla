@@ -1414,7 +1414,16 @@ async fn replaced(
     let d = start(&g.pd).await;
     d.dms().start();
     let counts = outcome(&d, "SHARED").await;
-    assert_eq!(counts, BTreeMap::from([("SHARED".to_owned(), 1)]));
+    // Dag's start: the history requests are read on the ready, and the ready's read of the removal feeds may still be
+    // in flight when his device answers the open one. Every stored message waits then (`StoredAccess::Wait`), so that
+    // answer is parked as REMOVALS_UNREAD and answered again once the read ends. One share, and no other outcome.
+    assert_eq!(counts.get("SHARED"), Some(&1), "{counts:?}");
+    assert!(
+        counts
+            .iter()
+            .all(|(k, n)| k == "SHARED" || (k == "REMOVALS_UNREAD" && *n == 1)),
+        "{counts:?}"
+    );
     let dag = UserId(g.pd.user_id);
     wait_for(&g.e, WAIT, "the history Dag shared", |s| {
         shared_by(s, g.dm, "said in the group") == Some(dag)

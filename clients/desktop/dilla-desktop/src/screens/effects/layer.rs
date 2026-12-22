@@ -14,11 +14,14 @@ use gpui::{
     linear_gradient, point, px, quad, rgb, size, transparent_black,
 };
 
+use super::paint::{self, Pen};
+use super::sim::holidays::{self, Recipe};
+use super::sim::motion::frame_k;
 use super::sim::rules::{FrameBudget, Mode, PauseInputs, PauseReason, pause_reason};
 use super::sim::shake::{COMMAND, Knock, ShakeDetector};
 use super::sim::{
-    EffectsRng, Field, LedgeGeom, MAX_PIECES, Outline, Piece, Pile, Piles, Solid, Solids,
-    WINTER_FLAKES,
+    Bit, Bits, Bodies, EffectsRng, Extra, Field, Fx, LedgeGeom, Lying, MAX_PIECES, MIN_LEDGE_W,
+    Outline, Parts, Piece, Pile, Piles, Role, Scene, Solid, Solids, Spark, Spot, World, budget,
 };
 
 /// Winter's flakes: white.
@@ -48,6 +51,7 @@ const OUTLINE_CAP: usize = 1024;
 const PICTURES_CAP: usize = 32;
 const SOLIDS_CAP: usize = 256;
 const OVERLAYS_CAP: usize = 16;
+const ENDED_CAP: usize = 128;
 
 fn color(hex: u32, alpha: f32) -> Hsla {
     let mut c: Rgba = rgb(hex);
@@ -138,13 +142,84 @@ pub struct EffectsLayer {
     /// How many of the command's knocks the layer has made (tests).
     #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
     command_knocks: u64,
+    /// The scene the last running frame drew (`None` until the first): a change is a scene switch (midnight).
+    scene: Option<Scene>,
+    /// The holiday's own state, its pieces in the air, those lying on the ledges, its sparks and its falling decorations.
+    extra: Extra,
+    bits: Bits,
+    lying: Lying,
+    fx: Fx,
+    bodies: Bodies,
+    /// The scene just started: its pieces are spread over the height at the next running frame.
+    fresh_bits: bool,
+    /// This frame's ledges as the holidays see them.
+    spots: Vec<Spot>,
+    /// What fell off a ledge this frame (moved, knocked, brushed), before it goes into `bits`.
+    loose_bits: Vec<Bit>,
+    /// The sparks whose life ended this step.
+    ended: Vec<Spark>,
+    /// The pieces in the air that no picture hides, for this paint.
+    shown_bits: Vec<Bit>,
+    pen: Pen,
+    /// How many pieces in the air the last paint drew (tests).
+    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+    painted_bits: usize,
+    /// The clip the holiday was last painted under (tests).
+    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+    holiday_clip: Option<Bounds<Pixels>>,
+    /// How many times an overlay's view was asked to draw again (tests).
+    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+    overlay_asks: u64,
 }
 
-/// A ledge of a layer above 0: its key and the snow drawn on it (px, 0 while nothing is drawn).
+/// A ledge of a layer above 0: its key, the snow drawn on it (px, 0 while nothing is drawn) and how many pieces lie on
+/// it.
 #[derive(Clone, Copy)]
 struct Overlay {
     key: u64,
     snow: f32,
+    lying: usize,
+}
+
+/// The spot of a ledge, as the holidays see it.
+fn spot(l: &LedgeRect) -> Spot {
+    let g = geom(l);
+    Spot {
+        key: l.key,
+        x: g.x,
+        top: g.top,
+        w: g.w,
+        room: g.room,
+        outline: g.outline,
+        role: match l.kind {
+            ledge::LedgeKind::MessageAvatar | ledge::LedgeKind::MemberAvatar => Role::Avatar,
+            ledge::LedgeKind::Composer => Role::Composer,
+            ledge::LedgeKind::VoicePanel => Role::VoicePanel,
+            _ => Role::Other,
+        },
+        layer: l.layer,
+    }
+}
+
+/// What a holiday sees of the window (`World`), from the layer's parts.
+fn world<'a>(
+    field: &Field,
+    solids: &Solids,
+    spots: &'a [Spot],
+    ended: &'a [Spark],
+    t_ms: f64,
+) -> World<'a> {
+    let (w, h) = field.size();
+    let wall = solids.wall();
+    World {
+        w,
+        h,
+        ceiling: solids.ceiling(),
+        wall: if wall.is_finite() { wall } else { 0.0 },
+        spots,
+        t_ms,
+        ended,
+    }
 }
 
 /// A clip that cuts a ledge's box by more than this many px leaves only the visible span (less is the host's own border or
@@ -306,11 +381,9 @@ impl EffectsLayer {
     pub fn new(window_id: WindowId, window: &Window, cx: &mut Context<Self>) -> Self {
         let mut rng = EffectsRng::new(getrandom::u64().unwrap_or(0x5EED_5EED_5EED_5EED));
         let view = window.viewport_size();
-        let target = if super::halved(cx) {
-            WINTER_FLAKES / 2
-        } else {
-            WINTER_FLAKES
-        };
+        // The season's own snow (a holiday with none starts with none); the scene's bits start at its first frame.
+        let snow = super::scene(cx).map_or(holidays::WINTER.snow, |s| holidays::recipe(s).snow);
+        let target = if super::halved(cx) { snow / 2 } else { snow };
         // The window goes with its layer: the store is closed and the entry forgotten.
         cx.on_release(move |_, cx| super::forget(window_id, cx))
             .detach();
@@ -367,7 +440,139 @@ impl EffectsLayer {
             root: window.current_view(),
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
             command_knocks: 0,
+            scene: None,
+            extra: Extra::None,
+            bits: Bits::new(f32::from(view.width), f32::from(view.height)),
+            lying: Lying::new(),
+            fx: Fx::new(),
+            bodies: Bodies::new(),
+            fresh_bits: false,
+            spots: Vec::with_capacity(LEDGES_CAP),
+            loose_bits: Vec::with_capacity(MAX_PIECES),
+            ended: Vec::with_capacity(ENDED_CAP),
+            shown_bits: Vec::with_capacity(MAX_PIECES),
+            pen: Pen::new(),
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            painted_bits: 0,
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            holiday_clip: None,
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            overlay_asks: 0,
         }
+    }
+
+    /// What the scene drawn now puts in the air.
+    fn recipe(&self) -> &'static Recipe {
+        self.scene.map_or(&holidays::WINTER, holidays::recipe)
+    }
+
+    /// The budget's room, given to every kind of piece (`sim::budget`): the field sees the others, and bits, sparks and
+    /// bodies are given what is left.
+    fn share_room(&mut self) {
+        let others = self.bits.len() + self.fx.len() + self.bodies.len();
+        self.field.set_others(others);
+        let room = budget::room(&[self.field.pieces().len() + self.field.frags().len(), others]);
+        self.bits.set_room(room);
+        self.fx.set_room(room);
+        self.bodies.set_room(room);
+        self.lying.set_limit(room);
+    }
+
+    /// What fell off the ledges this frame goes into the air (within the room).
+    fn throw_loose_bits(&mut self) {
+        for b in self.loose_bits.drain(..) {
+            if !self.bits.push(b) {
+                break;
+            }
+        }
+        self.loose_bits.clear();
+    }
+
+    /// Clears every piece of the holiday and its state, quietly.
+    fn clear_holiday(&mut self) {
+        self.bits.clear();
+        self.lying.clear();
+        self.fx.clear();
+        self.bodies.clear();
+        self.loose_bits.clear();
+        self.extra = Extra::None;
+        self.fresh_bits = false;
+    }
+
+    /// Midnight (or the first frame): the scene is now `scene`. The falling snow's target follows its recipe; piles stay only
+    /// if both scenes pile (else every one is knocked off, as a view change does, or cleared while nothing may shed); the
+    /// old holiday's pieces and state go quietly, and the new one's state is made.
+    fn switch_scene(
+        &mut self,
+        scene: Scene,
+        sheds: bool,
+        halved: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let recipe = holidays::recipe(scene);
+        let half = |n: usize| if halved { n / 2 } else { n };
+        self.field.set_target(half(recipe.snow));
+        if let Some(old) = self.scene
+            && !holidays::keeps_piles(old, scene)
+        {
+            if sheds {
+                self.piles.set_limit(self.field.room());
+                self.piles
+                    .knock_all(1.0, 0.0, &mut self.rng, &mut self.reflow_loose);
+            } else {
+                self.piles.clear();
+            }
+        }
+        self.clear_holiday();
+        self.extra = Extra::new(scene, &mut self.rng);
+        self.bits.set_target(half(recipe.bit_count));
+        self.fresh_bits = true;
+        // A new glyph (the tree at Christmas, the snowflake after): the top bar is cached, so its root draws again.
+        if self
+            .scene
+            .is_some_and(|old| super::icon_of(old) != super::icon_of(scene))
+        {
+            let root = self.root;
+            window.defer(cx, move |window, cx| {
+                cx.notify(root);
+                window.refresh();
+            });
+        }
+        self.scene = Some(scene);
+    }
+
+    /// A knock of `share`, pushed `push`, of what lies on the ledges and of the holiday's decorations (the piles' own
+    /// knock is the caller's).
+    fn knock_holiday(&mut self, share: f32, push: f32) {
+        self.share_room();
+        self.lying
+            .knock(share, push, &mut self.rng, &mut self.loose_bits);
+        self.throw_loose_bits();
+        self.share_room();
+        let world = world(
+            &self.field,
+            &self.solids,
+            &self.spots,
+            &[],
+            self.bits.t_ms(),
+        );
+        let room = self.bits_room();
+        let mut parts = Parts {
+            bits: &mut self.bits,
+            fx: &mut self.fx,
+            bodies: &mut self.bodies,
+            room,
+        };
+        self.extra
+            .knock(share, push, &world, &mut parts, &mut self.rng);
+    }
+
+    fn bits_room(&self) -> usize {
+        budget::room(&[
+            self.field.pieces().len() + self.field.frags().len(),
+            self.bits.len() + self.fx.len() + self.bodies.len(),
+        ])
     }
 
     /// Whether the snow reacts to the person now: moving, and not paused for any reason (a viewer, a covering card, battery
@@ -392,6 +597,8 @@ impl EffectsLayer {
     /// brush finds it holding anything and no test can fail this subtraction: it keeps the two from ever adding up past the
     /// room if a later change lets one wait.)
     fn knock_limit(&mut self) {
+        // The room as it is now, not as the last frame left it: hats thrown since take their share first.
+        self.share_room();
         self.knocked.clear();
         self.piles
             .set_limit(self.field.room().saturating_sub(self.reflow_loose.len()));
@@ -416,11 +623,14 @@ impl EffectsLayer {
         let dy = self.last_y.map_or(0.0, |y| origin.1 - y);
         self.last_y = Some(origin.1);
         self.field.shift(-dx, -dy);
+        self.bits.shift(-dx, -dy);
+        self.extra.moved(dx, dy);
         if let Some(k) = knock {
             self.knock_limit();
             self.piles
                 .knock_all(k.share, k.push, &mut self.rng, &mut self.knocked);
             self.throw_knocked(cx);
+            self.knock_holiday(k.share, k.push);
         }
     }
 
@@ -451,6 +661,7 @@ impl EffectsLayer {
                 .knock_all(k.share, k.push, &mut self.rng, &mut self.knocked);
             self.field.throw(&self.knocked);
             self.knocked.clear();
+            self.knock_holiday(k.share, k.push);
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
             {
                 self.command_knocks += 1;
@@ -472,6 +683,30 @@ impl EffectsLayer {
         if !self.knocked.is_empty() {
             self.throw_knocked(cx);
         }
+        if matches!(self.extra, Extra::None) && self.lying.is_empty() {
+            return;
+        }
+        self.share_room();
+        self.lying
+            .brush(at.0, at.1, push, &mut self.rng, &mut self.loose_bits);
+        self.throw_loose_bits();
+        self.share_room();
+        let world = world(
+            &self.field,
+            &self.solids,
+            &self.spots,
+            &[],
+            self.bits.t_ms(),
+        );
+        let room = self.bits_room();
+        let mut parts = Parts {
+            bits: &mut self.bits,
+            fx: &mut self.fx,
+            bodies: &mut self.bodies,
+            room,
+        };
+        self.extra
+            .brush(at, push, &world, &mut parts, &mut self.rng);
     }
 
     /// Runs the layer again if it had stopped (a pause that may be over, or snow that may fall again).
@@ -508,14 +743,7 @@ impl EffectsLayer {
     /// Whether a picture hides the flake in `bounds`: it is over one, and nothing drawn over that picture (an occluder of a
     /// higher layer: the full-screen view, a dialog, a menu) covers the flake's centre.
     fn hides(&self, bounds: &Bounds<Pixels>) -> bool {
-        let centre = bounds.center();
-        self.pictures.iter().any(|pic| {
-            pic.bounds.intersects(bounds)
-                && !self
-                    .over
-                    .iter()
-                    .any(|(layer, b)| *layer > pic.layer && b.contains(&centre))
-        })
+        paint::hidden_by(&self.pictures, &self.over, bounds)
     }
 
     /// This frame's solids, from the ledge hosts' boxes, the rail and the top bar (nothing allocates: the buffers stay).
@@ -570,11 +798,16 @@ impl EffectsLayer {
         let mode = super::mode(cx);
         self.field
             .resize(f32::from(bounds.size.width), f32::from(bounds.size.height));
+        self.bits
+            .resize(f32::from(bounds.size.width), f32::from(bounds.size.height));
         if mode != self.mode {
             self.mode = mode;
             self.piles.clear();
             self.reflow_loose.clear();
             self.command.clear();
+            // Reduce motion, the switch, the season's end: every piece of the holiday goes at once, nothing thrown.
+            self.clear_holiday();
+            self.scene = None;
             if mode == Mode::Off {
                 // The season ended (midnight into 7 January, the switch, Reduce motion): the root and its cached parts draw
                 // again, so the top bar's button goes with the snow, and the window drops this layer.
@@ -611,6 +844,8 @@ impl EffectsLayer {
         // Under a viewer or a covering card nothing is shed at all: the piles follow their boxes with all their snow.
         // (A viewer or a covering card blocks it whatever else pauses the layer: `paused` holds only one reason.)
         let blocked = self.blank || self.covered;
+        // The room as the last frame left it (what was thrown since counts), before any limit is read from it.
+        self.share_room();
         let sheds = mode == Mode::Moving
             && !blocked
             && matches!(
@@ -621,6 +856,13 @@ impl EffectsLayer {
             );
         self.piles
             .set_limit(if sheds { self.field.room() } else { 0 });
+        if let Some(scene) = super::scene(cx)
+            && self.scene != Some(scene)
+        {
+            self.switch_scene(scene, sheds, super::halved(cx), window, cx);
+            self.piles
+                .set_limit(if sheds { self.field.room() } else { 0 });
+        }
         // A new view (another channel, DM or server, the DM list, Activity) sheds every pile, even if its layout is the same
         // as the last one's and so no ledge moved. The change waits while nothing may shed.
         let view = super::view_of(self.window, cx);
@@ -639,6 +881,20 @@ impl EffectsLayer {
             &mut self.rng,
             &mut self.reflow_loose,
         );
+        // What lies on a ledge that moved or went falls, within the room, while snow may fall. While nothing may shed
+        // (a viewer, a covering card) it is kept as the piles are: it follows a moved ledge, a gone one's is held. Worn and
+        // rooted decorations follow their ledges in the holiday's own step.
+        self.spots.clear();
+        self.spots
+            .extend(self.ledges.iter().map(spot).filter(|s| s.w >= MIN_LEDGE_W));
+        self.share_room();
+        let room = if sheds { self.bits_room() } else { 0 };
+        let hold = mode == Mode::Moving && !sheds;
+        self.lying
+            .sync(&self.spots, room, hold, &mut self.loose_bits, &mut self.rng);
+        self.throw_loose_bits();
+        // Worn decorations follow their avatars, paused or not (a paused layer's step does not run).
+        self.extra.follow(&self.spots);
         let running = mode == Mode::Moving && self.paused.is_none();
         if !running {
             // Paused: what settled stays, and an empty pile stays empty (snow does not appear from nothing).
@@ -652,7 +908,8 @@ impl EffectsLayer {
                 && (!self.reflow_loose.is_empty()
                     || self.field.loose_count() > 0
                     || self.piles.orphans() > 0
-                    || !self.field.frags().is_empty())
+                    || !self.field.frags().is_empty()
+                    || self.bits.loose() > 0)
             {
                 // The layout changed under a window that is visible but paused: the piled snow falls right away
                 // (only it moves), and the layer is idle again when it is gone.
@@ -666,6 +923,8 @@ impl EffectsLayer {
                 // (A window throttled to under 1 fps still moves its snow: the step clamps its dt.)
                 self.field
                     .step_loose(dt, &mut self.piles, &self.solids, &mut self.rng);
+                // What fell off a moved ledge falls too; the rest of the holiday holds still.
+                self.bits.step_loose(dt, self.recipe().bits, &self.solids);
                 self.last_frame = Some(now);
                 self.falling_only = true;
                 self.idle = false;
@@ -693,13 +952,17 @@ impl EffectsLayer {
             self.reflow_loose.clear();
         }
         self.run_command(dt);
+        self.share_room();
         self.field
             .step_in(dt, &mut self.piles, &self.solids, &mut self.rng);
+        self.step_holiday(dt);
         if !measured {
             self.budget.reset();
         }
         if measured && self.budget.frame(dt) {
-            self.field.set_target(WINTER_FLAKES / 2);
+            let recipe = self.recipe();
+            self.field.set_target(recipe.snow / 2);
+            self.bits.set_target(recipe.bit_count / 2);
             super::set_halved(cx);
         }
         self.last_frame = Some(now);
@@ -711,6 +974,60 @@ impl EffectsLayer {
         {
             self.requests += 1;
         }
+    }
+
+    /// One running step of the holiday: its pieces in the air (they lie down on the ledges they cross), its sparks, its
+    /// falling decorations and its own state, all within the shared budget.
+    fn step_holiday(&mut self, dt_ms: f32) {
+        let (dt, k) = frame_k(dt_ms);
+        let kinds = self.recipe().bits;
+        self.share_room();
+        let source = {
+            let w = world(
+                &self.field,
+                &self.solids,
+                &self.spots,
+                &[],
+                self.bits.t_ms(),
+            );
+            self.extra.source(&w)
+        };
+        if self.fresh_bits {
+            self.bits.fill(kinds, &self.solids, source, &mut self.rng);
+            self.fresh_bits = false;
+        }
+        let (lying, extra, spots) = (&mut self.lying, &self.extra, &self.spots);
+        self.bits.step(
+            dt,
+            kinds,
+            &self.solids,
+            source,
+            |b, prev_y, rng| lying.land(b, prev_y, spots, |key| extra.refuses(key), rng),
+            &mut self.rng,
+        );
+        self.ended.clear();
+        self.fx.step(dt, k, &mut self.ended);
+        let (_, h) = self.field.size();
+        self.bodies.step(k, h);
+        self.share_room();
+        let world = world(
+            &self.field,
+            &self.solids,
+            &self.spots,
+            &self.ended,
+            self.bits.t_ms(),
+        );
+        let room = budget::room(&[
+            self.field.pieces().len() + self.field.frags().len(),
+            self.bits.len() + self.fx.len() + self.bodies.len(),
+        ]);
+        let mut parts = Parts {
+            bits: &mut self.bits,
+            fx: &mut self.fx,
+            bodies: &mut self.bodies,
+            room,
+        };
+        self.extra.step(dt, k, &world, &mut parts, &mut self.rng);
     }
 
     /// After the frame: notes the ledges of a layer above 0 (a dialog's, a popover's), which paint their own piles, and
@@ -725,7 +1042,7 @@ impl EffectsLayer {
                 me,
                 move |key, window, cx| {
                     layer
-                        .update(cx, |l, _| l.paint_overlay_pile(key, window))
+                        .update(cx, |l, _| l.paint_overlay_ledge(key, window))
                         .unwrap_or(false)
                 },
                 cx,
@@ -733,47 +1050,154 @@ impl EffectsLayer {
         }
         std::mem::swap(&mut self.overlays, &mut self.overlays_before);
         self.overlays.clear();
+        // A holiday whose decorations move (a flicker, a wobble) redraws every overlay that may hold one, but only on a frame
+        // that moved them: a paused layer steps nothing, so asking for frames then would only redraw the same picture.
+        let busy = self.flakes && self.extra.moving();
         for l in self.ledges.iter().filter(|l| l.layer > 0) {
-            let snow = if self.blank || self.mode == Mode::Off {
-                0.0
+            let (snow, lying) = if self.blank || self.mode == Mode::Off {
+                (0.0, 0)
             } else {
-                self.piles
-                    .get(l.key)
-                    .map_or(0.0, |p| p.heights().iter().sum::<f32>())
+                (
+                    self.piles
+                        .get(l.key)
+                        .map_or(0.0, |p| p.heights().iter().sum::<f32>()),
+                    self.lying.on(l.key).len(),
+                )
             };
             let before = self
                 .overlays_before
                 .iter()
                 .find(|o| o.key == l.key)
-                .map(|o| o.snow);
-            if before.map_or(snow > 0.0, |b| b != snow)
+                .map(|o| (o.snow, o.lying));
+            if (busy || before.map_or(snow > 0.0 || lying > 0, |b| b != (snow, lying)))
                 && let Some(owner) = ledge::owner_of(self.window, l.key, cx)
             {
                 window.on_next_frame(move |_, cx| cx.notify(owner));
+                #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+                {
+                    self.overlay_asks += 1;
+                }
             }
-            self.overlays.push(Overlay { key: l.key, snow });
+            self.overlays.push(Overlay {
+                key: l.key,
+                snow,
+                lying,
+            });
         }
     }
 
-    /// The pile of the overlay's ledge `key`, painted in that ledge's paint (inside the overlay's deferred draw, so over its
-    /// box and under what is drawn after it). Whether any snow was painted.
-    fn paint_overlay_pile(&mut self, key: u64, window: &mut Window) -> bool {
+    /// Everything on the overlay's ledge `key`, painted in that ledge's paint (inside the overlay's deferred draw, so over its
+    /// box and under what is drawn after it): its pile, what lies on it, then the holiday's decorations on it. Whether
+    /// anything was painted.
+    fn paint_overlay_ledge(&mut self, key: u64, window: &mut Window) -> bool {
         if self.blank || self.mode == Mode::Off || !self.overlays.iter().any(|o| o.key == key) {
             return false;
         }
-        let Some(pile) = self.piles.get(key) else {
-            return false;
-        };
-        let painted = paint_pile(
-            pile,
-            &mut self.outline,
-            &mut self.thick,
-            &mut self.glow,
-            window,
-        );
+        let mut any = false;
+        if let Some(pile) = self.piles.get(key) {
+            let painted = paint_pile(
+                pile,
+                &mut self.outline,
+                &mut self.thick,
+                &mut self.glow,
+                window,
+            );
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            self.painted.1.extend(painted);
+            any |= painted.is_some();
+        }
+        let t = self.bits.t_ms();
+        let world = world(&self.field, &self.solids, &self.spots, &[], t);
+        let kinds = self.recipe().bits;
+        if !self.lying.on(key).is_empty() {
+            paint::paint_lying(
+                &self.extra,
+                self.lying.iter().filter(|(s, _)| s.key == key),
+                kinds,
+                &world,
+                &mut self.pen,
+                window,
+                t,
+            );
+            any = true;
+        }
+        any |= paint::paint_on(&self.extra, key, &world, &mut self.pen, window, t);
+        any
+    }
+
+    /// The holiday at tree level, under the snow and clipped below the top bar: what lies on the tree's ledges (an
+    /// overlay's paints its own), the holiday's decorations, then (while it moves) the pieces in the air that no picture
+    /// hides, the falling decorations and the sparks.
+    fn paint_holiday(&mut self, window: &mut Window) {
         #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
-        self.painted.1.extend(painted);
-        painted.is_some()
+        {
+            self.painted_bits = 0;
+        }
+        if matches!(self.extra, Extra::None) && self.bits.is_empty() && self.lying.is_empty() {
+            return;
+        }
+        let ceiling = self.solids.ceiling();
+        // Right of the server rail and under the top bar, as the snow: a hat knocked leftwards goes under the rail.
+        let wall = self.solids.wall();
+        let left = if wall.is_finite() { wall.max(0.0) } else { 0.0 };
+        let mask = ContentMask {
+            bounds: Bounds {
+                origin: point(px(left), px(ceiling)),
+                size: size(px(UNBOUNDED), px(UNBOUNDED)),
+            },
+        };
+        #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+        {
+            self.holiday_clip = Some(mask.bounds);
+        }
+        let t = self.bits.t_ms();
+        let kinds = self.recipe().bits;
+        self.shown_bits.clear();
+        // Moving: every piece in the air. Falling only (battery saver, own media): the loose ones alone, as with the snow.
+        if self.flakes || self.falling_only {
+            for b in self.bits.all().iter().filter(|b| self.flakes || b.loose) {
+                let bounds = Bounds {
+                    origin: point(px(b.x - b.r), px(b.y - b.r)),
+                    size: size(px(b.r * 2.0), px(b.r * 2.0)),
+                };
+                if b.y + b.r > ceiling && !self.hides(&bounds) {
+                    self.shown_bits.push(*b);
+                }
+            }
+        }
+        let overlays = &self.overlays;
+        let world = world(&self.field, &self.solids, &self.spots, &[], t);
+        // The lights and the falling hats stay behind a call's video, as the snow does.
+        self.pen.set_pictures(&self.pictures, &self.over);
+        let (extra, lying, pen) = (&self.extra, &self.lying, &mut self.pen);
+        #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+        {
+            self.painted_bits = self.shown_bits.len();
+        }
+        let (shown, bodies, fx, flakes) = (&self.shown_bits, &self.bodies, &self.fx, self.flakes);
+        let spots = &self.spots;
+        window.with_content_mask(Some(mask), |window| {
+            paint::paint_lying(
+                extra,
+                // (A ledge held while gone is not drawn: it has no place this frame.)
+                lying.iter().filter(|(s, _)| {
+                    !overlays.iter().any(|o| o.key == s.key) && spots.iter().any(|p| p.key == s.key)
+                }),
+                kinds,
+                &world,
+                pen,
+                window,
+                t,
+            );
+            paint::paint_extra(extra, &world, pen, window, t);
+            if !shown.is_empty() {
+                paint::paint_bits(extra, shown, kinds, &world, pen, window, t);
+            }
+            if flakes {
+                paint::paint_bodies(extra, bodies, &world, pen, window, t);
+                paint::paint_fx(extra, fx, pen, window);
+            }
+        });
     }
 
     /// Everything is drawn in window coordinates: the layer's canvas fills the window's root, which sits at (0, 0), as the
@@ -822,6 +1246,7 @@ impl EffectsLayer {
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
             self.painted.1.extend(_painted);
         }
+        self.paint_holiday(window);
         if self.flakes || self.falling_only {
             // Nothing is drawn in the top bar: the flakes are clipped at its bottom edge (they come out of it, not pop in).
             let ceiling = self.solids.ceiling();
@@ -1172,13 +1597,96 @@ mod probes {
     pub fn paused(window: WindowId, cx: &App) -> Option<Option<PauseReason>> {
         Some(layer(window, cx)?.read(cx).paused)
     }
+
+    /// The scene the layer draws.
+    pub fn scene(window: WindowId, cx: &App) -> Option<Scene> {
+        layer(window, cx)?.read(cx).scene
+    }
+
+    /// Where the holiday's pieces in the air are, with their kind.
+    pub fn bits(window: WindowId, cx: &App) -> Vec<(f32, f32, u8)> {
+        layer(window, cx).map_or_else(Vec::new, |l| {
+            l.read(cx)
+                .bits
+                .all()
+                .iter()
+                .map(|b| (b.x, b.y, b.kind))
+                .collect()
+        })
+    }
+
+    /// How many pieces lie on each ledge that holds some, with the ledge's kind, ordered by key.
+    pub fn lying(window: WindowId, cx: &App) -> Vec<(ledge::LedgeKind, usize)> {
+        let Some(l) = layer(window, cx) else {
+            return Vec::new();
+        };
+        let l = l.read(cx);
+        l.lying
+            .iter()
+            .filter_map(|(s, lies)| {
+                let kind = l.ledges.iter().find(|r| r.key == s.key)?.kind;
+                Some((kind, lies.len()))
+            })
+            .collect()
+    }
+
+    /// The holiday's decorations.
+    pub fn decor(window: WindowId, cx: &App) -> Vec<holidays::DecorProbe> {
+        let Some(l) = layer(window, cx) else {
+            return Vec::new();
+        };
+        let l = l.read(cx);
+        let mut out = Vec::new();
+        let w = world(&l.field, &l.solids, &l.spots, &[], l.bits.t_ms());
+        l.extra.probe(&w, &mut out);
+        out
+    }
+
+    /// How many times the layer asked an overlay's view (a dialog, a card) to draw again.
+    pub fn overlay_asks(window: WindowId, cx: &App) -> Option<u64> {
+        Some(layer(window, cx)?.read(cx).overlay_asks)
+    }
+
+    /// The clip the holiday was last painted under.
+    pub fn holiday_clip(window: WindowId, cx: &App) -> Option<Bounds<Pixels>> {
+        layer(window, cx)?.read(cx).holiday_clip
+    }
+
+    /// The pointer moves to `at` (window coordinates) and brushes what it moves through, as a mouse move would, with no
+    /// event dispatched and so nothing redrawn in between.
+    pub fn brush_at(window: WindowId, at: (f32, f32), cx: &mut App) {
+        if let Some(l) = layer(window, cx) {
+            l.update(cx, |l, cx| l.brush(at, cx));
+        }
+    }
+
+    /// How many pieces in the air the last paint drew.
+    pub fn painted_bits(window: WindowId, cx: &App) -> usize {
+        layer(window, cx).map_or(0, |l| l.read(cx).painted_bits)
+    }
+
+    /// The pieces of each kind: snow and its fragments, bits in the air (falling or rising), sparks, bodies, and loose
+    /// bits (lying pieces in flight).
+    pub fn parts(window: WindowId, cx: &App) -> [usize; 5] {
+        layer(window, cx).map_or([0; 5], |l| {
+            let l = l.read(cx);
+            [
+                l.field.pieces().len() + l.field.frags().len(),
+                l.bits.falling(),
+                l.fx.len(),
+                l.bodies.len(),
+                l.bits.loose(),
+            ]
+        })
+    }
 }
 
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
 pub use probes::{
-    all_pieces, capacities, falling, fill_to, flake_target, fragments, frames, heights, hidden,
-    hides_at, knocks, loose, loose_aged, loose_xs, motion, orphans, painted, paused, pieces, piles,
-    requests, seed, snow_total, stop_new_flakes, woken,
+    all_pieces, bits, brush_at, capacities, decor, falling, fill_to, flake_target, fragments,
+    frames, heights, hidden, hides_at, holiday_clip, knocks, loose, loose_aged, loose_xs, lying,
+    motion, orphans, overlay_asks, painted, painted_bits, parts, paused, pieces, piles, requests,
+    scene, seed, snow_total, stop_new_flakes, woken,
 };
 
 #[cfg(test)]

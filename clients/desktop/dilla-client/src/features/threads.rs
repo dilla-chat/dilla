@@ -1030,7 +1030,7 @@ fn decode_thread_activity(raw: &[u8]) -> Result<Vec<(MessageId, u32, u32, u64)>,
 /// kept as the thread's divider (only when the thread had unread replies). Answers whether a marker moved.
 async fn mark_open_read(
     inner: &Arc<Inner>,
-    me: &PerClient,
+    me: &Arc<PerClient>,
     open: OpenThread,
     divider: bool,
 ) -> bool {
@@ -1084,11 +1084,18 @@ async fn mark_open_read(
         });
     }
     let (root, now) = (open.root.0, crate::client::now_s());
+    // Asked again under the core's lock, where the marker is written: "Mark unread" holds the thread before it writes
+    // its marker, so a hold set while this read was under way keeps the thread unread, and one set after this call
+    // writes its marker over this one. Asked only before the awaits above, a hold landing meanwhile was undone.
+    let me = me.clone();
     let marked = try_core(inner.engine().core(), move |c| {
-        c.mark_thread_read(&group, &root, head, now)
+        if me.holds(open) || !me.shows(open) {
+            return false;
+        }
+        c.mark_thread_read(&group, &root, head, now).is_ok()
     })
     .await
-    .is_ok_and(|r| r.is_ok());
+    .unwrap_or(false);
     if marked {
         inner.reread(group);
     }
@@ -1181,7 +1188,12 @@ pub(crate) async fn refresh_tracked(inner: &Arc<Inner>) {
 }
 
 /// Reads the summaries of the tracked channels (and `extra`) and the open thread, and publishes what changed.
-async fn refresh(inner: &Arc<Inner>, me: &PerClient, extra: Option<ChannelId>, from: ReadFrom) {
+async fn refresh(
+    inner: &Arc<Inner>,
+    me: &Arc<PerClient>,
+    extra: Option<ChannelId>,
+    from: ReadFrom,
+) {
     let snap = inner.snapshot();
     if snap.account.phase != crate::state::AccountPhase::Ready {
         return;

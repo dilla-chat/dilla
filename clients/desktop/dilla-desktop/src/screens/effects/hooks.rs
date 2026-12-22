@@ -4,6 +4,8 @@
 use gpui::{App, Global};
 use jiff::civil::Date;
 
+use super::sim::Scene;
+
 use crate::seasonal::DateOverride;
 
 /// Tests and automation: the seasonal date is `date` (no date: nothing seasonal), and the main windows draw again.
@@ -60,4 +62,28 @@ pub fn set_hidden(on: bool, cx: &mut App) {
 /// The override, if a test set one.
 pub fn hidden(cx: &App) -> Option<bool> {
     cx.try_global::<HiddenOverride>().map(|o| o.0)
+}
+
+/// A scene pinned by a test, whatever the calendar says and whether or not its slice has shipped.
+pub struct ForcedScene(pub Scene);
+
+impl Global for ForcedScene {}
+
+/// Tests: the season's scene is `scene` (bypassing the calendar and `holidays::ready`), or the calendar's again with
+/// `None`; the main windows draw again.
+pub fn force_scene(scene: Option<Scene>, cx: &mut App) {
+    match scene {
+        Some(s) => cx.set_global(ForcedScene(s)),
+        None => {
+            if cx.has_global::<ForcedScene>() {
+                cx.remove_global::<ForcedScene>();
+            }
+        }
+    }
+    cx.refresh_windows();
+}
+
+/// The scene a test pinned, if any.
+pub fn forced_scene(cx: &App) -> Option<Scene> {
+    cx.try_global::<ForcedScene>().map(|f| f.0)
 }

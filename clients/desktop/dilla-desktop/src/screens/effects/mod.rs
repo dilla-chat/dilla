@@ -12,6 +12,7 @@ use gpui::{
 
 pub mod input;
 pub mod layer;
+pub mod paint;
 pub mod prefs;
 pub mod season;
 pub mod sim;
@@ -20,7 +21,7 @@ pub mod sim;
 pub mod hooks;
 
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
-pub use hooks::{force_motion, set_date, set_hidden, set_low_power};
+pub use hooks::{force_motion, force_scene, set_date, set_hidden, set_low_power};
 
 use dilla_desktop_ui::IconName;
 use jiff::civil::Date;
@@ -52,6 +53,10 @@ pub fn install(cx: &mut App) {
 /// The calendar's scene on the seasonal date (`seasonal::active_date`: the override, else none in a test build, else
 /// today). It ignores the switch and Reduce motion.
 pub fn season(cx: &App) -> Option<Scene> {
+    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+    if let Some(scene) = hooks::forced_scene(cx) {
+        return Some(scene);
+    }
     crate::seasonal::active_date(cx).and_then(season::scene_for)
 }
 
@@ -89,10 +94,19 @@ pub fn button(cx: &App) -> Option<(Scene, bool)> {
         .map(|s| (s, prefs::is_on(cx)))
 }
 
-/// The button's glyph for `scene`.
+/// The button's glyph for `scene` (For Jonas 1): April Fools' keeps winter's snowflake.
 pub fn icon_of(scene: Scene) -> IconName {
     match scene {
-        Scene::Winter => IconName::Snowflake,
+        Scene::Winter | Scene::AprilFools => IconName::Snowflake,
+        Scene::Lucia => IconName::Crown,
+        Scene::Christmas => IconName::TreePine,
+        Scene::NewYear => IconName::Sparkles,
+        Scene::Valentines => IconName::Heart,
+        Scene::Easter => IconName::Egg,
+        Scene::Walpurgis => IconName::Flame,
+        Scene::Midsummer => IconName::Flower,
+        Scene::Halloween => IconName::Ghost,
+        Scene::Birthday => IconName::Cake,
     }
 }
 
@@ -229,8 +243,8 @@ mod tests {
             assert_eq!(season(cx), None);
             assert_eq!(scene(cx), None);
             assert_eq!(mode(cx), Mode::Off);
-            // The same seam with a date: the calendar decides.
-            set_date(Some(jiff::civil::date(2026, 12, 24)), cx);
+            // The same seam with a date: the calendar decides (20 December: plain winter; 24-26 are Christmas).
+            set_date(Some(jiff::civil::date(2026, 12, 20)), cx);
             assert_eq!(scene(cx), Some(Scene::Winter));
             set_date(None, cx);
             assert_eq!(scene(cx), None);
