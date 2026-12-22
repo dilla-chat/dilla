@@ -164,6 +164,12 @@ pub struct EffectsLayer {
     /// How many pieces in the air the last paint drew (tests).
     #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
     painted_bits: usize,
+    /// The clip the holiday was last painted under (tests).
+    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+    holiday_clip: Option<Bounds<Pixels>>,
+    /// How many times an overlay's view was asked to draw again (tests).
+    #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+    overlay_asks: u64,
 }
 
 /// A ledge of a layer above 0: its key, the snow drawn on it (px, 0 while nothing is drawn) and how many pieces lie on
@@ -448,6 +454,10 @@ impl EffectsLayer {
             pen: Pen::new(),
             #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
             painted_bits: 0,
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            holiday_clip: None,
+            #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+            overlay_asks: 0,
         }
     }
 
@@ -492,7 +502,14 @@ impl EffectsLayer {
     /// Midnight (or the first frame): the scene is now `scene`. The falling snow's target follows its recipe; piles stay only
     /// if both scenes pile (else every one is knocked off, as a view change does, or cleared while nothing may shed); the
     /// old holiday's pieces and state go quietly, and the new one's state is made.
-    fn switch_scene(&mut self, scene: Scene, sheds: bool, halved: bool) {
+    fn switch_scene(
+        &mut self,
+        scene: Scene,
+        sheds: bool,
+        halved: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let recipe = holidays::recipe(scene);
         let half = |n: usize| if halved { n / 2 } else { n };
         self.field.set_target(half(recipe.snow));
@@ -511,6 +528,17 @@ impl EffectsLayer {
         self.extra = Extra::new(scene, &mut self.rng);
         self.bits.set_target(half(recipe.bit_count));
         self.fresh_bits = true;
+        // A new glyph (the tree at Christmas, the snowflake after): the top bar is cached, so its root draws again.
+        if self
+            .scene
+            .is_some_and(|old| super::icon_of(old) != super::icon_of(scene))
+        {
+            let root = self.root;
+            window.defer(cx, move |window, cx| {
+                cx.notify(root);
+                window.refresh();
+            });
+        }
         self.scene = Some(scene);
     }
 
@@ -569,6 +597,8 @@ impl EffectsLayer {
     /// brush finds it holding anything and no test can fail this subtraction: it keeps the two from ever adding up past the
     /// room if a later change lets one wait.)
     fn knock_limit(&mut self) {
+        // The room as it is now, not as the last frame left it: hats thrown since take their share first.
+        self.share_room();
         self.knocked.clear();
         self.piles
             .set_limit(self.field.room().saturating_sub(self.reflow_loose.len()));
@@ -713,14 +743,7 @@ impl EffectsLayer {
     /// Whether a picture hides the flake in `bounds`: it is over one, and nothing drawn over that picture (an occluder of a
     /// higher layer: the full-screen view, a dialog, a menu) covers the flake's centre.
     fn hides(&self, bounds: &Bounds<Pixels>) -> bool {
-        let centre = bounds.center();
-        self.pictures.iter().any(|pic| {
-            pic.bounds.intersects(bounds)
-                && !self
-                    .over
-                    .iter()
-                    .any(|(layer, b)| *layer > pic.layer && b.contains(&centre))
-        })
+        paint::hidden_by(&self.pictures, &self.over, bounds)
     }
 
     /// This frame's solids, from the ledge hosts' boxes, the rail and the top bar (nothing allocates: the buffers stay).
@@ -821,6 +844,8 @@ impl EffectsLayer {
         // Under a viewer or a covering card nothing is shed at all: the piles follow their boxes with all their snow.
         // (A viewer or a covering card blocks it whatever else pauses the layer: `paused` holds only one reason.)
         let blocked = self.blank || self.covered;
+        // The room as the last frame left it (what was thrown since counts), before any limit is read from it.
+        self.share_room();
         let sheds = mode == Mode::Moving
             && !blocked
             && matches!(
@@ -834,7 +859,7 @@ impl EffectsLayer {
         if let Some(scene) = super::scene(cx)
             && self.scene != Some(scene)
         {
-            self.switch_scene(scene, sheds, super::halved(cx));
+            self.switch_scene(scene, sheds, super::halved(cx), window, cx);
             self.piles
                 .set_limit(if sheds { self.field.room() } else { 0 });
         }
@@ -1025,8 +1050,9 @@ impl EffectsLayer {
         }
         std::mem::swap(&mut self.overlays, &mut self.overlays_before);
         self.overlays.clear();
-        // A holiday whose decorations move (a flicker, a wobble) redraws every overlay that may hold one.
-        let busy = !self.blank && self.mode != Mode::Off && self.extra.moving();
+        // A holiday whose decorations move (a flicker, a wobble) redraws every overlay that may hold one, but only on a frame
+        // that moved them: a paused layer steps nothing, so asking for frames then would only redraw the same picture.
+        let busy = self.flakes && self.extra.moving();
         for l in self.ledges.iter().filter(|l| l.layer > 0) {
             let (snow, lying) = if self.blank || self.mode == Mode::Off {
                 (0.0, 0)
@@ -1047,6 +1073,10 @@ impl EffectsLayer {
                 && let Some(owner) = ledge::owner_of(self.window, l.key, cx)
             {
                 window.on_next_frame(move |_, cx| cx.notify(owner));
+                #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+                {
+                    self.overlay_asks += 1;
+                }
             }
             self.overlays.push(Overlay {
                 key: l.key,
@@ -1107,12 +1137,19 @@ impl EffectsLayer {
             return;
         }
         let ceiling = self.solids.ceiling();
+        // Right of the server rail and under the top bar, as the snow: a hat knocked leftwards goes under the rail.
+        let wall = self.solids.wall();
+        let left = if wall.is_finite() { wall.max(0.0) } else { 0.0 };
         let mask = ContentMask {
             bounds: Bounds {
-                origin: point(Pixels::ZERO, px(ceiling)),
+                origin: point(px(left), px(ceiling)),
                 size: size(px(UNBOUNDED), px(UNBOUNDED)),
             },
         };
+        #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
+        {
+            self.holiday_clip = Some(mask.bounds);
+        }
         let t = self.bits.t_ms();
         let kinds = self.recipe().bits;
         self.shown_bits.clear();
@@ -1130,6 +1167,8 @@ impl EffectsLayer {
         }
         let overlays = &self.overlays;
         let world = world(&self.field, &self.solids, &self.spots, &[], t);
+        // The lights and the falling hats stay behind a call's video, as the snow does.
+        self.pen.set_pictures(&self.pictures, &self.over);
         let (extra, lying, pen) = (&self.extra, &self.lying, &mut self.pen);
         #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
         {
@@ -1603,6 +1642,24 @@ mod probes {
         out
     }
 
+    /// How many times the layer asked an overlay's view (a dialog, a card) to draw again.
+    pub fn overlay_asks(window: WindowId, cx: &App) -> Option<u64> {
+        Some(layer(window, cx)?.read(cx).overlay_asks)
+    }
+
+    /// The clip the holiday was last painted under.
+    pub fn holiday_clip(window: WindowId, cx: &App) -> Option<Bounds<Pixels>> {
+        layer(window, cx)?.read(cx).holiday_clip
+    }
+
+    /// The pointer moves to `at` (window coordinates) and brushes what it moves through, as a mouse move would, with no
+    /// event dispatched and so nothing redrawn in between.
+    pub fn brush_at(window: WindowId, at: (f32, f32), cx: &mut App) {
+        if let Some(l) = layer(window, cx) {
+            l.update(cx, |l, cx| l.brush(at, cx));
+        }
+    }
+
     /// How many pieces in the air the last paint drew.
     pub fn painted_bits(window: WindowId, cx: &App) -> usize {
         layer(window, cx).map_or(0, |l| l.read(cx).painted_bits)
@@ -1626,10 +1683,10 @@ mod probes {
 
 #[cfg(any(test, feature = "automation", feature = "test-hooks"))]
 pub use probes::{
-    all_pieces, bits, capacities, decor, falling, fill_to, flake_target, fragments, frames,
-    heights, hidden, hides_at, knocks, loose, loose_aged, loose_xs, lying, motion, orphans,
-    painted, painted_bits, parts, paused, pieces, piles, requests, scene, seed, snow_total,
-    stop_new_flakes, woken,
+    all_pieces, bits, brush_at, capacities, decor, falling, fill_to, flake_target, fragments,
+    frames, heights, hidden, hides_at, holiday_clip, knocks, loose, loose_aged, loose_xs, lying,
+    motion, orphans, overlay_asks, painted, painted_bits, parts, paused, pieces, piles, requests,
+    scene, seed, snow_total, stop_new_flakes, woken,
 };
 
 #[cfg(test)]

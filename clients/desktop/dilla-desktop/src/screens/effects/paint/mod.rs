@@ -17,7 +17,7 @@ pub mod walpurgis;
 
 use gpui::Window;
 
-pub use pen::{Cmd, Pen, glow, leaf_dab};
+pub use pen::{Cmd, Pen, glow, hidden_by, leaf_dab};
 
 use super::sim::holidays::{Extra, World, by_holiday};
 use super::sim::lying::FLAT;

@@ -6,9 +6,9 @@ mod effects_support;
 
 use effects_support::*;
 
-use dilla_desktop::screens::effects::sim::Scene;
 use dilla_desktop::screens::effects::sim::holidays::DecorProbe;
 use dilla_desktop::screens::effects::sim::rules::PauseReason;
+use dilla_desktop::screens::effects::sim::{MAX_PIECES, Scene};
 use dilla_desktop::screens::effects::{self, layer};
 use dilla_desktop::seasonal::DateOverride;
 use dilla_desktop_ui::IconName;
@@ -224,27 +224,172 @@ fn shake_it_off_sends_some_hats_not_all(cx: &mut TestAppContext) {
     assert!(off < hats.len(), "at least one stays: {hats:?}");
 }
 
-/// Jonas answer 1: the title-bar button shows the tree on 24-26 December, winter's snowflake either side.
+/// Jonas answer 1: the title-bar button shows the tree on 24-26 December, winter's snowflake either side. At midnight
+/// nothing else redraws the window: the layer's own frame sees the new glyph and draws the cached top bar again (Copilot,
+/// PR #296), and only then.
 #[gpui::test]
 fn the_seasonal_button_shows_the_tree_on_christmas(cx: &mut TestAppContext) {
     let (app, vcx, id) = snow(cx, "messages/link-preview", dec(23), true);
-    for (day, icon) in [
-        (23, IconName::Snowflake),
-        (24, IconName::TreePine),
-        (25, IconName::TreePine),
-        (26, IconName::TreePine),
-        (27, IconName::Snowflake),
+    frames(vcx, 16, 3);
+    let renders = |vcx: &mut VisualTestContext| vcx.update(|_, cx| app.read(cx).render_counts(cx));
+    let quiet = renders(vcx).1;
+    frames(vcx, 16, 3);
+    assert_eq!(
+        renders(vcx).1,
+        quiet,
+        "a frame of snow leaves the screen part cached"
+    );
+    for (day, icon, redrawn) in [
+        (24, IconName::TreePine, true),
+        (25, IconName::TreePine, false),
+        (26, IconName::TreePine, false),
+        (27, IconName::Snowflake, true),
     ] {
-        vcx.update(|_, cx| effects::set_date(dec(day), cx));
-        redraw(vcx, &app);
-        frames(vcx, 16, 2);
+        let before = renders(vcx);
+        midnight(vcx, dec(day));
+        frames(vcx, 16, 3);
         let shown = vcx
             .update(|_, cx| effects::button(cx))
             .map(|(s, _)| effects::icon_of(s));
         assert_eq!(shown, Some(icon), "{day} December");
+        let after = renders(vcx);
+        assert_eq!(
+            after.1 > before.1,
+            redrawn,
+            "the top bar draws again on {day} December only for a new glyph: {before:?} -> {after:?}"
+        );
         assert!(
             dilla_desktop::automation::probed(id, "topbar-seasonal").is_some(),
             "drawn on {day} December"
+        );
+    }
+}
+
+/// Final review: a paused layer asks no card to draw again for its hats. Under battery saver nothing steps, so a hat
+/// knocked just before the pause stays where it was and the card has nothing new to draw.
+#[gpui::test]
+fn paused_hats_on_a_card_ask_for_no_redraws(cx: &mut TestAppContext) {
+    let (app, vcx, id) = snow(cx, "members/profile-card", dec(24), true);
+    frames(vcx, 16, 5);
+    let member = wearers(vcx, id, LedgeKind::MemberAvatar)[0];
+    let row = visible(vcx, id)
+        .into_iter()
+        .find(|l| l.key == member)
+        .expect("a member's avatar")
+        .bounds;
+    click(vcx, row.center());
+    redraw(vcx, &app);
+    frames(vcx, 16, 3);
+    assert!(
+        vcx.debug_bounds("members-profile-card").is_some(),
+        "the card is open"
+    );
+    assert!(
+        visible(vcx, id).iter().any(|l| l.layer > 0),
+        "the card has ledges of its own"
+    );
+    vcx.update(|_, cx| effects::shake_off(id, cx));
+    frames(vcx, 16, 4);
+    vcx.update(|_, cx| effects::set_low_power(true, cx));
+    frames(vcx, 16, 2);
+    assert_eq!(paused(vcx, id), Some(PauseReason::BatterySaver));
+    // The snow the shake threw still falls under battery saver, and asks for frames until it lands.
+    for _ in 0..600 {
+        if vcx.update(|_, cx| layer::loose(id, cx)) == 0 {
+            break;
+        }
+        frames(vcx, 16, 1);
+    }
+    assert_eq!(
+        vcx.update(|_, cx| layer::loose(id, cx)),
+        0,
+        "the thrown snow landed"
+    );
+    frames(vcx, 16, 2);
+    let asks = vcx.update(|_, cx| layer::overlay_asks(id, cx));
+    // (The card itself may still draw, a caret in its message field: only the layer's own asks are counted.)
+    for _ in 0..20 {
+        frames(vcx, 16, 1);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+    }
+    assert_eq!(
+        vcx.update(|_, cx| layer::overlay_asks(id, cx)),
+        asks,
+        "the card is not asked to draw again"
+    );
+}
+
+/// Copilot (PR #296): a brush right after a hat flew counts that hat in the room, so the snow it throws never takes the
+/// budget past `MAX_PIECES`.
+#[gpui::test]
+fn a_brush_right_after_a_hat_flies_keeps_the_budget(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "members/profile-card", dec(24), true);
+    pile_up(vcx, id);
+    let hat = decor(vcx, id, "hat")
+        .into_iter()
+        .find(|h| h.on)
+        .expect("a hat");
+    // The tallest column of snow away from the hat's avatar.
+    let (x, top) = vcx
+        .update(|_, cx| layer::piles(id, cx))
+        .into_iter()
+        .filter(|(r, _)| !contains(&r.bounds, hat.at) && r.layer == 0)
+        .flat_map(|(r, h)| {
+            let (x0, w, n) = (
+                f32::from(r.bounds.origin.x),
+                f32::from(r.bounds.size.width),
+                h.len() as f32,
+            );
+            let top = f32::from(r.bounds.origin.y);
+            h.into_iter()
+                .enumerate()
+                .map(move |(i, v)| (x0 + (i as f32 + 0.5) * w / n, top, v))
+        })
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(x, top, _)| (x, top))
+        .expect("a pile");
+    let bodies = vcx.update(|_, cx| layer::parts(id, cx))[3];
+    // Two moves within one frame (no frame runs in between to share the room out again): the first knocks the hat off;
+    // the field is then filled to the budget but for what the hat took, and the second lands on the pile.
+    let air = (400.0, 200.0);
+    let thrown = vcx.update(|_, cx| {
+        layer::brush_at(id, hat.at, cx);
+        let parts = layer::parts(id, cx);
+        let others: usize = parts[1..].iter().sum();
+        layer::fill_to(id, MAX_PIECES - others, air, cx);
+        let full = layer::parts(id, cx).iter().sum::<usize>();
+        layer::brush_at(id, (x, top + 2.0), cx);
+        let after = layer::parts(id, cx).iter().sum::<usize>();
+        (parts[3], full, after)
+    });
+    assert_eq!(
+        (thrown.0, thrown.1),
+        (bodies + 1, MAX_PIECES),
+        "the hat flew; the budget is full"
+    );
+    assert!(thrown.2 <= MAX_PIECES, "within the budget: {}", thrown.2);
+}
+
+/// Copilot (PR #296): the hats are clipped right of the server rail, as the snow keeps out of it, so a hat knocked
+/// leftwards goes under the rail.
+#[gpui::test]
+fn no_hat_is_drawn_over_the_server_rail(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "members/profile-card", dec(24), true);
+    frames(vcx, 16, 5);
+    let (ceiling, wall) = vcx.update(|_, cx| ledge::exclusions(id, cx));
+    let wall = wall.expect("a server rail");
+    assert!(wall > 0.0);
+    vcx.update(|_, cx| effects::shake_off(id, cx));
+    for _ in 0..60 {
+        frames(vcx, 16, 1);
+        let clip = vcx
+            .update(|_, cx| layer::holiday_clip(id, cx))
+            .expect("the holiday paints");
+        assert_eq!(
+            (f32::from(clip.origin.x), f32::from(clip.origin.y)),
+            (wall, ceiling),
+            "right of the rail, under the bar"
         );
     }
 }

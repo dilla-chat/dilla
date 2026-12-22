@@ -65,6 +65,10 @@ const SHINE_ALPHA: f32 = 0.7;
 const GLOW_R: f32 = 20.0;
 const GLOW_Y: f32 = 6.0;
 const GLOW_ALPHA: f32 = 0.34;
+/// A bulb's own box around its cap's top (the cap and the glass, any turn), and a hat's around its anchor at `s = 1` (the
+/// pompom reaches furthest, any turn): what a call's picture must not show.
+const BULB_REACH: f32 = 11.0;
+const HAT_REACH: f32 = 17.5;
 
 /// The hat's shapes around (0, 0) at `s = 1`; the pen is at its anchor, turned and scaled.
 fn santa(pen: &mut Pen) {
@@ -99,14 +103,18 @@ fn lights(state: &State, world: &World, pen: &mut Pen, window: &mut Window) {
     }
     for b in state.bulbs(world) {
         let (sin, cos) = b.rot.sin_cos();
-        glow(
-            window,
-            b.x - sin * GLOW_Y,
-            b.y + cos * GLOW_Y,
-            GLOW_R,
-            b.color,
-            GLOW_ALPHA * b.tw,
-        );
+        let (gx, gy) = (b.x - sin * GLOW_Y, b.y + cos * GLOW_Y);
+        if !pen.hides(gx - GLOW_R, gy - GLOW_R, 2.0 * GLOW_R, 2.0 * GLOW_R) {
+            glow(window, gx, gy, GLOW_R, b.color, GLOW_ALPHA * b.tw);
+        }
+        if pen.hides(
+            b.x - BULB_REACH,
+            b.y - BULB_REACH,
+            2.0 * BULB_REACH,
+            2.0 * BULB_REACH,
+        ) {
+            continue;
+        }
         pen.at(b.x, b.y, b.rot, 1.0, 1.0);
         let (x, y, w, h) = BULB_CAP_RECT;
         pen.rect(x, y, w, h, BULB_CAP, 1.0);
@@ -152,6 +160,10 @@ pub fn bit(_pen: &mut Pen, _b: &Bit, _kind: &BitKind, _alpha: f32, _world: &Worl
 /// A hat falling off: the pen is at its place and turn; it is drawn at the size it was worn at.
 pub fn body(_state: &State, pen: &mut Pen, b: &Body, _world: &World, _t_ms: f64) {
     let (_, s) = body_look(b.item);
+    let r = HAT_REACH * s;
+    if pen.hides(b.x - r, b.y - r, 2.0 * r, 2.0 * r) {
+        return;
+    }
     pen.at(b.x, b.y, b.rot + HAT_TURN, s, s);
     santa(pen);
 }

@@ -86,6 +86,9 @@ impl State {
     ) {
     }
 
+    /// Worn and rooted decorations follow their ledges (no timer, no randomness): none yet.
+    pub fn follow(&mut self, _spots: &[crate::screens::effects::sim::spots::Spot]) {}
+
     pub fn moved(&mut self, _dx: f32, _dy: f32) {}
 
     pub fn refuses(&self, _key: u64) -> bool {

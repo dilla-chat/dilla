@@ -6,7 +6,7 @@
 //! Every shape is flattened to a polygon in the pen's scratch buffer and wound the same way, and a colour's path fills by
 //! the non-zero rule, so two overlapping pieces of one colour are their union (never a hole).
 
-use dilla_desktop_ui::metrics;
+use dilla_desktop_ui::{ledge::PictureBox, metrics};
 use gpui::{
     Bounds, BoxShadow, Corners, FillOptions, Hsla, PathBuilder, PathStyle, Pixels, Rgba, Window,
     point, px, quad, rgb, size, transparent_black,
@@ -26,6 +26,25 @@ const LEAF_FLAT: f32 = 0.42;
 /// Scratch capacities, allocated once.
 const POINTS_CAP: usize = 256;
 const BATCHES_CAP: usize = 32;
+/// The call's pictures the pen keeps for a frame, allocated once.
+const PICTURES_CAP: usize = 32;
+
+/// Whether a picture hides what is drawn in `bounds`: it is over one, and nothing drawn over that picture (an occluder of
+/// a higher layer: the full-screen view, a dialog, a menu) covers its centre. Snow and holidays alike stay behind a call's
+/// video.
+pub fn hidden_by(
+    pictures: &[PictureBox],
+    over: &[(usize, Bounds<Pixels>)],
+    bounds: &Bounds<Pixels>,
+) -> bool {
+    let centre = bounds.center();
+    pictures.iter().any(|pic| {
+        pic.bounds.intersects(bounds)
+            && !over
+                .iter()
+                .any(|(layer, b)| *layer > pic.layer && b.contains(&centre))
+    })
+}
 
 /// One step of a shape's outline, in the pen's local coordinates (canvas-like: `Quad(cx, cy, x, y)`,
 /// `Cubic(c1x, c1y, c2x, c2y, x, y)`).
@@ -86,6 +105,9 @@ pub struct Pen {
     xf: Xf,
     batches: Vec<Batch>,
     points: Vec<(f32, f32)>,
+    /// This frame's pictures and what is drawn over them ([`Pen::hides`]).
+    pictures: Vec<PictureBox>,
+    over: Vec<(usize, Bounds<Pixels>)>,
 }
 
 impl Default for Pen {
@@ -125,7 +147,31 @@ impl Pen {
             },
             batches: Vec::with_capacity(BATCHES_CAP),
             points: Vec::with_capacity(POINTS_CAP),
+            pictures: Vec::with_capacity(PICTURES_CAP),
+            over: Vec::with_capacity(PICTURES_CAP),
         }
+    }
+
+    /// This frame's pictures of the call and the boxes drawn over them, for [`Pen::hides`].
+    pub fn set_pictures(&mut self, pictures: &[PictureBox], over: &[(usize, Bounds<Pixels>)]) {
+        self.pictures.clear();
+        self.pictures.extend_from_slice(pictures);
+        self.over.clear();
+        self.over.extend_from_slice(over);
+    }
+
+    /// Whether a picture hides the box at `(x, y)` of `w` by `h`, in window coordinates ([`hidden_by`]): a holiday skips
+    /// what it hides, as the snow does.
+    pub fn hides(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
+        !self.pictures.is_empty()
+            && hidden_by(
+                &self.pictures,
+                &self.over,
+                &Bounds {
+                    origin: point(px(x), px(y)),
+                    size: size(px(w), px(h)),
+                },
+            )
     }
 
     /// Shapes from now on are drawn around `(x, y)`, turned `rot` and scaled `(sx, sy)` (in that order, as a canvas's
@@ -382,6 +428,50 @@ pub fn leaf_dab(pen: &mut Pen, x: f32, y: f32, r: f32, angle: f32, hex: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A call's picture hides what touches it, unless something drawn over the picture covers its centre (a dialog over
+    /// the call): the holidays skip what it hides, as the snow does.
+    #[test]
+    fn a_picture_hides_what_touches_it_unless_covered() {
+        let tile = Bounds {
+            origin: point(px(100.0), px(100.0)),
+            size: size(px(200.0), px(120.0)),
+        };
+        let mut pen = Pen::new();
+        assert!(
+            !pen.hides(150.0, 150.0, 10.0, 10.0),
+            "no picture, nothing hidden"
+        );
+        pen.set_pictures(
+            &[PictureBox {
+                layer: 0,
+                bounds: tile,
+            }],
+            &[],
+        );
+        assert!(pen.hides(150.0, 150.0, 10.0, 10.0), "on the picture");
+        assert!(pen.hides(95.0, 95.0, 10.0, 10.0), "touching its corner");
+        assert!(!pen.hides(20.0, 20.0, 10.0, 10.0), "away from it");
+        let dialog = Bounds {
+            origin: point(px(120.0), px(120.0)),
+            size: size(px(80.0), px(80.0)),
+        };
+        pen.set_pictures(
+            &[PictureBox {
+                layer: 0,
+                bounds: tile,
+            }],
+            &[(5, dialog)],
+        );
+        assert!(
+            !pen.hides(150.0, 150.0, 10.0, 10.0),
+            "a dialog over the picture shows it"
+        );
+        assert!(
+            pen.hides(250.0, 150.0, 10.0, 10.0),
+            "beside the dialog, still hidden"
+        );
+    }
 
     #[test]
     fn shapes_of_one_colour_share_a_batch() {
