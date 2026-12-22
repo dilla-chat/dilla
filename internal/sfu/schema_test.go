@@ -17,7 +17,7 @@ import (
 var updateGolden = flag.Bool("update-golden", false,
 	"rewrite testdata/livekit-signal-schema.json from the pinned livekit/protocol module")
 
-// signalRoots: every message and enum livekit-client 2.22.3 and LiveKit v1.13.7 exchange is
+// signalRoots: every message and enum livekit-client 2.22.3 and LiveKit v1.14.1 exchange is
 // reachable from these eight (gap G39).
 var signalRoots = []protoreflect.MessageDescriptor{
 	(&livekit.SignalRequest{}).ProtoReflect().Descriptor(),
@@ -114,9 +114,11 @@ func signallingSchema() signalSchema {
 // field shows up here as a stale golden first.
 func TestTheSignallingSchemaGoldenIsCurrent(t *testing.T) {
 	s := signallingSchema()
-	// Gap G39 counted the same closure at this pin: 106 messages and 30 enums on each side.
-	if len(s.Messages) != 106 || len(s.Enums) != 30 {
-		t.Errorf("closure: %d messages, %d enums; gap G39 counted 106 and 30 at this protocol pin", len(s.Messages), len(s.Enums))
+	// Gap G39 counted the closure at the livekit-server v1.13.7 pin: 106 messages and 30 enums. The
+	// v1.14.1 pin adds DataTrackDemandUpdate and FECProtection, and the FECProtectionLevel,
+	// FECProtectionMode and SensitivityClass enums, all Go-only (check-protocol-schema.mjs GO_ONLY).
+	if len(s.Messages) != 108 || len(s.Enums) != 33 {
+		t.Errorf("closure: %d messages, %d enums; want 108 and 33 at this protocol pin (gap G39)", len(s.Messages), len(s.Enums))
 	}
 	got, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {

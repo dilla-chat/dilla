@@ -19,8 +19,8 @@ import (
 var ErrNoParticipant = errors.New("sfu: participant does not exist")
 
 // The room timeouts CreateRoom applies when Config leaves them at zero: LiveKit's own defaults
-// (livekit-server v1.13.7 pkg/config/config.go) — departure_timeout once anyone has joined, and
-// empty_timeout for a room nobody ever joined (rtc/room.go:774-808 CloseIfEmpty).
+// (livekit-server v1.14.1 pkg/config/config.go) — departure_timeout once anyone has joined, and
+// empty_timeout for a room nobody ever joined (rtc/room.go CloseIfEmpty).
 const (
 	createRoomEmptyTimeout     uint32 = 300
 	createRoomDepartureTimeout uint32 = 20
@@ -198,8 +198,11 @@ func (s *Server) Rooms(ctx context.Context) ([]string, error) {
 }
 
 // RemoveParticipants disconnects device from room: the participant whose identity is the device id
-// and every "<device id>#…" shadow LiveKit's publish parameter could have created (gap G29). A
-// participant that left in the meantime is not an error.
+// and every "<device id>#…" shadow (gap G29). LiveKit up to v1.13 minted such a shadow for a join
+// with a `publish` parameter; v1.14 refuses that parameter with a 400 (pkg/service/utils.go,
+// "publish identity suffix is no longer supported"), so LiveKit no longer creates shadows, and the
+// /rtc gate refuses an identity that is not a device id anyway. The sweep stays as defence in depth.
+// A participant that left in the meantime is not an error.
 func (s *Server) RemoveParticipants(ctx context.Context, room string, device id.ID) error {
 	parts, err := s.Participants(ctx, room)
 	if err != nil {

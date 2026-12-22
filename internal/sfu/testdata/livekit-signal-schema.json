@@ -394,6 +394,13 @@
         "type": "bool",
         "repeated": false,
         "oneof": ""
+      },
+      {
+        "no": 6,
+        "name": "candidate_protocol",
+        "type": "enum:livekit.CandidateProtocol",
+        "repeated": false,
+        "oneof": ""
       }
     ],
     "livekit.DataBlob": [
@@ -593,6 +600,27 @@
         "type": "message:livekit.EncryptedPacket",
         "repeated": false,
         "oneof": "value"
+      },
+      {
+        "no": 19,
+        "name": "metadata",
+        "type": "map\u003cstring,bytes\u003e",
+        "repeated": false,
+        "oneof": ""
+      },
+      {
+        "no": 20,
+        "name": "data_stream_on_behalf_of_identity",
+        "type": "string",
+        "repeated": false,
+        "oneof": ""
+      },
+      {
+        "no": 21,
+        "name": "data_stream_actual_sender_identity",
+        "type": "string",
+        "repeated": false,
+        "oneof": ""
       }
     ],
     "livekit.DataStream.ByteHeader": [
@@ -776,6 +804,22 @@
         "no": 3,
         "name": "attributes",
         "type": "map\u003cstring,string\u003e",
+        "repeated": false,
+        "oneof": ""
+      }
+    ],
+    "livekit.DataTrackDemandUpdate": [
+      {
+        "no": 1,
+        "name": "pub_handle",
+        "type": "uint32",
+        "repeated": false,
+        "oneof": ""
+      },
+      {
+        "no": 2,
+        "name": "has_subscribers",
+        "type": "bool",
         "repeated": false,
         "oneof": ""
       }
@@ -1082,6 +1126,22 @@
         "oneof": ""
       }
     ],
+    "livekit.FECProtection": [
+      {
+        "no": 1,
+        "name": "mode",
+        "type": "enum:livekit.FECProtectionMode",
+        "repeated": false,
+        "oneof": ""
+      },
+      {
+        "no": 2,
+        "name": "level",
+        "type": "enum:livekit.FECProtectionLevel",
+        "repeated": false,
+        "oneof": ""
+      }
+    ],
     "livekit.GetDataBlobRequest": [
       {
         "no": 1,
@@ -1212,6 +1272,13 @@
         "no": 10,
         "name": "sync_state",
         "type": "message:livekit.SyncState",
+        "repeated": false,
+        "oneof": ""
+      },
+      {
+        "no": 11,
+        "name": "last_pong_timestamp",
+        "type": "int64",
         "repeated": false,
         "oneof": ""
       }
@@ -1649,6 +1716,13 @@
         "name": "can_manage_agent_session",
         "type": "bool",
         "repeated": false,
+        "oneof": ""
+      },
+      {
+        "no": 14,
+        "name": "can_receive_sensitive_data",
+        "type": "enum:livekit.SensitivityClass",
+        "repeated": true,
         "oneof": ""
       }
     ],
@@ -2586,6 +2660,13 @@
         "no": 31,
         "name": "get_data_blob_response",
         "type": "message:livekit.GetDataBlobResponse",
+        "repeated": false,
+        "oneof": "message"
+      },
+      {
+        "no": 32,
+        "name": "data_track_demand_update",
+        "type": "message:livekit.DataTrackDemandUpdate",
         "repeated": false,
         "oneof": "message"
       }
@@ -3595,6 +3676,13 @@
         "type": "uint32",
         "repeated": false,
         "oneof": ""
+      },
+      {
+        "no": 9,
+        "name": "fec",
+        "type": "message:livekit.FECProtection",
+        "repeated": false,
+        "oneof": ""
       }
     ],
     "livekit.UpdateVideoLayers": [
@@ -3881,6 +3969,18 @@
       "1": "GCM",
       "2": "CUSTOM"
     },
+    "livekit.FECProtectionLevel": {
+      "0": "FEC_LEVEL_UNSPECIFIED",
+      "1": "FEC_LEVEL_LOW",
+      "2": "FEC_LEVEL_MEDIUM",
+      "3": "FEC_LEVEL_HIGH"
+    },
+    "livekit.FECProtectionMode": {
+      "0": "FEC_MODE_DISABLED",
+      "1": "FEC_MODE_ADAPTIVE",
+      "2": "FEC_MODE_FIXED",
+      "3": "FEC_MODE_MINIMUM"
+    },
     "livekit.LeaveRequest.Action": {
       "0": "DISCONNECT",
       "1": "RESUME",
@@ -3934,6 +4034,10 @@
       "7": "INVALID_HANDLE",
       "8": "INVALID_NAME",
       "9": "DUPLICATE_HANDLE"
+    },
+    "livekit.SensitivityClass": {
+      "0": "SC_NONE",
+      "1": "SC_CALL_INPUT"
     },
     "livekit.ServerInfo.Edition": {
       "0": "Standard",

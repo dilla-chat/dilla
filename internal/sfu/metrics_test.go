@@ -90,20 +90,26 @@ func totals(t *testing.T, g prometheus.Gatherer, family, state string) sums {
 	return s
 }
 
-// The Go SDK the media worker and the load rig join with, and the LiveKit server dillad runs, speak
-// the one protocol the /rtc gate admits. A bump of either fails here before any join is refused.
+// The Go SDK the media worker and the load rig join with speaks the protocol the /rtc gate admits for
+// it, and the LiveKit server dillad runs is at least as new as every protocol the gate admits. A bump
+// of the Go SDK, or a server older than an admitted client, fails here before any join is refused.
 func TestTheGoSDKSpeaksTheAdmittedProtocol(t *testing.T) {
-	if lksdk.PROTOCOL != ClientProtocol || types.CurrentProtocol != ClientProtocol {
-		t.Fatalf("server-sdk-go PROTOCOL %d, livekit-server CurrentProtocol %d, gate admits %d",
-			lksdk.PROTOCOL, types.CurrentProtocol, ClientProtocol)
+	if lksdk.PROTOCOL != ClientProtocol {
+		t.Fatalf("server-sdk-go PROTOCOL %d, gate admits %d for it", lksdk.PROTOCOL, ClientProtocol)
+	}
+	for _, p := range ClientProtocols() {
+		if types.CurrentProtocol < int(p) {
+			t.Errorf("livekit-server CurrentProtocol %d is older than the admitted protocol %d", types.CurrentProtocol, p)
+		}
 	}
 }
 
 // Branch review SFU-1, at the merge: every LiveKit series whose label a client writes — the protocol
 // number of the three session histograms, the SDK, track source, participant kind and subscriber
-// count of the pub/sub histogram, a subscription failure's error text, the country of the packet
-// counters — is fed through LiveKit's own recording functions with 40 distinct values each. LiveKit's
-// registry grows by a series per value; what dillad serves does not grow at all.
+// count of the pub/sub histogram, the SDK of the session start histogram, a subscription failure's
+// error text, the country of the packet counters — is fed through LiveKit's own recording functions
+// with 40 distinct values each. LiveKit's registry grows by a series per value; what dillad serves
+// does not grow at all.
 func TestClientChosenLabelsCannotGrowTheServedMetrics(t *testing.T) {
 	if err := lkprom.Init("ND_metrics_test", livekit.NodeType_SERVER); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -111,7 +117,7 @@ func TestClientChosenLabelsCannotGrowTheServedMetrics(t *testing.T) {
 	served := LiveKitGatherer(prometheus.DefaultGatherer)
 	feed := func(n int) {
 		lkprom.RecordSessionJoinLatency(strconv.Itoa(n), time.Millisecond)
-		lkprom.RecordSessionStartTime(strconv.Itoa(n), false, livekit.ClientInfo_JS, time.Millisecond)
+		lkprom.RecordSessionStartTime(strconv.Itoa(n), false, livekit.ClientInfo_SDK(1000+n), time.Millisecond)
 		lkprom.RecordSessionDuration(strconv.Itoa(n), time.Second)
 		lkprom.RecordPublishTime(fmt.Sprintf("C%d", n), livekit.TrackSource(1000+n), livekit.TrackType(1000+n),
 			time.Millisecond, livekit.ClientInfo_SDK(1000+n), livekit.ParticipantInfo_Kind(1000+n))
@@ -125,6 +131,9 @@ func TestClientChosenLabelsCannotGrowTheServedMetrics(t *testing.T) {
 		"livekit_pubsubtime_ms", "livekit_track_subscribe_counter", "livekit_packet_total",
 	}
 	feed(ClientProtocol)
+	// The known SDKs of the closed sdk labels are served as they are.
+	lkprom.RecordSessionStartTime(strconv.Itoa(ClientProtocol), false, livekit.ClientInfo_JS, time.Millisecond)
+	lkprom.RecordSessionStartTime(strconv.Itoa(RustClientProtocol), false, livekit.ClientInfo_RUST, time.Millisecond)
 	before := map[string]int{}
 	rawBefore := map[string]int{}
 	for _, f := range families {
@@ -155,13 +164,21 @@ func TestClientChosenLabelsCannotGrowTheServedMetrics(t *testing.T) {
 		}
 	}
 	// A closed label keeps its known values and folds the rest into "other".
-	_, sdks := series(t, served, "livekit_pubsubtime_ms", "sdk")
-	if !sdks["JS"] || !sdks["other"] {
-		t.Errorf("pubsubtime sdk values %v, want JS and other among them", sdks)
-	}
-	for v := range sdks {
-		if _, known := livekit.ClientInfo_SDK_value[v]; !known && v != "other" {
-			t.Errorf("pubsubtime serves sdk %q", v)
+	for f, want := range map[string][]string{
+		"livekit_pubsubtime_ms":         {"JS", "other"},
+		"livekit_session_start_time_ms": {"JS", "RUST", "other"},
+	} {
+		_, sdks := series(t, served, f, "sdk")
+		for _, w := range want {
+			if !sdks[w] {
+				t.Errorf("%s sdk values %v, want %v among them", f, sdks, want)
+				break
+			}
+		}
+		for v := range sdks {
+			if _, known := livekit.ClientInfo_SDK_value[v]; !known && v != "other" {
+				t.Errorf("%s serves sdk %q", f, v)
+			}
 		}
 	}
 	// Re-review N3: the merge sums what it folds. The served histogram's count, sum and every bucket,
@@ -218,9 +235,12 @@ func TestOnlyKnownFamiliesAreServed(t *testing.T) {
 	}
 }
 
-// The same through LiveKit's real join path: 20 WebSocket joins straight to the in-process SFU, each
-// with a protocol number of its own (the attack the /rtc gate now refuses), mint 20
-// livekit_session_join_latency_ms series in LiveKit's registry and one in what dillad serves.
+// The same through LiveKit's real join path: WebSocket joins straight to the in-process SFU, each
+// with a protocol number of its own (the attack the /rtc gate refuses), mint a
+// livekit_session_join_latency_ms series per protocol in LiveKit's registry and one in what dillad
+// serves. LiveKit 1.14 passes every protocol below types.MaxProtocolVersion through as its number,
+// newer than the server included, and folds the rest into "unknown": 31 joins at 21…51 and one far
+// above it reach LiveKit's registry as 32 new values.
 func TestDistinctProtocolJoinsLeaveTheServedSeriesUnchanged(t *testing.T) {
 	c := testConfig()
 	c.Port, c.UDPPort = sfutest.FreePorts(t)
@@ -268,14 +288,27 @@ func TestDistinctProtocolJoinsLeaveTheServedSeriesUnchanged(t *testing.T) {
 	join(0, ClientProtocol)
 	waitFor(fmt.Sprint(ClientProtocol))
 	before, _ := series(t, served, family, "")
-	for i := range 20 {
-		join(i+1, 3000+i)
+	const first, last = 21, types.MaxProtocolVersion - 1
+	n := 0
+	for p := first; p <= last; p++ {
+		n++
+		join(n, p)
 	}
-	waitFor(fmt.Sprint(3019))
+	join(n+1, types.MaxProtocolVersion+3000)
+	waitFor(fmt.Sprint(last))
+	waitFor("unknown")
 	_, raw := series(t, prometheus.DefaultGatherer, family, "protocol_version")
+	for p := first; p <= last; p++ {
+		if !raw[fmt.Sprint(p)] {
+			t.Errorf("LiveKit's registry holds no protocol_version %d", p)
+		}
+	}
+	if raw[fmt.Sprint(types.MaxProtocolVersion+3000)] {
+		t.Errorf("LiveKit's registry holds protocol_version %d, past its MaxProtocolVersion", types.MaxProtocolVersion+3000)
+	}
 	after, _ := series(t, served, family, "")
 	t.Logf("LiveKit holds %d protocol_version values; dillad serves %d series, %d before", len(raw), after, before)
 	if after != before || after != 1 {
-		t.Fatalf("dillad serves %d %s series after 20 distinct protocols, %d before; want 1 throughout", after, family, before)
+		t.Fatalf("dillad serves %d %s series after %d distinct protocols, %d before; want 1 throughout", after, family, n+1, before)
 	}
 }

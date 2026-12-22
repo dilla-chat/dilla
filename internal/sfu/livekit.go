@@ -50,7 +50,7 @@ type Server struct {
 //
 // Start is not repeatable within one process as far as metrics are concerned.
 // prometheus.Init is idempotent by design — its first statement is
-// `if initialized.Swap(true) { return nil }` (livekit-server v1.13.7
+// `if initialized.Swap(true) { return nil }` (livekit-server v1.14.1
 // pkg/telemetry/prometheus/node.go:51) — so a second Start in the same process
 // returns nil from it without re-creating a single collector. The node_id and
 // node_type ConstLabels baked into every LiveKit metric therefore remain the
@@ -210,13 +210,19 @@ func (s *Server) HTTPURL() string {
 // exactly perm — PublishGrant's mirror of speak/video/screen_share, never a data grant — and whose
 // participant attributes are attrs (DEV-07's dilla.vdec). perm goes through UpdateFromPermission,
 // the same conversion a live UpdateParticipant applies, so a minted grant and a pushed one cannot
-// drift.
+// drift. The token's name is identity too, so an identity over NameLimitBytes is refused here, as
+// LiveKit would refuse its join.
 func (s *Server) Token(room, identity string, perm *livekit.ParticipantPermission, attrs map[string]string) (string, error) {
 	if room == "" || identity == "" {
 		return "", errors.New("sfu: room and identity must both be set")
 	}
 	if perm == nil {
 		return "", errors.New("sfu: a room token needs a permission")
+	}
+	if len(identity) > NameLimitBytes {
+		// The name is the identity, and LiveKit 1.14 refuses a join whose name is over the limit
+		// (service.CheckConnectLimits). Shortening the name could give two identities one name.
+		return "", fmt.Errorf("sfu: an identity is at most %d bytes, the participant name limit", NameLimitBytes)
 	}
 	grant := &auth.VideoGrant{RoomJoin: true, Room: room}
 	grant.UpdateFromPermission(perm)

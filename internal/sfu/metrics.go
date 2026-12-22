@@ -49,21 +49,29 @@ func labels(extra map[string]labelValues) map[string]labelValues {
 	return out
 }
 
-// liveKitFamilies is every family livekit-server v1.13.7 (pkg/telemetry/prometheus), and protocol's
+// liveKitFamilies is every family livekit-server v1.14.1 (pkg/telemetry/prometheus), and protocol's
 // rpc and webhook packages, register that dillad serves, with the labels it serves of each. Every
-// other label is aggregated away, and every family not listed is not served. The labels a client
-// writes (branch review SFU-1) are:
+// other label is aggregated away, and every family not listed is not served: the families 1.14 added
+// (fec, rtx_capped, keyframe, forward_processing_per_write, track_packet_trailer, pubsub_outcome_ms,
+// subscribe_pace_shadow_delay_ms, room_included_total) are not, and forward_jitter is gone from 1.14.
+// The labels a client writes (branch review SFU-1) are:
 //
 //   - protocol_version on session_join_latency_ms, session_start_time_ms and session_duration_ms:
-//     ClientInfo.protocol, the `protocol` parameter or the v1 join request's (rooms.go:290-300,
-//     rtcservice.go:514, participant.go:2294,2721) — aggregated away;
-//   - sdk on pubsubtime_ms: the v1 join request's ClientInfo.sdk, any int32 — closed to the enum;
+//     ClientInfo.protocol, the `protocol` parameter or the v1 join request's. 1.14 passes it through
+//     types.ProtocolVersion.MetricLabel, so it is a number below types.MaxProtocolVersion or
+//     "unknown" — still client-chosen within that range, and aggregated away;
+//   - sdk on pubsubtime_ms and session_start_time_ms (new in 1.14): the v1 join request's
+//     ClientInfo.sdk, any int32 — closed to the enum, the rest served as "other";
+//   - sdk on participant_join_total (new in 1.14): the same value, on the rtc_* states, empty on the
+//     others — aggregated away;
 //   - source and type on pubsubtime_ms and the stream histograms: the client's AddTrackRequest,
-//     which LiveKit bounds by the grant and to audio and video (participant.go:1362-1378) — closed;
+//     which LiveKit bounds by the grant and to audio and video (pkg/rtc/participant.go AddTrack) —
+//     closed;
 //   - kind on pubsubtime_ms: the token's participant kind — closed;
-//   - count on pubsubtime_ms: how many subscribers one subscription batch had — aggregated away;
-//   - error on track_subscribe_counter: a failed subscription's error text (rooms.go:276-277) —
-//     aggregated away;
+//   - count on pubsubtime_ms: how many subscribers one subscription batch had, capped by 1.14 at
+//     limits.MaxSubscribeCountLabel — aggregated away;
+//   - error on track_subscribe_counter: a failed subscription's error text — aggregated away, as is
+//     its user_error flag, new in 1.14;
 //   - country on the packet and stream families: empty without GeoIP in OSS LiveKit, a free string
 //     otherwise — aggregated away.
 //
@@ -92,7 +100,6 @@ var liveKitFamilies = func() map[string]map[string]labelValues {
 		"livekit_participant_join_total":        labels(map[string]labelValues{"state": nil, "warp": booleans}),
 		"livekit_connection_total":              labels(map[string]labelValues{"kind": nil}),
 		"livekit_forward_latency":               labels(nil),
-		"livekit_forward_jitter":                labels(nil),
 		"livekit_forward_latency_ns":            labels(nil),
 		"livekit_quality_rating":                labels(nil),
 		"livekit_quality_score":                 labels(nil),
@@ -104,7 +111,7 @@ var liveKitFamilies = func() map[string]map[string]labelValues {
 		"livekit_track_publish_counter":         labels(map[string]labelValues{"kind": trackTypes, "state": nil}),
 		"livekit_track_subscribe_counter":       labels(map[string]labelValues{"state": nil}),
 		"livekit_session_join_latency_ms":       labels(nil),
-		"livekit_session_start_time_ms":         labels(map[string]labelValues{"warp": booleans}),
+		"livekit_session_start_time_ms":         labels(map[string]labelValues{"warp": booleans, "sdk": clientSDKs}),
 		"livekit_session_duration_ms":           labels(nil),
 		"livekit_peer_connection_state":         labels(map[string]labelValues{"transport": nil, "state": nil}),
 		"livekit_datapacket_stream_dest_count":  labels(map[string]labelValues{"type": nil, "mime_type": nil}),

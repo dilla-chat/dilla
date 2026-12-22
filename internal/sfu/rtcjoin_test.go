@@ -1,11 +1,16 @@
 package sfu
 
 import (
+	"bytes"
+	"compress/gzip"
+	"encoding/base64"
 	"errors"
+	"net/http"
 	"net/url"
 	"testing"
 
 	"github.com/livekit/protocol/livekit"
+	"google.golang.org/protobuf/proto"
 )
 
 // The /rtc gate admits exactly the signalling protocols dilla's clients speak: 17 (livekit-client
@@ -45,5 +50,47 @@ func TestCheckClientAdmitsExactlyTheProtocolsDillaClientsSpeak(t *testing.T) {
 	}
 	if err := (Join{Protocol: 18, SDK: 999}).CheckClient(); !errors.Is(err, ErrClientProtocol) {
 		t.Errorf("sdk 999: got %v, want ErrClientProtocol", err)
+	}
+}
+
+// LiveKit 1.14 decodes the wrapped join request and the join request inside it against a decode
+// budget (utils.UnmarshalProtoBounded at http.DefaultMaxHeaderBytes): a join request with more
+// fields than the budget is refused with a 400, even when it fits the size bounds. ReadJoin applies
+// the same budget, so the gate refuses what LiveKit would, before it records an admission. A gzip
+// payload of 200 000 empty track requests decompresses to about 600 KB, under the size bound, and is
+// over the 131 072-field budget; ten of them pass.
+func TestReadJoinRefusesAJoinRequestOverLiveKitsDecodeBudget(t *testing.T) {
+	wrap := func(tracks int) url.Values {
+		jr := &livekit.JoinRequest{Reconnect: true, ClientInfo: &livekit.ClientInfo{Protocol: 17}}
+		for range tracks {
+			jr.AddTrackRequests = append(jr.AddTrackRequests, &livekit.AddTrackRequest{})
+		}
+		inner, err := proto.Marshal(jr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		if _, err := zw.Write(inner); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if len(inner) >= http.DefaultMaxHeaderBytes {
+			t.Fatalf("the join request is %d bytes, past the size bound the test is not about", len(inner))
+		}
+		outer, err := proto.Marshal(&livekit.WrappedJoinRequest{Compression: livekit.WrappedJoinRequest_GZIP, JoinRequest: buf.Bytes()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return url.Values{"join_request": {base64.URLEncoding.EncodeToString(outer)}}
+	}
+	j, err := ReadJoin(wrap(10))
+	if err != nil || !j.Resume || j.Protocol != 17 {
+		t.Fatalf("ReadJoin(10 tracks) = %+v, %v; want a protocol-17 resume", j, err)
+	}
+	if _, err := ReadJoin(wrap(200_000)); !errors.Is(err, ErrBadJoinRequest) {
+		t.Fatalf("ReadJoin(200 000 tracks) = %v, want ErrBadJoinRequest", err)
 	}
 }
