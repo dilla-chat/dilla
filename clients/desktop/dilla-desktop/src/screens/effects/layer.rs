@@ -519,6 +519,10 @@ impl EffectsLayer {
         let recipe = holidays::recipe(scene);
         let half = |n: usize| if halved { n / 2 } else { n };
         self.field.set_target(half(recipe.snow));
+        if recipe.snow == 0 {
+            // A scene with no snow: the flakes in the air go with the old scene, or they would land and pile it up again.
+            self.field.clear_falling();
+        }
         if let Some(old) = self.scene
             && !holidays::keeps_piles(old, scene)
         {

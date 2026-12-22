@@ -574,8 +574,7 @@ impl Field {
         &self.pieces
     }
 
-    /// Tests: nothing falls but what was thrown.
-    #[cfg(test)]
+    /// Nothing falls but what was thrown: the falling flakes and the fragments go quietly (a scene with no snow, tests).
     pub fn clear_falling(&mut self) {
         self.frags.clear();
         self.pieces.retain(|p| p.loose);
