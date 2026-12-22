@@ -209,7 +209,7 @@ fn far_speech_is_not_sent_near_speech_is() {
 const LAG: usize = crate::voice::ONSET_FRAMES + 2;
 
 /// C.3: a 150 ms burst at -15 dBFS, low and pitched (a cough, a fart: 110 Hz with its harmonics), over a quiet room.
-/// Whatever of it is sent, nothing is sent later than 250 ms after it ended (on the clock of what is sent: the burst
+/// Whatever of it is sent, nothing is sent later than 450 ms after it ended (the 400 ms hold, owner 2026-12-23: slow to close; was 200 ms and 250 ms) (on the clock of what is sent: the burst
 /// itself leaves [`LAG`] frames late).
 #[test]
 fn a_short_burst_tail_is_bounded() {
@@ -242,7 +242,7 @@ fn a_short_burst_tail_is_bounded() {
         {
             assert!(last >= start, "{name}: the room before the burst was sent");
             assert!(
-                last < end + LAG + 25,
+                last < end + LAG + 45,
                 "{name}: sent until {} ms after the burst",
                 (last + 1).saturating_sub(end + LAG) * 10
             );

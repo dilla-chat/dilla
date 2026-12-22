@@ -50,10 +50,12 @@ const FLOOR_RISE_DB_PER_S: f32 = 3.0;
 /// one frame does not open it)...
 const ATTACK_OVER: u32 = 2;
 const ATTACK_FRAMES: u32 = 3;
-/// ...and stays open this long after the last frame over it.
-pub const HOLD_MS: f64 = 200.0;
-/// A manual line keeps the web client's timing: it opens on one frame over it and holds this long.
-pub const MANUAL_HOLD_MS: f64 = 300.0;
+/// ...and stays open this long after the last frame over it (owner 2026-12-23: 200 ms cut soft word endings; the gate
+/// is hard to open and slow to close, and opening is unchanged).
+pub const HOLD_MS: f64 = 400.0;
+/// A manual line opens on one frame over it and holds this long (owner 2026-12-23: 300 ms, the web client's, cut soft
+/// word endings; slow to close).
+pub const MANUAL_HOLD_MS: f64 = 400.0;
 /// One frame.
 pub const FRAME_MS: f64 = 10.0;
 /// The gate's ramps (sensitivity.ts `attackRampMs` and `releaseRampMs`), in samples at 48 kHz: 5 ms up, 60 ms down.
@@ -511,15 +513,15 @@ mod tests {
         let mut gate = manual(-50.0);
         let (_, now) = run(&mut gate, -90.0, 5, 0.0);
         assert!(gate.update(-40.0, now + 10.0));
-        // Quiet again: open for the hold (300 ms), closed after it.
-        let (open, _) = run(&mut gate, -90.0, 30, now + 10.0);
-        assert!(open, "30 frames = 300 ms: still held");
-        assert!(!gate.update(-90.0, now + 10.0 + 310.0 + 10.0));
+        // Quiet again: open for the hold (400 ms), closed after it.
+        let (open, _) = run(&mut gate, -90.0, 40, now + 10.0);
+        assert!(open, "40 frames = 400 ms: still held");
+        assert!(!gate.update(-90.0, now + 10.0 + 410.0 + 10.0));
     }
 
-    /// The automatic line: one frame over it (a click) does not open it, two of the last three do; it holds 200 ms.
+    /// The automatic line: one frame over it (a click) does not open it, two of the last three do; it holds 400 ms (owner 2026-12-23: slow to close).
     #[test]
-    fn on_the_automatic_line_two_frames_of_three_open_and_the_hold_is_200_ms() {
+    fn on_the_automatic_line_two_frames_of_three_open_and_the_hold_is_400_ms() {
         let mut gate = SensitivityGate::default();
         let (_, now) = run(&mut gate, -90.0, 300, 0.0);
         let line = gate.threshold();
@@ -530,9 +532,14 @@ mod tests {
         assert!(!gate.update(over, now + 10.0));
         assert!(!gate.update(-90.0, now + 20.0));
         assert!(gate.update(over, now + 30.0), "two of the last three");
-        let (open, _) = run(&mut gate, -90.0, 20, now + 30.0);
-        assert!(open, "20 frames = 200 ms: still held");
-        assert!(!gate.update(-90.0, now + 30.0 + 210.0));
+        let (open, _) = run(&mut gate, -90.0, 35, now + 30.0);
+        assert!(open, "35 frames = 350 ms: a soft word ending is still held");
+        let (open, _) = run(&mut gate, -90.0, 5, now + 30.0 + 350.0);
+        assert!(open, "400 ms: still held");
+        assert!(
+            !gate.update(-90.0, now + 30.0 + 410.0),
+            "over 400 ms: closed"
+        );
     }
 
     #[test]

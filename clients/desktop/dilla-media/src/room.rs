@@ -5041,7 +5041,7 @@ mod gate_tests {
     }
 
     /// With the voice gate open, speech over the line opens the level gate at its second frame, and its first frame is
-    /// sent whole two frames late (the lookahead): no word start is clipped. After the speech the gate holds 200 ms,
+    /// sent whole two frames late (the lookahead): no word start is clipped. After the speech the gate holds 400 ms,
     /// then the room is silence again.
     #[test]
     fn speech_level_opens_the_gate() {
@@ -5062,12 +5062,16 @@ mod gate_tests {
                 k - LOOKAHEAD
             );
         }
-        // Quiet again: the hold keeps the gate open 200 ms, the 60 ms release ramps it down, then nothing is sent.
+        // Quiet again: the hold keeps the gate open 400 ms, the 60 ms release ramps it down, then nothing is sent.
         let after: Vec<Vec<i16>> = (0..100).map(|_| synth.noise(-60.0)).collect();
         let sent = send(&mut feeder, &after);
-        assert!(!silent(&sent[5]), "the hold sends the room for 200 ms");
+        assert!(!silent(&sent[5]), "the hold sends the room for 400 ms");
         assert!(
-            sent[40..].iter().all(|f| silent(f)),
+            !silent(&sent[35]),
+            "a soft word ending 350 ms on is still sent"
+        );
+        assert!(
+            sent[60..].iter().all(|f| silent(f)),
             "closed after the hold"
         );
     }

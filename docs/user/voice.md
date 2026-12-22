@@ -289,7 +289,7 @@ Settings → Voice & audio has these groups:
   device but a small keep-alive now and then, and the others hear silence. Keyboard clicks, fans and other noise are not
   sent while you are not speaking: dilla listens for a voice (on your device; nothing leaves it) as well as for
   loudness. The gate opens on the first word (a short look-ahead keeps the word's start, which now begins about 20 ms later
-  than before) and stays open 300 ms after you stop. The test plays you back the same way a call sends. Settings
+  than before) and stays open 400 ms after you stop, so soft word endings are not cut. The test plays you back the same way a call sends. Settings
   never opens the microphone except during Let’s check, and Let’s check is not available during a call. **Input mode**
   is **Voice activity** or **Push to talk** (above), with the push-to-talk key and its release delay. Push to talk turns
   the sensitivity gate off: the key decides.

@@ -24,10 +24,12 @@ use crate::noise::FRAME_SAMPLES;
 /// The gate opens at this probability (gate.ts `VoiceGate` opened at 0.6; RNNoise gives clean near speech over 0.9 on
 /// its voiced frames, a dishwasher's clank or far speech rarely this much: after-reset voice.md B.4 item 6)...
 pub const OPEN_AT: f32 = 0.85;
-/// ...stays open while the probability is at least this...
-pub const CLOSE_AT: f32 = 0.5;
-/// ...and closes once it was under [`CLOSE_AT`] for longer than this...
-pub const VOICE_HOLD_MS: f64 = 200.0;
+/// ...stays open while the probability is at least this (owner 2026-12-23: soft word endings were cut at 0.5; the gate
+/// is hard to open and slow to close, so the stay line is low: RNNoise gives a soft ending 0.3-0.5)...
+pub const CLOSE_AT: f32 = 0.3;
+/// ...and closes once it was under [`CLOSE_AT`] for longer than this (owner 2026-12-23: 200 ms cut the voice too
+/// fast; hard to open, slow to close)...
+pub const VOICE_HOLD_MS: f64 = 400.0;
 /// ...or once no frame reached [`OPEN_AT`] for longer than this, however long the probability stays at or over
 /// [`CLOSE_AT`]: a steady noise RNNoise half takes for a voice cannot hold the microphone open.
 pub const STRONG_GAP_MS: f64 = 400.0;
@@ -240,17 +242,50 @@ mod tests {
         }
     }
 
-    /// Opens at 0.85, holds while at least 0.5, closes 200 ms after it fell under 0.5.
+    /// Opens at 0.85, holds while at least 0.3, closes 400 ms after it fell under 0.3 (owner 2026-12-23: hard to open,
+    /// slow to close).
     #[test]
-    fn the_gate_opens_at_0_85_holds_over_0_5_and_closes_after_200_ms() {
+    fn the_gate_opens_at_0_85_holds_over_0_3_and_closes_after_400_ms() {
         let mut g = VoiceGate::default();
         assert!(!g.update(0.8, 0.0), "0.8 does not open");
         assert!(g.update(0.85, 10.0));
-        assert!(g.update(0.5, 20.0), "0.5 holds");
-        assert!(g.update(0.4, 30.0), "under 0.5: the hold starts");
-        assert!(g.update(0.4, 230.0), "200 ms: still held");
-        assert!(!g.update(0.4, 240.0), "over 200 ms: closed");
-        assert!(!g.update(0.8, 250.0), "0.8 does not open again");
+        assert!(g.update(0.3, 20.0), "0.3 holds");
+        assert!(g.update(0.2, 30.0), "under 0.3: the hold starts");
+        assert!(
+            g.update(0.2, 400.0),
+            "400 ms after the strong frame: still held"
+        );
+        assert!(!g.update(0.2, 430.0), "over 400 ms: closed");
+        assert!(!g.update(0.8, 440.0), "0.8 does not open again");
+    }
+
+    /// Owner 2026-12-23 ("we are cutting the voice too fast"): a soft word ending (probability 0.35-0.45) for 350 ms
+    /// after strong speech stays sent; the same ending past 400 ms does not hold the gate forever.
+    #[test]
+    fn a_soft_word_ending_stays_sent_and_a_long_one_closes() {
+        let mut g = VoiceGate::default();
+        assert!(g.update(0.95, 0.0));
+        for n in 1..=35 {
+            let p = if n % 2 == 0 { 0.35 } else { 0.45 };
+            assert!(
+                g.update(p, f64::from(n) * 10.0),
+                "soft tail at {} ms",
+                n * 10
+            );
+        }
+        // A tail under the stay line still holds 350 ms...
+        let mut g = VoiceGate::default();
+        assert!(g.update(0.95, 0.0));
+        for n in 1..=35 {
+            assert!(
+                g.update(0.1, f64::from(n) * 10.0),
+                "quiet tail at {} ms",
+                n * 10
+            );
+        }
+        // ...and 400 ms past the last strong frame nothing holds it.
+        assert!(!g.update(0.1, 420.0), "closed after 400 ms of non-voice");
+        assert!(!g.update(0.45, 430.0), "a soft tail does not reopen it");
     }
 
     /// After-reset voice.md C.5 (a dishwasher RNNoise half takes for a voice): one strong frame, then a probability in
