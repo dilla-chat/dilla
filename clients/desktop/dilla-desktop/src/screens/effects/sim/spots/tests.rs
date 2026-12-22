@@ -1,5 +1,5 @@
 use super::*;
-use crate::screens::effects::sim::hats::{PARTY_RISE, SANTA_RISE};
+use crate::screens::effects::sim::hats::{HAT_RULES, Hats};
 
 fn spot(key: u64, w: f32, outline: Outline, role: Role) -> Spot {
     Spot {
@@ -42,26 +42,23 @@ fn scale_is_width_over_36() {
     assert!((r.dip_at(0.0) - 8.0).abs() < 1e-4);
 }
 
-/// Jonas, 2026-12-22 ("scale to fit"): a worn item's top never rises more than the avatar's room above the rim.
+/// Jonas, 2026-12-22, after the first shot ("design size"): a worn item is drawn at `s = w / 36` whatever the room above
+/// the avatar: a Santa hat on a 30 px message avatar at 30/36, on a 28 px member avatar at 28/36.
 #[test]
-fn a_worn_item_never_rises_above_the_room() {
+fn a_worn_item_is_drawn_at_the_design_size() {
+    let mut rng = EffectsRng::new(1);
     let message = spot(1, 30.0, Outline::Circle, Role::Avatar);
-    for rise in [SANTA_RISE, PARTY_RISE] {
-        let s = message.fit(rise);
-        assert!(s * rise <= message.room + 1e-4, "{rise}: {}", s * rise);
-        assert!(s < message.scale(), "scaled down");
-    }
-    let roomy = Spot {
-        w: 36.0,
-        room: 20.0,
+    let member = Spot {
+        key: 2,
+        w: 28.0,
         ..message
     };
-    assert_eq!(roomy.fit(SANTA_RISE), 1.0, "drawn unscaled");
-    let none = Spot {
-        room: 0.0,
-        ..message
-    };
-    assert_eq!(none.fit(SANTA_RISE), 0.0);
+    assert_eq!(message.room, 6.0, "the avatar row's own room");
+    let mut hats = Hats::new(HAT_RULES);
+    hats.sync(&[message, member], &mut rng);
+    let mut worn: Vec<(u64, f32)> = hats.worn().map(|h| (h.key, h.s)).collect();
+    worn.sort_by_key(|(k, _)| *k);
+    assert_eq!(worn, vec![(1, 30.0 / 36.0), (2, 28.0 / 36.0)]);
 }
 
 fn wide(key: u64, x: f32, w: f32) -> Spot {

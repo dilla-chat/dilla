@@ -47,18 +47,10 @@ impl Spot {
         self.role == Role::Avatar && self.outline == Outline::Circle && self.w >= WEARS_FROM
     }
 
-    /// Sizes on it scale by this (`w / 36`).
+    /// Sizes on it scale by this (`w / 36`). A worn item (a hat, a crown) is drawn at it, rising into the row above as
+    /// the design does (Jonas, 2026-12-22, after the first shot: "design size", not scaled to the 6 px of room).
     pub fn scale(&self) -> f32 {
         self.w / AVATAR_REF
-    }
-
-    /// The scale a worn item is drawn at (Jonas, 2026-12-22, "scale to fit"): `min(s, room / rise)`, where `rise` is how
-    /// far the item reaches above a 36 px avatar's top at `s = 1`. Its top then never rises more than `room` above the rim.
-    pub fn fit(&self, rise: f32) -> f32 {
-        if rise <= 0.0 {
-            return self.scale();
-        }
-        self.scale().min(self.room.max(0.0) / rise)
     }
 
     /// The point at `angle` (radians, 0 to the right, -π/2 up) on a circle `d` px outside the rim (inside for a negative

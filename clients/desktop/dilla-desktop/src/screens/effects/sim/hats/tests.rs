@@ -32,7 +32,7 @@ fn row() -> Vec<Spot> {
 #[test]
 fn every_wearing_avatar_gets_one_hat() {
     let mut rng = EffectsRng::new(1);
-    let mut hats = Hats::new(HAT_RULES, SANTA_RISE);
+    let mut hats = Hats::new(HAT_RULES);
     let spots = row();
     hats.sync(&spots, &mut rng);
     hats.sync(&spots, &mut rng);
@@ -46,7 +46,7 @@ fn every_wearing_avatar_gets_one_hat() {
     );
     for h in &worn {
         let s = spots.iter().find(|s| s.key == h.key).unwrap();
-        assert_eq!(h.s, s.fit(SANTA_RISE), "scaled to fit");
+        assert_eq!(h.s, s.scale(), "at the design size");
         assert!(h.tilt.abs() <= 0.2);
         assert!(
             h.y < s.top + s.w / 2.0 && h.x < s.x + s.w / 2.0,
@@ -65,7 +65,7 @@ fn every_wearing_avatar_gets_one_hat() {
 #[test]
 fn a_hat_follows_its_avatar_when_it_scrolls() {
     let mut rng = EffectsRng::new(2);
-    let mut hats = Hats::new(HAT_RULES, SANTA_RISE);
+    let mut hats = Hats::new(HAT_RULES);
     let mut spots = row();
     hats.sync(&spots, &mut rng);
     let before: Vec<WornHat> = hats.worn().collect();
@@ -92,7 +92,7 @@ fn a_hat_follows_its_avatar_when_it_scrolls() {
 #[test]
 fn a_knocked_hat_falls_as_a_body_and_comes_back() {
     let mut rng = EffectsRng::new(3);
-    let mut hats = Hats::new(HAT_RULES, SANTA_RISE);
+    let mut hats = Hats::new(HAT_RULES);
     let spots = row();
     hats.sync(&spots, &mut rng);
     let mut bodies = Bodies::new();
@@ -123,13 +123,10 @@ fn a_knocked_hat_falls_as_a_body_and_comes_back() {
     // A knock wobbles every hat and never takes them all.
     for seed in 0..32 {
         let mut rng = EffectsRng::new(seed);
-        let mut hats = Hats::new(
-            Rules {
-                chance: 1.0,
-                ..HAT_RULES
-            },
-            SANTA_RISE,
-        );
+        let mut hats = Hats::new(Rules {
+            chance: 1.0,
+            ..HAT_RULES
+        });
         hats.sync(&spots, &mut rng);
         let mut bodies = Bodies::new();
         hats.knock(1.0, 3.2, &mut rng);

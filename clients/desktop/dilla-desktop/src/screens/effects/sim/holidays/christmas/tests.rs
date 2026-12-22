@@ -118,16 +118,16 @@ fn every_avatar_of_26_px_and_up_wears_a_hat() {
     assert_eq!((hats[0].key, hats[0].s), (1, 30.0 / 36.0));
     assert_eq!((hats[1].key, hats[1].s), (2, 28.0 / 36.0));
     assert!(s.refuses(1) && s.refuses(2) && !s.refuses(3));
-    // In the avatar row's 6 px, scaled to fit (Jonas, 2026-12-22): the top never rises more than 6 px over the rim.
+    // In the avatar row's 6 px, at the same size (Jonas, 2026-12-22, after the first shot: "design size").
     let tight = [
         avatar(1, 300.0, 100.0, 30.0, 6.0),
         avatar(2, 300.0, 160.0, 28.0, 6.0),
     ];
     let mut s = State::new(&mut rng);
     step(&mut s, FRAME, &tight, 0.0, &mut pools, &mut rng);
-    for h in s.hats() {
-        assert!(h.s * SANTA_RISE <= 6.0 + 1e-4, "{h:?}");
-    }
+    let mut sizes: Vec<(u64, f32)> = s.hats().map(|h| (h.key, h.s)).collect();
+    sizes.sort_by_key(|(k, _)| *k);
+    assert_eq!(sizes, vec![(1, 30.0 / 36.0), (2, 28.0 / 36.0)]);
     assert_eq!(s.hats().count(), 2);
 }
 

@@ -1,7 +1,8 @@
 //! Hats on avatars (Christmas's Santa hats, the birthday's party hats, `ref SIT.santa`, `SIT.party`): one on every round
 //! avatar of 26 px and up, on its upper left rim, each with its own tilt. A knock sends each one flying on its own
 //! ([`Decors`]) as a [`Body`](super::bodies::Body), and it comes back on its own timer with a new look. A hat follows its
-//! avatar when it scrolls (For Jonas 6, (b)), and is drawn scaled to fit the avatar's room (Jonas, 2026-12-22).
+//! avatar when it scrolls (For Jonas 6, (b)), and is drawn at the design's size, `s = w / 36`, rising into the row above
+//! (Jonas, 2026-12-22, after the first shot: "design size").
 
 use super::bodies::Bodies;
 use super::decor::{Decors, Event, Rules, nearest};
@@ -16,10 +17,6 @@ pub const HAT_RULES: Rules = Rules {
     back: (2600.0, 6200.0),
     pop_in_ms: 320.0,
 };
-/// How far each hat reaches above a 36 px avatar's top at `s = 1`, with the widest tilt and wobble (measured from
-/// `ref SIT.santa` and `SIT.party`): what [`Spot::fit`] scales by.
-pub const SANTA_RISE: f32 = 14.0;
-pub const PARTY_RISE: f32 = 17.0;
 /// Where a hat sits: at this angle on the rim (up and to the left), plus `tilt * ANCHOR_TILT`, this share of the radius
 /// from the centre (`ref l.263`).
 pub const ANCHOR_ANGLE: f32 = -1.92;
@@ -37,7 +34,7 @@ const REACH_BELOW: f32 = 8.0;
 /// A body's look packs the variant and the size in thousandths.
 const SIZE_UNIT: f32 = 1000.0;
 
-/// A hat as drawn: its avatar's key, its anchor, its size `s` (fitted), its tilt, wobble and look, and its pop-in
+/// A hat as drawn: its avatar's key, its anchor, its size `s` (`w / 36`), its tilt, wobble and look, and its pop-in
 /// `scale`. The painter draws it at `s * scale`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WornHat {
@@ -71,7 +68,6 @@ struct Hat {
 pub struct Hats {
     hats: Vec<Hat>,
     decors: Decors,
-    rise: f32,
     events: Vec<Event>,
 }
 
@@ -80,12 +76,11 @@ fn look(rng: &mut EffectsRng) -> (f32, u8) {
 }
 
 impl Hats {
-    /// No hats yet; `rise` is the hat's [`SANTA_RISE`] or [`PARTY_RISE`].
-    pub fn new(rules: Rules, rise: f32) -> Self {
+    /// No hats yet.
+    pub fn new(rules: Rules) -> Self {
         Self {
             hats: Vec::new(),
             decors: Decors::new(0, rules),
-            rise,
             events: Vec::new(),
         }
     }
@@ -156,7 +151,7 @@ impl Hats {
     fn throw(&self, i: usize, push: f32, bodies: &mut Bodies, rng: &mut EffectsRng) {
         let h = &self.hats[i];
         let (x, y) = Self::anchor(h);
-        let s = h.spot.fit(self.rise);
+        let s = h.spot.scale();
         bodies.throw(x, y, h.tilt, push, body_item(h.variant, s), rng);
     }
 
@@ -190,7 +185,7 @@ impl Hats {
                     key: h.spot.key,
                     x,
                     y,
-                    s: h.spot.fit(self.rise),
+                    s: h.spot.scale(),
                     tilt: h.tilt,
                     wobble: self.decors.wobble(i),
                     variant: h.variant,

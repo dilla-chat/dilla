@@ -6,7 +6,7 @@
 use super::{Parts, Recipe, World};
 use crate::screens::effects::sim::bits::Source;
 use crate::screens::effects::sim::decor::{Decors, Event, Phase, Rules, nearest};
-use crate::screens::effects::sim::hats::{HAT_RULES, Hats, SANTA_RISE, WornHat};
+use crate::screens::effects::sim::hats::{HAT_RULES, Hats, WornHat};
 use crate::screens::effects::sim::rng::EffectsRng;
 
 /// Christmas's effect has shipped.
@@ -139,7 +139,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            hats: Box::new(Hats::new(SANTA_RULES, SANTA_RISE)),
+            hats: Box::new(Hats::new(SANTA_RULES)),
             lights: Box::new(Lights {
                 knocked: Decors::new(0, BULB_RULES),
                 brushed: Decors::new(0, BULB_BRUSH_RULES),
