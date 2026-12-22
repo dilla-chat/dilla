@@ -1124,3 +1124,7 @@ otherwise.
 - **4: (a).** Falling pieces land on boxes; hearts, embers and fireworks pass in front.
 - **6: (b).** Worn and rooted things follow their ledge; lying pieces, eggs and pumpkins fall.
 - **1, 5, 7, 8, 9, 10, 11:** not asked; the recommendation stands as a controller ruling.
+- **3, revised by Jonas after seeing the Christmas shot (2026-12-22): (a) design size.** Scaled to fit, the hats were
+  unreadable red specks. Worn items are drawn at the design's size (`s = w / 36`), covering the top of the avatar and
+  rising into the row above as the PNGs show. `a_worn_item_never_rises_above_the_room` is replaced by a test pinning
+  design size.
