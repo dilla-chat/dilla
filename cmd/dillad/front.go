@@ -252,19 +252,19 @@ type sfuConfigError struct{ err error }
 func (e sfuConfigError) Error() string { return e.err.Error() }
 func (e sfuConfigError) Unwrap() error { return e.err }
 
-// livekitPortRangeLo and livekitPortRangeHi are the UDP ports LiveKit v1.13.7 receives media on
-// when livekit.udp_port is 0 outside development mode (mediatransportutil rtcconfig/config.go:96-105).
+// livekitPortRangeLo and livekitPortRangeHi are the UDP ports LiveKit v1.14.1 receives media on
+// when livekit.udp_port is 0 outside development mode (mediatransportutil pkg/rtcconfig/config.go, Validate).
 const livekitPortRangeLo, livekitPortRangeHi = 50000, 60000
 
 // sfuListenAddrs is node_ip and exactly the addresses LiveKit's UDP mux listens on, which are the
 // only addresses it gathers host candidates from (livekit/ice v4.4.0-warp.2 gather.go:526-553): one
 // socket on livekit.udp_port per address localInterfaces keeps (mediatransportutil
-// transport/createmux.go:50-58), which walks the interfaces as this does (transport/ip.go:26-91,
-// v0.0.0-20260821083140-f234b534b095, the version livekit-server v1.13.7 builds with): it skips an
-// interface that is down (:45-47) and, without the loopback candidate, a loopback interface (:48-50)
-// and a loopback address on any other (:69-71); it keeps IPv6 only when isSupportedIPv6 does (:73-78,
-// 95-104: not IPv4-compatible — which ::1 is —, site-local or link-local); and it drops an address
-// livekit.ips_excludes covers (:83-85, the filter of rtcconfig/webrtc_config.go:75-82, 140-141).
+// pkg/transport/createmux.go), which walks the interfaces as this does (pkg/transport/ip.go,
+// v0.0.0-20261116220501-6af81419a977, the version livekit-server v1.14.1 builds with): it skips an
+// interface that is down and, without the loopback candidate, a loopback interface
+// and a loopback address on any other; it keeps IPv6 only when isSupportedIPv6 does
+// (not IPv4-compatible — which ::1 is —, site-local or link-local); and it drops an address
+// livekit.ips_excludes covers (the filter of pkg/rtcconfig/webrtc_config.go).
 // IPv4 link-local addresses are kept, as LiveKit keeps them; turnPeers drops them. local reports
 // whether node_ip is an address of this host, on any interface.
 func sfuListenAddrs(lk config.LiveKit, interfaces func() ([]hostInterface, error)) (node netip.Addr, listen []netip.Addr, local bool, err error) {
@@ -442,8 +442,8 @@ func checkSFUConfig(lk config.LiveKit, sc sfu.Config, interfaces func() ([]hostI
 }
 
 // listenHostsOverlap reports whether TCP listeners on hosts a and b and one port would collide.
-// LiveKit listens on livekit.port with net.Listen("tcp", bind_address:port) (livekit-server v1.13.7
-// pkg/service/server.go:246), so a different address on the same port is no collision (re-review
+// LiveKit listens on livekit.port with net.Listen("tcp", bind_address:port) (livekit-server v1.14.1
+// pkg/service/server.go, the net.Listen loop over the bind addresses), so a different address on the same port is no collision (re-review
 // RR-7). An empty or unspecified host is a dual-stack wildcard in Go and overlaps every address;
 // localhost may be either loopback address; any other name is assumed to overlap.
 func listenHostsOverlap(a, b string) bool {
@@ -624,7 +624,7 @@ func watchSFU(ctx context.Context, done <-chan error, gate *obs.Gate, log *slog.
 	return out
 }
 
-// startSFU runs LiveKit v1.13.7 in this process through internal/sfu, on
+// startSFU runs LiveKit v1.14.1 in this process through internal/sfu, on
 // livekit.bind_address, when livekit.enabled. Its readiness gate is red until
 // the SFU accepts connections. A failure stops serve: an instance configured
 // for voice that silently has none is worse than one that says why it did not

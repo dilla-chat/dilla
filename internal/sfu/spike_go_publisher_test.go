@@ -10,8 +10,8 @@ package sfu
 //
 // Without -race on purpose: (c) measures WriteSample latency, which the race detector's
 // instrumentation inflates, and a video publish into the pinned LiveKit trips an upstream data race
-// (livekit-server v1.13.7 pkg/rtc/participant.go:1153, updateRidsFromSDP against the signalling
-// encoder) that fails whichever test is running with "race detected during execution of test".
+// (livekit-server v1.13.7 pkg/rtc/participant.go, updateRidsFromSDP against the signalling
+// encoder; not re-measured on the v1.14.1 pin) that fails whichever test is running with "race detected during execution of test".
 //
 // Every number the result document quotes is printed on a line that starts with "SPIKE".
 

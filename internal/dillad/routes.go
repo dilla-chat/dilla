@@ -318,7 +318,7 @@ func mountRTC(mux *server.Mux, s SFU, gate RTCGate, trusted []netip.Prefix, limi
 //
 // A resume is the one exception to the per-source comparison. LiveKit resumes a participant it still
 // holds without re-reading the token's grants and refuses a resume of one it does not hold
-// (roommanager.go:326-420), and its own refreshed token carries the participant's current promoted
+// (pkg/service/roommanager.go, the reconnect branch of StartSession), and its own refreshed token carries the participant's current promoted
 // grant, so a sharer's signalling reconnect must still pass. The gate recognises a resume exactly as
 // LiveKit does (sfu.JoinIsResume): on the v0 form, no join_request and reconnect "1" or "true"; on
 // the v1 form livekit-client 2.22.3 uses, the Reconnect flag of the wrapped join request, parsed
