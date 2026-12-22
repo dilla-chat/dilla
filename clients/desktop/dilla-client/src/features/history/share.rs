@@ -27,7 +27,7 @@
 //!
 //! Part keys stay in the core's zeroized answer and are never decoded here; errors and diagnostics carry codes only.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -329,6 +329,10 @@ pub(crate) fn all_opted_in(required: &BTreeSet<[u8; 16]>, opt_ins: &[OptIn]) -> 
 #[derive(Default)]
 pub(crate) struct Sharer {
     busy: Mutex<HashSet<[u8; 16]>>,
+    /// Requests stopped only because their group's stored messages could not be read yet (the start's feed read, a
+    /// feed retry: [`Outcome::RemovalsUnread`]), by request: answered again, every check run anew, when the gate
+    /// releases a group ([`on_released`]). At most [`PARKED_MAX`].
+    parked: Mutex<HashMap<[u8; 16], Wanted>>,
     /// Woken whenever a group's rows or outbox changed: a share waiting for its type 7 to be stored looks again.
     changed: tokio::sync::Notify,
     #[cfg(feature = "testing")]
@@ -351,6 +355,39 @@ impl Sharer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&request);
+    }
+
+    /// Keeps `w` to answer again once its group may be read (`park`), or forgets it (any other outcome).
+    fn park(&self, w: Wanted, park: bool) {
+        let mut parked = self
+            .parked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !park {
+            parked.remove(&w.request_id);
+        } else if parked.len() < PARKED_MAX || parked.contains_key(&w.request_id) {
+            parked.insert(w.request_id, w);
+        }
+    }
+
+    /// The parked requests, taken out (each is parked again if it is still blocked).
+    fn take_parked(&self) -> Vec<Wanted> {
+        self.parked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+            .map(|(_, w)| w)
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn parked(&self) -> Vec<[u8; 16]> {
+        self.parked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect()
     }
 
     /// A group's rows or outbox changed (the engine's hook).
@@ -466,13 +503,34 @@ pub(crate) fn on_ready(inner: &Arc<Inner>) {
     }));
 }
 
-/// One request, start to end, unless another task is already on it.
+/// The most requests kept for a group that cannot be read yet ([`Sharer::park`]); more are left to the next ready.
+const PARKED_MAX: usize = 64;
+
+/// The gate released a group ([`crate::client::Inner::removals_released`] moved): every request parked as
+/// [`Outcome::RemovalsUnread`] is answered again, one at a time, with every check.
+pub(crate) fn on_released(inner: &Arc<Inner>) {
+    let parked = inner.sharer().take_parked();
+    if parked.is_empty() {
+        return;
+    }
+    let inner2 = inner.clone();
+    drop(inner.spawn(async move {
+        for wanted in parked {
+            answer(&inner2, wanted).await;
+        }
+        Ok::<(), crate::ClientError>(())
+    }));
+}
+
+/// One request, start to end, unless another task is already on it. A request stopped only because its group cannot
+/// be read yet is parked for the next release ([`on_released`]).
 async fn answer(inner: &Arc<Inner>, wanted: Wanted) {
     let sharer = inner.sharer().clone();
     if !sharer.begin(wanted.request_id) {
         return;
     }
     let outcome = share(inner, &sharer, &wanted).await;
+    sharer.park(wanted, outcome == Outcome::RemovalsUnread);
     sharer.end(wanted.request_id);
     record(inner, outcome);
 }
@@ -1748,6 +1806,61 @@ mod tests {
                 Err(Outcome::RemovalsUnread)
             ),
             "a group this device does not hold is not shared"
+        );
+    }
+
+    /// Copilot round (PR #294): a request stopped only because its group cannot be read yet (the start's feed read)
+    /// is kept, and answered again from the first check on a release ([`on_released`]); any other outcome forgets it.
+    /// (Offline, a request past the gate waits on the instance, so the re-answer is shown still blocked.)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_blocked_by_the_gate_is_answered_again_on_release() {
+        use crate::client::tests::{
+            SEED_CHANNEL, offline_inner_closed, seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, mut published, _dir) = offline_inner_closed(store, seeded_state());
+        let wanted = Wanted {
+            request_id: [0x21; 16],
+            channel_id: SEED_CHANNEL,
+            joiner_user: JOINER,
+            joiner_device: DEVICE,
+            join_epoch: 1,
+            depth_wire: Some(1),
+        };
+        answer(&inner, wanted).await;
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        assert_eq!(
+            state.diagnostics.history_shares.get("REMOVALS_UNREAD"),
+            Some(&1)
+        );
+        assert_eq!(inner.sharer().parked(), vec![wanted.request_id], "kept");
+        on_released(&inner);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                published.apply(&mut state);
+                if state.diagnostics.history_shares.get("REMOVALS_UNREAD") == Some(&2) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("answered again, every check run");
+        assert_eq!(
+            inner.sharer().parked(),
+            vec![wanted.request_id],
+            "still blocked: kept"
+        );
+        // Another outcome forgets it.
+        inner.sharer().park(wanted, false);
+        assert!(inner.sharer().parked().is_empty());
+        on_released(&inner);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        published.apply(&mut state);
+        assert_eq!(
+            state.diagnostics.history_shares.get("REMOVALS_UNREAD"),
+            Some(&2)
         );
     }
 }

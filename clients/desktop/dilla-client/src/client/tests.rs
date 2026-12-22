@@ -1544,6 +1544,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
         avatars: Arc::default(),
         emoji: Arc::default(),
         previews: Arc::default(),
+        pins_waiting: Arc::default(),
         taps: Taps::default(),
     });
     let client = Client {
@@ -1672,6 +1673,7 @@ fn offline_client_tapped(
             avatars: Arc::default(),
             emoji: Arc::default(),
             previews: Arc::default(),
+            pins_waiting: Arc::default(),
             taps: Taps::default(),
         })
     };
@@ -2802,12 +2804,9 @@ pub(crate) const SEED_GROUP: [u8; 16] = [10; 16];
 /// messages: a root "the root message" and a thread reply to it, "a reply in the thread". Answers the store and the
 /// root's id.
 pub(crate) fn seeded_community_store() -> (Arc<Mutex<rusqlite::Connection>>, [u8; 16]) {
-    use dilla_core::cbor::Encoder;
     let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
     let mut core = dilla_core::client::ClientCore::open(store.clone()).unwrap();
-    // The Ed25519 base point: a valid public key for the instance signer.
-    let mut signer = [0x66; 32];
-    signer[0] = 0x58;
+    let signer = seed_signer();
     core.signup_begin(&[1; 16]).unwrap();
     core.signup_complete(&[2; 16], "dag", 1_800_000_000, &signer)
         .unwrap();
@@ -2821,38 +2820,57 @@ pub(crate) fn seeded_community_store() -> (Arc<Mutex<rusqlite::Connection>>, [u8
     .unwrap();
     core.group_registered(&SEED_GROUP, 1).unwrap();
     let mut send = |seq: u64, body: &str, thread: Option<[u8; 16]>| {
-        let mut e = Encoder::new();
-        e.array(5)
-            .uint(0)
-            .opt_bytes(None)
-            .text(body)
-            .array(0)
-            .opt_bytes(thread.as_ref().map(|t| t.as_slice()));
-        let prepared = core
-            .send_prepare(&SEED_GROUP, &e.into_vec(), 1_800_000_000)
-            .unwrap();
-        let msg = crate::sync::value::Rows::of(&prepared)
-            .ok()
-            .and_then(|rows| {
-                rows.iter()
-                    .next()
-                    .and_then(|v| crate::sync::value::bin16(v).ok())
-            })
-            .expect("send_prepare answers [msg_id]");
-        core.send_encrypt(&msg).unwrap();
-        let mut answer = Encoder::new();
-        answer
-            .array(3)
-            .uint(seq)
-            .bytes(&[seq as u8; 32])
-            .uint(1_800_000_000 + seq);
-        core.send_confirm(&msg, &answer.into_vec()).unwrap();
-        msg
+        send_own(&mut core, SEED_GROUP, seq, body, thread)
     };
     let root = send(1, "the root message", None);
     send(2, "a reply in the thread", Some(root));
     drop(core);
     (store, root)
+}
+
+/// Stores an own confirmed message `body` at `seq` in `group` (a reply in `thread`): its id.
+pub(crate) fn send_own(
+    core: &mut dilla_core::client::ClientCore,
+    group: [u8; 16],
+    seq: u64,
+    body: &str,
+    thread: Option<[u8; 16]>,
+) -> [u8; 16] {
+    use dilla_core::cbor::Encoder;
+    let mut e = Encoder::new();
+    e.array(5)
+        .uint(0)
+        .opt_bytes(None)
+        .text(body)
+        .array(0)
+        .opt_bytes(thread.as_ref().map(|t| t.as_slice()));
+    let prepared = core
+        .send_prepare(&group, &e.into_vec(), 1_800_000_000)
+        .unwrap();
+    let msg = crate::sync::value::Rows::of(&prepared)
+        .ok()
+        .and_then(|rows| {
+            rows.iter()
+                .next()
+                .and_then(|v| crate::sync::value::bin16(v).ok())
+        })
+        .expect("send_prepare answers [msg_id]");
+    core.send_encrypt(&msg).unwrap();
+    let mut answer = Encoder::new();
+    answer
+        .array(3)
+        .uint(seq)
+        .bytes(&[seq as u8; 32])
+        .uint(1_800_000_000 + seq);
+    core.send_confirm(&msg, &answer.into_vec()).unwrap();
+    msg
+}
+
+/// The instance signer [`seeded_community_store`] signed up with (the Ed25519 base point).
+pub(crate) fn seed_signer() -> [u8; 32] {
+    let mut signer = [0x66; 32];
+    signer[0] = 0x58;
+    signer
 }
 
 /// What an offline client publishes, applied by the test ([`offline_inner`]).
@@ -2920,6 +2938,7 @@ pub(crate) fn offline_inner_closed(
         avatars: Arc::default(),
         emoji: Arc::default(),
         previews: Arc::default(),
+        pins_waiting: Arc::default(),
         taps: Taps::default(),
     });
     (inner, Published(rx), dir)
@@ -3438,6 +3457,7 @@ fn inner_of(
         avatars: Arc::default(),
         emoji: Arc::default(),
         previews: Arc::default(),
+        pins_waiting: Arc::default(),
         taps: Taps::default(),
     });
     let _ = p.inner.set(Arc::downgrade(&inner));
@@ -3528,4 +3548,30 @@ fn a_gated_group_does_not_move_the_read_marker() {
     assert!(read_blocked(&row(2), &gate, &state));
     gate.unread.clear();
     assert!(!read_blocked(&row(2), &gate, &state));
+}
+
+/// Copilot round (PR #294): what `refresh_channels` read for a channel is asked again just before the loop publishes
+/// ([`Publisher::take_down_held`]): a group held while the reads waited on the core is taken down, a readable one kept.
+#[tokio::test]
+async fn a_group_held_during_the_refresh_reads_is_taken_down_before_the_publish() {
+    let channel = ChannelId(SEED_CHANNEL);
+    let root = MessageId([3; 16]);
+    let (store, _) = seeded_community_store();
+    let (mut p, _rx, _state_rx, _core, engine) = offline_publisher_on(store);
+    {
+        let mut g = gate(&p.removals);
+        let (generation, started) = g.start();
+        g.read(generation, (started, HashMap::new()));
+    }
+    p.state = seeded_state();
+    show_stored(&mut p.state, channel, root);
+    open_thread_of(&mut p.state, channel, root);
+    let rows = engine.groups().await;
+    let channels = HashSet::from([SEED_CHANNEL]);
+    p.take_down_held(&channels, &rows);
+    assert!(p.state.timelines.contains_key(&channel), "readable: kept");
+    // A hold lands while the reads wait (a feed read failed, or the engine marked the group owed).
+    gate(&p.removals).unread(SEED_GROUP);
+    p.take_down_held(&channels, &rows);
+    assert!(nothing_shown_of(&p.state, channel, root));
 }

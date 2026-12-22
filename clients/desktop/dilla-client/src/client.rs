@@ -610,6 +610,9 @@ pub(crate) struct Inner {
     /// The link previews' runtime: the 10-minute memory cache, the two fetch slots, the outcome counters
     /// (`features::preview`).
     previews: Arc<crate::features::preview::Runtime>,
+    /// The channels whose pins were asked while their group could not be read (`features::messages::load_pins`): read
+    /// again on a release.
+    pins_waiting: Arc<Mutex<HashMap<ChannelId, [u8; 16]>>>,
     /// The publisher's removal gate, read by every reader of stored messages ([`Inner::stored_access`]).
     removals: SharedGate,
     #[cfg_attr(
@@ -872,6 +875,7 @@ impl Client {
             avatars: Arc::default(),
             emoji: Arc::default(),
             previews: Arc::default(),
+            pins_waiting: Arc::default(),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -1617,6 +1621,10 @@ impl Inner {
 
     pub(crate) fn previews(&self) -> &Arc<crate::features::preview::Runtime> {
         &self.previews
+    }
+
+    pub(crate) fn pins_waiting(&self) -> &Mutex<HashMap<ChannelId, [u8; 16]>> {
+        &self.pins_waiting
     }
 
     /// The instance's host name (a link to it is never previewed), lower-case; empty when its URL has none.
@@ -3010,6 +3018,8 @@ impl Publisher {
             if gate(&self.removals).released != released
                 && let Some(inner) = self.inner.get().and_then(Weak::upgrade)
             {
+                crate::features::history::share::on_released(&inner);
+                crate::features::messages::on_released(&inner);
                 tokio::spawn(async move {
                     let _ = crate::features::mentions::reload(&inner).await;
                 });
@@ -3720,6 +3730,25 @@ impl Publisher {
         .await
         {
             self.state.unread = build_badges(&activity, &channel_of);
+        }
+        // The reads above wait on the core: a group may have been held meanwhile (a feed read failed, the engine marked
+        // it owed as it turned active). Asked again here, with no wait left before this loop publishes, so what the
+        // reads assembled of a group held since is taken down rather than shown.
+        let rows = self.engine.groups().await;
+        self.take_down_held(channels, &rows);
+    }
+
+    /// Takes down what `channels` show of a group that is no longer to be read ([`stored_access`] against the gate and
+    /// the state now). Synchronous: no hold can land between this check and the publish that follows it.
+    fn take_down_held(&mut self, channels: &HashSet<[u8; 16]>, rows: &[GroupRow]) {
+        let held = gate(&self.removals);
+        for channel in channels {
+            let id = ChannelId(*channel);
+            let access = channel_group(id, rows)
+                .map_or(StoredAccess::Held, |g| stored_access(g, &held, &self.state));
+            if access == StoredAccess::Held {
+                take_down_stored(&mut self.state, id);
+            }
         }
     }
 

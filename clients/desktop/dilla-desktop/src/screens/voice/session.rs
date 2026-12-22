@@ -2078,7 +2078,9 @@ async fn in_call(
     let mut rings = call.remote_speaking();
     let mut remote_speaking: BTreeSet<String> = BTreeSet::new();
     let mut local_ring = call.local_speaking();
-    let mut own_ring = false;
+    // From the ring as it stands: the mic feeder starts as the mic is published, before the join answers, so the ring
+    // may already be lit, and a subscription marks the value it starts on seen (no change would wake the loop for it).
+    let mut own_ring = *local_ring.borrow();
     let mut own_on = false;
     let mut own_sending = false;
     // The remote devices with a verified audio track, and those with a video stream: the media peers the stage's tiles are.
@@ -4578,6 +4580,10 @@ mod tests {
         assert!(code.contains("call.remote_speaking()"));
         assert!(code.contains("call.local_speaking()"));
         assert!(code.contains("own_ring && own_sending"));
+        // Copilot round (PR #294): the own ring starts from the call's value, not dark: one lit before the loop
+        // subscribed is drawn.
+        assert!(code.contains("let mut own_ring = *local_ring.borrow();"));
+        assert!(!code.contains("let mut own_ring = false;"));
         assert!(!code.contains("call.local_audio_level()"));
         assert!(!code.contains("SpeakingDetector"));
     }
