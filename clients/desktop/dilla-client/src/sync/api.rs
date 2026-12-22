@@ -364,6 +364,7 @@ impl Api {
         // copy is a zeroizing one too.
         let body = Zeroizing::new(body.unwrap_or_default());
         let started = tokio::time::Instant::now();
+        let mut waited = false;
         loop {
             let answer = self
                 .socket
@@ -394,9 +395,13 @@ impl Api {
             let error = ApiError::from_body(answer.status, &answer.body);
             if error.status == 429
                 && retry429
-                && let Some(wait) =
-                    super::requests::rate_limit_wait(error.retry_after_ms, started.elapsed())
+                && let Some(wait) = super::requests::rate_limit_wait(
+                    error.retry_after_ms,
+                    started.elapsed(),
+                    !waited,
+                )
             {
+                waited = true;
                 tokio::time::sleep(wait).await;
                 continue;
             }
@@ -1380,5 +1385,137 @@ mod tests {
             dilla_core::identity::sha256(&pre)[..16].to_vec()
         );
         assert_eq!(message_idem(&[1; 16], b"x").len(), 16);
+    }
+
+    /// An [`Api`] over `script`'s socket (up), counting the refusals its hook is told of.
+    fn scripted(
+        script: &Arc<super::super::requests::script::Script>,
+    ) -> (
+        Arc<Api>,
+        Arc<SocketRequests>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let core = Arc::new(Mutex::new(
+            ClientCore::open(Arc::new(Mutex::new(conn))).unwrap(),
+        ));
+        let auth = AuthToken::new("token");
+        let http =
+            ReqwestHttp::new(url::Url::parse("http://127.0.0.1:9").unwrap(), auth.clone()).unwrap();
+        let socket = super::super::requests::script::up(script);
+        let refused = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = refused.clone();
+        let api = Api::new(
+            http,
+            socket.clone(),
+            auth,
+            core,
+            Arc::new(move |_: &str| {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }),
+        );
+        (Arc::new(api), socket, refused)
+    }
+
+    const GROUP: &str = "0123456789abcdef0123456789abcdef";
+
+    async fn get(api: &Api, retry429: bool) -> Result<Answer, ApiError> {
+        api.socket_call::<crate::http::routes::GetChannelCall>(&[GROUP], None, None, retry429)
+            .await
+    }
+
+    /// The path the structure read takes: eight refusals of "wait 100 ms", then an answer, inside the budget.
+    #[tokio::test(start_paused = true)]
+    async fn socket_call_waits_out_eight_429s() {
+        use super::super::requests::script::{Script, refusal, response};
+        let script = Arc::new(Script::default());
+        let (api, socket, refused) = scripted(&script);
+        let call = tokio::spawn(async move { get(&api, true).await });
+        for n in 0..8 {
+            let (id, _) = script.request(n).await;
+            socket.on_response(&response(id, 429, &refusal("E_RATE_LIMITED", Some(100))));
+        }
+        let (id, _) = script.request(8).await;
+        socket.on_response(&response(id, 200, b"\x80"));
+        assert_eq!(call.await.unwrap().expect("answered").status, 200);
+        assert_eq!(refused.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// Callers refused together do not come back together.
+    #[tokio::test(start_paused = true)]
+    async fn socket_call_waits_differ_between_callers() {
+        use super::super::requests::script::{Script, refusal, response};
+        let script = Arc::new(Script::default());
+        let (api, socket, _) = scripted(&script);
+        let _calls: Vec<_> = (0..8)
+            .map(|_| {
+                let api = api.clone();
+                tokio::spawn(async move { get(&api, true).await })
+            })
+            .collect();
+        let mut ids = Vec::new();
+        for n in 0..8 {
+            ids.push(script.request(n).await.0);
+        }
+        for id in ids {
+            socket.on_response(&response(id, 429, &refusal("E_RATE_LIMITED", Some(100))));
+        }
+        let mut steps = std::collections::BTreeSet::new();
+        let mut seen = script.written();
+        for ms in 1..=400u64 {
+            tokio::time::advance(Duration::from_millis(1)).await;
+            for _ in 0..16 {
+                tokio::task::yield_now().await;
+            }
+            if script.written() != seen {
+                seen = script.written();
+                steps.insert(ms);
+            }
+        }
+        assert_eq!(seen, 16, "every caller wrote again");
+        assert!(steps.len() > 1, "all wrote again at {steps:?}");
+    }
+
+    /// A call that opts out of the retry gets the 429 at once, and the hook hears of it.
+    #[tokio::test(start_paused = true)]
+    async fn socket_call_without_retry429_returns_the_429_at_once() {
+        use super::super::requests::script::{Script, refusal, response};
+        let script = Arc::new(Script::default());
+        let (api, socket, refused) = scripted(&script);
+        let started = tokio::time::Instant::now();
+        let call = tokio::spawn(async move { get(&api, false).await });
+        let (id, _) = script.request(0).await;
+        socket.on_response(&response(id, 429, &refusal("E_RATE_LIMITED", Some(100))));
+        let error = call.await.unwrap().unwrap_err();
+        assert!(error.is(429, "E_RATE_LIMITED"));
+        assert_eq!(script.written(), 1);
+        assert!(started.elapsed() < Duration::from_millis(50));
+        assert_eq!(refused.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A 429 that stays: past the budget the refusal comes back and the hook is told once.
+    #[tokio::test(start_paused = true)]
+    async fn socket_call_gives_up_after_the_budget_and_tells_the_hook() {
+        use super::super::requests::script::{Script, refusal, response};
+        let script = Arc::new(Script::default());
+        let (api, socket, refused) = scripted(&script);
+        let started = tokio::time::Instant::now();
+        let call = tokio::spawn(async move { get(&api, true).await });
+        let mut n = 0;
+        while !call.is_finished() {
+            let (id, _) = script.request(n).await;
+            socket.on_response(&response(id, 429, &refusal("E_RATE_LIMITED", Some(100))));
+            n += 1;
+            for _ in 0..16 {
+                tokio::task::yield_now().await;
+            }
+        }
+        assert!(call.await.unwrap().unwrap_err().is(429, "E_RATE_LIMITED"));
+        let spent = started.elapsed();
+        assert!(
+            spent >= Duration::from_secs(5) && spent <= Duration::from_secs(11),
+            "gave up after {spent:?}"
+        );
+        assert_eq!(refused.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

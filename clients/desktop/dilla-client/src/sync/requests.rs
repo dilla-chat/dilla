@@ -685,18 +685,23 @@ pub(crate) mod script;
 #[cfg(test)]
 mod tests;
 
-/// `Api::socket_call`'s attempts and its longest 429 wait (client.ts `RETRY`).
 /// How long a request refused by a route meter (429) is tried again before the refusal reaches its caller: a herd of
 /// requests (an account's startup reads) drains a meter in seconds, so patience is a time, not a count.
 pub(crate) const RATE_LIMIT_BUDGET: Duration = Duration::from_secs(10);
 
 /// The wait before a request refused by a route meter is written again, or `None` when the budget is spent: the
-/// instance's `Retry-After` (1 s when it names none) is the floor, and a jitter of up to as much again (at least 250
-/// ms) is added, so callers refused together do not come back together. `elapsed` is the time since the first try.
-pub(crate) fn rate_limit_wait(retry_after_ms: Option<u64>, elapsed: Duration) -> Option<Duration> {
-    let floor = retry_after_ms.unwrap_or(1000);
-    let wait = Duration::from_millis(floor + jitter(floor.max(250) + 1));
-    (elapsed + wait <= RATE_LIMIT_BUDGET).then_some(wait)
+/// instance's `Retry-After` (1 s when it names none, at most 60 s) is the floor, and a jitter of up to as much again (at
+/// least 250 ms, at most 5 s) is added, so callers refused together do not come back together. `elapsed` is the time
+/// since the first try. The first wait of a request (`first`) is always taken, even past the budget: an instance that
+/// names a long wait is waited for once, and the budget only ends the tries after it.
+pub(crate) fn rate_limit_wait(
+    retry_after_ms: Option<u64>,
+    elapsed: Duration,
+    first: bool,
+) -> Option<Duration> {
+    let floor = retry_after_ms.unwrap_or(1000).min(60_000);
+    let wait = Duration::from_millis(floor + jitter(floor.clamp(250, 5_000) + 1));
+    (first || elapsed + wait <= RATE_LIMIT_BUDGET).then_some(wait)
 }
 
 /// A fresh idempotency key (16 bytes from the OS CSPRNG), or `None` when the OS gives no randomness: a key is never
@@ -757,6 +762,7 @@ impl<H: Http> SocketHttp<H> {
             })?)
         };
         let started = Instant::now();
+        let mut waited = false;
         loop {
             let answer = self
                 .socket
@@ -784,8 +790,10 @@ impl<H: Http> SocketHttp<H> {
                 && let Some(wait) = rate_limit_wait(
                     ApiError::from_body(answer.status, &answer.body).retry_after_ms,
                     started.elapsed(),
+                    !waited,
                 )
             {
+                waited = true;
                 tokio::time::sleep(wait).await;
                 continue;
             }

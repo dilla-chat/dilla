@@ -363,15 +363,47 @@ async fn callers_refused_together_write_again_at_different_times() {
 #[test]
 fn the_429_wait_is_the_floor_plus_jitter_inside_the_budget() {
     let waits: Vec<_> = (0..64)
-        .map(|_| rate_limit_wait(Some(100), Duration::ZERO).expect("inside the budget"))
+        .map(|_| rate_limit_wait(Some(100), Duration::ZERO, true).expect("inside the budget"))
         .collect();
     assert!(waits.iter().all(|w| *w >= Duration::from_millis(100)));
     assert!(waits.iter().all(|w| *w <= Duration::from_millis(100 + 250)));
     assert!(waits.iter().any(|w| *w != waits[0]), "jittered: {waits:?}");
     // No Retry-After: 1 s and up to 1 s more.
-    let w = rate_limit_wait(None, Duration::ZERO).unwrap();
+    let w = rate_limit_wait(None, Duration::ZERO, true).unwrap();
     assert!(w >= Duration::from_secs(1) && w <= Duration::from_secs(2));
     // The budget: a wait that would end past it is not taken.
-    assert!(rate_limit_wait(Some(100), Duration::from_secs(10)).is_none());
-    assert!(rate_limit_wait(Some(5_000), Duration::from_secs(6)).is_none());
+    assert!(rate_limit_wait(Some(100), Duration::from_secs(10), false).is_none());
+    assert!(rate_limit_wait(Some(5_000), Duration::from_secs(6), false).is_none());
+    // The first wait is always taken, a long one included (capped at 60 s, plus at most 5 s of jitter).
+    let w =
+        rate_limit_wait(Some(15_000), Duration::ZERO, true).expect("a long first wait is taken");
+    assert!(w >= Duration::from_secs(15) && w <= Duration::from_secs(20));
+    let w = rate_limit_wait(Some(600_000), Duration::ZERO, true).unwrap();
+    assert!(w >= Duration::from_secs(60) && w <= Duration::from_secs(65));
+}
+
+/// An instance that names a wait past the budget is waited for once (the old code waited up to 60 s, five times), and the
+/// budget ends the tries after it.
+#[tokio::test(start_paused = true)]
+async fn a_long_retry_after_is_waited_for_once() {
+    let script = Arc::new(Script::default());
+    let socket = up(&script);
+    let http = SocketHttp::new(socket.clone(), Counting::default());
+    let started = tokio::time::Instant::now();
+    let call = tokio::spawn(async move { http.call::<GetChannelCall>(&[GROUP], NoBody).await });
+    let (id, _) = script.request(0).await;
+    socket.on_response(&response(id, 429, &refusal("E_RATE_LIMITED", Some(15_000))));
+    run_ready().await;
+    tokio::time::advance(Duration::from_millis(14_900)).await;
+    run_ready().await;
+    assert_eq!(script.written(), 1, "still waiting for the instance's 15 s");
+    tokio::time::advance(Duration::from_secs(6)).await;
+    let (id, _) = script.request(1).await;
+    assert!(started.elapsed() >= Duration::from_secs(15));
+    socket.on_response(&response(id, 429, &refusal("E_RATE_LIMITED", Some(15_000))));
+    match call.await.unwrap() {
+        Err(HttpError::Status { status: 429, .. }) => {}
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(script.written(), 2, "no third try past the budget");
 }
