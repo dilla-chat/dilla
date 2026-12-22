@@ -176,6 +176,8 @@ pub struct Field {
     respread: bool,
     /// On the next step after growing, the chance that a falling piece is re-spread over the new area.
     grow_share: f32,
+    /// The pieces of the other kinds (bits, sparks, bodies) that count against the same `MAX_PIECES` (`sim::budget`).
+    others: usize,
 }
 
 /// Horizontal drift is `breeze + sway`; these are the prototype's numbers.
@@ -217,6 +219,7 @@ impl Field {
             h,
             respread: false,
             grow_share: 0.0,
+            others: 0,
         };
         for _ in 0..target {
             let p = f.spawn(true, rng, &Solids::default());
@@ -317,7 +320,7 @@ impl Field {
     fn burst(&mut self, x: f32, y: f32, out: f32, rng: &mut EffectsRng, solids: &Solids) {
         let n = 2 + usize::from(rng.chance(0.5));
         for _ in 0..n {
-            if self.frags.len() >= MAX_FRAGS || self.pieces.len() + self.frags.len() >= MAX_PIECES {
+            if self.frags.len() >= MAX_FRAGS || self.room() == 0 {
                 return;
             }
             let r = rng.range(0.4, 0.8);
@@ -408,8 +411,7 @@ impl Field {
             )
         };
         let mut live = self.pieces.iter().filter(|p| !p.loose).count();
-        while !only_loose && live < self.target && self.pieces.len() + self.frags.len() < MAX_PIECES
-        {
+        while !only_loose && live < self.target && self.room() > 0 {
             let p = self.spawn(false, rng, solids);
             self.pieces.push(p);
             live += 1;
@@ -545,9 +547,14 @@ impl Field {
             .extend(loose.iter().take(room).map(|p| Piece { loose: true, ..*p }));
     }
 
-    /// How many more pieces fit in the budget (fragments count).
+    /// How many more pieces fit in the budget: the fragments count, and so do the other kinds (`set_others`).
     pub fn room(&self) -> usize {
-        MAX_PIECES.saturating_sub(self.pieces.len() + self.frags.len())
+        MAX_PIECES.saturating_sub(self.pieces.len() + self.frags.len() + self.others)
+    }
+
+    /// How many pieces of the other kinds (bits, sparks, bodies) exist now: they share the budget.
+    pub fn set_others(&mut self, n: usize) {
+        self.others = n;
     }
 
     /// How many pieces are loose (thrown off a pile).

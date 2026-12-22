@@ -1,6 +1,10 @@
 //! Seasonal effects, task A3: the real components leave ledges for the effects layer (`dilla_desktop_ui::ledge`).
 #![cfg(feature = "automation")]
 
+mod effects_support;
+
+use effects_support::*;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +15,8 @@ use dilla_client::state::voice::{OwnCall, SfuRemote, VoiceParticipant, flags};
 use dilla_client::state::{
     AppState, Channel, ChannelGroupState, ChannelId, CommunityId, DeviceId, Member, UserId,
 };
-use dilla_desktop::app::{AppView, Launch};
+use dilla_desktop::app::AppView;
+use dilla_desktop::screens::effects::sim::Scene;
 use dilla_desktop::screens::effects::sim::rules::PauseReason;
 use dilla_desktop::screens::effects::{self, layer};
 use dilla_desktop::screens::voice;
@@ -25,42 +30,6 @@ use gpui::{
     VisualTestContext, Window, WindowId, div, px,
 };
 use jiff::civil::{Date, date};
-
-fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../parity/fixtures")
-        .join(format!("{name}.json"))
-}
-
-/// A window drawing the real app from `name`'s fixture, with the ledge store open.
-fn app<'a>(
-    cx: &'a mut TestAppContext,
-    name: &str,
-) -> (Entity<AppView>, &'a mut VisualTestContext, WindowId) {
-    cx.update(dilla_desktop::install);
-    let loaded = dilla_desktop::fixture::Fixture::load(&fixture(name), None)
-        .unwrap_or_else(|e| panic!("{name}: {e}"));
-    let size = gpui::size(px(loaded.window.0), px(loaded.window.1));
-    let (app, vcx) =
-        cx.add_window_view(|window, cx| AppView::new(Launch::fixture(loaded), window, cx));
-    vcx.simulate_resize(size);
-    vcx.run_until_parked();
-    let id = vcx.update(|window, _| window.window_handle().window_id());
-    vcx.update(|_, cx| ledge::open(id, cx));
-    redraw(vcx, &app);
-    (app, vcx, id)
-}
-
-/// Every view of the window draws again, so each leaves its ledges anew.
-fn redraw(vcx: &mut VisualTestContext, app: &Entity<AppView>) {
-    vcx.update(|window, cx| {
-        cx.notify(app.entity_id());
-        window.refresh();
-    });
-    vcx.run_until_parked();
-    vcx.update(|window, _| window.refresh());
-    vcx.run_until_parked();
-}
 
 fn visible(vcx: &mut VisualTestContext, id: WindowId) -> Vec<LedgeRect> {
     let mut out = Vec::new();
@@ -376,73 +345,6 @@ fn ledges_sit_on_the_components_top_edge(cx: &mut TestAppContext) {
 
 fn dec(day: i8) -> Option<Date> {
     Some(date(2026, 12, day))
-}
-
-/// A main window drawing `name`'s fixture, with the seasonal `date` set before it opens, the window active and the layer's flakes
-/// seeded. The ledge store is the layer's own.
-fn snow<'a>(
-    cx: &'a mut TestAppContext,
-    name: &str,
-    date: Option<Date>,
-    active: bool,
-) -> (Entity<AppView>, &'a mut VisualTestContext, WindowId) {
-    snow_with(cx, name, date, active, false)
-}
-
-/// [`snow`] with the reduced-motion setting `reduce` (a fixture window turns it on, so it is set after the window opens).
-fn snow_with<'a>(
-    cx: &'a mut TestAppContext,
-    name: &str,
-    date: Option<Date>,
-    active: bool,
-    reduce: bool,
-) -> (Entity<AppView>, &'a mut VisualTestContext, WindowId) {
-    cx.update(dilla_desktop::install);
-    cx.update(|cx| effects::set_date(date, cx));
-    let loaded = dilla_desktop::fixture::Fixture::load(&fixture(name), None)
-        .unwrap_or_else(|e| panic!("{name}: {e}"));
-    let size = gpui::size(px(loaded.window.0), px(loaded.window.1));
-    let (app, vcx) =
-        cx.add_window_view(|window, cx| AppView::new(Launch::fixture(loaded), window, cx));
-    // A fixture window draws still; the setting is the test's.
-    vcx.update(|_, cx| cx.set_reduce_motion(reduce));
-    if active {
-        vcx.update(|window, _| window.activate_window());
-    }
-    vcx.simulate_resize(size);
-    vcx.run_until_parked();
-    let id = vcx.update(|window, _| window.window_handle().window_id());
-    redraw(vcx, &app);
-    vcx.update(|_, cx| layer::seed(id, 7, cx));
-    (app, vcx, id)
-}
-
-/// `n` frames of the layer, `ms` apart on the test clock.
-fn frames(vcx: &mut VisualTestContext, ms: u64, n: usize) {
-    for _ in 0..n {
-        vcx.executor().advance_clock(Duration::from_millis(ms));
-        vcx.update(|window, cx| window.simulate_next_frame(cx));
-        vcx.run_until_parked();
-    }
-}
-
-/// How many frame callbacks are waiting (this runs them): 0 means nothing asked for a frame.
-fn pending(vcx: &mut VisualTestContext) -> usize {
-    let n = vcx.update(|window, cx| window.simulate_next_frame(cx));
-    vcx.run_until_parked();
-    n
-}
-
-fn count(vcx: &mut VisualTestContext, id: WindowId) -> Option<u64> {
-    vcx.update(|_, cx| layer::frames(id, cx))
-}
-
-fn heights(vcx: &mut VisualTestContext, id: WindowId) -> Vec<(LedgeKind, Vec<f32>)> {
-    vcx.update(|_, cx| layer::heights(id, cx))
-}
-
-fn paused(vcx: &mut VisualTestContext, id: WindowId) -> Option<PauseReason> {
-    vcx.update(|_, cx| layer::paused(id, cx)).flatten()
 }
 
 #[gpui::test]
@@ -3462,8 +3364,18 @@ fn dialog_stage(
     cx: &mut TestAppContext,
     popover: bool,
 ) -> (Entity<DialogStage>, &mut VisualTestContext, WindowId) {
+    dialog_stage_in(cx, popover, None)
+}
+
+/// A [`DialogStage`] in December, with `scene` forced when given.
+fn dialog_stage_in(
+    cx: &mut TestAppContext,
+    popover: bool,
+    scene: Option<Scene>,
+) -> (Entity<DialogStage>, &mut VisualTestContext, WindowId) {
     cx.update(dilla_desktop::install);
     cx.update(|cx| effects::set_date(dec(24), cx));
+    cx.update(|cx| effects::force_scene(scene, cx));
     let (view, vcx) = cx.add_window_view(|_, _| DialogStage {
         effects: None,
         dialog: true,
@@ -3605,4 +3517,172 @@ fn a_closed_dialog_leaves_no_pile(cx: &mut TestAppContext) {
         "nothing is painted where the dialog's pile lay"
     );
     assert_eq!(dialog_snow(vcx, id), 0.0, "no pile is kept for the dialog");
+}
+
+// ---- Phase C groundwork: a forced holiday (its stub draws nothing; the probes see its pieces) ----
+
+/// The pieces of every kind the window's layer holds: snow and fragments, bits in the air, sparks, bodies, loose bits.
+fn parts(vcx: &mut VisualTestContext, id: WindowId) -> [usize; 5] {
+    vcx.update(|_, cx| layer::parts(id, cx))
+}
+
+fn lying(vcx: &mut VisualTestContext, id: WindowId) -> Vec<(LedgeKind, usize)> {
+    vcx.update(|_, cx| layer::lying(id, cx))
+}
+
+#[gpui::test]
+fn a_forced_holiday_has_its_bits_and_no_snow(cx: &mut TestAppContext) {
+    let (_, vcx, id) = holiday(cx, "messages/link-preview", Scene::Valentines, dec(24));
+    frames(vcx, 16, 60);
+    assert_eq!(
+        vcx.update(|_, cx| layer::scene(id, cx)),
+        Some(Scene::Valentines)
+    );
+    let p = parts(vcx, id);
+    assert_eq!(p[1], 34, "Valentine's pieces in the air: {p:?}");
+    assert_eq!(p[0], 0, "no snow: {p:?}");
+    assert!(
+        vcx.update(|_, cx| layer::bits(id, cx))
+            .iter()
+            .any(|(_, _, kind)| *kind == 1),
+        "hearts among them"
+    );
+    assert!(
+        heights(vcx, id)
+            .iter()
+            .all(|(_, h)| h.iter().all(|v| *v == 0.0)),
+        "nothing piles"
+    );
+}
+
+/// Review focus 3: a dialog's ledge paints what lies on it, over the dialog and under a popover opened in it.
+#[gpui::test]
+fn a_dialog_paints_what_lies_on_it(cx: &mut TestAppContext) {
+    let (_, vcx, id) = dialog_stage_in(cx, true, Some(Scene::Valentines));
+    let on_dialog = |vcx: &mut VisualTestContext| {
+        lying(vcx, id)
+            .iter()
+            .filter(|(k, _)| *k == LedgeKind::Dialog)
+            .map(|(_, n)| *n)
+            .sum::<usize>()
+    };
+    for _ in 0..60 {
+        frames(vcx, 16, 50);
+        if on_dialog(vcx) > 0 {
+            break;
+        }
+    }
+    assert!(on_dialog(vcx) > 0, "a petal lies on the dialog");
+    let order = paint_order(vcx, id);
+    let dialog = order
+        .iter()
+        .rposition(occluder_at(DIALOG_LAYER))
+        .unwrap_or_else(|| panic!("the dialog painted: {order:?}"));
+    let pile = order
+        .iter()
+        .rposition(
+            |p| matches!(p, ledge::Painted::Pile { kind: LedgeKind::Dialog, layer } if *layer > 0),
+        )
+        .unwrap_or_else(|| panic!("the dialog's ledge painted: {order:?}"));
+    let popover = order
+        .iter()
+        .rposition(occluder_at(dilla_desktop_ui::components::POPOVER_PRIORITY))
+        .unwrap_or_else(|| panic!("the popover painted: {order:?}"));
+    assert!(dialog < pile, "over the dialog: {order:?}");
+    assert!(pile < popover, "under the popover: {order:?}");
+}
+
+/// Review focus 5: hidden, what lies and every decoration stay as they were, timers held.
+#[gpui::test]
+fn paused_decorations_stay_still_and_keep_their_timers(cx: &mut TestAppContext) {
+    let (_, vcx, id) = holiday(cx, "messages/link-preview", Scene::Valentines, dec(24));
+    for _ in 0..40 {
+        frames(vcx, 16, 50);
+        if !lying(vcx, id).is_empty() {
+            break;
+        }
+    }
+    assert!(!lying(vcx, id).is_empty(), "petals lie on the ledges");
+    vcx.update(|_, cx| effects::set_hidden(true, cx));
+    frames(vcx, 16, 2);
+    assert_eq!(paused(vcx, id), Some(PauseReason::Hidden));
+    let (decor, lies, bits) = vcx.update(|_, cx| {
+        (
+            layer::decor(id, cx),
+            layer::lying(id, cx),
+            layer::bits(id, cx),
+        )
+    });
+    frames(vcx, 16, 40);
+    assert_eq!(vcx.update(|_, cx| layer::decor(id, cx)), decor);
+    assert_eq!(vcx.update(|_, cx| layer::lying(id, cx)), lies);
+    assert_eq!(
+        vcx.update(|_, cx| layer::bits(id, cx)),
+        bits,
+        "nothing moves"
+    );
+    assert_eq!(pending(vcx), 0, "no frames while hidden");
+}
+
+/// Review focus 5: Reduce motion clears every piece of a holiday at once, and the layer goes.
+#[gpui::test]
+fn reduce_motion_clears_a_holiday_at_once(cx: &mut TestAppContext) {
+    let (app, vcx, id) = holiday(cx, "messages/link-preview", Scene::Valentines, dec(24));
+    frames(vcx, 16, 30);
+    assert!(parts(vcx, id)[1] > 0);
+    vcx.update(|_, cx| cx.set_reduce_motion(true));
+    redraw(vcx, &app);
+    frames(vcx, 16, 2);
+    assert_eq!(parts(vcx, id), [0; 5]);
+    assert_eq!(
+        vcx.update(|_, cx| effects::layers_len(cx)),
+        0,
+        "no layer is left"
+    );
+    assert_eq!(count(vcx, id), None);
+}
+
+/// The layer has no hitbox with pieces in the air: a click in the composer still focuses it.
+#[gpui::test]
+fn the_layer_takes_no_pointer_events_with_bits(cx: &mut TestAppContext) {
+    let (app, vcx, id) = holiday(cx, "messages/link-preview", Scene::Valentines, dec(24));
+    frames(vcx, 16, 120);
+    assert!(parts(vcx, id)[1] > 0, "pieces in the air");
+    let composer = visible(vcx, id)
+        .into_iter()
+        .find(|l| l.kind == LedgeKind::Composer)
+        .expect("the composer's ledge");
+    let at = gpui::point(
+        composer.bounds.origin.x + composer.bounds.size.width / 2.0,
+        composer.bounds.origin.y + px(20.0),
+    );
+    vcx.update(|window, cx| window.blur(cx));
+    vcx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+    vcx.simulate_click(at, gpui::Modifiers::default());
+    vcx.run_until_parked();
+    let shell = vcx.update(|_, cx| app.read(cx).shell()).expect("the shell");
+    let in_composer = vcx.update(|window, cx| {
+        let composer = shell.read(cx).composer_focus(cx);
+        composer.contains_focused(window, cx)
+    });
+    assert!(in_composer, "the click went through to the composer");
+}
+
+/// For Jonas 1: every scene's title-bar glyph is a vendored icon.
+#[test]
+fn every_scene_has_a_vendored_icon() {
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dilla-desktop-ui/assets");
+    for scene in Scene::ALL {
+        let icon = effects::icon_of(scene);
+        assert!(!icon.svg().is_empty(), "{scene:?}");
+        assert!(
+            assets.join(icon.path()).is_file(),
+            "{scene:?}: {}",
+            icon.path()
+        );
+    }
+    assert_eq!(
+        effects::icon_of(Scene::Christmas),
+        dilla_desktop_ui::IconName::TreePine
+    );
 }
