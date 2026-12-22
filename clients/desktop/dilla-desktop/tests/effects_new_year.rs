@@ -7,8 +7,8 @@ mod effects_support;
 use effects_support::*;
 
 use dilla_client::state::ChannelId;
-use dilla_desktop::screens::effects::sim::Scene;
 use dilla_desktop::screens::effects::sim::rules::PauseReason;
+use dilla_desktop::screens::effects::sim::{MAX_PIECES, Scene};
 use dilla_desktop::screens::effects::{self, layer};
 use dilla_desktop::seasonal::DateOverride;
 use dilla_desktop_ui::IconName;
@@ -180,4 +180,43 @@ fn the_seasonal_button_shows_sparkles(cx: &mut TestAppContext) {
             "drawn on {day}"
         );
     }
+}
+
+/// The tallest column of any pile, px.
+fn tallest(vcx: &mut VisualTestContext, id: WindowId) -> f32 {
+    heights(vcx, id)
+        .iter()
+        .flat_map(|(_, h)| h.iter().copied())
+        .fold(0.0_f32, f32::max)
+}
+
+/// Review C2 (Copilot, PR #298): with the room nearly full a midnight into New Year throws the snow over a few frames; a
+/// thick column is not deleted at once, and every pile is gone in the end, within the budget.
+#[gpui::test]
+fn a_full_budget_throws_the_piles_over_a_few_frames(cx: &mut TestAppContext) {
+    let (_, vcx, id) = snow(cx, "messages/link-preview", dec(30), true);
+    pile_up(vcx, id);
+    // The flakes still falling land first (new ones were stopped), so the room is not freed by midnight's own clearing.
+    frames(vcx, 16, 400);
+    assert!(tallest(vcx, id) >= 0.4, "there is a column a knock takes");
+    // The room: all but one of the 900 pieces are in the air already.
+    vcx.update(|_, cx| layer::fill_to(id, MAX_PIECES - 1, (900.0, 120.0), cx));
+    midnight(vcx, dec(31));
+    frames(vcx, 16, 1);
+    assert_eq!(scene(vcx, id), Some(Scene::NewYear));
+    assert!(
+        tallest(vcx, id) >= 0.4,
+        "the thick snow waits for room, it is not deleted: {}",
+        snow_total(vcx, id)
+    );
+    let mut last = snow_total(vcx, id);
+    for _ in 0..500 {
+        frames(vcx, 16, 1);
+        let now = snow_total(vcx, id);
+        assert!(now <= last + 0.01, "no snow is added: {last} -> {now}");
+        last = now;
+        let parts: usize = vcx.update(|_, cx| layer::parts(id, cx)).iter().sum();
+        assert!(parts <= MAX_PIECES, "within the budget: {parts}");
+    }
+    assert_eq!(snow_total(vcx, id), 0.0, "every pile was thrown");
 }

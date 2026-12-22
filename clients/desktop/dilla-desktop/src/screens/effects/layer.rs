@@ -526,16 +526,13 @@ impl EffectsLayer {
         if let Some(old) = self.scene
             && !holidays::keeps_piles(old, scene)
         {
-            if sheds {
+            if sheds && recipe.piles {
                 self.piles.set_limit(self.field.room());
                 self.piles
                     .knock_all(1.0, 0.0, &mut self.rng, &mut self.reflow_loose);
-                if !recipe.piles {
-                    // (A knock leaves columns under `KNOCK_MIN_H` that are still drawn: a scene without piles has none.)
-                    self.piles.clear();
-                }
-            } else if hold {
-                // Under a viewer or a covering card: the piles stay under it and are thrown when it closes.
+            } else if sheds || hold {
+                // Thrown in the frame's own pass, as many a frame as the room allows; under a viewer or a covering card the
+                // piles stay under it first.
                 self.throw_piles = true;
             } else {
                 self.piles.clear();
@@ -881,14 +878,18 @@ impl EffectsLayer {
             self.piles
                 .set_limit(if sheds { self.field.room() } else { 0 });
         }
-        // Piles a midnight into a snowless scene left under a viewer are thrown as soon as nothing blocks.
+        // Piles a midnight left to throw (a scene without piles, or a viewer was open): thrown as soon as nothing blocks, as
+        // many a frame as the room allows. In a scene without piles only the film under `KNOCK_MIN_H` is dropped, and the
+        // throw goes on until nothing is left.
         if self.throw_piles && sheds {
-            self.throw_piles = false;
             self.piles.set_limit(self.field.room());
             self.piles
                 .knock_all(1.0, 0.0, &mut self.rng, &mut self.reflow_loose);
-            if !self.recipe().piles {
-                self.piles.clear();
+            if self.recipe().piles {
+                self.throw_piles = false;
+            } else {
+                self.piles.trim_film();
+                self.throw_piles = self.piles.total_snow() > 0.0;
             }
         }
         // A new view (another channel, DM or server, the DM list, Activity) sheds every pile, even if its layout is the same

@@ -514,6 +514,16 @@ impl Piles {
             .sum()
     }
 
+    /// Drops the film no knock takes (columns under `KNOCK_MIN_H`), in every pile, gone ones included; the thicker columns
+    /// stay.
+    pub fn trim_film(&mut self) {
+        for e in &mut self.entries {
+            for h in e.pile.h.iter_mut().filter(|h| **h < KNOCK_MIN_H) {
+                *h = 0.0;
+            }
+        }
+    }
+
     /// How many gone piles still shed their snow (a view change that has not finished falling).
     pub fn orphans(&self) -> usize {
         self.entries.iter().filter(|e| e.orphan).count()
