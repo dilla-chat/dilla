@@ -429,14 +429,18 @@ pub fn leaf_dab(pen: &mut Pen, x: f32, y: f32, r: f32, angle: f32, hex: u32) {
 mod tests {
     use super::*;
 
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(w), px(h)),
+        }
+    }
+
     /// A call's picture hides what touches it, unless something drawn over the picture covers its centre (a dialog over
     /// the call): the holidays skip what it hides, as the snow does.
     #[test]
     fn a_picture_hides_what_touches_it_unless_covered() {
-        let tile = Bounds {
-            origin: point(px(100.0), px(100.0)),
-            size: size(px(200.0), px(120.0)),
-        };
+        let tile = rect(100.0, 100.0, 200.0, 120.0);
         let mut pen = Pen::new();
         assert!(
             !pen.hides(150.0, 150.0, 10.0, 10.0),
@@ -452,10 +456,7 @@ mod tests {
         assert!(pen.hides(150.0, 150.0, 10.0, 10.0), "on the picture");
         assert!(pen.hides(95.0, 95.0, 10.0, 10.0), "touching its corner");
         assert!(!pen.hides(20.0, 20.0, 10.0, 10.0), "away from it");
-        let dialog = Bounds {
-            origin: point(px(120.0), px(120.0)),
-            size: size(px(80.0), px(80.0)),
-        };
+        let dialog = rect(120.0, 120.0, 80.0, 80.0);
         pen.set_pictures(
             &[PictureBox {
                 layer: 0,
