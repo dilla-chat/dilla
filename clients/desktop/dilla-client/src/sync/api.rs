@@ -2,7 +2,7 @@
 //! `packages/client-core/src/http/client.ts` around them:
 //!
 //! - A socket route (the route table's `Socket` rows) goes only through [`SocketRequests`]; a route meter's 429 is
-//!   waited out (Retry-After from the body, else 1 s) up to five attempts unless the call opts out (`postMessage`).
+//!   waited out (Retry-After from the body, else 1 s, plus a jitter) for a budget of about 10 s unless the call opts out (`postMessage`).
 //!   Every refusal reaches the caller decoded (`[code, detail, delay|null, ...extra]`, internal/server/errors.go). A 401
 //!   there is the revocation of the connection's session and is never re-authenticated.
 //! - An HTTP route (the rest) is retried as client.ts retries it: one re-authentication on a 401 (a new session from the
@@ -200,7 +200,6 @@ pub const RETRY_MAX_ATTEMPTS: u32 = 5;
 const RETRY_BASE_MS: u64 = 500;
 const RETRY_CAP_MS: u64 = 8_000;
 const RETRY_JITTER_MS: u64 = 250;
-const RETRY_MAX_WAIT_MS: u64 = 60_000;
 /// session.ts `RENEW_MARGIN_S`.
 pub const RENEW_MARGIN_S: u64 = 3600;
 
@@ -364,7 +363,8 @@ impl Api {
         // One zeroizing path end to end (a body may carry a step-up token): the caller's buffer moves in, and every retry's
         // copy is a zeroizing one too.
         let body = Zeroizing::new(body.unwrap_or_default());
-        for attempt in 1..=RETRY_MAX_ATTEMPTS {
+        let started = tokio::time::Instant::now();
+        loop {
             let answer = self
                 .socket
                 .request_route(
@@ -392,17 +392,17 @@ impl Api {
                 return Ok(answer);
             }
             let error = ApiError::from_body(answer.status, &answer.body);
-            if error.status == 429 && retry429 && attempt < RETRY_MAX_ATTEMPTS {
-                let wait = error.retry_after_ms.unwrap_or(1000);
-                if wait <= RETRY_MAX_WAIT_MS {
-                    tokio::time::sleep(Duration::from_millis(wait)).await;
-                    continue;
-                }
+            if error.status == 429
+                && retry429
+                && let Some(wait) =
+                    super::requests::rate_limit_wait(error.retry_after_ms, started.elapsed())
+            {
+                tokio::time::sleep(wait).await;
+                continue;
             }
             (self.on_refusal)(&error.code);
             return Err(error);
         }
-        unreachable!("the loop returns on its last attempt")
     }
 
     /// One HTTP route with client.ts's retries and its one re-authentication.

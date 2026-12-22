@@ -649,6 +649,7 @@ fn offline_publisher_on(
         inner: Arc::default(),
         removals_due: false,
         structure: ReadOrder::default(),
+        structure_retry: StructureRetry::default(),
         removals: Arc::new(Mutex::new(RemovalGate::with_owed(engine.removals_owed()))),
         taps: Taps::default(),
     };
@@ -3574,4 +3575,19 @@ async fn a_group_held_during_the_refresh_reads_is_taken_down_before_the_publish(
     gate(&p.removals).unread(SEED_GROUP);
     p.take_down_held(&channels, &rows);
     assert!(nothing_shown_of(&p.state, channel, root));
+}
+
+/// The structure read's retry waits 1 s, then doubles each time to 30 s.
+#[test]
+fn the_structure_retry_backs_off_from_1_s_to_30_s() {
+    let mut delay = 0;
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        delay = structure_retry_delay_ms(delay);
+        seen.push(delay);
+    }
+    assert_eq!(
+        seen,
+        [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000]
+    );
 }

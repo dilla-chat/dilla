@@ -141,8 +141,11 @@ enum Update {
     Structure,
     /// `community_changed` (op 54) named this community: the structure is read again, and only this community's privacy.
     StructureOf(CommunityId),
-    /// A structure read failed: the privacy it was to read (`None`: every community's) is owed again.
-    StructureFailed(Option<HashSet<CommunityId>>),
+    /// Structure read `seq` failed with `error`: the privacy it was to read (`None`: every community's) is owed again, and
+    /// the read is tried again on a backoff ([`StructureRetry`]).
+    StructureFailed(u64, Option<HashSet<CommunityId>>, StructureError),
+    /// The backoff after a failed structure read is over: the read is tried again if none has landed since.
+    StructureRetry(u64),
     /// A leave or delete of this community went through ([`Inner::list_written`]).
     ListWritten(CommunityId),
     /// A structure read ended: its start's number ([`ReadOrder::start`]) and what it read.
@@ -930,6 +933,7 @@ impl Client {
             inner: area_inner,
             removals_due: false,
             structure: ReadOrder::default(),
+            structure_retry: StructureRetry::default(),
             removals,
             taps,
         };
@@ -1776,6 +1780,32 @@ pub mod structure_faults {
             .is_some_and(|tx| tx.receiver_count() > 0)
     }
 
+    static FAILING: Mutex<Option<HashMap<[u8; 16], u32>>> = Mutex::new(None);
+
+    /// The next `count` structure reads of `device` fail as the instance's rate limit (429 `E_RATE_LIMITED`) would
+    /// refuse them, as if every retry of a socket read had been spent.
+    pub fn fail_next_structure_reads(device: [u8; 16], count: u32) {
+        FAILING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(HashMap::new)
+            .insert(device, count);
+    }
+
+    /// The failure `device`'s next structure read is to end with, if one is armed (it is used up).
+    pub(super) fn failure(device: [u8; 16]) -> Option<super::StructureError> {
+        let mut guard = FAILING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let left = guard.as_mut()?.get_mut(&device).filter(|n| **n > 0)?;
+        *left -= 1;
+        Some(super::StructureError {
+            status: 429,
+            code: "E_RATE_LIMITED".into(),
+            message: "E_RATE_LIMITED".into(),
+        })
+    }
+
     pub(super) async fn held(device: [u8; 16]) {
         let rx = held_map()
             .as_ref()
@@ -1963,13 +1993,59 @@ pub mod read_faults {
 
 /// Reads the structure. `privacy` names the communities whose roles and overwrites are read too (`None`: every one); the
 /// others are left out of `Loaded::private` and carry their flags ([`carry_private`]).
+/// Why a structure read failed: the HTTP status (0: none) and the error code, which are all the log says of it, and
+/// what [`ClientError::Sync`] carries for a caller that reads the structure itself.
+#[derive(Debug)]
+struct StructureError {
+    status: u16,
+    code: String,
+    message: String,
+}
+
+impl From<StructureError> for ClientError {
+    fn from(e: StructureError) -> Self {
+        Self::Sync(e.message)
+    }
+}
+
+/// The wait before a failed structure read is tried again, after `previous` (0: the first): 1 s doubling to 30 s.
+fn structure_retry_delay_ms(previous: u64) -> u64 {
+    if previous == 0 {
+        1_000
+    } else {
+        (previous * 2).min(30_000)
+    }
+}
+
+/// The retry of a failed structure read: one pending at a time, whose wait grows with each failure in a row.
+#[derive(Default)]
+struct StructureRetry {
+    /// A read failed and none has landed since: the next retry (or ready) reads again.
+    failed: bool,
+    /// A wait is running: no second one is started.
+    pending: bool,
+    /// The wait before the last retry (0: none since a read landed or a ready came).
+    delay_ms: u64,
+    /// Which wait may still end the failure: a ready starts a new count, and the waits before it end unheard.
+    generation: u64,
+}
+
 async fn load_structure(
     api: &Api,
     privacy: Option<&HashSet<CommunityId>>,
-) -> Result<Loaded, ClientError> {
-    let net = |e: crate::sync::api::ApiError| ClientError::Sync(e.code);
-    let communities = decode_communities(&api.list_communities().await.map_err(net)?)
-        .map_err(|e| ClientError::Sync(e.to_string()))?;
+) -> Result<Loaded, StructureError> {
+    let net = |e: crate::sync::api::ApiError| StructureError {
+        status: e.status,
+        message: e.code.clone(),
+        code: e.code,
+    };
+    let decode = |e: &dyn std::fmt::Display| StructureError {
+        status: 0,
+        code: "E_DECODE".into(),
+        message: e.to_string(),
+    };
+    let communities =
+        decode_communities(&api.list_communities().await.map_err(net)?).map_err(|e| decode(&e))?;
     let mut channels = Vec::new();
     let mut members = HashMap::new();
     let mut private = HashMap::new();
@@ -1980,12 +2056,12 @@ async fn load_structure(
             private.insert(c.id, hidden);
         }
         let raw = api.list_channels(&c.id.0).await.map_err(net)?;
-        let mut list = decode_channels(c.id, &raw).map_err(|e| ClientError::Sync(e.to_string()))?;
+        let mut list = decode_channels(c.id, &raw).map_err(|e| decode(&e))?;
         list.sort_by_key(|ch| ch.position);
         channels.extend(list);
         let mut all = Vec::new();
         for page in api.list_members(&c.id.0).await.map_err(net)? {
-            all.extend(decode_members(&page).map_err(|e| ClientError::Sync(e.to_string()))?);
+            all.extend(decode_members(&page).map_err(|e| decode(&e))?);
         }
         members.insert(c.id, all);
     }
@@ -2465,6 +2541,8 @@ struct Publisher {
     removals_due: bool,
     /// Which structure read's answer may still land (an older one finishing late is dropped).
     structure: ReadOrder,
+    /// The retry of a failed structure read.
+    structure_retry: StructureRetry,
     /// Which timelines may not be read yet because a removal feed is unread (shared with [`Inner::stored_access`]).
     removals: SharedGate,
     taps: Taps,
@@ -2850,8 +2928,20 @@ impl Publisher {
                         structure = true;
                         self.note_structure(Some(community));
                     }
-                    Update::StructureFailed(due) => {
+                    Update::StructureFailed(seq, due, error) => {
                         self.privacy_unread(due);
+                        self.structure_failed(seq, &error);
+                    }
+                    Update::StructureRetry(generation) => {
+                        // A read that landed meanwhile (a ready's, an op 54's) has already done what this one would.
+                        if generation == self.structure_retry.generation {
+                            self.structure_retry.pending = false;
+                        }
+                        if generation == self.structure_retry.generation
+                            && self.structure_retry.failed
+                        {
+                            structure = true;
+                        }
                     }
                     Update::ListWritten(c) => self.list_written(c),
                     Update::Loaded(seq, loaded) => {
@@ -3087,6 +3177,10 @@ impl Publisher {
                 self.state.ring.afk_stale = self.state.ring.afk.keys().copied().collect();
                 self.after_ready(&info);
                 self.removals_due = true;
+                // The failures before this ready do not slow the read it starts, and their waits end unheard.
+                self.structure_retry.delay_ms = 0;
+                self.structure_retry.generation += 1;
+                self.structure_retry.pending = false;
                 // The first list's window for late refusals ends: this ready's resyncs answer for themselves.
                 self.first_list_resyncs.clear();
                 self.late_rejoined.clear();
@@ -3295,12 +3389,19 @@ impl Publisher {
             }
             #[cfg(feature = "testing")]
             structure_faults::held(device).await;
-            match load_structure(&api, due.as_ref()).await {
+            #[cfg(feature = "testing")]
+            let read = match structure_faults::failure(device) {
+                Some(error) => Err(error),
+                None => load_structure(&api, due.as_ref()).await,
+            };
+            #[cfg(not(feature = "testing"))]
+            let read = load_structure(&api, due.as_ref()).await;
+            match read {
                 Ok(loaded) => {
                     let _ = updates.send(Update::Loaded(seq, Box::new(loaded)));
                 }
-                Err(_) => {
-                    let _ = updates.send(Update::StructureFailed(due));
+                Err(error) => {
+                    let _ = updates.send(Update::StructureFailed(seq, due, error));
                 }
             }
         });
@@ -3415,6 +3516,34 @@ impl Publisher {
         }
     }
 
+    /// Structure read `seq` failed: one log line (the status and the code, nothing of the account), and the read is tried
+    /// again after a backoff of 1 s doubling to 30 s with jitter. One wait runs at a time, and it ends with the client
+    /// (the publisher's channel closes); a read that landed meanwhile, or a ready, ends the failure.
+    fn structure_failed(&mut self, seq: u64, error: &StructureError) {
+        log::warn!(
+            "client: the structure read failed: status {} code {}",
+            error.status,
+            error.code
+        );
+        if self.structure.superseded(seq) {
+            return;
+        }
+        self.structure_retry.failed = true;
+        if self.structure_retry.pending {
+            return;
+        }
+        self.structure_retry.pending = true;
+        let delay = structure_retry_delay_ms(self.structure_retry.delay_ms);
+        self.structure_retry.delay_ms = delay;
+        let wait = Duration::from_millis(delay + crate::sync::requests::jitter_ms(delay / 4 + 1));
+        let updates = self.updates.clone();
+        let generation = self.structure_retry.generation;
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            let _ = updates.send(Update::StructureRetry(generation));
+        });
+    }
+
     /// The privacy of a read that did not land (or failed) is owed again: its set joins the one owed, a full read's
     /// makes every community owed. Answers whether anything is owed.
     fn privacy_unread(&mut self, due: Option<HashSet<CommunityId>>) -> bool {
@@ -3432,6 +3561,8 @@ impl Publisher {
     /// read that did not land owes its privacy).
     async fn on_structure_read(&mut self, seq: u64, loaded: Loaded) -> bool {
         if self.structure.lands(seq) {
+            self.structure_retry.failed = false;
+            self.structure_retry.delay_ms = 0;
             self.on_loaded(loaded).await;
             false
         } else {

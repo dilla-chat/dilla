@@ -272,3 +272,106 @@ async fn a_request_written_just_before_its_deadline_keeps_the_in_flight_rules() 
     socket.on_response(&response(id2, 201, b"\x80"));
     assert_eq!(call.await.unwrap().expect("answered").status, 201);
 }
+
+/// A herd's 429s are waited out for a time budget, not five attempts: eight refusals of "wait 100 ms" and then an
+/// answer still succeed (the startup burst of an account with many groups).
+#[tokio::test(start_paused = true)]
+async fn eight_429s_then_an_answer_succeed_within_the_budget() {
+    let script = Arc::new(Script::default());
+    let socket = up(&script);
+    let http = SocketHttp::new(socket.clone(), Counting::default());
+    let call = tokio::spawn(async move { http.call::<GetChannelCall>(&[GROUP], NoBody).await });
+    for n in 0..8 {
+        let (id, _) = script.request(n).await;
+        socket.on_response(&response(id, 429, &refusal("E_RATE_LIMITED", Some(100))));
+    }
+    let (id, _) = script.request(8).await;
+    socket.on_response(&response(id, 200, b"\x80"));
+    assert_eq!(call.await.unwrap().expect("answered").0, b"\x80");
+}
+
+/// A 429 that stays is given up on once the budget is spent, with the instance's refusal.
+#[tokio::test(start_paused = true)]
+async fn a_429_that_stays_is_given_up_on_after_the_budget() {
+    let script = Arc::new(Script::default());
+    let socket = up(&script);
+    let http = SocketHttp::new(socket.clone(), Counting::default());
+    let started = tokio::time::Instant::now();
+    let call = tokio::spawn(async move { http.call::<GetChannelCall>(&[GROUP], NoBody).await });
+    let mut n = 0;
+    while !call.is_finished() {
+        let (id, _) = script.request(n).await;
+        socket.on_response(&response(id, 429, &refusal("E_RATE_LIMITED", Some(100))));
+        n += 1;
+        run_ready().await;
+    }
+    match call.await.unwrap() {
+        Err(HttpError::Status {
+            status: 429, code, ..
+        }) => assert_eq!(code.as_deref(), Some("E_RATE_LIMITED")),
+        other => panic!("{other:?}"),
+    }
+    let spent = started.elapsed();
+    assert!(
+        spent >= Duration::from_secs(5) && spent <= Duration::from_secs(11),
+        "gave up after {spent:?}"
+    );
+}
+
+/// Callers refused together do not write again together: each waits the instance's time plus a jitter of its own.
+#[tokio::test(start_paused = true)]
+async fn callers_refused_together_write_again_at_different_times() {
+    let script = Arc::new(Script::default());
+    let socket = up(&script);
+    let http = Arc::new(SocketHttp::new(socket.clone(), Counting::default()));
+    let calls: Vec<_> = (0..8)
+        .map(|_| {
+            let http = http.clone();
+            tokio::spawn(async move { http.call::<GetChannelCall>(&[GROUP], NoBody).await })
+        })
+        .collect();
+    let mut ids = Vec::new();
+    for n in 0..8 {
+        ids.push(script.request(n).await.0);
+    }
+    for id in ids {
+        socket.on_response(&response(id, 429, &refusal("E_RATE_LIMITED", Some(100))));
+    }
+    run_ready().await;
+    let mut steps = std::collections::BTreeSet::new();
+    let mut seen = script.written();
+    for ms in 1..=400u64 {
+        tokio::time::advance(Duration::from_millis(1)).await;
+        run_ready().await;
+        let now = script.written();
+        assert!(
+            ms >= 100 || now == seen,
+            "written again before the instance's wait"
+        );
+        if now != seen {
+            steps.insert(ms);
+            seen = now;
+        }
+    }
+    assert_eq!(seen, 16, "every caller wrote again");
+    assert!(steps.len() > 1, "all wrote again at {steps:?}");
+    drop(calls);
+}
+
+/// The wait before a 429's retry (what `Api::socket_call` and `SocketHttp` both use): the instance's time is the floor, a
+/// jitter rides on it, and nothing is waited once the budget would be spent.
+#[test]
+fn the_429_wait_is_the_floor_plus_jitter_inside_the_budget() {
+    let waits: Vec<_> = (0..64)
+        .map(|_| rate_limit_wait(Some(100), Duration::ZERO).expect("inside the budget"))
+        .collect();
+    assert!(waits.iter().all(|w| *w >= Duration::from_millis(100)));
+    assert!(waits.iter().all(|w| *w <= Duration::from_millis(100 + 250)));
+    assert!(waits.iter().any(|w| *w != waits[0]), "jittered: {waits:?}");
+    // No Retry-After: 1 s and up to 1 s more.
+    let w = rate_limit_wait(None, Duration::ZERO).unwrap();
+    assert!(w >= Duration::from_secs(1) && w <= Duration::from_secs(2));
+    // The budget: a wait that would end past it is not taken.
+    assert!(rate_limit_wait(Some(100), Duration::from_secs(10)).is_none());
+    assert!(rate_limit_wait(Some(5_000), Duration::from_secs(6)).is_none());
+}
