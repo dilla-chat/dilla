@@ -88,6 +88,23 @@ impl Hats {
     /// One hat on every spot that wears one: a new avatar gets a hat with a fresh look, one that moved keeps its hat (it
     /// follows), one that went takes its hat with it.
     pub fn sync(&mut self, spots: &[Spot], rng: &mut EffectsRng) {
+        self.follow(spots);
+        for s in spots.iter().filter(|s| s.wears()) {
+            if !self.hats.iter().any(|h| h.spot.key == s.key) {
+                let (tilt, variant) = look(rng);
+                self.hats.push(Hat {
+                    spot: *s,
+                    tilt,
+                    variant,
+                });
+                self.decors.push();
+            }
+        }
+    }
+
+    /// The hats follow their avatars, and an avatar that went takes its hat with it; no hat is added and no timer runs
+    /// (the layer calls it while paused but visible, so a scroll under battery saver moves the hats too).
+    pub fn follow(&mut self, spots: &[Spot]) {
         let mut i = 0;
         while i < self.hats.len() {
             let key = self.hats[i].spot.key;
@@ -100,17 +117,6 @@ impl Hats {
                     self.hats.remove(i);
                     self.decors.remove(i);
                 }
-            }
-        }
-        for s in spots.iter().filter(|s| s.wears()) {
-            if !self.hats.iter().any(|h| h.spot.key == s.key) {
-                let (tilt, variant) = look(rng);
-                self.hats.push(Hat {
-                    spot: *s,
-                    tilt,
-                    variant,
-                });
-                self.decors.push();
             }
         }
     }

@@ -281,6 +281,15 @@ impl Extra {
         by_holiday!(self, (), |s, _m| self => s.brush(at, push, world, parts, rng))
     }
 
+    /// Worn and rooted decorations follow their ledges this frame, with no timer and no randomness: the layer calls it
+    /// every frame, paused or not (a scroll under battery saver moves the hats too). A holiday with such decorations adds
+    /// its arm here; the others have nothing to move.
+    pub fn follow(&mut self, spots: &[Spot]) {
+        if let Extra::Christmas(s) = self {
+            s.follow(spots);
+        }
+    }
+
     /// The window moved by `(dx, dy)` (lights swing, balloons lag).
     pub fn moved(&mut self, dx: f32, dy: f32) {
         by_holiday!(self, (), |s, _m| self => s.moved(dx, dy))

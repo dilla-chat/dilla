@@ -13,6 +13,8 @@ const H: f32 = 800.0;
 const CEILING: f32 = 37.0;
 const WALL: f32 = 72.0;
 const FRAME: f32 = 16.7;
+/// Fine steps, so two times 1 ms apart fall in different steps.
+const DT: f32 = 0.25;
 
 fn avatar(key: u64, x: f32, top: f32, w: f32, room: f32) -> Spot {
     Spot {
@@ -139,7 +141,6 @@ fn leave_times(
     pools: &mut Pools,
     rng: &mut EffectsRng,
 ) -> Vec<(u64, f32)> {
-    const DT: f32 = 0.25;
     let mut out = Vec::new();
     let mut was = worn_keys(s);
     let mut t = 0.0;
@@ -175,7 +176,7 @@ fn one_knock_sends_hats_at_distinct_times_within_60_to_620_ms() {
         }
         for (i, a) in times.iter().enumerate() {
             for b in &times[i + 1..] {
-                assert!((a.1 - b.1).abs() >= 0.5, "{a:?} and {b:?} together");
+                assert!((a.1 - b.1).abs() >= 1.0 - DT, "{a:?} and {b:?} together");
             }
         }
         any += times.len();

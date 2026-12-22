@@ -138,3 +138,27 @@ fn a_knocked_hat_falls_as_a_body_and_comes_back() {
         assert_eq!(hats.worn().count(), 1);
     }
 }
+
+/// While paused (no step, no randomness): the hats follow their avatars, a gone avatar's hat goes, and no hat is added.
+#[test]
+fn follow_moves_and_drops_hats_but_adds_none() {
+    let mut rng = EffectsRng::new(9);
+    let mut hats = Hats::new(HAT_RULES);
+    let mut spots = row();
+    hats.sync(&spots, &mut rng);
+    let before: Vec<WornHat> = hats.worn().collect();
+    for s in &mut spots {
+        s.top += 50.0;
+    }
+    spots.retain(|s| s.key != 2);
+    spots.push(avatar(9, 500.0, 30.0));
+    hats.follow(&spots);
+    let after: Vec<WornHat> = hats.worn().collect();
+    assert!(!hats.wears(2), "its avatar went");
+    assert!(!hats.wears(9), "a new avatar waits for a step");
+    for a in &after {
+        let b = before.iter().find(|b| b.key == a.key).unwrap();
+        assert!((a.y - b.y - 50.0).abs() < 1e-4 && (a.tilt, a.variant) == (b.tilt, b.variant));
+    }
+    assert_eq!(after.len(), before.len() - 1);
+}

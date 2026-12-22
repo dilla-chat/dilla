@@ -705,7 +705,7 @@ impl RenderOnce for Dialog {
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         on_backdrop(window, cx)
                     })
-                    .child(ledge::occluder(LEDGE_LAYER))
+                    .child(ledge::scrim_occluder(LEDGE_LAYER))
                     .child(scrim)
                     .child(panel_el),
             ),

@@ -868,6 +868,8 @@ impl EffectsLayer {
         self.lying
             .sync(&self.spots, room, hold, &mut self.loose_bits, &mut self.rng);
         self.throw_loose_bits();
+        // Worn decorations follow their avatars, paused or not (a paused layer's step does not run).
+        self.extra.follow(&self.spots);
         let running = mode == Mode::Moving && self.paused.is_none();
         if !running {
             // Paused: what settled stays, and an empty pile stays empty (snow does not appear from nothing).

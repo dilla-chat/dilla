@@ -86,13 +86,9 @@ fn hat(pen: &mut Pen, h: &WornHat, t_ms: f64) {
     santa(pen);
 }
 
-/// The layer `key`'s spot is drawn in (0 for the tree, or an unknown spot).
-fn layer_of(world: &World, key: u64) -> usize {
-    world
-        .spots
-        .iter()
-        .find(|s| s.key == key)
-        .map_or(0, |s| s.layer)
+/// The layer `key`'s spot is drawn in (0 for the tree); `None` when the spot is not drawn this frame (its hat is not).
+fn layer_of(world: &World, key: u64) -> Option<usize> {
+    world.spots.iter().find(|s| s.key == key).map(|s| s.layer)
 }
 
 fn lights(state: &State, world: &World, pen: &mut Pen, window: &mut Window) {
@@ -124,7 +120,7 @@ fn lights(state: &State, world: &World, pen: &mut Pen, window: &mut Window) {
 pub fn paint(state: &State, world: &World, pen: &mut Pen, window: &mut Window, t_ms: f64) {
     lights(state, world, pen, window);
     for h in state.hats() {
-        if layer_of(world, h.key) == 0 {
+        if layer_of(world, h.key) == Some(0) {
             hat(pen, &h, t_ms);
         }
     }
@@ -139,7 +135,7 @@ pub fn paint_on(
     _window: &mut Window,
     t_ms: f64,
 ) -> bool {
-    if layer_of(world, key) == 0 {
+    if !layer_of(world, key).is_some_and(|l| l > 0) {
         return false;
     }
     let mut any = false;

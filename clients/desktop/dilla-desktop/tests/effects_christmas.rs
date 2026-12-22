@@ -290,3 +290,90 @@ fn paused_hats_keep_still_and_keep_their_return_timers(cx: &mut TestAppContext) 
     }
     assert!(ms >= 1000, "not before their time: {ms} ms");
 }
+
+/// Jonas answer 6 under a pause that stays visible (battery saver): the hats follow their avatars when the layout moves,
+/// and an avatar that goes takes its hat with it, though no step runs.
+#[gpui::test]
+fn under_battery_saver_hats_follow_their_avatars_and_go_with_them(cx: &mut TestAppContext) {
+    let (app, vcx, id) = snow(cx, "members/profile-card", dec(24), true);
+    frames(vcx, 16, 5);
+    let members = wearers(vcx, id, LedgeKind::MemberAvatar);
+    assert!(!members.is_empty(), "the fixture has member avatars");
+    vcx.update(|_, cx| effects::set_low_power(true, cx));
+    frames(vcx, 16, 2);
+    assert_eq!(paused(vcx, id), Some(PauseReason::BatterySaver));
+    // The window grows: the member list (on the right) moves with it.
+    let before = decor(vcx, id, "hat");
+    let size = vcx.update(|window, _| window.viewport_size());
+    vcx.simulate_resize(gpui::size(size.width + px(120.0), size.height));
+    redraw(vcx, &app);
+    assert_eq!(paused(vcx, id), Some(PauseReason::BatterySaver));
+    let rows = visible(vcx, id);
+    let after = decor(vcx, id, "hat");
+    for key in &members {
+        let row = rows
+            .iter()
+            .find(|l| l.key == *key)
+            .expect("the avatar")
+            .bounds;
+        let was = before.iter().find(|h| h.key == *key).expect("its hat");
+        let hat = after.iter().find(|h| h.key == *key).expect("its hat still");
+        assert!(
+            (hat.at.0 - was.at.0 - 120.0).abs() < 1.0,
+            "it moved with the list: {was:?} -> {hat:?}"
+        );
+        assert!(contains(&row, hat.at), "on its avatar: {row:?} {hat:?}");
+    }
+    // The member list closes: its avatars go, and their hats with them.
+    let button =
+        dilla_desktop::automation::probed(id, "header-members").expect("the Members button");
+    click(vcx, button.center());
+    redraw(vcx, &app);
+    assert!(
+        wearers(vcx, id, LedgeKind::MemberAvatar).is_empty(),
+        "the list closed"
+    );
+    let left = decor(vcx, id, "hat");
+    assert!(
+        left.iter().all(|h| !members.contains(&h.key)),
+        "no hat is left where a member's avatar was: {left:?}"
+    );
+}
+
+/// The Ctrl+K palette's scrim is see-through: the top bar and the rail stay where they are, so the lights still hang
+/// under the bar and from the rail's edge (and the snow keeps out of them).
+#[gpui::test]
+fn the_palette_leaves_the_lights_under_the_top_bar(cx: &mut TestAppContext) {
+    let (app, vcx, id) = snow(cx, "messages/link-preview", dec(24), true);
+    frames(vcx, 16, 5);
+    let edges = vcx.update(|_, cx| ledge::exclusions(id, cx));
+    assert!(
+        edges.0 > 0.0 && edges.1.is_some(),
+        "a top bar and a rail: {edges:?}"
+    );
+    let first = decor(vcx, id, "bulb")[0];
+    vcx.update(|_, cx| dilla_desktop::screens::search::request_open_in(id, cx));
+    redraw(vcx, &app);
+    frames(vcx, 16, 3);
+    vcx.update(|_, cx| ledge::paint_order_clear(id, cx));
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let order = vcx.update(|_, cx| ledge::paint_order(id, cx));
+    assert!(
+        order
+            .iter()
+            .any(|p| matches!(p, ledge::Painted::Occluder { layer: 10, .. })),
+        "the palette is open: {order:?}"
+    );
+    assert_eq!(
+        vcx.update(|_, cx| ledge::exclusions(id, cx)),
+        edges,
+        "the bar and the rail stay"
+    );
+    let now = decor(vcx, id, "bulb")[0];
+    assert_eq!(
+        (now.i, now.at),
+        (first.i, first.at),
+        "the first bulb hangs where it did"
+    );
+}

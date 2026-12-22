@@ -783,7 +783,7 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     Some(
         deferred(
             ui::scrim("search-palette", vh, cx)
-                .child(dilla_desktop_ui::ledge::occluder(OVERLAY_PRIORITY))
+                .child(dilla_desktop_ui::ledge::scrim_occluder(OVERLAY_PRIORITY))
                 .on_mouse_down(MouseButton::Left, scrim_close)
                 // SearchPalette.css:10: the panel's `d-modal` over `--duration-normal`, `backwards`.
                 .child(dilla_desktop_ui::motion::modal_in(

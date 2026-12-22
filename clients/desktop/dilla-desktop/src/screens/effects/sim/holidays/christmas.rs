@@ -8,6 +8,7 @@ use crate::screens::effects::sim::bits::Source;
 use crate::screens::effects::sim::decor::{Decors, Event, Phase, Rules, nearest};
 use crate::screens::effects::sim::hats::{HAT_RULES, Hats, WornHat};
 use crate::screens::effects::sim::rng::EffectsRng;
+use crate::screens::effects::sim::spots::Spot;
 
 /// Christmas's effect has shipped.
 pub const READY: bool = true;
@@ -215,6 +216,11 @@ impl State {
         if let Some(i) = nearest(points, at, |dx, dy| dx.hypot(dy) < BULB_REACH) {
             self.lights.brushed.touch(i, push, rng);
         }
+    }
+
+    /// The hats follow their avatars while the layer is paused (no timer runs, nothing is added).
+    pub fn follow(&mut self, spots: &[Spot]) {
+        self.hats.follow(spots);
     }
 
     pub fn moved(&mut self, dx: f32, _dy: f32) {

@@ -104,6 +104,9 @@ struct Occluder {
     owner: EntityId,
     layer: usize,
     bounds: Bounds<Pixels>,
+    /// Whether nothing of the window shows through it (the settings frame, a full-screen view): a window-wide opaque
+    /// cover takes the top bar and the rail away. A see-through scrim (a dialog's, the search palette's) does not.
+    opaque: bool,
 }
 
 /// A region of the window the snow keeps out of: the top bar (a ceiling) and the server rail (a wall at its right edge).
@@ -536,7 +539,19 @@ pub fn ledge_outset(
 }
 
 /// Something drawn over the window at deferred priority `layer`: ledges of a lower layer under its box hold nothing.
+/// Opaque: drawn over the whole window, it also takes the top bar and the rail away (see [`scrim_occluder`]).
 pub fn occluder(layer: usize) -> impl IntoElement {
+    occluder_of(layer, true)
+}
+
+/// A see-through scrim over the window at deferred priority `layer` (a dialog's, the search palette's): it covers the
+/// ledges under it as [`occluder`] does, but the top bar and the rail still show through it, so the snow and the
+/// holidays' lights keep out of them.
+pub fn scrim_occluder(layer: usize) -> impl IntoElement {
+    occluder_of(layer, false)
+}
+
+fn occluder_of(layer: usize, opaque: bool) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
             // What the occluder's own clip hides of it is no cover.
@@ -546,6 +561,7 @@ pub fn occluder(layer: usize) -> impl IntoElement {
                     owner,
                     layer,
                     bounds,
+                    opaque,
                 });
             });
             bounds
@@ -593,20 +609,32 @@ pub fn exclusions(window: WindowId, cx: &App) -> (f32, Option<f32>) {
 }
 
 fn exclusions_of(s: &Store) -> (f32, Option<f32>) {
+    exclusions_from(
+        s.regions.iter().map(|r| (r.kind, r.bounds)),
+        s.occluders.iter().map(|o| (o.layer, o.opaque, o.bounds)),
+    )
+}
+
+/// The ceiling and the wall of `regions`, under `occluders` (`(layer, opaque, bounds)`).
+fn exclusions_from(
+    regions: impl Iterator<Item = (RegionKind, Bounds<Pixels>)>,
+    occluders: impl Iterator<Item = (usize, bool, Bounds<Pixels>)> + Clone,
+) -> (f32, Option<f32>) {
     let mut ceiling = 0.0_f32;
     let mut wall: Option<f32> = None;
-    for r in &s.regions {
-        // A window-wide overlay (the settings frame, a full-screen view) is over the bar and the rail: they are not there.
-        if s.occluders
-            .iter()
-            .any(|o| o.layer > 0 && covers(&o.bounds, &r.bounds))
+    for (kind, bounds) in regions {
+        // A window-wide opaque overlay (the settings frame, a full-screen view) is over the bar and the rail: they are not
+        // there. A see-through scrim leaves them where they are.
+        if occluders
+            .clone()
+            .any(|(layer, opaque, o)| layer > 0 && opaque && covers(&o, &bounds))
         {
             continue;
         }
-        match r.kind {
-            RegionKind::TopBar => ceiling = ceiling.max(f32::from(r.bounds.bottom())),
+        match kind {
+            RegionKind::TopBar => ceiling = ceiling.max(f32::from(bounds.bottom())),
             RegionKind::Rail => {
-                let right = f32::from(r.bounds.right());
+                let right = f32::from(bounds.right());
                 wall = Some(wall.map_or(right, |w| w.max(right)));
             }
         }
@@ -744,5 +772,29 @@ mod tests {
         let list = Bounds::new(point(px(0.0), px(100.0)), size(px(300.0), px(200.0)));
         let host = Bounds::new(point(px(10.0), px(100.3)), size(px(100.0), px(30.0)));
         assert_eq!(room_under_clip(px(12.0), px(0.3), list, host), px(0.3));
+    }
+
+    /// A see-through scrim over the whole window (the search palette, a dialog) leaves the top bar and the rail; an opaque
+    /// window-wide cover (the settings frame, a full-screen view) takes them away; a popover over part of the bar does
+    /// neither.
+    #[test]
+    fn only_an_opaque_cover_takes_the_bar_and_the_rail() {
+        let window = Bounds::new(point(px(0.0), px(0.0)), size(px(1200.0), px(800.0)));
+        let bar = Bounds::new(point(px(0.0), px(0.0)), size(px(1200.0), px(37.0)));
+        let rail = Bounds::new(point(px(0.0), px(37.0)), size(px(64.0), px(763.0)));
+        let regions = [(RegionKind::TopBar, bar), (RegionKind::Rail, rail)];
+        let at = |occ: &[(usize, bool, Bounds<Pixels>)]| {
+            exclusions_from(regions.iter().copied(), occ.iter().copied())
+        };
+        assert_eq!(at(&[]), (37.0, Some(64.0)));
+        assert_eq!(at(&[(10, false, window)]), (37.0, Some(64.0)), "a scrim");
+        assert_eq!(at(&[(10, true, window)]), (0.0, None), "an opaque cover");
+        let popover = Bounds::new(point(px(900.0), px(20.0)), size(px(300.0), px(400.0)));
+        assert_eq!(at(&[(5, true, popover)]), (37.0, Some(64.0)), "a popover");
+        assert_eq!(
+            at(&[(0, true, window)]),
+            (37.0, Some(64.0)),
+            "the tree's own layer"
+        );
     }
 }
