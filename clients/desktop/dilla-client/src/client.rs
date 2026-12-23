@@ -3624,6 +3624,11 @@ impl Publisher {
         if listed_now.iter().any(|c| !was.contains(c)) {
             gate(&self.removals).released += 1;
         }
+        // The focused channel a list shows for the first time (a restart whose first structure read was refused and
+        // retried): it was held, so no group change read it; it reads itself now, as a changed focused channel does.
+        let focus_listed = self
+            .focus
+            .filter(|f| listed_now.contains(f) && !was.contains(f));
         let names: HashMap<CommunityId, String> = loaded
             .communities
             .iter()
@@ -3719,6 +3724,13 @@ impl Publisher {
         // Every channel's group state and timeline, and the badges.
         let all: HashSet<[u8; 16]> = self.state.channels.iter().map(|c| c.id.0).collect();
         self.refresh_channels(&all).await;
+        if let Some(focus) = focus_listed {
+            let rows = self.engine.groups().await;
+            if let Some(g) = channel_group(focus, &rows) {
+                let group = HashSet::from([g.group_id]);
+                self.refresh_groups(&group, &HashSet::new()).await;
+            }
+        }
     }
 
     /// Re-reads what the changed groups show: the bound channels' timelines and every badge. `pages` are channels whose

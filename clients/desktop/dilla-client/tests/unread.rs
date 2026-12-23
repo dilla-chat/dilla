@@ -7,7 +7,8 @@ use std::time::Duration;
 use dilla_client::Client;
 use dilla_client::state::{AppState, ChannelId, CommunityId, DividerKey, MessageId};
 use dilla_client::testing::host::{
-    Host, Person, clear_session, community_with, hex, sign_up, start, start_host, wait_for,
+    Host, Person, clear_session, community_with, hex, read_marker, sign_up, start, start_host,
+    wait_for,
 };
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -54,6 +55,75 @@ fn seq_of(s: &AppState, channel: ChannelId, body: &str) -> Option<u64> {
         .iter()
         .find(|i| i.body == body)?
         .seq
+}
+
+/// The marker a stopped Ada's store holds for `ch`: waits until the store is closed, so no write of the old runtime can
+/// follow, then reads it. (The first message read can also cover rows that are no bubble, such as Ada's own history
+/// share, so it is not always the sequence number of "seen".)
+async fn stopped_marker(a: Client, pa: &Person, ch: ChannelId) -> u64 {
+    let probe = a.store_probe();
+    a.stop();
+    for _ in 0..200 {
+        if probe.is_closed() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(probe.is_closed(), "the store closes once Ada has stopped");
+    read_marker(pa, ch.0)
+}
+
+/// What a timed-out backlog wait needs to say which step is missing: not listed, not stored or not read. Counts and
+/// flags only, no ids, names or message content.
+fn backlog_state(s: &AppState, ch: ChannelId) -> String {
+    format!(
+        "communities_loaded={} communities={} timeline_exists={} timeline_items={} unread={} messages_unavailable={}",
+        s.communities_loaded,
+        s.communities.len(),
+        s.timelines.contains_key(&ch),
+        s.timelines.get(&ch).map_or(0, |t| t.items.len()),
+        s.unread_of(ch),
+        s.messages.unavailable.contains_key(&ch),
+    )
+}
+
+/// Waits for the backlog (x3) to be shown and read; a timeout names the state, not the whole `AppState`.
+async fn wait_backlog_read(
+    a: &Client,
+    within: Duration,
+    ch: ChannelId,
+) -> std::sync::Arc<AppState> {
+    let mut rx = a.state();
+    let deadline = std::time::Instant::now() + within;
+    loop {
+        let s = rx.borrow_and_update().clone();
+        if seq_of(&s, ch, "x3").is_some() && s.unread_of(ch) == 0 {
+            return s;
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(
+            !left.is_zero(),
+            "timed out waiting for the backlog read with its divider: {}",
+            backlog_state(&s, ch)
+        );
+        let _ = tokio::time::timeout(left, rx.changed()).await;
+    }
+}
+
+/// The divider is the stored marker (the line the person sees above the backlog), and that marker lies from "seen" up
+/// to, not including, the first backlog message.
+fn assert_divider_is_marker(s: &AppState, ch: ChannelId, marker: u64) {
+    assert_eq!(
+        s.dividers.get(&top(ch)),
+        Some(&marker),
+        "the divider is the marker from before the backlog"
+    );
+    let seen = seq_of(s, ch, "seen").unwrap();
+    let x1 = seq_of(s, ch, "x1").unwrap();
+    assert!(
+        seen <= marker && marker < x1,
+        "the marker {marker} lies from seen ({seen}) up to the backlog ({x1})"
+    );
 }
 
 fn top(channel: ChannelId) -> DividerKey {
@@ -459,24 +529,44 @@ async fn a_restart_with_unread_in_the_focused_channel_keeps_its_divider() {
 
     b_posts(&a, &b, ch, &["seen"]).await;
     a.focus(Some(ch));
-    let s = wait_for(&a, WAIT, "the first message read", |s| s.unread_of(ch) == 0).await;
-    let marker = seq_of(&s, ch, "seen").unwrap();
+    wait_for(&a, WAIT, "the first message read", |s| s.unread_of(ch) == 0).await;
 
     // Ada quits; three messages come in meanwhile; she starts again with the channel focused at launch.
-    a.stop();
+    let marker = stopped_marker(a, &pa, ch).await;
     clear_session(&pa);
     b_posts_alone(&b, ch, &["x1", "x2", "x3"]).await;
     let a = start(&pa).await;
     a.focus(Some(ch));
-    let s = wait_for(&a, WAIT, "the backlog read with its divider", |s| {
-        seq_of(s, ch, "x3").is_some() && s.unread_of(ch) == 0
-    })
-    .await;
-    assert_eq!(
-        s.dividers.get(&top(ch)),
-        Some(&marker),
-        "the divider is the marker from before the backlog"
-    );
+    let s = wait_backlog_read(&a, WAIT, ch).await;
+    assert_divider_is_marker(&s, ch, marker);
+}
+
+/// The restart test above, with the restart's structure read refused twice (429 on the per-device read meter, as in
+/// desktop alpha.46): no second ready and no op 54 comes, so only the client's own retry lists the server again. Without
+/// that retry the channel stays held and the backlog is never shown or read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_restart_whose_structure_read_is_refused_still_reads_its_backlog_with_its_divider() {
+    use dilla_client::client::structure_faults;
+    let (_host, pa, pb, c) = two_people("unread-refused-restart").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+
+    b_posts(&a, &b, ch, &["seen"]).await;
+    a.focus(Some(ch));
+    wait_for(&a, WAIT, "the first message read", |s| s.unread_of(ch) == 0).await;
+
+    let marker = stopped_marker(a, &pa, ch).await;
+    clear_session(&pa);
+    b_posts_alone(&b, ch, &["x1", "x2", "x3"]).await;
+    structure_faults::fail_next_structure_reads(pa.device_id, 2);
+    let a = start(&pa).await;
+    a.focus(Some(ch));
+    let s = wait_backlog_read(&a, Duration::from_secs(40), ch).await;
+    assert_divider_is_marker(&s, ch, marker);
 }
 
 /// The gpui9 client-shard flake of the test above: the launch focus came after the first ready (a loaded runner
@@ -497,10 +587,9 @@ async fn a_launch_focus_after_the_ready_but_before_the_backlog_keeps_its_divider
 
     b_posts(&a, &b, ch, &["seen"]).await;
     a.focus(Some(ch));
-    let s = wait_for(&a, WAIT, "the first message read", |s| s.unread_of(ch) == 0).await;
-    let marker = seq_of(&s, ch, "seen").unwrap();
+    wait_for(&a, WAIT, "the first message read", |s| s.unread_of(ch) == 0).await;
 
-    a.stop();
+    let marker = stopped_marker(a, &pa, ch).await;
     clear_session(&pa);
     b_posts_alone(&b, ch, &["x1", "x2", "x3"]).await;
     // Ada starts again; her ready is in, its catch-up (the backlog) is held; then the channel is focused.
@@ -516,15 +605,8 @@ async fn a_launch_focus_after_the_ready_but_before_the_backlog_keeps_its_divider
         "the backlog is not stored yet"
     );
     drop(catch_up);
-    let s = wait_for(&a, WAIT, "the backlog read", |s| {
-        seq_of(s, ch, "x3").is_some() && s.unread_of(ch) == 0
-    })
-    .await;
-    assert_eq!(
-        s.dividers.get(&top(ch)),
-        Some(&marker),
-        "the divider is the marker from before the backlog"
-    );
+    let s = wait_backlog_read(&a, WAIT, ch).await;
+    assert_divider_is_marker(&s, ch, marker);
 }
 
 /// The other side of the test above (review of 06b6ac3b0): a launch focus that holds the read marker for a backlog that
