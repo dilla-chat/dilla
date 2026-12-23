@@ -2932,17 +2932,11 @@ impl Publisher {
                         self.note_structure(Some(community));
                     }
                     Update::StructureFailed(seq, due, error) => {
-                        self.privacy_unread(due);
-                        self.structure_failed(seq, &error);
+                        let owed = self.privacy_unread(due);
+                        self.structure_failed(seq, owed, &error);
                     }
                     Update::StructureRetry(generation) => {
-                        // A read that landed meanwhile (a ready's, an op 54's) has already done what this one would.
-                        if generation == self.structure_retry.generation {
-                            self.structure_retry.pending = false;
-                        }
-                        if generation == self.structure_retry.generation
-                            && self.structure_retry.failed
-                        {
+                        if self.retry_due(generation) {
                             structure = true;
                         }
                     }
@@ -3523,17 +3517,23 @@ impl Publisher {
     /// again after a backoff of 1 s doubling to 30 s with jitter. One wait runs at a time, and it ends with the client's
     /// runtime (the Publisher holds its own sender, so the wait does not end when the publisher's channel closes);
     /// a read that landed meanwhile, or a ready, ends the failure.
-    fn structure_failed(&mut self, seq: u64, error: &StructureError) {
+    ///
+    /// `owed` says the failed read's privacy set (already given back) is still owed: a read that was superseded, or
+    /// whose failure a newer read cleared, did not read that set, so the wait starts and the retry reads it.
+    fn structure_failed(&mut self, seq: u64, owed: bool, error: &StructureError) {
         log::warn!(
             "client: the structure read failed: status {} code {}",
             error.status,
             error.code
         );
-        if self.structure.superseded(seq) {
+        let superseded = self.structure.superseded(seq);
+        if superseded && !owed {
             return;
         }
-        self.structure_retry.failed = true;
-        self.structure_retry.failed_seq = self.structure_retry.failed_seq.max(seq);
+        if !superseded {
+            self.structure_retry.failed = true;
+            self.structure_retry.failed_seq = self.structure_retry.failed_seq.max(seq);
+        }
         if self.structure_retry.pending {
             return;
         }
@@ -3549,6 +3549,23 @@ impl Publisher {
         });
     }
 
+    /// The backoff wait of `generation` ended: answers whether the structure is read again. A read that landed
+    /// meanwhile (a ready's, an op 54's) has done what the failed one would, unless it left privacy owed (it read
+    /// another set).
+    fn retry_due(&mut self, generation: u64) -> bool {
+        if generation != self.structure_retry.generation {
+            return false;
+        }
+        self.structure_retry.pending = false;
+        self.structure_retry.failed || self.privacy_owed()
+    }
+
+    fn privacy_owed(&self) -> bool {
+        self.privacy_due
+            .as_ref()
+            .is_none_or(|owed| !owed.is_empty())
+    }
+
     /// The privacy of a read that did not land (or failed) is owed again: its set joins the one owed, a full read's
     /// makes every community owed. Answers whether anything is owed.
     fn privacy_unread(&mut self, due: Option<HashSet<CommunityId>>) -> bool {
@@ -3557,9 +3574,7 @@ impl Publisher {
             (Some(set), Some(owed)) => owed.extend(set),
             (Some(_), None) => {}
         }
-        self.privacy_due
-            .as_ref()
-            .is_none_or(|owed| !owed.is_empty())
+        self.privacy_owed()
     }
 
     /// A structure read ended: it lands unless a newer one has. Answers whether the structure is to be read again (a
