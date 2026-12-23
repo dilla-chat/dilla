@@ -695,7 +695,7 @@ impl NativeShell {
             }
         }
         if let Some(host) = Self::host(cx)
-            && let Err(_) = crate::windows::open_manager(cx, &host.launch, host.allow_loopback)
+            && crate::windows::open_manager(cx, &host.launch, host.allow_loopback).is_err()
         {
             log::warn!("dilla-desktop: the manager did not open");
         }

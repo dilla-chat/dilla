@@ -223,8 +223,9 @@ pub fn cue_samples_in(kind: SoundKind, set: Option<Theme>) -> &'static [i16] {
         }
         // Scaled here, before the fallback: the default's samples it falls back to are scaled already.
         let decoded = decode_wav(wav).map(with_set_gain);
-        if decoded.is_err() {
-            log::warn!("dilla: a seasonal sound cannot be read; the default plays");
+        if let Err(reason) = &decoded {
+            // `reason` is a compiled-in `&'static str`.
+            log::warn!("dilla: a seasonal sound cannot be read ({reason}); the default plays");
         }
         fallback(decoded, cue_samples(kind))
     })
@@ -245,8 +246,9 @@ fn with_set_gain(samples: Vec<i16>) -> Vec<i16> {
 
 /// A default file's samples, or none (logged) if it does not decode; the asset test makes that unreachable.
 fn default_or_silence(wav: &[u8]) -> Vec<i16> {
-    decode_wav(wav).unwrap_or_else(|_| {
-        log::warn!("dilla: a cue sound cannot be read; it plays nothing");
+    decode_wav(wav).unwrap_or_else(|reason| {
+        // `reason` is a compiled-in `&'static str`.
+        log::warn!("dilla: a cue sound cannot be read ({reason}); it plays nothing");
         Vec::new()
     })
 }

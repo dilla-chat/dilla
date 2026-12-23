@@ -362,7 +362,10 @@ fn end_headless(
             false
         }
         Err(e) => {
-            log::info!("dilla-desktop: an instance was not started in the background");
+            log::info!(
+                "dilla-desktop: an instance was not started in the background ({})",
+                e.code()
+            );
             finish_starting(cx, id);
             // Nothing of the instance is open: its hold goes. A window opened meanwhile keeps it, and starts its own
             // client now that this start ended (`ShellApp::start_client` waits for it).

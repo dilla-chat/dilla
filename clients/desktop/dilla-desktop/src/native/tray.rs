@@ -284,7 +284,7 @@ fn show_manager(cx: &mut App) {
         return;
     }
     if let Some(host) = NativeShell::host(cx)
-        && let Err(_) = crate::windows::open_manager(cx, &host.launch, host.allow_loopback)
+        && crate::windows::open_manager(cx, &host.launch, host.allow_loopback).is_err()
     {
         log::warn!("dilla-desktop: the manager did not open");
     }
@@ -608,7 +608,7 @@ mod os {
                     let refs: Vec<&dyn IsMenuItem> = children.iter().map(|c| c.as_ref()).collect();
                     match Submenu::with_items(label, true, &refs) {
                         Ok(sub) => out.push(Box::new(sub)),
-                        Err(e) => log::warn!("dilla-desktop: a tray submenu failed"),
+                        Err(_) => log::warn!("dilla-desktop: a tray submenu failed"),
                     }
                 }
                 Row::Separator => out.push(Box::new(PredefinedMenuItem::separator())),
@@ -630,7 +630,7 @@ mod os {
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = paths;
                     self.icon.set_menu(Some(Box::new(menu)));
                 }
-                Err(e) => log::warn!("dilla-desktop: the tray menu failed"),
+                Err(_) => log::warn!("dilla-desktop: the tray menu failed"),
             }
             let _ = self.icon.set_tooltip(Some(&model.tooltip));
         }
