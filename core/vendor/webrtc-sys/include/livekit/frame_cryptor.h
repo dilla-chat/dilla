@@ -60,12 +60,14 @@ class KeyProvider {
 
   rust::Vec<::std::uint8_t> ratchet_shared_key(int32_t key_index) const {
     if (key_index < 0 || key_index >= key_ring_size_) {
-      throw std::runtime_error("ratchet_shared_key failed: index out of bounds");
+      // DILLA PATCH: owned error text (livekit/rtc_error.h throw_error).
+      throw_error("ratchet_shared_key failed: index out of bounds");
     }
     rust::Vec<uint8_t> vec;
     auto data = impl_->RatchetSharedKey(key_index);
     if (data.empty()) {
-      throw std::runtime_error("ratchet_shared_key failed");
+      // DILLA PATCH: owned error text (livekit/rtc_error.h throw_error).
+      throw_error("ratchet_shared_key failed");
     }
 
     std::move(data.begin(), data.end(), std::back_inserter(vec));
@@ -74,12 +76,14 @@ class KeyProvider {
 
   rust::Vec<::std::uint8_t> get_shared_key(int32_t key_index) const {
     if (key_index < 0 || key_index >= key_ring_size_) {
-      throw std::runtime_error("get_shared_key failed: index out of bounds");
+      // DILLA PATCH: owned error text (livekit/rtc_error.h throw_error).
+      throw_error("get_shared_key failed: index out of bounds");
     }
     rust::Vec<uint8_t> vec;
     auto data = impl_->ExportSharedKey(key_index);
     if (data.empty()) {
-      throw std::runtime_error("get_shared_key failed");
+      // DILLA PATCH: owned error text (livekit/rtc_error.h throw_error).
+      throw_error("get_shared_key failed");
     }
 
     std::move(data.begin(), data.end(), std::back_inserter(vec));
@@ -103,13 +107,15 @@ class KeyProvider {
   rust::Vec<::std::uint8_t> ratchet_key(const ::rust::String participant_id,
                                         int32_t key_index) const {
     if (key_index < 0 || key_index >= key_ring_size_) {
-      throw std::runtime_error("ratchet_key failed: index out of bounds");
+      // DILLA PATCH: owned error text (livekit/rtc_error.h throw_error).
+      throw_error("ratchet_key failed: index out of bounds");
     }
     rust::Vec<uint8_t> vec;
     auto data = impl_->RatchetKey(
         std::string(participant_id.data(), participant_id.size()), key_index);
     if (data.empty()) {
-      throw std::runtime_error("ratchet_key failed");
+      // DILLA PATCH: owned error text (livekit/rtc_error.h throw_error).
+      throw_error("ratchet_key failed");
     }
 
     std::move(data.begin(), data.end(), std::back_inserter(vec));
@@ -119,13 +125,15 @@ class KeyProvider {
   rust::Vec<::std::uint8_t> get_key(const ::rust::String participant_id,
                                     int32_t key_index) const {
     if (key_index < 0 || key_index >= key_ring_size_) {
-      throw std::runtime_error("get_key failed: index out of bounds");
+      // DILLA PATCH: owned error text (livekit/rtc_error.h throw_error).
+      throw_error("get_key failed: index out of bounds");
     }
     rust::Vec<uint8_t> vec;
     auto data = impl_->ExportKey(
         std::string(participant_id.data(), participant_id.size()), key_index);
     if (data.empty()) {
-      throw std::runtime_error("get_key failed");
+      // DILLA PATCH: owned error text (livekit/rtc_error.h throw_error).
+      throw_error("get_key failed");
     }
 
     std::move(data.begin(), data.end(), std::back_inserter(vec));

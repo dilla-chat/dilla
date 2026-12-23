@@ -20,14 +20,16 @@
 #include <stdexcept>
 #include <string>
 
+#include "livekit/rtc_error.h"  // DILLA PATCH: throw_error
 #include "third_party/libyuv/include/libyuv.h"
 #include "webrtc-sys/src/yuv_helper.rs.h"
 
 namespace livekit_ffi {
 
-#define THROW_ON_ERROR(ret)                                           \
-  if (ret != 0) {                                                     \
-    throw std::runtime_error("libyuv error: " + std::to_string(ret)); \
+// DILLA PATCH: owned error text (livekit/rtc_error.h throw_error).
+#define THROW_ON_ERROR(ret)                                               \
+  if (ret != 0) {                                                         \
+    ::livekit_ffi::throw_error("libyuv error: " + std::to_string(ret)); \
   }
 
 static void i420_to_argb(const uint8_t* src_y,

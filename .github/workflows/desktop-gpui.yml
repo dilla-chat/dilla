@@ -268,6 +268,9 @@ jobs:
       # The window test runs on GPUI's test platform, so it needs no display.
       - run: cargo test $GPUI_CRATES --locked --no-fail-fast  # every OS reports all its failing test binaries in one run
         shell: bash
+        # Windows: an abort in the C++ glue (e.g. cxxbridge1$exception) names its frame in the log.
+        env:
+          RUST_BACKTRACE: ${{ runner.os == 'Windows' && '1' || '0' }}
       # The vendored GPUI's Linux notification test claims org.freedesktop.Notifications on a session bus, so it runs on a
       # private one (DILLA_PRIVATE_BUS=1 is only safe under dbus-run-session; without it the test skips itself).
       - name: Linux notifications close and replace by tag (private session bus)
