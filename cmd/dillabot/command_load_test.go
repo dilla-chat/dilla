@@ -709,8 +709,8 @@ func TestCommandBehindAStalledFeedIsOffline(t *testing.T) {
 	// No handler is set: the feed holds every job.
 	member := botEventRaw(t, feedMember, []any{w.community, id.New(), uint64(1), []id.ID{}})
 	fc.deliver(gatewayclient.Delivery{Frame: gatewayclient.Frame{Op: gatewayclient.OpBotEvent, BotPayload: member}}, nil)
-	feedBarrierBound = 50 * time.Millisecond
-	defer func() { feedBarrierBound = 2 * time.Second }()
+	old := feedBarrierBound.Swap(int64(50 * time.Millisecond))
+	t.Cleanup(func() { feedBarrierBound.Store(old) })
 	cmd := w.commands[0]
 	cmd.Ready = fc.barrier()
 	w.entry.in.SetParkWindow(0) // past the start-up window (final review I2): no park
@@ -873,8 +873,8 @@ func TestAJobRunningAtTheResetDoesNotAdvanceTheNewStream(t *testing.T) {
 	waitFor(t, "the worker holds the old job", time.Second, func() bool { fc.mu.Lock(); defer fc.mu.Unlock(); return len(fc.jobs) == 0 })
 	fc.resetStream()
 	fc.deliver(roleDelivery(t, community), nil) // the new stream's live event
-	feedBarrierBound = 150 * time.Millisecond
-	defer func() { feedBarrierBound = 2 * time.Second }()
+	old := feedBarrierBound.Swap(int64(150 * time.Millisecond))
+	t.Cleanup(func() { feedBarrierBound.Store(old) })
 	wait := fc.barrier()
 	close(oldGate) // the old job ends
 	waitFor(t, "the old job is applied", time.Second, func() bool { return h.count() == 1 })
