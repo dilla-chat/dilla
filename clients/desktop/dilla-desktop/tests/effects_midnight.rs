@@ -62,6 +62,15 @@ fn shown(vcx: &mut VisualTestContext) -> Option<IconName> {
         .map(|(s, _)| effects::icon_of(s))
 }
 
+/// Whether the drawn top bar painted the season button since the last [`forget`].
+fn drawn(id: WindowId) -> bool {
+    dilla_desktop::automation::probed(id, "topbar-seasonal").is_some()
+}
+
+fn forget(id: WindowId) {
+    dilla_desktop::automation::forget_probes(id);
+}
+
 fn top_renders(vcx: &mut VisualTestContext, app: &Entity<AppView>) -> u64 {
     vcx.update(|_, cx| app.read(cx).render_counts(cx)).2
 }
@@ -100,8 +109,8 @@ fn an_idle_window_starts_the_season_at_midnight(cx: &mut TestAppContext) {
 }
 
 /// The gap the wake-up closes: the date moving on by itself does not draw an idle window (here the test clock jumps a
-/// day, as after a suspend over midnight). The next wake-up, at most `midnight::POLL` later, sees the new date and
-/// redraws.
+/// day, a proxy for a suspend over midnight: a real suspend also stalls the monotonic timer, and either way the wait left
+/// after the wake is at most `midnight::POLL`). The next wake-up sees the new date and redraws.
 #[gpui::test]
 fn a_midnight_slept_through_is_drawn_by_the_next_poll(cx: &mut TestAppContext) {
     let (app, vcx, id) = open(cx, "2026-11-30T12:00:00");
@@ -122,7 +131,7 @@ fn a_midnight_slept_through_is_drawn_by_the_next_poll(cx: &mut TestAppContext) {
 /// no restart; the season button follows.
 #[gpui::test]
 fn one_window_runs_from_winter_through_new_year_to_the_end(cx: &mut TestAppContext) {
-    let (_, vcx, id) = open(cx, "2026-12-30T23:50:00");
+    let (app, vcx, id) = open(cx, "2026-12-30T23:50:00");
     // Snow piles up on 30 December (the layer's own frames, as a running scene draws every frame).
     for _ in 0..40 {
         frames(vcx, 16, 100);
@@ -141,10 +150,18 @@ fn one_window_runs_from_winter_through_new_year_to_the_end(cx: &mut TestAppConte
     sleep_to(vcx, "2026-12-30T23:59:59");
     frames(vcx, 16, 2);
     assert_eq!(scene(vcx, id), Some(Scene::Winter), "still 30 December");
+    // The cached top bar renders again for the new glyph and paints the button: the sparkles it read at that render.
+    let top = top_renders(vcx, &app);
+    forget(id);
     sleep_to(vcx, "2026-12-31T00:00:01");
     frames(vcx, 16, 2);
     assert_eq!(scene(vcx, id), Some(Scene::NewYear), "31 December");
     assert_eq!(shown(vcx), Some(IconName::Sparkles));
+    assert!(
+        top_renders(vcx, &app) > top,
+        "the top bar drew the sparkles"
+    );
+    assert!(drawn(id), "the button is painted on 31 December");
     assert!(
         vcx.update(|_, cx| layer::loose(id, cx)) > 0,
         "winter's piles were thrown"
@@ -158,18 +175,29 @@ fn one_window_runs_from_winter_through_new_year_to_the_end(cx: &mut TestAppConte
     sleep_to(vcx, "2027-01-01T23:59:59");
     frames(vcx, 16, 2);
     assert_eq!(scene(vcx, id), Some(Scene::NewYear), "still 1 January");
+    let top = top_renders(vcx, &app);
+    forget(id);
     sleep_to(vcx, "2027-01-02T00:00:01");
     frames(vcx, 16, 2);
     assert_eq!(scene(vcx, id), Some(Scene::Winter), "2 January snows");
     assert_eq!(shown(vcx), Some(IconName::Snowflake));
+    assert!(
+        top_renders(vcx, &app) > top,
+        "the top bar drew the snowflake"
+    );
+    assert!(drawn(id), "the button is painted on 2 January");
     // The last day of winter is 6 January: past its midnight the layer and the button go.
     sleep_to(vcx, "2027-01-06T23:59:59");
     frames(vcx, 16, 2);
     assert!(count(vcx, id).is_some(), "6 January still snows");
+    let top = top_renders(vcx, &app);
+    forget(id);
     sleep_to(vcx, "2027-01-07T00:00:01");
     frames(vcx, 16, 3);
     assert_eq!(count(vcx, id), None, "7 January has no layer");
     assert_eq!(shown(vcx), None, "and no season button");
+    assert!(top_renders(vcx, &app) > top, "the top bar drew again");
+    assert!(!drawn(id), "without the button: no stale glyph is left");
     assert_eq!(vcx.update(|_, cx| effects::layers_len(cx)), 0);
     assert_eq!(pending(vcx), 0, "no frame is asked for");
 }

@@ -58,7 +58,8 @@ pub struct TestClock {
 #[cfg(any(test, feature = "test-hooks"))]
 impl Global for TestClock {}
 
-/// Tests: now is `at`, from this instant of the executor's clock on.
+/// Tests: now is `at`, from this instant of the executor's clock on. Set it before `crate::install`: the midnight
+/// wake-up reads its first wait at install, so a clock set later is first read up to `midnight::POLL` after.
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn set_clock(at: jiff::Zoned, cx: &mut App) {
     let since = cx.background_executor().now();

@@ -28,7 +28,7 @@ const MAX_WAIT: Duration = Duration::from_secs(25 * 60 * 60);
 
 /// The time from `now` to the next 00:00 in `now`'s zone, through the zone's real day: 23 h on a spring-forward day,
 /// 25 h on a fall-back day (jiff's `tomorrow` and `start_of_day`, not 24 h of arithmetic; a zone whose midnight does not
-/// exist starts its day at the first instant it has). Clamped to 1 s .. 25 h.
+/// exist starts its day at the first instant it has). Clamped to 1 s .. 25 h; [`POLL`] if the zone cannot say.
 pub fn until_next_midnight(now: &Zoned) -> Duration {
     let next = now
         .date()
@@ -36,7 +36,7 @@ pub fn until_next_midnight(now: &Zoned) -> Duration {
         .and_then(|day| day.to_zoned(now.time_zone().clone()))
         .and_then(|day| day.start_of_day());
     let Ok(next) = next else {
-        return MAX_WAIT;
+        return POLL;
     };
     let span = next.timestamp().duration_since(now.timestamp());
     Duration::try_from(span)
