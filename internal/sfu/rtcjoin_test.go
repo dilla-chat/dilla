@@ -13,8 +13,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// The /rtc gate admits exactly the signalling protocols dilla's clients speak: 17 (livekit-client
-// 2.22.3 and server-sdk-go) and 18 (the desktop's livekit 0.11.0 Rust SDK, livekit-signaling 0.2.0).
+// The /rtc gate admits exactly the signalling protocols dilla's clients speak: 17 (server-sdk-go) and
+// 18 (livekit-client 2.26.3, and the desktop's livekit 0.11.0 Rust SDK, livekit-signaling 0.2.0).
 // A neighbour of either, and a value that does not parse, is refused before LiveKit labels a metric.
 func TestCheckClientAdmitsExactlyTheProtocolsDillaClientsSpeak(t *testing.T) {
 	if ClientProtocols() != [2]int32{17, 18} {
