@@ -1,6 +1,6 @@
 // Package testports leases loopback port numbers to code that must hand a number, not a socket, to
 // something that binds it later: LiveKit takes its signalling and ICE ports only as numbers
-// (livekit-server v1.13.7 pkg/service/server.go:247 and mediatransportutil's CreateUDPMuxesFromPorts
+// (livekit-server v1.14.1 pkg/service/server.go, the net.Listen of the bind addresses, and mediatransportutil's CreateUDPMuxesFromPorts
 // bind them themselves), and so do dillad's livekit.* and turn.listen settings.
 //
 // Asking the kernel for port 0 and releasing it is a race, not a reservation: the number comes from

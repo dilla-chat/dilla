@@ -2,7 +2,7 @@
 
 package sfu
 
-// SP-21 (docs/spikes/2026-10-livekit-webhooks.md): what the in-process LiveKit v1.13.7 delivers to a
+// SP-21 (docs/spikes/2026-10-livekit-webhooks.md): what the in-process LiveKit (v1.13.7 when SP-21 was measured; the pin is v1.14.1 now) delivers to a
 // webhook receiver, how fast, in what order, what happens while the receiver fails, how long a
 // killed client takes to become participant_left, and whether a mismatched webhook.api_key fails
 // the boot. Behind the spike tag: these tests measure, they do not gate, and none runs in CI (MD-17).

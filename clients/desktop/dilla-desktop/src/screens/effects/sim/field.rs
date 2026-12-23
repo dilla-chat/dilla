@@ -157,6 +157,14 @@ impl Solids {
             .any(|s| x > s.x0 - r && x < s.x1 + r && y > s.y0 && y < s.y1)
     }
 
+    /// Whether a move from `(px, py)` to `(x, y)` goes into a box through its top: the new place is inside a box that the
+    /// old place was above and between the sides of (not a hit on a side, and not a start inside it).
+    pub fn enters_from_above(&self, px: f32, py: f32, x: f32, y: f32) -> bool {
+        self.boxes.iter().any(|s| {
+            x > s.x0 && x < s.x1 && y > s.y0 && y < s.y1 && px > s.x0 && px < s.x1 && py <= s.y0
+        })
+    }
+
     /// Whether `(x, y)` is strictly inside a box.
     pub fn contains(&self, x: f32, y: f32) -> bool {
         self.boxes
@@ -566,8 +574,7 @@ impl Field {
         &self.pieces
     }
 
-    /// Tests: nothing falls but what was thrown.
-    #[cfg(test)]
+    /// Nothing falls but what was thrown: the falling flakes and the fragments go quietly (a scene with no snow, tests).
     pub fn clear_falling(&mut self) {
         self.frags.clear();
         self.pieces.retain(|p| p.loose);

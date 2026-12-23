@@ -209,8 +209,8 @@ fn far_speech_is_not_sent_near_speech_is() {
 const LAG: usize = crate::voice::ONSET_FRAMES + 2;
 
 /// C.3: a 150 ms burst at -15 dBFS, low and pitched (a cough, a fart: 110 Hz with its harmonics), over a quiet room.
-/// Whatever of it is sent, nothing is sent later than 250 ms after it ended (on the clock of what is sent: the burst
-/// itself leaves [`LAG`] frames late).
+/// Whatever of it is sent, nothing is sent later than 450 ms after it ended (the 400 ms hold; on the clock of what
+/// is sent: the burst itself leaves [`LAG`] frames late).
 #[test]
 fn a_short_burst_tail_is_bounded() {
     let mut rng = Rng::new();
@@ -242,7 +242,7 @@ fn a_short_burst_tail_is_bounded() {
         {
             assert!(last >= start, "{name}: the room before the burst was sent");
             assert!(
-                last < end + LAG + 25,
+                last < end + LAG + 45,
                 "{name}: sent until {} ms after the burst",
                 (last + 1).saturating_sub(end + LAG) * 10
             );
@@ -329,6 +329,67 @@ fn in_a_quiet_room_far_speech_is_not_sent_near_speech_is() {
             assert!(
                 far_sent <= 0.05,
                 "{name}: {db} dB down: {far_sent:.2} of the voice sent"
+            );
+        }
+    }
+}
+
+/// Owner 2026-12-23 (hard to open, slow to close): what follows the near voice, over a quiet room, and the frames
+/// after the voice's end that are still sent (on the clock of what is sent, [`LAG`] frames late), for both chains.
+fn tail_after_speech(tail: &[Vec<i16>]) -> Vec<(&'static str, usize)> {
+    let mut rng = Rng::new();
+    let mut frames = room(&mut rng, -60.0, 300);
+    for f in speech_frames() {
+        frames.push(add(&f, &to_i16(&rng.noise(-60.0))));
+    }
+    let end = frames.len();
+    frames.extend(tail.iter().cloned());
+    [
+        ("default", send(&mut default_feeder(), &frames)),
+        ("live", live_feeder().send(&frames)),
+    ]
+    .into_iter()
+    .map(|(name, sent)| {
+        let last = sent.iter().rposition(|f| !silent(f)).map_or(0, |l| l + 1);
+        let after = last.saturating_sub(end + LAG);
+        println!("speech then tail, {name} chain: sent until {after} frames after the voice ended");
+        (name, after)
+    })
+    .collect()
+}
+
+/// Room noise right after speech (RNNoise scores it under 0.3): closed within about 450 ms of the voice's end.
+#[test]
+fn room_noise_after_speech_closes_within_450_ms() {
+    let mut rng = Rng::new();
+    for (name, after) in tail_after_speech(&room(&mut rng, -60.0, 150)) {
+        assert!(
+            after <= 45,
+            "{name}: sent {} ms after the voice",
+            after * 10
+        );
+    }
+}
+
+/// A dishwasher, or a voice from another room (-40 dBFS), right after speech: whatever they are, they hold the gate
+/// no longer than 850 ms after the last strong frame (the voice gate's 800 ms cap, one frame of margin and the ramp).
+#[test]
+fn noise_or_a_far_voice_after_speech_is_bounded() {
+    let far: Vec<Vec<i16>> = {
+        let mut rng = Rng::new();
+        speech_frames()
+            .iter()
+            .map(|f| add(&scaled(f, FAR_DB), &to_i16(&rng.noise(-60.0))))
+            .collect()
+    };
+    let tails = [("dishwasher", dishwasher(150)), ("far voice", far)];
+    for (what, tail) in tails {
+        // The far voice is long: whatever is sent after the 850 ms bound is what the gate let through.
+        for (name, after) in tail_after_speech(&tail) {
+            assert!(
+                after <= 85,
+                "{name}: {what} sent {} ms after the voice",
+                after * 10
             );
         }
     }

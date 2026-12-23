@@ -577,6 +577,7 @@ jobs:
           cargo test -p dilla-client --test ring --locked -- --ignored
           cargo test -p dilla-client --test soundboard --locked -- --ignored
           cargo test -p dilla-client --test avatars --locked -- --ignored
+          cargo test -p dilla-client --test structure_retry --locked -- --ignored
           cargo test -p dilla-client --test emoji --locked -- --ignored
       - name: Run the ignored tests (Linux, Bot)
         if: matrix.shard == 'bot' && !cancelled()

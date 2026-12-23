@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pion/stun/v3"
+	"github.com/pion/stun/v4"
 
 	"github.com/dilla-chat/dilla/internal/clock"
 	"github.com/dilla-chat/dilla/internal/config"
@@ -637,4 +637,44 @@ func TestTheRelayForgetsClosedRelaySockets(t *testing.T) {
 	waitFor(t, "the ended allocation's socket to leave the registry", func() bool { return srv.RelaySocketsForTest() == 1 })
 	rev.Revoke(devB, time.Now().Add(time.Second)) // the revocation closes B's socket
 	waitFor(t, "the revoked socket to leave the registry", func() bool { return srv.RelaySocketsForTest() == 0 })
+}
+
+// Review I1 (LiveKit 1.14 upgrade, task 1): one unauthenticated ChannelData header announcing
+// 0xFFFC bytes must end the relay's read loop for that connection. pion/turn 5.0.13 sized the TCP
+// frame in uint16 (internal/proto/stun_conn.go), so 0xFFFC + 4 wrapped to 0: ReadFrom answered
+// (0, addr, nil) without consuming anything, the read loop spun on a core and never read again,
+// so neither the client leaving nor dillad's idle deadlines ended it. 5.1.4 sizes it in uint32 and
+// refuses a frame larger than its buffer, which ends the loop and closes the connection. A pin or
+// fork that brings the old framing back fails here: the relay never closes its side.
+func TestAWrappedFrameLengthEndsTheConnectionAndTheRelayStillServes(t *testing.T) {
+	const secret = "0123456789abcdef0123456789abcdef"
+	addr := startPlainTURN(t, secret, server.TURNPeers{})
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", addr)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	// Channel 0x4000, length 0xFFFC, then a few payload bytes: 0xFFFC + 4 is 0 in uint16.
+	if _, err := conn.Write([]byte{0x40, 0x00, 0xFF, 0xFC, 1, 2, 3, 4, 5}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	// The client leaves (half-close, so the relay's own close stays observable).
+	if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatalf("close write: %v", err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, conn); err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			t.Fatal("the relay kept the connection open 2 s after a wrapped frame length: its read loop is stuck")
+		}
+		// A reset is the relay closing too.
+	}
+	// The relay still serves everyone else.
+	user, pass := server.TURNCredential(secret, id.New(), time.Hour, time.Now())
+	if code := stunAllocate(t, addr, user, pass); code != 0 {
+		t.Fatalf("an Allocate after the wrapped frame = error %d, want a success", code)
+	}
 }

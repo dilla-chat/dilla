@@ -239,7 +239,7 @@ func TestTickPersistsOfflineDueState(t *testing.T) {
 		t.Fatal(e)
 	}
 	got, e := s.Get(ctx, r.ID, tid(4))
-	if e != nil || got.State != StateDue || got.Revision != 2 {
+	if e != nil || got.State != StateDue || got.Revision != 1 {
 		t.Fatalf("tick reminder=%+v err=%v", got, e)
 	}
 }
@@ -346,7 +346,7 @@ func TestStaleReminderSnapshotCannotCommitAfterConcurrentTick(t *testing.T) {
 				t.Fatalf("stale mutation error=%v", e)
 			}
 			got, e := s.Get(ctx, r.ID, tid(4))
-			if e != nil || got.State != StateDue || got.Revision != 2 {
+			if e != nil || got.State != StateDue || got.Revision != 1 {
 				t.Fatalf("post-race row=%+v err=%v", got, e)
 			}
 		})
@@ -436,5 +436,91 @@ func TestCancelScheduledOrDueReplaysAndReleasesQuotaOnce(t *testing.T) {
 				t.Fatalf("replay released quota twice: %v", err)
 			}
 		})
+	}
+}
+
+// A device that listed a reminder Due (derived from the clock, unpersisted) holds its revision. The Tick that persists
+// the same transition afterwards must not invalidate it: the user dismisses or cancels with what the list showed.
+func TestRevisionFromADueListSurvivesTheTickThatPersistsIt(t *testing.T) {
+	for _, op := range []string{"dismiss", "cancel"} {
+		t.Run(op, func(t *testing.T) {
+			ctx := context.Background()
+			db := &durableState{}
+			now := time.Unix(1000, 0)
+			due := now.Add(time.Minute)
+			s := NewStore(db, native.Binding{Community: tid(1), Installation: tid(2)}, func() time.Time { return due })
+			r, e := s.Create(ctx, tid(8), tid(4), [32]byte{1}, Reminder{Text: "x", Timezone: "UTC"}, due)
+			if e != nil {
+				t.Fatal(e)
+			}
+			rows, _, e := s.List(ctx, tid(4), false, "", due)
+			if e != nil || len(rows) != 1 || rows[0].State != StateDue {
+				t.Fatalf("list=%+v err=%v", rows, e)
+			}
+			held := rows[0].Revision
+			if e = s.Tick(ctx); e != nil {
+				t.Fatal(e)
+			}
+			var got Reminder
+			want := StateDismissed
+			if op == "dismiss" {
+				got, e = s.Dismiss(ctx, r.ID, tid(4), tid(9), [32]byte{9}, held, due)
+			} else {
+				want = StateCancelled
+				got, e = s.Cancel(ctx, r.ID, tid(4), tid(9), [32]byte{9}, held, due)
+			}
+			if e != nil || got.State != want {
+				t.Fatalf("%s with the listed revision: %+v err=%v", op, got, e)
+			}
+		})
+	}
+}
+
+// A real change after the listed revision still conflicts: the Tick's own transition is not a blanket pass.
+func TestStaleRevisionStillConflictsAfterARealChangeAndTheTick(t *testing.T) {
+	ctx := context.Background()
+	db := &durableState{}
+	due := time.Unix(1060, 0)
+	s := NewStore(db, native.Binding{Community: tid(1), Installation: tid(2)}, func() time.Time { return due })
+	r, e := s.Create(ctx, tid(8), tid(4), [32]byte{1}, Reminder{Text: "x", Timezone: "UTC"}, due)
+	if e != nil {
+		t.Fatal(e)
+	}
+	rows, _, _ := s.List(ctx, tid(4), false, "", due)
+	held := rows[0].Revision
+	if e = s.Tick(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.Dismiss(ctx, r.ID, tid(4), tid(9), [32]byte{9}, held, due); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.Dismiss(ctx, r.ID, tid(4), tid(10), [32]byte{10}, held, due); !errors.Is(e, ErrConflict) {
+		t.Fatalf("second dismiss with the stale revision err=%v", e)
+	}
+	if _, e = s.Cancel(ctx, r.ID, tid(4), tid(11), [32]byte{11}, held, due); !errors.Is(e, ErrConflict) {
+		t.Fatalf("cancel of a dismissed reminder err=%v", e)
+	}
+}
+
+// The fix lives in the persisted record, so a Bot that restarts (a new Store over the same state) still accepts it.
+func TestListedRevisionSurvivesTickAndAStoreReopen(t *testing.T) {
+	ctx := context.Background()
+	db := &durableState{}
+	due := time.Unix(1060, 0)
+	bind := native.Binding{Community: tid(1), Installation: tid(2)}
+	s := NewStore(db, bind, func() time.Time { return due })
+	r, e := s.Create(ctx, tid(8), tid(4), [32]byte{1}, Reminder{Text: "x", Timezone: "UTC"}, due)
+	if e != nil {
+		t.Fatal(e)
+	}
+	rows, _, _ := s.List(ctx, tid(4), false, "", due)
+	held := rows[0].Revision
+	reopened := NewStore(db, bind, func() time.Time { return due })
+	if e = reopened.Tick(ctx); e != nil {
+		t.Fatal(e)
+	}
+	got, e := NewStore(db, bind, func() time.Time { return due }).Dismiss(ctx, r.ID, tid(4), tid(9), [32]byte{9}, held, due)
+	if e != nil || got.State != StateDismissed {
+		t.Fatalf("dismiss after reopen: %+v err=%v", got, e)
 	}
 }

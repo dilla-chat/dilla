@@ -21,6 +21,8 @@ const ELLIPSE_SEGMENTS: usize = 20;
 const CURVE_SEGMENTS: usize = 8;
 /// A glow's core is this share of its radius; the shadow's CSS blur is the radius.
 const GLOW_CORE: f32 = 0.4;
+/// A glow's shadow is counted visible this many deviations out.
+const GLOW_SIGMAS: f32 = 3.0;
 /// A leaf dab is this flat (`ref l.143`).
 const LEAF_FLAT: f32 = 0.42;
 /// Scratch capacities, allocated once.
@@ -29,20 +31,29 @@ const BATCHES_CAP: usize = 32;
 /// The call's pictures the pen keeps for a frame, allocated once.
 const PICTURES_CAP: usize = 32;
 
-/// Whether a picture hides what is drawn in `bounds`: it is over one, and nothing drawn over that picture (an occluder of
-/// a higher layer: the full-screen view, a dialog, a menu) covers its centre. Snow and holidays alike stay behind a call's
-/// video.
+/// Whether a picture hides what is drawn in `bounds`: it is over one, and the part of the picture it covers is not wholly
+/// inside one opaque occluder drawn over that picture (a higher layer: the full-screen view, a dialog's panel, a menu). A
+/// see-through scrim covers nothing, and a shape that reaches past an occluder's edge shows the video there. Snow and
+/// holidays alike stay behind a call's video.
 pub fn hidden_by(
     pictures: &[PictureBox],
-    over: &[(usize, Bounds<Pixels>)],
+    over: &[(usize, bool, Bounds<Pixels>)],
     bounds: &Bounds<Pixels>,
 ) -> bool {
-    let centre = bounds.center();
     pictures.iter().any(|pic| {
-        pic.bounds.intersects(bounds)
-            && !over
-                .iter()
-                .any(|(layer, b)| *layer > pic.layer && b.contains(&centre))
+        if !pic.bounds.intersects(bounds) {
+            return false;
+        }
+        let seen = pic.bounds.intersect(bounds);
+        let (lo, hi) = (seen.origin, seen.bottom_right());
+        !over.iter().any(|(layer, opaque, b)| {
+            *layer > pic.layer
+                && *opaque
+                && b.origin.x <= lo.x
+                && b.origin.y <= lo.y
+                && b.bottom_right().x >= hi.x
+                && b.bottom_right().y >= hi.y
+        })
     })
 }
 
@@ -107,7 +118,7 @@ pub struct Pen {
     points: Vec<(f32, f32)>,
     /// This frame's pictures and what is drawn over them ([`Pen::hides`]).
     pictures: Vec<PictureBox>,
-    over: Vec<(usize, Bounds<Pixels>)>,
+    over: Vec<(usize, bool, Bounds<Pixels>)>,
 }
 
 impl Default for Pen {
@@ -153,7 +164,11 @@ impl Pen {
     }
 
     /// This frame's pictures of the call and the boxes drawn over them, for [`Pen::hides`].
-    pub fn set_pictures(&mut self, pictures: &[PictureBox], over: &[(usize, Bounds<Pixels>)]) {
+    pub fn set_pictures(
+        &mut self,
+        pictures: &[PictureBox],
+        over: &[(usize, bool, Bounds<Pixels>)],
+    ) {
         self.pictures.clear();
         self.pictures.extend_from_slice(pictures);
         self.over.clear();
@@ -387,6 +402,12 @@ impl Pen {
     }
 }
 
+/// How far [`glow`] of radius `r` paints from its centre: its core (`GLOW_CORE` of `r`) and the blurred shadow round it, whose
+/// Gaussian (a deviation of `r / 2`, see `metrics::css_blur`) is visible to about three deviations.
+pub fn glow_reach(r: f32) -> f32 {
+    r * GLOW_CORE + GLOW_SIGMAS * r / 2.0
+}
+
 /// A soft glow of radius about `r` at `(x, y)`: a round quad (its core) with a box shadow blurred by CSS `r`, painted now
 /// (under whatever the pen paints at its next flush).
 pub fn glow(window: &mut Window, x: f32, y: f32, r: f32, hex: u32, alpha: f32) {
@@ -462,7 +483,7 @@ mod tests {
                 layer: 0,
                 bounds: tile,
             }],
-            &[(5, dialog)],
+            &[(5, true, dialog)],
         );
         assert!(
             !pen.hides(150.0, 150.0, 10.0, 10.0),
@@ -471,6 +492,44 @@ mod tests {
         assert!(
             pen.hides(250.0, 150.0, 10.0, 10.0),
             "beside the dialog, still hidden"
+        );
+    }
+
+    /// Review (Copilot, PR #298): only an opaque occluder of a higher layer that holds the whole overlap with the picture
+    /// shows the shape; one that crosses its edge, or a see-through scrim, does not.
+    #[test]
+    fn a_picture_hides_what_an_edge_or_a_scrim_leaves_uncovered() {
+        let tile = rect(100.0, 100.0, 200.0, 120.0);
+        let popover = rect(120.0, 120.0, 80.0, 80.0);
+        let window = rect(0.0, 0.0, 800.0, 600.0);
+        let mut pen = Pen::new();
+        let picture = [PictureBox {
+            layer: 0,
+            bounds: tile,
+        }];
+        // A glow centred inside the popover, reaching past its right edge over the video: hidden.
+        pen.set_pictures(&picture, &[(5, true, popover)]);
+        assert!(
+            pen.hides(195.0 - 87.0, 150.0 - 87.0, 174.0, 174.0),
+            "a box crossing the popover's edge"
+        );
+        assert!(
+            !pen.hides(150.0, 150.0, 10.0, 10.0),
+            "a box wholly inside the popover"
+        );
+        // A see-through scrim over the whole window covers nothing of the video.
+        pen.set_pictures(&picture, &[(10, false, window)]);
+        assert!(pen.hides(150.0, 150.0, 10.0, 10.0), "under only a scrim");
+        // A dialog: its scrim and its opaque panel. The panel over the picture shows what is wholly inside it.
+        let panel = rect(110.0, 110.0, 150.0, 100.0);
+        pen.set_pictures(&picture, &[(10, false, window), (10, true, panel)]);
+        assert!(
+            !pen.hides(150.0, 150.0, 10.0, 10.0),
+            "wholly inside the dialog panel"
+        );
+        assert!(
+            pen.hides(250.0, 150.0, 40.0, 10.0),
+            "reaching out of the panel over the dimmed video"
         );
     }
 

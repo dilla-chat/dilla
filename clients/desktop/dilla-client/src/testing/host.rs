@@ -643,6 +643,20 @@ pub fn clear_session(p: &Person) {
     core.session_clear().unwrap();
 }
 
+/// The read marker this device's store holds for the text channel `channel` (its group's `target_id`): the sequence
+/// number its next backlog is measured against. Open it only while no client runs on the store (after
+/// [`crate::Client::stop`] and [`crate::client::StoreProbe::is_closed`]), so no write of the old runtime can follow.
+pub fn read_marker(p: &Person, channel: [u8; 16]) -> u64 {
+    let core = open_store(&p.cfg, p.kc.as_ref()).expect("the store opens");
+    let rows =
+        crate::sync::GroupRow::decode_all(&core.groups().expect("the groups")).expect("group rows");
+    let g = rows
+        .iter()
+        .find(|r| r.kind == 0 && r.target_id == channel)
+        .expect("the channel's group is in the store");
+    core.read_marker(&g.group_id).expect("the read marker")
+}
+
 /// A community named `name` with one text channel, #general, owned by `owner`; every one of `members` joins it.
 /// Answers the community id.
 pub fn community(host: &Host, owner: &Person, name: &str, members: &[&Person]) -> [u8; 16] {

@@ -1,4 +1,4 @@
-// Package sfu runs LiveKit v1.13.7 in dillad's own process.
+// Package sfu runs LiveKit v1.14.1 in dillad's own process.
 //
 // The rendered YAML is interfaces.md b.9, which survives config.NewConfig in strict mode,
 // Config.ValidateKeys, Config.LoadTURNSecrets and routing.NewLocalNode (gap G22, probed
@@ -15,7 +15,7 @@
 //   - room.enabled_codecs replaces LiveKit's default list (yaml.v3 builds a new slice): Opus without
 //     RED, PCMU or PCMA; VP8; H.264; VP9 profile 0 only behind the flag; never AV1 or H.265 (DEV-05).
 //     H.264 carries no fmtp_line (MD-29): AddTrack checks the client's codec with
-//     IsCodecEnabled(mime only) (pkg/rtc/participant.go:3063,3091, mediaengine.go:151-161), which no
+//     IsCodecEnabled(mime only) (pkg/rtc/participant.go:3514,3548, mediaengine.go:156-170), which no
 //     fmtp-restricted entry passes, so a restricted H.264 falls back to VP8 for every publisher. Bare,
 //     LiveKit registers 42e01f modes 0 and 1 and High 640032; packetization-mode 1 Constrained
 //     Baseline is the publishers' rule (DEV-06: the worker's setCodecPreferences filter,
@@ -26,8 +26,21 @@
 //   - webhook.api_key is the keys map's own key, from the same field, or InitializeServer fails with
 //     ErrWebHookMissingAPIKey.
 //   - turn.enabled: false is LiveKit's default and is written so the file reads against the spec.
+//   - agents.endpoints.disabled: true keeps LiveKit 1.14's agent HTTP handler off; dilla runs no agents.
 //   - subscription_limit_audio/video are never rendered: they refuse a subscription statically,
 //     they do not select the loudest six (DEV-04).
+//
+// Keys LiveKit v1.14 added, each left unrendered on purpose (its default applies):
+//
+//   - limit.max_lk_attributes_size stays at its default of 2048. Only LiveKit's agent and server
+//     code sets `lk.` attributes; dilla grants no attribute update and mints only `dilla.*` ones.
+//     0 would turn the limit off, so it is never rendered as 0.
+//   - limit.max_data_tracks_per_participant stays at its default of 20. 0 would mean unlimited, and
+//     a call token carries no data grant anyway.
+//   - webtransport stays unset: port 0, no HTTP/3 listener.
+//   - token_revocation stays unset: dillad ends a device's call through RemoveParticipants and the
+//     grant sync, not through LiveKit's revocation list.
+//   - rtc.flexfec stays unset, so FlexFEC is off on both legs.
 package sfu
 
 import (
@@ -126,7 +139,7 @@ func DefaultConfig() Config {
 	}
 }
 
-// YAML renders the configuration. Every key exists on LiveKit v1.13.7's config structs, which
+// YAML renders the configuration. Every key exists on LiveKit v1.14.1's config structs, which
 // strict mode requires; every value that comes from configuration is checked so it cannot leave its
 // own line.
 func (c Config) YAML() (string, error) {
@@ -228,6 +241,8 @@ func (c Config) YAML() (string, error) {
 		}
 	}
 	b.WriteString("turn:\n  enabled: false\n")
+	// dilla runs no LiveKit agents, so LiveKit 1.14's agent HTTP routes are unused surface.
+	b.WriteString("agents:\n  endpoints:\n    disabled: true\n")
 	return b.String(), nil
 }
 

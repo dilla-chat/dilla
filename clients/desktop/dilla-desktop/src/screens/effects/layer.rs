@@ -80,6 +80,9 @@ pub struct EffectsLayer {
     reflow_loose: Vec<Piece>,
     /// Whether a box covers the window below the top bar (a full-screen card): nothing of the snow is seen.
     covered: bool,
+    /// A midnight into a scene without snow came while a viewer or a covering card was over the piles: they are kept
+    /// under it and thrown (knocked off) once nothing blocks.
+    throw_piles: bool,
     outline: Vec<(f32, f32)>,
     /// The smoothed height of each column of the pile being drawn, and the outline grown by one glow ring.
     thick: Vec<f32>,
@@ -87,7 +90,7 @@ pub struct EffectsLayer {
     /// This frame's picture boxes (the call's video): a flake over one is not drawn.
     pictures: Vec<ledge::PictureBox>,
     /// This frame's occluders (layer, box): what is drawn over a picture shows the snow over it again.
-    over: Vec<(usize, Bounds<Pixels>)>,
+    over: Vec<(usize, bool, Bounds<Pixels>)>,
     /// The ledges of a layer above 0 this frame (a dialog's, a popover's): each paints its own pile. The key and the snow
     /// its pile holds; and the same of the last frame (a change asks the view that draws it to draw again).
     overlays: Vec<Overlay>,
@@ -399,6 +402,7 @@ impl EffectsLayer {
             ledges: Vec::with_capacity(LEDGES_CAP),
             reflow_loose: Vec::with_capacity(MAX_PIECES),
             covered: false,
+            throw_piles: false,
             outline: Vec::with_capacity(OUTLINE_CAP),
             solids: Solids::with_capacity(SOLIDS_CAP),
             solid_boxes: Vec::with_capacity(SOLIDS_CAP),
@@ -500,12 +504,14 @@ impl EffectsLayer {
     }
 
     /// Midnight (or the first frame): the scene is now `scene`. The falling snow's target follows its recipe; piles stay only
-    /// if both scenes pile (else every one is knocked off, as a view change does, or cleared while nothing may shed); the
+    /// if both scenes pile (else every one is knocked off, as a view change does; kept and knocked off later while a viewer
+    /// or a covering card is over them, and cleared only while nothing runs at all); the
     /// old holiday's pieces and state go quietly, and the new one's state is made.
     fn switch_scene(
         &mut self,
         scene: Scene,
         sheds: bool,
+        hold: bool,
         halved: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -513,13 +519,21 @@ impl EffectsLayer {
         let recipe = holidays::recipe(scene);
         let half = |n: usize| if halved { n / 2 } else { n };
         self.field.set_target(half(recipe.snow));
+        if recipe.snow == 0 {
+            // A scene with no snow: the flakes in the air go with the old scene, or they would land and pile it up again.
+            self.field.clear_falling();
+        }
         if let Some(old) = self.scene
             && !holidays::keeps_piles(old, scene)
         {
-            if sheds {
+            if sheds && recipe.piles {
                 self.piles.set_limit(self.field.room());
                 self.piles
                     .knock_all(1.0, 0.0, &mut self.rng, &mut self.reflow_loose);
+            } else if sheds || hold {
+                // Thrown in the frame's own pass, as many a frame as the room allows; under a viewer or a covering card the
+                // piles stay under it first.
+                self.throw_piles = true;
             } else {
                 self.piles.clear();
             }
@@ -859,9 +873,24 @@ impl EffectsLayer {
         if let Some(scene) = super::scene(cx)
             && self.scene != Some(scene)
         {
-            self.switch_scene(scene, sheds, super::halved(cx), window, cx);
+            let hold = mode == Mode::Moving && !sheds;
+            self.switch_scene(scene, sheds, hold, super::halved(cx), window, cx);
             self.piles
                 .set_limit(if sheds { self.field.room() } else { 0 });
+        }
+        // Piles a midnight left to throw (a scene without piles, or a viewer was open): thrown as soon as nothing blocks, as
+        // many a frame as the room allows. In a scene without piles only the film under `KNOCK_MIN_H` is dropped, and the
+        // throw goes on until nothing is left.
+        if self.throw_piles && sheds {
+            self.piles.set_limit(self.field.room());
+            self.piles
+                .knock_all(1.0, 0.0, &mut self.rng, &mut self.reflow_loose);
+            if self.recipe().piles {
+                self.throw_piles = false;
+            } else {
+                self.piles.trim_film();
+                self.throw_piles = self.piles.total_snow() > 0.0;
+            }
         }
         // A new view (another channel, DM or server, the DM list, Activity) sheds every pile, even if its layout is the same
         // as the last one's and so no ledge moved. The change waits while nothing may shed.

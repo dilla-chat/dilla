@@ -746,7 +746,7 @@ func renumber(q []*rtp.Packet) []*rtp.Packet {
 	return out
 }
 
-// livekitBlankH264 is LiveKit's injected H.264 frame (livekit-server v1.13.7 pkg/sfu/downtrack.go
+// livekitBlankH264 is LiveKit's injected H.264 frame (livekit-server v1.14.1 pkg/sfu/downtrack.go
 // getH264BlankFrame): one STAP-A of its 2x2 SPS, PPS and IDR, with the room's SIF trailer appended raw
 // after the last aggregated NAL, not as a NAL of its own.
 func livekitBlankH264(t *testing.T, ts uint32) *rtp.Packet {
@@ -847,7 +847,7 @@ func TestAnSFUInjectedBlankFrameInAStapAIsRecognisedAsSIF(t *testing.T) {
 		}
 		q = append(q, frames[f][:len(frames[f])-1]...)
 		for i := range 3 {
-			// The first closes the open frame with its own timestamp (livekit-server v1.13.7
+			// The first closes the open frame with its own timestamp (livekit-server v1.14.1
 			// rtpmunger.go UpdateAndGetPaddingSnTs, useLastTSForFirst).
 			q = append(q, livekitBlankH264(t, frames[f][0].Timestamp+uint32(3000*i)))
 		}
@@ -860,7 +860,7 @@ func TestAnSFUInjectedBlankFrameInAStapAIsRecognisedAsSIF(t *testing.T) {
 }
 
 // #220, VP8: a publisher that leaves mid-frame has LiveKit close the open frame with a blank frame of
-// that frame's own timestamp (livekit-server v1.13.7 rtpmunger.go, useLastTSForFirst), then more blank
+// that frame's own timestamp (livekit-server v1.14.1 rtpmunger.go, useLastTSForFirst), then more blank
 // frames. Each blank frame is one packet: descriptor 0x10 (codecmunger/vp8.go), the 8x8 key frame
 // (downtrack.go VP8KeyFrame8x8) and the SIF trailer. The cut frame is a transport loss: incomplete,
 // never E_SFRAME_AUTH; the blank frames are sif; every whole frame decrypts.

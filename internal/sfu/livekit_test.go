@@ -122,6 +122,9 @@ func TestNewConfigAcceptsTheYAMLInStrictMode(t *testing.T) {
 	if conf.TURN.Enabled {
 		t.Error("turn.enabled is true; R18 and the spec's System architecture item 4 require it off")
 	}
+	if !conf.Agents.Endpoints.Disabled {
+		t.Error("agents.endpoints.disabled is false; LiveKit 1.14 then serves its agent HTTP routes, which dilla never uses")
+	}
 }
 
 // I13 (fix wave): the livekit.* keys dilla.toml carries reach LiveKit's parsed config.
@@ -645,6 +648,9 @@ limit:
   max_attributes_size: 64
 turn:
   enabled: false
+agents:
+  endpoints:
+    disabled: true
 `
 	if y != want {
 		t.Fatalf("default YAML:\n%s\nwant:\n%s", y, want)

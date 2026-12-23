@@ -122,7 +122,7 @@ func TestAFullWebhookQueueAnswers503(t *testing.T) {
 	}
 }
 
-// The contract with the real LiveKit v1.13.7: data-only participants produce participant_joined;
+// The contract with the real LiveKit v1.14.1: data-only participants produce participant_joined;
 // DeleteRoom produces one participant_left per participant and room_finished (G30's order is
 // recorded); afterwards the old token is refused 404, because room.auto_create is false (SP-23).
 func TestLiveKitDeliversTheCallLifecycleToTheReceiver(t *testing.T) {

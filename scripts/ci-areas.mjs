@@ -95,7 +95,7 @@ export const PATH_RULES = [
   { areas: ['server'], patterns: ['scripts/check-bot-operations*', 'scripts/check-socket-routes*', 'scripts/build-desktop-auth.mjs', 'scripts/go-shard*', 'scripts/check-protocol-docs*', 'scripts/server-release-notes*', 'scripts/testdata/server-release-notes/**'] },
   // server-scripts' "profile-text tables are current" step: the generator and the fetch it downloads the inputs with.
   { areas: ['server', 'text'], patterns: ['scripts/gen-profile-text-tables.mjs', 'scripts/fetch-retry*'] },
-  { areas: ['server'], patterns: ['internal/**', 'cmd/**', 'go.mod', 'go.sum', 'sqlc*', 'deploy/**', '.golangci.yml', 'third_party/**'] },
+  { areas: ['server'], patterns: ['internal/**', 'cmd/**', 'go.mod', 'go.sum', 'sqlc*', 'deploy/**', '.golangci.yml'] },
   { areas: ['lock'], patterns: ['Cargo.lock'] },
   { areas: ['shared'], patterns: ['core/**', 'testkit/**', 'protocol/**', 'Cargo.*', 'rust-toolchain.toml', 'deny.toml', '.cargo/**', 'package.json', 'package-lock.json', '.nvmrc', 'packages/protocol-vectors/**'] },
   { areas: ['desktop'], patterns: ['clients/desktop/**', 'packages/media/**', 'e2e/**', 'experiments/**'] },

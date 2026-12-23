@@ -2,8 +2,8 @@
 //! A toggle draws the accent glyph and a 2px bar under it (R27), never colour alone.
 
 use gpui::{
-    App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::button::ClickHandler;
@@ -152,6 +152,24 @@ impl IconButton {
     }
 }
 
+/// The fill and text colour under the pointer: a settings-row delete `--danger` on `--danger-soft`, a leave
+/// `--danger-ink` on `--danger`, any other button `--fg` on `--hover`.
+fn hover_colors(danger: bool, danger_hover: bool) -> (Hsla, Hsla) {
+    if danger_hover {
+        (color::DANGER_SOFT, color::DANGER)
+    } else if danger {
+        (color::DANGER, color::DANGER_INK)
+    } else {
+        (color::HOVER, color::FG)
+    }
+}
+
+/// Whether the glyph takes the button's text colour (and so the hover's), not a fixed one: both danger kinds, whose
+/// hover fill would otherwise swallow a glyph of the rest colour.
+fn glyph_follows_text(danger: bool, danger_hover: bool) -> bool {
+    danger || danger_hover
+}
+
 impl RenderOnce for IconButton {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let pressed = self.pressed == Some(true);
@@ -174,8 +192,9 @@ impl RenderOnce for IconButton {
             .rounded(radius::MD)
             .text_color(fg)
             .a11y(Role::Button, self.label.clone())
-            .child(if self.danger_hover {
-                // The glyph follows the button's text colour, so the hover turns it too.
+            .child(if glyph_follows_text(danger, danger_hover) {
+                // The glyph follows the button's text colour, so the hover turns it too: a leave's `--danger` glyph
+                // pinned to its colour vanished into the `--danger` fill under the pointer (2026-12-22).
                 Icon::new(self.icon).size(self.size.glyph())
             } else {
                 Icon::new(self.icon).size(self.size.glyph()).color(fg)
@@ -208,13 +227,8 @@ impl RenderOnce for IconButton {
         let mut button = button
             .cursor_pointer()
             .hover(move |s| {
-                if danger_hover {
-                    s.bg(color::DANGER_SOFT).text_color(color::DANGER)
-                } else if danger {
-                    s.bg(color::DANGER).text_color(color::DANGER_INK)
-                } else {
-                    s.bg(color::HOVER).text_color(color::FG)
-                }
+                let (bg, fg) = hover_colors(danger, danger_hover);
+                s.bg(bg).text_color(fg)
             })
             .focus_visible(|s| s.shadow(focus_ring()));
         if self.tab_stop {
@@ -285,5 +299,25 @@ mod tests {
                 "pressed {pressed}, mark {mark}"
             );
         }
+    }
+
+    /// 2026-12-22 (Jonas): the voice panel's leave showed a plain red square under the pointer. Every kind's hover keeps
+    /// the glyph a different colour from the fill, and a danger glyph follows the text colour so the hover reaches it.
+    #[test]
+    fn a_hovered_glyph_never_matches_its_fill() {
+        for (danger, danger_hover) in [(false, false), (true, false), (false, true)] {
+            let (bg, fg) = hover_colors(danger, danger_hover);
+            assert_ne!(bg, fg, "danger {danger}, danger_hover {danger_hover}");
+            let rest = if danger || danger_hover {
+                color::DANGER
+            } else {
+                color::FG_2
+            };
+            assert!(
+                glyph_follows_text(danger, danger_hover) || rest != bg,
+                "a pinned glyph vanishes on the fill: danger {danger}, danger_hover {danger_hover}"
+            );
+        }
+        assert!(glyph_follows_text(true, false));
     }
 }

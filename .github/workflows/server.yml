@@ -332,7 +332,7 @@ jobs:
       - run: roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && go vet $roots
       - name: The pinned module graph still compiles cgo-free
         run: CGO_ENABLED=0 go build -tags dillapins ./internal/deps
-      - name: TURN permission timer backport regression
+      - name: TURN permission timer race (upstream regression test)
         run: go test -race github.com/pion/turn/v5/internal/allocation -run '^TestAddPermissionPublishesInitializedTimer$' -count=20
       # The test host's tagged seams (the releases feed it serves the real-server tests) build only under the tag, so
       # the go job's untagged run never reaches their tests.

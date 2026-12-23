@@ -70,6 +70,35 @@ func TestPublishGrantMirrorsSpeakVideoAndScreenShare(t *testing.T) {
 	}
 }
 
+// A call token's name is its identity, and LiveKit 1.14 refuses a join whose name is over
+// NameLimitBytes. Token refuses such an identity when it mints, with an error that names the limit
+// and not the identity, rather than shortening the name, which could make two identities one name.
+// A device id (32 hex characters) is exactly the limit.
+func TestATokenRefusesAnIdentityOverTheNameLimit(t *testing.T) {
+	s := &Server{cfg: testConfig()}
+	dev := id.New().String()
+	if len(dev) != NameLimitBytes {
+		t.Fatalf("a device id is %d bytes, the name limit %d", len(dev), NameLimitBytes)
+	}
+	tok, err := s.Token("room-1", dev, PublishGrant(true, false, false), nil)
+	if err != nil {
+		t.Fatalf("Token(device id): %v", err)
+	}
+	v, err := auth.ParseAPIToken(tok)
+	if err != nil {
+		t.Fatalf("ParseAPIToken: %v", err)
+	}
+	if _, grants, err := v.Verify(s.cfg.APISecret); err != nil || grants.Name != dev || grants.Identity != dev {
+		t.Fatalf("Verify = %+v, %v; want name and identity %s", grants, err, dev)
+	}
+	long := dev + "#"
+	if _, err := s.Token("room-1", long, PublishGrant(true, false, false), nil); err == nil {
+		t.Fatal("Token minted a token for an identity over the name limit")
+	} else if strings.Contains(err.Error(), dev) || !strings.Contains(err.Error(), fmt.Sprint(NameLimitBytes)) {
+		t.Errorf("error %q: want the limit named and the identity left out", err)
+	}
+}
+
 // MD-9: the token carries exactly the permission and the dilla.vdec attribute, and VerifyToken
 // answers its identity and room only for a room-join token this server signed.
 func TestATokenCarriesThePermissionAndTheAttributes(t *testing.T) {
@@ -169,12 +198,19 @@ func TestTokenWithinRefusesAnythingBeyondTheCurrentGrant(t *testing.T) {
 		t.Error("a token with no source list (every source) passed")
 	}
 	for name, mutate := range map[string]func(*auth.ClaimGrants){
-		"data":     func(c *auth.ClaimGrants) { c.Video.SetCanPublishData(true) },
-		"metadata": func(c *auth.ClaimGrants) { c.Video.SetCanUpdateOwnMetadata(true) },
-		"hidden":   func(c *auth.ClaimGrants) { c.Video.Hidden = true },
-		"admin":    func(c *auth.ClaimGrants) { c.Video.RoomAdmin = true },
-		"agent":    func(c *auth.ClaimGrants) { c.Kind = "agent" },
-		"preset":   func(c *auth.ClaimGrants) { c.RoomPreset = "x" },
+		"data":           func(c *auth.ClaimGrants) { c.Video.SetCanPublishData(true) },
+		"metadata":       func(c *auth.ClaimGrants) { c.Video.SetCanUpdateOwnMetadata(true) },
+		"hidden":         func(c *auth.ClaimGrants) { c.Video.Hidden = true },
+		"admin":          func(c *auth.ClaimGrants) { c.Video.RoomAdmin = true },
+		"agent":          func(c *auth.ClaimGrants) { c.Kind = "agent" },
+		"preset":         func(c *auth.ClaimGrants) { c.RoomPreset = "x" },
+		"messaging":      func(c *auth.ClaimGrants) { c.Messaging = &auth.MessagingGrant{} },
+		"agent endpoint": func(c *auth.ClaimGrants) { c.AgentEndpoint = &auth.AgentEndpointGrant{} },
+		"agent thread":   func(c *auth.ClaimGrants) { c.AgentThread = &auth.AgentThreadGrant{} },
+		"agent database": func(c *auth.ClaimGrants) { c.AgentDatabase = &auth.AgentDatabaseGrant{} },
+		"sensitive data": func(c *auth.ClaimGrants) {
+			c.Video.SetCanReceiveSensitiveData([]livekit.SensitivityClass{livekit.SensitivityClass_SC_CALL_INPUT})
+		},
 	} {
 		c := claims(base)
 		mutate(c)
@@ -599,7 +635,10 @@ func TestPromotionAddsTheVideoSourcesAndDemotionRemovesThem(t *testing.T) {
 	}
 }
 
-// G29: RemoveParticipants takes the device and every "<device>#…" shadow, and nobody else.
+// G29: RemoveParticipants takes the device and every "<device>#…" shadow, and nobody else. LiveKit
+// 1.14 no longer mints a shadow (it refuses `publish=` with a 400), so the shadow here joins on a
+// token minted for it: its identity keeps the long "<device>#shadow" form, its name fits the 32-byte
+// name limit that 1.14 enforces at join.
 func TestRemoveParticipantsTakesTheDeviceAndItsShadows(t *testing.T) {
 	srv := bootGrantSFU(t, 7946, nil)
 	const room = "evict-room"
@@ -608,7 +647,16 @@ func TestRemoveParticipantsTakesTheDeviceAndItsShadows(t *testing.T) {
 	}
 	dev, other := id.New(), id.New()
 	join := func(identity string) *lksdk.Room {
-		tok, _ := srv.Token(room, identity, PublishGrant(true, false, false), nil)
+		tok, err := srv.Token(room, identity, PublishGrant(true, false, false), nil)
+		if len(identity) > NameLimitBytes {
+			grant := &auth.VideoGrant{RoomJoin: true, Room: room}
+			grant.UpdateFromPermission(PublishGrant(true, false, false))
+			tok, err = auth.NewAccessToken(srv.cfg.APIKey, srv.cfg.APISecret).SetIdentity(identity).
+				SetName("shadow").SetValidFor(time.Minute).SetVideoGrant(grant).ToJWT()
+		}
+		if err != nil {
+			t.Fatalf("token for %s: %v", identity, err)
+		}
 		r, err := lksdk.ConnectToRoomWithToken(srv.URL(), tok, &lksdk.RoomCallback{})
 		if err != nil {
 			t.Fatalf("join %s: %v", identity, err)

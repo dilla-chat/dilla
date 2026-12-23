@@ -160,6 +160,11 @@ fn lock(m: &Mutex<Inner>) -> std::sync::MutexGuard<'_, Inner> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// A random wait of `0..max` ms for another module's backoff.
+pub(crate) fn jitter_ms(max: u64) -> u64 {
+    jitter(max)
+}
+
 fn jitter(max: u64) -> u64 {
     if max == 0 {
         return 0;
@@ -680,9 +685,24 @@ pub(crate) mod script;
 #[cfg(test)]
 mod tests;
 
-/// `Api::socket_call`'s attempts and its longest 429 wait (client.ts `RETRY`).
-const SOCKET_HTTP_ATTEMPTS: u32 = 5;
-const SOCKET_HTTP_MAX_WAIT_MS: u64 = 60_000;
+/// How long a request refused by a route meter (429) is tried again before the refusal reaches its caller: a herd of
+/// requests (an account's startup reads) drains a meter in seconds, so patience is a time, not a count.
+pub(crate) const RATE_LIMIT_BUDGET: Duration = Duration::from_secs(10);
+
+/// The wait before a request refused by a route meter is written again, or `None` when the budget is spent: the
+/// instance's `Retry-After` (1 s when it names none, at most 60 s) is the floor, and a jitter of up to as much again (at
+/// least 250 ms, at most 5 s) is added, so callers refused together do not come back together. `elapsed` is the time
+/// since the first try. The first wait of a request (`first`) is always taken, even past the budget: an instance that
+/// names a long wait is waited for once, and the budget only ends the tries after it.
+pub(crate) fn rate_limit_wait(
+    retry_after_ms: Option<u64>,
+    elapsed: Duration,
+    first: bool,
+) -> Option<Duration> {
+    let floor = retry_after_ms.unwrap_or(1000).min(60_000);
+    let wait = Duration::from_millis(floor + jitter(floor.clamp(250, 5_000) + 1));
+    (first || elapsed + wait <= RATE_LIMIT_BUDGET).then_some(wait)
+}
 
 /// A fresh idempotency key (16 bytes from the OS CSPRNG), or `None` when the OS gives no randomness: a key is never
 /// a predictable one (all zeros would make the instance's replay record answer another request's write).
@@ -741,7 +761,9 @@ impl<H: Http> SocketHttp<H> {
                 detail: "no OS randomness for an idempotency key".into(),
             })?)
         };
-        for attempt in 1..=SOCKET_HTTP_ATTEMPTS {
+        let started = Instant::now();
+        let mut waited = false;
+        loop {
             let answer = self
                 .socket
                 .request(
@@ -764,17 +786,18 @@ impl<H: Http> SocketHttp<H> {
                 }
                 return answer_of::<R>(entry, answer.status, answer.body);
             }
-            if answer.status == 429 && attempt < SOCKET_HTTP_ATTEMPTS {
-                let wait = ApiError::from_body(answer.status, &answer.body)
-                    .retry_after_ms
-                    .unwrap_or(1000);
-                if wait <= SOCKET_HTTP_MAX_WAIT_MS {
-                    tokio::time::sleep(Duration::from_millis(wait)).await;
-                    continue;
-                }
+            if answer.status == 429
+                && let Some(wait) = rate_limit_wait(
+                    ApiError::from_body(answer.status, &answer.body).retry_after_ms,
+                    started.elapsed(),
+                    !waited,
+                )
+            {
+                waited = true;
+                tokio::time::sleep(wait).await;
+                continue;
             }
             return Err(crate::http::refused(answer.status, Some(&answer.body)));
         }
-        unreachable!("the loop returns on its last attempt")
     }
 }

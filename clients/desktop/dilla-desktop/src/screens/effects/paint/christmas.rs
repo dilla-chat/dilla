@@ -3,7 +3,7 @@
 
 use gpui::Window;
 
-use super::pen::{Cmd, Pen, glow};
+use super::pen::{Cmd, Pen, glow, glow_reach};
 use crate::screens::effects::sim::hats::{WornHat, body_look};
 use crate::screens::effects::sim::holidays::World;
 use crate::screens::effects::sim::holidays::christmas::{SAG, State};
@@ -95,6 +95,12 @@ fn layer_of(world: &World, key: u64) -> Option<usize> {
     world.spots.iter().find(|s| s.key == key).map(|s| s.layer)
 }
 
+/// Whether a call's picture hides a bulb's glow centred at `(gx, gy)`: by all it paints (core and blur).
+pub(super) fn glow_hidden(pen: &Pen, gx: f32, gy: f32) -> bool {
+    let reach = glow_reach(GLOW_R);
+    pen.hides(gx - reach, gy - reach, 2.0 * reach, 2.0 * reach)
+}
+
 fn lights(state: &State, world: &World, pen: &mut Pen, window: &mut Window) {
     pen.at(0.0, 0.0, 0.0, 1.0, 1.0);
     for s in state.spans(world) {
@@ -104,7 +110,7 @@ fn lights(state: &State, world: &World, pen: &mut Pen, window: &mut Window) {
     for b in state.bulbs(world) {
         let (sin, cos) = b.rot.sin_cos();
         let (gx, gy) = (b.x - sin * GLOW_Y, b.y + cos * GLOW_Y);
-        if !pen.hides(gx - GLOW_R, gy - GLOW_R, 2.0 * GLOW_R, 2.0 * GLOW_R) {
+        if !glow_hidden(pen, gx, gy) {
             glow(window, gx, gy, GLOW_R, b.color, GLOW_ALPHA * b.tw);
         }
         if pen.hides(

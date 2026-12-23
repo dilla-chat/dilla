@@ -187,8 +187,8 @@ within an epoch, so three rules keep its counters unique across worker restarts,
   joiner's microphone publish start to the first observed authenticated KID on that member,
   the upper-bound observations were p50 **137 ms**, p95 **141 ms**, p99 **142 ms** (`n=20`).
   Neither interval includes a fixed test sleep. About 2.5 s of the 2.88 s visibility interval
-  comes from LiveKit's 3 s `subscriberUpdateInterval` (`livekit-server` v1.13.7,
-  `pkg/rtc/room.go:56`); see follow-up card 23 in the media plan. The interval also includes MLS
+  comes from LiveKit's 3 s `subscriberUpdateInterval` (`livekit-server` v1.14.1,
+  `pkg/rtc/room.go:58`); see follow-up card 23 in the media plan. The interval also includes MLS
   sync, browser page creation and call connection; it is not the receiver's frame hold. The KID
   observation retains the **2 000 ms** acceptance bound. The receiver's separate **2 000 ms**
   hold applies per frame waiting for a key; the 10-second retired-epoch retention above covers

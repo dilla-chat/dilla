@@ -1352,10 +1352,7 @@ fn shared_device(vcx: &mut VisualTestContext, id: WindowId) -> DeviceId {
 
 /// This frame's picture boxes and occluders.
 #[allow(clippy::type_complexity)]
-fn boxes(
-    vcx: &mut VisualTestContext,
-    id: WindowId,
-) -> (Vec<ledge::PictureBox>, Vec<(usize, Bounds<Pixels>)>) {
+fn boxes(vcx: &mut VisualTestContext, id: WindowId) -> (Vec<ledge::PictureBox>, Vec<ledge::Cover>) {
     let (mut p, mut o) = (Vec::new(), Vec::new());
     vcx.update(|_, cx| ledge::pictures(id, cx, &mut p, &mut o));
     (p, o)
@@ -1431,8 +1428,8 @@ fn snow_shows_over_a_picture_under_a_menu(cx: &mut TestAppContext) {
     let (_, over) = boxes(vcx, id);
     let menu = over
         .iter()
-        .find(|(l, b)| *l > 0 && b.intersects(&share))
-        .map(|(_, b)| *b)
+        .find(|(l, _, b)| *l > 0 && b.intersects(&share))
+        .map(|(_, _, b)| *b)
         .expect("the menu is an occluder over the picture");
     let mut inside = 0;
     for _ in 0..600 {
@@ -1586,8 +1583,8 @@ fn your_share_is_an_occluder_over_the_snow(cx: &mut TestAppContext) {
     let (pictures, over) = boxes(vcx, id);
     let popover = over
         .iter()
-        .find(|(l, _)| *l == 1)
-        .map(|(_, b)| *b)
+        .find(|(l, _, _)| *l == 1)
+        .map(|(_, _, b)| *b)
         .expect("Your share is an occluder at priority 1");
     // Its thumbnail (layer 1) is a picture the panel's own occluder does not reveal.
     let thumb = pictures
@@ -1619,7 +1616,7 @@ fn the_profile_card_is_an_occluder_over_the_snow(cx: &mut TestAppContext) {
     let (_, over) = boxes(vcx, id);
     assert!(
         over.iter()
-            .any(|(l, b)| *l == voice::menu::layer::PROFILE_CARD && b.size.width > px(50.0)),
+            .any(|(l, _, b)| *l == voice::menu::layer::PROFILE_CARD && b.size.width > px(50.0)),
         "the profile card is an occluder: {over:?}"
     );
 }
@@ -1635,7 +1632,8 @@ fn the_soundboard_picker_is_an_occluder_over_the_snow(cx: &mut TestAppContext) {
     frames(vcx, 16, 3);
     let (_, over) = boxes(vcx, id);
     assert!(
-        over.iter().any(|(l, b)| *l == 3 && b.size.width > px(50.0)),
+        over.iter()
+            .any(|(l, _, b)| *l == 3 && b.size.width > px(50.0)),
         "the picker is an occluder: {over:?}"
     );
 }
@@ -1947,15 +1945,15 @@ fn a_picture_hides_the_snow_except_under_a_menu(cx: &mut TestAppContext) {
     let (_, over) = boxes(vcx, id);
     let menu = over
         .iter()
-        .find(|(l, b)| *l > 0 && b.intersects(&share))
-        .map(|(_, b)| b.intersect(&share))
+        .find(|(l, _, b)| *l > 0 && b.intersects(&share))
+        .map(|(_, _, b)| b.intersect(&share))
         .expect("the menu is over the picture");
     assert!(
         !vcx.update(|_, cx| layer::hides_at(id, menu.center(), cx)),
         "under the menu the snow shows"
     );
     let outside = gpui::point(share.origin.x + px(1.0), share.origin.y + px(1.0));
-    if !over.iter().any(|(_, b)| b.contains(&outside)) {
+    if !over.iter().any(|(_, _, b)| b.contains(&outside)) {
         assert!(vcx.update(|_, cx| layer::hides_at(id, outside, cx)));
     }
 }
@@ -1997,13 +1995,13 @@ fn the_members_profile_card_is_a_box_over_the_snow(cx: &mut TestAppContext) {
         "the card is a box: {boxes:?} {card:?}"
     );
     let (_, over) = boxes_of(vcx, id);
-    assert!(over.iter().any(|(l, b)| *l == 1 && b.intersects(&card)));
+    assert!(over.iter().any(|(l, _, b)| *l == 1 && b.intersects(&card)));
 }
 
 fn boxes_of(
     vcx: &mut VisualTestContext,
     id: WindowId,
-) -> (Vec<ledge::PictureBox>, Vec<(usize, Bounds<Pixels>)>) {
+) -> (Vec<ledge::PictureBox>, Vec<ledge::Cover>) {
     boxes(vcx, id)
 }
 
@@ -2031,7 +2029,8 @@ fn the_add_icon_popover_is_an_occluder_over_the_snow(cx: &mut TestAppContext) {
     frames(vcx, 16, 3);
     let (_, over) = boxes(vcx, id);
     assert!(
-        over.iter().any(|(l, b)| *l == 6 && b.size.width > px(50.0)),
+        over.iter()
+            .any(|(l, _, b)| *l == 6 && b.size.width > px(50.0)),
         "the popover is an occluder: {over:?}"
     );
 }
@@ -2227,8 +2226,8 @@ fn the_gif_picker_is_a_box_over_the_snow(cx: &mut TestAppContext) {
     let (_, over) = boxes(vcx, id);
     let picker = over
         .iter()
-        .find(|(l, b)| *l == 2 && b.size.width > px(200.0))
-        .map(|(_, b)| *b)
+        .find(|(l, _, b)| *l == 2 && b.size.width > px(200.0))
+        .map(|(_, _, b)| *b)
         .expect("the picker is an occluder at layer 2");
     let boxes_now = solid_boxes(vcx, id);
     assert!(

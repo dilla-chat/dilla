@@ -10,13 +10,14 @@ import (
 	"strconv"
 
 	"github.com/livekit/livekit-server/pkg/service"
+	"github.com/livekit/livekit-server/pkg/utils"
 	"github.com/livekit/protocol/livekit"
-	"google.golang.org/protobuf/proto"
 )
 
 // ErrBadJoinRequest is a join_request LiveKit itself refuses with 400 before any session starts: not
-// base64url, not a WrappedJoinRequest, a JoinRequest that does not decode, or one larger than
-// http.DefaultMaxHeaderBytes (raw, or once decompressed).
+// base64url, not a WrappedJoinRequest, a JoinRequest that does not decode, one larger than
+// http.DefaultMaxHeaderBytes (raw, or once decompressed), or either message over LiveKit's decode
+// budget.
 var ErrBadJoinRequest = errors.New("sfu: malformed join_request")
 
 // ErrClientProtocol is a join whose client info names a signalling protocol or an SDK no dilla client
@@ -28,11 +29,12 @@ var ErrClientProtocol = errors.New("sfu: client protocol not supported")
 // ClientProtocol is the LiveKit signalling protocol the web client and the Go SDK speak:
 // livekit-client 2.22.3 (pinned in packages/media/package.json) sends protocolVersion = 17
 // (src/version.ts:4, as `protocol` on the v0 query, SignalClient.ts:1375, and as
-// client_info.protocol in the v1 join_request, room/utils.ts:483), and server-sdk-go
-// v2.18.2-0.20260922130803-2088dabd3442 (go.mod) sends PROTOCOL = 17 (protocolversion.go:17,
-// signalling.go:58 and signallingjoinrequest.go:63). It equals livekit-server v1.13.7's
-// types.CurrentProtocol. TestTheGoSDKSpeaksTheAdmittedProtocol fails first for the Go SDK, and
-// packages/media/test/protocol-version.test.ts for livekit-client: move them together.
+// client_info.protocol in the v1 join_request, room/utils.ts:483), and server-sdk-go v2.20.0
+// (go.mod) sends PROTOCOL = 17 (protocolversion.go:17, handed to its signal transport at
+// engine.go:207). livekit-server v1.14.1 is newer (types.CurrentProtocol = 20) and serves every
+// older protocol; TestTheGoSDKSpeaksTheAdmittedProtocol fails if the Go SDK moves or the server
+// falls behind an admitted protocol, and packages/media/test/protocol-version.test.ts if
+// livekit-client moves: move them together.
 const ClientProtocol = 17
 
 // RustClientProtocol is the signalling protocol the GPUI desktop speaks: its `livekit =0.11.0` crate
@@ -40,6 +42,11 @@ const ClientProtocol = 17
 // PROTOCOL_VERSION = 18 (src/lib.rs:63) is sent as `protocol` on the v0 query and as
 // client_info.protocol; Room::connect does not let the caller lower it. dilla-media's
 // tests/protocol.rs fails if that constant moves: move it, this constant and the test together.
+//
+// Protocol 18 turns on LiveKit's negotiated data channels (types.ProtocolVersion
+// SupportsNegotiatedDataChannels, v > 17), which LiveKit uses only on a single-PeerConnection session
+// (a v1 join_request; pkg/rtc/transportmanager.go:445-449). The desktop runs two PeerConnections, so
+// that path is not used.
 const RustClientProtocol = 18
 
 // ClientProtocols is every signalling protocol the /rtc gate admits: the short, closed list of what
@@ -56,19 +63,21 @@ type Join struct {
 	// with no parsable `protocol` or a v1 request with no client_info.protocol, as LiveKit reads them.
 	Protocol int32
 	// SDK is the v1 client_info.sdk as the client wrote it; on v0 LiveKit maps the `sdk` parameter
-	// onto a closed set itself (utils.go:188-216), so it is UNKNOWN here.
+	// onto a closed set itself (utils.go:207-235, ParseClientInfo), so it is UNKNOWN here.
 	SDK livekit.ClientInfo_SDK
 }
 
-// ReadJoin reads a signalling request's query exactly as livekit-server v1.13.7 does
-// (pkg/service/rtcservice.go:155-160, 175-213, 238-240, 269-289, utils.go:182-183):
+// ReadJoin reads a signalling request's query exactly as livekit-server v1.14.1 does
+// (pkg/service/rtcservice.go:155-216, 245-247, 284, 305; utils.go:101-103, 198-203):
 //
 //   - without join_request (the v0 form) a resume is reconnect "1" or "true" (utils.go boolValue) and
 //     the protocol is the `protocol` parameter, parsed as a 32-bit decimal;
 //   - with join_request (the v1 form, which /rtc accepts too) both come from the JoinRequest, inside a
 //     base64url WrappedJoinRequest whose payload is uncompressed or gzip — with LiveKit's bounds: an
 //     uncompressed payload over http.DefaultMaxHeaderBytes, or a gzip payload that decompresses past
-//     it (service.DecompressGzip, the function LiveKit calls), is refused. A compression value
+//     it (service.DecompressGzip, the function LiveKit calls), is refused, and both messages are
+//     decoded against LiveKit's decode budget at that size (utils.UnmarshalProtoBounded, the
+//     function LiveKit calls: at most one field per 8 bytes, nesting at most 32). A compression value
 //     LiveKit does not know leaves the JoinRequest empty, a fresh join with no client info, as
 //     LiveKit does.
 //
@@ -89,7 +98,7 @@ func ReadJoin(q url.Values) (Join, error) {
 		return Join{}, fmt.Errorf("%w: cannot base64 decode wrapped join request", ErrBadJoinRequest)
 	}
 	w := &livekit.WrappedJoinRequest{}
-	if err := proto.Unmarshal(raw, w); err != nil {
+	if err := utils.UnmarshalProtoBounded(raw, w, http.DefaultMaxHeaderBytes); err != nil {
 		return Join{}, fmt.Errorf("%w: cannot unmarshal wrapped join request", ErrBadJoinRequest)
 	}
 	jr := &livekit.JoinRequest{}
@@ -98,7 +107,7 @@ func ReadJoin(q url.Values) (Join, error) {
 		if len(w.GetJoinRequest()) > http.DefaultMaxHeaderBytes {
 			return Join{}, fmt.Errorf("%w: join request too large", ErrBadJoinRequest)
 		}
-		if err := proto.Unmarshal(w.GetJoinRequest(), jr); err != nil {
+		if err := utils.UnmarshalProtoBounded(w.GetJoinRequest(), jr, http.DefaultMaxHeaderBytes); err != nil {
 			return Join{}, fmt.Errorf("%w: cannot unmarshal join request", ErrBadJoinRequest)
 		}
 	case livekit.WrappedJoinRequest_GZIP:
@@ -106,7 +115,7 @@ func ReadJoin(q url.Values) (Join, error) {
 		if err != nil {
 			return Join{}, fmt.Errorf("%w: %w", ErrBadJoinRequest, err)
 		}
-		if err := proto.Unmarshal(plain, jr); err != nil {
+		if err := utils.UnmarshalProtoBounded(plain, jr, http.DefaultMaxHeaderBytes); err != nil {
 			return Join{}, fmt.Errorf("%w: cannot unmarshal join request", ErrBadJoinRequest)
 		}
 	}

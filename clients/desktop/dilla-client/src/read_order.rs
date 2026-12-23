@@ -28,6 +28,11 @@ impl ReadOrder {
         pending
     }
 
+    /// Whether a read newer than `seq` is already shown (so a failure of `seq` leaves nothing to read again).
+    pub(crate) fn superseded(&self, seq: u64) -> bool {
+        seq <= self.shown
+    }
+
     /// Whether read `seq`'s answer is shown (no newer one is); if so, it is the one shown.
     pub(crate) fn lands(&mut self, seq: u64) -> bool {
         if seq <= self.shown {

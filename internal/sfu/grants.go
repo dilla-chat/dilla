@@ -19,8 +19,8 @@ import (
 var ErrNoParticipant = errors.New("sfu: participant does not exist")
 
 // The room timeouts CreateRoom applies when Config leaves them at zero: LiveKit's own defaults
-// (livekit-server v1.13.7 pkg/config/config.go) — departure_timeout once anyone has joined, and
-// empty_timeout for a room nobody ever joined (rtc/room.go:774-808 CloseIfEmpty).
+// (livekit-server v1.14.1 pkg/config/config.go) — departure_timeout once anyone has joined, and
+// empty_timeout for a room nobody ever joined (rtc/room.go CloseIfEmpty).
 const (
 	createRoomEmptyTimeout     uint32 = 300
 	createRoomDepartureTimeout uint32 = 20
@@ -198,8 +198,11 @@ func (s *Server) Rooms(ctx context.Context) ([]string, error) {
 }
 
 // RemoveParticipants disconnects device from room: the participant whose identity is the device id
-// and every "<device id>#…" shadow LiveKit's publish parameter could have created (gap G29). A
-// participant that left in the meantime is not an error.
+// and every "<device id>#…" shadow (gap G29). LiveKit up to v1.13 minted such a shadow for a join
+// with a `publish` parameter; v1.14 refuses that parameter with a 400 (pkg/service/utils.go,
+// "publish identity suffix is no longer supported"), so LiveKit no longer creates shadows, and the
+// /rtc gate refuses an identity that is not a device id anyway. The sweep stays as defence in depth.
+// A participant that left in the meantime is not an error.
 func (s *Server) RemoveParticipants(ctx context.Context, room string, device id.ID) error {
 	parts, err := s.Participants(ctx, room)
 	if err != nil {
@@ -276,7 +279,8 @@ func (s *Server) VerifyToken(token string) (RoomToken, error) {
 // for more than the device holds now (a microphone after speak was revoked, a camera after an
 // unshare). Every right a dilla call token never carries is refused outright: a room-wide or admin
 // grant, hidden, recorder, agent or a non-standard kind, data, own metadata, metrics, agent
-// sessions, a room configuration or preset, and every non-video grant. withSources false skips the
+// sessions, sensitive data, messaging, agent endpoint, thread and database grants, a room
+// configuration or preset, and every non-video grant. withSources false skips the
 // per-source comparison, for a resume of a participant the SFU already holds: LiveKit keeps that
 // participant's server-side permission and never re-reads the token's grants
 // (roommanager.go:326-420), so only a full join takes its publish sources from the token.
@@ -289,10 +293,13 @@ func TokenWithin(c *auth.ClaimGrants, allowed *livekit.ParticipantPermission, wi
 	case v.RoomCreate || v.RoomList || v.RoomRecord || v.RoomAdmin || v.IngressAdmin || v.Hidden ||
 		v.Recorder || v.Agent || v.DestinationRoom != "":
 		return errors.New("sfu: the token carries a right no call token has")
+	case len(v.CanReceiveSensitiveData) > 0:
+		return errors.New("sfu: the token grants sensitive data")
 	case v.GetCanPublishData() || v.GetCanUpdateOwnMetadata() || v.GetCanSubscribeMetrics() || v.GetCanManageAgentSession():
 		return errors.New("sfu: the token grants data, metadata, metrics or agent sessions")
 	case c.Kind != "" && c.Kind != "standard", len(c.KindDetails) > 0, c.SIP != nil, c.Agent != nil,
-		c.Inference != nil, c.Observability != nil, c.RoomConfig != nil, c.RoomPreset != "":
+		c.Inference != nil, c.Observability != nil, c.Messaging != nil, c.AgentEndpoint != nil,
+		c.AgentThread != nil, c.AgentDatabase != nil, c.RoomConfig != nil, c.RoomPreset != "":
 		return errors.New("sfu: the token carries a kind, a grant or a room setting no call token has")
 	case v.GetCanSubscribe() && !allowed.GetCanSubscribe():
 		return errors.New("sfu: the token may subscribe and the device may not")

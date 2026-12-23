@@ -206,8 +206,9 @@ impl Bits {
 
     /// One step. New pieces come in until `target` are in the air (within the room). A settling piece asks `land`
     /// whether it lies down (it is gone from the air, and a new one comes). A piece that left the window comes back on
-    /// its far side: a falling one at the top, a rising one at the bottom. A falling boxed piece that meets a box fades out
-    /// where it was over `FADE_MS`, then comes back at the top. Risers pass in front of boxes. A loose piece never lands:
+    /// its far side: a falling one at the top, a rising one at the bottom. A settling piece that falls onto a box from above
+    /// lies down on it if `land` takes it, else passes the box top and keeps falling in front of it; any other falling boxed
+    /// piece that meets a box fades out where it was over `FADE_MS`, then comes back at the top. Risers pass in front of boxes. A loose piece never lands:
     /// it ends when it meets a box or leaves the window.
     pub fn step(
         &mut self,
@@ -268,7 +269,11 @@ impl Bits {
                 if !gone && kind.settles && kind.dir > 0.0 && land(&b, py, rng) {
                     gone = true;
                 }
-                if !gone && kind.boxed && kind.dir > 0.0 && solids.contains(b.x, b.y) {
+                // A settling piece that `land` refused passes a box's top (or is already inside one it passed) and keeps
+                // falling in front of it; any other piece that meets a box fades where it was.
+                let passes = kind.settles
+                    && (solids.enters_from_above(px, py, b.x, b.y) || solids.contains(px, py));
+                if !gone && kind.boxed && kind.dir > 0.0 && !passes && solids.contains(b.x, b.y) {
                     b.x = px;
                     b.y = py;
                     b.age = f32::MIN_POSITIVE;

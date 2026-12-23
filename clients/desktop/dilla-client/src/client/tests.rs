@@ -458,6 +458,100 @@ async fn a_rejected_read_owes_its_privacy_again() {
     );
 }
 
+/// Reads 1 and 2 start (a channel is created between them); 2 fails and then 1, which began earlier, lands: the older
+/// list does not show the channel, so the failure of 2 still stands and its retry still reads again. Only a read
+/// started at or after the failed one ends the failure.
+#[tokio::test]
+async fn an_older_read_landing_does_not_clear_a_newer_reads_failure() {
+    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher();
+    let (older, newer) = (p.structure.start(), p.structure.start());
+    let refused = StructureError {
+        status: 429,
+        code: "E_RATE_LIMITED".into(),
+        message: "E_RATE_LIMITED".into(),
+    };
+    p.structure_failed(newer, false, &refused);
+    assert!(p.structure_retry.failed && p.structure_retry.pending);
+    assert!(!p.on_structure_read(older, loaded_due(named(&[]))).await);
+    assert!(
+        p.structure_retry.failed,
+        "the older read does not show what the failed one would have: its retry is still owed"
+    );
+    assert_ne!(p.structure_retry.delay_ms, 0, "and its backoff stands");
+    // A read started after the failed one lands: the failure ends.
+    let third = p.structure.start();
+    assert!(!p.on_structure_read(third, loaded_due(named(&[]))).await);
+    assert!(!p.structure_retry.failed);
+    assert_eq!(p.structure_retry.delay_ms, 0);
+}
+
+fn rate_limited() -> StructureError {
+    StructureError {
+        status: 429,
+        code: "E_RATE_LIMITED".into(),
+        message: "E_RATE_LIMITED".into(),
+    }
+}
+
+/// Fails read `seq` with the set it was asked for, the way the update batch does, and answers the retry's wait.
+fn fail_read(p: &mut Publisher, seq: u64, due: Option<HashSet<CommunityId>>) {
+    let owed = p.privacy_unread(due);
+    p.structure_failed(seq, owed, &rate_limited());
+}
+
+/// Read A (community 1) is superseded by read B (community 2), which lands; then A fails: its privacy is still read.
+#[tokio::test]
+async fn a_superseded_failure_still_retries_the_privacy_it_owed() {
+    for a_due in [named(&[1]), None] {
+        let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher();
+        p.privacy_due = named(&[]);
+        let (a, b) = (p.structure.start(), p.structure.start());
+        assert!(!p.on_structure_read(b, loaded_due(named(&[2]))).await);
+        fail_read(&mut p, a, a_due.clone());
+        assert_eq!(p.privacy_due, a_due, "the failed read's set is owed");
+        assert!(p.structure_retry.pending, "a wait is pending");
+        let generation = p.structure_retry.generation;
+        assert!(p.retry_due(generation), "the retry reads the owed privacy");
+    }
+}
+
+/// A fails first, then B (another community) lands and clears the failure: the pending retry still reads A's set.
+#[tokio::test]
+async fn a_newer_read_for_another_community_does_not_end_a_failures_privacy() {
+    for a_due in [named(&[1]), None] {
+        let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher();
+        p.privacy_due = named(&[]);
+        let (a, b) = (p.structure.start(), p.structure.start());
+        fail_read(&mut p, a, a_due.clone());
+        assert!(!p.on_structure_read(b, loaded_due(named(&[2]))).await);
+        assert!(!p.structure_retry.failed, "the failure itself is cleared");
+        assert_eq!(p.privacy_due, a_due);
+        let generation = p.structure_retry.generation;
+        assert!(p.retry_due(generation), "the retry reads the owed privacy");
+        // Once a read has taken the set, a later wait reads nothing.
+        p.privacy_due = named(&[]);
+        p.structure_retry.pending = true;
+        assert!(!p.retry_due(generation));
+    }
+}
+
+/// The read that failed lands on a later try (its own number, or a newer one): the failure ends.
+#[tokio::test]
+async fn a_read_landing_after_the_failed_one_clears_its_retry() {
+    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher();
+    let first = p.structure.start();
+    let refused = StructureError {
+        status: 429,
+        code: "E_RATE_LIMITED".into(),
+        message: "E_RATE_LIMITED".into(),
+    };
+    p.structure_failed(first, false, &refused);
+    assert!(p.structure_retry.failed);
+    let retried = p.structure.start();
+    assert!(!p.on_structure_read(retried, loaded_due(named(&[]))).await);
+    assert!(!p.structure_retry.failed);
+}
+
 /// A read that fails gives its set back too; a full one owes every community.
 #[tokio::test]
 async fn a_failed_read_owes_its_privacy_again() {
@@ -649,6 +743,7 @@ fn offline_publisher_on(
         inner: Arc::default(),
         removals_due: false,
         structure: ReadOrder::default(),
+        structure_retry: StructureRetry::default(),
         removals: Arc::new(Mutex::new(RemovalGate::with_owed(engine.removals_owed()))),
         taps: Taps::default(),
     };
@@ -3574,4 +3669,19 @@ async fn a_group_held_during_the_refresh_reads_is_taken_down_before_the_publish(
     gate(&p.removals).unread(SEED_GROUP);
     p.take_down_held(&channels, &rows);
     assert!(nothing_shown_of(&p.state, channel, root));
+}
+
+/// The structure read's retry waits 1 s, then doubles each time to 30 s.
+#[test]
+fn the_structure_retry_backs_off_from_1_s_to_30_s() {
+    let mut delay = 0;
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        delay = structure_retry_delay_ms(delay);
+        seen.push(delay);
+    }
+    assert_eq!(
+        seen,
+        [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000]
+    );
 }

@@ -294,9 +294,11 @@ func TestServeStartsTheSFU(t *testing.T) {
 	if code, body, err := get(client, "http://"+addr+"/rtc/validate"); err != nil || code == http.StatusNotFound {
 		t.Fatalf("GET /rtc/validate through serve = %d %q %v, want LiveKit's answer", code, body, err)
 	}
-	// A join with a client-chosen protocol number, as LiveKit records it: serve's /metrics merge must
-	// not carry the label (branch review SFU-1).
-	lkprom.RecordSessionJoinLatency(4242, time.Millisecond)
+	// A join with a client-chosen protocol number and SDK, as LiveKit records them: serve's /metrics
+	// merge must not carry the protocol label, and folds an SDK the enum does not name into "other"
+	// (branch review SFU-1).
+	lkprom.RecordSessionJoinLatency(strconv.Itoa(4242), time.Millisecond)
+	lkprom.RecordSessionStartTime(strconv.Itoa(4242), false, livekit.ClientInfo_SDK(4242), time.Millisecond)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr+"/metrics", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -314,6 +316,10 @@ func TestServeStartsTheSFU(t *testing.T) {
 	if !bytes.Contains(metricsBody, []byte("livekit_session_join_latency_ms_count{")) || bytes.Contains(metricsBody, []byte("protocol_version")) {
 		t.Fatalf("/metrics serves the join latency without the client's protocol_version: %t, %t",
 			bytes.Contains(metricsBody, []byte("livekit_session_join_latency_ms_count{")), !bytes.Contains(metricsBody, []byte("protocol_version")))
+	}
+	if !bytes.Contains(metricsBody, []byte(`sdk="other"`)) || bytes.Contains(metricsBody, []byte(`sdk="4242"`)) {
+		t.Fatalf("/metrics serves the session start time with the client's sdk folded into other: %t, %t",
+			bytes.Contains(metricsBody, []byte(`sdk="other"`)), !bytes.Contains(metricsBody, []byte(`sdk="4242"`)))
 	}
 	stopServe(t, served)
 	if _, _, err := get(&http.Client{Timeout: time.Second}, fmt.Sprintf("http://127.0.0.1:%d/", port)); err == nil {

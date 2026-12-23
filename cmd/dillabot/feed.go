@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -522,7 +523,8 @@ func newFeedConsumer(community id.ID, acks *orderedAcks, log *slog.Logger) *feed
 // feedBarrierBound is how long a command of the current stream waits for the feed to apply the events delivered
 // before it; past it the command is answered offline (retryable). A command whose stream ended or was replaced waits
 // on the next stream's snapshot instead (feedNextStreamBound).
-var feedBarrierBound = 2 * time.Second
+// It is atomic because a test shortens it while a barrier of an earlier test may still be waiting.
+var feedBarrierBound = func() *atomic.Int64 { v := new(atomic.Int64); v.Store(int64(2 * time.Second)); return v }()
 
 // feedNextStreamBound is how long a command of an older stream or an ended connection waits for the next stream's
 // snapshot: the spec's ready budget (a Bot restart is ready within 5 s). Past it the command is answered offline.
@@ -621,7 +623,7 @@ func (f *feedConsumer) barrier() func(context.Context) bool {
 	gen, target := f.gen, f.posted
 	f.mu.Unlock()
 	return func(ctx context.Context) bool {
-		t := time.NewTimer(feedBarrierBound)
+		t := time.NewTimer(time.Duration(feedBarrierBound.Load()))
 		defer t.Stop()
 		for {
 			f.mu.Lock()

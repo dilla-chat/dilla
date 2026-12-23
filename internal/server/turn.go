@@ -17,9 +17,9 @@ import (
 	"time"
 
 	"github.com/pion/logging"
-	"github.com/pion/stun/v3"
-	"github.com/pion/transport/v4"
-	"github.com/pion/transport/v4/stdnet"
+	"github.com/pion/stun/v4"
+	"github.com/pion/transport/v5"
+	"github.com/pion/transport/v5/stdnet"
 	"github.com/pion/turn/v5"
 
 	"github.com/dilla-chat/dilla/internal/clock"
@@ -73,7 +73,7 @@ type TURNPeers struct {
 	PortLo, PortHi uint16
 }
 
-// TURN is dillad's embedded relay: pion/turn v5.0.13 on a listener dillad
+// TURN is dillad's embedded relay: pion/turn v5.1.4 on a listener dillad
 // chooses. In the direct-TLS modes that is the 443 demux's STUN branch; in
 // behind_proxy it is a separate operator-configured TCP port (turn.listen),
 // because the proxy terminates TLS on 443 and no HTTP router rule can match a
@@ -582,7 +582,7 @@ func (t *TURN) Close() error {
 // AllocationCount is pion's live allocation count, for diagnostics.
 func (t *TURN) AllocationCount() int { return t.srv.AllocationCount() }
 
-// turnAuth is pion's LongTermTURNRESTAuthHandler (lt_cred.go:90-127, v5.0.13) on the instance clock,
+// turnAuth is pion's LongTermTURNRESTAuthHandler (lt_cred.go:90-127, v5.1.4) on the instance clock,
 // with the expiry checked on Allocate ONLY (G33, draft-uberti-behave-turn-rest-00 §4.2): Chrome
 // refreshes an allocation every 540 s and its permissions every 240 s with the credential it
 // allocated with, so a per-request expiry ended every relayed call at most 240 s after the
@@ -623,7 +623,7 @@ func turnAuth(secret string, clk clock.Clock, ttl, maxAge time.Duration, rev *Re
 			return "", nil, false
 		}
 		// In memory only: pion calls this handler BEFORE it checks MESSAGE-INTEGRITY with the key
-		// returned here (internal/server/util.go:108-128), so nothing an unauthenticated request
+		// returned here (internal/server/util.go:108-128, v5.1.4), so nothing an unauthenticated request
 		// names may reach the store or the barred cache from here. The barred lookup runs on the
 		// OnAuth event instead, after the integrity check (turnHandlers).
 		if rev.cutCovers(dev, issued) {
@@ -683,9 +683,9 @@ func decimalField(s string, maxDigits int) (int64, bool) {
 	return n, true
 }
 
-// deviceOf is the device a TURN user id names. pion v5.0.13 passes the quota
+// deviceOf is the device a TURN user id names. pion v5.1.4 passes the quota
 // handler and the allocation events the user id the auth handler returned —
-// the device id (internal/server/turn.go:212, allocation_manager.go:279-281) —
+// the device id (internal/server/turn.go:205, allocation_manager.go:279-281) —
 // but a REST username "<expiry>:<device_id>:<issued>" is taken apart the way
 // pion's own handler does (lt_cred.go:100-105: the second field), so the quota
 // holds whichever spelling a future pion hands over.
