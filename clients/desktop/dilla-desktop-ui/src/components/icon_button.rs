@@ -179,6 +179,14 @@ fn glyph(icon: IconName, size: Pixels, rest: Hsla, hover: Option<Hsla>) -> Icon 
     }
 }
 
+/// The glyph's colour under the pointer: the hover's text colour for the two danger kinds, whose fill turns (a leave
+/// `--danger-ink` on `--danger`, a settings delete `--danger` on `--danger-soft`); none for any other button or a disabled
+/// one, whose glyph keeps its rest colour as before, so a pressed toggle keeps its accent under the pointer (the noise
+/// button shows its state by that alone).
+fn hover_glyph(danger: bool, danger_hover: bool, disabled: bool) -> Option<Hsla> {
+    ((danger || danger_hover) && !disabled).then(|| hover_colors(danger, danger_hover).1)
+}
+
 impl RenderOnce for IconButton {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let pressed = self.pressed == Some(true);
@@ -206,7 +214,7 @@ impl RenderOnce for IconButton {
                 self.icon,
                 self.size.glyph(),
                 fg,
-                (!self.disabled).then(|| hover_colors(danger, danger_hover).1),
+                hover_glyph(danger, danger_hover, self.disabled),
             ));
         if let Some(on) = self.pressed {
             button = button.toggled(on);
@@ -325,5 +333,11 @@ mod tests {
             );
             assert!(glyph(IconName::PhoneOff, px(16.0), rest, None).paints());
         }
+        // The danger kinds turn under the pointer; any other glyph (a pressed toggle's accent) and a disabled one keep
+        // their rest colour.
+        assert_eq!(hover_glyph(true, false, false), Some(color::DANGER_INK));
+        assert_eq!(hover_glyph(false, true, false), Some(color::DANGER));
+        assert_eq!(hover_glyph(false, false, false), None);
+        assert_eq!(hover_glyph(true, false, true), None);
     }
 }
