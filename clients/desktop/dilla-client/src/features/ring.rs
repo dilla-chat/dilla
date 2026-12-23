@@ -424,6 +424,8 @@ pub struct AfkBook {
     /// Communities whose settings moved (op 54) while a read was in flight or backing off: the read in flight may have
     /// seen the old timeout, so one more read follows it.
     again: HashSet<CommunityId>,
+    /// Communities with a delayed read pending (waiting out [`AFK_RETRY`]): at most one sleeper each.
+    retry_pending: HashSet<CommunityId>,
     next_read: u64,
     landed: u64,
 }
@@ -432,9 +434,25 @@ pub struct AfkBook {
 pub const AFK_RETRY: Duration = Duration::from_secs(5);
 
 impl AfkBook {
-    /// A read of `community` is wanted again once the one in flight (or the back-off) is over.
-    pub(crate) fn want_again(&mut self, community: CommunityId) {
-        self.again.insert(community);
+    /// The settings of `community` moved while a read of it is refused. In flight: it is read again once it ends, and
+    /// this answers `false`. In the back-off after a failure (nothing in flight): the caller must read after the
+    /// back-off, and this answers `true` unless such a delayed read is pending already (one sleeper per community).
+    pub(crate) fn want_again(&mut self, community: CommunityId) -> bool {
+        if self.reads.contains_key(&community) {
+            self.again.insert(community);
+            return false;
+        }
+        self.retry_slot(community)
+    }
+
+    /// Takes the one delayed-read slot of `community`: `false` when a delayed read is pending already.
+    pub(crate) fn retry_slot(&mut self, community: CommunityId) -> bool {
+        self.retry_pending.insert(community)
+    }
+
+    /// The delayed read of `community` starts: its slot is free again.
+    pub(crate) fn retry_done(&mut self, community: CommunityId) {
+        self.retry_pending.remove(&community);
     }
 
     /// Whether a read was wanted again since the last time this was asked; asking clears it.
@@ -1054,8 +1072,8 @@ pub(crate) fn read_afk(
     // Review I2: one read at a time per community, and none within AFK_RETRY of a failure: a view that asks on every
     // frame reads once.
     let Some(token) = guard(&pc.afk).begin(community, Instant::now()) else {
-        if force {
-            guard(&pc.afk).want_again(community);
+        if force && guard(&pc.afk).want_again(community) {
+            read_afk_later(&inner, community);
         }
         let (tx, rx) = oneshot::channel();
         let _ = tx.send(Ok(()));
@@ -1076,15 +1094,8 @@ pub(crate) fn read_afk(
                     book.fail(community, token, Instant::now());
                     book.take_again(community)
                 };
-                if again {
-                    // The refresh wanted during the read waits out the back-off, then reads.
-                    let inner = inner.clone();
-                    let later = inner.clone();
-                    drop(later.spawn(async move {
-                        tokio::time::sleep(AFK_RETRY).await;
-                        let _ = read_afk(&inner, community, true).await;
-                        Ok::<(), ClientError>(())
-                    }));
+                if again && guard(&pc.afk).retry_slot(community) {
+                    read_afk_later(&inner, community);
                 }
                 return Err(e);
             }
@@ -1094,11 +1105,11 @@ pub(crate) fn read_afk(
             let landed = book.land(community, token, read);
             (landed, book.take_again(community))
         };
-        if again {
-            // The settings moved during this read: it may carry the old timeout, so read again at once.
-            drop(read_afk(&inner, community, false));
-        }
         let Some(snapshot) = landed else {
+            // A newer read superseded this one: the wanted read still follows.
+            if again {
+                drop(read_afk(&inner, community, false));
+            }
             return Ok(());
         };
         inner.publish(move |s| {
@@ -1109,8 +1120,25 @@ pub(crate) fn read_afk(
                 s.ring.afk_notice = Some(n);
             }
         });
+        if again {
+            // The settings moved during this read: it may carry the old timeout, so read again at once, after this one is
+            // published (an older snapshot never overwrites a newer one).
+            drop(read_afk(&inner, community, false));
+        }
         Ok(())
     })
+}
+
+/// Reads `community`'s AFK list after the back-off of a failed read; the caller holds the community's delayed-read slot
+/// ([`AfkBook::retry_slot`]).
+fn read_afk_later(inner: &Arc<Inner>, community: CommunityId) {
+    let later = inner.clone();
+    drop(inner.spawn(async move {
+        tokio::time::sleep(AFK_RETRY).await;
+        guard(&per_client(&later).afk).retry_done(community);
+        let _ = read_afk(&later, community, true).await;
+        Ok(())
+    }));
 }
 
 fn socket(inner: &Arc<Inner>) -> SocketHttp<NoHttp> {
@@ -1769,7 +1797,7 @@ mod afk_tests {
         let c = CommunityId([4; 16]);
         let mut book = AfkBook::default();
         let t1 = book.begin(c, Instant::now()).expect("a read starts");
-        book.want_again(c);
+        let _ = book.want_again(c);
         let read = AfkRead {
             channel: None,
             timeout_seconds: 60,
@@ -1788,8 +1816,8 @@ mod afk_tests {
         let c = CommunityId([4; 16]);
         let mut book = AfkBook::default();
         book.begin(c, Instant::now()).unwrap();
-        book.want_again(c);
-        book.want_again(c);
+        assert!(!book.want_again(c));
+        assert!(!book.want_again(c));
         assert!(book.take_again(c));
         assert!(!book.take_again(c));
     }

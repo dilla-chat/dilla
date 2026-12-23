@@ -1868,7 +1868,7 @@ async fn a_ready_reads_every_held_afk_list_again() {
     use crate::state::ring::AfkSnapshot;
     use crate::sync::requests::script::Script;
     let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher();
-    let (inner, _published, _dir) = offline_inner(
+    let (inner, mut published, _dir) = offline_inner(
         Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap())),
         seeded_state(),
     );
@@ -1891,6 +1891,102 @@ async fn a_ready_reads_every_held_afk_list_again() {
     assert_eq!(script.written(), 2, "one GetAfk per held community");
     let routes: HashSet<String> = (0..2).map(|n| script.route(n)).collect();
     assert_eq!(routes.len(), 2, "each community once");
+    // Both reads land: the held lists are no longer stale.
+    for n in 0..2 {
+        afk_answer(&script, &socket, n, 200).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut shown = AppState::default();
+    shown.ring.afk_stale = p.state.ring.afk_stale.clone();
+    assert_eq!(shown.ring.afk_stale.len(), 2);
+    published.apply(&mut shown);
+    assert!(
+        shown.ring.afk_stale.is_empty(),
+        "landed reads clear the stale marks"
+    );
+}
+
+/// Answers the `n`th request the scripted socket got with an AFK list (status 200) or a failure.
+async fn afk_answer(
+    script: &crate::sync::requests::script::Script,
+    socket: &Arc<crate::sync::requests::SocketRequests>,
+    n: usize,
+    status: u16,
+) {
+    use crate::gateway::frames::Value;
+    let (id, _) = script.request(n).await;
+    let body = Value::Array(vec![
+        Value::Null,
+        Value::Uint(60),
+        Value::Array(vec![]),
+        Value::Uint(0),
+        Value::Array(vec![]),
+    ])
+    .encode();
+    socket.on_response(&crate::sync::requests::script::response(id, status, &body));
+}
+
+/// A client over a scripted socket (up), for the AFK reads.
+fn afk_client() -> (
+    Arc<Inner>,
+    Arc<crate::sync::requests::script::Script>,
+    Arc<crate::sync::requests::SocketRequests>,
+    Published,
+    tempfile::TempDir,
+) {
+    let (inner, published, dir) = offline_inner(
+        Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap())),
+        seeded_state(),
+    );
+    let script = Arc::new(crate::sync::requests::script::Script::default());
+    let socket = inner.link.socket.clone();
+    socket.attach_sink(Some(
+        script.clone() as Arc<dyn crate::sync::requests::RequestSink>
+    ));
+    socket.on_ready("one".into());
+    (inner, script, socket, published, dir)
+}
+
+/// An op 54 during an in-flight read reads once more after it lands: exactly two GetAfk frames, however many op 54s came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_op_54_during_an_afk_read_reads_again_once() {
+    let (inner, script, socket, _published, _dir) = afk_client();
+    let c = crate::state::CommunityId([5; 16]);
+    let first = crate::features::ring::read_afk(&inner, c, false);
+    script.request(0).await;
+    drop(crate::features::ring::read_afk(&inner, c, true));
+    drop(crate::features::ring::read_afk(&inner, c, true));
+    assert_eq!(script.written(), 1, "refused reads send nothing");
+    afk_answer(&script, &socket, 0, 200).await;
+    let _ = first.await;
+    script.request(1).await;
+    afk_answer(&script, &socket, 1, 200).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(script.written(), 2, "one more read, not two");
+}
+
+/// An op 54 during the back-off after a failed read is read once the back-off is over, by one sleeper however many came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_op_54_during_the_afk_back_off_reads_after_it() {
+    let (inner, script, socket, _published, _dir) = afk_client();
+    let c = crate::state::CommunityId([5; 16]);
+    let first = crate::features::ring::read_afk(&inner, c, false);
+    afk_answer(&script, &socket, 0, 500).await;
+    assert!(first.await.unwrap().is_err(), "the read failed");
+    drop(crate::features::ring::read_afk(&inner, c, true));
+    drop(crate::features::ring::read_afk(&inner, c, true));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(script.written(), 1, "nothing is read within the back-off");
+    // The one sleeper reads once the back-off is over.
+    tokio::time::timeout(
+        crate::features::ring::AFK_RETRY + Duration::from_secs(3),
+        script.request(1),
+    )
+    .await
+    .expect("the refresh is read after the back-off");
+    afk_answer(&script, &socket, 1, 200).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(script.written(), 2, "a single delayed read");
 }
 
 /// Live bug T8 fix round 1 (minor 2): a view asks for the AFK list on every frame; a read refused by the book (one in
