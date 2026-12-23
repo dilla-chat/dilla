@@ -1602,10 +1602,7 @@ impl Call {
             .await
             .map_err(|e| {
                 // A kind only: neither the room URL nor the token goes into a log.
-                log::warn!(
-                    "dilla-media: the room did not connect: {}",
-                    room_kind(&e)
-                );
+                log::warn!("dilla-media: the room did not connect: {}", room_kind(&e));
                 MediaError::Room(e.to_string())
             })?;
 

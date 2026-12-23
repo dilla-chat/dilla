@@ -5305,10 +5305,7 @@ mod tests {
         assert!(matches!(kept, Published::Kept));
         let log = steps.log();
         assert_eq!(log, [Ev::Start(CameraStart::Idle)], "{log:?}");
-        assert!(
-            !log.iter().any(|e| matches!(e, Ev::Notice(_))),
-            "{log:?}"
-        );
+        assert!(!log.iter().any(|e| matches!(e, Ev::Notice(_))), "{log:?}");
     }
 
     /// Fix round 1 (privacy): the camera pressed off while the instance is still asked for its slot is never published.

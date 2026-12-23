@@ -1134,10 +1134,7 @@ mod tests {
     #[test]
     fn a_missing_player_is_not_found_not_try_again() {
         assert_eq!(response_error(7), MusicError::NotFound);
-        assert_eq!(
-            refusal_error("E_HTTP_404".into()),
-            MusicError::NotFound
-        );
+        assert_eq!(refusal_error("E_HTTP_404".into()), MusicError::NotFound);
         assert_eq!(refusal_error("E_NOT_FOUND".into()), MusicError::NotFound);
         assert_eq!(
             refusal_error("E_TIMEOUT".into()),
