@@ -1601,11 +1601,9 @@ impl Call {
         let (room, events) = Room::connect(&token.url, &token.token, room_options)
             .await
             .map_err(|e| {
-                // The scheme and host only: the token never goes into a log (it is a separate argument here, and the
-                // URL's query, if any, is dropped).
+                // A kind only: neither the room URL nor the token goes into a log.
                 log::warn!(
-                    "dilla-media: the room did not connect ({}): {}",
-                    crate::tls::redacted_url(&token.url),
+                    "dilla-media: the room did not connect: {}",
                     room_kind(&e)
                 );
                 MediaError::Room(e.to_string())
