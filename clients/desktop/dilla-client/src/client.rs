@@ -72,6 +72,24 @@ pub enum ClientError {
     Runtime(String),
 }
 
+impl ClientError {
+    /// A stable code for a log line: a sync step's `E_*` code, else the error's kind. Never the text (a network
+    /// error or a runtime error can carry an address or an OS message).
+    pub fn code(&self) -> &str {
+        match self {
+            Self::Sync(code) if code.starts_with("E_") => code
+                .split(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+                .next()
+                .unwrap_or("sync"),
+            Self::Sync(_) => "sync",
+            Self::Network(_) => "network",
+            Self::Revoked => "revoked",
+            Self::Stopped => "stopped",
+            _ => "other",
+        }
+    }
+}
+
 impl From<StoreError> for ClientError {
     fn from(e: StoreError) -> Self {
         Self::Store(e.to_string())

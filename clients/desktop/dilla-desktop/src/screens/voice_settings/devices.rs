@@ -77,7 +77,10 @@ impl DeviceMonitor {
                 }
             });
         if let Err(e) = spawned {
-            log::warn!("dilla: the device list thread did not start: {e}");
+            log::warn!(
+                "dilla: the device list thread did not start ({:?})",
+                e.kind()
+            );
         }
         Self { stop }
     }

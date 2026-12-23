@@ -908,7 +908,7 @@ pub(super) fn start(
             };
             let _ = ready_tx.send(Ok(()));
             if let Err(e) = pump(pid, &mut ring, rate, &dropped, &mut *frames, &stop_c) {
-                log::warn!("application audio ended: {e}");
+                log::warn!("application audio ended ({})", e.kind());
             }
             drop(tap);
             // `frames` goes last, after CoreAudio is torn down: its drop marks the capture thread's end.

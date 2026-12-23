@@ -210,6 +210,21 @@ pub struct AudioEdge {
     pub audible: bool,
 }
 
+/// A room error's kind for a log line: a variant label, never the error's text (it carries the server's message, a
+/// track's SID or a room's name). A refused request adds its reason, which is an enum.
+fn room_kind(e: &RoomError) -> String {
+    match e {
+        RoomError::Engine(_) => "engine".into(),
+        RoomError::Internal(_) => "room".into(),
+        RoomError::Rtc(_) => "rtc".into(),
+        RoomError::TrackAlreadyPublished => "already-published".into(),
+        RoomError::AlreadyClosed => "already-closed".into(),
+        RoomError::Request { reason, .. } => format!("request {reason:?}"),
+        #[allow(unreachable_patterns)]
+        _ => "other".into(),
+    }
+}
+
 /// The call's audio as a whole, as the web specs hear it (the loudest of every remote analyser): audible while any
 /// stream is. Answers each change `(at_ms, audible)` of `edges` (oldest first); a stream's quiet edge with no audible
 /// one before it changes nothing.
@@ -795,11 +810,11 @@ impl SelfView {
         }
         let (w, h) = (i420.width(), i420.height());
         if w == 0 || h == 0 || w > MAX_VIDEO_W || h > MAX_VIDEO_H {
-            // Never expected (every share is sent within 4K: `send_bound`), so never silent: once per share, its size
-            // only.
+            // Never expected (every share is sent within 4K: `send_bound`), so never silent: once per share, with no
+            // size (a height is not logged).
             if !self.warned {
                 log::warn!(
-                    "dilla-media: a {w}x{h} {:?} frame is over {MAX_VIDEO_W}x{MAX_VIDEO_H}: not on the own tile",
+                    "dilla-media: a {:?} frame is over the own tile's cap: not on the own tile",
                     self.tap.kind
                 );
                 self.warned = true;
@@ -927,7 +942,7 @@ impl EndOfShare {
             }
         }
         if let Err(e) = self.participant.unpublish_track(&self.sid).await {
-            log::warn!("dilla-media: unpublish an ended share: {e}");
+            log::warn!("dilla-media: unpublish an ended share ({})", room_kind(&e));
         }
         let _ = self.ended.send(kind);
     }
@@ -1520,7 +1535,7 @@ impl Call {
                     }
                     Err(MediaError::Closed) => false,
                     Err(e) => {
-                        log::warn!("dilla-media: epoch {epoch} not installed: {e}");
+                        log::warn!("dilla-media: epoch {epoch} not installed ({})", e.code());
                         true
                     }
                 }
@@ -1591,8 +1606,9 @@ impl Call {
                 // The scheme and host only: the token never goes into a log (it is a separate argument here, and the
                 // URL's query, if any, is dropped).
                 log::warn!(
-                    "dilla-media: the room did not connect ({}): {e}",
-                    crate::tls::redacted_url(&token.url)
+                    "dilla-media: the room did not connect ({}): {}",
+                    crate::tls::redacted_url(&token.url),
+                    room_kind(&e)
                 );
                 MediaError::Room(e.to_string())
             })?;
@@ -2312,7 +2328,7 @@ impl Call {
             .unpublish_track(&share.sid)
             .await
         {
-            log::warn!("dilla-media: unpublish: {e}");
+            log::warn!("dilla-media: unpublish ({})", room_kind(&e));
         }
         // The same source goes on: its self-view stays, so the own tile does not blink, and its last picture goes on to
         // the new track (a still KDE share sends nothing new).
@@ -2451,7 +2467,7 @@ impl Call {
                 .unpublish_track(&share.sid)
                 .await
             {
-                log::warn!("dilla-media: unpublish: {e}");
+                log::warn!("dilla-media: unpublish ({})", room_kind(&e));
             }
         }
     }
@@ -2559,7 +2575,10 @@ impl Call {
             let sid = a.sid.clone();
             drop(a);
             if let Err(e) = self.room().local_participant().unpublish_track(&sid).await {
-                log::warn!("dilla-media: unpublish the application sound: {e}");
+                log::warn!(
+                    "dilla-media: unpublish the application sound ({})",
+                    room_kind(&e)
+                );
             }
         }
     }
@@ -2651,7 +2670,7 @@ impl Call {
         if let Some(room) = self.room.take()
             && let Err(e) = room.close().await
         {
-            log::warn!("dilla-media: room close: {e}");
+            log::warn!("dilla-media: room close ({})", room_kind(&e));
         }
         self.router.end(&self.media);
         self.capture.take();
@@ -2671,7 +2690,7 @@ impl Drop for Call {
         if let Some(room) = self.room.take() {
             let close = self.runtime.spawn(async move {
                 if let Err(e) = room.close().await {
-                    log::warn!("dilla-media: room close: {e}");
+                    log::warn!("dilla-media: room close ({})", room_kind(&e));
                 }
             });
             self.room_closes.add(close);

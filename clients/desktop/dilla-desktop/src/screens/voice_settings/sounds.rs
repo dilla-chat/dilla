@@ -907,7 +907,7 @@ impl Player {
             .name("dilla-sounds".into())
             .spawn(move || run(host, output, rx));
         if let Err(e) = spawned {
-            log::warn!("dilla: the sounds thread did not start: {e}");
+            log::warn!("dilla: the sounds thread did not start ({:?})", e.kind());
         }
         Player { tx }
     }
@@ -1036,7 +1036,8 @@ fn run(host: Arc<dyn AudioHost>, mut output: Option<String>, rx: std::sync::mpsc
                             fell_back = true;
                             if !warned {
                                 log::warn!(
-                                    "dilla: the sounds' speaker is missing ({e}); playing on the system default"
+                                    "dilla: the sounds' speaker is missing ({}); playing on the system default",
+                                    e.code()
                                 );
                             }
                             open(None)
@@ -1048,7 +1049,9 @@ fn run(host: Arc<dyn AudioHost>, mut output: Option<String>, rx: std::sync::mpsc
                             let sink = s.sink();
                             speaker = Some((s, sink));
                         }
-                        Err(e) if !warned => log::warn!("dilla: the sounds have no speaker: {e}"),
+                        Err(e) if !warned => {
+                            log::warn!("dilla: the sounds have no speaker ({})", e.code())
+                        }
                         Err(_) => {}
                     }
                     warned = speaker.is_none() || fell_back;

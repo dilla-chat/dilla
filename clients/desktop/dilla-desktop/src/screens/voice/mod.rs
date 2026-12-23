@@ -1832,7 +1832,7 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
         let started = MediaSession::start_on(client, sources, host);
         let session = started
             .map(Rc::new)
-            .map_err(|e| log::warn!("voice: no media session: {e}"))
+            .map_err(|e| log::warn!("voice: no media session ({:?})", e.kind()))
             .ok();
         let player = session
             .as_ref()

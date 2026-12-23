@@ -693,7 +693,7 @@ impl Voice {
                     return Err(ClientError::Sync(block.code));
                 }
                 Ok(Err(e)) => {
-                    log::warn!("voice: the join's gate failed: {e}");
+                    log::warn!("voice: the join's gate failed ({})", e.code());
                     refused(e.to_string());
                     return Err(e);
                 }
@@ -751,7 +751,7 @@ impl Voice {
             // Left (or another join) while joining: cancelled and torn down above.
             None => return Err(ClientError::Sync("E_CANCELLED".into())),
             Some(Err(e)) => {
-                log::warn!("voice: the join's task failed: {e}");
+                log::warn!("voice: the join's task failed ({})", e.code());
                 refused(e.to_string());
                 return Err(e);
             }

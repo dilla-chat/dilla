@@ -30,7 +30,8 @@ use log::{LevelFilter, Log, Metadata, Record};
 /// which is every closed Settings → Voice, call end and sound-server restart, and at debug it logs whole server
 /// replies, device names included. A set `RUST_LOG` replaces this filter altogether, so `RUST_LOG=debug` turns that
 /// crate on again, names and all: add `pulseaudio=off` to it unless the replies are what is being debugged.
-pub const DEFAULT_FILTER: &str = "warn,dilla=info,libwebrtc=error,pulseaudio=off";
+pub const DEFAULT_FILTER: &str =
+    "warn,dilla=info,libwebrtc=error,livekit=off,livekit_api=off,pulseaudio=off";
 /// Crates capped at warn whatever the filter says: their info, debug and trace lines name the hosts and URLs they
 /// connect to, and the link-preview fetcher (dilla-client `features::preview`) connects to links people write; rustls
 /// names the server it handshakes with.
@@ -915,7 +916,7 @@ mod tests {
         );
         assert_eq!(f.level_for("dilla_client::calls::join"), LevelFilter::Info);
         assert_eq!(f.level_for("dilla_media"), LevelFilter::Info);
-        assert_eq!(f.level_for("livekit::room"), LevelFilter::Warn);
+        assert_eq!(f.level_for("livekit::room"), LevelFilter::Off);
         assert_eq!(f.level_for("gpui"), LevelFilter::Warn);
         assert_eq!(f.max_level(), LevelFilter::Info);
     }
@@ -965,7 +966,19 @@ mod tests {
         let f = Filter::from_env_value(None);
         assert_eq!(f.level_for("libwebrtc"), LevelFilter::Error);
         assert_eq!(f.level_for("libwebrtc::native"), LevelFilter::Error);
-        assert_eq!(f.level_for("livekit"), LevelFilter::Warn);
+        assert_eq!(f.level_for("dilla_media"), LevelFilter::Info);
+    }
+
+    /// The `livekit` crates log track names, SIDs and participant identities at warn; the sink's redactor does not
+    /// recognise them. dilla-media logs its own code for each failure, so the default log takes none of theirs.
+    #[test]
+    fn default_filter_silences_livekit() {
+        assert!(DEFAULT_FILTER.contains("livekit=off"));
+        assert!(DEFAULT_FILTER.contains("livekit_api=off"));
+        let f = Filter::from_env_value(None);
+        assert_eq!(f.level_for("livekit"), LevelFilter::Off);
+        assert_eq!(f.level_for("livekit::room"), LevelFilter::Off);
+        assert_eq!(f.level_for("livekit_api::signal_client"), LevelFilter::Off);
         assert_eq!(f.level_for("dilla_media"), LevelFilter::Info);
     }
 

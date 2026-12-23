@@ -221,3 +221,49 @@ pub enum MediaError {
     #[error("E_UNSUPPORTED: {0}")]
     Unsupported(String),
 }
+
+impl MediaError {
+    /// The stable code for a log line: only the `E_*` code, never the text after it (a room's or a device's
+    /// message may carry an address, a device name, a track name or a path).
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Hook => "E_DILLA_HOOK",
+            Self::Busy => "E_CALL_BUSY",
+            Self::Closed => "E_CALL_CLOSED",
+            Self::AlreadyBound(_) => "E_ALREADY_BOUND",
+            Self::Keys(_) => "E_KEYS",
+            Self::NoEpoch => "E_NO_EPOCH",
+            Self::Room(_) => "E_ROOM",
+            Self::Audio(_) => "E_AUDIO",
+            Self::Unsupported(_) => "E_UNSUPPORTED",
+        }
+    }
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::MediaError;
+
+    /// Every variant has a stable `E_*` code, and the text a variant carries never reaches it.
+    #[test]
+    fn every_media_error_has_a_code() {
+        let all = [
+            MediaError::Hook,
+            MediaError::Busy,
+            MediaError::Closed,
+            MediaError::AlreadyBound(7),
+            MediaError::Keys("k".into()),
+            MediaError::NoEpoch,
+            MediaError::Room("r".into()),
+            MediaError::Audio("a".into()),
+            MediaError::Unsupported("u".into()),
+        ];
+        for e in &all {
+            assert!(e.code().starts_with("E_"), "{e:?}");
+        }
+        assert_eq!(
+            MediaError::Room("secret track name".into()).code(),
+            "E_ROOM"
+        );
+    }
+}

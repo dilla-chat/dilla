@@ -222,7 +222,7 @@ impl CallMic for Call {
             // A call that plays nothing has no speaker to move.
             Err(dilla_media::MediaError::Unsupported(_)) => None,
             Err(e) => {
-                log::warn!("voice: the speaker could not switch: {e}");
+                log::warn!("voice: the speaker could not switch ({})", e.code());
                 None
             }
         }
@@ -299,7 +299,7 @@ impl MicApplied {
         {
             tokio::spawn(async move {
                 if let Err(e) = task.await {
-                    log::warn!("voice: the speaker could not switch: {e}");
+                    log::warn!("voice: the speaker could not switch ({})", e.code());
                 }
             });
         }
@@ -1555,7 +1555,10 @@ impl Drop for MediaSession {
             });
         if let Err(e) = ended {
             // The runtime came back with the error and is dropped here: the call's room is not closed.
-            log::warn!("voice: the call's end could not run on a thread of its own: {e}");
+            log::warn!(
+                "voice: the call's end could not run on a thread of its own ({:?})",
+                e.kind()
+            );
         }
     }
 }
@@ -1937,7 +1940,7 @@ pub fn apply_epoch(
         && let Some(m) = media
         && let Err(err) = m.install_epoch(e.epoch, &e.base_key, &roster, e.own_leaf)
     {
-        log::warn!("voice: the epoch did not resume: {err}");
+        log::warn!("voice: the epoch did not resume ({})", err.code());
     }
     *suspended = false;
     out.publish(dilla_media::MediaEpoch {
@@ -2024,10 +2027,10 @@ async fn in_call(
     let (joined, withheld) = joined;
     let call = match joined {
         Ok(call) => call,
-        Err(dilla_media::MediaError::Audio(e)) => {
+        Err(dilla_media::MediaError::Audio(_)) => {
             // No microphone: the call goes on listen-only, and the person is told (voice.micMissing, as beta.5). No
             // output device is no failure: the call plays nowhere until one appears, and says nothing (beta.5).
-            log::warn!("voice: the microphone did not open ({e}): listening only");
+            log::warn!("voice: the microphone did not open (E_AUDIO): listening only");
             ctx.voice.set_notice(Some(VoiceNotice::MicLost));
             let listen = CallOptions {
                 mic: Mic::None,
@@ -2153,7 +2156,10 @@ async fn in_call(
             if regrant.due(server_muted) {
                 let result = call.republish_microphone().await;
                 if let Err(e) = &result {
-                    log::warn!("voice: the microphone could not be published again: {e}");
+                    log::warn!(
+                        "voice: the microphone could not be published again ({})",
+                        e.code()
+                    );
                 }
                 if regrant.landed(result.is_ok()) {
                     ctx.voice.set_notice(Some(VoiceNotice::MicNotRepublished));
@@ -2213,7 +2219,7 @@ async fn in_call(
                 // A microphone switch finished: the chain that runs now, or why the old one stays.
                 Some(done) = switched.recv() => match done {
                     Ok(_) => log::info!("{}", mic_applied.settings().log_line(call.mic_mode())),
-                    Err(e) => log::warn!("voice: the microphone could not switch: {e}"),
+                    Err(e) => log::warn!("voice: the microphone could not switch ({})", e.code()),
                 },
                 // session.ts `onRoomEnd` → `leave('lost')`: the room ended on its own (a newer device took voice over,
                 // the room closed, the connection gave up). The call ends, saying why, and the takeover notice shows.
@@ -2536,7 +2542,7 @@ async fn handle_command(
             if ctx.states.borrow().voice.share.screen
                 && let Err(e) = call.configure_video(ShareKind::Screen, options).await
             {
-                log::warn!("voice: the new stream quality did not apply: {e}");
+                log::warn!("voice: the new stream quality did not apply ({})", e.code());
             }
         }
     }
@@ -2693,7 +2699,7 @@ fn failed(
     feeder: tokio::task::JoinHandle<()>,
     e: &dilla_media::MediaError,
 ) {
-    log::warn!("voice: the call's media did not start: {e}");
+    log::warn!("voice: the call's media did not start ({})", e.code());
     feeder.abort();
     // A join that failed because the person moved on (the instance dropped this device from the old call) says nothing
     // and leaves nothing: the leave would end the call that replaced it.
@@ -2987,7 +2993,7 @@ async fn app_audio(ctx: &Ctx, call: &Call, source: Option<dilla_media::app_audio
         }
         Err(e) => {
             *ctx.app_sound.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            log::warn!("voice: the application sound did not start: {e}");
+            log::warn!("voice: the application sound did not start ({})", e.code());
             ctx.voice.set_notice(Some(VoiceNotice::ShareWithoutSound));
         }
     }
@@ -3071,7 +3077,7 @@ async fn publish_share(
             // The instance refused the sharing slot (all sharers taken, not in the call's room, ...): nothing is
             // published, and the person is told the share did not start.
             let code = match &refused {
-                Ok(Err(e)) => refusal_code(e),
+                Ok(Err(e)) => e.code(),
                 _ => "stopped",
             };
             log::warn!("voice: the {kind:?} share's slot was refused ({code})");
@@ -3080,7 +3086,7 @@ async fn publish_share(
         }
     }
     if let Err(e) = call.publish_video_with(source, options).await {
-        log::warn!("voice: the share did not start ({})", media_code(&e));
+        log::warn!("voice: the share did not start ({})", e.code());
         set_kind(&mut next, kind, false);
         let _ = ctx.voice.set_share(next).await;
         return Published::Down;
@@ -3162,7 +3168,7 @@ impl CameraSteps for LiveSteps<'_> {
     async fn slot(&self, share: LocalShare) -> Result<(), String> {
         match self.ctx.voice.set_share(share).await {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => Err(refusal_code(&e).to_owned()),
+            Ok(Err(e)) => Err(e.code().to_owned()),
             Err(_) => Err("stopped".to_owned()),
         }
     }
@@ -3170,7 +3176,7 @@ impl CameraSteps for LiveSteps<'_> {
         self.call
             .publish_preview(preview, options)
             .await
-            .map_err(|e| media_code(&e).to_owned())
+            .map_err(|e| e.code().to_owned())
     }
     async fn unpublish(&self) {
         self.call.unpublish_video(ShareKind::Camera).await;
@@ -3266,40 +3272,6 @@ async fn release_camera_slot<S: CameraSteps>(steps: &S) {
     off.camera = false;
     let _ = steps.slot(off).await;
     steps.start(CameraStart::Idle);
-}
-
-/// A refusal's stable code for the log: an instance's or the core's `E_*` code (only the code, never text after it),
-/// else only the kind of failure (never its text, which may carry an address).
-fn refusal_code(e: &dilla_client::ClientError) -> &str {
-    use dilla_client::ClientError;
-    match e {
-        ClientError::Sync(code) if code.starts_with("E_") => code
-            .split(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
-            .next()
-            .unwrap_or("sync"),
-        ClientError::Sync(_) => "sync",
-        ClientError::Network(_) => "network",
-        ClientError::Revoked => "revoked",
-        ClientError::Stopped => "stopped",
-        _ => "other",
-    }
-}
-
-/// A media error's stable code for the log: only its `E_*` code, never the text after it (a room's or a device's message
-/// may carry an address, a device name or a path).
-fn media_code(e: &dilla_media::MediaError) -> &'static str {
-    use dilla_media::MediaError;
-    match e {
-        MediaError::Hook => "E_DILLA_HOOK",
-        MediaError::Busy => "E_CALL_BUSY",
-        MediaError::Closed => "E_CALL_CLOSED",
-        MediaError::AlreadyBound(_) => "E_ALREADY_BOUND",
-        MediaError::Keys(_) => "E_KEYS",
-        MediaError::NoEpoch => "E_NO_EPOCH",
-        MediaError::Room(_) => "E_ROOM",
-        MediaError::Audio(_) => "E_AUDIO",
-        MediaError::Unsupported(_) => "E_UNSUPPORTED",
-    }
 }
 
 /// Why a source did not open, for the log: only the kind, never the system's text (it may name the camera or its path).

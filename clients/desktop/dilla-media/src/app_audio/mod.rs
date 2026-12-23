@@ -92,6 +92,18 @@ pub enum AppAudioError {
     Invalid(&'static str),
 }
 
+impl AppAudioError {
+    /// The variant's name for a log line, never its text (the audio server's message can name an application).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Unsupported => "unsupported",
+            Self::Server(_) => "server",
+            Self::Gone => "gone",
+            Self::Invalid(_) => "invalid",
+        }
+    }
+}
+
 /// Whether this system can capture an application's sound at all: Linux (PipeWire), Windows build 19041 and later,
 /// macOS 14.2 and later; nowhere else. The same version check [`sources`] and [`start`] answer
 /// [`AppAudioError::Unsupported`] with, read once and kept: it asks no permission, lists nothing and starts no capture,
@@ -191,7 +203,10 @@ pub fn window_sound(
     let listed = match sources() {
         Ok(listed) => listed,
         Err(e) => {
-            log::debug!("app audio: no application list for a shared window: {e}");
+            log::debug!(
+                "app audio: no application list for a shared window ({})",
+                e.kind()
+            );
             return Err(NoWindowSound::OwnerNotPlaying);
         }
     };

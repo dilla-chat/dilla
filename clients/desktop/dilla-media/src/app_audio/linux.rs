@@ -483,7 +483,7 @@ impl Infos {
                         .borrow_mut()
                         .insert(global.id, Some(Bound::Node(node, listener)));
                 }
-                Err(e) => log::debug!("app audio: a playback stream could not be bound: {e}"),
+                Err(_) => log::debug!("app audio: a playback stream could not be bound"),
             }
         }
         if client != 0 && !self.bound.borrow().contains_key(&client) {
@@ -515,7 +515,7 @@ impl Infos {
                         .borrow_mut()
                         .insert(client, Some(Bound::Client(proxy, listener)));
                 }
-                Err(e) => log::debug!("app audio: a playback client could not be bound: {e}"),
+                Err(_) => log::debug!("app audio: a playback client could not be bound"),
             }
         }
     }
@@ -698,7 +698,7 @@ fn after_run(result: Result<(), AppAudioError>, started: bool, stopped: bool) ->
         Err(e) if !started => AfterRun::Refused(e),
         _ if stopped => AfterRun::Stopped,
         Err(e) => {
-            log::warn!("application audio ended: {e}");
+            log::warn!("application audio ended ({})", e.kind());
             AfterRun::Ended
         }
         Ok(()) => AfterRun::Ended,

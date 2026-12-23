@@ -206,8 +206,8 @@ impl OverlayController {
                 Self::unavailable(NO_X11, cx);
             }
             // Linux, Windows and macOS alike: not tried again until the app restarts.
-            Err(OverlayOpenError::Other(e)) => {
-                log::warn!("overlay: the window did not open: {e:#}");
+            Err(OverlayOpenError::Other(_)) => {
+                log::warn!("overlay: the window did not open");
                 cx.default_global::<Self>().failed = true;
             }
         }
