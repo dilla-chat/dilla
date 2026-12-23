@@ -2357,13 +2357,16 @@ pub fn render(
     ui.update(cx, |u, _| u.ctx = Some(ctx.clone()));
     // Release lets go of this window's message state's client at once (review M5), not when the window next draws.
     if let Some(client) = &ctx.client {
+        let held = client.clone();
         crate::release::hold(
             client,
             &ui,
-            |u, _| {
+            move |u, _| {
                 u.ctx = None;
                 u.editing = None;
-                u.pins = None;
+                if let Some(channel) = u.pins.take() {
+                    held.messages().close_pins(channel);
+                }
                 u.deleting = None;
                 // Review M10: a delete in flight at release must not block the next dialog (`ask_delete` waits for it).
                 u.deleting_busy = false;

@@ -2049,7 +2049,7 @@ impl Render for PaneView {
             .children((!mention_options.is_empty()).then(|| {
                 div()
                     .absolute()
-                    .left_0()
+                    .left(px(thread_row::SIDE - 2.0))
                     .bottom_full()
                     .mb(px(POPUP_GAP))
                     .child(mention_list(
@@ -2057,6 +2057,7 @@ impl Render for PaneView {
                         self.mentions.shown(mention_options.len()),
                         self.window,
                         &at_thread(&ctx, open),
+                        paused_width,
                         cx,
                     ))
                     .child(crate::screens::messages::probe(

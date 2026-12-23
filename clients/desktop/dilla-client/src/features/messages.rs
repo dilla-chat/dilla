@@ -364,6 +364,19 @@ impl Messages {
         self.inner.spawn(read_pins(inner, channel))
     }
 
+    /// The pins dialog of `channel` closed: a read waiting for a gate release is forgotten, and the published pins go,
+    /// so a later release reads nothing for a dialog nobody looks at and a reopen never shows stale pins.
+    pub fn close_pins(&self, channel: ChannelId) {
+        self.inner
+            .pins_waiting()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&channel);
+        self.inner.publish(move |s| {
+            s.messages.pins.remove(&channel);
+        });
+    }
+
     /// Tells the channel the person starts (`on`) or stops typing (`gateway.sendTyping`, controller.ts `typing`): an
     /// "on" is sent at most every 3 s, an "off" only after an "on"; nothing is sent while offline.
     pub fn typing(&self, channel: ChannelId, on: bool) {
@@ -645,5 +658,30 @@ mod tests {
         .await
         .expect("the pins are read once the gate opened");
         assert!(inner.pins_waiting().lock().unwrap().is_empty());
+    }
+
+    /// A closed pins dialog forgets its waiting read: a later release reads nothing for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_the_pins_dialog_forgets_the_waiting_read() {
+        use crate::client::tests::{
+            SEED_CHANNEL, SEED_GROUP, offline_inner_closed, open_removals, seeded_community_store,
+            seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, mut published, _dir) = offline_inner_closed(store, seeded_state());
+        let channel = ChannelId(SEED_CHANNEL);
+        pins_of(inner.clone(), channel, SEED_GROUP).await.unwrap();
+        assert!(inner.pins_waiting().lock().unwrap().contains_key(&channel));
+        Messages {
+            inner: inner.clone(),
+        }
+        .close_pins(channel);
+        assert!(inner.pins_waiting().lock().unwrap().is_empty());
+        open_removals(&inner);
+        on_released(&inner);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        assert!(!state.messages.pins.contains_key(&channel), "no pins read");
     }
 }
