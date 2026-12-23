@@ -16,7 +16,7 @@ type LkRoom = Parameters<BaseE2EEManager['setup']>[0];
 type LkEngine = Parameters<BaseE2EEManager['setupEngine']>[0];
 export type AttachPath = 'streams' | 'script';
 
-interface Attachable { createEncodedStreams?: () => { readable: ReadableStream; writable: WritableStream }; transform: RTCRtpTransform | null }
+interface Attachable { createEncodedStreams?: () => { readable: ReadableStream; writable: WritableStream }; transform: RTCRtpScriptTransform | null }
 
 export class StubE2EEManager implements BaseE2EEManager {
   isEnabled = false;
@@ -38,6 +38,15 @@ export class StubE2EEManager implements BaseE2EEManager {
     const list = this.listeners.get(event) ?? [];
     list.push(listener as unknown as (...args: unknown[]) => void);
     this.listeners.set(event, list);
+    return this;
+  }
+
+  off<E extends keyof E2EEManagerCallbacks>(event: E, listener: E2EEManagerCallbacks[E]): this {
+    const list = this.listeners.get(event);
+    if (list) {
+      const i = list.indexOf(listener as unknown as (...args: unknown[]) => void);
+      if (i >= 0) list.splice(i, 1);
+    }
     return this;
   }
 
