@@ -633,8 +633,8 @@ pub(crate) struct Inner {
     /// (`features::preview`).
     previews: Arc<crate::features::preview::Runtime>,
     /// The channels whose pins were asked while their group could not be read (`features::messages::load_pins`): read
-    /// again on a release.
-    pins_waiting: Arc<Mutex<HashMap<ChannelId, [u8; 16]>>>,
+    /// again on a release; and each pins dialog's generation, so a read for a closed dialog publishes nothing.
+    pins_waiting: Arc<Mutex<crate::features::messages::PinReads>>,
     /// The publisher's removal gate, read by every reader of stored messages ([`Inner::stored_access`]).
     removals: SharedGate,
     #[cfg_attr(
@@ -1646,7 +1646,7 @@ impl Inner {
         &self.previews
     }
 
-    pub(crate) fn pins_waiting(&self) -> &Mutex<HashMap<ChannelId, [u8; 16]>> {
+    pub(crate) fn pins_waiting(&self) -> &Arc<Mutex<crate::features::messages::PinReads>> {
         &self.pins_waiting
     }
 
