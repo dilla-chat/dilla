@@ -30,4 +30,11 @@ export const layout = {
   'layout.ptt.tag': 'PTT',
   'layout.search.hint.move': 'move',
   'layout.search.hint.open': 'open',
+  // The title bar's window controls and menu button (DesktopTitlebar.tsx aria-labels; the native title bar reads them here).
+  'titlebar.minimize': 'Minimize window',
+  'titlebar.maximize': 'Maximize window',
+  'titlebar.restore': 'Restore window',
+  'titlebar.close': 'Close window',
+  'titlebar.menu': 'Dilla menu',
+  'titlebar.closeLogin': 'Close login window',
 };

@@ -808,8 +808,8 @@ pub fn manager_bar_left(mac: bool) -> f32 {
 /// window: no button, no tab stop. The bar is the window's drag region (a double click maximises).
 fn manager_titlebar(menu_open: bool, menu_button: bool, maximized: bool) -> impl IntoElement {
     use crate::screens::titlebar::{
-        CLOSE, DragPress, MINIMIZE, MINIMIZE_ICON, OS_CAPTION, drag_press, maximize_control,
-        press_window_menu, window_button,
+        DragPress, MINIMIZE_ICON, OS_CAPTION, close_name, drag_press, maximize_control,
+        minimize_name, press_window_menu, window_button,
     };
     use gpui::{MouseButton, MouseDownEvent, Pixels, WindowControlArea};
     let (maximize_icon, maximize_name) = maximize_control(maximized);
@@ -861,7 +861,7 @@ fn manager_titlebar(menu_open: bool, menu_button: bool, maximized: bool) -> impl
             .child(window_button(
                 "instances-minimize",
                 MINIMIZE_ICON,
-                MINIMIZE,
+                minimize_name(),
                 false,
                 |w, _| w.minimize_window(),
             ))
@@ -875,7 +875,7 @@ fn manager_titlebar(menu_open: bool, menu_button: bool, maximized: bool) -> impl
             .child(window_button(
                 "instances-close",
                 IconName::X,
-                CLOSE,
+                close_name(),
                 true,
                 |w, _| w.remove_window(),
             ))
