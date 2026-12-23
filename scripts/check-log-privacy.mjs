@@ -14,6 +14,12 @@ const NAMED_ERR = new RegExp(`\\{${ERR_IDENT}(?::[#?]*)?\\}`);
 const SIZE = /\{\w+\}x\{\w+\}/;
 const BARE_ERR_ARG = new RegExp(`^[&%?]*${ERR_IDENT}(?:\\.to_string\\(\\))?$`);
 const FORBIDDEN_ARG = /(?:^|_|\b)(?:width|height|fps|title)(?:_|\b)|\.name\b|_name\b/;
+// A path, a URL, an identity or an id names a file, a host, a person or a room: `p.display()`, `{path}`, `{url}`,
+// `{id:?}`, `room_id`, `.identity()`. Matched on a whole identifier (or its last field), so `valid`, `paid` or
+// `identify` do not trip it.
+const IDENT_NAME = '(?:\\w*(?:path|url|identity)|\\w*_id|id)';
+const IDENT_NAME_RE = new RegExp(`^${IDENT_NAME}$`);
+const IDENT_ARG = new RegExp(`\\.display\\(\\)|(?:^|[.&*(\\s])${IDENT_NAME}(?:\\(\\))?(?:\\.to_string\\(\\))?$`);
 const ALLOWED_ARG = /\.code\(\)|\.kind\(\)|\broom_kind\(|\bopen_kind\(|\bapi_code\(/;
 
 /** From the `(` at `open`, return { end, text } of the balanced call, honouring strings and comments. */
@@ -74,6 +80,7 @@ function reasonFor(callText) {
     if (ALLOWED_ARG.test(piece)) continue;
     if (BARE_ERR_ARG.test(piece)) return `argument \`${piece}\` prints raw error text; log .code() or .kind()`;
     if (FORBIDDEN_ARG.test(stripStrings(piece))) return `argument \`${piece}\` carries a size, fps, name or title`;
+    if (IDENT_ARG.test(stripStrings(piece))) return `argument \`${piece}\` is a path, URL, identity or id; log a kind or code`;
   }
   return null;
 }
@@ -85,6 +92,7 @@ function literalReason(text) {
     if (SIZE.test(lit)) return 'a {w}x{h} size in a log line says what is on screen';
     for (const p of lit.matchAll(/\{(\w+)(?::[^}]*)?\}/g)) {
       if (FORBIDDEN_ARG.test(p[1])) return `"${p[1]}" interpolated into a log line (size, fps, name or title)`;
+      if (IDENT_NAME_RE.test(p[1])) return `"${p[1]}" interpolated into a log line (path, URL, identity or id)`;
     }
   }
   return null;

@@ -30,6 +30,27 @@ test('flags a name or title', () => {
   assert.equal(leaks('log::info!("on {}", win.title);').length, 1);
 });
 
+test('flags a path, URL, identity or id', () => {
+  assert.equal(leaks('log::warn!("at {path}");').length, 1);
+  assert.equal(leaks('log::warn!("at {}", p.display());').length, 1);
+  assert.equal(leaks('log::warn!("at {}", file_path);').length, 1);
+  assert.equal(leaks('log::warn!("from {url}");').length, 1);
+  assert.equal(leaks('log::warn!("from {}", token.url);').length, 1);
+  assert.equal(leaks('log::warn!("who {}", p.identity());').length, 1);
+  assert.equal(leaks('log::warn!("who {identity:?}");').length, 1);
+  assert.equal(leaks('log::warn!("room {id:?}");').length, 1);
+  assert.equal(leaks('log::warn!("room {channel_id}");').length, 1);
+  assert.equal(leaks('log::warn!("room {}", room.id);').length, 1);
+  assert.equal(leaks('log::warn!("room {:?}", self.room_id);').length, 1);
+});
+
+test('does not flag id inside unrelated words', () => {
+  assert.equal(leaks('log::warn!("x {valid} {paid} {identify}", valid, paid, identify);').length, 0);
+  assert.equal(leaks('log::warn!("x {}", provider);').length, 0);
+  assert.equal(leaks('log::warn!("x {}", e.kind());').length, 0);
+  assert.equal(leaks('log::warn!("x {}", cfg.hid);').length, 0);
+});
+
 test('flags across lines', () => {
   const src = 'log::warn!(\n    "failed: {err:?}",\n);\n';
   const got = leaks(src);
