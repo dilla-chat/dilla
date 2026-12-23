@@ -3192,9 +3192,11 @@ impl Publisher {
                 // 30 s with no connection): every held AFK list is read again, and drawn meanwhile.
                 self.state.ring.afk_stale = self.state.ring.afk.keys().copied().collect();
                 // No view is needed to refresh them: each held list is read now, once ([`read_afk`] refuses a second).
+                // Forced: a read in flight may predate the gap, and a failure within AFK_RETRY must not drop the refresh,
+                // so a refused read is read again after the one in flight or after the back-off.
                 if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
                     for community in self.state.ring.afk_stale.clone() {
-                        drop(crate::features::ring::read_afk(&inner, community, false));
+                        drop(crate::features::ring::read_afk(&inner, community, true));
                     }
                 }
                 self.after_ready(&info);

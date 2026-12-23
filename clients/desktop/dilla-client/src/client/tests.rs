@@ -1906,6 +1906,33 @@ async fn a_ready_reads_every_held_afk_list_again() {
     );
 }
 
+/// A ready within the back-off of a failed AFK read does not drop that list's refresh: it is read once the back-off is
+/// over, with no view asking (PR #303 review).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ready_during_the_afk_back_off_reads_after_it() {
+    use crate::state::ring::AfkSnapshot;
+    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher();
+    let (inner, script, socket, _published, _dir) = afk_client();
+    let _ = p.inner.set(Arc::downgrade(&inner));
+    let c = crate::state::CommunityId([5; 16]);
+    p.state.ring.afk.insert(c, AfkSnapshot::default());
+    let first = crate::features::ring::read_afk(&inner, c, false);
+    afk_answer(&script, &socket, 0, 500).await;
+    assert!(first.await.unwrap().is_err(), "the read failed");
+    p.on_connection(ConnectionEvent::Ready(Box::new(bare_ready())));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(script.written(), 1, "nothing is read within the back-off");
+    tokio::time::timeout(
+        crate::features::ring::AFK_RETRY + Duration::from_secs(3),
+        script.request(1),
+    )
+    .await
+    .expect("the held list is read after the back-off");
+    afk_answer(&script, &socket, 1, 200).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(script.written(), 2, "a single delayed read");
+}
+
 /// Answers the `n`th request the scripted socket got with an AFK list (status 200) or a failure.
 async fn afk_answer(
     script: &crate::sync::requests::script::Script,
