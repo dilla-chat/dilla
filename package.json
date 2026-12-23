@@ -26,6 +26,7 @@
     "check:brief": "node scripts/check-design-brief.mjs",
     "test:brief-check": "node --test scripts/check-design-brief.test.mjs",
     "check:copy": "node scripts/check-ui-copy.mjs",
+    "check:log-privacy": "node scripts/check-log-privacy.mjs",
     "test:copy-check": "node --test scripts/check-ui-copy.test.mjs",
     "check:ci": "node scripts/check-ci-workflow.mjs",
     "check:bot-ops": "node scripts/check-bot-operations.mjs",
