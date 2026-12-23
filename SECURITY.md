@@ -29,7 +29,7 @@ reproduce it, and what an attacker gains.
 - The Bot, and incoming webhooks.
 - The install scripts and the systemd unit under `deploy/`.
 
-Out of scope: third-party code carried under `core/vendor` or `third_party` (report it upstream, and
+Out of scope: third-party code carried under `core/vendor` (report it upstream, and
 tell us so we can update), experiments under `experiments/`, and attacks that need a compromised
 device or an operator who is already hostile, except where the protocol documents claim to defend
 against them (`protocol/08-threat-model.md`).

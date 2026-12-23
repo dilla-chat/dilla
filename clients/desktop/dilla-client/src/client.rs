@@ -3517,8 +3517,9 @@ impl Publisher {
     }
 
     /// Structure read `seq` failed: one log line (the status and the code, nothing of the account), and the read is tried
-    /// again after a backoff of 1 s doubling to 30 s with jitter. One wait runs at a time, and it ends with the client
-    /// (the publisher's channel closes); a read that landed meanwhile, or a ready, ends the failure.
+    /// again after a backoff of 1 s doubling to 30 s with jitter. One wait runs at a time, and it ends with the client's
+    /// runtime (the Publisher holds its own sender, so the wait does not end when the publisher's channel closes);
+    /// a read that landed meanwhile, or a ready, ends the failure.
     fn structure_failed(&mut self, seq: u64, error: &StructureError) {
         log::warn!(
             "client: the structure read failed: status {} code {}",

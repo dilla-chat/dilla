@@ -96,7 +96,7 @@ per area:
 | Area | Paths | Also turns on |
 | --- | --- | --- |
 | docs | `docs/**`, any `*.md`, `LICENSE*`, `DCO`, `.superpowers/**` | nothing: only server's `docs` job and each workflow's check run (the docs, brief and copy checks and their tests, the docs screenshots, the private-reference guard and `check:ci`) |
-| server | `internal/**`, `cmd/**`, `go.mod`, `go.sum`, `sqlc*`, `deploy/**`, `third_party/**`, two desktop files that Go tests read (`clients/desktop/design/tokens.css`, the tray icon), `protocol/*.md` (a Go test parses the route tables) | nothing: a server change does not start the desktop jobs |
+| server | `internal/**`, `cmd/**`, `go.mod`, `go.sum`, `sqlc*`, `deploy/**`, two desktop files that Go tests read (`clients/desktop/design/tokens.css`, the tray icon), `protocol/*.md` (a Go test parses the route tables) | nothing: a server change does not start the desktop jobs |
 | desktop | `clients/desktop/**`, `packages/media/**`, `e2e/**`, `experiments/**`, `docs/design/flows/**` (the strings tests compare them) | nothing: a desktop change runs no Go job |
 | shared | `core/**` (Markdown included: a vendored crate compiles its README), `testkit/**`, `protocol/**` (except `*.md`, which counts as server), `Cargo.*`, `package*.json`, the toolchain files, the protocol vectors | server, desktop |
 | server-contract | every Go package under `internal/`, `cmd/dilla-testhost/**`, `go.mod`, `go.sum` | the server jobs, plus only the desktop workflow's Linux client shard (the desktop client's tests against the real server); never the Mac or Windows jobs |
