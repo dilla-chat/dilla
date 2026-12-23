@@ -198,12 +198,19 @@ func TestTokenWithinRefusesAnythingBeyondTheCurrentGrant(t *testing.T) {
 		t.Error("a token with no source list (every source) passed")
 	}
 	for name, mutate := range map[string]func(*auth.ClaimGrants){
-		"data":     func(c *auth.ClaimGrants) { c.Video.SetCanPublishData(true) },
-		"metadata": func(c *auth.ClaimGrants) { c.Video.SetCanUpdateOwnMetadata(true) },
-		"hidden":   func(c *auth.ClaimGrants) { c.Video.Hidden = true },
-		"admin":    func(c *auth.ClaimGrants) { c.Video.RoomAdmin = true },
-		"agent":    func(c *auth.ClaimGrants) { c.Kind = "agent" },
-		"preset":   func(c *auth.ClaimGrants) { c.RoomPreset = "x" },
+		"data":           func(c *auth.ClaimGrants) { c.Video.SetCanPublishData(true) },
+		"metadata":       func(c *auth.ClaimGrants) { c.Video.SetCanUpdateOwnMetadata(true) },
+		"hidden":         func(c *auth.ClaimGrants) { c.Video.Hidden = true },
+		"admin":          func(c *auth.ClaimGrants) { c.Video.RoomAdmin = true },
+		"agent":          func(c *auth.ClaimGrants) { c.Kind = "agent" },
+		"preset":         func(c *auth.ClaimGrants) { c.RoomPreset = "x" },
+		"messaging":      func(c *auth.ClaimGrants) { c.Messaging = &auth.MessagingGrant{} },
+		"agent endpoint": func(c *auth.ClaimGrants) { c.AgentEndpoint = &auth.AgentEndpointGrant{} },
+		"agent thread":   func(c *auth.ClaimGrants) { c.AgentThread = &auth.AgentThreadGrant{} },
+		"agent database": func(c *auth.ClaimGrants) { c.AgentDatabase = &auth.AgentDatabaseGrant{} },
+		"sensitive data": func(c *auth.ClaimGrants) {
+			c.Video.SetCanReceiveSensitiveData([]livekit.SensitivityClass{livekit.SensitivityClass_SC_CALL_INPUT})
+		},
 	} {
 		c := claims(base)
 		mutate(c)
