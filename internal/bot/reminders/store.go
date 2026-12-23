@@ -534,8 +534,10 @@ func (s *Store) Tick(ctx context.Context) error {
 				return e
 			}
 			if nowSeconds, ok := unixSeconds(now); r.State == StateScheduled && ok && nowSeconds >= r.DueAt {
+				// The revision is not bumped: List already shows this reminder Due at its current revision, and a device
+				// holding that revision must still be able to dismiss or cancel it. The stored entry's own revision
+				// moves with the write, so the state scope still changes for clients comparing it.
 				r.State = StateDue
-				r.Revision++
 				b, e := encodeReminder(r)
 				if e != nil {
 					return e
