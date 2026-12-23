@@ -78,3 +78,26 @@ test('the walker skips tests/, vendor/ and target/, and honours the allowlist', 
     assert.deepEqual(checkLogPrivacy(root, [{ path: 'clients/desktop/crate/src/a.rs', needle: '{e}' }]), []);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('flags tracing fields, a target: prefix and a nested format!', () => {
+  assert.equal(leaks('tracing::warn!(error = %e, "x");').length, 1);
+  assert.equal(leaks('tracing::warn!(?e, "x");').length, 1);
+  assert.equal(leaks('log::warn!(target: "x", "{e}");').length, 1);
+  assert.equal(leaks('log::warn!(target: "x", "ok {}", e.code());').length, 0);
+  assert.equal(leaks('tracing::warn!(error = %e.code(), "x");').length, 0);
+  assert.equal(leaks('log::warn!("x {}", format!("{e}"));').length, 1);
+});
+
+test('flags compound size and name fields', () => {
+  assert.equal(leaks('log::info!("a {}", self.frame_width);').length, 1);
+  assert.equal(leaks('log::info!("a {}", dev.device_name);').length, 1);
+  assert.equal(leaks('log::info!("a {}", dev.name);').length, 1);
+  assert.equal(leaks('log::info!("a {frame_height}");').length, 1);
+});
+
+test('production code after a mid-file test module is still scanned', () => {
+  const src = 'fn a() {}\n#[cfg(test)]\n#[allow(dead_code)]\nmod tests {\n    fn t() { log::warn!("{e}"); if x { } }\n}\nfn b() {\n    log::warn!("y: {e}");\n}\n';
+  const got = leaks(src);
+  assert.equal(got.length, 1);
+  assert.equal(got[0].line, 8);
+});
