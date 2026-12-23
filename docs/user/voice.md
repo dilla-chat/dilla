@@ -387,6 +387,8 @@ On Linux with Wayland the system picks the window or screen: the dialog says "Yo
 window or screen" and has no tiles: set the sound and the quality, then **Continue**, and the system's own dialog opens
 next. The system does not tell Dilla which window you pick, so the sound row lists **All apps** and the applications playing now. Cancelling either dialog shares nothing.
 
+Cancelling the screen, window or camera picker (the system's own, or dilla's) shows no notice: nothing is shared, and the call stays as it was.
+
 ![Where the system picks: sound and quality first, then Continue](screenshots/share-system-picks.png)
 
 While you share, the bar's control turns blue and reads "Sharing Valheim" ("Sharing your screen" where the system
@@ -701,6 +703,8 @@ checks every device again.
 | "Voice is open in another dilla window." | Voice runs in one window at a time: use the window that has it, or close it |
 | "This voice is full." | The call has as many people as the instance allows |
 | "Could not join voice. Try again." | Press **join voice** again |
+| "That voice channel is gone, or you can no longer see it." | The channel was deleted, or your access to it ended, before you joined. There is nothing to join there; pick another channel |
+| "{bot} isn't playing music here." | A music control reached a Bot that is not playing in this call (the notice shows the Bot's name where it says {bot}). Start something first, then try the control again |
 | "Voice moved to your other device." | You joined voice on another of your devices, and this one gave it up. It does not rejoin; press **join voice** to take it back |
 | "You were removed from voice." | Your device was taken out of the call; join again if you can still open the channel |
 | "You were removed from this server, so you left its voice." | The server's owner removed you while you were in its voice; there is nothing to join there any more |
