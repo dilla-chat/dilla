@@ -24,7 +24,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', '..');
-const ts = createRequire(join(root, 'package.json'))('typescript');
+// TypeScript 7 (the native compiler) ships no JS compiler API, so the parser comes from the 6.x alias `typescript-api`.
+const ts = createRequire(join(root, 'package.json'))('typescript-api');
 const snake = (s) => s.replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
 
 // routes.ts and negotiate-session.ts are the frozen copies under reference/web-client; socket-routes.ts is the
