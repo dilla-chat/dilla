@@ -187,6 +187,12 @@ pub fn probed(window: WindowId, id: &str) -> Option<Bounds<Pixels>> {
     })
 }
 
+/// In-process tests: forgets what `window`'s probes recorded, so a probe that is not painted again reads `None` (an
+/// element that went away, such as the season button on 7 January, Jonas 2026-12-23).
+pub fn forget_probes(window: WindowId) {
+    with_bounds(|map| map.retain(|(w, _), _| *w != window));
+}
+
 /// An invisible overlay that records the bounds of its parent under `id` each time it paints.
 pub fn bounds_probe(id: &'static str) -> impl gpui::IntoElement {
     canvas(

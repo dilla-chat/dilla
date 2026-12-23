@@ -4,10 +4,12 @@
 //!
 //! This file is the date seam (S13): the one place "today" is read. [`DateOverride`] replaces it, from a test or, in a
 //! debug build without `test-hooks`, from `DILLA_SEASONAL_DATE=YYYY-MM-DD` read once by [`install`]. A test build
-//! with no override has no [`active_date`], so it never goes seasonal by the real clock.
+//! with no override has no [`active_date`], so it never goes seasonal by the real clock. A test may instead set a
+//! [`TestClock`], whose date moves with the test executor's clock, to drive the midnight wake-up ([`midnight`]).
 
 pub mod announce;
 pub mod calendar;
+pub mod midnight;
 pub mod off_through;
 pub mod switch;
 
@@ -44,9 +46,43 @@ pub fn install(cx: &mut App) {
     }
 }
 
-/// The overriding date, if any.
+/// A test's "now" (Jonas 2026-12-23: the season changes at midnight in a running app): `at` was the local time when the
+/// executor's clock read `since`, and the time runs on with that clock (`advance_clock`), so a test can sleep through a
+/// midnight. Its date is the seasonal date while no [`DateOverride`] has one. Test builds only, like the override.
+#[cfg(any(test, feature = "test-hooks"))]
+pub struct TestClock {
+    pub at: jiff::Zoned,
+    pub since: std::time::Instant,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl Global for TestClock {}
+
+/// Tests: now is `at`, from this instant of the executor's clock on. Set it before `crate::install`: the midnight
+/// wake-up reads its first wait at install, so a clock set later is first read up to `midnight::POLL` after.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn set_clock(at: jiff::Zoned, cx: &mut App) {
+    let since = cx.background_executor().now();
+    cx.set_global(TestClock { at, since });
+}
+
+/// The test clock's now, if a test set one.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn clock_now(cx: &App) -> Option<jiff::Zoned> {
+    let clock = cx.try_global::<TestClock>()?;
+    let run = cx
+        .background_executor()
+        .now()
+        .saturating_duration_since(clock.since);
+    clock.at.checked_add(run).ok()
+}
+
+/// The overriding date, if any: the override's, else (a test build) the test clock's.
 pub fn date_override(cx: &App) -> Option<Date> {
-    cx.try_global::<DateOverride>().and_then(|o| o.date)
+    let date = cx.try_global::<DateOverride>().and_then(|o| o.date);
+    #[cfg(any(test, feature = "test-hooks"))]
+    let date = date.or_else(|| clock_now(cx).map(|now| now.date()));
+    date
 }
 
 /// Today: the override, else the local date.

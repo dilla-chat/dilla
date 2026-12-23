@@ -164,10 +164,27 @@ fn hover_colors(danger: bool, danger_hover: bool) -> (Hsla, Hsla) {
     }
 }
 
-/// Whether the glyph takes the button's text colour (and so the hover's), not a fixed one: both danger kinds, whose
-/// hover fill would otherwise swallow a glyph of the rest colour.
-fn glyph_follows_text(danger: bool, danger_hover: bool) -> bool {
-    danger || danger_hover
+/// The hover group every icon button marks itself with, so its glyph turns with its fill: GPUI paints an svg only in
+/// its own colour, so the button's hover text colour never reaches the glyph.
+const GROUP: &str = "icon-button";
+
+/// The glyph: always its rest colour (an svg without one paints nothing: the voice panel's leave vanished at rest and
+/// showed a plain red square under the pointer, 2026-12-23), and the hover's text colour while the pointer is over an
+/// enabled button.
+fn glyph(icon: IconName, size: Pixels, rest: Hsla, hover: Option<Hsla>) -> Icon {
+    let glyph = Icon::new(icon).size(size).color(rest);
+    match hover {
+        Some(color) => glyph.group_hover_color(GROUP, color),
+        None => glyph,
+    }
+}
+
+/// The glyph's colour under the pointer: the hover's text colour for the two danger kinds, whose fill turns (a leave
+/// `--danger-ink` on `--danger`, a settings delete `--danger` on `--danger-soft`); none for any other button or a disabled
+/// one, whose glyph keeps its rest colour as before, so a pressed toggle keeps its accent under the pointer (the noise
+/// button shows its state by that alone).
+fn hover_glyph(danger: bool, danger_hover: bool, disabled: bool) -> Option<Hsla> {
+    ((danger || danger_hover) && !disabled).then(|| hover_colors(danger, danger_hover).1)
 }
 
 impl RenderOnce for IconButton {
@@ -192,13 +209,13 @@ impl RenderOnce for IconButton {
             .rounded(radius::MD)
             .text_color(fg)
             .a11y(Role::Button, self.label.clone())
-            .child(if glyph_follows_text(danger, danger_hover) {
-                // The glyph follows the button's text colour, so the hover turns it too: a leave's `--danger` glyph
-                // pinned to its colour vanished into the `--danger` fill under the pointer (2026-12-22).
-                Icon::new(self.icon).size(self.size.glyph())
-            } else {
-                Icon::new(self.icon).size(self.size.glyph()).color(fg)
-            });
+            .group(GROUP)
+            .child(glyph(
+                self.icon,
+                self.size.glyph(),
+                fg,
+                hover_glyph(danger, danger_hover, self.disabled),
+            ));
         if let Some(on) = self.pressed {
             button = button.toggled(on);
         }
@@ -301,23 +318,26 @@ mod tests {
         }
     }
 
-    /// 2026-12-22 (Jonas): the voice panel's leave showed a plain red square under the pointer. Every kind's hover keeps
-    /// the glyph a different colour from the fill, and a danger glyph follows the text colour so the hover reaches it.
+    /// 2026-12-22/23 (Jonas): the voice panel's leave was a plain red square under the pointer, then not drawn at all.
+    /// Every kind's glyph paints (an svg without its own colour draws nothing), and its hover colour differs from the
+    /// hover fill.
     #[test]
-    fn a_hovered_glyph_never_matches_its_fill() {
+    fn a_glyph_always_paints_and_never_matches_its_hover_fill() {
         for (danger, danger_hover) in [(false, false), (true, false), (false, true)] {
             let (bg, fg) = hover_colors(danger, danger_hover);
             assert_ne!(bg, fg, "danger {danger}, danger_hover {danger_hover}");
-            let rest = if danger || danger_hover {
-                color::DANGER
-            } else {
-                color::FG_2
-            };
+            let rest = if danger { color::DANGER } else { color::FG_2 };
             assert!(
-                glyph_follows_text(danger, danger_hover) || rest != bg,
-                "a pinned glyph vanishes on the fill: danger {danger}, danger_hover {danger_hover}"
+                glyph(IconName::PhoneOff, px(16.0), rest, Some(fg)).paints(),
+                "danger {danger}, danger_hover {danger_hover}"
             );
+            assert!(glyph(IconName::PhoneOff, px(16.0), rest, None).paints());
         }
-        assert!(glyph_follows_text(true, false));
+        // The danger kinds turn under the pointer; any other glyph (a pressed toggle's accent) and a disabled one keep
+        // their rest colour.
+        assert_eq!(hover_glyph(true, false, false), Some(color::DANGER_INK));
+        assert_eq!(hover_glyph(false, true, false), Some(color::DANGER));
+        assert_eq!(hover_glyph(false, false, false), None);
+        assert_eq!(hover_glyph(true, false, true), None);
     }
 }
