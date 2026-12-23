@@ -2933,6 +2933,8 @@ pub fn join_failure_key(e: &dilla_client::ClientError) -> Option<&'static str> {
         "E_CALL_FULL" => Some("voice.full"),
         "E_CALL_SHARERS_FULL" => Some("voice.sharersFull"),
         "E_CALL_IN_OTHER_TAB" => Some("voice.otherTab"),
+        // The channel is deleted, archived or no longer visible: a retry cannot help.
+        "E_HTTP_404" | "E_NOT_FOUND" => Some("voice.gone"),
         // A start the person cancelled (a leave, or another join, while joining: the client's `E_CANCELLED`, the web's
         // `E_ABORTED`) says nothing.
         "E_CANCELLED" | "E_ABORTED" => None,
@@ -6914,6 +6916,7 @@ fn notice_text(notice: VoiceNotice) -> &'static str {
         | VoiceNotice::EnhancedFailed
         | VoiceNotice::MicNotRepublished => t("voice.micFailed"),
         VoiceNotice::ShareCancelled => t("voice.why.noShare"),
+        VoiceNotice::ShareSlotsFull => t("voice.sharersFull"),
         VoiceNotice::ShareWithoutSound => t("voice.shareAudio.none.application"),
         VoiceNotice::MediaFailed => t("voice.failed"),
     }
@@ -7821,6 +7824,20 @@ fn count_label(n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A refused sharing slot (a full call) says so, not "not available here".
+    #[test]
+    fn a_full_call_s_share_notice_says_sharers_full() {
+        use super::{VoiceNotice, notice_text};
+        assert_eq!(
+            notice_text(VoiceNotice::ShareSlotsFull),
+            crate::strings::t("voice.sharersFull")
+        );
+        assert_ne!(
+            notice_text(VoiceNotice::ShareSlotsFull),
+            notice_text(VoiceNotice::ShareCancelled)
+        );
+    }
+
     /// Final review I1: a device that went names its side, and "did not change" (a refused output switch) is never
     /// shown for a device that went.
     #[test]

@@ -75,6 +75,8 @@ pub enum VoiceNotice {
     EnhancedFailed,
     /// A share was asked for and the selection was cancelled: nothing was published.
     ShareCancelled,
+    /// The instance refused the share because all its sharing slots are taken (`E_CALL_SHARERS_FULL`).
+    ShareSlotsFull,
     /// A screen share without sound (share-audio-advice.ts).
     ShareWithoutSound,
     /// The call's media did not start: the call was left.

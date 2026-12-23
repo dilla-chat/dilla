@@ -741,6 +741,7 @@ export const en = {
   'voice.ended': 'Voice ended for everyone.',
   'voice.full': 'This voice is full.',
   'voice.sharersFull': 'Too many people are sharing. Try again when someone stops.',
+  'voice.gone': 'That voice channel is gone, or you can no longer see it.',
   'voice.failed': 'Could not join voice. Try again.',
   'voice.otherTab': 'Voice is open in another tab of this browser.',
   'voice.micDenied': 'The microphone is blocked. You can listen; allow the microphone in the browser to talk.',

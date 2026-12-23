@@ -3043,6 +3043,16 @@ async fn stop_share(ctx: &Ctx, call: &Call, opens: &mut Opens, kind: ShareKind) 
     let _ = ctx.voice.set_share(next).await;
 }
 
+/// The notice for a sharing slot the instance refused with `code`: all the call's sharers taken says so, any other
+/// refusal says the share did not start.
+fn refused_notice(code: &str) -> VoiceNotice {
+    if code == "E_CALL_SHARERS_FULL" {
+        VoiceNotice::ShareSlotsFull
+    } else {
+        VoiceNotice::ShareCancelled
+    }
+}
+
 /// Publishes an opened source: the instance's sharing slot first, then the track. A selection that gave no source (the
 /// person cancelled it, the source was unavailable) publishes nothing and says so.
 async fn publish_share(
@@ -3061,7 +3071,10 @@ async fn publish_share(
             if e != OpenError::Cancelled {
                 log::warn!("voice: the {kind:?} share did not open ({})", open_kind(&e));
             }
-            ctx.voice.set_notice(Some(VoiceNotice::ShareCancelled));
+            // A picker the person dismissed is their own choice: nothing is said.
+            if e != OpenError::Cancelled {
+                ctx.voice.set_notice(Some(VoiceNotice::ShareCancelled));
+            }
             return Published::Kept;
         }
     };
@@ -3081,7 +3094,7 @@ async fn publish_share(
                 _ => "stopped",
             };
             log::warn!("voice: the {kind:?} share's slot was refused ({code})");
-            ctx.voice.set_notice(Some(VoiceNotice::ShareCancelled));
+            ctx.voice.set_notice(Some(refused_notice(code)));
             return Published::Kept;
         }
     }
@@ -3207,7 +3220,9 @@ async fn publish_camera<S: CameraSteps>(
                 log::warn!("voice: the camera did not open ({})", open_kind(&e));
             }
             steps.start(CameraStart::Idle);
-            steps.notice(VoiceNotice::ShareCancelled);
+            if e != OpenError::Cancelled {
+                steps.notice(VoiceNotice::ShareCancelled);
+            }
             return Published::Kept;
         }
     };
@@ -3229,7 +3244,7 @@ async fn publish_camera<S: CameraSteps>(
         steps.start(CameraStart::Idle);
         // Pressed off meanwhile: the person turned the camera off, so nothing says it did not start.
         if !steps.stopped() {
-            steps.notice(VoiceNotice::ShareCancelled);
+            steps.notice(refused_notice(&code));
         }
         return Published::Kept;
     }
@@ -5066,7 +5081,7 @@ mod tests {
                 held.notified().await;
             }
             if self.refuse && share.camera {
-                return Err("E_SHARE_FULL".to_owned());
+                return Err("E_CALL_SHARERS_FULL".to_owned());
             }
             self.share.set(share);
             Ok(())
@@ -5248,7 +5263,7 @@ mod tests {
                 Ev::Slot(true),
                 Ev::PreviewStopped,
                 Ev::Start(CameraStart::Idle),
-                Ev::Notice(VoiceNotice::ShareCancelled),
+                Ev::Notice(VoiceNotice::ShareSlotsFull),
             ]
         );
         assert!(!steps.share().camera);
@@ -5268,6 +5283,32 @@ mod tests {
             [Ev::Slot(false), Ev::Start(CameraStart::Idle)]
         );
         assert!(!steps.share().camera);
+    }
+
+    /// Only a full call is "sharers full"; any other refusal says the share did not start.
+    #[test]
+    fn refused_notice_names_a_full_call() {
+        assert_eq!(
+            refused_notice("E_CALL_SHARERS_FULL"),
+            VoiceNotice::ShareSlotsFull
+        );
+        assert_eq!(refused_notice("E_FORBIDDEN"), VoiceNotice::ShareCancelled);
+        assert_eq!(refused_notice("stopped"), VoiceNotice::ShareCancelled);
+    }
+
+    /// A picker the person dismissed says nothing (the preview still ends); a real open failure still says the share
+    /// did not start.
+    #[tokio::test]
+    async fn a_cancelled_picker_says_nothing() {
+        let steps = Steps::default();
+        let kept = publish_camera(&steps, Err(OpenError::Cancelled), OPTIONS).await;
+        assert!(matches!(kept, Published::Kept));
+        let log = steps.log();
+        assert_eq!(log, [Ev::Start(CameraStart::Idle)], "{log:?}");
+        assert!(
+            !log.iter().any(|e| matches!(e, Ev::Notice(_))),
+            "{log:?}"
+        );
     }
 
     /// Fix round 1 (privacy): the camera pressed off while the instance is still asked for its slot is never published.

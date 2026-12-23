@@ -34,6 +34,10 @@ pub enum MusicError {
     Unavailable,
     #[error("The Bot could not do that right now. Try again.")]
     OperationUnavailable,
+    /// There is no player here: the Bot answered "not found" (status 7, or an HTTP 404 / `E_NOT_FOUND` refusal). It is
+    /// permanent, so it never says "try again".
+    #[error("The Bot is not playing music here.")]
+    NotFound,
     /// The Bot accepted the operation, but the resulting state could not be confirmed. A retry with the same attempt id
     /// settles it.
     #[error(
@@ -58,6 +62,7 @@ impl MusicError {
             Self::Conflict => "conflict".to_owned(),
             Self::Unavailable => "unavailable".to_owned(),
             Self::OperationUnavailable => "operation-unavailable".to_owned(),
+            Self::NotFound => "not-found".to_owned(),
             Self::AcceptedUnconfirmed { .. } => "accepted-unconfirmed".to_owned(),
             Self::Stale(_) => "stale".to_owned(),
             Self::Invalid(what) => format!("invalid {what}"),
@@ -71,6 +76,7 @@ impl MusicError {
         match self {
             Self::OperationUnavailable => "music.error.operation-unavailable",
             Self::Unavailable => "music.error.unavailable",
+            Self::NotFound => "music.error.not-found",
             Self::Forbidden => "music.blocked.dj",
             Self::Conflict => "music.error.conflict",
             Self::AcceptedUnconfirmed { .. } => "music.error.unconfirmed",
@@ -119,10 +125,21 @@ fn is_code(s: &str) -> bool {
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
+/// A refused send's error: "not found" (HTTP 404, the Bot's `E_NOT_FOUND`) is permanent, any other code is a transport
+/// refusal.
+fn refusal_error(code: String) -> MusicError {
+    match code.as_str() {
+        "E_NOT_FOUND" | "E_HTTP_404" => MusicError::NotFound,
+        _ => MusicError::Transport(code),
+    }
+}
+
 fn response_error(status: u8) -> MusicError {
     match status {
         2 => MusicError::Forbidden,
         4 => MusicError::Conflict,
+        // The Bot's `interactionStatusNotFound` (internal/bot/service/interaction_dispatch.go).
+        7 => MusicError::NotFound,
         _ => MusicError::OperationUnavailable,
     }
 }
@@ -484,7 +501,7 @@ impl Music {
                     if let Some(id) = attempt {
                         self.local().attempts.remove(&id);
                     }
-                    return Err(MusicError::Transport(code));
+                    return Err(refusal_error(code));
                 }
                 Err(
                     OpError::Uncertain { request_id: rid }
@@ -813,7 +830,7 @@ impl Music {
 
 fn transport(e: OpError) -> MusicError {
     match e {
-        OpError::Refused { code, .. } => MusicError::Transport(code),
+        OpError::Refused { code, .. } => refusal_error(code),
         OpError::Uncertain { request_id } | OpError::Unreadable { request_id } => {
             MusicError::AcceptedUnconfirmed { request_id }
         }
@@ -1111,6 +1128,27 @@ mod tests {
         assert_eq!(request_revision(Some(60), Some(&snap)), 85, "a lagging one");
         assert_eq!(request_revision(Some(60), None), 60);
         assert_eq!(request_revision(None, None), 0);
+    }
+
+    /// A missing player is permanent: it says so, never "try again".
+    #[test]
+    fn a_missing_player_is_not_found_not_try_again() {
+        assert_eq!(response_error(7), MusicError::NotFound);
+        assert_eq!(
+            refusal_error("E_HTTP_404".into()),
+            MusicError::NotFound
+        );
+        assert_eq!(refusal_error("E_NOT_FOUND".into()), MusicError::NotFound);
+        assert_eq!(
+            refusal_error("E_TIMEOUT".into()),
+            MusicError::Transport("E_TIMEOUT".into())
+        );
+        assert_eq!(MusicError::NotFound.toast_key(), "music.error.not-found");
+        assert_ne!(
+            MusicError::NotFound.toast_key(),
+            MusicError::OperationUnavailable.toast_key()
+        );
+        assert_eq!(MusicError::NotFound.code(), "not-found");
     }
 
     #[test]
