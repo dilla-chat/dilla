@@ -265,5 +265,39 @@ mod tests {
             &pen,
             &dot(100.0 - pen::glow_reach(7.0) - 1.0)
         ));
+        // A flash centred inside a popover over the tile, its glow reaching past the popover's edge over the video.
+        let (tx, ty, tw, th) = TILE;
+        let popover = Bounds {
+            origin: point(px(tx + 20.0), px(ty + 20.0)),
+            size: size(px(tw * 0.4), px(th - 40.0)),
+        };
+        pen.set_pictures(&[tile()], &[(5, true, popover)]);
+        assert!(
+            spark_hidden(
+                &pen,
+                &spark(tx + tw - 105.0, 150.0, 0.0, 0.0, 46.0, true, false)
+            ),
+            "a flash at the popover's edge shows the video it overlaps"
+        );
+        assert!(
+            !spark_hidden(&pen, &spark(tx + 60.0, 150.0, 0.0, 0.0, 1.5, false, false)),
+            "a dot wholly inside the popover is drawn"
+        );
+    }
+
+    /// Review (Copilot, PR #298): a bulb's glow is checked by what it paints (`glow_reach`), not its radius.
+    #[test]
+    fn a_bulb_glow_near_a_call_picture_is_hidden() {
+        let mut pen = Pen::new();
+        pen.set_pictures(&[tile()], &[]);
+        let (tx, ty, _, _) = TILE;
+        assert!(
+            christmas::glow_hidden(&pen, tx - 30.0, ty + 50.0),
+            "30 px away"
+        );
+        assert!(
+            !christmas::glow_hidden(&pen, tx - 60.0, ty + 50.0),
+            "beyond the reach"
+        );
     }
 }

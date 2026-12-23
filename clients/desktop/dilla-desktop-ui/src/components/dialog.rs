@@ -664,6 +664,8 @@ impl RenderOnce for Dialog {
             );
         }
         panel_el = panel_el.child(div().flex_none().child(footer));
+        // The panel itself is opaque over a call's picture (the scrim is see-through): what lies wholly on it still shows.
+        panel_el = panel_el.child(ledge::occluder(LEDGE_LAYER));
         // Seasonal effects: the panel's top edge is a ledge, and the scrim and panel cover what is under them.
         panel_el = panel_el.child(ledge::ledge(
             LedgeKind::Dialog,

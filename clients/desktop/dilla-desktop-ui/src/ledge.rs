@@ -364,6 +364,9 @@ pub struct PictureBox {
     pub bounds: Bounds<Pixels>,
 }
 
+/// What is drawn over a picture: its deferred layer, whether it is opaque, and its box.
+pub type Cover = (usize, bool, Bounds<Pixels>);
+
 /// The video layer starts this frame's list of picture boxes.
 pub fn pictures_begin(window: WindowId, cx: &mut App) {
     if let Some(s) = store(window, cx) {
@@ -380,19 +383,14 @@ pub fn picture(window: WindowId, bounds: Bounds<Pixels>, layer: usize, cx: &mut 
     }
 }
 
-/// The picture boxes of this frame into `out`, and the occluders' (layer, box) into `over` (both cleared first). Read it in
+/// The picture boxes of this frame into `out`, and the occluders' (layer, opaque, box) into `over` (both cleared first). Read it in
 /// the effects layer's paint: the full-screen view's nested pass leaves its boxes after the layer's prepaint.
-pub fn pictures(
-    window: WindowId,
-    cx: &App,
-    out: &mut Vec<PictureBox>,
-    over: &mut Vec<(usize, Bounds<Pixels>)>,
-) {
+pub fn pictures(window: WindowId, cx: &App, out: &mut Vec<PictureBox>, over: &mut Vec<Cover>) {
     out.clear();
     over.clear();
     if let Some(s) = cx.try_global::<Registry>().and_then(|r| r.0.get(&window)) {
         out.extend_from_slice(&s.pictures);
-        over.extend(s.occluders.iter().map(|o| (o.layer, o.bounds)));
+        over.extend(s.occluders.iter().map(|o| (o.layer, o.opaque, o.bounds)));
     }
 }
 

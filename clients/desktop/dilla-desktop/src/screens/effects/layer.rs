@@ -90,7 +90,7 @@ pub struct EffectsLayer {
     /// This frame's picture boxes (the call's video): a flake over one is not drawn.
     pictures: Vec<ledge::PictureBox>,
     /// This frame's occluders (layer, box): what is drawn over a picture shows the snow over it again.
-    over: Vec<(usize, Bounds<Pixels>)>,
+    over: Vec<(usize, bool, Bounds<Pixels>)>,
     /// The ledges of a layer above 0 this frame (a dialog's, a popover's): each paints its own pile. The key and the snow
     /// its pile holds; and the same of the last frame (a change asks the view that draws it to draw again).
     overlays: Vec<Overlay>,
