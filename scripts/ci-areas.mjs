@@ -83,8 +83,8 @@ export const PATH_RULES = [
   // Local tools for both products, run by no workflow: the cargo wrapper, the target/ cap, the toolchain doctor.
   { areas: ['ci'], patterns: ['scripts/cargo.*', 'scripts/target-cap.mjs', 'scripts/doctor-rust.sh'] },
   // desktop-gpui.yml's gpui job: the token and string generators' tests, the behaviour gates, the strings tests that
-  // import check-ui-copy's FORBIDDEN, the macOS audio-device probe; the emoji table generator (dilla-emoji).
-  { areas: ['desktop'], patterns: ['scripts/gen-gpui-*', 'scripts/behaviour-gates*', 'scripts/check-ui-copy*', 'scripts/gen-emoji-data.mjs', 'scripts/mac-*.swift'] },
+  // import check-ui-copy's FORBIDDEN, the log-privacy guard (check-log-privacy, its test and allowlist), the macOS audio-device probe; the emoji table generator (dilla-emoji).
+  { areas: ['desktop'], patterns: ['scripts/gen-gpui-*', 'scripts/behaviour-gates*', 'scripts/check-ui-copy*', 'scripts/check-log-privacy*', 'scripts/gen-emoji-data.mjs', 'scripts/mac-*.swift'] },
   // The desktop packaging, smoke and store steps of desktop-gpui.yml (gpui-linux, gpui-mac-package, gpui-win-package)
   // and of desktop-release.yml, desktop-sign.yml and store-submit.yml; the Linux apt and LLVM installers only desktop jobs run.
   { areas: ['desktop'], patterns: ['scripts/desktop-gpui-*', 'scripts/desktop-third-party*', 'scripts/check-desktop-release-binary*', 'scripts/check-exe-icon*', 'scripts/fetch-libwebrtc*', 'scripts/ci-hdiutil*', 'scripts/ci-llvm*', 'scripts/ci-apt-*', 'scripts/ci-audio-server.sh', 'scripts/msix-logos*', 'scripts/store-identity*', 'scripts/msstore-*'] },
