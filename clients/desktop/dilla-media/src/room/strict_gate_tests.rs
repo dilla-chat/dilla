@@ -384,15 +384,13 @@ fn noise_or_a_far_voice_after_speech_is_bounded() {
     };
     let tails = [("dishwasher", dishwasher(150)), ("far voice", far)];
     for (what, tail) in tails {
+        // The far voice is long: whatever is sent after the 850 ms bound is what the gate let through.
         for (name, after) in tail_after_speech(&tail) {
-            // The far voice is long: only its first 850 ms can be what the speech held open.
-            if what == "dishwasher" {
-                assert!(
-                    after <= 85,
-                    "{name}: {what} sent {} ms after the voice",
-                    after * 10
-                );
-            }
+            assert!(
+                after <= 85,
+                "{name}: {what} sent {} ms after the voice",
+                after * 10
+            );
         }
     }
 }
