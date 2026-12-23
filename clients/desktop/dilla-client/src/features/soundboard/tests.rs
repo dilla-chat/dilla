@@ -533,3 +533,45 @@ fn join_retry_backs_off_and_stops_on_terminal_codes() {
         assert!(!join_error_terminal(s), "{s}");
     }
 }
+
+/// A list read that answers false is run again after the join backoff, until it completes.
+#[tokio::test]
+async fn a_failed_icon_list_read_is_retried_until_the_catalog_completes() {
+    let reads = AtomicUsize::new(0);
+    let waits = std::sync::Mutex::new(Vec::new());
+    let done = read_until_complete(
+        || async { reads.fetch_add(1, Ordering::SeqCst) >= 1 },
+        |d| {
+            waits.lock().unwrap().push(d);
+            async {}
+        },
+    )
+    .await;
+    assert!(done, "the second read completes the catalog");
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert_eq!(*waits.lock().unwrap(), vec![JOIN_RETRY]);
+}
+
+/// A list that never reads stops after three tries per reconcile, so a dead instance is not hammered.
+#[tokio::test]
+async fn a_list_that_always_fails_stops_after_three_tries() {
+    let reads = AtomicUsize::new(0);
+    let waits = std::sync::Mutex::new(Vec::new());
+    let done = read_until_complete(
+        || async {
+            reads.fetch_add(1, Ordering::SeqCst);
+            false
+        },
+        |d| {
+            waits.lock().unwrap().push(d);
+            async {}
+        },
+    )
+    .await;
+    assert!(
+        !done,
+        "the caller forgets the community, so the next ready tries again"
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    assert_eq!(*waits.lock().unwrap(), vec![JOIN_RETRY, JOIN_RETRY * 2]);
+}

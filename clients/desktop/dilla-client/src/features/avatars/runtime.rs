@@ -1924,7 +1924,7 @@ async fn set_icon_steps(
         withdraw(deleted).await;
         return Err(api_error(&e));
     }
-    crate::features::soundboard::refresh_list(inner, community).await;
+    let _ = crate::features::soundboard::refresh_list(inner, community).await;
     icon_step(p, community, Some(SaveStep::Sending));
     let mut tries = 0;
     let upload = loop {
@@ -1974,7 +1974,7 @@ async fn set_icon_steps(
             e.code
         );
     }
-    crate::features::soundboard::refresh_list(inner, community).await;
+    let _ = crate::features::soundboard::refresh_list(inner, community).await;
     Ok(())
 }
 
@@ -1993,7 +1993,7 @@ pub(crate) async fn remove_icon(
         .await
         .map(|s| s.blob)
     else {
-        crate::features::soundboard::refresh_list(inner, community).await;
+        let _ = crate::features::soundboard::refresh_list(inner, community).await;
         return Ok(());
     };
     if let Err(e) = inner.api().delete_asset(&c, &blob).await {
@@ -2020,6 +2020,6 @@ pub(crate) async fn remove_icon(
         }
         Err(code) => log::info!("avatars: the icon's remove was not sealed: {code}"),
     }
-    crate::features::soundboard::refresh_list(inner, community).await;
+    let _ = crate::features::soundboard::refresh_list(inner, community).await;
     Ok(())
 }
