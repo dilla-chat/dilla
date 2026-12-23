@@ -1,15 +1,21 @@
 //! The monoline icon (Lucide, 24x24, stroke 2), tinted by the text colour like `currentColor` on the web.
 
-use gpui::{App, Hsla, IntoElement, Pixels, RenderOnce, Styled, Transformation, Window, px, svg};
+use gpui::{
+    App, Hsla, InteractiveElement, IntoElement, Pixels, RenderOnce, SharedString, Styled, Transformation,
+    Window, px, svg,
+};
 
 use crate::icon_names::IconName;
 
-/// An icon. Size defaults to 20px (the web `Icon`'s default) and the colour to the inherited text colour.
+/// An icon. Size defaults to 20px (the web `Icon`'s default). GPUI draws an svg only in its own text colour, never an
+/// inherited one, so an icon without `color` paints nothing (the voice panel's leave, 2026-12-23).
 #[derive(IntoElement, Clone)]
 pub struct Icon {
     name: IconName,
     size: Pixels,
     color: Option<Hsla>,
+    /// The colour while the pointer is over the named group (a button marks itself with `.group`).
+    group_hover: Option<(SharedString, Hsla)>,
     /// The turn about the icon's centre, in radians.
     rotation: f32,
 }
@@ -20,6 +26,7 @@ impl Icon {
             name,
             size: px(20.0),
             color: None,
+            group_hover: None,
             rotation: 0.0,
         }
     }
@@ -36,10 +43,22 @@ impl Icon {
         self
     }
 
-    /// The stroke colour (default: the inherited text colour).
+    /// The stroke colour. Without one the icon paints nothing: GPUI does not pass a parent's text colour to an svg.
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
         self
+    }
+
+    /// The stroke colour while the pointer is over the element marked `.group(group)`, for a glyph whose button turns
+    /// its fill under the pointer. A parent's hover text colour never reaches the svg.
+    pub fn group_hover_color(mut self, group: impl Into<SharedString>, color: Hsla) -> Self {
+        self.group_hover = Some((group.into(), color));
+        self
+    }
+
+    /// Whether the icon paints at all: it has a stroke colour.
+    pub fn paints(&self) -> bool {
+        self.color.is_some()
     }
 }
 
@@ -50,8 +69,11 @@ impl RenderOnce for Icon {
             element =
                 element.with_transformation(Transformation::rotate(gpui::radians(self.rotation)));
         }
-        match self.color {
-            Some(color) => element.text_color(color),
+        if let Some(color) = self.color {
+            element = element.text_color(color);
+        }
+        match self.group_hover {
+            Some((group, color)) => element.group_hover(group, move |s| s.text_color(color)),
             None => element,
         }
     }
