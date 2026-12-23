@@ -159,13 +159,13 @@ mod os {
                         "Update",
                         &(app_uri(), properties(n)),
                     );
-                    if let Err(e) = sent {
-                        log::debug!("dilla-desktop: the launcher badge was not sent: {e}");
+                    if sent.is_err() {
+                        log::debug!("dilla-desktop: the launcher badge was not sent");
                     }
                 }
             });
-        if let Err(e) = spawned {
-            log::warn!("dilla-desktop: no launcher badge thread: {e}");
+        if spawned.is_err() {
+            log::warn!("dilla-desktop: no launcher badge thread");
         }
         move |n| {
             let _ = tx.send(n);

@@ -410,3 +410,19 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod kind_tests {
+    use super::AppAudioError;
+
+    #[test]
+    fn app_audio_error_kind_names_the_variant() {
+        assert_eq!(AppAudioError::Unsupported.kind(), "unsupported");
+        assert_eq!(
+            AppAudioError::Server("node Firefox".into()).kind(),
+            "server"
+        );
+        assert_eq!(AppAudioError::Gone.kind(), "gone");
+        assert_eq!(AppAudioError::Invalid("bad").kind(), "invalid");
+    }
+}

@@ -103,15 +103,15 @@ pub fn claim(argv: &[String]) -> Claim {
 pub fn claim_at(root: &Path, argv: &[String]) -> Claim {
     let lock = match open_lock(root) {
         Ok(lock) => lock,
-        Err(e) => {
-            log::warn!("dilla-desktop: the single-instance lock could not be opened: {e}");
+        Err(_) => {
+            log::warn!("dilla-desktop: the single-instance lock could not be opened");
             return Claim::Primary(Primary::default());
         }
     };
     match take_lock(&lock, argv) {
         Ok(()) => {
             let endpoint = Endpoint::listen(root)
-                .map_err(|e| log::warn!("dilla-desktop: second launches cannot hand over: {e}"))
+                .map_err(|_| log::warn!("dilla-desktop: second launches cannot hand over"))
                 .ok();
             Claim::Primary(Primary {
                 _lock: Some(lock),
@@ -125,21 +125,21 @@ pub fn claim_at(root: &Path, argv: &[String]) -> Claim {
                 // instance's store lock still keeps two clients off one instance).
                 Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                     log::error!(
-                        "dilla-desktop: the handover endpoint is not this user's, starting alone: {e}"
+                        "dilla-desktop: the handover endpoint is not this user's, starting alone"
                     );
                     Claim::Primary(Primary::default())
                 }
-                Err(e) => {
+                Err(_) => {
                     // beta.5's second instance quit whatever happened; the running app stays as it is.
                     log::warn!(
-                        "dilla-desktop: Dilla is already running and did not take this launch: {e}"
+                        "dilla-desktop: Dilla is already running and did not take this launch"
                     );
                     Claim::HandedOver
                 }
             }
         }
-        Err(std::fs::TryLockError::Error(e)) => {
-            log::warn!("dilla-desktop: the single-instance lock failed: {e}");
+        Err(std::fs::TryLockError::Error(_)) => {
+            log::warn!("dilla-desktop: the single-instance lock failed");
             Claim::Primary(Primary::default())
         }
     }
@@ -445,8 +445,8 @@ impl Endpoint {
             .spawn(move || {
                 for stream in self.listener.incoming() {
                     let Ok(mut stream) = stream else { continue };
-                    if let Err(e) = check_peer(&stream) {
-                        log::warn!("dilla-desktop: a handover from another user was refused: {e}");
+                    if check_peer(&stream).is_err() {
+                        log::warn!("dilla-desktop: a handover from another user was refused");
                         continue;
                     }
                     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
@@ -461,12 +461,12 @@ impl Endpoint {
                         Ok(None) => {
                             log::warn!("dilla-desktop: a handover that was not an argv was dropped")
                         }
-                        Err(e) => log::warn!("dilla-desktop: a handover could not be read: {e}"),
+                        Err(_) => log::warn!("dilla-desktop: a handover could not be read"),
                     }
                 }
             });
-        if let Err(e) = spawned {
-            log::warn!("dilla-desktop: the handover listener did not start: {e}");
+        if spawned.is_err() {
+            log::warn!("dilla-desktop: the handover listener did not start");
         }
     }
 }
@@ -547,7 +547,7 @@ impl Endpoint {
                                     "dilla-desktop: a handover that was not an argv was dropped"
                                 ),
                                 Err(e) => {
-                                    log::warn!("dilla-desktop: a handover could not be read: {e}")
+                                    log::warn!("dilla-desktop: a handover could not be read")
                                 }
                             }
                             continue;
@@ -559,12 +559,12 @@ impl Endpoint {
                     };
                     match backoff.after(failure) {
                         Some(pause) => {
-                            log::warn!("dilla-desktop: a handover connection failed ({failure:?}): {e}");
+                            log::warn!("dilla-desktop: a handover connection failed ({failure:?})");
                             std::thread::sleep(pause);
                         }
                         None => {
                             log::error!(
-                                "dilla-desktop: the handover pipe stopped ({failure:?}): {e}; second launches cannot hand over"
+                                "dilla-desktop: the handover pipe stopped ({failure:?}): second launches cannot hand over"
                             );
                             return;
                         }
@@ -572,7 +572,7 @@ impl Endpoint {
                 }
             });
         if let Err(e) = spawned {
-            log::warn!("dilla-desktop: the handover listener did not start: {e}");
+            log::warn!("dilla-desktop: the handover listener did not start");
         }
     }
 }

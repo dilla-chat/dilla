@@ -4116,3 +4116,20 @@ async fn watch_poison(core: CoreHandle, updates: mpsc::UnboundedSender<Update>) 
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod error_code_tests {
+    use super::ClientError;
+
+    /// A log line names a refusal's code or the kind, never the text after it or an address.
+    #[test]
+    fn client_error_code_names_only_the_code() {
+        assert_eq!(ClientError::Sync("E_X: some text".into()).code(), "E_X");
+        assert_eq!(ClientError::Sync("plain".into()).code(), "sync");
+        assert_eq!(
+            ClientError::Network("10.0.0.1 refused the connection".into()).code(),
+            "network"
+        );
+        assert_eq!(ClientError::Runtime("/home/x".into()).code(), "other");
+    }
+}

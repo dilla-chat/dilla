@@ -220,8 +220,6 @@ fn room_kind(e: &RoomError) -> String {
         RoomError::TrackAlreadyPublished => "already-published".into(),
         RoomError::AlreadyClosed => "already-closed".into(),
         RoomError::Request { reason, .. } => format!("request {reason:?}"),
-        #[allow(unreachable_patterns)]
-        _ => "other".into(),
     }
 }
 
@@ -2880,7 +2878,7 @@ impl Feeder {
             }
             if let Err(e) = self.processor.process(samples) {
                 // The processor silenced the frame: never the unprocessed samples.
-                log::warn!("dilla-media: noise processor: {e}");
+                log::warn!("dilla-media: noise processor ({})", e.code());
             }
             if !enhanced && let Some(detector) = &mut self.detector {
                 voice = Voice::Frame(detector.probability(samples));
@@ -2995,7 +2993,10 @@ async fn feed_app_audio(
     if let Some(a) = mine {
         drop(a);
         if let Err(e) = participant.unpublish_track(&sid).await {
-            log::warn!("dilla-media: unpublish an ended application sound: {e}");
+            log::warn!(
+                "dilla-media: unpublish an ended application sound ({})",
+                room_kind(&e)
+            );
         }
         let _ = ended.send(());
     }
@@ -3055,13 +3056,11 @@ async fn remote_tracks(
                 let (Some(device), Some(slot)) =
                     (device_of(&identity), slot_of(publication.source()))
                 else {
-                    log::warn!("dilla-media: unverified stream from {identity:?}: never played");
+                    log::warn!("dilla-media: an unverified stream: never played");
                     continue;
                 };
                 if publication.encryption_type() == EncryptionType::None {
-                    log::warn!(
-                        "dilla-media: a NONE-flagged publication of {identity}: never played"
-                    );
+                    log::warn!("dilla-media: a NONE-flagged publication: never played");
                     continue;
                 }
                 let audio_slot = matches!(slot, Slot::Microphone | Slot::ScreenAudio);
@@ -3069,18 +3068,16 @@ async fn remote_tracks(
                     (RemoteTrack::Audio(t), true) => ffi::receiver_handle_audio(&t.rtc_track()),
                     (RemoteTrack::Video(t), false) => ffi::receiver_handle_video(&t.rtc_track()),
                     _ => {
-                        log::warn!(
-                            "dilla-media: a track of {identity} whose kind does not match its source"
-                        );
+                        log::warn!("dilla-media: a track whose kind does not match its source");
                         continue;
                     }
                 };
                 let Some(handle) = handle else {
-                    log::warn!("dilla-media: a track of {identity} has no receiver transformer");
+                    log::warn!("dilla-media: a track has no receiver transformer");
                     continue;
                 };
                 if let Err(e) = media.bind_remote(handle, device, slot) {
-                    log::warn!("dilla-media: {e}");
+                    log::warn!("dilla-media: a remote track was not bound ({})", e.code());
                     continue;
                 }
                 if let RemoteTrack::Video(t) = &track {
@@ -3412,10 +3409,7 @@ async fn read_video(
         // A stream larger than 4K is not converted: its BGRA would be unbounded memory per frame.
         if w == 0 || h == 0 || w > MAX_VIDEO_W || h > MAX_VIDEO_H {
             if !warned {
-                log::warn!(
-                    "dilla-media: a {w}x{h} stream from {} is larger than {MAX_VIDEO_W}x{MAX_VIDEO_H}: not shown",
-                    key.device
-                );
+                log::warn!("dilla-media: a stream is larger than the cap: not shown");
                 warned = true;
             }
             continue;

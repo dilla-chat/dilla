@@ -2958,7 +2958,7 @@ pub fn join_error_line(e: &dilla_client::ClientError) -> String {
         E::Stopped => "stopped",
         E::Runtime(_) => "runtime",
     };
-    format!("{kind}: {e}")
+    kind.to_owned()
 }
 
 /// A join that did not happen: `window` says so (VoiceView.tsx's `voice.failed`).

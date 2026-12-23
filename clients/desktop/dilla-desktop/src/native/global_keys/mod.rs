@@ -490,7 +490,7 @@ pub fn set_enabled(on: bool, cx: &mut App) {
     if let Some(device) = crate::screens::voice::keys::device(cx)
         && let Err(e) = GlobalKeysPrefs::set_on(&device, on)
     {
-        log::warn!("global_keys: the switch was not saved: {e}");
+        log::warn!("global_keys: the switch was not saved ({})", e.kind());
     }
     cx.default_global::<GlobalKeys>().on = on;
     if on {

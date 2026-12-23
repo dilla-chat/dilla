@@ -267,7 +267,7 @@ pub fn set_volume(w: WindowId, user: UserId, stream: bool, percent: u32, cx: &mu
         Setting::UserVolume { user, percent }
     };
     if let Err(e) = client.voice_prefs().set(setting) {
-        log::warn!("voice: the volume was not saved: {e}");
+        log::warn!("voice: the volume was not saved ({})", e.kind());
     }
     cx.refresh_windows();
 }

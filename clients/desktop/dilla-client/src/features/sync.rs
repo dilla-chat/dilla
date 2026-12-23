@@ -788,8 +788,8 @@ async fn applied(inner: &Arc<Inner>, kind: u8, changed: &[u8]) {
             let _ = crate::features::mentions::reload(inner).await;
         }
         BLOCKS => {
-            if let Ok(Err(e)) = crate::features::blocks::reload(inner).await {
-                log::warn!("sync: the block list was not read again: {e}");
+            if let Ok(Err(_)) = crate::features::blocks::reload(inner).await {
+                log::warn!("sync: the block list was not read again");
             }
         }
         VERIFIED => crate::features::trust::after_merge(inner).await,

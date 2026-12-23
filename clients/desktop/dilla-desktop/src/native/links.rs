@@ -212,7 +212,7 @@ fn ask_first(link: &Link, host: &Host, cx: &mut App) {
             });
             cx.activate(true);
         }
-        Err(e) => log::warn!("dilla-desktop: the instances window did not open for an invite: {e}"),
+        Err(_) => log::warn!("dilla-desktop: the instances window did not open for an invite"),
     }
 }
 

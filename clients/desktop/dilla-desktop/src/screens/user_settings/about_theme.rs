@@ -133,8 +133,8 @@ pub fn samples() -> Option<Arc<[i16]>> {
             DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             match decode(OGG) {
                 Ok(s) => Some(Arc::from(s)),
-                Err(why) => {
-                    log::warn!("dilla: the About music cannot be read ({why}); About stays silent");
+                Err(_) => {
+                    log::warn!("dilla: the About music cannot be read; About stays silent");
                     None
                 }
             }

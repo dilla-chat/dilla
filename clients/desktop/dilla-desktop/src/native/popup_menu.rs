@@ -164,7 +164,7 @@ mod os {
                     let refs: Vec<&dyn IsMenuItem> = children.iter().map(|c| c.as_ref()).collect();
                     match Submenu::with_items(label, true, &refs) {
                         Ok(sub) => out.push(Box::new(sub)),
-                        Err(e) => log::warn!("dilla-desktop: a menu popup submenu failed: {e}"),
+                        Err(e) => log::warn!("dilla-desktop: a menu popup submenu failed"),
                     }
                 }
                 Row::Services { label } => {
@@ -201,7 +201,7 @@ mod os {
             let menu = match Menu::with_items(&refs) {
                 Ok(menu) => menu,
                 Err(e) => {
-                    log::warn!("dilla-desktop: the menu popup failed: {e}");
+                    log::warn!("dilla-desktop: the menu popup failed");
                     return;
                 }
             };

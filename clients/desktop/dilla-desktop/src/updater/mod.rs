@@ -341,8 +341,8 @@ fn apply(staged: &Path, update: &Update) {
     } else {
         recheck(staged, update).and_then(|()| platform::apply(staged))
     };
-    if let Err(e) = result {
-        log::error!("dilla-desktop: the update could not be applied: {e}");
+    if result.is_err() {
+        log::error!("dilla-desktop: the update could not be applied");
         platform::relaunch_current();
     }
 }
@@ -771,7 +771,7 @@ fn on_event(event: Event, cx: &mut App) {
             _ => NativeShell::refresh_tray(cx),
         },
         Event::Failed(e) => {
-            log::warn!("dilla-desktop: update: {e}");
+            log::warn!("dilla-desktop: the update check failed");
             if let (Error::NotWritable(_), Phase::Downloading) = (&e, &phase) {
                 // This copy sits where this user cannot write: offer the release page instead.
                 if let Some((version, tag)) = cx.global::<Updater>().found.clone() {

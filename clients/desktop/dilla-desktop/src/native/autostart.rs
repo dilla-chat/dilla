@@ -352,7 +352,7 @@ pub fn toggle(cx: &mut App) {
             cx.update(|cx| {
                 if let Err(e) = result {
                     // The Windows Settings copy or an HRESULT: never an id or a path.
-                    log::warn!("dilla-desktop: the startup task was not changed: {e}");
+                    log::warn!("dilla-desktop: the startup task was not changed");
                     // Off by the person or by policy: tell them where it is changed.
                     if e == StartupError::NotChangeable {
                         cx.show_system_notification(SystemNotification {
@@ -369,8 +369,8 @@ pub fn toggle(cx: &mut App) {
         .detach();
         return;
     }
-    if let Err(e) = set_enabled(want) {
-        log::warn!("dilla-desktop: could not change the startup preference: {e}");
+    if set_enabled(want).is_err() {
+        log::warn!("dilla-desktop: could not change the startup preference");
     }
     NativeShell::refresh_tray(cx);
 }
