@@ -17,7 +17,7 @@ pub mod walpurgis;
 
 use gpui::Window;
 
-pub use pen::{Cmd, Pen, glow, hidden_by, leaf_dab};
+pub use pen::{Cmd, Pen, glow, glow_reach, hidden_by, leaf_dab};
 
 use super::sim::holidays::{Extra, World, by_holiday};
 use super::sim::lying::FLAT;
@@ -133,10 +133,10 @@ pub fn paint_bodies(
 /// flash radius.
 fn spark_hidden(pen: &Pen, p: &Spark) -> bool {
     let reach = if p.flash {
-        p.r
+        glow_reach(p.r)
     } else if p.trail {
         // (The trail's far end is `TRAIL_FRAMES` of speed back; the glow is `SPARK_GLOW` round the head.)
-        p.r.max(SPARK_GLOW) + TRAIL_FRAMES * p.vx.abs().max(p.vy.abs())
+        p.r.max(glow_reach(SPARK_GLOW)) + TRAIL_FRAMES * p.vx.abs().max(p.vy.abs())
     } else {
         p.r
     };
@@ -242,7 +242,28 @@ mod tests {
         ));
         assert!(!spark_hidden(
             &pen,
-            &spark(20.0, 20.0, 0.0, 0.0, 46.0, true, false)
+            &spark(0.0, 0.0, 0.0, 0.0, 46.0, true, false)
+        ));
+        // The glow's blur reaches further than its core and radius: a flash whose radius stops short of the tile is hidden
+        // when its blur reaches it, and one past the full reach is drawn.
+        let flash = |x: f32| spark(x, 150.0, 0.0, 0.0, 46.0, true, false);
+        assert!(
+            spark_hidden(&pen, &flash(TILE.0 - 46.0 - 12.0)),
+            "the blur reaches the tile"
+        );
+        assert!(spark_hidden(
+            &pen,
+            &flash(100.0 - pen::glow_reach(46.0) + 2.0)
+        ));
+        assert!(!spark_hidden(
+            &pen,
+            &flash(100.0 - pen::glow_reach(46.0) - 2.0)
+        ));
+        let dot = |x: f32| spark(x, 150.0, 0.0, 0.0, 1.5, false, true);
+        assert!(spark_hidden(&pen, &dot(100.0 - pen::glow_reach(7.0) + 1.0)));
+        assert!(!spark_hidden(
+            &pen,
+            &dot(100.0 - pen::glow_reach(7.0) - 1.0)
         ));
     }
 }

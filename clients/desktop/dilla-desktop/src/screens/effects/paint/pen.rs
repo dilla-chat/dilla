@@ -21,6 +21,8 @@ const ELLIPSE_SEGMENTS: usize = 20;
 const CURVE_SEGMENTS: usize = 8;
 /// A glow's core is this share of its radius; the shadow's CSS blur is the radius.
 const GLOW_CORE: f32 = 0.4;
+/// A glow's shadow is counted visible this many deviations out.
+const GLOW_SIGMAS: f32 = 3.0;
 /// A leaf dab is this flat (`ref l.143`).
 const LEAF_FLAT: f32 = 0.42;
 /// Scratch capacities, allocated once.
@@ -385,6 +387,12 @@ impl Pen {
     pub fn batches(&self) -> usize {
         self.batches.len()
     }
+}
+
+/// How far [`glow`] of radius `r` paints from its centre: its core (`GLOW_CORE` of `r`) and the blurred shadow round it, whose
+/// Gaussian (a deviation of `r / 2`, see `metrics::css_blur`) is visible to about three deviations.
+pub fn glow_reach(r: f32) -> f32 {
+    r * GLOW_CORE + GLOW_SIGMAS * r / 2.0
 }
 
 /// A soft glow of radius about `r` at `(x, y)`: a round quad (its core) with a box shadow blurred by CSS `r`, painted now
