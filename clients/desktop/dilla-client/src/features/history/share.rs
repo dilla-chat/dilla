@@ -414,6 +414,7 @@ impl Sharer {
     }
 
     /// This device's claim of `request` while it is live at `now` past [`STORE_WAIT_FLOOR`]: its expiry.
+    #[cfg(test)]
     fn live_claim(&self, request: [u8; 16], now: u64) -> Option<u64> {
         match self.own_claim(request, now) {
             OwnClaim::Live(expires) => Some(expires),
