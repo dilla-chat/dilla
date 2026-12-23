@@ -235,19 +235,49 @@ pub(crate) fn next_join_retry(prev: Option<Duration>) -> Duration {
 /// How many times one reconcile reads the lists before it gives up (until the next ready or op 54).
 pub(crate) const LIST_TRIES: u32 = 3;
 
-/// Runs `read` until it answers true, at most [`LIST_TRIES`] times, waiting [`next_join_retry`]'s backoff between tries
-/// with `wait`. True if a try completed.
-pub(crate) async fn read_until_complete<R, RF, W, WF>(mut read: R, mut wait: W) -> bool
+/// What one pass over the three lists came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Read {
+    /// All three lists were read and ingested.
+    Done,
+    /// A list failed in a way that may pass: tried again, up to [`LIST_TRIES`].
+    Retry,
+    /// The instance refused a list (`403`/`404`): no more tries until the next ready or op 54.
+    Final,
+}
+
+/// One list's step: `Ok`, or the HTTP status it failed with (`None`: it was read but not ingested).
+pub(crate) type ListStep = Result<(), Option<u16>>;
+
+/// The outcome of the list steps: [`Read::Done`] if none failed, [`Read::Final`] if one was refused, else
+/// [`Read::Retry`].
+pub(crate) fn read_outcome(steps: &[ListStep]) -> Read {
+    let mut out = Read::Done;
+    for step in steps {
+        match step {
+            Ok(()) => {}
+            Err(Some(status)) if join_error_terminal(*status) => return Read::Final,
+            Err(_) => out = Read::Retry,
+        }
+    }
+    out
+}
+
+/// Runs `read` until it is not [`Read::Retry`], at most [`LIST_TRIES`] times, waiting [`next_join_retry`]'s backoff
+/// between tries with `wait`. Answers the last read.
+pub(crate) async fn read_until_complete<R, RF, W, WF>(mut read: R, mut wait: W) -> Read
 where
     R: FnMut() -> RF,
-    RF: std::future::Future<Output = bool>,
+    RF: std::future::Future<Output = Read>,
     W: FnMut(Duration) -> WF,
     WF: std::future::Future<Output = ()>,
 {
     let mut backoff = None;
+    let mut last = Read::Retry;
     for attempt in 0..LIST_TRIES {
-        if read().await {
-            return true;
+        last = read().await;
+        if last != Read::Retry {
+            break;
         }
         if attempt + 1 < LIST_TRIES {
             let d = next_join_retry(backoff);
@@ -255,7 +285,7 @@ where
             wait(d).await;
         }
     }
-    false
+    last
 }
 
 /// Whether a join's refusal is final until the next ready or op 54: the instance refused it (`403`) or has no such
@@ -1344,29 +1374,27 @@ pub(crate) async fn reconcile(inner: &Arc<Inner>, community: CommunityId) {
             }));
         }
     }
+    // After the tries the community stays in `reconciled`: the tick re-runs every community missing from it, so
+    // removing it here would read the lists again at every tick. The next ready or op 54 is the recovery.
     let weak = Arc::downgrade(inner);
-    let read = read_until_complete(
+    let _ = read_until_complete(
         || async {
             match weak.upgrade() {
                 Some(inner) => refresh_list(&inner, community).await,
-                None => true,
+                None => Read::Done,
             }
         },
         tokio::time::sleep,
     )
     .await;
-    if !read {
-        // The next ready or op 54 tries again.
-        lock(&inner.soundboard().st).reconciled.remove(&community);
-    }
 }
 
 /// The reference lists read again (`asset_refs_ingest`: the icon's, kind 1, the custom emoji's, kind 3, then the
 /// sounds', kind 0; the core judges a joiner complete only once it has read all three), the histories they need, the
 /// entries dropped, the catalog.
-pub(crate) async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) -> bool {
+pub(crate) async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) -> Read {
     let c = community.0;
-    let mut complete = true;
+    let mut steps: Vec<ListStep> = Vec::with_capacity(3);
     match inner.api().list_icons(&c).await {
         Ok(icons) => {
             let report = core_call(inner, move |core| {
@@ -1376,13 +1404,13 @@ pub(crate) async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) -> 
             match report.as_deref().ok().and_then(report_of) {
                 Some((_, users)) => fetch_histories(inner, community, &users).await,
                 None => {
-                    complete = false;
+                    steps.push(Err(None));
                     log::warn!("soundboard: the icon list was not ingested");
                 }
             }
         }
         Err(e) => {
-            complete = false;
+            steps.push(Err(Some(e.status)));
             log::warn!(
                 "soundboard: the icon list was not read: status {} code {}",
                 e.status,
@@ -1399,13 +1427,13 @@ pub(crate) async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) -> 
             match report.as_deref().ok().and_then(report_of) {
                 Some((_, users)) => fetch_histories(inner, community, &users).await,
                 None => {
-                    complete = false;
+                    steps.push(Err(None));
                     log::warn!("soundboard: the emoji list was not ingested");
                 }
             }
         }
         Err(e) => {
-            complete = false;
+            steps.push(Err(Some(e.status)));
             log::warn!(
                 "soundboard: the emoji list was not read: status {} code {}",
                 e.status,
@@ -1421,8 +1449,9 @@ pub(crate) async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) -> 
                 e.status,
                 e.code
             );
+            steps.push(Err(Some(e.status)));
             reconcile_catalog(inner, community).await;
-            return false;
+            return read_outcome(&steps);
         }
     };
     let live = Rows::of(&list)
@@ -1443,12 +1472,12 @@ pub(crate) async fn refresh_list(inner: &Arc<Inner>, community: CommunityId) -> 
             fetch_histories(inner, community, &users).await;
         }
         None => {
-            complete = false;
+            steps.push(Err(None));
             log::warn!("soundboard: the reference list was not ingested");
         }
     }
     reconcile_catalog(inner, community).await;
-    complete
+    read_outcome(&steps)
 }
 
 /// Each uploader's device-list history from version 1, for the parked records the core cannot judge yet.
