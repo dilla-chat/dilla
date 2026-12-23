@@ -458,6 +458,50 @@ async fn a_rejected_read_owes_its_privacy_again() {
     );
 }
 
+/// Reads 1 and 2 start (a channel is created between them); 2 fails and then 1, which began earlier, lands: the older
+/// list does not show the channel, so the failure of 2 still stands and its retry still reads again. Only a read
+/// started at or after the failed one ends the failure.
+#[tokio::test]
+async fn an_older_read_landing_does_not_clear_a_newer_reads_failure() {
+    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher();
+    let (older, newer) = (p.structure.start(), p.structure.start());
+    let refused = StructureError {
+        status: 429,
+        code: "E_RATE_LIMITED".into(),
+        message: "E_RATE_LIMITED".into(),
+    };
+    p.structure_failed(newer, &refused);
+    assert!(p.structure_retry.failed && p.structure_retry.pending);
+    assert!(!p.on_structure_read(older, loaded_due(named(&[]))).await);
+    assert!(
+        p.structure_retry.failed,
+        "the older read does not show what the failed one would have: its retry is still owed"
+    );
+    assert_ne!(p.structure_retry.delay_ms, 0, "and its backoff stands");
+    // A read started after the failed one lands: the failure ends.
+    let third = p.structure.start();
+    assert!(!p.on_structure_read(third, loaded_due(named(&[]))).await);
+    assert!(!p.structure_retry.failed);
+    assert_eq!(p.structure_retry.delay_ms, 0);
+}
+
+/// The read that failed lands on a later try (its own number, or a newer one): the failure ends.
+#[tokio::test]
+async fn a_read_landing_after_the_failed_one_clears_its_retry() {
+    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher();
+    let first = p.structure.start();
+    let refused = StructureError {
+        status: 429,
+        code: "E_RATE_LIMITED".into(),
+        message: "E_RATE_LIMITED".into(),
+    };
+    p.structure_failed(first, &refused);
+    assert!(p.structure_retry.failed);
+    let retried = p.structure.start();
+    assert!(!p.on_structure_read(retried, loaded_due(named(&[]))).await);
+    assert!(!p.structure_retry.failed);
+}
+
 /// A read that fails gives its set back too; a full one owes every community.
 #[tokio::test]
 async fn a_failed_read_owes_its_privacy_again() {

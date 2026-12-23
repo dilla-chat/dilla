@@ -2022,6 +2022,9 @@ fn structure_retry_delay_ms(previous: u64) -> u64 {
 struct StructureRetry {
     /// A read failed and none has landed since: the next retry (or ready) reads again.
     failed: bool,
+    /// The newest read that failed (0: none): only a read started at or after it ends the failure, since an older one
+    /// that lands later may not show what the failed one would have.
+    failed_seq: u64,
     /// A wait is running: no second one is started.
     pending: bool,
     /// The wait before the last retry (0: none since a read landed or a ready came).
@@ -3530,6 +3533,7 @@ impl Publisher {
             return;
         }
         self.structure_retry.failed = true;
+        self.structure_retry.failed_seq = self.structure_retry.failed_seq.max(seq);
         if self.structure_retry.pending {
             return;
         }
@@ -3562,8 +3566,10 @@ impl Publisher {
     /// read that did not land owes its privacy).
     async fn on_structure_read(&mut self, seq: u64, loaded: Loaded) -> bool {
         if self.structure.lands(seq) {
-            self.structure_retry.failed = false;
-            self.structure_retry.delay_ms = 0;
+            if seq >= self.structure_retry.failed_seq {
+                self.structure_retry.failed = false;
+                self.structure_retry.delay_ms = 0;
+            }
             self.on_loaded(loaded).await;
             false
         } else {
