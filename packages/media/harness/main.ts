@@ -407,7 +407,9 @@ export interface DillaHarness21 {
   dillaRemoteSdp(): Promise<string[]>;
   dillaLocalSdp(): Promise<string[]>;
   dillaSenderRids(): Promise<string[]>;
-  dillaSenderLayerStats(): Promise<Array<{ rid: string; framesEncoded: number }>>;
+  dillaSenderLayerStats(): Promise<Array<{ rid: string; framesEncoded: number; limitation: string }>>;
+  /** The send-side bandwidth estimate of the nominated candidate pairs, in kbps (undefined before one is reported). */
+  dillaSendEstimateKbps(): Promise<number[]>;
   dillaParticipantSeen(): Promise<Record<string, number>>;
   dillaActiveVideoCodecs(): Promise<string[]>;
   dillaNegotiatedVideoSdp(): string[];
@@ -589,18 +591,28 @@ const dillaHarness21: DillaHarness21 & Pick<DillaHarness, 'dillaJoin'> = {
     return [...rids];
   },
   async dillaSenderLayerStats() {
-    const layers: Array<{ rid: string; framesEncoded: number }> = [];
+    const layers: Array<{ rid: string; framesEncoded: number; limitation: string }> = [];
     const cameraId = dillaRoom().localParticipant.getTrackPublication(dillaLk.Track.Source.Camera)?.track?.mediaStreamTrack.id;
     for (const pc of dillaPcs) {
       for (const sender of pc.getSenders()) {
         if (sender.track?.id !== cameraId) continue;
         (await sender.getStats()).forEach((s: Record<string, unknown>) => {
           if (s.type === 'outbound-rtp' && s.kind === 'video' && typeof s.rid === 'string')
-            layers.push({ rid: s.rid, framesEncoded: Number(s.framesEncoded ?? 0) });
+            layers.push({ rid: s.rid, framesEncoded: Number(s.framesEncoded ?? 0), limitation: String(s.qualityLimitationReason ?? '') });
         });
       }
     }
     return layers;
+  },
+  async dillaSendEstimateKbps() {
+    const out: number[] = [];
+    for (const pc of dillaPcs) {
+      (await pc.getStats()).forEach((s: Record<string, unknown>) => {
+        if (s.type === 'candidate-pair' && s.nominated === true && typeof s.availableOutgoingBitrate === 'number')
+          out.push(Math.round(s.availableOutgoingBitrate / 1000));
+      });
+    }
+    return out;
   },
   async dillaParticipantSeen() {
     return { ...dillaSeen };
