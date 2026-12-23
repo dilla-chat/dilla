@@ -109,6 +109,15 @@ test('flags tracing fields, a target: prefix and a nested format!', () => {
   assert.equal(leaks('log::warn!("x {}", format!("{e}"));').length, 1);
 });
 
+test('checks the arguments of a nested format! and format_args!', () => {
+  assert.equal(leaks('log::warn!("{}", format!("{}", e.to_string()));').length, 1);
+  assert.equal(leaks('log::warn!("{}", format_args!("{:?}", err));').length, 1);
+  assert.equal(leaks('log::warn!("{}", format!("{}", dev.name()));').length, 1);
+  assert.equal(leaks('log::warn!("{}", format!("{}", p.display()));').length, 1);
+  assert.equal(leaks('log::warn!("{}", format!("x {}", format!("{}", e)));').length, 1);
+  assert.equal(leaks('log::warn!("{}", format!("code {}", e.code()));').length, 0);
+});
+
 test('flags compound size and name fields', () => {
   assert.equal(leaks('log::info!("a {}", self.frame_width);').length, 1);
   assert.equal(leaks('log::info!("a {}", dev.device_name);').length, 1);

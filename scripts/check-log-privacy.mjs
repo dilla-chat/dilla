@@ -20,6 +20,7 @@ const FORBIDDEN_ARG = /(?:^|_|\b)(?:width|height|fps|title)(?:_|\b)|\.name\b|_na
 const IDENT_NAME = '(?:\\w*(?:path|url|identity)|\\w*_id|id)';
 const IDENT_NAME_RE = new RegExp(`^${IDENT_NAME}$`);
 const IDENT_ARG = new RegExp(`\\.display\\(\\)|(?:^|[.&*(\\s])${IDENT_NAME}(?:\\(\\))?(?:\\.to_string\\(\\))?$`);
+const NESTED_FMT = /\b(?:format|format_args)!\s*\(/g;
 const ALLOWED_ARG = /\.code\(\)|\.kind\(\)|\broom_kind\(|\bopen_kind\(|\bapi_code\(/;
 
 /** From the `(` at `open`, return { end, text } of the balanced call, honouring strings and comments. */
@@ -74,7 +75,11 @@ function reasonFor(callText) {
       if (r) return r;
       continue;
     }
-    // A format!/format_args! literal nested in an argument is a format string too.
+    // A format!/format_args! nested in an argument is a log line too: check its arguments, not only its literal.
+    for (const fm of piece.matchAll(NESTED_FMT)) {
+      const inner = reasonFor(readCall(piece, fm.index + fm[0].length - 1).text);
+      if (inner) return inner;
+    }
     const nested = literalReason(piece);
     if (nested) return nested;
     if (ALLOWED_ARG.test(piece)) continue;
