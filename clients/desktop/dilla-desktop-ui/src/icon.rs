@@ -1,8 +1,8 @@
 //! The monoline icon (Lucide, 24x24, stroke 2), tinted by the text colour like `currentColor` on the web.
 
 use gpui::{
-    App, Hsla, InteractiveElement, IntoElement, Pixels, RenderOnce, SharedString, Styled, Transformation,
-    Window, px, svg,
+    App, Hsla, InteractiveElement, IntoElement, Pixels, RenderOnce, SharedString, Styled,
+    Transformation, Window, px, svg,
 };
 
 use crate::icon_names::IconName;
