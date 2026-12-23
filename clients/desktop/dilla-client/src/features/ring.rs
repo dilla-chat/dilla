@@ -421,6 +421,9 @@ pub struct AfkBook {
     reads: HashMap<CommunityId, (u64, Vec<Away>)>,
     /// When each community's last read failed: no new read starts within [`AFK_RETRY`] of it.
     failed: HashMap<CommunityId, Instant>,
+    /// Communities whose settings moved (op 54) while a read was in flight or backing off: the read in flight may have
+    /// seen the old timeout, so one more read follows it.
+    again: HashSet<CommunityId>,
     next_read: u64,
     landed: u64,
 }
@@ -429,6 +432,16 @@ pub struct AfkBook {
 pub const AFK_RETRY: Duration = Duration::from_secs(5);
 
 impl AfkBook {
+    /// A read of `community` is wanted again once the one in flight (or the back-off) is over.
+    pub(crate) fn want_again(&mut self, community: CommunityId) {
+        self.again.insert(community);
+    }
+
+    /// Whether a read was wanted again since the last time this was asked; asking clears it.
+    pub(crate) fn take_again(&mut self, community: CommunityId) -> bool {
+        self.again.remove(&community)
+    }
+
     /// A read starts at `now`: its token, or `None` while a read of the community is in flight or within [`AFK_RETRY`]
     /// of its last failure (a view asking on every frame causes one read, not one per frame).
     pub fn begin(&mut self, community: CommunityId, now: Instant) -> Option<u64> {
@@ -1029,15 +1042,21 @@ pub(crate) async fn recheck_blocks(inner: &Arc<Inner>) {
 }
 
 /// [`Ring::load_afk`] from a client's inner part: op 54 reads a held snapshot again through this (Task 7, alpha.36).
+/// `force` (op 54: the settings moved) asks for one more read when the book refuses this one: the read in flight may
+/// have seen the old timeout, and a failure within [`AFK_RETRY`] must not drop the refresh.
 pub(crate) fn read_afk(
     inner: &Arc<Inner>,
     community: CommunityId,
+    force: bool,
 ) -> oneshot::Receiver<Result<(), ClientError>> {
     let inner = inner.clone();
     let pc = per_client(&inner);
     // Review I2: one read at a time per community, and none within AFK_RETRY of a failure: a view that asks on every
     // frame reads once.
     let Some(token) = guard(&pc.afk).begin(community, Instant::now()) else {
+        if force {
+            guard(&pc.afk).want_again(community);
+        }
         let (tx, rx) = oneshot::channel();
         let _ = tx.send(Ok(()));
         return rx;
@@ -1052,11 +1071,34 @@ pub(crate) fn read_afk(
         let read = match read {
             Ok(r) => r,
             Err(e) => {
-                guard(&pc.afk).fail(community, token, Instant::now());
+                let again = {
+                    let mut book = guard(&pc.afk);
+                    book.fail(community, token, Instant::now());
+                    book.take_again(community)
+                };
+                if again {
+                    // The refresh wanted during the read waits out the back-off, then reads.
+                    let inner = inner.clone();
+                    let later = inner.clone();
+                    drop(later.spawn(async move {
+                        tokio::time::sleep(AFK_RETRY).await;
+                        let _ = read_afk(&inner, community, true).await;
+                        Ok::<(), ClientError>(())
+                    }));
+                }
                 return Err(e);
             }
         };
-        let Some(snapshot) = guard(&pc.afk).land(community, token, read) else {
+        let (landed, again) = {
+            let mut book = guard(&pc.afk);
+            let landed = book.land(community, token, read);
+            (landed, book.take_again(community))
+        };
+        if again {
+            // The settings moved during this read: it may carry the old timeout, so read again at once.
+            drop(read_afk(&inner, community, false));
+        }
+        let Some(snapshot) = landed else {
             return Ok(());
         };
         inner.publish(move |s| {
@@ -1650,7 +1692,7 @@ impl Ring {
     /// [`afk_notice_after`]). A failed read keeps the snapshot held; a landed one is no longer stale
     /// ([`RingState::afk_stale`]). A read the book refuses answers at once, spawning nothing.
     pub fn load_afk(&self, community: CommunityId) -> oneshot::Receiver<Result<(), ClientError>> {
-        read_afk(&self.inner, community)
+        read_afk(&self.inner, community, false)
     }
 
     /// R-AW3: the person chooses AFK in `community` (`PUT …/afk/away`): the instance cuts every device of this user from
@@ -1720,6 +1762,36 @@ mod afk_tests {
         ];
         v.extend(moved_to);
         Value::Array(v).encode()
+    }
+
+    #[test]
+    fn an_op_54_during_a_read_reads_again_after_it_lands() {
+        let c = CommunityId([4; 16]);
+        let mut book = AfkBook::default();
+        let t1 = book.begin(c, Instant::now()).expect("a read starts");
+        book.want_again(c);
+        let read = AfkRead {
+            channel: None,
+            timeout_seconds: 60,
+            reason: 0,
+            moved_to: None,
+            away: vec![],
+        };
+        assert!(book.land(c, t1, read).is_some());
+        assert!(book.take_again(c));
+        assert!(!book.take_again(c));
+        assert!(book.begin(c, Instant::now()).is_some());
+    }
+
+    #[test]
+    fn two_op_54s_during_one_read_read_again_once() {
+        let c = CommunityId([4; 16]);
+        let mut book = AfkBook::default();
+        book.begin(c, Instant::now()).unwrap();
+        book.want_again(c);
+        book.want_again(c);
+        assert!(book.take_again(c));
+        assert!(!book.take_again(c));
     }
 
     #[test]

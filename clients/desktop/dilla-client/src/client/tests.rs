@@ -1862,6 +1862,37 @@ async fn a_ready_marks_the_held_afk_lists_to_be_read_again() {
     );
 }
 
+/// A ready reads every held AFK list again with no view asking: one `GET …/afk` per held community.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ready_reads_every_held_afk_list_again() {
+    use crate::state::ring::AfkSnapshot;
+    use crate::sync::requests::script::Script;
+    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher();
+    let (inner, _published, _dir) = offline_inner(
+        Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap())),
+        seeded_state(),
+    );
+    let script = Arc::new(Script::default());
+    let socket = inner.link.socket.clone();
+    socket.attach_sink(Some(
+        script.clone() as Arc<dyn crate::sync::requests::RequestSink>
+    ));
+    socket.on_ready("one".into());
+    let _ = p.inner.set(Arc::downgrade(&inner));
+    for held in [[5u8; 16], [6u8; 16]] {
+        p.state
+            .ring
+            .afk
+            .insert(crate::state::CommunityId(held), AfkSnapshot::default());
+    }
+    p.on_connection(ConnectionEvent::Ready(Box::new(bare_ready())));
+    script.request(1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(script.written(), 2, "one GetAfk per held community");
+    let routes: HashSet<String> = (0..2).map(|n| script.route(n)).collect();
+    assert_eq!(routes.len(), 2, "each community once");
+}
+
 /// Live bug T8 fix round 1 (minor 2): a view asks for the AFK list on every frame; a read refused by the book (one in
 /// flight) answers at once and spawns nothing. The runtime here is never driven: a spawned answer would never come.
 #[test]

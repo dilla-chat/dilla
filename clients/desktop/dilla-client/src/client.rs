@@ -467,6 +467,7 @@ impl SyncHooks for Hooks {
                 drop(crate::features::ring::read_afk(
                     &inner,
                     crate::state::CommunityId(community),
+                    true,
                 ));
             }
             // op 54 also says the Bot channels changed (a releases turn-on marks its channel): the Bot catalog of the named
@@ -3190,6 +3191,12 @@ impl Publisher {
                 // The op 55 frames sent while the gateway was down are lost (the instance clears a member's away after
                 // 30 s with no connection): every held AFK list is read again, and drawn meanwhile.
                 self.state.ring.afk_stale = self.state.ring.afk.keys().copied().collect();
+                // No view is needed to refresh them: each held list is read now, once ([`read_afk`] refuses a second).
+                if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+                    for community in self.state.ring.afk_stale.clone() {
+                        drop(crate::features::ring::read_afk(&inner, community, false));
+                    }
+                }
                 self.after_ready(&info);
                 self.removals_due = true;
                 // The failures before this ready do not slow the read it starts, and their waits end unheard.
