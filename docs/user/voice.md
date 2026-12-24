@@ -543,7 +543,7 @@ community voice channels only, not to calls in direct messages.
   server enforces it: changing the app does not get around it. It lasts until someone undoes it with **Undo server
   mute** or **Undo server deafen**, also from the person's profile card, and it survives leaving and rejoining the
   channel (and the server). A channel's settings cannot give this permission. They can take it away: while the person
-  sits in a voice channel that denies it to you, you can neither mute nor unmute them.
+  sits in a voice channel you can see that denies it to you, you can neither mute nor unmute them.
 - **move members** (in both channels) gives **Move to** a channel in the person's menu, the AFK channel included (they
   are then shown as away), and **Disconnect**, which needs it only in the channel the person is in. A channel's
   settings can deny or allow it in that channel, **Move to** lists the channels where you hold it, and nobody moves

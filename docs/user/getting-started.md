@@ -565,7 +565,9 @@ server answers as if the channel did not exist.
 
 **mute members** is different, because a server mute or deafen follows the person into every channel of the server.
 Only a role gives it. A channel's **deny** takes it away while the person sits in that voice channel: the moderator
-can then neither mute nor unmute them there. A channel's **allow** gives nothing, although the row offers it.
+can then neither mute nor unmute them there. The deny counts only in a channel the moderator can see. A channel hidden
+from them is not asked at all, so that the server's answer never tells them where a person is. A channel's **allow**
+gives nothing, although the row offers it.
 
 The owner and administrators keep every permission in every channel. The rank applies everywhere: a moderator acts
 only on people whose highest role is below their own. The app offers **remove for everyone**, **Server mute**,
