@@ -71,6 +71,13 @@ type MembershipPhaseError struct {
 func (e *MembershipPhaseError) Error() string { return "membership reconciliation phase failed" }
 func (e *MembershipPhaseError) Unwrap() error { return e.err }
 
+// IsSourceSyncFailure reports whether err is one group's failed text or call source sync: the pass still synced the
+// other groups, so a caller may go on with what follows the membership pass (the text poller's subscribe and drain).
+func IsSourceSyncFailure(err error) bool {
+	var phaseErr *MembershipPhaseError
+	return errors.As(err, &phaseErr) && (phaseErr.Phase == MembershipPhaseTextSourceSync || phaseErr.Phase == MembershipPhaseCallSourceSync)
+}
+
 func membershipPhaseError(phase MembershipPhase, err error) error {
 	if err == nil {
 		return nil
@@ -458,6 +465,26 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 			out.More = true // the next pass syncs the groups just joined
 		}
 	}
+	if len(applied) > 0 {
+		// The groups this pass's Welcomes joined are synced in this pass too, and first, and the sync posts the Bot's
+		// cursor for each. The instance's retention floor counts only devices with a cursor in the group (ds MinCursor):
+		// without one, a sweep after the members read past the Bot's first posts deletes them, the Bot's first catch-up
+		// is E_PRUNED for good, and each later post is sealed at a stale epoch and refused. A quiet Bot channel may send
+		// no hint for a next pass, and a held group whose sync fails must not hold the new one back (review I-1).
+		reread, err := r.native.Groups(ctx)
+		if err != nil {
+			return out, err
+		}
+		if len(reread) > maxMembershipGroups {
+			return out, errors.New("native membership group set exceeds bound")
+		}
+		groups = joinedFirst(reread, applied)
+	}
+	// One group's failed sync no longer stops the groups after it (review I-2): the first failure is kept and returned
+	// once every group was tried, so the pass's health and back-off still see its phase and cause. A deferral or a rate
+	// refusal still ends the pass at once: the next groups would only meet it again. Nothing recovers a group whose
+	// sync keeps failing (an E_PRUNED one is wedged until a design for it exists).
+	var syncErr error
 	for _, g := range groups {
 		if err = client.CooperativeCheckpoint(ctx); err != nil {
 			return out, err
@@ -503,13 +530,36 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 			if g.Kind == 1 {
 				phase = MembershipPhaseCallSourceSync
 			}
-			return out, membershipPhaseError(phase, e)
+			if client.IsDeferred(e) || client.RateLimitError(e) != nil || ctx.Err() != nil {
+				return out, membershipPhaseError(phase, e)
+			}
+			if syncErr == nil {
+				syncErr = membershipPhaseError(phase, e)
+			}
+			continue
 		}
 		out.More = out.More || res.More
 		out.GroupsSynced++
 		out.SourcePages += res.Pages
 	}
-	return out, nil
+	return out, syncErr
+}
+
+// joinedFirst orders the helper's groups for the sync loop: the groups this pass joined first, then the rest, each
+// once; a zero id is dropped (review M-2).
+func joinedFirst(groups []native.GroupInfo, joined map[id.ID]bool) []native.GroupInfo {
+	out := make([]native.GroupInfo, 0, len(groups))
+	seen := make(map[id.ID]bool, len(groups))
+	for _, first := range []bool{true, false} {
+		for _, g := range groups {
+			if g.ID.IsZero() || seen[g.ID] || joined[g.ID] != first {
+				continue
+			}
+			seen[g.ID] = true
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 func (r *MembershipReconciler) revalidateChannelAccess(ctx context.Context, session membershipSession, group, channel id.ID, kind uint64) error {

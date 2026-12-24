@@ -650,6 +650,12 @@ func (f *installationFeed) runReleases(ctx context.Context) {
 			r.last = f.now()
 		}
 		f.mu.Unlock()
+		if errors.Is(err, service.ErrReleaseNotAccepted) && f.requestPass != nil {
+			// The server closed the attempt: it was sealed at an epoch the group has moved past (422 E_COMMIT_INVALID).
+			// A retry is sealed at the same epoch unless the Bot catches the group up first, and a missed hint may never
+			// send the pass that does (bot-fix-review M-4): ask for one now, while the post waits out its backoff.
+			f.requestPass()
+		}
 		if err == nil {
 			// The outcome and a count only, so the log tells a sent post from a stuck one: never an id, a tag or a text.
 			f.log.Info("bot release post sent", "feature", "releases", "tries", r.tries)
