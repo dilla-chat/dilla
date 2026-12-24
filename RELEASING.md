@@ -143,10 +143,15 @@ the tag's, and it is the only workflow that touches the Apple and update-signing
      the gated commit.
    - `sign` signs the update feed over all eight files. For a `desktop-v` tag it also re-signs the frozen
      `gpui-alpha/` feed (below).
-   - `publish` attaches the macOS and Windows files, rewrites `SHA256SUMS` over all eight, re-downloads everything,
-     checks it against `SHA256SUMS` and the signed feed, and only then publishes the release.
+   - `attach` attaches the macOS and Windows files, rewrites `SHA256SUMS` over all eight, re-downloads everything and
+     checks it against `SHA256SUMS` and the signed feed. The release is still a draft, now complete.
+   - `publish` checks the draft once more (the same release, still a draft, nine files, the `SHA256SUMS` that `attach`
+     uploaded, every file the signed feed's) and only then publishes the release. It starts by itself when `attach` is
+     done, unless the release is held
+     ([Release the server and the desktop together](#release-the-server-and-the-desktop-together)).
    - `store-submit` sends the MSIX to the Microsoft Store (below). It never holds back the release or the feed.
-   - `feed` commits the signed feed to the Pages branch (below) and checks that the live site serves it.
+   - `feed` checks that the release is public, commits the signed feed to the Pages branch (below) and checks that the
+     live site serves it.
 6. Check the published release:
 
    ```sh
@@ -158,7 +163,9 @@ the tag's, and it is the only workflow that touches the Apple and update-signing
    node scripts/desktop-gpui-feed.mjs verify desktop-alpha.json desktop-alpha.json.sig --format 2
    ```
 
-A desktop release has no server change, so no server upgrade follows it.
+A desktop release has no server change, so no server upgrade follows it. A release that does need a server release
+with it is held and published together with that one:
+[Release the server and the desktop together](#release-the-server-and-the-desktop-together).
 
 ### Signing keys
 
@@ -179,6 +186,12 @@ needs no workflow change. The signing key and the key `dillad` pins (`clients/de
 change. `scripts/check-ci-workflow.mjs` fails if a secret appears anywhere else, or if a tag workflow names a secret,
 enters an environment or publishes. The Windows setup is unsigned for the alpha; `scripts/desktop-gpui-package-win.ps1` has a
 disabled `signtool` hook for later. The Store signs the MSIX itself.
+
+`publish` in "desktop sign" enters a second environment, `desktop-publish`. It holds **no secret and no variable**,
+and none may be added: it exists only so that a required reviewer can hold a release back
+([Release the server and the desktop together](#release-the-server-and-the-desktop-together)). The job uses the run's
+own token and no key. `publish` is the only job that enters it: `scripts/check-ci-workflow.mjs` fails if any other job
+in any workflow does, if `publish` enters `desktop-release` instead, or if a job in `desktop-publish` names a secret.
 
 ### Microsoft Store
 
@@ -254,8 +267,9 @@ are made by `store-submit`.
 ### Dry run
 
 The throwaway tag `desktop-gpui-v0.0.0-alpha.0` runs both workflows end to end except publishing: the tag run leaves
-its draft, the sign run notarizes and signs a feed (kept only as a 3-day workflow artifact) and completes the draft,
-but `publish` skips its last step and `feed` does not run. It needs no notes file.
+its draft, the sign run notarizes and signs a feed (kept only as a workflow artifact, for 30 days) and `attach`
+completes the draft. `publish` checks the draft again but skips its last step, and `feed` does not run. It needs no
+notes file.
 
 It needs `dilla-desktop` at version `0.0.0-alpha.0` in `Cargo.toml` on the tagged commit, and that commit must be on
 `main` (both gates check it). `main` never carries that version, so a dry run is not run against `main` as it is:
@@ -272,10 +286,12 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
 
 ### When a desktop run fails
 
-- A run that failed before `publish` left no release: fix the cause on `main`, then re-run the failed jobs, or run
-  "desktop release" by hand (Run workflow, **Use workflow from: the tag itself**, and type the same tag).
-- A run that failed inside `publish` may have left a **draft**. Delete it (`gh release delete <tag>`, keeping the tag)
-  and run the workflow by hand from the tag. A release that already exists, draft or published, is refused.
+- A "desktop release" run that failed before its `publish` job left no release: fix the cause on `main`, then re-run
+  the failed jobs, or run "desktop release" by hand (Run workflow, **Use workflow from: the tag itself**, and type the
+  same tag).
+- A "desktop release" run that failed inside its `publish` job may have left a **draft**. Delete it
+  (`gh release delete <tag>`, keeping the tag) and run the workflow by hand from the tag. A release that already
+  exists, draft or published, is refused.
 - Every "desktop sign" job except `feed` refuses a re-run (attempt 1 only): a partial re-run would reuse the gate's
   outputs without checking them. `feed` may be re-run, because it commits the same signed files.
 - A sign job that never got a runner (GitHub cancels a hosted job it cannot place within about 15 minutes, with
@@ -287,8 +303,22 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
   `main`, then either dispatch desktop sign as above (when the draft holds only the five Linux files; the draft
   stays), or delete the draft (`gh release delete <tag> --yes`, keeping the tag) and run "desktop release" by hand
   from the tag; its success starts a fresh sign run, which runs main's current file.
+- Once `attach` has uploaded anything, the draft holds more than the Linux files, and the gate refuses a fresh
+  dispatch. So after a failure at or after that upload, in `attach` or in `publish`, only the second way is left:
+  delete the draft and run "desktop release" by hand from the tag. That builds, notarizes and signs again, on a new
+  Mac job.
+- A run whose `publish` job shows **Waiting** has not failed: the release is held
+  ([Release the server and the desktop together](#release-the-server-and-the-desktop-together)). Nothing is public and
+  the run stays that way until its reviewer approves or rejects it. Anything that watches the run must treat this as
+  the intended stop, not as a stall. While it waits, every other "desktop sign" run fails at its gate ("another
+  desktop-sign run is waiting; one release at a time"), so a newer release can never overtake a held one. A hotfix
+  release therefore needs the held one approved or rejected first.
+- A held run that was **rejected** fails, and so does one whose `publish` refused the draft after the go (the draft
+  changed while it waited). The draft stays, complete, and nothing was published. Recover as for any failure after
+  `attach`: delete the draft and run "desktop release" by hand from the tag, or release the next alpha. Do not count
+  on GitHub to end a forgotten hold by itself: reject it.
 - If `publish` finished but `feed` failed, the release is public and its feed is missing. Re-run that run's `feed`
-  job within 3 days, while its signed-feed artifact still exists. After 3 days the only fix is the next release.
+  job within 30 days, while its signed-feed artifact still exists. After 30 days the only fix is the next release.
 - A tag on the wrong commit, or a fix needed after tagging: the "release tags" ruleset refuses to delete or move a
   release tag, published or not. Delete its draft if there is one, land the fix, and release the next alpha (bump
   `version` in `clients/desktop/dilla-desktop/Cargo.toml` with its `Cargo.lock` line, and rename the notes file) from the
@@ -311,6 +341,125 @@ Everything the release downloads is pinned in the repository:
 `malformed-contact` and `no-changelog` (the project has no maintainer address to put in either). `namcap` on the Arch
 package reports `ELF files outside of a valid path ('opt/')` for the same layout, and warns about libraries the app
 loads at run time (Vulkan, Wayland, X11). Those are accepted; anything else is a bug.
+
+## Release the server and the desktop together
+
+A release that changes what the server and the app must agree on (a new wire version, or server behaviour the new app
+needs) goes out as two releases, published within minutes of each other. The desktop release is the slow one: it
+needs a Mac build and a notarization. So it is cut first and **waits as a draft, signed and complete**. The server
+release is cut while it waits. Then the desktop release is published.
+
+The waiting is done by `publish` in "desktop sign". That job enters the environment `desktop-publish`. While the
+environment has a **required reviewer**, the job does not start until that reviewer approves the run. Everything
+before it has finished by then: the draft holds all nine files and the feed is signed. Nothing is public yet: the
+draft cannot be seen, the update feed is unchanged, the Microsoft Store has nothing and the releases feed lists nothing
+new. With no reviewer on the environment, `publish` starts by itself and the release goes out as under
+[Desktop](#desktop).
+
+So the hold is a switch on the environment, not an option of the workflow: there is no input for it, and the same
+jobs run either way. Only the owner approves. Nothing in the workflows publishes a held release by itself.
+
+### Once: create the environment
+
+`desktop-publish` admits `main` only and holds nothing. If it does not exist when a sign run reaches `publish`, GitHub
+creates it with no rules and the release goes out unheld; creating it first also sets the branch policy.
+
+```sh
+printf '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' \
+  | gh api -X PUT repos/dilla-chat/dilla/environments/desktop-publish --input -
+gh api -X POST repos/dilla-chat/dilla/environments/desktop-publish/deployment-branch-policies -f name=main -f type=branch
+gh api repos/dilla-chat/dilla/environments/desktop-publish --jq '[.protection_rules[].type]'
+gh api repos/dilla-chat/dilla/environments/desktop-publish/deployment-branch-policies --jq '[.branch_policies[].name]'
+```
+
+The last two commands read it back: they must print `["branch_policy"]` and `["main"]`. Never add a secret or a
+variable to this environment ([Signing keys](#signing-keys)).
+
+The commands in this section that change a setting were written from GitHub's documentation and had not been run
+against this repository when they were written (2026-12-24). Each is followed by a read-back. Believe the read-back,
+not the command.
+
+### Before you rely on it
+
+Two things must have been seen to work before a wire release depends on the hold:
+
+1. one ordinary release through `attach` and `publish` with no reviewer set, to the live feed;
+2. one rehearsal: an ordinary release held for ten minutes (steps 2, 3, 5 and 7 below, with no server release), then
+   approved. While it waits, check that a second release could not overtake it. This is the question every other
+   sign run's gate asks, and it must list the waiting run:
+
+   ```sh
+   gh api 'repos/dilla-chat/dilla/actions/workflows/desktop-sign.yml/runs?status=waiting' --jq '[.workflow_runs[].id]'
+   ```
+
+### The steps
+
+1. **The pull request.** It ships both releases: `docs/releases/server/<version>.md` and
+   `docs/releases/desktop/<version>.md`, the desktop version in `Cargo.toml`, and the change itself. Merge it.
+2. **Switch the hold on**, and read it back. The reviewer is you:
+
+   ```sh
+   printf '{"reviewers":[{"type":"User","id":%s}],"prevent_self_review":false,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' "$(gh api user --jq .id)" \
+     | gh api -X PUT repos/dilla-chat/dilla/environments/desktop-publish --input -
+   gh api repos/dilla-chat/dilla/environments/desktop-publish \
+     --jq '.protection_rules[] | select(.type == "required_reviewers") | [.prevent_self_review, (.reviewers[].reviewer.login)]'
+   ```
+
+   The second command must print `[false,"<your login>"]`. If it prints nothing, there is no hold: do not tag. Send
+   the whole body every time, because a `PUT` may reset what it leaves out, and trust only what the read-back shows.
+   `prevent_self_review` must stay `false`: the same person pushes the tag and approves.
+3. **Tag the desktop only**, as in [Cut a release](#cut-a-release-1), and watch "desktop release" and then "desktop
+   sign". A Mac job that never got a runner is retried as always. Wait until the sign run's page shows `publish` as
+   *Waiting*, with a "Review deployments" button, and check that the draft is complete:
+
+   ```sh
+   run=<desktop sign run id>
+   gh api "repos/dilla-chat/dilla/actions/runs/$run/pending_deployments" --jq '[.[] | [.environment.name, .current_user_can_approve]]'
+   gh release view desktop-v0.2.0-alpha.N --json isDraft,assets --jq '[.isDraft, (.assets | length)]'
+   ```
+
+   They must print `[["desktop-publish",true]]` and `[true,9]`. The release can wait like this for days; the signed
+   feed it needs is kept for 30.
+4. **On the owner's go, tag the server**, as in [Cut a release](#cut-a-release). Wait until "server release" has
+   published it, and until the "releases feed" run that starts after it has finished. (That run and the desktop's
+   `feed` job both push the Pages branch, in the `pages` group, which keeps only one job waiting and drops it when
+   another queues. Approve when the group is idle, so the desktop's `feed` cannot be the one dropped.)
+5. **Approve the desktop release**: press "Review deployments" on the sign run and approve `desktop-publish`, or:
+
+   ```sh
+   id=$(gh api "repos/dilla-chat/dilla/actions/runs/$run/pending_deployments" --jq '.[] | select(.environment.name == "desktop-publish") | .environment.id')
+   gh api -X POST "repos/dilla-chat/dilla/actions/runs/$run/pending_deployments" -F "environment_ids[]=$id" -f state=approved -f comment='with server-v<version>'
+   ```
+
+   `publish` checks the draft again and publishes it, in about a minute. `feed` and `store-submit` follow; the live
+   feed changes a few minutes later. Check the published release as in "Cut a release", step 6.
+6. **Tell the person who runs production to upgrade**, as in the server's "Cut a release", step 5.
+7. **Switch the hold off**, and read it back:
+
+   ```sh
+   printf '{"reviewers":null,"prevent_self_review":false,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' \
+     | gh api -X PUT repos/dilla-chat/dilla/environments/desktop-publish --input -
+   gh api repos/dilla-chat/dilla/environments/desktop-publish --jq '[.protection_rules[].type]'
+   ```
+
+   It must print `["branch_policy"]` again. If the hold stays on, the next ordinary release waits too: nothing is
+   lost, and approving it publishes it.
+
+To give a held release up instead, reject it (the same button, or `state=rejected` in the command of step 5), then
+follow [When a desktop run fails](#when-a-desktop-run-fails).
+
+### What a hold does not do
+
+- **Windows is not held together.** Windows ships through the Microsoft Store only, `store-submit` runs after
+  `publish`, and certification takes hours to a few days. After a wire change, people on the Store build stay on the
+  old wire for that long, hold or no hold.
+- **It hides nothing.** Anyone signed in to GitHub can download the run's artifacts, the binaries among them, for
+  three days (the MSIX and the signed feed for 30). The hold only decides when apps, `/download`, the Store and the
+  releases feed are told.
+- **It is not a lock against an admin.** A repository admin can start a waiting job without the review. Here the one
+  admin is the owner.
+- **It does not hold the server.** The server release is created published, in one step, on purpose. Tag it only when
+  the desktop draft is waiting.
 
 ## The feeds and the Pages site
 
@@ -471,7 +620,7 @@ Every job that publishes a folder checks the live site after it pushes, and fail
 served. Find the message in the failed job and follow it:
 
 - **"desktop/ serves X, but the newest vetted desktop release is Y".** The desktop release's `feed` job was
-  cancelled, or never ran. Re-run that "desktop sign" run's `feed` job (Actions, that run, `feed`, Re-run) within 3
+  cancelled, or never ran. Re-run that "desktop sign" run's `feed` job (Actions, that run, `feed`, Re-run) within 30
   days. After that the only fix is the next desktop release.
 - **"gpui-alpha/ serves X, but after the bridge it is the frozen 0.2.0-alpha.28".** The old feed on the branch is not
   the bridge's. Nothing re-signs any other version: restore alpha.28's signed `gpui-alpha/` files from the branch's
@@ -546,7 +695,9 @@ Either way, ask for a Pages build afterwards (`gh api -X POST repos/dilla-chat/d
 live URLs.
 
 A "desktop sign" job that waits for a deployment reviewer or a wait timer would hold both pushing jobs; the
-`desktop-release` environment has neither today.
+`desktop-release` environment has neither today, and must not get one. A release is held with the reviewer of
+`desktop-publish`, which only `publish` enters
+([Release the server and the desktop together](#release-the-server-and-the-desktop-together)).
 
 ### Setting up the Pages branch (once)
 
