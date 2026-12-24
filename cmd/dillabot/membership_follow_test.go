@@ -102,8 +102,8 @@ func TestAWaitingGroupDoesNotFailTheInstallationsReadiness(t *testing.T) {
 			}
 			for _, failure := range failures {
 				attrs := groupFailureAttrs(failure)
-				if len(attrs) != 4 || attrs[0] != "membership_phase" || attrs[1] != "text_source_sync" || attrs[2] != "failure_class" || attrs[3] != failure.Class() {
-					t.Fatalf("log attributes %v, want the phase and the class alone", attrs)
+				if len(attrs) != 4 || attrs[0] != "membership_phase" || attrs[1] != "text_source_sync" || attrs[2] != "code" || attrs[3] != failure.Class() {
+					t.Fatalf("log attributes %v, want the phase and the code alone", attrs)
 				}
 			}
 		})
@@ -111,7 +111,7 @@ func TestAWaitingGroupDoesNotFailTheInstallationsReadiness(t *testing.T) {
 }
 
 // Behaviour 6, in the poller's log. Each class of group failure is logged on its own line, with its phase and its
-// class and nothing of the error's text.
+// code and nothing of the error's text.
 func TestEachClassOfGroupFailureIsLoggedOnItsOwnLine(t *testing.T) {
 	pruned := &client.APIError{Status: 410, Code: "E_PRUNED", Outcome: client.OutcomeDefinitive}
 	forbidden := &client.APIError{Status: 403, Code: "E_FORBIDDEN", Outcome: client.OutcomeDefinitive}
@@ -127,7 +127,7 @@ func TestEachClassOfGroupFailureIsLoggedOnItsOwnLine(t *testing.T) {
 		t.Fatalf("drained %v, log %q; want the journal drained and one line for each class", drained, out.String())
 	}
 	for i, class := range []string{"E_PRUNED", "E_FORBIDDEN"} {
-		for _, want := range []string{"level=WARN", "stage=membership", "membership_phase=text_source_sync", "failure_class=" + class} {
+		for _, want := range []string{"level=WARN", "stage=membership", "membership_phase=text_source_sync", "code=" + class} {
 			if !strings.Contains(lines[i], want) {
 				t.Fatalf("line %q, want %q", lines[i], want)
 			}

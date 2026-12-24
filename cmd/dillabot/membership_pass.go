@@ -56,9 +56,10 @@ func reconcileReadiness(ctx context.Context, installation client.Installation, s
 	return ready, stage, failures, err
 }
 
-// groupFailureAttrs are the fixed log attributes of one class of group failure: its phase and its class, never an id.
+// groupFailureAttrs are the fixed log attributes of one class of group failure: its phase and its code, both fixed
+// words, never an id, a name or content.
 func groupFailureAttrs(failure *service.MembershipPhaseError) []any {
-	return []any{"membership_phase", failure.Phase.String(), "failure_class", failure.Class()}
+	return []any{"membership_phase", failure.Phase.String(), "code", failure.Class()}
 }
 
 // groupEventPoller drains the helper's event journal (*service.GroupEventPoller).

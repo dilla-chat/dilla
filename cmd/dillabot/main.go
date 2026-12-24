@@ -638,8 +638,9 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 					ready, reconcileStage, groupFailures, ensureErr = reconcileReadiness(ctx, result.Installation, result.Session, membership, gateways.followMembership(installation.ID))
 					// Groups that failed alone do not fail the installation's pass (Task 14): it comes up, and its music
 					// stays open, while one group waits or retries. Each class of failure is still reported.
+					// The line is the installation's own, like the reconciler's (UseBotChannels): it adds a phase and a code.
 					for _, failure := range groupFailures {
-						logger.Warn("bot installation group failed alone", append([]any{"installation_id", installation.ID.String()}, groupFailureAttrs(failure)...)...)
+						logger.With("installation_id", installation.ID.String()).Warn("bot installation group failed alone", groupFailureAttrs(failure)...)
 					}
 					if ensureErr == nil {
 						// A 409 means required MLS joins are still pending. Keep
