@@ -4,7 +4,7 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cargoVersion, checkFeed, linuxAssets, parseSums, parseTag, RELEASE_WORKFLOW, RELEASE_WORKFLOW_NAME, runGate, SIGN_WORKFLOW, TAG as TAG_PATTERN } from './desktop-gpui-gate.mjs';
+import { ACTIVE_STATUSES, cargoVersion, checkFeed, linuxAssets, parseSums, parseTag, PUBLISH_ENVIRONMENT, RELEASE_WORKFLOW, RELEASE_WORKFLOW_NAME, runGate, SIGN_WORKFLOW, TAG as TAG_PATTERN } from './desktop-gpui-gate.mjs';
 import { assetNames, build } from './desktop-gpui-feed.mjs';
 
 const REPO = 'o/r';
@@ -13,6 +13,7 @@ const TAG = 'desktop-gpui-v0.2.0-alpha.3';
 const VERSION = '0.2.0-alpha.3';
 const RUN = '4242';
 const hex = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const ENVIRONMENT = `/repos/${REPO}/environments/desktop-publish`;
 
 /** A consistent world: the draft's files, the API's view of them, git, gh and the attestations. */
 function world(over = {}) {
@@ -35,6 +36,8 @@ function world(over = {}) {
     [`/repos/${REPO}/releases?per_page=100&page=1`]: over.releases ?? [{ id: 1, tag_name: 'v1.0.0', draft: false }, release],
   };
   for (const status of ['queued', 'in_progress', 'waiting', 'requested', 'pending']) table[`/repos/${REPO}/actions/workflows/desktop-sign.yml/runs?status=${status}&per_page=100`] = { workflow_runs: signRuns[status] ?? [] };
+  // The release hold: the desktop-publish environment as the API gives it (none unless `over` has one: a 404).
+  if (over.environment !== undefined) table[ENVIRONMENT] = over.environment;
   const seen = [];
   const api = async (path) => {
     seen.push(path);
@@ -42,9 +45,15 @@ function world(over = {}) {
     return structuredClone(table[path]);
   };
   const cargo = `[package]\nname = "dilla-desktop"\nversion = "${over.cargoVersion ?? version}"\n\n[dependencies]\nversion = "nope"\n`;
+  // The desktop notes at the gated commit (over.notes), or no notes file there (the default).
+  const notesPath = `docs/releases/desktop/${version}.md`;
+  const gitCalls = [];
   const git = (args) => {
+    gitCalls.push(args.join(' '));
     if (args[0] === 'merge-base') { if (over.offMain) throw new Error('exit 1'); return ''; }
     if (args[0] === 'show' && args[1] === `${SHA}:clients/desktop/dilla-desktop/Cargo.toml`) return cargo;
+    if (args.join(' ') === `ls-tree --name-only ${SHA} -- ${notesPath}`) return over.lsTree ?? (over.notes === undefined ? '' : `${notesPath}\n`);
+    if (args[0] === 'show' && args[1] === `${SHA}:${notesPath}` && over.notes !== undefined) return over.notes;
     throw new Error(`unexpected git ${args.join(' ')}`);
   };
   const downloaded = over.downloaded ?? files;
@@ -70,7 +79,7 @@ function world(over = {}) {
   const greenCalls = [];
   const greenRun = async (genv, sha, opts) => { greenCalls.push({ genv, sha, workflow: opts.workflow }); if (over.notGreen) throw new Error('There is no green desktop-gpui push run on main'); return {}; };
   const gate = () => runGate({ env, api, git, gh, greenRun, downloadDir: join(dir, 'draft'), log: () => {} });
-  return { gate, env, dir, seen, ghCalls, greenCalls, files };
+  return { gate, env, dir, seen, ghCalls, greenCalls, gitCalls, notesPath, files };
 }
 
 async function refuses(over, pattern) {
@@ -148,6 +157,122 @@ test('every other active desktop-sign run blocks a desktop release', async () =>
   await refuses({ signRuns: (r) => { r.queued = [{ id: 9, event: 'workflow_dispatch', head_branch: 'main' }]; } }, /another desktop-sign run is queued(?![^]*\b9\b)/);
   await refuses({ signRuns: (r) => { r.in_progress.push({ id: 10, event: 'workflow_dispatch', head_branch: 'main' }); } }, /another desktop-sign run is in_progress(?![^]*\b10\b)/);
   await refuses({ signRuns: (r) => { r.queued = [{ id: 11, event: 'workflow_dispatch', head_branch: 'feature' }]; } }, /another desktop-sign run is queued(?![^]*\b11\b)/);
+});
+
+// The release hold (backlog R4; docs/superpowers/specs/2026-12-24-release-hold-design.md). A release whose desktop
+// notes name a server release (`Server: <version>`) must wait for the owner's go: desktop-sign.yml's publish job enters
+// the environment desktop-publish, and waits only while that environment has a required reviewer. GitHub creates a
+// missing environment with no rules, so the gate checks, before anything is built, and refuses what it cannot establish.
+const NOTES = '# dilla desktop\n\nA new wire.\n\nWire: 11\n';
+const HELD_NOTES = '# dilla desktop\n\nA new wire.\n\nServer: 0.6.0\nWire: 11\n';
+const reviewer = (type = 'User', id = 583231) => ({ type, reviewer: { login: 'the-owner', id } });
+const heldBy = (...reviewers) => ({ id: 1, name: 'desktop-publish', protection_rules: [{ id: 2, type: 'branch_policy' }, { id: 3, type: 'required_reviewers', prevent_self_review: false, reviewers }], deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } });
+const NO_RULES = { id: 1, name: 'desktop-publish', protection_rules: [{ id: 2, type: 'branch_policy' }], deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } };
+
+test('a_release_that_names_a_server_release_needs_a_reviewer_on_desktop_publish', async () => {
+  assert.equal(PUBLISH_ENVIRONMENT, 'desktop-publish');
+  // The environment the gate reads is the one the workflow's publish job enters, and no other job does.
+  const workflow = readFileSync(new URL('../.github/workflows/desktop-sign.yml', import.meta.url), 'utf8');
+  assert.deepEqual(workflow.match(/^ {4}environment: desktop-publish$/gm), ['    environment: desktop-publish']);
+  assert.match(workflow, /\n {2}publish:\n {4}needs: \[gate, attach\]\n {4}runs-on: ubuntu-24\.04\n {4}timeout-minutes: 15\n {4}environment: desktop-publish\n/);
+  // With the line and a reviewer (a person or a team), the gate passes, reads the environment once and has no new output.
+  for (const environment of [heldBy(reviewer()), heldBy(reviewer('Team', 9)), heldBy(reviewer(), reviewer('User', 2))]) {
+    const w = world({ notes: HELD_NOTES, environment });
+    const out = await w.gate();
+    assert.deepEqual(Object.keys(out), ['tag', 'version', 'sha', 'release_run', 'release_id', 'sums_sha256', 'dry_run']);
+    assert.equal(w.seen.filter((path) => path === ENVIRONMENT).length, 1);
+    assert.ok(w.gitCalls.includes(`show ${SHA}:${w.notesPath}`), 'the notes are read at the gated commit');
+    rmSync(w.dir, { recursive: true, force: true });
+  }
+  // No rule, a rule without reviewers, or only a wait timer: the release would go public by itself.
+  const named = /docs\/releases\/desktop\/0\.2\.0-alpha\.3\.md names a server release \(a "Server:" line\), so this release must wait for the owner's go, but /;
+  const how = /RELEASING\.md, "Release the server and the desktop together"/;
+  const unheld = [
+    NO_RULES,
+    { ...NO_RULES, protection_rules: [] },
+    heldBy(),
+    { ...NO_RULES, protection_rules: [{ id: 4, type: 'wait_timer', wait_timer: 30 }] },
+    { ...NO_RULES, protection_rules: [{ id: 3, type: 'required_reviewers', reviewers: null }] },
+    { ...NO_RULES, protection_rules: [{ id: 3, type: 'required_reviewers' }] },
+    // Reviewers the gate cannot recognise count as none.
+    heldBy({}), heldBy(null), heldBy({ type: 'User' }), heldBy({ type: 'User', reviewer: {} }), heldBy({ type: 'App', reviewer: { id: 5 } }), heldBy({ type: 'User', reviewer: { id: '5' } }),
+    // Reviewers on a rule of another type are not a required-reviewers rule.
+    { ...NO_RULES, protection_rules: [{ id: 3, type: 'branch_policy', reviewers: [reviewer()] }] },
+  ];
+  for (const environment of unheld) {
+    await refuses({ notes: HELD_NOTES, environment }, (error) => named.test(error.message) && /the desktop-publish environment has no required reviewer/.test(error.message) && how.test(error.message));
+  }
+  // The environment does not exist (GitHub would create it bare at the publish job), or its answer is not an environment.
+  await refuses({ notes: HELD_NOTES }, (error) => named.test(error.message) && /the desktop-publish environment cannot be read \(GitHub API GET [^)]*failed \(404\)\)/.test(error.message) && how.test(error.message));
+  for (const environment of [{}, null, [], 'desktop-publish', { name: 'desktop-publish' }, { name: 'desktop-publish', protection_rules: {} }, { ...heldBy(reviewer()), name: 'desktop-release' }]) {
+    await refuses({ notes: HELD_NOTES, environment }, (error) => named.test(error.message) && /the desktop-publish environment's protection rules cannot be read/.test(error.message) && how.test(error.message));
+  }
+  // Any line starting with Server: declares the hold, a malformed one too: the gate never guesses it away.
+  for (const line of ['Server: 0.6.0', 'Server:0.6.0', 'Server: to be decided', 'Server:', 'Server: 0.6.0\r']) {
+    await refuses({ notes: `# notes\n\n${line}\nWire: 11\n`, environment: NO_RULES }, named);
+  }
+  // It refuses before anything else is spent: no green-run wait, no download, and nothing was written.
+  const w = world({ notes: HELD_NOTES, environment: NO_RULES });
+  await assert.rejects(w.gate(), named);
+  assert.deepEqual([w.greenCalls, w.ghCalls], [[], []]);
+  assert.throws(() => readFileSync(w.env.GITHUB_OUTPUT), /ENOENT/);
+  rmSync(w.dir, { recursive: true, force: true });
+  // Who the reviewers are is nobody's business in a log: a refusal names no login and no id.
+  await refuses({ notes: HELD_NOTES, environment: heldBy({ type: 'App', reviewer: { login: 'the-owner', id: 583231 } }) }, (error) => !/the-owner|583231/.test(error.message));
+  // The dry-run tag and a dispatched run are held the same way.
+  await refuses({ version: '0.0.0-alpha.0', notes: HELD_NOTES, environment: NO_RULES }, /docs\/releases\/desktop\/0\.0\.0-alpha\.0\.md names a server release/);
+  await refuses({ ...dispatched(), notes: HELD_NOTES, environment: NO_RULES }, named);
+});
+
+test('a_release_without_a_server_line_never_reads_the_environment', async () => {
+  // Notes without the line: the gate reads them at the gated commit and asks the API nothing new, whatever the
+  // environment looks like (here it does not even exist).
+  for (const notes of [NOTES, '', 'The Server: 0.6.0 release\n server: x\nserver: 0.6.0\n- Server: 0.6.0\nWire: 11\n']) {
+    const w = world({ notes });
+    const out = await w.gate();
+    assert.equal(out.dry_run, 'false');
+    assert.deepEqual(w.gitCalls.filter((call) => call.includes(w.notesPath)), [`ls-tree --name-only ${SHA} -- ${w.notesPath}`, `show ${SHA}:${w.notesPath}`]);
+    assert.deepEqual(w.seen.filter((path) => path.includes('/environments')), []);
+    rmSync(w.dir, { recursive: true, force: true });
+  }
+  // The default gate makes exactly the calls it made before the hold existed.
+  const w = world({ notes: NOTES });
+  await w.gate();
+  assert.deepEqual(w.seen.map((path) => path.replace(/\?.*$/, '')).filter((path, i, all) => all.indexOf(path) === i), [
+    `/repos/${REPO}/actions/workflows/desktop-sign.yml/runs`, `/repos/${REPO}/commits/refs/tags/${TAG}`, `/repos/${REPO}/actions/runs/${RUN}`, `/repos/${REPO}/releases`,
+  ]);
+  rmSync(w.dir, { recursive: true, force: true });
+});
+
+test('a_tag_without_notes_is_not_held', async () => {
+  // The dry-run tag needs no notes file, and old tags have theirs elsewhere: no file at the gated commit, no hold.
+  for (const over of [{ version: '0.0.0-alpha.0' }, {}, { version: '0.2.0-alpha.29', tag: 'desktop-v0.2.0-alpha.29' }]) {
+    const w = world(over);
+    await w.gate();
+    assert.deepEqual(w.gitCalls.filter((call) => call.includes(w.notesPath)), [`ls-tree --name-only ${SHA} -- ${w.notesPath}`], 'the gate asks whether the file exists, and reads nothing');
+    assert.deepEqual(w.seen.filter((path) => path.includes('/environments')), []);
+    rmSync(w.dir, { recursive: true, force: true });
+  }
+  // Only "no such file" means no hold. An answer the gate cannot read, or notes it cannot show, refuse.
+  await refuses({ lsTree: 'docs/releases/desktop/other.md\n' }, /cannot tell whether docs\/releases\/desktop\/0\.2\.0-alpha\.3\.md exists/);
+  await refuses({ lsTree: `docs/releases/desktop/${VERSION}.md\n` }, /unexpected git show/);
+});
+
+// A held run waits in publish with the status `waiting`. No other sign run may pass its gate meanwhile: a newer
+// release would overtake the held one and the feed would later move backwards.
+test('a_run_waiting_for_its_go_blocks_every_other_sign_run', async () => {
+  assert.ok(ACTIVE_STATUSES.includes('waiting'));
+  await refuses({ signRuns: (r) => { r.waiting = [{ id: 12, event: 'workflow_run', status: 'waiting' }]; } }, /another desktop-sign run is waiting; one release at a time(?![^]*\b12\b)/);
+  await refuses({ ...dispatched(), signRuns: (r) => { r.waiting = [{ id: 12, event: 'workflow_run', status: 'waiting' }]; } }, /another desktop-sign run is waiting/);
+  // It blocks before anything is read about the new release.
+  const w = world({ signRuns: (r) => { r.waiting = [{ id: 12 }]; } });
+  await assert.rejects(w.gate(), /another desktop-sign run is waiting/);
+  assert.deepEqual([w.gitCalls, w.ghCalls, w.seen.filter((path) => !path.includes('/runs?status='))], [[], [], []]);
+  rmSync(w.dir, { recursive: true, force: true });
+  // The run's own entry never blocks it.
+  const own = world({ signRuns: (r) => { r.waiting = [{ id: 7 }]; } });
+  await own.gate();
+  rmSync(own.dir, { recursive: true, force: true });
 });
 
 test('the workflows are the renamed desktop-release.yml and desktop-sign.yml', () => {

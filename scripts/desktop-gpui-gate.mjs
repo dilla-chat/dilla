@@ -14,6 +14,9 @@
 //      commit;
 //   3. the triggering run is desktop-release.yml of this repository, for exactly that tag and commit, and green;
 //   4. the commit is an ancestor of origin/main, and dilla-desktop's Cargo version there is the tag's;
+//   4b. (the release hold, backlog R4) when the desktop notes at that commit name a server release, on a line starting
+//      with `Server:`, the environment desktop-publish has a required reviewer, so the publish job will wait for the
+//      owner's go. Notes without the line, or no notes file at the commit, ask nothing of the environment;
 //   5. the commit's tree has a green nightly or release desktop-gpui run and no ci-nightly issue is open
 //      (scripts/server-release-gate.mjs --workflow=desktop-gpui; without RELEASE_TAG it never dispatches);
 //   6. the tag's release is a draft prerelease made by github-actions[bot], holding exactly the five Linux assets and
@@ -24,9 +27,9 @@
 // Outputs (GITHUB_OUTPUT): tag, version, sha, release_run, release_id, sums_sha256, dry_run. The verified files stay in the
 // download directory for the workflow to pass on as an artifact.
 //
-// `check-feed` is the publish job's cross-check: a signed feed verifies under the pinned key, names the release's
-// version (with --tag: it is the format-2 feed, and names the release's tag too), and lists exactly the files in a
-// directory by size and sha512.
+// `check-feed` is the cross-check of the sign, attach and publish jobs: a signed feed verifies under the pinned key,
+// names the release's version (with --tag: it is the format-2 feed, and names the release's tag too), and lists exactly
+// the files in a directory by size and sha512.
 //
 // Usage:
 //   GH_TOKEN=... HINT_TAG=... HINT_RUN=... desktop-gpui-gate.mjs gate <download-dir>
@@ -39,6 +42,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { run as greenRunGate } from './server-release-gate.mjs';
 import { assetNames, loadTrust, verify as verifyFeed } from './desktop-gpui-feed.mjs';
+import { serverLines } from './check-release-notes.mjs';
 
 export const SIGN_WORKFLOW = '.github/workflows/desktop-sign.yml';
 export const RELEASE_WORKFLOW = '.github/workflows/desktop-release.yml';
@@ -59,7 +63,10 @@ export function parseTag(text) {
 }
 export const LINUX_SUFFIXES = Object.freeze(['linux-x64.AppImage', 'linux-x64.tar.gz', 'linux-x64.deb', 'linux-x64.rpm', 'linux-x64.aur.tar.gz']);
 export const BOT = 'github-actions[bot]';
+/** A run is active while it is `waiting` too: a held release waits in publish, and no other release may overtake it. */
 export const ACTIVE_STATUSES = Object.freeze(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
+/** The environment desktop-sign.yml's publish job enters. A required reviewer on it holds a release back. */
+export const PUBLISH_ENVIRONMENT = 'desktop-publish';
 export const linuxAssets = (version) => LINUX_SUFFIXES.map((suffix) => `dilla-${version}-${suffix}`);
 
 const API_ORIGIN = 'https://api.github.com';
@@ -123,6 +130,36 @@ export function parseSums(text) {
   return sums;
 }
 
+/**
+ * The declared hold (backlog R4). The desktop notes of a release that ships with a server release hold a line
+ * `Server: <version>` (scripts/check-release-notes.mjs demands it when the wire changes). Such a release must not go
+ * public by itself: its publish job has to wait for a reviewer on PUBLISH_ENVIRONMENT. GitHub creates a missing
+ * environment with no rules, and a job whose environment has no reviewer starts at once, so a forgotten switch would
+ * publish silently. This refuses instead, before anything is built, unless the API shows a required-reviewers rule with
+ * at least one reviewer. Whatever it cannot establish is a refusal.
+ *
+ * The notes are read at the gated commit, as data. No notes file there (the dry-run tag, an old tag) declares nothing,
+ * and notes without the line never reach the API. Returns whether a hold is declared.
+ */
+export async function requireDeclaredHold({ api, git, repo, sha, version }) {
+  const path = `docs/releases/desktop/${version}.md`;
+  const listed = git(['ls-tree', '--name-only', sha, '--', path]).trim();
+  if (listed === '') return false;
+  if (listed !== path) throw new Error(`cannot tell whether ${path} exists at ${sha}`);
+  if (serverLines(git(['show', `${sha}:${path}`])).length === 0) return false;
+  const refuse = (why) => new Error(`${path} names a server release (a "Server:" line), so this release must wait for the owner's go, but ${why}. Nothing was built and the draft is untouched: switch the hold on, then dispatch desktop sign again (RELEASING.md, "Release the server and the desktop together")`);
+  let environment;
+  try { environment = await api(`/repos/${repo}/environments/${PUBLISH_ENVIRONMENT}`); } catch (error) { throw refuse(`the ${PUBLISH_ENVIRONMENT} environment cannot be read (${error?.message ?? 'no answer'})`); }
+  if (environment?.name !== PUBLISH_ENVIRONMENT || !Array.isArray(environment.protection_rules)) throw refuse(`the ${PUBLISH_ENVIRONMENT} environment's protection rules cannot be read`);
+  // A reviewer is a user or a team with an id. Who it is stays out of the log.
+  const reviewers = environment.protection_rules
+    .filter((rule) => rule?.type === 'required_reviewers' && Array.isArray(rule.reviewers))
+    .flatMap((rule) => rule.reviewers)
+    .filter((entry) => ['User', 'Team'].includes(entry?.type) && Number.isSafeInteger(entry.reviewer?.id) && entry.reviewer.id > 0);
+  if (reviewers.length === 0) throw refuse(`the ${PUBLISH_ENVIRONMENT} environment has no required reviewer, so publish would not wait`);
+  return true;
+}
+
 /** The subjects of one verified attestation as "name sha256" lines, sorted. */
 const subjectSet = (result) => (result?.verificationResult?.statement?.subject ?? [])
   .map((s) => `${s?.name} ${s?.digest?.sha256}`).sort().join('\n');
@@ -171,6 +208,9 @@ export async function runGate({ env, api, git, gh, downloadDir, greenRun = green
   try { git(['merge-base', '--is-ancestor', sha, 'origin/main']); } catch { throw new Error(`${tag} points at ${sha}, which is not on main`); }
   const cargo = cargoVersion(git(['show', `${sha}:clients/desktop/dilla-desktop/Cargo.toml`]));
   if (cargo !== version) throw new Error(`dilla-desktop is ${cargo} at ${sha}, the tag says ${version}`);
+
+  // 4b. A release whose notes name a server release waits for the owner's go: a reviewer must hold its publish job.
+  if (await requireDeclaredHold({ api, git, repo, sha, version })) log(`${tag} names a server release: ${PUBLISH_ENVIRONMENT} has a required reviewer, so publish will wait for the go`);
 
   // 5. A green nightly or release desktop-gpui run on this commit's tree, and no open ci-nightly issue.
   await greenRun({ GH_TOKEN: env.GH_TOKEN, GITHUB_REPOSITORY: repo }, sha, { workflow: 'desktop-gpui', log, ...greenRunOptions });
