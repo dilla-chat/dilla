@@ -506,15 +506,70 @@ fn a_download_finishing_after_forget_keeps_nothing() {
     assert_eq!(claimed.len(), 1);
     let generation = claimed[0].4;
     let _ = rt.forget_community(C, &[]);
-    assert!(!rt.keep_download(C, a, Arc::from(vec![1i16; 4]), generation));
+    let nothing = || panic!("a clip that is not kept is not published");
+    assert!(!rt.keep_download(C, a, Arc::from(vec![1i16; 4]), generation, nothing));
     assert!(rt.clips.get(a).is_none());
     // A community the list no longer names keeps nothing either.
     let b = AssetId([2; 16]);
     let other = CommunityId([2; 16]);
     lock(&rt.st).known = Some(HashSet::new());
-    assert!(!rt.keep_download(other, b, Arc::from(vec![1i16; 4]), 0));
+    assert!(!rt.keep_download(other, b, Arc::from(vec![1i16; 4]), 0, nothing));
     lock(&rt.st).known = Some([other].into());
-    assert!(rt.keep_download(other, b, Arc::from(vec![1i16; 4]), 0));
+    let published = AtomicUsize::new(0);
+    assert!(rt.keep_download(other, b, Arc::from(vec![1i16; 4]), 0, || {
+        published.fetch_add(1, Ordering::SeqCst);
+    }));
+    assert_eq!(
+        published.load(Ordering::SeqCst),
+        1,
+        "a kept clip is published once"
+    );
+}
+
+/// A catalog publish and a download's own publish are ordered as their reads and writes of the clip store are: the
+/// last one published says what the store holds. Read and published apart, a catalog that read the store just before
+/// a download wrote it published its older `cached = false` after the download's `cached = true`, and the sound stayed
+/// shown as not downloaded although its clip was held (the `timed_out_member_cannot_add_or_play` timeout of the client
+/// tests); a blob that failed validation stayed shown as still loading the same way.
+#[test]
+fn a_catalog_publish_never_overwrites_the_download_it_did_not_see() {
+    let rt = Arc::new(Runtime::new(ClipStore::memory()));
+    for round in 0..2_000u32 {
+        // A community and a sound of their own each round, so every read of the store is as short as the first.
+        let community = CommunityId(std::array::from_fn(|i| round.to_be_bytes()[i % 4]));
+        let a = AssetId(community.0);
+        let fails = round % 2 == 1;
+        // Every publish of what the store holds of the sound (cached, bad), in order.
+        let published = Arc::new(Mutex::new(Vec::new()));
+        let start = Arc::new(std::sync::Barrier::new(2));
+        let download = {
+            let (rt, log, start) = (rt.clone(), published.clone(), start.clone());
+            std::thread::spawn(move || {
+                start.wait();
+                if fails {
+                    rt.mark_bad_download(community, a, || lock(&log).push((false, true)));
+                } else {
+                    let pcm: Arc<[i16]> = Arc::from(vec![1i16; 4]);
+                    assert!(rt.keep_download(community, a, pcm, 0, || {
+                        lock(&log).push((true, false));
+                    }));
+                }
+            })
+        };
+        start.wait();
+        rt.with_clip_status(community, |_, cached, bad| {
+            lock(&published).push((cached.contains(&a), bad.contains(&a)));
+        });
+        download.join().expect("the download ends");
+        let held = (rt.clips.get(a).is_some(), rt.clips.is_bad(a));
+        assert_eq!(held, (!fails, fails));
+        let published = lock(&published).clone();
+        assert_eq!(
+            published.last(),
+            Some(&held),
+            "round {round}: the last publish is older than the store: {published:?}"
+        );
+    }
 }
 
 /// Round 1, m2: a join that keeps failing backs off (10 s doubling to 10 min) and stops on a final refusal.

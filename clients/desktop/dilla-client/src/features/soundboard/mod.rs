@@ -688,13 +688,30 @@ impl Runtime {
         out
     }
 
-    /// A finished download's clip kept, unless its community was forgotten since (or is no longer known).
+    /// Hands `publish` the runtime state and what the clip store holds of `community` (its cached sounds, its bad ones),
+    /// read under the state lock and still under it. A download writes the store and publishes what it wrote under the
+    /// same lock ([`Self::keep_download`], [`Self::mark_bad_download`]), so what is published from this read goes out
+    /// before any later write to the store does, never after it: the last publish says what the store holds. `publish`
+    /// only queues its publish (`Inner::publish`); it must not take the state lock again.
+    fn with_clip_status<T>(
+        &self,
+        community: CommunityId,
+        publish: impl FnOnce(&mut RtState, &HashSet<AssetId>, &HashSet<AssetId>) -> T,
+    ) -> T {
+        let mut st = lock(&self.st);
+        let (cached, bad) = self.clips.status(community);
+        publish(&mut st, &cached, &bad)
+    }
+
+    /// A finished download's clip kept, unless its community was forgotten since (or is no longer known), and then
+    /// `published` called, still under the state lock ([`Self::with_clip_status`] says why).
     pub(crate) fn keep_download(
         &self,
         community: CommunityId,
         asset: AssetId,
         pcm: Arc<[i16]>,
         generation: u64,
+        published: impl FnOnce(),
     ) -> bool {
         // Checked and kept under the state lock, so a forget cannot fall between (the lock order is state, then clips).
         let st = lock(&self.st);
@@ -703,7 +720,19 @@ impl Runtime {
         {
             return false;
         }
-        self.clips.put(community, asset, pcm).is_ok()
+        let kept = self.clips.put(community, asset, pcm).is_ok();
+        if kept {
+            published();
+        }
+        kept
+    }
+
+    /// A download whose blob failed to open or validate: the sound is marked bad, and then `published` called, both
+    /// under the state lock ([`Self::with_clip_status`] says why).
+    fn mark_bad_download(&self, community: CommunityId, asset: AssetId, published: impl FnOnce()) {
+        let _st = lock(&self.st);
+        let _ = self.clips.mark_bad(community, asset);
+        published();
     }
 
     /// The communities this account is in, read: the clips of every other community go (left while this client was
@@ -1577,34 +1606,43 @@ pub(crate) async fn reconcile_catalog(inner: &Arc<Inner>, community: CommunityId
         .await
         .unwrap_or_default();
     let rt = inner.soundboard();
-    let (cached, bad) = rt.clips.status(community);
     let prefs = inner.prefs().clone();
-    let entries = entries_of(&rows, &cached, &bad, |a| {
-        prefs.get::<String>(&favourite_key(community, a)).as_deref() == Some("1")
-    });
-    let live_refs = {
-        let mut st = lock(&rt.st);
+    let favourites: HashSet<AssetId> = rows
+        .iter()
+        .map(|r| r.asset)
+        .filter(|a| {
+            prefs
+                .get::<String>(&favourite_key(community, *a))
+                .as_deref()
+                == Some("1")
+        })
+        .collect();
+    // The clip store is read and the catalog published under one hold of the state lock: a download that ends meanwhile
+    // writes its clip and publishes it after this publish, not between the read and it. Read and published apart, a
+    // `cached = false` read just before a download's write was published after the download's `cached = true`, and
+    // nothing published the catalog again before the next ready or op 54.
+    rt.with_clip_status(community, |st, cached, bad| {
+        let entries = entries_of(&rows, cached, bad, |a| favourites.contains(&a));
         st.plan_rows.insert(
             community,
             rows.iter().map(|r| (r.asset, r.blob, r.size)).collect(),
         );
-        let live = st.live_refs.get(&community).copied().unwrap_or(0);
-        let sig = (rows.iter().map(|r| r.asset).collect::<Vec<_>>(), live);
+        let live_refs = st.live_refs.get(&community).copied().unwrap_or(0);
+        let sig = (rows.iter().map(|r| r.asset).collect::<Vec<_>>(), live_refs);
         if st.signature.get(&community) != Some(&sig) {
             st.signature.insert(community, sig);
             st.requests.entry(community).or_default().reset();
         }
-        live
-    };
-    inner.publish(move |s| {
-        s.soundboard.catalogs.insert(
-            community,
-            Catalog {
-                entries,
-                complete,
-                live_refs,
-            },
-        );
+        inner.publish(move |s| {
+            s.soundboard.catalogs.insert(
+                community,
+                Catalog {
+                    entries,
+                    complete,
+                    live_refs,
+                },
+            );
+        });
     });
     prefetch(inner);
     // Wire 9: the same catalog holds the server icon.
@@ -1825,9 +1863,21 @@ async fn download(
     } else {
         None
     };
+    // The entry shown as the clip store now holds it: cached, or bad. Queued under the state lock the store was written
+    // under (`keep_download`, `mark_bad_download`), so no catalog that read the store before the write follows it.
+    let show = |cached: bool| {
+        inner.publish(move |s| {
+            if let Some(cat) = s.soundboard.catalogs.get_mut(&community)
+                && let Some(e) = cat.entries.iter_mut().find(|e| e.asset == asset)
+            {
+                e.cached = cached;
+                e.bad = !cached;
+            }
+        });
+    };
     match opened.map(|clip| clip::validate_clip(&clip)) {
         Some(Ok(pcm)) => {
-            if rt.keep_download(community, asset, pcm, generation) {
+            if rt.keep_download(community, asset, pcm, generation, || show(true)) {
                 lock(&rt.st).fetch.remove(&asset);
             } else if lock(&rt.st)
                 .generation
@@ -1838,26 +1888,14 @@ async fn download(
             {
                 // The store was busy (or failed): the sound waits out its backoff before it is fetched again.
                 backoff(rt);
-                return;
-            } else {
-                // Forgotten meanwhile: nothing is kept, nothing published.
-                return;
             }
+            // Else forgotten meanwhile: nothing is kept, nothing published.
         }
         _ => {
             log::info!("soundboard: a sound failed validation and is shown unavailable");
-            let _ = rt.clips.mark_bad(community, asset);
+            rt.mark_bad_download(community, asset, || show(false));
         }
     }
-    let cached = rt.clips.get(asset).is_some();
-    inner.publish(move |s| {
-        if let Some(cat) = s.soundboard.catalogs.get_mut(&community)
-            && let Some(e) = cat.entries.iter_mut().find(|e| e.asset == asset)
-        {
-            e.cached = cached;
-            e.bad = !cached;
-        }
-    });
 }
 
 /// Starts the client's soundboard tick: reconciles each community that needs it, runs `assets_due`, ages the

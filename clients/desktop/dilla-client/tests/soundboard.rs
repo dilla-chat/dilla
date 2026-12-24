@@ -97,15 +97,54 @@ async fn catalog_read(c: &Client, community: CommunityId) -> std::sync::Arc<AppS
     .await
 }
 
-/// Waits until `c` lists `asset` in `community`, its clip cached.
+/// What `community`'s published catalog shows of `asset`: whether it is listed, shown cached and shown bad, then
+/// whether the catalog is complete and its live references. `None`: no catalog is published. No id and no name.
+fn shown(
+    s: &AppState,
+    community: CommunityId,
+    asset: AssetId,
+) -> Option<(bool, bool, bool, bool, u32)> {
+    s.soundboard.catalogs.get(&community).map(|k| {
+        let e = k.entries.iter().find(|e| e.asset == asset);
+        (
+            e.is_some(),
+            e.is_some_and(|e| e.cached),
+            e.is_some_and(|e| e.bad),
+            k.complete,
+            k.live_refs,
+        )
+    })
+}
+
+/// Waits until `c` lists `asset` in `community`, its clip cached. A wait that ends unmet says what the catalog showed
+/// and whether the clip was held: a sound never listed, one listed and never downloaded, and one downloaded but still
+/// shown as not cached are three different faults, and a timeout that names none of them cannot be told apart in CI.
 async fn cached(c: &Client, community: CommunityId, asset: AssetId) {
-    wait_for(c, WAIT, "the sound is listed and cached", |s| {
-        s.soundboard
-            .catalogs
-            .get(&community)
-            .is_some_and(|k| k.entries.iter().any(|e| e.asset == asset && e.cached))
+    let mut state = c.state();
+    let met = tokio::time::timeout(WAIT, async {
+        loop {
+            let s = state.borrow_and_update().clone();
+            if matches!(shown(&s, community, asset), Some((true, true, ..))) {
+                return;
+            }
+            if state.changed().await.is_err() {
+                // The client is gone: nothing more is published, and the wait runs out.
+                std::future::pending::<()>().await;
+            }
+        }
     })
     .await;
+    if met.is_err() {
+        let s = c.state().borrow().clone();
+        panic!(
+            "timed out waiting for the sound to be listed and cached: the catalog shows (listed, cached, bad, \
+             complete, live references) {:?}, the clip is held: {} ({:?}, phase {:?})",
+            shown(&s, community, asset),
+            c.soundboard().clip(asset).is_some(),
+            s.connection,
+            s.account.phase
+        );
+    }
     assert!(c.soundboard().clip(asset).is_some(), "the clip is held");
 }
 
