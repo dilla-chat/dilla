@@ -116,6 +116,25 @@
 - [ ] **Step 3: Implement.** Run `node --test scripts/desktop-gpui-package-linux.test.mjs` and `npm run check:ci`. Expected: PASS. Record the package sizes before and after if you built them.
 - [ ] **Step 4: Commit.**
 
+### Task 5: A pull-request step proves the Linux package format
+
+**Context:** from the review of Task 4. The deb and rpm are set to xz, but no CI step builds them before a real release tag: `scripts/desktop-gpui-package-linux.test.mjs` reads the config only, and the first real nfpm run is `desktop-release.yml`'s build at a tag, which cannot move. A wrong or dropped setting would fall back to gzip, or fail a release. Measured with the pinned nfpm 2.49.2 on the published alpha.47 binary: deb 70.2 → 61.1 MB, rpm 72.6 → 61.1 MB.
+
+**Files:**
+- Modify: `.github/workflows/desktop-gpui.yml` (one step in the Linux job that already has Node; no new job), `scripts/check-ci-workflow.mjs` (pin the step)
+- Create: `scripts/desktop-gpui-package-format.mjs` (packages a stub binary with the pinned nfpm and checks both payloads)
+- Test: `scripts/desktop-gpui-package-format.test.mjs`, `scripts/check-ci-workflow.test.mjs`; add the new test file to `test:ci-check` in `package.json`
+
+**Behaviour:**
+- The step installs the pinned nfpm (`bash scripts/install-ci-tool.sh nfpm`), packages a small stub binary through `clients/desktop/packaging/linux/nfpm.yaml` into a temporary directory, and fails unless the deb holds `data.tar.xz` and the rpm's payload compressor is `xz`. It reads the formats without installing the packages.
+- It runs in the pull-request tier on Linux only and adds well under a minute.
+- The checker refuses a workflow without the step.
+
+- [ ] **Step 1: Write the failing tests:** `the_format_check_accepts_xz_and_refuses_gzip` (the script's two check functions on fixture listings) and `the_linux_job_proves_the_package_format` (the checker).
+- [ ] **Step 2: Implement.** Reuse the packaging script's nfpm invocation; do not copy its option list.
+- [ ] **Step 3: Run** `npm run check:ci` and `npm run test:ci-check`. Expected: PASS.
+- [ ] **Step 4: Commit.**
+
 ## Later in this batch
 
 These need a design note or a triage first; their tasks are added to this plan when that is written.
@@ -126,5 +145,5 @@ These need a design note or a triage first; their tasks are added to this plan w
 
 ## Order and models
 
-- **Order:** T1, T3 and T4 touch disjoint files and run in parallel. T2 builds the desktop crates, so it starts when no other agent is running a large cargo build.
-- **Models:** Fable for T1, T2 and every review; Opus for T3 and T4.
+- **Order:** T1, T3 and T4 touch disjoint files and run in parallel. T2 builds the desktop crates. T5 (added after the review of T4) touches the same workflow and checker as T1, so it follows T1.
+- **Models:** Fable for T1, T2 and every review; Opus for T3, T4 and T5.
