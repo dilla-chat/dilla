@@ -347,7 +347,34 @@
 - [ ] **Step 4: Prove it on the real tree**, only when no cargo is running (`pgrep cargo` prints nothing; if it does, skip this step and say so): run `npm run target:cap`, and record the before and after line. It must sweep more than 0.
 - [ ] **Step 5: Docs** (the three places above describe the layout the sweep covers). Commit.
 
+### Task 13: Starting a first camera or share no longer rebuilds everyone's incoming video
+
+**Context:** found 2026-12-24 while debugging a 1-in-6 failure of the three-peer live test (`clients/desktop/dilla-media/tests/live.rs:488`). The root cause and the evidence are in the debug report kept in the plan's SDD workspace (`late-joiner-camera-debug-report.md`): when a participant publishes their first video, the vendored LiveKit SDK's `munge_x_google_start_bitrate` (`core/vendor/livekit/src/rtc_engine/peer_transport.rs:404-502`, called around `:579-611`) rewrites the fmtp of every video m-section of the single PeerConnection, receive-only ones included. libwebrtc then recreates every video receive stream, and a packet in flight during the recreation leaves a stream without its sink for good: frames decode and are dropped ("VideoReceiveStreamInterface not connected to a VideoSink"). For a person in a call, every watched video freezes for about half a second whenever anyone starts a first camera or share, and now and then one stays frozen until it is subscribed again.
+
+**Files:**
+- Modify: `core/vendor/livekit/src/rtc_engine/peer_transport.rs` (marked `DILLA PATCH`), `core/vendor/README.md` (the livekit heading: the change, its reason, the test that pins it, when to remove it)
+- Modify: `clients/desktop/dilla-media/src/room.rs` (a read-out of inbound video statistics next to `Call::sent_video`, about `:2205`), `clients/desktop/dilla-media/examples/call-peer.rs` (a `received` command)
+- Test: `clients/desktop/dilla-media/tests/live.rs`, `clients/desktop/dilla-media/tests/support/live.rs`, and a unit test of the SDP function beside it in the vendored file or in `clients/desktop/dilla-media/tests/` (follow how `core/vendor/README.md` says vendored patches are pinned, and `tests/vendored_patches.rs` if it lists them)
+- Docs: `docs/user/voice.md` only if it describes the freeze as a known limit
+
+**Behaviour:**
+- The start-bitrate hint is written only into `m=video` sections that send. A section with `a=recvonly` or `a=inactive` is copied through byte for byte, and so is every non-video section.
+- The hint keeps working for the published video: the sending section carries it exactly as today.
+- With two PeerConnections the offer has no receive-only section, so nothing changes there.
+
+**Interfaces:**
+- Produces: `Call::received_video(...)` (name it to match `Call::sent_video`), giving at least the PLI count of one remote participant's inbound video; `call-peer` command `received`.
+
+- [ ] **Step 1: Write the failing tests:**
+  - A unit test of the SDP rewrite, `the_start_bitrate_hint_leaves_receive_only_video_sections_untouched`: an SDP with one sending and two receive-only video sections and an audio section; only the sending section changes, the rest is byte-identical.
+  - `the_hint_is_still_written_into_the_sending_video_section`.
+  - A live test, `starting_a_camera_does_not_rebuild_the_videos_being_watched`: Alice shares her camera; Bob shows frames of it; Bob shares his camera; Bob shows 30 more frames of Alice's; Bob's inbound video stream for Alice has a PLI count of 0. Unpatched it is at least 1.
+- [ ] **Step 2: Run** them. Expected: the first and third FAIL.
+- [ ] **Step 3: Implement** the per-section rewrite; add the read-out and the `received` command.
+- [ ] **Step 4: Run** `CARGO_BUILD_JOBS=2 TMPDIR=/home/thim/.cache/dg npm run cargo -- test -p dilla-media --test live --locked -- --ignored --exact starting_a_camera_does_not_rebuild_the_videos_being_watched three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new_key`, the vendored-patch guard test, and the CI step's first media command once. Expected: PASS. Loop the three-peer test ten times, one run at a time, and record the result.
+- [ ] **Step 5: README entry, then commit.**
+
 ## Order and models
 
-- **Order:** T1, T2 and T6 touch disjoint files, so they can run in parallel. T3 runs alone (opus). T4, then T5, because both touch `check-log-privacy.mjs`. T7 runs after T1 and T4, because it touches the messages.rs and session.rs areas. T8, then T9 (added 2026-12-24 for Jonas's "Remove, Rust peer"): T9 deletes what T8 replaces. T10 and T11 (added 2026-12-24 for Jonas's "Count cursorless as 0" and "Ask to be re-added"): T10 runs at once, because it touches the store and ds; T11 runs after the Bot cursor fix round, in the same files. T12 (added 2026-12-24, found while pruning) touches only the ci-local file-system scripts and runs at once.
+- **Order:** T1, T2 and T6 touch disjoint files, so they can run in parallel. T3 runs alone (opus). T4, then T5, because both touch `check-log-privacy.mjs`. T7 runs after T1 and T4, because it touches the messages.rs and session.rs areas. T8, then T9 (added 2026-12-24 for Jonas's "Remove, Rust peer"): T9 deletes what T8 replaces. T10 and T11 (added 2026-12-24 for Jonas's "Count cursorless as 0" and "Ask to be re-added"): T10 runs at once, because it touches the store and ds; T11 runs after the Bot cursor fix round, in the same files. T12 (added 2026-12-24, found while pruning) touches only the ci-local file-system scripts and runs at once. T13 (added 2026-12-24, from a flake that was a product bug) touches the vendored LiveKit SDK and dilla-media.
 - **Models:** sonnet for T1, T2, T4, T5, T6, T7, T9; opus for T3, T8 (E2EE test design), T10 and T11 (retention and MLS group state) and the final reviews.
