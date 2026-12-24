@@ -941,4 +941,75 @@ mod tests {
         );
         assert!(!lines.iter().any(|l| l.contains("5ec2e7")), "{lines:?}");
     }
+
+    /// A host with one output device that the test drives: it keeps the callback the speaker opened on it.
+    #[derive(Default)]
+    struct OneOutput(Mutex<Option<devices::OutputSource>>);
+
+    struct Open;
+
+    impl Running for Open {}
+
+    impl AudioHost for OneOutput {
+        fn list(&self) -> devices::DeviceList {
+            devices::DeviceList::default()
+        }
+
+        fn open_input(
+            &self,
+            _: Option<&DeviceId>,
+            _: devices::InputSink,
+            _: devices::OnLost,
+        ) -> Result<Box<dyn Running>, MediaError> {
+            Err(MediaError::Audio("no microphone".into()))
+        }
+
+        fn open_output(
+            &self,
+            _: Option<&DeviceId>,
+            source: devices::OutputSource,
+            _: devices::OnLost,
+        ) -> Result<Box<dyn Running>, MediaError> {
+            *self.0.lock().unwrap() = Some(source);
+            Ok(Box::new(Open))
+        }
+    }
+
+    /// How long the callback may take to return before the test calls it stuck. A stall bound, not a budget: the test
+    /// is over as soon as the callback returns, and only a callback that waits for the lock ever gets this far.
+    const STUCK: Duration = Duration::from_secs(30);
+
+    /// PR #304's CI flake (macOS, job 159642770735). This was a timing test in tests/audio.rs: pushers spun on every
+    /// other core while each of 500 callbacks had to return within 5 ms of wall-clock time, and one took 6.5 ms (in PR
+    /// #183, 12.8 ms). It timed the scheduler: the pushers, the test and the speaker's worker are more threads than a
+    /// 3-core runner has cores. Reproduced on Linux on three shared CPUs, every slow callback had run for under 0.2 ms
+    /// and spent the rest runnable, taken off its CPU; none had blocked on anything.
+    ///
+    /// The property needs no clock. A pusher holds the source map for the whole of its `push`. The test holds it the
+    /// same way and runs the callback the speaker opened on the device: one that took that lock could not return
+    /// before the test lets go of it, so its return is the proof, however loaded the machine is.
+    #[test]
+    fn the_playout_callback_never_waits_for_a_pusher() {
+        let device = Arc::new(OneOutput::default());
+        let speaker = Speaker::open_with(device.clone(), Apm::default(), None, None).unwrap();
+        let sink = speaker.sink();
+        sink.push("voice", &[1000; FRAME_SAMPLES]);
+        let mut callback = device.0.lock().unwrap().take().unwrap();
+        // A pusher in the middle of its push: it holds the map until the callback has returned.
+        let pushing = sink.pool.keys.lock().unwrap();
+        let (returned_tx, returned) = mpsc::channel();
+        let device_thread = std::thread::spawn(move || {
+            let mut out = [0i16; FRAME_SAMPLES];
+            callback(&mut out);
+            let _ = returned_tx.send(out);
+        });
+        let played = returned.recv_timeout(STUCK);
+        drop(pushing);
+        device_thread.join().unwrap();
+        let played = played.expect("the playout callback waited for the lock a pusher holds");
+        assert!(
+            played.iter().all(|s| *s == 1000),
+            "the callback played what was queued"
+        );
+    }
 }

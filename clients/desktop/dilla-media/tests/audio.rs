@@ -683,9 +683,10 @@ fn enhanced_lowers_noise_10db_on_device_path() {
 
 /// Pushes `input` frame by frame (faster than real time, but never more than [`MAX_AHEAD`] frames ahead of the capture
 /// thread) and returns every output frame.
-/// Held by the tests that load every core (the playout test's four spinning pushers) and by the ones that need CPU time
-/// to finish ([`run_frames`]'s noise suppression): side by side on a 4-vCPU runner, the pushers starved the suppression
-/// thread past its stall bound and the playout callback past its budget (PR #176, run 43839509719).
+/// Held by the tests that load a core (a spinning pusher) and by the ones that need CPU time to finish ([`run_frames`]'s
+/// noise suppression): side by side on a 4-vCPU runner, the four spinning pushers of the playout timing test that was
+/// here starved the suppression thread past its stall bound (PR #176, run 43839509719). That test needs no clock and
+/// spins nothing now: `the_playout_callback_never_waits_for_a_pusher` in src/playout.rs.
 static CPU_HEAVY: Mutex<()> = Mutex::new(());
 
 /// Half a second of audio: well inside the capture's 1 s device ring, so the fake device never overflows it.
@@ -919,51 +920,6 @@ fn a_microphone_faster_than_its_chain_still_stops() {
     assert!(
         stopped,
         "the microphone's drop waited on a worker that never left its drain"
-    );
-}
-
-#[test]
-fn the_playout_callback_never_waits_for_a_pusher() {
-    let _cpu = CPU_HEAVY
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let host = Fake::new();
-    let speaker = Speaker::open_with(Arc::new(host.clone()), Apm::default(), None, None).unwrap();
-    let sink = speaker.sink();
-    let stop = Arc::new(AtomicBool::new(false));
-    // Several remote sources push as fast as they can while the callback runs. `mix` takes no lock
-    // and allocates nothing, so only the harness could slow it: PR #183's macOS run (3-core runner)
-    // timed a 12.8 ms callback with four spinning pushers that each allocated their key per push.
-    // The pushers build their key once and leave the callback a core of its own, so the test times
-    // the mix, not the scheduler or the allocator.
-    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
-    let pushers: Vec<_> = (0..cores.saturating_sub(1).clamp(1, 4))
-        .map(|n| {
-            let (sink, stop) = (sink.clone(), stop.clone());
-            std::thread::spawn(move || {
-                let burst = vec![1000i16; 4800];
-                let key = format!("src{n}");
-                while !stop.load(Ordering::SeqCst) {
-                    sink.push(&key, &burst);
-                }
-            })
-        })
-        .collect();
-    let mut slowest = Duration::ZERO;
-    for _ in 0..500 {
-        let t = Instant::now();
-        let out = host.pull(FRAME_SAMPLES);
-        slowest = slowest.max(t.elapsed());
-        assert_eq!(out.len(), FRAME_SAMPLES);
-    }
-    stop.store(true, Ordering::SeqCst);
-    for p in pushers {
-        p.join().unwrap();
-    }
-    println!("busy pushers: slowest playout callback {slowest:?}");
-    assert!(
-        slowest < Duration::from_millis(5),
-        "a playout callback took {slowest:?}"
     );
 }
 
