@@ -6,7 +6,8 @@
 //! track object in `OnTrack`, the room's SIF trailer arriving from the join response, and an epoch
 //! change mid-call.
 //!
-//! Needs Go (to build `cmd/dilla-testhost`, or `DILLA_TESTHOST`) and the WASI core
+//! Needs Go (to build `cmd/dilla-testhost`, or `DILLA_TESTHOST`, and for the cross-SDK test `cmd/dilla-mediabot`, or
+//! `DILLA_MEDIABOT`) and the WASI core
 //! (`internal/mlswasi/testdata/dilla_core_wasi.wasm`, or `DILLA_CORE_WASI`):
 //! `cargo test -p dilla-media --test live -- --ignored`.
 
@@ -20,7 +21,10 @@ mod support {
 
 use std::time::{Duration, Instant};
 
-use client_support::{CALL, call_raw_bob};
+use client_support::{
+    CALL, COMMUNITY, Core, Instance, RawPeer, Relay, VOICE, call_raw_bob, ingest_list_body,
+    ready_core,
+};
 use serde_json::Value;
 use support::live::*;
 
@@ -365,4 +369,432 @@ fn the_local_level_follows_what_the_microphone_sends() {
     rt.block_on(async { call.set_muted(true) });
     wait(&mut level, "0 while muted", |l| l == 0.0);
     rt.block_on(call.leave());
+}
+
+/// The KID a leaf seals under in an epoch, as the stats key it: `leaf << 8 | epoch & 0xff`, lowercase hex.
+fn kid(leaf: u64, epoch: u64) -> String {
+    format!("{:x}", (leaf << 8) | (epoch & 0xff))
+}
+
+/// The leaf `device` holds in an epoch's roster.
+fn leaf_in(e: &Epoch, device: &[u8; 16]) -> u64 {
+    e.roster
+        .iter()
+        .find(|(_, d)| d == device)
+        .expect("in the roster")
+        .0
+}
+
+/// Alice's call group CALL with a fixture Bob, as `call_raw_bob` builds it, keeping the instance (its Remove
+/// proposals) and both members' lists ingested on Alice.
+fn call_with_instance() -> (Instance, Relay, Core, RawPeer) {
+    let instance = Instance::generate();
+    let mut call = Relay::new(CALL);
+    let mut alice = ready_core(0xa1, "alice");
+    alice.call_create_and_register(&mut call, &instance, Some(&COMMUNITY), &VOICE);
+    let mut bob = RawPeer::new(0xb2, 0xb3);
+    bob.join_external_call(&mut call);
+    alice.sync(&call);
+    let body = bob.device_list_body();
+    ingest_list_body(&mut alice, &call, bob.user, bob.device, &body);
+    (instance, call, alice, bob)
+}
+
+/// A third member joins the call group by external commit; Alice and Bob apply it, Alice ingests its list.
+fn join_third(
+    call: &mut Relay,
+    alice: &mut Core,
+    bob: &mut RawPeer,
+    user: u8,
+    device: u8,
+) -> RawPeer {
+    let mut peer = RawPeer::new(user, device);
+    let seq = peer.join_external_call(call);
+    alice.sync(call);
+    bob.apply_commit(call, seq);
+    let body = peer.device_list_body();
+    ingest_list_body(alice, call, peer.user, peer.device, &body);
+    peer
+}
+
+/// A member queues the instance's proposal at `seq` (as its client does on catch-up) before the commit that carries it.
+fn queue_proposal(peer: &mut RawPeer, call: &Relay, seq: u64) {
+    use dilla_core::mls::DillaProcessed;
+    use openmls::prelude::MlsMessageIn;
+    use tls_codec::Deserialize as _;
+    let row = call
+        .handshakes
+        .iter()
+        .find(|h| h.seq == seq)
+        .expect("the proposal row");
+    let message = MlsMessageIn::tls_deserialize_exact(row.blob.as_slice())
+        .expect("an MLSMessage")
+        .try_into_protocol_message()
+        .expect("a protocol message");
+    let group = peer.group.as_mut().expect("joined");
+    let DillaProcessed::Proposal(queued) = group
+        .process_message(&peer.provider, message)
+        .expect("process")
+    else {
+        panic!("expected a queued proposal");
+    };
+    group
+        .store_pending_proposal(&peer.provider, *queued)
+        .expect("store");
+}
+
+/// Polls until every `(receiver, kid)` pair has opened more than 50 frames under that KID (a second of Opus).
+fn all_open(peers: &mut [&mut Peer], wants: &[(usize, String)], what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let stats: Vec<Value> = peers.iter_mut().map(|p| p.stats()).collect();
+        if wants.iter().all(|(rx, k)| opened(&stats[*rx], k) > 50) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what}: {stats:?}");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// e2e/media/e2ee-call.spec.ts "three contexts decrypt per KID; a join and a leave move every receiver to the new KID"
+/// (and harness.spec.ts's three peers decoding each other): Alice and Bob talk at epoch e; Carol joins the call group
+/// (epoch e+1); all three open each other under the e+1 KIDs and hear each other's tones, and nobody opens anything
+/// more under an epoch-e KID. Then Bob is removed (epoch e+2): Alice and Carol move to the e+2 KIDs and refuse Bob's
+/// e+1 frames, and Bob, still connected to the SFU with the last key he held (the test host cuts no session), opens
+/// nothing Alice or Carol sent after he left.
+#[test]
+#[ignore = "needs dilla-testhost (Go) and the WASI core"]
+fn three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new_key() {
+    let host = start_host();
+    let (instance, mut call, mut alice, mut bob) = call_with_instance();
+    let (a_dev, b_dev) = (hex(&alice.device), hex(&bob.device));
+    let room = hex(&CALL);
+    let (url, a_token) = token(&host.control, &room, &a_dev);
+    let (_, b_token) = token(&host.control, &room, &b_dev);
+    let mut a = Peer::start(&url, &a_token, 440);
+    let mut b = Peer::start(&url, &b_token, 1000);
+    let e0 = alice_epoch(&alice);
+    a.epoch(&e0);
+    b.epoch(&bob_epoch(&bob));
+    a.next("connected", Duration::from_secs(30));
+    b.next("connected", Duration::from_secs(30));
+    hears(&mut a, &b_dev, 1000.0, Duration::from_secs(20));
+    hears(&mut b, &a_dev, 440.0, Duration::from_secs(20));
+
+    // ---- Carol joins: epoch e+1 ----
+    let carol = join_third(&mut call, &mut alice, &mut bob, 0xc4, 0xc5);
+    let c_dev = hex(&carol.device);
+    let (ae1, be1, ce1) = (alice_epoch(&alice), bob_epoch(&bob), bob_epoch(&carol));
+    assert_eq!(ae1.epoch, e0.epoch + 1);
+    assert_eq!((ae1.epoch, ae1.key), (be1.epoch, be1.key));
+    assert_eq!((ae1.epoch, ae1.key), (ce1.epoch, ce1.key));
+    a.epoch(&ae1);
+    b.epoch(&be1);
+    let (_, c_token) = token(&host.control, &room, &c_dev);
+    let mut c = Peer::start(&url, &c_token, 700);
+    c.epoch(&ce1);
+    c.next("connected", Duration::from_secs(30));
+    let leaves1 = [
+        leaf_in(&ae1, &alice.device),
+        leaf_in(&ae1, &bob.device),
+        leaf_in(&ae1, &carol.device),
+    ];
+    let mut wants = Vec::new();
+    for rx in 0..3 {
+        for (tx, leaf) in leaves1.iter().enumerate() {
+            if tx != rx {
+                wants.push((rx, kid(*leaf, ae1.epoch)));
+            }
+        }
+    }
+    all_open(
+        &mut [&mut a, &mut b, &mut c],
+        &wants,
+        "every peer opens every other under e+1",
+    );
+    let ten = Duration::from_secs(10);
+    hears(&mut a, &b_dev, 1000.0, ten);
+    hears(&mut a, &c_dev, 700.0, ten);
+    hears(&mut b, &a_dev, 440.0, ten);
+    hears(&mut b, &c_dev, 700.0, ten);
+    hears(&mut c, &a_dev, 440.0, ten);
+    hears(&mut c, &b_dev, 1000.0, ten);
+    // Every sender rekeyed: nothing more opens under an epoch-e KID.
+    let old_a = kid(leaf_in(&e0, &alice.device), e0.epoch);
+    let old_b = kid(leaf_in(&e0, &bob.device), e0.epoch);
+    let (before_a, before_b) = (opened(&a.stats(), &old_b), opened(&b.stats(), &old_a));
+    std::thread::sleep(Duration::from_secs(2));
+    let (sa, sb, sc) = (a.stats(), b.stats(), c.stats());
+    assert_eq!(opened(&sa, &old_b), before_a, "{sa}");
+    assert_eq!(opened(&sb, &old_a), before_b, "{sb}");
+    for s in [&sa, &sb, &sc] {
+        assert_eq!(failed(s), 0, "{s}");
+    }
+
+    // ---- Bob is removed: epoch e+2 ----
+    let proposal = instance.propose_remove(&mut call, bob.device);
+    alice.sync(&call);
+    alice.commit(&mut call);
+    let mut carol = carol;
+    queue_proposal(&mut carol, &call, proposal);
+    carol.apply_commit(&call, call.through());
+    let (ae2, ce2) = (alice_epoch(&alice), bob_epoch(&carol));
+    assert_eq!(ae2.epoch, ae1.epoch + 1);
+    assert_eq!((ae2.epoch, ae2.key), (ce2.epoch, ce2.key));
+    assert!(
+        ae2.roster.iter().all(|(_, d)| *d != bob.device),
+        "Bob left the roster"
+    );
+    a.epoch(&ae2);
+    c.epoch(&ce2);
+    let (a2, c2) = (
+        kid(leaf_in(&ae2, &alice.device), ae2.epoch),
+        kid(leaf_in(&ae2, &carol.device), ae2.epoch),
+    );
+    all_open(
+        &mut [&mut a, &mut c],
+        &[(0, c2.clone()), (1, a2.clone())],
+        "Alice and Carol move to the e+2 KIDs",
+    );
+    hears(&mut a, &c_dev, 700.0, Duration::from_secs(10));
+    hears(&mut c, &a_dev, 440.0, Duration::from_secs(10));
+    // From here on, no frame of Alice's or Carol's opens at Bob, and none of Bob's opens at Alice or Carol.
+    let (a1, b1, c1) = (
+        kid(leaves1[0], ae1.epoch),
+        kid(leaves1[1], ae1.epoch),
+        kid(leaves1[2], ae1.epoch),
+    );
+    let (sa, sb, sc) = (a.stats(), b.stats(), c.stats());
+    let bob_at = (opened(&sb, &a1), opened(&sb, &c1));
+    let at_alice_carol = (opened(&sa, &b1), opened(&sc, &b1));
+    // Bob still publishes: a member that skipped the removal check would open his e+1 frames for its retention.
+    for _ in 0..12 {
+        std::thread::sleep(Duration::from_millis(250));
+        let (sa, sb, sc) = (a.stats(), b.stats(), c.stats());
+        assert_eq!(
+            (opened(&sb, &a1), opened(&sb, &c1)),
+            bob_at,
+            "Bob opened a frame sent after he left: {sb}"
+        );
+        assert_eq!(opened(&sb, &a2) + opened(&sb, &c2), 0, "{sb}");
+        assert_eq!(
+            (opened(&sa, &b1), opened(&sc, &b1)),
+            at_alice_carol,
+            "a removed member's frame opened: {sa} {sc}"
+        );
+    }
+    let (sa, sc) = (a.stats(), c.stats());
+    for s in [&sa, &sc] {
+        assert!(
+            s["media"]["failed"]["E_SFRAME_SENDER_MISMATCH"]
+                .as_u64()
+                .unwrap_or(0)
+                > 0,
+            "Bob's e+1 frames are refused: {s}"
+        );
+    }
+}
+
+/// e2e/media/sender-binding.spec.ts "valid ciphertext under another member’s track identity is never rendered": Erin is
+/// a member of the call group with an SFU identity of her own, but her peer seals with Bob's leaf and Bob's key of the
+/// epoch (valid ciphertext). Bob himself is not in the room, so any frame Alice opened under his KID would be one of
+/// those. Over five seconds Alice opens none, verifies neither device, hears no tone from Erin's track, and refuses the
+/// frames as a sender mismatch.
+#[test]
+#[ignore = "needs dilla-testhost (Go) and the WASI core"]
+fn ciphertext_under_another_members_track_identity_is_never_rendered() {
+    let host = start_host();
+    let (_instance, mut call, mut alice, mut bob) = call_with_instance();
+    let erin = join_third(&mut call, &mut alice, &mut bob, 0xe4, 0xe5);
+    let (a_dev, e_dev) = (hex(&alice.device), hex(&erin.device));
+    let room = hex(&CALL);
+    let (url, a_token) = token(&host.control, &room, &a_dev);
+    let (_, e_token) = token(&host.control, &room, &e_dev);
+    let ae = alice_epoch(&alice);
+    let be = bob_epoch(&bob);
+    assert_eq!((ae.epoch, ae.key), (be.epoch, be.key));
+    let b_kid = kid(be.own_leaf, be.epoch);
+    let mut a = Peer::listening(&url, &a_token);
+    a.epoch(&ae);
+    a.next("connected", Duration::from_secs(30));
+    // Erin's SFU identity, Bob's leaf and frame key.
+    let mut forged = Peer::start(&url, &e_token, 1000);
+    forged.epoch(&be);
+    forged.next("connected", Duration::from_secs(30));
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mismatched = |s: &Value| {
+        s["media"]["failed"]["E_SFRAME_SENDER_MISMATCH"]
+            .as_u64()
+            .unwrap_or(0)
+    };
+    while mismatched(&a.stats()) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "no forged frame reached Alice: {}",
+            a.stats()
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    // Absence over this window catches a receiver that skips the binding and opens Bob on Erin's track.
+    for _ in 0..20 {
+        let s = a.stats();
+        assert_eq!(opened(&s, &b_kid), 0, "a forged frame opened: {s}");
+        assert!(
+            s["media"]["opened"]
+                .as_object()
+                .is_none_or(|o| o.is_empty()),
+            "{s}"
+        );
+        assert!(
+            s["media"]["verified"]
+                .as_object()
+                .is_none_or(|o| o.is_empty()),
+            "a device was verified from a forged track: {s}"
+        );
+        assert!(
+            s["peaks"][e_dev.as_str()]
+                .as_f64()
+                .is_none_or(|p| (p - 1000.0).abs() > 20.0),
+            "{s}"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let s = a.stats();
+    assert!(
+        mismatched(&s) > 50,
+        "the forged frames are refused as a sender mismatch: {s}"
+    );
+}
+
+/// `cmd/dilla-mediabot`, built once (or `DILLA_MEDIABOT`): the Go peer (internal/media, internal/sframe over
+/// server-sdk-go).
+fn mediabot() -> std::path::PathBuf {
+    static BUILT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            if let Some(p) = std::env::var_os("DILLA_MEDIABOT") {
+                return p.into();
+            }
+            let root = repo_root();
+            let out = root.join("target/dilla-mediabot");
+            let status = std::process::Command::new("go")
+                .args(["build", "-o"])
+                .arg(&out)
+                .arg("./cmd/dilla-mediabot")
+                .current_dir(&root)
+                .status()
+                .expect("go");
+            assert!(status.success(), "go build ./cmd/dilla-mediabot");
+            out
+        })
+        .clone()
+}
+
+/// e2e/media/cross-sdk.spec.ts "the Go peer and Chromium decrypt each other (SP-15 cross-SDK)", with the desktop client
+/// in Chromium's place: the Go peer (`cmd/dilla-mediabot`) joins as Bob with Bob's leaf and key and publishes its Opus
+/// microphone; Alice's desktop call publishes her tone and the camera test pattern. Alice opens Bob's audio under his
+/// KID from his verified device with nothing refused, and the Go peer decrypts Alice's microphone and camera with no
+/// drop but the SFU's SIF frames. The Go peer publishes no video here: it waits for a camera grant in
+/// `CanPublishSources`, and a raw debug token (which allows every source) lists none.
+#[test]
+#[ignore = "needs dilla-testhost (Go) and the WASI core"]
+fn the_go_peer_and_a_rust_client_decrypt_each_other() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let bot_bin = mediabot();
+    let host = start_host();
+    let (_call, alice, bob, _) = call_raw_bob();
+    let (a_dev, b_dev) = (hex(&alice.device), hex(&bob.device));
+    let room = hex(&CALL);
+    let (url, a_token) = token(&host.control, &room, &a_dev);
+    let (_, b_token) = token(&host.control, &room, &b_dev);
+    let be = bob_epoch(&bob);
+    let b_kid = kid(be.own_leaf, be.epoch);
+    let mut a = Peer::start(&url, &a_token, 440);
+    a.epoch(&alice_epoch(&alice));
+    a.next("connected", Duration::from_secs(30));
+    a.send("share camera");
+    assert_eq!(
+        a.next("share", Duration::from_secs(15))["error"],
+        Value::Null
+    );
+
+    let roster: Vec<String> = be
+        .roster
+        .iter()
+        .map(|(l, d)| format!("{l}:{}", hex(d)))
+        .collect();
+    let media_dir = repo_root().join("internal/media/testdata");
+    let mut bot = Command::new(bot_bin)
+        .args(["-url", &url, "-token", &b_token, "-base-key-file", "-"])
+        .args([
+            "-leaf",
+            &be.own_leaf.to_string(),
+            "-epoch",
+            &be.epoch.to_string(),
+        ])
+        .args(["-roster", &roster.join(","), "-publish", "opus"])
+        .args([
+            "-subscribe",
+            "-expect-device",
+            &a_dev,
+            "-duration",
+            "20s",
+            "-media",
+        ])
+        .arg(&media_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("dilla-mediabot starts");
+    {
+        let mut stdin = bot.stdin.take().unwrap();
+        writeln!(stdin, "{}", hex(&be.key)).unwrap();
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let s = a.stats();
+        let verified = s["media"]["verified"][b_dev.as_str()].as_u64().unwrap_or(0);
+        if opened(&s, &b_kid) > 50 && verified > 50 {
+            assert_eq!(refused(&s), 0, "{s}");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Alice never opened the Go peer's audio: {s}"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+
+    let out = bot.wait_with_output().expect("dilla-mediabot ends");
+    assert!(out.status.success(), "dilla-mediabot exited {}", out.status);
+    let report: Value = serde_json::from_slice(&out.stdout).expect("one JSON report");
+    let published: Vec<&String> = report["published"].as_object().unwrap().keys().collect();
+    assert_eq!(published, ["opus"], "{report}");
+    assert!(
+        report["decrypted_by_kind"]["microphone"].as_u64().unwrap() > 50,
+        "{report}"
+    );
+    assert!(
+        report["decrypted_by_kind"]["camera"].as_u64().unwrap() > 0,
+        "{report}"
+    );
+    for (code, n) in report["dropped"].as_object().unwrap() {
+        assert!(
+            code == "sif" || n.as_u64() == Some(0),
+            "the Go peer dropped {code}: {report}"
+        );
+    }
+    // The SFU's SIF frames (it sends them on a track the Go peer has left) are refused before any header is read.
+    let s = a.stats();
+    assert_eq!(refused(&s), 0, "{s}");
+}
+
+/// Frames refused for any reason but the SFU's own SIF frames.
+fn refused(s: &Value) -> u64 {
+    failed(s) - s["media"]["failed"]["sif"].as_u64().unwrap_or(0)
 }

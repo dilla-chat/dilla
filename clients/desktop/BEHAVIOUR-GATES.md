@@ -9,7 +9,7 @@ Every test title of `e2e/media` (read live) and of the retired `e2e/web`, `e2e/v
 
 `scripts/behaviour-gates.test.mjs` (CI test `behaviour_gate_table_complete`) parses the `test(` titles of `e2e/media` and the frozen titles file and fails on a title missing from this table, on a row whose title no e2e source has any more, and on a Rust reference that is not a real test function. Titles are the literal text of the e2e source (`test.describe` groups are not rows). When an e2e test is added, renamed or removed, change its row here.
 
-Totals: 233 e2e tests; 189 with a Rust test, 42 n/a (browser/phone only), 2 next plan (native), 0 TODO only (0 TODO tests proposed in all).
+Totals: 233 e2e tests; 191 with a Rust test, 40 n/a (browser/phone only), 2 next plan (native), 0 TODO only (0 TODO tests proposed in all).
 
 ## e2e/web
 
@@ -205,8 +205,8 @@ same bounds; the gates are not loosened by more than that (w2-bot-review M-C2).
 | `e2e/media/audio.spec.ts` | the worklet compiles without atob and reports constructor timing (SP-35) | n/a (browser/phone only): the browser AudioWorklet, native audio runs in dilla-media |
 | `e2e/media/audio.spec.ts` | the worklet's wasm compile under "${policy}" ${compiles ? 'succeeds' : 'fails'} (SP-35) | n/a (browser/phone only): the browser AudioWorklet and CSP wasm policy |
 | `e2e/media/canary.spec.ts` | a canary connected straight to the SFU is decoded by nobody (MD-13, SP-13, DEV-63) | dilla-media::tests/live::a_canary_connected_straight_to_the_sfu_is_decoded_by_nobody |
-| `e2e/media/cross-sdk.spec.ts` | the Go peer and Chromium decrypt each other (SP-15 cross-SDK) | dilla-media::tests/call::rust_to_web_audio; dilla-media::tests/call::web_to_rust_audio |
-| `e2e/media/e2ee-call.spec.ts` | three contexts decrypt per KID; a join and a leave move every receiver to the new KID | dilla-media::tests/live::desktop_to_desktop_through_the_sfu_with_client_core_keys_and_an_epoch_change; dilla-media::tests/call::epoch_change_mid_stream |
+| `e2e/media/cross-sdk.spec.ts` | the Go peer and Chromium decrypt each other (SP-15 cross-SDK) | dilla-media::tests/live::the_go_peer_and_a_rust_client_decrypt_each_other; dilla-media::tests/call::rust_to_web_audio; dilla-media::tests/call::web_to_rust_audio |
+| `e2e/media/e2ee-call.spec.ts` | three contexts decrypt per KID; a join and a leave move every receiver to the new KID | dilla-media::tests/live::three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new_key; dilla-media::tests/live::desktop_to_desktop_through_the_sfu_with_client_core_keys_and_an_epoch_change; dilla-media::tests/call::epoch_change_mid_stream |
 | `e2e/media/fail-closed.spec.ts` | control: a dilla sender and receiver carry video, and the path is the expected one | dilla-media::tests/live::desktop_to_desktop_through_the_sfu_with_client_core_keys_and_an_epoch_change |
 | `e2e/media/fail-closed.spec.ts` | a sender labelled with a server-forced codec (AV1) still attaches and encrypts what it sends | dilla-media::tests/call::a_forced_codec_sender_attaches_and_encrypts |
 | `e2e/media/fail-closed.spec.ts` | a sender whose frames have no prefix rule (AV1) sends 0 media bytes | dilla-media::tests/call::av1_without_prefix_rule_sends_nothing |
@@ -218,13 +218,13 @@ same bounds; the gates are not loosened by more than that (w2-bot-review M-C2).
 | `e2e/media/fail-closed.spec.ts` | a receiver whose dilla options are refused gets a blocking transform and renders 0 frames | dilla-media::tests/glue::a_receiver_is_bound_by_its_handle_never_by_its_track_id_and_only_once |
 | `e2e/media/firefox-smoke.spec.ts` | Firefox joins a Chromium call with voice, camera and a canvas screen share (DEV-63) | n/a (browser/phone only): the Firefox browser client |
 | `e2e/media/frame-accounting.spec.ts` | frame accounting rejects unauthenticated video and decoded audio while counting refused RTP packets | dilla-media::tests/glue::a_frame_ending_in_the_sif_trailer_is_dropped_before_any_header_is_parsed; dilla-media::tests/glue::a_dropped_video_frame_asks_for_key_frames_until_a_decrypted_key_frame_passes |
-| `e2e/media/harness.spec.ts` | three isolated Chromium contexts decode each other through the in-process SFU | n/a (browser/phone only): the Chromium harness that proves the browser path |
-| `e2e/media/provider-opus.spec.ts` | mediabot timeout sends TERM, escalates to KILL, and reaps the process | n/a (browser/phone only): the Go mediabot process supervisor, a test harness of the browser suites |
-| `e2e/media/provider-opus.spec.ts` | mediabot output overflow is capped, terminated, and reaped | n/a (browser/phone only): the Go mediabot process supervisor, a test harness of the browser suites |
-| `e2e/media/provider-opus.spec.ts` | named Ogg Opus input is encrypted and authenticated in Chromium and Firefox | n/a (browser/phone only): Chromium and Firefox decoding of Ogg Opus input |
+| `e2e/media/harness.spec.ts` | three isolated Chromium contexts decode each other through the in-process SFU | dilla-media::tests/live::three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new_key |
+| `e2e/media/provider-opus.spec.ts` | mediabot timeout sends TERM, escalates to KILL, and reaps the process | n/a (browser/phone only): dropped, it checks the spec file's own TypeScript process supervisor (runEncryptedBot) against a fake node bot, and cmd/dilla-mediabot has no supervisor, and the Rust tests wait on the bot directly |
+| `e2e/media/provider-opus.spec.ts` | mediabot output overflow is capped, terminated, and reaped | n/a (browser/phone only): dropped, it checks the spec file's own TypeScript output cap (runEncryptedBot) against a fake node bot, and cmd/dilla-mediabot has no output cap to test |
+| `e2e/media/provider-opus.spec.ts` | named Ogg Opus input is encrypted and authenticated in Chromium and Firefox | dilla-media::tests/live::the_go_peer_and_a_rust_client_decrypt_each_other |
 | `e2e/media/real-sfu-guards.spec.ts` | audio stops at a failed worker and a dead sender refuses replaceTrack through the real SFU | dilla-media::src/room::an_audio_failure_after_sealing_is_not_retryable |
 | `e2e/media/real-sfu-guards.spec.ts` | a recorded pre-connect microphone is refused through the real SFU | dilla-media::tests/glue::the_microphone_sender_is_bound_as_it_attaches_and_an_unbound_sender_sends_nothing |
-| `e2e/media/sender-binding.spec.ts` | valid ciphertext under another member’s track identity is never rendered | dilla-media::tests/glue::a_receiver_is_bound_by_its_handle_never_by_its_track_id_and_only_once |
+| `e2e/media/sender-binding.spec.ts` | valid ciphertext under another member’s track identity is never rendered | dilla-media::tests/live::ciphertext_under_another_members_track_identity_is_never_rendered; dilla-media::tests/glue::a_receiver_is_bound_by_its_handle_never_by_its_track_id_and_only_once |
 | `e2e/media/unsupported-sfu-codec.spec.ts` | the real SFU offers AV1 but the client negotiates and sends VP8 | dilla-media::tests/live::sfu_offers_av1_client_sends_vp8 |
 
 ## packages/desktop/test/electron (Electron shell)
