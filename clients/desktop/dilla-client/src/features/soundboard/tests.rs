@@ -507,18 +507,20 @@ fn a_download_finishing_after_forget_keeps_nothing() {
     let generation = claimed[0].4;
     let _ = rt.forget_community(C, &[]);
     let nothing = || panic!("a clip that is not kept is not published");
-    assert!(!rt.keep_download(C, a, Arc::from(vec![1i16; 4]), generation, nothing));
+    let pcm = || -> Arc<[i16]> { Arc::from(vec![1i16; 4]) };
+    assert_eq!(rt.keep_download(C, a, pcm(), generation, nothing), None);
     assert!(rt.clips.get(a).is_none());
     // A community the list no longer names keeps nothing either.
     let b = AssetId([2; 16]);
     let other = CommunityId([2; 16]);
     lock(&rt.st).known = Some(HashSet::new());
-    assert!(!rt.keep_download(other, b, Arc::from(vec![1i16; 4]), 0, nothing));
+    assert_eq!(rt.keep_download(other, b, pcm(), 0, nothing), None);
     lock(&rt.st).known = Some([other].into());
     let published = AtomicUsize::new(0);
-    assert!(rt.keep_download(other, b, Arc::from(vec![1i16; 4]), 0, || {
+    let kept = rt.keep_download(other, b, pcm(), 0, || {
         published.fetch_add(1, Ordering::SeqCst);
-    }));
+    });
+    assert_eq!(kept, Some(false), "kept, with no catalog read in flight");
     assert_eq!(
         published.load(Ordering::SeqCst),
         1,
@@ -526,11 +528,12 @@ fn a_download_finishing_after_forget_keeps_nothing() {
     );
 }
 
-/// A catalog publish and a download's own publish are ordered as their reads and writes of the clip store are: the
-/// last one published says what the store holds. Read and published apart, a catalog that read the store just before
-/// a download wrote it published its older `cached = false` after the download's `cached = true`, and the sound stayed
-/// shown as not downloaded although its clip was held (the `timed_out_member_cannot_add_or_play` timeout of the client
-/// tests); a blob that failed validation stayed shown as still loading the same way.
+/// A catalog read and a download's own publish never end with the older one last: a read that looked at the clip
+/// store before a download wrote it either lands before the download publishes, or does not land at all, and then the
+/// download says the catalog is to be read again. Published in the other order, the read's older `cached = false`
+/// came after the download's `cached = true`, and the sound stayed shown as not downloaded although its clip was held
+/// (the `timed_out_member_cannot_add_or_play` timeout of the client tests); a blob that failed validation stayed shown
+/// as still loading the same way.
 #[test]
 fn a_catalog_publish_never_overwrites_the_download_it_did_not_see() {
     let rt = Arc::new(Runtime::new(ClipStore::memory()));
@@ -541,26 +544,27 @@ fn a_catalog_publish_never_overwrites_the_download_it_did_not_see() {
         let fails = round % 2 == 1;
         // Every publish of what the store holds of the sound (cached, bad), in order.
         let published = Arc::new(Mutex::new(Vec::new()));
+        // The catalog read is under way when the download ends.
+        let read = rt.start_read(community).seq;
         let start = Arc::new(std::sync::Barrier::new(2));
         let download = {
             let (rt, log, start) = (rt.clone(), published.clone(), start.clone());
             std::thread::spawn(move || {
                 start.wait();
                 if fails {
-                    rt.mark_bad_download(community, a, || lock(&log).push((false, true)));
+                    rt.mark_bad_download(community, a, || lock(&log).push((false, true)))
                 } else {
                     let pcm: Arc<[i16]> = Arc::from(vec![1i16; 4]);
-                    assert!(rt.keep_download(community, a, pcm, 0, || {
-                        lock(&log).push((true, false));
-                    }));
+                    rt.keep_download(community, a, pcm, 0, || lock(&log).push((true, false)))
+                        .expect("the clip is kept")
                 }
             })
         };
         start.wait();
-        rt.with_clip_status(community, |_, cached, bad| {
-            lock(&published).push((cached.contains(&a), bad.contains(&a)));
-        });
-        download.join().expect("the download ends");
+        let (cached, bad) = rt.clips.status(community);
+        let seen = (cached.contains(&a), bad.contains(&a));
+        let landed = rt.end_read(community, read, |_| lock(&published).push(seen));
+        let again = download.join().expect("the download ends");
         let held = (rt.clips.get(a).is_some(), rt.clips.is_bad(a));
         assert_eq!(held, (!fails, fails));
         let published = lock(&published).clone();
@@ -569,7 +573,40 @@ fn a_catalog_publish_never_overwrites_the_download_it_did_not_see() {
             Some(&held),
             "round {round}: the last publish is older than the store: {published:?}"
         );
+        assert!(
+            landed || again,
+            "round {round}: the catalog read did not land and nothing reads the catalog again"
+        );
     }
+}
+
+/// Of the catalog reads running beside each other, one that ends after a newer one has landed publishes nothing and
+/// changes nothing; nor does one whose community was forgotten while it read.
+#[test]
+fn a_catalog_read_ending_after_a_newer_one_does_not_land() {
+    let rt = Runtime::new(ClipStore::memory());
+    let (older, newer) = (rt.start_read(C).seq, rt.start_read(C).seq);
+    assert!(rt.end_read(C, newer, |st| {
+        st.plan_rows.insert(C, vec![(AssetId([1; 16]), [1; 32], 4)]);
+    }));
+    assert!(!rt.end_read(C, older, |_| panic!("the older read publishes nothing")));
+    assert_eq!(lock(&rt.st).plan_rows[&C].len(), 1, "the newer rows stay");
+    // In order, every read lands; another community's reads are its own.
+    let (first, second) = (rt.start_read(C).seq, rt.start_read(C).seq);
+    assert!(rt.end_read(C, first, |_| {}));
+    assert!(rt.end_read(C, second, |_| {}));
+    let other = CommunityId([2; 16]);
+    let (theirs, ours) = (rt.start_read(other).seq, rt.start_read(C).seq);
+    assert!(rt.end_read(C, ours, |_| {}));
+    assert!(rt.end_read(other, theirs, |_| {}));
+    // A read in flight when its community is forgotten does not land after that; the next read of it does.
+    let late = rt.start_read(C).seq;
+    let _ = rt.forget_community(C, &[]);
+    assert!(!rt.end_read(C, late, |_| panic!(
+        "a forgotten community's catalog is not published"
+    )));
+    let next = rt.start_read(C).seq;
+    assert!(rt.end_read(C, next, |_| {}));
 }
 
 /// Round 1, m2: a join that keeps failing backs off (10 s doubling to 10 min) and stops on a final refusal.

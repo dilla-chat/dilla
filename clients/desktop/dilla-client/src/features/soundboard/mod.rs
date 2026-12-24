@@ -29,9 +29,12 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast;
+#[cfg(any(test, feature = "testing"))]
+use tokio::sync::oneshot;
 
 use crate::client::{Client, Inner};
 use crate::gateway::frames::Value;
+use crate::read_order::ReadOrder;
 use crate::state::soundboard::{Catalog, PlayNotice, Playing, SoundEntry};
 use crate::state::{CommunityId, DeviceId, UserId, hex};
 use crate::sync::Source;
@@ -549,6 +552,11 @@ struct RtState {
     known: Option<HashSet<CommunityId>>,
     /// The next wait of each community whose assets group was not joined (doubling; cleared on ready and op 54).
     join_retry: HashMap<CommunityId, Duration>,
+    /// Which read of each community's catalog may still land ([`Runtime::start_read`], [`Runtime::end_read`]). The reads
+    /// run beside each other (a ready's, an op 54's, an assets message's, a remove's), and a download writes the clip
+    /// store beside them ([`Runtime::keep_download`]): an older read ending late would put back the entries it read, or
+    /// show a clip as missing that was kept since, and nothing reads the catalog again before the next ready or op 54.
+    order: HashMap<CommunityId, ReadOrder>,
 }
 
 /// The soundboard's per-client state ([`Inner`] holds one).
@@ -559,6 +567,87 @@ pub(crate) struct Runtime {
     clips: ClipStore,
     st: Mutex<RtState>,
     fetcher: Mutex<Option<Arc<dyn AssetFetch>>>,
+    /// Tests and feature `testing`: the hold armed for the next read of one community's catalog
+    /// ([`Soundboard::hold_next_catalog_read`]).
+    #[cfg(any(test, feature = "testing"))]
+    next_hold: Mutex<Option<(CommunityId, HeldRead)>>,
+}
+
+/// Tests and feature `testing`: one read of a community's catalog held after its core reads
+/// ([`Soundboard::hold_next_catalog_read`]).
+#[cfg(any(test, feature = "testing"))]
+pub struct CatalogHold {
+    /// The held read has read the catalog from the core and waits.
+    pub reached: oneshot::Receiver<()>,
+    /// Lets it go on.
+    pub release: oneshot::Sender<()>,
+    /// Whether it landed, sent once any publish it makes is queued.
+    pub landed: oneshot::Receiver<bool>,
+}
+
+/// The read's side of a [`CatalogHold`].
+#[cfg(any(test, feature = "testing"))]
+struct HeldRead {
+    reached: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+    landed: oneshot::Sender<bool>,
+}
+
+/// Tests and feature `testing`: the hold one read took, if any; nothing in a shipping build.
+#[cfg(any(test, feature = "testing"))]
+type Hold = Option<HeldRead>;
+#[cfg(not(any(test, feature = "testing")))]
+type Hold = NoHold;
+
+/// Tests and feature `testing`: where a held read tells whether it landed.
+#[cfg(any(test, feature = "testing"))]
+type Landed = Option<oneshot::Sender<bool>>;
+#[cfg(not(any(test, feature = "testing")))]
+type Landed = NoHold;
+
+/// A shipping build's [`Hold`] and [`Landed`]: no read is ever held.
+#[cfg(not(any(test, feature = "testing")))]
+struct NoHold;
+
+/// A read of a community's catalog from its start to its end: its number ([`ReadOrder::start`]) and the test hold it
+/// took.
+struct CatalogRead {
+    seq: u64,
+    hold: Hold,
+}
+
+/// Tests and feature `testing`: a held read says it got here and waits to be let go.
+#[cfg(any(test, feature = "testing"))]
+async fn wait_hold(hold: Hold) -> Landed {
+    let hold = hold?;
+    let _ = hold.reached.send(());
+    let _ = hold.release.await;
+    Some(hold.landed)
+}
+
+#[cfg(not(any(test, feature = "testing")))]
+async fn wait_hold(_: Hold) -> Landed {
+    NoHold
+}
+
+#[cfg(any(test, feature = "testing"))]
+fn tell_landed(landed: Landed, lands: bool) {
+    if let Some(tx) = landed {
+        let _ = tx.send(lands);
+    }
+}
+
+#[cfg(not(any(test, feature = "testing")))]
+fn tell_landed(_: Landed, _: bool) {}
+
+/// A download wrote `community`'s clip store (a clip kept, a sound marked bad); the caller holds the state lock. Every
+/// read of the catalog started so far counts as older than the write ([`ReadOrder::written`]), so one that looked at
+/// the store before it does not land over what `published` queues now. Answers whether such a read may be in flight:
+/// it may carry another change than this write, so the catalog is to be read again.
+fn store_written(st: &mut RtState, community: CommunityId, published: impl FnOnce()) -> bool {
+    let again = st.order.entry(community).or_default().written();
+    published();
+    again
 }
 
 /// What [`Runtime::receive_play`] needs to know of the app beside the play: whether it arrived live, the sender's
@@ -582,6 +671,8 @@ impl Runtime {
             clips,
             st: Mutex::default(),
             fetcher: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            next_hold: Mutex::new(None),
         }
     }
 
@@ -688,23 +779,40 @@ impl Runtime {
         out
     }
 
-    /// Hands `publish` the runtime state and what the clip store holds of `community` (its cached sounds, its bad ones),
-    /// read under the state lock and still under it. A download writes the store and publishes what it wrote under the
-    /// same lock ([`Self::keep_download`], [`Self::mark_bad_download`]), so what is published from this read goes out
-    /// before any later write to the store does, never after it: the last publish says what the store holds. `publish`
-    /// only queues its publish (`Inner::publish`); it must not take the state lock again.
-    fn with_clip_status<T>(
+    /// A read of `community`'s catalog starts, before it reads the core: its number, and the test hold if one is armed
+    /// for the community.
+    fn start_read(&self, community: CommunityId) -> CatalogRead {
+        let seq = lock(&self.st).order.entry(community).or_default().start();
+        #[cfg(any(test, feature = "testing"))]
+        let hold = lock(&self.next_hold)
+            .take_if(|(armed, _)| *armed == community)
+            .map(|(_, held)| held);
+        #[cfg(not(any(test, feature = "testing")))]
+        let hold = NoHold;
+        CatalogRead { seq, hold }
+    }
+
+    /// The read `seq` of `community`'s catalog has what it publishes. It lands only if no newer read has landed and
+    /// the clip store was not written since it started ([`Self::keep_download`]); then `publish` queues its catalog
+    /// under the state lock, so the catalogs queue in the order they land. `publish` must not take the state lock
+    /// again. Answers whether it landed.
+    fn end_read(
         &self,
         community: CommunityId,
-        publish: impl FnOnce(&mut RtState, &HashSet<AssetId>, &HashSet<AssetId>) -> T,
-    ) -> T {
+        seq: u64,
+        publish: impl FnOnce(&mut RtState),
+    ) -> bool {
         let mut st = lock(&self.st);
-        let (cached, bad) = self.clips.status(community);
-        publish(&mut st, &cached, &bad)
+        let lands = st.order.entry(community).or_default().lands(seq);
+        if lands {
+            publish(&mut st);
+        }
+        lands
     }
 
     /// A finished download's clip kept, unless its community was forgotten since (or is no longer known), and then
-    /// `published` called, still under the state lock ([`Self::with_clip_status`] says why).
+    /// `published` called, still under the state lock ([`store_written`]). `None` when nothing was kept; else whether
+    /// the catalog is to be read again.
     pub(crate) fn keep_download(
         &self,
         community: CommunityId,
@@ -712,27 +820,29 @@ impl Runtime {
         pcm: Arc<[i16]>,
         generation: u64,
         published: impl FnOnce(),
-    ) -> bool {
+    ) -> Option<bool> {
         // Checked and kept under the state lock, so a forget cannot fall between (the lock order is state, then clips).
-        let st = lock(&self.st);
+        let mut st = lock(&self.st);
         if st.generation.get(&community).copied().unwrap_or(0) != generation
             || st.known.as_ref().is_some_and(|k| !k.contains(&community))
         {
-            return false;
+            return None;
         }
-        let kept = self.clips.put(community, asset, pcm).is_ok();
-        if kept {
-            published();
-        }
-        kept
+        self.clips.put(community, asset, pcm).ok()?;
+        Some(store_written(&mut st, community, published))
     }
 
     /// A download whose blob failed to open or validate: the sound is marked bad, and then `published` called, both
-    /// under the state lock ([`Self::with_clip_status`] says why).
-    fn mark_bad_download(&self, community: CommunityId, asset: AssetId, published: impl FnOnce()) {
-        let _st = lock(&self.st);
+    /// under the state lock ([`store_written`]). Answers whether the catalog is to be read again.
+    fn mark_bad_download(
+        &self,
+        community: CommunityId,
+        asset: AssetId,
+        published: impl FnOnce(),
+    ) -> bool {
+        let mut st = lock(&self.st);
         let _ = self.clips.mark_bad(community, asset);
-        published();
+        store_written(&mut st, community, published)
     }
 
     /// The communities this account is in, read: the clips of every other community go (left while this client was
@@ -778,6 +888,8 @@ impl Runtime {
                 gone.extend(rows.into_iter().map(|(a, _, _)| a));
             }
             *st.generation.entry(community).or_default() += 1;
+            // A read of its catalog still in flight does not land after this.
+            st.order.entry(community).or_default().written();
             st.reconciled.remove(&community);
             st.active.remove(&community);
             st.joined_at.remove(&community);
@@ -954,6 +1066,29 @@ impl Soundboard {
     /// The validated clip of `asset`, if this device holds it.
     pub fn clip(&self, asset: AssetId) -> Option<Arc<[i16]>> {
         self.inner.soundboard().clips.get(asset)
+    }
+
+    /// Tests and feature `testing`: holds the next read of `community`'s catalog to start, after its core reads and
+    /// before it is told whether it lands, until [`CatalogHold::release`]; [`CatalogHold::landed`] then says whether it
+    /// did, once any publish it makes is queued. Later reads pass. A test lets a newer read land first.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_next_catalog_read(&self, community: CommunityId) -> CatalogHold {
+        let (reached_tx, reached) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        let (landed_tx, landed) = oneshot::channel();
+        *lock(&self.inner.soundboard().next_hold) = Some((
+            community,
+            HeldRead {
+                reached: reached_tx,
+                release: release_rx,
+                landed: landed_tx,
+            },
+        ));
+        CatalogHold {
+            reached,
+            release,
+            landed,
+        }
     }
 }
 
@@ -1588,9 +1723,14 @@ fn tombstone(inner: &Arc<Inner>, key: &str) {
 }
 
 /// The catalog of `community` published again from the core, with what the clip store holds; a change resets the
-/// repeat-request backoff; the prefetcher looks again.
+/// repeat-request backoff; the prefetcher looks again. Several of these run beside each other and beside the downloads:
+/// one that ends after a newer one has landed, or after a download wrote the clip store, publishes nothing
+/// ([`Runtime::end_read`]).
 pub(crate) async fn reconcile_catalog(inner: &Arc<Inner>, community: CommunityId) {
     let c = community.0;
+    let rt = inner.soundboard();
+    // Numbered before it reads the core: what it publishes is as old as its start.
+    let read = rt.start_read(community);
     let raw = match core_call(inner, move |core| core.assets_catalog(&c)).await {
         Ok(r) => r,
         Err(code) => {
@@ -1605,24 +1745,13 @@ pub(crate) async fn reconcile_catalog(inner: &Arc<Inner>, community: CommunityId
     let complete: bool = try_core(inner.engine().core(), move |core| core.assets_complete(&c))
         .await
         .unwrap_or_default();
-    let rt = inner.soundboard();
+    let landed = wait_hold(read.hold).await;
+    let (cached, bad) = rt.clips.status(community);
     let prefs = inner.prefs().clone();
-    let favourites: HashSet<AssetId> = rows
-        .iter()
-        .map(|r| r.asset)
-        .filter(|a| {
-            prefs
-                .get::<String>(&favourite_key(community, *a))
-                .as_deref()
-                == Some("1")
-        })
-        .collect();
-    // The clip store is read and the catalog published under one hold of the state lock: a download that ends meanwhile
-    // writes its clip and publishes it after this publish, not between the read and it. Read and published apart, a
-    // `cached = false` read just before a download's write was published after the download's `cached = true`, and
-    // nothing published the catalog again before the next ready or op 54.
-    rt.with_clip_status(community, |st, cached, bad| {
-        let entries = entries_of(&rows, cached, bad, |a| favourites.contains(&a));
+    let entries = entries_of(&rows, &cached, &bad, |a| {
+        prefs.get::<String>(&favourite_key(community, a)).as_deref() == Some("1")
+    });
+    let lands = rt.end_read(community, read.seq, |st| {
         st.plan_rows.insert(
             community,
             rows.iter().map(|r| (r.asset, r.blob, r.size)).collect(),
@@ -1644,6 +1773,7 @@ pub(crate) async fn reconcile_catalog(inner: &Arc<Inner>, community: CommunityId
             );
         });
     });
+    tell_landed(landed, lands);
     prefetch(inner);
     // Wire 9: the same catalog holds the server icon.
     crate::features::avatars::runtime::icon_changed(inner, community);
@@ -1864,7 +1994,7 @@ async fn download(
         None
     };
     // The entry shown as the clip store now holds it: cached, or bad. Queued under the state lock the store was written
-    // under (`keep_download`, `mark_bad_download`), so no catalog that read the store before the write follows it.
+    // under (`keep_download`, `mark_bad_download`), where every catalog read still in flight is made older than it.
     let show = |cached: bool| {
         inner.publish(move |s| {
             if let Some(cat) = s.soundboard.catalogs.get_mut(&community)
@@ -1875,26 +2005,35 @@ async fn download(
             }
         });
     };
-    match opened.map(|clip| clip::validate_clip(&clip)) {
-        Some(Ok(pcm)) => {
-            if rt.keep_download(community, asset, pcm, generation, || show(true)) {
+    let again = match opened.map(|clip| clip::validate_clip(&clip)) {
+        Some(Ok(pcm)) => match rt.keep_download(community, asset, pcm, generation, || show(true)) {
+            Some(again) => {
                 lock(&rt.st).fetch.remove(&asset);
-            } else if lock(&rt.st)
-                .generation
-                .get(&community)
-                .copied()
-                .unwrap_or(0)
-                == generation
-            {
-                // The store was busy (or failed): the sound waits out its backoff before it is fetched again.
-                backoff(rt);
+                again
             }
-            // Else forgotten meanwhile: nothing is kept, nothing published.
-        }
+            None => {
+                if lock(&rt.st)
+                    .generation
+                    .get(&community)
+                    .copied()
+                    .unwrap_or(0)
+                    == generation
+                {
+                    // The store was busy (or failed): the sound waits out its backoff before it is fetched again.
+                    backoff(rt);
+                }
+                // Else forgotten meanwhile: nothing is kept, nothing published.
+                false
+            }
+        },
         _ => {
             log::info!("soundboard: a sound failed validation and is shown unavailable");
-            rt.mark_bad_download(community, asset, || show(false));
+            rt.mark_bad_download(community, asset, || show(false))
         }
+    };
+    // A catalog read that was in flight does not land over this write, and it may have carried another change.
+    if again {
+        reconcile_catalog(inner, community).await;
     }
 }
 

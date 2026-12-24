@@ -392,6 +392,56 @@ async fn remove_drops_entry_and_clip_on_both() {
     }
 }
 
+/// Reconciles of one community run beside each other (a ready's, an op 54's, an assets message's, a remove's). One
+/// held once it has read the catalog, while a newer one lists and downloads a sound added since, publishes nothing
+/// when it is let go: published, its older catalog (without the sound) would stay until the next ready or op 54.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn an_older_reconcile_never_publishes_over_a_newer_one() {
+    let (_host, alice, bob, c) = people("sb-order", false).await;
+    let a = start(&alice).await;
+    catalog_read(&a, c).await;
+    let b = start(&bob).await;
+    catalog_read(&b, c).await;
+    // Bob's next reconcile is held once it has read the catalog, empty still. A remove of a sound he does not hold
+    // reads the lists and reconciles: that is the held one, unless one of his own came first (it read the same catalog).
+    let hold = b.soundboard().hold_next_catalog_read(c);
+    let older = {
+        let b = b.soundboard();
+        tokio::spawn(async move { b.remove(c, AssetId([0; 16])).await })
+    };
+    hold.reached
+        .await
+        .expect("a reconcile read the catalog and is held");
+    // Alice adds a sound: bob's newer reconciles list it, and it is downloaded.
+    let asset = a
+        .soundboard()
+        .add(c, sound("late"))
+        .await
+        .expect("the add lands");
+    cached(&b, c, asset).await;
+    // The older reconcile is let go, with the catalog it read before the sound was there.
+    hold.release
+        .send(())
+        .expect("the held reconcile still waits");
+    assert!(
+        !hold.landed.await.expect("the held reconcile ends"),
+        "the older reconcile published over a newer one"
+    );
+    older.await.unwrap().expect("the remove answers");
+    // Every publish queued before the volume's is applied by the time the volume shows.
+    b.soundboard().set_volume(37);
+    let s = wait_for(&b, WAIT, "the volume is published", |s| {
+        s.soundboard.volume == 37
+    })
+    .await;
+    assert!(
+        matches!(shown(&s, c, asset), Some((true, true, ..))),
+        "the sound is still listed and cached: {:?}",
+        shown(&s, c, asset)
+    );
+}
+
 /// A timed-out member can neither add nor play (`403`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
