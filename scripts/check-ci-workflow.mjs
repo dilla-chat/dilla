@@ -2213,18 +2213,31 @@ export const GPUI_SIGN_FEED_UPLOAD = { name: GPUI_SIGN_FEED_ARTIFACT, path: '${{
 export const GPUI_SIGN_ATTACH_OUTPUTS = { sums_sha256: '${{ steps.attach.outputs.sums_sha256 }}' };
 export const GPUI_SIGN_ATTACH_SUMS = 'echo "sums_sha256=$(sha256sum "$RUNNER_TEMP/sums/SHA256SUMS" | cut -d\' \' -f1)" >> "$GITHUB_OUTPUT"';
 /**
- * publish's re-check, whole: after the wait the draft is still the gated release, still a draft, with nine files; its
- * SHA256SUMS is byte for byte the one attach uploaded (SUMS_SHA256 is attach's output, never the gate's, which is the
- * Linux-only file of the six-file draft); every file matches SHA256SUMS and the signed feed.
+ * publish's re-check, whole: after the wait the release is still the gated one, with nine files; its SHA256SUMS is
+ * byte for byte the one attach uploaded (SUMS_SHA256 is attach's output, never the gate's, which is the Linux-only
+ * file of the six-file draft); every file matches SHA256SUMS and the signed feed.
+ *
+ * Fix round 1: publish may run on a later attempt, so it is safe to run twice. The release is still a draft (the
+ * step's output is state=draft), or already public (state=public): an un-draft that took effect but reported a
+ * failure, or a draft published by hand. Anything else fails. Every file is checked the same in both cases, and the
+ * un-draft runs only for state=draft (GPUI_SIGN_PUBLISH_IF), so a missing output never un-drafts. The output is not
+ * named draft, so that no line of the re-check reads like an un-draft (TAKES_OUT_OF_DRAFT).
  */
 export const GPUI_SIGN_PUBLISH_RECHECK = [
-  `test "$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '[.tag_name, .draft, (.assets | length)] | @tsv')" = "$(printf '%s\\ttrue\\t9' "$TAG")"`,
+  `found="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '[.tag_name, .draft, (.assets | length)] | @tsv')"`,
+  'case "$found" in',
+  `  "$(printf '%s\\ttrue\\t9' "$TAG")") state=draft ;;`,
+  `  "$(printf '%s\\tfalse\\t9' "$TAG")") state=public; echo "already public: nothing to publish" ;;`,
+  '  *) echo "the release is not $TAG with nine files"; exit 1 ;;',
+  'esac',
   'gh release download "$TAG" --dir "$RUNNER_TEMP/check"',
   'cd "$RUNNER_TEMP/check"',
   'test "$(ls | wc -l)" -eq 9',
   `printf '%s  SHA256SUMS\\n' "$SUMS_SHA256" | sha256sum --check --strict`,
   'sha256sum --check --strict SHA256SUMS',
   'node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" check-feed "$GITHUB_WORKSPACE/signed/desktop-alpha.json" "$GITHUB_WORKSPACE/signed/desktop-alpha.json.sig" "$VERSION" . --tag "$TAG"',
+  // Last, so the output exists only when every check above passed.
+  'echo "state=$state" >> "$GITHUB_OUTPUT"',
   '',
 ].join('\n');
 export const GPUI_SIGN_PUBLISH_RECHECK_ENV = { GH_TOKEN: '${{ github.token }}', RELEASE_ID: '${{ needs.gate.outputs.release_id }}', SUMS_SHA256: '${{ needs.attach.outputs.sums_sha256 }}' };
@@ -2352,7 +2365,9 @@ export const GPUI_SIGN_HINT_RUN = "${{ github.event_name == 'workflow_dispatch' 
 export const GPUI_SIGN_RUN_NAME = `desktop sign ${GPUI_SIGN_HINT_TAG}`;
 /** The only lines of desktop-sign.yml whose expressions may read a dispatch input, each exactly once. */
 const GPUI_SIGN_INPUT_LINES = [`run-name: ${GPUI_SIGN_RUN_NAME}`, `          HINT_TAG: ${GPUI_SIGN_HINT_TAG}`, `          HINT_RUN: ${GPUI_SIGN_HINT_RUN}`];
-export const GPUI_SIGN_PUBLISH_IF = "needs.gate.outputs.dry_run == 'false'";
+/** The un-draft's if: never on the D9 dry-run tag, and only while the re-check (id: release) found the release still a draft (state=draft). */
+export const GPUI_SIGN_PUBLISH_RECHECK_ID = 'release';
+export const GPUI_SIGN_PUBLISH_IF = `needs.gate.outputs.dry_run == 'false' && steps.${GPUI_SIGN_PUBLISH_RECHECK_ID}.outputs.state == 'draft'`;
 
 export const GPUI_SIGN_STEPS = {
   gate: [
@@ -2648,7 +2663,8 @@ function gpuiSignHoldProblems(jobs, stepText) {
   const recheck = runs(steps, (run) => run === GPUI_SIGN_PUBLISH_RECHECK);
   const undraft = runs(steps, (run) => run === GPUI_SIGN_UNDRAFT);
   if (!(recheck >= 0 && undraft === recheck + 1 && undraft === steps.length - 1)) problems.push('publish checks the draft again and only then, as its last step, publishes');
-  if (undraft >= 0 && steps[undraft]?.if !== GPUI_SIGN_PUBLISH_IF) problems.push(`publish's last step must carry exactly if: ${GPUI_SIGN_PUBLISH_IF} (the D9 dry-run tag is never published)`);
+  if (undraft >= 0 && steps[undraft]?.if !== GPUI_SIGN_PUBLISH_IF) problems.push(`publish's last step must carry exactly if: ${GPUI_SIGN_PUBLISH_IF} (the D9 dry-run tag is never published, and a release that is already public is left as it is)`);
+  if (steps.filter((s) => s?.id === GPUI_SIGN_PUBLISH_RECHECK_ID).length !== 1 || steps[recheck]?.id !== GPUI_SIGN_PUBLISH_RECHECK_ID) problems.push(`job "publish": the re-check has id: ${GPUI_SIGN_PUBLISH_RECHECK_ID}, and no other step does (the un-draft reads its state output)`);
   if (steps.some((s, i) => i !== undraft && Object.hasOwn(s ?? {}, 'if'))) problems.push('job "publish": only its last step carries an if: (the re-check runs on the dry-run tag too, so the held path is never a rarely used one)');
   const [checkout, node, feed] = steps;
   const shape = steps.length === 5 && isCheckout(checkout) && drSame(checkout.with, { 'persist-credentials': false })

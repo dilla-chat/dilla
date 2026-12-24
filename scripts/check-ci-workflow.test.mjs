@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { conclusionOf, PASSING_RESULTS } from './ci-nightly-issue.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
@@ -2907,8 +2907,8 @@ test('store-submit runs after publish in desktop-release, needs id-token, and al
 });
 
 test('the GPUI sign workflow publishes last, never on the dry-run tag, and deploys the feed after it', () => {
-  const PUBLISH_IF = "        if: needs.gate.outputs.dry_run == 'false'\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: gh release edit";
-  assertReported(gpuiSignProblems((t) => t.replace(PUBLISH_IF, PUBLISH_IF.replace("        if: needs.gate.outputs.dry_run == 'false'\n", ''))), 'the D9 dry-run tag is never published');
+  const PUBLISH_IF = "        if: needs.gate.outputs.dry_run == 'false' && steps.release.outputs.state == 'draft'\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: gh release edit";
+  assertReported(gpuiSignProblems((t) => t.replace(PUBLISH_IF, PUBLISH_IF.replace(/^ {8}if: [^\n]*\n/, ''))), 'the D9 dry-run tag is never published');
   assertReported(gpuiSignProblems(inJob('feed', FEED_IF, '')), 'job "feed" must carry exactly if:');
   assertReported(gpuiSignProblems(inJob('feed', FEED_IF, "    if: ${{ !cancelled() && needs.gate.outputs.dry_run == 'false' }}\n")), 'job "feed" must carry exactly if:');
   assertReported(gpuiSignProblems(inJob('feed', '    needs: [gate, publish]\n', '    needs: [gate]\n')), 'job "feed" must need exactly');
@@ -2935,8 +2935,9 @@ function signStepText(job, name) {
   while (to < lines.length && /^ {8,}\S/.test(lines[to])) to++;
   return `${lines.slice(from, to).join('\n')}\n`;
 }
-const UNDRAFT_STEP = "      - name: Publish the release\n        if: needs.gate.outputs.dry_run == 'false'\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: gh release edit \"$TAG\" --draft=false\n";
-const RECHECK_STEP = 'The draft is still the complete, signed one';
+const UNDRAFT_STEP = "      - name: Publish the release\n        if: needs.gate.outputs.dry_run == 'false' && steps.release.outputs.state == 'draft'\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: gh release edit \"$TAG\" --draft=false\n";
+const RECHECK_STEP = 'The release is still the complete, signed one';
+const UNDRAFT_IF = "        if: needs.gate.outputs.dry_run == 'false' && steps.release.outputs.state == 'draft'\n";
 const ATTACH_STEP = 'Attach the macOS and Windows assets and the full SHA256SUMS';
 const REDOWNLOAD_STEP = "The draft's files are the signed ones";
 const signReach = (edit) => checkSecretsReach(workflowsRoot({ 'desktop-sign.yml': edit }));
@@ -2950,7 +2951,7 @@ test('attach_completes_the_draft_and_publish_alone_takes_it_out_of_draft', () =>
   assert.deepEqual([attach.environment, attach.permissions], [undefined, { contents: 'write' }]);
   const undrafts = (job) => job.steps.filter((s) => /draft[= ]+false|gh release edit/.test(String(s.run ?? ''))).map((s) => s.name);
   assert.deepEqual([undrafts(attach), undrafts(publish)], [[], ['Publish the release']]);
-  assert.ok(REAL_GPUI_SIGN.includes(UNDRAFT_STEP), 'the un-draft step, as the old publish job had it');
+  assert.ok(REAL_GPUI_SIGN.includes(UNDRAFT_STEP), "the un-draft step, with the old publish job's command");
   // The un-draft sits in attach: moved there whole, added as a second one, or done through the API.
   const redownload = signStepText('attach', REDOWNLOAD_STEP);
   assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_STEP, '').replace(redownload, redownload + UNDRAFT_STEP)), 'job "attach" never takes the release out of draft');
@@ -3022,22 +3023,32 @@ test('publish_rechecks_the_draft_after_the_wait_and_publishes_last', () => {
   // main's code, as the rest of the run: no ref, no credentials kept. The signed feed is this run's own artifact.
   assert.deepEqual(checkout.with, { 'persist-credentials': false });
   assert.deepEqual(fetch.with, { name: 'desktop-gpui-signed-feed', path: 'signed', 'digest-mismatch': 'error' });
-  // The re-check: the gated release id, still a draft, nine files; SHA256SUMS is the one attach uploaded; every file
-  // matches it and the signed feed. It runs on the dry-run tag too, so it carries no if.
+  // The re-check: the gated release id, nine files, still a draft or already public (it says which); SHA256SUMS is the
+  // one attach uploaded; every file matches it and the signed feed. It runs on the dry-run tag too, so it carries no if.
   assert.deepEqual(recheck.env, { GH_TOKEN: '${{ github.token }}', RELEASE_ID: '${{ needs.gate.outputs.release_id }}', SUMS_SHA256: '${{ needs.attach.outputs.sums_sha256 }}' });
-  assert.equal(recheck.if, undefined);
+  assert.deepEqual([recheck.if, recheck.id], [undefined, 'release']);
   const lines = [
-    `test "$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '[.tag_name, .draft, (.assets | length)] | @tsv')" = "$(printf '%s\\ttrue\\t9' "$TAG")"`,
+    `found="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '[.tag_name, .draft, (.assets | length)] | @tsv')"`,
+    'case "$found" in',
+    `  "$(printf '%s\\ttrue\\t9' "$TAG")") state=draft ;;`,
+    `  "$(printf '%s\\tfalse\\t9' "$TAG")") state=public; echo "already public: nothing to publish" ;;`,
+    '  *) echo "the release is not $TAG with nine files"; exit 1 ;;',
+    'esac',
     'gh release download "$TAG" --dir "$RUNNER_TEMP/check"',
     'cd "$RUNNER_TEMP/check"',
     'test "$(ls | wc -l)" -eq 9',
     `printf '%s  SHA256SUMS\\n' "$SUMS_SHA256" | sha256sum --check --strict`,
     'sha256sum --check --strict SHA256SUMS',
     'node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" check-feed "$GITHUB_WORKSPACE/signed/desktop-alpha.json" "$GITHUB_WORKSPACE/signed/desktop-alpha.json.sig" "$VERSION" . --tag "$TAG"',
+    // The output comes last: it exists only when every check passed.
+    'echo "state=$state" >> "$GITHUB_OUTPUT"',
   ];
   assert.equal(recheck.run, `${lines.join('\n')}\n`);
-  for (const line of lines) assertReported(gpuiSignProblems(inJob('publish', `          ${line}\n`, '')), 'job "publish" step `test "$(gh api');
-  assertReported(gpuiSignProblems(inJob('publish', "true\\t9' \"$TAG\")", "true\\t6' \"$TAG\")")), 'job "publish"');
+  for (const line of lines) assertReported(gpuiSignProblems(inJob('publish', `          ${line}\n`, '')), 'job "publish" step `found="$(gh api');
+  assertReported(gpuiSignProblems(inJob('publish', "ttrue\\t9' \"$TAG\")", "ttrue\\t6' \"$TAG\")")), 'job "publish"');
+  assertReported(gpuiSignProblems(inJob('publish', '*) echo "the release is not $TAG with nine files"; exit 1 ;;', '*) state=draft ;;')), 'job "publish"');
+  assertReported(gpuiSignProblems(inJob('publish', `      - name: ${RECHECK_STEP}\n        id: release\n`, `      - name: ${RECHECK_STEP}\n`)), 'job "publish": the re-check has id: release');
+  assertReported(gpuiSignProblems(inJob('publish', `      - name: ${RECHECK_STEP}\n        id: release\n`, `      - name: ${RECHECK_STEP}\n        id: draft\n`)), 'job "publish": the re-check has id: release');
   assertReported(gpuiSignProblems(inJob('publish', '          sha256sum --check --strict SHA256SUMS\n', '          sha256sum --check --strict SHA256SUMS || true\n')), '|| true');
   // The digest is attach's (the eight-line SHA256SUMS), never the gate's (the Linux-only one of the six-file draft).
   assertReported(gpuiSignProblems(inJob('publish', '          SUMS_SHA256: ${{ needs.attach.outputs.sums_sha256 }}\n', '          SUMS_SHA256: ${{ needs.gate.outputs.sums_sha256 }}\n')), 'must have exactly env');
@@ -3048,7 +3059,7 @@ test('publish_rechecks_the_draft_after_the_wait_and_publishes_last', () => {
   assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_STEP, '').replace(recheckText, UNDRAFT_STEP + recheckText)), 'publish checks the draft again and only then, as its last step, publishes');
   assertReported(gpuiSignProblems((t) => t.replace(recheckText, '')), 'publish checks the draft again and only then, as its last step, publishes');
   assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_STEP, `${UNDRAFT_STEP}      - run: gh release upload "$TAG" late.bin\n`)), 'publish checks the draft again and only then, as its last step, publishes');
-  assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_STEP, UNDRAFT_STEP.replace("        if: needs.gate.outputs.dry_run == 'false'\n", ''))), 'the D9 dry-run tag is never published');
+  assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_STEP, UNDRAFT_STEP.replace(UNDRAFT_IF, ''))), 'the D9 dry-run tag is never published');
   assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_STEP, UNDRAFT_STEP.replace("needs.gate.outputs.dry_run == 'false'", "needs.gate.outputs.dry_run != 'true'"))), 'the D9 dry-run tag is never published');
   assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_STEP, UNDRAFT_STEP.replace('--draft=false', '--draft=false --latest'))), 'job "publish"');
   // Nothing else runs after the go: a step slipped in before the re-check is refused.
@@ -3057,6 +3068,32 @@ test('publish_rechecks_the_draft_after_the_wait_and_publishes_last', () => {
   const checkoutText = '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n';
   // The tag's own files never run after the go.
   assertReported(gpuiSignProblems(inJob('publish', checkoutText, checkoutText.replace('        with:\n', '        with:\n          ref: ${{ needs.gate.outputs.sha }}\n'))), "it runs main's code only");
+});
+
+// Fix round 1: publish may run again, so it must be safe to. The un-draft can take effect and still report a failure;
+// then the release is public, feed never ran, and a second publish that insisted on a draft could never pass. So the
+// re-check accepts the same release when it is already public, with every file still checked, and reports which it
+// is; the un-draft runs only while it is still a draft.
+test('a_second_publish_finds_the_release_public_and_does_nothing', () => {
+  const [recheck, undraft] = signJobs().publish.steps.slice(-2);
+  assert.deepEqual([recheck.name, recheck.id, undraft.run], [RECHECK_STEP, 'release', 'gh release edit "$TAG" --draft=false']);
+  assert.equal(GPUI_SIGN_PUBLISH_IF, "needs.gate.outputs.dry_run == 'false' && steps.release.outputs.state == 'draft'");
+  assert.equal(undraft.if, GPUI_SIGN_PUBLISH_IF);
+  // The un-draft runs only for a real release that the re-check found still a draft. A missing output never un-drafts.
+  const runs = (dryRun, state) => evalExpression(undraft.if, { needs: { gate: { outputs: { dry_run: dryRun } } }, steps: { release: { outputs: { state } } } });
+  assert.deepEqual(
+    [runs('false', 'draft'), runs('false', 'public'), runs('true', 'draft'), runs('true', 'public'), runs('false', undefined), runs('false', ''), runs(undefined, 'draft')],
+    [true, false, false, false, false, false, false],
+  );
+  // The clause gone, or turned so that a missing output un-drafts, is refused.
+  for (const other of ["needs.gate.outputs.dry_run == 'false'", "needs.gate.outputs.dry_run == 'false' && steps.release.outputs.state != 'public'", "steps.release.outputs.state == 'draft'", "needs.gate.outputs.dry_run == 'false' || steps.release.outputs.state == 'draft'"]) {
+    assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_IF, `        if: ${other}\n`)), 'the D9 dry-run tag is never published');
+  }
+  // The output is not called draft: a line `draft=false` reads like an un-draft, and the checker counts those.
+  assertReported(gpuiSignProblems(inJob('publish', 'echo "state=$state" >> "$GITHUB_OUTPUT"', 'echo "draft=false" >> "$GITHUB_OUTPUT"')), 'exactly one step');
+  // Both outcomes are written by the re-check, each on its own branch; swapping them is refused.
+  assertReported(gpuiSignProblems(inJob('publish', '") state=draft ;;', '") state=public ;;')), 'job "publish"');
+  assertReported(gpuiSignProblems(inJob('publish', 'state=public; echo "already public: nothing to publish" ;;', 'state=draft ;;')), 'job "publish"');
 });
 
 // The two halves, run as the runner runs them (bash -eo pipefail), over a draft kept as a directory: what attach
@@ -3106,14 +3143,24 @@ test('the publish re-check passes the draft attach completed and refuses any cha
     mkdirSync(copy);
     for (const name of readdirSync(draft)) writeFileSync(join(copy, name), readFileSync(join(draft, name)));
     change(copy);
-    return bash(recheck.run, dir, { RUNNER_TEMP: join(dir, `temp-${n}`), GITHUB_WORKSPACE: '/w', RELEASE_ID: '99', SUMS_SHA256: attachedSums, STUB_DRAFT: copy, ...env });
+    writeFileSync(join(dir, `output-${n}`), '');
+    const run = bash(recheck.run, dir, { RUNNER_TEMP: join(dir, `temp-${n}`), GITHUB_WORKSPACE: '/w', RELEASE_ID: '99', SUMS_SHA256: attachedSums, STUB_DRAFT: copy, GITHUB_OUTPUT: join(dir, `output-${n}`), ...env });
+    return { status: run.status, stderr: run.stderr, stdout: run.stdout, output: readFileSync(join(dir, `output-${n}`), 'utf8') };
   };
   const untouched = rechecked();
-  assert.equal(untouched.status, 0, untouched.stderr);
+  assert.deepEqual([untouched.status, untouched.output], [0, 'state=draft\n'], untouched.stderr);
   assert.deepEqual(readFileSync(join(dir, 'node.log'), 'utf8').trimEnd().split('\n'), [join(dir, `temp-${n}`, 'check'), '/w/scripts/desktop-gpui-gate.mjs', 'check-feed', '/w/signed/desktop-alpha.json', '/w/signed/desktop-alpha.json.sig', version, '.', '--tag', tag]);
   const dmg = built[0];
+  // Run again after the un-draft took effect (or after someone published the draft by hand): the same release, public,
+  // every file still the signed one. The step passes and says so, and the un-draft's if then skips it.
+  const again = rechecked(() => {}, { STUB_IS_DRAFT: 'false' });
+  assert.deepEqual([again.status, again.output], [0, 'state=public\n'], again.stderr);
+  assert.match(again.stdout, /already public: nothing to publish/);
   const refused = {
-    'already published': [() => {}, { STUB_IS_DRAFT: 'false' }],
+    'public, and a file changed': [(copy) => writeFileSync(join(copy, dmg), 'other bytes'), { STUB_IS_DRAFT: 'false' }],
+    'public, with a tenth file': [(copy) => writeFileSync(join(copy, 'extra.bin'), 'x'), { STUB_IS_DRAFT: 'false' }],
+    'public, under another tag': [() => {}, { STUB_IS_DRAFT: 'false', STUB_TAG: 'desktop-v0.2.0-alpha.47' }],
+    'neither a draft nor public': [() => {}, { STUB_IS_DRAFT: 'null' }],
     'another tag': [() => {}, { STUB_TAG: 'desktop-v0.2.0-alpha.47' }],
     'another release id': [() => {}, { RELEASE_ID: '98' }],
     'a tenth file': [(copy) => writeFileSync(join(copy, 'extra.bin'), 'x')],
@@ -3125,7 +3172,11 @@ test('the publish re-check passes the draft attach completed and refuses any cha
     'no digest from attach': [() => {}, { SUMS_SHA256: '' }],
     "the gate's digest, of the six-file draft": [() => {}, { SUMS_SHA256: gatedSums }],
   };
-  for (const [what, [change, env]] of Object.entries(refused)) assert.notEqual(rechecked(change, env).status, 0, what);
+  for (const [what, [change, env]] of Object.entries(refused)) {
+    const run = rechecked(change, env);
+    assert.notEqual(run.status, 0, what);
+    assert.equal(run.output, '', `${what}: a refused release writes no state, so the un-draft could not run even by mistake`);
+  }
 });
 
 // Fix round 1: the jobs after attach may be re-run. Before it, a publish that failed for a passing reason (the un-draft

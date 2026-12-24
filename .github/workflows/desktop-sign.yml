@@ -52,8 +52,8 @@
 #   attach     attaches the macOS and Windows files to the draft, completes SHA256SUMS, re-downloads and checks every
 #              file against it and the signed feed. It never takes the release out of draft; it hands on the SHA-256 of
 #              the SHA256SUMS it uploaded
-#   publish    desktop-publish (no secret): checks the draft again (the gated release, still a draft, nine files, the
-#              SHA256SUMS attach uploaded, every file the signed feed's), then takes the release out of draft
+#   publish    desktop-publish (no secret): checks the release again (the gated one, nine files, the SHA256SUMS attach
+#              uploaded, every file the signed feed's), then takes it out of draft, unless it is already public
 #   store-submit  after publish, a desktop-v tag only: submits the MSIX to the Microsoft Store when listed (skips with a
 #              notice otherwise, or when the Store auth or link is not there yet); feed never waits for it
 #   feed       after publish (never on the dry run), in the `pages` concurrency group: checks that the release is
@@ -620,10 +620,11 @@ jobs:
   # and no variable, and this job names none. With no protection rule on that environment the job starts at once. With
   # a required reviewer it waits here until that reviewer approves the run (RELEASING.md). A draft can be changed by
   # anyone with write access while it waits, so the job checks it again before it publishes, with and without a wait:
-  # the gated release, still a draft, nine files, SHA256SUMS the one attach uploaded, every file the signed feed's.
+  # the gated release, nine files, SHA256SUMS the one attach uploaded, every file the signed feed's.
   # Nothing else runs here: no upload, no build, no key.
   # No "First attempt only": when this job failed, "Re-run failed jobs" may run it again (the header says why that is
-  # safe). It can only start when attach succeeded in this run, and it makes the same checks on every attempt.
+  # safe). It can only start when attach succeeded in this run, and it makes the same checks on every attempt. It is
+  # safe to run twice: a release that is already public passes the same checks and is not touched.
   publish:
     needs: [gate, attach]
     runs-on: ubuntu-24.04
@@ -648,22 +649,35 @@ jobs:
           name: desktop-gpui-signed-feed
           path: signed
           digest-mismatch: error
-      - name: The draft is still the complete, signed one
+      # The gated release with nine files, still a draft, or already public. Already public happens when this job runs
+      # again after an un-draft that took effect but reported a failure, or after someone published the draft by hand.
+      # A second run that insisted on a draft could then never pass, and feed, which needs this job, could never run.
+      # Every file is checked the same way in both cases. The output says which case it is, and is written last, so it
+      # exists only when every check passed.
+      - name: The release is still the complete, signed one
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.gate.outputs.release_id }}
           SUMS_SHA256: ${{ needs.attach.outputs.sums_sha256 }}
         run: |
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '[.tag_name, .draft, (.assets | length)] | @tsv')" = "$(printf '%s\ttrue\t9' "$TAG")"
+          found="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '[.tag_name, .draft, (.assets | length)] | @tsv')"
+          case "$found" in
+            "$(printf '%s\ttrue\t9' "$TAG")") state=draft ;;
+            "$(printf '%s\tfalse\t9' "$TAG")") state=public; echo "already public: nothing to publish" ;;
+            *) echo "the release is not $TAG with nine files"; exit 1 ;;
+          esac
           gh release download "$TAG" --dir "$RUNNER_TEMP/check"
           cd "$RUNNER_TEMP/check"
           test "$(ls | wc -l)" -eq 9
           printf '%s  SHA256SUMS\n' "$SUMS_SHA256" | sha256sum --check --strict
           sha256sum --check --strict SHA256SUMS
           node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" check-feed "$GITHUB_WORKSPACE/signed/desktop-alpha.json" "$GITHUB_WORKSPACE/signed/desktop-alpha.json.sig" "$VERSION" . --tag "$TAG"
+          echo "state=$state" >> "$GITHUB_OUTPUT"
       # D9: the dry-run tag stops here, its draft complete; delete the draft and the tag afterwards (RELEASING.md).
+      # Only while the release is still a draft: a release that is already public is left as it is.
       - name: Publish the release
-        if: needs.gate.outputs.dry_run == 'false'
+        if: needs.gate.outputs.dry_run == 'false' && steps.release.outputs.state == 'draft'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release edit "$TAG" --draft=false
