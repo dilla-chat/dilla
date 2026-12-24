@@ -3069,7 +3069,7 @@ async fn publish_share(
         Ok(source) => source,
         Err(e) => {
             if e != OpenError::Cancelled {
-                log::warn!("voice: the {kind:?} share did not open ({})", open_kind(&e));
+                log::warn!("voice: the {kind:?} share did not open ({})", open_code(&e));
             }
             // A picker the person dismissed is their own choice: nothing is said.
             if e != OpenError::Cancelled {
@@ -3217,7 +3217,7 @@ async fn publish_camera<S: CameraSteps>(
         Ok(source) => source,
         Err(e) => {
             if e != OpenError::Cancelled {
-                log::warn!("voice: the camera did not open ({})", open_kind(&e));
+                log::warn!("voice: the camera did not open ({})", open_code(&e));
             }
             steps.start(CameraStart::Idle);
             if e != OpenError::Cancelled {
@@ -3289,8 +3289,8 @@ async fn release_camera_slot<S: CameraSteps>(steps: &S) {
     steps.start(CameraStart::Idle);
 }
 
-/// Why a source did not open, for the log: only the kind, never the system's text (it may name the camera or its path).
-fn open_kind(e: &OpenError) -> &'static str {
+/// Why a source did not open, for the log: only a code, never the system's text (it may name the camera or its path).
+fn open_code(e: &OpenError) -> &'static str {
     match e {
         OpenError::Cancelled => "cancelled",
         OpenError::Unavailable(_) => "unavailable",

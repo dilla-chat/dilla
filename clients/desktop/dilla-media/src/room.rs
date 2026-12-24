@@ -210,16 +210,16 @@ pub struct AudioEdge {
     pub audible: bool,
 }
 
-/// A room error's kind for a log line: a variant label, never the error's text (it carries the server's message, a
-/// track's SID or a room's name). A refused request adds its reason, which is an enum.
-fn room_kind(e: &RoomError) -> String {
+/// A room error's code for a log line: a variant label, never the error's text (it carries the server's message, a
+/// track's SID or a room's name). A refused request is just "request".
+fn room_code(e: &RoomError) -> &'static str {
     match e {
-        RoomError::Engine(_) => "engine".into(),
-        RoomError::Internal(_) => "room".into(),
-        RoomError::Rtc(_) => "rtc".into(),
-        RoomError::TrackAlreadyPublished => "already-published".into(),
-        RoomError::AlreadyClosed => "already-closed".into(),
-        RoomError::Request { reason, .. } => format!("request {reason:?}"),
+        RoomError::Engine(_) => "engine",
+        RoomError::Internal(_) => "room",
+        RoomError::Rtc(_) => "rtc",
+        RoomError::TrackAlreadyPublished => "already-published",
+        RoomError::AlreadyClosed => "already-closed",
+        RoomError::Request { .. } => "request",
     }
 }
 
@@ -940,7 +940,7 @@ impl EndOfShare {
             }
         }
         if let Err(e) = self.participant.unpublish_track(&self.sid).await {
-            log::warn!("dilla-media: unpublish an ended share ({})", room_kind(&e));
+            log::warn!("dilla-media: unpublish an ended share ({})", room_code(&e));
         }
         let _ = self.ended.send(kind);
     }
@@ -1602,7 +1602,7 @@ impl Call {
             .await
             .map_err(|e| {
                 // A kind only: neither the room URL nor the token goes into a log.
-                log::warn!("dilla-media: the room did not connect: {}", room_kind(&e));
+                log::warn!("dilla-media: the room did not connect: {}", room_code(&e));
                 MediaError::Room(e.to_string())
             })?;
 
@@ -2321,7 +2321,7 @@ impl Call {
             .unpublish_track(&share.sid)
             .await
         {
-            log::warn!("dilla-media: unpublish ({})", room_kind(&e));
+            log::warn!("dilla-media: unpublish ({})", room_code(&e));
         }
         // The same source goes on: its self-view stays, so the own tile does not blink, and its last picture goes on to
         // the new track (a still KDE share sends nothing new).
@@ -2460,7 +2460,7 @@ impl Call {
                 .unpublish_track(&share.sid)
                 .await
             {
-                log::warn!("dilla-media: unpublish ({})", room_kind(&e));
+                log::warn!("dilla-media: unpublish ({})", room_code(&e));
             }
         }
     }
@@ -2570,7 +2570,7 @@ impl Call {
             if let Err(e) = self.room().local_participant().unpublish_track(&sid).await {
                 log::warn!(
                     "dilla-media: unpublish the application sound ({})",
-                    room_kind(&e)
+                    room_code(&e)
                 );
             }
         }
@@ -2663,7 +2663,7 @@ impl Call {
         if let Some(room) = self.room.take()
             && let Err(e) = room.close().await
         {
-            log::warn!("dilla-media: room close ({})", room_kind(&e));
+            log::warn!("dilla-media: room close ({})", room_code(&e));
         }
         self.router.end(&self.media);
         self.capture.take();
@@ -2683,7 +2683,7 @@ impl Drop for Call {
         if let Some(room) = self.room.take() {
             let close = self.runtime.spawn(async move {
                 if let Err(e) = room.close().await {
-                    log::warn!("dilla-media: room close ({})", room_kind(&e));
+                    log::warn!("dilla-media: room close ({})", room_code(&e));
                 }
             });
             self.room_closes.add(close);
@@ -2990,7 +2990,7 @@ async fn feed_app_audio(
         if let Err(e) = participant.unpublish_track(&sid).await {
             log::warn!(
                 "dilla-media: unpublish an ended application sound ({})",
-                room_kind(&e)
+                room_code(&e)
             );
         }
         let _ = ended.send(());

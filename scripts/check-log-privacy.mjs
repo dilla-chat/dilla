@@ -21,7 +21,8 @@ const IDENT_NAME = '(?:\\w*(?:path|url|identity)|\\w*_id|id)';
 const IDENT_NAME_RE = new RegExp(`^${IDENT_NAME}$`);
 const IDENT_ARG = new RegExp(`\\.display\\(\\)|(?:^|[.&*(\\s])${IDENT_NAME}(?:\\(\\))?(?:\\.to_string\\(\\))?$`);
 const NESTED_FMT = /\b(?:format|format_args)!\s*\(/g;
-const ALLOWED_ARG = /\.code\(\)|\.kind\(\)|\broom_kind\(|\bopen_kind\(|\bapi_code\(/;
+// `.kind()` stays only for `std::io::ErrorKind` (a fieldless enum: its Debug is safe); our own error types say `.code()`.
+const ALLOWED_ARG = /\.code\(\)|\.kind\(\)|\broom_code\(|\bopen_code\(|\bapi_code\(/;
 
 /** From the `(` at `open`, return { end, text } of the balanced call, honouring strings and comments. */
 function readCall(src, open) {
@@ -83,7 +84,7 @@ function reasonFor(callText) {
     const nested = literalReason(piece);
     if (nested) return nested;
     if (ALLOWED_ARG.test(piece)) continue;
-    if (BARE_ERR_ARG.test(piece)) return `argument \`${piece}\` prints raw error text; log .code() or .kind()`;
+    if (BARE_ERR_ARG.test(piece)) return `argument \`${piece}\` prints raw error text; log .code()`;
     if (FORBIDDEN_ARG.test(stripStrings(piece))) return `argument \`${piece}\` carries a size, fps, name or title`;
     if (IDENT_ARG.test(stripStrings(piece))) return `argument \`${piece}\` is a path, URL, identity or id; log a kind or code`;
   }
@@ -93,7 +94,7 @@ function reasonFor(callText) {
 function literalReason(text) {
   for (const m of text.matchAll(/r(#*)"[\s\S]*?"\1|"(?:[^"\\]|\\.)*"/g)) {
     const lit = m[0];
-    if (NAMED_ERR.test(lit)) return 'a named error interpolation prints raw error text; log .code() or .kind()';
+    if (NAMED_ERR.test(lit)) return 'a named error interpolation prints raw error text; log .code()';
     if (SIZE.test(lit)) return 'a {w}x{h} size in a log line says what is on screen';
     for (const p of lit.matchAll(/\{(\w+)(?::[^}]*)?\}/g)) {
       if (FORBIDDEN_ARG.test(p[1])) return `"${p[1]}" interpolated into a log line (size, fps, name or title)`;

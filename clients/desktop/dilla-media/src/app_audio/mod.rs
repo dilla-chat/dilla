@@ -94,7 +94,7 @@ pub enum AppAudioError {
 
 impl AppAudioError {
     /// The variant's name for a log line, never its text (the audio server's message can name an application).
-    pub fn kind(&self) -> &'static str {
+    pub fn code(&self) -> &'static str {
         match self {
             Self::Unsupported => "unsupported",
             Self::Server(_) => "server",
@@ -205,7 +205,7 @@ pub fn window_sound(
         Err(e) => {
             log::debug!(
                 "app audio: no application list for a shared window ({})",
-                e.kind()
+                e.code()
             );
             return Err(NoWindowSound::OwnerNotPlaying);
         }
@@ -417,12 +417,12 @@ mod kind_tests {
 
     #[test]
     fn app_audio_error_kind_names_the_variant() {
-        assert_eq!(AppAudioError::Unsupported.kind(), "unsupported");
+        assert_eq!(AppAudioError::Unsupported.code(), "unsupported");
         assert_eq!(
-            AppAudioError::Server("node Firefox".into()).kind(),
+            AppAudioError::Server("node Firefox".into()).code(),
             "server"
         );
-        assert_eq!(AppAudioError::Gone.kind(), "gone");
-        assert_eq!(AppAudioError::Invalid("bad").kind(), "invalid");
+        assert_eq!(AppAudioError::Gone.code(), "gone");
+        assert_eq!(AppAudioError::Invalid("bad").code(), "invalid");
     }
 }

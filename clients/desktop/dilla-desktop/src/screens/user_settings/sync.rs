@@ -139,7 +139,7 @@ pub fn banner_shown(sync: &SyncState, prefs: Option<&Prefs>) -> bool {
 /// The prompt is dismissed on this device for good.
 pub fn dismiss_banner(prefs: &Prefs) {
     if let Err(e) = prefs.set(BANNER_DISMISSED, &true) {
-        log::warn!("sync: the prompt's dismissal was not kept ({})", e.kind());
+        log::warn!("sync: the prompt's dismissal was not kept ({})", e.code());
     }
 }
 

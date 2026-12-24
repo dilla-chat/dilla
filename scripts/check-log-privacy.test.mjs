@@ -59,11 +59,12 @@ test('flags across lines', () => {
   assert.equal(got[0].file, 'x.rs');
 });
 
-test('allows a code, a kind, and the room/open/api helpers', () => {
+// `.kind()` is allowed only for std::io::ErrorKind.
+test('allows a code, an io kind, and the room/open/api helpers', () => {
   assert.equal(leaks('log::warn!("x ({})", e.code());').length, 0);
   assert.equal(leaks('log::warn!("x ({:?})", e.kind());').length, 0);
-  assert.equal(leaks('log::warn!("x ({})", room_kind(&e));').length, 0);
-  assert.equal(leaks('log::warn!("x ({})", open_kind(&e));').length, 0);
+  assert.equal(leaks('log::warn!("x ({})", room_code(&e));').length, 0);
+  assert.equal(leaks('log::warn!("x ({})", open_code(&e));').length, 0);
   assert.equal(leaks('log::warn!("x ({})", api_code(&e));').length, 0);
 });
 

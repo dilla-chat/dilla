@@ -2961,19 +2961,10 @@ pub fn join_failure_refreshes(e: &dilla_client::ClientError) -> bool {
 /// A join's error for the log: its kind and, for a refusal, its `E_*` code (the HTTP status was logged where it was
 /// known, dilla-client calls/join.rs). Never the error's text.
 pub fn join_error_line(e: &dilla_client::ClientError) -> String {
-    use dilla_client::ClientError as E;
-    let kind = match e {
-        E::Store(_) => "store",
-        E::NoIdentity => "no identity",
-        E::Revoked => "revoked",
-        E::FactorRequired => "factor required",
-        E::Network(_) => "network",
-        E::Sync(_) => return format!("refused {}", e.code()),
-        E::UnknownChannel => "unknown channel",
-        E::Stopped => "stopped",
-        E::Runtime(_) => "runtime",
-    };
-    kind.to_owned()
+    match e {
+        dilla_client::ClientError::Sync(_) => format!("refused {}", e.code()),
+        _ => e.code().to_owned(),
+    }
 }
 
 /// A join that did not happen: `window` says so (VoiceView.tsx's `voice.failed`).

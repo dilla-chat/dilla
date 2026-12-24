@@ -73,7 +73,7 @@ pub enum ClientError {
 }
 
 impl ClientError {
-    /// A stable code for a log line: a sync step's `E_*` code, else the error's kind. Never the text (a network
+    /// A stable code for a log line: a sync step's `E_*` code, else the variant's label. Never the text (a network
     /// error or a runtime error can carry an address or an OS message).
     pub fn code(&self) -> &str {
         match self {
@@ -85,7 +85,11 @@ impl ClientError {
             Self::Network(_) => "network",
             Self::Revoked => "revoked",
             Self::Stopped => "stopped",
-            _ => "other",
+            Self::Store(_) => "store",
+            Self::NoIdentity => "no_identity",
+            Self::FactorRequired => "factor_required",
+            Self::UnknownChannel => "unknown_channel",
+            Self::Runtime(_) => "runtime",
         }
     }
 }
@@ -4139,6 +4143,41 @@ mod error_code_tests {
             ClientError::Network("10.0.0.1 refused the connection".into()).code(),
             "network"
         );
-        assert_eq!(ClientError::Runtime("/home/x".into()).code(), "other");
+    }
+
+    /// Every variant, built carrying the secret `/home/x`, and its expected label. The `match` is exhaustive, so a new
+    /// variant fails to compile until it is named here.
+    fn expected(e: &ClientError) -> &'static str {
+        match e {
+            ClientError::Store(_) => "store",
+            ClientError::NoIdentity => "no_identity",
+            ClientError::Revoked => "revoked",
+            ClientError::FactorRequired => "factor_required",
+            ClientError::Network(_) => "network",
+            ClientError::Sync(_) => "sync",
+            ClientError::UnknownChannel => "unknown_channel",
+            ClientError::Stopped => "stopped",
+            ClientError::Runtime(_) => "runtime",
+        }
+    }
+
+    #[test]
+    fn client_error_code_names_every_variant_without_its_text() {
+        let secret = "/home/x";
+        let all = [
+            ClientError::Store(secret.into()),
+            ClientError::NoIdentity,
+            ClientError::Revoked,
+            ClientError::FactorRequired,
+            ClientError::Network(secret.into()),
+            ClientError::Sync(secret.into()),
+            ClientError::UnknownChannel,
+            ClientError::Stopped,
+            ClientError::Runtime(secret.into()),
+        ];
+        for e in &all {
+            assert_eq!(e.code(), expected(e), "{e:?}");
+            assert!(!e.code().contains(secret), "{e:?}");
+        }
     }
 }
