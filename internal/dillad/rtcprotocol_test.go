@@ -14,10 +14,13 @@ import (
 	"github.com/dilla-chat/dilla/internal/sfu"
 )
 
-// clientProto is the v0 query parameter both livekit-client 2.22.3 and the Go SDK send.
+// clientProto is the v0 query parameter the Go SDK sends (sfu.ClientProtocol, 17). livekit-client 2.26.3
+// sends 18, like the desktop (see sfu.ClientProtocol in internal/sfu/rtcjoin.go); both are admitted.
 var clientProto = "&protocol=" + strconv.Itoa(sfu.ClientProtocol)
 
-// clientInfo is the client info livekit-client 2.22.3 puts in its v1 join_request (room/utils.ts:479).
+// clientInfo has the shape of the client info livekit-client puts in its v1 join_request (getClientInfo in
+// room/utils.ts): sdk JS and a protocol. It carries the admitted sfu.ClientProtocol; livekit-client 2.26.3
+// itself sends 18.
 func clientInfo() *livekit.ClientInfo {
 	return &livekit.ClientInfo{Sdk: livekit.ClientInfo_JS, Protocol: sfu.ClientProtocol}
 }

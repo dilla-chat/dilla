@@ -1,4 +1,4 @@
-// The Playwright media harness: one livekit-client 2.22.3 Room per page, driven through
+// The Playwright media harness: one livekit-client 2.26.3 Room per page, driven through
 // window.harness by e2e/media and e2e/spikes. e2ee 'stub' wires StubE2EEManager and the stub
 // worker; 'dilla' runs the real DillaE2EEManager and dilla-media worker through joinCall (task 17).
 import {

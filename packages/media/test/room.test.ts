@@ -1,4 +1,4 @@
-// I1 against the real livekit-client 2.22.3 Room (it constructs under Node; nothing connects): the options joinCall
+// I1 against the real livekit-client 2.26.3 Room (it constructs under Node; nothing connects): the options joinCall
 // builds make Room use the dilla manager, whatever the caller passes, and assertDillaManager refuses any other Room.
 import { describe, expect, it } from 'vitest';
 import { Room } from 'livekit-client';

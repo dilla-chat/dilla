@@ -2,7 +2,7 @@
 // RTCPeerConnections in one page, no SFU, so a spec can drive the failure cases a real browser decides: a sender
 // whose codec label the SFU chose, a sender whose frames have no prefix rule, a sender with no slot, and a receiver
 // whose transform cannot be attached. Room, LocalParticipant and RTCEngine are stand-ins that emit the same events
-// livekit-client 2.22.3 emits (LocalSenderCreated before negotiation, MediaTrackAdded inside ontrack,
+// livekit-client 2.26.3 emits (LocalSenderCreated before negotiation, MediaTrackAdded inside ontrack,
 // TrackSubscribed after it); the PeerConnection, the transforms, the worker and the wasm are real.
 import { EventEmitter } from 'events';
 import type { Room } from 'livekit-client';

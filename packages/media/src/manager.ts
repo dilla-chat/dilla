@@ -9,7 +9,7 @@ import { codecFromMime, isDeviceIdentity, kindMatchesSource, sourceToSlot } from
 import { isFirefox } from './support';
 import { MEDIA_WASM_URL } from './wasm-url';
 
-// livekit-client 2.22.3 event names as their string values, checked against the enums at compile time, so this
+// livekit-client 2.26.3 event names as their string values, checked against the enums at compile time, so this
 // module needs no runtime import of livekit-client (it is also loaded by Node unit tests).
 const ROOM = {
   trackSubscribed: 'trackSubscribed',
@@ -81,8 +81,8 @@ export function createMediaWorker(): Worker {
 
 /**
  * The hardened E2EE manager (interfaces.md c.4). Room is built with `e2ee: { e2eeManager }` on purpose (G11):
- * Room.setupE2EE (Room.ts:506-517) then sets isDataChannelEncryptionEnabled = false, which keeps data-channel
- * encryption off, and LocalParticipant keeps its Safari < 17.2 simulcast guard (it reads roomOptions.e2ee).
+ * livekit-client 2.26.3's e2ee extension then sets isDataChannelEncryptionEnabled = false, which keeps data-channel
+ * encryption off.
  * It speaks only dilla-media/1 to its worker: no enable/disable message exists, no key reaches the worker except
  * through installEpoch, and the SIF trailer is forwarded for classification only (DEV-12, DEV-13, DEV-14).
  *
@@ -129,6 +129,8 @@ export class DillaE2EEManager extends EventEmitter implements BaseE2EEManager {
   private readonly deadSenderTrack = new WeakMap<object, LocalTrack>();
   private readonly guardedSenders = new WeakSet<object>();
   private readonly publishedSenders = new WeakMap<LocalTrack, RTCRtpSender>();
+  /** N9: each guarded track's own getPreConnectBuffer, kept to cancel a refused recording. */
+  private readonly bufferReaders = new WeakMap<LocalTrack, () => ReadableStream<Uint8Array> | undefined>();
   private nextStatsId = 1;
   /** fix/firefox-misrouted-audio: re-subscribes a peer whose audio Firefox put on a spare receiver (misroute.ts). */
   private readonly misroute: MisrouteWatch;
@@ -193,8 +195,9 @@ export class DillaE2EEManager extends EventEmitter implements BaseE2EEManager {
     const onSender = (sender: RTCRtpSender, track: LocalTrack): void => this.attachSender(sender, track);
     lp.on(LOCAL_SENDER_CREATED, onSender);
     this.unsubscribe.push(() => lp.off(LOCAL_SENDER_CREATED, onSender));
-    // livekit-client 2.22.3 LocalParticipant.ts:1383 emits this synchronously, before it reads the recorder at
-    // :1389. A caller holding the original @internal method can start a recorder after LocalSenderCreated.
+    // livekit-client 2.26.3 LocalParticipant.publish reads getPreConnectBuffer() before it emits LocalTrackPublished
+    // (the reverse of 2.22.3), so this is a backstop only: the guarded getPreConnectBuffer (guardPreConnectBuffer)
+    // already refused a recorder started after LocalSenderCreated through a held @internal start, at livekit's read.
     const onPublished = (pub: { track?: LocalTrack }): void => {
       const track = pub.track;
       if (track === undefined || !track.hasPreConnectBuffer) return;
@@ -573,7 +576,7 @@ export class DillaE2EEManager extends EventEmitter implements BaseE2EEManager {
 
   private attachSender(sender: RTCRtpSender, track: LocalTrack): void {
     this.publishedSenders.set(track, sender);
-    const bufferGuarded = this.guardPreConnectStart(sender, track);
+    const bufferGuarded = this.guardPreConnectBuffer(sender, track);
     const room = this.room;
     const identity = room?.localParticipant.identity ?? '';
     const media = (track as unknown as { mediaStreamTrack?: MediaStreamTrack }).mediaStreamTrack;
@@ -617,18 +620,38 @@ export class DillaE2EEManager extends EventEmitter implements BaseE2EEManager {
     this.fail(failure ?? new Error(`E_E2EE_REQUIRED: sender ${track.mediaStreamID} ${result}`), identity);
   }
 
-  private guardPreConnectStart(sender: RTCRtpSender, track: LocalTrack): boolean {
-    const t = track as LocalTrack & { startPreConnectBuffer?: () => void };
-    if (typeof t.startPreConnectBuffer !== 'function') return true;
+  /**
+   * N9: after LocalSenderCreated no recorder may start or be read. startPreConnectBuffer is replaced by a refusal.
+   * getPreConnectBuffer is replaced too, because a caller holding the original @internal start can still start a
+   * recorder, and livekit-client 2.26.3 LocalParticipant.publish reads getPreConnectBuffer() before it emits
+   * LocalTrackPublished: the guarded read refuses (cancels the recording, stops the recorder, blocks the sender)
+   * and returns undefined, so livekit opens no byte stream at all. The original reader is kept for that cancel.
+   */
+  private guardPreConnectBuffer(sender: RTCRtpSender, track: LocalTrack): boolean {
+    const t = track as LocalTrack & { startPreConnectBuffer?: () => void; getPreConnectBuffer?: () => ReadableStream<Uint8Array> | undefined };
     try {
-      Object.defineProperty(t, 'startPreConnectBuffer', {
-        configurable: true,
-        writable: true,
-        value: () => this.refuseLateBuffer(sender, track),
-      });
+      if (typeof t.startPreConnectBuffer === 'function') {
+        Object.defineProperty(t, 'startPreConnectBuffer', {
+          configurable: true,
+          writable: true,
+          value: () => this.refuseLateBuffer(sender, track),
+        });
+      }
+      if (typeof t.getPreConnectBuffer === 'function') {
+        const read = this.bufferReaders.get(track) ?? t.getPreConnectBuffer.bind(t);
+        this.bufferReaders.set(track, read);
+        Object.defineProperty(t, 'getPreConnectBuffer', {
+          configurable: true,
+          writable: true,
+          value: (): undefined => {
+            if (read() !== undefined) this.refuseLateBuffer(sender, track);
+            return undefined;
+          },
+        });
+      }
       return true;
     } catch (err) {
-      this.log('error', `guard startPreConnectBuffer: ${toError(err).message}`);
+      this.log('error', `guard pre-connect buffer: ${toError(err).message}`);
       return false;
     }
   }
@@ -676,15 +699,15 @@ export class DillaE2EEManager extends EventEmitter implements BaseE2EEManager {
 
   /**
    * N1 (task 17 re-review): what livekit-client could send outside the encoded-frame transform for this track.
-   * - A pre-connect recorder (`hasPreConnectBuffer`, LocalTrack.ts:42-44): livekit starts it from
-   *   publishDefaults or per-call options (LocalParticipant.ts:586-598) and, after negotiation, streams the
-   *   recording to any participant the SFU flags as an agent over the unencrypted data channel
-   *   (LocalParticipant.ts:1385-1444). LocalSenderCreated is emitted inside negotiate() (:1244), and publish() reads
-   *   the recording only after negotiate() resolves (:1318 or :1348, then :1389), so stopping the recorder here
-   *   leaves getPreConnectBuffer() undefined at :1389 and nothing is streamed. The recording held so far is
-   *   cancelled (discarded), never read.
+   * - A pre-connect recorder (`LocalTrack.hasPreConnectBuffer`): livekit-client 2.26.3 starts it from
+   *   publishDefaults or per-call options (LocalParticipant.publishTrack, `opts.preConnectBuffer`) and, once the SFU
+   *   echoes TF_PRECONNECT_BUFFER in the TrackInfo, publish() streams the recording to any participant the SFU flags
+   *   as an agent as a plaintext byte stream (topic `lk.agent.pre-connect-audio-buffer`). publish() emits
+   *   LocalSenderCreated right after createSender and reads getPreConnectBuffer() only after the rest of
+   *   negotiation, so stopping the recorder here leaves that read undefined and nothing is streamed. The recording
+   *   held so far is cancelled (discarded), never read.
    * - `preConnectBuffer`, `frameMetadata` or `packetTrailer` requested in this track's publish options (a video
-   *   track carries them as `publishOptions`, LocalParticipant.ts:1241-1243) or in the live room defaults (an app
+   *   track carries them as `publishOptions`, set in LocalParticipant.publish) or in the live room defaults (an app
    *   that mutated room.options after joinCall built it).
    * Returns the refused feature, after stopping the recorder, or null.
    */
@@ -697,7 +720,7 @@ export class DillaE2EEManager extends EventEmitter implements BaseE2EEManager {
     };
     if (t.hasPreConnectBuffer === true) {
       try {
-        t.getPreConnectBuffer?.()?.cancel('dilla: no pre-connect buffer').catch(() => undefined);
+        (this.bufferReaders.get(track) ?? t.getPreConnectBuffer?.bind(t))?.()?.cancel('dilla: no pre-connect buffer').catch(() => undefined);
       } catch {
         // a locked stream: stopping the recorder below closes it
       }

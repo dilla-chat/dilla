@@ -480,9 +480,9 @@ describe('fail closed on the createEncodedStreams path (Chromium, Electron)', ()
 });
 
 // N1 (task 17 re-review): livekit-client's pre-connect buffer records the microphone with a MediaRecorder and, once
-// the SFU echoes TF_PRECONNECT_BUFFER, streams the recording over the (unencrypted) data channel after negotiation
-// (LocalParticipant.ts:1385-1444). LocalSenderCreated (:1244) runs before that read (:1389), so the manager stops the
-// recorder there, discards what it buffered, blocks the sender and unpublishes the track.
+// the SFU echoes TF_PRECONNECT_BUFFER, streams the recording as an (unencrypted) byte stream after negotiation
+// (LocalParticipant.publish in 2.26.3). LocalSenderCreated runs before that read, so the manager stops the recorder
+// there, discards what it buffered, blocks the sender and unpublishes the track.
 describe('pre-connect buffer and frame metadata requested per publish (N1)', () => {
   function recordingTrack(started = true): any {
     const buffer = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array([1, 2, 3])); } });
@@ -507,7 +507,7 @@ describe('pre-connect buffer and frame metadata requested per publish (N1)', () 
       lp.emit('localSenderCreated', sender, t);
       expect(t.stopPreConnectBuffer).toHaveBeenCalled();
       expect(t.hasPreConnectBuffer).toBe(false);
-      expect(t.getPreConnectBuffer()).toBeUndefined(); // what LocalParticipant.ts:1389 reads next
+      expect(t.getPreConnectBuffer()).toBeUndefined(); // what LocalParticipant.publish reads next
       await expect(t.buffer.getReader().read()).resolves.toMatchObject({ done: true }); // the recording is discarded
       const opts = path === 'streams' ? w.last('attach')!.msg.data : sender.transform.options;
       expect(opts).toMatchObject({ dilla: 1, side: 'encode', trackId: 'tx-mic', block: true });
@@ -543,7 +543,7 @@ describe('pre-connect buffer and frame metadata requested per publish (N1)', () 
     expect(errors).toEqual([]);
   });
 
-  it('N9: a recorder started between sender creation and publication is discarded before livekit reads it', async () => {
+  it('N9 backstop: a recorder still running at LocalTrackPublished is discarded', async () => {
     const { w, lp, m } = setup();
     const errors: Error[] = [];
     m.on('encryptionError', (e: Error) => errors.push(e));
@@ -561,6 +561,50 @@ describe('pre-connect buffer and frame metadata requested per publish (N1)', () 
     expect(lp.unpublishTrack).toHaveBeenCalledWith(t);
   });
 
+  // A stand-in for the tail of livekit-client 2.26.3 LocalParticipant.publish (after createSender): it emits
+  // LocalSenderCreated, awaits the rest of negotiation, reads getPreConnectBuffer() when the SFU echoed
+  // TF_PRECONNECT_BUFFER (an SFU can echo it unasked), starts the byte-stream send behind an await
+  // (waitUntilActiveAgentPresent, then the byteStreamOpener) and only then emits LocalTrackPublished. So the read
+  // comes before LocalTrackPublished, the reverse of 2.22.3.
+  async function publishLike2263(lp: any, t: any, sender: unknown, opener: () => Promise<{ write: (c: Uint8Array) => Promise<void>; close: () => Promise<void> }>, duringNegotiation?: () => void): Promise<void> {
+    lp.emit('localSenderCreated', sender, t);
+    duringNegotiation?.();
+    await Promise.resolve();
+    const stream: ReadableStream<Uint8Array> | undefined = t.getPreConnectBuffer();
+    let sending: Promise<void> | undefined;
+    if (stream) {
+      sending = (async () => {
+        await Promise.resolve(); // waitUntilActiveAgentPresent()
+        const writer = await opener();
+        for await (const chunk of stream as unknown as AsyncIterable<Uint8Array>) await writer.write(chunk);
+        await writer.close();
+      })();
+    }
+    lp.emit('localTrackPublished', { track: t });
+    await sending;
+  }
+
+  for (const when of ['before publishTrack', 'during negotiation, through a held @internal start'] as const) {
+    it(`a_pre_connect_buffer_started_before_publish_never_reaches_the_data_channel (${when})`, async () => {
+      const { lp, m } = setup();
+      const errors: Error[] = [];
+      m.on('encryptionError', (e: Error) => errors.push(e));
+      const t = recordingTrack(when === 'before publishTrack');
+      const heldStart = t.startPreConnectBuffer;
+      const writes: Uint8Array[] = [];
+      const opener = vi.fn(async () => ({ write: async (c: Uint8Array) => { writes.push(c); }, close: async () => undefined }));
+      await publishLike2263(lp, t, streamsRtp(), opener, when === 'before publishTrack' ? undefined : () => heldStart());
+      expect(opener).not.toHaveBeenCalled(); // no byte stream is even opened to an agent
+      expect(writes).toEqual([]);
+      expect(t.stopPreConnectBuffer).toHaveBeenCalled();
+      expect(t.hasPreConnectBuffer).toBe(false);
+      await expect(t.buffer.getReader().read()).resolves.toMatchObject({ done: true }); // the recording is discarded
+      expect(errors.map((e) => e.message)).toEqual([expect.stringContaining('pre-connect')]);
+      await microtasks();
+      expect(lp.unpublishTrack).toHaveBeenCalledWith(t);
+    });
+  }
+
   it('N9: startPreConnectBuffer cannot start a recorder after LocalSenderCreated', async () => {
     const { lp, m } = setup();
     const errors: Error[] = [];
@@ -569,6 +613,19 @@ describe('pre-connect buffer and frame metadata requested per publish (N1)', () 
     lp.emit('localSenderCreated', streamsRtp(), t);
     t.startPreConnectBuffer();
     expect(t.getPreConnectBuffer()).toBeUndefined();
+    expect(errors.map((e) => e.message)).toEqual([expect.stringContaining('pre-connect')]);
+    await microtasks();
+    expect(lp.unpublishTrack).toHaveBeenCalledWith(t);
+  });
+
+  it('N9: a track that refuses the getPreConnectBuffer guard is blocked at sender creation', async () => {
+    const { w, lp, m } = setup();
+    const t = recordingTrack(false);
+    Object.defineProperty(t, 'getPreConnectBuffer', { value: t.getPreConnectBuffer, configurable: false, writable: false });
+    const errors: Error[] = [];
+    m.on('encryptionError', (e: Error) => errors.push(e));
+    lp.emit('localSenderCreated', streamsRtp(), t);
+    expect(w.last('attach')?.msg.data).toMatchObject({ trackId: 'tx-mic', block: true });
     expect(errors.map((e) => e.message)).toEqual([expect.stringContaining('pre-connect')]);
     await microtasks();
     expect(lp.unpublishTrack).toHaveBeenCalledWith(t);

@@ -42,7 +42,8 @@ function bounded<T>(promise: Promise<T>, step: string): Promise<T> {
  * called without one, so the processor keeps one private `AudioContext({sampleRate: 48000})` — the
  * rate RNNoise is trained at — and swaps only the source node on `restart()`, keeping
  * `processedTrack` the same object so the sender's `replaceTrack` target never changes. Attach it with
- * `LocalAudioTrack.setProcessor` only after `publishTrack`; a capture-time processor throws in 2.22.3.
+ * `LocalAudioTrack.setProcessor` only after `publishTrack`; a capture-time processor throws in livekit-client 2.26.3
+ * (LocalAudioTrack.setProcessor needs the track's audio context).
  * Call setProcessor under user activation so the private AudioContext can resume.
  */
 export class DillaRnnoiseProcessor implements TrackProcessor<Track.Kind.Audio, AudioProcessorOptions> {

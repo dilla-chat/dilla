@@ -321,7 +321,7 @@ func mountRTC(mux *server.Mux, s SFU, gate RTCGate, trusted []netip.Prefix, limi
 // (pkg/service/roommanager.go, the reconnect branch of StartSession), and its own refreshed token carries the participant's current promoted
 // grant, so a sharer's signalling reconnect must still pass. The gate recognises a resume exactly as
 // LiveKit does (sfu.JoinIsResume): on the v0 form, no join_request and reconnect "1" or "true"; on
-// the v1 form livekit-client 2.22.3 uses, the Reconnect flag of the wrapped join request, parsed
+// the v1 form livekit-client 2.26.3 uses, the Reconnect flag of the wrapped join request, parsed
 // with LiveKit's own compression and size bounds. A join request LiveKit would refuse is refused
 // here, 400 E_INVALID_REQUEST, before it reaches the SFU. Every other check — the token's signature,
 // its device, the gate, every non-source right — applies to a resume as to a fresh join.

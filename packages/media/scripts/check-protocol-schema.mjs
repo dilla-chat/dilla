@@ -1,5 +1,4 @@
-#!/usr/bin/env node
-// DEV-66, JS half: the signalling closure of @livekit/protocol 1.50.4 (livekit-client 2.22.3's exact dependency)
+// DEV-66, JS half: the signalling closure of @livekit/protocol 1.56.0 (livekit-client 2.26.3's exact dependency)
 // against the Go golden internal/sfu/testdata/livekit-signal-schema.json (task 8). Fails on a field-number
 // conflict, on anything livekit-client uses that the Go side lacks, and on a Go-only addition not allowlisted.
 import { readFileSync } from 'node:fs';
@@ -7,22 +6,13 @@ import * as lk from '@livekit/protocol';
 
 const GOLDEN = new URL('../../../internal/sfu/testdata/livekit-signal-schema.json', import.meta.url);
 const ROOTS = ['SignalRequest', 'SignalResponse', 'WrappedJoinRequest', 'JoinRequest', 'DataPacket', 'ClientInfo', 'EncryptedPacket', 'EncryptedPacketPayload'];
-// gap G39: the only Go-only additions inside the closure, at the livekit-server v1.14.1 protocol pin. None is sent by
-// livekit-client 2.22.3 (its @livekit/protocol 1.50.4 lacks them) nor read from it by dilla; the messages and enums they
-// reach (DataTrackDemandUpdate, FECProtection and its two enums, SensitivityClass) exist only behind them.
+// gap G39: the only Go-only additions inside the closure, at the livekit-server v1.14.1 protocol pin (livekit/protocol
+// v1.56.1-0.20261215180639). @livekit/protocol 1.56.0 already has every other field and enum value the Go side has, so
+// they are compared field by field like the rest; livekit-client 2.26.3 sends one of them, JoinRequest 11
+// last_pong_timestamp, in a v1 resume, and LiveKit reads it.
 const GO_ONLY = new Set([
-  // The two at the v1.13.7 pin: not sent by livekit-client 2.22.3 nor read from it by livekit-server or dilla.
-  'field livekit.SyncState 9 data_subscription',
-  'enum livekit.ClientInfo.SDK 15 DOTNET',
-  // v1.14.1, each not sent by livekit-client 2.22.3 nor read from it by dilla:
-  'field livekit.SignalResponse 32 data_track_demand_update', // a data-track response; dilla's call tokens grant no data
-  'field livekit.JoinRequest 11 last_pong_timestamp', // the v1 join's resume hint; LiveKit reads it, 0 when absent
-  'field livekit.DataPacket 19 metadata', // packet metadata; dilla's call tokens grant no data
   'field livekit.DataPacket 20 data_stream_on_behalf_of_identity', // set by LiveKit for an agent's packets; no agents
   'field livekit.DataPacket 21 data_stream_actual_sender_identity', // set by LiveKit for an agent's packets; no agents
-  'field livekit.UpdateTrackSettings 9 fec', // a subscriber's FEC preset; FlexFEC is off (sfu/config.go)
-  'field livekit.ConnectionSettings 6 candidate_protocol', // the v1 join's candidate filter; absent means LiveKit's default
-  'field livekit.ParticipantPermission 14 can_receive_sensitive_data', // LiveKit Cloud only; dilla never grants it
 ]);
 const SCALAR = { 1: 'double', 2: 'float', 3: 'int64', 4: 'uint64', 5: 'int32', 6: 'fixed64', 7: 'fixed32', 8: 'bool', 9: 'string', 12: 'bytes', 13: 'uint32', 15: 'sfixed32', 16: 'sfixed64', 17: 'sint32', 18: 'sint64' };
 

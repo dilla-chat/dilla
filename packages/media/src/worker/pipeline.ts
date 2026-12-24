@@ -49,7 +49,7 @@ export const RETENTION_MS = 10_000; // protocol/05 Rotation: every epoch superse
 // recovered at p50 536 ms.
 export const KEY_FRAME_REQUEST_INTERVAL_MS = 500;
 const ERROR_INTERVAL_MS = 1_000; // c.6: errors are posted at most once per second per (code, trackId)
-// livekit-client 2.22.3 emits TrackSubscribed from Room's own MediaTrackAdded listener, which runs before the
+// livekit-client 2.26.3 emits TrackSubscribed from CoreRoom's own MediaTrackAdded listener, which runs before the
 // manager's, so a mapTrack can precede its attach (measured in Chromium, task 17). Mappings are kept per track id
 // until detached; the bound only stops a stream of never-attached ids from growing the map.
 const MAX_MAPPINGS = 512;

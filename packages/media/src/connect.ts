@@ -52,9 +52,9 @@ export const ROOM_DEFAULTS: Partial<RoomOptions> = {
 
 /**
  * I1 (task 17 review): the only RoomOptions a caller may set. Everything else is dilla's: `e2ee` and `encryption`
- * (Room.setupE2EE prefers `encryption` over `e2ee`, Room.ts:506-517, so either could replace the manager), `dynacast`
- * (multi-codec simulcast needs it), `frameMetadata` / `packetTrailer` (they append bytes to frames, Room.ts:539-543,
- * 2562-2563) and anything livekit-client adds later. Only the CALLER_PUBLISH_DEFAULTS keys of publishDefaults are
+ * (livekit-client 2.26.3's e2ee extension prefers `encryption` over `e2ee`, so either could replace the manager),
+ * `dynacast` (multi-codec simulcast needs it), `frameMetadata` / `packetTrailer` (they append bytes to frames) and
+ * anything livekit-client adds later. Only the CALLER_PUBLISH_DEFAULTS keys of publishDefaults are
  * merged over ROOM_DEFAULTS', and `red`, `backupCodec` and `preConnectBuffer` are forced off after the merge (N1).
  */
 export const CALLER_ROOM_OPTIONS = [
@@ -64,19 +64,21 @@ export const CALLER_ROOM_OPTIONS = [
 ] as const satisfies ReadonlyArray<keyof RoomOptions>;
 
 /**
- * N1 (task 17 re-review): the only publishDefaults keys a caller may set, checked against livekit-client 2.22.3. Each
+ * N1 (task 17 re-review): the only publishDefaults keys a caller may set, checked against livekit-client 2.26.3. Each
  * only shapes what the encoder produces before the sender transform encrypts it (bitrates, layers, codec choice, DTX,
  * stereo, degradation, stopping the mic on mute). Everything else is dropped:
  * - `preConnectBuffer` (forced false below): records the microphone with a MediaRecorder from capture and, once the
- *   SFU echoes TF_PRECONNECT_BUFFER and flags any participant as an agent, streams the recording over the data
- *   channel (LocalParticipant.ts:586-598, 1093-1095, 1385-1444; LocalTrack.ts:651-691), which dilla leaves
- *   unencrypted (OutgoingDataStreamManager.ts:97, 524): plaintext microphone audio outside every transform;
+ *   SFU echoes TF_PRECONNECT_BUFFER and flags any participant as an agent, streams the recording as a byte stream
+ *   over the data channel (LocalParticipant.publishTrack and publish, LocalTrack.startPreConnectBuffer), which dilla
+ *   leaves unencrypted (OutgoingDataStreamManager sets encryptionType from isDataChannelEncryptionEnabled):
+ *   plaintext microphone audio outside every transform;
  * - `frameMetadata` / `packetTrailer`: frame metadata written by livekit's own transform worker
- *   (RTCEngine.ts:1058-1105, LocalParticipant.ts:1448-1479), never part of a dilla call;
+ *   (the frameMetadata extension, LocalParticipant.normalizeRequestedFrameMetadataOptions), never part of a dilla call;
  * - `red`, `backupCodec` (forced false below; DEV-08, DEV-09) and `backupCodecPolicy`, which only matters with backup
  *   codecs;
  * - any key livekit-client adds later.
- * The manager also refuses a pre-connect recorder or these options when they are passed per publish (attachSender).
+ * The manager also refuses a pre-connect recorder or these options when they are passed per publish (attachSender),
+ * and refuses a recorder started later at livekit's own read of it (guardPreConnectBuffer).
  */
 export const CALLER_PUBLISH_DEFAULTS = [
   'videoEncoding', 'screenShareEncoding', 'videoCodec', 'audioPreset', 'dtx', 'forceStereo', 'simulcast',
@@ -106,9 +108,9 @@ export function dillaRoomOptions(manager: DillaE2EEManager, caller: Partial<Room
       preConnectBuffer: false,
     },
     dynacast: false,
-    // e2ee: (the deprecated key) on purpose (G11, DEV-11): with `encryption` absent Room.setupE2EE sets
-    // isDataChannelEncryptionEnabled = false (Room.ts:509-515), and LocalParticipant keeps its Safari < 17.2
-    // simulcast guard, which reads roomOptions.e2ee. No caller key can reach it: `encryption` is not whitelisted.
+    // e2ee: (the deprecated key) on purpose (G11, DEV-11): with `e2ee` set, livekit-client 2.26.3's e2ee extension
+    // sets isDataChannelEncryptionEnabled = false (`dcEncryptionEnabled = !room.options.e2ee`). No caller key can
+    // reach it: `encryption` is not whitelisted.
     e2ee: { e2eeManager: manager },
   };
 }
@@ -241,8 +243,8 @@ export async function joinCall(o: JoinCallOptions): Promise<CallSession> {
 
 /**
  * DEV-53: refresh TURN credentials before their TTL without reconnecting. room.engine.rtcConfig is the only live
- * swap: livekit-client 2.22.3 applies it to both PeerConnections on the next signal resume
- * (RTCEngine.ts:1484-1486, pcManager.updateConfiguration) and builds new PeerConnections from it on a full
+ * swap: livekit-client 2.26.3 applies it to both PeerConnections on the next signal resume
+ * (RTCEngine's resume path: makeRTCConfiguration, then pcManager.updateConfiguration) and builds new PeerConnections from it on a full
  * reconnect.
  */
 export function refreshIceServers(room: Room, iceServers: IceServerTuple[]): void {
