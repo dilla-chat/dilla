@@ -5435,7 +5435,6 @@ fn a_full_call_says_it_is_full(cx: &mut TestAppContext) {
     );
 }
 
-/// Review L I1: `joinFailureKey`, code by code (shell-model.test.ts).
 #[test]
 fn a_gone_voice_channel_refreshes_the_channel_list() {
     use dilla_client::ClientError;
@@ -5449,6 +5448,7 @@ fn a_gone_voice_channel_refreshes_the_channel_list() {
     )));
 }
 
+/// Review L I1: `joinFailureKey`, code by code (shell-model.test.ts).
 #[test]
 fn a_join_failure_maps_as_the_web_s() {
     use dilla_client::ClientError;

@@ -107,4 +107,4 @@ the Bot is not a member of it, or the Bot is not allowed to join or speak there.
 Bot to the private channel, or give it permission to connect and speak in the channel. Only you see that reply.
 
 When the Bot is in the call but has no player there, the dock says "{bot} isn't playing music here." It stays until the
-Bot plays something or rejoins the call; dilla does not keep asking the Bot in the meantime.
+Bot starts playing here again; dilla does not keep asking the Bot in the meantime.

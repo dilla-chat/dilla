@@ -2753,6 +2753,7 @@ fn handover_then(
         areas.handovers
     };
     let newest = move |cx: &App| cx.try_global::<VoiceAreas>().map(|a| a.handovers) == Some(ticket);
+    let refresher = client_of(window, cx);
     cx.spawn(async move |cx| {
         let mut waited = Duration::ZERO;
         let mut own_waited = Duration::ZERO;
@@ -2850,6 +2851,13 @@ fn handover_then(
                 }
             }
         };
+        // A gone channel leaves the list: the structure is read again, even when the window closed meanwhile (one per
+        // failed join, `voice.gone` only).
+        if let (Err(e), Some(client)) = (&answer, &refresher)
+            && join_failure_refreshes(e)
+        {
+            client.refresh();
+        }
         cx.update(|cx| {
             if !area_open(window, cx) {
                 undo();
@@ -2858,13 +2866,6 @@ fn handover_then(
             } else {
                 if let Some(Some(key)) = failure {
                     join_notice(window, key, cx);
-                }
-                // A gone channel leaves the list: the structure is read again (one per failed join, `voice.gone` only).
-                if let Err(e) = &answer
-                    && join_failure_refreshes(e)
-                    && let Some(client) = client_of(window, cx)
-                {
-                    client.refresh();
                 }
                 tell(answer, cx);
             }
@@ -2958,7 +2959,7 @@ pub fn join_failure_refreshes(e: &dilla_client::ClientError) -> bool {
     join_failure_key(e) == Some("voice.gone")
 }
 
-/// A join's error for the log: its kind and, for a refusal, its `E_*` code (the HTTP status was logged where it was
+/// A join's error for the log: its code and, for a refusal, its `E_*` code (the HTTP status was logged where it was
 /// known, dilla-client calls/join.rs). Never the error's text.
 pub fn join_error_line(e: &dilla_client::ClientError) -> String {
     match e {
