@@ -442,6 +442,66 @@ async fn an_older_reconcile_never_publishes_over_a_newer_one() {
     );
 }
 
+/// A reconcile reads the favourites from the prefs before it lands. One held after that read, while its sound is
+/// starred, publishes nothing when it is let go: published, its older "not starred" would undo the press on screen
+/// until the next reconcile or press.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_reconcile_that_read_before_a_favourite_toggle_does_not_undo_it() {
+    let (_host, alice, bob, c) = people("sb-star", false).await;
+    let a = start(&alice).await;
+    catalog_read(&a, c).await;
+    let b = start(&bob).await;
+    catalog_read(&b, c).await;
+    let asset = a
+        .soundboard()
+        .add(c, sound("star"))
+        .await
+        .expect("the add lands");
+    cached(&b, c, asset).await;
+    let starred = |s: &AppState| {
+        s.soundboard
+            .catalogs
+            .get(&c)
+            .is_some_and(|k| k.entries.iter().any(|e| e.asset == asset && e.favourite))
+    };
+    // The reconciles the add set off on bob have started theirs by the time one asked for now has ended (a remove of
+    // a sound he does not hold reads the lists and reconciles).
+    b.soundboard()
+        .remove(c, AssetId([0; 16]))
+        .await
+        .expect("the list read answers");
+    // Bob's next reconcile is held once it has read the catalog, the clip store and the favourites: no star yet. Only
+    // his tick starts one now, for an op 54: the add's, if its reconcile has not run yet, else the one alice's timeout
+    // of bob sends him. While that one is held the tick starts no other, so it stays the newest read.
+    let hold = b.soundboard().hold_next_catalog_read(c);
+    a.moderation()
+        .timeout(c, UserId(bob.user_id), TimeoutLength::TenMinutes)
+        .await
+        .expect("the timeout lands");
+    hold.reached
+        .await
+        .expect("a reconcile read the favourites and is held");
+    // Bob stars the sound.
+    b.soundboard().set_favourite(c, asset, true);
+    wait_for(&b, WAIT, "the star shows", starred).await;
+    // The held reconcile is let go, with the favourites it read before the press.
+    hold.release
+        .send(())
+        .expect("the held reconcile still waits");
+    assert!(
+        !hold.landed.await.expect("the held reconcile ends"),
+        "the reconcile that read the favourites before the press published over it"
+    );
+    // Every publish queued before the volume's is applied by the time the volume shows.
+    b.soundboard().set_volume(37);
+    let s = wait_for(&b, WAIT, "the volume is published", |s| {
+        s.soundboard.volume == 37
+    })
+    .await;
+    assert!(starred(&s), "the star still shows");
+}
+
 /// A timed-out member can neither add nor play (`403`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]

@@ -553,9 +553,10 @@ struct RtState {
     /// The next wait of each community whose assets group was not joined (doubling; cleared on ready and op 54).
     join_retry: HashMap<CommunityId, Duration>,
     /// Which read of each community's catalog may still land ([`Runtime::start_read`], [`Runtime::end_read`]). The reads
-    /// run beside each other (a ready's, an op 54's, an assets message's, a remove's), and a download writes the clip
-    /// store beside them ([`Runtime::keep_download`]): an older read ending late would put back the entries it read, or
-    /// show a clip as missing that was kept since, and nothing reads the catalog again before the next ready or op 54.
+    /// run beside each other (a ready's, an op 54's, an assets message's, a remove's); beside them a download writes the
+    /// clip store ([`Runtime::keep_download`]) and a star is written to the prefs ([`Runtime::favourites_written`]). An
+    /// older read ending late would put back the entries it read, show a clip as missing that was kept since, or undo
+    /// the star, and nothing reads the catalog again before the next ready or op 54.
     order: HashMap<CommunityId, ReadOrder>,
 }
 
@@ -573,11 +574,11 @@ pub(crate) struct Runtime {
     next_hold: Mutex<Option<(CommunityId, HeldRead)>>,
 }
 
-/// Tests and feature `testing`: one read of a community's catalog held after its core reads
+/// Tests and feature `testing`: one read of a community's catalog held once it has read what it publishes
 /// ([`Soundboard::hold_next_catalog_read`]).
 #[cfg(any(test, feature = "testing"))]
 pub struct CatalogHold {
-    /// The held read has read the catalog from the core and waits.
+    /// The held read has read the catalog from the core, the clip store and the favourites, and waits.
     pub reached: oneshot::Receiver<()>,
     /// Lets it go on.
     pub release: oneshot::Sender<()>,
@@ -793,9 +794,9 @@ impl Runtime {
     }
 
     /// The read `seq` of `community`'s catalog has what it publishes. It lands only if no newer read has landed and
-    /// the clip store was not written since it started ([`Self::keep_download`]); then `publish` queues its catalog
-    /// under the state lock, so the catalogs queue in the order they land. `publish` must not take the state lock
-    /// again. Answers whether it landed.
+    /// neither the clip store nor a favourite was written since it started ([`Self::keep_download`],
+    /// [`Self::favourites_written`]); then `publish` queues its catalog under the state lock, so the catalogs queue in
+    /// the order they land. `publish` must not take the state lock again. Answers whether it landed.
     fn end_read(
         &self,
         community: CommunityId,
@@ -830,6 +831,33 @@ impl Runtime {
         }
         self.clips.put(community, asset, pcm).ok()?;
         Some(store_written(&mut st, community, published))
+    }
+
+    /// A favourite was written to the prefs, of `community`'s sound or (`None`) of any community's: `published` queues
+    /// the stars under the state lock. A catalog read in flight may have read the prefs before that write, so every
+    /// read of those communities started so far counts as older than it ([`ReadOrder::written`]) and does not land over
+    /// the stars. Answers the communities that may have one in flight: such a read may carry another change, so their
+    /// catalogs are to be read again.
+    fn favourites_written(
+        &self,
+        community: Option<CommunityId>,
+        published: impl FnOnce(),
+    ) -> Vec<CommunityId> {
+        let mut st = lock(&self.st);
+        let again = match community {
+            Some(c) => {
+                let read = st.order.entry(c).or_default().written();
+                read.then_some(c).into_iter().collect()
+            }
+            // A community that never started a read has none in flight.
+            None => st
+                .order
+                .iter_mut()
+                .filter_map(|(c, order)| order.written().then_some(*c))
+                .collect(),
+        };
+        published();
+        again
     }
 
     /// A download whose blob failed to open or validate: the sound is marked bad, and then `published` called, both
@@ -1051,7 +1079,7 @@ impl Soundboard {
         if written.is_err() {
             log::warn!("soundboard: a favourite was not written: E_PREFS");
         }
-        publish_favourites(&self.inner);
+        publish_favourites(&self.inner, Some(community));
     }
 
     /// The soundboard slider, 0 to 100 (a local preference).
@@ -1068,9 +1096,10 @@ impl Soundboard {
         self.inner.soundboard().clips.get(asset)
     }
 
-    /// Tests and feature `testing`: holds the next read of `community`'s catalog to start, after its core reads and
-    /// before it is told whether it lands, until [`CatalogHold::release`]; [`CatalogHold::landed`] then says whether it
-    /// did, once any publish it makes is queued. Later reads pass. A test lets a newer read land first.
+    /// Tests and feature `testing`: holds the next read of `community`'s catalog to start, once it has read what it
+    /// publishes (the core, the clip store, the favourites) and before it is told whether it lands, until
+    /// [`CatalogHold::release`]; [`CatalogHold::landed`] then says whether it did, once any publish it makes is queued.
+    /// Later reads pass. A test lets a newer read land first, or writes something the held read has read.
     #[cfg(any(test, feature = "testing"))]
     pub fn hold_next_catalog_read(&self, community: CommunityId) -> CatalogHold {
         let (reached_tx, reached) = oneshot::channel();
@@ -1092,22 +1121,33 @@ impl Soundboard {
     }
 }
 
-/// The favourite flags of every published entry, read again from the prefs.
-fn publish_favourites(inner: &Arc<Inner>) {
+/// The favourite flags of every published entry, read again from the prefs: a favourite was just written there, of
+/// `community`'s sound or (`None`) of any community's. A catalog read that read the prefs before that write does not
+/// land over these stars ([`Runtime::favourites_written`]); its community's catalog is read again instead.
+fn publish_favourites(inner: &Arc<Inner>, community: Option<CommunityId>) {
     let prefs = inner.prefs().clone();
-    inner.publish(move |s| {
-        for (c, catalog) in s.soundboard.catalogs.iter_mut() {
-            for e in catalog.entries.iter_mut() {
-                e.favourite =
-                    prefs.get::<String>(&favourite_key(*c, e.asset)).as_deref() == Some("1");
+    let again = inner.soundboard().favourites_written(community, || {
+        inner.publish(move |s| {
+            for (c, catalog) in s.soundboard.catalogs.iter_mut() {
+                for e in catalog.entries.iter_mut() {
+                    e.favourite =
+                        prefs.get::<String>(&favourite_key(*c, e.asset)).as_deref() == Some("1");
+                }
             }
-        }
+        });
     });
+    for c in again {
+        let me = inner.clone();
+        drop(inner.spawn(async move {
+            reconcile_catalog(&me, c).await;
+            Ok(())
+        }));
+    }
 }
 
 /// A synced favourite key another device changed was applied here ([`crate::features::sync`]).
 pub(crate) fn favourites_changed(inner: &Arc<Inner>) {
-    publish_favourites(inner);
+    publish_favourites(inner, None);
 }
 
 pub(crate) async fn core_call<T: Send + 'static>(
@@ -1723,9 +1763,9 @@ fn tombstone(inner: &Arc<Inner>, key: &str) {
 }
 
 /// The catalog of `community` published again from the core, with what the clip store holds; a change resets the
-/// repeat-request backoff; the prefetcher looks again. Several of these run beside each other and beside the downloads:
-/// one that ends after a newer one has landed, or after a download wrote the clip store, publishes nothing
-/// ([`Runtime::end_read`]).
+/// repeat-request backoff; the prefetcher looks again. Several of these run beside each other, beside the downloads
+/// and beside a star being pressed: one that ends after a newer one has landed, or after the clip store or a favourite
+/// was written, publishes nothing ([`Runtime::end_read`]).
 pub(crate) async fn reconcile_catalog(inner: &Arc<Inner>, community: CommunityId) {
     let c = community.0;
     let rt = inner.soundboard();
@@ -1745,12 +1785,12 @@ pub(crate) async fn reconcile_catalog(inner: &Arc<Inner>, community: CommunityId
     let complete: bool = try_core(inner.engine().core(), move |core| core.assets_complete(&c))
         .await
         .unwrap_or_default();
-    let landed = wait_hold(read.hold).await;
     let (cached, bad) = rt.clips.status(community);
     let prefs = inner.prefs().clone();
     let entries = entries_of(&rows, &cached, &bad, |a| {
         prefs.get::<String>(&favourite_key(community, a)).as_deref() == Some("1")
     });
+    let landed = wait_hold(read.hold).await;
     let lands = rt.end_read(community, read.seq, |st| {
         st.plan_rows.insert(
             community,

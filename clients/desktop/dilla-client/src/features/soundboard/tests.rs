@@ -609,6 +609,36 @@ fn a_catalog_read_ending_after_a_newer_one_does_not_land() {
     assert!(rt.end_read(C, next, |_| {}));
 }
 
+/// A favourite written to the prefs makes the catalog reads in flight older, as a download's write does: one that
+/// read the prefs before the write does not land over the star, and its community's catalog is read again. Only the
+/// written community's reads for a star pressed here; every community's for a synced key.
+#[test]
+fn a_favourite_written_makes_the_catalog_reads_in_flight_older() {
+    let rt = Runtime::new(ClipStore::memory());
+    let other = CommunityId([2; 16]);
+    let (ours, theirs) = (rt.start_read(C).seq, rt.start_read(other).seq);
+    let published = AtomicUsize::new(0);
+    let again = rt.favourites_written(Some(C), || {
+        published.fetch_add(1, Ordering::SeqCst);
+    });
+    assert_eq!(again, vec![C], "the read in flight is read again");
+    assert_eq!(published.load(Ordering::SeqCst), 1);
+    assert!(!rt.end_read(C, ours, |_| panic!(
+        "a read from before the star publishes nothing"
+    )));
+    assert!(rt.end_read(other, theirs, |_| {}));
+    // With no read in flight, nothing is read again; a read started after the write lands.
+    assert!(rt.favourites_written(Some(C), || {}).is_empty());
+    let after = rt.start_read(C).seq;
+    assert!(rt.end_read(C, after, |_| {}));
+    // A synced key: the reads in flight of every community.
+    let (ours, theirs) = (rt.start_read(C).seq, rt.start_read(other).seq);
+    let again: HashSet<CommunityId> = rt.favourites_written(None, || {}).into_iter().collect();
+    assert_eq!(again, [C, other].into());
+    assert!(!rt.end_read(C, ours, |_| panic!("an older read landed")));
+    assert!(!rt.end_read(other, theirs, |_| panic!("an older read landed")));
+}
+
 /// Round 1, m2: a join that keeps failing backs off (10 s doubling to 10 min) and stops on a final refusal.
 #[test]
 fn join_retry_backs_off_and_stops_on_terminal_codes() {
