@@ -317,7 +317,37 @@
 - [ ] **Step 2: Implement.** Run `go test ./internal/bot/... ./cmd/dillabot/...` and `go vet`. Expected: PASS.
 - [ ] **Step 3: Commit.**
 
+### Task 12: The target cap sweeps cargo's per-package build layout
+
+**Context:** found 2026-12-24. `npm run target:cap` reported "swept 0 files, capped 0 files" with `target/` at 189 GB. Since the Rust 1.100 upgrade (PR #284), cargo writes each workspace unit to `target/<profile>/build/<package>/<hash>/{fingerprint,out}` (for example `build/dilla-desktop/<hash>/out/voice-<hash>`, a 2.3 GB test binary), and `target/debug/build` held 144 GB of it: `dilla-desktop` 79 GB in 240 unit directories, `dilla-client` 27 GB in 178. `sweepTarget` and `capTarget` (`scripts/ci-local-fs.mjs:319-445`) only look in `deps/` and `examples/`, so nothing was superseded and nothing was capped.
+
+**Files:**
+- Modify: `scripts/ci-local-fs.mjs` (`supersededDeps`, `sweepTarget`, `capTarget`, and the helpers they share)
+- Test: `scripts/ci-local-fs.test.mjs`
+- Docs: `docs/dev/testing.md:63-75`, `docs/dev/ci-local.md:119-120`, `CONTRIBUTING.md:43`
+
+**Behaviour:**
+- The sweep's policy does not change; it gains the new layout. A unit directory `build/<package>/<hash>/` is superseded under the same rule `supersededDeps` applies to a hashed file in `deps/`: same stem, a newer sibling, not pinned (`stemPinned`, `bigBuildCrates`). The unit's stem is read from the unit directory itself (its `fingerprint/` names or its `out/` artifact), not guessed from the package name alone, because one package has many units (lib, each bin, each integration test).
+- A superseded unit directory is removed whole. Third-party packages follow the same rule as their `deps/` files do today.
+- The cap's fallback (oldest first, until under `DILLA_TARGET_CAP_GB`) counts and removes unit directories too, whole, never a pinned stem.
+- Both layouts are handled in one pass through one shared rule: no second copy of the superseded logic for the new layout.
+- Unchanged: skipped while cargo is busy, skipped when `target/debug` is a symlink, hard links counted once, the one-line report (it now counts unit directories as well as files; say so in the line).
+
+**Interfaces:** `sweepTarget({ root, busy, fs })`, `capTarget({ root, capBytes, busy, fs })` and `runTargetCap(root, env, busy)` keep their signatures and result fields; a new count field may be added.
+
+- [ ] **Step 1: Read** how `supersededDeps`, `HASHED`, `stemPinned` and `bigBuildCrates` decide today and how `ci-local-fs.test.mjs` fakes the file system. Inspect the real layout under `target/debug/build/dilla-desktop/` (read only) and record in the report which file names carry the unit's stem.
+- [ ] **Step 2: Write the failing tests** on the fake file system:
+  - `a_superseded_unit_directory_is_swept_and_the_newest_stays`
+  - `units_of_one_package_with_different_stems_do_not_supersede_each_other` (a lib unit and a test unit of the same package both stay)
+  - `a_pinned_stem_keeps_its_unit_directories`
+  - `the_cap_removes_the_oldest_unit_directories_first_until_under_the_cap`
+  - `the_old_deps_layout_is_still_swept` (keep or cite the existing test)
+  - `a_busy_cargo_skips_the_new_layout_too`
+- [ ] **Step 3: Implement.** Run `node --test scripts/ci-local-fs.test.mjs scripts/ci-local.test.mjs`. Expected: PASS.
+- [ ] **Step 4: Prove it on the real tree**, only when no cargo is running (`pgrep cargo` prints nothing; if it does, skip this step and say so): run `npm run target:cap`, and record the before and after line. It must sweep more than 0.
+- [ ] **Step 5: Docs** (the three places above describe the layout the sweep covers). Commit.
+
 ## Order and models
 
-- **Order:** T1, T2 and T6 touch disjoint files, so they can run in parallel. T3 runs alone (opus). T4, then T5, because both touch `check-log-privacy.mjs`. T7 runs after T1 and T4, because it touches the messages.rs and session.rs areas. T8, then T9 (added 2026-12-24 for Jonas's "Remove, Rust peer"): T9 deletes what T8 replaces. T10 and T11 (added 2026-12-24 for Jonas's "Count cursorless as 0" and "Ask to be re-added"): T10 runs at once, because it touches the store and ds; T11 runs after the Bot cursor fix round, in the same files.
+- **Order:** T1, T2 and T6 touch disjoint files, so they can run in parallel. T3 runs alone (opus). T4, then T5, because both touch `check-log-privacy.mjs`. T7 runs after T1 and T4, because it touches the messages.rs and session.rs areas. T8, then T9 (added 2026-12-24 for Jonas's "Remove, Rust peer"): T9 deletes what T8 replaces. T10 and T11 (added 2026-12-24 for Jonas's "Count cursorless as 0" and "Ask to be re-added"): T10 runs at once, because it touches the store and ds; T11 runs after the Bot cursor fix round, in the same files. T12 (added 2026-12-24, found while pruning) touches only the ci-local file-system scripts and runs at once.
 - **Models:** sonnet for T1, T2, T4, T5, T6, T7, T9; opus for T3, T8 (E2EE test design), T10 and T11 (retention and MLS group state) and the final reviews.
