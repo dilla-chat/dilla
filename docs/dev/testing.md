@@ -63,15 +63,30 @@ it is, passes the exit code through, then sweeps `target/` and applies the cap, 
 run plain cargo instead, run `npm run target:cap` afterwards. ci:local sweeps by itself, when a job that ran cargo finishes
 and no other job is inside cargo.
 
-- The sweep removes only superseded output: `target/debug/incremental`, and in `target/debug/deps` an older hash of a
-  test or bin executable, its `.d` file, or a workspace crate's rlib/rmeta when a newer one exists. The newest of every
-  stem stays. After the sweep the cap applies (`DILLA_TARGET_CAP_GB`, default 120; 0 turns both off), oldest first.
-- Pinned, never swept or capped, so a sweep never makes you rebuild native code: every `target/*/build/<crate>-<hash>/`
-  dir; the deps artifacts of webrtc-sys, livekit*, libwebrtc, opus*, ring, aws-lc*, openssl*, libyuv* and deepfilter*,
-  and of any crate whose `build/` output is over 100 MB; `target/ci-local` and `target/release`.
+- Since Rust 1.100 cargo writes each build unit to its own directory, `target/debug/build/<package>/<hash>/`. Its
+  `fingerprint/` files name the unit (`lib-dilla_core`, `test-integration-test-voice`) and its `out/` holds what rustc
+  wrote (`voice-<hash>`, `libdilla_core-<hash>.rlib`). One package has many units: its lib, each bin, each integration
+  test, its build script. The sweep and the cap read this layout, and the `target/debug/deps` files that a toolchain
+  before 1.100 left.
+- The sweep removes only superseded output: `target/debug/incremental`, and an older hash of the same stem when a
+  newer one exists. In `build/<package>/` that is the whole unit directory of a test, bin or example, or of a workspace
+  crate's lib. In `deps` it is a test or bin executable, its `.d` file, or a workspace crate's rlib/rmeta. The newest of
+  every stem stays. A check and a build don't supersede each other, and neither do a package's lib and its tests.
+- After the sweep the cap applies (`DILLA_TARGET_CAP_GB`, default 120; 0 turns both off), oldest first. It takes the
+  unit directories of tests, bins and examples, whole, and the files of `deps` and `examples`. It takes no library's
+  unit directory that the sweep left: cargo rebuilds everything built from a library that was rebuilt, and runs the
+  build script again when that library is a build-dependency. So `target/` can stay over the cap, and the log line
+  shows the size it reached.
+- Pinned, never swept or capped, so a sweep never makes you rebuild native code: every build script's output (its unit
+  directories, and the `target/*/build/<crate>-<hash>/` dirs of the layout before 1.100); the unit directories and deps
+  artifacts of webrtc-sys, livekit*, libwebrtc, opus*, ring, aws-lc*, openssl*, libyuv* and deepfilter*, and of any
+  crate whose build script's output is over 100 MB; `target/ci-local` and `target/release`.
+- A unit directory that can't be read with certainty stays: a build in flight, a failed or interrupted one, a link, or
+  anything not laid out as above.
 - Neither runs while a cargo or rustc is building under the repo.
 - The disk is btrfs with zstd compression, so file sizes (st_blocks) overstate the real disk use by about 3x. The cap
-  compares those logical bytes, and the log line says so.
+  compares those logical bytes, and the log line says so. The line counts files and unit directories apart:
+  `swept 0 files and 54 unit directories, capped 0 files and 79 unit directories`.
 - For agents: build with `npm run cargo -- <args>`, or run `npm run target:cap` after plain cargo; never `cargo clean`.
 
 ## A red nightly

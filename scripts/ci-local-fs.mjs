@@ -7,7 +7,7 @@ import {
 import { createServer } from 'node:net';
 import { createSocket } from 'node:dgram';
 import * as nodeFs from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 
 /**
  * The side-effecting helpers of scripts/ci-local.mjs, each taking its directories as arguments so the tests drive them
@@ -216,6 +216,17 @@ function isLink(p, fs) {
   try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; }
 }
 
+/** Whether `p` is a directory itself, not a link to one; a missing path is not. */
+function isDir(p, fs) {
+  try { return fs.lstatSync(p).isDirectory(); } catch { return false; }
+}
+
+/** The names in the directory `d`; none when it is missing, unreadable, or a link. */
+function namesIn(d, fs) {
+  if (!isDir(d, fs)) return [];
+  try { return fs.readdirSync(d); } catch { return []; }
+}
+
 /**
  * Every file under `dir` as { path, blocks, mtimeMs, key, nlink }, where blocks is the disk use in bytes (st_blocks * 512)
  * and key names the inode (dev:ino): the links of one inode share a key, so a caller counts it once.
@@ -238,31 +249,52 @@ function filesUnder(dir, fs) {
   return out;
 }
 
+function uniqueSize(files) {
+  const seen = new Set();
+  let total = 0;
+  for (const f of files) {
+    if (seen.has(f.key)) continue;
+    seen.add(f.key);
+    total += f.blocks;
+  }
+  return total;
+}
+
 /**
  * What the sweep and the cap never remove, so that neither causes a native rebuild: the artifacts of the expensive native
- * crates (rlib, rmeta, so, a, and anything else hashed in deps/), plus those of any crate whose build/ output is over
- * 100 MB. Names are compared with hyphens as underscores, with and without the `lib` prefix of a library file.
+ * crates (rlib, rmeta, so, a, and anything else hashed in deps/; every unit directory of their packages), plus those of
+ * any crate whose build script's output is over 100 MB. Names are compared with hyphens as underscores, with and without
+ * the `lib` prefix of a library file.
  */
 const PINNED_NATIVE = /^(?:(?:webrtc_sys|libwebrtc|ring)(?:_|$)|(?:livekit|opus|aws_lc|openssl|libyuv|deepfilter))/;
 const BIG_BUILD_BYTES = 100 * 1024 * 1024;
 
-/** The names (underscored) of the crates whose target/debug/build/<crate>-<hash> output is over 100 MB. */
-function bigBuildCrates(debug, fs) {
+const underscored = (name) => name.replaceAll('-', '_');
+
+/**
+ * The names (underscored) of the crates whose build script's output is over 100 MB. Before Rust 1.100 that output is a
+ * target/debug/build/<crate>-<hash> dir. Since 1.100 it is a unit directory of build/<package>/: a build script's own
+ * (the compiled script, or its run, whose out/ is the script's OUT_DIR), or one that cannot be read, which may be either.
+ */
+function bigBuildCrates(debug, units, fs) {
   const big = new Set();
   const build = join(debug, 'build');
-  let dirs;
-  try { dirs = fs.readdirSync(build); } catch { return big; }
+  let dirs = [];
+  try { dirs = fs.readdirSync(build); } catch { /* no build/: only the units, of which there are none either */ }
   for (const d of dirs) {
     const m = /^(.*)-[0-9a-f]{16}$/.exec(d);
     if (m === null) continue;
-    if (uniqueSize(filesUnder(join(build, d), fs)) > BIG_BUILD_BYTES) big.add(m[1].replaceAll('-', '_'));
+    if (uniqueSize(filesUnder(join(build, d), fs)) > BIG_BUILD_BYTES) big.add(underscored(m[1]));
+  }
+  for (const u of units) {
+    if ((u.role === 'script' || u.role === null) && uniqueSize(u.files) > BIG_BUILD_BYTES) big.add(underscored(u.pkg));
   }
   return big;
 }
 
-/** Whether the deps stem (`libring`, `webrtc-sys`, ...) belongs to the pinned set. */
+/** Whether the stem of a deps file or a unit (`libring`, `webrtc-sys`, ...), or a package's name, belongs to the pinned set. */
 function stemPinned(stem, big) {
-  const raw = stem.replaceAll('-', '_');
+  const raw = underscored(stem);
   const bare = raw.startsWith('lib') ? raw.slice(3) : raw;
   return PINNED_NATIVE.test(raw) || PINNED_NATIVE.test(bare) || big.has(raw) || big.has(bare);
 }
@@ -280,57 +312,40 @@ function workspaceCrates(root, fs) {
     try {
       const toml = fs.readFileSync(join(root, m, 'Cargo.toml'), 'utf8');
       const name = /\[package\][^[]*?\bname\s*=\s*"([^"]+)"/.exec(toml)?.[1];
-      if (name) names.add(name.replaceAll('-', '_'));
+      if (name) names.add(underscored(name));
     } catch { /* a member without a manifest */ }
   }
   return names;
 }
 
+// ---- what the sweep and the cap judge
+//
+// An output is one thing a build left that goes or stays as a whole: a hashed file of target/debug/deps (the layout before
+// Rust 1.100), or a unit directory of target/debug/build/<package>/ (the layout since). Both are judged by one rule,
+// superseded(), on the same fields:
+//   path, files, mtimeMs   where it is, the files it holds (see filesUnder), and its age: the mtime of its newest file;
+//   unit                   whether it is a unit directory, which is removed whole;
+//   names                  what the pinned set and the workspace are asked about: its stem, and a unit's package as well;
+//   stem, part, owner      its class: what was built (`voice`, `libdilla_core`), which of that stem's outputs it is (a deps
+//                          file's extension, a unit's kind), and whose it is (the crate's dir, a unit's package dir);
+//   full                   whether a build made it (an rlib or an executable) or a check or clippy did (an rmeta only);
+//   role                   'exec', 'lib' or 'other': see superseded(); the cap's fallback takes only an 'exec' unit.
+
 const HASHED = /^(.*)-([0-9a-f]{16})(\..*)?$/;
 
-/** Every file of `dir`'s deps as { f, stem, ext } for the `<stem>-<16 hex><ext>` ones; the rest are not hashed outputs. */
-function hashedDeps(deps) {
-  const out = [];
-  for (const f of deps) {
-    const m = HASHED.exec(basename(f.path));
-    if (m !== null) out.push({ f, stem: m[1], hash: m[2], ext: m[3] ?? '' });
-  }
-  return out;
-}
-
-function uniqueSize(files) {
-  const seen = new Set();
-  let total = 0;
-  for (const f of files) {
-    if (seen.has(f.key)) continue;
-    seen.add(f.key);
-    total += f.blocks;
-  }
-  return total;
-}
-
-/**
- * The files of target/debug/deps that a newer build made useless: pinned stems never; executables; `.d` files of workspace
- * crates and of executables; rlib/rmeta of workspace crates. A dependency's rlib/rmeta is never here: one dependency
- * built with two feature sets or profiles has two live hashes. Within a (stem, extension, flavour) class the newest file
- * stays. The flavour of an rmeta or .d is "full" when an rlib or executable of the same hash exists (a build) and "light"
- * when none does (a cargo check or clippy), so a check output and a build output never supersede each other.
- */
-function supersededDeps(root, debug, fs) {
+/** The files of target/debug/deps named `<stem>-<16 hex><ext>`, as outputs; the rest are not hashed outputs. */
+function depsOutputs(debug, fs) {
   const deps = join(debug, 'deps');
-  if (isLink(deps, fs)) return [];
-  const hashed = hashedDeps(filesUnder(deps, fs));
-  const big = bigBuildCrates(debug, fs);
-  const workspace = workspaceCrates(root, fs);
-  const isWorkspace = (stem) => {
-    const bare = stem.startsWith('lib') ? stem.slice(3) : stem;
-    return bare.startsWith('dilla_') || workspace.has(bare) || workspace.has(stem);
-  };
+  const hashed = [];
+  for (const f of filesUnder(deps, fs)) {
+    const m = HASHED.exec(basename(f.path));
+    if (m !== null) hashed.push({ f, stem: m[1], hash: m[2], ext: m[3] ?? '' });
+  }
   const isExec = (ext) => ext === '' || ext === '.exe';
   const execStems = new Set(hashed.filter((h) => isExec(h.ext)).map((h) => h.stem));
   const full = new Set(hashed.filter((h) => isExec(h.ext) || h.ext === '.rlib').map((h) => `${h.stem}\0${h.hash}`));
   // Test executables are named after the test file, so two crates can share a stem. The owning crate is read from the
-  // executable's own .d (its first rule lists the test's root source); without a readable one the executable is never swept.
+  // executable's own .d (its first rule lists the test's root source); without a readable one the executable has no owner.
   const ownerOf = (h) => {
     try {
       const d = fs.readFileSync(join(deps, `${h.stem}-${h.hash}.d`), 'utf8');
@@ -342,106 +357,253 @@ function supersededDeps(root, debug, fs) {
     } catch { /* no .d: no owner */ }
     return null;
   };
-  const owner = new Map();
-  const execLike = (h) => isExec(h.ext) || (h.ext === '.d' && execStems.has(h.stem));
-  for (const h of hashed) if (execLike(h)) owner.set(h, ownerOf(h));
-  const sweepable = hashed.filter((h) => {
-    const { stem, ext } = h;
-    if (stemPinned(stem, big)) return false;
-    if (execLike(h)) return owner.get(h) !== null;
-    if (ext === '.rlib' || ext === '.rmeta') return isWorkspace(stem);
-    if (ext === '.d') return isWorkspace(stem);
-    return false;
+  return hashed.map((h) => {
+    // An executable and its .d go together; an rlib, an rmeta and a library's .d are the library's; a .so or .a is neither.
+    const exec = isExec(h.ext) || (h.ext === '.d' && execStems.has(h.stem));
+    const role = exec ? 'exec' : ['.rlib', '.rmeta', '.d'].includes(h.ext) ? 'lib' : 'other';
+    return {
+      path: h.f.path, files: [h.f], mtimeMs: h.f.mtimeMs, unit: false, names: [h.stem],
+      stem: h.stem, part: h.ext, owner: exec ? ownerOf(h) : '', full: full.has(`${h.stem}\0${h.hash}`), role,
+    };
   });
-  const classOf = (h) => `${h.stem}\0${h.ext}\0${owner.get(h) ?? ''}\0${full.has(`${h.stem}\0${h.hash}`) ? 'full' : 'light'}`;
-  const newest = new Map();
-  for (const h of sweepable) {
-    const k = classOf(h);
-    const best = newest.get(k);
-    if (best === undefined || h.f.mtimeMs > best.f.mtimeMs) newest.set(k, h);
-  }
-  return sweepable.filter((h) => newest.get(classOf(h)) !== h).map((h) => h.f);
 }
 
 /**
- * Removes the build output a newer build made useless, and nothing else: target/debug/incremental, and in target/debug/deps
- * an older hash of the same stem when a newer one exists, for test and bin executables, their `.d` files and the
- * rlib/rmeta of workspace crates. The newest of any stem stays; so does everything pinned (see PINNED_NATIVE), every
- * build/ and .fingerprint/ dir, target/release and target/ci-local. A running cargo (busy()) makes it change nothing.
- * Sizes are logical bytes (st_blocks), not what btrfs-zstd stores on disk.
+ * The kinds of unit, by the prefix of the name its fingerprint files carry (`<kind>-<target name>`). No prefix starts
+ * another, so a name reads one way. `bare` kinds have their executable written without the unit's hash.
+ */
+const UNIT_KINDS = [
+  { prefix: 'lib-', role: 'lib' },
+  { prefix: 'bin-', role: 'exec', bare: true },
+  { prefix: 'example-', role: 'exec', bare: true },
+  { prefix: 'test-lib-', role: 'exec' },
+  { prefix: 'test-bin-', role: 'exec' },
+  { prefix: 'test-integration-test-', role: 'exec' },
+  { prefix: 'build-script-', role: 'script' },
+  { prefix: 'run-build-script-', role: 'script' },
+];
+const UNIT_HASH = /^[0-9a-f]{16}$/;
+/** The directory rustc keeps its metadata in while it runs, left in out/ when it is killed. */
+const RUSTC_TEMP = /^rmeta[0-9A-Za-z]{6}$/;
+/** What a unit's artifact may end in for the sweep to judge the unit; `.rcgu.o` objects are left by a killed rustc. */
+const judgedExt = (ext, role) => ext === '.d' || ext === '.rmeta' || ext.endsWith('.rcgu.o')
+  || (role === 'lib' ? ext === '.rlib' : ext === '' || ext === '.exe');
+
+/**
+ * Reads one unit directory, `build/<package>/<hash>/`, as cargo writes it since Rust 1.100:
+ *
+ *   fingerprint/  <kind>-<target>, <kind>-<target>.json   written when the unit's build finished
+ *                 dep-<kind>-<target>, output-<kind>-<target>, invoked.timestamp
+ *   out/          <stem>-<hash>, <stem>-<hash>.d          a test's executable (a bin's and an example's: <stem>, <stem>.d)
+ *                 lib<stem>-<hash>.rlib, lib<stem>-<hash>.rmeta, <stem>-<hash>.d    a library; a check writes no rlib
+ *   run/          only in the unit that ran a build script; its out/ is then the script's OUT_DIR
+ *
+ * The stem is the target's name with hyphens as underscores, and one package has many units: its lib, each bin, each
+ * integration test, its build script. So the unit says itself what it is, and it is believed only when all of it agrees:
+ * fingerprint/ holds the files of exactly one target of a known kind, the finished-build pair among them; the unit holds
+ * nothing but fingerprint/ and out/; and every name in out/ is that target's stem under this unit's hash, at least one.
+ * Anything else has `role` null and is never removed: a build in flight, a failed or interrupted one, a link, a layout
+ * this code does not know. A build script's unit has role 'script' and is never removed either.
+ */
+function readUnit(dir, pkg, hash, fs) {
+  const files = filesUnder(dir, fs);
+  const unit = { path: dir, files, mtimeMs: files.reduce((t, f) => Math.max(t, f.mtimeMs), 0), unit: true, pkg, role: null };
+  const prints = namesIn(join(dir, 'fingerprint'), fs);
+  const finished = prints.filter((n) => n.endsWith('.json'));
+  if (finished.length !== 1) return unit;
+  const id = finished[0].slice(0, -'.json'.length);
+  const own = new Set([id, `${id}.json`, `dep-${id}`, `output-${id}`, 'invoked.timestamp']);
+  if (!prints.includes(id) || prints.some((n) => !own.has(n))) return unit;
+  const kind = UNIT_KINDS.find((k) => id.startsWith(k.prefix) && id.length > k.prefix.length);
+  if (kind === undefined) return unit;
+  if (kind.role === 'script') return { ...unit, role: 'script' };
+  if (namesIn(dir, fs).sort().join('/') !== 'fingerprint/out') return unit;
+  const stem = underscored(id.slice(kind.prefix.length));
+  const exts = [];
+  for (const n of namesIn(join(dir, 'out'), fs)) {
+    if (RUSTC_TEMP.test(n)) continue;
+    const m = HASHED.exec(n);
+    if (m !== null) {
+      if (m[2] !== hash || (m[1] !== stem && m[1] !== `lib${stem}`)) return unit;
+      exts.push(m[3] ?? '');
+    } else {
+      const dot = n.indexOf('.');
+      if (!kind.bare || (dot < 0 ? n : n.slice(0, dot)) !== stem) return unit;
+      exts.push(dot < 0 ? '' : n.slice(dot));
+    }
+  }
+  if (exts.length === 0) return unit;
+  return {
+    ...unit, names: [stem, underscored(pkg)],
+    stem, part: kind.prefix.slice(0, -1), owner: dirname(dir), full: exts.some((e) => e === '' || e === '.exe' || e === '.rlib'),
+    // A unit holding anything the sweep does not judge in deps/ either (a proc-macro's .so, a cdylib, a staticlib) is
+    // 'other': neither swept nor capped.
+    role: exts.every((e) => judgedExt(e, kind.role)) ? kind.role : 'other',
+  };
+}
+
+/**
+ * Every unit directory of target/debug/build, read (see readUnit): build/<package>/<16-hex hash>/. No link is followed:
+ * a build/, a package directory or a unit directory that is one is not listed, so no path here leaves target/. The
+ * build/<crate>-<hash> dirs of the layout before Rust 1.100 hold no directory named by a hash, so none of theirs is listed.
+ */
+function unitsUnder(debug, fs) {
+  const units = [];
+  const build = join(debug, 'build');
+  for (const pkg of namesIn(build, fs)) {
+    for (const hash of namesIn(join(build, pkg), fs)) {
+      const dir = join(build, pkg, hash);
+      if (UNIT_HASH.test(hash) && isDir(dir, fs)) units.push(readUnit(dir, pkg, hash, fs));
+    }
+  }
+  return units;
+}
+
+/**
+ * The outputs a newer build made useless: the one rule, for a file of deps/ and a unit directory alike.
+ * - A pinned stem never, nor any unit of a pinned package.
+ * - An executable (a test, a bin, an example; in deps/ its `.d` with it) when its owner is known.
+ * - A library (rlib, rmeta, `.d`; a lib unit) only of a workspace crate: one dependency built with two feature sets or
+ *   profiles has two live hashes.
+ * - Nothing else.
+ * Within a class (stem, part, owner, and built or checked) only what is older than the newest goes: same stem, a newer
+ * sibling. So a check and a build never supersede each other, nor do a package's lib and its tests, nor two of one age.
+ */
+function superseded(outputs, pinned, isWorkspace) {
+  const sweepable = outputs.filter((o) => {
+    if (pinned(o)) return false;
+    if (o.role === 'exec') return o.owner !== null;
+    if (o.role === 'lib') return o.names.some(isWorkspace);
+    return false;
+  });
+  const classOf = (o) => `${o.stem}\0${o.part}\0${o.owner}\0${o.full ? 'full' : 'light'}`;
+  const newest = new Map();
+  for (const o of sweepable) newest.set(classOf(o), Math.max(newest.get(classOf(o)) ?? 0, o.mtimeMs));
+  return sweepable.filter((o) => o.mtimeMs < newest.get(classOf(o)));
+}
+
+/**
+ * Reads target/debug once for the sweep and the cap: `outputs` (the hashed files of deps/ and the unit directories that
+ * can be read and are not a build script's), `pinned` (whether an output, or a loose file by its `names`, is in the
+ * pinned set), and `stale` (the outputs a newer build made useless, see superseded()).
+ */
+function judgeDebug(root, debug, fs) {
+  const units = unitsUnder(debug, fs);
+  const big = bigBuildCrates(debug, units, fs);
+  const workspace = workspaceCrates(root, fs);
+  const isWorkspace = (stem) => {
+    const bare = stem.startsWith('lib') ? stem.slice(3) : stem;
+    return bare.startsWith('dilla_') || workspace.has(bare) || workspace.has(stem);
+  };
+  const pinned = (o) => o.names.some((n) => stemPinned(n, big));
+  const outputs = [...depsOutputs(debug, fs), ...units.filter((u) => u.role !== null && u.role !== 'script')];
+  return { outputs, pinned, stale: superseded(outputs, pinned, isWorkspace) };
+}
+
+/**
+ * Removes one output: a file, or a unit directory whole (rmSync follows no link). Every path here was built from names
+ * read under target/debug, so none leaves `target`; one that would is refused, and the sweep stops there.
+ */
+function removeOutput(o, target, fs) {
+  const rel = relative(target, o.path);
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+    throw Object.assign(new Error('target sweep: a path outside target/'), { code: 'EOUTSIDE' });
+  }
+  fs.rmSync(o.path, o.unit ? { recursive: true, force: true } : { force: true });
+}
+
+/**
+ * Removes the build output a newer build made useless, and nothing else: target/debug/incremental; in target/debug/deps
+ * (the layout before Rust 1.100) an older hash of the same stem when a newer one exists, for test and bin executables,
+ * their `.d` files and the rlib/rmeta of workspace crates; and in target/debug/build/<package>/ (the layout since) an
+ * older unit directory of the same stem, whole, by the same rule (see superseded()). The newest of any stem stays; so
+ * does everything pinned (see PINNED_NATIVE), every build script's dir and unit directory, every unit directory that
+ * cannot be read with certainty (see readUnit), .fingerprint/, target/release and target/ci-local. A running cargo
+ * (busy()) makes it change nothing. Sizes are logical bytes (st_blocks), not what btrfs-zstd stores on disk.
+ * Returns { before, after, removed, units }: the sizes, the files removed one by one, and the unit directories removed.
  */
 export function sweepTarget({ root, busy, fs = nodeFs }) {
   const target = join(root, 'target');
   const debug = join(target, 'debug');
-  if (isLink(target, fs) || isLink(debug, fs)) return { before: 0, after: 0, removed: 0, skipped: 'symlink' };
+  if (isLink(target, fs) || isLink(debug, fs)) return { before: 0, after: 0, removed: 0, units: 0, skipped: 'symlink' };
   const sizeOf = () => uniqueSize(filesUnder(target, fs));
   const before = sizeOf();
-  if (busy()) return { before, after: before, removed: 0, skipped: 'busy' };
+  if (busy()) return { before, after: before, removed: 0, units: 0, skipped: 'busy' };
   let removed = 0;
+  let units = 0;
   const incremental = join(debug, 'incremental');
   if (!isLink(incremental, fs)) {
     removed += filesUnder(incremental, fs).length;
     fs.rmSync(incremental, { recursive: true, force: true });
   }
-  for (const f of supersededDeps(root, debug, fs)) {
-    fs.rmSync(f.path, { force: true });
-    removed++;
+  for (const o of judgeDebug(root, debug, fs).stale) {
+    removeOutput(o, target, fs);
+    if (o.unit) units++; else removed++;
   }
-  return { before, after: sizeOf(), removed };
+  return { before, after: sizeOf(), removed, units };
 }
 
 /**
- * Sweeps (see sweepTarget), then brings `<root>/target` under `capBytes`, stopping as soon as it is: files of
- * target/debug/deps whose newer hash exists, then files of target/debug/deps and target/debug/examples, oldest first.
- * The pinned set, target/ci-local, target/release and build/ are never touched. A cap of 0 turns the whole thing off,
- * the sweep included. A running cargo (busy()) makes it change nothing.
+ * Sweeps (see sweepTarget), then brings `<root>/target` under `capBytes`, stopping as soon as it is: what a newer build
+ * made useless, then the files of target/debug/deps and target/debug/examples and the unit directories of executables
+ * (tests, bins, examples) in target/debug/build/<package>/, oldest first, a unit directory whole. The pinned set, a
+ * library's unit directory that no newer build superseded, a build script's dirs and unit directories, a unit directory
+ * that cannot be read, target/ci-local and target/release are never touched, so the result can stay over the cap. A cap
+ * of 0 turns the whole thing off, the sweep included. A running cargo (busy()) makes it change nothing.
+ * Returns the sizes and the counts: `swept` and `capped` files (`removed` is both), `sweptUnits` and `cappedUnits` unit
+ * directories (`units` is both).
  */
 export function capTarget({ root, capBytes, busy, fs = nodeFs }) {
   const target = join(root, 'target');
   const sizeOf = () => uniqueSize(filesUnder(target, fs));
   if (capBytes <= 0) {
     const size = isLink(target, fs) || isLink(join(target, 'debug'), fs) ? 0 : sizeOf();
-    return { before: size, after: size, removed: 0, swept: 0, capped: 0 };
+    return { before: size, after: size, removed: 0, swept: 0, capped: 0, units: 0, sweptUnits: 0, cappedUnits: 0 };
   }
   const swept = sweepTarget({ root, busy, fs });
-  if (swept.skipped) return { ...swept, swept: 0, capped: 0 };
-  const sizeAfterSweep = swept.after;
-  const done = (after, capped) => ({ before: swept.before, after, removed: swept.removed + capped, swept: swept.removed, capped });
-  if (sizeAfterSweep <= capBytes) return done(sizeAfterSweep, 0);
-  let size = sizeAfterSweep;
+  if (swept.skipped) return { ...swept, swept: 0, capped: 0, sweptUnits: 0, cappedUnits: 0 };
+  let size = swept.after;
   let capped = 0;
+  let cappedUnits = 0;
+  const done = (after) => ({
+    before: swept.before, after, removed: swept.removed + capped, swept: swept.removed, capped,
+    units: swept.units + cappedUnits, sweptUnits: swept.units, cappedUnits,
+  });
+  if (size <= capBytes) return done(size);
   // Links each inode still has: removing a link frees the blocks only when it was the last one.
   const links = new Map();
-  const drop = (f) => {
-    fs.rmSync(f.path, { force: true });
-    const left = (links.get(f.key) ?? f.nlink) - 1;
-    links.set(f.key, left);
-    if (left <= 0) size -= f.blocks;
-    capped++;
+  const drop = (o) => {
+    removeOutput(o, target, fs);
+    for (const f of o.files) {
+      const left = (links.get(f.key) ?? f.nlink) - 1;
+      links.set(f.key, left);
+      if (left <= 0) size -= f.blocks;
+    }
+    if (o.unit) cappedUnits++; else capped++;
+  };
+  const dropOldest = (outputs) => {
+    for (const o of outputs.sort((a, b) => a.mtimeMs - b.mtimeMs)) {
+      if (size <= capBytes) break;
+      drop(o);
+    }
   };
   const debug = join(target, 'debug');
-  const big = bigBuildCrates(debug, fs);
-  const unpinned = (f) => {
-    const m = HASHED.exec(basename(f.path));
-    return m === null || !stemPinned(m[1], big);
-  };
-  const deps = filesUnder(join(debug, 'deps'), fs).filter(unpinned);
-  // The first pass takes only what the sweep would: superseded workspace output. Dependency artifacts wait for the fallback.
-  const stale = supersededDeps(root, debug, fs);
-  stale.sort((a, b) => a.mtimeMs - b.mtimeMs);
-  for (const f of stale) {
-    if (size <= capBytes) break;
-    drop(f);
-  }
+  const { outputs, pinned, stale } = judgeDebug(root, debug, fs);
+  // The first pass takes only what the sweep would: superseded output. Everything else waits for the fallback.
+  dropOldest(stale);
   if (size > capBytes) {
-    const left = [...deps, ...filesUnder(join(debug, 'examples'), fs).filter(unpinned)].filter((f) => fs.existsSync(f.path));
-    left.sort((a, b) => a.mtimeMs - b.mtimeMs);
-    for (const f of left) {
-      if (size <= capBytes) break;
-      drop(f);
-    }
+    // The fallback: any file of deps/ and examples/, hashed or not, and the unit directory of any executable. Nothing is
+    // built from a test, a bin or an example, so removing one costs its own rebuild and no more. A library's unit
+    // directory stays: cargo rebuilds everything built from a library that was rebuilt, and when that library is a
+    // build-dependency it runs the build script again, which is the native rebuild the pinned set is there to prevent.
+    const loose = [...filesUnder(join(debug, 'deps'), fs), ...filesUnder(join(debug, 'examples'), fs)].map((f) => {
+      const m = HASHED.exec(basename(f.path));
+      return { path: f.path, files: [f], mtimeMs: f.mtimeMs, unit: false, names: m === null ? [] : [m[1]] };
+    });
+    const executables = outputs.filter((o) => o.unit && o.role === 'exec');
+    dropOldest([...loose, ...executables].filter((o) => !pinned(o) && fs.existsSync(o.path)));
   }
-  return done(sizeOf(), capped);
+  return done(sizeOf());
 }
 
 const gib = (n) => `${Math.round(n / GIB)}G`;
@@ -453,5 +615,5 @@ export function runTargetCap(root, env = process.env, busy = () => cargoBusy(roo
   const r = capTarget({ root, capBytes, busy });
   if (r.skipped === 'symlink') return 'target sweep+cap: skipped, target/debug is a symlink';
   if (r.skipped === 'busy') return 'target sweep+cap: skipped, cargo is running';
-  return `target sweep+cap ${gib(capBytes)} (logical bytes; btrfs zstd stores about a third): ${gib(r.before)} -> ${gib(r.after)} (swept ${r.swept} files, capped ${r.capped} files)`;
+  return `target sweep+cap ${gib(capBytes)} (logical bytes; btrfs zstd stores about a third): ${gib(r.before)} -> ${gib(r.after)} (swept ${r.swept} files and ${r.sweptUnits} unit directories, capped ${r.capped} files and ${r.cappedUnits} unit directories)`;
 }
