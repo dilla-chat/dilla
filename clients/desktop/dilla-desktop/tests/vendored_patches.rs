@@ -662,8 +662,52 @@ fn files_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// The 1-based lines of `text` that throw a std exception type (parens or brace-init) instead of going through
-/// `throw_error`. Text after `//` is a comment and not read.
+/// `text` with comments and the insides of string and char literals blanked to spaces, newlines kept, so byte offsets
+/// and line numbers are unchanged. A `//` inside a string (`"http://"`) starts no comment, and a throw named inside a
+/// string or comment is not a throw.
+fn masked(text: &str) -> Vec<u8> {
+    let b = text.as_bytes();
+    let mut out = b.to_vec();
+    let blank = |out: &mut [u8], from: usize, to: usize| {
+        for c in &mut out[from..to] {
+            if *c != b'\n' {
+                *c = b' ';
+            }
+        }
+    };
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                let end = b[i..]
+                    .iter()
+                    .position(|&c| c == b'\n')
+                    .map_or(b.len(), |n| i + n);
+                blank(&mut out, i, end);
+                i = end;
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                let end = text[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2);
+                blank(&mut out, i, end);
+                i = end;
+            }
+            q @ (b'"' | b'\'') => {
+                let mut j = i + 1;
+                while j < b.len() && b[j] != q && b[j] != b'\n' {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+                let end = j.min(b.len());
+                blank(&mut out, i + 1, end);
+                i = end + 1;
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// The 1-based lines of `text` that throw a std exception type (parens or brace-init, `std::` or `::std::`, the type
+/// possibly on the next line) instead of going through `throw_error`. Comments and string literals are not read.
 fn offending_throws(text: &str) -> Vec<usize> {
     const TYPES: [&str; 10] = [
         "runtime_error",
@@ -677,33 +721,41 @@ fn offending_throws(text: &str) -> Vec<usize> {
         "underflow_error",
         "exception",
     ];
-    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let code = masked(text);
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let skip_ws = |mut i: usize| {
+        while code.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        i
+    };
     let mut found = Vec::new();
-    for (n, line) in text.lines().enumerate() {
-        let code = line.split("//").next().unwrap_or("");
-        let mut from = 0;
-        while let Some(at) = code[from..].find("throw") {
-            let start = from + at;
-            from = start + "throw".len();
-            if code[..start].chars().next_back().is_some_and(word) {
-                continue;
+    let mut from = 0;
+    while let Some(at) = code[from..].windows(5).position(|w| w == b"throw") {
+        let start = from + at;
+        from = start + 5;
+        if start > 0 && word(code[start - 1]) {
+            continue;
+        }
+        let mut i = from;
+        if code.get(i).is_some_and(|&c| word(c)) {
+            continue; // `throw_error`, `thrower`
+        }
+        i = skip_ws(i);
+        if code[i..].starts_with(b"::") {
+            i += 2;
+        }
+        if code[i..].starts_with(b"std::") {
+            i += 5;
+        }
+        let hit = TYPES.iter().any(|t| {
+            code[i..].starts_with(t.as_bytes()) && {
+                let j = skip_ws(i + t.len());
+                matches!(code.get(j), Some(b'(' | b'{'))
             }
-            let rest = &code[from..];
-            let after = rest.trim_start();
-            if after.len() == rest.len() {
-                continue; // `throw;`, `throw_error(`: no space after the keyword
-            }
-            let after = after.strip_prefix("std::").unwrap_or(after);
-            let hit = TYPES.iter().any(|t| {
-                after.strip_prefix(t).is_some_and(|tail| {
-                    let tail = tail.trim_start();
-                    tail.starts_with('(') || tail.starts_with('{')
-                })
-            });
-            if hit {
-                found.push(n + 1);
-                break;
-            }
+        });
+        if hit {
+            found.push(1 + code[..start].iter().filter(|&&c| c == b'\n').count());
         }
     }
     found
@@ -721,6 +773,38 @@ fn offending_throws_flags_std_exceptions_with_parens_or_braces() {
     let ok =
         "throw;\nthrow_error(\"x\");\nthrow OwnedError(s);\n// throw std::runtime_error(\"x\");\n";
     assert!(offending_throws(ok).is_empty());
+}
+
+#[test]
+fn offending_throws_sees_through_spelling_and_layout() {
+    assert_eq!(offending_throws("throw ::std::runtime_error(s);"), vec![1]);
+    assert_eq!(
+        offending_throws("a;\nthrow\n    std::runtime_error(s);"),
+        vec![2]
+    );
+    assert_eq!(
+        offending_throws("x\n\nthrow std::logic_error\n{m};"),
+        vec![3]
+    );
+    assert_eq!(
+        offending_throws("f(\"http://x\"); throw std::runtime_error(s);"),
+        vec![1],
+        "a // inside a string starts no comment"
+    );
+}
+
+#[test]
+fn offending_throws_ignores_comments_and_string_literals() {
+    let block =
+        "/* throw std::runtime_error(s);\n   throw std::logic_error(s); */\nthrow_error(s);\n";
+    assert!(offending_throws(block).is_empty());
+    // A string literal that names a throw is not a throw (documented choice: literals are blanked).
+    assert!(offending_throws("log(\"throw std::runtime_error(x)\");").is_empty());
+    // Line numbers survive a block comment before the throw.
+    assert_eq!(
+        offending_throws("/* a\nb */\nthrow std::exception{};"),
+        vec![3]
+    );
 }
 
 #[test]

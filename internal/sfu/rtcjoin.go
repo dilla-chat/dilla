@@ -43,9 +43,9 @@ const ClientProtocol = 17
 // tests/protocol.rs fails if that constant moves: move it, this constant and the test together.
 //
 // Protocol 18 turns on LiveKit's negotiated data channels (types.ProtocolVersion
-// SupportsNegotiatedDataChannels, v > 17). LiveKit uses them only on a single-PeerConnection session,
-// which is a v1 join_request (pkg/rtc/transportmanager.go:445-449). The desktop runs two
-// PeerConnections, so that path is not used.
+// SupportsNegotiatedDataChannels, v > 17), but LiveKit uses them only on a single-PeerConnection session, which is
+// a v1 join_request (pkg/rtc/transportmanager.go:445-449). The desktop runs two PeerConnections, so that path is
+// not used.
 const RustClientProtocol = 18
 
 // ClientProtocols is every signalling protocol the /rtc gate admits: the short, closed list of what
