@@ -702,10 +702,11 @@ type Cursors interface {
 	GetCursor(ctx context.Context, deviceID, groupID id.ID) (CursorRow, error)
 	// MinCursor is the group's retention floor: the lowest seq an eligible device has
 	// acknowledged, or 0. No eligible device is revoked or belongs to a disabled user. A current
-	// member device is eligible while its `last_seen` is at or after `activeSince`, and counts at
-	// its cursor's last_seq, or at 0 with no cursor row in the group. A cursor row with no
-	// `devices` row, or of a device that is not a current member, is eligible while its own
-	// `updated` is at or after `activeSince`.
+	// member device is eligible while it is seen or acknowledging, which is its `last_seen` or
+	// its cursor row's `updated` at or after `activeSince`. It counts at its cursor's last_seq,
+	// or at 0 with no cursor row in the group. A cursor row with no `devices` row, or of a device
+	// that is not a current member, is eligible while its own `updated` is at or after
+	// `activeSince`.
 	MinCursor(ctx context.Context, groupID id.ID, activeSince int64) (uint64, error)
 }
 

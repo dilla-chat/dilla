@@ -2364,10 +2364,10 @@ func (r *Repo) GetCursor(ctx context.Context, deviceID, groupID id.ID) (store.Cu
 
 // MinCursor is the retention floor: the lowest seq acknowledged by any device
 // that is still eligible. A current member device is eligible while it was
-// seen (`devices.last_seen`) at or after `activeSince`, and counts as 0 with
-// no cursor row in the group. Any other cursor row is eligible while it moved
-// at or after `activeSince`. The answer 0 retains everything the cursor
-// trigger would delete.
+// seen (`devices.last_seen`) or its cursor moved at or after `activeSince`,
+// and counts as 0 with no cursor row in the group. Any other cursor row is
+// eligible while it moved at or after `activeSince`. The answer 0 retains
+// everything the cursor trigger would delete.
 func (r *Repo) MinCursor(ctx context.Context, groupID id.ID, activeSince int64) (uint64, error) {
 	n, err := r.r.MinCursor(ctx, sqlitedb.MinCursorParams{GroupID: groupID, ActiveSince: activeSince})
 	if err != nil {

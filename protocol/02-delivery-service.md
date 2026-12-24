@@ -1438,17 +1438,24 @@ fan-out — a frame put on a writer queue is not a delivery. The prune floor of 
 value over the two sets below, or 0 when both are empty. A floor of 0 deletes nothing by cursor; the
 30-day window still applies.
 
-- Each **current member device** that is not revoked, whose user is not disabled, and that was seen
-  within the 90-day inactivity window (`01` § Cadence). A device is seen when a gateway connection
-  of its reaches `ready`. It counts at its cursor, or at **0** when it has no cursor in the group
-  yet, so nothing is deleted by cursor before a device that has just joined acknowledges for the
-  first time. How long ago its cursor last moved does not count, in either direction. In a group
-  that was silent for 90 days no cursor has moved, and each member that was seen still holds the
-  next message until it acknowledges it.
+- Each **current member device** that is not revoked, whose user is not disabled, and that was
+  **seen or acknowledging inside the window**, the 90-day inactivity window of `01` § Cadence.
+  Either is enough.
+  - *Seen:* the instance records a device as seen when a gateway connection of its reaches `ready`
+    or `resumed`, and once a day for as long as that connection stays up and beats.
+  - *Acknowledging:* its cursor in the group moved inside the window.
+
+  It counts at its cursor, or at **0** when it has no cursor in the group yet, so nothing is deleted
+  by cursor before a device that has just joined acknowledges for the first time; such a device
+  can only be seen. Neither test alone may drop a member. In a group that was silent for 90 days no
+  cursor has moved, and each member that was seen still holds the next message until it
+  acknowledges it. A device whose cursor moved today is reading, whenever it was last recorded as
+  seen.
 - Each cursor of a device that is **not** a current member of the group, while that device is not
   revoked, its user is not disabled, and the cursor itself last moved within the same 90 days. The
   instance keeps a cursor after its device leaves the group or is removed from it.
 
-A device in neither set does not hold the floor. A device whose record the instance does not hold
-has no time at which it was seen: as a member it counts at 0 while it has no cursor, and by its
-cursor's own age once it has one.
+A device in neither set does not hold the floor: a member that was neither seen nor acknowledging
+inside the window is away. A device whose record the instance does not hold has no time at which
+it was seen: as a member it counts at 0 while it has no cursor, and by its cursor's own age once it
+has one.

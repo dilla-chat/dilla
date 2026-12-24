@@ -313,12 +313,11 @@ FROM (
   WHERE c.group_id = $1
     AND d.revoked_at IS NULL
     AND u.disabled_at IS NULL
-    AND CASE WHEN d.id IS NOT NULL
-              AND c.device_id IN (SELECT y.device_id FROM mls_members y
-                                   WHERE y.group_id = $1
-                                     AND y.removed_epoch IS NULL)
-             THEN d.last_seen >= $2
-             ELSE c.updated >= $2 END
+    AND (c.updated >= $2
+         OR (d.last_seen >= $2
+             AND c.device_id IN (SELECT y.device_id FROM mls_members y
+                                  WHERE y.group_id = $1
+                                    AND y.removed_epoch IS NULL)))
   UNION ALL
   SELECT 0::bigint AS seq
   FROM mls_members m
@@ -342,21 +341,30 @@ type MinCursorParams struct {
 // nothing is eligible. A device is eligible when it is not revoked, its user is not disabled, and
 // it is inside the 90-day inactivity horizon, `active_since`.
 //
-// A CURRENT MEMBER device (a leaf with no `removed_epoch`) is measured by `devices.last_seen`, the
-// activity the 90-day inactivity removal reads too. It holds the floor at its cursor's `last_seq`,
-// or at 0 with no cursor row in the group (Task 10, Jonas 2026-12-24: "count cursorless as 0"): a
-// device has no cursor row until its first POST /cursor, so a Bot that had just joined, or a
-// device added while offline, was absent from the aggregate, the sweep deleted past it, and its
-// first catch-up read E_PRUNED for good. The cursor's own `updated` is NOT a member's horizon
-// (Task 10 fix round 1): it moves only when the device acknowledges something new, so in a group
-// silent for 90 days every cursor is idle, and the next message was pruned as soon as its sender's
-// device acknowledged it. A member unseen past the horizon does not hold the floor, whatever its
-// cursor says -- one abandoned phone must not pin a community's storage forever.
+// A CURRENT MEMBER device (a leaf with no `removed_epoch`) is inside the horizon while it is SEEN
+// OR ACKNOWLEDGING: its `devices.last_seen` is inside it, or its cursor row's `updated` is. Either
+// is enough, and each covers what the other loses (Task 10's two fix rounds):
+//   - `updated` alone moves only when the device acknowledges something new, so in a group silent
+//     for 90 days every cursor is idle, and the next message was pruned as soon as its sender's
+//     device acknowledged it.
+//   - `last_seen` alone is what the gateway last recorded about the device's connection (at
+//     `ready`, at `resumed`, and once a day while the connection stays up). A device is reading
+//     when its cursor moves, whatever that record says, and must not be dropped while it is.
 //
-// A cursor row is measured by its own `updated` in two cases. Its `devices` row is missing: there
-// is no `last_seen` to read, and an orphan must not hold the floor for ever. Or its device is not
-// a current member of the group: nothing deletes a cursor row when its device leaves or is
-// removed, so such rows exist, and they keep the rule every cursor row had before.
+// It holds the floor at its cursor's `last_seq`, or at 0 with no cursor row in the group (Task 10,
+// Jonas 2026-12-24: "count cursorless as 0"): a device has no cursor row until its first
+// POST /cursor, so a Bot that had just joined, or a device added while offline, was absent from
+// the aggregate, the sweep deleted past it, and its first catch-up read E_PRUNED for good. A
+// cursorless member has `last_seen` alone. A member that is neither seen nor acknowledging does
+// not hold the floor -- one abandoned phone must not pin a community's storage forever.
+//
+// Every other cursor row has its own `updated` alone. Its `devices` row is missing: there is no
+// `last_seen` to read, and an orphan must not hold the floor for ever. Or its device is not a
+// current member of the group: nothing deletes a cursor row when its device leaves or is removed,
+// so such rows exist, and being seen says nothing about a group the device is no longer in.
+//
+// The first half can never protect less than `c.updated >= active_since` did on its own: that
+// test is one side of the OR, under the same revoked and disabled tests.
 //
 // The joins are LEFT joins on purpose: a cursor or a member whose `devices` or `users` row is
 // missing passes the revoked and disabled tests, and a member with neither a `devices` row nor a

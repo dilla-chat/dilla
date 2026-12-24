@@ -418,7 +418,7 @@ func (g *Gateway) registerVersions(ctx context.Context, session auth.Session, s 
 	g.addLive(c)
 	// Only now may `ready` reach the wire: a client that has read it is a device Online counts.
 	c.currentWriter().open()
-	g.touch(ctx, c.deviceID, now)
+	g.touch(ctx, c, now)
 	if c.isBot && g.opts.OnBotIdentified != nil {
 		g.opts.OnBotIdentified(&BotStream{c: c})
 	}
@@ -446,17 +446,41 @@ type deviceToucher interface {
 	TouchDevice(ctx context.Context, deviceID id.ID, lastSeen int64) error
 }
 
-// touch records that the device connected. protocol/01 § Cadence removes "a device that has not
-// connected for 90 days", and invariant 10's cursor eligibility skips a device unseen for as long;
-// both read `devices.last_seen`, and a connection reaching `ready` is the device connecting. A
-// failure is logged, never a refusal: the connection is already good.
-func (g *Gateway) touch(ctx context.Context, device id.ID, now time.Time) {
+// seenEvery is how often a connection that stays up records its device as seen again. The readers
+// of `last_seen` work in days (the 90-day horizon, and the Devices list's "active 2 days ago"), so
+// a day is fresh enough, and it keeps the write off the heartbeat: a client beats every 30 seconds.
+const seenEvery = 24 * time.Hour
+
+// touch records that the connection's device is seen now. It is the one writer of
+// `devices.last_seen` past the device's creation. protocol/01 § Cadence removes "a device that has
+// not connected for 90 days", and invariant 10's prune floor skips a member neither seen nor
+// acknowledging for as long; both read the column. It means SEEN, not "last identified": a
+// connection reaching `ready` is the device connecting, one that is `resumed` is the device coming
+// back, and one that stays up says so again from its heartbeat (keepSeen). A failure is logged,
+// never a refusal: the connection is already good.
+func (g *Gateway) touch(ctx context.Context, c *conn, now time.Time) {
+	c.mu.Lock()
+	c.seen = now
+	c.mu.Unlock()
 	t, ok := g.opts.Store.(deviceToucher)
 	if !ok {
 		return
 	}
-	if err := t.TouchDevice(ctx, device, now.Unix()); err != nil && g.opts.Log != nil {
+	if err := t.TouchDevice(ctx, c.deviceID, now.Unix()); err != nil && g.opts.Log != nil {
 		g.opts.Log.Warn("recording the device as seen failed", "err", err)
+	}
+}
+
+// keepSeen is the heartbeat's share of touch: it records the device as seen once seenEvery has
+// passed since this connection last did. A write at `ready` alone lets a connection that outlives
+// the 90-day horizon look gone while it is reading. The stamp moves whether or not the write
+// lands, so a database that is down costs one attempt a day, not one a beat.
+func (g *Gateway) keepSeen(ctx context.Context, c *conn, now time.Time) {
+	c.mu.Lock()
+	due := now.Sub(c.seen) >= seenEvery
+	c.mu.Unlock()
+	if due {
+		g.touch(ctx, c, now)
 	}
 }
 

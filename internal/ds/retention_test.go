@@ -76,8 +76,8 @@ func TestAHandshakeOlderThanThirtyDaysIsPrunedAndFromBelowTheFloorIsEPruned(t *t
 
 // Ciphertext is kept until every ELIGIBLE cursor has passed it. A revoked, disabled or
 // 90-day-inactive device does not hold the floor — otherwise one abandoned phone pins a
-// community's storage forever. Inactive is the DEVICE unseen for 90 days: the laggard's cursor row
-// was written now in every case.
+// community's storage forever. Inactive is neither seen nor acknowledging for 90 days: the device's
+// `last_seen` and its cursor's `updated` are both that old.
 func TestAnIneligibleDeviceDoesNotHoldThePruneFloor(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -89,8 +89,8 @@ func TestAnIneligibleDeviceDoesNotHoldThePruneFloor(t *testing.T) {
 		{"a disabled user's device", func(h *dsHarness, t *testing.T, _ *dsMessageGroup, laggard id.ID) {
 			h.disableUserOf(t, laggard)
 		}},
-		{"a device unseen for 90 days", func(h *dsHarness, t *testing.T, _ *dsMessageGroup, laggard id.ID) {
-			h.unseenFor(t, laggard, 91*24*time.Hour)
+		{"a device unseen for 90 days", func(h *dsHarness, t *testing.T, g *dsMessageGroup, laggard id.ID) {
+			h.awayFor(t, g, laggard, 91*24*time.Hour)
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -338,13 +338,11 @@ func TestAGroupWithOnlyIneligibleCursorsKeepsItsCiphertext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Upload: %v", err)
 	}
-	// Both cursors sit ON the message and were written now, so an eligibility rule that did not
-	// fire would put the floor at out.Seq and delete it. Neither device has been seen for 91 days,
-	// so none is eligible.
+	// Both cursors sit ON the message, so an eligibility rule that did not fire would put the
+	// floor at out.Seq and delete it. Both last moved 91 days ago and neither device has been seen
+	// since, so none is eligible.
 	for _, device := range []id.ID{g.device, laggard} {
-		if err := h.repo.PutCursor(ctx, device, g.id, out.Seq, out.Epoch, h.clk.Now().Unix()); err != nil {
-			t.Fatalf("PutCursor: %v", err)
-		}
+		h.idleCursor(t, g, device, out.Seq, 91*24*time.Hour)
 		h.unseenFor(t, device, 91*24*time.Hour)
 	}
 
@@ -468,17 +466,17 @@ func TestAQuietMemberIsToldItsCiphertextIsGoneRatherThanServedAShortList(t *test
 }
 
 // The same divergence through the other gap, and the reason the answer is a recorded high-water
-// rather than a member-shaped `MinCursor`: a device unseen for 90 days is INELIGIBLE, so it does
+// rather than a member-shaped `MinCursor`: a device away for 90 days is INELIGIBLE, so it does
 // not hold the floor and the sweep deletes past it — and then it comes back. Connecting moves its
-// `last_seen` inside the horizon again, so a floor recomputed at that moment has it in the
-// aggregate at the low seq its cursor row was left at. What the sweep deleted does not un-happen,
-// and the returning device must be told so.
+// `last_seen` inside the horizon again, and so does its first acknowledgement its cursor's
+// `updated`; either puts it in a floor recomputed at that moment, at the low seq its cursor row
+// was left at. What the sweep deleted does not un-happen, and the returning device must be told so.
 func TestAReturningIdleDeviceIsToldItsCiphertextIsGone(t *testing.T) {
 	ctx := context.Background()
 	h := newDSHarness(t)
 	g := h.group(t)
-	idle := h.laggardMember(t, g)         // a cursor row at 0
-	h.unseenFor(t, idle, 91*24*time.Hour) // of a device that has not connected inside the horizon
+	idle := h.laggardMember(t, g)          // a cursor row at 0
+	h.awayFor(t, g, idle, 91*24*time.Hour) // neither moved nor seen inside the horizon
 
 	h.uploadThree(t, g)
 	// The survivor is uploaded BEFORE the sweep and above the uploader's cursor: the same sweep
@@ -540,11 +538,11 @@ func TestTheRetentionHighWaterNeverWalksBack(t *testing.T) {
 	if last := h.uploadThree(t, g)[2]; last.Seq != 5 {
 		t.Fatalf("the last message took seq %d, want 5", last.Seq)
 	}
-	// The device behind the stream has not been seen for 91 days, so it is not eligible yet and
-	// the first sweep deletes at seq 5. The survivor goes up before that sweep, above the
-	// uploader's cursor: the sweep also proposes the unseen device's inactivity Remove, and an
-	// outstanding delivery-service proposal refuses every later upload (E_COMMIT_REQUIRED).
-	h.unseenFor(t, behind, 91*24*time.Hour)
+	// The device behind the stream was neither seen nor acknowledging for 91 days, so it is not
+	// eligible yet and the first sweep deletes at seq 5. The survivor goes up before that sweep,
+	// above the uploader's cursor: the sweep also proposes the unseen device's inactivity Remove,
+	// and an outstanding delivery-service proposal refuses every later upload (E_COMMIT_REQUIRED).
+	h.awayFor(t, g, behind, 91*24*time.Hour)
 	survivor, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), h.message(t, g, g.Epoch()), 0)
 	if err != nil {
 		t.Fatalf("Upload of the survivor: %v", err)
@@ -631,44 +629,71 @@ func TestACursorlessMemberDeviceAndThePruneFloor(t *testing.T) {
 	}
 }
 
-// Task 10 fix round 1 (Jonas, 2026-12-24): a current member device's 90-day horizon is its
-// `devices.last_seen`, with or without a cursor row. A cursor's `updated` moves only when the
-// device acknowledges something new, so in a group silent for 91 days EVERY cursor is idle. Under
-// the old rule, which measured a cursor row by its own `updated`, the next message was pruned as
-// soon as its sender's device acknowledged it, and a member that was offline for those minutes
-// read E_PRUNED and never got it. The inactivity removal already reads `last_seen`
-// (`removeInactive`), so the floor and the removal now agree about who is away.
-func TestAMemberDeviceHoldsTheFloorWhileItIsSeen(t *testing.T) {
+// Task 10's two fix rounds (Jonas, 2026-12-24): a current member device holds the floor while it
+// is SEEN OR ACKNOWLEDGING inside the 90-day horizon. Either one is enough, and each covers a case
+// the other loses.
+//
+//   - Seen (`devices.last_seen`), with an idle cursor. A cursor's `updated` moves only when the
+//     device acknowledges something new, so in a group silent for 91 days EVERY cursor is idle.
+//     Measured by `updated` alone, the next message was pruned as soon as its sender's device
+//     acknowledged it, and a member that was offline for those minutes read E_PRUNED.
+//   - Acknowledging (the cursor's `updated`), with a stale `last_seen`. A device is reading when
+//     its cursor moves, whatever the gateway last recorded about its connection. Measured by
+//     `last_seen` alone (fix round 1), a device whose connection outlived the horizon stopped
+//     holding the floor while it was reading.
+//
+// A member that is neither is away, and one abandoned phone must not pin a community's storage.
+func TestAMemberDeviceHoldsTheFloorWhileItIsSeenOrAcknowledging(t *testing.T) {
+	// heldAtTheFirstMessage asserts the sweep deleted the one message the member has acknowledged
+	// and kept the two past its cursor.
+	heldAtTheFirstMessage := func(t *testing.T, h *dsHarness, g *dsMessageGroup, sent [3]ds.UploadResult) {
+		t.Helper()
+		if n := h.sweepPruned(t); n != 1 {
+			t.Fatalf("the sweep deleted %d messages, want the 1 the member has acknowledged: "+
+				"it holds the floor at its cursor", n)
+		}
+		rows, err := h.repo.ListAppMessages(context.Background(), g.id, 0, 10)
+		if err != nil {
+			t.Fatalf("ListAppMessages: %v", err)
+		}
+		if len(rows) != 2 || rows[0].Seq != sent[1].Seq || rows[1].Seq != sent[2].Seq {
+			t.Fatalf("got %d messages left, want the two past the member's cursor", len(rows))
+		}
+	}
+
 	t.Run("a_seen_device_with_an_idle_cursor_still_holds_the_floor", func(t *testing.T) {
-		ctx := context.Background()
 		h := newDSHarness(t)
 		g := h.group(t)
 		reader := h.silentMember(t, g) // seen now
 		sent := h.uploadThree(t, g)
 		// The reader acknowledged the first message 91 days ago and nothing since.
 		h.idleCursor(t, g, reader, sent[0].Seq, 91*24*time.Hour)
-		if n := h.sweepPruned(t); n != 1 {
-			t.Fatalf("the sweep deleted %d messages, want the 1 the reader has acknowledged: "+
-				"a seen member holds the floor at its cursor, however long ago that cursor moved", n)
-		}
-		rows, err := h.repo.ListAppMessages(ctx, g.id, 0, 10)
-		if err != nil {
-			t.Fatalf("ListAppMessages: %v", err)
-		}
-		if len(rows) != 2 || rows[0].Seq != sent[1].Seq || rows[1].Seq != sent[2].Seq {
-			t.Fatalf("got %d messages left, want the two past the reader's cursor", len(rows))
-		}
+		heldAtTheFirstMessage(t, h, g, sent)
 	})
 
-	t.Run("an_unseen_device_does_not_hold_the_floor_whatever_its_cursor_says", func(t *testing.T) {
+	t.Run("a_member_with_a_fresh_cursor_and_a_stale_last_seen_still_holds_the_floor", func(t *testing.T) {
 		h := newDSHarness(t)
 		g := h.group(t)
-		away := h.laggardMember(t, g) // its cursor is at 0 and was written now
-		h.unseenFor(t, away, 91*24*time.Hour)
+		reader := h.silentMember(t, g)
+		sent := h.uploadThree(t, g)
+		// The reader acknowledges the first message now, over a connection the gateway last
+		// recorded 91 days ago.
+		h.unseenFor(t, reader, 91*24*time.Hour)
+		if err := h.ds.AdvanceCursor(context.Background(), h.sessions[reader], g.id, sent[0].Seq, sent[0].Epoch); err != nil {
+			t.Fatalf("the reader's AdvanceCursor: %v", err)
+		}
+		heldAtTheFirstMessage(t, h, g, sent)
+	})
+
+	t.Run("a_member_neither_seen_nor_acknowledging_does_not_hold_the_floor", func(t *testing.T) {
+		h := newDSHarness(t)
+		g := h.group(t)
+		gone := h.laggardMember(t, g)
+		h.awayFor(t, g, gone, 91*24*time.Hour)
 		h.uploadThree(t, g)
 		if n := h.sweepPruned(t); n != 3 {
-			t.Fatalf("the sweep deleted %d messages, want 3: a device unseen for 91 days does not "+
-				"hold the floor, however fresh its cursor row is", n)
+			t.Fatalf("the sweep deleted %d messages, want 3: a device that was neither seen nor "+
+				"acknowledging for 91 days does not hold the floor", n)
 		}
 	})
 }
@@ -710,7 +735,8 @@ func (h *dsHarness) silentMember(t *testing.T, g *dsMessageGroup) id.ID {
 // laggardMember is `silentMember` that HAS spoken: the same second member with a live cursor that
 // has acknowledged nothing. It is what "one device is behind the stream" looks like in SQL. A row
 // at zero and no row hold the prune floor alike (Task 10, 2026-12-24: a cursorless current member
-// counts as 0), and on the same horizon: the device's `last_seen`.
+// counts as 0). A row adds a second way to stay eligible: the member's `last_seen` or the row's
+// `updated` inside the horizon, where no row has `last_seen` alone.
 func (h *dsHarness) laggardMember(t *testing.T, g *dsMessageGroup) id.ID {
 	t.Helper()
 	device := h.silentMember(t, g)
@@ -792,10 +818,10 @@ func (h *dsHarness) soloGroup(t *testing.T) *dsMessageGroup {
 	return g
 }
 
-// unseenFor puts a device's `last_seen` at `age` ago. Past InactivityRemove that is the third
-// ineligibility, after revokeDevice and disableUserOf: `last_seen` is the horizon a current member
-// device is measured by, with or without a cursor row, and the activity the 90-day inactivity
-// removal reads.
+// unseenFor puts a device's `last_seen` at `age` ago: the activity the 90-day inactivity removal
+// reads, and one of the two the prune floor reads. Past InactivityRemove it makes a member with no
+// cursor row ineligible. A member with a cursor row stays eligible while that row's `updated` is
+// inside the horizon (awayFor ages both).
 func (h *dsHarness) unseenFor(t *testing.T, device id.ID, age time.Duration) {
 	t.Helper()
 	if err := h.repo.TouchDevice(context.Background(), device, h.clk.Now().Add(-age).Unix()); err != nil {
@@ -803,7 +829,25 @@ func (h *dsHarness) unseenFor(t *testing.T, device id.ID, age time.Duration) {
 	}
 }
 
-// seenNow is the device connecting: the gateway writes `last_seen` when it sends `ready`.
+// awayFor is the third ineligibility when age is past InactivityRemove, after revokeDevice and
+// disableUserOf: the device was neither seen nor acknowledging for that long. It puts the device's
+// `last_seen` at `age` ago and, when the device has a cursor row in the group, leaves the row at
+// its seq as one that last moved then.
+func (h *dsHarness) awayFor(t *testing.T, g *dsMessageGroup, device id.ID, age time.Duration) {
+	t.Helper()
+	h.unseenFor(t, device, age)
+	cur, err := h.repo.GetCursor(context.Background(), device, g.id)
+	if errors.Is(err, store.ErrNotFound) {
+		return
+	}
+	if err != nil {
+		t.Fatalf("GetCursor: %v", err)
+	}
+	h.idleCursor(t, g, device, cur.LastSeq, age)
+}
+
+// seenNow is the device connecting: the gateway writes `last_seen` when it sends `ready` or
+// `resumed`, and once a day while the connection stays up.
 func (h *dsHarness) seenNow(t *testing.T, device id.ID) {
 	t.Helper()
 	h.unseenFor(t, device, 0)
@@ -859,9 +903,9 @@ func (h *dsHarness) disableUserOf(t *testing.T, device id.ID) {
 	}
 }
 
-// idleCursor writes the device's cursor at seq as one that last moved `age` ago. That makes no
-// member ineligible: a cursor's `updated` is the horizon only of a row whose device is not a
-// current member, or has no `devices` row.
+// idleCursor writes the device's cursor at seq as one that last moved `age` ago. Alone that makes
+// no SEEN member ineligible: a cursor's `updated` is the whole horizon only of a row whose device
+// is not a current member, or has no `devices` row.
 func (h *dsHarness) idleCursor(t *testing.T, g *dsMessageGroup, device id.ID, seq uint64, age time.Duration) {
 	t.Helper()
 	if err := h.repo.PutCursor(context.Background(), device, g.id, seq, g.Epoch(),

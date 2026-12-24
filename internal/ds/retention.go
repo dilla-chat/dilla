@@ -111,10 +111,12 @@ func (d *DS) Sweep(ctx context.Context) (SweepReport, error) {
 
 	// activeSince is the eligibility horizon: a device that is revoked, disabled or unseen for
 	// 90 days does not hold the floor. MinCursor applies all three, which is why it takes the
-	// timestamp rather than the DS filtering rows afterwards. "Unseen" is a current member
-	// device's `last_seen`, the column removeInactive reads below, and never its cursor's
-	// `updated`: that moves only on a new acknowledgement, so every cursor of a group silent for
-	// 90 days is idle. A seen member holds the floor at its cursor, or at 0 with no cursor row.
+	// timestamp rather than the DS filtering rows afterwards. A current member device is inside
+	// the horizon while it is seen OR acknowledging: its `last_seen`, the column removeInactive
+	// reads below, or its cursor's `updated`. Neither alone will do. `updated` moves only on a
+	// new acknowledgement, so every cursor of a group silent for 90 days is idle; and a device
+	// whose cursor moved today is reading, whatever `last_seen` says. Such a member holds the
+	// floor at its cursor, or at 0 with no cursor row.
 	activeSince := now.Add(-d.opts.Policy.InactivityRemove).Unix()
 	// The walk is over EVERY group, not only the open ones (`ListGroupsForRetention`, not
 	// `ListOpenGroups`). Invariant 10 caps application ciphertext at thirty days, and a group
@@ -165,9 +167,10 @@ func (d *DS) Sweep(ctx context.Context) (SweepReport, error) {
 
 // removeInactive is protocol/01 § Cadence's inactivity rule: "a device that has not connected for
 // 90 days is removed from every group by a DS Remove proposal" (founder decision 2026-09-23; the
-// spec's chaos list says 30 and is wrong, deviation D13). A device connects when the gateway sends
-// it `ready`, which records `devices.last_seen`; a device holding a live connection has connected,
-// whatever that column says. It rejoins by external commit.
+// spec's chaos list says 30 and is wrong, deviation D13). The gateway records `devices.last_seen`
+// when it sends a device `ready` or `resumed`, and once a day while the connection stays up; a
+// device holding a live connection has connected, whatever that column says. It rejoins by
+// external commit.
 //
 // One Remove per leaf: a leaf an outstanding non-void instance Remove already targets is left
 // alone, so a sweep every minute does not stack a proposal per tick on a device that stays away.
