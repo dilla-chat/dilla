@@ -387,7 +387,8 @@ the right:
 - "Permissions": four groups (General, Moderation, Voice, Music), each one a section you open and close, with a
   summary like "3 of 9 on" (or "1 did not save"). **Expand all** opens every group, then **Collapse all** closes them.
   Each permission is a switch with a hint, and a switch saves at once. A permission that does nothing yet is marked
-  "No effect yet" and can still be switched. Music has **Control music (DJ)**: "Play, queue, skip, stop and set volume with Glenn in voice". A
+  "No effect yet" and can still be switched; in this version that is only **manage nicknames**
+  ([What each permission does](#what-each-permission-does)). Music has **Control music (DJ)**: "Play, queue, skip, stop and set volume with Glenn in voice". A
   permission you do not hold cannot be switched: "You do not hold this permission, so you cannot give or take it." A
   role at or above your highest role cannot be changed at all.
 
@@ -406,32 +407,67 @@ long press, or Shift+F10 on the role) has them too, with the same two options as
 list**, **Anyone can mention this role**). **Delete** asks "Delete {name}?": "Everyone who holds it loses it, and with it any channel it opened
 for them. This cannot be undone." The screen announces "{name} moved." after a move.
 
-### Permissions that do nothing yet
+### What each permission does
 
-Some permissions are in the editor so that a later version can use them. In this version only **manage nicknames**
-has no effect: no route changes another member's nickname. **add reactions** has no effect in channels the host cannot
-read. The rest work, with these notes:
+Each permission in the role editor has a hint under its name. This is what each one lets the holders of a role do.
 
-- **manage messages** removes anyone's message for everyone, with a reason ([Members](#members)).
-- **view audit log** opens **Moderation log** in the server settings: the Bot's sealed log of moderation cases, which
-  now includes voice actions. The instance's own audit log is for the instance's admins.
-- **mute members** and **move members** moderate voice: see [Moderating voice](voice.md#moderating-voice).
+General:
 
-- **send messages** and **bypass slow mode** work, and the host checks them: it refuses a post from a person
-  without **send messages**, and in a channel with slow mode it makes everyone without **bypass slow mode** wait. See
-  [Slow mode, announcement channels and threads](#slow-mode-announcement-channels-and-threads). Pins and
-  @everyone are still checked only by members' apps ([Who checks the rules](#who-checks-the-rules)).
-- **read message history** opens the files sent in a channel. It does not show someone messages sent before they
+- **view channels**: see text and voice channels.
+- **send messages**: post in text channels. The host checks it: it refuses a post from a person without it.
+- **pin messages**: pin for everyone in a conversation.
+- **mention @everyone and @here**: notify the whole server. Pins and @everyone are checked only by members' apps
+  ([Who checks the rules](#who-checks-the-rules)).
+- **attach files**: send images and files.
+- **add reactions**: has no effect in channels the host cannot read.
+- **read message history**: open the files sent in a channel. It does not show someone messages sent before they
   joined the channel; those reach a new member only when a member's device shares them
   ([History for new members](#history-for-new-members)).
-- **share history** lets a person's devices send a channel's recent history to people who have just gained it. It is
-  in the same group as read message history, directly below it. The owner and administrators hold it; a new server does
+- **share history**: lets a person's devices send a channel's recent history to people who have just gained it. It is
+  directly below read message history. The owner and administrators hold it; a new server does
   not give it to @everyone, and the Bot never holds it. Give it to a role only for people you would trust with what
   the channel has said. A role saved from an older version of the app loses this permission, so update the apps of the
   people who edit roles.
+- **create invites**: make invite links to the server.
 
-**administrator** gives every permission in every channel, whatever the channel's settings say. Give it only to people
-you would trust with the whole server.
+Moderation:
+
+- **manage channels**: create, edit and move channels.
+- **kick members** and **ban members**: remove members whose highest role is below theirs. A kicked member can come
+  back with an invite; a banned member is kept out ([Members](#members)).
+- **manage messages**: remove a message sent by a member whose highest role is below theirs, for everyone and with a
+  reason ([Delete for everyone](#delete-for-everyone)), and close anyone's poll.
+- **warn and time out members**: warn members, or block their messages and reactions for a while.
+- **manage nicknames**: nothing yet. It is in the editor so that a later version can use it, and it is the only
+  permission marked "No effect yet": no route changes another member's nickname.
+- **bypass slow mode**: send without waiting in channels with slow mode. The host checks it: in a channel with slow
+  mode it makes everyone without this permission wait
+  ([Slow mode, announcement channels and threads](#slow-mode-announcement-channels-and-threads)).
+- **manage roles**: make, edit and give out roles below their own highest role, and set channel permissions.
+- **manage server**: rename the server, and open **Overview**, **Emoji & GIFs**, **Bot**, **New members** and
+  **Music** in the server settings.
+- **view audit log**: read **Moderation log** in the server settings: the Bot's sealed log of moderation cases, with
+  voice actions. Its entries come from the Bot, so a server without the Bot has none. The instance's own audit log is
+  for the instance's admins.
+- **administrator**: every permission in every channel, whatever the channel's settings say. Give it only to people
+  you would trust with the whole server.
+
+Voice:
+
+- **connect**: join voice channels.
+- **speak**: be heard in voice.
+- **share screen**: share a screen in calls.
+- **video**: turn on a camera in calls.
+- **mute members**: use **Server mute** and **Server deafen** on members whose highest role is below theirs. It
+  applies in the whole server: a channel's settings do not change it.
+- **move members**: move members whose highest role is below theirs to another voice channel, or disconnect them.
+  See [Moderating voice](voice.md#moderating-voice) for both.
+- **use soundboard**: play sounds in a channel's calls.
+- **manage sounds**: add and remove the server's sounds.
+
+Music:
+
+- **control music (DJ)**: play, queue, skip, stop and set the volume with the Bot in voice.
 
 ### Self-service roles
 
@@ -1337,10 +1373,15 @@ nobody else can edit them.
 and files. Copies someone already saved stay with them. This cannot be undone." **Delete** removes the message
 from every device in the conversation, also from devices that come online later, and the instance deletes its copy
 of the message and the message's files. Where the message was, the conversation shows "message deleted". A delete
-cannot reach a copy that someone saved or a screenshot someone took. Only the author can delete a message; there is
-no moderator delete in this version. If the app you deleted from leaves the conversation before it has asked
-the instance to delete its copy, the instance keeps that copy until the app rejoins or the instance's
-retention removes it.
+cannot reach a copy that someone saved or a screenshot someone took. If the app you deleted from leaves the
+conversation before it has asked the instance to delete its copy, the instance keeps that copy until the app rejoins
+or the instance's retention removes it.
+
+Only the author can delete a message this way. In a server channel, a person whose roles give **manage messages** can
+remove someone else's message: **remove for everyone**, among the message's actions, asks "Remove this message for
+everyone?" and for a reason. "The message is removed from this community channel for everyone. Copies someone already
+saved stay with them. This cannot be undone." It works on messages from people whose highest role is below theirs, the
+server checks the permission and the rank again, and the reason goes to the moderation log when the server has the Bot.
 
 ### Replies
 
@@ -1853,7 +1894,7 @@ second copy, so two copies never fight over one conversation.
 - Roles and private channels: the host refuses posts from people without **send messages** and enforces slow mode, but
   pins and mentioning everyone are checked only by members' apps, and the role view is not verified by the group
   ([Who checks the rules](#who-checks-the-rules)). People who gain a channel see only messages sent after they join
-  it. One permission, manage nicknames, has no effect yet ([Permissions that do nothing yet](#permissions-that-do-nothing-yet)).
+  it. One permission, manage nicknames, has no effect yet ([What each permission does](#what-each-permission-does)).
 - Threads show their first 200 replies and a thread cannot start on a reply. Direct messages sent before this release have no threads. An older desktop app (before 0.1.0-beta.3) shows
   thread replies in direct messages flat, and a message of more than four files, until it is updated.
 - Voice, calls and audio and video files have limits of their own: see [Voice, calls and media
@@ -1862,8 +1903,9 @@ second copy, so two copies never fight over one conversation.
   the first two links of a message, and an edit keeps the cards the message had.
   Only the latest version of an edited message is shown. A device sends and opens files of at most 25 MB, and
   plays only the listed audio and video types.
-- Pins and mentions are checked only by members' apps ([Who checks the rules](#who-checks-the-rules)). Five
-  permissions have no effect yet. Only the author can delete a message.
+- Pins and mentions are checked only by members' apps ([Who checks the rules](#who-checks-the-rules)). A message
+  is deleted by its author. In a server channel a person with **manage messages** can also remove someone else's;
+  in a direct message nobody else can.
 - Your status is shared only inside the servers you are in. Notifications require the app to be running and its permission.
 - Search finds only text this device holds, never files.
 - Messages from before this device joined a channel are not shown.

@@ -167,7 +167,7 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `perm.send='Send messages'`
 - `perm.send.hint='Post in text channels'`
 - `perm.manageMessages='Manage messages'`
-- `perm.manageMessages.hint='Has no effect in this version.'`
+- `perm.manageMessages.hint='Remove messages sent by members whose highest role is below theirs, and close anyone’s poll.'`
 - `perm.pin='Pin messages'`
 - `perm.pin.hint='Pin for everyone in a conversation'`
 - `perm.attach='Attach files'`
@@ -203,7 +203,7 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `perm.manageServer='Manage server'`
 - `perm.manageServer.hint='Rename the server.'`
 - `perm.auditLog='View audit log'`
-- `perm.auditLog.hint='Has no effect in this version.'`
+- `perm.auditLog.hint='Read the moderation log in Server settings. Its entries come from the Bot.'`
 - `perm.everyone='Mention @everyone and @here'`
 - `perm.everyone.hint='Notifies the whole server'`
 - `perm.slowmode='Bypass slow mode'`
@@ -211,9 +211,9 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `perm.admin='Administrator'`
 - `perm.admin.hint='Every permission in every channel, whatever the channel’s settings say. Give it only to people you would trust with the whole server.'`
 - `perm.mute='Mute members'`
-- `perm.mute.hint='Has no effect in this version.'`
+- `perm.mute.hint='Use Server mute and Server deafen on members whose highest role is below theirs, whatever a channel’s settings say.'`
 - `perm.move='Move members'`
-- `perm.move.hint='Has no effect in this version.'`
+- `perm.move.hint='Move members whose highest role is below theirs to another voice channel, or disconnect them.'`
 - `perm.nicknames='Manage nicknames'`
 - `perm.nicknames.hint='Has no effect in this version.'`
 - `perm.pinsNote='A pin shows while the person who pinned it may pin in this channel.'`

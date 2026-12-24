@@ -532,8 +532,8 @@ row has no join icon when you point at it.
 
 ## Moderating voice
 
-Two permissions, both given in a role ([Permissions that do nothing yet](getting-started.md#permissions-that-do-nothing-yet)
-lists what else works), let a moderator act on someone in a voice channel. They apply to community voice channels only,
+Two permissions, both given in a role ([What each permission does](getting-started.md#what-each-permission-does)
+lists the others), let a moderator act on someone in a voice channel. They apply to community voice channels only,
 not to calls in direct messages.
 
 - **mute members** (community-wide) gives **Server mute** and **Server deafen** in a person's menu. A server deafen

@@ -560,23 +560,29 @@ fn no_effect_permissions_stay_switchable_with_tag(cx: &mut TestAppContext) {
             .unwrap_or_else(|| panic!("{key}"));
         assert!(!switch.disabled, "{key} stays switchable");
     }
-    // The tag and its hint are the row's (its description: "No effect yet. Kept for later. …").
-    assert!(
-        vcx.debug_bounds("settings-row-perm-manageMessages-tag-neutral")
-            .is_some(),
-        "tagged, not in the accent"
-    );
-    let description = vcx.update(|window, _| {
-        window
-            .a11y_tree_update()
-            .expect("accessibility is on")
-            .nodes
-            .iter()
-            .find(|(_, n)| n.label() == Some(t("perm.manageMessages")) && n.description().is_some())
-            .and_then(|(_, n)| n.description().map(str::to_owned))
-    });
+    let tagged = |vcx: &mut VisualTestContext, key: &str| {
+        vcx.debug_bounds(Box::leak(
+            format!("settings-row-perm-{key}-tag-neutral").into_boxed_str(),
+        ))
+        .is_some()
+    };
+    let description = |vcx: &mut VisualTestContext, key: &str| {
+        let label = t(&format!("perm.{key}"));
+        vcx.update(|window, _| {
+            window
+                .a11y_tree_update()
+                .expect("accessibility is on")
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label) && n.description().is_some())
+                .and_then(|(_, n)| n.description().map(str::to_owned))
+        })
+    };
+    // Manage nicknames is the one permission nothing enforces. The tag and its hint are the row's (its description:
+    // "No effect yet. Kept for later. …").
+    assert!(tagged(vcx, "nicknames"), "tagged, not in the accent");
     assert_eq!(
-        description.as_deref(),
+        description(vcx, "nicknames").as_deref(),
         Some(
             format!(
                 "{}. {}",
@@ -586,6 +592,15 @@ fn no_effect_permissions_stay_switchable_with_tag(cx: &mut TestAppContext) {
             .as_str()
         )
     );
+    // The server and the apps act on these four, so each row carries no tag and says what the permission does.
+    for key in ["manageMessages", "auditLog", "mute", "move"] {
+        assert!(!tagged(vcx, key), "{key} has an effect");
+        assert_eq!(
+            description(vcx, key).as_deref(),
+            Some(t(&format!("perm.{key}.hint"))),
+            "{key}"
+        );
+    }
 }
 
 #[gpui::test]

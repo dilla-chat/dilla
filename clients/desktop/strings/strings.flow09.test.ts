@@ -20,6 +20,22 @@ describe('flow 09 (v0.1.0-web3.5, roles and private channels)', () => {
     const added = Object.keys(en).filter(k => /^(roles|perm|chperm|mention|serverNotify)\./.test(k));
     assert.deepStrictEqual(added.filter(k => !listed.has(k)), []);
   });
+  // The role editor tags the permissions of NO_EFFECT (dilla-desktop/src/screens/members/roles.rs) "No effect yet" and
+  // draws every other permission with its own hint. A permission the server or the apps enforce must not be described
+  // as doing nothing: an admin would grant it believing so.
+  it('a_live_permission_has_a_hint_that_says_what_it_does', () => {
+    const rust = readFileSync(fileURLToPath(new URL('../dilla-desktop/src/screens/members/roles.rs', import.meta.url)), 'utf8');
+    const list = rust.match(/pub const NO_EFFECT: \[PermKey; \d+\] = \[([^\]]*)\];/);
+    assert.ok(list, 'roles.rs declares NO_EFFECT');
+    // PermKey::key() spells a variant in lower camel case (`AuditLog` is `auditLog`); the table must know each one.
+    const noEffect = [...list[1].matchAll(/PermKey::(\w+)/g)].map(m => m[1].charAt(0).toLowerCase() + m[1].slice(1));
+    const table = en as Readonly<Record<string, string>>;
+    for (const key of noEffect) assert.ok(`perm.${key}` in table && `perm.${key}.hint` in table, key);
+    const hints = Object.keys(table).filter(k => /^perm\.[A-Za-z]+\.hint$/.test(k));
+    assert.ok(hints.length >= 29, 'every permission has a hint');
+    const live = hints.filter(k => !noEffect.includes(k.slice('perm.'.length, -'.hint'.length)));
+    assert.deepStrictEqual(live.filter(k => table[k] === 'Has no effect in this version.'), []);
+  });
   it('sections: States, Keyboard map, Focus rules and Announcements have content, and States has 20 or more rows', () => {
     const body = (title: string) => {
       const start = doc.indexOf(`## ${title}\n`);
