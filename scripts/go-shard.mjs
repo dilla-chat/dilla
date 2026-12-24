@@ -23,8 +23,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const TIMINGS_FILE = join(ROOT, 'scripts', 'go-shard-timings.json');
 
-/** web3.9: the AFK backfill and channel-parent rules are the internal/api tests with a Postgres leg. */
-export const POSTGRES_API_RUN = 'AFK|Afk|HiddenCategory|HiddenParent|ParentAnywhere|Marker|ConcurrentEnsures|ReadsThePointer|RacingOneSection';
+/**
+ * The internal/api tests go-postgres runs, by name: web3.9's AFK backfill and channel-parent rules, and (winter
+ * follow-ups Task 11) the Bot-channel rule on a Bot's resync and on its own group registration, whose Bot-channel read
+ * runs on each engine. go-api runs the same tests with no DILLA_TEST_PG, so a name this misses skips its Postgres leg.
+ */
+export const POSTGRES_API_RUN = 'AFK|Afk|HiddenCategory|HiddenParent|ParentAnywhere|Marker|ConcurrentEnsures|ReadsThePointer|RacingOneSection|BotResync|BotCannotRegister|BotRegisters|BotGroupRegistrationReceipt';
 
 /**
  * The sharded Go jobs of server.yml, by job name: how many shards each matrix has and which packages it tests. `go` is

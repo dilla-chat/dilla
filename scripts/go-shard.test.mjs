@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   discover, expectedSeconds, moduleRoots, invocations, isTestName, listProblems, loadTimings, parseListJSON, partition, partitionProblems,
@@ -175,6 +177,17 @@ test('discovery keeps test packages, applies the exclusions and the -run filter,
   ]);
   assert.throws(() => discover('go-postgres', { list: () => rows['./internal/store/...'], read }), /matched by two package entries/);
   assert.throws(() => discover('nope', { list, read }), /unknown set/);
+});
+
+// Winter follow-ups Task 11: the Bot-channel rule's internal/api tests run on Postgres too (policyEngines, DILLA_TEST_PG).
+// go-api runs them with no DILLA_TEST_PG, so one that POSTGRES_API_RUN misses runs on SQLite only and nothing says so.
+test('the go-postgres -run pattern matches every Bot resync and Bot registration test of internal/api', () => {
+  const run = new RegExp(POSTGRES_API_RUN);
+  for (const file of ['bot_resync_test.go', 'bot_group_registration_test.go']) {
+    const names = scanTests(readFileSync(join(ROOT, 'internal', 'api', file), 'utf8'));
+    assert.ok(names.length > 0, `internal/api/${file} declares no test`);
+    for (const name of names) assert.ok(run.test(name), `POSTGRES_API_RUN does not match ${name} (internal/api/${file})`);
+  }
 });
 
 test('the sets keep the module covered: go is ./... minus exactly internal/ds and internal/api', () => {
