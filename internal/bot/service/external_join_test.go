@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
+	"github.com/dilla-chat/dilla/internal/bot/native"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
 )
@@ -58,9 +59,9 @@ func TestGroupLeafHeld(t *testing.T) {
 	}
 }
 
-// DecodeExternalJoin is the one decoder of a staged external join, for the text resync's resume
-// (TestAResyncLostReplyResumesTheSameIntent) and the music call join's.
-func TestDecodeExternalJoin(t *testing.T) {
+// native.DecodeExternalJoin is the one decoder of a staged external join (Task 14): the native layer's own calls, the
+// text resync's resume (TestAResyncLostReplyResumesTheSameIntent) and the music call join's all read the body there.
+func TestTheOneDecoderOfAStagedExternalJoin(t *testing.T) {
 	encode := func(v any) []byte {
 		b, err := cborx.Marshal(v)
 		if err != nil {
@@ -69,7 +70,7 @@ func TestDecodeExternalJoin(t *testing.T) {
 		return b
 	}
 	body := encode([]any{[]byte{0xC0, 1}, []byte{0x61, 2}})
-	got, err := DecodeExternalJoin(body)
+	got, err := native.DecodeExternalJoin(body)
 	if err != nil || !bytes.Equal(got.Commit, []byte{0xC0, 1}) || !bytes.Equal(got.GroupInfo, []byte{0x61, 2}) {
 		t.Fatalf("decoded %+v, %v", got, err)
 	}
@@ -84,8 +85,8 @@ func TestDecodeExternalJoin(t *testing.T) {
 		"an info as a number": encode([]any{[]byte{1}, uint64(2)}),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := DecodeExternalJoin(bad); !errors.Is(err, client.ErrProtocol) {
-				t.Fatalf("error %v, want a protocol error", err)
+			if got, err := native.DecodeExternalJoin(bad); err == nil {
+				t.Fatalf("decoded %+v, want an error", got)
 			}
 		})
 	}

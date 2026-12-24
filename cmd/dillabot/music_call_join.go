@@ -435,7 +435,7 @@ func musicCallGroupJoinAttempt(ctx context.Context, calls musicCallJoinReader, c
 	}
 	if intent != nil {
 		branch = "resumed_intent"
-		joined, err = service.DecodeExternalJoin(intent.Result)
+		joined, err = native.DecodeExternalJoin(intent.Result)
 		if err != nil {
 			return musicCallJoinStageError("intent_decode", err)
 		}

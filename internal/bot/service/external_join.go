@@ -1,15 +1,14 @@
 package service
 
 // Shared by the two external joins a Bot makes: the own-leaf resync of a text group (text_resync.go) and the music
-// call-group join (cmd/dillabot/music_call_join.go). One implementation each (Task 11 review, M6).
+// call-group join (cmd/dillabot/music_call_join.go). One implementation each (Task 11 review, M6). The decoder of a
+// staged external join is the native layer's (native.DecodeExternalJoin), for both of them too.
 
 import (
 	"context"
 	"errors"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
-	"github.com/dilla-chat/dilla/internal/bot/native"
-	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
 )
 
@@ -42,22 +41,4 @@ func GroupLeafHeld(ctx context.Context, reader GroupPageReader, group id.ID) (bo
 		}
 	}
 	return false, err
-}
-
-// DecodeExternalJoin decodes a staged external join as the helper keeps it with its intent
-// (native.GroupIntentResult.Result): [commit, group_info], both non-empty. The answer owns its bytes.
-func DecodeExternalJoin(body []byte) (native.GroupExternalJoinResult, error) {
-	var row []any
-	if len(body) == 0 || cborx.Unmarshal(body, &row) != nil || len(row) != 2 {
-		return native.GroupExternalJoinResult{}, client.ErrProtocol
-	}
-	commit, ok := row[0].([]byte)
-	if !ok || len(commit) == 0 {
-		return native.GroupExternalJoinResult{}, client.ErrProtocol
-	}
-	info, ok := row[1].([]byte)
-	if !ok || len(info) == 0 {
-		return native.GroupExternalJoinResult{}, client.ErrProtocol
-	}
-	return native.GroupExternalJoinResult{Commit: append([]byte(nil), commit...), GroupInfo: append([]byte(nil), info...)}, nil
 }

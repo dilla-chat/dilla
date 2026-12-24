@@ -391,7 +391,7 @@ func (r *MembershipReconciler) resumeTextResync(ctx context.Context, session mem
 	if !pendingJoin(intent, g.ID) || len(intent.Result) == 0 {
 		return r.refuseTextResync(ctx, g, id.ID{}, errTextResyncLost, log)
 	}
-	joined, err := DecodeExternalJoin(intent.Result)
+	joined, err := native.DecodeExternalJoin(intent.Result)
 	if err != nil {
 		return textResyncSkipped, err
 	}
