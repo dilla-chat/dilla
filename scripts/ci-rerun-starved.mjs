@@ -40,10 +40,22 @@ export function shouldRerun({ attempt, conclusion, jobs }) {
  * is dispatched afresh instead, once: only a workflow_run-triggered run is (a dispatched one that starves too is left
  * to a person, RELEASING.md), and only when its title, `desktop sign <tag>`, names a desktop release tag. The tag and
  * the release run are hints the new run's gate re-derives from the API (scripts/desktop-gpui-gate.mjs).
+ *
+ * And never once the run's attach job succeeded (the release hold, backlog R4). The draft then holds all nine files,
+ * and the gate accepts only the six of the Linux draft, so a fresh run would only be refused. That covers every job
+ * after attach that never started: a publish the reviewer rejected (it may look exactly like a starved job), a
+ * publish or a feed that got no runner. Recovery from there is a person's (RELEASING.md).
  */
 export const SIGN_PATH = '.github/workflows/desktop-sign.yml';
 export const SIGN_TITLE = /^desktop sign ((?:desktop-v|desktop-gpui-v)\d+\.\d+\.\d+-alpha\.\d+)$/;
 const RELEASE_RUNS = 'actions/workflows/desktop-release.yml/runs';
+/** desktop-sign.yml's job that completes the draft; it has no display name, so the API reports it under its key. */
+export const SIGN_ATTACH_JOB = 'attach';
+
+/** Whether a sign run's attach job succeeded: the draft is complete, and a fresh sign run would be refused. */
+export function draftIsComplete(jobs) {
+  return jobs.some((job) => job?.name === SIGN_ATTACH_JOB && job.status === 'completed' && job.conclusion === 'success');
+}
 
 /** The tag to dispatch a starved sign run afresh for, or null when the run is not one to dispatch. */
 export function signRedispatchTag(run) {
@@ -108,6 +120,7 @@ export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), l
   }
   const starved = starvedJobs(jobs);
   if (!shouldRerun({ attempt: 1, conclusion, jobs })) { log(`run ${runId}: no starved job, or a job really failed; nothing to do`); return false; }
+  if (isSign && draftIsComplete(jobs)) { log(`run ${runId}: attach succeeded, so the draft is complete and the gate would refuse a fresh desktop sign run; not dispatched (RELEASING.md)`); return false; }
   if (isSign) return dispatchSign({ api, env, repository, runId, theRun, starved, log });
   // Job ids, never names: a fork controls names, and a line starting with :: is a workflow command.
   log(`run ${runId}: ${starved.length} job(s) never got a runner (ids ${starved.map((job) => Number(job.id)).join(', ')}); re-running failed jobs once`);

@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AGGREGATE_JOBS, run, shouldRerun, SIGN_PATH, SIGN_TITLE, signRedispatchTag, starvedJobs } from './ci-rerun-starved.mjs';
+import { AGGREGATE_JOBS, draftIsComplete, run, shouldRerun, SIGN_ATTACH_JOB, SIGN_PATH, SIGN_TITLE, signRedispatchTag, starvedJobs } from './ci-rerun-starved.mjs';
 
 // Same shape as job() in ci-watchdog.test.py.
 function job(name, { status = 'completed', conclusion = 'success', steps = [], runner_name = 'runner-1' } = {}) {
@@ -154,7 +154,8 @@ const SIGN_TAG = 'desktop-v0.2.0-alpha.33';
 const signRun = (over = {}) => ciRun(42, { path: '.github/workflows/desktop-sign.yml', event: 'workflow_run', display_title: `desktop sign ${SIGN_TAG}`, ...over });
 const signJobs = () => [
   job('gate'), job('build-win'), starved('build-mac'),
-  job('sign', { conclusion: 'skipped', runner_name: null }), job('publish', { conclusion: 'skipped', runner_name: null }), job('feed', { conclusion: 'skipped', runner_name: null }),
+  job('sign', { conclusion: 'skipped', runner_name: null }), job('attach', { conclusion: 'skipped', runner_name: null }), job('publish', { conclusion: 'skipped', runner_name: null }),
+  job('store-submit', { conclusion: 'skipped', runner_name: null }), job('feed', { conclusion: 'skipped', runner_name: null }),
 ];
 /** A fake API for a sign run: records every call (and each POST's body) and serves the run, its jobs and the release runs. */
 function signWorld({ run: theRun = signRun(), jobs = signJobs(), releaseRuns } = {}) {
@@ -254,4 +255,55 @@ test('a sign dispatch needs a valid default branch', async () => {
     await assert.rejects(run(envFor({ DEFAULT_BRANCH: branch }), { fetchImpl: w.fetchImpl, log: () => {} }), /DEFAULT_BRANCH/, String(branch));
     assert.ok(!w.calls.some((c) => c.startsWith('POST')));
   }
+});
+
+// The release hold (backlog R4). Once attach succeeded the draft is complete: nine files, where the sign gate accepts
+// only the six of the Linux draft. A fresh sign run would be refused at its gate, so none is dispatched, whatever the
+// later job that never started looks like.
+const heldJobs = (later) => [job('gate'), job('build-mac'), job('build-win'), job('sign'), job('attach'), ...later];
+const skipped = (name) => job(name, { conclusion: 'skipped', runner_name: null });
+
+test('a_sign_run_whose_draft_is_complete_is_not_dispatched_again', async () => {
+  assert.equal(SIGN_ATTACH_JOB, 'attach');
+  // The job the script reads by name is the workflow's own: its key, with no display name over it.
+  const workflow = readFileSync(new URL('../.github/workflows/desktop-sign.yml', import.meta.url), 'utf8');
+  const attach = /\n {2}attach:\n([\s\S]*?)\n {2}[a-z-]+:\n/.exec(workflow)?.[1] ?? '';
+  assert.ok(attach.includes('gh release upload "$TAG"') && !/^ {4}name:/m.test(attach), 'attach is the job that uploads, under its own key');
+  // A publish that never started: a reviewer rejected the held release, or no runner came. Either way it shows as
+  // cancelled with no runner and no steps, which is what a starved job looks like.
+  const cases = {
+    'publish rejected or starved': heldJobs([starved('publish'), skipped('store-submit'), skipped('feed')]),
+    'feed starved after the release went public': heldJobs([job('publish'), job('store-submit'), starved('feed')]),
+    'store-submit starved': heldJobs([job('publish'), starved('store-submit'), job('feed')]),
+  };
+  for (const [what, jobs] of Object.entries(cases)) {
+    assert.equal(shouldRerun({ attempt: 1, conclusion: 'failure', jobs }), true, `${what}: it looks starved`);
+    const w = signWorld({ jobs });
+    const lines = [];
+    assert.equal(await run(envFor({}), { fetchImpl: w.fetchImpl, log: (l) => lines.push(l) }), false, what);
+    assert.deepEqual(w.calls, ['GET /repos/o/r/actions/runs/42', 'GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=100&page=1'], `${what}: nothing is looked up or written`);
+    assert.ok(lines.includes('run 42: attach succeeded, so the draft is complete and the gate would refuse a fresh desktop sign run; not dispatched (RELEASING.md)'), lines.join('\n'));
+  }
+  // A rejected job reported as a failure is a real failure, and was never dispatched: the answer is the same.
+  const failed = signWorld({ jobs: heldJobs([job('publish', { conclusion: 'failure', runner_name: null }), skipped('store-submit'), skipped('feed')]) });
+  assert.equal(await run(envFor({}), { fetchImpl: failed.fetchImpl, log: () => {} }), false);
+  assert.ok(!failed.calls.some((c) => c.startsWith('POST')));
+  // Only a succeeded attach means a complete draft. Before it, a starved job is still dispatched afresh.
+  const before = {
+    'attach starved': [job('gate'), job('build-mac'), job('build-win'), job('sign'), starved('attach'), skipped('publish'), skipped('feed')],
+    'attach skipped behind a starved build': [job('gate'), job('build-win'), starved('build-mac'), skipped('sign'), skipped('attach'), skipped('publish'), skipped('feed')],
+    'no attach job at all': signJobs().filter((j) => j.name !== 'attach'),
+    'a job only named like it': [job('gate'), job('pre-attach'), job('attach (retry)'), starved('build-mac'), skipped('attach')],
+    'attach still running': [job('gate'), starved('build-mac'), job('attach', { status: 'in_progress', conclusion: 'success' })],
+  };
+  for (const [what, jobs] of Object.entries(before)) {
+    assert.equal(draftIsComplete(jobs), false, what);
+    const w = signWorld({ jobs });
+    assert.equal(await run(envFor({}), { fetchImpl: w.fetchImpl, log: () => {} }), true, what);
+    assert.deepEqual(w.bodies, [{ ref: 'main', inputs: { tag: SIGN_TAG, release_run: '900' } }], what);
+  }
+  // A CI run with a job called attach is not a sign run: it is re-run as before.
+  const ci = signWorld({ run: ciRun(42), jobs: [job('attach'), starved()] });
+  assert.equal(await run(envFor({}), { fetchImpl: ci.fetchImpl, log: () => {} }), true);
+  assert.deepEqual(ci.calls.filter((c) => c.startsWith('POST')), ['POST /repos/o/r/actions/runs/42/rerun-failed-jobs']);
 });
