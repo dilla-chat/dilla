@@ -58,14 +58,24 @@ func (a ResolverACL) Eligible(ctx context.Context, groupID, userID id.ID) (bool,
 	if err != nil {
 		return false, err
 	}
+	return eligibleForGroup(ctx, a.Repo, g, userID)
+}
+
+// eligibleForGroup is Eligible's verdict over a group row: its kind, community and target decide, and its id is read
+// only where the rule is "already in the group". It is apart from Eligible for one caller, the registration ACL
+// (StructureChannels.MayRegister), which asks it with the row a managed Bot's text-group registration would create.
+// So the Bot-channel rule below is stated once, for every way the Bot comes to hold a text-group leaf that the
+// delivery service asks this package about: an Add, a join or own-leaf resync by external commit, a heal's reseed and
+// a registration.
+func eligibleForGroup(ctx context.Context, repo store.Repository, g store.GroupRow, userID id.ID) (bool, error) {
 	isBot := false
 	if g.CommunityID == nil {
-		bot, err := botaccess.IsBotUser(ctx, a.Repo, userID)
+		bot, err := botaccess.IsBotUser(ctx, repo, userID)
 		if err != nil || bot {
 			return false, err
 		}
 	} else {
-		binding, bot, err := botaccess.ForUserCommunity(ctx, a.Repo, userID, *g.CommunityID)
+		binding, bot, err := botaccess.ForUserCommunity(ctx, repo, userID, *g.CommunityID)
 		isBot = bot
 		if err != nil {
 			if errors.Is(err, botaccess.ErrIneligible) {
@@ -85,18 +95,18 @@ func (a ResolverACL) Eligible(ctx context.Context, groupID, userID id.ID) (bool,
 		if g.CommunityID == nil || isBot {
 			return false, nil
 		}
-		return assetsEligible(ctx, a.Repo, *g.CommunityID, userID)
+		return assetsEligible(ctx, repo, *g.CommunityID, userID)
 	}
 	if g.Kind != groupText && g.Kind != groupCall {
-		return ds.DenyUnlessMember{Store: a.Repo}.Eligible(ctx, groupID, userID)
+		return ds.DenyUnlessMember{Store: repo}.Eligible(ctx, g.GroupID, userID)
 	}
-	ch, err := a.Repo.GetChannel(ctx, g.TargetID)
+	ch, err := repo.GetChannel(ctx, g.TargetID)
 	switch {
 	case errors.Is(err, store.ErrNotFound) && g.CommunityID == nil:
 		// A DM-shaped group whose target is no channel: StructureChannels no
 		// longer registers one, but a group registered before task 6 may still
 		// name such a target, and it keeps Plan 1's rule.
-		return ds.DenyUnlessMember{Store: a.Repo}.Eligible(ctx, groupID, userID)
+		return ds.DenyUnlessMember{Store: repo}.Eligible(ctx, g.GroupID, userID)
 	case errors.Is(err, store.ErrNotFound):
 		return false, nil // a community channel group whose channel is gone
 	case err != nil:
@@ -121,7 +131,7 @@ func (a ResolverACL) Eligible(ctx context.Context, groupID, userID id.ID) (bool,
 	// the Bot into another text group is refused at commit time (add_acl), its outstanding Add is voided, a queued join
 	// is dropped at the drain, and the sweeper proposes a leaf it holds there out. Call groups are not narrowed.
 	if isBot && g.Kind == groupText {
-		marked, err := a.Repo.ListBotChannels(ctx, *g.CommunityID)
+		marked, err := repo.ListBotChannels(ctx, *g.CommunityID)
 		if err != nil {
 			return false, err
 		}
@@ -129,7 +139,7 @@ func (a ResolverACL) Eligible(ctx context.Context, groupID, userID id.ID) (bool,
 			return false, nil
 		}
 	}
-	bits, err := NewResolver(a.Repo).Resolve(ctx, userID, ch)
+	bits, err := NewResolver(repo).Resolve(ctx, userID, ch)
 	if err != nil {
 		return false, err
 	}
