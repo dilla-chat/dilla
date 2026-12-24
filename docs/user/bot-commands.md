@@ -60,7 +60,8 @@ arrives while its Bot channel is busy is posted once the channel settles, and ne
 
 If the Bot falls behind in a Bot channel, it catches up by itself. When it cannot catch up, or could not join a channel
 it was added to (marking a channel and a Bot restart can land at the same moment), the Bot section says **The Bot needs
-adding to this channel again** for that channel. Press **Add the Bot again**; it takes a minute at most.
+adding to this channel again** for that channel. Press **Add the Bot again**. If the channel then shows **Still
+adding the Bot**, the Bot is first being taken out of the channel: wait a moment and press the button again.
 
 ## Greyed commands
 

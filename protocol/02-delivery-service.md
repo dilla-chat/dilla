@@ -1450,7 +1450,10 @@ value over the two sets below, or 0 when both are empty. A floor of 0 deletes no
   **seen or acknowledging inside the window**, the 90-day inactivity window of `01` § Cadence.
   Either is enough.
   - *Seen:* the instance records a device as seen when a gateway connection of its reaches `ready`
-    or `resumed`, and once a day for as long as that connection stays up and beats.
+    or `resumed`, and once a day for as long as that connection stays up and beats. It also
+    records a device as seen when it creates the device's record, on every route that registers a
+    device and before the device has connected: a device that was registered and never connected
+    counts as seen for its first 90 days.
   - *Acknowledging:* its cursor in the group moved inside the window. A `POST /cursor` that
     repeats the seq the cursor is at counts as a move, here and below; one below it changes
     nothing.
@@ -1470,7 +1473,10 @@ inside the window is away. A device whose record the instance does not hold has 
 it was seen: as a member it counts at 0 while it has no cursor, and by its cursor's own age once it
 has one.
 
-The inactivity removal (`01` § Cadence) applies the first set's test, group by group. The instance
-proposes a member device out of a group for inactivity only when the device is not online
-(invariant 6) and was neither seen nor acknowledging in that group inside the window. A device it
-proposes out for inactivity therefore never holds that group's floor.
+The inactivity removal (`01` § Cadence) applies one part of the first set's test, group by group:
+whether the device was seen or acknowledging inside the window. It does not read whether the device
+is revoked or its user disabled. It has two conditions of its own: the device is not online
+(invariant 6), and the instance holds the device's record. So the instance proposes a member device
+out of a group for inactivity only when the device is not online and was neither seen nor
+acknowledging in that group inside the window. A device it proposes out for inactivity therefore
+never holds that group's floor.
