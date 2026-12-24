@@ -111,7 +111,9 @@ func (d *DS) Sweep(ctx context.Context) (SweepReport, error) {
 
 	// activeSince is the eligibility horizon: a device that is revoked, disabled or unseen for
 	// 90 days does not hold the floor. MinCursor applies all three, which is why it takes the
-	// timestamp rather than the DS filtering rows afterwards.
+	// timestamp rather than the DS filtering rows afterwards. A current member device with no
+	// cursor row holds it at 0, and "unseen" is then its `last_seen` rather than a cursor's
+	// `updated`.
 	activeSince := now.Add(-d.opts.Policy.InactivityRemove).Unix()
 	// The walk is over EVERY group, not only the open ones (`ListGroupsForRetention`, not
 	// `ListOpenGroups`). Invariant 10 caps application ciphertext at thirty days, and a group

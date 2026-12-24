@@ -258,6 +258,67 @@ func TestMLSMessagesAndCursorsConformance(t *testing.T) {
 				}
 			})
 
+			// Task 10 (2026-12-24): a current member device with no cursor row counts as 0, on the
+			// cursor rule's eligibility with the device's last_seen as the horizon. A member whose
+			// devices row is missing holds the floor, the conservative direction the cursor half's
+			// LEFT JOINs already take.
+			t.Run("MinCursor counts an eligible cursorless member as 0", func(t *testing.T) {
+				u := seedUser(ctx, t, repo)
+				disabled := seedUser(ctx, t, repo)
+				at := int64(1_500)
+				if err := repo.SetUserDisabled(ctx, disabled.ID, &at); err != nil {
+					t.Fatalf("SetUserDisabled: %v", err)
+				}
+				device := func(user id.ID, lastSeen int64, revokedAt *int64) id.ID {
+					did := id.New()
+					if err := repo.CreateDevice(ctx, store.DeviceRow{ID: did, UserID: user,
+						DSKPub: make([]byte, 32), CredentialBlob: []byte{1}, RevokedAt: revokedAt,
+						LastSeen: lastSeen, Created: 1}); err != nil {
+						t.Fatalf("CreateDevice: %v", err)
+					}
+					return did
+				}
+				removed := uint64(2)
+				for _, c := range []struct {
+					name      string
+					user      id.ID
+					device    func() id.ID
+					removed   *uint64
+					cursorAt  int64 // 0 = no cursor row
+					wantFloor uint64
+				}{
+					{"seen, no cursor", u.ID, func() id.ID { return device(u.ID, 2_000, nil) }, nil, 0, 0},
+					{"unseen past the horizon", u.ID, func() id.ID { return device(u.ID, 100, nil) }, nil, 0, 50},
+					{"removed", u.ID, func() id.ID { return device(u.ID, 2_000, nil) }, &removed, 0, 50},
+					{"revoked", u.ID, func() id.ID { return device(u.ID, 2_000, &at) }, nil, 0, 50},
+					{"disabled user", disabled.ID, func() id.ID { return device(disabled.ID, 2_000, nil) }, nil, 0, 50},
+					{"no devices row", u.ID, id.New, nil, 0, 0},
+					{"an idle cursor row decides, not the member", u.ID, func() id.ID { return device(u.ID, 2_000, nil) }, nil, 100, 50},
+				} {
+					t.Run(c.name, func(t *testing.T) {
+						g := seedGroup(ctx, t, repo, 1_000)
+						if err := repo.PutCursor(ctx, id.New(), g.GroupID, 50, 1, 2_000); err != nil {
+							t.Fatalf("PutCursor: %v", err)
+						}
+						member := c.device()
+						if err := repo.ReplaceMembers(ctx, g.GroupID, 2, []store.MemberRow{{
+							GroupID: g.GroupID, LeafIndex: 0, UserID: c.user, DeviceID: member,
+							SignatureKey: make([]byte, 32), AddedEpoch: 1, RemovedEpoch: c.removed,
+						}}); err != nil {
+							t.Fatalf("ReplaceMembers: %v", err)
+						}
+						if c.cursorAt != 0 {
+							if err := repo.PutCursor(ctx, member, g.GroupID, 3, 1, c.cursorAt); err != nil {
+								t.Fatalf("PutCursor: %v", err)
+							}
+						}
+						if floor, err := repo.MinCursor(ctx, g.GroupID, 1_000); err != nil || floor != c.wantFloor {
+							t.Fatalf("MinCursor = %d, %v; want %d", floor, err, c.wantFloor)
+						}
+					})
+				}
+			})
+
 			t.Run("MarkAllGroupsEpochUnknown and SetGeneration", func(t *testing.T) {
 				g := seedGroup(ctx, t, repo, 1_000)
 				if err := repo.MarkAllGroupsEpochUnknown(ctx, 9_000); err != nil {

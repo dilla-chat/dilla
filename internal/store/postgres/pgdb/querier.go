@@ -436,14 +436,24 @@ type Querier interface {
 	// messages that still exist, and the catch-up would answer E_PRUNED for a range it can serve. An
 	// archival deletion removes the row for every device alike; it never moves the mark.
 	MaxPrunableAppMessageSeq(ctx context.Context, arg MaxPrunableAppMessageSeqParams) (int64, error)
-	// The retention floor: the lowest seq an ELIGIBLE device has acknowledged in this group, or 0
-	// when no eligible cursor exists. A device is ineligible when it is revoked, when its user is
-	// disabled, or when its cursor has not moved since `updated` (the 90-day inactivity horizon) --
-	// one abandoned phone must not pin a community's storage forever.
+	// The retention floor: the lowest seq an ELIGIBLE device has acknowledged in this group, where an
+	// eligible CURRENT MEMBER device with no cursor row counts as 0 (Task 10, Jonas 2026-12-24: "count
+	// cursorless as 0"), or 0 when nothing is eligible. A device has no cursor row until its first
+	// POST /cursor; without the second half a member that has not posted one yet (a Bot that has just
+	// joined, a device added while offline) was absent from the aggregate, the sweep deleted past it,
+	// and its first catch-up read E_PRUNED for good.
 	//
-	// The two joins are LEFT joins on purpose: a cursor whose `devices` or `users` row is missing
-	// counts as eligible and so HOLDS the floor, which is the conservative direction. Holding costs
-	// storage; dropping costs ciphertext a device never received.
+	// Eligibility is the same for both halves: the device is not revoked and its user is not disabled.
+	// The 90-day inactivity horizon is the cursor's `updated` for a cursor row, and the device's
+	// `last_seen` for a member with no cursor row -- one abandoned phone must not pin a community's
+	// storage forever. A member is current when its leaf has no `removed_epoch`. A member that HAS a
+	// cursor row is decided by that row alone, so an idle cursor is not brought back through the
+	// member half.
+	//
+	// The joins are LEFT joins on purpose: a cursor or a member whose `devices` or `users` row is
+	// missing counts as eligible and so HOLDS the floor, which is the conservative direction. Holding
+	// costs storage (at most MessageRetention of it: the delivery floor still deletes by age);
+	// dropping costs ciphertext a device never received.
 	MinCursor(ctx context.Context, arg MinCursorParams) (int64, error)
 	NextChannelSeq(ctx context.Context, arg NextChannelSeqParams) (int64, error)
 	OldestHandshakeSeq(ctx context.Context, arg OldestHandshakeSeqParams) (int64, error)
