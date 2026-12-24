@@ -843,13 +843,28 @@ async fn two_quick_microphone_switches_end_on_the_second() {
     drop(mic);
 }
 
+/// How long a callback may take to return before a test calls it stuck. A stall bound, not a budget: the test goes on as
+/// soon as the callback returns, and only a callback that waits ever gets this far.
+const STUCK: Duration = Duration::from_secs(30);
+
+/// The capture callback only writes into the device ring, and a full ring drops what does not fit: the callback never
+/// waits for the worker that empties it. The worker is stalled for certain: the switch to Enhanced waits in the model
+/// loader, which says when the worker is in it and keeps it there until the test lets go. Two seconds of audio then go
+/// into the callback, more than the ring holds, so it meets a full ring too. A callback that waited for the worker
+/// could not return before the test lets the worker go, so the return of every one is the proof, however loaded the
+/// machine is.
+///
+/// This slept 200 ms for the worker to get stuck and bounded each callback at 5 ms of wall-clock time: the assertion
+/// that failed the playout test on a busy macOS runner (PR #304, `the_playout_callback_never_waits_for_a_pusher` in
+/// src/playout.rs).
 #[test]
 fn a_stalled_consumer_never_blocks_the_capture_callback() {
     let host = Fake::new();
-    // Stall the worker: switching to Enhanced waits in the model loader.
+    let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let release_rx = Mutex::new(release_rx);
     let loader: ModelLoader = Arc::new(move || {
+        let _ = entered_tx.send(());
         let _ = release_rx.lock().unwrap().recv();
         embedded_model()
     });
@@ -861,22 +876,25 @@ fn a_stalled_consumer_never_blocks_the_capture_callback() {
         let mic = mic.clone();
         std::thread::spawn(move || mic.switch(None, NoiseMode::Enhanced))
     };
-    std::thread::sleep(Duration::from_millis(200));
-    // Two seconds of audio into the callback while the worker is stuck.
-    let frame = Noise(5).frame(500.0);
-    let mut slowest = Duration::ZERO;
-    for _ in 0..200 {
-        let t = Instant::now();
-        host.push(&frame);
-        slowest = slowest.max(t.elapsed());
-    }
-    println!("stalled worker: slowest callback {slowest:?}");
-    assert!(
-        slowest < Duration::from_millis(5),
-        "a callback took {slowest:?} with the worker stalled"
-    );
+    entered
+        .recv_timeout(STUCK)
+        .expect("the worker never reached the model loader");
+    let (returned_tx, returned) = std::sync::mpsc::channel();
+    let device = {
+        let host = host.clone();
+        std::thread::spawn(move || {
+            let frame = Noise(5).frame(500.0);
+            for _ in 0..200 {
+                host.push(&frame);
+            }
+            let _ = returned_tx.send(());
+        })
+    };
+    let returned = returned.recv_timeout(STUCK);
     release_tx.send(()).unwrap();
     assert_eq!(switching.join().unwrap().unwrap(), NoiseMode::Enhanced);
+    device.join().unwrap();
+    returned.expect("the capture callback waited for the stalled worker");
 }
 
 /// PR #230's CI flake: a device that delivers faster than the chain processes (ALSA's null device on the CI runner
@@ -920,6 +938,122 @@ fn a_microphone_faster_than_its_chain_still_stops() {
     assert!(
         stopped,
         "the microphone's drop waited on a worker that never left its drain"
+    );
+}
+
+/// Sources push while the device callback mixes, on two threads, until each has done its share beside the other: what
+/// the playout timing test that was here did on the side, while it asserted only time. No clock decides anything. The
+/// callbacks, the pushes and the samples heard are counted, and the 30 s bound only ends a run in which none of the
+/// counts moved (a push and a callback that wait for each other).
+///
+/// Two sources flood: bursts of one constant every round, so their rings overflow and the mix skips what queued too
+/// long. The third is a ramp that counts every sample and is pushed only when it fits, so none of it is ever dropped
+/// (it never queues more than 780 samples, far under the 200 ms a source may). The callback then has to play the ramp
+/// whole and in order, each sample once, under whichever floods had samples: a sample taken before it was written, or
+/// one taken twice, breaks the count. One thread pushes all three: of two that spin on the source map's lock, one
+/// starves.
+#[test]
+fn sources_push_while_the_playout_callback_mixes() {
+    /// What a flooding source plays; the ramp stays under it, so a mixed sample splits into the two.
+    const FLOOD: i16 = 10_000;
+    const FLOODS: i16 = 2;
+    /// The ramp counts 1 to this and starts over: never 0, which is a source with nothing queued.
+    const RAMP: i16 = 9_973;
+    /// The share each side does beside the other: callbacks, rounds of pushes, ramp samples played.
+    const CALLBACKS: usize = 2000;
+    const PUSHES: usize = 2000;
+    const HEARD: usize = 500 * FRAME_SAMPLES;
+
+    let _cpu = CPU_HEAVY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let host = Fake::new();
+    let speaker = Speaker::open_with(Arc::new(host.clone()), Apm::default(), None, None).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let pushed = Arc::new(AtomicUsize::new(0));
+    let pusher = {
+        let (sink, stop, pushed) = (speaker.sink(), stop.clone(), pushed.clone());
+        std::thread::spawn(move || {
+            let burst = vec![FLOOD; 4800];
+            let floods: Vec<String> = (0..FLOODS).map(|n| format!("flood{n}")).collect();
+            let (mut next, mut frame) = (1, [0i16; 300]);
+            while !stop.load(Ordering::SeqCst) {
+                for flood in &floods {
+                    sink.push(flood, &burst);
+                }
+                // Only the device takes samples out, so a frame that fits now still fits when it is pushed.
+                if sink.queued("ramp").is_none_or(|q| q <= FRAME_SAMPLES) {
+                    for s in &mut frame {
+                        *s = next;
+                        next = next % RAMP + 1;
+                    }
+                    sink.push("ramp", &frame);
+                }
+                pushed.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+    };
+    // The device: callbacks until every share is done, or a sample is wrong. `done` is how much of the shares is.
+    let done = Arc::new(AtomicUsize::new(0));
+    let (finished_tx, finished) = std::sync::mpsc::channel();
+    let device = {
+        let (host, pushed, done) = (host.clone(), pushed.clone(), done.clone());
+        std::thread::spawn(move || {
+            let before = pushed.load(Ordering::SeqCst);
+            let (mut callbacks, mut heard, mut expected, mut wrong) = (0, 0, 1, None);
+            while wrong.is_none() && done.load(Ordering::SeqCst) < CALLBACKS + PUSHES + HEARD {
+                let mut dry = false;
+                for sample in host.pull(FRAME_SAMPLES) {
+                    let (floods, ramp) = (sample / FLOOD, sample % FLOOD);
+                    // A source plays the start of a callback's frame and nothing after it ran dry.
+                    let in_order = if ramp == 0 {
+                        dry = true;
+                        true
+                    } else if !dry && ramp == expected {
+                        expected = expected % RAMP + 1;
+                        heard += 1;
+                        true
+                    } else {
+                        false
+                    };
+                    if !in_order || !(0..=FLOODS).contains(&floods) {
+                        wrong.get_or_insert((sample, expected));
+                    }
+                }
+                callbacks += 1;
+                let pushes = pushed.load(Ordering::SeqCst) - before;
+                done.store(
+                    callbacks.min(CALLBACKS) + pushes.min(PUSHES) + heard.min(HEARD),
+                    Ordering::SeqCst,
+                );
+            }
+            let _ = finished_tx.send(wrong);
+        })
+    };
+    let mut seen = 0;
+    let wrong = loop {
+        match finished.recv_timeout(STUCK) {
+            Ok(wrong) => break wrong,
+            Err(_) => {
+                let now = done.load(Ordering::SeqCst);
+                if now == seen {
+                    // Whoever is stuck stays stuck: nothing is joined, and the speaker's worker is left running.
+                    stop.store(true, Ordering::SeqCst);
+                    std::mem::forget(speaker);
+                    panic!(
+                        "a push and the playout callback stopped beside each other at {now} of their shares"
+                    );
+                }
+                seen = now;
+            }
+        }
+    };
+    stop.store(true, Ordering::SeqCst);
+    device.join().unwrap();
+    pusher.join().unwrap();
+    assert_eq!(
+        wrong, None,
+        "a mixed sample (with the ramp value due) that no mix of the sources gives"
     );
 }
 
