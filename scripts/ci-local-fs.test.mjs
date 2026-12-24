@@ -26,7 +26,10 @@ afterEach(() => {
   for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-/** A temp repo root whose target/ holds files of `kib` KiB each, `age` seconds old (bigger is older). */
+/**
+ * A temp repo root whose target/ holds files of `kib` KiB each, `age` seconds old (bigger is older). Where a file's
+ * text matters, the row carries the text in place of the size.
+ */
 function tree(files, { cargoToml } = {}) {
   const root = tmp();
   if (cargoToml) writeFileSync(join(root, 'Cargo.toml'), cargoToml);
@@ -37,7 +40,7 @@ function plant(root, files) {
   for (const [rel, age, kib = 4, crate = 'crates/a'] of files) {
     const p = join(root, 'target', rel);
     mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(p, Buffer.alloc(kib * KIB, 1));
+    writeFileSync(p, typeof kib === 'string' ? kib : Buffer.alloc(kib * KIB, 1));
     // A deps/<stem>-<hash>.d lists the test's root source first, as rustc writes it; its crate dir holds a Cargo.toml.
     const m = /deps\/(.*)-[0-9a-f]{16}\.d$/.exec(rel);
     if (m !== null) {
@@ -52,6 +55,15 @@ function plant(root, files) {
 }
 const names = (root, dir) => (existsSync(join(root, 'target', dir)) ? readdirSync(join(root, 'target', dir)).sort() : []);
 const idle = () => false;
+/** A busy() that answers false `n` times and true from then on: a cargo that starts while the sweep or the cap works. */
+function startsAfter(n) {
+  let asked = 0;
+  const busy = () => asked++ >= n;
+  busy.asked = () => asked;
+  return busy;
+}
+/** The disk use of `root`'s target/ by a fresh walk: a cap of 0 measures and removes nothing. */
+const measured = (root) => capTarget({ root, capBytes: 0, busy: idle }).after;
 
 test('the_sweep_keeps_the_newest_of_each_stem', () => {
   const root = tree([
@@ -245,6 +257,16 @@ test('an_executable_without_a_d_file_survives_the_sweep', () => {
 // ---------------------------------------------------------------- cargo's per-package layout (since Rust 1.100)
 //
 // target/debug/build/<package>/<hash>/ is one build unit: fingerprint/ names its target, out/ holds what rustc wrote.
+//
+// fingerprint/<kind>-<target> is the unit's finished-build file. cargo 1.100.1 writes 16 hex characters to it when the
+// build succeeded. A source change keeps the hash, so cargo rebuilds the unit in place: it empties that file first and
+// writes it back only on success. A unit whose rebuild is running, or failed, therefore holds every name of a finished
+// one. Seen in this repo's target/debug/build on 2026-12-24, and what `finished: false` below stands for:
+//   a lib whose rebuild failed     the file 0 bytes beside its `.json`, `dep-`, `output-` and invoked.timestamp; out/
+//                                  holds the .rmeta, the .d and an empty rmetaXXXXXX/, no .rlib;
+//   a bin emptied with that lib    rustc never ran for it: out/ still holds the 2.4 GB executable of the last build;
+//   a lib waiting for rustc        out/ still holds the .rlib, the .rmeta and the .d of the last build;
+//   a lib with rustc running       out/ holds the `.rcgu.o` objects being written.
 
 const H4 = '4444444444444444';
 const H5 = '5555555555555555';
@@ -253,13 +275,19 @@ const H9 = '9999999999999999';
 const hx = (n) => n.toString(16).padStart(16, '0');
 const UNIT_KIND = /^(lib|bin|example|test-lib|test-bin|test-integration-test)-/;
 const fingerprintOf = (id) => [id, `${id}.json`, `dep-${id}`, `output-${id}`, 'invoked.timestamp'];
+/** What a finished-build file holds: 16 hex characters, these as cargo 1.100.1 wrote them for one unit. */
+const PRINT = 'feb56aad12f41332';
+/** The rows of a unit's fingerprint/: its finished-build file holding `print`, the rest 1 KiB each. */
+const fingerprintRows = (dir, id, age, print = PRINT) => fingerprintOf(id).map((n) => [`${dir}/fingerprint/${n}`, age, n === id ? print : 1]);
 
 /**
  * One unit directory `debug/build/<pkg>/<hash>/` as cargo 1.100 writes it, as rows for tree(). `id` is the name its
  * fingerprint files carry, `<kind>-<target name>`. `check` makes it the output of cargo check or clippy (an rmeta and a
- * .d, no rlib and no executable); `out` names the files of out/ itself.
+ * .d, no rlib and no executable); `out` names the files of out/ itself. `finished: false` is the unit while cargo
+ * rebuilds it in place and after that build failed: the finished-build file emptied, every other name as a finished
+ * unit has it.
  */
-function unit(pkg, hash, id, age, { kib = 4, check = false, out = null } = {}) {
+function unit(pkg, hash, id, age, { kib = 4, check = false, out = null, finished = true } = {}) {
   const dir = `debug/build/${pkg}/${hash}`;
   const stem = id.replace(UNIT_KIND, '').replaceAll('-', '_');
   let files = out;
@@ -269,7 +297,7 @@ function unit(pkg, hash, id, age, { kib = 4, check = false, out = null } = {}) {
     else if (id.startsWith('test-')) files = [`${stem}-${hash}`, `${stem}-${hash}.d`];
     else files = [stem, `${stem}.d`]; // cargo writes a bin and an example without the hash
   }
-  return [...fingerprintOf(id).map((n) => [`${dir}/fingerprint/${n}`, age, 1]), ...files.map((n) => [`${dir}/out/${n}`, age, kib])];
+  return [...fingerprintRows(dir, id, age, finished ? PRINT : ''), ...files.map((n) => [`${dir}/out/${n}`, age, kib])];
 }
 
 /** A build script's two units: the compiled script, and its run, whose out/ is the script's OUT_DIR holding `kib` KiB. */
@@ -278,9 +306,9 @@ function scriptUnits(pkg, compiled, run, age, kib = 4) {
   const r = `debug/build/${pkg}/${run}`;
   const id = 'build-script-build-script-build';
   return [
-    ...fingerprintOf(id).map((n) => [`${c}/fingerprint/${n}`, age, 1]),
+    ...fingerprintRows(c, id, age),
     [`${c}/out/build_script_build`, age], [`${c}/out/build_script_build.d`, age, 1],
-    ...[`run-${id}`, `run-${id}.json`].map((n) => [`${r}/fingerprint/${n}`, age, 1]),
+    [`${r}/fingerprint/run-${id}`, age, PRINT], [`${r}/fingerprint/run-${id}.json`, age, 1],
     ...['invoked.timestamp', 'stdout', 'stderr', 'root-output'].map((n) => [`${r}/run/${n}`, age, 1]),
     [`${r}/out/native/libnative.a`, age, kib],
   ];
@@ -570,7 +598,13 @@ test('a_unit_directory_whose_stem_cannot_be_read_stays', () => {
       for (const n of fingerprintOf(id).slice(0, 4)) renameSync(fp(u, n), fp(u, n.replace(id, 'doc-voice')));
     },
     'a file in fingerprint/ that is not the target\'s': (u) => writeFileSync(fp(u, 'stray'), 'x'),
-    'no finished-build file in fingerprint/ (a build in flight, failed or interrupted)': (u) => rmSync(fp(u, id)),
+    'no finished-build file beside its .json': (u) => rmSync(fp(u, id)),
+    'a first build that failed: invoked.timestamp and output- only': (u) => { for (const n of fingerprintOf(id).slice(0, 3)) rmSync(fp(u, n)); },
+    // A rebuild under the same hash: the file is there, emptied, with every other name of a finished unit around it.
+    'an emptied finished-build file (a rebuild in place, in flight or failed)': (u) => writeFileSync(fp(u, id), ''),
+    'a finished-build file cut short': (u) => writeFileSync(fp(u, id), PRINT.slice(0, 15)),
+    'a finished-build file of 16 characters that are no fingerprint': (u) => writeFileSync(fp(u, id), 'no fingerprint!!'),
+    'a link to a finished-build file where the unit\'s own should be': (u) => { rmSync(fp(u, id)); symlinkSync(join(dirname(u), H2, 'fingerprint', id), fp(u, id)); },
     'an artifact of another hash in out/': (u) => writeFileSync(out(u, `voice-${H9}`), 'x'),
     'an artifact of another stem in out/': (u, h) => writeFileSync(out(u, `slice-${h}`), 'x'),
     'a name in out/ that is no artifact of the target': (u) => writeFileSync(out(u, 'notes.txt'), 'x'),
@@ -603,6 +637,106 @@ test('a_unit_directory_whose_stem_cannot_be_read_stays', () => {
   sweepTarget({ root, busy: idle });
   capTarget({ root, capBytes: 1, busy: idle });
   assert.deepEqual(unitsOf(root, 'dilla-desktop'), [`${H1}0`, 'scratch']);
+});
+
+test('a_unit_whose_build_did_not_finish_is_left_alone_and_supersedes_nothing', () => {
+  // The edit and build loop: the source changed, the hash did not, and cargo rebuilds the unit in place. While that
+  // build runs, and after it failed, the unit is unknown: it is not removed, and it is nobody's newer sibling.
+  const unfinished = { finished: false };
+  const root = tree([
+    // A test under two hashes. The newer one is being rebuilt, the executable of its last build still in out/.
+    ...unit('dilla-desktop', hx(1), 'test-integration-test-voice', 300), ...unit('dilla-desktop', hx(2), 'test-integration-test-voice', 100, unfinished),
+    // clippy's check of the bin, then a build of the bin that failed to compile and left its .d alone: read by what
+    // it holds, that is a newer check.
+    ...unit('dilla-desktop', hx(3), 'bin-dilla-desktop', 300, { check: true }),
+    ...unit('dilla-desktop', hx(4), 'bin-dilla-desktop', 100, { finished: false, out: ['dilla_desktop.d'] }),
+    // The bin under a third hash, emptied before rustc ran: its old executable is older than a finished build of the bin.
+    ...unit('dilla-desktop', hx(5), 'bin-dilla-desktop', 400, unfinished), ...unit('dilla-desktop', hx(6), 'bin-dilla-desktop', 200),
+    // The control: a test whose two builds both finished.
+    ...unit('dilla-desktop', hx(7), 'test-integration-test-slice', 300), ...unit('dilla-desktop', hx(8), 'test-integration-test-slice', 200),
+  ]);
+  const whole = () => [2, 4, 5].map((n) => allFiles(unitDir(root, 'dilla-desktop', hx(n))));
+  const before = whole();
+  const r = sweepTarget({ root, busy: idle });
+  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [1, 2, 3, 4, 5, 6, 8].map(hx));
+  assert.equal(r.units, 1, 'only the control lost a unit');
+  // A cap of 1 byte takes every executable whose build finished, the newest too, and no unfinished one.
+  const c = capTarget({ root, capBytes: 1, busy: idle });
+  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [2, 4, 5].map(hx));
+  assert.equal(c.cappedUnits, 4);
+  assert.deepEqual(whole(), before, 'the unfinished units are whole');
+  // An older finished build of the test turns up beside the unfinished one, and stays.
+  plant(root, unit('dilla-desktop', hx(9), 'test-integration-test-voice', 500));
+  assert.equal(sweepTarget({ root, busy: idle }).units, 0);
+  // Once its build has finished, the unit is judged like any other: it supersedes the older build, and the cap takes it.
+  writeFileSync(join(unitDir(root, 'dilla-desktop', hx(2)), 'fingerprint', 'test-integration-test-voice'), PRINT);
+  assert.equal(sweepTarget({ root, busy: idle }).units, 1);
+  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [2, 4, 5].map(hx));
+  capTarget({ root, capBytes: 1, busy: idle });
+  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [4, 5].map(hx));
+});
+
+test('an_unfinished_unit_does_not_count_toward_the_kept_library_units', () => {
+  const root = tree([
+    // Three checks of a workspace library, all live, then a build of it that failed to compile. cargo removed the rlib
+    // first, so what the failed build left holds what a check holds: read by that, it is a fourth and newest check.
+    ...[400, 300, 200].flatMap((age, i) => unit('dilla-client', hx(i + 1), 'lib-dilla_client', age, { check: true })),
+    ...unit('dilla-client', hx(4), 'lib-dilla_client', 100, { check: true, finished: false }),
+    // Three builds, then a fourth hash emptied and waiting for rustc, the rlib of its last build still in out/.
+    ...[450, 350, 250].flatMap((age, i) => unit('dilla-client', hx(i + 11), 'lib-dilla_client', age)),
+    ...unit('dilla-client', hx(14), 'lib-dilla_client', 50, { finished: false }),
+    // The control: four finished builds of another library.
+    ...[400, 300, 200, 100].flatMap((age, i) => unit('dilla-core', hx(i + 1), 'lib-dilla_core', age)),
+  ]);
+  // As the failed build left it: rustc's temp directory beside the rmeta and the .d.
+  mkdirSync(join(unitDir(root, 'dilla-client', hx(4)), 'out', 'rmeta31VpDc'));
+  const r = sweepTarget({ root, busy: idle });
+  assert.deepEqual(unitsOf(root, 'dilla-client'), [1, 2, 3, 4, 11, 12, 13, 14].map(hx), 'three finished checks and three finished builds stay');
+  assert.deepEqual(unitsOf(root, 'dilla-core'), [2, 3, 4].map(hx));
+  assert.equal(r.units, 1);
+  // When the fourth build has finished it counts, and the oldest build is the fourth newest.
+  writeFileSync(join(unitDir(root, 'dilla-client', hx(14)), 'fingerprint', 'lib-dilla_client'), PRINT);
+  assert.equal(sweepTarget({ root, busy: idle }).units, 1);
+  assert.deepEqual(unitsOf(root, 'dilla-client'), [1, 2, 3, 4, 12, 13, 14].map(hx));
+});
+
+test('one_unreadable_unit_does_not_pin_its_package', () => {
+  // A unit that cannot be read protects itself and nothing else. The 100 MB rule is about a build script's output, and
+  // a unit that cannot be read is not known to be a build script's.
+  const objects = `voice-${H9}.0iozlqirj3i7lkndk9lyh4igv.1mpso46.rcgu.o`;
+  const root = tree([
+    // The first build of a hash, killed after rustc wrote its objects (a command timeout, Ctrl-C) and never built
+    // again because the features moved on: no finished-build pair, 101 MiB.
+    [`debug/build/dilla-desktop/${H9}/fingerprint/invoked.timestamp`, 50, 1],
+    [`debug/build/dilla-desktop/${H9}/out/${objects}`, 50, 101 * 1024],
+    // The rest of its package: a test built twice and the library built four times.
+    ...unit('dilla-desktop', hx(1), 'test-integration-test-slice', 300), ...unit('dilla-desktop', hx(2), 'test-integration-test-slice', 200),
+    ...[400, 300, 200, 100].flatMap((age, i) => unit('dilla-desktop', hx(i + 11), 'lib-dilla_desktop', age)),
+    // The control: another package.
+    ...unit('dilla-client', hx(1), 'test-integration-test-voice', 300), ...unit('dilla-client', hx(2), 'test-integration-test-voice', 200),
+  ]);
+  const lost = unitDir(root, 'dilla-desktop', H9);
+  const r = sweepTarget({ root, busy: idle });
+  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [hx(2), hx(12), hx(13), hx(14), H9]);
+  assert.deepEqual(unitsOf(root, 'dilla-client'), [hx(2)]);
+  assert.equal(r.units, 3);
+  assert.deepEqual(allFiles(lost), ['fingerprint/invoked.timestamp', `out/${objects}`]);
+  // The same 101 MiB as a rebuild in place that failed: every name of a finished unit, the finished-build file
+  // emptied, the executable of the last build still in out/. A newer build of the other test is there to supersede.
+  renameSync(join(lost, 'out', objects), join(lost, 'out', `voice-${H9}`));
+  plant(root, [
+    ...unit('dilla-desktop', H9, 'test-integration-test-voice', 50, { finished: false, out: [`voice-${H9}.d`] }),
+    ...unit('dilla-desktop', hx(3), 'test-integration-test-slice', 100),
+  ]);
+  const whole = allFiles(lost);
+  assert.equal(whole.length, 7);
+  assert.equal(sweepTarget({ root, busy: idle }).units, 1);
+  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [hx(3), hx(12), hx(13), hx(14), H9]);
+  // The cap takes the package's finished tests as it takes any other's, and leaves the unit it cannot read.
+  capTarget({ root, capBytes: 1, busy: idle });
+  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [hx(12), hx(13), hx(14), H9]);
+  assert.deepEqual(unitsOf(root, 'dilla-client'), []);
+  assert.deepEqual(allFiles(lost), whole);
 });
 
 test('what_an_interrupted_rustc_left_in_out_does_not_hide_the_stem', () => {
@@ -674,6 +808,7 @@ test('a_unit_executable_linked_into_target_debug_frees_nothing_until_its_last_li
   assert.deepEqual(unitsOf(root, 'dilla-core'), []);
   assert.ok(existsSync(join(root, 'target/debug/dilla-bot-core')));
   assert.ok(r.after >= 1024 * KIB && r.after <= 1100 * KIB, `what is left is the linked executable: ${r.after}`);
+  assert.equal(r.after, measured(root), 'the size the cap kept track of is the size a fresh walk finds');
 });
 
 test('the_old_deps_layout_is_still_swept', () => {
@@ -711,9 +846,104 @@ test('a_busy_cargo_skips_the_new_layout_too', () => {
   assert.equal(runTargetCap(root, { DILLA_TARGET_CAP_GB: '100' }, busy), 'target sweep+cap: skipped, cargo is running');
   assert.deepEqual(unitsOf(root, 'dilla-core'), [H1, H2]);
   assert.deepEqual(unitsOf(root, 'serde'), [H3]);
+  // A cargo that is already building is seen before target/ is read: the skip costs no walk.
+  let listed = 0;
+  const counting = { lstatSync, readFileSync, existsSync, rmSync, readdirSync: (d) => { listed++; return readdirSync(d); } };
+  assert.equal(capTarget({ root, capBytes: 1, busy, fs: counting }).skipped, 'busy');
+  assert.equal(listed, 0);
   // The control: the same tree, once cargo is done.
   assert.equal(sweepTarget({ root, busy: idle }).units, 1);
   assert.deepEqual(unitsOf(root, 'dilla-core'), [H2]);
+});
+
+test('the_sweep_stops_when_cargo_starts_between_batches', () => {
+  // The walks take tens of seconds on a big target/, so busy() is asked again immediately before every batch of
+  // removals: incremental/ whole, the superseded files of deps/ together, then each superseded unit directory, oldest
+  // first.
+  const make = () => tree([
+    ['debug/incremental/a/x.bin', 10, 64], ['debug/incremental/b/y.bin', 10, 64],
+    // A test built four times, not in the order of the hashes: three superseded unit directories, and the third stays.
+    ...[200, 400, 100, 300].flatMap((age, i) => unit('dilla-desktop', hx(i + 1), 'test-integration-test-voice', age, { kib: 64 })),
+    // A superseded executable of the layout before 1.100 and its .d, younger than those.
+    [`debug/deps/store-${H1}`, 60, 64], [`debug/deps/store-${H1}.d`, 50], [`debug/deps/store-${H2}`, 20, 64], [`debug/deps/store-${H2}.d`, 20],
+  ]);
+  const deps = [`store-${H1}`, `store-${H1}.d`, `store-${H2}`, `store-${H2}.d`];
+  const oldestUnits = [2, 4, 1];
+  // After `n` answers of "no cargo": the files removed (two of incremental/, then two of deps/) and the unit directories.
+  // The executable of deps/ and its .d go in one batch: the sweep reads an executable's owner from its .d, so one
+  // parted from it by a stop would never be swept again.
+  const expected = [null, [0, 0], [2, 0], [4, 0], [4, 1], [4, 2], [4, 3]];
+  for (let n = 1; n <= 6; n++) {
+    const [files, units] = expected[n];
+    const root = make();
+    const full = measured(root);
+    const busy = startsAfter(n);
+    const r = sweepTarget({ root, busy });
+    const what = `cargo starts after ${n} answers`;
+    assert.equal(r.skipped, undefined, what);
+    assert.deepEqual([r.removed, r.units], [files, units], what);
+    assert.equal(r.stopped, n < 6, what);
+    assert.equal(busy.asked(), Math.min(n + 1, 6), `${what}: asked once at the start and once before each batch`);
+    assert.equal(names(root, 'debug').includes('incremental'), files === 0, what);
+    assert.deepEqual(unitsOf(root, 'dilla-desktop'), [1, 2, 3, 4].filter((u) => !oldestUnits.slice(0, units).includes(u)).map(hx), what);
+    assert.deepEqual(names(root, 'debug/deps'), deps.slice(Math.max(0, files - 2)), what);
+    assert.equal(r.before, full, what);
+    assert.equal(r.after, measured(root), `${what}: what went before the stop is counted`);
+    // The next sweep, with no cargo running, takes what this one left.
+    const rest = sweepTarget({ root, busy: idle });
+    assert.deepEqual([r.removed + rest.removed, r.units + rest.units], [4, 3], what);
+    assert.equal(rest.stopped, false, what);
+  }
+  assert.match(
+    runTargetCap(make(), { DILLA_TARGET_CAP_GB: '100' }, startsAfter(4)),
+    /: 0G -> 0G \(swept 4 files and 1 unit directories, capped 0 files and 0 unit directories\); stopped: cargo started$/,
+  );
+});
+
+test('the_cap_stops_when_cargo_starts_between_batches', () => {
+  // The cap removes for longer than the sweep, and oldest first is exactly what a cargo that just started counts on:
+  // a unit it finds fresh is one that was not rebuilt lately.
+  const make = () => tree([
+    ...unit('serde', H1, 'lib-serde', 900, { kib: 64 }), // never taken: what is left over the cap at the end
+    // One superseded unit for the sweep, then the cap's own, oldest first: store, sync, libold, the bin, demo.
+    ...unit('dilla-core', hx(1), 'test-integration-test-sync', 800, { kib: 64 }), ...unit('dilla-core', hx(2), 'test-integration-test-sync', 400, { kib: 64 }),
+    ...unit('dilla-core', hx(3), 'test-integration-test-store', 500, { kib: 64 }),
+    [`debug/deps/libold-${H4}.rlib`, 300, 64],
+    ...unit('dilla-media', hx(4), 'bin-dilla-media', 200, { kib: 64 }),
+    ['debug/examples/demo', 100, 64],
+  ]);
+  const order = (root) => [
+    unitDir(root, 'dilla-core', hx(1)), unitDir(root, 'dilla-core', hx(3)), unitDir(root, 'dilla-core', hx(2)),
+    join(root, 'target/debug/deps', `libold-${H4}.rlib`), unitDir(root, 'dilla-media', hx(4)), join(root, 'target/debug/examples/demo'),
+  ];
+  // After `n` answers of "no cargo": the unit directories swept, the unit directories capped, the files capped.
+  const expected = [null, [0, 0, 0], [1, 0, 0], [1, 1, 0], [1, 2, 0], [1, 2, 1], [1, 3, 1], [1, 3, 2]];
+  for (let n = 1; n <= 7; n++) {
+    const [sweptUnits, cappedUnits, capped] = expected[n];
+    const root = make();
+    const full = measured(root);
+    const busy = startsAfter(n);
+    const r = capTarget({ root, capBytes: 1, busy });
+    const what = `cargo starts after ${n} answers`;
+    assert.equal(r.skipped, undefined, what);
+    assert.deepEqual([r.sweptUnits, r.cappedUnits, r.capped, r.swept], [sweptUnits, cappedUnits, capped, 0], what);
+    assert.equal(r.stopped, n < 7, what);
+    assert.equal(busy.asked(), Math.min(n + 1, 7), `${what}: asked once at the start and once before each batch`);
+    assert.deepEqual([r.units, r.removed], [sweptUnits + cappedUnits, capped], what);
+    const gone = sweptUnits + cappedUnits + capped;
+    assert.deepEqual(order(root).map((p) => existsSync(p)), order(root).map((_, i) => i >= gone), `${what}: the oldest ${gone} went, the rest stay`);
+    assert.deepEqual(unitsOf(root, 'serde'), [H1], what);
+    assert.equal(r.before, full, what);
+    assert.equal(r.after, measured(root), `${what}: what went before the stop is counted`);
+    // A cap that stopped has not run out of things to take, so it does not say so.
+    assert.equal(r.overCap, n === 7, what);
+  }
+  const line = runTargetCap(make(), { DILLA_TARGET_CAP_GB: '0.000001' }, startsAfter(4));
+  assert.match(line, /: 0G -> 0G \(swept 0 files and 1 unit directories, capped 0 files and 2 unit directories\); stopped: cargo started$/);
+  // Under the cap after the sweep there is nothing to remove, so nothing more to ask.
+  const busy = startsAfter(2);
+  const under = capTarget({ root: make(), capBytes: 100 * GIB, busy });
+  assert.deepEqual([under.sweptUnits, under.cappedUnits, under.stopped, busy.asked()], [1, 0, false, 2]);
 });
 
 test('a_symlink_in_the_new_layout_is_never_followed', () => {
@@ -740,6 +970,12 @@ test('a_symlink_in_the_new_layout_is_never_followed', () => {
       mkdirSync(unitDir(root, 'dilla-core', H1));
       return ['out', 'fingerprint'].map((d) => link(join(there, 'dilla-core', H1, d), join(unitDir(root, 'dilla-core', H1), d)));
     },
+    // The cap takes any file of deps/ and examples/, and the sweep removes incremental/ whole.
+    'deps/, examples/ and incremental/ are links': (root, there) => {
+      plant(root, [...unit('dilla-core', H3, id, 100), ...unit('dilla-core', H4, id, 50)]);
+      const to = { deps: join(there, 'dilla-core', H1, 'out'), examples: join(there, 'dilla-core', H2, 'out'), incremental: join(there, 'dilla-core', H2, 'fingerprint') };
+      return Object.entries(to).map(([d, dir]) => link(dir, join(root, 'target/debug', d)));
+    },
   };
   for (const [what, plantLinks] of Object.entries(cases)) {
     const there = elsewhere();
@@ -757,29 +993,32 @@ test('a_symlink_in_the_new_layout_is_never_followed', () => {
     // The cap takes every real unit, and still follows no link.
     capTarget({ root, capBytes: 1, busy: idle });
     intact();
-    if (what !== 'build/ is a link') assert.equal(allFiles(join(root, 'target/debug/build')).length, links.length, what);
+    // Nothing but the links is left: allFiles lists a link as a file.
+    assert.equal(allFiles(join(root, 'target/debug')).length, links.length, what);
   }
 });
 
 test('nothing_outside_target_is_removed_even_when_a_listing_lies', () => {
-  // A file system whose listing of build/ names `../../..` as a package: the "units" that leads to stand in the repo
-  // root, outside target/. They read as whole units, so only the check at the removal itself can keep them.
+  // A file system whose listing of build/ names `../../../outside` as a package: the "units" that leads to stand in
+  // <root>/outside, beside target/ and not under it. They read as whole units, so only the check at the removal itself
+  // can keep them. (Not `../../..`: that is the repo root, which holds target/, and the walk of target/ would go round.)
   const id = 'test-integration-test-sync';
+  const out = '../../../outside';
   const lying = (root) => {
     const build = join(root, 'target/debug/build');
-    return { lstatSync, readFileSync, existsSync, rmSync, readdirSync: (d) => (d === build ? ['../../..', 'dilla-core'] : readdirSync(d)) };
+    return { lstatSync, readFileSync, existsSync, rmSync, readdirSync: (d) => (d === build ? [out, 'dilla-core'] : readdirSync(d)) };
   };
   // Two of one stem outside: the sweep would take the older.
-  const one = tree([...unit('dilla-core', H1, id, 300), ...unit('../../..', H2, id, 200), ...unit('../../..', H3, id, 100)]);
-  assert.ok(existsSync(join(one, H2, 'out', `sync-${H2}`)), 'the fixture stands in the repo root');
+  const one = tree([...unit('dilla-core', H1, id, 300), ...unit(out, H2, id, 200), ...unit(out, H3, id, 100)]);
+  assert.ok(existsSync(join(one, 'outside', H2, 'out', `sync-${H2}`)), 'the fixture stands beside target/');
   assert.throws(() => sweepTarget({ root: one, busy: idle, fs: lying(one) }), { code: 'EOUTSIDE' });
   assert.throws(() => capTarget({ root: one, capBytes: 1, busy: idle, fs: lying(one) }), { code: 'EOUTSIDE' });
   // One outside: nothing for the sweep, and the cap's fallback would take it.
-  const two = tree([...unit('dilla-core', H1, id, 300), ...unit('../../..', H2, id, 200)]);
+  const two = tree([...unit('dilla-core', H1, id, 300), ...unit(out, H2, id, 200)]);
   assert.equal(sweepTarget({ root: two, busy: idle, fs: lying(two) }).units, 0);
   assert.throws(() => capTarget({ root: two, capBytes: 1, busy: idle, fs: lying(two) }), { code: 'EOUTSIDE' });
   for (const [root, hashes] of [[one, [H2, H3]], [two, [H2]]]) {
-    for (const h of hashes) assert.equal(allFiles(join(root, h)).length, 7, `${h} is whole`);
+    for (const h of hashes) assert.equal(allFiles(join(root, 'outside', h)).length, 7, `${h} is whole`);
   }
 });
 

@@ -116,9 +116,18 @@ and no other job is inside cargo.
   crate whose build script's output is over 100 MB; `target/ci-local` and `target/release`. A unit directory of a
   workspace package is pinned by its package only (the vendored livekit, a crate with a big build script): a test
   named `ring` is the speaking ring, not the ring crate. A file of `deps` has no package to ask, so its name decides.
-- A unit directory that can't be read with certainty stays: a build in flight, a failed or interrupted one, a link, or
-  anything not laid out as above.
-- Neither runs while a cargo or rustc is building under the repo.
+- A unit directory whose build didn't finish stays, whole. When a unit's source changes, cargo rebuilds it in place
+  under the same hash: it empties `fingerprint/<kind>-<target>` first and writes the 16 characters back only when the
+  build succeeded. So a unit is finished when that file holds them, not when it is there, and a build in flight, a
+  failed one and an interrupted one are all unfinished. Anything that can't be read with certainty stays too: a link,
+  or a directory not laid out as above.
+- Such a unit protects itself and nothing more. It is never swept or capped, it supersedes nothing, and it isn't one of
+  the three a library keeps. It doesn't pin its package either, however big it is: the rest of the package is swept
+  and capped as usual.
+- Neither runs while a cargo or rustc is building under the repo, and that is checked before `target/` is read. They
+  check again before every batch of removals (`incremental` whole, the superseded files of `deps` together, one unit
+  directory, or one file the cap takes) and stop when a cargo has started. The log line then ends with
+  `stopped: cargo started`; its counts are what went before, and the next run does the rest.
 - The disk is btrfs with zstd compression, so file sizes (st_blocks) overstate the real disk use by about 3x. The cap
   compares those logical bytes, and the log line says so. The line counts files and unit directories apart:
   `swept 0 files and 54 unit directories, capped 0 files and 79 unit directories`.
