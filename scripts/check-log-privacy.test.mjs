@@ -202,3 +202,33 @@ test('ruling: _name and {file_name} stay flagged', () => {
   assert.equal(leaks('log::warn!("saved {}", file_name);').length, 1);
   assert.equal(leaks('log::warn!("saved {n}", n = file_name);').length, 1);
 });
+
+test('a code call buried in a wrapper or tuple does not excuse the error beside it', () => {
+  for (const src of [
+    'log::warn!("{e:?}", e = (err.code(), err));',
+    'log::warn!("{e}", e = describe(err.code(), &err));',
+    'log::warn!("{e}", e = err.code().map(|_| err.to_string()));',
+    'log::warn!("{path}", path = (p.kind(), p));',
+    'log::warn!("{room_id}", room_id = (e.code(), room.id));',
+    'log::warn!("{err:#?}", err = err.kind_of(err.kind()));',
+    'log::warn!("{:?}", (err.code(), err));',
+  ]) assert.equal(leaks(src).length, 1, src);
+  for (const src of [
+    'log::warn!("{}", e.code());',
+    'log::warn!("{e}", e = err.code().to_owned());',
+    'log::warn!("{}", err.code().as_str());',
+    'log::warn!("{}", room_code(&r));',
+  ]) assert.equal(leaks(src).length, 0, src);
+});
+
+test('byte and C raw strings are raw strings', () => {
+  assert.equal(leaks('let a = br"\\"; log::warn!("{}//", path);').length, 1);
+  assert.equal(leaks('let a = cr#"\\"#; log::warn!("{}//", path);').length, 1);
+  assert.equal(leaks('let a = br"x"; log::warn!("{}", e.code());').length, 0);
+});
+
+test('a non-BMP char literal is one char', () => {
+  assert.equal(leaks("log::warn!(\"{} {}\", '😀', e);").length, 1);
+  assert.equal(leaks("log::warn!(\"{} {}\", '(', e.code());").length, 0);
+  assert.equal(leaks("log::warn!(\"{}\", c == '😀');").length, 0);
+});

@@ -22,13 +22,14 @@ const IDENT_NAME_RE = new RegExp(`^${IDENT_NAME}$`);
 const IDENT_ARG = new RegExp(`\\.display\\(\\)|(?:^|[.&*(\\s])${IDENT_NAME}(?:\\(\\))?(?:\\.to_string\\(\\))?$`);
 const NESTED_FMT = /\b(?:format|format_args)!\s*\(/g;
 // `.kind()` stays only for `std::io::ErrorKind` (a fieldless enum: its Debug is safe); our own error types say `.code()`.
-const ALLOWED_ARG = /\.code\(\)|\.kind\(\)|\broom_code\(|\bopen_code\(|\bapi_code\(/;
+// Anchored: the whole (trimmed) expression is a code call, so a tuple or a wrapper that also carries the error does not pass.
+const ALLOWED_ARG = /^[\w.&*]*\.(?:code|kind)\(\)(?:\.(?:to_owned|to_string|as_str|clone)\(\))?$|^[&*]*(?:\w+::)*(?:room_code|open_code|api_code)\([^()]*\)$/;
 
-const CHAR_LIT = /^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'])'/;
+const CHAR_LIT = /^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'])'/u;
 /** At a `'` that opens a char literal, the index of its closing quote; otherwise `i` (a lifetime has no closing quote). */
 function skipChar(src, i) {
   if (src[i] !== "'") return i;
-  const m = CHAR_LIT.exec(src.slice(i, i + 14));
+  const m = CHAR_LIT.exec(src.slice(i, i + 16));
   return m ? i + m[0].length - 1 : i;
 }
 
@@ -39,7 +40,7 @@ export function maskComments(src) {
     const c = src[i];
     let j = i;
     if (c === '"') j = skipString(src, i);
-    else if (c === 'r' && /^r#*"/.test(src.slice(i, i + 8)) && !/[A-Za-z0-9_]/.test(src[i - 1] ?? '')) j = skipRaw(src, i);
+    else if (isRawAt(src, i)) j = skipRaw(src, i);
     else if (c === "'") j = skipChar(src, i);
     else if (c === '/' && src[i + 1] === '/') {
       while (i < src.length && src[i] !== '\n') { out += ' '; i++; }
@@ -65,7 +66,7 @@ function readCall(src, open) {
   for (let i = open; i < src.length; i++) {
     const c = src[i];
     if (c === '"' ) { i = skipString(src, i); continue; }
-    if (c === 'r' && /^r#*"/.test(src.slice(i, i + 8)) && !/[A-Za-z0-9_]/.test(src[i - 1] ?? '')) { i = skipRaw(src, i); continue; }
+    if (isRawAt(src, i)) { i = skipRaw(src, i); continue; }
     if (c === "'") { i = skipChar(src, i); continue; }
     if (c === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
     if (c === '/' && src[i + 1] === '*') { i = src.indexOf('*/', i + 2); if (i < 0) break; i++; continue; }
@@ -75,8 +76,12 @@ function readCall(src, open) {
   return { end: src.length, text: src.slice(open + 1) };
 }
 function skipString(src, i) { for (i++; i < src.length; i++) { if (src[i] === '\\') i++; else if (src[i] === '"') return i; } return i; }
+/** A raw string starts at `i`: `r"`, `r#"`, `br"`, `cr"` (not the tail of an identifier). */
+function isRawAt(src, i) {
+  return (src[i] === 'r' || src[i] === 'b' || src[i] === 'c') && /^[bc]?r#*"/.test(src.slice(i, i + 12)) && !/[A-Za-z0-9_]/.test(src[i - 1] ?? '');
+}
 function skipRaw(src, i) {
-  const m = /^r(#*)"/.exec(src.slice(i, i + 40));
+  const m = /^[bc]?r(#*)"/.exec(src.slice(i, i + 40));
   const close = '"' + m[1];
   const at = src.indexOf(close, i + m[0].length);
   return at < 0 ? src.length : at + close.length - 1;
@@ -88,7 +93,7 @@ function splitArgs(text) {
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (c === '"') { const j = skipString(text, i); cur += text.slice(i, j + 1); i = j; continue; }
-    if (c === 'r' && /^r#*"/.test(text.slice(i, i + 8)) && !/[A-Za-z0-9_]/.test(text[i - 1] ?? '')) { const j = skipRaw(text, i); cur += text.slice(i, j + 1); i = j; continue; }
+    if (isRawAt(text, i)) { const j = skipRaw(text, i); cur += text.slice(i, j + 1); i = j; continue; }
     if (c === "'") { const j = skipChar(text, i); if (j > i) { cur += text.slice(i, j + 1); i = j; continue; } }
     if (c === '/' && text[i + 1] === '/') { while (i < text.length && text[i] !== '\n') i++; continue; }
     if ('([{'.includes(c)) depth++;
@@ -113,7 +118,7 @@ function reasonFor(callText) {
   }
   for (const raw of pieces) {
     const piece = raw.replace(/^[A-Za-z_]\w*\s*=(?!=)\s*/, '');
-    if (/^(?:r#*)?"/.test(piece)) {
+    if (/^(?:[bc]?r#*|[bc])?"/.test(piece)) {
       const r = literalReason(piece, safe);
       if (r) return r;
       continue;
@@ -126,6 +131,12 @@ function reasonFor(callText) {
     const nested = literalReason(piece);
     if (nested) return nested;
     if (ALLOWED_ARG.test(piece)) continue;
+    // A tuple (not a helper call, which may sanitise): each element is judged like a log argument.
+    const wrap = /^[&*]*\(([\s\S]*)\)$/.exec(piece);
+    if (wrap && readCall(piece, piece.indexOf('(')).end === piece.length - 1) {
+      const inner = reasonFor(wrap[1]);
+      if (inner) return inner;
+    }
     if (BARE_ERR_ARG.test(piece)) return `argument \`${piece}\` prints raw error text; log .code()`;
     if (FORBIDDEN_ARG.test(stripStrings(piece))) return `argument \`${piece}\` carries a size, fps, name or title`;
     if (IDENT_ARG.test(stripStrings(piece))) return `argument \`${piece}\` is a path, URL, identity or id; log a kind or code`;
@@ -157,7 +168,7 @@ function maskTestModules(src) {
       for (let i = end; i < src.length; i++) {
         const c = src[i];
         if (c === '"') { i = skipString(src, i); continue; }
-        if (c === 'r' && /^r#*"/.test(src.slice(i, i + 8)) && !/[A-Za-z0-9_]/.test(src[i - 1] ?? '')) { i = skipRaw(src, i); continue; }
+        if (isRawAt(src, i)) { i = skipRaw(src, i); continue; }
         if (c === "'") { i = skipChar(src, i); continue; }
         if (c === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
         if (c === '{') depth++;
