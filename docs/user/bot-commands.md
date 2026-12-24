@@ -58,8 +58,9 @@ arrives while its Bot channel is busy is posted once the channel settles, and ne
 
 ![Server settings → Bot: Glenn, "Managed bot · online", with Restart and ⋯, "Commands are working", and under Capabilities a switch for each part of the Bot (Polls, Reminders and Welcome messages on)](screenshots/bot-admin-installed.png)
 
-If the Bot section says **The Bot needs adding to this channel again**, press **Add the Bot again**. This can happen when
-marking a channel and a Bot restart land at the same moment. It takes a minute at most.
+If the Bot falls behind in a Bot channel, it catches up by itself. When it cannot catch up, or could not join a channel
+it was added to (marking a channel and a Bot restart can land at the same moment), the Bot section says **The Bot needs
+adding to this channel again** for that channel. Press **Add the Bot again**; it takes a minute at most.
 
 ## Greyed commands
 

@@ -877,7 +877,9 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    community `text` or `call` group whose target is not a live channel of that community is
    refused (`target_id` is the channel id for both kinds, `01-groups.md` § dilla_binding), and so
    is every Add to, and join of, such a group once its channel is deleted: permissions held
-   community-wide never stand in for the channel's overwrites. A `text` or `call` group with no
+   community-wide never stand in for the channel's overwrites. A managed Bot registers a `text`
+   group only for a Bot channel it can view (`10` § Bot channels); for any other text channel it
+   is a user who may not register the group. A `text` or `call` group with no
    `community_id` (a DM or group DM) must name a live DM or group DM as its `target_id` and needs
    the user to be one of its participants (`09` § DMs). A binding that names no such target is
    `400 E_BINDING_INVALID`; a user who may not register it is `403 E_FORBIDDEN`. A channel or DM
@@ -973,7 +975,10 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    (`E_NOT_FOUND` to a device the ACL does not admit, as every read answers it), it is held by the
    freeze above, and the joiner's leaf must be its own device with its DSK in its user's newest
    signed device list (invariant 4's Add clause). A device the ACL admits may read
-   `GET /v1/groups/{id}/info` and `/tree` to build that external commit.
+   `GET /v1/groups/{id}/info` and `/tree` to build that external commit. A managed Bot's session
+   is held to more in a `text` group (`10` § Bot channels): its join is refused whatever the ACL
+   answers, and its own-leaf resync is refused once the ACL no longer admits the Bot, both with
+   the same `E_NOT_FOUND`. `call` groups are not narrowed.
 6. **Void.** Before proposing, the DS validates a KeyPackage (lifetime not expired, capabilities
    include `0xF001`, not consumed, and bound to its device as the KeyPackage directory binds an
    upload: its credential names the device and the device's user and its leaf `signature_key` is
@@ -1126,7 +1131,10 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
     even with a nonempty tail: its missing handshake history cannot be verified and published to
     other members from that tree alone. A device that is the target
     of an outstanding non-void DS `Remove` at the restored epoch (`409 E_REMOVE_PENDING`, as for a
-    resync), or that is quarantined (`403 E_FORBIDDEN`), cannot heal. The replay does not apply invariant 4's first clause
+    resync), or that is quarantined (`403 E_FORBIDDEN`), cannot heal. In the replayed tail a
+    managed Bot's external join into a `text` group is refused (`422 E_COMMIT_INVALID`,
+    `rule = "add_acl"`; `10` § Bot channels), while a Bot's own-leaf resync is replayed as it was
+    accepted. The replay does not apply invariant 4's first clause
     or invariant 5 (the restored queue describes the backup's epoch); instead, after a heal that
     moves the epoch, the instance re-issues the restored epoch's outstanding DS proposals for the
     healed epoch when they still apply — a `Remove` whose recorded device still holds its leaf, onto
@@ -1443,7 +1451,9 @@ value over the two sets below, or 0 when both are empty. A floor of 0 deletes no
   Either is enough.
   - *Seen:* the instance records a device as seen when a gateway connection of its reaches `ready`
     or `resumed`, and once a day for as long as that connection stays up and beats.
-  - *Acknowledging:* its cursor in the group moved inside the window.
+  - *Acknowledging:* its cursor in the group moved inside the window. A `POST /cursor` that
+    repeats the seq the cursor is at counts as a move, here and below; one below it changes
+    nothing.
 
   It counts at its cursor, or at **0** when it has no cursor in the group yet, so nothing is deleted
   by cursor before a device that has just joined acknowledges for the first time; such a device
@@ -1459,3 +1469,8 @@ A device in neither set does not hold the floor: a member that was neither seen 
 inside the window is away. A device whose record the instance does not hold has no time at which
 it was seen: as a member it counts at 0 while it has no cursor, and by its cursor's own age once it
 has one.
+
+The inactivity removal (`01` § Cadence) applies the first set's test, group by group. The instance
+proposes a member device out of a group for inactivity only when the device is not online
+(invariant 6) and was neither seen nor acknowledging in that group inside the window. A device it
+proposes out for inactivity therefore never holds that group's floor.
