@@ -191,7 +191,8 @@ func TestAJoinedGroupPostsItsCursorBeforeAnEarlierGroupsFailingSync(t *testing.T
 
 // One group's failed sync (E_PRUNED: the Bot is wedged in it) no longer stops the groups after it: they are synced and
 // their cursors posted, and the pass still reports the failure's phase and cause for the health and back-off (review
-// I-2). Nothing recovers the pruned group itself.
+// I-2). Without the feed link (v1 membership) nothing recovers the pruned group itself: only a Bot channel's group
+// resyncs (Task 11).
 func TestAPrunedGroupDoesNotStopTheGroupsAfterIt(t *testing.T) {
 	r, n, s, community, group, otherGroup := twoGroupFixture(t)
 	n.groups = append(n.groups, native.GroupInfo{ID: group, Kind: 0, Community: &community, Target: membershipID(3), State: 2, NextSequence: 7, Epoch: 2})

@@ -41,6 +41,18 @@ func (n *membershipFakeNative) GroupForget(_ context.Context, group id.ID) error
 	}
 	return nil
 }
+func (n *membershipFakeNative) ExternalJoin(context.Context, id.ID, id.ID, id.ID, uint64, uint64, []byte, []byte) (native.GroupExternalJoinResult, error) {
+	return native.GroupExternalJoinResult{}, errors.New("unexpected external join")
+}
+func (n *membershipFakeNative) GroupJoined(context.Context, id.ID, id.ID, uint64) error {
+	return errors.New("unexpected group joined")
+}
+func (n *membershipFakeNative) DiscardGroup(context.Context, id.ID, id.ID) error {
+	return errors.New("unexpected group discard")
+}
+func (n *membershipFakeNative) GroupIntentResult(context.Context, id.ID) (*native.GroupIntentResult, error) {
+	return nil, nil
+}
 func (n *membershipFakeNative) Groups(context.Context) ([]native.GroupInfo, error) {
 	return append([]native.GroupInfo(nil), n.groups...), nil // a fresh decode, as the helper answers
 }
@@ -162,6 +174,12 @@ func (s *membershipFakeSession) GroupPage(context.Context, id.ID, string, uint64
 		return client.Page{}, s.groupPageErr
 	}
 	return client.Page{Next: 1}, nil
+}
+func (s *membershipFakeSession) GroupTree(context.Context, id.ID) (client.GroupTree, error) {
+	return client.GroupTree{}, errors.New("unexpected group tree read")
+}
+func (s *membershipFakeSession) Resync(context.Context, id.ID, []byte, []byte) (client.SequenceResult, error) {
+	return client.SequenceResult{}, errors.New("unexpected resync")
 }
 func (s *membershipFakeSession) AdvanceCursor(context.Context, id.ID, uint64, uint64) error {
 	return nil

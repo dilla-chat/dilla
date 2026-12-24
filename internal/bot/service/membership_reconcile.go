@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"sync"
+	"time"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
 	"github.com/dilla-chat/dilla/internal/bot/helper"
@@ -94,12 +95,19 @@ type membershipNative interface {
 	StateTransaction(context.Context, id.ID, []native.StateChange) ([]uint64, error)
 	// GroupForget drops a text group's local MLS state (helper op 27, Bot v2 Task 23).
 	GroupForget(context.Context, id.ID) error
+	// The own-leaf resync of a pruned text group (text_resync.go): stage, resolve or discard one external commit.
+	ExternalJoin(ctx context.Context, operation, group, channel id.ID, kind, policy uint64, groupInfo, tree []byte) (native.GroupExternalJoinResult, error)
+	GroupJoined(ctx context.Context, operation, group id.ID, sequence uint64) error
+	DiscardGroup(ctx context.Context, operation, group id.ID) error
+	GroupIntentResult(ctx context.Context, operation id.ID) (*native.GroupIntentResult, error)
 }
 type membershipSession interface {
 	Community(context.Context, id.ID) (client.Community, error)
 	Channels(context.Context, id.ID) ([]client.Channel, error)
 	Welcomes(context.Context, uint64, uint64) ([]client.Welcome, error)
 	AcknowledgeWelcome(context.Context, uint64) error
+	GroupTree(context.Context, id.ID) (client.GroupTree, error)
+	Resync(ctx context.Context, group id.ID, commit, info []byte) (client.SequenceResult, error)
 	sourceSyncSession
 }
 type membershipOptions struct{ WelcomePageLimit uint64 }
@@ -120,6 +128,8 @@ type MembershipReconciler struct {
 	log         *slog.Logger
 	// reAdd is the Bot channels last reported as needing the Bot re-added (logged once each).
 	reAdd map[id.ID]bool
+	// now is the clock of the text resync back-off (tests); nil is time.Now.
+	now func() time.Time
 }
 
 // BotChannels is the reconciler's link to the Bot's event feed (Bot v2 Task 16).
@@ -159,6 +169,9 @@ const botChannelMigrationKey = "dilla.bot.membership.v2.bot-channels-only"
 //     is forgotten (Task 23, R1 d), so nothing of it is read, applied or answered. Marking the channel proposes the Bot
 //     in again: the fresh Add's Welcome is applied and the group synced;
 //   - a text group whose source the server no longer serves the Bot (404: it was removed) is forgotten too;
+//   - a Bot channel's text group pruned past the Bot's cursor (410 E_PRUNED) is resynced: the Bot replaces its own leaf
+//     at the current epoch (Task 11, text_resync.go). A refused resync forgets the group, so the channel is reported
+//     for a re-add;
 //   - the first reconcile with the Bot channels known logs "bot left non-Bot channel group" with the channel id for
 //     every such group and persists botChannelMigrationKey, once.
 //
@@ -482,14 +495,42 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 	}
 	// One group's failed sync no longer stops the groups after it (review I-2): the first failure is kept and returned
 	// once every group was tried, so the pass's health and back-off still see its phase and cause. A deferral or a rate
-	// refusal still ends the pass at once: the next groups would only meet it again. Nothing recovers a group whose
-	// sync keeps failing (an E_PRUNED one is wedged until a design for it exists).
+	// refusal still ends the pass at once: the next groups would only meet it again. A Bot channel group answered
+	// E_PRUNED resyncs the Bot's own leaf instead (Task 11, text_resync.go); a refused resync forgets the group, and
+	// the next pass reports the channel for a re-add.
 	var syncErr error
+	// botChannel is C1 of the resync: the feed's snapshot is known and the channel is marked, on this pass.
+	botChannel := func(ch client.Channel) bool { return linked && known && ch.Kind == 0 && marked[ch.ID] }
+	resyncTried := false
+	resync := func(g native.GroupInfo, ch client.Channel) error {
+		if resyncTried {
+			out.More = true // one resync try per pass (C4): the next pass takes this group
+			return nil
+		}
+		outcome, e := r.resyncPrunedTextGroup(ctx, session, g, ch, own.PolicyVersion, log)
+		if outcome != textResyncSkipped {
+			resyncTried = true
+		}
+		if outcome == textResyncJoined {
+			out.More = true // the next pass syncs the group from its new epoch
+		}
+		if e == nil {
+			return nil
+		}
+		if client.IsDeferred(e) || client.RateLimitError(e) != nil || ctx.Err() != nil {
+			return membershipPhaseError(MembershipPhaseTextSourceSync, e)
+		}
+		if syncErr == nil {
+			syncErr = membershipPhaseError(MembershipPhaseTextSourceSync, e)
+		}
+		return nil
+	}
 	for _, g := range groups {
 		if err = client.CooperativeCheckpoint(ctx); err != nil {
 			return out, err
 		}
-		if g.State != 2 || g.Community == nil || *g.Community != r.binding.Community {
+		inFlight := g.Kind == 0 && (g.State == 1 || g.State == 3) // a text group's resync episode may be in flight
+		if g.State != 2 && !inFlight || g.Community == nil || *g.Community != r.binding.Community {
 			continue
 		}
 		if g.Kind > 1 {
@@ -504,6 +545,14 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		}
 		if !participates(ch) {
 			continue // not a Bot channel: the Bot has left its group (Bot v2 Task 16)
+		}
+		if inFlight {
+			if botChannel(ch) {
+				if e := resync(g, ch); e != nil {
+					return out, e
+				}
+			}
+			continue
 		}
 		res, e := r.source.sync(ctx, session, native.GroupExpected{Group: g.ID, Community: r.binding.Community, Channel: ch.ID, Kind: g.Kind})
 		if e != nil {
@@ -523,6 +572,13 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 						return out, fmt.Errorf("forget removed group: %w", err)
 					}
 					log.Info("bot forgot text group it was removed from", "channel_id", ch.ID.String())
+				}
+				continue
+			}
+			if g.Kind == 0 && isPruned(e) && botChannel(ch) {
+				// Pruned past the Bot's cursor (410 proves the server still counts its leaf): resync its own leaf.
+				if e = resync(g, ch); e != nil {
+					return out, e
 				}
 				continue
 			}
@@ -702,6 +758,14 @@ func (r *MembershipReconciler) reconcileBotChannels(ctx context.Context, session
 	left := map[id.ID]bool{}
 	for _, g := range groups {
 		if g.State != 2 {
+			// A text group whose resync is in flight is held: the Bot is rejoining it on its own (Task 11).
+			inFlight, err := r.resyncInFlight(ctx, g)
+			if err != nil {
+				return 0, err
+			}
+			if inFlight {
+				held[g.ID] = true
+			}
 			continue
 		}
 		held[g.ID] = true
