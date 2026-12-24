@@ -1092,3 +1092,319 @@ fn bot_group_forget_drops_a_text_groups_mls_state() {
     bot.bot_group_forget(&GROUP_THREE)
         .expect_err("a call group is not forgotten here");
 }
+
+/// The Bot's first KeyPackage from a `bot_keypackage_intent` upload body: `[[package], last_resort?]`.
+fn bot_key_package(bot: &mut support::Core, operation: u8) -> Vec<u8> {
+    use dilla_core::bot::keypackage::{Intent, IntentResult};
+    let intent = Intent {
+        operation_id: dilla_core::ids::MsgId::from_bytes([operation; 16]),
+        count: 1,
+        last_resort: 0,
+        expected_generation: 0,
+    }
+    .encode()
+    .expect("KeyPackage intent");
+    let result = IntentResult::decode(
+        &bot.core
+            .bot_keypackage_intent(&INSTANCE, &COMMUNITY, &INSTALLATION, &intent)
+            .expect("the Bot's KeyPackage"),
+    )
+    .expect("KeyPackage intent result");
+    decode_strict(&result.upload_body, |d| {
+        d.array(2)?;
+        d.array(1)?;
+        let package = d.bytes()?.to_vec();
+        d.opt_bytes()?;
+        Ok(package)
+    })
+    .expect("KeyPackage upload body")
+}
+
+/// The credential the Bot finalizes its enrolment with, which the instance stores as the device's verified credential:
+/// the first element of `bot_bootstrap_complete`'s answer, the same bytes on every call (the Bot's lifecycle reads it
+/// on each pass).
+fn installation_credential(bot: &mut support::Core) -> Vec<u8> {
+    let completed = bot
+        .core
+        .bot_bootstrap_complete(&USER, "intent bot", 1_800_000_000)
+        .expect("a completed Bot answers its credential again");
+    decode_strict(&completed, |d| {
+        d.array(2)?;
+        let credential = d.bytes()?.to_vec();
+        d.bytes()?;
+        Ok(credential)
+    })
+    .expect("bootstrap completion shape")
+}
+
+/// `(state, resync, epoch)` of the Bot's `app_groups` row for GROUP.
+fn resync_row(bot: &support::Core) -> (i64, i64, u64) {
+    bot.probe
+        .lock()
+        .expect("connection lock")
+        .query_row(
+            "SELECT state,resync,epoch FROM app_groups WHERE group_id=?1",
+            [GROUP.as_slice()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64)),
+        )
+        .expect("the Bot's group row")
+}
+
+/// Stages the Bot's external join for GROUP on the relay's current GroupInfo and tree: `[external_commit, group_info]`.
+fn stage_text_resync(
+    bot: &mut support::Core,
+    relay: &support::Relay,
+    operation: &[u8; 16],
+) -> Vec<u8> {
+    bot.core
+        .bot_group_external_join(
+            operation,
+            &GROUP,
+            &support::CHANNEL,
+            0,
+            support::POLICY,
+            &relay.info_body(),
+            &relay.tree_body(),
+        )
+        .expect("an external join staged on the Bot's own text row")
+}
+
+/// Winter follow-ups Task 11 (review finding I5): the `resync` branch of `bot_group_external_join` for a text group,
+/// end to end in the core. Before this only a fresh join was covered (above), and the rule that a resync keeps the old
+/// leaf's credential byte for byte (`resync_keeps_credential`) only with hand-built peers (`tests/mls_roundtrip.rs`),
+/// never with a Bot's own credential.
+///
+/// The Bot enters the group as it does in production: a member commits the instance's Add of a KeyPackage the Bot
+/// published, and the Bot applies the Welcome. So its old leaf carries its KeyPackage's credential and its new leaf its
+/// external commit's. The delivery service wants the new leaf to be the installation's verified credential
+/// (`checkManagedBotCredential`); the members want it to be the old leaf's, byte for byte. Both hold because all three
+/// are the one credential the Bot's enrolment wrote, which nothing rewrites.
+///
+/// The Bot then falls behind, as one pruned past its cursor does (it never reads the commit and the posts it missed):
+///   1. it stages an external join on its ACTIVE row (`resync = 1`);
+///   2. that upload is stale, because a member committed first: the relay (the delivery service's own public-group
+///      rules) refuses it, the Bot discards it and its row is NEEDS_RESYNC;
+///   3. it stages again on the NEEDS_RESYNC row, and the relay accepts;
+///   4. the member applies that external commit: the same device, one leaf, the same credential;
+///   5. the Bot reads a post sealed at the new epoch, and the member reads the Bot's;
+///   6. the Bot reads nothing sealed before its resync: not at the epoch it held, and not at the one it skipped. A copy
+///      of its store taken before the resync is the control: with the old state both posts are readable.
+#[test]
+fn a_bot_resyncs_its_own_leaf_in_a_text_group_and_members_accept_it() {
+    const OP_STALE: [u8; 16] = [0x5c; 16];
+    const OP_RESYNC: [u8; 16] = [0x5d; 16];
+    const HELD: &str = "sealed at the epoch the Bot held";
+    const SKIPPED: &str = "sealed while the Bot was behind";
+    let channel = support::CHANNEL;
+    let instance = support::Instance::generate();
+    let mut relay = support::Relay::new(GROUP);
+    let mut member = ready_candidate([0x96; 16], "member");
+    let (path, connection) = file_conn();
+    let mut bot = ready_bot_support(connection);
+    member
+        .core
+        .account_kind_ingest(&USER, &support::account_kind_attestation(&USER, 1))
+        .expect("the member holds the instance's attestation that the Bot's account is a Bot");
+
+    // The member's group. The Bot joins it by an Add's Welcome, its only way into a text group (R1 d).
+    member.create_and_register_in(&mut relay, &instance, Some(&COMMUNITY), &channel);
+    let package = bot_key_package(&mut bot, 0x61);
+    instance.propose_add(&mut relay, &package);
+    member.sync(&relay);
+    support::ingest_add_candidate_in(&mut member, &relay, &bot, &GROUP);
+    member.commit(&mut relay);
+    let welcomed = bot
+        .core
+        .bot_welcomes_apply(
+            &relay.welcomes_body(bot.device),
+            &support::expected_body(&[(GROUP, COMMUNITY, channel, support::POLICY)]),
+            0,
+        )
+        .expect("the Bot applies its Welcome");
+    assert_eq!(support::decode_outcomes(&welcomed)[0].outcome, 0);
+    support::ingest_core_list(&mut bot, &relay, &member);
+    let (_, first) = member.send(
+        &mut relay,
+        &GROUP,
+        "before the Bot fell behind",
+        1_800_000_001,
+    );
+    bot.sync(&relay);
+    let row = bot.row_at(&GROUP, first);
+    assert_eq!(
+        (row.status, row.body.as_str()),
+        (0, "before the Bot fell behind"),
+        "the Bot is a reading member before it falls behind"
+    );
+    let held_epoch = relay.epoch();
+    assert_eq!(
+        resync_row(&bot),
+        (2, 0, held_epoch),
+        "ACTIVE, at the epoch it holds"
+    );
+    // The leaf the Welcome gave the Bot carries the credential its installation verified with the instance.
+    let credential = installation_credential(&mut bot);
+    assert_eq!(relay.credentials_of(bot.device), vec![credential.clone()]);
+    assert_eq!(
+        dilla_core::identity::CredentialIdentity::decode(&credential)
+            .expect("a dilla credential")
+            .kind,
+        dilla_core::identity::Kind::Bot
+    );
+
+    // The Bot falls behind: a post at the epoch it holds, a commit, and a post at the next epoch, none of them read.
+    let (_, held_seq) = member.send(&mut relay, &GROUP, HELD, 1_800_000_002);
+    member.commit(&mut relay);
+    let (_, skipped_seq) = member.send(&mut relay, &GROUP, SKIPPED, 1_800_000_003);
+    assert_eq!(relay.epoch(), held_epoch + 1);
+    // The control for step 6: the Bot's store as it is now, before any resync, reads both posts from the log.
+    let twin_path = path.with_extension("twin.db");
+    bot.probe
+        .lock()
+        .expect("connection lock")
+        .execute(
+            "VACUUM INTO ?1",
+            [twin_path.to_str().expect("a UTF-8 path")],
+        )
+        .expect("a copy of the Bot's store");
+    let twin_conn = reopen_file(&twin_path);
+    let mut twin = support::Core {
+        core: ClientCore::open(twin_conn.clone()).expect("open the copy"),
+        probe: twin_conn,
+        user: bot.user,
+        device: bot.device,
+    };
+    twin.sync(&relay);
+    for (seq, text) in [(held_seq, HELD), (skipped_seq, SKIPPED)] {
+        let row = twin.row_at(&GROUP, seq);
+        assert_eq!(
+            (row.status, row.body.as_str()),
+            (0, text),
+            "the Bot's state before the resync reads it"
+        );
+    }
+    drop(twin);
+
+    // 1. The resync branch on the ACTIVE row.
+    let stale = stage_text_resync(&mut bot, &relay, &OP_STALE);
+    assert_eq!(
+        resync_row(&bot),
+        (1, 1, relay.epoch() + 1),
+        "JOINING as a resync, staged for the epoch after the server's"
+    );
+
+    // 2. A member commits between the Bot's read and its post. The upload is stale and refused; the Bot discards it.
+    member.commit(&mut relay);
+    assert_eq!(relay.resync(&stale), Err("E_COMMIT_INVALID"));
+    bot.core
+        .bot_group_discard(&OP_STALE, &GROUP)
+        .expect("the stale upload is discarded");
+    assert_eq!(
+        resync_row(&bot),
+        (3, 0, 0),
+        "NEEDS_RESYNC, holding no epoch"
+    );
+
+    // 3. The resync branch on the NEEDS_RESYNC row, on the server's fresh state.
+    let before = relay.epoch();
+    let upload = stage_text_resync(&mut bot, &relay, &OP_RESYNC);
+    assert_eq!(resync_row(&bot), (1, 1, before + 1));
+    let answer = relay
+        .resync(&upload)
+        .expect("the delivery service's public-group rules accept the Bot's own-leaf resync");
+    let (resync_seq, resync_epoch) = decode_strict(&answer, |d| {
+        d.array(2)?;
+        Ok((d.uint()?, d.uint()?))
+    })
+    .expect("resync answer");
+    assert_eq!(resync_epoch, before + 1, "one new epoch");
+    assert_eq!(
+        relay.credentials_of(bot.device),
+        vec![credential.clone()],
+        "the Bot's device holds one leaf again, with the credential its old leaf carried, byte for byte"
+    );
+
+    // 4. The member applies it. `resync_keeps_credential` runs here, on the member's own view of the tree.
+    let applied = member.sync(&relay);
+    assert_eq!(
+        (applied.state, applied.epoch),
+        (2, resync_epoch),
+        "the member accepted the Bot's resync and moved to its epoch"
+    );
+    bot.core
+        .bot_group_joined(&OP_RESYNC, &GROUP, resync_seq)
+        .expect("the accepted resync is recorded");
+    assert_eq!(
+        resync_row(&bot),
+        (2, 0, resync_epoch),
+        "ACTIVE at the new epoch"
+    );
+    assert_eq!(
+        bot.group(&GROUP).expect("the Bot's row").next_seq,
+        resync_seq + 1,
+        "the next catch-up starts after the resync commit, above everything the Bot missed"
+    );
+    assert_eq!(
+        result(&bot.core, &OP_RESYNC),
+        Some((5, GROUP, 1, None)),
+        "the external-join intent is resolved"
+    );
+
+    // 5. Both directions work at the new epoch.
+    let (_, after) = member.send(&mut relay, &GROUP, "after the resync", 1_800_000_004);
+    bot.sync(&relay);
+    let row = bot.row_at(&GROUP, after);
+    assert_eq!(
+        (row.status, row.body.as_str(), row.epoch),
+        (0, "after the resync", resync_epoch),
+        "the Bot reads a post sealed at the new epoch; reason {:?}",
+        row.reason
+    );
+    let (_, posted) = bot.send(&mut relay, &GROUP, "the Bot posts again", 1_800_000_005);
+    member.sync(&relay);
+    let row = member.row_at(&GROUP, posted);
+    assert_eq!(
+        (row.status, row.body.as_str(), row.epoch, row.sender_device),
+        (0, "the Bot posts again", resync_epoch, bot.device),
+        "the member reads the Bot's post at the new epoch; reason {:?}",
+        row.reason
+    );
+
+    // 6. No secret from before the resync is left. The catch-up never fetched the two missed posts. A server that
+    //    serves their ciphertexts again as new rows gets them stored as unreadable: the Bot's state of the epoch it
+    //    held went with the resync, and the skipped epoch's secrets were never given to it. The copy above read both.
+    assert!(
+        bot.timeline(&GROUP)
+            .iter()
+            .all(|r| r.seq != held_seq && r.seq != skipped_seq),
+        "the Bot never read what it missed"
+    );
+    for (seq, text) in [(held_seq, HELD), (skipped_seq, SKIPPED)] {
+        assert_eq!(member.row_at(&GROUP, seq).body, text);
+        let blob = relay
+            .messages
+            .iter()
+            .find(|m| m.seq == seq)
+            .and_then(|m| m.blob.clone())
+            .expect("the stored ciphertext");
+        let epoch = relay.epoch();
+        let replayed =
+            support::seq_of_answer(&relay.push_message(member.device, epoch, Some(blob), false));
+        bot.sync(&relay);
+        let row = bot.row_at(&GROUP, replayed);
+        assert_eq!(
+            (row.status, row.reason.as_str(), row.body.as_str()),
+            (1, "E_CORE_MLS", ""),
+            "unreadable to the Bot after its resync: {text}"
+        );
+    }
+    assert_eq!(
+        resync_row(&bot),
+        (2, 0, resync_epoch),
+        "and the Bot's group is unharmed"
+    );
+    drop(bot);
+    for file in [path, twin_path] {
+        let _ = std::fs::remove_file(file);
+    }
+}

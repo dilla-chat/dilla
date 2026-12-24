@@ -2223,6 +2223,17 @@ impl Relay {
             .leaf_index
     }
 
+    /// The encoded credential of every leaf `device` holds in the relay's current tree: one entry for a member, and
+    /// the same bytes before and after an honest own-leaf resync.
+    pub fn credentials_of(&self, device: [u8; 16]) -> Vec<Vec<u8>> {
+        self.public()
+            .members()
+            .into_iter()
+            .filter(|m| m.identity.device_id.as_bytes() == &device)
+            .map(|m| m.identity.encode())
+            .collect()
+    }
+
     /// Appends a handshake row the public view never saw (a delivery service that stored garbage).
     pub fn push_handshake(&mut self, kind: u64, blob: Vec<u8>) -> u64 {
         let seq = self.take_seq();
