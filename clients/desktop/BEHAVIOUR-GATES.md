@@ -230,7 +230,8 @@ same bounds; the gates are not loosened by more than that (w2-bot-review M-C2).
 Notes on the retired-media rows (what the Rust tests hold, and what they leave):
 
 - Three-member call: the live test opens microphone and camera under each epoch's KIDs across a join and a removal,
-  checks that no frame is refused across the commit (frames under a key not yet installed are held, then released),
+  checks that no frame is refused across the commit but at most 10 hold expiries (track-bind timing; the drain on key
+  install is held by `glue::a_held_frame_drains_when_its_track_is_bound_and_when_its_key_is_installed`),
   and checks that a removed member's frames are refused and that his last key renders nothing sent after he left. The
   removal is a server-proposed Remove committed by a member, which is the same Remove commit a client's own leave
   produces. The SFU eviction of a removed device (DEV-44) belongs to dillad and is tested in Go:
@@ -241,7 +242,7 @@ Notes on the retired-media rows (what the Rust tests hold, and what they leave):
   (`a_replayed_counter_is_refused_and_the_window_slides`). Live, a camera is one layer, and the simulcast screen share
   of `sfu_offers_av1_client_sends_vp8` refuses no frame.
 - Not held: the joiner's KID latency bound (NV-12, a Chromium measurement; the live tests bound it at 20 s, not 2 s)
-  and the browser's freeze count (SP-12 symptom; the mechanism, no frame refused across the commit, is held).
+  and the browser's freeze count (SP-12 symptom; the mechanism is held by the glue drain test, and live only up to 10 hold expiries).
 - Cross-SDK: Go peer to desktop is Opus only. The Go peer publishes video (VP8, H.264) only once its token lists the
   source in `CanPublishSources`, and the test host's raw debug token grants every source with an empty list. Desktop to
   Go carries microphone and camera.

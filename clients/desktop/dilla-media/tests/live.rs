@@ -607,8 +607,10 @@ fn three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new
         &[(&a_dev, 5), (&b_dev, 5)],
         "Carol sees both cameras at e+1",
     );
-    // Across the commit no frame was refused at all: the frames that came under the new KID before the receiver held
-    // its key were held and released, not dropped.
+    // Across the commit no frame was refused but at most 10 hold expiries (`refused_none`: track-bind timing; the
+    // counter is per call, so it cannot tell those from a commit's): the frames that came under the new KID before the
+    // receiver held its key were held and released. The drain on key install is held by
+    // glue::a_held_frame_drains_when_its_track_is_bound_and_when_its_key_is_installed.
     for p in [&mut a, &mut b, &mut c] {
         let s = p.stats();
         refused_none(&s);
@@ -663,13 +665,16 @@ fn three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new
     let bob_at = (opened(&sb, &a1), opened(&sb, &c1));
     let at_alice_carol = (opened(&sa, &b1), opened(&sc, &b1));
     // Frames under a KID Bob holds no key for are held, then dropped as `holdExpired` 2 s later (the hold's bound):
-    // each one counted once, so the count grows only while Alice's and Carol's frames keep reaching him.
+    // each one counted once, so the count grows only while Alice's and Carol's frames keep reaching him. It lags the
+    // window by that 2 s: its growth proves frames arrived from about 2 s before the window to 2 s before its end.
     let expired = |s: &Value| s["media"]["failed"]["holdExpired"].as_u64().unwrap_or(0);
     let reached_bob = expired(&sb);
+    // Bob's e+1 frames are refused as a removed member's while e+1 is retained (10 s after the e+2 install), then as a
+    // stale epoch: both are refusals of his frames, so the control counts both and does not depend on the retention.
     let mismatch = |s: &Value| {
-        s["media"]["failed"]["E_SFRAME_SENDER_MISMATCH"]
-            .as_u64()
-            .unwrap_or(0)
+        let f = &s["media"]["failed"];
+        f["E_SFRAME_SENDER_MISMATCH"].as_u64().unwrap_or(0)
+            + f["E_SFRAME_STALE_EPOCH"].as_u64().unwrap_or(0)
     };
     let refused_at = (mismatch(&sa), mismatch(&sc));
     let bob_cams = cameras(&mut b);
@@ -693,7 +698,7 @@ fn three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new
     let (sa, sb, sc) = (a.stats(), b.stats(), c.stats());
     // The window's positive controls: Alice's and Carol's frames did reach Bob (held and dropped, about 3 s of two
     // microphones and two cameras; he opened none of them), and Bob's reached Alice and Carol (refused as a removed
-    // member's).
+    // member's, or as a stale epoch once e+1's retention ran out).
     assert!(
         expired(&sb) > reached_bob + 50,
         "no frame reached Bob in the window: {sb}"
