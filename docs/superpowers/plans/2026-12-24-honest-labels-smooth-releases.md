@@ -215,6 +215,30 @@
 - [ ] **Step 4: Run** `go test ./internal/api/... -count=1` on SQLite and the new tests on Postgres; `golangci-lint`; the desktop tests you touched; `npm run check:copy`. Expected: PASS.
 - [ ] **Step 5: Docs, then commit.**
 
+### Task 10: Bot changes run the Bot shard in the pull request; every Postgres leg runs; small corrections to the checks
+
+**Context:** three CI gaps found during this batch. (1) The Linux Bot shard (`gpui-linux-x64-bot` in `.github/workflows/desktop-gpui.yml`, gated through `scripts/ci-areas.mjs:137-141`) runs only on a push to main, in the nightly and in a release run, so a change to the Bot is first tested after it merged: that is how main went red on 2026-12-24 and why the new end-to-end test `a_pruned_bot_resyncs_its_leaf_and_posts_again` would not run in its own pull request. (2) `POSTGRES_API_RUN` in `scripts/go-shard.mjs` names a few tests, so about twenty `internal/api` tests that have a Postgres leg run it nowhere in CI. (3) The review of Task 1 left five small points (its Minors 1, 3, 4, 5 and 6, in the SDD workspace's `task-1-review.md`).
+
+**Files:**
+- Modify: `scripts/ci-areas.mjs`, `.github/workflows/desktop-gpui.yml`, `scripts/check-ci-workflow.mjs`, `scripts/go-shard.mjs`, `scripts/ci-local-plan.mjs`, `scripts/ci-nightly-issue.mjs` (only if Minor 1 needs it), `docs/dev/testing.md`, the CI table in `CONTRIBUTING.md`
+- Test: `scripts/ci-areas.test.mjs`, `scripts/check-ci-workflow.test.mjs`, `scripts/go-shard.test.mjs`, `scripts/ci-local.test.mjs`
+
+**Behaviour:**
+- **Bot shard.** A pull request that changes the Bot runs the Bot shard in the pull-request tier. "The Bot" is `internal/bot/**`, `cmd/dillabot/**`, the Bot's tests and test host in `clients/desktop/dilla-client` (`tests/bot.rs`, `tests/releases.rs`, `src/testing/host/**`), and whatever the shard's own steps build from (read the shard to find it). Other pull requests are unchanged: no Bot shard, no extra Mac or Windows job. Main, the nightly and the release tier are unchanged.
+- **Postgres legs.** Every `internal/api` test that has a Postgres leg runs it in the go-postgres job. Find how such a test is recognised (its name or a helper it calls) and make the pattern follow that, so a new test is picked up without editing a list. If the job would pass 15 minutes on CI's timings (the two shards took 563 s and 734 s on 2026-12-24), split by the existing shard mechanism and say so.
+- **The ok jobs' rule (Minor 1).** The jq rule requires one JSON object: text that is an array, or two objects, fails, as `resultsOfNeeds` already does.
+- **The frame-rate budgets (Minors 3 and 4).** The 30 fps budget is measured before the 60 fps one. A missed 30 fps budget in the nightly tier is recorded and fails the step at its end, after the cargo lines that follow it have run.
+- **Leftovers (Minors 5 and 6).** The dead `contains(needs.*.result…)` atom leaves `scripts/ci-local-plan.mjs`; the two wordings are corrected (`docs/dev/testing.md:60-61`, the comment near `desktop-gpui.yml:883`).
+
+- [ ] **Step 1: Write the failing tests:**
+  - `a_bot_change_runs_the_bot_shard_in_a_pull_request` and `a_desktop_only_change_runs_no_bot_shard` (ci-areas), and the checker test that the Bot shard's condition admits the pull-request tier only through the Bot area.
+  - `every_api_test_with_a_postgres_leg_matches_the_postgres_run` (go-shard: list the tests from the source and compare with the pattern).
+  - `the_ok_rule_refuses_text_that_is_not_one_object` (the step's jq expression on an array and on two objects).
+  - `the_30_fps_budget_runs_first_and_a_miss_fails_at_the_end_of_the_step`.
+- [ ] **Step 2: Implement.**
+- [ ] **Step 3: Run** `npm run check:ci` and `npm run test:ci-check`. Expected: PASS.
+- [ ] **Step 4: Docs, then commit**, one commit per behaviour.
+
 ## Later in this batch
 
 - **Dependabot** (backlog R9): the triage is done; the config changes and the ports follow the alpha.48 release.
@@ -223,5 +247,5 @@
 
 ## Order and models
 
-- **Order:** T1, T3 and T4 touch disjoint files and run in parallel. T2 builds the desktop crates. T5 (added after the review of T4) touches the same workflow and checker as T1, so it follows T1. T6, then T7 (the release hold) edit the checker too and follow T5. T8 is done last, when the pull request is finalised. T9 (added from T2's findings) touches the server's moderation checks and the desktop's offers.
-- **Models:** Fable for T1, T2, T6, T7, T8, T9 and every review; Opus for T3, T4 and T5.
+- **Order:** T1, T3 and T4 touch disjoint files and run in parallel. T2 builds the desktop crates. T5 (added after the review of T4) touches the same workflow and checker as T1, so it follows T1. T6, then T7 (the release hold) edit the checker too and follow T5. T8 is done last, when the pull request is finalised. T9 (added from T2's findings) touches the server's moderation checks and the desktop's offers. T10 (CI gaps found in this batch) follows T7 in the workflow and checker files.
+- **Models:** Fable for T1, T2, T6, T7, T8, T9, T10 and every review; Opus for T3, T4 and T5.
