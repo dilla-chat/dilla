@@ -40,7 +40,8 @@
 #   gate       main's first attempt, alone (no other sign run unfinished); tag -> commit -> green release run -> on
 #              main, Cargo version -> the declared hold: when the desktop notes at that commit name a server release
 #              (a `Server:` line), desktop-publish has a required reviewer, so publish will wait for the go -> green
-#              desktop-gpui nightly or release run on the tree -> draft prerelease by github-actions[bot] with exactly the Linux files -> their
+#              desktop-gpui nightly or release run on the tree -> no desktop release with a higher version is public
+#              -> draft prerelease by github-actions[bot] with exactly the Linux files -> their
 #              digests equal SHA256SUMS and the build-provenance attestation subjects. Hands the verified files on.
 #   build-mac  macos-15, desktop-release: the release binary from the tagged commit (pinned libwebrtc, --locked, no
 #              cache), Dilla.app signed with Developer ID, notarized and stapled, the DMG and the updater's zip
@@ -55,7 +56,8 @@
 #              file against it and the signed feed. It never takes the release out of draft; it hands on the SHA-256 of
 #              the SHA256SUMS it uploaded
 #   publish    desktop-publish (no secret): checks the release again (the gated one, nine files, the SHA256SUMS attach
-#              uploaded, every file the signed feed's), then takes it out of draft, unless it is already public
+#              uploaded, every file the signed feed's; for a draft also that no newer desktop release is public),
+#              then takes it out of draft, unless it is already public
 #   store-submit  after publish, a desktop-v tag only: submits the MSIX to the Microsoft Store when listed (skips with a
 #              notice otherwise, or when the Store auth or link is not there yet); feed never waits for it
 #   feed       after publish (never on the dry run), in the `pages` concurrency group: checks that the release is
@@ -656,6 +658,10 @@ jobs:
       # A second run that insisted on a draft could then never pass, and feed, which needs this job, could never run.
       # Every file is checked the same way in both cases. The output says which case it is, and is written last, so it
       # exists only when every check passed.
+      # A draft is published only while no desktop release with a higher version is public (fix round 2, A): a re-run
+      # of this job passes no gate, and the run may have waited while a newer release went out. The gate script's own
+      # check answers (not-overtaken; the dry-run tag is not asked). A release that is already public is not asked:
+      # nothing is being published.
       - name: The release is still the complete, signed one
         id: release
         env:
@@ -669,6 +675,7 @@ jobs:
             "$(printf '%s\tfalse\t9' "$TAG")") state=public; echo "already public: nothing to publish" ;;
             *) echo "the release is not $TAG with nine files"; exit 1 ;;
           esac
+          if [ "$state" = draft ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" not-overtaken "$TAG"; fi
           gh release download "$TAG" --dir "$RUNNER_TEMP/check"
           cd "$RUNNER_TEMP/check"
           test "$(ls | wc -l)" -eq 9

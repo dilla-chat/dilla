@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { ACTIVE_STATUSES, cargoVersion, checkFeed, linuxAssets, parseSums, parseTag, PUBLISH_ENVIRONMENT, RELEASE_WORKFLOW, RELEASE_WORKFLOW_NAME, runGate, SIGN_WORKFLOW, TAG as TAG_PATTERN } from './desktop-gpui-gate.mjs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ACTIVE_STATUSES, cargoVersion, checkFeed, linuxAssets, listReleases, parseSums, parseTag, PUBLISH_ENVIRONMENT, RELEASE_WORKFLOW, RELEASE_WORKFLOW_NAME, requireNotOvertaken, runGate, SIGN_WORKFLOW, TAG as TAG_PATTERN } from './desktop-gpui-gate.mjs';
 import { assetNames, build } from './desktop-gpui-feed.mjs';
 
 const REPO = 'o/r';
@@ -33,7 +35,8 @@ function world(over = {}) {
   const table = {
     [`/repos/${REPO}/commits/refs/tags/${tag}`]: { sha: over.tagSha ?? SHA },
     [`/repos/${REPO}/actions/runs/${RUN}`]: trigger,
-    [`/repos/${REPO}/releases?per_page=100&page=1`]: over.releases ?? [{ id: 1, tag_name: 'v1.0.0', draft: false }, release],
+    // The repository's releases: an old server release, whatever desktop releases `over.published` adds, and the draft.
+    [`/repos/${REPO}/releases?per_page=100&page=1`]: over.releases ?? [{ id: 1, tag_name: 'v1.0.0', draft: false }, ...(over.published ?? []), release],
   };
   for (const status of ['queued', 'in_progress', 'waiting', 'requested', 'pending']) table[`/repos/${REPO}/actions/workflows/desktop-sign.yml/runs?status=${status}&per_page=100`] = { workflow_runs: signRuns[status] ?? [] };
   // The newest runs with no status filter (the run itself, unless `over` says otherwise).
@@ -300,6 +303,123 @@ test('a run that has not completed blocks whatever its status is called', async 
   await assert.rejects(blocked.gate(), /one release at a time/);
   assert.deepEqual([blocked.gitCalls, blocked.ghCalls, blocked.seen.filter((path) => !path.includes('/runs?'))], [[], [], []]);
   rmSync(blocked.dir, { recursive: true, force: true });
+});
+
+// Fix round 2 (A). The rule "one release at a time" lives in the gate, and a re-run of publish passes no gate. So an
+// old run's publish, re-run after a newer release went public, would publish the old release late: no feed could name
+// it (the site never goes back), and the releases feed would list it as the newest. "desktop release" run by hand from
+// an old, unreleased tag had the same hole at the gate. One check closes both: no desktop release with a higher
+// version is public. Versions are compared as versions (compareVersions, the order the notes check and the release
+// notes use), never by publication time, by the order of the list or as text.
+const SCRIPT = fileURLToPath(new URL('./desktop-gpui-gate.mjs', import.meta.url));
+const publicRelease = (tag, more = {}) => ({ id: 500, tag_name: tag, draft: false, prerelease: true, published_at: '2026-12-25T00:00:00Z', ...more });
+/** An API that serves the release list in pages of 100, and nothing else. */
+function releasesApi(releases) {
+  const seen = [];
+  const api = async (path) => {
+    seen.push(path);
+    const page = /^\/repos\/o\/r\/releases\?per_page=100&page=([1-9]\d*)$/.exec(path)?.[1];
+    if (page === undefined || !Array.isArray(releases)) throw new Error(`GitHub API GET ${path.split('?')[0]} failed (404)`);
+    return structuredClone(releases.slice((page - 1) * 100, page * 100));
+  };
+  return Object.assign(api, { seen });
+}
+
+test('an_older_release_is_never_published_after_a_newer_one', async () => {
+  const tag = 'desktop-v0.2.0-alpha.49';
+  const check = (releases, own = tag) => requireNotOvertaken({ api: releasesApi(releases), repo: REPO, tag: own });
+  // The whole first sentence of the refusal, from its first character: it names the newer release and this one.
+  const overtakenBy = (other) => (error) => error.message.startsWith(`${other} is already public and is newer than ${tag}: an older desktop release is never published after a newer one`);
+  // Nothing newer is public: older desktop releases, server releases and Electron's old tag whatever their numbers,
+  // this release itself (a draft, or already public), and no release at all.
+  await check([publicRelease('desktop-v0.2.0-alpha.48'), publicRelease('desktop-gpui-v0.2.0-alpha.28'), publicRelease('server-v9.9.9', { prerelease: false }), publicRelease('v9.9.9'), publicRelease('desktop-v0.1.0-beta.5'), { id: 99, tag_name: tag, draft: true, prerelease: true }]);
+  await check([publicRelease(tag)]);
+  await check([]);
+  // A higher version that is still a draft does not count: nobody was told about it.
+  await check([{ id: 7, tag_name: 'desktop-v0.2.0-alpha.50', draft: true, prerelease: true, published_at: null }]);
+  // A higher version that is public refuses, and the refusal names it and says what to do.
+  await assert.rejects(check([publicRelease('desktop-v0.2.0-alpha.48'), publicRelease('desktop-v0.2.0-alpha.50')]), (error) => overtakenBy('desktop-v0.2.0-alpha.50')(error) && /Delete this release's draft/.test(error.message) && /RELEASING\.md, "When a desktop run fails"/.test(error.message));
+  // By version, not as text and not by date: alpha.100 is above alpha.49, a later minor line is above it, and a
+  // release in the old tag format counts like any other. A newer release that was published EARLIER still counts,
+  // and an older one that was published later does not.
+  for (const other of ['desktop-v0.2.0-alpha.100', 'desktop-v0.3.0-alpha.1', 'desktop-v1.0.0-alpha.0', 'desktop-gpui-v0.2.0-alpha.50']) await assert.rejects(check([publicRelease(other)]), overtakenBy(other), other);
+  await assert.rejects(check([publicRelease('desktop-v0.2.0-alpha.50', { published_at: '2020-01-01T00:00:00Z' })]), overtakenBy('desktop-v0.2.0-alpha.50'));
+  await check([publicRelease('desktop-v0.2.0-alpha.9', { published_at: '2030-01-01T00:00:00Z' }), publicRelease('desktop-v0.2.0-alpha.5')]);
+  await assert.rejects(check([publicRelease('desktop-v0.2.0-alpha.9')], 'desktop-v0.2.0-alpha.10').then(() => check([publicRelease('desktop-v0.2.0-alpha.10')], 'desktop-v0.2.0-alpha.9')), /desktop-v0\.2\.0-alpha\.10 is already public and is newer than desktop-v0\.2\.0-alpha\.9/);
+  // Of several newer ones the newest is named, wherever it stands in the list.
+  await assert.rejects(check([publicRelease('desktop-v0.2.0-alpha.51'), publicRelease('desktop-v0.2.0-alpha.52'), publicRelease('desktop-v0.2.0-alpha.50')]), overtakenBy('desktop-v0.2.0-alpha.52'));
+  // Every page is read: the newer release may be the 101st entry.
+  const filler = Array.from({ length: 100 }, (_, i) => publicRelease(`server-v0.0.${i}`, { id: 1000 + i }));
+  const paged = releasesApi([...filler, publicRelease('desktop-v0.2.0-alpha.50')]);
+  await assert.rejects(requireNotOvertaken({ api: paged, repo: REPO, tag }), overtakenBy('desktop-v0.2.0-alpha.50'));
+  assert.deepEqual(paged.seen, [`/repos/${REPO}/releases?per_page=100&page=1`, `/repos/${REPO}/releases?per_page=100&page=2`]);
+  assert.equal((await listReleases(releasesApi(filler), REPO)).length, 100);
+  // The dry-run tag is never published and is below every release: it is not asked, and nothing is read.
+  const dry = releasesApi([publicRelease('desktop-v0.2.0-alpha.50')]);
+  await requireNotOvertaken({ api: dry, repo: REPO, tag: 'desktop-gpui-v0.0.0-alpha.0' });
+  assert.deepEqual(dry.seen, []);
+  // What cannot be established refuses: a list that cannot be read or is no list, an entry that is no release, a
+  // desktop release that does not say whether it is a draft, and a tag that is no desktop release tag.
+  await assert.rejects(check(null), /failed \(404\)/);
+  for (const answer of [{}, 'none', { releases: [] }]) await assert.rejects(requireNotOvertaken({ api: async () => answer, repo: REPO, tag }), /malformed release list/);
+  for (const entry of [null, 'desktop-v0.2.0-alpha.50', {}, { tag_name: 50 }, []]) await assert.rejects(check([publicRelease('desktop-v0.2.0-alpha.48'), entry]), /malformed release list/, JSON.stringify(entry));
+  for (const draft of [undefined, null, 'false', 0]) await assert.rejects(check([{ id: 1, tag_name: 'desktop-v0.2.0-alpha.50', draft }]), /cannot tell whether desktop-v0\.2\.0-alpha\.50 is public/, String(draft));
+  for (const own of ['v1.2.3', 'server-v0.6.0', 'desktop-v0.1.0-beta.5', '', undefined, null, 49]) await assert.rejects(requireNotOvertaken({ api: releasesApi([]), repo: REPO, tag: own }), /is not a desktop release tag/, String(own));
+});
+
+test('the_gate_refuses_a_release_that_a_newer_one_has_overtaken', async () => {
+  const version = '0.2.0-alpha.49';
+  const tag = `desktop-v${version}`;
+  // "desktop release" run by hand from an old tag that was never released, after a newer release went public.
+  const w = world({ version, tag, published: [publicRelease('desktop-v0.2.0-alpha.48'), publicRelease('desktop-v0.2.0-alpha.50')] });
+  await assert.rejects(w.gate(), (error) => error.message.startsWith('desktop-v0.2.0-alpha.50 is already public and is newer than desktop-v0.2.0-alpha.49: '));
+  // Nothing was downloaded and no output was written, so no Mac job starts.
+  assert.deepEqual(w.ghCalls, []);
+  assert.throws(() => readFileSync(w.env.GITHUB_OUTPUT), /ENOENT/);
+  rmSync(w.dir, { recursive: true, force: true });
+  await refuses({ ...dispatched(), version, tag, published: [publicRelease('desktop-gpui-v0.2.0-alpha.50')] }, /desktop-gpui-v0\.2\.0-alpha\.50 is already public and is newer than/);
+  // Older public releases and a newer draft do not stop it; the gate reads the list once for both checks.
+  const ok = world({ version, tag, published: [publicRelease('desktop-v0.2.0-alpha.48'), { id: 7, tag_name: 'desktop-v0.2.0-alpha.50', draft: true, prerelease: true }] });
+  assert.equal((await ok.gate()).tag, tag);
+  assert.equal(ok.seen.filter((path) => path.includes('/releases?')).length, 1);
+  rmSync(ok.dir, { recursive: true, force: true });
+  // The dry-run tag is below every release, and passes.
+  const dry = world({ version: '0.0.0-alpha.0', published: [publicRelease('desktop-v0.2.0-alpha.50')] });
+  assert.equal((await dry.gate()).dry_run, 'true');
+  rmSync(dry.dir, { recursive: true, force: true });
+  // A release list the gate cannot read as releases refuses.
+  await refuses({ version, tag, releases: [null] }, /malformed release list/);
+  await refuses({ version, tag, releases: [{ id: 1, tag_name: 'desktop-v0.2.0-alpha.50' }] }, /cannot tell whether desktop-v0\.2\.0-alpha\.50 is public/);
+});
+
+// publish runs the check as `desktop-gpui-gate.mjs not-overtaken "$TAG"` (desktop-sign.yml). A script that did nothing
+// would let everything through, so the command line is tried too: with no network it can only pass for the dry-run tag.
+test('the not-overtaken command refuses what it cannot check, also when started through a link', () => {
+  const run = (args, env = {}, script = SCRIPT) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, GITHUB_REPOSITORY: REPO, GH_TOKEN: 't', ...env } });
+  const dry = run(['not-overtaken', 'desktop-gpui-v0.0.0-alpha.0']);
+  assert.deepEqual([dry.status, dry.stderr], [0, '']);
+  assert.match(dry.stdout, /the dry-run tag is never published/);
+  const bad = run(['not-overtaken', 'v1.2.3']);
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /^desktop-gpui-gate: "v1\.2\.3" is not a desktop release tag/);
+  // No token, or no repository: refused before anything is asked.
+  for (const env of [{ GH_TOKEN: '' }, { GITHUB_REPOSITORY: '' }, { GITHUB_REPOSITORY: 'not a repo' }]) {
+    const r = run(['not-overtaken', 'desktop-v0.2.0-alpha.49'], env);
+    assert.equal(r.status, 1, JSON.stringify(env));
+    assert.match(r.stderr, /GH_TOKEN is required|GITHUB_REPOSITORY must be owner\/name/);
+  }
+  // A wrong number of arguments is a usage error, never a pass.
+  for (const args of [['not-overtaken'], ['not-overtaken', 'desktop-v0.2.0-alpha.49', 'more'], ['overtaken'], []]) assert.equal(run(args).status, 2, args.join(' '));
+  // Started through a path with a link in it, the script still runs (it once compared its own path as text, found
+  // them different, did nothing and exited 0: a check that passes without running).
+  const dir = mkdtempSync(join(tmpdir(), 'dilla-gpui-gate-link-'));
+  try {
+    symlinkSync(dirname(SCRIPT), join(dir, 'scripts'));
+    const linked = join(dir, 'scripts', 'desktop-gpui-gate.mjs');
+    assert.equal(run(['not-overtaken', 'v1.2.3'], {}, linked).status, 1);
+    assert.equal(run([], {}, linked).status, 2);
+    assert.match(run(['not-overtaken', 'desktop-gpui-v0.0.0-alpha.0'], {}, linked).stdout, /the dry-run tag is never published/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('the workflows are the renamed desktop-release.yml and desktop-sign.yml', () => {

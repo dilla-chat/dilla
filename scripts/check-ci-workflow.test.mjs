@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { areasFor, BOT_AREA, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { botShardProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { botShardProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
@@ -3189,6 +3189,8 @@ function signStepText(job, name) {
 }
 const UNDRAFT_STEP = "      - name: Publish the release\n        if: needs.gate.outputs.dry_run == 'false' && steps.release.outputs.state == 'draft'\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: gh release edit \"$TAG\" --draft=false\n";
 const RECHECK_STEP = 'The release is still the complete, signed one';
+/** publish's re-check, right after it knows the release is a draft or public (fix round 2, A). */
+const NOT_OVERTAKEN_LINE = 'if [ "$state" = draft ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" not-overtaken "$TAG"; fi';
 const UNDRAFT_IF = "        if: needs.gate.outputs.dry_run == 'false' && steps.release.outputs.state == 'draft'\n";
 const ATTACH_STEP = 'Attach the macOS and Windows assets and the full SHA256SUMS';
 const REDOWNLOAD_STEP = "The draft's files are the signed ones";
@@ -3286,6 +3288,8 @@ test('publish_rechecks_the_draft_after_the_wait_and_publishes_last', () => {
     `  "$(printf '%s\\tfalse\\t9' "$TAG")") state=public; echo "already public: nothing to publish" ;;`,
     '  *) echo "the release is not $TAG with nine files"; exit 1 ;;',
     'esac',
+    // Fix round 2 (A): a draft is published only while no newer desktop release is public.
+    NOT_OVERTAKEN_LINE,
     'gh release download "$TAG" --dir "$RUNNER_TEMP/check"',
     'cd "$RUNNER_TEMP/check"',
     'test "$(ls | wc -l)" -eq 9',
@@ -3320,6 +3324,33 @@ test('publish_rechecks_the_draft_after_the_wait_and_publishes_last', () => {
   const checkoutText = '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n';
   // The tag's own files never run after the go.
   assertReported(gpuiSignProblems(inJob('publish', checkoutText, checkoutText.replace('        with:\n', '        with:\n          ref: ${{ needs.gate.outputs.sha }}\n'))), "it runs main's code only");
+});
+
+// Fix round 2 (A). The rule "one release at a time" lives in the gate, and a re-run of publish passes no gate. A held
+// or failed run can sit for days while a newer release is tagged, signed and published; re-running the old run's
+// publish then would publish the older release after the newer one. So publish asks the gate script's own check
+// (desktop-gpui-gate.mjs not-overtaken, tested in desktop-gpui-gate.test.mjs) before it acts on a draft.
+test('publish_refuses_a_draft_that_a_newer_release_has_overtaken', () => {
+  const recheck = signJobs().publish.steps.find((s) => s.name === RECHECK_STEP);
+  const lines = recheck.run.split('\n');
+  // Right after the step has found which case it is, and before anything else: only a draft is asked (a release that
+  // is already public is not being published), and the state output, written last, exists only when it passed.
+  assert.equal(lines[lines.indexOf('esac') + 1], NOT_OVERTAKEN_LINE);
+  assert.ok(lines.indexOf(NOT_OVERTAKEN_LINE) < lines.indexOf('echo "state=$state" >> "$GITHUB_OUTPUT"'));
+  assert.ok(GPUI_SIGN_PUBLISH_RECHECK.split('\n').includes(NOT_OVERTAKEN_LINE));
+  // The command is one the gate script has, with exactly this many arguments (a usage error is no pass either).
+  const script = readFileSync(join(REPO_ROOT, 'scripts/desktop-gpui-gate.mjs'), 'utf8');
+  assert.match(script, /command === 'not-overtaken' && args\.length === 1/);
+  const edited = (to) => gpuiSignProblems(inJob('publish', `          ${NOT_OVERTAKEN_LINE}\n`, to));
+  const no = 'job "publish" step `found="$(gh api';
+  // Gone, made harmless, asked of the wrong case, asked of another tag, or moved behind the output.
+  assertReported(edited(''), no);
+  assertReported(edited(`          ${NOT_OVERTAKEN_LINE.replace('; fi', ' || true; fi')}\n`), no);
+  assertReported(edited(`          ${NOT_OVERTAKEN_LINE.replace('= draft', '= public')}\n`), no);
+  assertReported(edited(`          ${NOT_OVERTAKEN_LINE.replace('"$TAG"', 'desktop-gpui-v0.0.0-alpha.0')}\n`), no);
+  assertReported(edited(`          ${NOT_OVERTAKEN_LINE.replace('not-overtaken', 'check-feed')}\n`), no);
+  const written = '          echo "state=$state" >> "$GITHUB_OUTPUT"\n';
+  assertReported(gpuiSignProblems((t) => inJob('publish', written, `${written}          ${NOT_OVERTAKEN_LINE}\n`)(inJob('publish', `          ${NOT_OVERTAKEN_LINE}\n`, '')(t))), no);
 });
 
 // Fix round 1: publish may run again, so it must be safe to. The un-draft can take effect and still report a failure;
@@ -3367,8 +3398,14 @@ test('the publish re-check passes the draft attach completed and refuses any cha
     '  "api repos/o/r/releases/99") printf \'%s\\t%s\\t%s\\n\' "$STUB_TAG" "$STUB_IS_DRAFT" "$(ls "$STUB_DRAFT" | wc -l)" ;;',
     '  *) echo "unexpected gh $*" >&2; exit 2 ;;', 'esac', '',
   ].join('\n'), { mode: 0o755 });
-  // node: check-feed's stand-in records how it was called and exits as told (desktop-gpui-gate.test.mjs tests the real one).
-  writeFileSync(join(bin, 'node'), '#!/bin/sh\nprintf \'%s\\n\' "$PWD" "$@" > "$STUB_NODE_LOG"\nexit "$STUB_FEED_STATUS"\n', { mode: 0o755 });
+  // node: the gate script's stand-in (desktop-gpui-gate.test.mjs tests the real one). It records each call as one
+  // line, the directory it ran in and its arguments, and exits as told for that command.
+  writeFileSync(join(bin, 'node'), [
+    '#!/bin/sh', '{ printf \'%s\' "$PWD"; printf \'\\t%s\' "$@"; echo; } >> "$STUB_NODE_LOG"', 'case "$2" in',
+    '  check-feed) exit "$STUB_FEED_STATUS" ;;',
+    '  not-overtaken) exit "$STUB_OVERTAKEN_STATUS" ;;',
+    '  *) echo "unexpected node $*" >&2; exit 64 ;;', 'esac', '',
+  ].join('\n'), { mode: 0o755 });
   const linux = ['AppImage', 'tar.gz', 'deb', 'rpm', 'aur.tar.gz'].map((ext) => `dilla-${version}-linux-x64.${ext}`);
   const built = [`dilla-${version}-mac-arm64.dmg`, `dilla-${version}-mac-arm64.zip`, `dilla-${version}-win-x64-setup.exe`];
   for (const name of [...linux, ...built]) writeFileSync(join(assets, name), `bytes of ${name}`);
@@ -3376,7 +3413,7 @@ test('the publish re-check passes the draft attach completed and refuses any cha
   writeFileSync(join(assets, 'SHA256SUMS'), linux.map((name) => `${digest(join(assets, name))}  ${name}\n`).join(''));
   const gatedSums = digest(join(assets, 'SHA256SUMS'));
   for (const name of [...linux, 'SHA256SUMS']) writeFileSync(join(draft, name), readFileSync(join(assets, name)));
-  const bash = (script, cwd, env) => spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { cwd, encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', TAG: tag, VERSION: version, STUB_TAG: tag, STUB_IS_DRAFT: 'true', STUB_FEED_STATUS: '0', STUB_NODE_LOG: join(dir, 'node.log'), ...env } });
+  const bash = (script, cwd, env) => spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { cwd, encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', TAG: tag, VERSION: version, STUB_TAG: tag, STUB_IS_DRAFT: 'true', STUB_FEED_STATUS: '0', STUB_OVERTAKEN_STATUS: '0', STUB_NODE_LOG: join(dir, 'node.log'), ...env } });
   // attach's step: the draft holds nine files afterwards, and the output is the digest of the SHA256SUMS in it.
   const output = join(dir, 'output');
   writeFileSync(output, '');
@@ -3395,19 +3432,32 @@ test('the publish re-check passes the draft attach completed and refuses any cha
     mkdirSync(copy);
     for (const name of readdirSync(draft)) writeFileSync(join(copy, name), readFileSync(join(draft, name)));
     change(copy);
-    writeFileSync(join(dir, `output-${n}`), '');
-    const run = bash(recheck.run, dir, { RUNNER_TEMP: join(dir, `temp-${n}`), GITHUB_WORKSPACE: '/w', RELEASE_ID: '99', SUMS_SHA256: attachedSums, STUB_DRAFT: copy, GITHUB_OUTPUT: join(dir, `output-${n}`), ...env });
-    return { status: run.status, stderr: run.stderr, stdout: run.stdout, output: readFileSync(join(dir, `output-${n}`), 'utf8') };
+    for (const name of ['output', 'node']) writeFileSync(join(dir, `${name}-${n}`), '');
+    const run = bash(recheck.run, dir, { RUNNER_TEMP: join(dir, `temp-${n}`), GITHUB_WORKSPACE: '/w', RELEASE_ID: '99', SUMS_SHA256: attachedSums, STUB_DRAFT: copy, GITHUB_OUTPUT: join(dir, `output-${n}`), STUB_NODE_LOG: join(dir, `node-${n}`), ...env });
+    // What the step asked the gate script, in order: each call's directory and arguments.
+    const asked = readFileSync(join(dir, `node-${n}`), 'utf8').split('\n').filter(Boolean).map((line) => line.split('\t'));
+    return { status: run.status, stderr: run.stderr, stdout: run.stdout, output: readFileSync(join(dir, `output-${n}`), 'utf8'), asked, downloaded: existsSync(join(dir, `temp-${n}`, 'check')) };
   };
+  const checkFeed = () => [join(dir, `temp-${n}`, 'check'), '/w/scripts/desktop-gpui-gate.mjs', 'check-feed', '/w/signed/desktop-alpha.json', '/w/signed/desktop-alpha.json.sig', version, '.', '--tag', tag];
+  const notOvertaken = [dir, '/w/scripts/desktop-gpui-gate.mjs', 'not-overtaken', tag];
   const untouched = rechecked();
   assert.deepEqual([untouched.status, untouched.output], [0, 'state=draft\n'], untouched.stderr);
-  assert.deepEqual(readFileSync(join(dir, 'node.log'), 'utf8').trimEnd().split('\n'), [join(dir, `temp-${n}`, 'check'), '/w/scripts/desktop-gpui-gate.mjs', 'check-feed', '/w/signed/desktop-alpha.json', '/w/signed/desktop-alpha.json.sig', version, '.', '--tag', tag]);
+  // A draft: first whether a newer release is public, then the files against the signed feed.
+  assert.deepEqual(untouched.asked, [notOvertaken, checkFeed()]);
   const dmg = built[0];
   // Run again after the un-draft took effect (or after someone published the draft by hand): the same release, public,
   // every file still the signed one. The step passes and says so, and the un-draft's if then skips it.
   const again = rechecked(() => {}, { STUB_IS_DRAFT: 'false' });
   assert.deepEqual([again.status, again.output], [0, 'state=public\n'], again.stderr);
   assert.match(again.stdout, /already public: nothing to publish/);
+  // Nothing is being published then, so "is a newer one public" is not asked: a second publish of a release that is
+  // public must still pass, or feed, which needs this job, could never run.
+  assert.deepEqual(again.asked, [checkFeed()]);
+  assert.deepEqual(rechecked(() => {}, { STUB_IS_DRAFT: 'false', STUB_OVERTAKEN_STATUS: '1' }).status, 0);
+  // Fix round 2 (A): a newer desktop release went public while this draft waited. The step stops at once: nothing is
+  // downloaded, the feed is not asked, and no state is written, so the un-draft cannot run.
+  const overtaken = rechecked(() => {}, { STUB_OVERTAKEN_STATUS: '1' });
+  assert.deepEqual([overtaken.status, overtaken.output, overtaken.asked, overtaken.downloaded], [1, '', [notOvertaken], false], overtaken.stderr);
   const refused = {
     'public, and a file changed': [(copy) => writeFileSync(join(copy, dmg), 'other bytes'), { STUB_IS_DRAFT: 'false' }],
     'public, with a tenth file': [(copy) => writeFileSync(join(copy, 'extra.bin'), 'x'), { STUB_IS_DRAFT: 'false' }],
@@ -3421,6 +3471,8 @@ test('the publish re-check passes the draft attach completed and refuses any cha
     // A consistent swap, which SHA256SUMS alone would pass: only attach's digest of SHA256SUMS (and the feed) catch it.
     'a file and SHA256SUMS changed together': [(copy) => { writeFileSync(join(copy, dmg), 'other bytes'); writeFileSync(join(copy, 'SHA256SUMS'), sums.replace(digest(join(assets, dmg)), digest(join(copy, dmg)))); }],
     'the signed feed disagrees': [() => {}, { STUB_FEED_STATUS: '1' }],
+    'a newer release is public': [() => {}, { STUB_OVERTAKEN_STATUS: '1' }],
+    'the newer-release check cannot run': [() => {}, { STUB_OVERTAKEN_STATUS: '2' }],
     'no digest from attach': [() => {}, { SUMS_SHA256: '' }],
     "the gate's digest, of the six-file draft": [() => {}, { SUMS_SHA256: gatedSums }],
   };

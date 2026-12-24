@@ -19,8 +19,9 @@
 //      owner's go. Notes without the line, or no notes file at the commit, ask nothing of the environment;
 //   5. the commit's tree has a green nightly or release desktop-gpui run and no ci-nightly issue is open
 //      (scripts/server-release-gate.mjs --workflow=desktop-gpui; without RELEASE_TAG it never dispatches);
-//   6. the tag's release is a draft prerelease made by github-actions[bot], holding exactly the five Linux assets and
-//      SHA256SUMS, each uploaded by github-actions[bot];
+//   6. no desktop release with a higher version is public (requireNotOvertaken: an old tag released late would be
+//      published after a newer release), and the tag's release is a draft prerelease made by github-actions[bot],
+//      holding exactly the five Linux assets and SHA256SUMS, each uploaded by github-actions[bot];
 //   7. the downloaded files' SHA-256 equal the API's asset digests and SHA256SUMS, and each Linux asset verifies under
 //      `gh attestation verify` (signed by desktop-release.yml at that tag and commit, in the triggering run, on a
 //      GitHub-hosted runner) with an attestation whose subjects are exactly the five assets and their digests.
@@ -35,18 +36,24 @@
 // names the release's version (with --tag: it is the format-2 feed, and names the release's tag too), and lists exactly
 // the files in a directory by size and sha512.
 //
+// `not-overtaken` is step 6's first half by itself, for publish: a re-run of publish passes no gate, so before it
+// publishes it asks again whether a newer desktop release went public meanwhile (fix round 2, A). One function
+// (requireNotOvertaken) serves the gate and the command.
+//
 // Usage:
 //   GH_TOKEN=... HINT_TAG=... HINT_RUN=... desktop-gpui-gate.mjs gate <download-dir>
 //   desktop-gpui-gate.mjs check-feed <feed.json> <feed.json.sig> <version> <assets-dir> [--tag <tag>]
+//   GH_TOKEN=... GITHUB_REPOSITORY=... desktop-gpui-gate.mjs not-overtaken <tag>
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readdirSync, readFileSync, mkdirSync, lstatSync } from 'node:fs';
+import { appendFileSync, readdirSync, readFileSync, mkdirSync, lstatSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { run as greenRunGate } from './server-release-gate.mjs';
 import { assetNames, loadTrust, verify as verifyFeed } from './desktop-gpui-feed.mjs';
 import { serverLines } from './check-release-notes.mjs';
+import { compareVersions } from './desktop-gpui-release-notes.mjs';
 
 export const SIGN_WORKFLOW = '.github/workflows/desktop-sign.yml';
 export const RELEASE_WORKFLOW = '.github/workflows/desktop-release.yml';
@@ -164,6 +171,46 @@ export async function requireDeclaredHold({ api, git, repo, sha, version }) {
   return true;
 }
 
+/** Every release of the repository, page by page. Drafts are in the list only for a token that can write. */
+export async function listReleases(api, repo) {
+  const releases = [];
+  for (let page = 1; ; page++) {
+    const list = await api(`/repos/${repo}/releases?per_page=100&page=${page}`);
+    if (!Array.isArray(list)) throw new Error('malformed release list');
+    releases.push(...list);
+    if (list.length < 100) break;
+    if (page >= 50) throw new Error('too many releases to list');
+  }
+  return releases;
+}
+
+/**
+ * An older desktop release is never published after a newer one (fix round 2, A). Refuses when any release that is
+ * not a draft carries a desktop release tag (parseTag, either format) with a higher version than `tag`'s. Versions are
+ * compared as versions (compareVersions: alpha.10 is above alpha.9, 0.3.0-alpha.1 is above 0.2.0-alpha.50), never by
+ * publication time: a release published late is exactly the case to refuse. A newer draft does not count, and neither
+ * does this release itself.
+ *
+ * The gate runs it (step 6) and so does publish, which a re-run reaches without passing the gate. The dry-run tag is
+ * never published and is below every release, so it is not asked and nothing is read. `releases` is the list when the
+ * caller has read it already; otherwise it is read here. Whatever cannot be established is a refusal.
+ */
+export async function requireNotOvertaken({ api, repo, tag, releases }) {
+  const own = parseTag(tag);
+  if (!own) throw new Error(`${JSON.stringify(tag ?? null)} is not a desktop release tag`);
+  if (own.version === DRY_RUN_VERSION) return;
+  let newest = null;
+  for (const entry of releases ?? await listReleases(api, repo)) {
+    if (entry === null || typeof entry !== 'object' || typeof entry.tag_name !== 'string') throw new Error('malformed release list');
+    const other = parseTag(entry.tag_name);
+    if (!other) continue;
+    if (typeof entry.draft !== 'boolean') throw new Error(`cannot tell whether ${other.tag} is public`);
+    if (entry.draft || compareVersions(other.version, own.version) <= 0) continue;
+    if (!newest || compareVersions(other.version, newest.version) > 0) newest = other;
+  }
+  if (newest) throw new Error(`${newest.tag} is already public and is newer than ${own.tag}: an older desktop release is never published after a newer one (no feed could name it, and the releases feed would list it as the newest). Delete this release's draft and leave its tag (RELEASING.md, "When a desktop run fails")`);
+}
+
 /** The subjects of one verified attestation as "name sha256" lines, sorted. */
 const subjectSet = (result) => (result?.verificationResult?.statement?.subject ?? [])
   .map((s) => `${s?.name} ${s?.digest?.sha256}`).sort().join('\n');
@@ -226,15 +273,10 @@ export async function runGate({ env, api, git, gh, downloadDir, greenRun = green
   // 5. A green nightly or release desktop-gpui run on this commit's tree, and no open ci-nightly issue.
   await greenRun({ GH_TOKEN: env.GH_TOKEN, GITHUB_REPOSITORY: repo }, sha, { workflow: 'desktop-gpui', log, ...greenRunOptions });
 
-  // 6. The draft release.
-  const releases = [];
-  for (let page = 1; ; page++) {
-    const list = await api(`/repos/${repo}/releases?per_page=100&page=${page}`);
-    if (!Array.isArray(list)) throw new Error('malformed release list');
-    releases.push(...list.filter((r) => r?.tag_name === tag));
-    if (list.length < 100) break;
-    if (page >= 50) throw new Error('too many releases to list');
-  }
+  // 6. No newer desktop release is public, and the draft release. One read of the list serves both.
+  const listed = await listReleases(api, repo);
+  await requireNotOvertaken({ api, repo, tag, releases: listed });
+  const releases = listed.filter((r) => r.tag_name === tag);
   if (releases.length !== 1) throw new Error(`expected exactly one release of ${tag}, found ${releases.length}`);
   const [release] = releases;
   if (release.draft !== true || release.prerelease !== true) throw new Error(`the release of ${tag} must be a draft prerelease (draft=${release.draft}, prerelease=${release.prerelease}); a published release is immutable`);
@@ -309,9 +351,20 @@ export function checkFeed(json, sig, version, dir, trust, { now, tag } = {}) {
   return doc;
 }
 
-// Run directly, on every OS: a Windows path (D:\a\...) or one with a space never equals `file://` + argv[1].
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+// Run directly, on every OS: a Windows path (D:\a\...) or one with a space never equals `file://` + argv[1]. The
+// path is compared as given and with its links resolved: node loads the main script by its real path, so a path with a
+// link in it never equals import.meta.url as text, and a script that then did nothing would exit 0. For a check that
+// publish relies on (`not-overtaken`), doing nothing is a pass.
+const startedAs = process.argv[1] ? [resolve(process.argv[1]), realpathSync(process.argv[1])] : [];
+if (startedAs.some((path) => pathToFileURL(path).href === import.meta.url)) {
   const [command, ...args] = process.argv.slice(2);
+  /** The API for a command that asks GitHub: the repository and the token from the environment, or a refusal. */
+  const fromEnv = () => {
+    const repo = process.env.GITHUB_REPOSITORY ?? '';
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('GITHUB_REPOSITORY must be owner/name');
+    if (!process.env.GH_TOKEN) throw new Error('GH_TOKEN is required');
+    return { repo, api: githubApi({ token: process.env.GH_TOKEN }) };
+  };
   try {
     if (command === 'gate' && args.length === 1) {
       const root = resolve(new URL('..', import.meta.url).pathname);
@@ -320,8 +373,11 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     } else if (command === 'check-feed' && (args.length === 4 || (args.length === 6 && args[4] === '--tag'))) {
       const doc = checkFeed(readFileSync(args[0]), readFileSync(args[1]), args[2], args[3], await loadTrust(), args.length === 6 ? { tag: args[5] } : {});
       console.log(`the ${doc.channel} feed for ${doc.version} verifies and matches the ${doc.assets.length} files in ${args[3]}`);
+    } else if (command === 'not-overtaken' && args.length === 1) {
+      await requireNotOvertaken({ ...fromEnv(), tag: args[0] });
+      console.log(parseTag(args[0]).version === DRY_RUN_VERSION ? 'the dry-run tag is never published: not asked' : `no newer desktop release than ${args[0]} is public`);
     } else {
-      console.error('usage: desktop-gpui-gate.mjs gate DOWNLOAD_DIR | check-feed FEED_JSON FEED_SIG VERSION ASSETS_DIR [--tag TAG]');
+      console.error('usage: desktop-gpui-gate.mjs gate DOWNLOAD_DIR | check-feed FEED_JSON FEED_SIG VERSION ASSETS_DIR [--tag TAG] | not-overtaken TAG');
       process.exit(2);
     }
   } catch (error) {

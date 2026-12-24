@@ -2302,6 +2302,12 @@ export const GPUI_SIGN_ATTACH_SUMS = 'echo "sums_sha256=$(sha256sum "$RUNNER_TEM
  * failure, or a draft published by hand. Anything else fails. Every file is checked the same in both cases, and the
  * un-draft runs only for state=draft (GPUI_SIGN_PUBLISH_IF), so a missing output never un-drafts. The output is not
  * named draft, so that no line of the re-check reads like an un-draft (TAKES_OUT_OF_DRAFT).
+ *
+ * Fix round 2 (A): a re-run of publish passes no gate, so "one release at a time" has to hold here too. A draft is
+ * published only while no desktop release with a higher version is public: the gate script's own check
+ * (desktop-gpui-gate.mjs not-overtaken, the function the gate's step 6 calls) runs right after the step knows the
+ * release is a draft, before anything is downloaded. Under the runner's `bash -e` a failing command in the `then`
+ * part ends the step, so no state is written and the un-draft cannot run.
  */
 export const GPUI_SIGN_PUBLISH_RECHECK = [
   `found="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '[.tag_name, .draft, (.assets | length)] | @tsv')"`,
@@ -2310,6 +2316,7 @@ export const GPUI_SIGN_PUBLISH_RECHECK = [
   `  "$(printf '%s\\tfalse\\t9' "$TAG")") state=public; echo "already public: nothing to publish" ;;`,
   '  *) echo "the release is not $TAG with nine files"; exit 1 ;;',
   'esac',
+  'if [ "$state" = draft ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" not-overtaken "$TAG"; fi',
   'gh release download "$TAG" --dir "$RUNNER_TEMP/check"',
   'cd "$RUNNER_TEMP/check"',
   'test "$(ls | wc -l)" -eq 9',

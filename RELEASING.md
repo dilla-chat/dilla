@@ -382,8 +382,11 @@ A re-run does not help when:
   match, or the signed feed disagreeing. The draft was changed after `attach`, and a re-run refuses it again. Delete
   the draft and run "desktop release" by hand from the tag.
 - **the signed feed is gone:** the artifact is kept for 30 days after the `sign` job, and the MSIX as long.
-- **a newer desktop release went public meanwhile:** `publish` would still publish the old release, but its `feed`
-  then fails on purpose, because the site never goes back to an older feed. Delete the old draft instead.
+- **a newer desktop release went public meanwhile:** `publish` refuses ("`<newer tag>` is already public and is
+  newer than `<tag>`"). An older desktop release is never published after a newer one: no feed could name it, because
+  the site never goes back to an older feed, and the releases feed would list it as the newest. A re-run refuses
+  again. Delete the old draft (`gh release delete <tag> --yes`, keeping the tag). The gate refuses the same way,
+  before any Mac job, when "desktop release" is run by hand from an older tag that was never released.
 
 Three rules:
 
