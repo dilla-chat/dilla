@@ -183,8 +183,8 @@ They use catalog entries of `handler_kind` 1, which the picker never shows:
   device sends it itself when it resumes evidence after a reload, under the request id its protected outbox reserved;
 - the Bot page's status, the sealed read `94` `[]` (`manage_community`, offered whatever the features), answered by
   the Bot from its own state: `[null, [1, needs_re_add, starts]]`, `needs_re_add` the Bot channels whose group the Bot
-  cannot join on its own and the caller can view (16-byte ids, ascending: its Welcome to that group went stale or never
-  came), `starts` the last
+  cannot join on its own and the caller can view (16-byte ids, ascending: its Welcome to that group went stale, never
+  came or can never be applied, or its resync of its own leaf was refused, § Bot channels), `starts` the last
   20 music starts, oldest first, as `[first_frame_ms, cold(0|1)]`.
 
 The moderation log reads its two pages as the app operations `160` (`moderation.cases`) and `164`
@@ -297,7 +297,7 @@ the revisions of `GET /v1/bot/revisions` at connect and fetches once if behind.
 An admin marks a text channel as a Bot channel, in the channel's settings or on the Bot page. The Bot is a member of
 Bot channels and posts only there.
 
-The Bot lives only in Bot channel groups. The rule is kept in four places:
+The Bot lives only in Bot channel groups. The rule is kept in seven places:
 
 - Marking a channel runs that channel's membership sync at once. It proposes the Bot's devices into the
   channel's text group, a member of the group (the marking admin's device first) commits the Add, and the Bot
@@ -309,11 +309,27 @@ The Bot lives only in Bot channel groups. The rule is kept in four places:
   stray leaf the Bot holds there (a commit in flight across an unmark, or a stale read, can carry one in). When
   the Bot-channel rule cannot be read, the sync fails closed for the Bot alone: it is left out of the Adds, no
   Bot leaf is proposed out on that guess, and the Removes of members who lost access still run.
+- The Bot's resync of its own leaf in a `text` group (`POST /v1/groups/{id}/resync` from a managed Bot's session,
+  `02` invariant 5) needs its leaf and a Bot channel. With no leaf in the group the request would be a join by
+  external commit, and it is refused however eligible the Bot is. With a leaf it is refused once the access check
+  no longer admits the Bot, which for a `text` group means its channel is not a Bot channel the Bot can view. Both
+  are `404 E_NOT_FOUND`. `call` groups are not narrowed: the Bot joins a call by external commit.
+- A heal (`02` invariant 11) cannot join the Bot to a `text` group: a Bot's external join in a replayed tail is
+  `422 E_COMMIT_INVALID` with `rule = "add_acl"`. A Bot's own-leaf resync in a tail is replayed as it was accepted,
+  whatever the channel is now, because a tail is history and refusing it would strand the heal of the whole group;
+  a leaf this leaves the Bot outside a Bot channel is the stray leaf the membership sync proposes out. A heal that
+  reseeds the group asks the access check for every leaf of the tree it adopts.
+- The Bot registers a `text` group (§ Managed Bot group registration and recovery) only for a Bot channel it can
+  view. For any other text channel the registration is `403 E_FORBIDDEN` and nothing is written. A registered
+  group starts at its registrant's own leaf, with no Add and no Welcome.
 
 On its side the Bot forgets its local MLS state of a text group it was removed from or that is not a Bot
 channel (helper op 27 `group_forget`) and refuses, without applying, a Welcome into such a group. A Bot whose
-Welcome to a Bot channel went stale says so in its status read (`94`), and the Bot page's re-add (below)
-proposes its old leaf out and then its devices in.
+history in a Bot channel's text group was pruned before it read it (its catch-up answers `410 E_PRUNED`, `02`
+§ Retention) rejoins by resyncing its own leaf: the external commit gives it the new epoch only, never a pruned
+one, and it reads on from that commit. When the resync is refused, the Bot forgets the group. A Bot whose Welcome
+to a Bot channel went stale, or whose resync was refused, says so in its status read (`94`), and the Bot page's
+re-add (below) proposes its old leaf out and then its devices in.
 
 A Bot channel is unmarked in the same transaction when its channel stops being an end-to-end text
 channel (a channel PATCH to readable), when the channel is deleted (which also deletes the webhooks
