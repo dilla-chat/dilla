@@ -122,15 +122,18 @@ pub fn pins_view(loaded: Option<&Vec<PinnedItem>>, failed: bool) -> PinsView<'_>
 /// The pins dialog's Retry: forgets the failure and reads the pins once more. A press while no failure is recorded
 /// (a second press before the redraw, a closed dialog) reads nothing.
 fn retry_pins(ui: &gpui::Entity<ui::MessageUi>, channel: ChannelId, cx: &mut App) {
-    let client = ui.read(cx).ctx.as_ref().and_then(|c| c.client.clone());
+    // No client to read with: the failure stays, so the dialog does not wait on a read that never comes.
+    let Some(client) = ui.read(cx).ctx.as_ref().and_then(|c| c.client.clone()) else {
+        return;
+    };
     let mut read = None;
     ui.update(cx, |u, _| {
-        u.retry_pins(channel, || {
-            read = client.map(|c| c.messages().load_pins(channel))
+        u.retry_pins(channel, |token| {
+            read = Some((token, client.messages().load_pins(channel)));
         });
     });
-    if let Some(read) = read {
-        ui::watch_pins_read(ui.clone(), channel, read, cx);
+    if let Some((token, read)) = read {
+        ui::watch_pins_read(ui.clone(), channel, token, read, cx);
     }
 }
 

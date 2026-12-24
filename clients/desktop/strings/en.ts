@@ -598,6 +598,8 @@ export const en = {
   'shell.pins.title': 'Pinned in #{channel}',
   'shell.pins.titleDm': 'Pinned with {name}',
   'shell.pins.empty': 'Nothing is pinned here yet.',
+  'shell.pins.loading': 'Loading pinned messages…',
+  'shell.pins.failed': 'Couldn\'t load pinned messages.',
   'shell.pins.by': 'pinned by {name}',
   'shell.pins.jump': 'go to message',
   'shell.pins.close': 'Close',

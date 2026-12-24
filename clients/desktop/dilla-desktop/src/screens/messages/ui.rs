@@ -219,6 +219,9 @@ pub struct MessageUi {
     pub pins: Option<ChannelId>,
     /// The channels whose pins read failed while their dialog was open (shown as an error with Retry, like `bans_error`).
     pub pins_error: std::collections::HashSet<ChannelId>,
+    /// Which read of a channel's pins is the current one: bumped by open, close and retry, so a late answer of an
+    /// earlier read records nothing.
+    pins_token: HashMap<ChannelId, u64>,
     /// The row a jump flashes, and since when: the flash starts at the row's first draw (the log may need frames to bring
     /// the row in), not at the jump.
     pub flash: Option<(String, Option<Instant>)>,
@@ -1167,20 +1170,47 @@ impl MessageUi {
     pub fn open_pins(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         self.pins = Some(channel);
         self.pins_error.remove(&channel);
+        self.bump_pins(channel);
         cx.notify();
     }
 
-    /// A pins read failed: recorded only while that channel's dialog is still open (a read that outlives its dialog
-    /// leaves nothing behind). Answers whether the view must be drawn again.
-    pub fn pins_read_failed(&mut self, channel: ChannelId) -> bool {
-        self.pins == Some(channel) && self.pins_error.insert(channel)
+    /// Starts a new read generation of `channel`'s pins; answers its token.
+    fn bump_pins(&mut self, channel: ChannelId) -> u64 {
+        let t = self.pins_token.entry(channel).or_insert(0);
+        *t += 1;
+        *t
     }
 
-    /// The pins dialog's Retry: forgets the failure and calls `read` once. With no failure recorded (a second press before
-    /// the redraw, a closed dialog) it does nothing.
-    pub fn retry_pins(&mut self, channel: ChannelId, read: impl FnOnce()) {
+    /// The token of the pins read now current for `channel`.
+    pub fn pins_token_of(&self, channel: ChannelId) -> u64 {
+        self.pins_token.get(&channel).copied().unwrap_or(0)
+    }
+
+    /// A pins read of generation `token` answered. A failure is recorded (and logged by its code only) only while that
+    /// channel's dialog is open and `token` is still the current read: a late answer of an earlier read, or one that
+    /// outlived its dialog, leaves nothing behind. Success, and a read parked for a group that cannot be read yet
+    /// (which answers Ok), record nothing. Answers whether the view must be drawn again.
+    pub fn pins_read_answered<E>(
+        &mut self,
+        channel: ChannelId,
+        token: u64,
+        answer: &Result<Result<(), dilla_client::ClientError>, E>,
+    ) -> bool {
+        let Some(code) = super::actions::failure_code(answer) else {
+            return false;
+        };
+        log::warn!("pins read failed: {code}");
+        self.pins == Some(channel)
+            && self.pins_token_of(channel) == token
+            && self.pins_error.insert(channel)
+    }
+
+    /// The pins dialog's Retry: forgets the failure, starts a new read generation and calls `read` with its token. With
+    /// no failure recorded (a second press before the redraw, a closed dialog) it does nothing.
+    pub fn retry_pins(&mut self, channel: ChannelId, read: impl FnOnce(u64)) {
         if self.pins == Some(channel) && self.pins_error.remove(&channel) {
-            read();
+            let token = self.bump_pins(channel);
+            read(token);
         }
     }
 
@@ -1194,6 +1224,7 @@ impl MessageUi {
         }
         if let Some(channel) = self.pins {
             self.pins_error.remove(&channel);
+            self.bump_pins(channel);
         }
         self.pins = None;
         cx.notify();
@@ -1354,7 +1385,8 @@ pub fn open_pins(channel: ChannelId, client: Option<&Rc<Client>>, window: &Windo
     ui.update(cx, |ui, cx| ui.open_pins(channel, cx));
     if let Some(client) = client {
         let loaded = client.messages().load_pins(channel);
-        watch_pins_read(ui, channel, loaded, cx);
+        let token = ui.read(cx).pins_token_of(channel);
+        watch_pins_read(ui, channel, token, loaded, cx);
     }
 }
 
@@ -1363,17 +1395,15 @@ pub fn open_pins(channel: ChannelId, client: Option<&Rc<Client>>, window: &Windo
 pub fn watch_pins_read<E: 'static>(
     ui: gpui::Entity<MessageUi>,
     channel: ChannelId,
+    token: u64,
     loaded: impl std::future::Future<Output = Result<Result<(), dilla_client::ClientError>, E>>
     + 'static,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
-        let Some(code) = super::actions::failure_code(&loaded.await) else {
-            return;
-        };
-        log::warn!("pins read failed: {code}");
+        let answer = loaded.await;
         cx.update(|cx| {
-            if ui.update(cx, |ui, _| ui.pins_read_failed(channel)) {
+            if ui.update(cx, |ui, _| ui.pins_read_answered(channel, token, &answer)) {
                 cx.refresh_windows();
             }
         });
@@ -1804,29 +1834,45 @@ mod unread_tests {
 mod pins_state_tests {
     use super::*;
 
-    /// A parked read answers Ok with no pins: nothing is recorded, so the dialog keeps its skeleton.
+    type Answer = Result<Result<(), dilla_client::ClientError>, ()>;
+    fn failed() -> Answer {
+        Ok(Err(dilla_client::ClientError::Sync("E_X".into())))
+    }
+
+    fn open(ui: &mut MessageUi, c: ChannelId) -> u64 {
+        ui.pins = Some(c);
+        ui.pins_error.remove(&c);
+        ui.bump_pins(c)
+    }
+
+    /// A parked read answers Ok(Ok(())) with no pins: nothing is recorded, so the dialog keeps its skeleton.
     #[test]
     fn a_parked_pins_read_shows_the_skeleton_not_the_error() {
         use super::super::dialogs::{PinsView, pins_view};
-        let ui = MessageUi::default();
+        let mut ui = MessageUi::default();
         let c = ChannelId([1; 16]);
+        let t = open(&mut ui, c);
+        let parked: Answer = Ok(Ok(()));
+        assert!(!ui.pins_read_answered(c, t, &parked));
         assert!(ui.pins_error.is_empty());
         assert_eq!(
             pins_view(None, ui.pins_error.contains(&c)),
             PinsView::Loading
         );
+        // A real failure is recorded.
+        assert!(ui.pins_read_answered(c, t, &failed()));
     }
 
     #[test]
     fn retry_clears_the_error_and_reads_once() {
         let mut ui = MessageUi::default();
         let c = ChannelId([1; 16]);
-        ui.pins = Some(c);
-        assert!(ui.pins_read_failed(c));
+        let t = open(&mut ui, c);
+        assert!(ui.pins_read_answered(c, t, &failed()));
         let mut reads = 0;
         // Two presses within one frame: the second finds no failure.
-        ui.retry_pins(c, || reads += 1);
-        ui.retry_pins(c, || reads += 1);
+        ui.retry_pins(c, |_| reads += 1);
+        ui.retry_pins(c, |_| reads += 1);
         assert_eq!(reads, 1);
         assert!(ui.pins_error.is_empty());
     }
@@ -1835,12 +1881,35 @@ mod pins_state_tests {
     fn a_failure_after_the_dialog_closed_leaves_nothing_behind() {
         let mut ui = MessageUi::default();
         let c = ChannelId([1; 16]);
-        ui.pins = Some(c);
+        let t = open(&mut ui, c);
         ui.pins = None;
-        assert!(!ui.pins_read_failed(c));
+        assert!(!ui.pins_read_answered(c, t, &failed()));
         assert!(ui.pins_error.is_empty());
         let mut reads = 0;
-        ui.retry_pins(c, || reads += 1);
+        ui.retry_pins(c, |_| reads += 1);
         assert_eq!(reads, 0);
+    }
+
+    /// Read 1 fails late, after a reopen (or retry) whose read 2 succeeded: no error is recorded.
+    #[test]
+    fn a_late_failure_of_an_earlier_read_records_nothing() {
+        let mut ui = MessageUi::default();
+        let c = ChannelId([1; 16]);
+        let read1 = open(&mut ui, c);
+        let read2 = open(&mut ui, c);
+        let ok: Answer = Ok(Ok(()));
+        assert!(!ui.pins_read_answered(c, read2, &ok));
+        assert!(!ui.pins_read_answered(c, read1, &failed()));
+        assert!(ui.pins_error.is_empty());
+        // The same through a retry: read 3 is the retry of a failed read 2.
+        assert!(ui.pins_read_answered(c, read2, &failed()));
+        let mut read3 = 0;
+        ui.retry_pins(c, |t| read3 = t);
+        assert!(
+            !ui.pins_read_answered(c, read2, &failed()),
+            "the failed read answering again"
+        );
+        assert!(ui.pins_error.is_empty());
+        assert!(ui.pins_read_answered(c, read3, &failed()));
     }
 }

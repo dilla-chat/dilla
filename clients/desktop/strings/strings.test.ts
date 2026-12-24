@@ -86,7 +86,7 @@ describe('the copy rules', () => {
     // Desktop alpha.32 adds shell.composer.channels and shell.composer.channelsTitle, the `#` channel list in the composer.
     // The emoji picker (2026-12-16) drops the 33 shell.emoji.* keys (the fixed 32 reactions and the grid's label): emoji.ts names every emoji.
     // The after-reset batch (2026-12-21) adds shell.log.waiting, the log's line while it waits for the connection.
-    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 211);
+    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 213);
   });
   it('holds the conversation copy of L-COPY-03: chrome lower case, dialogs and refusals sentence case', () => {
     assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.emoji.'))).length, 0);
@@ -96,7 +96,7 @@ describe('the copy rules', () => {
       assert.match(en[k], /^[a-z]/, k);
     }
     for (const k of ['shell.delete.title', 'shell.delete.body', 'shell.delete.confirm', 'shell.delete.cancel', 'shell.pins.title', 'shell.pins.titleDm',
-      'shell.pins.empty', 'shell.pins.close', 'shell.drop.title', 'shell.drop.body', 'shell.tray.tooMany', 'shell.tray.notReady',
+      'shell.pins.empty', 'shell.pins.loading', 'shell.pins.failed', 'shell.pins.close', 'shell.drop.title', 'shell.drop.body', 'shell.tray.tooMany', 'shell.tray.notReady',
       'shell.lightbox.close', 'shell.lightbox.save', 'shell.lightbox.previous', 'shell.lightbox.next', 'shell.message.replyNotLoaded', 'shell.tray.failedHint', 'shell.message.attachmentGone'] as const) {
       assert.match(en[k], /^[A-Z]/, k);
     }
