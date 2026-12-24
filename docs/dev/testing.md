@@ -59,7 +59,8 @@ never ran.
 
 Both workflows carry the rule as the same step (jq over `toJSON(needs)`, no checkout), the nightly report applies it
 to the same `toJSON(needs)` (`conclusionOf` in `scripts/ci-nightly-issue.mjs`), and `npm run check:ci` holds all three
-to the same two words.
+to the same two words. The step reads the needs as one JSON object: text that is an array, or two objects, fails it,
+as it fails in the report script.
 `ci-rerun-starved.yml` re-runs a run once when its only damage is jobs that never got a runner; if a job starves in the
 re-run too, the check stays red until someone re-runs the job by hand.
 

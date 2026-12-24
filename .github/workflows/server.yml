@@ -652,7 +652,8 @@ jobs:
   # One check for the whole workflow (the required server-ok). It passes only when every job it needs ended success or
   # skipped (a skip is by design: an area the change does not touch) and at least one succeeded. Every other result fails
   # it: failure, cancelled, an empty value, a word nobody has seen yet, and abandoned, which a job that never got a runner
-  # reports. The rule is conclusionOf's (scripts/ci-nightly-issue.mjs), desktop-gpui-ok carries the same step, and
+  # reports. The needs are read as one JSON object (jq -s): an array, or two texts, fails the step as well. The rule is
+  # conclusionOf's (scripts/ci-nightly-issue.mjs), desktop-gpui-ok carries the same step, and
   # scripts/check-ci-workflow.mjs pins both (OK_NEEDS_STEP). No checkout: jq is on the runner image.
   server-ok:
     needs: [ci-watchdog, server-work-complete, changes, docs, server-scripts, rust-native, rust-wasi, vectors, deny, go, go-checks, go-native, go-ds, go-api, go-harness, go-fts5-arm64, go-lint, go-vuln, go-sqlc, go-postgres, go-release]
@@ -662,7 +663,7 @@ jobs:
       - name: Every needed job ended success or skipped, and at least one succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: jq -e 'all(.[]; .result == "success" or .result == "skipped") and any(.[]; .result == "success")' <<<"$NEEDS"
+        run: jq -es 'length == 1 and (.[0] | type == "object" and all(.[]; .result == "success" or .result == "skipped") and any(.[]; .result == "success"))' <<<"$NEEDS"
       # Fork PR tokens cannot cancel runs, so their watcher is deliberately skipped.
       - if: needs.ci-watchdog.result == 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         run: exit 1

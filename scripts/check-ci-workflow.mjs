@@ -67,12 +67,17 @@ export const REQUIRED_JOBS = {
  * The ok jobs have no checkout, so the rule is one jq program (jq is on the runner image) over `toJSON(needs)`, which
  * reaches it through env and never inline in the script. `jq -e` exits 1 on false; a missing jq, an empty value and
  * JSON it cannot read fail the step as well.
+ *
+ * The needs are one JSON object, and the rule says so: jq reads its input as a stream of JSON texts and `-e` judges the
+ * last output, so without `-s` an array of needs passed, and so did two objects with the good one last. `-s` gives the
+ * rule the whole stream as an array; it passes only one text, an object. That is what resultsOfNeeds
+ * (scripts/ci-nightly-issue.mjs) accepts, so the step and the nightly report agree on every text.
  */
-export const OK_NEEDS_RULE = `all(.[]; ${PASSING_RESULTS.map((result) => `.result == "${result}"`).join(' or ')}) and any(.[]; .result == "success")`;
+export const OK_NEEDS_RULE = `length == 1 and (.[0] | type == "object" and all(.[]; ${PASSING_RESULTS.map((result) => `.result == "${result}"`).join(' or ')}) and any(.[]; .result == "success"))`;
 export const OK_NEEDS_STEP = {
   name: 'Every needed job ended success or skipped, and at least one succeeded',
   env: { NEEDS: '${{ toJSON(needs) }}' },
-  run: `jq -e '${OK_NEEDS_RULE}' <<<"$NEEDS"`,
+  run: `jq -es '${OK_NEEDS_RULE}' <<<"$NEEDS"`,
 };
 /** The rule server-ok keeps beside it: a skipped ci-watchdog is accepted on a fork pull request only (its token cannot cancel a run). */
 const OK_WATCHDOG_STEP = { if: "needs.ci-watchdog.result == 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)", run: 'exit 1' };

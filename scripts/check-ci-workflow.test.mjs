@@ -12,7 +12,7 @@ const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
 import { checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
-import { conclusionOf, PASSING_RESULTS } from './ci-nightly-issue.mjs';
+import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
 // A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
@@ -1806,7 +1806,7 @@ test('the_ok_jobs_pass_only_on_success_or_skipped', () => {
   assert.equal(spawnSync('jq', ['--version']).status, 0, 'jq is needed here: the ok jobs run their rule in jq, as on the runner image');
   // One rule, in the same words: the step the checker builds from conclusionOf's list, in both workflows.
   assert.deepEqual(PASSING_RESULTS, ['success', 'skipped']);
-  assert.equal(OK_NEEDS_RULE, 'all(.[]; .result == "success" or .result == "skipped") and any(.[]; .result == "success")');
+  assert.equal(OK_NEEDS_RULE, 'length == 1 and (.[0] | type == "object" and all(.[]; .result == "success" or .result == "skipped") and any(.[]; .result == "success"))');
   for (const { name, text, job } of OK_JOBS) {
     assert.deepEqual(job.steps[0], OK_NEEDS_STEP, `${name}: the first step is the needs rule`);
     assert.ok(text.includes(NEW_OK_STEP), `${name}: the same words`);
@@ -1825,7 +1825,7 @@ test('the_ok_jobs_pass_only_on_success_or_skipped', () => {
       ['a third passing word', ' or .result == "skipped")', ' or .result == "skipped" or .result == "abandoned")'],
       ['a denylist again', OK_NEEDS_RULE, 'all(.[]; .result != "failure" and .result != "cancelled")'],
       ['nothing succeeded', ' and any(.[]; .result == "success")', ''],
-      ['jq without -e', "run: jq -e '", "run: jq '"],
+      ['jq without -e', "run: jq -es '", "run: jq -s '"],
       ['results that are not the needs', 'NEEDS: ${{ toJSON(needs) }}', "NEEDS: '{}'"],
       ['a condition on the step', `      - name: ${OK_NEEDS_STEP.name}\n`, `      - name: ${OK_NEEDS_STEP.name}\n        if: github.event_name == 'push'\n`],
       ['the step gone', NEW_OK_STEP, ''],
@@ -1862,6 +1862,59 @@ test('the_ok_jobs_pass_only_on_success_or_skipped', () => {
     assert.notEqual(runNeedsStep(OK_NEEDS_STEP, needs).status, 0, `passed on ${JSON.stringify(needs)}`);
   }
   assert.equal(runNeedsStep(OK_NEEDS_STEP, '{"changes":{"result":"success"}}').status, 0);
+});
+
+// Task 1's review, Minor 1: jq read `$NEEDS` as a stream of JSON texts and `-e` judged the last output. An array of needs
+// passed, and so did two objects with the good one last, though resultsOfNeeds calls both unreadable. `toJSON(needs)` is
+// always one object; the rule now requires one, so the step and the script agree on every text.
+test('the_ok_rule_refuses_text_that_is_not_one_object', () => {
+  assert.equal(spawnSync('jq', ['--version']).status, 0, 'jq is needed here: the ok jobs run their rule in jq, as on the runner image');
+  const good = '{"changes":{"result":"success"}}';
+  const bad = '{"gpui":{"result":"failure"}}';
+  const notOneObject = [
+    ['an array of needs', '[{"result":"success"}]'],
+    ['an array holding the needs object', `[${good}]`],
+    ['two objects, the good one last', `${bad}\n${good}`],
+    ['two objects on one line, the good one last', `${bad} ${good}`],
+    ['two good objects', `${good}\n${good}`],
+    ['an object and then an array', `${good}\n[]`],
+    ['null and then an object', `null\n${good}`],
+    ['a string', '"success"'],
+    ['a number', '1'],
+    ['true', 'true'],
+  ];
+  // The step each workflow really carries, not only the checker's copy of it.
+  for (const { name, job } of OK_JOBS) {
+    for (const [what, text] of notOneObject) {
+      assert.notEqual(runNeedsStep(job.steps[0], text).status, 0, `${name} passed on ${what}: ${JSON.stringify(text)}`);
+      assert.equal(conclusionOf(resultsOfNeeds(text)), 'failure', `resultsOfNeeds reads ${what}`);
+    }
+    // One object passes as before, on one line and printed over several, as toJSON prints it.
+    assert.equal(runNeedsStep(job.steps[0], good).status, 0, name);
+    assert.equal(runNeedsStep(job.steps[0], { changes: { result: 'success', outputs: {} }, gpui: { result: 'skipped', outputs: {} } }).status, 0, name);
+  }
+  // One rule in two languages: the step and conclusionOf(resultsOfNeeds(text)) give the same verdict on every text.
+  const texts = [
+    ...notOneObject.map(([, text]) => text), good, bad, '', ' ', 'null', 'not json', '{}', '[]', '{"changes":{"result":"success"}',
+    '{"changes":{}}', '{"changes":null}', '{"changes":"success"}', '{"changes":["success"]}', '{"changes":7}',
+    '{"a":{"result":"success"},"b":{"result":"skipped"}}', '{"a":{"result":"skipped"}}', '{"a":{"result":"success"},"b":{"result":"abandoned"}}',
+    '{"a":{"result":"success"},"b":{"result":""}}', '{"a":{"result":"success"},"b":{"result":null}}',
+  ];
+  for (const text of texts) {
+    assert.equal(runNeedsStep(OK_NEEDS_STEP, text).status === 0 ? 'success' : 'failure', conclusionOf(resultsOfNeeds(text)), `the step and the script disagree on ${JSON.stringify(text)}`);
+  }
+  // The checker holds both ok jobs to the one-object form: a rule that reads the stream, or the last output, is refused.
+  for (const { name } of OK_JOBS) {
+    for (const [what, from, to] of [
+      ['the stream read text by text', "run: jq -es '", "run: jq -e '"],
+      ['any number of texts', 'length == 1 and ', ''],
+      ['any JSON value', 'type == "object" and ', ''],
+    ]) {
+      const change = (text) => { const at = text.indexOf(`\n  ${name}:\n`); assert.ok(at >= 0, name); return text.slice(0, at) + mustChange(text.slice(at), from, to); };
+      const problems = okProblems(name, change);
+      assert.ok(problems.some((p) => p.includes(`job "${name}" must pass only when every needed job ended success or skipped`)), `${name}, ${what}:\n${problems.join('\n')}`);
+    }
+  }
 });
 
 // The share frame-rate budgets ended in `|| echo "::warning …"`, so they gated nothing in any tier. Now the 30 fps budget
