@@ -1976,6 +1976,11 @@ mod afk_tests {
         assert_eq!(script.count(), 1, "nothing before the back-off ends");
         tokio::time::advance(Duration::from_millis(200)).await;
         until(|| script.count() == 2).await;
+        // Read #2 lands; the second op 54 left nothing wanted, so no sleeper wakes for a third read.
+        script.answer(&inner, 1, 200, read_of(60));
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
         tokio::time::advance(AFK_RETRY * 3).await;
         for _ in 0..20 {
             tokio::task::yield_now().await;

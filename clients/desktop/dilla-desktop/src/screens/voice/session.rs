@@ -3290,7 +3290,12 @@ fn open_failure(kind: ShareKind, e: &OpenError) -> Option<VoiceNotice> {
     if *e == OpenError::Cancelled {
         return None;
     }
-    log::warn!("voice: the {kind:?} share did not open ({})", open_code(e));
+    match kind {
+        ShareKind::Camera => log::warn!("voice: the camera did not open ({})", open_code(e)),
+        ShareKind::Screen => {
+            log::warn!("voice: the {kind:?} share did not open ({})", open_code(e));
+        }
+    }
     Some(VoiceNotice::ShareCancelled)
 }
 

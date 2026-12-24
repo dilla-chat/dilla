@@ -845,7 +845,7 @@ mod tests {
 
     /// The generation a read is asked in is taken when `load_pins` is called, not when its task first runs: a close
     /// between the call and the first poll still drops the read.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn load_pins_reads_the_dialog_generation_when_called_not_when_polled() {
         use crate::client::tests::{
             SEED_CHANNEL, offline_inner, seeded_community_store, seeded_state,
@@ -858,10 +858,10 @@ mod tests {
         let messages = Messages {
             inner: inner.clone(),
         };
+        // A current-thread runtime: the read's task cannot run before the next await, so the close comes first.
         let rx = messages.load_pins(channel);
         messages.close_pins(channel);
         rx.await.unwrap().unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let mut state = seeded_state();
         published.apply(&mut state);
         assert!(
@@ -880,7 +880,7 @@ mod tests {
 
     /// A close while the channel's group is still being opened (the read waits on the channel's lane): the read
     /// publishes nothing once the group opens.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_close_while_the_group_is_still_being_opened_publishes_nothing() {
         use crate::client::tests::{
             SEED_CHANNEL, offline_inner, seeded_community_store, seeded_state,
@@ -903,16 +903,31 @@ mod tests {
                 })
                 .await;
         });
-        tokio::task::yield_now().await;
+        let lanes = inner.engine().lanes_for_test();
+        let parked = |n: usize| {
+            let (lanes, key) = (
+                lanes.clone(),
+                format!("c:{}", crate::state::hex(&channel.0)),
+            );
+            async move {
+                for _ in 0..200 {
+                    if lanes.queued(&key) >= n {
+                        return;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                panic!("the lane never held {n} jobs");
+            }
+        };
+        // The holder has the lane.
+        parked(1).await;
         let rx = messages.load_pins(channel);
-        for _ in 0..5 {
-            tokio::task::yield_now().await;
-        }
+        // The read's `group_of` waits behind the holder.
+        parked(2).await;
         messages.close_pins(channel);
         release.send(()).unwrap();
         holder.await.unwrap();
         rx.await.unwrap().unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let mut state = seeded_state();
         published.apply(&mut state);
         assert!(
@@ -920,5 +935,9 @@ mod tests {
             "a closed dialog's read publishes nothing"
         );
         assert!(inner.pins_waiting().lock().unwrap().waiting.is_empty());
+        // Control: a read asked after the reopen lands.
+        messages.load_pins(channel).await.unwrap().unwrap();
+        published.apply(&mut state);
+        assert!(state.messages.pins.contains_key(&channel), "reopened");
     }
 }
