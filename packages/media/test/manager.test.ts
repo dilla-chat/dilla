@@ -618,6 +618,34 @@ describe('pre-connect buffer and frame metadata requested per publish (N1)', () 
     expect(lp.unpublishTrack).toHaveBeenCalledWith(t);
   });
 
+  it('N9: a republished track (a second LocalSenderCreated) keeps the original reader and refuses with the new sender', async () => {
+    const { w, lp, m } = setup();
+    const errors: Error[] = [];
+    m.on('encryptionError', (e: Error) => errors.push(e));
+    const t = recordingTrack(false);
+    const heldStart = t.startPreConnectBuffer;
+    const originalRead = t.getPreConnectBuffer;
+    const refuse = vi.spyOn(m as any, 'refuseLateBuffer');
+    const first = streamsRtp();
+    const second = streamsRtp();
+    lp.emit('localSenderCreated', first, t);
+    const firstGuard = t.getPreConnectBuffer;
+    lp.emit('localSenderCreated', second, t); // republish: a new sender for the same track
+    expect(t.getPreConnectBuffer).not.toBe(firstGuard);
+    originalRead.mockClear();
+    heldStart();
+    expect(t.getPreConnectBuffer()).toBeUndefined(); // livekit's read
+    expect(originalRead).toHaveBeenCalled(); // the guard consulted the original reader, not the first guard
+    expect(refuse).toHaveBeenCalledTimes(1);
+    expect(refuse).toHaveBeenCalledWith(second, t);
+    expect(t.hasPreConnectBuffer).toBe(false);
+    await expect(t.buffer.getReader().read()).resolves.toMatchObject({ done: true });
+    expect(w.last('retarget')?.msg.data).toMatchObject({ side: 'encode', trackId: 'tx-mic', block: true });
+    expect(errors.map((e) => e.message)).toEqual([expect.stringContaining('E_E2EE_REQUIRED')]);
+    await microtasks();
+    expect(lp.unpublishTrack).toHaveBeenCalledWith(t);
+  });
+
   it('N9: a track that refuses the getPreConnectBuffer guard is blocked at sender creation', async () => {
     const { w, lp, m } = setup();
     const t = recordingTrack(false);
@@ -1139,8 +1167,8 @@ describe('participant status (M3)', () => {
   });
 });
 
-// N2, N3 (task 17 re-review): Room forwards the manager's events synchronously to application listeners
-// (Room.ts:519-533), so an application listener that throws must never abort the manager's own work.
+// N2, N3 (task 17 re-review): livekit-client's e2ee extension forwards the manager's events synchronously to the
+// Room's application listeners, so an application listener that throws must never abort the manager's own work.
 describe('a throwing application listener cannot abort the manager (N2, N3)', () => {
   it('P2: dispose posts clearKeys and unsubscribes before it emits, and completes when a status listener throws', async () => {
     const logs: string[] = [];
@@ -1210,8 +1238,8 @@ describe('a sender stopped for want of a transform stays dead (N3)', () => {
     expect(original).toHaveBeenCalledTimes(1);
     await microtasks();
     expect(lp.unpublishTrack).toHaveBeenCalledTimes(1);
-    // LocalTrack.setMediaStreamTrack → sender.replaceTrack (LocalTrack.ts:201-202), from restartTrack, unmute
-    // (LocalVideoTrack.ts:180-183), visibility (LocalTrack.ts:425-434), resumeUpstream (:518) or a processor (:600).
+    // LocalTrack.setMediaStreamTrack → sender.replaceTrack, from restart / restartTrack, camera unmute
+    // (LocalVideoTrack.unmute), visibility (handleAppVisibilityChanged), resumeUpstream or a processor (setProcessor).
     const fresh = { kind: 'video', stop: vi.fn() };
     await expect(sender.replaceTrack(fresh)).resolves.toBeUndefined();
     expect(original).not.toHaveBeenCalledWith(fresh);

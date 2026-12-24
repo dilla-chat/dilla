@@ -23,7 +23,7 @@ const h = vi.hoisted(() => {
     constructor(opts: any) {
       super();
       this.opts = opts;
-      // Room.setupE2EE (Room.ts:506-517): `encryption` wins over `e2ee`; the engine gets the chosen manager.
+      // livekit-client 2.26.3's e2ee extension: `encryption` wins over `e2ee`; the engine gets the chosen manager.
       const chosen = opts.encryption ?? opts.e2ee;
       if (!state.ignoreManager && chosen !== undefined) this.engine.e2eeManager = chosen.e2eeManager;
       state.rooms.push(this);

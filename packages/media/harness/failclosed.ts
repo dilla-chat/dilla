@@ -121,7 +121,7 @@ class StandIns {
       isE2EEEnabled: true,
       unpublishTrack: async (t: { mediaStreamID: string; mediaStreamTrack: MediaStreamTrack }) => {
         this.unpublished.push(t.mediaStreamID);
-        // livekit's unpublishTrack first awaits the pending publish (LocalParticipant.ts:1578-1587).
+        // livekit's LocalParticipant.unpublishTrack first awaits the pending publish.
         // Native tracks provide an explicit completion barrier; canvas video retains its fixed delay.
         await (pendingPublish ?? new Promise((r) => setTimeout(r, UNPUBLISH_DELAY_MS)));
         t.mediaStreamTrack.stop(); // stopLocalTrackOnUnpublish, livekit's default
@@ -248,7 +248,7 @@ export async function runFailClosed(sc: FailClosedScenario, suppliedVideoTrack?:
   const pendingPublish = suppliedVideoTrack ? new Promise<void>(resolve => { completePublish = resolve; }) : undefined;
   const A = sc.send === 'dilla' ? await manager(DEV_A, 0, errors, pendingPublish) : null;
   const B = sc.recv === 'dilla' ? await manager(DEV_B, 1, errors) : null;
-  // livekit forces encodedInsertableStreams whenever a manager exists (RTCEngine.ts:795-804).
+  // livekit forces encodedInsertableStreams whenever a manager exists (RTCEngine.makeRTCConfiguration, e2eeEnabled).
   const a = new RTCPeerConnection({ ...(iceServers ? { iceServers } : {}), ...(streamsPath && A !== null ? { encodedInsertableStreams: true } : {}) } as RTCConfiguration);
   const b = new RTCPeerConnection({ ...(iceServers ? { iceServers } : {}), ...(streamsPath && B !== null ? { encodedInsertableStreams: true } : {}) } as RTCConfiguration);
   const candidates = [0, 0], iceErrors: number[] = [];
@@ -289,7 +289,7 @@ export async function runFailClosed(sc: FailClosedScenario, suppliedVideoTrack?:
     transceiver.setCodecPreferences(codecs);
   }
   if (A !== null) {
-    // LocalSenderCreated: after addTransceiver, before negotiate (LocalParticipant.ts:1240-1289).
+    // LocalSenderCreated: after addTransceiver, before negotiate (LocalParticipant.publish, after createSender).
     A.s.room.localParticipant.emit('localSenderCreated', transceiver.sender, {
       source: sc.source ?? 'camera', kind: 'video', mediaStreamID: source.track.id, codec: sc.label, mediaStreamTrack: source.track,
     });

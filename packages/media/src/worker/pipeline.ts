@@ -218,7 +218,7 @@ export class Pipeline {
     const meta = frame.getMetadata();
     const audio = slotKind(h.opts.slot) === 'audio';
     // C1 step 2 (task 17 fix round 1): the codec is the frame's own, never the attach-time label, which the SFU
-    // can choose (JoinResponse.enabledPublishCodecs, LocalParticipant.ts:1052-1060). A frame whose codec has no
+    // can steer (JoinResponse.enabledPublishCodecs, LocalParticipant.setEnabledPublishCodecs). A frame whose codec has no
     // dilla-sframe/1 prefix rule (AV1, H.265, RED, PCMU, …), or that names none, is dropped (DEV-06 "refuses anything
     // but opus/vp8/vp9/h264"). Measured, task 17 fix round 1: Chromium 153 and Firefox 155 set mimeType on every
     // sender-side audio and video frame (VP8, VP9, H.264, AV1 and Opus).

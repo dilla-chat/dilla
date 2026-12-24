@@ -116,8 +116,9 @@ export function dillaRoomOptions(manager: DillaE2EEManager, caller: Partial<Room
 }
 
 /**
- * I1: Room must use exactly this manager. Room.hasE2EESetup (Room.ts:247-249) is true when a manager was set up, and
- * Room hands that manager to its engine (Room.ts:374, 613; RTCEngine.ts:162 `e2eeManager`), so the engine's manager
+ * I1: Room must use exactly this manager. In livekit-client 2.26.3 CoreRoom.hasE2EESetup is true when the e2ee
+ * extension filled the e2eeManager slot, and CoreRoom hands that slot to its engine (`engine.e2eeManager`), so the
+ * engine's manager
  * must be ours; anything else and the join is refused.
  */
 export function assertDillaManager(room: Room, manager: DillaE2EEManager): void {

@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 // DEV-66, JS half: the signalling closure of @livekit/protocol 1.56.0 (livekit-client 2.26.3's exact dependency)
 // against the Go golden internal/sfu/testdata/livekit-signal-schema.json (task 8). Fails on a field-number
 // conflict, on anything livekit-client uses that the Go side lacks, and on a Go-only addition not allowlisted.

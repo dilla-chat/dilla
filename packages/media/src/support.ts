@@ -1,6 +1,6 @@
 // The voice gate (DEV-28): "(script transform or insertable streams) AND, on Chromium, the PC flag".
 // livekit-client forces encodedInsertableStreams: true whenever a manager exists and
-// RTCRtpSender.prototype.createEncodedStreams exists (RTCEngine.ts:794-809), so on Chromium the presence of
+// RTCRtpSender.prototype.createEncodedStreams exists (RTCEngine.makeRTCConfiguration, isInsertableStreamSupported), so on Chromium the presence of
 // createEncodedStreams is what makes the pipeline fail closed. A Chromium without it would build PCs without
 // the flag, and a script transform there is silently bypassed (gap G1).
 

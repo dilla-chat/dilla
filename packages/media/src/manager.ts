@@ -221,13 +221,13 @@ export class DillaE2EEManager extends EventEmitter implements BaseE2EEManager {
     const e = engine as Listenable & Pick<EventEmitter, 'prependListener'> & object;
     if (this.engines.has(e)) return;
     this.engines.add(e);
-    // MediaTrackAdded is emitted synchronously inside pc.ontrack in every Room state (RTCEngine.ts:646-651);
-    // TrackSubscribed is deferred and is never the first attach (gap G3; SP-01 measured TrackSubscribed leaking a
-    // plaintext Firefox frame in 3 of 6 runs and MediaTrackAdded leaking none). Room registers its own
-    // MediaTrackAdded listener when it creates the engine (Room.ts:612-628), before it calls setupEngine
-    // (Room.ts:534-535, 763-764), and that listener emits TrackSubscribed synchronously (Room.ts:1595, 1703). RTCEngine
-    // is a Node `events` emitter (RTCEngine.ts:140), so prependListener puts this attach first: the transform exists
-    // before anything else learns of the track.
+    // livekit-client 2.26.3: MediaTrackAdded is emitted synchronously inside the publisher's ontrack handler in
+    // RTCEngine, in every Room state; TrackSubscribed is deferred and is never the first attach (gap G3; SP-01
+    // measured TrackSubscribed leaking a plaintext Firefox frame in 3 of 6 runs and MediaTrackAdded leaking none).
+    // CoreRoom registers its own MediaTrackAdded listener (onTrackAdded) when it creates the engine, before it calls
+    // the manager's setupEngine, and that listener leads to TrackSubscribed (RemoteParticipant.addSubscribedMediaTrack,
+    // synchronously when the publication is known, else on a retry). RTCEngine is a Node `events` emitter, so
+    // prependListener puts this attach first: the transform exists before anything else learns of the track.
     const onTrack = (track: MediaStreamTrack, _stream: MediaStream, receiver: RTCRtpReceiver): void => {
       this.attachReceiver(track, receiver);
       this.guard('misroute watch', () => this.misroute.receiverAdded(receiver));
@@ -388,8 +388,8 @@ export class DillaE2EEManager extends EventEmitter implements BaseE2EEManager {
   }
 
   /**
-   * Every event this manager emits goes through here. Room forwards them synchronously to application listeners
-   * (Room.ts:519-533), so each listener is called on its own: one that throws is logged and the next one, and the
+   * Every event this manager emits goes through here. livekit-client 2.26.3's e2ee extension forwards them
+   * synchronously to the Room's application listeners (EncryptionError, ParticipantEncryptionStatusChanged), so each listener is called on its own: one that throws is logged and the next one, and the
    * manager's own work after the emit, still run (N2, N3).
    */
   private emitSafe(event: string, ...args: unknown[]): void {
@@ -595,8 +595,9 @@ export class DillaE2EEManager extends EventEmitter implements BaseE2EEManager {
         const slot: SlotId = sourceToSlot(track.source);
         if (!kindMatchesSource(kind, track.source)) throw new Error(`E_BAD_OPTIONS: a ${kind} track cannot be published as ${track.source}`);
         // The codec here is informational: the worker encrypts every frame under the rule of the frame's own codec
-        // and drops a frame whose codec has none (C1 step 2). track.codec is a label the SFU can choose
-        // (LocalParticipant.ts:1052-1060, RTCEngine.ts:1123), so nothing is decided from it.
+        // and drops a frame whose codec has none (C1 step 2). track.codec is a label the SFU can steer (its
+        // JoinResponse.enabledPublishCodecs feed LocalParticipant.setEnabledPublishCodecs, and
+        // RTCEngine.createTransceiverRTCRtpSender copies opts.videoCodec), so nothing is decided from it.
         const label = (track as unknown as { codec?: string }).codec;
         const codec = kind === 'audio' ? 'opus' : (codecFromMime(`video/${label ?? 'vp8'}`, 'video') ?? 'vp8');
         opts = { dilla: 1, side: 'encode', trackId: track.mediaStreamID, participantIdentity: identity, slot, codec };
@@ -612,8 +613,9 @@ export class DillaE2EEManager extends EventEmitter implements BaseE2EEManager {
     }
     if (failure === null && result === 'ok') return;
     // The block (or the stopped track) is in place: only now unpublish and report. livekit undoes
-    // replaceTrack(null) and track.enabled (LocalTrack.ts:213,412; RemoteTrack.ts:35), so unpublishing is the
-    // lever; it awaits the pending publish itself (LocalParticipant.ts:1578-1587). N3: the unpublish is queued
+    // replaceTrack(null) and track.enabled (LocalTrack.setMediaStreamTrack, resumeUpstream and setTrackMuted;
+    // RemoteTrack.setMuted), so unpublishing is the lever; LocalParticipant.unpublishTrack awaits a pending
+    // reservation and the pending publish promise itself. N3: the unpublish is queued
     // before anything is emitted, so no listener can skip it.
     if (result === 'stopped') this.keepDead(sender, track, identity);
     queueMicrotask(() => this.unpublish(track, media));
@@ -670,8 +672,10 @@ export class DillaE2EEManager extends EventEmitter implements BaseE2EEManager {
   /**
    * N3 (task 17 re-review): a sender left without any transform ('stopped') is dead for good. livekit can put a live
    * track on the same sender without a new LocalSenderCreated: LocalTrack.setMediaStreamTrack calls
-   * sender.replaceTrack (LocalTrack.ts:201-202) from restartTrack, camera unmute (LocalVideoTrack.ts:180-183), the
-   * mobile visibility handler (LocalTrack.ts:425-434), a device switch, a processor (:600) and resumeUpstream (:518).
+   * sender.replaceTrack (livekit-client 2.26.3 LocalTrack.setMediaStreamTrack) from restart / restartTrack, camera
+   * unmute (LocalVideoTrack.unmute restarts the camera), the mobile visibility handler
+   * (LocalTrack.handleAppVisibilityChanged), a device switch, a processor (setProcessor, stopProcessor) and
+   * resumeUpstream.
    * So the sender's replaceTrack is replaced: a new track is stopped instead of attached, the sender is unpublished
    * again and the refusal is reported; only replaceTrack(null) still reaches the browser. A later
    * LocalSenderCreated for the same sender finds the DEAD mark in attach() and stops that track too.
@@ -706,6 +710,13 @@ export class DillaE2EEManager extends EventEmitter implements BaseE2EEManager {
    *   LocalSenderCreated right after createSender and reads getPreConnectBuffer() only after the rest of
    *   negotiation, so stopping the recorder here leaves that read undefined and nothing is streamed. The recording
    *   held so far is cancelled (discarded), never read.
+   *   Two 2.26.3 paths are safe only because neither runs with a manager: PreparedPublicationState.attachTrack
+   *   starts a recorder (`options.preConnectBuffer`) for a prepared publication, and a reserved sender
+   *   (PreparedPublicationState.senderFor) gets the track by replaceTrack before LocalSenderCreated. Both need
+   *   a reservation, and LocalParticipant.preparePublication's `eligible` (stored as `canReserve`) requires
+   *   `!this.slots.e2eeManager`; senderFor also drops the reservation when `engine.e2eeManager` is set. So a
+   *   prepared publication falls back to engine.createSender, LocalSenderCreated precedes media, and the
+   *   recorder attachTrack started is stopped here. Pinned in room.test.ts (canReserve false with the dilla manager).
    * - `preConnectBuffer`, `frameMetadata` or `packetTrailer` requested in this track's publish options (a video
    *   track carries them as `publishOptions`, set in LocalParticipant.publish) or in the live room defaults (an app
    *   that mutated room.options after joinCall built it).

@@ -15,7 +15,8 @@ import (
 )
 
 // clientProto is the v0 query parameter the Go SDK sends (sfu.ClientProtocol, 17). livekit-client 2.26.3
-// sends 18, like the desktop (see sfu.ClientProtocol in internal/sfu/rtcjoin.go); both are admitted.
+// sends 18 (its protocolVersion, PROTOCOL_NEGOTIATED_DATA_CHANNELS in version.ts), like the desktop
+// (sfu.RustClientProtocol); both are admitted.
 var clientProto = "&protocol=" + strconv.Itoa(sfu.ClientProtocol)
 
 // clientInfo has the shape of the client info livekit-client puts in its v1 join_request (getClientInfo in
