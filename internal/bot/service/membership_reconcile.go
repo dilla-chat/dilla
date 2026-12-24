@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -584,10 +585,10 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 	// botChannel is C1 of the resync: the feed's snapshot is known and the channel is marked, on this pass.
 	botChannel := func(ch client.Channel) bool { return linked && known && ch.Kind == 0 && marked[ch.ID] }
 	var retryAt time.Time
-	// resync runs one step of g's resync. waiting is g's failure as it stands. The pass reports it while the resync
+	// resyncNow runs one step of g's resync. waiting is g's failure as it stands. The pass reports it while the resync
 	// waits, for the hourly cap, for the group's own back-off or for the pass's one try (C4), so a waiting group is
 	// never held and silent.
-	resync := func(g native.GroupInfo, ch client.Channel, waiting error) error {
+	resyncNow := func(g native.GroupInfo, ch client.Channel, waiting error) error {
 		// One resync try per pass (C4), and only a post takes it.
 		step, e := r.resyncPrunedTextGroup(ctx, syncSession, g, ch, own.PolicyVersion, syncSession.resyncPosts > 0, log)
 		if !step.retryAt.IsZero() && (retryAt.IsZero() || step.retryAt.Before(retryAt)) {
@@ -605,6 +606,24 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		case textResyncSkipped, textResyncUnjudged, textResyncAnswered:
 		}
 		return failures.Failed(ctx, MembershipPhaseTextSourceSync, e)
+	}
+	// later is the groups whose last try the server did not judge. Each takes its turn after the groups that have not
+	// failed, the one that has waited longest first: a group in trouble cannot take every pass's try from the others
+	// (review I-1), however far apart the passes are, and the groups in trouble take turns.
+	type laterResync struct {
+		group    native.GroupInfo
+		channel  client.Channel
+		waiting  error
+		failedAt time.Time
+	}
+	var later []laterResync
+	memory := r.resyncMemory()
+	resync := func(g native.GroupInfo, ch client.Channel, waiting error) error {
+		if failedAt, failed := memory.lastFailure(g.ID); failed {
+			later = append(later, laterResync{group: g, channel: ch, waiting: waiting, failedAt: failedAt})
+			return nil
+		}
+		return resyncNow(g, ch, waiting)
 	}
 	for _, g := range groups {
 		if err = client.CooperativeCheckpoint(ctx); err != nil {
@@ -683,6 +702,15 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		out.More = out.More || res.More
 		out.GroupsSynced++
 		out.SourcePages += res.Pages
+	}
+	slices.SortStableFunc(later, func(a, b laterResync) int { return a.failedAt.Compare(b.failedAt) })
+	for _, turn := range later {
+		if err = client.CooperativeCheckpoint(ctx); err != nil {
+			return out, err
+		}
+		if e := resyncNow(turn.group, turn.channel, turn.waiting); e != nil {
+			return out, e
+		}
 	}
 	return out, failures.Err()
 }

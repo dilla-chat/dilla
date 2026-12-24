@@ -43,8 +43,12 @@ package service
 // The group's own back-off (ResyncMemory, Task 14). A try the server did not judge (it failed before any post, or its
 // post was not judged) is not held by the hourly cap, so the group steps aside for a short time of its own, kept in
 // memory: textResyncRetryBase, doubling up to the hourly cap, or up to textResyncRepostCap when a post was made. It
-// stands where the pass's back-off stood while a group's failure still failed the whole pass. Meanwhile the scan moves
-// on to the next group, so one group in trouble cannot take every pass's try.
+// stands where the pass's back-off stood while a group's failure still failed the whole pass.
+//
+// Turns (Task 14, review I-1). A group whose last try went unjudged takes its turn after the groups that have not
+// failed, and among such groups the one that has waited longest goes first (the membership pass's sync loop). So one
+// group in trouble cannot take every pass's try from the others, however far apart the passes are, and the groups in
+// trouble take the try in turns.
 //
 // While a group waits, for the cap, for its own back-off or for the pass's one try, the pass still reports the
 // group's failure, so the installation's health is not green and the group is never held and silent. The pass also
@@ -156,56 +160,82 @@ type textResyncStep struct {
 }
 
 // ResyncMemory is what an installation's membership passes remember about its text resyncs between passes, in
-// memory only: each group's own back-off after a try the server did not judge. A reconciler has one of its own; the
-// daemon hands every reconciler of an installation the same one (UseResyncMemory), because it builds a reconciler for
-// each pass. A restart forgets it, and the first try after it starts the back-off again.
+// memory only: for each group whose last try the server did not judge, when that try was made and how long the group
+// backs off after it. A reconciler has one of its own; the daemon hands every reconciler of an installation the same
+// one (UseResyncMemory), because it builds a reconciler for each pass. A restart forgets it, and the first try after
+// it starts the back-off again.
 type ResyncMemory struct {
 	mu     sync.Mutex
 	groups map[id.ID]resyncBackOff
 }
 
+// resyncBackOff is a group's last try that the server did not judge: when it was made, and the back-off that follows
+// it.
 type resyncBackOff struct {
-	until time.Time
-	delay time.Duration
+	failedAt time.Time
+	delay    time.Duration
 }
+
+func (b resyncBackOff) until() time.Time { return b.failedAt.Add(b.delay) }
+
+// maxResyncMemory bounds the groups remembered. A group leaves the memory when its try is judged or it is forgotten,
+// so the bound only matters for groups that vanished some other way.
+const maxResyncMemory = 2 * maxMembershipGroups
 
 // NewResyncMemory is an empty memory.
 func NewResyncMemory() *ResyncMemory { return &ResyncMemory{} }
 
-// backingOff reports whether group's own back-off holds its next step at now, and until when. A back-off that would
-// end later than its own length from now was set under another clock: it holds nothing.
+// backingOff reports whether group's own back-off holds its next step at now, and until when. A back-off that began
+// after now was set under another clock: it holds nothing.
 func (m *ResyncMemory) backingOff(group id.ID, now time.Time) (time.Time, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	b, ok := m.groups[group]
-	if !ok || !now.Before(b.until) || b.until.Sub(now) > b.delay {
+	if !ok || now.Before(b.failedAt) || !now.Before(b.until()) {
 		return time.Time{}, false
 	}
-	return b.until, true
+	return b.until(), true
 }
 
-// backOff starts group's next back-off at now, twice as long as its last one and at most ceiling, and answers its end.
-func (m *ResyncMemory) backOff(group id.ID, now time.Time, ceiling time.Duration) time.Time {
+// lastFailure is when group's last try went unjudged. It answers false for a group whose last try was judged, or
+// that has made none.
+func (m *ResyncMemory) lastFailure(group id.ID) (time.Time, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.groups[group]
+	return b.failedAt, ok
+}
+
+// failed records a try of group's at now that the server did not judge, and answers when the back-off after it ends.
+// The back-off is twice the group's last one, at most ceiling, while its failures come in a row: after an hour with
+// no try it starts from the base again.
+func (m *ResyncMemory) failed(group id.ID, now time.Time, ceiling time.Duration) time.Time {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.groups == nil {
 		m.groups = map[id.ID]resyncBackOff{}
 	}
-	for g, b := range m.groups {
-		// A back-off that ended more than an hour ago is over: its group starts again from the base.
-		if now.Sub(b.until) > textResyncBackoff {
-			delete(m.groups, g)
-		}
-	}
 	delay := textResyncRetryBase
-	if last, ok := m.groups[group]; ok {
+	if last, ok := m.groups[group]; ok && now.Sub(last.until()) <= textResyncBackoff {
 		delay = max(delay, min(2*last.delay, ceiling))
 	}
-	m.groups[group] = resyncBackOff{until: now.Add(delay), delay: delay}
+	m.groups[group] = resyncBackOff{failedAt: now, delay: delay}
+	for len(m.groups) > maxResyncMemory {
+		oldest, found := id.ID{}, false
+		for g, b := range m.groups {
+			if g != group && (!found || b.failedAt.Before(m.groups[oldest].failedAt)) {
+				oldest, found = g, true
+			}
+		}
+		if !found {
+			break
+		}
+		delete(m.groups, oldest)
+	}
 	return now.Add(delay)
 }
 
-// clear ends group's back-off: its try was judged, or the group is no longer resyncing.
+// clear forgets group's last failure: its try was judged, or the group is no longer resyncing.
 func (m *ResyncMemory) clear(group id.ID) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -466,7 +496,7 @@ func (r *MembershipReconciler) resyncPrunedTextGroup(ctx context.Context, sessio
 	}
 	m, err := r.loadTextResync(ctx, g.ID)
 	if err != nil {
-		return textResyncStep{outcome: textResyncUnjudged, retryAt: memory.backOff(g.ID, now, textResyncBackoff)}, err
+		return textResyncStep{outcome: textResyncUnjudged, retryAt: memory.failed(g.ID, now, textResyncBackoff)}, err
 	}
 	if g.State != 1 && m.capped(r.nowSeconds()) {
 		return textResyncStep{outcome: textResyncWaiting, retryAt: m.capEnds()}, nil
@@ -484,7 +514,7 @@ func (r *MembershipReconciler) resyncPrunedTextGroup(ctx context.Context, sessio
 		if session.resyncPosts > posts {
 			ceiling = textResyncRepostCap
 		}
-		step.retryAt = memory.backOff(g.ID, now, ceiling)
+		step.retryAt = memory.failed(g.ID, now, ceiling)
 	case textResyncAnswered:
 		memory.clear(g.ID)
 		step.retryAt = now.Add(textResyncBackoff)

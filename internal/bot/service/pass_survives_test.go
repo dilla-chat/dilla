@@ -56,17 +56,22 @@ func TestAGroupWhoseTryFailsBeforeAPostDoesNotStarveTheNextPrunedGroup(t *testin
 	conflict := apiRefusal(409, "E_CONFLICT")
 	stageRefused := &helper.StatusError{Status: 1}
 	unavailable := apiRefusal(503, "E_UNAVAILABLE")
+	treeAnswers503 := func(f *resyncFixture) { f.s.treeErrFor = map[id.ID]error{f.group: unavailable} }
 	for _, tc := range []struct {
 		name string
 		// fail makes every try of the first group fail before a post.
 		fail  func(f *resyncFixture)
 		cause error
-		// endsPass: the failure is the server's, so the pass ends at the first group and the second waits a pass.
+		// endsPass: the failure is the server's, so the pass ends at the first group and the second waits a pass,
+		// which comes after next.
 		endsPass bool
+		next     time.Duration
 	}{
 		{name: "the helper refuses to stage it", fail: func(f *resyncFixture) { f.n.externalErrFor = map[id.ID]error{f.group: stageRefused} }, cause: stageRefused},
 		{name: "its tree read is refused", fail: func(f *resyncFixture) { f.s.treeErrFor = map[id.ID]error{f.group: conflict} }, cause: conflict},
-		{name: "its tree read answers 503", fail: func(f *resyncFixture) { f.s.treeErrFor = map[id.ID]error{f.group: unavailable} }, cause: unavailable, endsPass: true},
+		{name: "its tree read answers 503", fail: treeAnswers503, cause: unavailable, endsPass: true, next: 2 * time.Second},
+		// The review's probe: the passes are two hours apart, so the failing group's back-off is long over on each.
+		{name: "its tree read answers 503, the next pass two hours on", fail: treeAnswers503, cause: unavailable, endsPass: true, next: 2 * time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newResyncFixture(t)
@@ -80,12 +85,12 @@ func TestAGroupWhoseTryFailsBeforeAPostDoesNotStarveTheNextPrunedGroup(t *testin
 				t.Fatalf("retry after %v, want the failing group's own back-off (%v)", res.RetryAfter, textResyncRetryBase)
 			}
 			if tc.endsPass {
-				// The server failed: the second group is not asked on this pass. On the next one the first group is
-				// backing off, so the scan reaches the second.
+				// The server failed: the second group is not asked on this pass. On the next one the first group takes
+				// its turn after the second, whether its own back-off is over or not.
 				if f.postsTo(second) != 0 {
 					t.Fatalf("posts to the second group %d on a pass the server failed, want none", f.postsTo(second))
 				}
-				if _, err = f.passAt(t, 2*time.Second); !failedAlone(err) {
+				if _, err = f.passAt(t, tc.next); !failedAlone(err) {
 					t.Fatalf("second pass: %v, want it to run to its end", err)
 				}
 			}
@@ -104,6 +109,11 @@ func TestAGroupWhoseTryFailsBeforeAPostDoesNotStarveTheNextPrunedGroup(t *testin
 			if got := f.s.count("GroupTree") - tries; got < 1 || got > 2 {
 				t.Fatalf("%d tries of the failing group in six passes two seconds apart, want its own back-off to space them (1 or 2)", got)
 			}
+			for _, read := range f.s.treeReads[tries:] {
+				if read != f.group {
+					t.Fatal("the resynced group was tried again")
+				}
+			}
 			if f.postsTo(f.group) != 0 || len(f.n.forgotten) != 0 || f.state() == 4 {
 				t.Fatalf("posts %d, forgotten %v, state %d; want the failing group kept", f.postsTo(f.group), f.n.forgotten, f.state())
 			}
@@ -121,9 +131,15 @@ func TestAGroupWhosePostsGoUnjudgedDoesNotStarveTheNextPrunedGroup(t *testing.T)
 		name     string
 		answer   *client.APIError
 		endsPass bool
+		// next is how long after the first pass the second comes.
+		next time.Duration
 	}{
-		{name: "an unknown outcome", answer: lost, endsPass: true},
-		{name: "a busy answer about the group", answer: busy},
+		{name: "an unknown outcome", answer: lost, endsPass: true, next: 2 * time.Second},
+		// The review's probe: passes five seconds apart, so the first group's back-off is just over on each.
+		{name: "an unknown outcome, the passes five seconds apart", answer: lost, endsPass: true, next: 5 * time.Second},
+		{name: "an unknown outcome, the next pass two hours on", answer: lost, endsPass: true, next: 2 * time.Hour},
+		{name: "a busy answer about the group", answer: busy, next: 2 * time.Second},
+		{name: "a busy answer about the group, the passes five seconds apart", answer: busy, next: 5 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newResyncFixture(t)
@@ -137,7 +153,7 @@ func TestAGroupWhosePostsGoUnjudgedDoesNotStarveTheNextPrunedGroup(t *testing.T)
 			if tc.endsPass == res.More {
 				t.Fatalf("More = %v; want another pass asked for exactly when this one ran to its end with a group waiting for its try", res.More)
 			}
-			if _, err = f.passAt(t, 2*time.Second); err == nil {
+			if _, err = f.passAt(t, tc.next); err == nil {
 				t.Fatal("second pass reports nothing while the first group waits")
 			}
 			if f.postsTo(second) != 1 || f.n.row(second).State != 2 || f.postsTo(f.group) != 1 {
@@ -145,13 +161,46 @@ func TestAGroupWhosePostsGoUnjudgedDoesNotStarveTheNextPrunedGroup(t *testing.T)
 					f.postsTo(second), f.n.row(second).State, f.postsTo(f.group))
 			}
 			// The same staged upload is posted again once its back-off is over, and no new one is staged.
-			if _, err = f.passAt(t, 4*time.Second); !errors.Is(err, tc.answer) || f.postsTo(f.group) != 2 || !bytes.Equal(f.s.posted[0], f.s.posted[2]) {
+			if _, err = f.passAt(t, 5*time.Second); !errors.Is(err, tc.answer) || f.postsTo(f.group) != 2 || !bytes.Equal(f.s.posted[0], f.s.posted[2]) {
 				t.Fatalf("after the back-off: %v, posts to the first group %d; want the same upload posted again", err, f.postsTo(f.group))
 			}
 			if len(f.n.joinOps) != 2 {
 				t.Fatalf("uploads staged %d, want one for each group", len(f.n.joinOps))
 			}
 		})
+	}
+}
+
+// Groups in trouble take the pass's try in turns. Three pruned groups whose every try the server fails (so each
+// failure ends its pass) and a fourth that is well: the fourth is resynced as soon as each of the three has failed
+// once, and from then on the three are tried in turn, the one that has waited longest first. The passes are two hours
+// apart, so no back-off decides any of it.
+func TestGroupsInTroubleTakeThePassesTryInTurns(t *testing.T) {
+	f := newResyncFixture(t)
+	_, second := f.addGroup()
+	third, fourth := membershipID(24), membershipID(26)
+	for i, group := range []id.ID{third, fourth} {
+		channel := membershipID(byte(23 + 2*i))
+		f.s.channels = append(f.s.channels, client.Channel{ID: channel, CommunityID: f.community, Kind: 0, TextGroupID: &group})
+		f.n.groups = append(f.n.groups, native.GroupInfo{ID: group, Kind: 0, Community: &f.community, Target: channel, State: 2, NextSequence: 3, Epoch: 5})
+		f.s.infos[group] = &client.GroupInfo{Epoch: 8, Info: []byte{0x4C + byte(i)}, TreeHash: bytes.Repeat([]byte{9 + byte(i)}, 32), NextSequence: 70}
+		f.channels.set(channel, true)
+	}
+	unavailable := apiRefusal(503, "E_UNAVAILABLE")
+	f.s.treeErrFor = map[id.ID]error{f.group: unavailable, second: unavailable, third: unavailable}
+	for range 7 {
+		if _, err := f.passAt(t, 2*time.Hour); err == nil {
+			t.Fatal("a pass with groups in trouble reports nothing")
+		}
+	}
+	// Passes 1 to 3: each group in trouble fails once, and ends its pass. Pass 4: the fourth group is reached and
+	// resynced, and the three wait behind its post. Passes 5 to 7: the three again, in the order they have waited.
+	want := []id.ID{f.group, second, third, fourth, f.group, second, third}
+	if !slices.Equal(f.s.treeReads, want) {
+		t.Fatalf("tries, by group: %v, want each group in trouble in turn and the healthy group as soon as it is reached: %v", f.s.treeReads, want)
+	}
+	if f.postsTo(fourth) != 1 || f.n.row(fourth).State != 2 || len(f.s.postedTo) != 1 {
+		t.Fatalf("posts %v, the fourth group's state %d; want the healthy group resynced, and nothing posted for the others", f.s.postedTo, f.n.row(fourth).State)
 	}
 }
 

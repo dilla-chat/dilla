@@ -201,6 +201,7 @@ type resyncSession struct {
 	lostReply                            bool // the next accepted post loses its reply
 	posted                               [][]byte
 	postedTo                             []id.ID
+	treeReads                            []id.ID // the group of each GroupTree read: a try that got as far as staging
 }
 
 func (s *resyncSession) GroupInfo(_ context.Context, group id.ID) (client.GroupInfo, error) {
@@ -212,6 +213,7 @@ func (s *resyncSession) GroupInfo(_ context.Context, group id.ID) (client.GroupI
 }
 func (s *resyncSession) GroupTree(_ context.Context, group id.ID) (client.GroupTree, error) {
 	*s.calls = append(*s.calls, "GroupTree")
+	s.treeReads = append(s.treeReads, group)
 	if s.treeErr != nil {
 		return client.GroupTree{}, s.treeErr
 	}
