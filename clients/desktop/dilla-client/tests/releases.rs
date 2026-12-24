@@ -16,6 +16,7 @@ use dilla_client::state::channels::ChannelGroupState;
 use dilla_client::state::{
     AppState, ChannelId, CommunityId, ConnectionStatus, TimelineItem, TimelineItemState, UserId,
 };
+use dilla_client::sync::GroupRow;
 use dilla_client::sync::trust::faults::fail_device_list_reads;
 use dilla_client::testing::host::bot::{cap, enable_bot};
 use dilla_client::testing::host::{
@@ -293,6 +294,42 @@ async fn group_state(host: &Host, channel: ChannelId) -> GroupState {
         epoch: n("epoch"),
         seq: n("seq"),
         messages: n("messages"),
+    }
+}
+
+/// What `client`'s own store holds of `channel`'s text group: its state (2 active, 3 needs a resync), the epoch it is
+/// at, and the first sequence number it has not applied.
+fn own_group(client: &Client, channel: ChannelId) -> GroupRow {
+    let core = client.core_handle();
+    let core = core.lock().unwrap();
+    GroupRow::decode_all(&core.groups().unwrap())
+        .unwrap()
+        .into_iter()
+        .find(|r| r.kind == 0 && r.target_id == channel.0)
+        .expect("the client holds the channel's group")
+}
+
+/// Waits until `client` is at the head of `channel`'s group as the instance records it: its row active, at the group's
+/// epoch, with every sequence number applied (its own posts' echoes too). Answers the instance's record.
+async fn at_head(client: &Client, host: &Host, channel: ChannelId) -> GroupState {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let head = group_state(host, channel).await;
+        let own = own_group(client, channel);
+        if own.state == 2 && own.epoch == head.epoch && own.next_seq > head.seq {
+            return head;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the client is not at the group's head: state {} at epoch {} with next seq {}; the instance is at epoch {} \
+             and seq {}",
+            own.state,
+            own.epoch,
+            own.next_seq,
+            head.epoch,
+            head.seq
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -789,12 +826,20 @@ async fn a_held_bot_post_shows_once_the_bot_list_reads_again() {
 ///      and the delivery service then answers a resync E_REMOVE_PENDING, which ends in a re-add.)
 ///   3. The Bot starts again and its catch-up is answered 410 E_PRUNED,
 ///   4. so it resyncs its own leaf by external commit,
-///   5. which the instance accepts: the group's epoch moves.
-///   6. The owner's client applies that commit,
-///   7. because it then reads a release the Bot posts at the new epoch.
+///   5. which the instance accepts: the group's epoch moves by one.
+///   6. The owner's client applies that commit: it is active at the new epoch, and the group gains no second one.
+///   7. The Bot posts a release at that epoch, and the owner's client reads it.
 ///
-/// Steps 3 and 4 are read off the Bot's log (`Host::bot_text_resyncs`): "bot text group resynced after prune" is logged
-/// only when a pruned group's resync landed.
+/// Step 6 is counted, because step 7 does not show it. A client that refuses a commit heals itself: it marks the group
+/// as needing a resync and rejoins by an external commit of its own, the Bot follows that, and the post is read all the
+/// same. That rejoin is a second epoch, on the instance and in the client's own store. So the owner makes no commit of
+/// its own here: it goes offline at the group's head, sequence included (the echo of its own share applied), so its
+/// catch-up after the 31 days starts above everything the sweep deleted and it is not pruned itself.
+///
+/// Step 4 is read off the Bot's log (`Host::bot_text_resyncs`): "bot text group resynced after prune" ends a resync
+/// that landed. Step 3 is not asserted by itself. The Bot logs nothing on the 410, and the same line also ends the
+/// recovery of a row its helper holds as needing a resync, which needs no 410; the Bot's row is active when it starts
+/// here, so the 410 is the only way to the line in its first pass.
 ///
 /// The Bot's clock is the wall clock, so from step 2 on it is 31 days behind the instance's. Nothing on this path
 /// compares the two: a session the instance no longer takes is renewed, and the Bot's 90-day KeyPackages are still
@@ -819,8 +864,7 @@ async fn a_pruned_bot_resyncs_its_leaf_and_posts_again() {
     tokio::task::block_in_place(|| w.host.stop_bot());
     let (_carol, c) = newcomer(&w).await;
     opened(&c, channel).await;
-    // The owner's device shares the earlier posts with the newcomer, so it has applied the newcomer's commit and is at
-    // the group's head before it goes offline for the 31 days.
+    // The owner's device shares the earlier posts with the newcomer, so it has applied the newcomer's commit.
     let alice = UserId(w.alice.user_id);
     wait_for(&c, WAIT, "the owner's share of the earlier posts", |s| {
         let shown = bot_posts(s, channel);
@@ -832,6 +876,9 @@ async fn a_pruned_bot_resyncs_its_leaf_and_posts_again() {
     })
     .await;
     c.stop();
+    // The owner goes offline for the 31 days at the group's head, the echo of its own share applied. A catch-up reads
+    // from the first sequence number not applied, so its own will start above everything the sweep deletes.
+    at_head(&w.a, &w.host, channel).await;
     let readies = w.a.state().borrow().connection.readies;
     w.a.disconnect();
     // Nobody is connected now, so the group stays as it is until the Bot returns.
@@ -853,8 +900,9 @@ async fn a_pruned_bot_resyncs_its_leaf_and_posts_again() {
         "the sweep deleted the group's ciphertext"
     );
     assert_eq!(
-        pruned.epoch, away.epoch,
-        "no commit landed: the Bot still holds its leaf at the newcomer's epoch"
+        (pruned.epoch, pruned.seq),
+        (away.epoch, away.seq),
+        "no commit landed and nothing was sent: the Bot still holds its leaf at the newcomer's epoch"
     );
     assert_eq!(w.host.bot_text_resyncs().0, 0, "no resync before the prune");
 
@@ -863,6 +911,13 @@ async fn a_pruned_bot_resyncs_its_leaf_and_posts_again() {
         s.connection.readies > readies && s.connection.status == ConnectionStatus::Online
     })
     .await;
+    // The owner is back where it left, which is still the head: it has nothing to catch up and is not pruned itself.
+    // Every epoch from here on is somebody's commit after the prune.
+    let before = at_head(&w.a, &w.host, channel).await;
+    assert_eq!(
+        before.epoch, pruned.epoch,
+        "the owner came back without a commit of its own"
+    );
 
     // The Bot comes back, meets E_PRUNED in its first pass and resyncs its own leaf.
     tokio::task::block_in_place(|| w.host.start_bot());
@@ -884,15 +939,34 @@ async fn a_pruned_bot_resyncs_its_leaf_and_posts_again() {
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+    // The owner's client follows the Bot's commit: it comes to rest one epoch on, where the instance is. Had it refused
+    // the commit, it would have rejoined by an external commit of its own, which is a second epoch on both sides.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let own = loop {
+        let own = own_group(&w.a, channel);
+        if own.state == 2 && own.epoch > before.epoch {
+            break own;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the owner's client did not come to rest after the Bot's resync within {WAIT:?}: state {} at epoch {}; the \
+             instance went from epoch {} to {}",
+            own.state,
+            own.epoch,
+            before.epoch,
+            group_state(&w.host, channel).await.epoch
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
     let resynced = group_state(&w.host, channel).await;
-    assert!(
-        resynced.epoch > pruned.epoch,
-        "the instance accepted the Bot's external commit: epoch {} to {}",
-        pruned.epoch,
-        resynced.epoch
+    assert_eq!(
+        (own.epoch, resynced.epoch),
+        (before.epoch + 1, before.epoch + 1),
+        "one commit since the Bot started, the Bot's, and the owner's client applied it (its epoch, then the \
+         instance's): a client that refuses the commit resyncs its own leaf, which is one more"
     );
 
-    // The Bot posts again, at the new epoch, and the owner's client reads it: it applied the Bot's resync.
+    // The Bot posts again, at the new epoch, and the owner's client reads it.
     feed.push(server("1.3.0", now(&w.host).await, NOTES));
     publish(&w.host, &feed).await;
     wake(&w.host).await;
@@ -902,10 +976,14 @@ async fn a_pruned_bot_resyncs_its_leaf_and_posts_again() {
         format!("# dilla 1.3.0\n\n{NOTES}\n\n{PAGE}server-v1.3.0)")
     );
     let after = group_state(&w.host, channel).await;
-    assert!(
-        after.epoch >= resynced.epoch && after.messages >= 1,
-        "the instance stored the post at the resynced group's epoch"
+    let own = own_group(&w.a, channel);
+    assert_eq!(
+        (after.epoch, own.state, own.epoch),
+        (resynced.epoch, 2, resynced.epoch),
+        "the post was stored and read at the epoch of the Bot's resync: still no second commit"
     );
+    assert!(after.messages >= 1, "the instance stored the post");
+    // One, because the releases channel's group is the only Bot channel group this world has.
     let (landed, refused) = w.host.bot_text_resyncs();
     assert_eq!(
         (landed, refusal_codes(&refused)),
