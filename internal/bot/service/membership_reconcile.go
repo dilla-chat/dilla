@@ -72,12 +72,9 @@ type MembershipPhaseError struct {
 func (e *MembershipPhaseError) Error() string { return "membership reconciliation phase failed" }
 func (e *MembershipPhaseError) Unwrap() error { return e.err }
 
-// IsSourceSyncFailure reports whether err is one group's failed text or call source sync: the pass still synced the
-// other groups, so a caller may go on with what follows the membership pass (the text poller's subscribe and drain).
-func IsSourceSyncFailure(err error) bool {
-	var phaseErr *MembershipPhaseError
-	return errors.As(err, &phaseErr) && (phaseErr.Phase == MembershipPhaseTextSourceSync || phaseErr.Phase == MembershipPhaseCallSourceSync)
-}
+// Class is the fixed word the failure is reported and logged with (failureClass): a code or a class, never an id, a
+// name or content.
+func (e *MembershipPhaseError) Class() string { return failureClass(e.err) }
 
 func membershipPhaseError(phase MembershipPhase, err error) error {
 	if err == nil {
@@ -113,7 +110,13 @@ type membershipSession interface {
 type membershipOptions struct{ WelcomePageLimit uint64 }
 type MembershipResult struct {
 	Applied, Acknowledged, GroupsSynced, SourcePages uint64
-	More                                             bool
+	// More asks for another pass at once: this one left work it could not take (a full Welcome page, a source page
+	// budget, a group waiting for the pass's one resync try, a group just joined or forgotten).
+	More bool
+	// RetryAfter, when not 0, is how long until the first group that waits on a clock may take its next step: the
+	// hourly cap of a text resync, or a group's own back-off (text_resync.go). The caller schedules a pass for then, so
+	// the retry does not wait for an unrelated event.
+	RetryAfter time.Duration
 }
 type MembershipReconciler struct {
 	mu        sync.Mutex
@@ -130,6 +133,8 @@ type MembershipReconciler struct {
 	reAdd map[id.ID]bool
 	// now is the clock of the text resync back-off (tests); nil is time.Now.
 	now func() time.Time
+	// memory is the text resyncs' back-offs between passes (text_resync.go); never nil.
+	memory *ResyncMemory
 }
 
 // BotChannels is the reconciler's link to the Bot's event feed (Bot v2 Task 16).
@@ -172,6 +177,8 @@ const botChannelMigrationKey = "dilla.bot.membership.v2.bot-channels-only"
 //   - a Bot channel's text group pruned past the Bot's cursor (410 E_PRUNED), or one the helper holds as NEEDS_RESYNC,
 //     is resynced: the Bot replaces its own leaf at the current epoch (Task 11, text_resync.go). A refused resync
 //     forgets the group, so the channel is reported for a re-add;
+//   - a Welcome to a Bot channel's group that the helper refuses for good is acknowledged, and the Bot holds nothing
+//     for that group from then on, so the channel is reported for a re-add (Task 14, welcomeRefusedForGood);
 //   - the first reconcile with the Bot channels known logs "bot left non-Bot channel group" with the channel id for
 //     every such group and persists botChannelMigrationKey, once.
 //
@@ -245,7 +252,7 @@ func newMembershipReconciler(n membershipNative, sourceOptions sourceSyncOptions
 	if err != nil {
 		return nil, err
 	}
-	return &MembershipReconciler{native: n, binding: b, source: source, pageLimit: options.WelcomePageLimit}, nil
+	return &MembershipReconciler{native: n, binding: b, source: source, pageLimit: options.WelcomePageLimit, memory: NewResyncMemory()}, nil
 }
 
 // ReconcileOnce reads the bound community's current authorized channel view, applies one
@@ -315,20 +322,18 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 	// link, no text channel participates until the feed has applied a snapshot (fix round 2, N-2, fail closed): no
 	// Welcome is applied (it is kept) and no text group is synced before the Bot knows its Bot channels.
 	participates := func(ch client.Channel) bool { return !linked || ch.Kind != 0 || known && marked[ch.ID] }
-	groups, err := r.native.Groups(ctx)
+	groups, err := r.heldGroups(ctx)
 	if err != nil {
 		return out, err
 	}
-	if len(groups) > maxMembershipGroups {
-		return out, errors.New("native membership group set exceeds bound")
-	}
-	seenGroups := make(map[id.ID]bool, len(groups))
+	// rowByGroup is the helper's row of each group as this pass first read it.
+	rowByGroup := make(map[id.ID]native.GroupInfo, len(groups))
 	activeCall := map[id.ID]native.GroupInfo{}
 	for _, g := range groups {
-		if g.ID.IsZero() || seenGroups[g.ID] {
+		if _, seen := rowByGroup[g.ID]; g.ID.IsZero() || seen {
 			return out, client.ErrProtocol
 		}
-		seenGroups[g.ID] = true
+		rowByGroup[g.ID] = g
 		if g.State == 2 && g.Kind == 1 && g.Community != nil && *g.Community == r.binding.Community {
 			if ch, ok := channelByID[g.Target]; ok && ch.Kind == 1 {
 				activeCall[g.ID] = g
@@ -369,10 +374,12 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		welcomes = kept
 	}
 	applied := map[id.ID]bool{}
+	// dropped is the text groups forgotten on this pass because the helper refused their Welcome for good.
+	dropped := map[id.ID]bool{}
 	if len(welcomes) > 0 {
 		apply := make([]native.GroupWelcome, 0, len(welcomes))
 		expected := make([]native.GroupExpected, 0, len(welcomes))
-		expectedGroups := make(map[id.ID]bool, len(welcomes))
+		expectedByGroup := make(map[id.ID]native.GroupExpected, len(welcomes))
 		channelByGroup := make(map[id.ID]id.ID, len(welcomes))
 		kindByGroup := make(map[id.ID]uint64, len(welcomes))
 		for _, w := range welcomes {
@@ -399,40 +406,92 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 			}
 			channelByGroup[w.GroupID] = ch.ID
 			kindByGroup[w.GroupID] = kind
-			if !expectedGroups[w.GroupID] {
-				expected = append(expected, native.GroupExpected{Group: w.GroupID, Community: r.binding.Community, Channel: ch.ID, Kind: kind, Policy: own.PolicyVersion})
-				expectedGroups[w.GroupID] = true
+			if _, known := expectedByGroup[w.GroupID]; !known {
+				want := native.GroupExpected{Group: w.GroupID, Community: r.binding.Community, Channel: ch.ID, Kind: kind, Policy: own.PolicyVersion}
+				expected = append(expected, want)
+				expectedByGroup[w.GroupID] = want
 			}
 		}
-		// A kept Welcome replaces a resync in flight (Task 11 review I2): the helper refuses a Welcome for a row it holds
-		// as JOINING, which would fail this pass and every later one.
-		for _, g := range groups {
-			if kind, kept := kindByGroup[g.ID]; kept && kind == 0 && g.State == 1 && r.ownTextRow(g) {
-				if err = r.yieldTextResyncToWelcome(ctx, g); err != nil {
-					return out, membershipPhaseError(MembershipPhaseWelcomeApply, err)
-				}
-			}
-		}
-		outcomes, applyErr := r.native.ApplyWelcomes(ctx, apply, expected)
-		if applyErr != nil {
+		// applyFailed reports a failed call of the helper's: a transient failure, which ends the pass.
+		applyFailed := func(applyErr error) error {
 			for group, channel := range channelByGroup {
 				if kindByGroup[group] == 0 {
 					logJoinFailed(log, channel, MembershipPhaseWelcomeApply.String(), applyErr)
 				}
 			}
-			return out, membershipPhaseError(MembershipPhaseWelcomeApply, applyErr)
+			return membershipPhaseError(MembershipPhaseWelcomeApply, applyErr)
+		}
+		outcomes, applyErr := r.native.ApplyWelcomes(ctx, apply, expected)
+		if applyErr != nil {
+			return out, applyFailed(applyErr)
 		}
 		if len(outcomes) != len(welcomes) {
 			return out, errors.New("native welcome outcome count mismatch")
 		}
+		// madeWay is the groups whose resync in flight made way for a Welcome on this pass.
+		madeWay := map[id.ID]bool{}
+		// acceptedLater reports whether the helper accepted a later Welcome of this page for the same group as the
+		// i-th: the group's state is then that later Welcome's.
+		acceptedLater := func(i int) bool {
+			for j := i + 1; j < len(outcomes); j++ {
+				if welcomes[j].GroupID == welcomes[i].GroupID && outcomes[j].ID == welcomes[j].ID && outcomes[j].Outcome < 2 {
+					return true
+				}
+			}
+			return false
+		}
 		for i, o := range outcomes {
-			if o.ID != welcomes[i].ID || o.Group != welcomes[i].GroupID || (o.Outcome != 0 && o.Outcome != 1) {
-				if kindByGroup[welcomes[i].GroupID] == 0 {
-					logJoinFailed(log, channelByGroup[welcomes[i].GroupID], "outcome_validation", errors.New("welcome outcome mismatch"))
+			group := welcomes[i].GroupID
+			text := kindByGroup[group] == 0
+			row, held := rowByGroup[group]
+			if o.ID == welcomes[i].ID && o.Group == group && o.Outcome == 2 && o.Reason == welcomeHeldRow && text && held && row.State == 1 && r.ownTextRow(row) {
+				// A kept Welcome replaces a resync in flight (Task 11 review I2), but the helper refused this one for the
+				// JOINING row before it read the Welcome. The staged upload makes way, and the helper judges the Welcome
+				// itself. The resync yields only once the helper has accepted it: its marker is closed below (review O-1).
+				if !madeWay[group] {
+					if err = r.makeWayForWelcome(ctx, row); err != nil {
+						return out, membershipPhaseError(MembershipPhaseWelcomeApply, err)
+					}
+					madeWay[group] = true
+				}
+				again, againErr := r.native.ApplyWelcomes(ctx, apply[i:i+1], []native.GroupExpected{expectedByGroup[group]})
+				if againErr != nil {
+					return out, applyFailed(againErr)
+				}
+				if len(again) != 1 {
+					return out, errors.New("native welcome outcome count mismatch")
+				}
+				o = again[0]
+			}
+			answered := o.ID == welcomes[i].ID && o.Group == group
+			refusedForGood := answered && o.Outcome == 2 && text && welcomeRefusedForGood(o.Reason, row, held)
+			if !answered || o.Outcome > 1 && !refusedForGood {
+				// Not applied, and not for a reason known to last: the Welcome is served again on the next pass.
+				if text {
+					logJoinFailed(log, channelByGroup[group], "outcome_validation", errors.New("welcome outcome mismatch"))
 				}
 				return out, fmt.Errorf("native welcome %d was not durably applied: outcome %d", o.ID, o.Outcome)
 			}
-			text := kindByGroup[o.Group] == 0
+			if refusedForGood {
+				// Refused for good (review O-1): no later pass can apply this Welcome, so it is acknowledged, and the
+				// rest of the pass runs. The Bot holds nothing for its group from here on: whatever it held is forgotten
+				// first, so acknowledging the Welcome never leaves the Bot with keys, and the channel is reported for a
+				// re-add on this pass. The one exception is a later Welcome of the same page that the helper accepted
+				// after this one: what the Bot holds is then that Welcome's join, and it stays.
+				if !acceptedLater(i) {
+					if _, err = r.forgetTextGroup(ctx, group, 0); err != nil {
+						return out, membershipPhaseError(MembershipPhaseWelcomeApply, fmt.Errorf("forget the group of a refused welcome: %w", err))
+					}
+					dropped[group] = true
+					delete(applied, group)
+				}
+				if err = session.AcknowledgeWelcome(ctx, o.ID); err != nil {
+					return out, membershipPhaseError(MembershipPhaseWelcomeAcknowledge, err)
+				}
+				out.Acknowledged++
+				log.Warn("bot welcome refused by the helper", "code", o.Reason)
+				continue
+			}
 			if text {
 				// The Welcome joined the group: no resync of it is in flight any more (Task 11 review I3).
 				if err = r.closeTextResync(ctx, o.Group, 0); err != nil {
@@ -454,6 +513,7 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 			out.Applied++
 			out.Acknowledged++
 			applied[o.Group] = true
+			delete(dropped, o.Group)
 			if text {
 				// The join is done by this Welcome: applied, revalidated and acknowledged.
 				log.Info("bot joined Bot channel group", "channel_id", channelByGroup[o.Group].String())
@@ -476,6 +536,12 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 			return out, fmt.Errorf("persist welcome cursor: %w", err)
 		}
 		out.More = uint64(len(all)) == r.pageLimit
+	}
+	if len(dropped) > 0 {
+		// A group forgotten for its refused Welcome reads back gone: what follows must not take it for held.
+		if groups, err = r.heldGroups(ctx); err != nil {
+			return out, err
+		}
 	}
 	if known {
 		if err = r.leaveNonBotChannelsOnce(ctx, groups, channelByID, participates, log); err != nil {
@@ -501,53 +567,44 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		// posts deleted them, the Bot's first catch-up was E_PRUNED for good, and each later post was sealed at a stale
 		// epoch and refused. A quiet Bot channel may send no hint for a next pass, and a held group whose sync fails
 		// must not hold the new one back (review I-1).
-		reread, err := r.native.Groups(ctx)
+		reread, err := r.heldGroups(ctx)
 		if err != nil {
 			return out, err
 		}
-		if len(reread) > maxMembershipGroups {
-			return out, errors.New("native membership group set exceeds bound")
-		}
 		groups = joinedFirst(reread, applied)
 	}
-	// One group's failed sync no longer stops the groups after it (review I-2): the first failure is kept and returned
-	// once every group was tried, so the pass's health and back-off still see its phase and cause. A deferral or a rate
-	// refusal still ends the pass at once: the next groups would only meet it again. A Bot channel group answered
-	// E_PRUNED, or held as NEEDS_RESYNC, resyncs the Bot's own leaf instead (Task 11, text_resync.go); a refused
-	// resync forgets the group, and the next pass reports the channel for a re-add.
-	var syncErr error
+	// One group's failed sync or resync does not stop the groups after it (review I-2), and a failure of the server,
+	// the transport or the helper ends the pass at that group: failures.Failed decides which it is. A pass that ran to
+	// its end returns every class of failure it met (GroupFailures), so the health and the logs see each of them. A Bot
+	// channel group answered E_PRUNED, or held as NEEDS_RESYNC, resyncs the Bot's own leaf instead (Task 11,
+	// text_resync.go); a refused resync forgets the group, and the next pass reports the channel for a re-add.
+	var failures GroupFailures
+	// groups go through one session for the whole loop: it marks a call that got no answer and counts the resync posts.
+	syncSession := &groupSession{membershipSession: session}
 	// botChannel is C1 of the resync: the feed's snapshot is known and the channel is marked, on this pass.
 	botChannel := func(ch client.Channel) bool { return linked && known && ch.Kind == 0 && marked[ch.ID] }
-	resyncTried := false
+	var retryAt time.Time
 	// resync runs one step of g's resync. waiting is g's failure as it stands. The pass reports it while the resync
-	// waits, for the pass's one try or for the hourly cap (C4), so a waiting group is never held and silent.
+	// waits, for the hourly cap, for the group's own back-off or for the pass's one try (C4), so a waiting group is
+	// never held and silent.
 	resync := func(g native.GroupInfo, ch client.Channel, waiting error) error {
-		outcome, e := textResyncWaiting, error(nil)
-		if resyncTried {
-			out.More = true // one resync try per pass (C4): the next pass takes this group
-		} else {
-			outcome, e = r.resyncPrunedTextGroup(ctx, session, g, ch, own.PolicyVersion, log)
+		// One resync try per pass (C4), and only a post takes it.
+		step, e := r.resyncPrunedTextGroup(ctx, syncSession, g, ch, own.PolicyVersion, syncSession.resyncPosts > 0, log)
+		if !step.retryAt.IsZero() && (retryAt.IsZero() || step.retryAt.Before(retryAt)) {
+			retryAt = step.retryAt
+			out.RetryAfter = max(retryAt.Sub(r.clock()), time.Millisecond)
 		}
-		switch outcome {
+		switch step.outcome {
 		case textResyncWaiting:
 			e = waiting
+			// Held by no clock, it waits for the pass's one try: the next pass takes this group.
+			out.More = out.More || step.retryAt.IsZero()
 		case textResyncJoined, textResyncForgotten:
 			// The next pass syncs the group from its new epoch, or reports the forgotten group's channel for a re-add.
-			resyncTried, out.More = true, true
-		case textResyncTried:
-			resyncTried = true
-		case textResyncSkipped:
+			out.More = true
+		case textResyncSkipped, textResyncUnjudged, textResyncAnswered:
 		}
-		if e == nil {
-			return nil
-		}
-		if client.IsDeferred(e) || client.RateLimitError(e) != nil || ctx.Err() != nil {
-			return membershipPhaseError(MembershipPhaseTextSourceSync, e)
-		}
-		if syncErr == nil {
-			syncErr = membershipPhaseError(MembershipPhaseTextSourceSync, e)
-		}
-		return nil
+		return failures.Failed(ctx, MembershipPhaseTextSourceSync, e)
 	}
 	for _, g := range groups {
 		if err = client.CooperativeCheckpoint(ctx); err != nil {
@@ -583,7 +640,7 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 			}
 			continue
 		}
-		res, e := r.source.sync(ctx, session, native.GroupExpected{Group: g.ID, Community: r.binding.Community, Channel: ch.ID, Kind: g.Kind})
+		res, e := r.source.sync(ctx, syncSession, native.GroupExpected{Group: g.ID, Community: r.binding.Community, Channel: ch.ID, Kind: g.Kind})
 		if e != nil {
 			// A locally held group can outlive its server membership. Ordinary
 			// member-only reads answer 404; the managed-session gate answers 403
@@ -618,11 +675,8 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 			if g.Kind == 1 {
 				phase = MembershipPhaseCallSourceSync
 			}
-			if client.IsDeferred(e) || client.RateLimitError(e) != nil || ctx.Err() != nil {
-				return out, membershipPhaseError(phase, e)
-			}
-			if syncErr == nil {
-				syncErr = membershipPhaseError(phase, e)
+			if e = failures.Failed(ctx, phase, e); e != nil {
+				return out, e
 			}
 			continue
 		}
@@ -630,7 +684,58 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		out.GroupsSynced++
 		out.SourcePages += res.Pages
 	}
-	return out, syncErr
+	return out, failures.Err()
+}
+
+// heldGroups reads the helper's groups, within the pass's bound.
+func (r *MembershipReconciler) heldGroups(ctx context.Context) ([]native.GroupInfo, error) {
+	groups, err := r.native.Groups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(groups) > maxMembershipGroups {
+		return nil, errors.New("native membership group set exceeds bound")
+	}
+	return groups, nil
+}
+
+// welcomeHeldRow is the reason the helper gives when it refuses a Welcome for the row it holds, before it reads the
+// Welcome: a Bot's row that is REGISTERING or JOINING, or ACTIVE and not at least two epochs behind the Welcome
+// (core/dilla-core/src/client/groups.rs, welcomes_apply_kind). A Welcome's own binding that does not match is refused
+// with the same word.
+const welcomeHeldRow = "E_BINDING"
+
+// welcomeRefusedForGood reports whether the helper's refusal of a text group's Welcome (outcome 2, with reason) can
+// never become an acceptance, however often the same Welcome is applied. row is the helper's row of the group at the
+// start of the pass, when it held one.
+//
+// What the helper can answer for a Welcome (welcomes_apply_kind and the Bot adapter around it):
+//   - outcome 0 or 1: joined, or already joined by this very Welcome;
+//   - outcome 2 with E_CORE_INPUT: the blob or the tree does not parse, the Welcome's epoch or tree hash is not the
+//     served label, or it would rejoin at or below an epoch the Bot has held (the floor only rises). For good;
+//   - outcome 2 with E_CORE_MLS: OpenMLS refuses the Welcome (no KeyPackage of this Bot's, a bad signature or tree).
+//     The bytes and the Bot's keys do not change. For good;
+//   - outcome 2 with E_CORE_STATE: the row is bound to another channel, or another group holds the channel. Nothing in
+//     the Bot releases either. For good;
+//   - outcome 2 with E_BINDING: the Welcome's own binding or group id is wrong (for good), or the helper refused it
+//     for the row it holds. For an ACTIVE row that is for good too: the Welcome is not ahead of what the row holds,
+//     and the row's highest epoch only rises. A JOINING row makes way first (makeWayForWelcome) and the Welcome is
+//     then judged itself. A REGISTERING row is a registration of the Bot's own that may still be dropped, after
+//     which the same Welcome could join: not for good;
+//   - outcome 2 with any other reason (a store written by a newer build, a code this Bot does not know): not known to
+//     last, so not for good;
+//   - outcome 3: the helper had no expected entry for the group, which this pass always sends: not for good;
+//   - a failure of the whole call (the helper's store, a reload, a timeout, a helper that is gone): transient.
+//
+// Only a refusal for good is acknowledged. Everything else ends the pass, and the Welcome is served again.
+func welcomeRefusedForGood(reason string, row native.GroupInfo, held bool) bool {
+	switch reason {
+	case "E_CORE_INPUT", "E_CORE_MLS", "E_CORE_STATE":
+		return true
+	case welcomeHeldRow:
+		return !held || row.State != 0
+	}
+	return false
 }
 
 // joinedFirst orders the helper's groups for the sync loop: the groups this pass joined first, then the rest, each

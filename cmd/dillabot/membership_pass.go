@@ -17,19 +17,48 @@ type installationMembership interface {
 	ReconcileOnce(context.Context, *client.Session) (service.MembershipResult, error)
 }
 
+// membershipFollowUp is told what a membership pass left to do: its result, and whether it ran to its end
+// (botGatewayRuntime.followMembership). Nil follows nothing.
+type membershipFollowUp func(result service.MembershipResult, completed bool)
+
+// runMembershipPass runs one membership pass and reads its error the one way both callers do, the installation's
+// readiness and the text poller (service.IsolatedGroupFailures):
+//   - the pass ran to its end: failures is the groups that failed alone, one for each class of failure, and err is
+//     nil. What follows the pass runs, and the caller reports each failure with its class;
+//   - the pass ended early (a failure of the server, the transport or the helper, a deferral, a rate refusal, a
+//     cancel, or a failure outside one group's sync): err is what ended it, and what follows the pass does not run.
+func runMembershipPass(ctx context.Context, membership installationMembership, session *client.Session, follow membershipFollowUp) (failures []*service.MembershipPhaseError, err error) {
+	result, err := membership.ReconcileOnce(ctx, session)
+	failures = service.IsolatedGroupFailures(err)
+	completed := err == nil || failures != nil
+	if follow != nil {
+		follow(result, completed)
+	}
+	if completed {
+		return failures, nil
+	}
+	return nil, err
+}
+
 // reconcileReadiness runs the installation's membership pass and then marks the installation ready once dillad's
-// prerequisites (the Bot channels' joins) are met.
-func reconcileReadiness(ctx context.Context, installation client.Installation, session *client.Session, membership installationMembership) (ready bool, stage string, err error) {
+// prerequisites (the Bot channels' joins) are met. Groups that failed alone do not stop it (Task 14): the installation
+// comes up, and stays up, while one group waits or retries. They are answered as failures, for the caller to report.
+func reconcileReadiness(ctx context.Context, installation client.Installation, session *client.Session, membership installationMembership, follow membershipFollowUp) (ready bool, stage string, failures []*service.MembershipPhaseError, err error) {
 	stage = "membership_source_sync"
 	if session == nil {
-		return false, stage, errors.New("identity lifecycle returned no scoped device session")
+		return false, stage, nil, errors.New("identity lifecycle returned no scoped device session")
 	}
-	if _, err = membership.ReconcileOnce(ctx, session); err != nil {
-		return false, stage, err
+	if failures, err = runMembershipPass(ctx, membership, session, follow); err != nil {
+		return false, stage, nil, err
 	}
 	stage = "readiness"
 	ready, err = markReadyAfterMembership(ctx, session, installation)
-	return ready, stage, err
+	return ready, stage, failures, err
+}
+
+// groupFailureAttrs are the fixed log attributes of one class of group failure: its phase and its class, never an id.
+func groupFailureAttrs(failure *service.MembershipPhaseError) []any {
+	return []any{"membership_phase", failure.Phase.String(), "failure_class", failure.Class()}
 }
 
 // groupEventPoller drains the helper's event journal (*service.GroupEventPoller).
@@ -69,71 +98,85 @@ func textPollStage(err error) string {
 	return ""
 }
 
-// textPollJoin is a poll that failed in more than one stage: a group's failed sync (the membership stage) and a later
-// stage's failure. The whole is not transient when the group's failure is permanent, so each part is logged on its own
+// textPollJoin is a poll whose membership pass ran to its end while groups failed alone: those failures, each tagged
+// with the membership stage, and what ended the poll after them, if anything did. Each part is logged on its own
 // (textPollParts), at the level and through the line it takes alone (review r1 m-1). It unwraps to its parts, so a
 // reader of the whole error (helper.Class, textPollStage) meets the membership failure first; the journal's health is
-// counted from the later part (textPollEnding).
-type textPollJoin struct{ parts []error }
+// counted from what ended the poll (textPollEnding).
+type textPollJoin struct {
+	groups []error
+	ended  error
+}
 
-func (e *textPollJoin) Error() string   { return errors.Join(e.parts...).Error() }
-func (e *textPollJoin) Unwrap() []error { return e.parts }
+func (e *textPollJoin) Error() string { return errors.Join(e.Unwrap()...).Error() }
+func (e *textPollJoin) Unwrap() []error {
+	parts := append([]error(nil), e.groups...)
+	if e.ended != nil {
+		parts = append(parts, e.ended)
+	}
+	return parts
+}
 
-// joinPollStages is the poll error of a group failure (may be nil) and a later stage's failure.
-func joinPollStages(groupErr, stageErr error) error {
-	if groupErr == nil {
+// joinPollStages is the poll error of the groups that failed alone (may be none) and a later stage's failure (may be
+// nil).
+func joinPollStages(groups []error, stageErr error) error {
+	if len(groups) == 0 {
 		return stageErr
 	}
-	return &textPollJoin{parts: []error{groupErr, stageErr}}
+	return &textPollJoin{groups: groups, ended: stageErr}
 }
 
 // textPollParts is one poll's failures: each part of a textPollJoin, or err itself.
 func textPollParts(err error) []error {
 	var joined *textPollJoin
-	if errors.As(err, &joined) {
-		return joined.parts
+	if !errors.As(err, &joined) {
+		return []error{err}
 	}
-	return []error{err}
+	return joined.Unwrap()
 }
 
-// textPollEnding is the failure that ended a poll, or nil when the poll drained the journal cleanly. One group's failed
-// sync (service.IsSourceSyncFailure) is never it, alone or beside a later stage's failure: the poll runs past it, so
-// it says nothing about the subscribe or the drain.
+// textPollEnding is the failure that ended a poll, or nil when the poll drained the journal cleanly. A group that
+// failed alone is never it, alone or beside a later stage's failure: the poll runs past it, so it says nothing about
+// the subscribe or the drain.
 func textPollEnding(err error) error {
-	for _, part := range textPollParts(err) {
-		if !service.IsSourceSyncFailure(part) {
-			return part
-		}
+	var joined *textPollJoin
+	if errors.As(err, &joined) {
+		return joined.ended
 	}
-	return nil
+	return err
 }
+
+// errTextPollSkipped is a poll that did not run: its helper is no longer the installation's, or is not usable
+// (helperBoundPoller). It says nothing, about the journal or anything else.
+var errTextPollSkipped = errors.New("text poll skipped")
 
 // newTextPoller is an installation's hint-driven pass: membership (Welcomes, Bot channel groups), the gateway's group
 // subscriptions, and one page of the event journal drained. Each failure names its stage.
-func newTextPoller(membership installationMembership, session *client.Session, subscribe func(context.Context) error, events groupEventPoller) func(context.Context) error {
+func newTextPoller(membership installationMembership, session *client.Session, subscribe func(context.Context) error, events groupEventPoller, follow membershipFollowUp) func(context.Context) error {
 	return func(ctx context.Context) error {
-		// One group's failed sync (service.IsSourceSyncFailure) leaves the rest of the poll to run: the pass synced the
-		// other groups, and the subscribe and the journal drain do not depend on that group (review I-2). The poll then
-		// still reports the membership failure, first and beside the failure of a later stage, so it is logged with its
-		// class; the journal's health counts only what ended the poll (textPollEnding). Any other membership failure
-		// stops the poll here.
-		var groupErr error
-		if _, err := membership.ReconcileOnce(ctx, session); err != nil {
-			if !service.IsSourceSyncFailure(err) {
-				return &textPollError{stage: textPollMembership, err: err}
-			}
-			groupErr = &textPollError{stage: textPollMembership, err: err}
+		// Groups that failed alone leave the rest of the poll to run: the pass synced the other groups, and the
+		// subscribe and the journal drain do not depend on those groups (review I-2). The poll then still reports each
+		// class of group failure, first and beside the failure of a later stage, so it is logged with its class; the
+		// journal's health counts only what ended the poll (textPollEnding). A pass that ended early stops the poll
+		// here: the server, the transport or the helper failed, and the later stages would only meet that again.
+		failures, err := runMembershipPass(ctx, membership, session, follow)
+		if err != nil {
+			return &textPollError{stage: textPollMembership, err: err}
+		}
+		groups := make([]error, 0, len(failures))
+		for _, failure := range failures {
+			groups = append(groups, &textPollError{stage: textPollMembership, err: failure})
 		}
 		if err := subscribe(ctx); err != nil {
-			return joinPollStages(groupErr, &textPollError{stage: textPollSubscribe, err: err})
+			return joinPollStages(groups, &textPollError{stage: textPollSubscribe, err: err})
 		}
 		result, err := events.PollOnce(ctx, ignoredGroupEvents{})
 		if err == nil && result.RateLimited != nil {
-			return joinPollStages(groupErr, result.RateLimited)
+			return joinPollStages(groups, result.RateLimited)
 		}
 		if err != nil {
-			return joinPollStages(groupErr, &textPollError{stage: textPollEvents, err: err})
+			return joinPollStages(groups, &textPollError{stage: textPollEvents, err: err})
 		}
-		return groupErr
+		return joinPollStages(groups, nil)
 	}
 }

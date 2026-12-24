@@ -49,10 +49,21 @@ func (m stageMembership) ReconcileOnce(context.Context, *client.Session) (servic
 	return service.MembershipResult{}, m.err
 }
 
-// groupSyncFailed is the membership pass's failure in one group's sync. The cause is joined to the phase error: the
-// phase error alone unwraps to nil, which reads as transient.
+// groupSyncFailed is the membership pass's error when one group's text sync failed with cause, as the sync loop's one
+// decision gives it (service.GroupFailures.Failed): the error of a pass that ran to its end when cause is about that
+// group alone, and the error that ended the pass at the group otherwise.
 func groupSyncFailed(cause error) error {
-	return fmt.Errorf("%w: %w", &service.MembershipPhaseError{Phase: service.MembershipPhaseTextSourceSync}, cause)
+	return groupFailedIn(service.MembershipPhaseTextSourceSync, cause)
+}
+
+func groupFailedIn(phase service.MembershipPhase, causes ...error) error {
+	var failures service.GroupFailures
+	for _, cause := range causes {
+		if ended := failures.Failed(context.Background(), phase, cause); ended != nil {
+			return ended
+		}
+	}
+	return failures.Err()
 }
 
 // rateRefusal is the server's definitive rate refusal, with its retry time (1500 ms).
@@ -90,7 +101,7 @@ func TestTextIntakeDeferredLogsTheFailingStage(t *testing.T) {
 			var out bytes.Buffer
 			installation := id.New()
 			subscribe := func(context.Context) error { return tc.subscribe }
-			poll := newTextPoller(stageMembership{tc.membership}, nil, subscribe, stageEvents{tc.events})
+			poll := newTextPoller(stageMembership{tc.membership}, nil, subscribe, stageEvents{tc.events}, nil)
 			r := &botGatewayRuntime{log: slog.New(slog.NewTextHandler(&out, nil)),
 				pollers: map[id.ID]func(context.Context) error{installation: poll}}
 			r.PollText(context.Background())
@@ -104,26 +115,31 @@ func TestTextIntakeDeferredLogsTheFailingStage(t *testing.T) {
 	}
 }
 
-// One group's failed sync (the membership pass's text or call source sync) no longer skips the poll's other stages:
-// the gateway subscribe and the event-journal drain still run, and the poll still reports the membership stage (review
-// I-2). Any other membership failure still stops the poll before them.
+// A group that failed alone (in the membership pass's text or call source sync) no longer skips the poll's other
+// stages: the gateway subscribe and the event-journal drain still run, and the poll still reports the membership stage
+// (review I-2). A pass that ended early, at a group or anywhere else, still stops the poll before them (Task 14).
 func TestAGroupSyncFailureStillSubscribesAndDrainsEvents(t *testing.T) {
+	pruned := &client.APIError{Status: 410, Code: "E_PRUNED", Outcome: client.OutcomeDefinitive}
+	unavailable := &client.APIError{Status: 503, Code: "E_UNAVAILABLE", Outcome: client.OutcomeDefinitive}
+	welcomeFetch, other := errors.New("welcome fetch failed"), errors.New("community read failed")
 	for _, tc := range []struct {
-		name string
-		err  error
-		runs bool
+		name  string
+		err   error
+		cause error
+		runs  bool
 	}{
-		{name: "text source sync", err: &service.MembershipPhaseError{Phase: service.MembershipPhaseTextSourceSync}, runs: true},
-		{name: "call source sync", err: &service.MembershipPhaseError{Phase: service.MembershipPhaseCallSourceSync}, runs: true},
-		{name: "welcome fetch", err: &service.MembershipPhaseError{Phase: service.MembershipPhaseWelcomeFetch}},
-		{name: "other", err: errors.New("community read failed")},
+		{name: "text source sync", err: groupFailedIn(service.MembershipPhaseTextSourceSync, pruned), cause: pruned, runs: true},
+		{name: "call source sync", err: groupFailedIn(service.MembershipPhaseCallSourceSync, pruned), cause: pruned, runs: true},
+		{name: "text source sync, the server failing", err: groupFailedIn(service.MembershipPhaseTextSourceSync, unavailable), cause: unavailable},
+		{name: "welcome fetch", err: fmt.Errorf("%w: %w", &service.MembershipPhaseError{Phase: service.MembershipPhaseWelcomeFetch}, welcomeFetch), cause: welcomeFetch},
+		{name: "other", err: other, cause: other},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			subscribed, drained := false, false
 			subscribe := func(context.Context) error { subscribed = true; return nil }
-			poll := newTextPoller(stageMembership{tc.err}, nil, subscribe, drainEvents{&drained})
+			poll := newTextPoller(stageMembership{tc.err}, nil, subscribe, drainEvents{&drained}, nil)
 			err := poll(context.Background())
-			if textPollStage(err) != textPollMembership || !errors.Is(err, tc.err) {
+			if textPollStage(err) != textPollMembership || !errors.Is(err, tc.cause) {
 				t.Fatalf("poll error %v (stage %q), want the membership failure", err, textPollStage(err))
 			}
 			if subscribed != tc.runs || drained != tc.runs {
@@ -163,7 +179,7 @@ func TestAGroupFailureBesideATransientStageLogsEachPartAtItsOwnLevel(t *testing.
 			var out bytes.Buffer
 			installation := id.New()
 			subscribe := func(context.Context) error { return tc.subscribe }
-			poll := newTextPoller(stageMembership{groupFailed}, nil, subscribe, resultEvents{tc.events})
+			poll := newTextPoller(stageMembership{groupFailed}, nil, subscribe, resultEvents{tc.events}, nil)
 			r := &botGatewayRuntime{log: slog.New(slog.NewTextHandler(&out, nil)),
 				pollers: map[id.ID]func(context.Context) error{installation: poll}}
 			r.PollText(context.Background())

@@ -34,6 +34,14 @@ type resyncNative struct {
 	joinedSeq   []uint64
 	joinedEpoch uint64 // the local epoch GroupJoined leaves the row at
 	externalErr error
+	// externalErrFor refuses to stage an upload for one group.
+	externalErrFor map[id.ID]error
+	// welcomeAnswers is the helper's answer to a Welcome, by its id, where a test sets one; applyErrs fails the next
+	// ApplyWelcomes calls, in order (nil lets one through).
+	welcomeAnswers map[uint64]native.GroupWelcomeOutcome
+	applyErrs      []error
+	// welcomeTargets is the channel of a group the helper first meets in a Welcome.
+	welcomeTargets map[id.ID]id.ID
 	// markerAtJoin is the group's stored marker as each ExternalJoin found it.
 	markerAtJoin []native.StateValue
 	// failSavesAfterJoin makes every marker save fail once a GroupJoined has run.
@@ -65,6 +73,9 @@ func (n *resyncNative) ExternalJoin(_ context.Context, op, group, _ id.ID, kind,
 	}
 	if n.externalErr != nil {
 		return native.GroupExternalJoinResult{}, n.externalErr
+	}
+	if err := n.externalErrFor[group]; err != nil {
+		return native.GroupExternalJoinResult{}, err
 	}
 	row := n.row(group)
 	if n.intents[op] != nil || row == nil || row.State == 1 {
@@ -134,15 +145,31 @@ func (n *resyncNative) GroupForget(ctx context.Context, group id.ID) error {
 // two epochs on); a NEEDS_RESYNC or gone row joins at the Welcome's epoch.
 func (n *resyncNative) ApplyWelcomes(_ context.Context, ws []native.GroupWelcome, _ []native.GroupExpected) ([]native.GroupWelcomeOutcome, error) {
 	*n.calls = append(*n.calls, "ApplyWelcomes")
+	if len(n.applyErrs) > 0 {
+		err := n.applyErrs[0]
+		n.applyErrs = n.applyErrs[1:]
+		if err != nil {
+			return nil, err
+		}
+	}
 	out := make([]native.GroupWelcomeOutcome, 0, len(ws))
 	for _, w := range ws {
 		row := n.row(w.Group)
-		outcome := uint64(2)
-		if row != nil && (row.State > 2 || row.State == 2 && w.Epoch > row.Epoch+1) {
-			outcome = 0
+		outcome, reason := uint64(2), "E_BINDING" // refused for the row the helper holds
+		joinable := row == nil || row.State > 2 || row.State == 2 && w.Epoch > row.Epoch+1
+		if answer, set := n.welcomeAnswers[w.ID]; set && joinable {
+			// The helper reads the Welcome itself only once the row lets it.
+			outcome, reason, joinable = answer.Outcome, answer.Reason, answer.Outcome == 0
+		}
+		if joinable {
+			outcome, reason = 0, ""
+			if row == nil {
+				n.groups = append(n.groups, native.GroupInfo{ID: w.Group, Kind: 0, Community: &n.binding.Community, Target: n.welcomeTargets[w.Group]})
+				row = n.row(w.Group)
+			}
 			row.State, row.Epoch, row.NextSequence = 2, w.Epoch, max(row.NextSequence, w.CommitSequence+1)
 		}
-		out = append(out, native.GroupWelcomeOutcome{ID: w.ID, Group: w.Group, Outcome: outcome})
+		out = append(out, native.GroupWelcomeOutcome{ID: w.ID, Group: w.Group, Outcome: outcome, Reason: reason})
 	}
 	return out, nil
 }
@@ -169,9 +196,11 @@ type resyncSession struct {
 	treeErr    error   // answers every GroupTree read
 	pageErr    error   // answers every catch-up page and leaf probe
 	resyncErrs []error // answers to the next resync posts, in order; nil accepts
-	lostReply  bool    // the next accepted post loses its reply
-	posted     [][]byte
-	postedTo   []id.ID
+	// treeErrFor, pageErrFor and resyncErrFor answer one group's tree reads, its pages and probes, and its resync posts.
+	treeErrFor, pageErrFor, resyncErrFor map[id.ID]error
+	lostReply                            bool // the next accepted post loses its reply
+	posted                               [][]byte
+	postedTo                             []id.ID
 }
 
 func (s *resyncSession) GroupInfo(_ context.Context, group id.ID) (client.GroupInfo, error) {
@@ -186,10 +215,19 @@ func (s *resyncSession) GroupTree(_ context.Context, group id.ID) (client.GroupT
 	if s.treeErr != nil {
 		return client.GroupTree{}, s.treeErr
 	}
+	if err := s.treeErrFor[group]; err != nil {
+		return client.GroupTree{}, err
+	}
 	return client.GroupTree{Epoch: s.infos[group].Epoch, Tree: []byte{0x74}, TreeHash: s.infos[group].TreeHash}, nil
 }
-func (s *resyncSession) GroupPage(context.Context, id.ID, string, uint64, uint64) (client.Page, error) {
+func (s *resyncSession) GroupPage(_ context.Context, group id.ID, _ string, from, _ uint64) (client.Page, error) {
 	*s.calls = append(*s.calls, "GroupPage")
+	if err, set := s.pageErrFor[group]; set {
+		if err != nil {
+			return client.Page{}, err
+		}
+		return client.Page{Next: from}, nil
+	}
 	if s.pageErr != nil {
 		return client.Page{}, s.pageErr
 	}
@@ -198,6 +236,9 @@ func (s *resyncSession) GroupPage(context.Context, id.ID, string, uint64, uint64
 func (s *resyncSession) Resync(_ context.Context, group id.ID, commit, info []byte) (client.SequenceResult, error) {
 	*s.calls = append(*s.calls, "Resync")
 	s.posted, s.postedTo = append(s.posted, append([]byte(nil), commit...)), append(s.postedTo, group)
+	if err := s.resyncErrFor[group]; err != nil {
+		return client.SequenceResult{}, err
+	}
 	if len(s.resyncErrs) > 0 {
 		err := s.resyncErrs[0]
 		s.resyncErrs = s.resyncErrs[1:]
@@ -298,8 +339,12 @@ func (f *resyncFixture) markers() int {
 	return n
 }
 
-// resyncMarker is a stored marker as the test reads it: [1, epoch, answered at, spent, try].
-type resyncMarker struct{ epoch, at, spent, try uint64 }
+// resyncMarker is a stored marker as the test reads it: [1, epoch, answered at, spent, try], and the episode's refused
+// attempts while there are any.
+type resyncMarker struct{ epoch, at, spent, try, refused uint64 }
+
+// failedAlone reports a pass that ran to its end while groups failed alone.
+func failedAlone(err error) bool { return IsolatedGroupFailures(err) != nil }
 
 func decodeResyncMarker(t *testing.T, v native.StateValue) (resyncMarker, bool) {
 	t.Helper()
@@ -307,11 +352,17 @@ func decodeResyncMarker(t *testing.T, v native.StateValue) (resyncMarker, bool) 
 		return resyncMarker{}, false
 	}
 	var a []any
-	if err := cborx.Unmarshal(v.Value, &a); err != nil || len(a) != 5 {
+	if err := cborx.Unmarshal(v.Value, &a); err != nil || len(a) != 5 && len(a) != 6 {
 		t.Fatalf("stored marker %x: %v", v.Value, err)
 	}
-	field := func(i int) uint64 { n, _ := a[i].(uint64); return n }
-	return resyncMarker{epoch: field(1), at: field(2), spent: field(3), try: field(4)}, true
+	field := func(i int) uint64 {
+		if i >= len(a) {
+			return 0
+		}
+		n, _ := a[i].(uint64)
+		return n
+	}
+	return resyncMarker{epoch: field(1), at: field(2), spent: field(3), try: field(4), refused: field(5)}, true
 }
 
 func (f *resyncFixture) marker(t *testing.T, group id.ID) (resyncMarker, bool) {
@@ -445,7 +496,7 @@ func TestAGroupPrunedAgainAfterALandedResyncWaitsOutTheHour(t *testing.T) {
 	f.pruneAgain()
 	f.clock = f.clock.Add(10 * time.Minute)
 	_, err := f.pass(t)
-	if !IsSourceSyncFailure(err) || !isPruned(err) {
+	if !failedAlone(err) || !isPruned(err) {
 		t.Fatalf("pass inside the hour: %v, want the group's E_PRUNED reported while it waits", err)
 	}
 	if f.s.count("Resync") != 1 || len(f.n.joinOps) != 1 || len(f.n.forgotten) != 0 {
@@ -611,8 +662,9 @@ func TestANeedsResyncTextGroupResyncsOnceThenAsksForReAdd(t *testing.T) {
 }
 
 // A kept Welcome replaces a resync in flight (review I2). The core refuses a Welcome for a row it holds as JOINING and
-// the server serves it again until it is applied, so every pass failed at the Welcome stage. Now the staged upload is
-// discarded and its marker closed first, and the Welcome joins the group.
+// the server serves it again until it is applied, so every pass failed at the Welcome stage. Now the staged upload
+// makes way once the helper has answered so, the Welcome is applied again and joins the group, and only then is the
+// resync's marker closed (Task 14, TestAResyncYieldsToAWelcomeOnlyOnceTheHelperAcceptedIt).
 func TestAWelcomeForAGroupWithAResyncInFlightReplacesTheResync(t *testing.T) {
 	// staged leaves the fixture's group JOINING with a staged upload whose post was not answered.
 	staged := func(t *testing.T) *resyncFixture {
@@ -643,8 +695,9 @@ func TestAWelcomeForAGroupWithAResyncInFlightReplacesTheResync(t *testing.T) {
 		}
 		f.requireClosed(t, f.group)
 		f.requireReAdd(t, f.channel, false)
-		// No later pass fails either: the Welcome is not served again.
-		if _, err = f.pass(t); err != nil || f.s.count("ApplyWelcomes") != 1 {
+		// No later pass fails either: the Welcome is not served again. It was applied twice on its pass: refused for
+		// the JOINING row, then judged itself.
+		if _, err = f.pass(t); err != nil || f.s.count("ApplyWelcomes") != 2 {
 			t.Fatalf("the pass after: %v, welcome applies %d", err, f.s.count("ApplyWelcomes"))
 		}
 	}
@@ -655,8 +708,8 @@ func TestAWelcomeForAGroupWithAResyncInFlightReplacesTheResync(t *testing.T) {
 		if len(f.n.discarded) != 1 || f.n.discarded[0] != f.n.joinOps[0] || len(f.n.forgotten) != 0 {
 			t.Fatalf("discarded %v, forgotten %v; want the staged upload discarded, the row kept", f.n.discarded, f.n.forgotten)
 		}
-		if !subsequence(*f.s.calls, "Resync", "DiscardGroup", "MarkerSave", "ApplyWelcomes") {
-			t.Fatalf("calls %v, want the discard and the marker's close before the Welcome is applied", *f.s.calls)
+		if !subsequence(*f.s.calls, "Resync", "ApplyWelcomes", "DiscardGroup", "ApplyWelcomes", "MarkerSave") {
+			t.Fatalf("calls %v, want the discard after the helper's first answer, and the marker's close after the Welcome joined", *f.s.calls)
 		}
 	})
 	t.Run("a JOINING row with nothing staged is forgotten", func(t *testing.T) {
@@ -666,8 +719,8 @@ func TestAWelcomeForAGroupWithAResyncInFlightReplacesTheResync(t *testing.T) {
 		}
 		readd(f)
 		joinedByTheWelcome(t, f)
-		if len(f.n.forgotten) != 1 || !subsequence(*f.s.calls, "Resync", "GroupForget", "ApplyWelcomes") {
-			t.Fatalf("forgotten %v, calls %v; want the row forgotten before the Welcome is applied", f.n.forgotten, *f.s.calls)
+		if len(f.n.forgotten) != 1 || !subsequence(*f.s.calls, "Resync", "ApplyWelcomes", "GroupForget", "ApplyWelcomes") {
+			t.Fatalf("forgotten %v, calls %v; want the row forgotten before the Welcome is applied again", f.n.forgotten, *f.s.calls)
 		}
 	})
 	t.Run("a Welcome to a NEEDS_RESYNC row closes its open marker", func(t *testing.T) {
@@ -820,23 +873,34 @@ func (l *lostCheck) GroupInfo(ctx context.Context, group id.ID) (client.GroupInf
 }
 
 // A transient refusal (busy, a 5xx, a timeout, a rate refusal) is not the server's answer to the upload. The upload
-// stays staged, the pass reports the refusal, and the next pass (on the pass's own back-off, well inside the hour)
-// posts the same bytes again. No new upload is staged and nothing is forgotten.
+// stays staged, the pass reports the refusal, and a later pass (after the group's own back-off, well inside the hour)
+// posts the same bytes again. No new upload is staged and nothing is forgotten. A failure of the server ends the pass
+// at the group (Task 14); a refusal the server answered about this upload (a 4xx) leaves the pass to run on.
 func TestATransientResyncRefusalRepostsTheSameStagedUpload(t *testing.T) {
-	for name, refusal := range map[string]*client.APIError{
-		"busy":           apiRefusal(503, "E_BUSY"),
-		"unavailable":    apiRefusal(503, "E_UNAVAILABLE"),
-		"a rate refusal": apiRefusal(429, "E_RATE_LIMITED"),
+	for name, tc := range map[string]struct {
+		refusal  *client.APIError
+		endsPass bool
+	}{
+		"busy":           {apiRefusal(503, "E_BUSY"), true},
+		"unavailable":    {apiRefusal(503, "E_UNAVAILABLE"), true},
+		"a rate refusal": {apiRefusal(429, "E_RATE_LIMITED"), true},
 		// As the client reports a mutation's 5xx: S1's ACL read failing on the server answers this way.
-		"a 5xx":     {Status: 500, Code: "E_OUTCOME_UNKNOWN", Outcome: client.OutcomeUnknown},
-		"a timeout": {Status: 0, Code: "E_OUTCOME_UNKNOWN", Outcome: client.OutcomeUnknown},
+		"a 5xx":     {&client.APIError{Status: 500, Code: "E_OUTCOME_UNKNOWN", Outcome: client.OutcomeUnknown}, true},
+		"a timeout": {&client.APIError{Status: 0, Code: "E_OUTCOME_UNKNOWN", Outcome: client.OutcomeUnknown}, true},
+		// Another member's commit must land first: the server answered, about this group only.
+		"a commit required": {apiRefusal(409, "E_COMMIT_REQUIRED"), false},
+		"a request timeout": {apiRefusal(408, "E_HTTP_ERROR"), false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			refusal := tc.refusal
 			f := newResyncFixture(t)
 			f.s.resyncErrs = []error{refusal}
-			_, err := f.pass(t)
-			if !errors.Is(err, refusal) || !IsSourceSyncFailure(err) {
-				t.Fatalf("pass error %v, want the transient refusal reported as the group's sync failure", err)
+			res, err := f.pass(t)
+			if !errors.Is(err, refusal) || failedAlone(err) == tc.endsPass {
+				t.Fatalf("pass error %v (ran to its end: %v), want the transient refusal reported, ending the pass: %v", err, failedAlone(err), tc.endsPass)
+			}
+			if res.RetryAfter != textResyncRetryBase {
+				t.Fatalf("retry after %v, want the group's own back-off (%v)", res.RetryAfter, textResyncRetryBase)
 			}
 			if len(f.n.discarded) != 0 || len(f.n.forgotten) != 0 || f.state() != 1 {
 				t.Fatalf("discarded %v, forgotten %v, state %d; want the upload kept staged", f.n.discarded, f.n.forgotten, f.state())
@@ -874,7 +938,7 @@ func TestAResyncBacksOffWithinTheHour(t *testing.T) {
 	// 50 minutes on the server answers: stale, and stale again after the try's one restage.
 	f.clock = start.Add(50 * time.Minute)
 	f.s.resyncErrs = []error{stale, stale}
-	if _, err := f.pass(t); !errors.Is(err, stale) || !IsSourceSyncFailure(err) {
+	if _, err := f.pass(t); !errors.Is(err, stale) || !failedAlone(err) {
 		t.Fatalf("second pass: %v, want the stale answer reported", err)
 	}
 	if f.s.count("Resync") != 3 || len(f.n.joinOps) != 2 || len(f.n.discarded) != 2 || f.state() != 3 {
@@ -888,7 +952,7 @@ func TestAResyncBacksOffWithinTheHour(t *testing.T) {
 	f.clock = start.Add(65 * time.Minute)
 	probes := f.s.count("GroupPage")
 	_, err := f.pass(t)
-	if !IsSourceSyncFailure(err) || !errors.Is(err, ErrSourceNeedsResync) {
+	if !failedAlone(err) || !errors.Is(err, ErrSourceNeedsResync) {
 		t.Fatalf("pass inside the hour: %v, want the waiting group reported as needing its resync", err)
 	}
 	if f.s.count("Resync") != 3 || len(f.n.joinOps) != 2 || f.s.count("GroupPage") != probes || len(f.n.forgotten) != 0 {
@@ -938,7 +1002,7 @@ func TestAGroupWaitingOnItsBackOffStillReportsItsFailure(t *testing.T) {
 			f := newResyncFixture(t)
 			waiting := tc.setup(t, f)
 			_, err := f.pass(t)
-			if !IsSourceSyncFailure(err) || !tc.cause(err) {
+			if !failedAlone(err) || !tc.cause(err) {
 				t.Fatalf("pass error %v, want the waiting group's failure reported", err)
 			}
 			for _, to := range f.s.postedTo {
@@ -966,7 +1030,7 @@ func TestOneResyncTryPerPassAcrossGroups(t *testing.T) {
 	if len(f.s.postedTo) != 1 || f.s.postedTo[0] != f.group || len(f.n.joinOps) != 1 {
 		t.Fatalf("posted to %v, joins %d; want one try, for the first group", f.s.postedTo, len(f.n.joinOps))
 	}
-	if !res.More || !IsSourceSyncFailure(err) || !isPruned(err) {
+	if !res.More || !failedAlone(err) || !isPruned(err) {
 		t.Fatalf("result %+v, error %v; want More and the second group's E_PRUNED reported", res, err)
 	}
 	if _, ok := f.marker(t, second); ok {
@@ -991,6 +1055,7 @@ func TestALeafGoneOnTheProbeForgetsTheGroup(t *testing.T) {
 			t.Fatalf("setup: %v, state %d", err, f.state())
 		}
 		f.s.pageErr = gone
+		f.clock = f.clock.Add(time.Minute) // past the group's own back-off
 		if _, err := f.pass(t); err != nil {
 			t.Fatalf("pass: %v", err)
 		}
@@ -1028,8 +1093,10 @@ func TestALeafGoneOnTheProbeForgetsTheGroup(t *testing.T) {
 		f.n.row(f.group).State = 3
 		unavailable := apiRefusal(503, "E_UNAVAILABLE")
 		f.s.pageErr = unavailable
-		if _, err := f.pass(t); !errors.Is(err, unavailable) || !IsSourceSyncFailure(err) {
-			t.Fatalf("pass error %v, want the probe's failure reported", err)
+		_, err := f.pass(t)
+		requireMembershipPhase(t, err, MembershipPhaseTextSourceSync, unavailable) // the server failed: the pass ends
+		if failedAlone(err) {
+			t.Fatal("a probe the server failed is reported as the group's own failure")
 		}
 		if f.s.count("Resync") != 0 || len(f.n.joinOps) != 0 || len(f.n.forgotten) != 0 {
 			t.Fatalf("resyncs %d, joins %d, forgotten %v; want nothing tried and the group kept", f.s.count("Resync"), len(f.n.joinOps), f.n.forgotten)
@@ -1076,8 +1143,10 @@ func TestARefusalBeforeStagingForgetsTheGroup(t *testing.T) {
 		f := newResyncFixture(t)
 		unavailable := apiRefusal(503, "E_UNAVAILABLE")
 		f.s.treeErr = unavailable
-		if _, err := f.pass(t); !errors.Is(err, unavailable) || !IsSourceSyncFailure(err) {
-			t.Fatalf("pass error %v, want the read's failure reported", err)
+		_, err := f.pass(t)
+		requireMembershipPhase(t, err, MembershipPhaseTextSourceSync, unavailable) // the server failed: the pass ends
+		if failedAlone(err) {
+			t.Fatal("a read the server failed is reported as the group's own failure")
 		}
 		if len(f.n.joinOps) != 0 || len(f.n.forgotten) != 0 || f.state() != 2 {
 			t.Fatalf("joins %d, forgotten %v, state %d; want nothing staged and the group kept", len(f.n.joinOps), f.n.forgotten, f.state())
@@ -1180,7 +1249,7 @@ func TestAFailedMarkerSaveAfterTheJoinStillRunsThePostJoinChecks(t *testing.T) {
 		f := newResyncFixture(t)
 		f.n.failSavesAfterJoin = true
 		res, err := f.pass(t)
-		if !errors.Is(err, errStateStore) || !IsSourceSyncFailure(err) {
+		if !errors.Is(err, errStateStore) || !failedAlone(err) {
 			t.Fatalf("pass error %v, want the failed save reported", err)
 		}
 		if !res.More || f.state() != 2 || len(f.n.forgotten) != 0 || len(f.logs.with("bot text group resynced after prune")) != 1 {

@@ -628,10 +628,19 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 				membership.UseBotChannels(gateways.BotChannels(installation.ID), logger.With("installation_id", installation.ID.String()))
 				// Bot v2 Task 17: the same marks gate every post the Bot makes, at the send layer.
 				service.SetPostGate(installation.CommunityID, gateways.BotChannels(installation.ID))
+				// Task 14: a reconciler is built for each pass, so what its resyncs remember between passes is kept
+				// with the installation.
+				membership.UseResyncMemory(gateways.resyncMemory(installation.ID))
 			}
 			if ensureErr == nil {
 				{
-					ready, reconcileStage, ensureErr = reconcileReadiness(ctx, result.Installation, result.Session, membership)
+					var groupFailures []*service.MembershipPhaseError
+					ready, reconcileStage, groupFailures, ensureErr = reconcileReadiness(ctx, result.Installation, result.Session, membership, gateways.followMembership(installation.ID))
+					// Groups that failed alone do not fail the installation's pass (Task 14): it comes up, and its music
+					// stays open, while one group waits or retries. Each class of failure is still reported.
+					for _, failure := range groupFailures {
+						logger.Warn("bot installation group failed alone", append([]any{"installation_id", installation.ID.String()}, groupFailureAttrs(failure)...)...)
+					}
 					if ensureErr == nil {
 						// A 409 means required MLS joins are still pending. Keep
 						// reconciling membership, but do not call Ready-only bot APIs.
@@ -865,7 +874,7 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 														newTextPoller(membership, result.Session,
 															func(pollCtx context.Context) error {
 																return gateways.SubscribeNativeGroups(pollCtx, installation.ID, nativeClient)
-															}, eventPoller)))
+															}, eventPoller, gateways.followMembership(installation.ID))))
 													gateways.SetMaintenance(installation.ID, backgroundMaintenance{
 														current: boundHelperCurrent(musicRegistry, installation.ID, installation.CommunityID, nativeClient),
 														usable:  nativeClient.Usable,

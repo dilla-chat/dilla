@@ -1,0 +1,97 @@
+//go:build linux
+
+package main
+
+import (
+	"time"
+
+	"github.com/dilla-chat/dilla/internal/bot/service"
+	"github.com/dilla-chat/dilla/internal/id"
+)
+
+// What a membership pass leaves to do is followed here (winter follow-ups Task 14). Both of its callers, the
+// installation's main pass and the text poller, discarded the pass's result, so a group that waited for "the next
+// pass" waited for an unrelated event. Now:
+//   - More asks for another pass at once, through requestPass: the loop spaces and coalesces it like every ask;
+//   - RetryAfter schedules one pass request for when the first waiting group's clock ends (the hourly cap of a text
+//     resync, or a group's own back-off).
+//
+// An installation has at most one scheduled request at a time, the earliest asked for. When it fires it asks for a
+// pass, and that pass schedules the next one, so no number of waiting groups or of passes can raise a storm of timers.
+
+// passWake is an installation's one scheduled pass request.
+type passWake struct {
+	at     time.Time
+	cancel func()
+}
+
+// passWakeSlack is how much earlier a new request must be to replace the standing one. Every pass of a waiting group
+// asks for the same moment again, a clock reading apart: those asks leave the standing request alone.
+const passWakeSlack = time.Second
+
+// passWakeAfter runs f after d and answers what cancels it; a variable so tests run it on a fake clock.
+var passWakeAfter = func(d time.Duration, f func()) (cancel func()) {
+	timer := time.AfterFunc(d, f)
+	return func() { timer.Stop() }
+}
+
+// followMembership is the follow-up of installation's membership passes (membershipFollowUp).
+func (r *botGatewayRuntime) followMembership(installation id.ID) membershipFollowUp {
+	return func(result service.MembershipResult, completed bool) {
+		// A pass that ended early is retried by what ended it (the pass's back-off, the next hint): its More is not an
+		// ask, or a pass that keeps ending early would ask for itself without end.
+		if completed && result.More {
+			r.requestPass(installation)
+		}
+		if result.RetryAfter > 0 {
+			r.schedulePass(installation, result.RetryAfter)
+		}
+	}
+}
+
+// schedulePass asks for a pass of installation after delay. One request stands per installation: one that is already
+// scheduled for then or earlier is kept, and a later one gives way to this.
+func (r *botGatewayRuntime) schedulePass(installation id.ID, delay time.Duration) {
+	at := r.clock().Add(delay)
+	r.mu.Lock()
+	if standing := r.passWakes[installation]; standing != nil {
+		if !at.Before(standing.at.Add(-passWakeSlack)) {
+			r.mu.Unlock()
+			return
+		}
+		standing.cancel()
+	}
+	if r.passWakes == nil {
+		r.passWakes = map[id.ID]*passWake{}
+	}
+	wake := &passWake{at: at}
+	wake.cancel = passWakeAfter(delay, func() {
+		r.mu.Lock()
+		due := r.passWakes[installation] == wake
+		if due {
+			delete(r.passWakes, installation)
+		}
+		r.mu.Unlock()
+		if due {
+			r.requestPass(installation)
+		}
+	})
+	r.passWakes[installation] = wake
+	r.mu.Unlock()
+}
+
+// resyncMemory is what installation's membership passes remember between passes. The main pass builds a reconciler
+// each time, so the memory is kept here and handed to each of them.
+func (r *botGatewayRuntime) resyncMemory(installation id.ID) *service.ResyncMemory {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.resyncMemories == nil {
+		r.resyncMemories = map[id.ID]*service.ResyncMemory{}
+	}
+	memory := r.resyncMemories[installation]
+	if memory == nil {
+		memory = service.NewResyncMemory()
+		r.resyncMemories[installation] = memory
+	}
+	return memory
+}

@@ -94,6 +94,8 @@ type multiNative struct {
 	*membershipFakeNative
 	join    []native.GroupInfo
 	cursors map[id.ID]native.GroupCursor
+	// cursorErr fails one group's cursor read: the helper's own failure.
+	cursorErr map[id.ID]error
 }
 
 func (n *multiNative) ApplyWelcomes(ctx context.Context, ws []native.GroupWelcome, expected []native.GroupExpected) ([]native.GroupWelcomeOutcome, error) {
@@ -114,6 +116,9 @@ func (n *multiNative) InspectGroup(_ context.Context, group id.ID) (native.Group
 }
 
 func (n *multiNative) GroupCursor(_ context.Context, group id.ID) (*native.GroupCursor, error) {
+	if err := n.cursorErr[group]; err != nil {
+		return nil, err
+	}
 	if c, ok := n.cursors[group]; ok {
 		return &c, nil
 	}
@@ -211,7 +216,7 @@ func TestAPrunedGroupDoesNotStopTheGroupsAfterIt(t *testing.T) {
 	if s.cursors[group] != 6 || result.GroupsSynced != 1 {
 		t.Fatalf("the group after the pruned one: cursors %v, result %+v; want it synced with cursor 6", s.cursors, result)
 	}
-	if !IsSourceSyncFailure(err) {
+	if !failedAlone(err) {
 		t.Fatal("a group's sync failure is not reported as one")
 	}
 }
