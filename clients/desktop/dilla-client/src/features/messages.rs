@@ -813,4 +813,112 @@ mod tests {
         .await
         .expect("the reopened dialog's pins are read");
     }
+
+    /// An instance whose moderation removal feed is empty: opening a community channel's group completes.
+    struct EmptyFeed(Arc<crate::sync::requests::SocketRequests>);
+
+    impl crate::sync::requests::RequestSink for EmptyFeed {
+        fn send_now(&self, frame: Vec<u8>) -> Result<(), crate::seams::GatewayError> {
+            use crate::gateway::frames::{self, Frame, Op};
+            let id = frames::decode(&frame).expect("a request frame").payload[0]
+                .as_uint()
+                .expect("an id");
+            let page = Value::Array(vec![Value::Array(vec![]), Value::Uint(0)]).encode();
+            let reply = frames::encode(&Frame {
+                op: Op::RESPONSE,
+                n: 0,
+                group_id: None,
+                payload: vec![Value::Uint(id), Value::Uint(200), Value::Bytes(page)],
+            })
+            .expect("a response frame");
+            let socket = self.0.clone();
+            tokio::spawn(async move { socket.on_response(&reply) });
+            Ok(())
+        }
+    }
+
+    fn feed_answers(inner: &Inner) {
+        let socket = inner.api().socket().clone();
+        socket.attach_sink(Some(Arc::new(EmptyFeed(socket.clone()))));
+        socket.on_ready("one".into());
+    }
+
+    /// The generation a read is asked in is taken when `load_pins` is called, not when its task first runs: a close
+    /// between the call and the first poll still drops the read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn load_pins_reads_the_dialog_generation_when_called_not_when_polled() {
+        use crate::client::tests::{
+            SEED_CHANNEL, offline_inner, seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        // The gate is open: a read that was not dropped would publish.
+        let (inner, mut published, _dir) = offline_inner(store, seeded_state());
+        let channel = ChannelId(SEED_CHANNEL);
+        feed_answers(&inner);
+        let messages = Messages {
+            inner: inner.clone(),
+        };
+        let rx = messages.load_pins(channel);
+        messages.close_pins(channel);
+        rx.await.unwrap().unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        assert!(
+            !state.messages.pins.contains_key(&channel),
+            "a read asked before the close publishes nothing"
+        );
+        assert!(
+            inner.pins_waiting().lock().unwrap().waiting.is_empty(),
+            "and parks for nothing"
+        );
+        // Control: a read asked after the reopen lands, so the harness does publish pins.
+        messages.load_pins(channel).await.unwrap().unwrap();
+        published.apply(&mut state);
+        assert!(state.messages.pins.contains_key(&channel), "reopened");
+    }
+
+    /// A close while the channel's group is still being opened (the read waits on the channel's lane): the read
+    /// publishes nothing once the group opens.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_close_while_the_group_is_still_being_opened_publishes_nothing() {
+        use crate::client::tests::{
+            SEED_CHANNEL, offline_inner, seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, mut published, _dir) = offline_inner(store, seeded_state());
+        let channel = ChannelId(SEED_CHANNEL);
+        let messages = Messages {
+            inner: inner.clone(),
+        };
+        feed_answers(&inner);
+        // Hold the channel's lane: `group_of` queues behind this.
+        let lanes = inner.engine().lanes_for_test();
+        let (release, held) = oneshot::channel::<()>();
+        let key = format!("c:{}", crate::state::hex(&channel.0));
+        let holder = tokio::spawn(async move {
+            lanes
+                .run(&key, async {
+                    let _ = held.await;
+                })
+                .await;
+        });
+        tokio::task::yield_now().await;
+        let rx = messages.load_pins(channel);
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
+        messages.close_pins(channel);
+        release.send(()).unwrap();
+        holder.await.unwrap();
+        rx.await.unwrap().unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        assert!(
+            !state.messages.pins.contains_key(&channel),
+            "a closed dialog's read publishes nothing"
+        );
+        assert!(inner.pins_waiting().lock().unwrap().waiting.is_empty());
+    }
 }

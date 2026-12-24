@@ -2169,14 +2169,8 @@ mod tests {
     /// that is not parked (the parked set is full) forgets its claim with it; any other outcome forgets the claim.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_this_devices_claim_of_a_parked_request_is_kept() {
-        let (inner, fake, now, _dir) = claim_client(|now| {
-            vec![
-                (409, 0),
-                (200, now + 600),
-                (200, now + 600),
-                (200, now + 600),
-            ]
-        });
+        let (inner, fake, now, _dir) =
+            claim_client(|now| vec![(409, 0), (200, now + 600), (200, now + 600)]);
         let sharer = inner.sharer().clone();
         let w = PARKED_REQUEST;
         assert_eq!(

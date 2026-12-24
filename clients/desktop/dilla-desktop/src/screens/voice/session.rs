@@ -3068,12 +3068,9 @@ async fn publish_share(
     let source = match result {
         Ok(source) => source,
         Err(e) => {
-            if e != OpenError::Cancelled {
-                log::warn!("voice: the {kind:?} share did not open ({})", open_code(&e));
-            }
             // A picker the person dismissed is their own choice: nothing is said.
-            if e != OpenError::Cancelled {
-                ctx.voice.set_notice(Some(VoiceNotice::ShareCancelled));
+            if let Some(notice) = open_failure(kind, &e) {
+                ctx.voice.set_notice(Some(notice));
             }
             return Published::Kept;
         }
@@ -3216,12 +3213,10 @@ async fn publish_camera<S: CameraSteps>(
     let source = match result {
         Ok(source) => source,
         Err(e) => {
-            if e != OpenError::Cancelled {
-                log::warn!("voice: the camera did not open ({})", open_code(&e));
-            }
+            let notice = open_failure(ShareKind::Camera, &e);
             steps.start(CameraStart::Idle);
-            if e != OpenError::Cancelled {
-                steps.notice(VoiceNotice::ShareCancelled);
+            if let Some(notice) = notice {
+                steps.notice(notice);
             }
             return Published::Kept;
         }
@@ -3287,6 +3282,16 @@ async fn release_camera_slot<S: CameraSteps>(steps: &S) {
     off.camera = false;
     let _ = steps.slot(off).await;
     steps.start(CameraStart::Idle);
+}
+
+/// What a source that did not open says: nothing for a cancelled choice (the person's own), `ShareCancelled` for any other
+/// failure, which is logged with its code only.
+fn open_failure(kind: ShareKind, e: &OpenError) -> Option<VoiceNotice> {
+    if *e == OpenError::Cancelled {
+        return None;
+    }
+    log::warn!("voice: the {kind:?} share did not open ({})", open_code(e));
+    Some(VoiceNotice::ShareCancelled)
 }
 
 /// Why a source did not open, for the log: only a code, never the system's text (it may name the camera or its path).
@@ -5294,6 +5299,24 @@ mod tests {
         );
         assert_eq!(refused_notice("E_FORBIDDEN"), VoiceNotice::ShareCancelled);
         assert_eq!(refused_notice("stopped"), VoiceNotice::ShareCancelled);
+    }
+
+    /// A dismissed picker says nothing for every kind of share; any other open failure says the share did not start.
+    #[test]
+    fn a_cancelled_open_says_nothing_other_failures_say_share_cancelled() {
+        for kind in [ShareKind::Screen, ShareKind::Camera] {
+            assert_eq!(open_failure(kind, &OpenError::Cancelled), None, "{kind:?}");
+            for e in [
+                OpenError::Unavailable("no such window".into()),
+                OpenError::Timeout,
+            ] {
+                assert_eq!(
+                    open_failure(kind, &e),
+                    Some(VoiceNotice::ShareCancelled),
+                    "{kind:?} {e:?}"
+                );
+            }
+        }
     }
 
     /// A picker the person dismissed says nothing (the preview still ends); a real open failure still says the share

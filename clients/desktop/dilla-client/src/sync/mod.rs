@@ -754,6 +754,12 @@ impl Engine {
         self.hooks.failed();
     }
 
+    /// The engine's lanes, for a test that holds one (a job parked on a lane keeps the jobs after it waiting).
+    #[cfg(test)]
+    pub(crate) fn lanes_for_test(&self) -> Arc<Lanes> {
+        Arc::clone(&self.lanes)
+    }
+
     /// [`Lanes::spawn`] of a watched job.
     fn lane_spawn<F>(self: &Arc<Self>, key: &str, job: F)
     where
