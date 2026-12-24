@@ -35,16 +35,19 @@ export function shouldRerun({ attempt, conclusion, jobs }) {
 }
 
 /**
- * A "desktop sign" run (desktop-sign.yml) is not re-run: every job but feed refuses a second attempt ("First attempt
- * only"), since a partial re-run would reuse the gate's outputs without re-running it. A sign run starved of a runner
- * is dispatched afresh instead, once: only a workflow_run-triggered run is (a dispatched one that starves too is left
- * to a person, RELEASING.md), and only when its title, `desktop sign <tag>`, names a desktop release tag. The tag and
- * the release run are hints the new run's gate re-derives from the API (scripts/desktop-gpui-gate.mjs).
+ * A "desktop sign" run (desktop-sign.yml) is never re-run by this script. Its gate and the jobs that build, sign and
+ * attach refuse a second attempt ("First attempt only"), since a partial re-run would reuse the gate's outputs without
+ * re-running it. A sign run starved of a runner is dispatched afresh instead, once: only a workflow_run-triggered run
+ * is (a dispatched one that starves too is left to a person, RELEASING.md), and only when its title,
+ * `desktop sign <tag>`, names a desktop release tag. The tag and the release run are hints the new run's gate
+ * re-derives from the API (scripts/desktop-gpui-gate.mjs).
  *
  * And never once the run's attach job succeeded (the release hold, backlog R4). The draft then holds all nine files,
  * and the gate accepts only the six of the Linux draft, so a fresh run would only be refused. That covers every job
  * after attach that never started: a publish the reviewer rejected (it may look exactly like a starved job), a
- * publish or a feed that got no runner. Recovery from there is a person's (RELEASING.md).
+ * publish or a feed that got no runner. Those jobs may run on a later attempt of the same run, but only a person
+ * re-runs them (RELEASING.md): re-running a rejected publish from here would ask for the go a second time, or publish
+ * at once if the hold had been switched off meanwhile.
  */
 export const SIGN_PATH = '.github/workflows/desktop-sign.yml';
 export const SIGN_TITLE = /^desktop sign ((?:desktop-v|desktop-gpui-v)\d+\.\d+\.\d+-alpha\.\d+)$/;
@@ -120,7 +123,7 @@ export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), l
   }
   const starved = starvedJobs(jobs);
   if (!shouldRerun({ attempt: 1, conclusion, jobs })) { log(`run ${runId}: no starved job, or a job really failed; nothing to do`); return false; }
-  if (isSign && draftIsComplete(jobs)) { log(`run ${runId}: attach succeeded, so the draft is complete and the gate would refuse a fresh desktop sign run; not dispatched (RELEASING.md)`); return false; }
+  if (isSign && draftIsComplete(jobs)) { log(`run ${runId}: attach succeeded, so the draft is complete and the gate would refuse a fresh desktop sign run; nothing dispatched, and nothing re-run from here: a person re-runs the failed jobs (RELEASING.md)`); return false; }
   if (isSign) return dispatchSign({ api, env, repository, runId, theRun, starved, log });
   // Job ids, never names: a fork controls names, and a line starting with :: is a workflow command.
   log(`run ${runId}: ${starved.length} job(s) never got a runner (ids ${starved.map((job) => Number(job.id)).join(', ')}); re-running failed jobs once`);

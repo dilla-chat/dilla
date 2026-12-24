@@ -71,10 +71,19 @@
 # the server and the desktop together"). feed and store-submit need publish, so neither tells anyone about a release
 # that is not public. No trigger, input or secret was added for it.
 #
-# Only the first attempt runs (every job but feed refuses a re-run: a partial re-run would reuse the gate's outputs
-# without re-running it); a fresh dispatch is the retry, for as long as the draft holds only the gated Linux files
-# (attach has not uploaded yet). Recovery and the dry-run tag desktop-gpui-v0.0.0-alpha.0 (D9: everything but the
-# publish step and the feed job) are in RELEASING.md.
+# Attempts. The gate and the jobs that build, sign and attach (build-mac, build-win, sign, attach) run on the first
+# attempt only: a partial re-run would reuse the gate's outputs without re-running the gate, and these are the jobs that
+# hold a key or write the draft. For them a fresh dispatch is the retry, for as long as the draft holds only the gated
+# Linux files (attach has not uploaded yet).
+# The three jobs after attach (publish, store-submit, feed) may run on a later attempt of the same run. None of them
+# builds or signs, and none trusts the gate's outputs alone: publish checks the draft against the signed feed and
+# attach's SHA256SUMS before it acts, feed commits the same signed files and checks the release is public, and
+# store-submit sends the MSIX whose digest build-win recorded. Each needs attach's success, directly or through
+# publish, so none can run unless attach succeeded in this run. So when one of them failed (the un-draft call, a
+# hold rejected by mistake, a push), "Re-run failed jobs" runs only that tail, on the complete, signed draft, with no
+# Mac job. "Re-run all jobs" re-runs the gate, which refuses; that also spends the run for good, so never use it.
+# Recovery and the dry-run tag desktop-gpui-v0.0.0-alpha.0 (D9: everything but the publish step and the feed job) are
+# in RELEASING.md.
 name: desktop sign
 # The tag in the title is how ci-rerun-starved.mjs finds what to dispatch afresh (a hint; the new run's gate re-derives it).
 run-name: desktop sign ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}
@@ -612,7 +621,9 @@ jobs:
   # a required reviewer it waits here until that reviewer approves the run (RELEASING.md). A draft can be changed by
   # anyone with write access while it waits, so the job checks it again before it publishes, with and without a wait:
   # the gated release, still a draft, nine files, SHA256SUMS the one attach uploaded, every file the signed feed's.
-  # Nothing else runs here: no upload, no build, no key. A re-run stops at its first step, like every job but feed.
+  # Nothing else runs here: no upload, no build, no key.
+  # No "First attempt only": when this job failed, "Re-run failed jobs" may run it again (the header says why that is
+  # safe). It can only start when attach succeeded in this run, and it makes the same checks on every attempt.
   publish:
     needs: [gate, attach]
     runs-on: ubuntu-24.04
@@ -624,8 +635,6 @@ jobs:
       TAG: ${{ needs.gate.outputs.tag }}
       VERSION: ${{ needs.gate.outputs.version }}
     steps:
-      - name: First attempt only
-        run: test "$GITHUB_RUN_ATTEMPT" = 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -682,9 +691,10 @@ jobs:
     env:
       VERSION: ${{ needs.gate.outputs.version }}
       STORE_LISTED: ${{ needs.build-win.outputs.listed }}
+    # No "First attempt only": after a re-run of a failed publish this job runs for the first time on a later attempt,
+    # and a failed submission may be re-run. The script deletes a stale draft, skips while a submission is in
+    # certification and refuses a version the Store already has, so a second run is safe.
     steps:
-      - name: First attempt only
-        run: test "$GITHUB_RUN_ATTEMPT" = 1
       - name: Store listed?
         id: listed
         run: |

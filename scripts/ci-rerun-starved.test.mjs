@@ -282,7 +282,8 @@ test('a_sign_run_whose_draft_is_complete_is_not_dispatched_again', async () => {
     const lines = [];
     assert.equal(await run(envFor({}), { fetchImpl: w.fetchImpl, log: (l) => lines.push(l) }), false, what);
     assert.deepEqual(w.calls, ['GET /repos/o/r/actions/runs/42', 'GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=100&page=1'], `${what}: nothing is looked up or written`);
-    assert.ok(lines.includes('run 42: attach succeeded, so the draft is complete and the gate would refuse a fresh desktop sign run; not dispatched (RELEASING.md)'), lines.join('\n'));
+    assert.ok(lines.includes('run 42: attach succeeded, so the draft is complete and the gate would refuse a fresh desktop sign run; nothing dispatched, and nothing re-run from here: a person re-runs the failed jobs (RELEASING.md)'), lines.join('\n'));
+    assert.ok(!w.calls.some((c) => c.includes('rerun-failed-jobs')), `${what}: the script never re-runs the jobs after attach`);
   }
   // A rejected job reported as a failure is a real failure, and was never dispatched: the answer is the same.
   const failed = signWorld({ jobs: heldJobs([job('publish', { conclusion: 'failure', runner_name: null }), skipped('store-submit'), skipped('feed')]) });

@@ -27,6 +27,10 @@
 // Outputs (GITHUB_OUTPUT): tag, version, sha, release_run, release_id, sums_sha256, dry_run. The verified files stay in the
 // download directory for the workflow to pass on as an artifact.
 //
+// The jobs after attach (publish, store-submit, feed) may run on a later attempt of the same run, and then read these
+// outputs again while this gate has not re-run. That is why publish does not rest on them: before it acts it checks the
+// release against the signed feed and the SHA256SUMS attach uploaded (desktop-sign.yml).
+//
 // `check-feed` is the cross-check of the sign, attach and publish jobs: a signed feed verifies under the pinned key,
 // names the release's version (with --tag: it is the format-2 feed, and names the release's tag too), and lists exactly
 // the files in a directory by size and sha512.

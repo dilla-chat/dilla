@@ -2131,8 +2131,8 @@ const PAGES_COMMIT = /pages-branch\.mjs commit "\$RUNNER_TEMP\/pages" (\S+) /g;
  * workflow, the only place that holds the release keys. Pinned: the trigger (completed runs of desktop-release.yml's
  * workflow, by its name, and a dispatch with exactly GPUI_SIGN_DISPATCH, alpha.33 Task 2), no workflow token and no
  * workflow concurrency group, the jobs and their needs, the environments, each job's permissions, every secret
- * named only in its one step's env (in a desktop-release job), DESKTOP_METADATA_KEY_A named once, in sign's signing step (P26), first-attempt-only on every job
- * but feed, the gate script, the keyed jobs checking out exactly the gated commit (everything else main's code), a
+ * named only in its one step's env (in a desktop-release job), DESKTOP_METADATA_KEY_A named once, in sign's signing step (P26), first-attempt-only on the jobs
+ * that build, sign and attach (GPUI_SIGN_FIRST_ATTEMPT_JOBS) and never on the three after attach (GPUI_SIGN_RERUN_JOBS), the gate script, the keyed jobs checking out exactly the gated commit (everything else main's code), a
  * clean --locked build, digest-checked artifact downloads, the feed signed with the gated tag (format 2, and format 1:
  * new for a desktop-gpui-v tag, the frozen bridge document re-signed for a desktop-v tag, fetched from gh-pages in its
  * own step and checked after), an attach that attaches and re-checks and never takes the release out of draft, a
@@ -2144,9 +2144,9 @@ const PAGES_COMMIT = /pages-branch\.mjs commit "\$RUNNER_TEMP\/pages" (\S+) /g;
  * The release hold (backlog R4, docs/superpowers/specs/2026-12-24-release-hold-design.md): attach and publish were one
  * job, split at its last step. publish alone enters PUBLISH_ENVIRONMENT, which holds no secret; a required reviewer
  * there makes the run wait, with the draft complete and signed, for the approval. So publish is pinned whole: its
- * needs (gate and attach), its environment by its literal name, its env, exactly six steps (first attempt only, main's
- * checkout, node, this run's signed feed, the re-check GPUI_SIGN_PUBLISH_RECHECK with its exact env, and last the
- * un-draft with the dry-run if), and no secret anywhere. The re-check binds the draft to what attach uploaded through
+ * needs (gate and attach), its environment by its literal name, its env, exactly five steps (main's checkout, node,
+ * this run's signed feed, the re-check GPUI_SIGN_PUBLISH_RECHECK with its exact env, and last the un-draft with the
+ * dry-run if), and no secret anywhere. The re-check binds the draft to what attach uploaded through
  * attach's one output, the SHA-256 of its SHA256SUMS. feed and store-submit need publish, with no status check, so
  * "publish succeeded" keeps meaning "public". The signed feed artifact keeps 30 days (GPUI_SIGN_FEED_UPLOAD), since
  * publish and feed read it after the wait.
@@ -2328,6 +2328,20 @@ export const GPUI_SIGN_HELPER_CHECKOUT = {
 };
 const FIRST_ATTEMPT = 'test "$GITHUB_RUN_ATTEMPT" = 1';
 /**
+ * Who runs once (fix round 1 of the release hold). The gate refuses a later attempt in its script. The jobs that
+ * build, sign and attach start with FIRST_ATTEMPT: a partial re-run would reuse the gate's outputs without re-running
+ * the gate, and these jobs hold a key or write the draft.
+ *
+ * The three jobs after attach carry no such step and never read the run attempt, so "Re-run failed jobs" can run them
+ * on a later attempt of the same run, on the complete, signed draft, with no Mac job. That is safe because none of
+ * them builds or signs and each checks what it acts on: publish the draft against the signed feed and attach's
+ * SHA256SUMS, feed that the release is public (and it commits the same signed files), store-submit the MSIX against
+ * build-win's digest. Each needs attach's success, directly or through publish, with no status check, so none starts
+ * unless attach succeeded in this run. "Re-run all jobs" re-runs the gate, which refuses.
+ */
+export const GPUI_SIGN_FIRST_ATTEMPT_JOBS = ['build-mac', 'build-win', 'sign', 'attach'];
+export const GPUI_SIGN_RERUN_JOBS = ['publish', 'store-submit', 'feed'];
+/**
  * alpha.33 Task 2: a sign run starved of a runner is dispatched afresh (scripts/ci-rerun-starved.mjs), so the workflow
  * takes a dispatch with exactly these two inputs. They are the same untrusted hints as the workflow_run's, and reach
  * only the run name (which ci-rerun-starved reads the tag from) and the gate's HINT_TAG and HINT_RUN.
@@ -2504,8 +2518,10 @@ export function checkDesktopGpuiSignWorkflow(root) {
     if (name === 'feed' ? !drSame(job?.concurrency, PAGES_CONCURRENCY) : Object.hasOwn(job ?? {}, 'concurrency')) {
       fail(name === 'feed' ? 'job "feed" must hold concurrency group pages, cancel-in-progress: false (with every job that pushes gh-pages)' : `job "${name}" has a concurrency group`);
     }
-    // First attempt only: a partial re-run would reuse the gate's outputs without re-running it. feed may be re-run.
-    if (name !== 'gate' && name !== 'feed' && steps[0]?.run !== FIRST_ATTEMPT) fail(`job "${name}" must start with the step \`${FIRST_ATTEMPT}\` (first attempt only)`);
+    // First attempt only for the jobs that build, sign and attach: a partial re-run would reuse the gate's outputs
+    // without re-running it. The jobs after attach may run on a later attempt, so none of them reads the attempt at all.
+    if (GPUI_SIGN_FIRST_ATTEMPT_JOBS.includes(name) && steps[0]?.run !== FIRST_ATTEMPT) fail(`job "${name}" must start with the step \`${FIRST_ATTEMPT}\` (first attempt only)`);
+    if (GPUI_SIGN_RERUN_JOBS.includes(name) && /run_attempt/i.test(JSON.stringify(job ?? {}))) fail(`job "${name}" must not check the run attempt: when it failed, "Re-run failed jobs" runs it again on the complete draft, without a Mac job`);
     for (const [run, env] of Object.entries(GPUI_SIGN_STEP_ENV[name] ?? {})) {
       const matching = steps.filter((s) => s?.run === run);
       if (matching.length !== 1 || !drSame(matching[0].env ?? {}, env)) fail(`job "${name}" step \`${run}\` must be one step and must have exactly env ${JSON.stringify(env)}`);
@@ -2603,7 +2619,7 @@ const TAKES_OUT_OF_DRAFT = /\bdraft[= ]+false\b|gh release edit/;
  * outlives the wait. Returns one message per problem.
  *
  * attach attaches the files, then re-downloads and checks them, and never takes the release out of draft. Its one
- * output is written by the step that uploads SHA256SUMS. publish is exactly six steps: nothing but the re-check and the
+ * output is written by the step that uploads SHA256SUMS. publish is exactly five steps: nothing but the re-check and the
  * un-draft runs after the go, the re-check runs on the dry-run tag too, and only the un-draft, last, carries an if.
  */
 function gpuiSignHoldProblems(jobs, stepText) {
@@ -2634,12 +2650,12 @@ function gpuiSignHoldProblems(jobs, stepText) {
   if (!(recheck >= 0 && undraft === recheck + 1 && undraft === steps.length - 1)) problems.push('publish checks the draft again and only then, as its last step, publishes');
   if (undraft >= 0 && steps[undraft]?.if !== GPUI_SIGN_PUBLISH_IF) problems.push(`publish's last step must carry exactly if: ${GPUI_SIGN_PUBLISH_IF} (the D9 dry-run tag is never published)`);
   if (steps.some((s, i) => i !== undraft && Object.hasOwn(s ?? {}, 'if'))) problems.push('job "publish": only its last step carries an if: (the re-check runs on the dry-run tag too, so the held path is never a rarely used one)');
-  const [, checkout, node, feed] = steps;
-  const shape = steps.length === 6 && isCheckout(checkout) && drSame(checkout.with, { 'persist-credentials': false })
+  const [checkout, node, feed] = steps;
+  const shape = steps.length === 5 && isCheckout(checkout) && drSame(checkout.with, { 'persist-credentials': false })
     && /^actions\/setup-node@/.test(String(node?.uses ?? '')) && drSame(node.with, { 'node-version-file': '.nvmrc', 'package-manager-cache': false })
     && String(feed?.uses ?? '').startsWith('actions/download-artifact@') && drSame(feed.with, GPUI_SIGN_PUBLISH_FEED);
   if (!shape) {
-    problems.push(`job "publish" runs exactly six steps: first attempt only, main's checkout (persist-credentials: false and nothing else), setup-node, the signed feed (${JSON.stringify(GPUI_SIGN_PUBLISH_FEED)}), the re-check and the un-draft; nothing else runs after the go`);
+    problems.push(`job "publish" runs exactly five steps: main's checkout (persist-credentials: false and nothing else), setup-node, the signed feed (${JSON.stringify(GPUI_SIGN_PUBLISH_FEED)}), the re-check and the un-draft; nothing else runs after the go`);
   }
   return problems;
 }
@@ -2694,8 +2710,8 @@ function gpuiSignStoreProblems(jobs, stepText, report) {
       if (/MS_STORE_/.test(JSON.stringify(step ?? {})) && !(name === 'store-submit' && step?.name === STORE_SUBMIT_STEP)) report(`job "${name}": MS_STORE_* appears only in store-submit's step "${STORE_SUBMIT_STEP}"`);
     }
   }
-  // store-submit: ubuntu-latest, a bounded run, its env; "Store listed?" right after the first-attempt step, every later
-  // step gated on it; main's code in a credential-free sparse checkout; the MSIX checked against build-win's digest.
+  // store-submit: ubuntu-latest, a bounded run, its env; "Store listed?" first, every later step gated on it; main's
+  // code in a credential-free sparse checkout; the MSIX checked against build-win's digest.
   const store = jobs['store-submit'];
   if (store) {
     const steps = Array.isArray(store.steps) ? store.steps : [];
@@ -2703,9 +2719,9 @@ function gpuiSignStoreProblems(jobs, stepText, report) {
     if (store['timeout-minutes'] !== STORE_SUBMIT_TIMEOUT_MINUTES) report(`job "store-submit" must have timeout-minutes: ${STORE_SUBMIT_TIMEOUT_MINUTES} (above msstore-submit.mjs's worst case, the upload plus 60 polls, with margin)`);
     if (store['continue-on-error'] !== true) report('job "store-submit" must carry continue-on-error: true (a failed submission never turns the run red, so releases-feed still signs)');
     if (!drSame(store.env, STORE_SUBMIT_ENV_JOB)) report(`job "store-submit" env must be exactly ${JSON.stringify(STORE_SUBMIT_ENV_JOB)}`);
-    const listed = steps[1];
-    if (listed?.name !== 'Store listed?' || listed?.id !== 'listed' || Object.hasOwn(listed ?? {}, 'if')) report('job "store-submit": its second step is "Store listed?" (id: listed), which always runs');
-    steps.slice(2).forEach((step) => {
+    const listed = steps[0];
+    if (listed?.name !== 'Store listed?' || listed?.id !== 'listed' || Object.hasOwn(listed ?? {}, 'if')) report('job "store-submit": its first step is "Store listed?" (id: listed), which always runs');
+    steps.slice(1).forEach((step) => {
       if (step?.if !== STORE_SUBMIT_LISTED_IF) report(`job "store-submit": every step after "Store listed?" must carry exactly if: ${STORE_SUBMIT_LISTED_IF} ("${step?.name ?? step?.uses}" does not)`);
     });
     const checkouts = steps.filter(isCheckout);
@@ -2713,7 +2729,7 @@ function gpuiSignStoreProblems(jobs, stepText, report) {
     const submit = steps.findIndex((s) => s?.name === STORE_SUBMIT_STEP);
     const verify = steps.findIndex((s) => String(s?.run ?? '').includes('sha256sum --check --strict'));
     const fetch = steps.findIndex((s) => String(s?.uses ?? '').startsWith('actions/download-artifact@') && s?.with?.name === GPUI_SIGN_MSIX_ARTIFACT);
-    if (!(fetch > 1 && verify > fetch && submit > verify && submit === steps.length - 1)) report('job "store-submit" fetches the MSIX, checks it against build-win\'s msix_sha256, then, last, submits it');
+    if (!(fetch > 0 && verify > fetch && submit > verify && submit === steps.length - 1)) report('job "store-submit" fetches the MSIX, checks it against build-win\'s msix_sha256, then, last, submits it');
     if (steps[verify] && steps[verify].env?.MSIX_SHA256 !== '${{ needs.build-win.outputs.msix_sha256 }}') report('job "store-submit" checks the MSIX against MSIX_SHA256: ${{ needs.build-win.outputs.msix_sha256 }}');
   }
 }
