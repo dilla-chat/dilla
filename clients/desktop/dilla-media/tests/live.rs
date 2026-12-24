@@ -513,11 +513,13 @@ fn accounted(p: &mut Peer, members: &[&str]) {
 /// Alice and Bob talk and share their cameras at epoch e. Carol joins the call group by external commit (epoch e+1)
 /// and shares hers: all three open each other's microphone and camera under the e+1 KIDs, hear each other's tones and
 /// see each other's camera pattern, and the cameras Alice and Bob already watched keep decoding across the commit with
-/// no frame refused (held until the key lands, never dropped). Then Bob is removed: the instance proposes his Remove
-/// and Alice commits it (the server-side removal; a client's own leave reaches the same Remove commit), epoch e+2.
-/// Alice and Carol move to the e+2 KIDs and refuse Bob's e+1 microphone and camera frames; Bob, still connected to the
-/// SFU with the last key he held (the test host cuts no session; dillad's evictor does, tested in Go), keeps receiving
-/// Alice's and Carol's frames (held under a KID he has no key for, then dropped), and opens and renders none of them.
+/// no frame refused but at most 10 hold expiries (`refused_none`: track-bind timing, which the per-call counter cannot
+/// tell from a commit's). Then Bob is removed: the instance proposes his Remove and Alice commits it (the server-side
+/// removal; a client's own leave reaches the same Remove commit), epoch e+2. Alice and Carol move to the e+2 KIDs and,
+/// from that install on, open none of Bob's e+1 microphone and camera frames (refused as a removed member's while e+1
+/// is retained; once it is dropped, no key they hold opens them). Bob, still connected to the SFU with the last key he
+/// held (the test host cuts no session; dillad's evictor does, tested in Go), keeps receiving Alice's and Carol's
+/// frames (held under a KID he has no key for, then dropped), and opens and renders none of them.
 #[test]
 #[ignore = "needs dilla-testhost (Go) and the WASI core"]
 fn three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new_key() {
@@ -642,6 +644,24 @@ fn three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new
         &[(0, c2.clone()), (1, a2.clone())],
         "Alice and Carol move to the e+2 KIDs",
     );
+    // Alice and Carol each hold e+2 now (each opened the other's e+2 KID), and from that install on neither opens a
+    // frame under Bob's e+1 KID again. The count is taken here and not at the window below, because the removal check
+    // shows only while e+1 is retained, 10 s from the install: a member that skipped the check opens Bob's frames for
+    // that long, and after it they are a stale epoch whatever the check does. From here the window's equality spans
+    // the retention however late the window opens.
+    let (a1, b1, c1) = (
+        kid(leaves1[0], ae1.epoch),
+        kid(leaves1[1], ae1.epoch),
+        kid(leaves1[2], ae1.epoch),
+    );
+    let mismatch = |s: &Value| {
+        s["media"]["failed"]["E_SFRAME_SENDER_MISMATCH"]
+            .as_u64()
+            .unwrap_or(0)
+    };
+    let (sa, sc) = (a.stats(), c.stats());
+    let at_alice_carol = (opened(&sa, &b1), opened(&sc, &b1));
+    let mismatch_at = (mismatch(&sa), mismatch(&sc));
     hears(&mut a, &c_dev, 700.0, ten);
     hears(&mut c, &a_dev, 440.0, ten);
     let (at_a, at_c) = (cameras(&mut a), cameras(&mut c));
@@ -655,31 +675,30 @@ fn three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new
         &[(&a_dev, at_c[&a_dev].0 + 30)],
         "Carol sees Alice's camera at e+2",
     );
-    // From here on, no frame of Alice's or Carol's opens or renders at Bob, and none of Bob's at Alice or Carol.
-    let (a1, b1, c1) = (
-        kid(leaves1[0], ae1.epoch),
-        kid(leaves1[1], ae1.epoch),
-        kid(leaves1[2], ae1.epoch),
-    );
+    // The window. From here on, no frame of Alice's or Carol's opens or renders at Bob, and none of Bob's renders at
+    // Alice or Carol; none of his has opened there since the count above.
     let (sa, sb, sc) = (a.stats(), b.stats(), c.stats());
     let bob_at = (opened(&sb, &a1), opened(&sb, &c1));
-    let at_alice_carol = (opened(&sa, &b1), opened(&sc, &b1));
     // Frames under a KID Bob holds no key for are held, then dropped as `holdExpired` 2 s later (the hold's bound):
     // each one counted once, so the count grows only while Alice's and Carol's frames keep reaching him. It lags the
     // window by that 2 s: its growth proves frames arrived from about 2 s before the window to 2 s before its end.
     let expired = |s: &Value| s["media"]["failed"]["holdExpired"].as_u64().unwrap_or(0);
     let reached_bob = expired(&sb);
     // Bob's e+1 frames are refused as a removed member's while e+1 is retained (10 s after the e+2 install), then as a
-    // stale epoch: both are refusals of his frames, so the control counts both and does not depend on the retention.
-    let mismatch = |s: &Value| {
-        let f = &s["media"]["failed"];
-        f["E_SFRAME_SENDER_MISMATCH"].as_u64().unwrap_or(0)
-            + f["E_SFRAME_STALE_EPOCH"].as_u64().unwrap_or(0)
+    // stale epoch for 20 s more. Both are refusals of his frames, and the control counts both, so it reads them for
+    // 30 s after the install. Past that his KID is unknown (held, then `holdExpired`), which this control does not
+    // count: a window that opens that late fails it.
+    let refused = |s: &Value| {
+        mismatch(s)
+            + s["media"]["failed"]["E_SFRAME_STALE_EPOCH"]
+                .as_u64()
+                .unwrap_or(0)
     };
-    let refused_at = (mismatch(&sa), mismatch(&sc));
+    let refused_at = (refused(&sa), refused(&sc));
     let bob_cams = cameras(&mut b);
     let (a_cams, c_cams) = (cameras(&mut a), cameras(&mut c));
-    // Bob still publishes: a member that skipped the removal check would open his e+1 frames for its retention.
+    // Bob still publishes: a member that skipped the removal check opens his e+1 frames for its retention, and every
+    // one of them since the count after the e+2 install fails the last equality here.
     for _ in 0..12 {
         std::thread::sleep(Duration::from_millis(250));
         let (sa, sb, sc) = (a.stats(), b.stats(), c.stats());
@@ -704,12 +723,20 @@ fn three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new
         "no frame reached Bob in the window: {sb}"
     );
     assert!(
-        mismatch(&sa) > refused_at.0,
+        refused(&sa) > refused_at.0,
         "none of Bob's frames reached Alice: {sa}"
     );
     assert!(
-        mismatch(&sc) > refused_at.1,
+        refused(&sc) > refused_at.1,
         "none of Bob's frames reached Carol: {sc}"
+    );
+    // The equality's own control: since the count after the e+2 install, Alice and Carol each refused frames of Bob's
+    // as a removed member's. That refusal exists only while e+1 is retained, so the count was taken inside the
+    // retention, where a member without the removal check opens those frames instead. A count taken after it (an
+    // `all_open` that took the whole 10 s) fails here; it does not pass with the removal unchecked.
+    assert!(
+        mismatch(&sa) > mismatch_at.0 && mismatch(&sc) > mismatch_at.1,
+        "Bob's frames were not refused as a removed member's after the count: {sa} {sc}"
     );
     for (dev, frames) in [(&a_dev, &bob_cams[&a_dev]), (&c_dev, &bob_cams[&c_dev])] {
         assert_eq!(
