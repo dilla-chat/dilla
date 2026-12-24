@@ -28,7 +28,7 @@ func clientInfo() *livekit.ClientInfo {
 
 // Branch review SFU-1: LiveKit labels its session histograms with the protocol number the client
 // sent, and its pub/sub histogram with the v1 client_info.sdk enum, so the gate admits only the
-// protocols dilla's clients speak (17, and the desktop's 18) and a known SDK. Every other value — missing, older, newer, not a
+// protocols dilla's clients speak (17, and 18, which the desktop and the web client send) and a known SDK. Every other value — missing, older, newer, not a
 // number, out of int32 — is refused 400 E_INVALID_REQUEST before the request reaches LiveKit, on the
 // v0 query and inside a v1 join_request alike; 40 distinct values reach LiveKit zero times.
 func TestTheRTCGateRefusesAClientProtocolNoDillaClientSends(t *testing.T) {

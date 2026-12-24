@@ -1196,10 +1196,15 @@ impl MessageUi {
         token: u64,
         answer: &Result<Result<(), dilla_client::ClientError>, E>,
     ) -> bool {
-        let Some(code) = super::actions::failure_code(answer) else {
+        if super::actions::failure_code(answer).is_none() {
             return false;
+        }
+        // The code-only form: a `Sync` string is passed through verbatim by `failure_code`.
+        let log_code = match answer {
+            Ok(Err(e)) => e.code(),
+            _ => "stopped",
         };
-        log::warn!("pins read failed: {code}");
+        log::warn!("pins read failed: {log_code}");
         self.pins == Some(channel)
             && self.pins_token_of(channel) == token
             && self.pins_error.insert(channel)

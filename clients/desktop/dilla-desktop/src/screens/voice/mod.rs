@@ -2753,7 +2753,8 @@ fn handover_then(
         areas.handovers
     };
     let newest = move |cx: &App| cx.try_global::<VoiceAreas>().map(|a| a.handovers) == Some(ticket);
-    let refresher = client_of(window, cx);
+    // Weak: the task lives up to minutes, and a strong handle would block Forget's `Rc::try_unwrap` and the sign-out wipe.
+    let refresher = weak_handle(client_of(window, cx));
     cx.spawn(async move |cx| {
         let mut waited = Duration::ZERO;
         let mut own_waited = Duration::ZERO;
@@ -2853,7 +2854,8 @@ fn handover_then(
         };
         // A gone channel leaves the list: the structure is read again, even when the window closed meanwhile (one per
         // failed join, `voice.gone` only).
-        if let (Err(e), Some(client)) = (&answer, &refresher)
+        if let (Err(e), Some(client)) =
+            (&answer, refresher.as_ref().and_then(std::rc::Weak::upgrade))
             && join_failure_refreshes(e)
         {
             client.refresh();
@@ -2872,6 +2874,11 @@ fn handover_then(
         });
     })
     .detach();
+}
+
+/// A non-owning handle to `strong`, for a task that outlives the moment and must not keep the value alive.
+fn weak_handle<T>(strong: Option<Rc<T>>) -> Option<std::rc::Weak<T>> {
+    strong.as_ref().map(Rc::downgrade)
 }
 
 /// Whether `window` is open and its voice area is live (`window_closed` has not let it go).
@@ -7829,6 +7836,18 @@ fn count_label(n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The handover task's refresh handle does not own the client (Forget needs the last `Rc`), and it upgrades while it lives.
+    #[test]
+    fn the_handover_refresh_handle_does_not_keep_the_client_alive() {
+        let strong = std::rc::Rc::new(7u8);
+        let weak = super::weak_handle(Some(strong.clone())).expect("a handle");
+        assert_eq!(std::rc::Rc::strong_count(&strong), 1);
+        assert_eq!(weak.upgrade().as_deref(), Some(&7));
+        drop(strong);
+        assert!(weak.upgrade().is_none());
+        assert!(super::weak_handle::<u8>(None).is_none());
+    }
+
     /// A refused sharing slot (a full call) says so, not "not available here".
     #[test]
     fn a_full_call_s_share_notice_says_sharers_full() {
