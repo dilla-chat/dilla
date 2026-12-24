@@ -5,10 +5,16 @@
 // otherwise. Older files keep the wire they shipped. Notes for old tags stay in docs/deploy/releases, unchecked.
 //
 // The release hold (backlog R4): a desktop release that goes out together with a server release says so on one line
-// of its notes, `Server: <version>`, the version of a server release whose notes file exists. The newest desktop notes
-// must hold the line when their wire differs from the previous desktop notes': a wire change never ships without its
-// server release. For a release whose notes hold the line, the desktop gate (scripts/desktop-gpui-gate.mjs) refuses to
-// sign unless the publish job waits for a reviewer. Server notes never hold the line.
+// of its notes, `Server: <version>`, the version of a server release whose notes file exists and states the same
+// wire. Desktop notes must hold the line when their wire differs from the desktop notes before them (the next lower
+// version): a wire change never ships without its server release. Every desktop file above ASKED_ABOVE is asked, not
+// only the newest, because two unreleased files can exist at once and the one that changes the wire is then not the
+// newest. For a release whose notes hold the line, the desktop gate (scripts/desktop-gpui-gate.mjs) refuses to sign
+// unless the publish job waits for a reviewer. Server notes never hold the line.
+//
+// What this check cannot know is which release went public. A release that named its server release and was then
+// given up leaves its notes file behind; the next alpha's file, with the same wire, differs from nothing and is not
+// asked. So that file is renamed for the next alpha, with its line, and never kept beside a new one (RELEASING.md).
 //
 // Usage: check-release-notes.mjs   (from anywhere; it checks this repository)
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -18,6 +24,12 @@ import { compareVersions } from './desktop-gpui-release-notes.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const PRODUCTS = Object.freeze(['server', 'desktop']);
+/**
+ * The newest desktop release that was public when the rule "a wire change names its server release" was written
+ * (2026-12-24). Its notes and all older ones shipped as they are and are not asked for the line; alpha.43 changed the
+ * wire without one. Every desktop notes file above it is asked.
+ */
+export const ASKED_ABOVE = '0.2.0-alpha.47';
 const GO_FILE = 'internal/auth/session.go';
 const RUST_FILE = 'core/dilla-core/src/lib.rs';
 
@@ -28,15 +40,19 @@ const RUST_FILE = 'core/dilla-core/src/lib.rs';
  */
 export const serverLines = (text) => String(text).split('\n').filter((line) => /^Server:/.test(line));
 
-/** What is wrong with the `Server:` lines of one notes file (`path`, of `product`), one message per problem. */
-function serverLineProblems(root, product, path, lines) {
-  if (lines.length === 0) return [];
-  if (product !== 'desktop') return [`${path}: ${product} notes never hold a line starting with Server: (the desktop notes of the release that ships with this one name it)`];
-  if (lines.length !== 1) return [`${path}: needs at most one line that reads "Server: <version>" (found ${lines.length} starting with Server:)`];
+/**
+ * The `Server:` lines of one notes file (`path`, of `product`): `problems`, one message per problem, and `names`, the
+ * server version a well-formed line names when that release has notes.
+ */
+function serverLine(root, product, path, lines) {
+  const wrong = (problem) => ({ problems: [problem] });
+  if (lines.length === 0) return { problems: [] };
+  if (product !== 'desktop') return wrong(`${path}: ${product} notes never hold a line starting with Server: (the desktop notes of the release that ships with this one name it)`);
+  if (lines.length !== 1) return wrong(`${path}: needs at most one line that reads "Server: <version>" (found ${lines.length} starting with Server:)`);
   const version = /^Server: (\S+)$/.exec(lines[0])?.[1];
-  try { compareVersions(version ?? '', '0.0.0'); } catch { return [`${path}: the line starting with Server: must read "Server: <version>", the version of a server release (for example "Server: 0.6.0")`]; }
+  try { compareVersions(version ?? '', '0.0.0'); } catch { return wrong(`${path}: the line starting with Server: must read "Server: <version>", the version of a server release (for example "Server: 0.6.0")`); }
   const notes = `docs/releases/server/${version}.md`;
-  return existsSync(join(root, notes)) ? [] : [`${path}: names server ${version}, but ${notes} does not exist`];
+  return existsSync(join(root, notes)) ? { problems: [], names: version } : wrong(`${path}: names server ${version}, but ${notes} does not exist`);
 }
 
 /** The wire version in the Go server and in the Rust core. Throws when either line is missing. */
@@ -58,6 +74,8 @@ export function notesProblems(root) {
   let wire;
   try { wire = wireVersions(root); } catch (e) { return [e.message]; }
   if (wire.go !== wire.rust) problems.push(`the wire versions differ: ${GO_FILE} says ${wire.go}, ${RUST_FILE} says ${wire.rust}`);
+  // The wire each server notes file states, by version. The server is the first product, so the desktop's lines can ask.
+  const serverWire = new Map();
   for (const product of PRODUCTS) {
     const dir = join(root, 'docs/releases', product);
     if (!existsSync(dir)) continue;
@@ -68,19 +86,30 @@ export function notesProblems(root) {
       try { compareVersions(version, '0.0.0'); } catch { problems.push(`${path}: the file name is not a version`); continue; }
       const text = readFileSync(join(dir, name), 'utf8');
       const server = serverLines(text);
-      problems.push(...serverLineProblems(root, product, path, server));
+      const named = serverLine(root, product, path, server);
+      problems.push(...named.problems);
       const lines = text.split('\n').filter((l) => /^Wire:/.test(l));
       const m = lines.length === 1 ? /^Wire: (\d+)$/.exec(lines[0]) : null;
       if (!m) { problems.push(`${path}: needs exactly one line that reads "Wire: <number>" (found ${lines.length} starting with Wire:)`); continue; }
-      files.push({ version, path, wire: Number(m[1]), namesServer: server.length > 0 });
+      const file = { version, path, wire: Number(m[1]), namesServer: server.length > 0 };
+      if (product === 'server') serverWire.set(version, file.wire);
+      // The named server release speaks the same wire (server notes with a broken Wire line are reported as theirs).
+      const theirs = named.names === undefined ? undefined : serverWire.get(named.names);
+      if (theirs !== undefined && theirs !== file.wire) problems.push(`${path}: names server ${named.names}, whose notes say Wire: ${theirs}, but these notes say Wire: ${file.wire}: a desktop release ships with a server release that speaks the same wire`);
+      files.push(file);
     }
     files.sort((a, b) => compareVersions(b.version, a.version));
-    const [newest, previous] = files;
+    const [newest] = files;
     if (newest && newest.wire !== wire.go) problems.push(`${newest.path}: the newest ${product} notes say Wire: ${newest.wire}, but the code speaks wire ${wire.go}`);
-    // A wire change ships with its server release: the newest desktop notes then name it, and the gate holds the release.
-    if (product === 'desktop' && newest && previous && newest.wire !== previous.wire && !newest.namesServer) {
-      problems.push(`${newest.path}: the wire changes from ${previous.wire} to ${newest.wire}, so these notes need one line "Server: <version>" naming the server release that ships with it (RELEASING.md, "Release the server and the desktop together")`);
-    }
+    if (product !== 'desktop') continue;
+    // A wire change ships with its server release: the desktop notes that change the wire name it, and the gate then
+    // holds the release. Every file above ASKED_ABOVE is asked, each against the file before it (the next lower
+    // version, which may be ASKED_ABOVE itself or older).
+    files.forEach((file, i) => {
+      const previous = files[i + 1];
+      if (!previous || compareVersions(file.version, ASKED_ABOVE) <= 0 || file.wire === previous.wire || file.namesServer) return;
+      problems.push(`${file.path}: the wire changes from ${previous.wire} to ${file.wire}, so these notes need one line "Server: <version>" naming the server release that ships with it (RELEASING.md, "Release the server and the desktop together")`);
+    });
   }
   return problems;
 }

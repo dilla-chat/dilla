@@ -43,11 +43,18 @@ Desktop notes may also have **one line** that reads `Server: <version>`, for exa
 same check enforces:
 
 - `<version>` is a server version whose notes file `docs/releases/server/<version>.md` exists, so both notes ship in
-  the one pull request;
-- the newest desktop notes **must** have the line when their `Wire:` differs from the previous desktop notes', so a
-  wire change can never be tagged without naming its server release;
+  the one pull request, and that file states the same `Wire:` as the desktop notes: the line cannot name a server
+  release that speaks another wire;
+- desktop notes **must** have the line when their `Wire:` differs from the desktop notes before them (the next lower
+  version). Every notes file above `0.2.0-alpha.47` is asked, not only the newest, so the notes of a later alpha
+  that exist already do not hide the file that changes the wire;
 - any other desktop release may have it, when it needs its server release for another reason;
 - server notes never have it, and no notes file has two.
+
+One case the check cannot see, because it does not know which release went public: a release that named its server
+release and was then given up. **Rename its notes file for the alpha that replaces it, and keep the `Server:` line.
+Never leave the old file beside a new one.** The new file would state the same wire as the old one, would not be
+asked for the line, and the replacing release would go out unheld, on a new wire with no server release.
 
 The line is a promise the sign workflow keeps: for a release whose notes have it, "desktop sign" refuses at its gate
 unless the release will really be held.
@@ -342,14 +349,17 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
 - A held run that was **rejected** fails. The draft stays, complete, and nothing was published. If it was rejected
   by mistake, [re-run the failed jobs](#re-run-the-jobs-after-attach) and approve. If the release is given up,
   **delete the draft** (`gh release delete <tag> --yes`, keeping the tag): a rejected run can be re-run, and only a
-  deleted draft can never be published. Do not count on GitHub to end a forgotten hold by itself: reject it.
+  deleted draft can never be published. Do not count on GitHub to end a forgotten hold by itself: reject it. The
+  alpha that replaces it takes over its notes file: rename the file, keep its `Server:` line, and never leave the
+  old file beside a new one ([The notes and their Wire line](#the-notes-and-their-wire-line)).
 - If `publish` finished but `feed` failed, the release is public and its feed is missing.
   [Re-run the failed jobs](#re-run-the-jobs-after-attach) within 30 days, while the signed-feed artifact still exists.
   After 30 days the only fix is the next release.
 - A tag on the wrong commit, or a fix needed after tagging: the "release tags" ruleset refuses to delete or move a
   release tag, published or not. Delete its draft if there is one, land the fix, and release the next alpha (bump
   `version` in `clients/desktop/dilla-desktop/Cargo.toml` with its `Cargo.lock` line, and rename the notes file) from the
-  fixed commit. The old tag stays, unreleased: alpha.42 was skipped this way.
+  fixed commit. Rename, never copy: the old file must not stay beside the new one, and a `Server:` line moves with
+  it. The old tag stays, unreleased: alpha.42 was skipped this way.
 - A sign run that never started: the release run failed, or was not for a desktop tag. The gate's log says which check
   refused.
 
@@ -568,7 +578,9 @@ Two things must have been seen to work before a wire release depends on the hold
 To give a held release up instead, reject it (the same button, or `state=rejected` in the command of step 5) and
 **delete its draft** (`gh release delete <tag> --yes`, keeping the tag). The rejection alone is not final: a rejected
 run can be re-run, and then asks for the go again. Then follow
-[When a desktop run fails](#when-a-desktop-run-fails). Never re-run or cancel a run while it waits.
+[When a desktop run fails](#when-a-desktop-run-fails). The next alpha takes over the notes file of the release that
+was given up: rename it, with its `Server:` line, and never keep it beside a new file, or the new release is not
+asked for the line and is not held. Never re-run or cancel a run while it waits.
 
 ### What a hold does not do
 

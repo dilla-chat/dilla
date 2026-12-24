@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { notesProblems, serverLines, wireVersions } from './check-release-notes.mjs';
+import { ASKED_ABOVE, notesProblems, serverLines, wireVersions } from './check-release-notes.mjs';
 
 /** A tree with the two wire constants and the given notes files ({ 'server/0.2.0.md': 'Wire: 7' }). */
 function tree({ go = 7, rust = 7, notes = {} } = {}) {
@@ -77,21 +77,86 @@ test('a_desktop_release_that_changes_the_wire_names_its_server_release', () => {
   });
   // With the line it passes.
   withTree({ ...WIRE_11, notes: { ...SERVER_NOTES, 'desktop/0.2.0-alpha.48.md': 'Wire: 10\n', 'desktop/0.2.0-alpha.49.md': '# alpha.49\n\nServer: 0.6.0\nWire: 11\n' } }, (root) => assert.deepEqual(notesProblems(root), []));
-  // "Previous" is the next lower version, not the previous name: alpha.10 follows alpha.9.
-  withTree({ ...WIRE_11, notes: { ...SERVER_NOTES, 'desktop/0.2.0-alpha.9.md': 'Wire: 10\n', 'desktop/0.2.0-alpha.10.md': 'Wire: 11\n' } }, (root) => {
+  // "Previous" is the next lower version, not the previous name: alpha.100 follows alpha.99.
+  withTree({ ...WIRE_11, notes: { ...SERVER_NOTES, 'desktop/0.2.0-alpha.99.md': 'Wire: 10\n', 'desktop/0.2.0-alpha.100.md': 'Wire: 11\n' } }, (root) => {
     const problems = notesProblems(root);
     assert.equal(problems.length, 1, problems.join('\n'));
-    assert.match(problems[0], /desktop\/0\.2\.0-alpha\.10\.md: the wire changes from 10 to 11/);
+    assert.match(problems[0], /desktop\/0\.2\.0-alpha\.100\.md: the wire changes from 10 to 11/);
   });
   // The same wire as the previous notes asks for no line, and may still carry one (a release held for another reason).
   const sameWire = { ...SERVER_NOTES, 'desktop/0.2.0-alpha.49.md': 'Server: 0.6.0\nWire: 11\n' };
   withTree({ ...WIRE_11, notes: { ...sameWire, 'desktop/0.2.0-alpha.50.md': 'Wire: 11\n' } }, (root) => assert.deepEqual(notesProblems(root), []));
   withTree({ ...WIRE_11, notes: { ...sameWire, 'desktop/0.2.0-alpha.50.md': 'Server: 0.6.0\nWire: 11\n' } }, (root) => assert.deepEqual(notesProblems(root), []));
-  // Only the newest notes are asked: an older wire change that shipped without the line stays as it shipped.
+  // A wire change that shipped before the rule existed stays as it shipped: alpha.43 after alpha.41, without the line.
   withTree({ go: 10, rust: 10, notes: { 'desktop/0.2.0-alpha.41.md': 'Wire: 9\n', 'desktop/0.2.0-alpha.43.md': 'Wire: 10\n', 'desktop/0.2.0-alpha.44.md': 'Wire: 10\n' } }, (root) => assert.deepEqual(notesProblems(root), []));
   // The first desktop notes have no previous ones, and the server's own wire changes never ask for the line.
   withTree({ ...WIRE_11, notes: { 'desktop/0.2.0-alpha.49.md': 'Wire: 11\n' } }, (root) => assert.deepEqual(notesProblems(root), []));
   withTree({ ...WIRE_11, notes: SERVER_NOTES }, (root) => assert.deepEqual(notesProblems(root), []));
+});
+
+// Fix round 2 (D). The rule asked only the newest desktop notes. With two unreleased files at once, the one that
+// changes the wire was then not the newest, and nothing asked it for the line: the gate asked nothing of the
+// environment, and the desktop could go public on a new wire with no server release. Now every desktop notes file
+// above the last release that was public when the rule was written (ASKED_ABOVE) is asked when its wire differs from
+// the file before it.
+test('every_desktop_notes_file_above_alpha_47_that_changes_the_wire_is_asked', () => {
+  assert.equal(ASKED_ABOVE, '0.2.0-alpha.47');
+  // The desktop notes given, beside server notes whose newest file states the wire the code speaks.
+  const problemsOf = (desktop, wire = 11, server = SERVER_NOTES) => withTree({ go: wire, rust: wire, notes: { ...server, ...Object.fromEntries(Object.entries(desktop).map(([version, text]) => [`desktop/${version}.md`, text])) } }, notesProblems);
+  const WIRE_10_SERVER = { 'server/0.5.3.md': 'Wire: 10\n' };
+  const asks = (version, from, to) => new RegExp(`^docs/releases/desktop/${version.replaceAll('.', '\\.')}\\.md: the wire changes from ${from} to ${to}, so these notes need one line "Server: <version>"`);
+  const one = (desktop, pattern, wire, server) => {
+    const problems = problemsOf(desktop, wire, server);
+    assert.equal(problems.length, 1, problems.join('\n'));
+    assert.match(problems[0], pattern);
+  };
+  // The release being cut changes the wire and is not the newest file: a later alpha's notes exist already ...
+  one({ '0.2.0-alpha.48': 'Wire: 10\n', '0.2.0-alpha.49': 'Wire: 11\n', '0.2.0-alpha.50': 'Wire: 11\n' }, asks('0.2.0-alpha.49', 10, 11));
+  // ... or the first file of the next version line does.
+  one({ '0.2.0-alpha.48': 'Wire: 10\n', '0.2.0-alpha.49': 'Wire: 11\n', '0.3.0-alpha.1': 'Wire: 11\n' }, asks('0.2.0-alpha.49', 10, 11));
+  // With the line on the file that changes the wire, both pass.
+  for (const last of ['0.2.0-alpha.50', '0.3.0-alpha.1']) assert.deepEqual(problemsOf({ '0.2.0-alpha.48': 'Wire: 10\n', '0.2.0-alpha.49': 'Server: 0.6.0\nWire: 11\n', [last]: 'Wire: 11\n' }), []);
+  // The line on a later file does not answer for the one that changed the wire.
+  one({ '0.2.0-alpha.48': 'Wire: 10\n', '0.2.0-alpha.49': 'Wire: 11\n', '0.2.0-alpha.50': 'Server: 0.6.0\nWire: 11\n' }, asks('0.2.0-alpha.49', 10, 11));
+  // Every change is asked, each against the file before it.
+  const two = problemsOf({ '0.2.0-alpha.48': 'Wire: 10\n', '0.2.0-alpha.49': 'Wire: 11\n', '0.2.0-alpha.50': 'Wire: 12\n' }, 12, { ...SERVER_NOTES, 'server/0.7.0.md': 'Wire: 12\n' });
+  assert.equal(two.length, 2, two.join('\n'));
+  assert.match(two.join('\n'), asks('0.2.0-alpha.50', 11, 12));
+  assert.match(two.join('\n'), new RegExp(asks('0.2.0-alpha.49', 10, 11).source, 'm'));
+  // "The file before it" may be alpha.47 itself or older: the first release after it is asked against it.
+  one({ '0.2.0-alpha.47': 'Wire: 10\n', '0.2.0-alpha.48': 'Wire: 11\n' }, asks('0.2.0-alpha.48', 10, 11));
+  one({ '0.2.0-alpha.41': 'Wire: 9\n', '0.2.0-alpha.43': 'Wire: 10\n', '0.2.0-alpha.48': 'Wire: 11\n' }, asks('0.2.0-alpha.48', 10, 11));
+  // A wire that goes back is a change too.
+  one({ '0.2.0-alpha.48': 'Server: 0.6.0\nWire: 11\n', '0.2.0-alpha.49': 'Wire: 10\n' }, asks('0.2.0-alpha.49', 11, 10), 10, { ...SERVER_NOTES, 'server/0.6.1.md': 'Wire: 10\n' });
+  // alpha.47 and everything below it shipped before the rule and is not asked, the newest file among them too.
+  assert.deepEqual(problemsOf({ '0.2.0-alpha.46': 'Wire: 9\n', '0.2.0-alpha.47': 'Wire: 10\n' }, 10, WIRE_10_SERVER), []);
+  assert.deepEqual(problemsOf({ '0.2.0-alpha.41': 'Wire: 9\n', '0.2.0-alpha.43': 'Wire: 10\n', '0.2.0-alpha.47': 'Wire: 10\n', '0.2.0-alpha.48': 'Wire: 10\n' }, 10, WIRE_10_SERVER), []);
+  // What the check cannot see: alpha.49 named its server release, was tagged and then given up, and alpha.50 replaces
+  // it with the same wire and no line. alpha.50 does not differ from the file before it, so it is not asked. The
+  // check does not know which release went public. RELEASING.md closes this one: the notes file of a release that
+  // was given up is renamed for the next alpha, with its Server: line, and never kept beside a new file.
+  assert.deepEqual(problemsOf({ '0.2.0-alpha.48': 'Wire: 10\n', '0.2.0-alpha.49': 'Server: 0.6.0\nWire: 11\n', '0.2.0-alpha.50': 'Wire: 11\n' }), []);
+});
+
+// Fix round 2 (D, the review's Minor 4). The line may not name just any server release that has notes: `Server: 0.5.3`
+// on the desktop notes that move to wire 11 passed, though 0.5.3 speaks wire 10 and is long out. A desktop release
+// ships with a server release that speaks its wire, so the named server notes must state the same Wire.
+test('the_named_server_release_speaks_the_same_wire', () => {
+  const problemsOf = (desktop, server = SERVER_NOTES) => withTree({ ...WIRE_11, notes: { ...server, ...Object.fromEntries(Object.entries(desktop).map(([version, text]) => [`desktop/${version}.md`, text])) } }, notesProblems);
+  const other = /^docs\/releases\/desktop\/0\.2\.0-alpha\.49\.md: names server 0\.5\.3, whose notes say Wire: 10, but these notes say Wire: 11: a desktop release ships with a server release that speaks the same wire$/;
+  // The file that changes the wire names a server release on the old wire.
+  let problems = problemsOf({ '0.2.0-alpha.48': 'Wire: 10\n', '0.2.0-alpha.49': 'Server: 0.5.3\nWire: 11\n' });
+  assert.equal(problems.length, 1, problems.join('\n'));
+  assert.match(problems[0], other);
+  assert.deepEqual(problemsOf({ '0.2.0-alpha.48': 'Wire: 10\n', '0.2.0-alpha.49': 'Server: 0.6.0\nWire: 11\n' }), []);
+  // A release held for another reason, on the same wire as the one before it, is checked the same way.
+  problems = problemsOf({ '0.2.0-alpha.48': 'Server: 0.6.0\nWire: 11\n', '0.2.0-alpha.49': 'Server: 0.5.3\nWire: 11\n' });
+  assert.equal(problems.length, 1, problems.join('\n'));
+  assert.match(problems[0], other);
+  // Named server notes whose own Wire line is broken are reported once, as that file's problem.
+  problems = problemsOf({ '0.2.0-alpha.48': 'Wire: 10\n', '0.2.0-alpha.49': 'Server: 0.6.0\nWire: 11\n' }, { 'server/0.5.3.md': 'Wire: 10\n', 'server/0.6.0.md': 'Wire: eleven\n', 'server/0.6.1.md': 'Wire: 11\n' });
+  assert.equal(problems.length, 1, problems.join('\n'));
+  assert.match(problems[0], /^docs\/releases\/server\/0\.6\.0\.md: needs exactly one line that reads "Wire: <number>"/);
 });
 
 test('the_server_line_is_one_line_naming_a_server_release_with_notes', () => {
