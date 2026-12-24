@@ -121,13 +121,14 @@ func (n *multiNative) GroupCursor(_ context.Context, group id.ID) (*native.Group
 }
 
 // multiSession answers each group's head and page refusal, and records the order the groups were synced in and the
-// cursors posted.
+// cursors posted. onRefuse, when set, runs as a page is refused.
 type multiSession struct {
 	*membershipFakeSession
-	heads   map[id.ID]uint64
-	refuse  map[id.ID]error
-	synced  []id.ID
-	cursors map[id.ID]uint64
+	heads    map[id.ID]uint64
+	refuse   map[id.ID]error
+	onRefuse func()
+	synced   []id.ID
+	cursors  map[id.ID]uint64
 }
 
 func (s *multiSession) GroupInfo(_ context.Context, group id.ID) (client.GroupInfo, error) {
@@ -137,6 +138,9 @@ func (s *multiSession) GroupInfo(_ context.Context, group id.ID) (client.GroupIn
 
 func (s *multiSession) GroupPage(_ context.Context, group id.ID, _ string, from, _ uint64) (client.Page, error) {
 	if err := s.refuse[group]; err != nil {
+		if s.onRefuse != nil {
+			s.onRefuse()
+		}
 		return client.Page{}, err
 	}
 	return client.Page{Next: from}, nil
@@ -209,6 +213,42 @@ func TestAPrunedGroupDoesNotStopTheGroupsAfterIt(t *testing.T) {
 	}
 	if !IsSourceSyncFailure(err) {
 		t.Fatal("a group's sync failure is not reported as one")
+	}
+}
+
+// A group's sync that waits for the gateway, is refused for rate (429) or fails as the pass is cancelled ends the pass
+// at that group: the groups after it would only meet the same answer, so none of them is requested, and the pass
+// reports the failure's phase and cause. Any other failure leaves the later groups to sync
+// (TestAPrunedGroupDoesNotStopTheGroupsAfterIt).
+func TestADeferralARateRefusalOrACancelEndsThePassAtTheFirstGroup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cause   error
+		cancels bool
+	}{
+		{name: "deferral", cause: client.ErrNoGateway},
+		{name: "rate refusal", cause: &client.APIError{Status: 429, Code: "E_RATE_LIMITED", Outcome: client.OutcomeDefinitive}},
+		{name: "cancel", cause: context.Canceled, cancels: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, n, s, community, group, otherGroup := twoGroupFixture(t)
+			n.groups = append(n.groups, native.GroupInfo{ID: group, Kind: 0, Community: &community, Target: membershipID(3), State: 2, NextSequence: 7, Epoch: 2})
+			n.cursors[group] = native.GroupCursor{Sequence: 6, Epoch: 2}
+			s.heads[group] = 7
+			s.refuse[otherGroup] = tc.cause
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancels {
+				s.onRefuse = cancel
+			}
+
+			result, err := r.reconcileOnce(ctx, s)
+			requireMembershipPhase(t, err, MembershipPhaseTextSourceSync, tc.cause)
+			if len(s.synced) != 1 || s.synced[0] != otherGroup || len(s.cursors) != 0 || result.GroupsSynced != 0 {
+				t.Fatalf("groups requested %v, cursors %v, result %+v; want the pass ended at the first group (%v)",
+					s.synced, s.cursors, result, otherGroup)
+			}
+		})
 	}
 }
 

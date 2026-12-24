@@ -504,9 +504,13 @@ type eventsDegradedState struct {
 // mark it degraded: the Bot counts one failed command, which dillad's failed_commands latch turns into "commands
 // failing" (dillad ignores the Bot's own failing_since), and the monitor's failing_since is set for the Bot's own
 // doctor. The next clean poll clears the mark; dillad's latch then clears on its next report with no failures and a
-// newer passing probe. Each transition logs once. A poll that was rate limited or only waited for the gateway says
-// nothing about the event journal and leaves the run as it was; a failure at an earlier stage breaks the run.
+// newer passing probe. Each transition logs once. The outcome is what ended the poll (textPollEnding): a group's
+// failed sync, which the poll runs past, is not part of it, whatever its cause. A drain that fails beside one is an
+// events-stage failure, and a poll whose only failure is one is a clean poll. A poll that ended rate limited or
+// waiting for the gateway says nothing about the event journal and leaves the run as it was; one that ended at an
+// earlier stage breaks the run.
 func (r *botGatewayRuntime) noteEventsStage(installation id.ID, err error) {
+	err = textPollEnding(err)
 	if err != nil && (client.RateLimitError(err) != nil || client.IsDeferred(err)) {
 		return
 	}

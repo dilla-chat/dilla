@@ -49,6 +49,18 @@ func (m stageMembership) ReconcileOnce(context.Context, *client.Session) (servic
 	return service.MembershipResult{}, m.err
 }
 
+// groupSyncFailed is the membership pass's failure in one group's sync. The cause is joined to the phase error: the
+// phase error alone unwraps to nil, which reads as transient.
+func groupSyncFailed(cause error) error {
+	return fmt.Errorf("%w: %w", &service.MembershipPhaseError{Phase: service.MembershipPhaseTextSourceSync}, cause)
+}
+
+// rateRefusal is the server's definitive rate refusal, with its retry time (1500 ms).
+func rateRefusal() *client.APIError {
+	retry := uint64(1500)
+	return &client.APIError{Status: 429, Code: "E_RATE_LIMITED", Outcome: client.OutcomeDefinitive, RetryAfterMS: &retry}
+}
+
 type stageEvents struct{ err error }
 
 func (e stageEvents) PollOnce(context.Context, service.GroupEventHandler) (service.GroupEventPollResult, error) {
@@ -133,10 +145,7 @@ func (e drainEvents) PollOnce(context.Context, service.GroupEventHandler) (servi
 // rate-limited drain through the rate-limit line. The joined poll error is not transient as a whole, so a single
 // classification would put the transient part at Warn.
 func TestAGroupFailureBesideATransientStageLogsEachPartAtItsOwnLevel(t *testing.T) {
-	// A permanent cause (as a pruned group's 410 is): the phase error alone unwraps to nil, which reads as transient.
-	groupFailed := fmt.Errorf("%w: %w", &service.MembershipPhaseError{Phase: service.MembershipPhaseTextSourceSync}, errors.New("group pruned"))
-	retry := uint64(1500)
-	limited := &client.APIError{Status: 429, Code: "E_RATE_LIMITED", Outcome: client.OutcomeDefinitive, RetryAfterMS: &retry}
+	groupFailed := groupSyncFailed(errors.New("group pruned")) // a permanent cause, as a pruned group's 410 is
 	for _, tc := range []struct {
 		name      string
 		subscribe error
@@ -146,7 +155,7 @@ func TestAGroupFailureBesideATransientStageLogsEachPartAtItsOwnLevel(t *testing.
 		{name: "no gateway subscribe", subscribe: client.ErrNoGateway,
 			want: []string{"level=WARN msg=\"bot text command intake deferred\"", "stage=membership",
 				"level=INFO msg=\"bot text command intake deferred\"", "stage=subscribe", "deferred=true"}},
-		{name: "rate limited drain", events: service.GroupEventPollResult{RateLimited: limited},
+		{name: "rate limited drain", events: service.GroupEventPollResult{RateLimited: rateRefusal()},
 			want: []string{"level=WARN msg=\"bot text command intake deferred\"", "stage=membership",
 				"level=INFO msg=\"bot rate limited; resuming next tick\"", "retry_after_ms=1500"}},
 	} {
