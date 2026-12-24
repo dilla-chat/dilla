@@ -195,7 +195,6 @@ const IF_ATOMS = [
   [/^hashFiles\('[^']+'(?:, '[^']+')*\) != ''$/, () => true],
   [/^steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+) != 'true'$/, (m, ctx) => ctx.steps?.[m[1]]?.[m[2]] !== 'true'],
   [/^steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+) == 'true'$/, (m, ctx) => ctx.steps?.[m[1]]?.[m[2]] === 'true'],
-  [/^contains\(needs\.\*\.result, '(failure|cancelled)'\)$/, (m, ctx) => (ctx.needResults ?? []).includes(m[1])],
 ];
 
 /**
@@ -407,7 +406,7 @@ export function selectJobs(jobs, { only = null, outputs, deps = true }) {
   let chosen;
   if (only !== null) chosen = resolveNames(jobs, only);
   else {
-    chosen = jobs.filter((j) => evalIf(j.if, { outputs, needResults: [] })).map((j) => j.id);
+    chosen = jobs.filter((j) => evalIf(j.if, { outputs })).map((j) => j.id);
     // The extra checks (CodeQL) run on any code change, as GitHub's code scanning does.
     chosen.push(...Object.keys(EXTRA_JOBS).filter((id) => outputs.code !== false && extraRuns(id, outputs)));
   }
@@ -533,7 +532,7 @@ function workflowMirrorProblems(workflowKey, workflow) {
   for (const job of jobs) {
     const where = `ci-local: ${file}: job "${job.id}"`;
     try {
-      evalIf(job.if, { outputs: everything, needResults: [] });
+      evalIf(job.if, { outputs: everything });
       dependencyClosure(jobs, [job.id]);
       for (const [svc, body] of Object.entries(job.services)) mapService(svc, body);
       for (const v of Object.values(job.env)) substitute(v, { root: '/', runnerTemp: '/', jobName: job.name, matrix: job.matrix });

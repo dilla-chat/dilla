@@ -894,10 +894,11 @@ jobs:
   # One check for the whole workflow (the required desktop-gpui-ok). It passes only when every job it needs ended success
   # or skipped (a skip is by design: an area the change does not touch, or a main push same-tree proved) and at least one
   # succeeded. Every other result fails it: failure, cancelled, an empty value, a word nobody has seen yet, and abandoned,
-  # which a job that never got a runner reports (nightly run 51562972317 went green on it, with no Mac leg). The needs are
-  # read as one JSON object (jq -s): an array, or two texts, fails the step as well. The rule is conclusionOf's
-  # (scripts/ci-nightly-issue.mjs), server-ok carries the same step, and scripts/check-ci-workflow.mjs pins both
-  # (OK_NEEDS_STEP). No checkout: jq is on the runner image. nightly-report runs after it.
+  # which a job that never got a runner reports (in nightly run 51562972317 this check went green on it, with no Mac leg,
+  # while the run itself concluded failure). The needs are read as one JSON object (jq -s): an array, or two texts,
+  # fails the step as well. The rule is conclusionOf's (scripts/ci-nightly-issue.mjs), server-ok carries the same step,
+  # and scripts/check-ci-workflow.mjs pins both (OK_NEEDS_STEP). No checkout: jq is on the runner image. nightly-report
+  # runs after it.
   desktop-gpui-ok:
     needs: [check-tree, same-tree, changes, gpui, gpui-linux, gpui-mac-package, gpui-win-package]
     if: always()

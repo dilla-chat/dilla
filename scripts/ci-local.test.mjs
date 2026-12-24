@@ -233,6 +233,20 @@ test('if: expressions of the forms the CI workflows use', () => {
   assert.throws(() => evalIf("github.ref == 'refs/heads/main'", ctx), /unmapped if:/);
 });
 
+// The ok jobs' old test. Both now carry the jq step over toJSON(needs) (OK_NEEDS_STEP in check-ci-workflow.mjs), so no
+// workflow line can match the atom ci-local kept for it. A workflow that brings the two-word test back is an unmapped
+// expression to the sync check, like any other form ci-local does not know.
+test('the_old_two_word_needs_test_is_no_form_ci_local_knows', () => {
+  for (const word of ['failure', 'cancelled']) {
+    for (const ctx of [{ outputs: EVERYTHING }, { outputs: EVERYTHING, needResults: [word] }]) {
+      assert.throws(() => evalIf(`contains(needs.*.result, '${word}')`, ctx), /unmapped if: expression "contains\(needs\.\*\.result/, word);
+    }
+  }
+  assert.throws(() => evalIf("contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')", { outputs: EVERYTHING }), /unmapped if:/);
+  // And the real workflows still map, each job and each step (the sync check reads every `if:` through evalIf).
+  assert.deepEqual(localMirrorProblems(REAL), []);
+});
+
 test('step mapping: GitHub-only steps become local equivalents, the rest runs as written', () => {
   const steps = (id) => job(id).steps.map((s) => classifyStep(s, job(id)));
   const harness = steps('go-harness-1');
