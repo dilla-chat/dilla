@@ -1,0 +1,226 @@
+# Winter follow-ups Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Close the follow-ups parked by the winter batch (PR #303): a pins loading and error state, gone voice channels and players, a livekit-client 2.26 re-audit, one error-code vocabulary, fewer privacy-guard false positives, a wider Windows throw guard, and the missing tests.
+
+**Architecture:** Small, independent fixes in the GPUI desktop client (`clients/desktop/dilla-client`, `dilla-desktop`, `dilla-media`), the vendored webrtc-sys guard, the web media harness (`packages/media`) and `scripts/check-log-privacy.mjs`. No wire or server change.
+
+**Tech Stack:** Rust (GPUI, tokio), TypeScript (livekit-client 2.26.3), Node test runner, Go (comments only).
+
+**Spec:** No design doc. The requirements are this plan plus the scout report `/home/thim/.cache/dg/winter-followups/scout.md` (file:line evidence for every item, as of f652698c4), and these decisions:
+- **Jonas, 2026-12-24 (pins):** "Skeleton, then error + Retry". The dialog shows skeleton rows while the read is pending, and a one-line error with a Retry button when the read fails.
+- **Ruling (naming):** a safe error cause is called `code` everywhere.
+- **Ruling (`file_name`):** `file_name` stays flagged by the privacy guard; the `_name` rule is unchanged.
+- **Ruling (Windows backtraces):** fix the comment in desktop-gpui.yml; don't enable line tables.
+
+## Global Constraints
+
+- Never log E2EE content, keys, ids, device names, paths, URLs, titles, app names, heights, fps, or who watches or speaks. New log lines log only a `code`.
+- New UI strings go in `clients/desktop/dilla-desktop/src/strings.rs`, sorted, with the table guard tests passing.
+- Builds: `CARGO_BUILD_JOBS=2 TMPDIR=/home/thim/.cache/dg npm run cargo -- <cmd> --locked`. Run only the targeted tests you touch; CI runs the full suites.
+- Git: no compound git commands. `git add <paths>`, then `git commit -s --only <paths> -F /home/thim/.cache/dg/<msgfile>`. Trailers: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and `Claude-Session: https://claude.ai/code/session_012Nny5K2B969mk49QX3XSXG`. Never add -A, stash, amend, rebase, --no-verify, or push.
+- Run `bash /home/thim/.cache/dg/prune-dg.sh` after builds.
+- Any change a user can see goes in `docs/user/` in the same task.
+
+## Review Focus
+
+1. Pins opened on a channel whose group isn't readable yet (parked read): it must show the skeleton, not the error, and land when the gate releases. Task 1 test `a_parked_pins_read_shows_the_skeleton_not_the_error`.
+2. Pins Retry pressed twice quickly, or the dialog closed while the retried read is in flight: exactly one stale-safe read, no error left behind. Task 1 test `retry_clears_the_error_and_reads_once`.
+3. Music NotFound, then the Bot is re-added to the call: polling resumes with the 1 s back-off, it doesn't stay parked. Task 2 test `a_not_found_player_is_not_read_again_until_a_snapshot_or_rejoin`.
+4. The voice-gone refresh fires only for a gone channel, never on cancel or a full call, so no refresh storm. Task 2 table test.
+5. Late pre-connect buffer under livekit-client 2.26.3: no mic audio can leave over the data channel before refusal. Task 3 test.
+
+---
+
+### Task 1: Pins dialog loading and error states
+
+**Files:**
+- Modify: `clients/desktop/dilla-desktop/src/screens/messages/dialogs.rs:96-135` (`pins_dialog`)
+- Modify: `clients/desktop/dilla-desktop/src/screens/messages/ui.rs:1328` (`open_pins`, free fn), and the `MessageUi` close path
+- Modify: `clients/desktop/dilla-desktop/src/strings.rs` (next to `shell.pins.empty`, :2443)
+- Modify: `docs/user/desktop.md` (pins section)
+
+**Interfaces:**
+- Produces: `pub enum PinsView<'a> { Loading, Failed, Empty, List(&'a [PinnedItem]) }` and `pub fn pins_view(loaded: Option<&Vec<PinnedItem>>, failed: bool) -> PinsView<'_>` in dialogs.rs.
+- Produces: a UI-side `pins_error: HashSet<ChannelId>` on the messages UI state, the same pattern as `bans_error` (`screens/members/mod.rs:141,328,338`).
+- Consumes: `Skeleton::new(id, rows, label)` and `CouldNotLoad::new(id, message, retry_label, on_retry)` from `dilla-desktop-ui/src/components/settings/states.rs`, used the way `screens/members/pages.rs:332-350` uses them.
+
+- [ ] **Step 1: Write the failing tests** in dialogs.rs `#[cfg(test)]`:
+  - `pins_view_tells_unread_from_empty`:
+    - `pins_view(None, false)` is `Loading`;
+    - `pins_view(Some(&vec![]), false)` is `Empty`;
+    - `pins_view(Some(&vec![item]), false)` is `List` with len 1;
+    - `pins_view(None, true)` is `Failed`;
+    - `pins_view(Some(&vec![item]), true)` is `Failed`. A failed retry wins over stale pins, because `close_pins` cleared them anyway.
+  - `a_parked_pins_read_shows_the_skeleton_not_the_error`: the key is absent, no error is recorded, and the view is `Loading`.
+  - `retry_clears_the_error_and_reads_once`: with `pins_error` holding the channel, the retry handler removes it before calling `load_pins` once. Assert the error set is empty, and that a fake or counting load hook was called exactly once after two presses within one frame. Guard: if the error is already cleared and a read is pending, a second press is a no-op.
+- [ ] **Step 2: Run** `npm run cargo -- test -p dilla-desktop pins_view --locked`. Expected: FAIL (`pins_view` is not defined).
+- [ ] **Step 3: Implement.**
+  - `pins_dialog` matches on `pins_view(state.messages.pins.get(&channel), failed)`:
+    - `Loading` shows `Skeleton::new("pins-loading", 3, t("shell.pins.loading"))`;
+    - `Failed` shows `CouldNotLoad::new("pins-error", t("shell.pins.failed"), t("settingsRedesign.state.retry"), retry)`;
+    - `Empty` and `List` behave as today.
+  - In `open_pins`, the `load_pins` `Err` (dropped today, ui.rs:1330) inserts the channel into `pins_error`, logs only `e.code()`, and refreshes windows.
+  - Opening, closing and retrying the dialog remove the channel from `pins_error`.
+  - New strings:
+    - `("shell.pins.loading", "Loading pinned messages…")`
+    - `("shell.pins.failed", "Couldn't load pinned messages.")`
+- [ ] **Step 4: Run** the tests from Step 2 plus `npm run cargo -- test -p dilla-desktop strings --locked`. Expected: PASS.
+- [ ] **Step 5:** Add one sentence to the pins part of `docs/user/desktop.md` saying the list shows while it loads and offers Retry if it can't load. Commit.
+
+### Task 2: Gone voice channels refresh the list; a gone music player stops polling
+
+**Files:**
+- Modify: `clients/desktop/dilla-desktop/src/screens/voice/mod.rs:2843-2860,2928` and `clients/desktop/dilla-desktop/src/screens/commands/builtins.rs:692`
+- Modify: `clients/desktop/dilla-client/src/features/music.rs` (`refresh` :370-385, `retry_loop` ~:985, `follow_player` :920)
+- Test: `clients/desktop/dilla-desktop/tests/voice.rs` (next to the `join_failure_key` table, :5442); music.rs tests (next to :1407)
+- Modify: `docs/user/voice.md`, `docs/user/music.md`
+
+**Interfaces:**
+- Produces: `pub fn join_failure_refreshes(e: &ClientError) -> bool` in voice/mod.rs. It returns true exactly when `join_failure_key(e) == Some("voice.gone")`.
+- Produces: `enum ReadOutcome { Retry, Permanent }` (private to music.rs), returned by the retry loop's read closure. `Permanent` means exactly that the refresh returned `MusicError::NotFound`.
+- Consumes: `Client::refresh()` (dilla-client/src/client.rs:1240), which sends `Update::Structure`.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `a_gone_voice_channel_refreshes_the_channel_list` (tests/voice.rs) checks the table:
+    - true for `ClientError::Sync("E_HTTP_404")` and `Sync("E_NOT_FOUND")`;
+    - false for `Sync("E_CALL_FULL")`, `Sync("E_CANCELLED")` and a network error.
+  - `a_not_found_player_is_not_read_again_until_a_snapshot_or_rejoin` (music.rs, `#[tokio::test(start_paused = true)]`, the same harness as :1407 with `retrying(rx)`/`count`):
+    - the read returns `Permanent`, and after `after(120s)` the count is still 1;
+    - then `tx.send(playing(..))`, then back to unavailable: the count is 2 after 1 s, so the back-off restarted at `RETRY_FIRST`.
+  - `refresh_maps_not_found_to_permanent`:
+    - `NotFound` gives `Permanent`;
+    - a transport error or `Unavailable` gives `Retry`.
+- [ ] **Step 2: Run** `npm run cargo -- test -p dilla-desktop --test voice gone --locked` and `npm run cargo -- test -p dilla-client music:: --locked`. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+  - Both join-failure arms call `client.refresh()` when `join_failure_refreshes(&e)`.
+  - In `retry_loop`, on `Permanent` the loop parks: it awaits `states.changed()` until `!needs_read(state)` (then resets `wait = RETRY_FIRST` and continues) or `!bot_in_call` (return).
+  - Statuses other than NotFound (Unavailable, status 12, transport) keep today's back-off.
+- [ ] **Step 4: Run** the tests from Step 2. Expected: PASS.
+- [ ] **Step 5: Docs.**
+  - voice.md: a gone channel leaves the list after the notice.
+  - music.md: "{bot} isn't playing music here" stays until the Bot plays or rejoins.
+  - Commit.
+
+### Task 3: livekit-client 2.26.3 re-audit (security)
+
+**Files:**
+- Modify: `packages/media/src/worker/manager.ts:~190-200` (`onPublished` and `refuseLateBuffer`) and its tests under `packages/media/test/`
+- Modify: the comments only in `packages/media/src/connect.ts:67-83,244-251`, `packages/media/src/worker/pipeline.ts:52`, `packages/media/src/audio/rnnoise.ts:45`, `packages/media/harness/failclosed.ts:5`, `packages/media/harness/main.ts:1`, `packages/media/test/room.test.ts:1`, `packages/media/test/implements.ts:2`
+- Modify: `packages/media/scripts/check-protocol-schema.mjs:2-17`
+- Modify: the comments only in `internal/dillad/rtcv1_test.go:30,66`, `internal/dillad/rtcprotocol_test.go:17,20`, `internal/dillad/routes.go:324`, `internal/sfu/schema_test.go:20`
+
+**Interfaces:**
+- Consumes: livekit-client 2.26.3 in `node_modules/livekit-client/src`. It reads `getPreConnectBuffer()` at `LocalParticipant.ts:1433` before it emits `LocalTrackPublished` at `:1498`.
+- Produces: none for other tasks.
+
+- [ ] **Step 1: Write the failing test** `a_pre_connect_buffer_started_before_publish_never_reaches_the_data_channel` in packages/media/test. A stand-in participant starts a recorder before publishing, then publishes. Assert that no data-channel or byte-stream send carries buffered audio, and that the recorder is stopped. If the test passes on the current code, because `connect.ts` forces `preConnectBuffer: false` and `attachSender` refuses, keep it as the pin and record that in the report.
+- [ ] **Step 2: Run** `npm --prefix packages/media test`. Expected: FAIL, or PASS documented as above.
+- [ ] **Step 3: Implement.** If the late refusal can't stop a read that has already happened, refuse earlier: stop or flush the recorder on `LocalSenderCreated` or at `attachSender`, before publish. Rewrite the manager.ts:196 comment to the 2.26.3 order.
+  - Update every 2.22.3 comment listed above to 2.26.3, and drop stale line numbers (cite symbols instead).
+  - In `check-protocol-schema.mjs`, read `node_modules/@livekit/protocol/package.json`, state the real version, rerun the script, and fix every claim that no longer holds.
+  - In `rtcprotocol_test.go:17`, the web client sends protocol 18 (see `internal/sfu/rtcjoin.go:33`).
+- [ ] **Step 4: Run** `npm --prefix packages/media test`, `node packages/media/scripts/check-protocol-schema.mjs`, and `go test ./internal/dillad/ -run 'RTC|Protocol' ./internal/sfu/ -run Schema`. Expected: PASS.
+- [ ] **Step 5: Commit.** Opus does both the implementing and the review, because this touches the E2EE plaintext boundary.
+
+### Task 4: One vocabulary for safe error causes: `code`
+
+**Files:**
+- Modify:
+  - `clients/desktop/dilla-client/src/client.rs:78-93` (`ClientError::code`) and `src/prefs.rs:30`;
+  - `clients/desktop/dilla-media/src/app_audio/mod.rs:97` and `src/room.rs:215`;
+  - `clients/desktop/dilla-desktop/src/native/autostart.rs:86`, the voice_prefs `values.rs:333`, `screens/voice/session.rs:3293`, and `screens/voice/mod.rs:2960` (`join_error_line`);
+  - every call site of those methods;
+  - `scripts/check-log-privacy.mjs:23,86,96` and its test.
+
+**Interfaces:**
+- Produces these renames:
+  - `PrefsError::kind`, `AppAudioError::kind`, `StartupError::kind` and the voice_prefs `kind()` all become `code()`, returning `&'static str`;
+  - `room_kind` becomes `room_code`, returning `&'static str` (no `String`);
+  - `open_kind` becomes `open_code`.
+- `std::io::Error::kind()` stays as it is.
+- `ClientError::code()` maps these variants instead of `"other"`: Store `"store"`, NoIdentity `"no_identity"`, FactorRequired `"factor_required"`, UnknownChannel `"unknown_channel"`, Runtime `"runtime"`.
+- `join_error_line` uses `e.code()` for the non-Sync arms and drops its own match.
+
+- [ ] **Step 1: Write the failing test** `client_error_code_names_every_variant_without_its_text`. Build each `ClientError` variant carrying the secret string `"/home/x"`, and assert that `code()` equals its expected label and doesn't contain `"/home/x"`. Use an exhaustive `match` in the test helper, so a new variant fails to compile. Extend `scripts/check-log-privacy.test.mjs`: `room_code(` and `.code()` are allowed; `.kind()` is allowed only for `io::ErrorKind`, so keep `\.kind\(\)` in ALLOWED_ARG with a comment saying so.
+- [ ] **Step 2: Run** `npm run cargo -- test -p dilla-client client_error_code --locked`. Expected: FAIL.
+- [ ] **Step 3: Implement** the renames, and update ALLOWED_ARG and the two guard messages to name `.code()`. Grep for `"other"` consumers before changing the label.
+- [ ] **Step 4: Run** the test from Step 2; `npm run cargo -- clippy -p dilla-client -p dilla-media -p dilla-desktop --tests --locked -- -D warnings`; `node --test scripts/check-log-privacy.test.mjs`; and `node scripts/check-log-privacy.mjs`. Expected: PASS, with `log privacy: ok`.
+- [ ] **Step 5: Commit.**
+
+### Task 5: Privacy guard false positives
+
+**Files:**
+- Modify: `scripts/check-log-privacy.mjs` (`readCall` :28-45, `splitArgs` ~:61, literal checks :92-100, `maskTestModules`, `loadAllowlist` :150-160)
+- Test: `scripts/check-log-privacy.test.mjs`
+
+**Interfaces:**
+- Consumes: Task 4's ALLOWED_ARG.
+- Produces: `maskComments(src): string`, which blanks `//` and `/* */` comments while keeping string, raw-string and char literals, and keeping newlines. Also `skipChar(src, i): number`, shared by `readCall`, `splitArgs` and `maskTestModules`.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `findLeaks('log::warn!("x {e}", e = x.code());')` is `[]`, and `e = err` is flagged;
+  - `// log::warn!("{e}")` and `/* log::warn!("{e}") */` give `[]`;
+  - `log::warn!("{}", c == '(' )` parses and isn't flagged, and a `'}'` inside a cfg(test) module doesn't end the mask early;
+  - `loadAllowlist` throws, naming the line, when a line has no `path:` part, and keeps a needle that contains ` #`. A comment is ` # ` with a space on both sides.
+  - `_name` is unchanged (ruling): `{file_name}` is still flagged.
+- [ ] **Step 2: Run** `node --test scripts/check-log-privacy.test.mjs`. Expected: FAIL.
+- [ ] **Step 3: Implement.** Named arguments map `{name}` to their expression, and the literal check skips a `{name}` whose expression matches ALLOWED_ARG. `maskComments` runs before `MACRO` matching. The char-literal regex is `/^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'])'/`; a lifetime has no closing quote, so it doesn't match. `loadAllowlist` splits on `/^(\S+):\s*(.*)$/`.
+- [ ] **Step 4: Run** the test from Step 2 and `node scripts/check-log-privacy.mjs`. Expected: PASS, with `log privacy: ok`. Remove allowlist entries that are no longer needed.
+- [ ] **Step 5: Commit.**
+
+### Task 6: Windows throw guard and small text fixes
+
+**Files:**
+- Modify: `clients/desktop/dilla-desktop/tests/vendored_patches.rs:~663-700` (`webrtc_sys_throws_only_owned_errors`), `core/vendor/README.md:269-273`
+- Modify: the continuation alignment at the `throw_error(` sites listed in scout §8 (`core/vendor/webrtc-sys/src/{frame_cryptor,jsep,peer_connection,peer_connection_factory,rtp_sender,rtp_transceiver}.cpp`, `include/livekit/yuv_helper.h:30-33`)
+- Modify: `.github/workflows/desktop-gpui.yml:271` (comment), `internal/sfu/rtcjoin.go:43-51` (comment)
+- Modify: `clients/desktop/dilla-desktop/src/instances/view.rs:831`
+
+**Interfaces:**
+- Produces: `fn offending_throws(text: &str) -> Vec<usize>` (1-based line numbers) in vendored_patches.rs.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `offending_throws_flags_std_exceptions_with_parens_or_braces`: flags `throw std::runtime_error("x")`, `throw std::logic_error{msg}` and `throw std::invalid_argument(s)`;
+  - it ignores `throw;`, `throw_error("x")`, `throw OwnedError(s)` and `// throw std::runtime_error(`;
+  - `nvidia_sources_are_skipped`: the path filter skips any path with a `nvidia` component;
+  - a test that the instances-window menu button's a11y name equals `t("titlebar.menu")`, following the titlebar.rs:1124 pattern.
+- [ ] **Step 2: Run** `npm run cargo -- test -p dilla-desktop --test vendored_patches --locked`. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+  - The regex over each line, after stripping `//`, is `\bthrow\s+(?:std::)?(?:runtime_error|logic_error|invalid_argument|domain_error|length_error|out_of_range|range_error|overflow_error|underflow_error|exception)\s*[({]`. The walk skips `src/nvidia/`.
+  - README: "every throw under src/ (except the vendored NVIDIA SDK in src/nvidia/, whose exceptions own their text; NvCodecUtils.h's std::invalid_argument is a known exclusion) and include/".
+  - Re-indent the continuations to the `throw_error(` paren.
+  - The yml comment becomes: names its frame by symbol, not file:line, because `CARGO_PROFILE_*_DEBUG=0`.
+  - Rewrite the rtcjoin.go comment as two full sentences.
+  - view.rs uses `t("titlebar.menu")`.
+- [ ] **Step 4: Run** the tests from Step 2 and the a11y test. Expected: PASS.
+- [ ] **Step 5: Commit.**
+
+### Task 7: Missing tests (AFK, pins, share cancel)
+
+**Files:**
+- Test: `clients/desktop/dilla-client/src/features/ring.rs` tests (orchestration around `read_afk` :1075-1126)
+- Test: `clients/desktop/dilla-client/src/features/messages.rs` tests (next to :765)
+- Modify and test: `clients/desktop/dilla-desktop/src/screens/voice/session.rs:3053-3078` (`publish_share`) and `publish_camera`
+- Modify: `clients/desktop/dilla-client/src/features/history/share.rs` test `only_this_devices_claim…` (drop the 4th unused scripted answer)
+
+**Interfaces:**
+- Produces: `fn open_failure(kind: ShareKind, e: &OpenError) -> Option<VoiceNotice>`. It returns `None` for `OpenError::Cancelled` and `Some(VoiceNotice::ShareCancelled)` for everything else. Both `publish_share` and `publish_camera` use it, and the doubled `e != Cancelled` check collapses into one `if`.
+- `AfkBook` already uses `tokio::time::Instant`, so tests use `start_paused = true` plus `tokio::time::advance`. No clock injection.
+
+- [ ] **Step 1: Write the tests:**
+  - `an_op_54_during_an_in_flight_read_reads_again_after_the_first_publishes`: the first read is parked on a oneshot. A second `read_afk(force = true)` returns without a second request. Releasing the first gives exactly 2 requests, with the snapshots published in order.
+  - `a_failed_read_with_again_reads_after_the_back_off_once`: request #2 comes at +`AFK_RETRY` of virtual time, and a second want-again meanwhile adds no extra read.
+  - `load_pins_reads_the_dialog_generation_when_called_not_when_polled`: call `load_pins`, `close_pins` before polling, then await; `pins` has no key.
+  - `a_close_while_the_group_is_still_being_opened_publishes_nothing`: hold `group_of` on a gate, close, release; nothing is published.
+  - `a_cancelled_open_says_nothing_other_failures_say_share_cancelled`: a table over `ShareKind::{Screen, Window, Camera}` × every `OpenError` variant.
+- [ ] **Step 2: Run** them. The new tests on existing behaviour should PASS. If one fails, it's a real bug: fix it in this task and say so in the report. `open_failure` FAILs until it's extracted.
+- [ ] **Step 3: Extract** `open_failure` and make the share.rs test tidy.
+- [ ] **Step 4: Run** `npm run cargo -- test -p dilla-client afk pins history::share --locked` and `npm run cargo -- test -p dilla-desktop open_failure --locked`. Expected: PASS.
+- [ ] **Step 5: Commit.**
+
+## Order and models
+
+- **Order:** T1, T2 and T6 touch disjoint files, so they can run in parallel. T3 runs alone (opus). T4, then T5, because both touch `check-log-privacy.mjs`. T7 runs last, because it touches the messages.rs and session.rs areas after T1 and T4.
+- **Models:** sonnet for T1, T2, T4, T5, T6, T7; opus for T3 and the final review.
