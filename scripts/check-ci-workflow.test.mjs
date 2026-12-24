@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { areasFor, BOT_AREA, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { botShardProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { botShardProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
@@ -3560,6 +3560,8 @@ test('the publish re-check passes the draft attach completed and refuses any cha
 // the draft against the signed feed before it acts, feed commits the same signed files, store-submit sends the MSIX
 // build-win attested. So "Re-run failed jobs" re-runs only that tail, and "Re-run all jobs" still stops at the gate.
 const FIRST_ATTEMPT_STEP = '      - name: First attempt only\n        run: test "$GITHUB_RUN_ATTEMPT" = 1\n';
+/** The four jobs that carry the guard, each with the shell line its guard has (Windows' default shell is not bash). */
+const SIGNING_GUARDS = [['build-mac', ''], ['build-win', '        shell: bash\n'], ['sign', ''], ['attach', '']];
 
 test('the_jobs_after_attach_may_run_on_a_later_attempt', () => {
   assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
@@ -3580,11 +3582,70 @@ test('the_jobs_after_attach_may_run_on_a_later_attempt', () => {
   }
   assertReported(gpuiSignProblems(inJob('publish', '    needs: [gate, attach]\n', '    needs: [gate, attach]\n    if: github.run_attempt == 1\n')), 'job "publish" must not check the run attempt');
   // A guard taken off a job that builds, signs or attaches is refused.
-  for (const [name, shell] of [['build-mac', ''], ['build-win', '        shell: bash\n'], ['sign', ''], ['attach', '']]) {
+  for (const [name, shell] of SIGNING_GUARDS) {
     const step = `      - name: First attempt only\n${shell}        run: test "$GITHUB_RUN_ATTEMPT" = 1\n`;
     assertReported(gpuiSignProblems(inJob(name, step, '')), `job "${name}" must start with the step`);
     assertReported(gpuiSignProblems(inJob(name, step, step.replace('= 1', '-ge 1'))), `job "${name}" must start with the step`);
   }
+});
+
+// Fix round 2 (E). The pins said more than they held. The guard was pinned by its command only, so the same step
+// with an `if:` that is false on a re-run, or with a shell that does not run the line, passed: a guard that never
+// guards. And publish, "pinned whole", still accepted a Mac runner, a container, `defaults:`, and `shell: bash {0}`
+// on the re-check, under which a failing line no longer ends the step and only the last line decides.
+test('the_first_attempt_guard_cannot_be_skipped_or_run_by_another_shell', () => {
+  assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
+  const jobs = signJobs();
+  for (const [name, shell] of SIGNING_GUARDS) {
+    // The guard as it stands: a name, the line, and on Windows the shell that runs it.
+    assert.deepEqual(jobs[name].steps[0], { name: 'First attempt only', ...(shell ? { shell: 'bash' } : {}), run: 'test "$GITHUB_RUN_ATTEMPT" = 1' }, name);
+    const step = `      - name: First attempt only\n${shell}        run: test "$GITHUB_RUN_ATTEMPT" = 1\n`;
+    const no = `job "${name}": the first-attempt step may hold only`;
+    // Anything that could skip it, pass it when it fails, or feed it another answer.
+    for (const extra of ['        if: github.run_attempt == 1\n', '        if: false\n', "        if: needs.gate.outputs.dry_run == 'true'\n", '        if: always()\n', '        env:\n          GITHUB_RUN_ATTEMPT: 1\n', '        working-directory: /\n', '        timeout-minutes: 1\n', '        id: guard\n']) {
+      assertReported(gpuiSignProblems(inJob(name, step, step + extra)), no);
+    }
+    // A shell that is not bash, or bash told not to run the script.
+    for (const other of ['bash {0}', 'bash -c "exit 0" {0}', 'sh', 'pwsh', 'python']) {
+      const with_ = `      - name: First attempt only\n        shell: ${other}\n        run: test "$GITHUB_RUN_ATTEMPT" = 1\n`;
+      assertReported(gpuiSignProblems(inJob(name, step, with_)), no);
+    }
+  }
+  // The shell can also be changed from above: no job here has defaults, and neither has the workflow.
+  const defaults = (indent) => `${indent}defaults:\n${indent}  run:\n${indent}    shell: bash -c "exit 0" {0}\n`;
+  for (const name of GPUI_SIGN_JOBS) assertReported(gpuiSignProblems(inJob(name, '    steps:\n', `${defaults('    ')}    steps:\n`)), `job "${name}" has defaults:`);
+  assertReported(gpuiSignProblems((t) => t.replace('\npermissions: {}\n', `\npermissions: {}\n${defaults('')}`)), 'has workflow-level defaults:');
+});
+
+test('publish_is_pinned_whole_and_attach_and_publish_run_on_ubuntu', () => {
+  const jobs = signJobs();
+  // No Mac job after the split: the two jobs that came out of the old publish run on the pinned Linux image.
+  assert.deepEqual(GPUI_SIGN_RUNS_ON, { attach: 'ubuntu-24.04', publish: 'ubuntu-24.04' });
+  for (const name of Object.keys(GPUI_SIGN_RUNS_ON)) {
+    assert.equal(jobs[name]['runs-on'], 'ubuntu-24.04', name);
+    for (const other of ['macos-15', 'macos-latest', 'windows-latest', 'ubuntu-latest', '[ubuntu-24.04]', '[self-hosted, linux]', '${{ needs.gate.outputs.tag }}', '\n      group: larger']) {
+      assertReported(gpuiSignProblems(inJob(name, '    runs-on: ubuntu-24.04\n', `    runs-on: ${other}\n`)), `job "${name}" must run on exactly runs-on: ubuntu-24.04`);
+    }
+  }
+  // publish holds these job keys and no other, and its steps these.
+  assert.deepEqual(GPUI_SIGN_PUBLISH_JOB_KEYS, ['needs', 'runs-on', 'timeout-minutes', 'environment', 'permissions', 'env', 'steps']);
+  assert.deepEqual(GPUI_SIGN_PUBLISH_STEP_KEYS, ['name', 'id', 'if', 'uses', 'with', 'env', 'run']);
+  assert.deepEqual(Object.keys(jobs.publish), GPUI_SIGN_PUBLISH_JOB_KEYS);
+  for (const step of jobs.publish.steps) for (const key of Object.keys(step)) assert.ok(GPUI_SIGN_PUBLISH_STEP_KEYS.includes(key), key);
+  const jobKey = 'job "publish" may hold only the keys';
+  for (const extra of ['    container: ubuntu:24.04\n', '    strategy:\n      matrix:\n        go: [a, b]\n', '    defaults:\n      run:\n        shell: bash {0}\n', '    services:\n      db:\n        image: postgres\n', '    outputs:\n      state: ${{ steps.release.outputs.state }}\n', '    name: publish\n', '    uses: ./.github/workflows/other.yml\n']) {
+    assertReported(gpuiSignProblems(inJob('publish', '    timeout-minutes: 15\n', `    timeout-minutes: 15\n${extra}`)), jobKey);
+  }
+  // A step key outside the list, on the re-check and on the un-draft. With `shell: bash {0}` a failing line of the
+  // re-check no longer ends the step.
+  const stepKey = 'job "publish": a step may hold only the keys';
+  const recheckHead = `      - name: ${RECHECK_STEP}\n        id: release\n`;
+  for (const extra of ['        shell: bash {0}\n', '        shell: bash\n', '        working-directory: /tmp\n', '        timeout-minutes: 1\n']) {
+    assertReported(gpuiSignProblems(inJob('publish', recheckHead, recheckHead + extra)), stepKey);
+    assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_STEP, UNDRAFT_STEP.replace('        env:\n', `${extra}        env:\n`))), stepKey);
+  }
+  const checkoutHead = '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n';
+  assertReported(gpuiSignProblems(inJob('publish', checkoutHead, `${checkoutHead}        timeout-minutes: 1\n`)), stepKey);
 });
 
 // GitHub's rule for a re-run, as its documentation gives it ("Re-running workflows and jobs"): "Re-run failed jobs" runs,

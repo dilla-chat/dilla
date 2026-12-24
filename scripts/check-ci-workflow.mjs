@@ -2224,12 +2224,17 @@ const PAGES_COMMIT = /pages-branch\.mjs commit "\$RUNNER_TEMP\/pages" (\S+) /g;
  * The release hold (backlog R4, docs/superpowers/specs/2026-12-24-release-hold-design.md): attach and publish were one
  * job, split at its last step. publish alone enters PUBLISH_ENVIRONMENT, which holds no secret; a required reviewer
  * there makes the run wait, with the draft complete and signed, for the approval. So publish is pinned whole: its
- * needs (gate and attach), its environment by its literal name, its env, exactly five steps (main's checkout, node,
- * this run's signed feed, the re-check GPUI_SIGN_PUBLISH_RECHECK with its exact env, and last the un-draft with the
- * dry-run if), and no secret anywhere. The re-check binds the draft to what attach uploaded through
- * attach's one output, the SHA-256 of its SHA256SUMS. feed and store-submit need publish, with no status check, so
- * "publish succeeded" keeps meaning "public". The signed feed artifact keeps 30 days (GPUI_SIGN_FEED_UPLOAD), since
- * publish and feed read it after the wait.
+ * needs (gate and attach), its runner (GPUI_SIGN_RUNS_ON), its environment by its literal name, its env, exactly five
+ * steps (main's checkout, node, this run's signed feed, the re-check GPUI_SIGN_PUBLISH_RECHECK with its exact env, and
+ * last the un-draft with the dry-run if), no job key outside GPUI_SIGN_PUBLISH_JOB_KEYS and no step key outside
+ * GPUI_SIGN_PUBLISH_STEP_KEYS (so no container, no defaults, no shell: and no working-directory: can change how the
+ * pinned lines run), and no secret anywhere. "Whole" became true with fix round 2 (E): before it a Mac runner, a
+ * container, `defaults:` and `shell: bash {0}` on the re-check all passed. The re-check binds the draft to what
+ * attach uploaded through attach's one output, the SHA-256 of its SHA256SUMS; for a draft it also asks that no newer
+ * desktop release is public and, unless the gate said hold=false, that the environment still has its reviewer (fix
+ * round 2, A and B; the gate's outputs are pinned as GPUI_SIGN_GATE_OUTPUTS). feed and store-submit need publish,
+ * with no status check, so "publish succeeded" keeps meaning "public". The signed feed artifact keeps 30 days
+ * (GPUI_SIGN_FEED_UPLOAD), since publish and feed read it after the wait.
  *
  * The Windows Store plan (Task 6): build-win runs the Store gate (store-identity.mjs github-output: listed and the Store
  * page from the gated commit), packages the MSIX from the verified binary and keeps it as the artifact
@@ -2451,9 +2456,27 @@ const FIRST_ATTEMPT = 'test "$GITHUB_RUN_ATTEMPT" = 1';
  * SHA256SUMS, feed that the release is public (and it commits the same signed files), store-submit the MSIX against
  * build-win's digest. Each needs attach's success, directly or through publish, with no status check, so none starts
  * unless attach succeeded in this run. "Re-run all jobs" re-runs the gate, which refuses.
+ *
+ * Fix round 2 (E): the guard is a step that cannot be switched off. It holds a name, the line and, where the default
+ * shell is not bash, `shell: bash`, and nothing else (FIRST_ATTEMPT_STEP_KEYS): an `if:` could skip it on the very
+ * attempt it is for, and another shell could leave the line unrun. For the same reason no job of this workflow, and
+ * not the workflow, has `defaults:`, which would change a step's shell from above.
  */
 export const GPUI_SIGN_FIRST_ATTEMPT_JOBS = ['build-mac', 'build-win', 'sign', 'attach'];
 export const GPUI_SIGN_RERUN_JOBS = ['publish', 'store-submit', 'feed'];
+const FIRST_ATTEMPT_STEP_KEYS = ['name', 'run', 'shell'];
+/**
+ * The two jobs the old publish job was split into run where it ran, on the pinned Linux image: the split added no Mac
+ * job, and a re-run of publish never waits for a Mac runner.
+ */
+export const GPUI_SIGN_RUNS_ON = { attach: 'ubuntu-24.04', publish: 'ubuntu-24.04' };
+/**
+ * Every key publish and its steps may hold (fix round 2, E). What is not here cannot be slipped in: `container:`,
+ * `strategy:`, `defaults:`, `services:` and `outputs:` on the job, and on a step `shell:` (with `bash {0}` a failing
+ * line of the re-check no longer ends the step), `working-directory:`, `continue-on-error:` and `timeout-minutes:`.
+ */
+export const GPUI_SIGN_PUBLISH_JOB_KEYS = ['needs', 'runs-on', 'timeout-minutes', 'environment', 'permissions', 'env', 'steps'];
+export const GPUI_SIGN_PUBLISH_STEP_KEYS = ['name', 'id', 'if', 'uses', 'with', 'env', 'run'];
 /**
  * alpha.33 Task 2: a sign run starved of a runner is dispatched afresh (scripts/ci-rerun-starved.mjs), so the workflow
  * takes a dispatch with exactly these two inputs. They are the same untrusted hints as the workflow_run's, and reach
@@ -2613,6 +2636,7 @@ export function checkDesktopGpuiSignWorkflow(root) {
   if (!drSame(doc?.permissions, {})) fail('the workflow permissions must be exactly {} (each job asks for its own)');
   if (Object.hasOwn(doc ?? {}, 'concurrency')) fail('has a workflow concurrency group, which silently cancels a pending run; the gate refuses overlapping runs instead');
   if (Object.hasOwn(doc ?? {}, 'env')) fail('has a workflow-level env; each job and step names what it needs');
+  if (Object.hasOwn(doc ?? {}, 'defaults')) fail('has workflow-level defaults:, which would change the shell of every step that names none; a step that needs another shell says so itself');
   for (const expr of expressions(text)) {
     if (/toJSON\s*\(\s*secrets\b/i.test(expr)) fail('toJSON(secrets) exposes every secret');
     if (/\bgithub\.event\.workflow_run\.(head_sha|head_repository|pull_requests|head_commit)/.test(expr)) fail(`trusts the triggering run's ${expr.trim()}; the gate re-derives the commit`);
@@ -2637,6 +2661,13 @@ export function checkDesktopGpuiSignWorkflow(root) {
     // First attempt only for the jobs that build, sign and attach: a partial re-run would reuse the gate's outputs
     // without re-running it. The jobs after attach may run on a later attempt, so none of them reads the attempt at all.
     if (GPUI_SIGN_FIRST_ATTEMPT_JOBS.includes(name) && steps[0]?.run !== FIRST_ATTEMPT) fail(`job "${name}" must start with the step \`${FIRST_ATTEMPT}\` (first attempt only)`);
+    // ... and nothing on that step may skip it or leave the line unrun.
+    if (GPUI_SIGN_FIRST_ATTEMPT_JOBS.includes(name) && steps[0]?.run === FIRST_ATTEMPT
+      && (Object.keys(steps[0]).some((key) => !FIRST_ATTEMPT_STEP_KEYS.includes(key)) || (Object.hasOwn(steps[0], 'shell') && steps[0].shell !== 'bash'))) {
+      fail(`job "${name}": the first-attempt step may hold only ${FIRST_ATTEMPT_STEP_KEYS.join(', ')} (and shell: bash, nothing else): an if:, an env or another shell could let a later attempt through`);
+    }
+    if (Object.hasOwn(job ?? {}, 'defaults')) fail(`job "${name}" has defaults:, which would change the shell of every step that names none (the first-attempt step among them)`);
+    if (Object.hasOwn(GPUI_SIGN_RUNS_ON, name) && job?.['runs-on'] !== GPUI_SIGN_RUNS_ON[name]) fail(`job "${name}" must run on exactly runs-on: ${GPUI_SIGN_RUNS_ON[name]} (the release hold added no Mac job)`);
     if (GPUI_SIGN_RERUN_JOBS.includes(name) && /run_attempt/i.test(JSON.stringify(job ?? {}))) fail(`job "${name}" must not check the run attempt: when it failed, "Re-run failed jobs" runs it again on the complete draft, without a Mac job`);
     for (const [run, env] of Object.entries(GPUI_SIGN_STEP_ENV[name] ?? {})) {
       const matching = steps.filter((s) => s?.run === run);
@@ -2761,6 +2792,11 @@ function gpuiSignHoldProblems(jobs, stepText) {
   const publish = jobs.publish ?? {};
   const steps = Array.isArray(publish.steps) ? publish.steps : [];
   if (!drSame(publish.env, GPUI_SIGN_PUBLISH_ENV)) problems.push(`job "publish" env must be exactly ${JSON.stringify(GPUI_SIGN_PUBLISH_ENV)}`);
+  const otherKeys = (object, allowed) => Object.keys(object ?? {}).filter((key) => !allowed.includes(key));
+  const jobKeys = otherKeys(publish, GPUI_SIGN_PUBLISH_JOB_KEYS);
+  if (jobKeys.length) problems.push(`job "publish" may hold only the keys ${GPUI_SIGN_PUBLISH_JOB_KEYS.join(', ')} (found ${jobKeys.join(', ')}): nothing else decides where or how it runs after the go`);
+  const stepKeys = [...new Set(steps.flatMap((step) => otherKeys(step, GPUI_SIGN_PUBLISH_STEP_KEYS)))];
+  if (stepKeys.length) problems.push(`job "publish": a step may hold only the keys ${GPUI_SIGN_PUBLISH_STEP_KEYS.join(', ')} (found ${stepKeys.join(', ')}): a shell: or a working-directory: would change how the pinned lines run`);
   const recheck = runs(steps, (run) => run === GPUI_SIGN_PUBLISH_RECHECK);
   const undraft = runs(steps, (run) => run === GPUI_SIGN_UNDRAFT);
   if (!(recheck >= 0 && undraft === recheck + 1 && undraft === steps.length - 1)) problems.push('publish checks the draft again and only then, as its last step, publishes');
