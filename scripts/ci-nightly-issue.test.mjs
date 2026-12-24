@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import { conclusionOf, report, ISSUE_TITLE, ISSUE_LABEL, PASSING_RESULTS } from './ci-nightly-issue.mjs';
+import { fileURLToPath } from 'node:url';
+import { conclusionOf, main, report, resultsOfNeeds, ISSUE_TITLE, ISSUE_LABEL, PASSING_RESULTS, UsageError } from './ci-nightly-issue.mjs';
+
+const yaml = createRequire(import.meta.url)('js-yaml');
 
 const RUN = 'https://github.com/o/r/actions/runs/42';
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -115,4 +123,52 @@ test('a_run_of_skipped_and_successful_jobs_is_green', () => {
   assert.equal(conclusionOf(['success']), 'success');
   // A run where nothing succeeded proved nothing.
   assert.equal(conclusionOf(['skipped', 'skipped', 'skipped']), 'failure');
+});
+
+const ENV = { GH_TOKEN: 't0k', GITHUB_REPOSITORY: 'o/r' };
+/** `toJSON(needs)` for jobs that ended with these results. */
+const needsJson = (results) => JSON.stringify(Object.fromEntries(results.map((result, i) => [`job-${i}`, { result, outputs: {} }])), null, 2);
+/** What the nightly does for these needs, from the command line: 'none' is a green run with no issue, 'opened' a red one. */
+const fromCommandLine = (needs) => main(['--needs', needs, '--', RUN], ENV, fake().fetchImpl);
+
+// The report step passed `join(needs.*.result, ' ')` unquoted, so the shell dropped an empty result before conclusionOf
+// saw it: `success  success` arrived as two results and counted as green. It now passes the whole needs context, as the
+// ok jobs read it, in one argument.
+test('an_empty_result_on_the_command_line_makes_the_nightly_red', async () => {
+  assert.equal(await fromCommandLine(needsJson(['success', 'skipped', 'success'])), 'none', 'the control: a green run');
+  assert.equal(await fromCommandLine(needsJson(['success', '', 'success'])), 'opened');
+  assert.equal(await fromCommandLine(needsJson(['success', 'abandoned'])), 'opened');
+  assert.deepEqual(resultsOfNeeds(needsJson(['success', '', 'skipped'])), ['success', '', 'skipped']);
+  // A need with no result, and text that is not the needs: what cannot be read is not green.
+  for (const needs of ['', 'null', 'not json', '[]', '"success"', '{"changes":{"result":"success"}', '{"changes":{}}', '{"changes":null}', '{"changes":"success"}', '{}', '[{"result":"success"}]']) {
+    assert.equal(conclusionOf(resultsOfNeeds(needs)), 'failure', JSON.stringify(needs));
+    assert.equal(await fromCommandLine(needs), 'opened', JSON.stringify(needs));
+  }
+  // A list of words is no way in any more, and neither is a needs context with no run to link.
+  await assert.rejects(main(['--needs', 'success', 'success', '--', RUN], ENV, fake().fetchImpl), UsageError);
+  await assert.rejects(main(['--needs', needsJson(['success'])], ENV, fake().fetchImpl), UsageError);
+  // The form that names the conclusion is as it was.
+  assert.equal(await main(['failure', RUN], ENV, fake().fetchImpl), 'opened');
+  assert.equal(await main(['success', RUN], ENV, fake().fetchImpl), 'none');
+  await assert.rejects(main(['success', RUN], {}, fake().fetchImpl), UsageError);
+
+  // The workflow's own step, run as the runner runs it (no `shell:`, so `bash -e`) with a `node` that records its
+  // arguments: the needs arrive whole, the empty result with them, and the nightly is red.
+  const workflow = fileURLToPath(new URL('../.github/workflows/desktop-gpui.yml', import.meta.url));
+  const step = yaml.load(readFileSync(workflow, 'utf8')).jobs['nightly-report'].steps.at(-1);
+  assert.equal(step.shell, undefined);
+  assert.deepEqual(Object.keys(step.env), ['GH_TOKEN', 'NEEDS', 'RUN_URL']);
+  assert.equal(step.env.NEEDS, '${{ toJSON(needs) }}');
+  const dir = mkdtempSync(join(tmpdir(), 'dilla-nightly-'));
+  try {
+    writeFileSync(join(dir, 'node'), '#!/bin/sh\nprintf \'%s\\0\' "$@" > "$ARGS_FILE"\n', { mode: 0o755 });
+    const needs = needsJson(['success', '', 'success']);
+    const ran = spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', step.run], { encoding: 'utf8', env: { PATH: `${dir}:${process.env.PATH}`, ARGS_FILE: join(dir, 'args'), GH_TOKEN: ENV.GH_TOKEN, NEEDS: needs, RUN_URL: RUN } });
+    assert.equal(ran.status, 0, ran.stderr);
+    const args = readFileSync(join(dir, 'args'), 'utf8').split('\0').slice(0, -1);
+    assert.deepEqual(args, ['scripts/ci-nightly-issue.mjs', '--needs', needs, '--', RUN]);
+    assert.equal(await main(args.slice(1), ENV, fake().fetchImpl), 'opened');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

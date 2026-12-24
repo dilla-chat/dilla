@@ -21,9 +21,14 @@ conditions are pinned by `scripts/check-ci-workflow.mjs`.
 
 The share frame-rate budgets (`a_60_fps_share_reaches_the_viewer_at_60_fps` and
 `a_30_fps_share_reaches_the_viewer_at_30_fps`, in the Linux `desktop` shard) run in every tier with the same
-assertions. What a miss does depends on the tier: in the `nightly` tier it fails the step, so the nightly gates on the
-budgets; in the `pr` and `release` tiers it is a `Share frame rate` warning on the run, because a shared runner's spare
-CPU moves the number.
+assertions, each in its own `cargo test` call. What a miss does differs:
+
+- The 30 fps budget gates the nightly: a miss fails the step in the `nightly` tier. In the `pr` and `release` tiers it
+  is a `Share frame rate` warning on the run.
+- The 60 fps budget is a `Share frame rate` warning in every tier. Its figure depends on the runner's CPU: on the shared
+  runner it missed in 7 of the 8 nightly-tier runs of 20 to 24 December 2026, while the 30 fps budget held in all of
+  them. The test prints its numbers when it misses (they are in the job's log, under the failed test), so a real
+  regression shows when you compare nights. A night that meets the budget prints none.
 
 What each tier proves:
 
@@ -53,7 +58,8 @@ GitHub reports `abandoned` to the job that needs one which never got a runner, w
 never ran.
 
 Both workflows carry the rule as the same step (jq over `toJSON(needs)`, no checkout), the nightly report applies it
-too (`conclusionOf` in `scripts/ci-nightly-issue.mjs`), and `npm run check:ci` holds all three to the same two words.
+to the same `toJSON(needs)` (`conclusionOf` in `scripts/ci-nightly-issue.mjs`), and `npm run check:ci` holds all three
+to the same two words.
 `ci-rerun-starved.yml` re-runs a run once when its only damage is jobs that never got a runner; if a job starves in the
 re-run too, the check stays red until someone re-runs the job by hand.
 
@@ -128,8 +134,8 @@ A red nightly is loud and blocks releases until it is green again. The `nightly-
 - if the run was green, it closes the issue.
 
 Green is the required check's rule: every job ended `success` or `skipped`, and at least one succeeded. So a failed job,
-a cancelled one, one that never got a runner (`abandoned`) and a missed share frame-rate budget each make the nightly
-red.
+a cancelled one, one that never got a runner (`abandoned`) and a missed 30 fps share budget each make the nightly red.
+A missed 60 fps share budget does not.
 
 Whoever is on duty fixes a red nightly the same day (CI is fail-fast). The next green nightly closes the issue; the
 gate stays shut while it is open.
