@@ -2229,6 +2229,47 @@ impl Call {
             .collect()
     }
 
+    /// The video this device receives now: for each remote camera or screen it is subscribed to, how many key frames
+    /// its receive stream has asked for (the PLI count of the inbound statistics). The check that an event rebuilt no
+    /// watched video: libwebrtc starts a rebuilt receive stream without a key frame, so it asks for one. Logs nothing.
+    pub async fn received_video(&self) -> Vec<(StreamKey, u32)> {
+        use livekit::webrtc::stats::RtcStats;
+        let Ok(stats) = self.room().get_stats().await else {
+            return Vec::new();
+        };
+        // Each subscribed remote video track's id, as the statistics name it, with its device and slot.
+        let mut tracks: Vec<(String, StreamKey)> = Vec::new();
+        for (identity, participant) in self.room().remote_participants() {
+            let Some(device) = device_of(identity.as_str()) else {
+                continue;
+            };
+            for publication in participant.track_publications().into_values() {
+                let kind = match slot_of(publication.source()) {
+                    Some(Slot::Camera) => ShareKind::Camera,
+                    Some(Slot::ScreenVideo) => ShareKind::Screen,
+                    _ => continue,
+                };
+                if let Some(RemoteTrack::Video(track)) = publication.track() {
+                    let device = hex(&device);
+                    tracks.push((track.rtc_track().id(), StreamKey { device, kind }));
+                }
+            }
+        }
+        // One PeerConnection receives: the subscriber's, or the publisher's when the room has only that one.
+        stats
+            .publisher_stats
+            .iter()
+            .chain(&stats.subscriber_stats)
+            .filter_map(|s| match s {
+                RtcStats::InboundRtp(i) if i.stream.kind == "video" => tracks
+                    .iter()
+                    .find(|(id, _)| *id == i.inbound.track_identifier)
+                    .map(|(_, stream)| (stream.clone(), i.inbound.pli_count)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The room's end on its own ([`RoomEnd`]): `None` while this device is in it. A [`Call::leave`] never sets it.
     pub fn ended(&self) -> watch::Receiver<Option<RoomEnd>> {
         self.ended.clone()

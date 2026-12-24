@@ -763,6 +763,63 @@ fn three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new
     accounted(&mut b, &[&a_dev, &c_dev]);
 }
 
+/// Starting a camera rebuilds none of the videos being watched. A participant's first video publish writes a
+/// start-bitrate hint into its offer. LiveKit's SDK wrote it into every video section, the receive-only sections of
+/// the watched videos included, and libwebrtc then rebuilt each of their receive streams: every watched video froze
+/// for about half a second, and a packet in flight during the rebuild could leave one frozen for good
+/// (core/vendor/README.md, "livekit 0.11.0", the second change). Alice shares her camera and Bob watches it. Bob
+/// shares his own, which Alice sees, and he goes on seeing hers. Across that, his receive stream for her camera asks
+/// for no key frame: a rebuilt stream starts without one and asks at once, which is how this test failed before the
+/// change. The count is compared with the one before Bob's share and not with 0, because a first key frame that is
+/// slow to decode on a loaded machine is asked for again, which is no rebuild.
+#[test]
+#[ignore = "needs dilla-testhost (Go) and the WASI core"]
+fn starting_a_camera_does_not_rebuild_the_videos_being_watched() {
+    let host = start_host();
+    let (_call, alice, bob, _) = call_raw_bob();
+    let (a_dev, b_dev) = (hex(&alice.device), hex(&bob.device));
+    let room = hex(&CALL);
+    let (url, a_token) = token(&host.control, &room, &a_dev);
+    let (_, b_token) = token(&host.control, &room, &b_dev);
+    let mut a = Peer::start(&url, &a_token, 440);
+    let mut b = Peer::start(&url, &b_token, 1000);
+    a.epoch(&alice_epoch(&alice));
+    b.epoch(&bob_epoch(&bob));
+    a.next("connected", Duration::from_secs(30));
+    b.next("connected", Duration::from_secs(30));
+    a.send("share camera");
+    assert_eq!(
+        a.next("share", Duration::from_secs(15))["error"],
+        Value::Null
+    );
+    sees_cameras(&mut b, &[(&a_dev, 5)], "Bob sees Alice's camera");
+    let asked_before = b
+        .camera_plis(&a_dev)
+        .expect("Bob's statistics name the camera he decodes");
+    let shown_before = cameras(&mut b)[&a_dev].0;
+
+    // Bob's first video publish: the offer that carries the hint.
+    b.send("share camera");
+    assert_eq!(
+        b.next("share", Duration::from_secs(15))["error"],
+        Value::Null
+    );
+    sees_cameras(&mut a, &[(&b_dev, 5)], "Alice sees Bob's camera");
+    // 30 more frames of Alice's camera, about two seconds at the pattern's rate: it did not freeze.
+    sees_cameras(
+        &mut b,
+        &[(&a_dev, shown_before + 30)],
+        "Bob goes on seeing Alice's camera after he started his own",
+    );
+    let asked_after = b
+        .camera_plis(&a_dev)
+        .expect("Bob's statistics still name Alice's camera");
+    assert_eq!(
+        asked_after, asked_before,
+        "Bob's receive stream for Alice's camera asked for a key frame when he started his own camera: it was rebuilt"
+    );
+}
+
 /// Valid ciphertext under another member’s track identity is never rendered (the retired browser binding check): Erin is
 /// a member of the call group with an SFU identity of her own, but her peer seals with Bob's leaf and Bob's key of the
 /// epoch (valid ciphertext). Bob himself is not in the room, so any frame Alice opened under his KID would be one of

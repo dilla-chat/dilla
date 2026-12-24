@@ -324,6 +324,14 @@ impl Peer {
         self.send("stats");
         self.next("stats", Duration::from_secs(5))
     }
+
+    /// How many key frames this peer has asked for (PLIs) for the camera it receives from `device` (`received`);
+    /// `None` while its statistics name no such stream.
+    pub fn camera_plis(&mut self, device: &str) -> Option<u64> {
+        self.send("received");
+        let v = self.next("received", Duration::from_secs(5));
+        v["video"][format!("{device}:Camera")]["plis"].as_u64()
+    }
 }
 
 impl Drop for Peer {

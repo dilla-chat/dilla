@@ -302,7 +302,9 @@ Apache-2.0. The published copy is the first commit that adds it (`vendor: liveki
 published`): the published crate minus its `Cargo.lock`, so the diff of that commit's successor
 shows the whole patch. Patched into the root workspace (`[patch.crates-io]`, 2026-11-22).
 
-The one change (`src/rtc_engine/rtc_session.rs`, `DILLA PATCH`): a closed session's fast-publish
+Two changes.
+
+The first change (`src/rtc_engine/rtc_session.rs`, `DILLA PATCH`): a closed session's fast-publish
 negotiation stops. dillad's SFU asks for fast publish, and `execute_negotiation_with_retry` sends the
 publisher's offer and then waits up to 10 s for the answer, holding the session (both
 PeerConnections, every transceiver and its dilla frame transformer). A room closed while an offer
@@ -314,7 +316,57 @@ the desktop's dock-leave test on CI; pinned by dilla-media's
 `leaving_while_the_publisher_renegotiates_releases_every_frame_transformer` (tests/call.rs), which
 leaves right after publishing a camera and failed every time before the patch.
 
-Remove this copy when upstream stops the negotiation on close.
+Drop this change when upstream stops the negotiation on close.
+
+The second change (winter follow-ups Task 13, 2026-12-24; `src/rtc_engine/peer_transport.rs`, `DILLA
+PATCH`): the start-bitrate hint goes only into video sections that send. On the first offer that
+carries local video, `munge_x_google_start_bitrate` writes `x-google-start-bitrate` into the fmtp of
+every video codec, and upstream did so in every `m=video` section. 0.11.0 uses one PeerConnection for
+publish and subscribe by default (`single_peer_connection: true`), so that offer also holds a
+receive-only section for each subscribed video. The rewrite changed their receive codecs, and
+libwebrtc destroyed and recreated every video receive stream (`~VideoReceiveStream2` with
+`codec_params: {}`, then `VideoReceiveStream2` with `{x-google-start-bitrate: 1000}`). For a person in
+a call, every video they watched froze for about half a second when they started their first camera
+or screen share. A packet in flight during the recreation could also leave a stream without its sink
+for good (libwebrtc then logs "VideoReceiveStreamInterface not connected to a VideoSink" for each
+decoded frame), and that video stayed frozen until it was subscribed again. Found as a 1-in-6 failure
+of dilla-media's three-peer live test.
+
+The function now takes the SDP apart at its `m=` lines and rewrites a part only when it is an
+`m=video` section that is certain to send:
+
+- it says `a=sendonly` or `a=sendrecv`, or it names no direction and the session part does not say
+  `a=recvonly` or `a=inactive` (sendrecv is SDP's default);
+- a section that says `a=recvonly` or `a=inactive`, even next to another direction, is not rewritten.
+
+Every other part (the session part, audio and data sections, a video section that does not send) is
+returned byte for byte. A sending section goes through upstream's code unchanged, on its own, so the
+published video carries the hint as before: libwebrtc still starts its bandwidth estimate at the hint
+("BWE Setting start bitrate to: 1000 kbps" with and without the change). With two PeerConnections the
+publisher's offer has no receive-only section, and nothing changes.
+
+One side effect: payload type 96 now has the hint in the sending section and not in the others, so
+libwebrtc logs "A BUNDLE group contains a codec collision" (`sdp_offer_answer.cc`, at error level)
+for each local offer after the first video publish, and accepts the offer. It already logged the
+same for each answer once the microphone is published, because the SFU returns `usedtx=1`, and the
+hint, only in the published sections. A libwebrtc that rejects such a collision would refuse those
+answers too, with or without this change; check both when the prebuilt libwebrtc changes.
+
+Pinned by dilla-media's `starting_a_camera_does_not_rebuild_the_videos_being_watched`
+(tests/live.rs, in CI's media call tests): Bob watches Alice's camera and starts his own, and his
+receive stream for hers asks for no key frame across that (`Call::received_video`, the inbound PLI
+count). Before the change it asked for one, because a recreated stream starts without a key frame.
+Three unit tests sit beside the function, with upstream's ten:
+`the_start_bitrate_hint_leaves_receive_only_video_sections_untouched`,
+`the_hint_is_still_written_into_the_sending_video_section` and
+`a_video_section_that_is_not_certain_to_send_is_left_untouched`. No CI job runs them: cargo refuses
+`cargo test -p livekit` from this workspace, because the package is outside it and has
+dev-dependencies. When the change was made, the function and the thirteen tests were compiled
+verbatim as a crate of their own: the first and the third of the new tests failed before the change,
+and all thirteen passed after it.
+
+Drop this change when upstream stops rewriting receive-only sections. Remove this copy when both
+changes are gone.
 
 ## gpui-pre-wgpu 0.3.12
 
