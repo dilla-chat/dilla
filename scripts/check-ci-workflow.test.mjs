@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
@@ -1917,13 +1917,41 @@ test('the_ok_rule_refuses_text_that_is_not_one_object', () => {
   }
 });
 
+// The share frame-rate budgets, run with a cargo that misses the ones it is told to.
+const FPS_FLAGS = 'cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1';
+const FPS_NAME_60 = 'a_60_fps_share_reaches_the_viewer_at_60_fps';
+const FPS_NAME_30 = 'a_30_fps_share_reaches_the_viewer_at_30_fps';
+const FPS_WARN_60 = /^::warning title=Share frame rate::the 60 fps share budget was missed/;
+const FPS_WARN_30 = /^::warning title=Share frame rate::the 30 fps share budget was missed/;
+const FPS_ERROR_30 = /^::error title=Share frame rate::the 30 fps share budget was missed in the nightly tier/;
+const FPS_FAILS_NOW = /^the 30 fps share budget was missed in the nightly tier \(the error above\): the step fails now/;
+const FPS_RULE = 'the 30 fps share frame-rate budget must fail its step in the nightly tier';
+/** The cargo call a step line makes, without the word `cargo`, as the stub logs it; null for a line that makes none. */
+const cargoCallOf = (line) => /^(?:if ! )?cargo (.*?)(?:; then| \|\| .*)?$/.exec(line.trim())?.[1] ?? null;
+/**
+ * Runs `script` as the runner runs a `shell: bash` step, in `tier`, with a cargo that logs its arguments, misses the
+ * budgets it is told to (the calls that name one after `--exact`: the plain ignored run names both to `--skip` them)
+ * and fails the call whose arguments hold `failing`. Returns the exit status, the cargo calls in order and the lines
+ * printed.
+ */
+function runWithStubCargo(script, tier, { missed60 = false, missed30 = false, failing = '' } = {}) {
+  const dir = mkdtempSync(join(TEST_ROOT, 'dilla-fps-'));
+  writeFileSync(join(dir, 'cargo'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$CARGO_LOG"\ncase "$*" in\n  *--exact*${FPS_NAME_60}) exit "$EXIT_60" ;;\n  *--exact*${FPS_NAME_30}) exit "$EXIT_30" ;;\nesac\nif [ -n "$FAILING" ]; then case "$*" in *"$FAILING"*) exit 101 ;; esac; fi\nexit 0\n`, { mode: 0o755 });
+  const log = join(dir, 'cargo.log');
+  writeFileSync(log, '');
+  const env = { PATH: `${dir}:${process.env.PATH}`, CARGO_LOG: log, EXIT_60: missed60 ? '101' : '0', EXIT_30: missed30 ? '101' : '0', FAILING: failing, TIER: tier, RUNNER_TEMP: dir };
+  const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { encoding: 'utf8', env });
+  return { status: result.status, calls: readFileSync(log, 'utf8').split('\n').filter(Boolean), out: result.stdout.split('\n').filter(Boolean) };
+}
+const fpsShows = (out, patterns, what) => { assert.equal(out.length, patterns.length, `${what}: ${out.join(' | ')}`); patterns.forEach((re, i) => assert.match(out[i], re, what)); };
+
 // The share frame-rate budgets ended in `|| echo "::warning …"`, so they gated nothing in any tier. Now the 30 fps budget
 // can fail the nightly tier and the 60 fps budget cannot: its figure depends on the runner's CPU (it missed in 7 of the
 // 8 nightly-tier runs of 20 to 24 December 2026, the 30 fps budget in none).
 test('the_frame_rate_budgets_fail_the_nightly_tier', () => {
-  const FLAGS = 'cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1';
-  const NAME_60 = 'a_60_fps_share_reaches_the_viewer_at_60_fps';
-  const NAME_30 = 'a_30_fps_share_reaches_the_viewer_at_30_fps';
+  const FLAGS = FPS_FLAGS;
+  const NAME_60 = FPS_NAME_60;
+  const NAME_30 = FPS_NAME_30;
   // The selection and the flags are the ones the single call had; each budget now has a call of its own.
   // The 60 fps call also prints the figures of a run that meets the budget (libtest shows a passing test's output only with
   // --show-output), so its trend can be read.
@@ -1940,45 +1968,38 @@ test('the_frame_rate_budgets_fail_the_nightly_tier', () => {
   assert.deepEqual(lines.slice(at - GPUI_SHARE_FPS_COMMENT.length, at), GPUI_SHARE_FPS_COMMENT);
   assert.match(GPUI_SHARE_FPS_COMMENT.join('\n'), /The 60 fps figure depends on the runner's CPU/);
 
-  // Those lines, run as the runner runs a `shell: bash` step, with a cargo that misses the budgets it is told to.
-  const dir = mkdtempSync(join(TEST_ROOT, 'dilla-fps-'));
-  writeFileSync(join(dir, 'cargo'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$CARGO_LOG"\ncase "$*" in\n  *${NAME_60}) exit "$EXIT_60" ;;\n  *${NAME_30}) exit "$EXIT_30" ;;\nesac\nexit 97\n`, { mode: 0o755 });
+  // Those lines and the step's last line, run as the runner runs a `shell: bash` step.
+  const script = `${GPUI_SHARE_FPS_LINES.join('\n')}\necho the step went on\n${GPUI_SHARE_FPS_END}\n`;
   const run = (tier, missed60, missed30) => {
-    const log = join(dir, `cargo-${tier}-${missed60}-${missed30}.log`);
-    const env = { PATH: `${dir}:${process.env.PATH}`, CARGO_LOG: log, EXIT_60: missed60 ? '101' : '0', EXIT_30: missed30 ? '101' : '0', TIER: tier };
-    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', `${GPUI_SHARE_FPS_LINES.join('\n')}\necho the step went on\n`], { encoding: 'utf8', env });
-    // Both budgets are measured every time, the 60 fps one first, also on a night the 30 fps budget fails.
-    assert.equal(readFileSync(log, 'utf8'), `${GPUI_SHARE_FPS_60.replace(/^cargo /, '')}\n${GPUI_SHARE_FPS_30.replace(/^cargo /, '')}\n`, `${tier}: each budget ran once, alone`);
-    return { status: result.status, out: result.stdout.split('\n').filter(Boolean) };
+    const result = runWithStubCargo(script, tier, { missed60, missed30 });
+    // Both budgets are measured every time, each once and alone, also on a night the 30 fps budget fails.
+    assert.deepEqual(result.calls, [cargoCallOf(GPUI_SHARE_FPS_30), cargoCallOf(GPUI_SHARE_FPS_60)], `${tier}: each budget ran once, alone`);
+    return result;
   };
-  const WARN_60 = /^::warning title=Share frame rate::the 60 fps share budget was missed/;
-  const WARN_30 = /^::warning title=Share frame rate::the 30 fps share budget was missed/;
-  const ERROR_30 = /^::error title=Share frame rate::the 30 fps share budget was missed in the nightly tier/;
-  const shows = (out, patterns, what) => { assert.equal(out.length, patterns.length, `${what}: ${out.join(' | ')}`); patterns.forEach((re, i) => assert.match(out[i], re, what)); };
   const WENT_ON = /^the step went on$/;
   for (const tier of ['nightly', 'pr', 'release']) {
     // Both met: silence. The 60 fps budget missed alone: a warning in every tier, the nightly included.
     const met = run(tier, false, false);
     assert.equal(met.status, 0, tier);
-    shows(met.out, [WENT_ON], `${tier}, both met`);
+    fpsShows(met.out, [WENT_ON], `${tier}, both met`);
     const only60 = run(tier, true, false);
     assert.equal(only60.status, 0, `a missed 60 fps budget never fails the step (${tier})`);
-    shows(only60.out, [WARN_60, WENT_ON], `${tier}, 60 fps missed`);
+    fpsShows(only60.out, [FPS_WARN_60, WENT_ON], `${tier}, 60 fps missed`);
   }
   // The 30 fps budget missed: the nightly tier fails, with or without a 60 fps miss beside it.
   const nightly30 = run('nightly', false, true);
   assert.equal(nightly30.status, 1, 'a missed 30 fps budget fails the step in the nightly tier');
-  shows(nightly30.out, [ERROR_30], 'nightly, 30 fps missed');
+  fpsShows(nightly30.out, [FPS_ERROR_30, WENT_ON, FPS_FAILS_NOW], 'nightly, 30 fps missed');
   const nightlyBoth = run('nightly', true, true);
   assert.equal(nightlyBoth.status, 1);
-  shows(nightlyBoth.out, [WARN_60, ERROR_30], 'nightly, both missed');
+  fpsShows(nightlyBoth.out, [FPS_ERROR_30, FPS_WARN_60, WENT_ON, FPS_FAILS_NOW], 'nightly, both missed');
   for (const tier of ['pr', 'release']) {
     const only30 = run(tier, false, true);
     assert.equal(only30.status, 0, `a missed 30 fps budget is a warning in the ${tier} tier`);
-    shows(only30.out, [WARN_30, WENT_ON], `${tier}, 30 fps missed`);
+    fpsShows(only30.out, [FPS_WARN_30, WENT_ON], `${tier}, 30 fps missed`);
     const both = run(tier, true, true);
     assert.equal(both.status, 0);
-    shows(both.out, [WARN_60, WARN_30, WENT_ON], `${tier}, both missed`);
+    fpsShows(both.out, [FPS_WARN_30, FPS_WARN_60, WENT_ON], `${tier}, both missed`);
   }
 
   // $TIER is `nightly` exactly where nightly-report's tier test holds (a job `if` cannot read env, so it repeats it).
@@ -1992,27 +2013,117 @@ test('the_frame_rate_budgets_fail_the_nightly_tier', () => {
 
   // The checker refuses every other shape: a 30 fps budget that can only warn in the nightly tier, and a 60 fps budget
   // that can fail a tier.
-  const block = GPUI_SHARE_FPS_LINES.map((line) => `          ${line}\n`).join('');
-  const [line60, if30, error30, warn30, fi] = GPUI_SHARE_FPS_LINES.map((line) => `          ${line}\n`);
+  const I = '          ';
+  const block = GPUI_SHARE_FPS_LINES.map((line) => `${I}${line}\n`).join('');
+  const block30 = GPUI_SHARE_FPS_LINES.slice(0, -1).map((line) => `${I}${line}\n`).join('');
+  const line60 = `${I}${GPUI_SHARE_FPS_LINES.at(-1)}\n`;
+  assert.equal(block, block30 + line60);
   const warning = (fps) => `echo "::warning title=Share frame rate::the ${fps} fps share budget was missed on this runner; the numbers are in the test output"`;
-  const gated = (call, fps) => `          if ! ${call}; then\n            if [ "$TIER" = nightly ]; then echo "::error title=Share frame rate::the ${fps} fps share budget was missed in the nightly tier, which gates on it; the numbers are in the test output"; exit 1; fi\n            ${warning(fps)}\n          fi\n`;
-  for (const [what, to] of [
-    ['one call for both, a warning in every tier (as before 2026-12-24)', `          ${FLAGS} ${NAME_60} ${NAME_30} || echo "::warning title=Share frame rate::a share frame-rate budget was missed on this runner; the numbers are in the test output"\n`],
-    ['one call for both that fails the nightly tier, so the 60 fps budget gates', gated(`${FLAGS} ${NAME_60} ${NAME_30}`, 60)],
-    ['the 60 fps budget gates the nightly tier too', gated(GPUI_SHARE_FPS_60, 60) + if30 + error30 + warn30 + fi],
-    ['the two budgets swapped: 60 fps gates, 30 fps warns', `          ${GPUI_SHARE_FPS_30} || ${warning(30)}\n` + gated(GPUI_SHARE_FPS_60, 60)],
-    ['the 60 fps budget with no fallback: a miss fails every tier', `          ${GPUI_SHARE_FPS_60}\n` + if30 + error30 + warn30 + fi],
-    ['the 30 fps budget only warns', line60 + `          ${GPUI_SHARE_FPS_30} || ${warning(30)}\n`],
-    ['the 30 fps budget with no exit in the nightly tier', block.replace('; exit 1; fi', '; fi')],
-    ['the release tier in place of the nightly', block.replace('[ "$TIER" = nightly ]', '[ "$TIER" = release ]')],
-    ['never', block.replace('[ "$TIER" = nightly ]', 'false')],
-    ['the 60 fps budget not run', if30 + error30 + warn30 + fi],
-    ['the 30 fps budget not run', line60],
-    ['a second, forgiving run of the 30 fps budget', `${block}          ${GPUI_SHARE_FPS_30} || ${warning(30)}\n`],
+  // A call gated the way the 30 fps budget is: a miss recorded in the nightly tier, a warning in the others.
+  const gated = (call, fps) => block30.replace(GPUI_SHARE_FPS_30, call).replaceAll('the 30 fps share budget', `the ${fps} fps share budget`);
+  for (const [what, from, to] of [
+    ['one call for both, a warning in every tier (as before 2026-12-24)', block, `${I}${FLAGS} ${NAME_60} ${NAME_30} || echo "::warning title=Share frame rate::a share frame-rate budget was missed on this runner; the numbers are in the test output"\n`],
+    ['one call for both that fails the nightly tier, so the 60 fps budget gates', block, gated(`${FLAGS} ${NAME_60} ${NAME_30}`, 60)],
+    ['the 60 fps budget gates the nightly tier too', line60, gated(GPUI_SHARE_FPS_60, 60).replace(`${I}missed_30_fps=\n`, '')],
+    ['the two budgets swapped: 60 fps gates, 30 fps warns', block, gated(GPUI_SHARE_FPS_60, 60) + `${I}${GPUI_SHARE_FPS_30} || ${warning(30)}\n`],
+    ['the 60 fps budget with no fallback: a miss fails every tier', line60, `${I}${GPUI_SHARE_FPS_60}\n`],
+    ['the 30 fps budget only warns', block30, `${I}${GPUI_SHARE_FPS_30} || ${warning(30)}\n`],
+    ['the 30 fps miss not recorded in the nightly tier', `${I}    missed_30_fps=1\n`, ''],
+    ['the release tier in place of the nightly', '[ "$TIER" = nightly ]', '[ "$TIER" = release ]'],
+    ['never', '[ "$TIER" = nightly ]', 'false'],
+    ['the 60 fps budget not run', line60, ''],
+    ['the 30 fps budget not run', block30, ''],
+    ['a second, forgiving run of the 30 fps budget', block, `${block}${I}${GPUI_SHARE_FPS_30} || ${warning(30)}\n`],
   ]) {
-    assert.notEqual(to, block, what);
-    const problems = gpuiProblems((text) => mustChange(text, block, to));
-    assert.ok(problems.some((p) => p.includes('the 30 fps share frame-rate budget must fail its step in the nightly tier') && p.includes('the 60 fps budget must only warn in every tier')), `${what}:\n${problems.join('\n')}`);
+    assert.notEqual(to, from, what);
+    const problems = gpuiProblems((text) => mustChange(text, from, to));
+    assert.ok(problems.some((p) => p.includes(FPS_RULE) && p.includes('the 60 fps budget must only warn in every tier')), `${what}:\n${problems.join('\n')}`);
+  }
+  assert.deepEqual(gpuiProblems((text) => text).filter((p) => p.includes('frame-rate')), []);
+});
+
+// Task 1's review, Minors 3 and 4. The nightly gates on the 30 fps budget because it held in eight runs, and in those
+// runs it was measured before the 60 fps one: so it is measured first again. And a miss in the nightly tier ended the
+// step there, so the four suites after it never ran on such a night: now the miss is recorded and the step fails at
+// its last line.
+test('the_30_fps_budget_runs_first_and_a_miss_fails_at_the_end_of_the_step', () => {
+  const step = yaml.load(REAL_GPUI).jobs['gpui-linux'].steps.find((s) => s.name === 'Run the ignored tests (Linux, desktop)');
+  assert.equal(step.shell, 'bash');
+  const lines = step.run.trimEnd().split('\n');
+  // Both calls keep their selection and flags; only their order changed.
+  assert.equal(GPUI_SHARE_FPS_30, `${FPS_FLAGS} ${FPS_NAME_30}`);
+  assert.equal(GPUI_SHARE_FPS_60, `${FPS_FLAGS} --show-output ${FPS_NAME_60}`);
+  const at30 = lines.findIndex((line) => line.includes(GPUI_SHARE_FPS_30));
+  const at60 = lines.findIndex((line) => line.includes(GPUI_SHARE_FPS_60));
+  assert.ok(at30 >= 0 && at60 >= 0, 'the step runs both budgets');
+  assert.ok(at30 < at60, 'the 30 fps budget is measured before the 60 fps one');
+  assert.equal(lines.at(-1), GPUI_SHARE_FPS_END, 'the last line of the step fails it on a recorded miss');
+  const following = lines.slice(at60 + 1, -1);
+  assert.ok(following.length >= 4 && following.every((line) => line.startsWith('cargo test ')), `suites follow the budgets:\n${following.join('\n')}`);
+
+  // The whole step, as the workflow carries it. Every cargo call of the step, in the step's order:
+  const everyCall = lines.map(cargoCallOf).filter((call) => call !== null);
+  const call30 = cargoCallOf(GPUI_SHARE_FPS_30);
+  const call60 = cargoCallOf(GPUI_SHARE_FPS_60);
+  assert.ok(everyCall.indexOf(call30) >= 0 && everyCall.indexOf(call30) < everyCall.indexOf(call60));
+  const run = (tier, options) => runWithStubCargo(step.run, tier, options);
+  for (const tier of ['nightly', 'pr', 'release']) {
+    const met = run(tier);
+    assert.equal(met.status, 0, tier);
+    assert.deepEqual(met.calls, everyCall, `${tier}: every line ran once, the 30 fps budget before the 60 fps one`);
+    assert.deepEqual(met.out, [], `${tier}, both met`);
+    // The 60 fps budget never fails the step, in any tier.
+    const only60 = run(tier, { missed60: true });
+    assert.equal(only60.status, 0, `a missed 60 fps budget never fails the step (${tier})`);
+    assert.deepEqual(only60.calls, everyCall, tier);
+    fpsShows(only60.out, [FPS_WARN_60], `${tier}, 60 fps missed`);
+  }
+  // A miss in the nightly tier: the error is printed where it happens, every line after it still runs (the 60 fps
+  // budget and the suites that follow), and the step fails at its last line.
+  for (const missed60 of [false, true]) {
+    const missed = run('nightly', { missed30: true, missed60 });
+    assert.deepEqual(missed.calls, everyCall, 'the lines after a 30 fps miss ran');
+    assert.deepEqual(missed.calls.slice(missed.calls.indexOf(call60) + 1), following.map(cargoCallOf), 'the suites after the budgets ran');
+    assert.equal(missed.status, 1, 'and the step failed at its end');
+    fpsShows(missed.out, missed60 ? [FPS_ERROR_30, FPS_WARN_60, FPS_FAILS_NOW] : [FPS_ERROR_30, FPS_FAILS_NOW], `nightly, 30 fps missed${missed60 ? ' with 60 fps' : ''}`);
+  }
+  // In the pr and release tiers a miss stays a warning, and nothing fails at the end.
+  for (const tier of ['pr', 'release']) {
+    const missed = run(tier, { missed30: true });
+    assert.equal(missed.status, 0, tier);
+    assert.deepEqual(missed.calls, everyCall, tier);
+    fpsShows(missed.out, [FPS_WARN_30], `${tier}, 30 fps missed`);
+  }
+  // Carrying the miss to the end hides no other failure: a suite after the budgets that fails still ends the step
+  // there, with its own status, on a night the budget was met and on one it was missed.
+  const failing = cargoCallOf(following.at(-2));
+  for (const missed30 of [false, true]) {
+    const broke = run('nightly', { missed30, failing });
+    assert.equal(broke.status, 101, `a failing suite fails the step (30 fps ${missed30 ? 'missed' : 'met'})`);
+    assert.deepEqual(broke.calls, everyCall.slice(0, everyCall.indexOf(failing) + 1), 'the step stopped at the failing suite');
+  }
+
+  // The checker holds the step to that shape.
+  const I = '          ';
+  const block30 = GPUI_SHARE_FPS_LINES.slice(0, -1).map((line) => `${I}${line}\n`).join('');
+  const line60 = `${I}${GPUI_SHARE_FPS_LINES.at(-1)}\n`;
+  const end = `${I}${GPUI_SHARE_FPS_END}\n`;
+  const suites = following.map((line) => `${I}${line}\n`).join('');
+  assert.ok(REAL_GPUI.includes(block30 + line60 + suites + end), 'the budgets, the suites and the last line, in that order');
+  for (const [what, from, to] of [
+    ['the 60 fps budget measured first', block30 + line60, line60 + block30],
+    ['a miss that ends the step at once', `${I}    missed_30_fps=1\n`, `${I}    exit 1\n`],
+    ['a miss that is recorded and ends the step at once', `${I}    missed_30_fps=1\n`, `${I}    missed_30_fps=1; exit 1\n`],
+    ['no last line that fails the step', end, ''],
+    ['the failing line before the suites that follow', suites + end, end + suites],
+    ['the record cleared before the last line', end, `${I}missed_30_fps=\n${end}`],
+    ['a last line that cannot fail', end, end.replace('exit 1', 'exit 0')],
+    ['a last line that reads another record', end, end.replace('"$missed_30_fps"', '"$missed_60_fps"')],
+    ['the step left early, green, before the last line', end, `${I}exit 0\n${end}`],
+  ]) {
+    assert.notEqual(to, from, what);
+    const problems = gpuiProblems((text) => mustChange(text, from, to));
+    assert.ok(problems.some((p) => p.includes(FPS_RULE) && p.includes('at the end of the step') && p.includes('the 30 fps one first')), `${what}:\n${problems.join('\n')}`);
   }
   assert.deepEqual(gpuiProblems((text) => text).filter((p) => p.includes('frame-rate')), []);
 });

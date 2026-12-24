@@ -21,10 +21,11 @@ conditions are pinned by `scripts/check-ci-workflow.mjs`.
 
 The share frame-rate budgets (`a_60_fps_share_reaches_the_viewer_at_60_fps` and
 `a_30_fps_share_reaches_the_viewer_at_30_fps`, in the Linux `desktop` shard) run in every tier with the same
-assertions, each in its own `cargo test` call. What a miss does differs:
+assertions, each in its own `cargo test` call, the 30 fps one first. What a miss does differs:
 
-- The 30 fps budget gates the nightly: a miss fails the step in the `nightly` tier. In the `pr` and `release` tiers it
-  is a `Share frame rate` warning on the run.
+- The 30 fps budget gates the nightly: a miss fails the step in the `nightly` tier. The step fails at its end, not at
+  the miss: the 60 fps budget and the suites after it still run, so a red night reports on them too. In the `pr` and
+  `release` tiers a miss is a `Share frame rate` warning on the run.
 - The 60 fps budget is a `Share frame rate` warning in every tier. Its figure depends on the runner's CPU: on the shared
   runner it missed in 7 of the 8 nightly-tier runs of 20 to 24 December 2026, while the 30 fps budget held in all of
   them. The test's numbers are in the job's log on every run, met or missed (`--show-output`), so a real regression

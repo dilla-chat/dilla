@@ -561,15 +561,22 @@ jobs:
           # The share frame-rate tests are throughput budgets (1080p software encode and decode for two apps): each is measured alone, in its own cargo call, not beside the other ignored tests.
           # The 60 fps figure depends on the runner's CPU: on a shared runner the budget measures its spare CPU as much as the app (42-60 fps for the same tree; 7 of the 8 nightly-tier runs of 20-24 December 2026 missed it). So a miss is a warning in every tier, and the test output has its numbers to compare nights.
           # The 30 fps budget held in all of those runs, so the nightly gates on it: a miss fails the step in the nightly tier (TIER is nightly on the schedule and on a dispatch with tier=nightly, the test nightly-report's `if` repeats) and is a warning in the pr and release tiers.
-          cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1 --show-output a_60_fps_share_reaches_the_viewer_at_60_fps || echo "::warning title=Share frame rate::the 60 fps share budget was missed on this runner; the numbers are in the test output"
+          # It is measured first, as in those runs. A miss in the nightly tier is recorded, the lines below still run, and the last line of the step fails it.
+          missed_30_fps=
           if ! cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1 a_30_fps_share_reaches_the_viewer_at_30_fps; then
-            if [ "$TIER" = nightly ]; then echo "::error title=Share frame rate::the 30 fps share budget was missed in the nightly tier, which gates on it; the numbers are in the test output"; exit 1; fi
-            echo "::warning title=Share frame rate::the 30 fps share budget was missed on this runner; the numbers are in the test output"
+            if [ "$TIER" = nightly ]; then
+              missed_30_fps=1
+              echo "::error title=Share frame rate::the 30 fps share budget was missed in the nightly tier, which gates on it; the numbers are in the test output, and the step fails at its end"
+            else
+              echo "::warning title=Share frame rate::the 30 fps share budget was missed on this runner; the numbers are in the test output"
+            fi
           fi
+          cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1 --show-output a_60_fps_share_reaches_the_viewer_at_60_fps || echo "::warning title=Share frame rate::the 60 fps share budget was missed on this runner; the numbers are in the test output"
           cargo test -p dilla-desktop --features automation --locked --test members -- --ignored --skip parity_
           cargo test -p dilla-desktop --features automation --test integration --locked -- --ignored
           cargo test -p dilla-desktop --features testing --test soundboard_e2e --locked -- --ignored
           cargo test -p dilla-desktop --test slice --locked -- --ignored
+          if [ -n "$missed_30_fps" ]; then echo "the 30 fps share budget was missed in the nightly tier (the error above): the step fails now that its other lines have run"; exit 1; fi
       # tests/call includes the Bot music timing tests (G3): they start the Bot built above with its SFU and the ffmpeg fixtures.
       - name: Run the media call tests (Linux)
         if: matrix.shard == 'media' && !cancelled()

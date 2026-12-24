@@ -1062,24 +1062,35 @@ export const DESKTOP_NODE_TESTS = 'node --test clients/desktop/strings/*.test.ts
  * - 30 fps held in all eight, so the nightly gates on it: a miss fails the step in the nightly tier ($TIER is `nightly`
  *   on the schedule and on a dispatch with tier=nightly: the test nightly-report's `if` repeats), and is a warning in
  *   the pr and release tiers.
- * The 60 fps call comes first, so a night the 30 fps budget fails still measures both. Until 2026-12-24 one line ran
- * both and ended in `|| echo "::warning …"` in every tier, so the budgets gated nothing.
+ * The 30 fps call comes first: in the eight runs behind the gate it was measured first, and a figure taken after the
+ * 60 fps call is not the figure those runs proved. A miss in the nightly tier does not end the step there. It is
+ * recorded in $missed_30_fps, the 60 fps budget and the suites after it run, and the step's last line
+ * (GPUI_SHARE_FPS_END) fails it, so a red night still reports on everything the step runs. Until 2026-12-24 one line
+ * ran both budgets and ended in `|| echo "::warning …"` in every tier, so the budgets gated nothing.
  */
 const GPUI_SHARE_FPS_FLAGS = 'cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1';
 export const GPUI_SHARE_FPS_60 = `${GPUI_SHARE_FPS_FLAGS} --show-output a_60_fps_share_reaches_the_viewer_at_60_fps`;
 export const GPUI_SHARE_FPS_30 = `${GPUI_SHARE_FPS_FLAGS} a_30_fps_share_reaches_the_viewer_at_30_fps`;
 export const GPUI_SHARE_FPS_LINES = [
-  `${GPUI_SHARE_FPS_60} || echo "::warning title=Share frame rate::the 60 fps share budget was missed on this runner; the numbers are in the test output"`,
+  'missed_30_fps=',
   `if ! ${GPUI_SHARE_FPS_30}; then`,
-  '  if [ "$TIER" = nightly ]; then echo "::error title=Share frame rate::the 30 fps share budget was missed in the nightly tier, which gates on it; the numbers are in the test output"; exit 1; fi',
-  '  echo "::warning title=Share frame rate::the 30 fps share budget was missed on this runner; the numbers are in the test output"',
+  '  if [ "$TIER" = nightly ]; then',
+  '    missed_30_fps=1',
+  '    echo "::error title=Share frame rate::the 30 fps share budget was missed in the nightly tier, which gates on it; the numbers are in the test output, and the step fails at its end"',
+  '  else',
+  '    echo "::warning title=Share frame rate::the 30 fps share budget was missed on this runner; the numbers are in the test output"',
+  '  fi',
   'fi',
+  `${GPUI_SHARE_FPS_60} || echo "::warning title=Share frame rate::the 60 fps share budget was missed on this runner; the numbers are in the test output"`,
 ];
-/** The comment above them in the workflow: why the 60 fps budget only warns. */
+/** The last line of the step that runs the budgets: a 30 fps miss recorded in the nightly tier fails the step here. */
+export const GPUI_SHARE_FPS_END = 'if [ -n "$missed_30_fps" ]; then echo "the 30 fps share budget was missed in the nightly tier (the error above): the step fails now that its other lines have run"; exit 1; fi';
+/** The comment above them in the workflow: why the 60 fps budget only warns, and where a 30 fps miss fails the step. */
 export const GPUI_SHARE_FPS_COMMENT = [
   '# The share frame-rate tests are throughput budgets (1080p software encode and decode for two apps): each is measured alone, in its own cargo call, not beside the other ignored tests.',
   "# The 60 fps figure depends on the runner's CPU: on a shared runner the budget measures its spare CPU as much as the app (42-60 fps for the same tree; 7 of the 8 nightly-tier runs of 20-24 December 2026 missed it). So a miss is a warning in every tier, and the test output has its numbers to compare nights.",
   "# The 30 fps budget held in all of those runs, so the nightly gates on it: a miss fails the step in the nightly tier (TIER is nightly on the schedule and on a dispatch with tier=nightly, the test nightly-report's `if` repeats) and is a warning in the pr and release tiers.",
+  '# It is measured first, as in those runs. A miss in the nightly tier is recorded, the lines below still run, and the last line of the step fails it.',
 ];
 
 /**
@@ -1214,6 +1225,7 @@ export const GPUI_PINNED_STEPS = {
     '    cargo test -p dilla-desktop --features automation --test integration --locked -- --ignored',
     '    cargo test -p dilla-desktop --features testing --test soundboard_e2e --locked -- --ignored',
     '    cargo test -p dilla-desktop --test slice --locked -- --ignored',
+    // The step's last line is GPUI_SHARE_FPS_END (gpuiShareFrameRateProblems): a suite added later goes above it.
   ].join('\n'),
   // The runner has no sound card (a call's media opens the default speaker): a null one for the ignored step.
   callPrereqs: [
@@ -1348,9 +1360,11 @@ function liveIgnoreSource(source) {
 
 /**
  * The problems with how the workflow runs the share frame-rate budgets: one step runs each of them once, as
- * GPUI_SHARE_FPS_LINES, so a miss of the 30 fps budget fails the nightly tier and a miss of the 60 fps budget fails
- * nothing. A line counts as running them when it names a budget test after `--exact` (the plain ignored run names both
- * only to `--skip` them); comment lines do not count.
+ * GPUI_SHARE_FPS_LINES (the 30 fps one first), and ends in GPUI_SHARE_FPS_END. So a miss of the 30 fps budget fails the
+ * nightly tier at the end of the step, after the lines that follow the budgets have run, and a miss of the 60 fps budget
+ * fails nothing. $missed_30_fps is named on three lines only (cleared, set, read), and nothing between the budgets and
+ * the last line can `exit`. A line counts as running a budget when it names a budget test after `--exact` (the plain
+ * ignored run names both only to `--skip` them); comment lines do not count.
  */
 function gpuiShareFrameRateProblems(text, file) {
   let doc;
@@ -1359,8 +1373,15 @@ function gpuiShareFrameRateProblems(text, file) {
   const budgetLines = (run) => run.split('\n').filter((line) => !/^\s*#/.test(line) && /--exact\b.*\ba_(?:60|30)_fps_share_reaches_the_viewer_at_(?:60|30)_fps\b/.test(line));
   const all = runs.flatMap(budgetLines);
   const want = GPUI_SHARE_FPS_LINES.join('\n');
-  if (all.length === 2 && runs.some((run) => `\n${run}\n`.includes(`\n${want}\n`))) return [];
-  return [`${file}: the 30 fps share frame-rate budget must fail its step in the nightly tier and warn in the pr and release tiers, and the 60 fps budget must only warn in every tier (its figure depends on the runner's CPU): one step runs each once, exactly as\n${want}`];
+  const carries = (run) => {
+    const at = `\n${run}`.indexOf(`\n${want}\n`);
+    if (at < 0) return false;
+    const lines = run.trimEnd().split('\n');
+    const after = run.slice(at + want.length + 1).trimEnd().split('\n');
+    return lines.at(-1) === GPUI_SHARE_FPS_END && lines.filter((line) => line.includes('missed_30_fps')).length === 3 && !after.slice(0, -1).some((line) => /\bexit\b/.test(line));
+  };
+  if (all.length === 2 && runs.some(carries)) return [];
+  return [`${file}: the 30 fps share frame-rate budget must fail its step in the nightly tier, at the end of the step, and warn in the pr and release tiers, and the 60 fps budget must only warn in every tier (its figure depends on the runner's CPU): one step runs each once, the 30 fps one first, exactly as\n${want}\nand its last line is\n${GPUI_SHARE_FPS_END}`];
 }
 
 /**
