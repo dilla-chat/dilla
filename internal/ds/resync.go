@@ -75,6 +75,9 @@ func (d *DS) resyncLocked(ctx context.Context, s Session, groupID id.ID, r Resyn
 	if err != nil {
 		return CommitResult{}, err
 	}
+	if err := d.guardBotTextResync(ctx, s, groupID, row, joining); err != nil {
+		return CommitResult{}, err
+	}
 	// A closed group takes no commit at all (commit step 1b); it says so before guard 1, so the target
 	// of a Remove that stood when the group closed (a call ended bots_only because only a Bot was
 	// left to commit it) is told the call is over and registers a fresh group, instead of waiting on
@@ -128,6 +131,31 @@ func (d *DS) resyncLocked(ctx context.Context, s Session, groupID id.ID, r Resyn
 		return CommitResult{}, err
 	}
 	return out, nil
+}
+
+// guardBotTextResync is Bot-channel rule R1 d on this route (winter follow-ups Task 11, S1): the managed Bot holds no
+// key material for a text group's channel at a time when it is not a Bot channel. So a Bot with no leaf in a text
+// group may not join it by external commit: it enters only through an Add's Welcome, whose epochs all post-date the
+// mark, however eligible it is. And a Bot that holds a leaf resyncs it only while the ACL still admits it, which for a
+// Bot in a text group means its channel is still a Bot channel; that closes the window between an unmark and the
+// sync's Remove of its leaf. Both refusals are the 404 every read answers a device the ACL does not admit.
+//
+// Human sessions are untouched, and so are call groups: the Bot joins a call by external commit (music).
+func (d *DS) guardBotTextResync(ctx context.Context, s Session, groupID id.ID, row store.GroupRow, joining bool) error {
+	if s.Bot == nil || row.Kind != groupKindText {
+		return nil
+	}
+	if joining {
+		return errNotFound("group")
+	}
+	ok, err := d.opts.ACL.Eligible(ctx, groupID, s.UserID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errNotFound("group")
+	}
+	return nil
 }
 
 // checkExternalCommitEpoch answers an external commit built for an epoch other than the group's
