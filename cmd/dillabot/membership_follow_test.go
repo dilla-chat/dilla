@@ -73,6 +73,9 @@ func TestAWaitingGroupDoesNotFailTheInstallationsReadiness(t *testing.T) {
 		{name: "a group needing its resync and a staged one", err: groupFailedIn(service.MembershipPhaseTextSourceSync, service.ErrSourceNeedsResync, pruned),
 			classes: []string{"E_PRUNED", "needs_resync"}},
 		{name: "the server failing at a group", err: groupSyncFailed(unavailable), fails: unavailable},
+		// Fix round 1 (review I-1): the scheduled retry of a group in trouble, in its turn after a group that synced.
+		{name: "the server failing a group in trouble, in its turn", err: groupFailedInItsTurn(true, unavailable), classes: []string{"E_UNAVAILABLE"}},
+		{name: "the server failing a group in trouble, no group synced", err: groupFailedInItsTurn(false, unavailable), fails: unavailable},
 		{name: "the gateway gone at a group", err: groupSyncFailed(client.ErrNoGateway), fails: client.ErrNoGateway},
 		{name: "the Welcome stage", err: welcomeApply, fails: welcomeApply},
 	} {

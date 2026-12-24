@@ -575,7 +575,8 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		groups = joinedFirst(reread, applied)
 	}
 	// One group's failed sync or resync does not stop the groups after it (review I-2), and a failure of the server,
-	// the transport or the helper ends the pass at that group: failures.Failed decides which it is. A pass that ran to
+	// the transport or the helper ends the pass at that group: failures.Failed decides which it is, by the part of the
+	// pass the group is in. A pass that ran to
 	// its end returns every class of failure it met (GroupFailures), so the health and the logs see each of them. A Bot
 	// channel group answered E_PRUNED, or held as NEEDS_RESYNC, resyncs the Bot's own leaf instead (Task 11,
 	// text_resync.go); a refused resync forgets the group, and the next pass reports the channel for a re-add.
@@ -589,8 +590,10 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 	// waits, for the hourly cap, for the group's own back-off or for the pass's one try (C4), so a waiting group is
 	// never held and silent.
 	resyncNow := func(g native.GroupInfo, ch client.Channel, waiting error) error {
-		// One resync try per pass (C4), and only a post takes it.
-		step, e := r.resyncPrunedTextGroup(ctx, syncSession, g, ch, own.PolicyVersion, syncSession.resyncPosts > 0, log)
+		// One resync try per pass (C4), and only a post takes it. Once a failure of the server's has ended the turns, no
+		// group is tried either: the groups after it wait for the next pass's try.
+		tryTaken := syncSession.resyncPosts > 0 || failures.TurnsEnded()
+		step, e := r.resyncPrunedTextGroup(ctx, syncSession, g, ch, own.PolicyVersion, tryTaken, log)
 		if !step.retryAt.IsZero() && (retryAt.IsZero() || step.retryAt.Before(retryAt)) {
 			retryAt = step.retryAt
 			out.RetryAfter = max(retryAt.Sub(r.clock()), time.Millisecond)
@@ -609,7 +612,8 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 	}
 	// later is the groups whose last try the server did not judge. Each takes its turn after the groups that have not
 	// failed, the one that has waited longest first: a group in trouble cannot take every pass's try from the others
-	// (review I-1), however far apart the passes are, and the groups in trouble take turns.
+	// (review I-1), however far apart the passes are, and the groups in trouble take turns. A failure of the server's
+	// in those turns is that group's own when a group synced before them (failures.TakeTurns).
 	type laterResync struct {
 		group    native.GroupInfo
 		channel  client.Channel
@@ -704,6 +708,7 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		out.SourcePages += res.Pages
 	}
 	slices.SortStableFunc(later, func(a, b laterResync) int { return a.failedAt.Compare(b.failedAt) })
+	failures.TakeTurns(out.GroupsSynced > 0)
 	for _, turn := range later {
 		if err = client.CooperativeCheckpoint(ctx); err != nil {
 			return out, err

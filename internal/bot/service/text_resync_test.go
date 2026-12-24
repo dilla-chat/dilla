@@ -196,18 +196,22 @@ type resyncSession struct {
 	treeErr    error   // answers every GroupTree read
 	pageErr    error   // answers every catch-up page and leaf probe
 	resyncErrs []error // answers to the next resync posts, in order; nil accepts
-	// treeErrFor, pageErrFor and resyncErrFor answer one group's tree reads, its pages and probes, and its resync posts.
-	treeErrFor, pageErrFor, resyncErrFor map[id.ID]error
-	lostReply                            bool // the next accepted post loses its reply
-	posted                               [][]byte
-	postedTo                             []id.ID
-	treeReads                            []id.ID // the group of each GroupTree read: a try that got as far as staging
+	// infoErrFor, treeErrFor, pageErrFor and resyncErrFor answer one group's GroupInfo reads, its tree reads, its pages
+	// and probes, and its resync posts.
+	infoErrFor, treeErrFor, pageErrFor, resyncErrFor map[id.ID]error
+	lostReply                                        bool // the next accepted post loses its reply
+	posted                                           [][]byte
+	postedTo                                         []id.ID
+	treeReads                                        []id.ID // the group of each GroupTree read: a try that got as far as staging
 }
 
 func (s *resyncSession) GroupInfo(_ context.Context, group id.ID) (client.GroupInfo, error) {
 	*s.calls = append(*s.calls, "GroupInfo")
 	if s.infoErr != nil {
 		return client.GroupInfo{}, s.infoErr
+	}
+	if err := s.infoErrFor[group]; err != nil {
+		return client.GroupInfo{}, err
 	}
 	return *s.infos[group], nil
 }

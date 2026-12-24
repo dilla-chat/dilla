@@ -66,6 +66,17 @@ func groupFailedIn(phase service.MembershipPhase, causes ...error) error {
 	return failures.Err()
 }
 
+// groupFailedInItsTurn is the membership pass's error when the resync try of a group in trouble failed with cause in
+// its turn, after the groups that are well (service.GroupFailures.TakeTurns). served is whether one of those synced.
+func groupFailedInItsTurn(served bool, cause error) error {
+	var failures service.GroupFailures
+	failures.TakeTurns(served)
+	if ended := failures.Failed(context.Background(), service.MembershipPhaseTextSourceSync, cause); ended != nil {
+		return ended
+	}
+	return failures.Err()
+}
+
 // rateRefusal is the server's definitive rate refusal, with its retry time (1500 ms).
 func rateRefusal() *client.APIError {
 	retry := uint64(1500)

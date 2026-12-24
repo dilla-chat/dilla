@@ -172,9 +172,10 @@ func TestAGroupWhosePostsGoUnjudgedDoesNotStarveTheNextPrunedGroup(t *testing.T)
 }
 
 // Groups in trouble take the pass's try in turns. Three pruned groups whose every try the server fails (so each
-// failure ends its pass) and a fourth that is well: the fourth is resynced as soon as each of the three has failed
-// once, and from then on the three are tried in turn, the one that has waited longest first. The passes are two hours
-// apart, so no back-off decides any of it.
+// group's first failure ends its pass) and a fourth that is well: the fourth is resynced as soon as each of the three
+// has failed once, and from then on the three are tried in turn, the one that has waited longest first. The passes are
+// two hours apart, so no back-off decides any of it. Once the fourth group syncs, a turn's failure is that group's own
+// and the pass runs to its end (fix round 1, review I-1).
 func TestGroupsInTroubleTakeThePassesTryInTurns(t *testing.T) {
 	f := newResyncFixture(t)
 	_, second := f.addGroup()
@@ -188,10 +189,13 @@ func TestGroupsInTroubleTakeThePassesTryInTurns(t *testing.T) {
 	}
 	unavailable := apiRefusal(503, "E_UNAVAILABLE")
 	f.s.treeErrFor = map[id.ID]error{f.group: unavailable, second: unavailable, third: unavailable}
+	var endedEarly []bool
 	for range 7 {
-		if _, err := f.passAt(t, 2*time.Hour); err == nil {
+		_, err := f.passAt(t, 2*time.Hour)
+		if err == nil {
 			t.Fatal("a pass with groups in trouble reports nothing")
 		}
+		endedEarly = append(endedEarly, !failedAlone(err))
 	}
 	// Passes 1 to 3: each group in trouble fails once, and ends its pass. Pass 4: the fourth group is reached and
 	// resynced, and the three wait behind its post. Passes 5 to 7: the three again, in the order they have waited.
@@ -201,6 +205,9 @@ func TestGroupsInTroubleTakeThePassesTryInTurns(t *testing.T) {
 	}
 	if f.postsTo(fourth) != 1 || f.n.row(fourth).State != 2 || len(f.s.postedTo) != 1 {
 		t.Fatalf("posts %v, the fourth group's state %d; want the healthy group resynced, and nothing posted for the others", f.s.postedTo, f.n.row(fourth).State)
+	}
+	if want := []bool{true, true, true, false, false, false, false}; !slices.Equal(endedEarly, want) {
+		t.Fatalf("passes that ended early: %v, want only the three first failures to end a pass: %v", endedEarly, want)
 	}
 }
 

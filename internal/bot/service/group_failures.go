@@ -2,8 +2,9 @@ package service
 
 // What one group's failed sync or resync means for a membership pass (winter follow-ups, Task 14). A pass must not
 // stop because one group is in trouble, and a failure that concerns the whole server must still end it at once:
-//   - GroupFailures.Failed is the one place that decides which of the two a failure is. The sync loop asks it for
-//     every failed group;
+//   - GroupFailures.Failed is the one place that decides what a failure means: it is the group's own, it ends the
+//     pass, or (in the turns of the groups in trouble) it is the group's own and ends the turns. The sync loop asks it
+//     for every failed group;
 //   - the pass's error then carries that decision. A pass that ran to its end returns its GroupFailures, with one
 //     failure for each class of failure. A pass that ended early returns the error that ended it;
 //   - IsolatedGroupFailures is how a caller reads it: the installation's readiness and the text poller go on past
@@ -21,10 +22,15 @@ import (
 )
 
 // GroupFailures is the error of a membership pass that ran to its end while groups failed alone. It holds one failure
-// for each class of failure in each phase, the first of its class, so every class is reported and none twice. The
-// zero value is ready to use.
+// for each class of failure in each phase, the first of its class, so every class is reported and none twice. It also
+// knows which part of the pass the sync loop is in (TakeTurns), because Failed's decision depends on it. The zero value
+// is ready to use, in the pass's first part.
 type GroupFailures struct {
 	failures []*MembershipPhaseError
+	// turns: the pass is in its second part (TakeTurns). served: a group synced in its first part.
+	turns, served bool
+	// turnsEnded: a failure of the server's, taken for a group's own, has ended the turns.
+	turnsEnded bool
 }
 
 func (f *GroupFailures) Error() string { return "membership reconciliation phase failed" }
@@ -46,26 +52,49 @@ func (f *GroupFailures) Err() error {
 	return f
 }
 
-// Failed is the one place that decides what a group's failed sync or resync (cause, in phase) means for the pass.
+// TakeTurns moves the pass into its second part. Every group that is not in trouble has had its sync, and the groups
+// whose last resync try the server did not judge now take their turns, each of them a retry. served is whether a
+// group's sync was served on this pass: that is all the pass knows of the server's health when a turn fails.
+func (f *GroupFailures) TakeTurns(served bool) { f.turns, f.served = true, served }
+
+// TurnsEnded reports whether a failure of the server's has ended the turns: no group in trouble is tried after it on
+// this pass.
+func (f *GroupFailures) TurnsEnded() bool { return f.turnsEnded }
+
+// Failed is the one place that decides what a group's failed sync or resync (cause, in phase) means for the pass. It
+// answers the error the pass returns when the failure ends the pass at that group, and nil when the pass goes on.
 //
-// It ends the pass at that group when the failure is not about the group, because the groups after it would only
-// meet it again. Failed then answers the error the pass returns:
-//   - the pass's context is done;
+// The pass cannot go on, in either of its parts (endsPass):
+//   - its context is done, or the failure is a cancel;
 //   - a deferral: no gateway, a cooperative stop or a rate refusal (client.IsDeferred, which covers every
 //     client.RateLimitError);
-//   - the server failed or did not answer: a 5xx, a 429, an unknown outcome, or a call that got no answer at all (a
-//     connection error or a timeout, see groupSession);
 //   - the helper is gone or did not answer in time.
 //
-// Every other failure is about that group alone: a refusal the server answered with a 4xx other than 429, a refusal
-// of the helper's, or a verdict of the Bot's own on what it read. Failed records it, unless one of its class is
-// recorded already, and answers nil: the pass goes on to the next group.
+// The server failed or did not answer (serverFailed): a 5xx, a 429 that is no deferral, an unknown outcome, or a call
+// that got no answer at all (a connection error or a timeout, see groupSession). What that means depends on the part
+// of the pass:
+//   - in the first part it ends the pass: the groups after this one would only meet it again;
+//   - in the turns, when a group synced on this pass, it is that group's own. The server served that group, so an
+//     outage would have been met there, and one that began since is met there by the next pass. The failure is
+//     recorded, and it ends the turns, not the pass (TurnsEnded): a retry that the daemon scheduled must not fail
+//     the installation's pass and close its music (review I-1);
+//   - in the turns with no group synced, nothing on this pass shows the server serving a group: it ends the pass.
+//
+// Every other failure is about that group alone, in either part: a refusal the server answered with a 4xx other than
+// 429, a refusal of the helper's, or a verdict of the Bot's own on what it read. Failed records it, unless one of its
+// class is recorded already, and the pass goes on to the next group.
 func (f *GroupFailures) Failed(ctx context.Context, phase MembershipPhase, cause error) error {
 	if cause == nil {
 		return nil
 	}
 	if endsPass(ctx, cause) {
 		return membershipPhaseError(phase, cause)
+	}
+	if serverFailed(cause) {
+		if !f.turns || !f.served {
+			return membershipPhaseError(phase, cause)
+		}
+		f.turnsEnded = true
 	}
 	class := failureClass(cause)
 	for _, known := range f.failures {
@@ -92,13 +121,18 @@ func IsolatedGroupFailures(err error) []*MembershipPhaseError {
 	return out
 }
 
+// endsPass reports a failure that ends the pass wherever it is met: it says the pass itself cannot go on, not that the
+// server failed.
 func endsPass(ctx context.Context, cause error) bool {
 	if ctx.Err() != nil || client.IsDeferred(cause) {
 		return true
 	}
-	if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || helperGone(cause) {
-		return true
-	}
+	return errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || helperGone(cause)
+}
+
+// serverFailed reports a failure of the server or of the transport to it, for a cause that endsPass has let through:
+// the server did not answer the call, or answered that it failed.
+func serverFailed(cause error) bool {
 	var unanswered *unansweredError
 	if errors.As(cause, &unanswered) {
 		return true

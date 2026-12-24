@@ -41,14 +41,15 @@ package service
 //     attempt of an episode is final (textResyncRefusalLimit), so no group is retried hourly without end.
 //
 // The group's own back-off (ResyncMemory, Task 14). A try the server did not judge (it failed before any post, or its
-// post was not judged) is not held by the hourly cap, so the group steps aside for a short time of its own, kept in
-// memory: textResyncRetryBase, doubling up to the hourly cap, or up to textResyncRepostCap when a post was made. It
-// stands where the pass's back-off stood while a group's failure still failed the whole pass.
+// post was not judged) is not held by the hourly cap, so the group steps aside for a time of its own, kept in memory:
+// textResyncRetryBase, doubled by each such try in a row, up to textResyncRetryCap, where it stays until a try is
+// judged. It stands where the pass's back-off stood while a group's failure still failed the whole pass.
 //
 // Turns (Task 14, review I-1). A group whose last try went unjudged takes its turn after the groups that have not
 // failed, and among such groups the one that has waited longest goes first (the membership pass's sync loop). So one
 // group in trouble cannot take every pass's try from the others, however far apart the passes are, and the groups in
-// trouble take the try in turns.
+// trouble take the try in turns. In those turns a failure of the server's is the group's own when a group synced on
+// the pass (GroupFailures.Failed), so the retries the daemon schedules do not fail the installation's pass.
 //
 // While a group waits, for the cap, for its own back-off or for the pass's one try, the pass still reports the
 // group's failure, so the installation's health is not green and the group is never held and silent. The pass also
@@ -85,8 +86,10 @@ const (
 	// textResyncRetryBase is where a group's own back-off starts after a try the server did not judge. It doubles with
 	// each such try in a row.
 	textResyncRetryBase = 5 * time.Second
-	// textResyncRepostCap is where that back-off stops growing while an upload is staged and its post was not judged.
-	textResyncRepostCap = 5 * time.Minute
+	// textResyncRetryCap is where that back-off stops growing, and where it stays while the group's tries go unjudged,
+	// whether a try made its post or failed before one: such a group is tried once an hour, not every few minutes for
+	// ever (review I-1).
+	textResyncRetryCap = time.Hour
 	// textResyncRefusalLimit is how many attempts of one episode the server may answer with a refusal that is neither
 	// final nor transient. The last of them is final.
 	textResyncRefusalLimit = 3
@@ -207,17 +210,17 @@ func (m *ResyncMemory) lastFailure(group id.ID) (time.Time, bool) {
 }
 
 // failed records a try of group's at now that the server did not judge, and answers when the back-off after it ends.
-// The back-off is twice the group's last one, at most ceiling, while its failures come in a row: after an hour with
-// no try it starts from the base again.
-func (m *ResyncMemory) failed(group id.ID, now time.Time, ceiling time.Duration) time.Time {
+// The back-off is twice the group's last one, at most textResyncRetryCap. It starts from the base again only once a
+// try is judged or the group stops resyncing (clear), however late a try comes.
+func (m *ResyncMemory) failed(group id.ID, now time.Time) time.Time {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.groups == nil {
 		m.groups = map[id.ID]resyncBackOff{}
 	}
 	delay := textResyncRetryBase
-	if last, ok := m.groups[group]; ok && now.Sub(last.until()) <= textResyncBackoff {
-		delay = max(delay, min(2*last.delay, ceiling))
+	if last, ok := m.groups[group]; ok {
+		delay = max(delay, min(2*last.delay, textResyncRetryCap))
 	}
 	m.groups[group] = resyncBackOff{failedAt: now, delay: delay}
 	for len(m.groups) > maxResyncMemory {
@@ -496,7 +499,7 @@ func (r *MembershipReconciler) resyncPrunedTextGroup(ctx context.Context, sessio
 	}
 	m, err := r.loadTextResync(ctx, g.ID)
 	if err != nil {
-		return textResyncStep{outcome: textResyncUnjudged, retryAt: memory.failed(g.ID, now, textResyncBackoff)}, err
+		return textResyncStep{outcome: textResyncUnjudged, retryAt: memory.failed(g.ID, now)}, err
 	}
 	if g.State != 1 && m.capped(r.nowSeconds()) {
 		return textResyncStep{outcome: textResyncWaiting, retryAt: m.capEnds()}, nil
@@ -504,17 +507,12 @@ func (r *MembershipReconciler) resyncPrunedTextGroup(ctx context.Context, sessio
 	if tryTaken {
 		return textResyncStep{outcome: textResyncWaiting}, nil
 	}
-	posts := session.resyncPosts
 	outcome, err := r.stepTextResync(ctx, session, g, ch, policy, m, log)
 	step := textResyncStep{outcome: outcome}
 	switch outcome {
 	case textResyncUnjudged:
 		// Not held by the hourly cap, so the group steps aside on its own: the scan moves on to the next group.
-		ceiling := textResyncBackoff
-		if session.resyncPosts > posts {
-			ceiling = textResyncRepostCap
-		}
-		step.retryAt = memory.failed(g.ID, now, ceiling)
+		step.retryAt = memory.failed(g.ID, now)
 	case textResyncAnswered:
 		memory.clear(g.ID)
 		step.retryAt = now.Add(textResyncBackoff)
