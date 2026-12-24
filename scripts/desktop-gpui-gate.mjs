@@ -16,7 +16,9 @@
 //   4. the commit is an ancestor of origin/main, and dilla-desktop's Cargo version there is the tag's;
 //   4b. (the release hold, backlog R4) when the desktop notes at that commit name a server release, on a line starting
 //      with `Server:`, the environment desktop-publish has a required reviewer, so the publish job will wait for the
-//      owner's go. Notes without the line, or no notes file at the commit, ask nothing of the environment;
+//      owner's go, and it lets main deploy (no branch policy, or `main` in its branch list), so it will not refuse
+//      the publish job after the builds. Notes without the line, or no notes file at the commit, ask nothing of the
+//      environment;
 //   5. the commit's tree has a green nightly or release desktop-gpui run and no ci-nightly issue is open
 //      (scripts/server-release-gate.mjs --workflow=desktop-gpui; without RELEASE_TAG it never dispatches);
 //   6. no desktop release with a higher version is public (requireNotOvertaken: an old tag released late would be
@@ -156,6 +158,9 @@ export function parseSums(text) {
  * publish silently. This refuses instead, before anything is built, unless the API shows a required-reviewers rule with
  * at least one reviewer (reviewedEnvironment). Whatever it cannot establish is a refusal.
  *
+ * The same environment must let main deploy (fix round 2, C; requireMainMayDeploy): the documented steps set a custom
+ * branch list, and with `main` missing from it the environment refuses the publish job, after the Mac build.
+ *
  * The notes are read at the gated commit, as data. No notes file there (the dry-run tag, an old tag) declares nothing,
  * and notes without the line never reach the API. Returns whether a hold is declared; the gate hands that on as its
  * `hold` output.
@@ -166,9 +171,33 @@ export async function requireDeclaredHold({ api, git, repo, sha, version }) {
   if (listed === '') return false;
   if (listed !== path) throw new Error(`cannot tell whether ${path} exists at ${sha}`);
   if (serverLines(git(['show', `${sha}:${path}`])).length === 0) return false;
-  const refuse = (why) => new Error(`${path} names a server release (a "Server:" line), so this release must wait for the owner's go, but ${why}. Nothing was built and the draft is untouched: switch the hold on, then dispatch desktop sign again (RELEASING.md, "Release the server and the desktop together")`);
-  await reviewedEnvironment({ api, repo, refuse });
+  const refuse = (why, fix = 'switch the hold on') => new Error(`${path} names a server release (a "Server:" line), so this release must wait for the owner's go, but ${why}. Nothing was built and the draft is untouched: ${fix}, then dispatch desktop sign again (RELEASING.md, "Release the server and the desktop together")`);
+  const environment = await reviewedEnvironment({ api, repo, refuse });
+  await requireMainMayDeploy({ api, repo, environment, refuse: (why) => refuse(why, `let main deploy to ${PUBLISH_ENVIRONMENT} (RELEASING.md, "Once: create the environment")`) });
   return true;
+}
+
+/**
+ * PUBLISH_ENVIRONMENT lets main deploy (fix round 2, C). A sign run is main's, so its publish job enters the
+ * environment only when the environment admits the branch main. GitHub's answers:
+ *   - `deployment_branch_policy: null`: no branch policy, every branch may deploy. Nothing more is read.
+ *   - `{ protected_branches: false, custom_branch_policies: true }`: only the names in the environment's branch list.
+ *     The list is read, and must hold the branch `main` by that name (a pattern that would match it is not looked
+ *     at, and a tag pattern called main is not the branch). An empty list lets nothing deploy.
+ *   - `{ protected_branches: true, custom_branch_policies: false }`: protected branches only. Whether main is
+ *     protected is not in the answer, so this is a refusal: the environment is set up with a list (RELEASING.md).
+ * Anything else, a missing key and a list that cannot be read among it, is a refusal.
+ */
+async function requireMainMayDeploy({ api, repo, environment, refuse }) {
+  const policy = Object.hasOwn(environment, 'deployment_branch_policy') ? environment.deployment_branch_policy : undefined;
+  if (policy === null) return;
+  const [isProtected, custom] = [policy?.protected_branches, policy?.custom_branch_policies];
+  if (policy === undefined || typeof policy !== 'object' || typeof isProtected !== 'boolean' || typeof custom !== 'boolean' || isProtected === custom) throw refuse(`the ${PUBLISH_ENVIRONMENT} environment's branch policy cannot be read`);
+  if (isProtected) throw refuse(`the ${PUBLISH_ENVIRONMENT} environment admits protected branches only, and the gate cannot tell whether main is one`);
+  let list;
+  try { list = await api(`/repos/${repo}/environments/${PUBLISH_ENVIRONMENT}/deployment-branch-policies?per_page=100`); } catch (error) { throw refuse(`the ${PUBLISH_ENVIRONMENT} environment's branch list cannot be read (${error?.message ?? 'no answer'})`); }
+  if (!Array.isArray(list?.branch_policies)) throw refuse(`the ${PUBLISH_ENVIRONMENT} environment's branch list cannot be read`);
+  if (!list.branch_policies.some((entry) => entry?.name === 'main' && entry.type === 'branch')) throw refuse(`the ${PUBLISH_ENVIRONMENT} environment does not let main deploy (main is not in its branch list), so it would refuse publish after the builds`);
 }
 
 /**
@@ -301,7 +330,7 @@ export async function runGate({ env, api, git, gh, downloadDir, greenRun = green
 
   // 4b. A release whose notes name a server release waits for the owner's go: a reviewer must hold its publish job.
   const hold = await requireDeclaredHold({ api, git, repo, sha, version });
-  if (hold) log(`${tag} names a server release: ${PUBLISH_ENVIRONMENT} has a required reviewer, so publish will wait for the go`);
+  if (hold) log(`${tag} names a server release: ${PUBLISH_ENVIRONMENT} has a required reviewer and lets main deploy, so publish will wait for the go`);
 
   // 5. A green nightly or release desktop-gpui run on this commit's tree, and no open ci-nightly issue.
   await greenRun({ GH_TOKEN: env.GH_TOKEN, GITHUB_REPOSITORY: repo }, sha, { workflow: 'desktop-gpui', log, ...greenRunOptions });

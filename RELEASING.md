@@ -317,9 +317,10 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
   yourself: `gh workflow run desktop-sign.yml --ref main -f tag=<tag> -f release_run=<desktop release run id>`.
   The gate refuses it if the draft holds anything but the five Linux files.
 - A gate that refused with "names a server release ... must wait for the owner's go": the notes have a `Server:`
-  line, and `desktop-publish` has no required reviewer, or could not be read. Nothing was built and the draft is
-  untouched. Switch the hold on
-  ([Release the server and the desktop together](#release-the-server-and-the-desktop-together), step 2) and dispatch
+  line, and `desktop-publish` has no required reviewer, does not let `main` deploy (`main` is not in its branch
+  list), or could not be read. The message says which. Nothing was built and the draft is untouched. Switch the hold
+  on, or add `main` to the list
+  ([Release the server and the desktop together](#release-the-server-and-the-desktop-together), step 2), and dispatch
   "desktop sign" yourself, with the command above.
 - Anything else that failed in "desktop sign" before `publish`'s last step left the release a **draft**. Fix the cause on
   `main`, then either dispatch desktop sign as above (when the draft holds only the five Linux files; the draft
@@ -377,6 +378,10 @@ or **Re-run failed jobs** on the run's page. Only the failed job and the jobs th
   release whose notes have a `Server:` line it reads the environment again before it publishes, and refuses when no
   reviewer is there ("this release is published only on the owner's go ..."). Nothing is published then and the draft
   stays complete: switch the hold on, re-run the failed jobs, and approve.
+- **`publish` was refused by the environment** (the job failed before its first step, with a message that the
+  branch `main` is not allowed to deploy to `desktop-publish`): `main` is not in the environment's branch list. Add
+  it with the `POST` of [Once: create the environment](#once-create-the-environment), read the list back
+  (`["main"]`), then re-run. The draft is complete and nothing is signed again.
 - **`feed` failed** after the release went public: re-run. It commits the same signed files, and a folder that did
   not change commits nothing.
 - **`store-submit` failed:** re-run, or run "store submit" by hand ([Microsoft Store](#microsoft-store)). It deletes a
@@ -437,8 +442,11 @@ jobs run either way. Only the owner approves. Nothing in the workflows publishes
 
 ### Once: create the environment
 
-`desktop-publish` admits `main` only and holds nothing. If it does not exist when a sign run reaches `publish`, GitHub
-creates it with no rules and the release goes out unheld; creating it first also sets the branch policy.
+`desktop-publish` admits `main` only and holds nothing. **Run this block before the first hold, also when the
+environment already exists.** If the environment does not exist when a sign run reaches `publish`, GitHub creates it
+with no rules at all, and an ordinary release goes out as always. But switching the hold on (step 2) sets a branch
+list, and this block is the only place that puts `main` on it. With an empty list the environment lets no branch
+deploy: the reviewer read-back still passes, and `publish` is then refused by the environment, after the Mac build.
 
 ```sh
 printf '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' \
@@ -448,8 +456,9 @@ gh api repos/dilla-chat/dilla/environments/desktop-publish --jq '[.protection_ru
 gh api repos/dilla-chat/dilla/environments/desktop-publish/deployment-branch-policies --jq '[.branch_policies[].name]'
 ```
 
-The last two commands read it back: they must print `["branch_policy"]` and `["main"]`. Never add a secret or a
-variable to this environment ([Signing keys](#signing-keys)).
+The last two commands read it back: they must print `["branch_policy"]` and `["main"]`. If the second prints `[]`,
+the `POST` did not take: run it again, and tag nothing until it prints `["main"]`. Never add a secret or a variable to
+this environment ([Signing keys](#signing-keys)).
 
 The commands in this section that change a setting were written from GitHub's documentation and had not been run
 against this repository when they were written (2026-12-24). Each is followed by a read-back. Believe the read-back,
@@ -486,20 +495,25 @@ Two things must have been seen to work before a wire release depends on the hold
      | gh api -X PUT repos/dilla-chat/dilla/environments/desktop-publish --input -
    gh api repos/dilla-chat/dilla/environments/desktop-publish \
      --jq '.protection_rules[] | select(.type == "required_reviewers") | [.prevent_self_review, (.reviewers[].reviewer.login)]'
+   gh api repos/dilla-chat/dilla/environments/desktop-publish/deployment-branch-policies --jq '[.branch_policies[].name]'
    ```
 
    The second command must print `[false,"<your login>"]`. If it prints nothing, there is no hold: do not tag. Send
    the whole body every time, because a `PUT` may reset what it leaves out, and trust only what the read-back shows.
    `prevent_self_review` must stay `false`: the same person pushes the tag and approves.
 
-   The gate checks the same thing for you. For a release whose notes have a `Server:` line, `gate` reads the
-   environment and refuses, before the Mac and Windows builds start, unless it finds a required reviewer there. It
-   also refuses when it cannot read the environment at all. A refused gate costs no build: the draft still holds only
-   the Linux files, so switch the hold on and dispatch "desktop sign" again
-   ([When a desktop run fails](#when-a-desktop-run-fails)). `publish` asks the same question again, after the wait
-   and on every re-run, so the reviewer must stay on the environment until the release is public (step 7 comes
-   last). A release **without** the line is not checked, by the gate or by `publish`: there, the read-back above is
-   all there is.
+   The third command must print `["main"]`. If it prints `[]`, the environment lets no branch deploy and would
+   refuse `publish`: run the `POST` of [Once: create the environment](#once-create-the-environment) and read the list
+   again, before anything is tagged.
+
+   The gate checks both for you. For a release whose notes have a `Server:` line, `gate` reads the environment and
+   refuses, before the Mac and Windows builds start, unless it finds a required reviewer there and `main` in the
+   branch list (or no branch policy at all). It also refuses when it cannot read the environment or the list. A
+   refused gate costs no build: the draft still holds only the Linux files, so fix what it names and dispatch
+   "desktop sign" again ([When a desktop run fails](#when-a-desktop-run-fails)). `publish` asks for the reviewer
+   again, after the wait and on every re-run, so the reviewer must stay on the environment until the release is
+   public (step 7 comes last). A release **without** the line is not checked, by the gate or by `publish`: there,
+   the read-backs above are all there is.
 3. **Tag the desktop only**, as in [Cut a release](#cut-a-release-1), and watch "desktop release" and then "desktop
    sign". A Mac job that never got a runner is retried as always. Wait until the sign run's page shows `publish` as
    *Waiting*, with a "Review deployments" button, and check that the draft is complete:
@@ -543,10 +557,13 @@ Two things must have been seen to work before a wire release depends on the hold
    printf '{"reviewers":null,"prevent_self_review":false,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' \
      | gh api -X PUT repos/dilla-chat/dilla/environments/desktop-publish --input -
    gh api repos/dilla-chat/dilla/environments/desktop-publish --jq '[.protection_rules[].type]'
+   gh api repos/dilla-chat/dilla/environments/desktop-publish/deployment-branch-policies --jq '[.branch_policies[].name]'
    ```
 
-   It must print `["branch_policy"]` again. If the hold stays on, the next ordinary release waits too: nothing is
-   lost, and approving it publishes it.
+   They must print `["branch_policy"]` again, and `["main"]`. If the second prints `[]`, run the `POST` of
+   [Once: create the environment](#once-create-the-environment) now: no gate checks the list for an ordinary
+   release, and its `publish` would be refused by the environment. If the hold stays on, the next ordinary release
+   waits too: nothing is lost, and approving it publishes it.
 
 To give a held release up instead, reject it (the same button, or `state=rejected` in the command of step 5) and
 **delete its draft** (`gh release delete <tag> --yes`, keeping the tag). The rejection alone is not final: a rejected

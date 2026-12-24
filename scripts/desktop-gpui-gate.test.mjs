@@ -16,6 +16,10 @@ const VERSION = '0.2.0-alpha.3';
 const RUN = '4242';
 const hex = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const ENVIRONMENT = `/repos/${REPO}/environments/desktop-publish`;
+/** The environment's branch list, as the gate asks for it. */
+const BRANCHES = `${ENVIRONMENT}/deployment-branch-policies?per_page=100`;
+/** A branch list with these entries: `name`, or `[name, type]`. */
+const branchList = (...entries) => ({ total_count: entries.length, branch_policies: entries.map((entry, i) => ({ id: 60 + i, node_id: 'n', name: [entry].flat()[0], type: [entry].flat()[1] ?? 'branch' })) });
 /** The script itself, for the tests that run it as a command. */
 const SCRIPT = fileURLToPath(new URL('./desktop-gpui-gate.mjs', import.meta.url));
 
@@ -43,8 +47,11 @@ function world(over = {}) {
   for (const status of ['queued', 'in_progress', 'waiting', 'requested', 'pending']) table[`/repos/${REPO}/actions/workflows/desktop-sign.yml/runs?status=${status}&per_page=100`] = { workflow_runs: signRuns[status] ?? [] };
   // The newest runs with no status filter (the run itself, unless `over` says otherwise).
   table[`/repos/${REPO}/actions/workflows/desktop-sign.yml/runs?per_page=100`] = { workflow_runs: over.recentRuns === undefined ? [{ id: 7, status: 'in_progress' }] : over.recentRuns };
-  // The release hold: the desktop-publish environment as the API gives it (none unless `over` has one: a 404).
+  // The release hold: the desktop-publish environment as the API gives it (none unless `over` has one: a 404), and
+  // its branch list (main alone, as RELEASING.md's "Once" block leaves it, unless `over.branches` says otherwise;
+  // null is a list that cannot be read).
   if (over.environment !== undefined) table[ENVIRONMENT] = over.environment;
+  if (over.environment !== undefined && over.branches !== null) table[BRANCHES] = over.branches ?? branchList('main');
   const seen = [];
   const api = async (path) => {
     seen.push(path);
@@ -268,6 +275,62 @@ test('a_tag_without_notes_is_not_held', async () => {
   // Only "no such file" means no hold. An answer the gate cannot read, or notes it cannot show, refuse.
   await refuses({ lsTree: 'docs/releases/desktop/other.md\n' }, /cannot tell whether docs\/releases\/desktop\/0\.2\.0-alpha\.3\.md exists/);
   await refuses({ lsTree: `docs/releases/desktop/${VERSION}.md\n` }, /unexpected git show/);
+});
+
+// Fix round 2 (C). A reviewer is not the whole switch. RELEASING.md's steps PUT `custom_branch_policies: true`; when
+// the block that adds `main` to the environment's branch list was never run, the list is empty and GitHub lets no
+// branch deploy. The reviewer read-back passes, the gate saw a reviewer and passed, the release was built and
+// notarized, and then the environment refused publish. So for a declared hold the gate also reads the branch list,
+// before any Mac job: the environment has no branch policy at all, or `main` is in its list. What it cannot tell
+// refuses.
+test('a_held_release_needs_main_in_the_branch_list_of_desktop_publish', async () => {
+  const named = /docs\/releases\/desktop\/0\.2\.0-alpha\.3\.md names a server release \(a "Server:" line\), so this release must wait for the owner's go, but /;
+  const how = /Nothing was built and the draft is untouched: let main deploy to desktop-publish \(RELEASING\.md, "Once: create the environment"\), then dispatch desktop sign again \(RELEASING\.md, "Release the server and the desktop together"\)/;
+  const refusal = (why) => (error) => named.test(error.message) && why.test(error.message) && how.test(error.message) && !/switch the hold on/.test(error.message);
+  const held = heldBy(reviewer());
+  const passes = async (over) => {
+    const w = world({ notes: HELD_NOTES, ...over });
+    try { assert.equal((await w.gate()).hold, 'true'); return w.seen.filter((path) => path.includes('/environments')); } finally { rmSync(w.dir, { recursive: true, force: true }); }
+  };
+  // main is in the list (alone, or beside others): one read of the environment, then one of its list.
+  assert.deepEqual(await passes({ environment: held }), [ENVIRONMENT, BRANCHES]);
+  assert.deepEqual(await passes({ environment: held, branches: branchList('release/*', 'main') }), [ENVIRONMENT, BRANCHES]);
+  // No branch policy at all (GitHub's answer is null): every branch may deploy, and there is no list to read.
+  assert.deepEqual(await passes({ environment: { ...held, deployment_branch_policy: null }, branches: null }), [ENVIRONMENT]);
+  // A custom list without main: empty (the "Once" block was never run), other names, a pattern that is not the name
+  // itself, or `main` as a tag pattern.
+  const notListed = refusal(/the desktop-publish environment does not let main deploy \(main is not in its branch list\), so it would refuse publish after the builds/);
+  const untyped = { total_count: 1, branch_policies: [{ id: 60, name: 'main' }] };
+  for (const branches of [branchList(), branchList('release'), branchList('mai*'), branchList('*'), branchList('Main'), branchList('main '), branchList(['main', 'tag']), untyped]) {
+    await refuses({ notes: HELD_NOTES, environment: held, branches }, notListed);
+  }
+  // A list the gate cannot read, or an answer that is no list.
+  await refuses({ notes: HELD_NOTES, environment: held, branches: null }, refusal(/the desktop-publish environment's branch list cannot be read \(GitHub API GET [^)]*failed \(404\)\)/));
+  for (const branches of [{}, [], 'main', { branch_policies: null }, { branch_policies: { name: 'main', type: 'branch' } }, { total_count: 1 }]) {
+    await refuses({ notes: HELD_NOTES, environment: held, branches }, refusal(/the desktop-publish environment's branch list cannot be read/));
+  }
+  for (const entry of [null, 'main', ['main']]) await refuses({ notes: HELD_NOTES, environment: held, branches: { total_count: 1, branch_policies: [entry] } }, notListed);
+  // Protected branches only: whether main is one is not in this answer, so the gate cannot tell.
+  await refuses({ notes: HELD_NOTES, environment: { ...held, deployment_branch_policy: { protected_branches: true, custom_branch_policies: false } } }, refusal(/the desktop-publish environment admits protected branches only, and the gate cannot tell whether main is one/));
+  // A policy the gate cannot read: the key missing, or a shape GitHub does not document.
+  const { deployment_branch_policy: _policy, ...noKey } = held;
+  for (const environment of [noKey, ...[undefined, {}, [], 'main', true, { protected_branches: false, custom_branch_policies: false }, { protected_branches: true, custom_branch_policies: true }, { custom_branch_policies: true }, { protected_branches: 'false', custom_branch_policies: 'true' }].map((policy) => ({ ...held, deployment_branch_policy: policy }))]) {
+    await refuses({ notes: HELD_NOTES, environment }, refusal(/the desktop-publish environment's branch policy cannot be read/));
+  }
+  // It refuses before anything is spent: no green-run wait, no download, no output.
+  const w = world({ notes: HELD_NOTES, environment: held, branches: branchList() });
+  await assert.rejects(w.gate(), notListed);
+  assert.deepEqual([w.greenCalls, w.ghCalls], [[], []]);
+  assert.throws(() => readFileSync(w.env.GITHUB_OUTPUT), /ENOENT/);
+  rmSync(w.dir, { recursive: true, force: true });
+  // No reviewer is reported first, and then the list is not read at all.
+  const unheld = world({ notes: HELD_NOTES, environment: NO_RULES, branches: branchList() });
+  await assert.rejects(unheld.gate(), /has no required reviewer/);
+  assert.deepEqual(unheld.seen.filter((path) => path.includes('/environments')), [ENVIRONMENT]);
+  rmSync(unheld.dir, { recursive: true, force: true });
+  // A release without the line reads neither (a_release_without_a_server_line_never_reads_the_environment), and
+  // publish's own question reads the environment only: the job is inside the environment by then, so the branch
+  // list has let it in (publish_asks_again_whether_a_declared_hold_still_has_its_reviewer).
 });
 
 // Fix round 2 (B). The gate reads the reviewer once, before the builds. publish may run hours later, or days later on

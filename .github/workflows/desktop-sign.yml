@@ -39,7 +39,8 @@
 # The jobs:
 #   gate       main's first attempt, alone (no other sign run unfinished); tag -> commit -> green release run -> on
 #              main, Cargo version -> the declared hold: when the desktop notes at that commit name a server release
-#              (a `Server:` line), desktop-publish has a required reviewer, so publish will wait for the go -> green
+#              (a `Server:` line), desktop-publish has a required reviewer, so publish will wait for the go, and lets
+#              main deploy (no branch policy, or main in its branch list), so it will not refuse publish -> green
 #              desktop-gpui nightly or release run on the tree -> no desktop release with a higher version is public
 #              -> draft prerelease by github-actions[bot] with exactly the Linux files -> their
 #              digests equal SHA256SUMS and the build-provenance attestation subjects. Hands the verified files on,
