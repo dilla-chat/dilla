@@ -24,7 +24,7 @@ use dilla_client::features::roles::rank::{OWNER_TOP, access_of, can_moderate, to
 use dilla_client::features::roles::{
     Direction, RolePatch, create_position, create_problem, move_plan, update_problem,
 };
-use dilla_client::features::server_admin::PermContext;
+use dilla_client::features::server_admin::{PermContext, is_private};
 use dilla_client::state::members::{Member, Presence};
 use dilla_client::state::roles::{CommunityAccess, RoleSummary};
 use dilla_client::state::server_admin::{AdminRole, Overwrite};
@@ -256,19 +256,22 @@ fn a_base_without_view_stays_0_and_the_afk_channel_grants_view_and_connect() {
 #[test]
 fn is_private_is_an_everyone_deny_of_view_only() {
     let e = id16(0xee);
-    let ow = |kind, target, deny| PermOverwrite {
+    let channel = ChannelId(id16(1));
+    let ow = |kind, target, deny| Overwrite {
+        channel,
         kind,
-        target_id: target,
+        target,
         allow: 0,
         deny,
     };
-    assert!(perm::is_private(&[ow(0, e, perm::VIEW_CHANNEL)], e));
-    assert!(!perm::is_private(&[ow(0, e, perm::SEND_MESSAGES)], e));
-    assert!(!perm::is_private(
+    assert!(is_private(&[ow(0, e, perm::VIEW_CHANNEL)], channel, e));
+    assert!(!is_private(&[ow(0, e, perm::SEND_MESSAGES)], channel, e));
+    assert!(!is_private(
         &[ow(0, id16(0x11), perm::VIEW_CHANNEL)],
+        channel,
         e
     ));
-    assert!(!perm::is_private(&[ow(1, e, perm::VIEW_CHANNEL)], e));
+    assert!(!is_private(&[ow(1, e, perm::VIEW_CHANNEL)], channel, e));
 }
 
 // ---- rank.test.ts ----

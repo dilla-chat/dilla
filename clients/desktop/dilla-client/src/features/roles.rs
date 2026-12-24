@@ -11,10 +11,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::client::{Client, Inner};
+use crate::features::server_admin::is_private;
 use crate::gateway::frames::Value;
 use crate::http::routes as r;
 use crate::seams::Route;
 use crate::state::roles::{CommunityAccess, OverwriteSummary, RoleId, RoleSummary, SelfRole};
+use crate::state::server_admin::Overwrite;
 use crate::state::{ChannelId, CommunityId, UserId, hex};
 use crate::sync::api::ApiError;
 use crate::sync::value::{DecodeError, Rows, at_least, bin16, text, u53, uint};
@@ -442,13 +444,6 @@ pub mod perm {
         } else {
             bits
         }
-    }
-
-    /// A channel is private when @everyone's overwrite denies viewing it.
-    pub fn is_private(overwrites: &[PermOverwrite], everyone_id: RoleId) -> bool {
-        overwrites
-            .iter()
-            .any(|o| o.kind == 0 && o.target_id == everyone_id && o.deny & VIEW_CHANNEL != 0)
     }
 }
 
@@ -1552,18 +1547,19 @@ pub(crate) fn private_ids(
     everyone: RoleId,
     overwrites: &[(ChannelId, OverwriteSummary)],
 ) -> std::collections::HashSet<ChannelId> {
-    // Each channel's overwrites go through the one predicate (`perm::is_private`).
-    let mut by: HashMap<ChannelId, Vec<perm::PermOverwrite>> = HashMap::new();
+    // Each channel's overwrites go through the one predicate (`server_admin::is_private`).
+    let mut by: HashMap<ChannelId, Vec<Overwrite>> = HashMap::new();
     for (channel, o) in overwrites {
-        by.entry(*channel).or_default().push(perm::PermOverwrite {
+        by.entry(*channel).or_default().push(Overwrite {
+            channel: *channel,
             kind: o.kind,
-            target_id: o.target_id,
+            target: o.target_id,
             allow: o.allow,
             deny: o.deny,
         });
     }
     by.into_iter()
-        .filter(|(_, rows)| perm::is_private(rows, everyone))
+        .filter(|(channel, rows)| is_private(rows, *channel, everyone))
         .map(|(channel, _)| channel)
         .collect()
 }
