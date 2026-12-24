@@ -198,11 +198,12 @@ export function psNames(spawn = spawnSync) {
 /**
  * Whether a cargo or a rustc is among the names `processNames` gives (see psNames), by the last part of each. The
  * names carry no cwd, so one anywhere on the machine counts. A read that throws counts as busy: not knowing costs a
- * skipped sweep, and the other answer would cost units deleted under a running build.
+ * skipped sweep, and the other answer would cost units deleted under a running build. The answer is then 'unknown'
+ * and not true, so that the skip line can say so (see runTargetCap).
  */
 function busyByName(processNames) {
   let names;
-  try { names = processNames(); } catch { return true; }
+  try { names = processNames(); } catch { return 'unknown'; }
   return names.some((n) => /^(?:cargo|rustc)$/.test(basename(n)));
 }
 
@@ -210,7 +211,8 @@ function busyByName(processNames) {
  * Whether a process named cargo or rustc runs with its cwd, or an argument, under `root`. The match is on the process
  * name (/proc/<pid>/comm), so this node process and the shell that started it never count. Unreadable processes are
  * ignored. Where /proc does not list this very process there is no /proc to ask (macOS, or a /proc nobody mounted),
- * and the process table is asked by name instead (see busyByName). `procDir` and `processNames` are the tests' seams.
+ * and the process table is asked by name instead (see busyByName); 'unknown', which counts as busy, when that cannot be
+ * read. `procDir` and `processNames` are the tests' seams.
  */
 export function cargoBusy(root, { procDir = '/proc', processNames = psNames } = {}) {
   let pids = [];
@@ -763,8 +765,13 @@ const gib = (n) => `${Math.round(n / GIB)}G`;
 export function runTargetCap(root, env = process.env, busy = () => cargoBusy(root)) {
   const capBytes = targetCapBytes(env);
   if (capBytes === 0) return null;
-  const r = capTarget({ root, capBytes, busy });
+  let answer;
+  const r = capTarget({ root, capBytes, busy: () => (answer = busy()) });
   if (r.skipped === 'symlink') return 'target sweep+cap: skipped, target/debug is a symlink';
+  // ci-local.mjs keeps a sweep owed when the line holds "skipped, cargo is running", so both lines hold it.
+  if (r.skipped === 'busy' && answer === 'unknown') {
+    return 'target sweep+cap: skipped, cargo is running or it is not: cannot tell, the process table could not be read';
+  }
   if (r.skipped === 'busy') return 'target sweep+cap: skipped, cargo is running';
   const line = `target sweep+cap ${gib(capBytes)} (logical bytes; btrfs zstd stores about a third): ${gib(r.before)} -> ${gib(r.after)} (swept ${r.swept} files and ${r.sweptUnits} unit directories, capped ${r.capped} files and ${r.cappedUnits} unit directories)`;
   // The counts are what went before a cargo started; the rest waits for the next run.
@@ -772,8 +779,9 @@ export function runTargetCap(root, env = process.env, busy = () => cargoBusy(roo
   if (!r.overCap) return line;
   // Without this the sizes alone read as a cap that did not run. What is left says why: nothing the cap may take, or
   // unfinished builds too recent to be called leftovers.
+  const one = r.unfinishedLeft === 1;
   const left = r.unfinishedLeft === 0
     ? 'no test, bin or example is left to take'
-    : `no finished test, bin or example is left to take, ${r.unfinishedLeft} unfinished ones changed in the last ${UNFINISHED_IDLE_MS / 3_600_000} hours and wait`;
+    : `no finished test, bin or example is left to take, ${r.unfinishedLeft} unfinished ${one ? 'one' : 'ones'} changed in the last ${UNFINISHED_IDLE_MS / 3_600_000} hours and ${one ? 'waits' : 'wait'}`;
   return `${line}; still over the cap: ${left}, and the cap takes no library unit`;
 }

@@ -119,9 +119,10 @@ crate's rlib/rmeta. If the size is still over the cap it drops the oldest unit d
 and the oldest files in `deps` and `examples`, and stops as soon as the size fits; when nothing it may take is left,
 the log line says the target is still over the cap. It never touches a library's unit directory that the sweep left, a
 build script's output, the native crates' artifacts (see `docs/dev/testing.md`, "Keeping target/ small"), a unit
-directory it can't read with certainty, `target/ci-local` or `target/release`. A unit directory whose build didn't
-finish (a rebuild in flight, or one that failed) is never swept; the cap takes it only when it is a test's, bin's or
-example's and nothing in it has changed for 24 hours. It skips everything while a `cargo` or `rustc` runs under the
+directory it can't read with certainty, `target/ci-local` or `target/release`. A unit directory whose
+rebuild didn't finish (it is in flight, failed or was interrupted) is never swept; the cap takes it only when it is a
+test's, bin's or example's and nothing in it has changed for 24 hours. One whose first build never finished can't be
+read with certainty, so neither takes it. It skips everything while a `cargo` or `rustc` runs under the
 repo. It checks again before every batch of removals and stops when one has started: the log line then ends with
 `stopped: cargo started`. The run keeps a stopped sweep owed, as it does a skipped one, and makes it up at the next
 finish with no job inside cargo, or when the run ends.

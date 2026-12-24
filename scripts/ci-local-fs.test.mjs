@@ -860,6 +860,9 @@ test('the_cap_leaves_an_unfinished_executable_touched_today', () => {
     runTargetCap(make(), { DILLA_TARGET_CAP_GB: '0.000001' }, idle),
     /capped 0 files and 1 unit directories\); still over the cap: no finished test, bin or example is left to take, 3 unfinished ones changed in the last 24 hours and wait, and the cap takes no library unit$/,
   );
+  // One is "one" and "waits".
+  const single = tree([...unit('serde', H1, 'lib-serde', 900, { kib: 64 }), ...unit('dilla-desktop', hx(1), 'bin-dilla-desktop', 0, unfinished)]);
+  assert.match(runTargetCap(single, { DILLA_TARGET_CAP_GB: '0.000001' }, idle), / left to take, 1 unfinished one changed in the last 24 hours and waits, and the cap /);
   // A unit that cannot be read through when the cap comes to it counts as changed just now. Here its out/ stops
   // answering after the sweep's reading: from the second busy(), which is asked before the sweep's one removal.
   const odd = tree([
@@ -1272,7 +1275,7 @@ test('a_failed_process_read_counts_as_busy', () => {
   // Not knowing is not "no cargo". Busy costs a skipped sweep; the other answer costs units deleted under a build.
   const root = tree([...unit('dilla-core', H1, 'test-integration-test-sync', 200), ...unit('dilla-core', H2, 'test-integration-test-sync', 100)]);
   const noProc = join(root, 'no-proc');
-  assert.equal(cargoBusy(root, { procDir: noProc, processNames: () => { throw new Error('ps: command not found'); } }), true);
+  assert.equal(cargoBusy(root, { procDir: noProc, processNames: () => { throw new Error('ps: command not found'); } }), 'unknown');
   // The platform read itself is `ps -A -o comm=`. It fails when ps cannot be run, when ps fails, when it was killed,
   // and when it lists nothing at all (it would at least list itself).
   const ps = (result) => (cmd, args) => {
@@ -1287,14 +1290,28 @@ test('a_failed_process_read_counts_as_busy', () => {
   ];
   for (const failed of failures) {
     assert.throws(() => psNames(ps(failed)));
-    assert.equal(cargoBusy(root, { procDir: noProc, processNames: () => psNames(ps(failed)) }), true);
+    assert.equal(cargoBusy(root, { procDir: noProc, processNames: () => psNames(ps(failed)) }), 'unknown');
   }
   // When it works: one name a line.
   const listed = { status: 0, stdout: '/sbin/launchd\n/Applications/Some App.app/Contents/MacOS/Some App\n-zsh\n' };
   assert.deepEqual(psNames(ps(listed)), ['/sbin/launchd', '/Applications/Some App.app/Contents/MacOS/Some App', '-zsh']);
   assert.equal(cargoBusy(root, { procDir: noProc, processNames: () => psNames(ps(listed)) }), false);
-  // The sweep and the cap do nothing then, and the line says they were skipped.
+  // The sweep and the cap do nothing then.
   const busy = () => cargoBusy(root, { procDir: noProc, processNames: () => psNames(ps(failures[0])) });
-  assert.equal(runTargetCap(root, { DILLA_TARGET_CAP_GB: '0.000001' }, busy), 'target sweep+cap: skipped, cargo is running');
+  assert.equal(sweepTarget({ root, busy }).skipped, 'busy');
+  assert.equal(capTarget({ root, capBytes: 1, busy }).skipped, 'busy');
+  assert.deepEqual(unitsOf(root, 'dilla-core'), [H1, H2]);
+});
+
+test('the_skip_line_says_when_it_cannot_tell_whether_cargo_is_running', () => {
+  const root = tree([...unit('dilla-core', H1, 'test-integration-test-sync', 200), ...unit('dilla-core', H2, 'test-integration-test-sync', 100)]);
+  const line = (processNames) => runTargetCap(
+    root, { DILLA_TARGET_CAP_GB: '0.000001' }, () => cargoBusy(root, { procDir: join(root, 'no-proc'), processNames }),
+  );
+  const unknown = line(() => { throw new Error('ps: command not found'); });
+  assert.equal(unknown, 'target sweep+cap: skipped, cargo is running or it is not: cannot tell, the process table could not be read');
+  // The text by which ci-local.mjs keeps a skipped sweep owed (Runner.afterJob).
+  assert.ok(unknown.includes('skipped, cargo is running'));
+  assert.equal(line(table(['cargo'])), 'target sweep+cap: skipped, cargo is running');
   assert.deepEqual(unitsOf(root, 'dilla-core'), [H1, H2]);
 });

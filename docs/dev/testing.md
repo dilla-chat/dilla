@@ -121,9 +121,10 @@ and no other job is inside cargo.
   named `ring` is the speaking ring, not the ring crate. A file of `deps` has no package to ask, so its name decides.
 - A unit directory whose build didn't finish is never swept. When a unit's source changes, cargo rebuilds it in place
   under the same hash: it empties `fingerprint/<kind>-<target>` first and writes the 16 characters back only when the
-  build succeeded. So a unit is finished when that file holds them, not when it is there, and a build in flight, a
-  failed one and an interrupted one are all unfinished. Anything that can't be read with certainty stays too: a link,
-  or a directory not laid out as above.
+  build succeeded. So a unit is finished when that file holds them, not when it is there. Below, an unfinished unit is
+  one that finished before and whose rebuild is in flight, failed or was interrupted. Anything that can't be read with
+  certainty stays too: a link, a directory not laid out as above, or a unit whose first build never finished, which
+  lacks the `.json` file that names it.
 - Such a unit protects itself and nothing more. It supersedes nothing, and it isn't one of the three a library keeps.
   It doesn't pin its package either, however big it is: the rest of the package is swept and capped as usual.
 - The cap takes an unfinished unit in one case: it is a test's, a bin's or an example's, and nothing in its directory
@@ -131,7 +132,7 @@ and no other job is inside cargo.
   it, each still holding the executable of its last build. If that hash is never built again they would stay for
   good. After a day they are leftovers, and they go before any finished executable, because cargo rebuilds an
   unfinished unit whatever it holds. An unfinished library's unit, an unfinished build script's and a unit that can't
-  be read are never taken.
+  be read, one whose first build never finished among them, are never taken.
 - Neither runs while a cargo or rustc is building under the repo, and that is checked before `target/` is read. They
   check again before every batch of removals (`incremental` whole, the superseded files of `deps` together, one unit
   directory, or one file the cap takes) and stop when a cargo has started. The log line then ends with
@@ -139,7 +140,8 @@ and no other job is inside cargo.
 - On Linux the check reads `/proc`, which says whose a cargo is. Where there is no `/proc` (macOS) it asks
   `ps -A -o comm=` instead. That list has no working directory, so a cargo or rustc anywhere on the machine counts.
   If `ps` can't be run or fails, the sweep and the cap are skipped as if a cargo were running; on Windows, which has
-  no `ps`, that is always.
+  no `ps`, that is always. The log line then says
+  `skipped, cargo is running or it is not: cannot tell, the process table could not be read`.
 - The disk is btrfs with zstd compression, so file sizes (st_blocks) overstate the real disk use by about 3x. The cap
   compares those logical bytes, and the log line says so. The line counts files and unit directories apart:
   `swept 0 files and 54 unit directories, capped 0 files and 79 unit directories`.
