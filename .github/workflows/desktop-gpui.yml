@@ -280,6 +280,13 @@ jobs:
       - name: Linux global menu over D-Bus (private session bus)
         if: runner.os == 'Linux' && !cancelled()
         run: dbus-run-session -- env DILLA_PRIVATE_BUS=1 cargo test -p dilla-desktop --locked --test global_menu_bus
+      # desktop-release.yml builds the real deb and rpm, at a tag that cannot move. This packages a stub binary with the
+      # same script and the pinned nfpm, and fails unless both payloads are xz (nfpm falls back to gzip silently).
+      - name: The deb and rpm payloads are xz (Linux)
+        if: runner.os == 'Linux' && !cancelled()
+        run: |
+          bash scripts/install-ci-tool.sh nfpm
+          DILLA_NFPM="$RUNNER_TEMP/dilla-ci-tools/nfpm" node scripts/desktop-gpui-package-format.mjs
       # The macOS call tests open a real CoreAudio unit (the app's voice join). D-D: the runner's own default input and
       # output when it has them (macos-15 had "Apple Virtual Sound Device" in every spike run, 2026-11-16), else
       # BlackHole 2ch, pinned by SHA-256 (the Null Audio Device is intermittently missing, runner-images #13668;
@@ -554,7 +561,7 @@ jobs:
           # The share frame-rate tests are throughput budgets (1080p software encode and decode for two apps): each is measured alone, in its own cargo call, not beside the other ignored tests.
           # The 60 fps figure depends on the runner's CPU: on a shared runner the budget measures its spare CPU as much as the app (42-60 fps for the same tree; 7 of the 8 nightly-tier runs of 20-24 December 2026 missed it). So a miss is a warning in every tier, and the test output has its numbers to compare nights.
           # The 30 fps budget held in all of those runs, so the nightly gates on it: a miss fails the step in the nightly tier (TIER is nightly on the schedule and on a dispatch with tier=nightly, the test nightly-report's `if` repeats) and is a warning in the pr and release tiers.
-          cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1 a_60_fps_share_reaches_the_viewer_at_60_fps || echo "::warning title=Share frame rate::the 60 fps share budget was missed on this runner; the numbers are in the test output"
+          cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1 --show-output a_60_fps_share_reaches_the_viewer_at_60_fps || echo "::warning title=Share frame rate::the 60 fps share budget was missed on this runner; the numbers are in the test output"
           if ! cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1 a_30_fps_share_reaches_the_viewer_at_30_fps; then
             if [ "$TIER" = nightly ]; then echo "::error title=Share frame rate::the 30 fps share budget was missed in the nightly tier, which gates on it; the numbers are in the test output"; exit 1; fi
             echo "::warning title=Share frame rate::the 30 fps share budget was missed on this runner; the numbers are in the test output"

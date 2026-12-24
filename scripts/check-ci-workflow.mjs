@@ -1049,11 +1049,11 @@ const drSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export const DESKTOP_NODE_TESTS = 'node --test clients/desktop/strings/*.test.ts clients/desktop/design/*.test.ts';
 /**
  * The share frame-rate budgets (1080p at 60 and at 30 fps from one app to another), each run alone by its own cargo
- * call with the flags the one call for both had, so each has its own outcome:
+ * call with the flags the one call for both had (the 60 fps one also has --show-output), so each has its own outcome:
  * - 60 fps is a warning in every tier. Its figure depends on the runner's CPU: on the shared runner it missed in 7 of the
  *   8 nightly-tier runs of 20 to 24 December 2026 (five decoded 44.8 to 49.7 frames a second against a floor of 55.0,
- *   two were over the decode-gap bound only). A gate on it would hold the release gate shut for the runner's sake. The
- *   test's output carries its numbers when it misses, to compare nights.
+ *   two were over the decode-gap bound only). A gate on it would hold the release gate shut for the runner's sake.
+ *   --show-output prints the test's numbers when it passes too, so nights can be compared.
  * - 30 fps held in all eight, so the nightly gates on it: a miss fails the step in the nightly tier ($TIER is `nightly`
  *   on the schedule and on a dispatch with tier=nightly: the test nightly-report's `if` repeats), and is a warning in
  *   the pr and release tiers.
@@ -1061,7 +1061,7 @@ export const DESKTOP_NODE_TESTS = 'node --test clients/desktop/strings/*.test.ts
  * both and ended in `|| echo "::warning …"` in every tier, so the budgets gated nothing.
  */
 const GPUI_SHARE_FPS_FLAGS = 'cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1';
-export const GPUI_SHARE_FPS_60 = `${GPUI_SHARE_FPS_FLAGS} a_60_fps_share_reaches_the_viewer_at_60_fps`;
+export const GPUI_SHARE_FPS_60 = `${GPUI_SHARE_FPS_FLAGS} --show-output a_60_fps_share_reaches_the_viewer_at_60_fps`;
 export const GPUI_SHARE_FPS_30 = `${GPUI_SHARE_FPS_FLAGS} a_30_fps_share_reaches_the_viewer_at_30_fps`;
 export const GPUI_SHARE_FPS_LINES = [
   `${GPUI_SHARE_FPS_60} || echo "::warning title=Share frame rate::the 60 fps share budget was missed on this runner; the numbers are in the test output"`,
@@ -1295,10 +1295,20 @@ export const GPUI_PINNED_STEPS = {
     "  if: runner.os == 'Linux' && !cancelled()",
     '  run: dbus-run-session -- env DILLA_PRIVATE_BUS=1 cargo test -p dilla-desktop --locked --test global_menu_bus',
   ].join('\n'),
+  // The deb and rpm are first built for real at a release tag, which cannot move, so every pull request packages a stub.
+  linuxPackageFormat: [
+    '# desktop-release.yml builds the real deb and rpm, at a tag that cannot move. This packages a stub binary with the',
+    '# same script and the pinned nfpm, and fails unless both payloads are xz (nfpm falls back to gzip silently).',
+    '- name: The deb and rpm payloads are xz (Linux)',
+    "  if: runner.os == 'Linux' && !cancelled()",
+    '  run: |',
+    '    bash scripts/install-ci-tool.sh nfpm',
+    '    DILLA_NFPM="$RUNNER_TEMP/dilla-ci-tools/nfpm" node scripts/desktop-gpui-package-format.mjs',
+  ].join('\n'),
 };
 
 /** The job(s) each GPUI_PINNED_STEPS entry must be in; an entry not named here belongs to the gpui-linux job. */
-const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], npm: ['gpui'], build: ['gpui', 'gpui-linux'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], linuxGlobalMenu: ['gpui'] };
+const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], npm: ['gpui'], build: ['gpui', 'gpui-linux'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], linuxGlobalMenu: ['gpui'], linuxPackageFormat: ['gpui'] };
 
 /** The GPUI crates' integration-test directories (relative to the repository root) and the `cargo test -p` crate each one's `--ignored` run names. */
 const GPUI_IGNORED_TEST_DIRS = [['clients/desktop/dilla-client/tests', 'dilla-client'], ['clients/desktop/dilla-desktop/tests', 'dilla-desktop'], ['clients/desktop/dilla-media/tests', 'dilla-media'], ['clients/desktop/dilla-desktop-ui/tests', 'dilla-desktop-ui'], ['clients/desktop/parity/tests', 'dilla-parity']];
@@ -1680,7 +1690,8 @@ export function checkDesktopGpuiWorkflow(root) {
   const unindent = (t) => t.split('\n').map((l) => l.replace(/^ {6}/, '')).join('\n');
   for (const [name, step] of Object.entries(GPUI_PINNED_STEPS)) {
     for (const job of GPUI_PIN_JOBS[name] ?? ['gpui-linux']) {
-      if (!unindent(jobText[job]).includes(step)) problems.push(`${file}: the ${name} step must be exactly (job ${job}):\n${step}`);
+      // To the end of its last line, so nothing (`|| echo …`) can be appended to the step's last command.
+      if (!`${unindent(jobText[job])}\n`.includes(`${step}\n`)) problems.push(`${file}: the ${name} step must be exactly (job ${job}):\n${step}`);
     }
   }
   // Every integration-test file with an ignored test is run by a `cargo test -p <crate> [--test <file>] ... --ignored` line in the Linux

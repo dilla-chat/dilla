@@ -1872,7 +1872,9 @@ test('the_frame_rate_budgets_fail_the_nightly_tier', () => {
   const NAME_60 = 'a_60_fps_share_reaches_the_viewer_at_60_fps';
   const NAME_30 = 'a_30_fps_share_reaches_the_viewer_at_30_fps';
   // The selection and the flags are the ones the single call had; each budget now has a call of its own.
-  assert.equal(GPUI_SHARE_FPS_60, `${FLAGS} ${NAME_60}`);
+  // The 60 fps call also prints the figures of a run that meets the budget (libtest shows a passing test's output only with
+  // --show-output), so its trend can be read.
+  assert.equal(GPUI_SHARE_FPS_60, `${FLAGS} --show-output ${NAME_60}`);
   assert.equal(GPUI_SHARE_FPS_30, `${FLAGS} ${NAME_30}`);
   for (const call of [GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30]) assert.equal(REAL_GPUI.split(call).length - 1, 1, `the workflow runs it once: ${call}`);
   assert.ok(!REAL_GPUI.includes(`${NAME_60} ${NAME_30}`), 'no call runs both budgets');
@@ -2013,6 +2015,26 @@ test('the Linux global-menu test keeps its private session bus and its Linux gua
   ]) {
     const problems = gpuiProblems((text) => { assert.ok(text.includes(from), what); return text.replace(from, to); });
     assert.ok(problems.some((p) => p.includes('the linuxGlobalMenu step')), `${what}: ${problems.join('|')}`);
+  }
+});
+
+// The deb and rpm are first built for real at a release tag, which cannot move: a pull request proves their format.
+test('the_linux_job_proves_the_package_format', () => {
+  const step = yaml.load(REAL_GPUI).jobs.gpui.steps.find((s) => String(s.run ?? '').includes('desktop-gpui-package-format.mjs'));
+  assert.ok(step, 'the gpui job runs the format check');
+  assert.equal(step.if, "runner.os == 'Linux' && !cancelled()", 'on Linux only, in every tier');
+  const block = indent(GPUI_PINNED_STEPS.linuxPackageFormat);
+  const install = '          bash scripts/install-ci-tool.sh nfpm\n';
+  for (const [what, from, to] of [
+    ['the step', `${block}\n`, ''],
+    ['the pinned nfpm', install, ''],
+    ['the check', ' node scripts/desktop-gpui-package-format.mjs', ' true'],
+    ['a check that cannot fail', 'node scripts/desktop-gpui-package-format.mjs', 'node scripts/desktop-gpui-package-format.mjs || echo skipped'],
+    ['the Linux guard', block, block.replace("runner.os == 'Linux' && ", '')],
+    ['the pull-request tier', block, block.replace("runner.os == 'Linux'", "runner.os == 'Linux' && env.TIER != 'pr'")],
+  ]) {
+    const problems = gpuiProblems((text) => mustChange(text, from, to));
+    assert.ok(problems.some((p) => p.includes('the linuxPackageFormat step')), `${what}: ${problems.join('|')}`);
   }
 });
 
