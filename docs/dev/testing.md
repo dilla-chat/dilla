@@ -96,15 +96,20 @@ and no other job is inside cargo.
   newer one exists. In `build/<package>/` that is the whole unit directory of a test, bin or example, or of a workspace
   crate's lib. In `deps` it is a test or bin executable, its `.d` file, or a workspace crate's rlib/rmeta. The newest of
   every stem stays. A check and a build don't supersede each other, and neither do a package's lib and its tests.
+- A workspace crate's lib keeps its three newest unit directories, builds and checks counted apart. Several agents
+  build different feature sets in one tree, each under its own hash, and with one kept they would rebuild each other's
+  libraries. A test, bin or example keeps one, because nothing is built from it.
 - After the sweep the cap applies (`DILLA_TARGET_CAP_GB`, default 120; 0 turns both off), oldest first. It takes the
   unit directories of tests, bins and examples, whole, and the files of `deps` and `examples`. It takes no library's
   unit directory that the sweep left: cargo rebuilds everything built from a library that was rebuilt, and runs the
-  build script again when that library is a build-dependency. So `target/` can stay over the cap, and the log line
-  shows the size it reached.
+  build script again when that library is a build-dependency. So `target/` can stay over the cap, and then the log
+  line ends with `still over the cap: no test, bin or example is left to take, and the cap takes no library unit`.
 - Pinned, never swept or capped, so a sweep never makes you rebuild native code: every build script's output (its unit
   directories, and the `target/*/build/<crate>-<hash>/` dirs of the layout before 1.100); the unit directories and deps
   artifacts of webrtc-sys, livekit*, libwebrtc, opus*, ring, aws-lc*, openssl*, libyuv* and deepfilter*, and of any
-  crate whose build script's output is over 100 MB; `target/ci-local` and `target/release`.
+  crate whose build script's output is over 100 MB; `target/ci-local` and `target/release`. A unit directory of a
+  workspace package is pinned by its package only (the vendored livekit, a crate with a big build script): a test
+  named `ring` is the speaking ring, not the ring crate. A file of `deps` has no package to ask, so its name decides.
 - A unit directory that can't be read with certainty stays: a build in flight, a failed or interrupted one, a link, or
   anything not laid out as above.
 - Neither runs while a cargo or rustc is building under the repo.

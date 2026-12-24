@@ -113,12 +113,14 @@ The run sweeps `target/` and keeps it under a cap of 120 GiB, once before the fi
 cargo finishes with no other job inside cargo (otherwise at the next finish), and once when the run ends (or is
 interrupted). The sweep removes `target/debug/incremental` and the superseded outputs, when a newer one exists. In
 `target/debug/build/<package>/` (cargo's layout since Rust 1.100) that is an older unit directory of the same test, bin,
-example or workspace lib, whole. In `target/debug/deps` (the layout before) it is an older hash of a test or bin
-executable, its `.d` file, or a workspace crate's rlib/rmeta. If the size is still over the cap it drops the oldest unit
-directories of tests, bins and examples and the oldest files in `deps` and `examples`, and stops as soon as the size
-fits. It never touches a library's unit directory that no newer build superseded, a build script's output, the native
-crates' artifacts (see `docs/dev/testing.md`, "Keeping target/ small"), a unit directory it can't read with certainty,
-`target/ci-local` or `target/release`, and it skips everything while a `cargo` or `rustc` runs under the repo.
+example or workspace lib, whole; a workspace lib keeps its three newest, builds and checks counted apart. In
+`target/debug/deps` (the layout before) it is an older hash of a test or bin executable, its `.d` file, or a workspace
+crate's rlib/rmeta. If the size is still over the cap it drops the oldest unit directories of tests, bins and examples
+and the oldest files in `deps` and `examples`, and stops as soon as the size fits; when nothing it may take is left,
+the log line says the target is still over the cap. It never touches a library's unit directory that the sweep left, a
+build script's output, the native crates' artifacts (see `docs/dev/testing.md`, "Keeping target/ small"), a unit
+directory it can't read with certainty, `target/ci-local` or `target/release`, and it skips everything while a `cargo`
+or `rustc` runs under the repo.
 `DILLA_TARGET_CAP_GB` sets the cap in GiB, and `0` turns the sweep and the cap off. `npm run target:cap` does the same by
 hand. Hard-linked files (cargo links `target/debug/<bin>` to the executable in its unit directory) count once, and an invalid `DILLA_TARGET_CAP_GB` warns and uses 120.
 

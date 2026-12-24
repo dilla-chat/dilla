@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync,
@@ -15,9 +15,20 @@ const H1 = '1111111111111111';
 const H2 = '2222222222222222';
 const H3 = '3333333333333333';
 
+// Every temp directory a test makes goes when that test ends, whether it passed or failed.
+const made = [];
+function tmp(prefix = 'dilla-sweep-') {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+afterEach(() => {
+  for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
 /** A temp repo root whose target/ holds files of `kib` KiB each, `age` seconds old (bigger is older). */
 function tree(files, { cargoToml } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'dilla-sweep-'));
+  const root = tmp();
   if (cargoToml) writeFileSync(join(root, 'Cargo.toml'), cargoToml);
   return plant(root, files);
 }
@@ -53,7 +64,6 @@ test('the_sweep_keeps_the_newest_of_each_stem', () => {
   assert.deepEqual(names(root, 'debug/deps'), [`dilla_ui-${H3}`, `dilla_ui-${H3}.d`, `other_test-${H1}`, `other_test-${H1}.d`]);
   assert.equal(names(root, 'debug').includes('incremental'), false);
   assert.ok(r.removed >= 3 && r.after < r.before);
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('the_sweep_drops_superseded_test_binaries_and_their_d_files', () => {
@@ -63,7 +73,6 @@ test('the_sweep_drops_superseded_test_binaries_and_their_d_files', () => {
   ]);
   sweepTarget({ root, busy: idle });
   assert.deepEqual(names(root, 'debug/deps'), [`store-${H2}`, `store-${H2}.d`]);
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('the_sweep_drops_superseded_workspace_rlibs_but_not_dependency_rlibs', () => {
@@ -81,7 +90,6 @@ test('the_sweep_drops_superseded_workspace_rlibs_but_not_dependency_rlibs', () =
     `libgpui_ext-${H2}.rlib`,
     `libserde-${H1}.rlib`, `libserde-${H2}.rlib`,
   ].sort());
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('pinned_native_crates_survive_the_sweep_and_the_cap', () => {
@@ -105,7 +113,6 @@ test('pinned_native_crates_survive_the_sweep_and_the_cap', () => {
   capTarget({ root, capBytes: 1, busy: idle });
   assert.deepEqual(names(root, 'debug/deps'), [...pinned, ...newer].sort());
   assert.ok(existsSync(big));
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('build_dirs_are_never_swept', () => {
@@ -120,7 +127,6 @@ test('build_dirs_are_never_swept', () => {
   assert.deepEqual(names(root, 'debug/.fingerprint'), [`x-${H1}`]);
   assert.deepEqual(names(root, 'release'), ['big.bin']);
   assert.deepEqual(names(root, 'ci-local'), ['job.log']);
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('the_cap_defaults_to_120_gib', () => {
@@ -144,7 +150,6 @@ test('a_busy_cargo_skips_the_sweep', () => {
   const c = capTarget({ root, capBytes: 100 * GIB, busy: () => true });
   assert.equal(c.skipped, 'busy');
   assert.deepEqual(names(root, 'debug/deps'), [`store-${H1}`, `store-${H2}`]);
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('the_log_line_names_the_sweep_and_the_cap', () => {
@@ -153,7 +158,6 @@ test('the_log_line_names_the_sweep_and_the_cap', () => {
   assert.deepEqual(names(root, 'debug/deps'), [`store-${H2}`, `store-${H2}.d`]);
   assert.match(line, /^target sweep\+cap 100G \(logical bytes; btrfs zstd stores about a third\): \dG -> \dG \(swept 3 files and 0 unit directories, capped 0 files and 0 unit directories\)$/);
   assert.equal(runTargetCap(root, { DILLA_TARGET_CAP_GB: '0' }, idle), null);
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('the_cap_first_pass_keeps_two_live_hashes_of_a_dependency', () => {
@@ -166,7 +170,6 @@ test('the_cap_first_pass_keeps_two_live_hashes_of_a_dependency', () => {
   capTarget({ root, capBytes: 40 * KIB, busy: idle });
   assert.equal(existsSync(join(root, 'target/debug/deps/plain_file')), false);
   assert.deepEqual(names(root, 'debug/deps'), [`libserde-${H1}.rlib`, `libserde-${H1}.rmeta`, `libserde-${H2}.rlib`, `libserde-${H2}.rmeta`].sort());
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('a_check_rmeta_and_a_build_rlib_of_a_workspace_crate_both_survive', () => {
@@ -182,7 +185,6 @@ test('a_check_rmeta_and_a_build_rlib_of_a_workspace_crate_both_survive', () => {
   writeFileSync(p('d'), 'c');
   sweepTarget({ root, busy: idle });
   assert.deepEqual(names(root, 'debug/deps'), [`libdilla_x-${H2}.d`, `libdilla_x-${H2}.rlib`, `libdilla_x-${H2}.rmeta`, `libdilla_x-${H3}.d`, `libdilla_x-${H3}.rmeta`].sort());
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('a_pinned_stems_executable_and_d_file_survive_the_sweep', () => {
@@ -191,22 +193,20 @@ test('a_pinned_stems_executable_and_d_file_survive_the_sweep', () => {
   ]);
   sweepTarget({ root, busy: idle });
   assert.equal(names(root, 'debug/deps').length, 4);
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('a_symlinked_target_or_debug_is_skipped', () => {
-  const outside = mkdtempSync(join(tmpdir(), 'dilla-sweep-out-'));
+  const outside = tmp('dilla-sweep-out-');
   mkdirSync(join(outside, 'incremental'));
-  const a = mkdtempSync(join(tmpdir(), 'dilla-sweep-'));
+  const a = tmp();
   symlinkSync(outside, join(a, 'target'));
   assert.equal(sweepTarget({ root: a, busy: idle }).skipped, 'symlink');
-  const b = mkdtempSync(join(tmpdir(), 'dilla-sweep-'));
+  const b = tmp();
   mkdirSync(join(b, 'target'));
   symlinkSync(outside, join(b, 'target', 'debug'));
   assert.equal(sweepTarget({ root: b, busy: idle }).skipped, 'symlink');
   assert.equal(capTarget({ root: b, capBytes: 1, busy: idle }).skipped, 'symlink');
   assert.ok(existsSync(join(outside, 'incremental')));
-  for (const d of [a, b, outside]) rmSync(d, { recursive: true, force: true });
 });
 
 test('a_hard_link_between_debug_bin_and_deps_is_counted_once_and_kept', () => {
@@ -217,7 +217,6 @@ test('a_hard_link_between_debug_bin_and_deps_is_counted_once_and_kept', () => {
   assert.equal(r.removed, 0);
   assert.ok(existsSync(join(root, 'target/debug/app')));
   assert.deepEqual(names(root, 'debug/deps'), [`app-${H1}`]);
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('same_named_tests_of_two_crates_are_told_apart_and_each_keeps_its_newest', () => {
@@ -230,7 +229,6 @@ test('same_named_tests_of_two_crates_are_told_apart_and_each_keeps_its_newest', 
   utimesSync(join(root, 'target/debug/deps', `voice-${H3}`), new Date(Date.now() - 100 * 1000), new Date(Date.now() - 100 * 1000));
   sweepTarget({ root, busy: idle });
   assert.deepEqual(names(root, 'debug/deps'), [`voice-${H2}`, `voice-${H2}.d`, `voice-${H3}`, `voice-${H3}.d`].sort());
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('an_executable_without_a_d_file_survives_the_sweep', () => {
@@ -242,7 +240,6 @@ test('an_executable_without_a_d_file_survives_the_sweep', () => {
   for (const h of [H1, H2]) writeFileSync(join(root, 'target/debug/deps', `odd-${h}.d`), 'garbage');
   sweepTarget({ root, busy: idle });
   assert.equal(names(root, 'debug/deps').length, 6);
-  rmSync(root, { recursive: true, force: true });
 });
 
 // ---------------------------------------------------------------- cargo's per-package layout (since Rust 1.100)
@@ -302,10 +299,11 @@ function allFiles(dir, rel = '') {
 }
 
 test('a_superseded_unit_directory_is_swept_and_the_newest_stays', () => {
-  // One row per kind of unit the sweep judges, each built three times: the two older hashes go, whole.
+  // One row per kind of executable, each built three times: the two older hashes go, whole. A workspace library keeps
+  // more than its newest (the_three_newest_library_units_of_a_stem_stay).
   const kinds = [
-    ['dilla-desktop', 'lib-dilla_desktop'], ['dilla-desktop', 'bin-dilla-desktop'], ['dilla-desktop', 'test-lib-dilla_desktop'],
-    ['dilla-desktop', 'test-bin-dilla-desktop'], ['dilla-desktop', 'test-integration-test-voice'], ['dilla-media', 'example-call-peer'],
+    ['dilla-desktop', 'bin-dilla-desktop'], ['dilla-desktop', 'test-lib-dilla_desktop'], ['dilla-desktop', 'test-bin-dilla-desktop'],
+    ['dilla-desktop', 'test-integration-test-voice'], ['dilla-media', 'example-call-peer'],
   ];
   const rows = [];
   kinds.forEach(([pkg, id], k) => {
@@ -313,16 +311,57 @@ test('a_superseded_unit_directory_is_swept_and_the_newest_stays', () => {
   });
   const root = tree(rows);
   const r = sweepTarget({ root, busy: idle });
-  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [3, 6, 9, 12, 15].map(hx));
-  assert.deepEqual(unitsOf(root, 'dilla-media'), [hx(18)]);
+  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [3, 6, 9, 12].map(hx));
+  assert.deepEqual(unitsOf(root, 'dilla-media'), [hx(15)]);
   // The newest is whole: its fingerprint and what rustc wrote.
-  assert.deepEqual(names(root, `debug/build/dilla-desktop/${hx(15)}/out`), [`voice-${hx(15)}`, `voice-${hx(15)}.d`]);
-  assert.deepEqual(names(root, `debug/build/dilla-desktop/${hx(15)}/fingerprint`), fingerprintOf('test-integration-test-voice').sort());
-  assert.deepEqual(names(root, `debug/build/dilla-media/${hx(18)}/out`), ['call_peer', 'call_peer.d']);
-  assert.equal(r.units, 12);
+  assert.deepEqual(names(root, `debug/build/dilla-desktop/${hx(12)}/out`), [`voice-${hx(12)}`, `voice-${hx(12)}.d`]);
+  assert.deepEqual(names(root, `debug/build/dilla-desktop/${hx(12)}/fingerprint`), fingerprintOf('test-integration-test-voice').sort());
+  assert.deepEqual(names(root, `debug/build/dilla-media/${hx(15)}/out`), ['call_peer', 'call_peer.d']);
+  assert.equal(r.units, 10);
   assert.equal(r.removed, 0, 'only unit directories went, no single file');
   assert.ok(r.after < r.before);
-  rmSync(root, { recursive: true, force: true });
+});
+
+test('the_three_newest_library_units_of_a_stem_stay', () => {
+  // Agents build several feature sets of one workspace library side by side, each under its own hash, and the sweep
+  // runs after each of them. The three newest builds stay, and the three newest checks, counted apart.
+  const root = tree([
+    ...[500, 400, 300, 200, 100].flatMap((age, i) => unit('dilla-client', hx(i + 1), 'lib-dilla_client', age)),
+    ...[450, 350, 250, 150].flatMap((age, i) => unit('dilla-client', hx(i + 11), 'lib-dilla_client', age, { check: true })),
+    // Three builds and one check: nothing to take.
+    ...[300, 200, 100].flatMap((age, i) => unit('dilla-media', hx(i + 1), 'lib-dilla_media', age)),
+    ...unit('dilla-media', hx(11), 'lib-dilla_media', 400, { check: true }),
+    // deps/, the layout before Rust 1.100, keeps one as it always did.
+    [`debug/deps/libdilla_core-${H1}.rlib`, 300], [`debug/deps/libdilla_core-${H2}.rlib`, 200], [`debug/deps/libdilla_core-${H3}.rlib`, 100],
+  ]);
+  const r = sweepTarget({ root, busy: idle });
+  assert.deepEqual(unitsOf(root, 'dilla-client'), [3, 4, 5, 12, 13, 14].map(hx));
+  assert.deepEqual(unitsOf(root, 'dilla-media'), [1, 2, 3, 11].map(hx));
+  assert.deepEqual(names(root, 'debug/deps'), [`libdilla_core-${H3}.rlib`]);
+  assert.equal(r.units, 3);
+  assert.equal(r.removed, 2);
+  // A fourth build of dilla-media pushes out its oldest, and only that.
+  plant(root, unit('dilla-media', hx(4), 'lib-dilla_media', 10));
+  assert.equal(sweepTarget({ root, busy: idle }).units, 1);
+  assert.deepEqual(unitsOf(root, 'dilla-media'), [2, 3, 4, 11].map(hx));
+  assert.deepEqual(unitsOf(root, 'dilla-client'), [3, 4, 5, 12, 13, 14].map(hx));
+});
+
+test('an_executable_keeps_only_its_newest_unit', () => {
+  // Nothing is built from a test, a bin or an example, so an older hash costs one link to get back: only the newest
+  // build stays, and the newest check beside it.
+  const kinds = [
+    ['dilla-desktop', 'test-integration-test-voice'], ['dilla-desktop', 'test-lib-dilla_desktop'], ['dilla-desktop', 'test-bin-dilla-desktop'],
+    ['dilla-desktop', 'bin-dilla-desktop'], ['dilla-desktop', 'example-demo'],
+  ];
+  const rows = [];
+  kinds.forEach(([pkg, id], k) => {
+    for (let i = 1; i <= 4; i++) rows.push(...unit(pkg, hx(k * 10 + i), id, 500 - i * 100), ...unit(pkg, hx(k * 10 + 4 + i), id, 550 - i * 100, { check: true }));
+  });
+  const root = tree(rows);
+  const r = sweepTarget({ root, busy: idle });
+  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [0, 10, 20, 30, 40].flatMap((k) => [hx(k + 4), hx(k + 8)]));
+  assert.equal(r.units, 30);
 });
 
 test('a_unit_directory_is_as_new_as_its_newest_file_and_a_tie_keeps_both', () => {
@@ -342,7 +381,6 @@ test('a_unit_directory_is_as_new_as_its_newest_file_and_a_tie_keeps_both', () =>
   assert.deepEqual(unitsOf(root, 'dilla-core'), [H1, H3, H4]);
   assert.deepEqual(names(root, 'debug/deps'), [`flow-${H1}`, `flow-${H1}.d`, `flow-${H2}`, `flow-${H2}.d`]);
   assert.equal(r.units, 1);
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('units_of_one_package_with_different_stems_do_not_supersede_each_other', () => {
@@ -362,7 +400,6 @@ test('units_of_one_package_with_different_stems_do_not_supersede_each_other', ()
   assert.deepEqual(unitsOf(root, 'dilla-desktop'), [1, 2, 3, 4, 5].map(hx));
   assert.deepEqual(unitsOf(root, 'dilla-client'), [hx(6), hx(8)]);
   assert.equal(r.units, 1);
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('a_check_unit_and_a_build_unit_do_not_supersede_each_other', () => {
@@ -374,43 +411,45 @@ test('a_check_unit_and_a_build_unit_do_not_supersede_each_other', () => {
   ]);
   assert.equal(sweepTarget({ root, busy: idle }).units, 0);
   assert.deepEqual(unitsOf(root, 'dilla-x'), [1, 2, 3, 4].map(hx));
-  // A second, newer check does supersede the older check, and only that.
-  plant(root, [...unit('dilla-x', hx(5), 'lib-dilla_x', 10, { check: true }), ...unit('dilla-x', hx(6), 'test-integration-test-flow', 10, { check: true })]);
-  assert.equal(sweepTarget({ root, busy: idle }).units, 2);
-  assert.deepEqual(unitsOf(root, 'dilla-x'), [2, 4, 5, 6].map(hx));
-  rmSync(root, { recursive: true, force: true });
+  // A newer check of the test supersedes the older check, and not the build.
+  plant(root, unit('dilla-x', hx(5), 'test-integration-test-flow', 50, { check: true }));
+  assert.equal(sweepTarget({ root, busy: idle }).units, 1);
+  assert.deepEqual(unitsOf(root, 'dilla-x'), [1, 2, 4, 5].map(hx));
+  // Three newer checks of the library push out the first check; its one build is not counted among them.
+  plant(root, [6, 7, 8].flatMap((n) => unit('dilla-x', hx(n), 'lib-dilla_x', 50 - n, { check: true })));
+  assert.equal(sweepTarget({ root, busy: idle }).units, 1);
+  assert.deepEqual(unitsOf(root, 'dilla-x'), [2, 4, 5, 6, 7, 8].map(hx));
 });
 
-test('a_dependency_keeps_every_hash_of_its_lib_unit_and_a_workspace_crate_keeps_the_newest', () => {
+test('a_dependency_keeps_every_hash_of_its_lib_unit_and_a_workspace_crate_keeps_three', () => {
+  const four = (pkg, id) => [H1, H2, H3, H4].flatMap((h, i) => unit(pkg, h, id, 400 - i * 100));
   const root = tree([
-    ...unit('serde', H1, 'lib-serde', 300), ...unit('serde', H2, 'lib-serde', 100), // one dependency, two feature sets: both live
-    ...unit('dilla-core', H1, 'lib-dilla_core', 300), ...unit('dilla-core', H2, 'lib-dilla_core', 100),
+    ...four('serde', 'lib-serde'), // one dependency, four feature sets: all live
+    ...four('dilla-core', 'lib-dilla_core'),
     // Workspace members that are not named dilla-*: one by its lib's name, one whose lib is named apart from its package.
-    ...unit('gpui-ext', H1, 'lib-gpui_ext', 300), ...unit('gpui-ext', H2, 'lib-gpui_ext', 100),
-    ...unit('emoji-data', H1, 'lib-emoji', 300), ...unit('emoji-data', H2, 'lib-emoji', 100),
+    ...four('gpui-ext', 'lib-gpui_ext'),
+    ...four('emoji-data', 'lib-emoji'),
   ], { cargoToml: '[workspace]\nmembers = ["clients/gpui-ext", "clients/emoji-data"]\n' });
   for (const m of ['gpui-ext', 'emoji-data']) {
     mkdirSync(join(root, 'clients', m), { recursive: true });
     writeFileSync(join(root, 'clients', m, 'Cargo.toml'), `[package]\nname = "${m}"\n`);
   }
   const r = sweepTarget({ root, busy: idle });
-  assert.deepEqual(unitsOf(root, 'serde'), [H1, H2]);
-  for (const pkg of ['dilla-core', 'gpui-ext', 'emoji-data']) assert.deepEqual(unitsOf(root, pkg), [H2], pkg);
+  assert.deepEqual(unitsOf(root, 'serde'), [H1, H2, H3, H4]);
+  for (const pkg of ['dilla-core', 'gpui-ext', 'emoji-data']) assert.deepEqual(unitsOf(root, pkg), [H2, H3, H4], pkg);
   assert.equal(r.units, 3);
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('a_proc_macro_unit_is_never_superseded', () => {
   // A proc-macro's unit holds a .so, which the sweep never judged in deps/ either; the control is an rlib unit beside it.
   const so = (h) => ({ out: [`libdilla_macros-${h}.so`, `dilla_macros-${h}.d`] });
   const root = tree([
-    ...unit('dilla-macros', H1, 'lib-dilla_macros', 300, so(H1)), ...unit('dilla-macros', H2, 'lib-dilla_macros', 100, so(H2)),
-    ...unit('dilla-core', H1, 'lib-dilla_core', 300), ...unit('dilla-core', H2, 'lib-dilla_core', 100),
+    ...[1, 2, 3, 4, 5].flatMap((n) => unit('dilla-macros', hx(n), 'lib-dilla_macros', 600 - n * 100, so(hx(n)))),
+    ...[1, 2, 3, 4].flatMap((n) => unit('dilla-core', hx(n), 'lib-dilla_core', 600 - n * 100)),
   ]);
   assert.equal(sweepTarget({ root, busy: idle }).units, 1);
-  assert.deepEqual(unitsOf(root, 'dilla-macros'), [H1, H2]);
-  assert.deepEqual(unitsOf(root, 'dilla-core'), [H2]);
-  rmSync(root, { recursive: true, force: true });
+  assert.deepEqual(unitsOf(root, 'dilla-macros'), [1, 2, 3, 4, 5].map(hx));
+  assert.deepEqual(unitsOf(root, 'dilla-core'), [2, 3, 4].map(hx));
 });
 
 test('the_cap_takes_executables_and_no_unit_directory_another_unit_is_built_from', () => {
@@ -434,59 +473,89 @@ test('the_cap_takes_executables_and_no_unit_directory_another_unit_is_built_from
   assert.deepEqual(unitsOf(root, 'dilla-macros'), [H1]);
   assert.equal(r.cappedUnits, 6);
   assert.equal(r.sweptUnits, 0);
-  assert.ok(r.after > 1 && r.after < r.before, 'what is left is over the cap, and the result says so');
-  rmSync(root, { recursive: true, force: true });
+  assert.ok(r.after > 1 && r.after < r.before);
+  assert.equal(r.overCap, true, 'what is left is over the cap, and the result says so');
 });
 
 test('a_pinned_stem_keeps_its_unit_directories', () => {
   const pinned = ['webrtc-sys', 'livekit-ffi', 'libwebrtc', 'opus-sys', 'ring', 'aws-lc-sys', 'openssl-sys', 'libyuv-sys', 'deepfilter-rs'];
+  // A library built four times, from the hash `from` on, and a test built twice after it: unpinned, the sweep takes the
+  // oldest library and the older test.
+  const built = (pkg, from) => [
+    ...[0, 1, 2, 3].flatMap((i) => unit(pkg, hx(from + i), `lib-${pkg.replaceAll('-', '_')}`, 500 - i * 100)),
+    ...unit(pkg, hx(from + 4), 'test-integration-test-smoke', 500), ...unit(pkg, hx(from + 5), 'test-integration-test-smoke', 400),
+  ];
   const root = tree([
-    ...pinned.flatMap((pkg) => [H1, H2].flatMap((h, i) => unit(pkg, h, `lib-${pkg.replaceAll('-', '_')}`, 500 - i * 100))),
-    // A workspace member that carries a pinned name (the vendored livekit): superseded by the rule, kept by the pin.
-    ...unit('livekit', H1, 'lib-livekit', 500), ...unit('livekit', H2, 'lib-livekit', 400),
+    ...pinned.flatMap((pkg) => built(pkg, 1)),
+    // A workspace member under a pinned name (the vendored livekit): the rule would take two of its units, the pin keeps them.
+    ...built('livekit', 1),
     // A crate whose build script's output is over 100 MB is pinned too, with every unit of its package.
-    ...scriptUnits('dilla-big', hx(10), hx(11), 600, 101 * 1024),
-    ...unit('dilla-big', hx(12), 'lib-dilla_big', 500), ...unit('dilla-big', hx(13), 'lib-dilla_big', 400),
-    ...unit('dilla-big', hx(14), 'test-integration-test-smoke', 500), ...unit('dilla-big', hx(15), 'test-integration-test-smoke', 400),
-    // The control: the same shapes with a small build script, and a dependency.
-    ...scriptUnits('dilla-small', hx(20), hx(21), 600),
-    ...unit('dilla-small', hx(22), 'lib-dilla_small', 500), ...unit('dilla-small', hx(23), 'lib-dilla_small', 400),
-    ...unit('dilla-small', hx(24), 'test-integration-test-smoke', 500), ...unit('dilla-small', hx(25), 'test-integration-test-smoke', 400),
-    // A test named like a pinned crate is pinned by that name, as its `ring-<hash>` executable is in deps/.
-    ...unit('dilla-small', hx(26), 'test-integration-test-ring', 500), ...unit('dilla-small', hx(27), 'test-integration-test-ring', 400),
+    ...scriptUnits('dilla-big', hx(10), hx(11), 600, 101 * 1024), ...built('dilla-big', 12),
+    // The control: the same shapes with a small build script.
+    ...scriptUnits('dilla-small', hx(10), hx(11), 600), ...built('dilla-small', 12),
   ], { cargoToml: '[workspace]\nmembers = ["core/vendor/livekit"]\n' });
   mkdirSync(join(root, 'core/vendor/livekit'), { recursive: true });
   writeFileSync(join(root, 'core/vendor/livekit/Cargo.toml'), '[package]\nname = "livekit"\n');
   const kept = () => {
-    for (const pkg of [...pinned, 'livekit']) assert.deepEqual(unitsOf(root, pkg), [H1, H2], pkg);
-    assert.deepEqual(unitsOf(root, 'dilla-big'), [10, 11, 12, 13, 14, 15].map(hx));
+    for (const pkg of [...pinned, 'livekit']) assert.deepEqual(unitsOf(root, pkg), [1, 2, 3, 4, 5, 6].map(hx), pkg);
+    assert.deepEqual(unitsOf(root, 'dilla-big'), [10, 11, 12, 13, 14, 15, 16, 17].map(hx));
   };
   const r = sweepTarget({ root, busy: idle });
   kept();
-  assert.deepEqual(unitsOf(root, 'dilla-small'), [20, 21, 23, 25, 26, 27].map(hx));
+  assert.deepEqual(unitsOf(root, 'dilla-small'), [10, 11, 13, 14, 15, 17].map(hx));
   assert.equal(r.units, 2);
-  // A cap of 1 byte takes every unpinned executable, and still no pinned one: dilla-big keeps its tests, and ring stays.
+  // A cap of 1 byte takes every unpinned executable, and still no pinned one.
   capTarget({ root, capBytes: 1, busy: idle });
   kept();
-  assert.deepEqual(unitsOf(root, 'dilla-small'), [20, 21, 23, 26, 27].map(hx));
-  rmSync(root, { recursive: true, force: true });
+  assert.deepEqual(unitsOf(root, 'dilla-small'), [10, 11, 13, 14, 15].map(hx));
+});
+
+test('a_workspace_test_named_like_a_pinned_crate_is_swept', () => {
+  // dilla-client's tests/ring.rs is the speaking ring, not the ring crate. A pin is about a dependency's expensive
+  // build, and the unit's package directory tells the two apart.
+  const twice = (pkg, id) => [...unit(pkg, hx(1), id, 300), ...unit(pkg, hx(2), id, 200)];
+  const root = tree([
+    ...twice('dilla-client', 'test-integration-test-ring'),
+    ...twice('dilla-desktop', 'test-integration-test-opus_codec'),
+    ...twice('gpui-ext', 'test-integration-test-livekit_room'), // a workspace member not named dilla-*
+    // Still pinned: a workspace member under a pinned name (the vendored livekit), and a dependency's unit by its stem.
+    ...twice('livekit', 'test-integration-test-room'),
+    ...twice('some-dep', 'test-integration-test-ring'),
+    // deps/, the layout before Rust 1.100, has no package to ask: a `ring-<hash>` there stays pinned by its name.
+    [`debug/deps/ring-${H1}`, 300], [`debug/deps/ring-${H1}.d`, 300], [`debug/deps/ring-${H2}`, 200], [`debug/deps/ring-${H2}.d`, 200],
+  ], { cargoToml: '[workspace]\nmembers = ["clients/gpui-ext", "core/vendor/livekit"]\n' });
+  for (const [dir, name] of [['clients/gpui-ext', 'gpui-ext'], ['core/vendor/livekit', 'livekit']]) {
+    mkdirSync(join(root, dir), { recursive: true });
+    writeFileSync(join(root, dir, 'Cargo.toml'), `[package]\nname = "${name}"\n`);
+  }
+  const pinnedStill = () => {
+    for (const pkg of ['livekit', 'some-dep']) assert.deepEqual(unitsOf(root, pkg), [hx(1), hx(2)], pkg);
+    assert.equal(names(root, 'debug/deps').length, 4);
+  };
+  const r = sweepTarget({ root, busy: idle });
+  for (const pkg of ['dilla-client', 'dilla-desktop', 'gpui-ext']) assert.deepEqual(unitsOf(root, pkg), [hx(2)], pkg);
+  pinnedStill();
+  assert.equal(r.units, 3);
+  // And the cap takes the newest of them like any other test.
+  capTarget({ root, capBytes: 1, busy: idle });
+  for (const pkg of ['dilla-client', 'dilla-desktop', 'gpui-ext']) assert.deepEqual(unitsOf(root, pkg), [], pkg);
+  pinnedStill();
 });
 
 test('a_build_scripts_unit_directories_are_never_swept_or_capped', () => {
   const root = tree([
     ...scriptUnits('dilla-desktop', hx(1), hx(2), 400), ...scriptUnits('dilla-desktop', hx(3), hx(4), 300),
     ...scriptUnits('serde', hx(1), hx(2), 400), ...scriptUnits('serde', hx(3), hx(4), 300),
-    // The control: the same package's lib, built twice.
-    ...unit('dilla-desktop', hx(5), 'lib-dilla_desktop', 200), ...unit('dilla-desktop', hx(6), 'lib-dilla_desktop', 100),
+    // The control: the same package's library, and a test of it built twice.
+    ...unit('dilla-desktop', hx(5), 'lib-dilla_desktop', 200),
+    ...unit('dilla-desktop', hx(6), 'test-integration-test-voice', 200), ...unit('dilla-desktop', hx(7), 'test-integration-test-voice', 100),
   ]);
   assert.equal(sweepTarget({ root, busy: idle }).units, 1);
-  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [1, 2, 3, 4, 6].map(hx));
-  plant(root, unit('dilla-desktop', hx(7), 'test-integration-test-voice', 50));
+  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [1, 2, 3, 4, 5, 7].map(hx));
   capTarget({ root, capBytes: 1, busy: idle });
-  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [1, 2, 3, 4, 6].map(hx), 'the test went, the scripts and the lib stay');
+  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [1, 2, 3, 4, 5].map(hx), 'the test went, the scripts and the library stay');
   assert.deepEqual(unitsOf(root, 'serde'), [1, 2, 3, 4].map(hx));
   assert.ok(existsSync(join(unitDir(root, 'serde', hx(4)), 'out/native/libnative.a')));
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('a_unit_directory_whose_stem_cannot_be_read_stays', () => {
@@ -528,26 +597,24 @@ test('a_unit_directory_whose_stem_cannot_be_read_stays', () => {
     capTarget({ root, capBytes: 1, busy: idle });
     assert.deepEqual(unitsOf(root, 'dilla-desktop'), [H1, H3], what);
     assert.deepEqual([H1, H3].map((h) => allFiles(unitDir(root, 'dilla-desktop', h))), before, what);
-    rmSync(root, { recursive: true, force: true });
   }
   // A directory of a package that is not named by a 16-hex hash is no unit at all.
   const root = tree([...unit('dilla-desktop', 'scratch', id, 300), ...unit('dilla-desktop', `${H1}0`, id, 300), ...unit('dilla-desktop', H2, id, 100)]);
   sweepTarget({ root, busy: idle });
   capTarget({ root, capBytes: 1, busy: idle });
   assert.deepEqual(unitsOf(root, 'dilla-desktop'), [`${H1}0`, 'scratch']);
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('what_an_interrupted_rustc_left_in_out_does_not_hide_the_stem', () => {
-  // As in the real tree: an rmetaXXXXXX temp directory and the unit's own .rcgu.o objects beside a finished build.
+  // As in the real tree: an rmetaXXXXXX temp directory and the unit's own .rcgu.o objects beside a finished build. The
+  // library was built three more times since, so this oldest build is the one to go.
   const root = tree([
-    ...unit('dilla-client', H1, 'lib-dilla_client', 300), ...unit('dilla-client', H2, 'lib-dilla_client', 100),
-    [`debug/build/dilla-client/${H1}/out/rmetaIvvWs6/full.rmeta`, 300],
-    [`debug/build/dilla-client/${H1}/out/dilla_client-${H1}.0iozlqirj3i7lkndk9lyh4igv.1mpso46.rcgu.o`, 300],
+    ...[1, 2, 3, 4].flatMap((n) => unit('dilla-client', hx(n), 'lib-dilla_client', 500 - n * 100)),
+    [`debug/build/dilla-client/${hx(1)}/out/rmetaIvvWs6/full.rmeta`, 400],
+    [`debug/build/dilla-client/${hx(1)}/out/dilla_client-${hx(1)}.0iozlqirj3i7lkndk9lyh4igv.1mpso46.rcgu.o`, 400],
   ]);
   assert.equal(sweepTarget({ root, busy: idle }).units, 1);
-  assert.deepEqual(unitsOf(root, 'dilla-client'), [H2]);
-  rmSync(root, { recursive: true, force: true });
+  assert.deepEqual(unitsOf(root, 'dilla-client'), [2, 3, 4].map(hx));
 });
 
 test('the_cap_removes_the_oldest_unit_directories_first_until_under_the_cap', () => {
@@ -574,6 +641,7 @@ test('the_cap_removes_the_oldest_unit_directories_first_until_under_the_cap', ()
   assert.equal(a.cappedUnits, 1);
   assert.equal(a.capped, 0);
   assert.equal(a.units, 1);
+  assert.equal(a.overCap, false);
   assert.ok(a.after <= full - 10 * KIB && a.after > 0);
   assert.ok(a.before - a.after >= 128 * KIB && a.before - a.after < 160 * KIB, `a unit is ${a.before - a.after} bytes`);
   // 160 KiB over: the oldest unit is not enough, so the next oldest goes, which is a 64 KiB file of deps/, and no more.
@@ -588,7 +656,7 @@ test('the_cap_removes_the_oldest_unit_directories_first_until_under_the_cap', ()
   assert.deepEqual(left(three), [0, 0, 0, 0]);
   assert.equal(c.cappedUnits, 3);
   assert.deepEqual(unitsOf(three, 'serde'), [H1]);
-  for (const d of [one, two, three]) rmSync(d, { recursive: true, force: true });
+  assert.equal(c.overCap, true, 'the library is over a cap of 1 byte');
 });
 
 test('a_unit_executable_linked_into_target_debug_frees_nothing_until_its_last_link_goes', () => {
@@ -606,7 +674,6 @@ test('a_unit_executable_linked_into_target_debug_frees_nothing_until_its_last_li
   assert.deepEqual(unitsOf(root, 'dilla-core'), []);
   assert.ok(existsSync(join(root, 'target/debug/dilla-bot-core')));
   assert.ok(r.after >= 1024 * KIB && r.after <= 1100 * KIB, `what is left is the linked executable: ${r.after}`);
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('the_old_deps_layout_is_still_swept', () => {
@@ -626,7 +693,6 @@ test('the_old_deps_layout_is_still_swept', () => {
   assert.equal(names(root, 'debug').includes('incremental'), false);
   assert.equal(r.removed, 4, 'three files of deps/ and one of incremental/');
   assert.equal(r.units, 1);
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('a_busy_cargo_skips_the_new_layout_too', () => {
@@ -648,7 +714,6 @@ test('a_busy_cargo_skips_the_new_layout_too', () => {
   // The control: the same tree, once cargo is done.
   assert.equal(sweepTarget({ root, busy: idle }).units, 1);
   assert.deepEqual(unitsOf(root, 'dilla-core'), [H2]);
-  rmSync(root, { recursive: true, force: true });
 });
 
 test('a_symlink_in_the_new_layout_is_never_followed', () => {
@@ -680,7 +745,7 @@ test('a_symlink_in_the_new_layout_is_never_followed', () => {
     const there = elsewhere();
     const before = allFiles(there);
     assert.equal(before.length, 14, what);
-    const root = mkdtempSync(join(tmpdir(), 'dilla-sweep-'));
+    const root = tmp();
     const links = plantLinks(root, there);
     const intact = () => {
       assert.deepEqual(allFiles(there), before, what);
@@ -693,8 +758,6 @@ test('a_symlink_in_the_new_layout_is_never_followed', () => {
     capTarget({ root, capBytes: 1, busy: idle });
     intact();
     if (what !== 'build/ is a link') assert.equal(allFiles(join(root, 'target/debug/build')).length, links.length, what);
-    rmSync(root, { recursive: true, force: true });
-    rmSync(dirname(dirname(dirname(there))), { recursive: true, force: true });
   }
 });
 
@@ -717,7 +780,6 @@ test('nothing_outside_target_is_removed_even_when_a_listing_lies', () => {
   assert.throws(() => capTarget({ root: two, capBytes: 1, busy: idle, fs: lying(two) }), { code: 'EOUTSIDE' });
   for (const [root, hashes] of [[one, [H2, H3]], [two, [H2]]]) {
     for (const h of hashes) assert.equal(allFiles(join(root, h)).length, 7, `${h} is whole`);
-    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -732,6 +794,9 @@ test('the_log_line_counts_unit_directories_beside_files', () => {
   assert.match(line, /^target sweep\+cap 100G \(logical bytes; btrfs zstd stores about a third\): 0G -> 0G \(swept 2 files and 1 unit directories, capped 0 files and 0 unit directories\)$/);
   // A cap of 0.000001 GiB (about 1 KiB) is under any file that is left: the fallback takes the files of deps/ and every test's unit.
   const capped = runTargetCap(root, { DILLA_TARGET_CAP_GB: '0.000001' }, idle);
-  assert.match(capped, /: 0G -> 0G \(swept 0 files and 0 unit directories, capped 2 files and 3 unit directories\)$/);
-  rmSync(root, { recursive: true, force: true });
+  // What is left is serde's library unit, which the cap never takes: the line says the target is still over, and why.
+  assert.match(capped, /: 0G -> 0G \(swept 0 files and 0 unit directories, capped 2 files and 3 unit directories\); still over the cap: no test, bin or example is left to take, and the cap takes no library unit$/);
+  assert.deepEqual(unitsOf(root, 'serde'), [H1]);
+  // Under the cap the line ends at the counts.
+  assert.match(runTargetCap(root, { DILLA_TARGET_CAP_GB: '100' }, idle), /capped 0 files and 0 unit directories\)$/);
 });

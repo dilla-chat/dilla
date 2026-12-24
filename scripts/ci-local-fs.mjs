@@ -325,7 +325,8 @@ function workspaceCrates(root, fs) {
 // superseded(), on the same fields:
 //   path, files, mtimeMs   where it is, the files it holds (see filesUnder), and its age: the mtime of its newest file;
 //   unit                   whether it is a unit directory, which is removed whole;
-//   names                  what the pinned set and the workspace are asked about: its stem, and a unit's package as well;
+//   names                  what the workspace and the pinned set are asked about: its stem, and a unit's package as well
+//                          (a workspace package's unit is pinned by its package alone, see judgeDebug);
 //   stem, part, owner      its class: what was built (`voice`, `libdilla_core`), which of that stem's outputs it is (a deps
 //                          file's extension, a unit's kind), and whose it is (the crate's dir, a unit's package dir);
 //   full                   whether a build made it (an rlib or an executable) or a check or clippy did (an rmeta only);
@@ -460,14 +461,21 @@ function unitsUnder(debug, fs) {
 }
 
 /**
+ * How many unit directories of one workspace library stay, builds and checks counted apart. Agents build several
+ * feature sets in one tree, each under its own hash, and with one kept they would rebuild each other's libraries.
+ */
+const LIB_UNITS_KEPT = 3;
+
+/**
  * The outputs a newer build made useless: the one rule, for a file of deps/ and a unit directory alike.
- * - A pinned stem never, nor any unit of a pinned package.
+ * - Nothing pinned (see `pinned` in judgeDebug).
  * - An executable (a test, a bin, an example; in deps/ its `.d` with it) when its owner is known.
  * - A library (rlib, rmeta, `.d`; a lib unit) only of a workspace crate: one dependency built with two feature sets or
  *   profiles has two live hashes.
  * - Nothing else.
- * Within a class (stem, part, owner, and built or checked) only what is older than the newest goes: same stem, a newer
- * sibling. So a check and a build never supersede each other, nor do a package's lib and its tests, nor two of one age.
+ * Within a class (stem, part, owner, and built or checked) the newest stays, and the LIB_UNITS_KEPT newest of a
+ * library's unit directories; what has that many newer siblings goes. So a check and a build never supersede each
+ * other, nor do a package's lib and its tests, nor two of one age.
  */
 function superseded(outputs, pinned, isWorkspace) {
   const sweepable = outputs.filter((o) => {
@@ -477,9 +485,10 @@ function superseded(outputs, pinned, isWorkspace) {
     return false;
   });
   const classOf = (o) => `${o.stem}\0${o.part}\0${o.owner}\0${o.full ? 'full' : 'light'}`;
-  const newest = new Map();
-  for (const o of sweepable) newest.set(classOf(o), Math.max(newest.get(classOf(o)) ?? 0, o.mtimeMs));
-  return sweepable.filter((o) => o.mtimeMs < newest.get(classOf(o)));
+  const ages = new Map();
+  for (const o of sweepable) ages.set(classOf(o), [...(ages.get(classOf(o)) ?? []), o.mtimeMs]);
+  const kept = (o) => (o.unit && o.role === 'lib' ? LIB_UNITS_KEPT : 1);
+  return sweepable.filter((o) => ages.get(classOf(o)).filter((m) => m > o.mtimeMs).length >= kept(o));
 }
 
 /**
@@ -495,7 +504,13 @@ function judgeDebug(root, debug, fs) {
     const bare = stem.startsWith('lib') ? stem.slice(3) : stem;
     return bare.startsWith('dilla_') || workspace.has(bare) || workspace.has(stem);
   };
-  const pinned = (o) => o.names.some((n) => stemPinned(n, big));
+  // A pin is about a dependency's expensive build. A unit of a workspace package is pinned by its package alone (the
+  // vendored livekit, a crate with a big build script), never by a stem that reads like a pinned crate: dilla-client's
+  // test `ring` is not the ring crate. A file of deps/ has no package to ask, so its stem still decides.
+  const pinned = (o) => {
+    const names = o.unit && isWorkspace(underscored(o.pkg)) ? [o.pkg] : o.names;
+    return names.some((n) => stemPinned(n, big));
+  };
   const outputs = [...depsOutputs(debug, fs), ...units.filter((u) => u.role !== null && u.role !== 'script')];
   return { outputs, pinned, stale: superseded(outputs, pinned, isWorkspace) };
 }
@@ -551,23 +566,23 @@ export function sweepTarget({ root, busy, fs = nodeFs }) {
  * that cannot be read, target/ci-local and target/release are never touched, so the result can stay over the cap. A cap
  * of 0 turns the whole thing off, the sweep included. A running cargo (busy()) makes it change nothing.
  * Returns the sizes and the counts: `swept` and `capped` files (`removed` is both), `sweptUnits` and `cappedUnits` unit
- * directories (`units` is both).
+ * directories (`units` is both); and `overCap`, true when everything the cap may take is gone and the size is still over.
  */
 export function capTarget({ root, capBytes, busy, fs = nodeFs }) {
   const target = join(root, 'target');
   const sizeOf = () => uniqueSize(filesUnder(target, fs));
   if (capBytes <= 0) {
     const size = isLink(target, fs) || isLink(join(target, 'debug'), fs) ? 0 : sizeOf();
-    return { before: size, after: size, removed: 0, swept: 0, capped: 0, units: 0, sweptUnits: 0, cappedUnits: 0 };
+    return { before: size, after: size, removed: 0, swept: 0, capped: 0, units: 0, sweptUnits: 0, cappedUnits: 0, overCap: false };
   }
   const swept = sweepTarget({ root, busy, fs });
-  if (swept.skipped) return { ...swept, swept: 0, capped: 0, sweptUnits: 0, cappedUnits: 0 };
+  if (swept.skipped) return { ...swept, swept: 0, capped: 0, sweptUnits: 0, cappedUnits: 0, overCap: false };
   let size = swept.after;
   let capped = 0;
   let cappedUnits = 0;
   const done = (after) => ({
     before: swept.before, after, removed: swept.removed + capped, swept: swept.removed, capped,
-    units: swept.units + cappedUnits, sweptUnits: swept.units, cappedUnits,
+    units: swept.units + cappedUnits, sweptUnits: swept.units, cappedUnits, overCap: size > capBytes,
   });
   if (size <= capBytes) return done(size);
   // Links each inode still has: removing a link frees the blocks only when it was the last one.
@@ -615,5 +630,7 @@ export function runTargetCap(root, env = process.env, busy = () => cargoBusy(roo
   const r = capTarget({ root, capBytes, busy });
   if (r.skipped === 'symlink') return 'target sweep+cap: skipped, target/debug is a symlink';
   if (r.skipped === 'busy') return 'target sweep+cap: skipped, cargo is running';
-  return `target sweep+cap ${gib(capBytes)} (logical bytes; btrfs zstd stores about a third): ${gib(r.before)} -> ${gib(r.after)} (swept ${r.swept} files and ${r.sweptUnits} unit directories, capped ${r.capped} files and ${r.cappedUnits} unit directories)`;
+  const line = `target sweep+cap ${gib(capBytes)} (logical bytes; btrfs zstd stores about a third): ${gib(r.before)} -> ${gib(r.after)} (swept ${r.swept} files and ${r.sweptUnits} unit directories, capped ${r.capped} files and ${r.cappedUnits} unit directories)`;
+  // Without this the sizes alone read as a cap that did not run.
+  return r.overCap ? `${line}; still over the cap: no test, bin or example is left to take, and the cap takes no library unit` : line;
 }

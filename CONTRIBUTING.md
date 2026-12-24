@@ -42,9 +42,9 @@ distribution-packaged Rust keeps working if you remove the `PATH` entry.
 
 Build with `npm run cargo -- <args>` (or run `npm run target:cap` after plain cargo): it sweeps the build output a newer
 build superseded, so `target/` stays small. That covers cargo's unit directories under `target/debug/build/<package>/`
-(the layout since Rust 1.100) and the `target/debug/deps` files of the layout before. It never touches the native
-crates' artifacts, so nothing expensive rebuilds. What is pinned and why is in `docs/dev/testing.md`,
-"Keeping target/ small".
+(the layout since Rust 1.100; a workspace library keeps its three newest) and the `target/debug/deps` files of the
+layout before. It never touches the native crates' artifacts, so nothing expensive rebuilds. What is pinned and why is
+in `docs/dev/testing.md`, "Keeping target/ small".
 
 ## Protocol changes
 
