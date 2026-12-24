@@ -642,3 +642,50 @@ func TestASentReleaseLogsOneLineWithoutDetail(t *testing.T) {
 		}
 	}
 }
+
+// A post the server closed without accepting (the poster's not_accepted: the Bot sealed it at an epoch the group has
+// moved past, 422 E_COMMIT_INVALID) asks for a pass of the installation, whose membership sync catches the group up,
+// before its next try; a retry without it is sealed at the same stale epoch (bot-fix-review M-4). Other refusals ask for
+// none: the Bot not yet in the group or the group busy are not cured by a sync.
+func TestAStaleEpochReleaseRefusalSyncsBeforeRetrying(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		refuse error
+		passes int
+	}{
+		{name: "not accepted", refuse: service.ErrReleaseNotAccepted, passes: 1},
+		{name: "not joined", refuse: service.ErrBotNotJoined},
+		{name: "group busy", refuse: service.ErrGroupBusy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			passes := 0
+			f := newInstallationFeed(feedID(9), feedID(1), feedID(8), quietLogger(), func() { passes++ })
+			now := time.Unix(1_800_000_000, 0)
+			f.now = func() time.Time { return now }
+			answers := []error{tc.refuse, nil}
+			passesAtRetry := -1
+			f.setDeps(feedDeps{release: func(context.Context, releaseEvent) error {
+				if len(answers) == 1 {
+					passesAtRetry = passes
+				}
+				err := answers[0]
+				answers = answers[1:]
+				return err
+			}})
+			ev := publishedEvent("Title", "body")
+			f.mu.Lock()
+			f.releases[releaseOperationID(ev.Community, ev.Channel, ev.Tag, ev.Event)] = &pendingRelease{ev: ev}
+			f.mu.Unlock()
+
+			f.runReleases(t.Context())
+			now = now.Add(time.Hour)
+			f.runReleases(t.Context())
+			if passesAtRetry != tc.passes || passes != tc.passes {
+				t.Fatalf("passes asked before the retry = %d (in all %d), want %d", passesAtRetry, passes, tc.passes)
+			}
+			if f.pendingReleases() != 0 {
+				t.Fatalf("pending = %d, want the retried post confirmed", f.pendingReleases())
+			}
+		})
+	}
+}
