@@ -91,3 +91,39 @@ func TestTextIntakeDeferredLogsTheFailingStage(t *testing.T) {
 		})
 	}
 }
+
+// One group's failed sync (the membership pass's text or call source sync) no longer skips the poll's other stages:
+// the gateway subscribe and the event-journal drain still run, and the poll still reports the membership stage (review
+// I-2). Any other membership failure still stops the poll before them.
+func TestAGroupSyncFailureStillSubscribesAndDrainsEvents(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		runs bool
+	}{
+		{name: "text source sync", err: &service.MembershipPhaseError{Phase: service.MembershipPhaseTextSourceSync}, runs: true},
+		{name: "call source sync", err: &service.MembershipPhaseError{Phase: service.MembershipPhaseCallSourceSync}, runs: true},
+		{name: "welcome fetch", err: &service.MembershipPhaseError{Phase: service.MembershipPhaseWelcomeFetch}},
+		{name: "other", err: errors.New("community read failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			subscribed, drained := false, false
+			subscribe := func(context.Context) error { subscribed = true; return nil }
+			poll := newTextPoller(stageMembership{tc.err}, nil, subscribe, drainEvents{&drained})
+			err := poll(context.Background())
+			if textPollStage(err) != textPollMembership || !errors.Is(err, tc.err) {
+				t.Fatalf("poll error %v (stage %q), want the membership failure", err, textPollStage(err))
+			}
+			if subscribed != tc.runs || drained != tc.runs {
+				t.Fatalf("subscribed=%v drained=%v, want %v", subscribed, drained, tc.runs)
+			}
+		})
+	}
+}
+
+type drainEvents struct{ drained *bool }
+
+func (e drainEvents) PollOnce(context.Context, service.GroupEventHandler) (service.GroupEventPollResult, error) {
+	*e.drained = true
+	return service.GroupEventPollResult{}, nil
+}
