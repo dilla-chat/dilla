@@ -271,85 +271,10 @@ its `std::string` and returns it from the virtual `what()`) and `throw_error(std
 `std::invalid_argument` is a known exclusion) and `include/` (the `src/*.cpp` error paths, `frame_cryptor.h`'s
 key-index errors and `yuv_helper.h`'s `THROW_ON_ERROR`) goes through it, each marked `DILLA PATCH`. Linux and macOS
 behave as before (their `std::runtime_error` already copied). Guard:
-`clients/desktop/dilla-desktop/tests/vendored_patches.rs` (`webrtc_sys_throws_only_owned_errors`) fails on any `throw`
-of a std exception type (`runtime_error`, `logic_error`, `invalid_argument`, ...) with parentheses or braces under those
-directories; and `clients/desktop/dilla-media/tests/hook_enforced.rs`).
-- `src/peer_connection.cpp`: `add_track`, `add_transceiver` and `add_transceiver_for_media`
-  attach a `DillaFrameTransformer` to the new sender before the negotiation that starts its RTP (a
-  sender without a track gets one bound to no track, which drops every frame), so no sender exists
-  without one; `OnTrack` attaches one to the receiver synchronously, before Rust learns of the
-  track.
-- `src/rtp_sender.cpp`: `set_track` never replaces a sender's transformer. libwebrtc's ChannelSend
-  takes one transformer delegate per stream (a second is an `RTC_DCHECK`), so under the hook a
-  sender takes back only the track its transformer was attached for (after a null swap); any other
-  track is refused (`set_track` answers false). dilla-media never needs one: it switches the
-  microphone device under the same track. (Task 2's glue attached a fresh transformer here; upstream
-  dereferenced a null track here.)
-- `include/livekit/frame_cryptor.h`: LiveKit's `KeyProvider::set_sif_trailer` (the room's
-  server-injected-frame trailer from the join response) is also handed to the hook, which drops a
-  frame ending in it before any SFrame header is parsed.
-- `src/frame_cryptor.cpp`, `src/packet_trailer.cpp`: while a hook is installed, LiveKit's
-  `FrameCryptorTransformer`, its chained packet-trailer transformer and the packet-trailer handlers
-  are never set on a sender or receiver, so nothing replaces the hook (protocol/05 refuses packet
-  trailers anyway).
-
-Every transformer has an opaque handle, process-unique and never reused, which Rust learns when the
-transformer is attached (`attached`) and which names it in every later call. A receiver is bound by
-that handle, found from the subscribed track's own C++ object (`receiver_handle`, compared by
-identity; see libwebrtc 0.4.1 below), never by a track id string the SFU chose; dilla-media refuses a
-second bind of a handle.
-
-The transformer has no pass-through of its own: every frame goes to Rust, and only a frame Rust
-answers `Replace` (sealed or authenticated bytes) or `PassUnchanged` goes on. `PassUnchanged` is
-enforced in C++: it forwards only a zero-byte Opus frame on an audio transformer and drops (and
-reports, `pass_refused`) anything else so answered. `Hold` keeps the frame in a strict
-per-transformer FIFO bounded by protocol/05's 2 000 ms, 256 frames and 8 MiB; the FIFO is retried on
-every later frame, on every `drain` (dilla-media calls it after each key install and each binding)
-and every 20 ms on the hook's own timer thread, so a held frame of a silent track still expires.
-Past a bound the oldest is dropped and reported, never released unauthenticated. The same timer
-sends the key-frame requests the hook asks for (`key_frame_requests`) through
-`VideoTrackSourceInterface::GenerateKeyFrame` on the receiving track's source, which libwebrtc turns
-into an RTCP PLI to the publisher. The timer thread (`dilla-hold-tick`) belongs to the C++ glue,
-which stops and joins it when `exit()` runs the static destructors; the hook and the transformer
-registry are never destroyed, because libwebrtc's own threads, which nothing joins, can still run a
-transformer then (the registry used to be freed under the timer at exit, a SIGSEGV after the
-dilla-desktop voice tests had passed; `tests/hook_exit.rs`).
-
-Remove this copy when upstream exposes an equivalent custom frame transformer.
-
-Also added (GPUI parity plan Package 12, inline video): a standalone video decoder for the desktop's attachment
-player, wholly dilla's: `include/livekit/dilla_video_decoder.h`, `src/dilla_video_decoder.{cpp,rs}`
-(`webrtc_sys::dilla_video_decoder::VideoDecoder`), built and exported from `build.rs` and `src/lib.rs`. It makes
-libwebrtc's own software decoders directly (libvpx VP8/VP9, dav1d AV1, the bundled FFmpeg H.264 on Linux and
-Windows; the macOS prebuilt's FFmpeg has no H.264, so macOS sends H.264 to the system player). VideoToolbox (macOS
-H.264/H.265, through LiveKit's `VideoDecoderFactory`) only with the webrtc-sys feature `dilla-video-toolbox` (`cargo build -p dilla-desktop --features webrtc-sys/dilla-video-toolbox`)
-(`DILLA_VIDEO_TOOLBOX`), off by default. Its decode test failed on macOS CI: first a SIGSEGV, and by the 2026-11-16
-run (each format decoded in a child process) exit 101, the same failure a Mac shows. The SIGSEGV does not reproduce on
-macOS 27. The cause, found on a Mac (2026-11-18): VideoToolbox answers each picture on its own thread after `Decode`
-returns, so the pictures of the last units fed were still in flight when the feeding stopped at the end of the file,
-and were never collected (15 or 16 of 20). The fix: for an asynchronous decoder, `decode` waits (at most 100 ms) until
-the callback for the unit just fed has come, picture or none. With every picture in, a second fault showed: libwebrtc's
-VideoToolbox decoder asks for full-range NV12 (`kCVPixelFormatType_420YpCbCr8BiPlanarFullRange`) and tags no colour
-space, so the glue converted its samples as video range (dark pictures darker, light ones lighter); its pictures now
-convert as full range. Teardown releases the decoder before dropping its
-callback, and a callback during teardown keeps nothing. `webrtc_sys::dilla_video_decoder::VIDEO_TOOLBOX` tells
-dilla-desktop's tests which build they run in. It feeds the decoder access units Rust demuxed from the decrypted file, and converts
-each picture to BGRA with libyuv (the colour matrix the bitstream names, BT.601 when it names none), scaled down to
-fit the box Rust gives. No PeerConnection, transformer or network is involved, and nothing in libwebrtc is rebuilt.
-
-Also changed (winter batch Task 4, 2026-12-23): the C++ glue's error text is owned by the exception. On Windows,
-`build.rs` compiles the glue with libwebrtc's `webrtc.ninja` defines, which include `_HAS_EXCEPTIONS=0`. There
-MSVC's `std::exception` is `stdext::exception`, which keeps only the `const char*` it is given, so
-`throw std::runtime_error(serialize_error(..))` left `what()` pointing at a temporary `std::string` that was freed
-before cxx's `catch (const std::exception&)` copied it. The text arrived garbled (`hook_enforced` skipped its
-`E_DILLA_NO_FRAME_HOOK` check on Windows), or, when the heap reused the block, the debug `copy_nonoverlapping`
-precondition aborted the test process. `include/livekit/rtc_error.h` adds `OwnedError` (a `std::exception` that owns
-its `std::string` and returns it from the virtual `what()`) and `throw_error(std::string)`; every throw under `src/`
-(except the vendored NVIDIA SDK in `src/nvidia/`, whose exceptions own their text; `NvCodecUtils.h`'s
-`std::invalid_argument` is a known exclusion) and `include/` (the `src/*.cpp` error paths, `frame_cryptor.h`'s key-index errors and `yuv_helper.h`'s
-`THROW_ON_ERROR`) goes through it, each marked `DILLA PATCH`. Linux and macOS behave as before (their
-`std::runtime_error` already copied). Guard: `clients/desktop/dilla-desktop/tests/vendored_patches.rs`
-(`webrtc_sys_throws_only_owned_errors`) fails on any `throw` of a std exception type (`runtime_error`, `logic_error`, `invalid_argument`, ...) with parentheses or braces under those directories; and
+`clients/desktop/dilla-desktop/tests/vendored_patches.rs` (`webrtc_sys_throws_only_owned_errors`) scans the whole text of every file under those directories (skipping
+`src/nvidia/`), with comments and string literals masked, and fails on any `throw` of a std exception type
+(`runtime_error`, `logic_error`, `invalid_argument`, ...), spelled `std::` or `::std::` or bare, followed by
+parentheses or brace-init, even when split across lines; and
 `clients/desktop/dilla-media/tests/hook_enforced.rs` checks the reason on every OS. Drop this when upstream owns its
 messages or the glue stops inheriting `_HAS_EXCEPTIONS=0`.
 
