@@ -11,11 +11,12 @@
 //! ./cmd/dillabot`, or `DILLABOT`) and `dilla-bot-core` (`cargo build -p dilla-bot-core --release`, at
 //! `$CARGO_TARGET_DIR/release` else `target/release`, or `DILLA_BOT_CORE`).
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::{Host, repo_root};
 
@@ -47,6 +48,8 @@ pub(super) struct BotSide {
     resynced: Arc<AtomicUsize>,
     /// The Bot's "bot text group resync refused" lines (each names a fixed code).
     resync_refusals: Arc<Mutex<Vec<String>>>,
+    /// The newest [`LINES_KEPT`] lines of the host's output, as [`HostLine`] keeps them.
+    lines: Arc<Mutex<VecDeque<HostLine>>>,
     running: AtomicBool,
     /// Stops the wall-clock follower.
     stop_clock: Arc<AtomicBool>,
@@ -56,6 +59,158 @@ impl Drop for BotSide {
     fn drop(&mut self) {
         self.stop_clock.store(true, Ordering::SeqCst);
     }
+}
+
+/// How many of the host's newest lines are kept for [`Host::bot_host_lines`].
+const LINES_KEPT: usize = 4096;
+
+/// The log messages a test may repeat when it says what the instance and its Bot were doing ([`HostLine::message`]): the
+/// lines on and beside a sealed command's path, each as the Go side writes it (cmd/dillabot, internal/bot,
+/// internal/botsupervisor, internal/gateway). Each is a fixed text with no id, name or payload in it. A line with any
+/// other message is kept without one, so a message put together at run time is never repeated. A message the Go side
+/// rewords loses its name here until this list follows; its time, level and wait are still kept.
+const NAMED_LINES: &[&str] = &[
+    // A wait on a command's path, logged with how long it was.
+    "bot helper gate wait",
+    "bot rate limiter wait",
+    "bot command waiting for a replacement helper",
+    "bot command answer waiting for a replacement helper",
+    // A command that was not answered as usual.
+    "bot command refused",
+    "bot command open failed",
+    "bot command answer not sealed",
+    "bot command answer not delivered",
+    "bot command handler ended without a final answer",
+    "bot command relay malformed",
+    "bot command relay for no sealed intake",
+    "bot command intake queue full; command dropped",
+    "bot text command intake deferred",
+    // The Bot's feed and its connection.
+    "bot feed ready for commands",
+    "bot feed not ready within the budget",
+    "bot feed event held; applying it again",
+    "bot feed event given up after its retries; its user stays held",
+    "bot feed event dropped",
+    "bot gateway acknowledgement deferred",
+    "bot gateway reconnect scheduled",
+    "bot gateway requires session reconciliation",
+    "gateway: read loop ended",
+    "gateway: connection suspended",
+    // The Bot's passes, which share the helper with its commands.
+    "bot installations changed; reconciling",
+    "bot installation or interaction group still joining; reconciling it again",
+    "bot installation identity and membership reconciled",
+    "bot identity reconciliation healthy",
+    "bot moderation evidence retention maintenance complete",
+    "bot installation poll degraded",
+    "bot installation poll recovered",
+    "bot scheduled work deferred",
+    "bot limiter cache admission deferred",
+    "bot runtime status report deferred",
+    // The Bot's process and its helper's.
+    "bot service starting",
+    "bot service healthy",
+    "bot native helper starting",
+    "bot native helper closed",
+    "the Bot started",
+    "the Bot exited",
+    "restarting the Bot",
+    "stopping the Bot",
+];
+
+/// The levels the Go side logs at.
+const LEVELS: &[&str] = &["DEBUG", "INFO", "WARN", "ERROR"];
+
+/// A wait line's `priority`, in the order the Bot numbers them (internal/bot/client `RequestPriority`): the helper's
+/// gate logs the name, the rate limiter the number.
+const PRIORITIES: &[&str] = &["background", "interactive", "immediate"];
+
+/// The fields a line says a wait or a step's length in, each a whole number of ms.
+const WAIT_FIELDS: &[&str] = &["duration_ms", "wait_ms", "elapsed_ms"];
+
+/// What is kept of one line of the host's output, which carries the instance's log and its supervised Bot's: when the
+/// line was written, and only what a test can repeat in its own output. No text of the line is kept, so an id, a name
+/// or a payload in it cannot reach a log through this.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostLine {
+    /// The line's own `time` (the Go side's wall clock). For a line without one (a panic, the helper's own stderr),
+    /// when this process read it.
+    pub at: SystemTime,
+    /// `DEBUG`, `INFO`, `WARN` or `ERROR`.
+    pub level: Option<&'static str>,
+    /// The line's message, when it is one of the fixed texts this file lists ([`NAMED_LINES`]).
+    pub message: Option<&'static str>,
+    /// A wait line's `priority`: `background`, `interactive` or `immediate`.
+    pub priority: Option<&'static str>,
+    /// How long the line says something waited or took, in ms (`duration_ms`, `wait_ms` or `elapsed_ms`).
+    pub waited_ms: Option<u64>,
+}
+
+impl HostLine {
+    /// What is kept of `line`, read from the host at `read_at`.
+    pub fn read(line: &str, read_at: SystemTime) -> HostLine {
+        use serde_json::Value;
+        let record = serde_json::from_str::<Value>(line).ok();
+        let field = |key: &str| record.as_ref().and_then(|r| r.get(key));
+        let text = |key: &str| field(key).and_then(Value::as_str);
+        let listed = |list: &[&'static str], value: Option<&str>| {
+            value.and_then(|v| list.iter().copied().find(|l| *l == v))
+        };
+        let priority = match field("priority") {
+            Some(Value::String(name)) => listed(PRIORITIES, Some(name)),
+            Some(Value::Number(n)) => n
+                .as_u64()
+                .and_then(|n| PRIORITIES.get(usize::try_from(n).ok()?).copied()),
+            _ => None,
+        };
+        HostLine {
+            at: text("time").and_then(rfc3339).unwrap_or(read_at),
+            level: listed(LEVELS, text("level")),
+            message: listed(NAMED_LINES, text("msg")),
+            priority,
+            waited_ms: WAIT_FIELDS
+                .iter()
+                .find_map(|key| field(key).and_then(Value::as_u64)),
+        }
+    }
+}
+
+/// An RFC 3339 time as Go's slog writes it (`2026-12-24T16:06:13.382534444Z`, or with an offset such as `+01:00`).
+fn rfc3339(text: &str) -> Option<SystemTime> {
+    let number = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
+    let punctuation = [(4, "-"), (7, "-"), (10, "T"), (13, ":"), (16, ":")];
+    if !punctuation
+        .iter()
+        .all(|(at, mark)| text.get(*at..*at + 1) == Some(*mark))
+    {
+        return None;
+    }
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
+    let rest = text.get(19..)?;
+    let (fraction, zone) = match rest.strip_prefix('.') {
+        Some(r) => r.split_at(r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len())),
+        None => ("", rest),
+    };
+    let nanos = format!("{fraction:0<9}").get(..9)?.parse::<u32>().ok()?;
+    let east = match zone.as_bytes() {
+        b"Z" => 0,
+        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
+            let seconds = number(text.len() - 5, text.len() - 3)? * 3600
+                + number(text.len() - 2, text.len())? * 60;
+            if *sign == b'-' { -seconds } else { seconds }
+        }
+        _ => return None,
+    };
+    // The days from 1970-01-01 to the civil date (proleptic Gregorian), counted in years that begin in March.
+    let years = if month <= 2 { year - 1 } else { year };
+    let (era, year_of_era) = (years.div_euclid(400), years.rem_euclid(400));
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100
+        + day_of_year
+        - 719_468;
+    let unix = days * 86_400 + hour * 3600 + minute * 60 + second - east;
+    Some(SystemTime::UNIX_EPOCH + Duration::new(u64::try_from(unix).ok()?, nanos))
 }
 
 fn env_or(var: &str, default: PathBuf) -> PathBuf {
@@ -109,18 +264,27 @@ pub(super) fn args(
     (a, state)
 }
 
-/// Reads the host's stderr: every line goes on to this process's stderr, and the Bot's health and refusal lines are
-/// counted.
+/// Reads the host's stderr: every line goes on to this process's stderr, the Bot's health and refusal lines are
+/// counted, and what a test can repeat of each line is kept ([`HostLine`]).
 pub(super) fn watch(stderr: std::process::ChildStderr, state_dir: PathBuf) -> BotSide {
     let healthy = Arc::new(AtomicUsize::new(0));
     let refusals = Arc::new(Mutex::new(Vec::new()));
     let resynced = Arc::new(AtomicUsize::new(0));
     let resync_refusals = Arc::new(Mutex::new(Vec::new()));
+    let lines = Arc::new(Mutex::new(VecDeque::new()));
     let (h, r) = (healthy.clone(), refusals.clone());
     let (rs, rr) = (resynced.clone(), resync_refusals.clone());
+    let kept = lines.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(stderr).lines() {
             let Ok(line) = line else { break };
+            {
+                let mut kept = kept.lock().unwrap();
+                if kept.len() == LINES_KEPT {
+                    kept.pop_front();
+                }
+                kept.push_back(HostLine::read(&line, SystemTime::now()));
+            }
             if line.contains("bot service healthy") {
                 h.fetch_add(1, Ordering::SeqCst);
             }
@@ -142,6 +306,7 @@ pub(super) fn watch(stderr: std::process::ChildStderr, state_dir: PathBuf) -> Bo
         refusals,
         resynced,
         resync_refusals,
+        lines,
         running: AtomicBool::new(false),
         stop_clock: Arc::new(AtomicBool::new(false)),
     }
@@ -359,6 +524,17 @@ impl Host {
             b.resynced.load(Ordering::SeqCst),
             b.resync_refusals.lock().unwrap().clone(),
         )
+    }
+
+    /// What the host's output said from `from` to `to`, by each line's own time: the instance's log (warnings and
+    /// errors) and its Bot's, as [`HostLine`] keeps them, in the order read. The newest [`LINES_KEPT`] lines are held.
+    /// A line reaches this a moment after it is written (a thread of this process reads the host's pipe).
+    pub fn bot_host_lines(&self, from: SystemTime, to: SystemTime) -> Vec<HostLine> {
+        let kept = self.bot_side().lines.lock().unwrap();
+        kept.iter()
+            .filter(|l| l.at >= from && l.at <= to)
+            .cloned()
+            .collect()
     }
 
     /// The operator runtime credential's installation list (GET /debug/bot/installations): each row's community id and
