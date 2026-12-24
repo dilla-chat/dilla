@@ -184,17 +184,38 @@ export function targetCapBytes(env = process.env, warn = console.warn) {
 }
 
 /**
+ * The names of the running processes from the process table: `ps -A -o comm=`, one a line (macOS prints the path of
+ * each executable, Linux its name). This is the busy check's one platform read where there is no /proc. It throws when
+ * ps cannot be run, fails, is killed, or lists nothing at all.
+ */
+export function psNames(spawn = spawnSync) {
+  const r = spawn('ps', ['-A', '-o', 'comm='], { encoding: 'utf8', timeout: 10_000 });
+  const names = r.error || r.status !== 0 ? [] : String(r.stdout).split('\n').map((line) => line.trim()).filter(Boolean);
+  if (names.length === 0) throw new Error('target sweep: the process table cannot be read');
+  return names;
+}
+
+/**
+ * Whether a cargo or a rustc is among the names `processNames` gives (see psNames), by the last part of each. The
+ * names carry no cwd, so one anywhere on the machine counts. A read that throws counts as busy: not knowing costs a
+ * skipped sweep, and the other answer would cost units deleted under a running build.
+ */
+function busyByName(processNames) {
+  let names;
+  try { names = processNames(); } catch { return true; }
+  return names.some((n) => /^(?:cargo|rustc)$/.test(basename(n)));
+}
+
+/**
  * Whether a process named cargo or rustc runs with its cwd, or an argument, under `root`. The match is on the process
  * name (/proc/<pid>/comm), so this node process and the shell that started it never count. Unreadable processes are
- * ignored; without /proc (not Linux) the answer is false.
+ * ignored. Where /proc does not list this very process there is no /proc to ask (macOS, or a /proc nobody mounted),
+ * and the process table is asked by name instead (see busyByName). `procDir` and `processNames` are the tests' seams.
  */
-export function cargoBusy(root) {
-  let pids;
-  try {
-    pids = readdirSync('/proc').filter((d) => /^\d+$/.test(d));
-  } catch {
-    return false;
-  }
+export function cargoBusy(root, { procDir = '/proc', processNames = psNames } = {}) {
+  let pids = [];
+  try { pids = readdirSync(procDir).filter((d) => /^\d+$/.test(d)); } catch { /* no /proc */ }
+  if (!pids.includes(String(process.pid))) return busyByName(processNames);
   // /proc reports real paths, so compare against the real root without a trailing slash.
   let base;
   try { base = realpathSync(root); } catch { base = root; }
@@ -202,10 +223,10 @@ export function cargoBusy(root) {
   const under = (p) => p === base || p.startsWith(`${base}/`);
   for (const pid of pids) {
     try {
-      const comm = readFileSync(`/proc/${pid}/comm`, 'utf8').trim();
+      const comm = readFileSync(`${procDir}/${pid}/comm`, 'utf8').trim();
       if (comm !== 'cargo' && comm !== 'rustc') continue;
-      if (under(readlinkSync(`/proc/${pid}/cwd`))) return true;
-      if (readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').some(under)) return true;
+      if (under(readlinkSync(`${procDir}/${pid}/cwd`))) return true;
+      if (readFileSync(`${procDir}/${pid}/cmdline`, 'utf8').split('\0').some(under)) return true;
     } catch { /* gone, or not ours to read */ }
   }
   return false;
@@ -425,22 +446,27 @@ function buildFinished(path, fs) {
  * build (see buildFinished); the unit holds nothing but fingerprint/ and out/; and every name in out/ is that target's
  * stem under this unit's hash, at least one.
  * Anything else is unknown and has `role` null: a build in flight, a failed or interrupted one, a link, a layout this
- * code does not know. An unknown unit protects itself and nothing more. It is never removed, by the sweep or by the
- * cap; it is no output, so it supersedes nothing and is not one of the kept units of its stem; and it does not pin its
- * package (see bigBuildCrates). A build script's unit has role 'script' and is never removed either.
+ * code does not know. An unknown unit protects itself and nothing more. It is no output, so the sweep never removes
+ * it, it supersedes nothing and it is not one of the kept units of its stem; and it does not pin its package (see
+ * bigBuildCrates). A build script's unit has role 'script' and is never removed either.
+ * One kind of unknown unit says a little more, for the cap alone: `unfinishedExec` marks a unit that reads with the
+ * same certainty as a test's, a bin's or an example's and lacks nothing but the finished build. The cap may take it
+ * once nothing in it has changed for a day (see UNFINISHED_IDLE_MS). An unfinished library's unit, and an unfinished
+ * build script's, carry no such mark and are never removed.
  */
 function readUnit(dir, pkg, hash, fs) {
   const files = filesUnder(dir, fs);
   const unit = { path: dir, files, mtimeMs: files.reduce((t, f) => Math.max(t, f.mtimeMs), 0), unit: true, pkg, role: null };
   const prints = namesIn(join(dir, 'fingerprint'), fs);
-  const finished = prints.filter((n) => n.endsWith('.json'));
-  if (finished.length !== 1) return unit;
-  const id = finished[0].slice(0, -'.json'.length);
+  const named = prints.filter((n) => n.endsWith('.json'));
+  if (named.length !== 1) return unit;
+  const id = named[0].slice(0, -'.json'.length);
   const own = new Set([id, `${id}.json`, `dep-${id}`, `output-${id}`, 'invoked.timestamp']);
-  if (prints.some((n) => !own.has(n)) || !buildFinished(join(dir, 'fingerprint', id), fs)) return unit;
+  if (prints.some((n) => !own.has(n))) return unit;
+  const finished = buildFinished(join(dir, 'fingerprint', id), fs);
   const kind = UNIT_KINDS.find((k) => id.startsWith(k.prefix) && id.length > k.prefix.length);
   if (kind === undefined) return unit;
-  if (kind.role === 'script') return { ...unit, role: 'script' };
+  if (kind.role === 'script') return finished ? { ...unit, role: 'script' } : unit;
   if (namesIn(dir, fs).sort().join('/') !== 'fingerprint/out') return unit;
   const stem = underscored(id.slice(kind.prefix.length));
   const exts = [];
@@ -457,12 +483,17 @@ function readUnit(dir, pkg, hash, fs) {
     }
   }
   if (exts.length === 0) return unit;
+  const judged = exts.every((e) => judgedExt(e, kind.role));
+  const names = [stem, underscored(pkg)];
+  // Unfinished, the unit stays unknown. An executable's says so, for the cap; nothing else of it is filled in, so
+  // that no rule for outputs can read it as one.
+  if (!finished) return kind.role === 'exec' && judged ? { ...unit, names, unfinishedExec: true } : unit;
   return {
-    ...unit, names: [stem, underscored(pkg)],
+    ...unit, names,
     stem, part: kind.prefix.slice(0, -1), owner: dirname(dir), full: exts.some((e) => e === '' || e === '.exe' || e === '.rlib'),
     // A unit holding anything the sweep does not judge in deps/ either (a proc-macro's .so, a cdylib, a staticlib) is
     // 'other': neither swept nor capped.
-    role: exts.every((e) => judgedExt(e, kind.role)) ? kind.role : 'other',
+    role: judged ? kind.role : 'other',
   };
 }
 
@@ -517,7 +548,8 @@ function superseded(outputs, pinned, isWorkspace) {
 /**
  * Reads target/debug once for the sweep and the cap: `outputs` (the hashed files of deps/ and the unit directories that
  * can be read and are not a build script's), `pinned` (whether an output, or a loose file by its `names`, is in the
- * pinned set), and `stale` (the outputs a newer build made useless, see superseded()).
+ * pinned set), `stale` (the outputs a newer build made useless, see superseded()), and `unfinished` (the executables'
+ * unit directories whose build did not finish, see readUnit; they are no outputs, and only the cap looks at them).
  */
 function judgeDebug(root, debug, fs) {
   const units = unitsUnder(debug, fs);
@@ -535,7 +567,7 @@ function judgeDebug(root, debug, fs) {
     return names.some((n) => stemPinned(n, big));
   };
   const outputs = [...depsOutputs(debug, fs), ...units.filter((u) => u.role !== null && u.role !== 'script')];
-  return { outputs, pinned, stale: superseded(outputs, pinned, isWorkspace) };
+  return { outputs, pinned, stale: superseded(outputs, pinned, isWorkspace), unfinished: units.filter((u) => u.unfinishedExec) };
 }
 
 /**
@@ -551,6 +583,29 @@ function removeOutput(o, target, fs) {
 }
 
 const oldestFirst = (a, b) => a.mtimeMs - b.mtimeMs;
+
+/**
+ * How long nothing in an unfinished executable's unit directory must have changed before the cap may take it. cargo
+ * empties a unit's finished-build file when it sets out to rebuild the unit, so a unit in a running build changed
+ * moments ago, and one that a failed build left changed when that build ran. A day later it is a leftover: nobody
+ * built that hash again. Taking it then costs nothing, because cargo rebuilds an unfinished unit whatever it holds.
+ */
+const UNFINISHED_IDLE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * When anything in `dir` last changed: the newest mtime of `dir`, of every directory in it and of every file, with no
+ * link followed. Infinity when any of it cannot be read, which reads as "just now".
+ */
+function lastChange(dir, fs) {
+  let newest = 0;
+  const walk = (p) => {
+    const st = fs.lstatSync(p);
+    newest = Math.max(newest, st.mtimeMs);
+    if (st.isDirectory()) for (const n of fs.readdirSync(p)) walk(join(p, n));
+  };
+  try { walk(dir); } catch { return Infinity; }
+  return newest;
+}
 
 /**
  * The removals of one run: the sweep's, then the cap's. `take(batch)` removes the outputs of `batch`, all of them or,
@@ -639,21 +694,27 @@ export function sweepTarget({ root, busy, fs = nodeFs }) {
 }
 
 /**
- * Sweeps (see sweepTarget), then brings `<root>/target` under `capBytes`, stopping as soon as it is: after what a newer
- * build made useless go the files of target/debug/deps and target/debug/examples and the unit directories of
- * executables (tests, bins, examples) in target/debug/build/<package>/, oldest first, a unit directory whole. The
- * pinned set, a library's unit directory that no newer build superseded, a build script's dirs and unit directories, a
- * unit directory that cannot be read or whose build did not finish, target/ci-local and target/release are never
- * touched, so the result can stay over the cap. A cap of 0 turns the whole thing off, the sweep included. As in the
- * sweep, a running cargo makes it change nothing, and one that starts meanwhile stops it there: every file and every
- * unit directory the cap takes is a batch of its own.
+ * Sweeps (see sweepTarget), then brings `<root>/target` under `capBytes`, stopping as soon as it is. After what a newer
+ * build made useless go, a unit directory whole:
+ * - the unit directories of executables (tests, bins, examples) whose build did not finish and in which nothing has
+ *   changed for a day (see UNFINISHED_IDLE_MS, counted back from `now`), the one untouched the longest first;
+ * - then the files of target/debug/deps and target/debug/examples and the unit directories of finished executables in
+ *   target/debug/build/<package>/, oldest first.
+ * The pinned set, a library's unit directory that no newer build superseded, a build script's dirs and unit
+ * directories, a unit directory that cannot be read, an unfinished one that is a library's or changed within the day,
+ * target/ci-local and target/release are never touched, so the result can stay over the cap. A cap of 0 turns the
+ * whole thing off, the sweep included. As in the sweep, a running cargo makes it change nothing, and one that starts
+ * meanwhile stops it there: every file and every unit directory the cap takes is a batch of its own.
  * Returns the sizes and the counts: `swept` and `capped` files (`removed` is both), `sweptUnits` and `cappedUnits` unit
- * directories (`units` is both); `stopped`, true when a cargo stopped the sweep or the cap; and `overCap`, true when
- * everything the cap may take is gone and the size is still over.
+ * directories (`units` is both); `stopped`, true when a cargo stopped the sweep or the cap; `overCap`, true when
+ * everything the cap may take is gone and the size is still over; and `unfinishedLeft`, the unfinished executables'
+ * unit directories the cap looked at and left because they changed within the day.
  */
-export function capTarget({ root, capBytes, busy, fs = nodeFs }) {
+export function capTarget({ root, capBytes, busy, fs = nodeFs, now = Date.now() }) {
   const target = join(root, 'target');
-  const nothing = { removed: 0, swept: 0, capped: 0, units: 0, sweptUnits: 0, cappedUnits: 0, overCap: false, stopped: false };
+  const nothing = {
+    removed: 0, swept: 0, capped: 0, units: 0, sweptUnits: 0, cappedUnits: 0, overCap: false, stopped: false, unfinishedLeft: 0,
+  };
   if (capBytes <= 0) {
     const size = isLink(target, fs) || isLink(join(target, 'debug'), fs) ? 0 : uniqueSize(filesUnder(target, fs));
     return { before: size, after: size, ...nothing };
@@ -663,19 +724,27 @@ export function capTarget({ root, capBytes, busy, fs = nodeFs }) {
   const size = () => swept.before - run.freed;
   let capped = 0;
   let cappedUnits = 0;
+  let unfinishedLeft = 0;
   if (!run.stopped && size() > capBytes) {
-    // The sweep took all that is superseded, and that was not enough. The fallback: any file of deps/ and examples/,
-    // hashed or not, and the unit directory of any executable. Nothing is built from a test, a bin or an example, so
-    // removing one costs its own rebuild and no more. A library's unit directory stays: cargo rebuilds everything built
-    // from a library that was rebuilt, and when that library is a build-dependency it runs the build script again,
-    // which is the native rebuild the pinned set is there to prevent.
+    // The sweep took all that is superseded, and that was not enough. The fallback takes executables only. Nothing is
+    // built from a test, a bin or an example, so removing one costs its own rebuild and no more. A library's unit
+    // directory stays: cargo rebuilds everything built from a library that was rebuilt, and when that library is a
+    // build-dependency it runs the build script again, which is the native rebuild the pinned set is there to prevent.
+    //
+    // First what costs nothing: the executables' unit directories whose build did not finish, once they are leftovers
+    // (see UNFINISHED_IDLE_MS). Each is aged here, by all that is in it, and not by what the sweep's reading saw.
+    const aged = judged.unfinished.filter((u) => !judged.pinned(u)).map((u) => ({ ...u, mtimeMs: lastChange(u.path, fs) }));
+    const leftovers = aged.filter((u) => now - u.mtimeMs >= UNFINISHED_IDLE_MS).sort(oldestFirst);
+    unfinishedLeft = aged.length - leftovers.length;
+    // Then any file of deps/ and examples/, hashed or not, and the unit directory of any finished executable.
     const debug = join(target, 'debug');
     const loose = [...filesUnder(join(debug, 'deps'), fs), ...filesUnder(join(debug, 'examples'), fs)].map((f) => {
       const m = HASHED.exec(basename(f.path));
       return { path: f.path, files: [f], mtimeMs: f.mtimeMs, unit: false, names: m === null ? [] : [m[1]] };
     });
     const executables = judged.outputs.filter((o) => o.unit && o.role === 'exec');
-    for (const o of [...loose, ...executables].filter((o) => !judged.pinned(o) && fs.existsSync(o.path)).sort(oldestFirst)) {
+    const finished = [...loose, ...executables].filter((o) => !judged.pinned(o) && fs.existsSync(o.path)).sort(oldestFirst);
+    for (const o of [...leftovers, ...finished]) {
       if (size() <= capBytes || !run.take([o])) break;
       if (o.unit) cappedUnits++; else capped++;
     }
@@ -684,7 +753,7 @@ export function capTarget({ root, capBytes, busy, fs = nodeFs }) {
     before: swept.before, after: size(), removed: swept.removed + capped, swept: swept.removed, capped,
     units: swept.units + cappedUnits, sweptUnits: swept.units, cappedUnits,
     // A cap that a cargo stopped has not run out of things to take.
-    overCap: !run.stopped && size() > capBytes, stopped: run.stopped,
+    overCap: !run.stopped && size() > capBytes, stopped: run.stopped, unfinishedLeft,
   };
 }
 
@@ -700,6 +769,11 @@ export function runTargetCap(root, env = process.env, busy = () => cargoBusy(roo
   const line = `target sweep+cap ${gib(capBytes)} (logical bytes; btrfs zstd stores about a third): ${gib(r.before)} -> ${gib(r.after)} (swept ${r.swept} files and ${r.sweptUnits} unit directories, capped ${r.capped} files and ${r.cappedUnits} unit directories)`;
   // The counts are what went before a cargo started; the rest waits for the next run.
   if (r.stopped) return `${line}; stopped: cargo started`;
-  // Without this the sizes alone read as a cap that did not run.
-  return r.overCap ? `${line}; still over the cap: no test, bin or example is left to take, and the cap takes no library unit` : line;
+  if (!r.overCap) return line;
+  // Without this the sizes alone read as a cap that did not run. What is left says why: nothing the cap may take, or
+  // unfinished builds too recent to be called leftovers.
+  const left = r.unfinishedLeft === 0
+    ? 'no test, bin or example is left to take'
+    : `no finished test, bin or example is left to take, ${r.unfinishedLeft} unfinished ones changed in the last ${UNFINISHED_IDLE_MS / 3_600_000} hours and wait`;
+  return `${line}; still over the cap: ${left}, and the cap takes no library unit`;
 }

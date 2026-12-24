@@ -119,10 +119,12 @@ crate's rlib/rmeta. If the size is still over the cap it drops the oldest unit d
 and the oldest files in `deps` and `examples`, and stops as soon as the size fits; when nothing it may take is left,
 the log line says the target is still over the cap. It never touches a library's unit directory that the sweep left, a
 build script's output, the native crates' artifacts (see `docs/dev/testing.md`, "Keeping target/ small"), a unit
-directory it can't read with certainty or whose build didn't finish (a rebuild in flight, or one that failed),
-`target/ci-local` or `target/release`. It skips everything while a `cargo` or `rustc` runs under the repo. It checks
-again before every batch of removals and stops when one has started: the log line then ends with
-`stopped: cargo started`, and the next sweep does the rest.
+directory it can't read with certainty, `target/ci-local` or `target/release`. A unit directory whose build didn't
+finish (a rebuild in flight, or one that failed) is never swept; the cap takes it only when it is a test's, bin's or
+example's and nothing in it has changed for 24 hours. It skips everything while a `cargo` or `rustc` runs under the
+repo. It checks again before every batch of removals and stops when one has started: the log line then ends with
+`stopped: cargo started`. The run keeps a stopped sweep owed, as it does a skipped one, and makes it up at the next
+finish with no job inside cargo, or when the run ends.
 `DILLA_TARGET_CAP_GB` sets the cap in GiB, and `0` turns the sweep and the cap off. `npm run target:cap` does the same by
 hand. Hard-linked files (cargo links `target/debug/<bin>` to the executable in its unit directory) count once, and an invalid `DILLA_TARGET_CAP_GB` warns and uses 120.
 

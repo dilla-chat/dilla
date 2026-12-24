@@ -263,8 +263,8 @@ export class Runner {
     this.sweepDeferred = false;
     const line = this.sweepFn();
     if (line) this.log(line);
-    // A sweep skipped because a cargo outside this run is building is still owed.
-    if (line?.includes('skipped, cargo is running')) this.sweepDeferred = true;
+    // A sweep skipped because a cargo outside this run is building is still owed, and so is one that such a cargo stopped.
+    if (line?.includes('skipped, cargo is running') || line?.includes('stopped: cargo started')) this.sweepDeferred = true;
   }
 
   log(line) {

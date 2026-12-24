@@ -110,24 +110,35 @@ and no other job is inside cargo.
   unit directory that the sweep left: cargo rebuilds everything built from a library that was rebuilt, and runs the
   build script again when that library is a build-dependency. So `target/` can stay over the cap, and then the log
   line ends with `still over the cap: no test, bin or example is left to take, and the cap takes no library unit`.
+  When unfinished builds less than a day old are among what is left (see below), the line names them instead:
+  `still over the cap: no finished test, bin or example is left to take, 3 unfinished ones changed in the last 24 hours and wait, and the cap takes no library unit`.
 - Pinned, never swept or capped, so a sweep never makes you rebuild native code: every build script's output (its unit
   directories, and the `target/*/build/<crate>-<hash>/` dirs of the layout before 1.100); the unit directories and deps
   artifacts of webrtc-sys, livekit*, libwebrtc, opus*, ring, aws-lc*, openssl*, libyuv* and deepfilter*, and of any
   crate whose build script's output is over 100 MB; `target/ci-local` and `target/release`. A unit directory of a
   workspace package is pinned by its package only (the vendored livekit, a crate with a big build script): a test
   named `ring` is the speaking ring, not the ring crate. A file of `deps` has no package to ask, so its name decides.
-- A unit directory whose build didn't finish stays, whole. When a unit's source changes, cargo rebuilds it in place
+- A unit directory whose build didn't finish is never swept. When a unit's source changes, cargo rebuilds it in place
   under the same hash: it empties `fingerprint/<kind>-<target>` first and writes the 16 characters back only when the
   build succeeded. So a unit is finished when that file holds them, not when it is there, and a build in flight, a
   failed one and an interrupted one are all unfinished. Anything that can't be read with certainty stays too: a link,
   or a directory not laid out as above.
-- Such a unit protects itself and nothing more. It is never swept or capped, it supersedes nothing, and it isn't one of
-  the three a library keeps. It doesn't pin its package either, however big it is: the rest of the package is swept
-  and capped as usual.
+- Such a unit protects itself and nothing more. It supersedes nothing, and it isn't one of the three a library keeps.
+  It doesn't pin its package either, however big it is: the rest of the package is swept and capped as usual.
+- The cap takes an unfinished unit in one case: it is a test's, a bin's or an example's, and nothing in its directory
+  has changed for 24 hours. A failed build leaves its unit unfinished, and with it units that were to be built after
+  it, each still holding the executable of its last build. If that hash is never built again they would stay for
+  good. After a day they are leftovers, and they go before any finished executable, because cargo rebuilds an
+  unfinished unit whatever it holds. An unfinished library's unit, an unfinished build script's and a unit that can't
+  be read are never taken.
 - Neither runs while a cargo or rustc is building under the repo, and that is checked before `target/` is read. They
   check again before every batch of removals (`incremental` whole, the superseded files of `deps` together, one unit
   directory, or one file the cap takes) and stop when a cargo has started. The log line then ends with
   `stopped: cargo started`; its counts are what went before, and the next run does the rest.
+- On Linux the check reads `/proc`, which says whose a cargo is. Where there is no `/proc` (macOS) it asks
+  `ps -A -o comm=` instead. That list has no working directory, so a cargo or rustc anywhere on the machine counts.
+  If `ps` can't be run or fails, the sweep and the cap are skipped as if a cargo were running; on Windows, which has
+  no `ps`, that is always.
 - The disk is btrfs with zstd compression, so file sizes (st_blocks) overstate the real disk use by about 3x. The cap
   compares those logical bytes, and the log line says so. The line counts files and unit directories apart:
   `swept 0 files and 54 unit directories, capped 0 files and 79 unit directories`.

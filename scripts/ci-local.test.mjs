@@ -15,7 +15,8 @@ import {
 import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking, scriptUsesCargo } from './ci-local.mjs';
 import { checkLocalMirror, DESKTOP_NODE_TESTS } from './check-ci-workflow.mjs';
 import {
-  SCRUBBED_ENV, targetCapBytes, buildCleanTree, busyPorts, capTarget, cargoBusy, goTmpDir, recoverSnapshots, restoreSnapshot, scrubEnv, takeSnapshot,
+  SCRUBBED_ENV, targetCapBytes, buildCleanTree, busyPorts, capTarget, cargoBusy, goTmpDir, recoverSnapshots, restoreSnapshot, runTargetCap, scrubEnv,
+  takeSnapshot,
 } from './ci-local-fs.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -842,6 +843,25 @@ test('a_sweep_skipped_because_cargo_is_busy_stays_deferred', () => {
   runner.usesCargo = () => true;
   runner.log = () => {};
   runner.sweepFn = () => 'target sweep+cap: skipped, cargo is running';
+  runner.afterJob('unit');
+  assert.equal(runner.sweepDeferred, true);
+  runner.sweepFn = () => 'target sweep+cap 120G (...)';
+  runner.afterJob('lint');
+  assert.equal(runner.sweepDeferred, false);
+});
+
+test('a_sweep_stopped_because_cargo_started_stays_deferred', () => {
+  // The line as the sweep itself writes it when a cargo outside this run starts between two batches of removals: what
+  // it had not removed yet is owed, exactly as a skipped sweep is.
+  const root = capFixture([['debug/incremental/a/x.bin', 5]]);
+  let asked = 0;
+  const line = runTargetCap(root, { DILLA_TARGET_CAP_GB: '100' }, () => asked++ > 0);
+  rmSync(root, { recursive: true, force: true });
+  assert.match(line, /^target sweep\+cap 100G .*; stopped: cargo started$/);
+  const runner = new Runner({}, [], [], {}, {});
+  runner.usesCargo = () => true;
+  runner.log = () => {};
+  runner.sweepFn = () => line;
   runner.afterJob('unit');
   assert.equal(runner.sweepDeferred, true);
   runner.sweepFn = () => 'target sweep+cap 120G (...)';

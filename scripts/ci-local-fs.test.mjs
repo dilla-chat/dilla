@@ -1,11 +1,12 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync,
+  existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { capTarget, sweepTarget, targetCapBytes, runTargetCap } from './ci-local-fs.mjs';
+import { capTarget, cargoBusy, psNames, sweepTarget, targetCapBytes, runTargetCap } from './ci-local-fs.mjs';
 
 // The sweep and the cap, driven against fake target/ trees in a temp directory. Never the real target/.
 
@@ -316,6 +317,16 @@ function scriptUnits(pkg, compiled, run, age, kib = 4) {
 /** The unit directories a package still has. */
 const unitsOf = (root, pkg) => names(root, `debug/build/${pkg}`);
 const unitDir = (root, pkg, hash) => join(root, 'target/debug/build', pkg, hash);
+const HOUR = 60 * 60 * 1000;
+/** Makes `path` read as untouched for `hours`: itself and every file and directory in it were last modified then. */
+function untouched(path, hours, now = Date.now()) {
+  const t = new Date(now - hours * HOUR);
+  const walk = (p) => {
+    if (lstatSync(p).isDirectory()) for (const n of readdirSync(p)) walk(join(p, n));
+    utimesSync(p, t, t);
+  };
+  walk(path);
+}
 /** Every file under `dir`, relative, sorted: what must be untouched when a link pointed there. */
 function allFiles(dir, rel = '') {
   const out = [];
@@ -536,6 +547,11 @@ test('a_pinned_stem_keeps_its_unit_directories', () => {
   capTarget({ root, capBytes: 1, busy: idle });
   kept();
   assert.deepEqual(unitsOf(root, 'dilla-small'), [10, 11, 13, 14, 15].map(hx));
+  // A build script's unit whose run did not finish is unknown like any other unfinished unit: it stays, and it pins
+  // nothing. The package's oldest library and its older test are swept as usual.
+  writeFileSync(join(unitDir(root, 'dilla-big', hx(11)), 'fingerprint', 'run-build-script-build-script-build'), '');
+  assert.equal(sweepTarget({ root, busy: idle }).units, 2);
+  assert.deepEqual(unitsOf(root, 'dilla-big'), [10, 11, 13, 14, 15, 17].map(hx));
 });
 
 test('a_workspace_test_named_like_a_pinned_crate_is_swept', () => {
@@ -737,6 +753,158 @@ test('one_unreadable_unit_does_not_pin_its_package', () => {
   assert.deepEqual(unitsOf(root, 'dilla-desktop'), [hx(12), hx(13), hx(14), H9]);
   assert.deepEqual(unitsOf(root, 'dilla-client'), []);
   assert.deepEqual(allFiles(lost), whole);
+});
+
+test('the_cap_takes_an_unfinished_executable_untouched_for_a_day', () => {
+  // A failed compile leaves every unit cargo had planned to rebuild unfinished, each with the executable of its last
+  // build, until that hash builds again. If it never does they are waste, and cargo rebuilds an unfinished unit
+  // whatever it holds. So the cap takes one that is a test's, a bin's or an example's once nothing in it has changed
+  // for 24 hours: before any finished executable, the one untouched the longest first. The sweep never takes one.
+  const unfinished = { finished: false, kib: 64 };
+  const make = () => {
+    const root = tree([
+      ...unit('serde', H1, 'lib-serde', 900, { kib: 64 }), // never taken: what keeps the tree over a cap of 1 byte
+      ...unit('dilla-desktop', hx(1), 'test-integration-test-voice', 0, unfinished),
+      ...unit('dilla-desktop', hx(2), 'bin-dilla-desktop', 0, unfinished),
+      ...unit('dilla-media', hx(3), 'example-call-peer', 0, unfinished),
+      // A finished test, older than all of them: the cap's as well, but only after what costs nothing to lose.
+      ...unit('dilla-desktop', hx(4), 'test-integration-test-slice', 0, { kib: 64 }),
+    ]);
+    untouched(unitDir(root, 'dilla-desktop', hx(1)), 30);
+    untouched(unitDir(root, 'dilla-desktop', hx(2)), 26);
+    untouched(unitDir(root, 'dilla-media', hx(3)), 49);
+    untouched(unitDir(root, 'dilla-desktop', hx(4)), 60);
+    return root;
+  };
+  const left = (root) => [unitsOf(root, 'dilla-desktop'), unitsOf(root, 'dilla-media')];
+  const one = make();
+  assert.equal(sweepTarget({ root: one, busy: idle }).units, 0, 'the sweep takes no unfinished unit');
+  assert.deepEqual(left(one), [[1, 2, 4].map(hx), [hx(3)]]);
+  // 10 KiB over: the unfinished unit untouched the longest goes, and that is enough. The finished test stays.
+  const a = capTarget({ root: one, capBytes: measured(one) - 10 * KIB, busy: idle });
+  assert.deepEqual(left(one), [[1, 2, 4].map(hx), []]);
+  assert.deepEqual([a.cappedUnits, a.capped, a.sweptUnits, a.overCap], [1, 0, 0, false]);
+  assert.equal(a.after, measured(one));
+  // A cap of 1 byte: the three unfinished ones, then the finished one. The library stays.
+  const two = make();
+  const b = capTarget({ root: two, capBytes: 1, busy: idle });
+  assert.deepEqual(left(two), [[], []]);
+  assert.deepEqual(unitsOf(two, 'serde'), [H1]);
+  assert.deepEqual([b.cappedUnits, b.overCap, b.unfinishedLeft], [4, true, 0]);
+  // Each is a batch of its own: a cargo that starts stops the cap between two of them.
+  const three = make();
+  const busy = startsAfter(3);
+  const c = capTarget({ root: three, capBytes: 1, busy });
+  assert.deepEqual(left(three), [[hx(2), hx(4)], []], 'the two untouched the longest went');
+  assert.deepEqual([c.cappedUnits, c.stopped, busy.asked()], [2, true, 4]);
+  // And only a unit that reads with certainty as an executable's, in a package that is not pinned.
+  const id = 'test-integration-test-voice';
+  const strict = tree([
+    ...unit('serde', H1, 'lib-serde', 900),
+    ...unit('livekit', hx(1), 'test-integration-test-room', 0, unfinished), // a workspace member under a pinned name
+    ...unit('dilla-desktop', hx(2), id, 0, { finished: false, out: [`voice-${hx(2)}`, 'notes.txt'] }), // a name that is not the target's
+    ...unit('dilla-desktop', hx(3), id, 0, { finished: false, out: [`voice-${hx(3)}`, `voice-${hx(3)}.pdb`] }), // an artifact the cap does not judge
+    // The first build of a hash, which never finished: no `.json`, so nothing cargo wrote says what the unit is.
+    [`debug/build/dilla-desktop/${hx(4)}/fingerprint/invoked.timestamp`, 0, 1], [`debug/build/dilla-desktop/${hx(4)}/fingerprint/output-${id}`, 0, 1],
+    [`debug/build/dilla-desktop/${hx(4)}/out/voice-${hx(4)}.d`, 0],
+    ...unit('dilla-desktop', hx(5), id, 0, unfinished), // the control
+  ], { cargoToml: '[workspace]\nmembers = ["core/vendor/livekit"]\n' });
+  mkdirSync(join(strict, 'core/vendor/livekit'), { recursive: true });
+  writeFileSync(join(strict, 'core/vendor/livekit/Cargo.toml'), '[package]\nname = "livekit"\n');
+  for (const [pkg, n] of [['livekit', 1], ['dilla-desktop', 2], ['dilla-desktop', 3], ['dilla-desktop', 4], ['dilla-desktop', 5]]) untouched(unitDir(strict, pkg, hx(n)), 72);
+  const d = capTarget({ root: strict, capBytes: 1, busy: idle });
+  assert.deepEqual(unitsOf(strict, 'dilla-desktop'), [2, 3, 4].map(hx));
+  assert.deepEqual(unitsOf(strict, 'livekit'), [hx(1)]);
+  assert.deepEqual([d.cappedUnits, d.unfinishedLeft], [1, 0]);
+});
+
+test('the_cap_leaves_an_unfinished_executable_touched_today', () => {
+  // An unfinished unit that changed lately may be a build that is running, or one that failed a moment ago and is
+  // built again next. "Nothing in it changed" is read from the newest of all its files and directories.
+  const unfinished = { finished: false, kib: 64 };
+  const now = Date.now();
+  const make = () => {
+    const root = tree([
+      ...unit('serde', H1, 'lib-serde', 900, { kib: 64 }),
+      ...unit('dilla-desktop', hx(1), 'test-integration-test-voice', 0, unfinished),
+      ...unit('dilla-desktop', hx(2), 'test-integration-test-slice', 0, unfinished),
+      ...unit('dilla-desktop', hx(3), 'bin-dilla-desktop', 0, unfinished),
+      ...unit('dilla-desktop', hx(4), 'test-integration-test-quit', 0, { kib: 64 }), // the control: finished, so the cap takes it
+    ]);
+    const dir = (n) => unitDir(root, 'dilla-desktop', hx(n));
+    // An hour short of a day.
+    untouched(dir(1), 23, now);
+    // Three days old but for one file: cargo wrote invoked.timestamp an hour ago.
+    untouched(dir(2), 72, now);
+    untouched(join(dir(2), 'fingerprint/invoked.timestamp'), 1, now);
+    // Three days old, every file of it. out/ itself changed an hour ago, as when a name in it comes or goes.
+    untouched(dir(3), 72, now);
+    utimesSync(join(dir(3), 'out'), new Date(now - HOUR), new Date(now - HOUR));
+    return root;
+  };
+  const root = make();
+  const whole = () => [1, 2, 3].map((n) => allFiles(unitDir(root, 'dilla-desktop', hx(n))));
+  const before = whole();
+  const r = capTarget({ root, capBytes: 1, busy: idle, now });
+  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [1, 2, 3].map(hx));
+  assert.deepEqual(whole(), before);
+  assert.deepEqual([r.cappedUnits, r.overCap, r.unfinishedLeft], [1, true, 3]);
+  // A minute before the first one is a day old it still stays. A minute after, it goes, and only it.
+  capTarget({ root, capBytes: 1, busy: idle, now: now + HOUR - 60 * 1000 });
+  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [1, 2, 3].map(hx));
+  const later = capTarget({ root, capBytes: 1, busy: idle, now: now + HOUR + 60 * 1000 });
+  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [2, 3].map(hx));
+  assert.deepEqual([later.cappedUnits, later.overCap, later.unfinishedLeft], [1, true, 2]);
+  // The line says what is left, and why it was not taken.
+  assert.match(
+    runTargetCap(make(), { DILLA_TARGET_CAP_GB: '0.000001' }, idle),
+    /capped 0 files and 1 unit directories\); still over the cap: no finished test, bin or example is left to take, 3 unfinished ones changed in the last 24 hours and wait, and the cap takes no library unit$/,
+  );
+  // A unit that cannot be read through when the cap comes to it counts as changed just now. Here its out/ stops
+  // answering after the sweep's reading: from the second busy(), which is asked before the sweep's one removal.
+  const odd = tree([
+    ...unit('serde', H1, 'lib-serde', 900, { kib: 64 }),
+    ...unit('dilla-desktop', hx(1), 'test-integration-test-voice', 0, unfinished),
+    ...unit('dilla-desktop', hx(2), 'test-integration-test-slice', 300), ...unit('dilla-desktop', hx(3), 'test-integration-test-slice', 200),
+  ]);
+  untouched(unitDir(odd, 'dilla-desktop', hx(1)), 72);
+  let asked = 0;
+  const gone = join(unitDir(odd, 'dilla-desktop', hx(1)), 'out');
+  const fs = {
+    readFileSync, existsSync, rmSync, readdirSync,
+    lstatSync: (p) => {
+      if (asked >= 2 && p === gone) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      return lstatSync(p);
+    },
+  };
+  const o = capTarget({ root: odd, capBytes: 1, busy: () => { asked++; return false; }, fs });
+  assert.deepEqual(unitsOf(odd, 'dilla-desktop'), [hx(1)]);
+  assert.deepEqual([o.sweptUnits, o.cappedUnits, o.unfinishedLeft], [1, 1, 1]);
+});
+
+test('the_cap_never_takes_an_unfinished_library', () => {
+  // What is built from a library is rebuilt with it, and a build script runs again when the library is one of its
+  // build-dependencies. Finished or not, a library's unit directory is never the cap's, nor is a build script's.
+  const root = tree([
+    ...unit('dilla-client', hx(1), 'lib-dilla_client', 0, { finished: false }), // waiting for rustc, the rlib of its last build still there
+    ...unit('dilla-client', hx(2), 'lib-dilla_client', 0, { finished: false, check: true }), // a build that failed: the rmeta and the .d
+    ...unit('serde', hx(3), 'lib-serde', 0, { finished: false }), // a dependency's
+    ...unit('dilla-macros', hx(4), 'lib-dilla_macros', 0, { finished: false, out: [`libdilla_macros-${hx(4)}.so`, `dilla_macros-${hx(4)}.d`] }), // a proc-macro
+    ...scriptUnits('dilla-desktop', hx(5), hx(6), 0), // a build script, compiled and run: both emptied below
+    ...unit('dilla-desktop', hx(7), 'test-integration-test-voice', 0, { finished: false }), // the control: a test's
+  ]);
+  for (const [h, n] of [[hx(5), 'build-script-build-script-build'], [hx(6), 'run-build-script-build-script-build']]) {
+    writeFileSync(join(unitDir(root, 'dilla-desktop', h), 'fingerprint', n), '');
+  }
+  const kept = [['dilla-client', hx(1)], ['dilla-client', hx(2)], ['serde', hx(3)], ['dilla-macros', hx(4)], ['dilla-desktop', hx(5)], ['dilla-desktop', hx(6)]];
+  for (const [pkg, h] of [...kept, ['dilla-desktop', hx(7)]]) untouched(unitDir(root, pkg, h), 72);
+  const whole = () => kept.map(([pkg, h]) => allFiles(unitDir(root, pkg, h)));
+  const before = whole();
+  assert.equal(sweepTarget({ root, busy: idle }).units, 0);
+  const r = capTarget({ root, capBytes: 1, busy: idle });
+  assert.deepEqual(unitsOf(root, 'dilla-desktop'), [hx(5), hx(6)], 'the unfinished test went');
+  assert.deepEqual(whole(), before);
+  assert.deepEqual([r.cappedUnits, r.overCap, r.unfinishedLeft], [1, true, 0]);
 });
 
 test('what_an_interrupted_rustc_left_in_out_does_not_hide_the_stem', () => {
@@ -1038,4 +1206,95 @@ test('the_log_line_counts_unit_directories_beside_files', () => {
   assert.deepEqual(unitsOf(root, 'serde'), [H1]);
   // Under the cap the line ends at the counts.
   assert.match(runTargetCap(root, { DILLA_TARGET_CAP_GB: '100' }, idle), /capped 0 files and 0 unit directories\)$/);
+});
+
+// ---------------------------------------------------------------- the busy check where there is no /proc
+//
+// On Linux the check reads /proc, which says whose a cargo is (its cwd, its arguments). macOS has no /proc. An answer
+// of "no cargo" there would let the sweep and the cap delete units under a running build, so the check asks the
+// process table instead, and a read that fails counts as busy.
+
+/** A /proc as the busy check reads it: a directory a process, holding comm, cmdline and the cwd link. */
+function fakeProc(dir, processes) {
+  for (const [pid, { comm, cwd, args = [comm] }] of Object.entries(processes)) {
+    mkdirSync(join(dir, String(pid)), { recursive: true });
+    writeFileSync(join(dir, String(pid), 'comm'), `${comm}\n`);
+    writeFileSync(join(dir, String(pid), 'cmdline'), `${args.join('\0')}\0`);
+    symlinkSync(cwd, join(dir, String(pid), 'cwd'));
+  }
+  return dir;
+}
+/** A process table that lists `names` and counts how often it was read. */
+function table(names) {
+  const read = () => { read.asked++; return names; };
+  read.asked = 0;
+  return read;
+}
+
+test('without_proc_the_busy_check_asks_the_process_table', () => {
+  const root = realpathSync(tmp());
+  const elsewhere = realpathSync(tmp());
+  // With a /proc the check reads whose cargo it is there, and the process table is not asked.
+  const proc = fakeProc(join(tmp(), 'proc'), { [process.pid]: { comm: 'node', cwd: root }, 4242: { comm: 'cargo', cwd: elsewhere, args: ['cargo', 'test'] } });
+  let ps = table(['cargo', 'rustc']);
+  assert.equal(cargoBusy(root, { procDir: proc, processNames: ps }), false, 'the only cargo builds elsewhere');
+  fakeProc(proc, { 4243: { comm: 'rustc', cwd: join(root, 'clients') } });
+  assert.equal(cargoBusy(root, { procDir: proc, processNames: ps }), true);
+  assert.equal(ps.asked, 0);
+  // Without one (macOS), or with one that does not list this very process (a /proc nobody mounted), the process table
+  // is asked. It has names and no cwd, so a cargo or a rustc anywhere on the machine counts. macOS prints the path of
+  // each executable, Linux its name.
+  const others = [
+    '/sbin/launchd', '-zsh', '/Applications/Some App.app/Contents/MacOS/Some App', '/Users/b/.cargo/bin/cargo-nextest',
+    '/Users/b/.cargo/bin/rust-analyzer', '/opt/cargo/bin/node', 'rustcx', 'mycargo',
+  ];
+  const toolchain = '/Users/b/.rustup/toolchains/1.100.1-aarch64-apple-darwin/bin';
+  const empty = join(tmp(), 'proc');
+  mkdirSync(empty);
+  for (const procDir of [join(root, 'no-proc'), empty]) {
+    for (const name of ['cargo', 'rustc', `${toolchain}/cargo`, `${toolchain}/rustc`]) {
+      ps = table([...others, name]);
+      assert.equal(cargoBusy(root, { procDir, processNames: ps }), true, name);
+      assert.equal(ps.asked, 1, name);
+    }
+    ps = table(others);
+    assert.equal(cargoBusy(root, { procDir, processNames: ps }), false, 'no cargo and no rustc among them');
+    assert.equal(ps.asked, 1);
+  }
+  // The cap, with that check: a cargo on the machine skips it.
+  const t = tree([...unit('dilla-core', H1, 'test-integration-test-sync', 200), ...unit('dilla-core', H2, 'test-integration-test-sync', 100)]);
+  const busy = () => cargoBusy(t, { procDir: join(t, 'no-proc'), processNames: table([`${toolchain}/rustc`]) });
+  assert.equal(capTarget({ root: t, capBytes: 1, busy }).skipped, 'busy');
+  assert.deepEqual(unitsOf(t, 'dilla-core'), [H1, H2]);
+});
+
+test('a_failed_process_read_counts_as_busy', () => {
+  // Not knowing is not "no cargo". Busy costs a skipped sweep; the other answer costs units deleted under a build.
+  const root = tree([...unit('dilla-core', H1, 'test-integration-test-sync', 200), ...unit('dilla-core', H2, 'test-integration-test-sync', 100)]);
+  const noProc = join(root, 'no-proc');
+  assert.equal(cargoBusy(root, { procDir: noProc, processNames: () => { throw new Error('ps: command not found'); } }), true);
+  // The platform read itself is `ps -A -o comm=`. It fails when ps cannot be run, when ps fails, when it was killed,
+  // and when it lists nothing at all (it would at least list itself).
+  const ps = (result) => (cmd, args) => {
+    assert.deepEqual([cmd, args], ['ps', ['-A', '-o', 'comm=']]);
+    return result;
+  };
+  const failures = [
+    { error: new Error('spawn ps ENOENT'), status: null, stdout: '' },
+    { status: 1, stdout: 'cargo\n', stderr: 'ps: illegal option' },
+    { status: null, signal: 'SIGTERM', stdout: '' },
+    { status: 0, stdout: '\n' },
+  ];
+  for (const failed of failures) {
+    assert.throws(() => psNames(ps(failed)));
+    assert.equal(cargoBusy(root, { procDir: noProc, processNames: () => psNames(ps(failed)) }), true);
+  }
+  // When it works: one name a line.
+  const listed = { status: 0, stdout: '/sbin/launchd\n/Applications/Some App.app/Contents/MacOS/Some App\n-zsh\n' };
+  assert.deepEqual(psNames(ps(listed)), ['/sbin/launchd', '/Applications/Some App.app/Contents/MacOS/Some App', '-zsh']);
+  assert.equal(cargoBusy(root, { procDir: noProc, processNames: () => psNames(ps(listed)) }), false);
+  // The sweep and the cap do nothing then, and the line says they were skipped.
+  const busy = () => cargoBusy(root, { procDir: noProc, processNames: () => psNames(ps(failures[0])) });
+  assert.equal(runTargetCap(root, { DILLA_TARGET_CAP_GB: '0.000001' }, busy), 'target sweep+cap: skipped, cargo is running');
+  assert.deepEqual(unitsOf(root, 'dilla-core'), [H1, H2]);
 });
