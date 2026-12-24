@@ -19,6 +19,7 @@ use std::time::Duration;
 use dilla_desktop::strings::t;
 use dilla_desktop_ui::components::reactions::{Chip, ReactionBar};
 use dilla_parity::Driver;
+use dilla_parity::fixture::Variant;
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     Styled, TestAppContext, VisualTestContext, Window, div,
@@ -720,16 +721,42 @@ fn the_emoji_grid_cells_draw_their_glyphs_whole() {
     );
 }
 
-/// A copy of the fixture `name` with a window `size` big, in a scratch directory (the fixtures directory's own files each
-/// have a reference).
-fn resized_fixture(name: &str, size: (u32, u32)) -> PathBuf {
-    let mut spec: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(fixture(name)).unwrap()).unwrap();
-    spec["window"] = serde_json::json!([size.0, size.1]);
-    let dir = scratch_dir(&format!("emoji-{name}-{}x{}", size.0, size.1));
-    let path = dir.join(format!("{name}.json"));
-    std::fs::write(&path, serde_json::to_vec_pretty(&spec).unwrap()).unwrap();
-    path
+/// A copy of the fixture `name` with a window `size` big (the fixtures directory's own files each have a reference), in
+/// a directory of its own that goes when the copy is dropped: bind it before the `Driver` that reads it.
+///
+/// Three tests here resize `emoji-grid` to the smallest window and run at the same time. They shared one directory
+/// (`target/emoji-emoji-grid-900x600-<pid>`) that each call cleared first, so one test's app could find its fixture gone
+/// (on Windows, 2026-12-24: "The system cannot find the path specified").
+fn resized_fixture(name: &str, size: (u32, u32)) -> Variant {
+    Variant::of(&fixture(name), |spec| {
+        spec["window"] = serde_json::json!([size.0, size.1]);
+    })
+}
+
+/// The three tests that open `emoji-grid` in the smallest window each get a copy of their own: making and dropping a
+/// later copy leaves an earlier one whole.
+#[test]
+fn each_resized_fixture_has_a_directory_of_its_own() {
+    let (w, h) = dilla_desktop::screens::shell::window::WORKSPACE_MIN;
+    let size = (w as u32, h as u32);
+    let window = |copy: &Variant| {
+        dilla_parity::fixture::load_unchecked(copy.path())
+            .unwrap_or_else(|e| panic!("the copy the app reads: {e}"))
+            .window
+    };
+    let first = resized_fixture("emoji-grid", size);
+    let second = resized_fixture("emoji-grid", size);
+    let third = resized_fixture("emoji-grid", size);
+    assert_ne!(first.path().parent(), second.path().parent());
+    assert_ne!(first.path().parent(), third.path().parent());
+    assert_ne!(second.path().parent(), third.path().parent());
+    drop(second);
+    drop(third);
+    assert_eq!(
+        window(&first),
+        size,
+        "the first copy is whole after the others came and went"
+    );
 }
 
 /// The open grid's cells, and the box they make.
@@ -766,7 +793,8 @@ fn assert_grid_in_window(app: &mut Driver, size: (u32, u32), opener: &str) {
 /// The message grid of the last message, opened from its bar's add button at `size`: all its cells are inside the
 /// window, and Escape still gives the focus back.
 fn bar_grid_fits(size: (u32, u32)) {
-    let mut app = Driver::launch_fixture(&resized_fixture("bar", size), None, &[]);
+    let resized = resized_fixture("bar", size);
+    let mut app = Driver::launch_fixture(resized.path(), None, &[]);
     app.wait_for("reaction-m3-add", Duration::from_secs(60));
     app.wait_idle();
     app.click("reaction-m3-add");
@@ -778,7 +806,8 @@ fn bar_grid_fits(size: (u32, u32)) {
 /// The last message (no reactions: the grid hangs under the row, just over the composer), its toolbar's `react` at
 /// `size`: the grid has no room under the row, so it opens above it, all of it inside the window.
 fn toolbar_grid_fits(size: (u32, u32)) {
-    let mut app = Driver::launch_fixture(&resized_fixture("emoji-grid", size), None, &[]);
+    let resized = resized_fixture("emoji-grid", size);
+    let mut app = Driver::launch_fixture(resized.path(), None, &[]);
     app.wait_for("composer-emoji", Duration::from_secs(60));
     app.wait_idle();
     let last = app
@@ -846,11 +875,8 @@ fn the_message_grid_stays_in_the_smallest_window() {
 #[test]
 fn the_log_narrows_beside_the_members_pane_in_the_smallest_window() {
     let (w, h) = dilla_desktop::screens::shell::window::WORKSPACE_MIN;
-    let mut app = Driver::launch_fixture(
-        &resized_fixture("emoji-grid", (w as u32, h as u32)),
-        None,
-        &[],
-    );
+    let resized = resized_fixture("emoji-grid", (w as u32, h as u32));
+    let mut app = Driver::launch_fixture(resized.path(), None, &[]);
     app.wait_for("composer-emoji", Duration::from_secs(60));
     app.wait_idle();
     let main = app.element("shell-main").expect("the main column");
@@ -890,11 +916,8 @@ fn the_log_narrows_beside_the_members_pane_in_the_smallest_window() {
 #[test]
 fn the_composer_grid_stays_in_the_smallest_window() {
     let (w, h) = dilla_desktop::screens::shell::window::WORKSPACE_MIN;
-    let mut app = Driver::launch_fixture(
-        &resized_fixture("emoji-grid", (w as u32, h as u32)),
-        None,
-        &[],
-    );
+    let resized = resized_fixture("emoji-grid", (w as u32, h as u32));
+    let mut app = Driver::launch_fixture(resized.path(), None, &[]);
     app.wait_for("composer-emoji", Duration::from_secs(30));
     app.click("composer-emoji");
     app.wait_idle();
