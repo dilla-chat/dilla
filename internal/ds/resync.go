@@ -133,14 +133,35 @@ func (d *DS) resyncLocked(ctx context.Context, s Session, groupID id.ID, r Resyn
 	return out, nil
 }
 
-// guardBotTextResync is Bot-channel rule R1 d on this route (winter follow-ups Task 11, S1): the managed Bot holds no
-// key material for a text group's channel at a time when it is not a Bot channel. So a Bot with no leaf in a text
-// group may not join it by external commit: it enters only through an Add's Welcome, whose epochs all post-date the
-// mark, however eligible it is. And a Bot that holds a leaf resyncs it only while the ACL still admits it, which for a
-// Bot in a text group means its channel is still a Bot channel; that closes the window between an unmark and the
-// sync's Remove of its leaf. Both refusals are the 404 every read answers a device the ACL does not admit.
+// guardBotTextResync is Bot-channel rule R1 d on POST /v1/groups/{id}/resync (winter follow-ups Task 11, S1). The
+// rule's purpose: the managed Bot holds no key material for a text group's channel at a time when that channel is not
+// a Bot channel it is in.
 //
-// Human sessions are untouched, and so are call groups: the Bot joins a call by external commit (music).
+// What THIS route holds, for a managed Bot session on a text group:
+//   - no leaf (a join by external commit): refused, however eligible the Bot is. A mark proposes an Add, and the Add's
+//     Welcome is how the Bot comes into a group that already exists.
+//   - a leaf held (an own-leaf resync): admitted only while the ACL still admits the Bot, which for a Bot in a text
+//     group means its channel is still a Bot channel (api.ResolverACL). That closes the window between an unmark and
+//     the sync's Remove of the Bot's leaf.
+//
+// Both refusals are the 404 every read answers a device the ACL does not admit. Human sessions are untouched, and so
+// are call groups: the Bot joins a call by external commit (music).
+//
+// The rule is NOT "a Welcome is the Bot's only way into a text group" on every route. The other ways a Bot leaf comes
+// to be in one, and what each holds:
+//   - a member commit's Add: the commit-time ACL (checkAddedMember, add_acl; R1 b). This is the Welcome's route.
+//   - the Bot's own registration of a channel's first text group: admitted with no Welcome, since the group starts at
+//     the Bot's own leaf, but only for a Bot channel the Bot is in. The registration ACL asks the same ACL verdict for
+//     the group it would create (api.StructureChannels.MayRegister; fix round 1, M7).
+//   - a heal's replayed tail (checkHealedExternalCommit; fix round 1, I4): an Add passes the commit-time ACL as it is
+//     replayed, and a Bot's external JOIN into a text group is refused as it is here. A Bot's own-leaf RESYNC is
+//     replayed WITHOUT the ACL question this route asks: the tail is history, and refusing a resync this route
+//     accepted before an unmark would strand the heal. So a heal can give the Bot back a leaf outside a Bot channel.
+//   - a heal's reseed: every leaf's user passes the ACL as the tree is adopted (checkReseededLeaves).
+//
+// Whatever leaf the Bot holds outside a Bot channel (the replayed resync above, a commit in flight across an unmark)
+// is proposed out by the membership sync (api.SyncGroupMembers; R1 c), and until that Remove is committed the Bot is a
+// member like any other.
 func (d *DS) guardBotTextResync(ctx context.Context, s Session, groupID id.ID, row store.GroupRow, joining bool) error {
 	if s.Bot == nil || row.Kind != groupKindText {
 		return nil
