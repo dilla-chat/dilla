@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { AREAS, areasFor, BOT_AREA, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, jobRuns, MIRRORED_WORKFLOWS, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
 import { PASSING_RESULTS } from './ci-nightly-issue.mjs';
 import { localMirrorProblems } from './ci-local-plan.mjs';
-import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
+import { goCode, goFunctions, POSTGRES_ENV, SETS as GO_SHARD_SETS, testsReading } from './go-shard.mjs';
 import { createRequire } from 'node:module';
 const yaml = createRequire(import.meta.url)('js-yaml');
 
@@ -299,7 +299,7 @@ const REQUIRED_STEPS = {
     '--locale-provider=builtin --builtin-locale=C.UTF-8',
     'DILLA_TEST_PG',
     // I7 (fix wave): the packages with a Postgres leg, internal/ops's backup, restore and heal tests among them, and
-    // (web3.9) internal/api's AFK backfill and channel-parent tests: the go-postgres set of scripts/go-shard.mjs.
+    // of internal/api every test that has one (the ones that read DILLA_TEST_PG): the go-postgres set of scripts/go-shard.mjs.
     goShardCommand('go-postgres'),
   ],
   // Task 26/C9: release verifies the downloaded client before embedding it.
@@ -323,7 +323,7 @@ const EXPECTED_GO_SETS = {
   'go-api': [{ pattern: './internal/api/...' }],
   'go-ds': [{ pattern: './internal/ds/...' }],
   'go-harness': [{ pattern: './internal/testkit/...' }],
-  'go-postgres': [{ pattern: './internal/store/...' }, { pattern: './internal/ops/...' }, { pattern: './internal/api/...', run: POSTGRES_API_RUN }],
+  'go-postgres': [{ pattern: './internal/store/...' }, { pattern: './internal/ops/...' }, { pattern: './internal/api/...', reads: POSTGRES_ENV }],
 };
 
 export function assertGoShards(jobs, problems, sets = GO_SHARD_SETS, file = WORKFLOWS.server.file) {
@@ -385,28 +385,33 @@ export function raceGatedTests(root) {
 }
 
 /**
- * web3.9: go-postgres runs internal/api through POSTGRES_API_RUN (scripts/go-shard.mjs), and a test it misses is
- * silently not run on Postgres. Every Test* in internal/api's afk*_test.go and channels_parent_test.go must match it.
+ * go-postgres runs, of internal/api, the tests that read POSTGRES_ENV, themselves or through the package's test helpers
+ * (scripts/go-shard.mjs: testsReading). go-api runs the package with no POSTGRES_ENV, so a Postgres leg go-postgres does
+ * not run runs nowhere. The tests are found from the source and need no list; what the reading cannot see is refused
+ * here, so that no leg drops out without a word:
+ * - a test file that names the variable outside a function (a constant, a package variable): a test that reads it
+ *   through that name is not found;
+ * - a package where no test reads it any more (the helpers moved out of its test files): the set would run none of it.
  */
-function assertPostgresAPITestsMatchRun(root, problems, regex = POSTGRES_API_RUN) {
-  let re;
-  try {
-    re = new RegExp(regex);
-  } catch {
-    problems.push('scripts/go-shard.mjs: POSTGRES_API_RUN is not a valid expression');
-    return;
-  }
+function assertPostgresLegsAreFound(root, problems, env = POSTGRES_ENV) {
   const dir = join(root, 'internal', 'api');
   let files;
   try {
-    files = readdirSync(dir).filter((f) => /^(afk.*|channels_parent)_test\.go$/.test(f));
+    files = readdirSync(dir).filter((f) => f.endsWith('_test.go')).sort();
   } catch {
     return;
   }
-  for (const f of files) {
-    for (const m of readFileSync(join(dir, f), 'utf8').matchAll(/^func (Test\w+)\(/gm)) {
-      if (!re.test(m[1])) problems.push(`scripts/go-shard.mjs: go-postgres's internal/api filter (POSTGRES_API_RUN) does not match ${m[1]} (internal/api/${f})`);
+  if (files.length === 0) return;
+  const sources = files.map((f) => readFileSync(join(dir, f), 'utf8'));
+  const named = (text) => text.split(`"${env}"`).length - 1;
+  files.forEach((f, i) => {
+    const code = goCode(sources[i], env);
+    if (named(code) !== goFunctions(code).reduce((sum, fn) => sum + named(fn.code), 0)) {
+      problems.push(`internal/api/${f}: ${env} is named outside a function (a constant or a package variable). go-postgres finds a test with a Postgres leg by that name, as a string in the function that reads it (scripts/go-shard.mjs testsReading): a test reading it any other way would run its Postgres leg nowhere`);
     }
+  });
+  if (testsReading(sources, env).length === 0) {
+    problems.push(`scripts/go-shard.mjs: no test of internal/api reads ${env} in the package's own test files, so go-postgres would run none of the package and every Postgres leg there would run nowhere`);
   }
 }
 
@@ -738,10 +743,10 @@ function checkCiWorkflow(root, workflow) {
     }
   }
 
-  // The Go shard sets and the Postgres filter are the server workflow's, so only it reports on them.
+  // The Go shard sets and the Postgres legs are the server workflow's, so only it reports on them.
   if (workflow === 'server') {
     assertGoShards(jobs, problems, GO_SHARD_SETS, file);
-    assertPostgresAPITestsMatchRun(root, problems);
+    assertPostgresLegsAreFound(root, problems);
   }
   assertEveryUploadFailsOnNoFiles(text, problems, file);
   assertNoYamlIndirection(text, problems, file);

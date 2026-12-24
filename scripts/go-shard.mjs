@@ -12,6 +12,10 @@
 // asks the compiled test binaries of its split packages for their tests (`go test -list`) and fails if one is not
 // assigned, so a test the source scan missed cannot silently run nowhere.
 //
+// A set may take only some tests of a package: the ones that read an environment variable (an entry's `reads`,
+// testsReading). go-postgres takes internal/api's tests that way: the ones with a Postgres leg read DILLA_TEST_PG.
+// Such a package is always run by test name, never whole.
+//
 //   node scripts/go-shard.mjs plan [SET...]                        the shards of each set with their expected seconds
 //   node scripts/go-shard.mjs run SET SHARD [--dry-run] -- FLAGS   run shard SHARD (1-based) of SET with go test FLAGS
 import { readdirSync, readFileSync } from 'node:fs';
@@ -24,16 +28,21 @@ export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const TIMINGS_FILE = join(ROOT, 'scripts', 'go-shard-timings.json');
 
 /**
- * The internal/api tests go-postgres runs, by name: web3.9's AFK backfill and channel-parent rules, and (winter
- * follow-ups Task 11) the Bot-channel rule on a Bot's resync and on its own group registration, whose Bot-channel read
- * runs on each engine. go-api runs the same tests with no DILLA_TEST_PG, so a name this misses skips its Postgres leg.
+ * The variable that names the Postgres server of a test run. A Go test with a Postgres leg reads it and opens a
+ * database of its own there; without it the test runs its SQLite leg only. go-postgres sets it, and go-api does not.
  */
-export const POSTGRES_API_RUN = 'AFK|Afk|HiddenCategory|HiddenParent|ParentAnywhere|Marker|ConcurrentEnsures|ReadsThePointer|RacingOneSection|BotResync|BotCannotRegister|BotRegisters|BotGroupRegistrationReceipt';
+export const POSTGRES_ENV = 'DILLA_TEST_PG';
 
 /**
  * The sharded Go jobs of server.yml, by job name: how many shards each matrix has and which packages it tests. `go` is
  * the module minus exactly internal/ds and internal/api (go-ds and go-api run them; the union is the whole module).
- * An entry's `run` keeps only the tests whose name it matches, as `go test -run` would.
+ * An entry's `reads` keeps only the tests that read that environment variable (testsReading).
+ *
+ * go-postgres runs internal/store and internal/ops whole, and of internal/api the tests with a Postgres leg: the ones
+ * that read POSTGRES_ENV, themselves or through the package's test helpers (policyEngines and the like). go-api runs
+ * every internal/api test with no POSTGRES_ENV, so a leg go-postgres does not run runs nowhere. The tests used to be
+ * named by one -run pattern of name fragments, which nobody extended for about a hundred of them; they are read from
+ * the source now, so a new test needs no list. Three shards: with every leg the job's two would pass 15 minutes.
  */
 export const SETS = {
   go: { shards: 4, packages: [{ pattern: './...', exclude: ['./internal/ds', './internal/api'] }] },
@@ -41,8 +50,8 @@ export const SETS = {
   'go-ds': { shards: 3, packages: [{ pattern: './internal/ds/...' }] },
   'go-harness': { shards: 3, packages: [{ pattern: './internal/testkit/...' }] },
   'go-postgres': {
-    shards: 2,
-    packages: [{ pattern: './internal/store/...' }, { pattern: './internal/ops/...' }, { pattern: './internal/api/...', run: POSTGRES_API_RUN }],
+    shards: 3,
+    packages: [{ pattern: './internal/store/...' }, { pattern: './internal/ops/...' }, { pattern: './internal/api/...', reads: POSTGRES_ENV }],
   },
 };
 
@@ -57,6 +66,65 @@ export function isTestName(name) {
 /** The top-level test, fuzz and example functions a Go test file declares, in source order. */
 export function scanTests(source) {
   return [...source.matchAll(/^func\s+([A-Za-z_]\w*)\s*\(/gm)].map((m) => m[1]).filter(isTestName);
+}
+
+const GO_COMMENT_OR_LITERAL = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|`[^`]*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])+'/g;
+
+/**
+ * A Go source with nothing left but code: comments removed and every string emptied, except the string `keep`. So a
+ * name found in the result is used by the code, and neither a comment nor a message that mentions it counts.
+ */
+export function goCode(source, keep) {
+  return source.replace(GO_COMMENT_OR_LITERAL, (found) => {
+    if (found.startsWith('//') || found.startsWith('/*')) return ' ';
+    if (found.startsWith("'")) return "' '";
+    return found.slice(1, -1) === keep ? `"${keep}"` : '""';
+  });
+}
+
+/**
+ * The top-level functions of a Go source that goCode has stripped: [{ name, method, code }]. `code` is the function's
+ * text: its one line when it is written on one (the line ends in `}` with its braces paired), else from `func` to the
+ * first line that is only `}` (gofmt puts a top-level function's closing brace there and no other).
+ */
+export function goFunctions(code) {
+  const text = `${code}\n`;
+  const starts = [...text.matchAll(/^func\s+(\([^)]*\)\s*)?([A-Za-z_]\w*)\s*[[(]/gm)];
+  return starts.map((start, i) => {
+    const next = i + 1 < starts.length ? starts[i + 1].index : text.length;
+    const first = text.slice(start.index, text.indexOf('\n', start.index));
+    const braces = (brace) => first.split(brace).length - 1;
+    const close = text.indexOf('\n}\n', start.index);
+    const oneLine = /\}\s*$/.test(first) && braces('{') === braces('}');
+    return { name: start[2], method: start[1] !== undefined, code: oneLine ? first : text.slice(start.index, close >= 0 && close < next ? close + 2 : next) };
+  });
+}
+
+/**
+ * The tests among some Go test files (the sources of one package's tests) that read the environment variable `env`:
+ * the top-level Test, Fuzz and Example functions that name it as a string, or that name a function of those files which
+ * reads it, through any chain of such functions. A plain function counts as named where its name stands alone (a call,
+ * or the function passed as a value), a method where its name follows a dot.
+ *
+ * That is how a test with a Postgres leg is recognised (POSTGRES_ENV): it reads the variable itself, or calls a helper
+ * that does. It is a reading of names, not of types: a method of the same name on another type counts too, which can
+ * only add a test. What it cannot see is a reader outside these files (a helper in another package, or the name held
+ * in a constant), so scripts/check-ci-workflow.mjs refuses a test file that names the variable outside a function.
+ */
+export function testsReading(sources, env) {
+  const funcs = sources.flatMap((source) => goFunctions(goCode(source, env)));
+  const reaching = new Set(funcs.filter((f) => f.code.includes(`"${env}"`)));
+  for (let grew = true; grew;) {
+    grew = false;
+    const named = [...reaching].map((f) => new RegExp(f.method ? `\\.${f.name}\\b` : `(?<![\\w.])${f.name}\\b`));
+    for (const f of funcs) {
+      if (reaching.has(f)) continue;
+      // The body alone: the function's own name and parameters are no use of another function.
+      const body = f.code.slice(f.code.indexOf('{') + 1);
+      if (named.some((re) => re.test(body))) { reaching.add(f); grew = true; }
+    }
+  }
+  return [...new Set([...reaching].filter((f) => !f.method && isTestName(f.name)).map((f) => f.name))].sort();
 }
 
 /** `go test -json -list` output → { importPath: [names] } (benchmarks left out: -run never runs them). */
@@ -112,33 +180,41 @@ export function moduleRoots(root, { readdir = readDirents } = {}) {
 }
 
 /**
- * The packages of a set with their tests: [{ pkg: './x/y', importPath, run, tests: [names] }], sorted by pkg. Only
- * packages with test files are kept, and for an entry with `run` only those with a matching test.
+ * The packages of a set with their tests: [{ pkg: './x/y', importPath, reads, tests: [names] }], sorted by pkg. Only
+ * packages with test files are kept. For an entry with `reads` a package's tests are the ones that read that variable
+ * (testsReading over the package's test files), and a package with none is left out; an entry that finds no such test
+ * in any package throws, so a set never quietly stops running the tests it was after.
  */
 export function discover(setName, { race = true, list = goList, read = (file) => readFileSync(file, 'utf8'), readdir = readDirents, root = ROOT } = {}) {
   const set = SETS[setName];
   if (set === undefined) throw new Error(`unknown set "${setName}"; known: ${Object.keys(SETS).join(', ')}`);
   const found = new Map();
   for (const entry of set.packages) {
-    const filter = entry.run === undefined ? null : new RegExp(entry.run);
+    const reads = entry.reads ?? null;
     const patterns = entry.pattern === './...' ? moduleRoots(root, { readdir }) : [entry.pattern];
+    let taken = 0;
     for (const row of patterns.flatMap((pattern) => list(pattern, race))) {
       const rel = relative(ROOT, row.dir).split(sep).join('/');
       const pkg = rel === '' ? '.' : `./${rel}`;
       if ((entry.exclude ?? []).includes(pkg) || row.files.length === 0) continue;
-      const all = [...new Set(row.files.flatMap((file) => scanTests(read(join(row.dir, file)))))].sort();
-      const tests = filter === null ? all : all.filter((name) => filter.test(name));
-      if (filter !== null && tests.length === 0) continue;
+      const sources = row.files.map((file) => read(join(row.dir, file)));
+      const all = [...new Set(sources.flatMap(scanTests))].sort();
+      const reading = reads === null ? null : new Set(testsReading(sources, reads));
+      const tests = reading === null ? all : all.filter((name) => reading.has(name));
+      if (reading !== null && tests.length === 0) continue;
       if (found.has(pkg)) throw new Error(`${setName}: ${pkg} is matched by two package entries`);
-      found.set(pkg, { pkg, importPath: row.importPath, run: entry.run ?? null, tests });
+      found.set(pkg, { pkg, importPath: row.importPath, reads, tests });
+      taken += tests.length;
     }
+    if (reads !== null && taken === 0) throw new Error(`${setName}: no test of ${entry.pattern} reads ${reads}, so the set would run none of them (a test is found by the name of the variable, as a string in the function that reads it)`);
   }
   return [...found.values()].sort((a, b) => a.pkg.localeCompare(b.pkg));
 }
 
 /**
- * Assigns the packages of a set to `count` shards. Returns [{ shard, seconds, whole: [{ pkg, run, seconds }],
- * split: [{ pkg, tests: [names], seconds }] }], deterministic for the same inputs.
+ * Assigns the packages of a set to `count` shards. Returns [{ shard, seconds, whole: [{ pkg, seconds }],
+ * split: [{ pkg, tests: [names], seconds }] }], deterministic for the same inputs. A package that is only some of its
+ * tests (`reads`) is always split by test name, whatever its time: run whole it would run the others too.
  */
 export function partition(setName, packages, count, timings) {
   if (!Number.isInteger(count) || count < 1) throw new Error(`shard count must be a positive integer, not ${count}`);
@@ -148,13 +224,13 @@ export function partition(setName, packages, count, timings) {
   const units = [];
   for (const p of packages) {
     const seconds = measured[p.pkg] ?? packageSeconds;
-    if (seconds > timings.splitAboveSeconds && p.tests.length > 1) {
+    if (p.reads != null || (seconds > timings.splitAboveSeconds && p.tests.length > 1)) {
       const known = p.tests.filter((name) => perTest[`${p.pkg} ${name}`] !== undefined);
       const rest = Math.max(seconds - known.reduce((sum, name) => sum + perTest[`${p.pkg} ${name}`], 0), 0);
       const share = p.tests.length === known.length ? 0 : Math.max(rest / (p.tests.length - known.length), testSeconds);
       for (const name of p.tests) units.push({ key: `${p.pkg} ${name}`, pkg: p.pkg, name, seconds: perTest[`${p.pkg} ${name}`] ?? share });
     } else {
-      units.push({ key: p.pkg, pkg: p.pkg, name: null, run: p.run, seconds });
+      units.push({ key: p.pkg, pkg: p.pkg, name: null, seconds });
     }
   }
   units.sort((a, b) => b.seconds - a.seconds || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -162,7 +238,7 @@ export function partition(setName, packages, count, timings) {
   for (const unit of units) {
     const target = shards.reduce((best, s) => (s.seconds < best.seconds ? s : best));
     target.seconds += unit.seconds;
-    if (unit.name === null) target.whole.push({ pkg: unit.pkg, run: unit.run, seconds: unit.seconds });
+    if (unit.name === null) target.whole.push({ pkg: unit.pkg, seconds: unit.seconds });
     else {
       const piece = target.split.get(unit.pkg) ?? { pkg: unit.pkg, tests: [], seconds: 0 };
       piece.tests.push(unit.name);
@@ -220,14 +296,7 @@ export function invocations(shard, flags, packageParallelism = null) {
   // -p bounds how many test binaries one invocation runs at once; with runAll's limit it caps the shard's total.
   if (packageParallelism !== null && !flags.some((f) => f === '-p' || f.startsWith('-p='))) flags = [...flags, `-p=${packageParallelism}`];
   const out = [];
-  const groups = new Map();
-  for (const w of shard.whole) {
-    const group = groups.get(w.run) ?? { run: w.run, pkgs: [], seconds: 0 };
-    group.pkgs.push(w.pkg);
-    group.seconds += w.seconds;
-    groups.set(w.run, group);
-  }
-  for (const g of groups.values()) out.push({ seconds: g.seconds, args: ['test', ...flags, ...(g.run === null ? [] : ['-run', g.run]), ...g.pkgs] });
+  if (shard.whole.length > 0) out.push({ seconds: shard.whole.reduce((sum, w) => sum + w.seconds, 0), args: ['test', ...flags, ...shard.whole.map((w) => w.pkg)] });
   for (const piece of shard.split) out.push({ seconds: piece.seconds, args: ['test', ...flags, '-run', `^(${piece.tests.join('|')})$`, piece.pkg] });
   return out.sort((a, b) => b.seconds - a.seconds);
 }
@@ -235,15 +304,15 @@ export function invocations(shard, flags, packageParallelism = null) {
 /**
  * Compares the scanned tests of the split packages with what their compiled test binaries list. Returns the
  * problems: a listed test that is in no shard fails the shard; so does a scanned one the binary lacks (an example
- * without an output comment is not a test and is let through).
+ * without an output comment is not a test and is let through). Of a package that is only some of its tests (`reads`)
+ * the binary lists the others too, by design, so only the second direction is checked for it.
  */
 export function listProblems(packages, listed) {
   const problems = [];
   for (const p of packages) {
-    const filter = p.run === null ? null : new RegExp(p.run);
-    const have = new Set((listed[p.importPath] ?? []).filter((name) => filter === null || filter.test(name)));
+    const have = new Set(listed[p.importPath] ?? []);
     const want = new Set(p.tests);
-    for (const name of have) if (!want.has(name)) problems.push(`${name} (${p.pkg}) is listed by go test but assigned to no shard`);
+    if (p.reads == null) for (const name of have) if (!want.has(name)) problems.push(`${name} (${p.pkg}) is listed by go test but assigned to no shard`);
     for (const name of want) if (!have.has(name) && !name.startsWith('Example')) problems.push(`${name} (${p.pkg}) is assigned but go test does not list it`);
   }
   return problems;

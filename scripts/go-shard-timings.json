@@ -39,12 +39,18 @@
       "./internal/testkit": 1053
     },
     "go-postgres": {
-      "./internal/store": 714,
-      "./internal/ops": 196,
-      "./internal/store/sqlite": 23,
-      "./internal/store/postgres": 5,
-      "./internal/api": 87
+      "./internal/store": 1103,
+      "./internal/ops": 238,
+      "./internal/store/sqlite": 24,
+      "./internal/store/postgres": 3,
+      "./internal/api": 700
     }
   },
-  "tests": {}
+  "tests": {
+    "go-postgres": {
+      "./internal/api TestManagedBotReachesReadyWithNativeHelperCredentialListAndKeyPackages": 240,
+      "./internal/api TestManagedBotIdentityLifecycleUsesProductionCoordinator": 40
+    }
+  },
+  "postgresNote": "go-postgres: store, ops, sqlite and postgres are the package times of run 51667950734 (2026-12-24, two shards added up). ./internal/api is an estimate, not a measurement: until that day the set ran 14 of the 119 tests that have a Postgres leg (66 s). The estimate is 126 Postgres databases at 2 to 5 s each, the SQLite legs, and the two tests named under tests: one builds the Bot's native helper with cargo, cold. Replace all three with measured times from the first runs that have every leg."
 }

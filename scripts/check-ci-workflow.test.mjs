@@ -13,7 +13,7 @@ process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { areasFor, BOT_AREA, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
 import { botShardProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
-import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
+import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
 // A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
 const NPM_TEST = '      - run: npm run test:bot-ops-check\n';
@@ -485,7 +485,13 @@ function gatedTest(name) {
   return `package x\n\nimport "testing"\n\nfunc ${name}(t *testing.T) {\n\tif raceEnabled {\n\t\tt.Skip("upstream livekit-server data race in updateRidsFromSDP; runs in the non-race step")\n\t}\n}\n`;
 }
 
-// A repository root holding server.yml (body) and, as Go test files, the race-gated tests in `gated`.
+// internal/api's tests with a Postgres leg, as go-postgres finds them: a helper that reads DILLA_TEST_PG and a test that
+// calls it. Every fixture root has both, as the real package does.
+const ENGINES_GO = 'package api_test\n\nfunc engines(t *testing.T) []string {\n\tif os.Getenv("DILLA_TEST_PG") == "" {\n\t\treturn []string{"sqlite"}\n\t}\n\treturn []string{"sqlite", "postgres"}\n}\n';
+const ON_BOTH_GO = 'package api_test\n\nfunc TestOnBothEngines(t *testing.T) {\n\tfor range engines(t) {\n\t}\n}\n';
+
+// A repository root holding server.yml (body) and, as Go test files, the race-gated tests in `gated` and internal/api's
+// two-engine helper and test.
 function fixture(body, gated = GATED) {
   const dir = mkdtempSync(join(TEST_ROOT, 'dilla-ci-'));
   mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
@@ -502,6 +508,9 @@ function fixture(body, gated = GATED) {
     mkdirSync(join(dir, pkg), { recursive: true });
     writeFileSync(join(dir, pkg, `${name}_test.go`), gatedTest(name));
   }
+  mkdirSync(join(dir, 'internal', 'api'), { recursive: true });
+  writeFileSync(join(dir, 'internal', 'api', 'engines_test.go'), ENGINES_GO);
+  writeFileSync(join(dir, 'internal', 'api', 'on_both_test.go'), ON_BOTH_GO);
   return dir;
 }
 
@@ -770,29 +779,58 @@ test('a server-scripts job that lost the protocol-vectors tests or the profile-t
   }
 });
 
-test('a go-postgres set that stopped running the api AFK tests is reported', () => {
+test('a go-postgres set that stopped running the api tests, or names them by a pattern again, is reported', () => {
   const packages = GO_SHARD_SETS['go-postgres'].packages;
-  const problems = setProblems('go-postgres', { shards: 2, packages: packages.filter((p) => p.pattern !== './internal/api/...') });
-  assert.ok(problems.some((p) => p.includes('the go-postgres set must be exactly') && p.includes('./internal/api/...')), problems.join('\n'));
-  assert.ok(packages.some((p) => p.pattern === './internal/api/...' && p.run === POSTGRES_API_RUN));
+  assert.equal(POSTGRES_ENV, 'DILLA_TEST_PG');
+  // The api tests are the ones that read the variable: found in the source, not named by a list.
+  assert.deepEqual(packages.find((p) => p.pattern === './internal/api/...'), { pattern: './internal/api/...', reads: POSTGRES_ENV });
+  const shards = GO_SHARD_SETS['go-postgres'].shards;
+  const gone = setProblems('go-postgres', { shards, packages: packages.filter((p) => p.pattern !== './internal/api/...') });
+  assert.ok(gone.some((p) => p.includes('the go-postgres set must be exactly') && p.includes('./internal/api/...')), gone.join('\n'));
+  for (const entry of [{ pattern: './internal/api/...', run: 'AFK|Marker' }, { pattern: './internal/api/...' }, { pattern: './internal/api/...', reads: 'DILLA_TEST_OTHER' }]) {
+    const problems = setProblems('go-postgres', { shards, packages: packages.map((p) => (p.pattern === './internal/api/...' ? entry : p)) });
+    assert.ok(problems.some((p) => p.includes('the go-postgres set must be exactly') && p.includes('"reads":"DILLA_TEST_PG"')), `${JSON.stringify(entry)}\n${problems.join('\n')}`);
+  }
 });
 
-function withAPITests(body) {
+/** The fixture root with these files written into internal/api beside its own; a null body removes one of those. */
+function withAPITests(files) {
   const dir = fixture(GOOD);
-  mkdirSync(join(dir, 'internal', 'api'), { recursive: true });
-  writeFileSync(join(dir, 'internal', 'api', 'afk_x_test.go'), body);
+  for (const [name, body] of Object.entries(files)) {
+    if (body === null) rmSync(join(dir, 'internal', 'api', name));
+    else writeFileSync(join(dir, 'internal', 'api', name), body);
+  }
   return dir;
 }
 
-test('an AFK test the go-postgres -run regex misses is reported', () => {
-  const problems = checkWorkflow(withAPITests('package api\n\nfunc TestAFKFine(t *testing.T) {}\nfunc TestSomethingUnmatched(t *testing.T) {}\n'));
-  assert.ok(problems.some((p) => p.includes('TestSomethingUnmatched') && p.includes('afk_x_test.go')), problems.join('\n'));
-  assert.ok(!problems.some((p) => p.includes('TestAFKFine')), problems.join('\n'));
+test('api tests that read DILLA_TEST_PG through a helper of the package pass', () => {
+  assert.deepEqual(checkWorkflow(fixture(GOOD)), []);
+  assert.deepEqual(checkWorkflow(withAPITests({ 'plain_test.go': 'package api_test\n\nfunc TestPlain(t *testing.T) {}\n' })), []);
+  // A comment or a message that names the variable is no reading of it, and no fault either.
+  assert.deepEqual(checkWorkflow(withAPITests({ 'x_test.go': `package api_test\n\n// DILLA_TEST_PG adds Postgres.\nfunc TestLog(t *testing.T) {\n\tt.Log("DILLA_TEST_PG is unset")\n}\n` })), []);
 });
 
-test('AFK tests the go-postgres -run regex matches pass', () => {
-  const dir = withAPITests('package api\n\nfunc TestAFKFine(t *testing.T) {}\nfunc TestTheBuiltInCarriesTheMarker(t *testing.T) {}\n');
-  assert.deepEqual(checkWorkflow(dir), []);
+test('a package where no api test reads DILLA_TEST_PG any more is reported', () => {
+  // The helper moved out of the package's test files: go-postgres would find no test, and every leg would run nowhere.
+  const moved = { 'engines_test.go': null, 'on_both_test.go': 'package api_test\n\nfunc TestOnBothEngines(t *testing.T) {\n\tfor range storetest.Engines(t) {\n\t}\n}\n' };
+  const problems = checkWorkflow(withAPITests(moved));
+  assert.ok(problems.some((p) => p.includes('no test of internal/api reads DILLA_TEST_PG') && p.includes('every Postgres leg there would run nowhere')), problems.join('\n'));
+  // A comment or a message that names it does not count as a reading.
+  const onlyWords = checkWorkflow(withAPITests({ ...moved, 'x_test.go': 'package api_test\n\n// DILLA_TEST_PG\nfunc TestLog(t *testing.T) {\n\tt.Log("DILLA_TEST_PG is unset")\n}\n' }));
+  assert.ok(onlyWords.some((p) => p.includes('no test of internal/api reads DILLA_TEST_PG')), onlyWords.join('\n'));
+});
+
+test('DILLA_TEST_PG held in a constant or a package variable is reported', () => {
+  // A test that reads it through the constant is not found, while the tests that read the string still are: the leg
+  // would drop out without a word.
+  for (const held of ['const pgEnv = "DILLA_TEST_PG"\n', 'var pgEnv = "DILLA_TEST_PG"\n', 'const (\n\tpgEnv = "DILLA_TEST_PG"\n)\n']) {
+    const problems = checkWorkflow(withAPITests({ 'held_test.go': `package api_test\n\n${held}\nfunc TestHeld(t *testing.T) {\n\t_ = os.Getenv(pgEnv)\n}\n` }));
+    assert.ok(problems.some((p) => p.includes('internal/api/held_test.go: DILLA_TEST_PG is named outside a function')), `${held}\n${problems.join('\n')}`);
+    assert.ok(!problems.some((p) => p.includes('engines_test.go') || p.includes('on_both_test.go')), problems.join('\n'));
+  }
+  // After a function written on one line too.
+  const after = checkWorkflow(withAPITests({ 'engines_test.go': `${ENGINES_GO}\nfunc one() int { return 1 }\n\nvar pgEnv = "DILLA_TEST_PG"\n` }));
+  assert.ok(after.some((p) => p.includes('internal/api/engines_test.go: DILLA_TEST_PG is named outside a function')), after.join('\n'));
 });
 
 test('a workflow without the go-ds job is reported', () => {

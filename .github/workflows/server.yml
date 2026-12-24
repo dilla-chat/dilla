@@ -574,7 +574,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     services:
       postgres:
         image: postgres:18.6-alpine3.24      # not "-alpine": that floats onto the next Alpine
@@ -599,11 +599,13 @@ jobs:
         with:
           name: dilla-core-wasi
           path: internal/mlswasi/testdata
-      # Only the packages that have a Postgres leg: internal/store (every query, both engines), internal/ops
-      # (the Postgres backup, LoadPostgres, identity reset and heal-rollback tests) and, web3.9, the AFK backfill
-      # and channel-parent tests of internal/api (POSTGRES_API_RUN in scripts/go-shard.mjs; the rest of that
-      # package reads SQLite only and is go-api's). Every shard gets its own database service.
-      - name: The store, ops and AFK/channel-parent tests against Postgres
+      # Only what has a Postgres leg: internal/store (every query, both engines), internal/ops (the Postgres backup,
+      # LoadPostgres, identity reset and heal-rollback tests) and, of internal/api, every test that reads DILLA_TEST_PG,
+      # itself or through the package's test helpers (scripts/go-shard.mjs finds them in the source, so a new test
+      # needs no list; the rest of that package reads SQLite only and is go-api's). One of those builds the Bot's
+      # native helper with cargo, as it does in go-api. Three shards: with every leg, two would pass 15 minutes.
+      # Every shard gets its own database service.
+      - name: The store and ops tests, and every API test with a Postgres leg, against Postgres
         run: node scripts/go-shard.mjs run go-postgres ${{ matrix.shard }} -- -race -shuffle=on -timeout 20m
         env:
           DILLA_TEST_PG: postgres://dilla:dilla@127.0.0.1:5432/dilla?sslmode=disable
