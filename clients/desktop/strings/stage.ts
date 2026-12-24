@@ -13,7 +13,6 @@ export const stage = {
   'callStage.bar.stopShare': 'Stop sharing',
   'callStage.bar.leave': 'Leave',
   'callStage.tile.you': '{name} (you)',
-  'callStage.tile.bot': '{name} · playback only',
   // Desktop polish 1 (§5.6): a share tile's caption, beside its LIVE tag.
   'callStage.screenOf': '{name} · screen',
   // Ruling (the prototype's copy): your own share's caption.
@@ -90,8 +89,6 @@ export const stage = {
   'callStage.share.estimateRemembers': '{estimate}. Dilla remembers this for next time.',
   // Tile stats (the prototype's): the own microphone's codec and rate (a screen's quality is its badge's, below).
   'callStage.stat.codec': '{codec} {khz}k',
-  // Fix round 1: another person's ping, as their own device publishes it.
-  'callStage.stat.ping': '{ms} ms',
   // Share quality badge (Jonas 2026-12-16, "Both", "Always on the tile"): a screen share's quality as shared, plus what
   // this device gets when that is lower; and the same, spoken, in the share tile's accessible name.
   'callStage.badge.quality': '{height}p{fps}',
@@ -123,7 +120,6 @@ export const stage = {
   'music.idleIn': '{bot} is idle in {room}. /play starts the next one.',
   'music.left': '{bot} left voice',
   // Fix round 2: an announced track that is no longer the one playing, and a room this viewer cannot see.
-  'music.finished': 'Finished',
   'music.ended': '{bot} played this in {room}',
   'music.someRoom': 'a voice channel',
   // Fix round 1 (Jonas 2026-10-28): Glenn's public message where /play ran, the prototype's copy.
@@ -132,13 +128,9 @@ export const stage = {
   'music.pause': 'Pause',
   'music.skip': 'Skip',
   'music.stop': 'Stop',
-  'music.position': 'Playback position',
-  'music.positionValue': '{pos} of {dur}',
   'music.queue': 'Up next · {n}',
   'music.upNext': '{n} up next',
   'music.volume': '{n}%',
-  'music.volumeName': 'Volume',
-  'music.queueList': 'Queue',
   'music.meta': '{source} · requested by {name} · {room}',
   'music.metaNoRequester': '{source} · {room}',
   'music.source.youtube': 'YouTube',

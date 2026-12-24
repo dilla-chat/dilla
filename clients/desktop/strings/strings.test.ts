@@ -56,7 +56,8 @@ describe('the copy rules', () => {
     assert.strictEqual(en['devices.rootMismatch'], 'The recovery data stored for this account on {instance} is not this account’s. The recovery key will not work until the operator resets it.');
     // Flow 15 (change password) adds 23: settings.password.*.
     // Flow 06 (web-3) adds 19: settings.nav.voice, settings.voice.* (15), settings.notify.sounds and settings.sound.voice / .ring.
-    assert.strictEqual((Object.keys(en).filter(k => /^(settings|devices|notify|appearance)\./.test(k))).length, 163); // live bug T9 adds notify.voice.hint and notify.ring.hint; 2026-11-04 adds the five devices.platform.* (the own device's informational platform tag); wave B Task 5 adds devices.removed and devices.unnamed; fix round 2 adds devices.subOwn and devices.subOther; flow 17 adds settings.nav.profile, EOD E7 adds six devices.rename*, web3.12.1 devices.renameServerReads; Signal task 10 fix round 1 adds the twelve notify.* of the prototype's rows and drops settings.voice.automaticBeta; task 10b drops the nine strings of the record-and-play test and the input meter (Let's check is signalSettings.voice.*)
+    // Honest labels (2026-12-24) drops the 29 keys nothing reads: eleven notify.*, three appearance.theme.* and fifteen settings.voice.* (the browser's noise suppression notes among them).
+    assert.strictEqual((Object.keys(en).filter(k => /^(settings|devices|notify|appearance)\./.test(k))).length, 134); // live bug T9 adds notify.voice.hint and notify.ring.hint; 2026-11-04 adds the five devices.platform.* (the own device's informational platform tag); wave B Task 5 adds devices.removed and devices.unnamed; fix round 2 adds devices.subOwn and devices.subOther; flow 17 adds settings.nav.profile, EOD E7 adds six devices.rename*, web3.12.1 devices.renameServerReads; Signal task 10 fix round 1 adds the twelve notify.* of the prototype's rows and drops settings.voice.automaticBeta; task 10b drops the nine strings of the record-and-play test and the input meter (Let's check is signalSettings.voice.*)
     assert.ok(!Object.keys(en).includes('devices.error.other'));
     assert.ok(!Object.keys(en).includes('devices.cap'));
   });
@@ -87,7 +88,8 @@ describe('the copy rules', () => {
     // The emoji picker (2026-12-16) drops the 33 shell.emoji.* keys (the fixed 32 reactions and the grid's label): emoji.ts names every emoji.
     // The after-reset batch (2026-12-21) adds shell.log.waiting, the log's line while it waits for the connection.
     // The winter follow-ups (2026-12-24) add shell.pins.loading and shell.pins.failed (+2).
-    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 213);
+    // Honest labels (2026-12-24) drops the 32 shell.* keys nothing reads (the web client's status bar, sidebar and channel-open states among them).
+    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 181);
   });
   it('holds the conversation copy of L-COPY-03: chrome lower case, dialogs and refusals sentence case', () => {
     assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.emoji.'))).length, 0);
