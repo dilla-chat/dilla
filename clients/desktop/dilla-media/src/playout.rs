@@ -976,7 +976,9 @@ mod tests {
     }
 
     /// How long the callback may take to return before the test calls it stuck. A stall bound, not a budget: the test
-    /// is over as soon as the callback returns, and only a callback that waits for the lock ever gets this far.
+    /// is over as soon as the callback returns, and only a callback that waits for the lock ever gets this far. A
+    /// callback that returns late (it sleeps, waits a while for another lock, or does too much) fails
+    /// `the_playout_callback_never_blocks_and_stays_within_its_cpu_budget` in tests/audio.rs, on Linux.
     const STUCK: Duration = Duration::from_secs(30);
 
     /// PR #304's CI flake (macOS, job 159642770735). This was a timing test in tests/audio.rs: pushers spun on every

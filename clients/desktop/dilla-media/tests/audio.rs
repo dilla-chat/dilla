@@ -843,8 +843,9 @@ async fn two_quick_microphone_switches_end_on_the_second() {
     drop(mic);
 }
 
-/// How long a callback may take to return before a test calls it stuck. A stall bound, not a budget: the test goes on as
-/// soon as the callback returns, and only a callback that waits ever gets this far.
+/// How long a callback may take to return before a test calls it stuck. A stall bound, not a budget: the test goes on
+/// as soon as the callback returns, and only a callback that waits ever gets this far. A callback that returns late
+/// (it sleeps, waits a while, or does too much) fails the two `..._stays_within_its_cpu_budget` tests, on Linux.
 const STUCK: Duration = Duration::from_secs(30);
 
 /// The capture callback only writes into the device ring, and a full ring drops what does not fit: the callback never
@@ -1055,6 +1056,173 @@ fn sources_push_while_the_playout_callback_mixes() {
         wrong, None,
         "a mixed sample (with the ramp value due) that no mix of the sources gives"
     );
+}
+
+// ---- what a callback costs its own thread (Linux) ------------------------------------------------
+//
+// The stall bounds above fail a callback that never returns. These two tests fail one that returns late: one that
+// sleeps, waits for a lock or for I/O, or just does too much. A wall clock cannot judge that on a shared runner: it
+// also counts the time the thread is switched out (PR #304's flake). The thread's own account can: its CPU time stands
+// still while it is switched out, and its count of voluntary switches moves only when it gives the CPU up itself.
+//
+// Linux only: per-thread accounts are `CLOCK_THREAD_CPUTIME_ID` and `getrusage(RUSAGE_THREAD)`, and the second is
+// Linux's own. macOS's `getrusage` counts the whole process, whose other threads here sleep by design.
+
+/// The CPU time the calling thread has used so far.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn thread_cpu() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock_gettime writes only the timespec of this stack frame.
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) },
+        0
+    );
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+/// How often the calling thread has given the CPU up of its own accord so far (`ru_nvcsw`): it slept, or waited for a
+/// lock or for I/O. Being switched out by the scheduler is not counted.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn thread_waits() -> i64 {
+    // SAFETY: an rusage is plain integers, so all zeros is one, and getrusage writes only this one.
+    unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        assert_eq!(libc::getrusage(libc::RUSAGE_THREAD, &mut usage), 0);
+        usage.ru_nvcsw
+    }
+}
+
+/// The CPU time one callback may use: the 5 ms the timing tests allowed it, half of the 10 ms between two callbacks,
+/// now counted on the thread's own clock.
+///
+/// Measured in this (debug) build on a Ryzen 7 7800X3D: a playout callback that mixes all 16 slots uses about 0.2 ms,
+/// and the most any of 165,000 used was 0.39 ms; a capture callback uses about 7 µs, and the most any of 54,000 used
+/// was 25 µs.
+#[cfg(target_os = "linux")]
+const CPU_BUDGET: Duration = Duration::from_millis(5);
+
+/// Calls `callback` 300 times on this thread, with `between` after each call, and answers what the calls cost the
+/// thread: the most CPU time one used, and how many of the 300 gave the CPU up of their own accord.
+///
+/// 50 calls before those are not counted. A thread's first calls fault its stack and the code in, and a page fault can
+/// have to wait: the first callback of a process gave the CPU up in 4 of 1000 runs measured for PR #304's flake (49 to
+/// 76 µs, 13 to 16 page faults each).
+#[cfg(target_os = "linux")]
+fn cost_of(mut callback: impl FnMut(), mut between: impl FnMut()) -> (Duration, usize) {
+    for _ in 0..50 {
+        callback();
+        between();
+    }
+    let (mut most, mut waited) = (Duration::ZERO, 0);
+    for _ in 0..300 {
+        let waits = thread_waits();
+        let used = thread_cpu();
+        callback();
+        most = most.max(thread_cpu() - used);
+        waited += usize::from(thread_waits() > waits);
+        between();
+    }
+    (most, waited)
+}
+
+/// Says what 300 callbacks cost ([`cost_of`]), on every run, and fails when more than one of them gave the CPU up or
+/// one used more than [`CPU_BUDGET`].
+///
+/// One waiting callback is let pass, for a run of 300 and no more if more are measured. Neither callback makes a
+/// system call, but the kernel can still make a thread wait, in a page fault it cannot serve at once. After the first
+/// 50 calls, 1 playout callback in 1.5 million measured gave the CPU up and none of 240,000 capture callbacks: with none
+/// allowed, about one run in 5,000 would fail. A callback that blocks does it again and again: all 300 with a 1 ms
+/// sleep in it, 265 of 300 with the source map's lock taken in it.
+#[cfg(target_os = "linux")]
+fn within_budget(what: &str, (most, waited): (Duration, usize)) {
+    println!("{what} callback: at most {most:?} of CPU time, {waited} of 300 gave the CPU up");
+    assert!(
+        waited <= 1,
+        "{waited} of 300 {what} callbacks slept or waited"
+    );
+    assert!(
+        most < CPU_BUDGET,
+        "a {what} callback used {most:?} of CPU time"
+    );
+}
+
+/// The playout callback of a full call: every slot has a source, and a second thread pushes a frame of each as fast as
+/// it can, so the source map's lock is held most of the time. No callback sleeps or waits, and none uses more CPU time
+/// than its budget.
+///
+/// A lock shows here only when the callback has to wait for it. That it never takes the source map's lock at all is
+/// `the_playout_callback_never_waits_for_a_pusher`'s to prove (src/playout.rs).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_playout_callback_never_blocks_and_stays_within_its_cpu_budget() {
+    let _cpu = CPU_HEAVY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let host = Fake::new();
+    let speaker = Speaker::open_with(Arc::new(host.clone()), Apm::default(), None, None).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let pusher = {
+        let (sink, stop) = (speaker.sink(), stop.clone());
+        std::thread::spawn(move || {
+            let sources: Vec<String> = (0..dilla_media::playout::SLOTS)
+                .map(|n| format!("voice{n}"))
+                .collect();
+            let frame = Noise(7).frame(500.0);
+            while !stop.load(Ordering::SeqCst) {
+                for source in &sources {
+                    sink.push(source, &frame);
+                }
+            }
+        })
+    };
+    // The stream's callback itself: none of the fake's locks is around a call but this one, which nothing else takes.
+    let callback = host
+        .0
+        .lock()
+        .unwrap()
+        .output
+        .as_ref()
+        .unwrap()
+        .source
+        .clone();
+    let mut callback = callback.lock().unwrap();
+    let mut out = [0i16; FRAME_SAMPLES];
+    let cost = cost_of(|| callback(&mut out), || {});
+    stop.store(true, Ordering::SeqCst);
+    pusher.join().unwrap();
+    within_budget("playout", cost);
+}
+
+/// The capture callback, a 10 ms frame at a time, one a millisecond, so the worker (it wakes every 5 ms) empties the
+/// ring and processes beside it. No callback sleeps or waits, and none uses more CPU time than its budget.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_capture_callback_never_blocks_and_stays_within_its_cpu_budget() {
+    let host = Fake::new();
+    let mut mic = Mic::open_with(
+        config(&host, Apm::default(), embedded()),
+        None,
+        NoiseMode::Off,
+    )
+    .unwrap();
+    let mut frames = mic.take_frames().unwrap();
+    // The stream's callback itself, as in the playout test.
+    let callback = host.0.lock().unwrap().input.as_ref().unwrap().sink.clone();
+    let mut callback = callback.lock().unwrap();
+    let frame = Noise(5).frame(500.0);
+    let cost = cost_of(
+        || callback(&frame),
+        || {
+            std::thread::sleep(Duration::from_millis(1));
+            while frames.try_recv().is_ok() {}
+        },
+    );
+    within_budget("capture", cost);
 }
 
 #[test]
