@@ -4,7 +4,7 @@
 
 **Goal:** A green required check means every job ran, the role editor stops calling live permissions "No effect yet", the README says what works today, and the Linux packages get smaller.
 
-**Architecture:** Small, independent fixes: two CI workflows and their checker scripts, the role editor's label table and string sources in the GPUI desktop client, the README, and the nfpm packaging config. No wire or server change.
+**Architecture:** Small, independent fixes: two CI workflows and their checker scripts, the role editor's label table and string sources in the GPUI desktop client, the README, and the nfpm packaging config. Task 9 changes how the server decides three moderation permissions, so it ships with a server release; nothing changes on the wire.
 
 **Tech Stack:** GitHub Actions YAML, Node test runner (`scripts/*.mjs`), Rust (GPUI desktop), TypeScript string sources, nfpm.
 
@@ -188,6 +188,33 @@
 - [ ] **Step 2: Implement** "Commit 3" of section 6; read the digest from `gh api repos/dilla-chat/dilla/releases/tags/<tag>` (the asset's `digest` field). Do not download the asset.
 - [ ] **Step 3: Run** `npm run check:ci` and `npm run test:ci-check`. Expected: PASS. Commit.
 
+### Task 9: The moderation permissions a channel shows are decided per channel
+
+**Context:** found by Task 2. A channel's permission grid offers rows for Manage messages, Mute members and Move members, but the two sides disagree on where each is decided. Manage messages: the server resolves it for the whole server (`internal/api/moderation_removal.go:222-226` loads the channel snapshot and then calls `Resolve`), while the app offers "remove for everyone" from the channel's own bits, so a channel's allow or deny is ignored by the server. Mute members: both sides check the whole server, so the channel's row does nothing. Move members: the server decides per channel and the app offers it from the server-wide bits. Ruling: all three are decided per channel, on the server and in the app, as the grid shows them and as Discord does. This changes who may moderate where, so it ships only with a server release and is named in its notes.
+
+**Files:**
+- Modify: `internal/api/moderation_removal.go`, `internal/api/voicemod.go`, and the resolver they call if it needs a per-channel entry point (`internal/api/perm.go`, reuse `ResolveChannel`)
+- Modify: the desktop's offers for these three actions (`clients/desktop/dilla-client/src/features/` and `clients/desktop/dilla-desktop/src/screens/messages/actions.rs`, `screens/voice/`), and the hints in `clients/desktop/strings/perm.ts` that say "whatever a channel's settings say"
+- Test: `internal/api` tests (SQLite and Postgres legs), the desktop's permission tests
+- Docs: the roles section of `docs/user/getting-started.md`, `docs/user/voice.md`, the server release notes draft if one exists
+
+**Behaviour:**
+- For each of the three permissions, the server asks the channel-level resolver for the channel the action happens in: a channel's deny removes the right there, a channel's allow grants it there, and Administrator and the owner keep it everywhere. For a voice action between two channels (Move), both channels count as the code decides today; do not narrow or widen that.
+- The role-order rule is unchanged: a moderator acts only on members whose highest role is below their own.
+- The app offers each action exactly when the server would allow it, from the same channel-level bits.
+- Nothing else about these actions changes: the audit entries, the events, the error codes.
+
+- [ ] **Step 1: Evidence table.** For each of the three permissions: where the server decides it today (file:line, server-wide or per channel), where the app decides to offer it, and what the channel grid writes. Add any other permission the grid offers whose server check is server-wide, and report it without changing it.
+- [ ] **Step 2: Write the failing tests:**
+  - `TestAChannelDenyRemovesManageMessagesThere` and `TestAChannelAllowGrantsManageMessagesThere`
+  - `TestAChannelDenyRemovesMuteMembersThere` and `TestAChannelAllowGrantsMuteMembersThere`
+  - `TestMoveMembersIsOfferedWhereTheServerAllowsIt` (the desktop side)
+  - `TestTheRoleOrderRuleStillHoldsPerChannel`
+  - `TestAnAdministratorKeepsEveryModerationRightInEveryChannel`
+- [ ] **Step 3: Implement** on the server, then the app's offers, then the hints.
+- [ ] **Step 4: Run** `go test ./internal/api/... -count=1` on SQLite and the new tests on Postgres; `golangci-lint`; the desktop tests you touched; `npm run check:copy`. Expected: PASS.
+- [ ] **Step 5: Docs, then commit.**
+
 ## Later in this batch
 
 - **Dependabot** (backlog R9): the triage is done; the config changes and the ports follow the alpha.48 release.
@@ -196,5 +223,5 @@
 
 ## Order and models
 
-- **Order:** T1, T3 and T4 touch disjoint files and run in parallel. T2 builds the desktop crates. T5 (added after the review of T4) touches the same workflow and checker as T1, so it follows T1. T6, then T7 (the release hold) edit the checker too and follow T5. T8 is done last, when the pull request is finalised.
-- **Models:** Fable for T1, T2, T6, T7, T8 and every review; Opus for T3, T4 and T5.
+- **Order:** T1, T3 and T4 touch disjoint files and run in parallel. T2 builds the desktop crates. T5 (added after the review of T4) touches the same workflow and checker as T1, so it follows T1. T6, then T7 (the release hold) edit the checker too and follow T5. T8 is done last, when the pull request is finalised. T9 (added from T2's findings) touches the server's moderation checks and the desktop's offers.
+- **Models:** Fable for T1, T2, T6, T7, T8, T9 and every review; Opus for T3, T4 and T5.

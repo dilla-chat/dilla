@@ -374,7 +374,43 @@
 - [ ] **Step 4: Run** `CARGO_BUILD_JOBS=2 TMPDIR=/home/thim/.cache/dg npm run cargo -- test -p dilla-media --test live --locked -- --ignored --exact starting_a_camera_does_not_rebuild_the_videos_being_watched three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new_key`, the vendored-patch guard test, and the CI step's first media command once. Expected: PASS. Loop the three-peer test ten times, one run at a time, and record the result.
 - [ ] **Step 5: README entry, then commit.**
 
+### Task 14: The Bot's passes survive one group's trouble
+
+**Context:** the re-review of Task 11's Bot fix round (kept in the plan's SDD workspace as `task-11-bot-r1-review.md`: I-1, I-2, O-1), the final review of PR #310 (`pr310-final-review.md`: M-2, M-3, M-5, M-6) and Task 11's first review (`task-11-review.md`: M2). One theme: a pass, a poll or an installation must not stop because one group, one Welcome or one attempt is in trouble, and a failure that concerns the whole server must still end the pass at once.
+
+**Files:**
+- Modify: `internal/bot/service/membership_reconcile.go`, `internal/bot/service/text_resync.go`, `internal/bot/native/groups.go` (only to share `decodeExternalJoin`)
+- Modify: `cmd/dillabot/membership_pass.go`, `cmd/dillabot/gateway_runtime.go`, `cmd/dillabot/event_loop.go`, and the readiness path they feed (`cmd/dillabot/main.go` around the call at `:926`)
+- Test: the `_test.go` files beside them
+
+**Behaviour:**
+1. **One try per pass, fairly.** Only a resync try that reached the server (made a post) counts as the pass's one try. A try that fails before any post (a read that fails, a helper that refuses to stage) gets a short back-off of its own, kept in memory, and the scan moves on to the next pruned group.
+2. **Readiness.** The installation's main pass goes on past a group that failed alone, as the text poller does: the installation comes up and its music stays open while one group waits or retries. The failure is still reported, with its class.
+3. **A refused Welcome.** A Welcome the helper refuses for a reason that will not change is acknowledged (the Welcome cursor moves past it), logged once by class, and its channel is reported for a re-add; the rest of the pass runs. A transient helper failure still ends the pass. A resync in flight yields to a Welcome only once the helper has accepted that Welcome.
+4. **What is isolated and what ends the pass.** In the sync loop a refusal about this group (the server answered 4xx other than 429) is isolated. A failure of the server or the transport (5xx, a timeout, a connection error), a deferral, a 429 or a cancelled context ends the pass at that group.
+5. **The poller sees the difference.** A pass that completed with isolated group failures lets the poll go on to the subscribe and the journal drain. A pass that ended early stops the poll, and that poll leaves the events-failure run as it was. A poll that was skipped because the helper is not current or usable (`gateway_runtime.go:470-472`) says nothing about the journal either.
+6. **Every isolated failure is reported.** The pass error carries the failure class of every isolated group, each class once.
+7. **`More` is honoured.** When a pass reports `More`, another pass is requested. A group waiting on a back-off has a pass scheduled at the back-off's end, so its retry does not wait for an unrelated event.
+8. **No endless retry.** A definitive refusal that is in neither the final list nor the transient list becomes final after three answered attempts: the group is forgotten and its channel reported for a re-add.
+9. **Tidying.** `decodeExternalJoin` has one implementation, used by the native layer, the text resync and the music join. The `RateLimitError` operand in the sync-loop guard goes if `IsDeferred` covers it and a test shows so.
+
+- [ ] **Step 1: Write the failing tests** (Go, table-driven where it fits):
+  - `TestAGroupWhoseTryFailsBeforeAPostDoesNotStarveTheNextPrunedGroup`
+  - `TestAWaitingGroupDoesNotFailTheInstallationsReadiness`
+  - `TestARefusedWelcomeIsAcknowledgedAndItsChannelReportedForReAdd`
+  - `TestARefusedWelcomeDoesNotStopTheRestOfThePass`
+  - `TestAResyncYieldsToAWelcomeOnlyOnceTheHelperAcceptedIt`
+  - `TestAServerWideFailureEndsThePassAtTheFirstGroup` (503, timeout, connection error), beside the existing deferral, 429 and cancel test
+  - `TestAPassThatEndedEarlyStopsThePollAndLeavesTheEventsRun`
+  - `TestASkippedPollSaysNothingAboutTheJournal`
+  - `TestEveryIsolatedGroupFailureClassIsReportedOnce`
+  - `TestMoreRequestsAnotherPass` and `TestABackOffsEndSchedulesAPass`
+  - `TestAnUnknownDefinitiveRefusalBecomesFinalAfterThreeAnswers`
+- [ ] **Step 2: Implement.** Keep one place that decides "isolated or pass-ending" for an error, used by the sync loop, the readiness path and the poller.
+- [ ] **Step 3: Run** `go test ./internal/bot/... ./cmd/dillabot/... -count=1`, `go vet`, `gofmt -l` and `golangci-lint run ./internal/bot/... ./cmd/dillabot/...`. Then rebuild the Bot and the test host and run `clients/desktop/dilla-client/tests/releases.rs` (it includes `a_pruned_bot_resyncs_its_leaf_and_posts_again`). Expected: PASS.
+- [ ] **Step 4: Commit**, one commit per numbered behaviour where they separate cleanly.
+
 ## Order and models
 
-- **Order:** T1, T2 and T6 touch disjoint files, so they can run in parallel. T3 runs alone (opus). T4, then T5, because both touch `check-log-privacy.mjs`. T7 runs after T1 and T4, because it touches the messages.rs and session.rs areas. T8, then T9 (added 2026-12-24 for Jonas's "Remove, Rust peer"): T9 deletes what T8 replaces. T10 and T11 (added 2026-12-24 for Jonas's "Count cursorless as 0" and "Ask to be re-added"): T10 runs at once, because it touches the store and ds; T11 runs after the Bot cursor fix round, in the same files. T12 (added 2026-12-24, found while pruning) touches only the ci-local file-system scripts and runs at once. T13 (added 2026-12-24, from a flake that was a product bug) touches the vendored LiveKit SDK and dilla-media.
+- **Order:** T1, T2 and T6 touch disjoint files, so they can run in parallel. T3 runs alone (opus). T4, then T5, because both touch `check-log-privacy.mjs`. T7 runs after T1 and T4, because it touches the messages.rs and session.rs areas. T8, then T9 (added 2026-12-24 for Jonas's "Remove, Rust peer"): T9 deletes what T8 replaces. T10 and T11 (added 2026-12-24 for Jonas's "Count cursorless as 0" and "Ask to be re-added"): T10 runs at once, because it touches the store and ds; T11 runs after the Bot cursor fix round, in the same files. T12 (added 2026-12-24, found while pruning) touches only the ci-local file-system scripts and runs at once. T13 (added 2026-12-24, from a flake that was a product bug) touches the vendored LiveKit SDK and dilla-media. T14 (added 2026-12-24, from the reviews of T11 and PR #310) follows the merge of main, in the Bot's service and daemon.
 - **Models:** sonnet for T1, T2, T4, T5, T6, T7, T9; opus for T3, T8 (E2EE test design), T10 and T11 (retention and MLS group state) and the final reviews.
