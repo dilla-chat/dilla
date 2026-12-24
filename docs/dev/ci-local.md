@@ -35,7 +35,6 @@ Steps that only make sense on GitHub are mapped to local equivalents:
 | `actions/checkout`, `actions/cache*` | nothing: the working tree is the checkout, and `target/` and `~/.cargo` persist |
 | `actions/setup-node`, `actions/setup-go` | prerequisite checks against `.nvmrc` and `go.mod` |
 | `actions/upload-artifact` / `download-artifact` | a copy through `target/ci-local/artifacts/<name>/` into the path the later job reads (`internal/mlswasi/testdata`, `artifacts/`, …) |
-| the clang 23 apt step | a check that `/usr/bin/clang-23`, or a `clang`/`llvm-ar` on PATH from the same LLVM line, exists; the local one stands in |
 | `ci-apt-cache.sh`, `playwright install --with-deps` | the browsers are installed with `npx playwright install` (once per run); the system libraries are a prerequisite |
 | `ci-audio-server.sh` | a check that `pactl info` reaches a running PipeWire-Pulse or PulseAudio server, run inside the loopback-only namespace below |
 | steps that start at the audio server (the old browser-media job; no server.yml job uses this today, the machinery stays) | run inside an unprivileged user + network namespace (`unshare --user --map-root-user --net`, entered with `nsenter --user --net --preserve-credentials`, which an unprivileged nsenter needs to skip `setgroups`). Only loopback and a dummy interface `d0` (10.77.0.2/24, default route via 10.77.0.1 onlink) are up: WebRTC needs a non-loopback host candidate, and the dummy has no physical link and no route to the host: this host's network flaps (Chromium `ERR_NETWORK_CHANGED`) cannot reach the suite. The setup steps before it need the network and run outside. Without unprivileged user namespaces the job fails and names the sysctls; where the namespace cannot be set up (the `dummy` module is not loaded, which a user namespace cannot autoload, or `ip` is missing) it fails and names `modprobe dummy` and iproute2. It never runs unshielded. GitHub CI is unchanged |
@@ -131,7 +130,6 @@ The web client is gone from CI; see the frozen-reference note in `CONTRIBUTING.m
 - Node.js of `.nvmrc` (24) with npm
 - Go of `go.mod`'s `go` line (1.27.5)
 - rustup; `rust-toolchain.toml` pins the toolchain, with clippy, rustfmt and the wasm32 targets
-- clang and llvm-ar from the LLVM 23.1 line (`/usr/bin/clang-23`, or a `clang`/`llvm-ar` on PATH that reports 23.1)
 - the system libraries Playwright's Chromium needs (`npx playwright install-deps chromium` on Debian/Ubuntu, or your
   distribution's packages)
 - a running PipeWire-Pulse or PulseAudio server and `pactl`, for the desktop-gpui audio tests

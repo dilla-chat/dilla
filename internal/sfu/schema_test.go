@@ -109,9 +109,9 @@ func signallingSchema() signalSchema {
 	return s
 }
 
-// DEV-66, Go half: the signalling closure of the pinned protocol module, committed. Task 17's
-// check-protocol-schema.mjs compares it with @livekit/protocol 1.56.0; a protocol bump that moves a
-// field shows up here as a stale golden first.
+// DEV-66, Go half: the signalling closure of the pinned protocol module, committed. This test
+// regenerates the schema from the pinned module and compares it with the committed file; a protocol
+// bump that moves a field shows up here as a stale golden.
 func TestTheSignallingSchemaGoldenIsCurrent(t *testing.T) {
 	s := signallingSchema()
 	// Gap G39 counted the closure at the livekit-server v1.13.7 pin: 106 messages and 30 enums. The

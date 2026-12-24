@@ -59,9 +59,9 @@ pub fn command() -> Command {
 /// `["-p", "dilla-media", "--example", "call-peer", "--release"]`; do not pass `build` or `--message-format`.
 ///
 /// The path returned is a copy ([`private_copy`]), not cargo's own file: any other cargo run that builds the same
-/// target (a parallel test's nested build, a spec's own `cargo build` under a different environment) re-links cargo's
+/// target (a parallel test's nested build, another process's own `cargo build` under a different environment) re-links cargo's
 /// file and removes it for a moment while it does. A test that spawned cargo's path in that moment failed with
-/// `NotFound` (desktop-gpui run 50611225824: `desktop_and_web_in_one_call`'s spec rebuilt `call-peer` while
+/// `NotFound` (desktop-gpui run 50611225824: a browser spec rebuilt `call-peer` while
 /// `leaving_while_the_publisher_renegotiates_releases_every_frame_transformer` spawned it). No cargo run touches the
 /// copy, so its path stays valid for the whole test process.
 ///
