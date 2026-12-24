@@ -105,6 +105,81 @@ func TestAnInactivityRemoveOfALeafReusedSinceTheReadIsRefused(t *testing.T) {
 	}
 }
 
+// The inactivity removal and the prune floor agree about one device by construction (winter
+// follow-ups Task 15, from the Task 10 re-review's check 5). The floor counts a current member
+// device that was SEEN OR ACKNOWLEDGING inside the 90-day window (MinCursor). The removal read
+// `last_seen` and the live connection alone, so in one state the two disagreed: a member whose
+// cursor in the group moved inside the window while its `last_seen` was older. The floor held
+// every message for that device and the same sweep proposed its leaf out.
+//
+// No production path reaches that state: a cursor moves only over a gateway connection, and a
+// connection records its device as seen. So this pins the rule and repairs no live fault. The
+// removal asks the floor's own question, the member's cursor in THAT group, before it proposes a
+// stale and offline member out. Each case also asserts the floor's half: a member that keeps its
+// leaf holds the floor at its cursor, and one that is proposed out does not hold it.
+func TestTheInactivityRemovalAgreesWithThePruneFloor(t *testing.T) {
+	const stale = 91 * 24 * time.Hour
+	window := ds.DefaultPolicy().InactivityRemove
+	for _, c := range []struct {
+		name string
+		// cursor writes the cursor the case names for a member whose last_seen is already stale.
+		cursor      func(h *dsHarness, t *testing.T, g *dsMessageGroup, member id.ID, first ds.UploadResult)
+		proposedOut bool
+	}{
+		{"a_stale_offline_member_with_a_fresh_cursor_is_not_proposed_out",
+			func(h *dsHarness, t *testing.T, g *dsMessageGroup, member id.ID, first ds.UploadResult) {
+				// It acknowledges the first message now, as a device that is reading does.
+				if err := h.ds.AdvanceCursor(context.Background(), h.sessions[member], g.id, first.Seq, first.Epoch); err != nil {
+					t.Fatalf("the member's AdvanceCursor: %v", err)
+				}
+			}, false},
+		{"a_stale_offline_member_whose_cursor_moved_exactly_at_the_horizon_is_not_proposed_out",
+			func(h *dsHarness, t *testing.T, g *dsMessageGroup, member id.ID, first ds.UploadResult) {
+				h.idleCursor(t, g, member, first.Seq, window)
+			}, false},
+		{"a_stale_offline_member_whose_cursor_moved_a_second_before_the_horizon_is_proposed_out",
+			func(h *dsHarness, t *testing.T, g *dsMessageGroup, member id.ID, first ds.UploadResult) {
+				h.idleCursor(t, g, member, first.Seq, window+time.Second)
+			}, true},
+		{"a_stale_offline_member_with_no_cursor_is_proposed_out",
+			func(*dsHarness, *testing.T, *dsMessageGroup, id.ID, ds.UploadResult) {}, true},
+		{"a_stale_offline_member_with_a_fresh_cursor_in_another_group_only_is_proposed_out",
+			func(h *dsHarness, t *testing.T, g *dsMessageGroup, member id.ID, first ds.UploadResult) {
+				if err := h.repo.PutCursor(context.Background(), member, id.New(), first.Seq, first.Epoch,
+					h.clk.Now().Unix()); err != nil {
+					t.Fatalf("PutCursor in another group: %v", err)
+				}
+			}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newDSHarness(t)
+			g := h.group(t)
+			member := h.silentMember(t, g) // a current member, never connected in this harness
+			sent := h.uploadThree(t, g)    // before the sweep: a proposed Remove freezes the group
+			h.unseenFor(t, member, stale)
+			c.cursor(h, t, g, member, sent[0])
+
+			report, err := h.ds.Sweep(context.Background())
+			if err != nil {
+				t.Fatalf("Sweep: %v", err)
+			}
+			// The uploader is seen now and every other leaf of the fixture is trimmed, so the
+			// member is the only one the removal can propose out.
+			wantRemoved, wantPruned := 0, int64(1)
+			if c.proposedOut {
+				wantRemoved, wantPruned = 1, 3
+			}
+			if report.InactiveRemoved != wantRemoved {
+				t.Fatalf("the sweep proposed %d inactivity Removes, want %d", report.InactiveRemoved, wantRemoved)
+			}
+			if report.MessagesPruned != wantPruned {
+				t.Fatalf("the same sweep deleted %d messages, want %d: the floor counts a member "+
+					"exactly while the removal keeps it", report.MessagesPruned, wantPruned)
+			}
+		})
+	}
+}
+
 // removeTargets is every leaf an outstanding non-void instance Remove names at the group's epoch.
 func removeTargets(t *testing.T, h *dsHarness, g *dsGroup) map[uint32]bool {
 	t.Helper()

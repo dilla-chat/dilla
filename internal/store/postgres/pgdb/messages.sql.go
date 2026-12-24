@@ -363,8 +363,14 @@ type MinCursorParams struct {
 // current member of the group: nothing deletes a cursor row when its device leaves or is removed,
 // so such rows exist, and being seen says nothing about a group the device is no longer in.
 //
-// The first half can never protect less than `c.updated >= active_since` did on its own: that
-// test is one side of the OR, under the same revoked and disabled tests.
+// The first half drops no ROW that `c.updated >= active_since` counted on its own: that test is
+// one side of the OR, under the same revoked and disabled tests. The claim is per counted row, not
+// about every group's floor. A group in which the earlier test counted nobody had floor 0, which
+// deletes nothing by cursor; when its only candidates are seen members with idle cursors, the
+// floor is now the lowest of those cursors, so it ROSE. The rise reaches only rows the delivery
+// floor has already deleted by age: a cursor at L says seqs up to L existed when it was written,
+// an idle one was written more than 90 days ago, and MessageRetention is at most 30 days. It
+// would reach live rows if ciphertext could outlive the inactivity horizon.
 //
 // The joins are LEFT joins on purpose: a cursor or a member whose `devices` or `users` row is
 // missing passes the revoked and disabled tests, and a member with neither a `devices` row nor a
@@ -568,9 +574,9 @@ type RaisePrunedBelowParams struct {
 // has no cursor row at all until its first POST /cursor. The catch-up predicate reads this column,
 // never a freshly recomputed floor.
 //
-// MONOTONE by the `<`: a later sweep whose eligible devices have gone (every one revoked, disabled
-// or 90 days unseen, so the floor falls back to 0) must not walk the high-water back down and
-// un-say a deletion that happened.
+// MONOTONE by the `<`: a later sweep whose eligible devices have gone (every one revoked, of a
+// disabled user, or neither seen nor acknowledging for 90 days, so the floor falls back to 0)
+// must not walk the high-water back down and un-say a deletion that happened.
 func (q *Queries) RaisePrunedBelow(ctx context.Context, arg RaisePrunedBelowParams) error {
 	_, err := q.db.ExecContext(ctx, raisePrunedBelow, arg.PrunedBelow, arg.GroupID)
 	return err

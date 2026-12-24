@@ -471,17 +471,39 @@ func (g *Gateway) touch(ctx context.Context, c *conn, now time.Time) {
 	}
 }
 
+// seenWriteTimeout bounds the heartbeat's write of `last_seen`. That write runs on the
+// connection's read loop, which reads no further frame until it returns, and SQLite has one write
+// connection, so the UPDATE queues behind any write in flight. It is far below the heartbeat
+// grace: a database that stalls costs a connection this long once a day, never its next beat and
+// with it the connection (close 4009, which is not resumable).
+const seenWriteTimeout = 5 * time.Second
+
 // keepSeen is the heartbeat's share of touch: it records the device as seen once seenEvery has
 // passed since this connection last did. A write at `ready` alone lets a connection that outlives
-// the 90-day horizon look gone while it is reading. The stamp moves whether or not the write
-// lands, so a database that is down costs one attempt a day, not one a beat.
+// the 90-day horizon look gone while it is reading. The write's context ends after
+// seenWriteTimeout on the gateway's clock, which a test can drive, and both stores give up a
+// statement whose context has ended. The stamp moves whether or not the write lands, so a
+// database that is down or slow costs one attempt a day, not one a beat: the next try is
+// seenEvery after this one, or at the next `ready` or `resumed`.
 func (g *Gateway) keepSeen(ctx context.Context, c *conn, now time.Time) {
 	c.mu.Lock()
 	due := now.Sub(c.seen) >= seenEvery
 	c.mu.Unlock()
-	if due {
-		g.touch(ctx, c, now)
+	if !due {
+		return
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timer := g.opts.Clock.NewTimer(seenWriteTimeout)
+	defer timer.Stop()
+	go func() {
+		select {
+		case <-timer.C():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	g.touch(ctx, c, now)
 }
 
 // addLive publishes a connection to the live registry and counts it. Every path that takes a

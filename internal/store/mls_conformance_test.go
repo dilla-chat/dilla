@@ -287,6 +287,8 @@ func TestMLSMessagesAndCursorsConformance(t *testing.T) {
 				leaf        leaf  // the zero value is a current member
 				cursorAt    int64 // when its cursor in this group last moved; 0 is no cursor row
 				cursorOther bool  // it holds a fresh cursor in another group
+				sibling     bool  // another device of its user is a current member, reading at 50
+				noReader    bool  // the group has no reader: this device is its only candidate
 				want        uint64
 			}
 			var floorUser, floorDisabledUser store.UserRow
@@ -302,8 +304,10 @@ func TestMLSMessagesAndCursorsConformance(t *testing.T) {
 				}
 				g := seedGroup(ctx, t, repo, 1_000)
 				other := seedGroup(ctx, t, repo, 1_000)
-				if err := repo.PutCursor(ctx, id.New(), g.GroupID, 50, 1, inside); err != nil {
-					t.Fatalf("PutCursor: %v", err)
+				if !c.noReader {
+					if err := repo.PutCursor(ctx, id.New(), g.GroupID, 50, 1, inside); err != nil {
+						t.Fatalf("PutCursor: %v", err)
+					}
 				}
 				owner, member := floorUser.ID, id.New()
 				if c.disabled {
@@ -320,6 +324,7 @@ func TestMLSMessagesAndCursorsConformance(t *testing.T) {
 						t.Fatalf("CreateDevice: %v", err)
 					}
 				}
+				members := map[id.ID][]store.MemberRow{}
 				if c.leaf != none {
 					row := store.MemberRow{GroupID: g.GroupID, LeafIndex: 0, UserID: owner, DeviceID: member,
 						SignatureKey: make([]byte, 32), AddedEpoch: 1}
@@ -330,7 +335,24 @@ func TestMLSMessagesAndCursorsConformance(t *testing.T) {
 					case elsewhere:
 						row.GroupID = other.GroupID
 					}
-					if err := repo.ReplaceMembers(ctx, row.GroupID, 2, []store.MemberRow{row}); err != nil {
+					members[row.GroupID] = append(members[row.GroupID], row)
+				}
+				if c.sibling {
+					// It is seen and its cursor is fresh, so it counts where the reader does and
+					// moves no floor by itself.
+					sibling := id.New()
+					if err := repo.CreateDevice(ctx, store.DeviceRow{ID: sibling, UserID: owner, DSKPub: make([]byte, 32),
+						CredentialBlob: []byte{1}, LastSeen: inside, Created: 1}); err != nil {
+						t.Fatalf("CreateDevice for the sibling: %v", err)
+					}
+					members[g.GroupID] = append(members[g.GroupID], store.MemberRow{GroupID: g.GroupID, LeafIndex: 1,
+						UserID: owner, DeviceID: sibling, SignatureKey: make([]byte, 32), AddedEpoch: 1})
+					if err := repo.PutCursor(ctx, sibling, g.GroupID, 50, 1, inside); err != nil {
+						t.Fatalf("PutCursor for the sibling: %v", err)
+					}
+				}
+				for group, rows := range members {
+					if err := repo.ReplaceMembers(ctx, group, 2, rows); err != nil {
 						t.Fatalf("ReplaceMembers: %v", err)
 					}
 				}
@@ -378,6 +400,18 @@ func TestMLSMessagesAndCursorsConformance(t *testing.T) {
 					{name: "revoked, a fresh cursor", lastSeen: inside, revoked: true, cursorAt: inside, want: 50},
 					{name: "disabled user, a fresh cursor", lastSeen: inside, disabled: true, cursorAt: inside, want: 50},
 
+					// Acknowledging is per group: a cursor that moved in another group says nothing
+					// about this one, for a member with an idle cursor here and for one with none.
+					{name: "unseen, an idle cursor, a fresh cursor in another group", lastSeen: outside, cursorAt: outside, cursorOther: true, want: 50},
+					{name: "unseen, no cursor, a fresh cursor in another group", lastSeen: outside, cursorOther: true, want: 50},
+
+					// No reader: the member is the group's only candidate. Before fix round 1 nothing
+					// here was counted and the floor was 0, which deletes nothing by cursor; now it
+					// is the idle cursor, so this floor ROSE. "Never protects less" is a claim about
+					// each counted row, not about every group's floor (MinCursor's comment says why
+					// the rise reaches only rows the 30-day window has already deleted).
+					{name: "seen, an idle cursor, the only device in the group", lastSeen: inside, cursorAt: outside, noReader: true, want: 3},
+
 					// No devices row: the cursor's own `updated` decides, so an orphan does not hold the
 					// floor for ever.
 					{name: "no devices row, a fresh cursor", lastSeen: noDevice, cursorAt: inside, want: 3},
@@ -390,6 +424,10 @@ func TestMLSMessagesAndCursorsConformance(t *testing.T) {
 					{name: "not a member, unseen, a fresh cursor", lastSeen: outside, leaf: none, cursorAt: inside, want: 3},
 					{name: "removed, seen, an idle cursor", lastSeen: inside, leaf: removed, cursorAt: outside, want: 50},
 					{name: "a member of another group only, seen, an idle cursor", lastSeen: inside, leaf: elsewhere, cursorAt: outside, want: 50},
+					// Membership is the device's own leaf. A device that left keeps its cursor row and
+					// can never move it again, so a leaf of another device of its user must not keep
+					// that row counting for as long as the device stays connected.
+					{name: "not a member, seen, an idle cursor, another device of its user is a member", lastSeen: inside, leaf: none, cursorAt: outside, sibling: true, want: 50},
 				} {
 					t.Run(c.name, func(t *testing.T) {
 						if floor := floorOf(t, c); floor != c.want {

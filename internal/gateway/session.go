@@ -1052,7 +1052,7 @@ func (g *Gateway) handle(ctx context.Context, c *conn, in Inbound) {
 			c.send(Frame{Op: OpHeartbeatAck, Payload: p})
 		}
 		// After the acknowledgement: on the one beat a day that writes, the client is not kept
-		// waiting on the database.
+		// waiting on the database. The read loop is, for at most seenWriteTimeout.
 		g.keepSeen(ctx, c, beat)
 	case OpCommitAck:
 		// Invariant 7's acknowledgement. The frame is group-scoped, so the group comes from

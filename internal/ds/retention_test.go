@@ -89,7 +89,7 @@ func TestAnIneligibleDeviceDoesNotHoldThePruneFloor(t *testing.T) {
 		{"a disabled user's device", func(h *dsHarness, t *testing.T, _ *dsMessageGroup, laggard id.ID) {
 			h.disableUserOf(t, laggard)
 		}},
-		{"a device unseen for 90 days", func(h *dsHarness, t *testing.T, g *dsMessageGroup, laggard id.ID) {
+		{"a device neither seen nor acknowledging for 90 days", func(h *dsHarness, t *testing.T, g *dsMessageGroup, laggard id.ID) {
 			h.awayFor(t, g, laggard, 91*24*time.Hour)
 		}},
 	} {
@@ -435,8 +435,8 @@ func TestAQuietMemberIsToldItsCiphertextIsGoneRatherThanServedAShortList(t *test
 	}
 
 	// The quiet member connects, and makes its FIRST cursor write, at zero. It acknowledges
-	// nothing. Being seen again is what drags a freshly recomputed MinCursor down to 0, with or
-	// without the row.
+	// nothing. Either one drags a freshly recomputed MinCursor down to 0: being seen again does it
+	// with or without the row, and the cursor write does it whatever `last_seen` says.
 	h.seenNow(t, quiet)
 	quietSession := h.sessions[quiet]
 	if err := h.ds.AdvanceCursor(ctx, quietSession, g.id, 0, g.Epoch()); err != nil {
