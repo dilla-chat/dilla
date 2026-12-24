@@ -220,7 +220,57 @@
 - [ ] **Step 4: Run** `npm run cargo -- test -p dilla-client afk pins history::share --locked` and `npm run cargo -- test -p dilla-desktop open_failure --locked`. Expected: PASS.
 - [ ] **Step 5: Commit.**
 
+### Task 8: Rust coverage for the browser-only media behaviours
+
+**Context:** Jonas, 2026-12-24: "Remove, Rust peer". Task 9 deletes `packages/media` and the Chromium `e2e/media` suite. First, this task gives the behaviours only that suite checks a Rust test. The consumer and behaviour map is `/home/thim/.cache/dg/winter-followups/media-removal-scout.md`; verify each line before relying on it.
+
+**Files:**
+- Test: `clients/desktop/dilla-media/tests/live.rs` (the existing harness: `call-peer` processes through dilla-testhost's in-process SFU; reuse its helpers, add none in parallel)
+- Test: `cmd/dilla-mediabot/main_test.go` (only for the mediabot lifecycle checks that are missing)
+- Modify: `clients/desktop/BEHAVIOUR-GATES.md`: point each `e2e/media` row at its Rust or Go test, or mark it `dropped: browser-only (<reason>)`
+
+**Interfaces:**
+- Produces: the test names below. Task 9 cites them in BEHAVIOUR-GATES.md and deletes the browser rows.
+- New tests are `#[ignore = "needs dilla-testhost (Go) and the WASI core"]`, like the existing ones. CI already runs `live` with `--ignored`.
+
+- [ ] **Step 1: Read** `e2e/media/{e2ee-call,harness,cross-sdk,sender-binding,provider-opus,frame-accounting,real-sfu-guards,fail-closed}.spec.ts` and BEHAVIOUR-GATES.md. For each spec test, record in the report its existing Rust or Go equivalent (test name), or "gap". Browser-only tests (audio worklet/CSP, Firefox, worker failure, Firefox options) are dropped; name each one.
+- [ ] **Step 2: Write the tests for the gaps:**
+  - `three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new_key` (live.rs): A and B in a call, C joins, then all three decode each other under the new epoch's key; B leaves; A and C move to the next key, and B's last key decodes nothing that was sent after it left.
+  - `ciphertext_under_another_members_track_identity_is_never_rendered` (live.rs): a peer publishes frames that are valid under its own key but labelled with another member's track identity, and receivers render 0 of them, matching sender-binding.spec.
+  - `the_go_peer_and_a_rust_client_decrypt_each_other` (live.rs), if cross-sdk.spec's Go peer is `cmd/dilla-mediabot` or a testhost peer that a Rust test can start. If it can't be started without the browser harness, record it as a gap with the reason, and don't write a stub.
+  - Mediabot lifecycle (Go): a provider timeout sends TERM, then KILL, and reaps; the output cap stops the read. Write these only where `main_test.go` doesn't already cover them, and name the existing tests that do.
+- [ ] **Step 3: Run** `CARGO_BUILD_JOBS=2 TMPDIR=/home/thim/.cache/dg npm run cargo -- test -p dilla-media --test live --locked -- --ignored <names>`, once its prerequisites are built (see the "Run the media call tests" step in desktop-gpui.yml for what it needs). Run `go test ./cmd/dilla-mediabot/`. Expected: PASS. If a new test fails on current code, that's a real bug: report it, and don't weaken the test.
+- [ ] **Step 4: Update** the BEHAVIOUR-GATES.md rows. The behaviour-gates check (`node --test scripts/behaviour-gates.test.mjs`, `node scripts/behaviour-gates.mjs`) must pass.
+- [ ] **Step 5: Commit.**
+
+### Task 9: Remove packages/media, the e2e media suite and the wasm core
+
+**Files:** every "Delete" and "Edit" line in `/home/thim/.cache/dg/winter-followups/media-removal-scout.md`. That includes `packages/media/`, `e2e/`, `clients/desktop/dilla-media/browser/`, `core/dilla-core-wasm/`, `call.rs` `desktop_and_web_in_one_call`, the three web steps in desktop-gpui.yml, check-ci-workflow.mjs and its test, ci-areas.mjs and its test, ci-local-plan.mjs, behaviour-gates.mjs and its test, root package.json and package-lock.json, Cargo.toml and Cargo.lock, .gitignore, dependabot.yml, and the docs listed.
+
+**Interfaces:**
+- Consumes: Task 8's test names, which the BEHAVIOUR-GATES.md rows cite.
+- Keeps: `packages/protocol-vectors` (vitest and typescript), root devDeps `esbuild`, `js-yaml`, `typescript`, `typescript-api` and `playwright`, the Playwright Chromium install step (parity shooter), the Rust "Run the media call tests" step, and the job set and REQUIRED_JOBS.
+
+- [ ] **Step 1: Ruling checks before deleting.** Each of these is decided by evidence, recorded in the report with file:line:
+  - **`internal/sfu/testdata/livekit-signal-schema.json` and its ci-areas entry:** keep them if any Go test reads them, or delete them if only `check-protocol-schema.mjs` did.
+  - **WASI-core copy to `internal/mlswasi/testdata` and the null sound card step:** delete them only if nothing but the web peer needs them. Check the Rust media step and the Go tests.
+  - **`core/dilla-core/tests/vectors_wasm.rs` and the wasm32 lint:** the wasm32 target exists only for dilla-core-wasm, so delete both with the crate. The vectors stay checked natively. Name the native test that covers them.
+  - **wasm-pack, binaryen and clang-23 installs:** delete them only if nothing else in the workflow or in ci-local-plan uses them.
+- [ ] **Step 2: Delete and edit** per the map. Rewrite source comments of the form "ported from X.ts" or "as packages/media does" as plain descriptions; no path may point at a deleted file. Don't edit historical docs: `docs/spikes`, `docs/superpowers`, `docs/deploy/releases`.
+- [ ] **Step 3: Regenerate** package-lock.json with `npm install` (no new versions; `npm ls vite livekit-client` must be empty). Regenerate Cargo.lock with `npm run cargo -- metadata --format-version 1 >/dev/null`, which must only remove packages.
+- [ ] **Step 4: Run:**
+  - `npm run check:ci`;
+  - `npm run test:ci-check`;
+  - `node --test scripts/behaviour-gates.test.mjs scripts/ci-areas.test.mjs scripts/ci-local.test.mjs`;
+  - `npm test -w @dilla/protocol-vectors`;
+  - `npm run cargo -- check --workspace --locked`;
+  - `grep -rn "packages/media\|e2e/media\|dilla-core-wasm\|@dilla/media\|@dilla/e2e" --exclude-dir={node_modules,target,.superpowers,.claude} . | grep -v -E '^./docs/(spikes|superpowers|deploy/releases)/'`.
+
+  Expected: all PASS, and the grep prints nothing.
+- [ ] **Step 5: Docs.** README (what works, and the packages table), CONTRIBUTING CI areas, docs/dev/testing.md: media coverage is the Rust `dilla-media` live tests. No user-visible change.
+- [ ] **Step 6: Commit.**
+
 ## Order and models
 
-- **Order:** T1, T2 and T6 touch disjoint files, so they can run in parallel. T3 runs alone (opus). T4, then T5, because both touch `check-log-privacy.mjs`. T7 runs last, because it touches the messages.rs and session.rs areas after T1 and T4.
-- **Models:** sonnet for T1, T2, T4, T5, T6, T7; opus for T3 and the final review.
+- **Order:** T1, T2 and T6 touch disjoint files, so they can run in parallel. T3 runs alone (opus). T4, then T5, because both touch `check-log-privacy.mjs`. T7 runs after T1 and T4, because it touches the messages.rs and session.rs areas. T8, then T9 (added 2026-12-24 for Jonas's "Remove, Rust peer"): T9 deletes what T8 replaces.
+- **Models:** sonnet for T1, T2, T4, T5, T6, T7, T9; opus for T3, T8 (E2EE test design) and the final reviews.
