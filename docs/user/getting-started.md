@@ -460,8 +460,9 @@ Voice:
 - **speak**: be heard in voice.
 - **share screen**: share a screen in calls.
 - **video**: turn on a camera in calls.
-- **mute members**: use **Server mute** and **Server deafen** on members whose highest role is below theirs. It is
-  decided for the voice channel the person is in. For someone who is in no voice channel, the roles alone decide.
+- **mute members**: use **Server mute** and **Server deafen** on members whose highest role is below theirs. Only
+  a role gives it, because the mute follows the person into every channel. A channel's settings can take it away in
+  that channel, and cannot give it.
 - **move members**: move members whose highest role is below theirs to another voice channel, or disconnect them. It
   is decided per channel: a move needs it in the channel the person is in and in the channel they go to, a disconnect
   only in the channel they are in.
@@ -550,22 +551,25 @@ this channel. Close this and open it again."
 ### Moderation permissions in a channel
 
 Three moderation permissions are rows of a channel's **Advanced permissions**
-([Per-channel settings](#per-channel-settings)) as well as of a role, and the server decides each one for the channel
-the action happens in:
+([Per-channel settings](#per-channel-settings)) as well as of a role. What a channel's setting does depends on what
+the permission acts on.
+
+**manage messages** and **move members** act in a channel, so the server decides them for that channel:
 
 - **manage messages**: the channel the message is in.
-- **mute members**: the voice channel the person is in. For someone who is in no voice channel, the roles alone
-  decide.
 - **move members**: the voice channel the person is in, and for a move also the channel they go to.
 
-**deny** takes the permission away in that channel from someone whose roles give it. **allow** gives it in that
-channel to someone whose roles do not. Nobody moderates in a channel they cannot see: there the server answers as if
-the channel did not exist. The owner and administrators keep every permission in every channel. The rank still
-applies everywhere: a moderator acts only on people whose highest role is below their own.
+For these two, **deny** takes the permission away in that channel from someone whose roles give it, and **allow**
+gives it in that channel to someone whose roles do not. Nobody uses them in a channel they cannot see: there the
+server answers as if the channel did not exist.
 
-The app offers **remove for everyone**, **Server mute**, **Server deafen**, **Move to** and **Disconnect** from the
-same settings. It cannot see a voice channel that is hidden from you, so for a person who sits in one it may still
-offer **Undo server mute** on their profile card, and the server refuses it.
+**mute members** is different, because a server mute or deafen follows the person into every channel of the server.
+Only a role gives it. A channel's **deny** takes it away while the person sits in that voice channel: the moderator
+can then neither mute nor unmute them there. A channel's **allow** gives nothing, although the row offers it.
+
+The owner and administrators keep every permission in every channel. The rank applies everywhere: a moderator acts
+only on people whose highest role is below their own. The app offers **remove for everyone**, **Server mute**,
+**Server deafen**, **Move to** and **Disconnect** from the same settings.
 
 ### History for new members
 

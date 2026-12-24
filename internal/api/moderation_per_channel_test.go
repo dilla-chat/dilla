@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
@@ -18,11 +19,19 @@ import (
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
-// The three moderation permissions a channel's permission grid shows are decided for the channel the action happens
-// in (honest labels, Task 9): manage_messages for the channel a message is in, mute_members for the voice channel the
-// member is in, move_members for the channels a move starts and ends in. A channel's deny removes the right there, its
-// allow grants it there, a channel the moderator cannot view gives nothing, and the owner and an administrator keep
-// every right everywhere. Every test runs on SQLite and, when DILLA_TEST_PG names a server, on Postgres.
+// The three moderation permissions a channel's permission grid shows, and what a channel's settings do to each (honest
+// labels, Task 9):
+//
+//   - manage_messages acts on one message in one channel, so it is decided for that channel: a deny removes the right
+//     there, an allow grants it there, and a channel the moderator cannot view gives nothing.
+//   - move_members is decided for the channels a move starts and ends in, the same way.
+//   - mute_members sets a flag that follows the member into every channel, so only the community-wide permission
+//     grants it. A channel can only take it away: while the member sits in a voice channel the moderator can view and
+//     that denies them the permission. A channel's allow grants nothing, and a channel hidden from the moderator is
+//     never asked, so the answer does not tell where the member is.
+//
+// The owner and an administrator keep every right everywhere. Every test runs on SQLite and, when DILLA_TEST_PG names
+// a server, on Postgres.
 
 // onEachEngine runs test once per engine policyEngines offers, each over a migrated repository of its own.
 func onEachEngine(t *testing.T, test func(t *testing.T, repo store.Repository)) {
@@ -528,103 +537,158 @@ func TestAChannelDenyRemovesMuteMembersThere(t *testing.T) {
 	})
 }
 
-func TestAChannelAllowGrantsMuteMembersThere(t *testing.T) {
+// A server mute follows the member into every channel, so a channel-scoped right must not set one: only the
+// community-wide permission does, as before this task.
+func TestAChannelAllowDoesNotGrantMuteMembers(t *testing.T) {
 	onEachEngine(t, func(t *testing.T, repo store.Repository) {
 		m := newVoiceEnv(t, repo)
 		// The moderator's role (position 10) is above the member's (none) and holds no mute_members: the rank passes,
 		// so a 403 is the permission's.
 		m.muteRefused(t, "a mute without mute_members", m.member, m.modTok, 1, 0, detailNoPermission)
-		// An allow in a channel the member is not in grants nothing.
-		overwrite(t, repo, m.to, overwriteOfAMember, m.mod, api.PermMuteMembers, 0)
-		m.muteRefused(t, "a mute by an allow in another channel", m.member, m.modTok, 1, 0, detailNoPermission)
-		m.nothingRemoved(t, "a refused mute")
-		noOverwrite(t, repo, m.to, overwriteOfAMember, m.mod)
-		// "voice", where the member sits, allows the moderator mute_members.
+		// "voice", where the member sits, allows the moderator mute_members, and then their role too.
 		overwrite(t, repo, m.ch, overwriteOfAMember, m.mod, api.PermMuteMembers, 0)
-		m.muted(t, "a mute where the member's channel allows the moderator mute_members", m.member, m.modTok, 1, 0)
+		m.muteRefused(t, "a mute by a channel's allow of the moderator", m.member, m.modTok, 1, 0, detailNoPermission)
+		m.muteRefused(t, "a deafen by a channel's allow of the moderator", m.member, m.modTok, 0, 1, detailNoPermission)
+		overwrite(t, repo, m.ch, overwriteOfARole, m.modsRole, api.PermMuteMembers, 0)
+		m.muteRefused(t, "a mute by a channel's allow of the moderator's role", m.member, m.modTok, 1, 0, detailNoPermission)
+		m.nothingRemoved(t, "a refused mute")
+		if flags := m.flagsOf(t); len(flags) != 0 {
+			t.Fatalf("a refused mute stored %v", flags)
+		}
+		// The allow does not lift a flag either.
+		m.muted(t, "the owner's mute", m.member, m.ownerTok, 1, 0)
+		m.muteRefused(t, "an unmute by a channel's allow", m.member, m.modTok, 0, 0, detailNoPermission)
+		m.muted(t, "the owner's unmute", m.member, m.ownerTok, 0, 0)
+		noOverwrite(t, repo, m.ch, overwriteOfAMember, m.mod)
+		noOverwrite(t, repo, m.ch, overwriteOfARole, m.modsRole)
+		// The community-wide permission, from a role, grants it.
+		muters := createRole(t, m.e, m.cid, m.ownerTok, "muters", 11, api.PermMuteMembers)
+		grant(t, m.e, m.cid, m.ownerTok, m.mod, muters, http.StatusNoContent)
+		before := m.feed.n.Load()
+		m.muted(t, "a mute with mute_members from a role", m.member, m.modTok, 1, 0)
 		// Nothing else about the action changed: the stored flag, one event that names no channel, one audit row
 		// detailed with the community, the Bot's feed told once, and the member's grant without the microphone.
 		if flags := m.flagsOf(t); len(flags) != 1 || flags[m.member] != 1 {
 			t.Fatalf("flags after the mute = %v, want the member muted", flags)
 		}
 		events, err := repo.ListVoiceModerationEvents(t.Context(), m.cid, 0, 0, 100)
-		if err != nil || len(events) != 1 || events[0].Action != api.VoiceModMute || events[0].Actor != m.mod ||
-			events[0].Target != m.member || events[0].ChannelID != (id.ID{}) || events[0].ToChannelID != nil {
-			t.Fatalf("events = %+v, %v; want one mute by the moderator that names no channel", events, err)
+		if err != nil || len(events) != 3 || events[2].Action != api.VoiceModMute || events[2].Actor != m.mod ||
+			events[2].Target != m.member || events[2].ChannelID != (id.ID{}) || events[2].ToChannelID != nil {
+			t.Fatalf("events = %+v, %v; want the owner's two and one mute by the moderator that names no channel", events, err)
 		}
 		audit := voiceAudit(t, m.e)
-		if len(audit) != 1 || audit[0].Action != "voice.mute" || audit[0].Actor == nil || *audit[0].Actor != m.mod ||
-			audit[0].Target != m.member.String() || audit[0].Detail != m.cid.String() {
-			t.Fatalf("audit = %+v, want one voice.mute by the moderator detailed with the community", audit)
+		mine := slices.DeleteFunc(slices.Clone(audit), func(a store.AuditRow) bool { return a.Actor == nil || *a.Actor != m.mod })
+		if len(audit) != 3 || len(mine) != 1 || mine[0].Action != "voice.mute" || mine[0].Target != m.member.String() ||
+			mine[0].Detail != m.cid.String() {
+			t.Fatalf("audit = %+v, want the owner's two and one voice.mute by the moderator detailed with the community", audit)
 		}
-		if got := m.feed.n.Load(); got != 1 {
-			t.Fatalf("the feed was told %d times, want 1", got)
+		if got := m.feed.n.Load() - before; got != 1 {
+			t.Fatalf("the feed was told %d times by the mute, want 1", got)
 		}
 		m.calls.ProcessQueueForTest(t.Context())
 		if p := m.memberPerm(t); hasMic(p) {
 			t.Fatalf("the muted member's grant = %v, want no microphone", p)
 		}
-		// An allow of a role grants it too: a member in two calls needs it in both.
-		stage := m.callIn(t, m.to)
-		m.present(stage, m.memberDev)
-		m.muteRefused(t, "an unmute of a member who is also in a channel without the allow", m.member, m.modTok, 0, 0, detailNoPermission)
-		overwrite(t, repo, m.to, overwriteOfARole, m.modsRole, api.PermMuteMembers, 0)
-		m.muted(t, "an unmute where both of the member's channels allow it", m.member, m.modTok, 0, 0)
-		// The allow reaches no further than its channel: with the member out of every call the server-wide permission
-		// decides, and the moderator does not hold it.
-		m.present(stage)
-		m.present(m.room, deviceOf(t, m.e, m.ownerTok))
-		m.muteRefused(t, "a mute of a member in no call by a channel's allow", m.member, m.modTok, 1, 0, detailNoPermission)
+		// Where a channel denies the role, an allow of the member there undoes that deny and no more: the resolver
+		// applies the member's overwrite after the roles', and the right is still the community-wide one.
+		overwrite(t, repo, m.ch, overwriteOfARole, muters, 0, api.PermMuteMembers)
+		m.muteRefused(t, "an unmute where the channel denies the role", m.member, m.modTok, 0, 0, detailNoPermission)
+		overwrite(t, repo, m.ch, overwriteOfAMember, m.mod, api.PermMuteMembers, 0)
+		m.muted(t, "an unmute where the channel denies the role and allows the member", m.member, m.modTok, 0, 0)
 	})
 }
 
-// The Mute route names no channel, so before this change it never asked whether the moderator could see the channel
-// the member sits in. It refuses now, with the answer a channel's deny gets: a 404 here would tell anyone, with the
-// permission or without, that the member is in a channel hidden from them.
-func TestAModeratorCannotMuteAMemberInAChannelTheyCannotView(t *testing.T) {
+// muteProbe is one caller's request about the member, and what it leaves behind is undone by the owner.
+type muteProbe struct {
+	what            string
+	tok             string
+	muted, deafened uint64
+}
+
+// No presence oracle: the answer to a mute never depends on whether the member sits in a channel hidden from the
+// caller. A hidden channel is not asked at all, whatever its overwrites say, so the same caller gets the same status
+// and body with the member in one and with the member in no call.
+func TestAMuteAnswerDoesNotRevealPresenceInAChannelTheCallerCannotView(t *testing.T) {
 	onEachEngine(t, func(t *testing.T, repo store.Repository) {
 		m := newVoiceEnv(t, repo)
+		// A moderator with the community-wide permission, a peer of theirs (the rank refuses), and a member without it.
 		muters := createRole(t, m.e, m.cid, m.ownerTok, "muters", 11, api.PermMuteMembers)
 		grant(t, m.e, m.cid, m.ownerTok, m.mod, muters, http.StatusNoContent)
-		// What a deny in a channel the moderator can view answers.
-		overwrite(t, repo, m.ch, overwriteOfARole, muters, 0, api.PermMuteMembers)
-		_, denied := putVoiceMod(m.e, m.cid, m.member, m.modTok, 1, 0)
-		noOverwrite(t, repo, m.ch, overwriteOfARole, muters)
-		// "voice" becomes private to the member: the moderator, who holds mute_members in the whole server, cannot view it.
+		_, plainTok, _ := m.moderator(t, "plain", 12, 0)
+		// "voice" is private to the member, so nobody else but the owner can view it. Inside it the overwrites say
+		// everything a hidden channel could: a deny of mute_members for the moderator's role, an allow for the member
+		// without the permission.
 		everyone := everyoneRoleOf(t, m.e, m.cid)
 		overwrite(t, repo, m.ch, overwriteOfARole, everyone, 0, api.PermViewChannel)
 		overwrite(t, repo, m.ch, overwriteOfAMember, m.member, api.PermViewChannel, 0)
-		status, body := putVoiceMod(m.e, m.cid, m.member, m.modTok, 1, 0)
-		if status != http.StatusForbidden || !bytes.Equal(body, denied) {
-			t.Fatalf("a mute of a member in a channel the moderator cannot view = %d %x, want 403 %x (a channel's deny)", status, body, denied)
+		overwrite(t, repo, m.ch, overwriteOfARole, muters, 0, api.PermMuteMembers)
+		ownerDev := deviceOf(t, m.e, m.ownerTok)
+		hidden := func() { m.present(m.room, ownerDev, m.memberDev) }
+		nowhere := func() { m.present(m.room, ownerDev) }
+		reset := func() {
+			t.Helper()
+			m.muted(t, "the owner's reset", m.member, m.ownerTok, 0, 0)
 		}
-		// An allow of mute_members there gives nothing to someone who cannot view the channel.
-		overwrite(t, repo, m.ch, overwriteOfAMember, m.mod, api.PermMuteMembers, 0)
-		m.muteRefused(t, "a mute by an allow in a channel the moderator cannot view", m.member, m.modTok, 1, 0, detailNoPermission)
-		m.nothingRemoved(t, "a refused mute")
-		if flags := m.flagsOf(t); len(flags) != 0 {
-			t.Fatalf("a refused mute stored %v", flags)
+		for _, probe := range []muteProbe{
+			{"a mute by a moderator with the permission", m.modTok, 1, 0},
+			{"a deafen by a moderator with the permission", m.modTok, 0, 1},
+			{"an unmute by a moderator with the permission", m.modTok, 0, 0},
+			{"a mute by a member without the permission", plainTok, 1, 0},
+			{"a mute by the member of themself", m.memberTok, 1, 0},
+		} {
+			hidden()
+			inStatus, inBody := putVoiceMod(m.e, m.cid, m.member, probe.tok, probe.muted, probe.deafened)
+			reset()
+			nowhere()
+			outStatus, outBody := putVoiceMod(m.e, m.cid, m.member, probe.tok, probe.muted, probe.deafened)
+			reset()
+			if inStatus != outStatus || !bytes.Equal(inBody, outBody) {
+				t.Fatalf("%s = %d %x with the member in a hidden channel and %d %x with the member in no call; want the same answer",
+					probe.what, inStatus, inBody, outStatus, outBody)
+			}
 		}
-		// Someone with no mute_members anywhere gets the same answer, so it tells nobody where the member is.
-		_, plainTok, _ := m.moderator(t, "plain", 12, 0)
-		if status, body := putVoiceMod(m.e, m.cid, m.member, plainTok, 1, 0); status != http.StatusForbidden || !bytes.Equal(body, denied) {
-			t.Fatalf("a mute without the permission = %d %x, want 403 %x", status, body, denied)
-		}
-		// The owner sees every channel.
-		m.muted(t, "the owner's mute of a member in a private channel", m.member, m.ownerTok, 1, 0)
+		// The permission still works there: the moderator's mute of a member in a channel hidden from them lands, as it
+		// did before this task. Refusing it would be the oracle.
+		hidden()
+		m.muted(t, "a mute of a member in a channel hidden from the moderator", m.member, m.modTok, 1, 0)
+		// An allow in the hidden channel grants the member without the permission nothing.
+		overwrite(t, repo, m.ch, overwriteOfAMember, userOf(t, m.e, plainTok), api.PermMuteMembers, 0)
+		m.muteRefused(t, "an unmute by an allow in a hidden channel", m.member, plainTok, 0, 0, detailNoPermission)
 	})
 }
 
-// A room the SFU cannot list is no answer to "where is the member": nothing is decided on a guess.
+// The SFU is asked where the member is only for a channel that denies the caller: an ordinary mute needs no listing,
+// and when a deny does depend on it, a room that cannot be listed changes nothing rather than deciding on a guess.
 func TestAMuteWhoseCallCannotBeListedChangesNothing(t *testing.T) {
 	m := newMoveEnv(t, 0)
+	muters := createRole(t, m.e, m.cid, m.ownerTok, "muters", 11, api.PermMuteMembers)
+	grant(t, m.e, m.cid, m.ownerTok, m.mod, muters, http.StatusNoContent)
 	m.stub.mu.Lock()
 	m.stub.listFail = errors.New("stub SFU: the room cannot be listed")
 	m.stub.mu.Unlock()
-	if status, _ := putVoiceMod(m.e, m.cid, m.member, m.ownerTok, 1, 0); status != http.StatusInternalServerError {
-		t.Fatalf("a mute while the member's call cannot be listed = %d, want 500", status)
+	// No channel denies the moderator: nothing is listed, so the failing SFU does not matter.
+	m.muted(t, "a mute no channel denies, while no room can be listed", m.member, m.modTok, 1, 0)
+	m.muted(t, "the unmute", m.member, m.modTok, 0, 0)
+	audited := len(voiceAudit(t, m.e))
+	// "voice" denies the moderator: whether the member is there decides, and it cannot be read.
+	overwrite(t, m.e.Repo, m.ch, overwriteOfARole, muters, 0, api.PermMuteMembers)
+	if status, _ := putVoiceMod(m.e, m.cid, m.member, m.modTok, 1, 0); status != http.StatusInternalServerError {
+		t.Fatalf("a mute a channel may deny, while its room cannot be listed = %d, want 500", status)
 	}
-	m.nothingRemoved(t, "a mute that could not be decided")
+	// Where the member is gets read last. A request the body, the permission or the rank refuses is answered
+	// for that, and never reaches the room that cannot be listed.
+	if status, body := putVoiceMod(m.e, m.cid, m.member, m.modTok, 2, 0); status != http.StatusBadRequest {
+		t.Fatalf("a flag of 2 = %d %x, want 400", status, body)
+	}
+	peer, peerTok := m.e.NewUser("peer")
+	joinCommunity(t, m.e, m.cid, peerTok)
+	grant(t, m.e, m.cid, m.ownerTok, peer, muters, http.StatusNoContent)
+	m.muteRefused(t, "a mute of a member with the same role", peer, m.modTok, 1, 0, detailRank)
+	_, plainTok, _ := m.moderator(t, "plain", 12, 0)
+	m.muteRefused(t, "a mute without the permission", m.member, plainTok, 1, 0, detailNoPermission)
+	if got := len(voiceAudit(t, m.e)); got != audited {
+		t.Fatalf("a mute that could not be decided audited %d more rows", got-audited)
+	}
 	if flags := m.flagsOf(t); len(flags) != 0 {
 		t.Fatalf("a mute that could not be decided stored %v", flags)
 	}
@@ -704,12 +768,14 @@ func TestTheRoleOrderRuleStillHoldsPerChannel(t *testing.T) {
 	t.Run("mute members", func(t *testing.T) {
 		onEachEngine(t, func(t *testing.T, repo store.Repository) {
 			m := newVoiceEnv(t, repo)
-			// The moderator's role holds no mute_members: "voice" allows it to the role. A peer holds the same role.
+			// The moderator's highest role (position 11) holds mute_members. A peer holds the same role, a senior a
+			// higher one, and everyone sits in "voice", which denies nobody.
+			muters := createRole(t, m.e, m.cid, m.ownerTok, "muters", 11, api.PermMuteMembers)
+			grant(t, m.e, m.cid, m.ownerTok, m.mod, muters, http.StatusNoContent)
 			peer, peerTok := m.e.NewUser("peer")
 			joinCommunity(t, m.e, m.cid, peerTok)
-			grant(t, m.e, m.cid, m.ownerTok, peer, m.modsRole, http.StatusNoContent)
-			senior, seniorTok, _ := m.moderator(t, "senior", 11, 0)
-			overwrite(t, repo, m.ch, overwriteOfARole, m.modsRole, api.PermMuteMembers, 0)
+			grant(t, m.e, m.cid, m.ownerTok, peer, muters, http.StatusNoContent)
+			senior, seniorTok, _ := m.moderator(t, "senior", 12, 0)
 			owner := userOf(t, m.e, m.ownerTok)
 			m.present(m.room, deviceOf(t, m.e, m.ownerTok), m.memberDev, deviceOf(t, m.e, peerTok), deviceOf(t, m.e, seniorTok),
 				deviceOf(t, m.e, m.modTok))
@@ -810,8 +876,9 @@ func TestAnAdministratorKeepsEveryModerationRightInEveryChannel(t *testing.T) {
 
 // ---- under the community lock ----
 
-// A change that commits after a route's checks and before its transaction is seen: the view of the channel and the
-// channel's permission are taken again inside the transaction, under the community lock (beforeTx is that change).
+// A change that commits after a route's checks and before its transaction is seen: a removal takes the view of the
+// channel and the channel's permission again inside the transaction, under the community lock, and a mute its
+// community-wide permission (beforeTx is that change).
 func TestAModerationRightIsCheckedAgainUnderTheLock(t *testing.T) {
 	t.Run("manage messages", func(t *testing.T) {
 		onEachEngine(t, func(t *testing.T, repo store.Repository) {
@@ -852,24 +919,19 @@ func TestAModerationRightIsCheckedAgainUnderTheLock(t *testing.T) {
 		onEachEngine(t, func(t *testing.T, repo store.Repository) {
 			hooked := &beforeTx{Repository: repo}
 			m := newMoveEnvOn(t, newEnvOn(t, hooked), 0)
-			ran := 0
-			// "voice" allows the moderator mute_members; the allow is withdrawn before the transaction.
-			overwrite(t, repo, m.ch, overwriteOfAMember, m.mod, api.PermMuteMembers, 0)
-			hooked.arm(func() {
-				ran++
-				noOverwrite(t, repo, m.ch, overwriteOfAMember, m.mod)
-			})
-			m.muteRefused(t, "a mute whose allow was withdrawn before the transaction", m.member, m.modTok, 1, 0, detailNoPermission)
-			// The role's server-wide permission is denied in "voice" before the transaction.
 			muters := createRole(t, m.e, m.cid, m.ownerTok, "muters", 11, api.PermMuteMembers)
 			grant(t, m.e, m.cid, m.ownerTok, m.mod, muters, http.StatusNoContent)
+			ran := 0
+			// The role that gives the community-wide permission is taken from the moderator before the transaction.
 			hooked.arm(func() {
 				ran++
-				overwrite(t, repo, m.ch, overwriteOfARole, muters, 0, api.PermMuteMembers)
+				if err := repo.DeleteMemberRole(t.Context(), m.cid, m.mod, muters); err != nil {
+					t.Errorf("DeleteMemberRole: %v", err)
+				}
 			})
-			m.muteRefused(t, "a mute whose channel denied it before the transaction", m.member, m.modTok, 1, 0, detailNoPermission)
-			if ran != 2 {
-				t.Fatalf("the changes ran %d times, want once before each transaction", ran)
+			m.muteRefused(t, "a mute whose permission was withdrawn before the transaction", m.member, m.modTok, 1, 0, detailNoPermission)
+			if ran != 1 {
+				t.Fatalf("the change ran %d times, want once before the transaction", ran)
 			}
 			m.nothingRemoved(t, "a mute refused under the lock")
 			if flags := m.flagsOf(t); len(flags) != 0 {

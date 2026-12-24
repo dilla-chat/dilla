@@ -1373,7 +1373,7 @@ pub static STRINGS: [(&str, &str); 2839] = [
     ("perm.music", "Control music (DJ)"),
     ("perm.music.hint", "Play, queue, skip, stop and set volume with {bot} in voice"),
     ("perm.mute", "Mute members"),
-    ("perm.mute.hint", "Use Server mute and Server deafen on members whose highest role is below theirs, unless a channel’s settings say otherwise."),
+    ("perm.mute.hint", "Use Server mute and Server deafen on members whose highest role is below theirs; a channel’s settings can take this away there, but cannot give it."),
     ("perm.nicknames", "Manage nicknames"),
     ("perm.nicknames.hint", "Has no effect in this version."),
     ("perm.pin", "Pin messages"),

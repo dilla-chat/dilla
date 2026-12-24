@@ -68,30 +68,20 @@ type voiceModerationEntry struct {
 	Flags  uint64
 }
 
-// voiceModerationPut sets a member's server mute and deafen. It needs mute_members where the member
-// is and a role above the target's; nobody acts on the owner or on themselves. Where the member is:
-// every voice channel of the community whose live call lists a device of theirs (voiceChannelsOf).
-// In each, the actor's permission is resolved with that channel's overwrites (mutes), so a channel's
-// deny removes the right there, its allow grants it there, and a channel the actor cannot view gives
-// nothing. A member in no call is decided community-wide, as before: the roles' permission without
-// any overwrite. Each flag that changed is one feed event and one audit_log row, in the transaction
-// that writes the row; after the commit the target's live call grants are recomputed and pushed, and
-// the community is nudged with op 54 so clients re-read the list. Moderator state never rides op 50
-// voice_state.
+// voiceModerationPut sets a member's server mute and deafen. It needs mute_members at community
+// level (the role permission without channel overwrites, as moderate resolves it) and a role above
+// the target's; nobody acts on the owner or on themselves. The flags follow the member into every
+// channel, so no channel's allow grants the right. A channel's overwrites can only take it away:
+// the request is refused while the target sits in a voice channel the actor can view and that
+// denies the actor mute_members (channelDeniesMute). That is read last, once the body, the
+// community-wide permission and the rank have passed, and never for a channel hidden from the
+// actor, so the answer does not tell where the target is. Each flag that changed is one feed event
+// and one audit_log row, in the transaction that writes the row; after the commit the target's live
+// call grants are recomputed and pushed, and the community is nudged with op 54 so clients re-read
+// the list. Moderator state never rides op 50 voice_state.
 func (h *Calls) voiceModerationPut(w http.ResponseWriter, r *http.Request) {
-	// moderate is asked for no bit: it resolves the ids, the membership and the actor's snapshot, and
-	// the permission is decided next, for the channels the target is in.
-	m, err := moderate(r, h.repo, 0)
+	m, err := moderate(r, h.repo, PermMuteMembers)
 	if err != nil {
-		h.voiceModerationFail(w, r, err)
-		return
-	}
-	in, err := h.voiceChannelsOf(r.Context(), m.community, m.target)
-	if err != nil {
-		h.voiceModerationFail(w, r, err)
-		return
-	}
-	if err := mutes(r.Context(), h.repo, m.snap, m, in); err != nil {
 		h.voiceModerationFail(w, r, err)
 		return
 	}
@@ -112,6 +102,10 @@ func (h *Calls) voiceModerationPut(w http.ResponseWriter, r *http.Request) {
 		h.voiceModerationFail(w, r, err)
 		return
 	}
+	if err := h.channelDeniesMute(r.Context(), m); err != nil {
+		h.voiceModerationFail(w, r, err)
+		return
+	}
 	now := h.clk.Now().Unix()
 	next := store.VoiceModerationRow{CommunityID: m.community, UserID: m.target, ByUser: m.session.UserID,
 		Muted: req.Muted == 1, Deafened: req.Deafened == 1, Updated: now}
@@ -121,7 +115,7 @@ func (h *Calls) voiceModerationPut(w http.ResponseWriter, r *http.Request) {
 		if err := tx.LockCommunity(r.Context(), m.community); err != nil {
 			return notFound(err)
 		}
-		if err := stillMutes(r.Context(), tx, m, in); err != nil {
+		if err := stillModerates(r.Context(), tx, m, PermMuteMembers); err != nil {
 			return err
 		}
 		if _, err := tx.GetMember(r.Context(), m.community, m.target); err != nil {
@@ -172,98 +166,63 @@ func (h *Calls) voiceModerationPut(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// errCallUnlisted is voiceChannelsOf's error for a live call whose devices could not be read. It
+// errCallUnlisted is channelDeniesMute's error for a live call whose devices could not be read. It
 // stands in for the cause, because the SFU's error names the room, a room's name holds its call's
 // id, and voiceModerationFail logs the error it is given.
 var errCallUnlisted = errors.New("a live call of the community could not be listed")
 
-// voiceChannelsOf is the community's voice channels whose live call lists a device of user: where a
-// server mute or deafen of user takes effect now, and so where voiceModerationPut decides
-// mute_members. A channel's call and its devices are read as voiceCut reads them (liveCallOf,
-// voiceDevicesOf). A room that cannot be listed is an error (errCallUnlisted), so nothing is decided
-// on a guess. None without an SFU: nobody is in a call then.
-func (h *Calls) voiceChannelsOf(ctx context.Context, community, user id.ID) ([]id.ID, error) {
+// channelDeniesMute is the one thing a channel's overwrites do to a server mute, a server deafen
+// and their undo: take the right away. It answers 403 "missing permission" while m's target has a
+// device in the live call of a voice channel that m's actor can view and whose resolved permissions
+// (Resolver.Resolve, with that channel's overwrites) leave the actor no mute_members, and nil
+// otherwise. The caller has established the community-wide permission and the rank before it, so:
+//
+//   - a channel's allow grants nothing. With the community-wide permission, a channel without
+//     mute_members is one whose overwrites deny it;
+//   - a channel the actor cannot view is never asked and its room is never listed, so the answer,
+//     its timing included, is the same wherever a hidden channel may hold the target;
+//   - the SFU is asked only about a channel that does deny the actor, with the reads voiceCut makes
+//     (liveCallOf, voiceDevicesOf). A room that cannot be listed then is an error (errCallUnlisted),
+//     so nothing is decided on a guess. Without an SFU nobody is in a call.
+//
+// It runs before the transaction and not again under the community lock: the SFU cannot be asked
+// there, and a deny that commits in between only refuses what was allowed a moment earlier. The
+// permission and the rank, which grant, are checked again under the lock (stillModerates).
+func (h *Calls) channelDeniesMute(ctx context.Context, m moderation) error {
 	if h.sfu == nil {
-		return nil, nil
+		return nil
 	}
-	channels, err := h.repo.ListChannels(ctx, community)
+	channels, err := h.repo.ListChannels(ctx, m.community)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var in []id.ID
 	for _, ch := range channels {
 		if ch.Kind != ChannelVoice {
 			continue
 		}
+		bits, err := h.res.Resolve(ctx, m.session.UserID, ch)
+		if err != nil {
+			return err
+		}
+		if !bits.Has(PermViewChannel) || bits.Has(PermMuteMembers) {
+			continue
+		}
 		row, live, err := h.liveCallOf(ctx, ch, nil)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if !live || row.Ended != nil {
 			continue
 		}
-		devs, err := h.voiceDevicesOf(ctx, row.LivekitRoom, user)
+		devs, err := h.voiceDevicesOf(ctx, row.LivekitRoom, m.target)
 		if err != nil {
-			return nil, errCallUnlisted
+			return errCallUnlisted
 		}
 		if len(devs) > 0 {
-			in = append(in, ch.ID)
-		}
-	}
-	return in, nil
-}
-
-// mutes is nil when m's actor holds mute_members where m's target is: in each of channels (the
-// community's voice channels the target was found in, voiceChannelsOf) as Resolver.Resolve resolves
-// it, with that channel's overwrites, and with no channel community-wide, from snap (the actor's
-// snapshot without a channel). Everything else is 403 "missing permission", whatever the reason: a
-// deny, no allow, a channel the actor cannot view, or one that has gone since it was listed. The
-// route names no channel, so there is no not-found form to give a hidden one: a 404 here would tell
-// anyone, with the permission or without, that the target sits in a channel hidden from them.
-func mutes(ctx context.Context, repo store.Repository, snap Snapshot, m moderation, channels []id.ID) error {
-	forbidden := server.Errorf(server.CodeForbidden, "missing permission")
-	if len(channels) == 0 {
-		if !snap.Resolve(m.session.UserID).Has(PermMuteMembers) {
-			return forbidden
-		}
-		return nil
-	}
-	res := NewResolver(repo)
-	for _, chID := range channels {
-		ch, err := repo.GetChannel(ctx, chID)
-		if errors.Is(err, store.ErrNotFound) {
-			return forbidden
-		}
-		if err != nil {
-			return err
-		}
-		if ch.CommunityID == nil || *ch.CommunityID != m.community {
-			return forbidden
-		}
-		bits, err := res.Resolve(ctx, m.session.UserID, ch)
-		if err != nil {
-			return err
-		}
-		if !bits.Has(PermMuteMembers) {
-			return forbidden
+			return server.Errorf(server.CodeForbidden, "missing permission")
 		}
 	}
 	return nil
-}
-
-// stillMutes repeats voiceModerationPut's permission check (mutes, for the channels the target was
-// found in before the transaction) and outranks inside tx, which holds the community row lock, as
-// stillModerates does for a permission decided community-wide. With no channel it is
-// stillModerates(…, PermMuteMembers).
-func stillMutes(ctx context.Context, tx store.Repository, m moderation, channels []id.ID) error {
-	snap, err := LoadSnapshot(ctx, tx, m.community, m.session.UserID, nil)
-	if err != nil {
-		return notFound(err)
-	}
-	if err := mutes(ctx, tx, snap, m, channels); err != nil {
-		return err
-	}
-	return outranks(ctx, tx, snap, m.session.UserID, m.target, m.community)
 }
 
 // voiceModerationList answers a community member [[user_id, flags]…] by user id: flags 1 muted,

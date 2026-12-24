@@ -61,7 +61,7 @@ export const perm = {
   'perm.admin': 'Administrator',
   'perm.admin.hint': 'Every permission in every channel, whatever the channel’s settings say. Give it only to people you would trust with the whole server.',
   'perm.mute': 'Mute members',
-  'perm.mute.hint': 'Use Server mute and Server deafen on members whose highest role is below theirs, unless a channel’s settings say otherwise.',
+  'perm.mute.hint': 'Use Server mute and Server deafen on members whose highest role is below theirs; a channel’s settings can take this away there, but cannot give it.',
   'perm.move': 'Move members',
   'perm.move.hint': 'Move members whose highest role is below theirs to another voice channel or disconnect them, unless a channel’s settings say otherwise.',
   'perm.nicknames': 'Manage nicknames',

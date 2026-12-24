@@ -2058,8 +2058,9 @@ fn menu_offers_moderation_only_with_the_permission_and_rank(cx: &mut TestAppCont
         "Upstairs denies the move"
     );
     press(vcx, "escape");
-    // The role holds neither in the server; the Lounge allows it both. Server mute and Disconnect are offered there,
-    // and no Move to Upstairs, which allows nothing.
+    // The role holds neither in the server; the Lounge allows it both. Disconnect is offered there, and no Move to
+    // Upstairs, which allows nothing. Server mute is not: the mute follows the person into every channel, so a
+    // channel's allow never gives it.
     let mut s = (*moderating(false, false, false)).clone();
     s.roles
         .overwrites
@@ -2068,8 +2069,11 @@ fn menu_offers_moderation_only_with_the_permission_and_rank(cx: &mut TestAppCont
         .insert(VOICE, ow(perm::MUTE_MEMBERS | perm::MOVE_MEMBERS, 0));
     let vcx = host(cx, Arc::new(s));
     open_person_menu(vcx);
-    assert!(vcx.debug_bounds("menu-item-server-mute").is_some());
-    assert!(vcx.debug_bounds("menu-item-server-deafen").is_some());
+    assert!(
+        vcx.debug_bounds("menu-item-server-mute").is_none(),
+        "a channel's allow gives no server mute"
+    );
+    assert!(vcx.debug_bounds("menu-item-server-deafen").is_none());
     assert!(vcx.debug_bounds("menu-item-disconnect").is_some());
     assert!(
         vcx.debug_bounds(upstairs).is_none(),

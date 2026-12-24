@@ -64,15 +64,11 @@ func registerRoles(e *env) {
 	api.NewRoles(e.Repo, e.Clk, "dilla.example", slog.New(slog.DiscardHandler)).Register(e.Mux)
 }
 
-// A member in no call is decided community-wide, as every server mute and deafen was before the
-// permission became the channel's (honest labels Task 9; moderation_per_channel_test.go has the
-// member in a call): the bit granted only through a channel overwrite does not count, the bit on a
-// role does.
-func TestServerMuteOfAMemberInNoCallNeedsMuteMembersCommunityWide(t *testing.T) {
+// Server mute and deafen need mute_members at community level: the bit granted only through a
+// channel overwrite does not count, the bit on a role does.
+func TestServerMuteNeedsMuteMembersCommunityWide(t *testing.T) {
 	m := newMembershipCallEnvWithoutLoop(t)
 	registerRoles(m.e)
-	// Only the owner is in the call.
-	m.stub.setPresent(m.room, &livekit.ParticipantInfo{Identity: deviceOf(t, m.e, m.ownerTok).String()})
 	mod, modTok := m.e.NewUser("mod")
 	joinCommunity(t, m.e, m.cid, modTok)
 	// A role above the member's (none), without the bit: outranks passes, so a 403 is the permission's.

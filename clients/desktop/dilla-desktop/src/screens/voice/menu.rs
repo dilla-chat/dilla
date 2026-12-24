@@ -324,11 +324,12 @@ pub fn rooms_where(
 
 /// The moderator's items on `user`'s person tile, appended to `items`: Server mute or its undo and Server deafen or its undo
 /// (`mute_members` and rank), then Move to each of the community's other voice channels and Disconnect (`move_members` and
-/// rank). Each permission is read where the instance decides it, from the viewer's resolved bits in the channel:
-/// `mute_members` in the voice channels the person is in (`holds_mute_over`), `move_members` in `channel` and, for a Move,
-/// in the room it goes to (`holds_move_in`), so a room that denies the viewer is not offered. Returns the rooms a Move can
-/// go to, for [`choose`]: none for a managed Bot (R21), whom the instance refuses to move (409 `E_BOT_NOT_MOVABLE`).
-/// Nothing in a call that has no community (a DM call has no roles).
+/// rank). Each permission is read as the instance decides it. `mute_members` is the server-wide permission, which a
+/// channel the viewer can see takes away while the person sits in it and it denies the viewer (`holds_mute_over`); a
+/// channel's allow gives nothing. `move_members` is the viewer's resolved bit in `channel` and, for a Move, in the room it
+/// goes to (`holds_move_in`), so a room that denies the viewer is not offered. Returns the rooms a Move can go to, for
+/// [`choose`]: none for a managed Bot (R21), whom the instance refuses to move (409 `E_BOT_NOT_MOVABLE`). Nothing in a
+/// call that has no community (a DM call has no roles).
 pub fn moderation_items(
     state: &AppState,
     channel: &Channel,

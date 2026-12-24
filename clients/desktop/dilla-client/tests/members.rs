@@ -1171,11 +1171,12 @@ fn move_members_is_offered_where_the_server_allows_it() {
     }
 }
 
-/// Honest labels Task 9: Server mute, Server deafen and their undo are offered from the viewer's resolved bits in the
-/// voice channel the member is in, as the instance decides them (internal/api/voicemod.go `voiceModerationPut`). With
-/// the member in no call the server-wide permission decides, as it did before.
+/// Honest labels Task 9: Server mute, Server deafen and their undo are offered as the instance decides them
+/// (internal/api/voicemod.go `voiceModerationPut`). The mute follows the member into every channel, so only the
+/// server-wide permission offers it, and a channel's allow gives nothing. A channel can only take the offer away: while
+/// the member sits in a voice channel the viewer can see and that denies the viewer `mute_members`.
 #[test]
-fn server_mute_is_offered_from_the_channel_the_member_is_in() {
+fn server_mute_needs_the_server_wide_permission_and_a_channel_can_only_take_it_away() {
     use MenuAction::*;
     const MUTE: u32 = perm::MUTE_MEMBERS;
     // The role holds mute_members in the whole server.
@@ -1194,26 +1195,39 @@ fn server_mute_is_offered_from_the_channel_the_member_is_in() {
     // Carol's second device joins the Stage: one channel's deny is enough.
     w.join(stage, 2);
     assert_eq!(w.mutes(0), []);
-    // Out of every call no channel decides: the role's server-wide permission does.
+    // Out of every call no channel takes it away.
     w.overwrite(lobby, 0, mods, 0, MUTE);
     w.leave_all();
     assert_eq!(w.mutes(1), [ServerUnmute, ServerDeafen]);
+    // A channel the viewer cannot see never decides, on the instance either: a stale row of a call there, in a channel
+    // that would deny the viewer, takes nothing away.
+    w.join(lobby, 1);
+    w.overwrite(lobby, 0, w.everyone, 0, perm::VIEW_CHANNEL | MUTE);
+    assert_eq!(w.mutes(0), [ServerMute, ServerDeafen]);
+    w.clear(lobby);
+    // Bits that are not read yet offer nothing while Carol is in a call.
+    let overwrites = w.state.roles.overwrites.remove(&w.community);
+    assert_eq!(w.mutes(0), []);
+    w.state
+        .roles
+        .overwrites
+        .extend(overwrites.map(|o| (w.community, o)));
 
-    // The role holds no mute_members: nothing, until the channel Carol is in allows it.
+    // The role holds no mute_members: nothing, and no channel's allow changes that.
     let mut w = VoiceWorld::new(0);
     assert_eq!(w.mutes(0), []);
-    w.overwrite(stage, 0, mods, MUTE, 0);
-    assert_eq!(w.mutes(0), [], "an allow in another channel");
     w.overwrite(lobby, 1, me, MUTE, 0);
-    assert_eq!(w.mutes(0), [ServerMute, ServerDeafen]);
-    // In two calls: both channels have to allow it.
-    w.join(w.attic, 2);
-    assert_eq!(w.mutes(0), []);
-    w.overwrite(w.attic, 0, mods, MUTE, 0);
-    assert_eq!(w.mutes(0), [ServerMute, ServerDeafen]);
-    // The allow reaches no further than its channel: out of every call the server-wide permission decides.
+    assert_eq!(w.mutes(0), [], "an allow of the viewer where Carol sits");
+    assert_eq!(w.mutes(1), [], "its undo");
+    w.overwrite(lobby, 0, mods, MUTE, 0);
+    assert_eq!(
+        w.mutes(0),
+        [],
+        "an allow of the viewer's role where Carol sits"
+    );
     w.leave_all();
-    assert_eq!(w.mutes(1), []);
+    assert_eq!(w.mutes(1), [], "out of every call");
+
     // The profile card's undo follows the same decision.
     let card = |w: &VoiceWorld| {
         use dilla_client::features::members::holds_mute_over;
@@ -1230,11 +1244,12 @@ fn server_mute_is_offered_from_the_channel_the_member_is_in() {
         .actions
     };
     assert_eq!(card(&w), [Message, Compare]);
-    w.join(lobby, 1);
+    let mut w = VoiceWorld::new(MUTE);
     assert_eq!(card(&w), [Message, Compare, ServerUnmute]);
-    // Bits that are not read yet offer nothing.
-    w.state.roles.overwrites.remove(&w.community);
-    assert_eq!(w.mutes(0), []);
+    w.overwrite(lobby, 0, mods, 0, MUTE);
+    assert_eq!(card(&w), [Message, Compare]);
+    w.leave_all();
+    assert_eq!(card(&w), [Message, Compare, ServerUnmute]);
 }
 
 #[test]

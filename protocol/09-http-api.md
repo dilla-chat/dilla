@@ -981,25 +981,26 @@ and are out of scope. Every route below is `E`; a caller who is not a member of 
 
 | Method and path | Request | Response | Permission |
 |---|---|---|---|
-| `PUT /v1/communities/{id}/voice-moderation/{user_id}` | `[muted(uint), deafened(uint)]`, each `0` or `1` | `204`; sets both flags (`[0, 0]` lifts both); `400 E_INVALID_REQUEST` for any other body; `404 E_NOT_FOUND` when the target is not a member; `403 E_FORBIDDEN` without the permission or the rank | `mute_members` in every voice channel whose live call the member is in, each with its channel's overwrites, or community-wide for a member in no call; and the rank rule of § Bans |
+| `PUT /v1/communities/{id}/voice-moderation/{user_id}` | `[muted(uint), deafened(uint)]`, each `0` or `1` | `204`; sets both flags (`[0, 0]` lifts both); `400 E_INVALID_REQUEST` for any other body; `404 E_NOT_FOUND` when the target is not a member; `403 E_FORBIDDEN` without the permission or the rank, and while the member is in a voice channel the caller views that denies the caller the permission | `mute_members` community-wide, and the rank rule of § Bans; a channel's overwrites can only take it away (below) |
 | `GET /v1/communities/{id}/voice-moderation` | — | `200 [[user_id(bstr16), flags(uint)]]`: every member who is server muted or deafened, sorted by `user_id`; `flags` is `1` muted, `2` deafened, `3` both | community membership |
 | `POST /v1/channels/{id}/voice/{user_id}/move` | `[to_channel_id(bstr16)]` | `204` once the member's devices are cut from `{id}`'s call (below); `404 E_NOT_FOUND` for a channel the caller cannot see, a target who is not a member, or a member with no device in `{id}`'s live call; `400 E_INVALID_REQUEST` for any other body, and unless `{id}` and `to_channel_id` are two different voice channels of one community; `403 E_FORBIDDEN` without the permission or the rank, and when the member could not view or connect in the destination (the built-in AFK channel's grant counts); `409 E_CALL_FULL` when the destination's live call is full; `409 E_BOT_NOT_MOVABLE` when the target is the managed Bot | `move_members` in `{id}` and in the destination, each with its channel's overwrites, and the rank rule of § Bans |
 | `POST /v1/channels/{id}/voice/{user_id}/disconnect` | `[]` | `204` once the member's devices are cut from `{id}`'s call; `404 E_NOT_FOUND`, `400 E_INVALID_REQUEST` and `403 E_FORBIDDEN` as for a move, without the destination's | `move_members` in `{id}`, with its overwrites, and the rank rule of § Bans |
 
-- **Who may.** The flags apply community-wide, and the right to set or lift them is decided where
-  the member is: in every voice channel of the community whose live call lists a device of theirs
-  (the devices whose identity, before any `#`, the call's SFU room lists, as for a move). In each of
-  them the caller needs `mute_members` resolved with that channel's overwrites as § Permissions
-  does: a channel's deny removes it there, its allow grants it there, the owner and an
-  administrator hold it everywhere, and a caller who cannot view the channel holds nothing in it. A
-  member in no live call is decided at community level: the roles' permission without any channel
-  overwrite. Every refusal of the permission is `403 E_FORBIDDEN` with the same body, so the answer
-  does not tell a channel hidden from the caller from one that denies the permission. A room the
-  SFU cannot list is an error and changes nothing. The rank rule is the one bans and kicks follow:
-  nobody acts on the owner, anyone but the owner acts only on a member whose highest role is
-  strictly below their own, and nobody acts on themself. The permission, for the channels found
-  before the transaction, and the rank are checked again under the community lock in the
-  transaction that writes the row.
+- **Who may.** Mute and deafen apply community-wide, so setting or lifting either needs
+  `mute_members` at community level: the roles' permission as § Permissions resolves it without
+  any channel overwrite (an overwrite that grants `mute_members` in one channel does not count).
+  The rank rule is the one bans and kicks follow: nobody acts on the owner, anyone but the owner
+  acts only on a member whose highest role is strictly below their own, and nobody acts on themself.
+  Both checks are repeated under the community lock in the transaction that writes the row.
+- **A channel's deny.** A channel's overwrites can only take the right away. A request that passed
+  the body, the permission and the rank is refused `403 E_FORBIDDEN` while the member has a device
+  in the live call of a voice channel (the devices whose identity, before any `#`, the call's SFU
+  room lists, as for a move) that the caller can view and whose permissions, resolved with that
+  channel's overwrites as § Permissions does, leave the caller no `mute_members`. A channel the
+  caller cannot view is never consulted and its room is never listed, so the answer does not depend
+  on whether the member is in one. The SFU is asked only about a channel that denies the caller; a
+  room it cannot list then is an error and changes nothing. This is read once, before the
+  transaction.
 - **Persistence.** The flags belong to the member's place in the community, not to a call or a
   membership: they survive leaving and rejoining any voice channel, and leaving and rejoining the
   community, until a moderator lifts them. A deleted community takes them with it.
@@ -2302,7 +2303,7 @@ are stored in a signed 64-bit integer on Postgres. A stored bit outside this tab
 | 18 | `mention_everyone` | channel |
 | 19 | `bypass_slowmode` | channel |
 | 20 | `administrator` | community |
-| 21 | `mute_members` | channel (for a member in no call, server mute and deafen read it community-wide: § Voice moderation) |
+| 21 | `mute_members` | channel (server mute and deafen read it community-wide, and a channel's overwrites can only take it away: § Voice moderation) |
 | 22 | `move_members` | channel |
 | 23 | `manage_nicknames` | community |
 | 24 | `moderate_members` | community |

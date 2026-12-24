@@ -37,12 +37,16 @@ describe('flow 09 (v0.1.0-web3.5, roles and private channels)', () => {
     assert.deepStrictEqual(live.filter(k => table[k] === 'Has no effect in this version.'), []);
   });
   // Manage messages, Mute members and Move members are drawn in the role editor and as rows of a channel's permission
-  // grid, and the server decides each for the channel the action happens in (internal/api/moderation_removal.go,
-  // voicemod.go). So each hint says a channel's settings can change it, and none says they cannot.
-  it('a_moderation_hint_says_a_channel_can_change_it', () => {
+  // grid, so each hint says what a channel's settings do to it. The server decides Manage messages and Move members for
+  // the channel the action happens in (internal/api/moderation_removal.go, voicemod.go). A server mute follows the
+  // member into every channel, so a channel can only take Mute members away and its allow gives nothing.
+  it('a_moderation_hint_says_what_a_channel_can_change', () => {
     const table = en as Readonly<Record<string, string>>;
-    for (const key of ['perm.manageMessages.hint', 'perm.mute.hint', 'perm.move.hint']) {
+    for (const key of ['perm.manageMessages.hint', 'perm.move.hint']) {
       assert.match(table[key], /, unless a channel’s settings say otherwise\.$/, key);
+    }
+    assert.match(table['perm.mute.hint'], /; a channel’s settings can take this away there, but cannot give it\.$/);
+    for (const key of ['perm.manageMessages.hint', 'perm.mute.hint', 'perm.move.hint']) {
       assert.doesNotMatch(table[key], /whatever/, key);
       assert.strictEqual((table[key].match(/[.!?](\s|$)/g) ?? []).length, 1, `${key} is one sentence`);
     }

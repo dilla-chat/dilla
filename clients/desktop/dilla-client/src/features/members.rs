@@ -484,31 +484,27 @@ fn holds_in(state: &AppState, channel: ChannelId, bit: u32) -> bool {
 }
 
 /// Whether the caller holds `mute_members` over `target` now, as the instance decides a server mute, a server deafen and
-/// their undo (internal/api/voicemod.go `voiceModerationPut`): in every voice channel of `community` whose call lists a
-/// device of the target, from the caller's resolved bits there (a channel's deny removes the right, its allow grants
-/// it); with the target in no call, server-wide (`access.mute_members`). A call in a channel hidden from the caller is
-/// not in the voice list, so the instance can still refuse what this offers.
+/// their undo (internal/api/voicemod.go `voiceModerationPut`). The mute follows the member into every channel, so only
+/// the server-wide permission (`access.mute_members`) gives it: a channel's allow gives nothing. A channel can only take
+/// it away, while the target is in the call of a voice channel the caller can view whose resolved bits
+/// ([`viewer_channel_bits`]) leave the caller no `mute_members`. A channel the caller cannot view never decides, here
+/// or on the instance. Bits that are not read yet offer nothing.
 pub fn holds_mute_over(state: &AppState, community: CommunityId, target: UserId) -> bool {
-    let mut channels = state
-        .voice
-        .calls
-        .iter()
-        .filter(|(channel, call)| {
-            call.participants.iter().any(|p| p.user_id == target)
-                && state
-                    .channel(**channel)
-                    .is_some_and(|c| c.community_id == community && c.kind == 1)
-        })
-        .map(|(channel, _)| *channel)
-        .peekable();
-    if channels.peek().is_none() {
-        return state
-            .roles
-            .access
-            .get(&community)
-            .is_some_and(|a| a.loaded && a.mute_members);
-    }
-    channels.all(|channel| holds_in(state, channel, perm::MUTE_MEMBERS))
+    let wide = state
+        .roles
+        .access
+        .get(&community)
+        .is_some_and(|a| a.loaded && a.mute_members);
+    let view = u64::from(perm::VIEW_CHANNEL);
+    let mute = u64::from(perm::MUTE_MEMBERS);
+    wide && !state.voice.calls.iter().any(|(channel, call)| {
+        call.participants.iter().any(|p| p.user_id == target)
+            && state
+                .channel(*channel)
+                .is_some_and(|c| c.community_id == community && c.kind == 1)
+            && viewer_channel_bits(state, *channel)
+                .is_none_or(|bits| bits & view != 0 && bits & mute == 0)
+    })
 }
 
 /// Whether the caller holds `move_members` in `channel`, from their resolved bits there: what the instance asks in the
