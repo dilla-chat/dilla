@@ -160,9 +160,9 @@ the tag's, and it is the only workflow that touches the Apple and update-signing
      `gpui-alpha/` feed (below).
    - `attach` attaches the macOS and Windows files, rewrites `SHA256SUMS` over all eight, re-downloads everything and
      checks it against `SHA256SUMS` and the signed feed. The release is still a draft, now complete.
-   - `publish` checks the draft once more (the same release, still a draft, nine files, the `SHA256SUMS` that `attach`
-     uploaded, every file the signed feed's) and only then publishes the release. It starts by itself when `attach` is
-     done, unless the release is held
+   - `publish` checks the release once more (the same release, nine files, the `SHA256SUMS` that `attach` uploaded,
+     every file the signed feed's) and only then publishes it. It starts by itself when `attach` is done, unless the
+     release is held
      ([Release the server and the desktop together](#release-the-server-and-the-desktop-together)).
    - `store-submit` sends the MSIX to the Microsoft Store (below). It never holds back the release or the feed.
    - `feed` checks that the release is public, commits the signed feed to the Pages branch (below) and checks that the
@@ -270,8 +270,8 @@ the job's status line.
 **If certification fails:**
 1. Read the certification report in Partner Center.
 2. Fix it in the next desktop release, or run "store submit" (`store-submit.yml`, above) with the release's tag
-   while its `desktop-gpui-win-msix` artifact lasts (30 days). Re-running `store-submit` in "desktop sign" does not
-   work: it refuses a re-run, like every desktop sign job except `feed`; "store submit" is the retry.
+   while its `desktop-gpui-win-msix` artifact lasts (30 days). Re-running the `store-submit` job of the release's
+   "desktop sign" run works too, for as long ([Re-run the jobs after attach](#re-run-the-jobs-after-attach)).
 3. A failed submission never blocks the GitHub release or the feed.
 
 **A skipped submission** (the previous one is still in certification) catches up with the next release.
@@ -307,8 +307,10 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
 - A "desktop release" run that failed inside its `publish` job may have left a **draft**. Delete it
   (`gh release delete <tag>`, keeping the tag) and run the workflow by hand from the tag. A release that already
   exists, draft or published, is refused.
-- Every "desktop sign" job except `feed` refuses a re-run (attempt 1 only): a partial re-run would reuse the gate's
-  outputs without checking them. `feed` may be re-run, because it commits the same signed files.
+- `gate`, `build-mac`, `build-win`, `sign` and `attach` run on the first attempt only: a partial re-run would reuse
+  the gate's outputs without checking them, and these are the jobs that hold a key or write the draft. For them a
+  fresh dispatch is the retry (below). The three jobs after `attach` (`publish`, `store-submit` and `feed`) may be
+  re-run: [Re-run the jobs after attach](#re-run-the-jobs-after-attach).
 - A sign job that never got a runner (GitHub cancels a hosted job it cannot place within about 15 minutes, with
   "The job was not acquired by Runner of type hosted"): ci-rerun-starved dispatches one fresh "desktop sign" on
   `main` for the same tag and release run. The draft stays; do not delete it. If that run starves too, dispatch it
@@ -324,29 +326,72 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
   stays), or delete the draft (`gh release delete <tag> --yes`, keeping the tag) and run "desktop release" by hand
   from the tag; its success starts a fresh sign run, which runs main's current file.
 - Once `attach` has uploaded anything, the draft holds more than the Linux files, and the gate refuses a fresh
-  dispatch. So after a failure at or after that upload, in `attach` or in `publish`, only the second way is left:
-  delete the draft and run "desktop release" by hand from the tag. That builds, notarizes and signs again, on a new
-  Mac job. For the same reason ci-rerun-starved dispatches nothing once `attach` has succeeded, even when a later job
-  never got a runner: a starved `feed` is re-run by hand (it may be), and a starved `publish` is recovered this way.
+  dispatch. So after a failure inside `attach`, at or after that upload, only the second way is left: delete the
+  draft and run "desktop release" by hand from the tag. That builds, notarizes and signs again, on a new Mac job.
+- A failure after `attach`, in `publish`, `store-submit` or `feed`, costs no Mac job:
+  [re-run those jobs](#re-run-the-jobs-after-attach). ci-rerun-starved does not do that for you. Once `attach` has
+  succeeded it dispatches nothing and re-runs nothing, even when a later job never got a runner.
 - A run whose `publish` job shows **Waiting** has not failed: the release is held
   ([Release the server and the desktop together](#release-the-server-and-the-desktop-together)). Nothing is public and
   the run stays that way until its reviewer approves or rejects it. Anything that watches the run must treat this as
   the intended stop, not as a stall. While it waits, every other "desktop sign" run fails at its gate ("another
   desktop-sign run is waiting; one release at a time"), so a newer release can never overtake a held one. The gate
   refuses on any other sign run that has not completed, whatever its status is called. A hotfix release therefore
-  needs the held one approved or rejected first.
-- A held run that was **rejected** fails, and so does one whose `publish` refused the draft after the go (the draft
-  changed while it waited). The draft stays, complete, and nothing was published. Recover as for any failure after
-  `attach`: delete the draft and run "desktop release" by hand from the tag, or release the next alpha. Do not count
-  on GitHub to end a forgotten hold by itself: reject it.
-- If `publish` finished but `feed` failed, the release is public and its feed is missing. Re-run that run's `feed`
-  job within 30 days, while its signed-feed artifact still exists. After 30 days the only fix is the next release.
+  needs the held one approved or rejected first. **Never re-run or cancel a waiting run.** Approve it or reject it.
+- A held run that was **rejected** fails. The draft stays, complete, and nothing was published. If it was rejected
+  by mistake, [re-run the failed jobs](#re-run-the-jobs-after-attach) and approve. If the release is given up,
+  **delete the draft** (`gh release delete <tag> --yes`, keeping the tag): a rejected run can be re-run, and only a
+  deleted draft can never be published. Do not count on GitHub to end a forgotten hold by itself: reject it.
+- If `publish` finished but `feed` failed, the release is public and its feed is missing.
+  [Re-run the failed jobs](#re-run-the-jobs-after-attach) within 30 days, while the signed-feed artifact still exists.
+  After 30 days the only fix is the next release.
 - A tag on the wrong commit, or a fix needed after tagging: the "release tags" ruleset refuses to delete or move a
   release tag, published or not. Delete its draft if there is one, land the fix, and release the next alpha (bump
   `version` in `clients/desktop/dilla-desktop/Cargo.toml` with its `Cargo.lock` line, and rename the notes file) from the
   fixed commit. The old tag stays, unreleased: alpha.42 was skipped this way.
 - A sign run that never started: the release run failed, or was not for a desktop tag. The gate's log says which check
   refused.
+
+#### Re-run the jobs after attach
+
+`publish`, `store-submit` and `feed` may run again, on a later attempt of the same run. None of them builds or signs,
+and each checks what it acts on: `publish` the release against the signed feed and the `SHA256SUMS` that `attach`
+uploaded, `feed` that the release is public, `store-submit` the MSIX against the digest `build-win` recorded. So when
+one of them failed and `attach` had succeeded, nothing is signed again and no Mac job runs:
+
+```sh
+gh run rerun <desktop sign run id> --failed
+```
+
+or **Re-run failed jobs** on the run's page. Only the failed job and the jobs that need it run. `gate`, the builds,
+`sign` and `attach` keep their results.
+
+- **`publish` failed** (the call that publishes, a network error): re-run. It checks the release again and publishes
+  it. If the first attempt did publish and only reported a failure, the re-run finds the release public, checks
+  every file, leaves it alone, and `feed` and `store-submit` follow.
+- **`publish` was rejected by mistake:** re-run, and approve when it asks. Expect a held release to wait for its
+  approval again.
+- **`feed` failed** after the release went public: re-run. It commits the same signed files, and a folder that did
+  not change commits nothing.
+- **`store-submit` failed:** re-run, or run "store submit" by hand ([Microsoft Store](#microsoft-store)). It deletes a
+  stale draft submission, skips while one is in certification and refuses a version the Store already has.
+
+A re-run does not help when:
+
+- **`publish` refused the release itself:** "the release is not `<tag>` with nine files", a checksum that does not
+  match, or the signed feed disagreeing. The draft was changed after `attach`, and a re-run refuses it again. Delete
+  the draft and run "desktop release" by hand from the tag.
+- **the signed feed is gone:** the artifact is kept for 30 days after the `sign` job, and the MSIX as long.
+- **a newer desktop release went public meanwhile:** `publish` would still publish the old release, but its `feed`
+  then fails on purpose, because the site never goes back to an older feed. Delete the old draft instead.
+
+Three rules:
+
+- **Never "Re-run all jobs"** (`gh run rerun` without `--failed`). It re-runs `gate`, which refuses a second
+  attempt, and every other job is skipped. The run is then spent: `attach`'s success is no longer its latest result,
+  so no later re-run can reach `publish`, and only deleting the draft and signing again is left.
+- **Never re-run or cancel a run that is waiting for approval.** It has not failed. Approve it or reject it.
+- **Only a person re-runs a sign run.** ci-rerun-starved never does, and nothing that watches a run may.
 
 ### Pins
 
@@ -468,7 +513,9 @@ Two things must have been seen to work before a wire release depends on the hold
    ```
 
    `publish` checks the draft again and publishes it, in about a minute. `feed` and `store-submit` follow; the live
-   feed changes a few minutes later. Check the published release as in "Cut a release", step 6.
+   feed changes a few minutes later. Check the published release as in "Cut a release", step 6. If `publish` or
+   `feed` fails here, nothing has to be signed again:
+   [Re-run the jobs after attach](#re-run-the-jobs-after-attach).
 6. **Tell the person who runs production to upgrade**, as in the server's "Cut a release", step 5.
 7. **Switch the hold off**, and read it back:
 
@@ -481,8 +528,10 @@ Two things must have been seen to work before a wire release depends on the hold
    It must print `["branch_policy"]` again. If the hold stays on, the next ordinary release waits too: nothing is
    lost, and approving it publishes it.
 
-To give a held release up instead, reject it (the same button, or `state=rejected` in the command of step 5), then
-follow [When a desktop run fails](#when-a-desktop-run-fails).
+To give a held release up instead, reject it (the same button, or `state=rejected` in the command of step 5) and
+**delete its draft** (`gh release delete <tag> --yes`, keeping the tag). The rejection alone is not final: a rejected
+run can be re-run, and then asks for the go again. Then follow
+[When a desktop run fails](#when-a-desktop-run-fails). Never re-run or cancel a run while it waits.
 
 ### What a hold does not do
 
