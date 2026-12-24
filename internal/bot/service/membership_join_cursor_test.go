@@ -58,12 +58,12 @@ func (s *cursorSession) AdvanceCursor(_ context.Context, _ id.ID, seq, epoch uin
 // refused (E_COMMIT_INVALID, closed not accepted). Left to "the next pass", the cursor waited for a hint that a quiet
 // releases channel may never send.
 func TestAJoinedBotChannelGroupPostsItsCursorInTheSamePass(t *testing.T) {
-	r, fake, fakeSession, community, channel, group := membershipFixture(t)
+	_, fake, fakeSession, community, channel, group := membershipFixture(t)
 	n := &joiningNative{membershipFakeNative: fake,
 		joined: native.GroupInfo{ID: group, Kind: 0, Community: &community, Target: channel, State: 2, NextSequence: 3, Epoch: 1},
 		cursor: native.GroupCursor{Sequence: 2, Epoch: 1}}
-	var err error
-	if r, err = newMembershipReconciler(n, sourceSyncOptions{}, membershipOptions{WelcomePageLimit: 8}); err != nil {
+	r, err := newMembershipReconciler(n, sourceSyncOptions{}, membershipOptions{WelcomePageLimit: 8})
+	if err != nil {
 		t.Fatal(err)
 	}
 	s := &cursorSession{membershipFakeSession: fakeSession}
