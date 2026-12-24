@@ -127,3 +127,55 @@ func (e drainEvents) PollOnce(context.Context, service.GroupEventHandler) (servi
 	*e.drained = true
 	return service.GroupEventPollResult{}, nil
 }
+
+// A group's failed sync next to a transient later stage logs each part as it logged alone (review r1 m-1): the group
+// failure at Warn with the membership stage, a subscribe that waits for the gateway at Info deferred=true, and a
+// rate-limited drain through the rate-limit line. The joined poll error is not transient as a whole, so a single
+// classification would put the transient part at Warn.
+func TestAGroupFailureBesideATransientStageLogsEachPartAtItsOwnLevel(t *testing.T) {
+	// A permanent cause (as a pruned group's 410 is): the phase error alone unwraps to nil, which reads as transient.
+	groupFailed := fmt.Errorf("%w: %w", &service.MembershipPhaseError{Phase: service.MembershipPhaseTextSourceSync}, errors.New("group pruned"))
+	retry := uint64(1500)
+	limited := &client.APIError{Status: 429, Code: "E_RATE_LIMITED", Outcome: client.OutcomeDefinitive, RetryAfterMS: &retry}
+	for _, tc := range []struct {
+		name      string
+		subscribe error
+		events    service.GroupEventPollResult
+		want      []string
+	}{
+		{name: "no gateway subscribe", subscribe: client.ErrNoGateway,
+			want: []string{"level=WARN msg=\"bot text command intake deferred\"", "stage=membership",
+				"level=INFO msg=\"bot text command intake deferred\"", "stage=subscribe", "deferred=true"}},
+		{name: "rate limited drain", events: service.GroupEventPollResult{RateLimited: limited},
+			want: []string{"level=WARN msg=\"bot text command intake deferred\"", "stage=membership",
+				"level=INFO msg=\"bot rate limited; resuming next tick\"", "retry_after_ms=1500"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			installation := id.New()
+			subscribe := func(context.Context) error { return tc.subscribe }
+			poll := newTextPoller(stageMembership{groupFailed}, nil, subscribe, resultEvents{tc.events})
+			r := &botGatewayRuntime{log: slog.New(slog.NewTextHandler(&out, nil)),
+				pollers: map[id.ID]func(context.Context) error{installation: poll}}
+			r.PollText(context.Background())
+			logged := out.String()
+			if strings.Count(logged, "\n") != 2 {
+				t.Fatalf("log %q, want one line per part", logged)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(logged, w) {
+					t.Fatalf("log %q, want %q", logged, w)
+				}
+			}
+			if strings.Contains(strings.Split(logged, "\n")[0], "deferred=true") || strings.Contains(logged, "group pruned") {
+				t.Fatalf("log %q: the group failure is not deferred, and no error text is logged", logged)
+			}
+		})
+	}
+}
+
+type resultEvents struct{ result service.GroupEventPollResult }
+
+func (e resultEvents) PollOnce(context.Context, service.GroupEventHandler) (service.GroupEventPollResult, error) {
+	return e.result, nil
+}
