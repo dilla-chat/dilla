@@ -2071,6 +2071,11 @@ export function aptPackages(text) {
 export const PAGES_CONCURRENCY = { group: 'pages', 'cancel-in-progress': false };
 /** Every gh-pages push runs in the key's protected, main-only environment (security review, Task 9). */
 export const PAGES_ENVIRONMENT = 'desktop-release';
+/**
+ * The release hold (backlog R4): the environment desktop-sign.yml's publish job enters. It holds no secret and no
+ * variable. With a required reviewer on it, publish waits for the approval; with no protection rule, it starts at once.
+ */
+export const PUBLISH_ENVIRONMENT = 'desktop-publish';
 /** The release workflows: none grants contents: write at workflow level; each job asks for its own. */
 export const RELEASE_WORKFLOW_FILES = ['server-release.yml', 'desktop-release.yml', 'desktop-sign.yml', 'releases-feed.yml'];
 /** A permissions block granting contents: write (write-all included). */
@@ -2125,15 +2130,25 @@ const PAGES_COMMIT = /pages-branch\.mjs commit "\$RUNNER_TEMP\/pages" (\S+) /g;
  * desktop-sign.yml (GPUI release plan, Task 14a; Review Focus 3; renamed by the release split): main's workflow_run
  * workflow, the only place that holds the release keys. Pinned: the trigger (completed runs of desktop-release.yml's
  * workflow, by its name, and a dispatch with exactly GPUI_SIGN_DISPATCH, alpha.33 Task 2), no workflow token and no
- * workflow concurrency group, the six jobs and their needs, the environments, each job's permissions, every secret
+ * workflow concurrency group, the jobs and their needs, the environments, each job's permissions, every secret
  * named only in its one step's env (in a desktop-release job), DESKTOP_METADATA_KEY_A named once, in sign's signing step (P26), first-attempt-only on every job
  * but feed, the gate script, the keyed jobs checking out exactly the gated commit (everything else main's code), a
  * clean --locked build, digest-checked artifact downloads, the feed signed with the gated tag (format 2, and format 1:
  * new for a desktop-gpui-v tag, the frozen bridge document re-signed for a desktop-v tag, fetched from gh-pages in its
- * own step and checked after), and a publish that attaches, re-checks and only then (never on the D9 dry-run tag) takes
- * the release out of draft, then the feed job after it (never on the dry run), which commits desktop/ and gpui-alpha/
+ * own step and checked after), an attach that attaches and re-checks and never takes the release out of draft, a
+ * publish that checks the draft again and only then (never on the D9 dry-run tag) takes the release out of draft, then
+ * the feed job after it (never on the dry run), which commits desktop/ and gpui-alpha/
  * (for a desktop-v tag only as the branch's frozen feed re-dated) to the gh-pages branch (checkPagesPushes pins how). No AUR job (D4). The releases feed is
  * signed in its own workflow (checkReleasesFeedWorkflow).
+ *
+ * The release hold (backlog R4, docs/superpowers/specs/2026-12-24-release-hold-design.md): attach and publish were one
+ * job, split at its last step. publish alone enters PUBLISH_ENVIRONMENT, which holds no secret; a required reviewer
+ * there makes the run wait, with the draft complete and signed, for the approval. So publish is pinned whole: its
+ * needs (gate and attach), its environment by its literal name, its env, exactly six steps (first attempt only, main's
+ * checkout, node, this run's signed feed, the re-check GPUI_SIGN_PUBLISH_RECHECK with its exact env, and last the
+ * un-draft with the dry-run if), and no secret anywhere. The re-check binds the draft to what attach uploaded through
+ * attach's one output, the SHA-256 of its SHA256SUMS. feed and store-submit need publish, with no status check, so
+ * "publish succeeded" keeps meaning "public".
  *
  * The Windows Store plan (Task 6): build-win runs the Store gate (store-identity.mjs github-output: listed and the Store
  * page from the gated commit), packages the MSIX from the verified binary and keeps it as the artifact
@@ -2142,9 +2157,11 @@ const PAGES_COMMIT = /pages-branch\.mjs commit "\$RUNNER_TEMP\/pages" (\S+) /g;
  * listed. store-submit (after publish, a desktop-v tag only, in desktop-release with id-token: write) alone names the
  * MS_STORE_* vars and the fallback secret, in its one step "Submit to the Microsoft Store"; feed never waits for it.
  */
-export const GPUI_SIGN_JOBS = ['gate', 'build-mac', 'build-win', 'sign', 'publish', 'store-submit', 'feed'];
+export const GPUI_SIGN_JOBS = ['gate', 'build-mac', 'build-win', 'sign', 'attach', 'publish', 'store-submit', 'feed'];
 export const GPUI_SIGN_NEEDS = {
-  'build-mac': ['gate'], 'build-win': ['gate'], sign: ['gate', 'build-mac', 'build-win'], publish: ['gate', 'build-mac', 'build-win', 'sign'],
+  'build-mac': ['gate'], 'build-win': ['gate'], sign: ['gate', 'build-mac', 'build-win'], attach: ['gate', 'build-mac', 'build-win', 'sign'],
+  // The hold: publish needs only the gate and the completed draft; feed and store-submit need publish, never attach.
+  publish: ['gate', 'attach'],
   'store-submit': ['gate', 'build-win', 'publish'],
   feed: ['gate', 'publish'],
 };
@@ -2155,8 +2172,8 @@ export const GPUI_SIGN_IF = {
   'store-submit': GPUI_SIGN_STORE_SUBMIT_IF,
   feed: "needs.gate.outputs.dry_run == 'false'",
 };
-export const GPUI_SIGN_ENVIRONMENTS = { 'build-mac': 'desktop-release', sign: 'desktop-release', 'store-submit': 'desktop-release', feed: PAGES_ENVIRONMENT };
-/** The gated tag, which sign signs the feed with and publish checks it against. */
+export const GPUI_SIGN_ENVIRONMENTS = { 'build-mac': 'desktop-release', sign: 'desktop-release', publish: PUBLISH_ENVIRONMENT, 'store-submit': 'desktop-release', feed: PAGES_ENVIRONMENT };
+/** The gated tag, which sign signs the feed with and attach and publish check it against. */
 export const GPUI_SIGN_TAG = '${{ needs.gate.outputs.tag }}';
 const GPUI_APPLE_SECRETS = ['CSC_LINK', 'CSC_KEY_PASSWORD', 'APPLE_API_KEY', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER'];
 /** job -> the one step whose env may name secrets -> those secrets. No other step, and no job-level key, names one. */
@@ -2173,6 +2190,9 @@ const GPUI_SIGN_PERMISSIONS = {
   'build-mac': { contents: 'read', 'id-token': 'write', attestations: 'write' },
   'build-win': { contents: 'read', 'id-token': 'write', attestations: 'write' },
   sign: { contents: 'read' },
+  // contents: write, because a draft release and its files are visible only to a token that can write, and attach
+  // uploads to it and publish takes it out of draft. Neither job gets anything else.
+  attach: { contents: 'write' },
   publish: { contents: 'write' },
   // id-token: write is required here (the GitHub OIDC token Entra exchanges first), not merely allowed.
   'store-submit': { contents: 'read', actions: 'read', 'id-token': 'write' },
@@ -2180,6 +2200,32 @@ const GPUI_SIGN_PERMISSIONS = {
 };
 /** feed's live check: desktop/ and gpui-alpha/ for every tag (gpui-alpha/ the frozen feed after the bridge). */
 export const GPUI_FEED_VERIFY = 'node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop gpui-alpha';
+/** The signed feed, sign's artifact: attach, publish and feed fetch it. */
+export const GPUI_SIGN_FEED_ARTIFACT = 'desktop-gpui-signed-feed';
+/** attach's one output and the line that writes it, last in the step that uploads SHA256SUMS (id: attach). */
+export const GPUI_SIGN_ATTACH_OUTPUTS = { sums_sha256: '${{ steps.attach.outputs.sums_sha256 }}' };
+export const GPUI_SIGN_ATTACH_SUMS = 'echo "sums_sha256=$(sha256sum "$RUNNER_TEMP/sums/SHA256SUMS" | cut -d\' \' -f1)" >> "$GITHUB_OUTPUT"';
+/**
+ * publish's re-check, whole: after the wait the draft is still the gated release, still a draft, with nine files; its
+ * SHA256SUMS is byte for byte the one attach uploaded (SUMS_SHA256 is attach's output, never the gate's, which is the
+ * Linux-only file of the six-file draft); every file matches SHA256SUMS and the signed feed.
+ */
+export const GPUI_SIGN_PUBLISH_RECHECK = [
+  `test "$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '[.tag_name, .draft, (.assets | length)] | @tsv')" = "$(printf '%s\\ttrue\\t9' "$TAG")"`,
+  'gh release download "$TAG" --dir "$RUNNER_TEMP/check"',
+  'cd "$RUNNER_TEMP/check"',
+  'test "$(ls | wc -l)" -eq 9',
+  `printf '%s  SHA256SUMS\\n' "$SUMS_SHA256" | sha256sum --check --strict`,
+  'sha256sum --check --strict SHA256SUMS',
+  'node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" check-feed "$GITHUB_WORKSPACE/signed/desktop-alpha.json" "$GITHUB_WORKSPACE/signed/desktop-alpha.json.sig" "$VERSION" . --tag "$TAG"',
+  '',
+].join('\n');
+export const GPUI_SIGN_PUBLISH_RECHECK_ENV = { GH_TOKEN: '${{ github.token }}', RELEASE_ID: '${{ needs.gate.outputs.release_id }}', SUMS_SHA256: '${{ needs.attach.outputs.sums_sha256 }}' };
+/** The one command, in the whole workflow, that takes the release out of draft: publish's last step. */
+export const GPUI_SIGN_UNDRAFT = 'gh release edit "$TAG" --draft=false';
+/** publish's job env and the signed feed it fetches (this run's own artifact). */
+export const GPUI_SIGN_PUBLISH_ENV = { TAG: '${{ needs.gate.outputs.tag }}', VERSION: '${{ needs.gate.outputs.version }}' };
+export const GPUI_SIGN_PUBLISH_FEED = { name: GPUI_SIGN_FEED_ARTIFACT, path: 'signed', 'digest-mismatch': 'error' };
 /** sign's signing step: --frozen is the frozen gpui-alpha/ feed a desktop-v tag re-signs (absent for desktop-gpui-v). */
 export const GPUI_SIGN_BUILD = 'node scripts/desktop-gpui-feed.mjs build assets "$VERSION" "$RUNNER_TEMP/signed" --tag "$TAG" --frozen "$RUNNER_TEMP/frozen" ${WINDOWS_STORE:+--windows-store "$WINDOWS_STORE"}';
 /** The Store page for the feed, only when build-win's Store gate says listed (the gated commit's store-identity.json). */
@@ -2254,6 +2300,7 @@ export const GPUI_FROZEN_FETCH = 'case "$TAG" in\n  desktop-gpui-v*) ;;\n  *)\n 
 export const GPUI_SIGN_STEP_ENV = {
   'build-win': { [GPUI_WIN_SETUP_RUN]: { GH_TOKEN: '${{ github.token }}' }, [GPUI_WIN_SUBJECTS_RUN]: { DRY_RUN: '${{ needs.gate.outputs.dry_run }}' } },
   sign: { [GPUI_SIGN_BUILD]: { DESKTOP_METADATA_KEY_A: '${{ secrets.DESKTOP_METADATA_KEY_A }}', WINDOWS_STORE: GPUI_SIGN_WINDOWS_STORE }, [GPUI_FROZEN_FETCH]: PAGES_GIT_ENV },
+  publish: { [GPUI_SIGN_PUBLISH_RECHECK]: GPUI_SIGN_PUBLISH_RECHECK_ENV, [GPUI_SIGN_UNDRAFT]: { GH_TOKEN: '${{ github.token }}' } },
   'store-submit': { [STORE_SUBMIT_RUN]: STORE_SUBMIT_ENV },
   feed: { [PAGES_CLONE]: PAGES_GIT_ENV, [PAGES_PUSH]: PAGES_PUSH_ENV, [GPUI_FEED_VERIFY]: { GH_TOKEN: '${{ github.token }}' } },
 };
@@ -2338,7 +2385,7 @@ export const GPUI_SIGN_STEPS = {
     'desktop-gpui-v*) node scripts/desktop-gpui-gate.mjs check-feed "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" "$VERSION" assets ;;',
     '*) node scripts/desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/frozen/desktop-gpui-alpha.json" "$RUNNER_TEMP/frozen/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" ;;',
   ],
-  publish: [
+  attach: [
     'printf \'%s  SHA256SUMS\\n\' "$SUMS_SHA256" | sha256sum --check --strict',
     'desktop-gpui-gate.mjs check-feed ../signed/desktop-alpha.json ../signed/desktop-alpha.json.sig "$VERSION" . --tag "$TAG"',
     'check-feed "$GITHUB_WORKSPACE/signed/desktop-alpha.json" "$GITHUB_WORKSPACE/signed/desktop-alpha.json.sig" "$VERSION" . --tag "$TAG"',
@@ -2347,9 +2394,16 @@ export const GPUI_SIGN_STEPS = {
     'gh release upload "$TAG" "$RUNNER_TEMP/sums/SHA256SUMS" --clobber',
     'test "$(ls | wc -l)" -eq 9',
     'cmp SHA256SUMS "$RUNNER_TEMP/sums/SHA256SUMS"',
-    'run: gh release edit "$TAG" --draft=false',
     // SHA256SUMS keeps exactly 8 lines: the MSIX is never one of them (Windows Store plan, Task 6).
     'test "$(wc -l < "$RUNNER_TEMP/sums/SHA256SUMS")" -eq 8',
+    // The release hold: the digest of the SHA256SUMS it uploaded, for publish's re-check after the wait.
+    GPUI_SIGN_ATTACH_SUMS,
+  ],
+  // The release hold: the re-check (its whole run is pinned with its env in GPUI_SIGN_STEP_ENV), then the un-draft.
+  publish: [
+    GPUI_SIGN_FEED_ARTIFACT,
+    ...GPUI_SIGN_PUBLISH_RECHECK.split('\n').filter(Boolean),
+    `run: ${GPUI_SIGN_UNDRAFT}`,
   ],
   'store-submit': [
     'echo "::notice title=Microsoft Store::Store submission skipped: not listed yet"',
@@ -2414,8 +2468,8 @@ export function checkDesktopGpuiSignWorkflow(root) {
   // P26: the metadata key is named exactly once, in sign's signing step; the per-step rules below refuse it anywhere else.
   const keyUses = Object.entries(doc?.jobs ?? {}).flatMap(([name, job]) => (job?.steps ?? []).flatMap((step) => expressions(JSON.stringify(step ?? {})).filter((e) => /DESKTOP_METADATA_KEY_A/.test(e)).map(() => name)));
   if (!drSame(keyUses, GPUI_METADATA_KEY_JOBS)) fail(`DESKTOP_METADATA_KEY_A must be named exactly once, in sign (found in: ${keyUses.join(', ') || 'none'})`);
-  // The release split: sign and publish read the gated tag from the gate, never one rebuilt from a prefix.
-  for (const name of ['sign', 'publish']) {
+  // The release split: sign, attach and publish read the gated tag from the gate, never one rebuilt from a prefix.
+  for (const name of ['sign', 'attach', 'publish']) {
     if (doc?.jobs?.[name] && doc.jobs[name].env?.TAG !== GPUI_SIGN_TAG) fail(`job "${name}" must set env TAG: ${GPUI_SIGN_TAG} (the gated tag)`);
   }
   if (!drSame(doc?.permissions, {})) fail('the workflow permissions must be exactly {} (each job asks for its own)');
@@ -2511,14 +2565,7 @@ export function checkDesktopGpuiSignWorkflow(root) {
     for (const message of attestationProblems(jobs[name]?.steps ?? [], signAttested[name], id, name)) fail(message);
   }
   gpuiSignStoreProblems(jobs, stepText, fail);
-  // Publish: attach, re-download and check, and only then take the draft out of draft, never on the dry-run tag.
-  const publishSteps = jobs.publish?.steps ?? [];
-  const at = (needle) => publishSteps.findIndex((s) => typeof s?.run === 'string' && s.run.includes(needle));
-  const upload = at('gh release upload');
-  const check = at(`gh release download "$TAG" --dir "$RUNNER_TEMP/check"`);
-  const undraft = at('--draft=false');
-  if (!(upload >= 0 && check > upload && undraft > check && undraft === publishSteps.length - 1)) fail('publish attaches the files, re-downloads and checks them, and only then, as its last step, publishes');
-  if (undraft >= 0 && publishSteps[undraft]?.if !== GPUI_SIGN_PUBLISH_IF) fail(`publish's last step must carry exactly if: ${GPUI_SIGN_PUBLISH_IF} (the D9 dry-run tag is never published)`);
+  for (const message of gpuiSignHoldProblems(jobs, stepText)) fail(message);
   // feed checks a desktop-v tag's re-signed gpui-alpha/ against the branch after the clone and before the commit:
   // after the commit it would compare the new document with itself and always pass.
   const feedSteps = jobs.feed?.steps ?? [];
@@ -2529,9 +2576,53 @@ export function checkDesktopGpuiSignWorkflow(root) {
   if (!(feedClone >= 0 && feedResign > feedClone && feedCommit > feedResign)) fail('job "feed" must check the re-signed gpui-alpha/ against the gh-pages checkout after the clone and before the commit');
   // feed commits to the gh-pages branch; no Pages artifact (checkPagesPushes pins the push).
   if ((jobs.feed?.steps ?? []).some((s) => typeof s?.uses === 'string' && /^actions\/(?:deploy-pages|upload-pages-artifact)@/.test(s.uses))) fail('job "feed" deploys a Pages artifact; it commits desktop/ to the gh-pages branch');
-  const undrafts = Object.values(jobs).flatMap((job) => job?.steps ?? []).filter((s) => /--draft[= ]+false|gh release edit/.test(stepText(s)));
+  const undrafts = Object.values(jobs).flatMap((job) => job?.steps ?? []).filter((s) => TAKES_OUT_OF_DRAFT.test(stepText(s)));
   if (undrafts.length !== 1) fail('exactly one step, publish\'s last, may take the release out of draft');
   problems.push(...bareHdiutilProblems(text, file));
+  return problems;
+}
+
+/** A step that takes a release out of draft: `gh release edit`, or draft=false in any spelling (--draft=false, -F draft=false). */
+const TAKES_OUT_OF_DRAFT = /\bdraft[= ]+false\b|gh release edit/;
+
+/**
+ * The release hold's rules of desktop-sign.yml (backlog R4): what attach and publish each do. Returns one message per
+ * problem.
+ *
+ * attach attaches the files, then re-downloads and checks them, and never takes the release out of draft. Its one
+ * output is written by the step that uploads SHA256SUMS. publish is exactly six steps: nothing but the re-check and the
+ * un-draft runs after the go, the re-check runs on the dry-run tag too, and only the un-draft, last, carries an if.
+ */
+function gpuiSignHoldProblems(jobs, stepText) {
+  const problems = [];
+  const runs = (steps, test) => steps.findIndex((s) => typeof s?.run === 'string' && test(s.run));
+  // attach.
+  const attachSteps = Array.isArray(jobs.attach?.steps) ? jobs.attach.steps : [];
+  const upload = runs(attachSteps, (run) => run.includes('gh release upload'));
+  const check = runs(attachSteps, (run) => run.includes('gh release download "$TAG" --dir "$RUNNER_TEMP/check"'));
+  if (!(upload >= 0 && check > upload)) problems.push('job "attach" attaches the files, then re-downloads and checks them');
+  if (attachSteps.some((s) => TAKES_OUT_OF_DRAFT.test(stepText(s)))) problems.push('job "attach" never takes the release out of draft; publish does, as its last step, after the go');
+  if (!drSame(jobs.attach?.outputs, GPUI_SIGN_ATTACH_OUTPUTS)) problems.push(`job "attach" outputs must be exactly ${JSON.stringify(GPUI_SIGN_ATTACH_OUTPUTS)} (the SHA-256 of the SHA256SUMS it uploaded)`);
+  const ids = attachSteps.filter((s) => s?.id === 'attach');
+  if (ids.length !== 1 || ids[0] !== attachSteps[upload] || !String(ids[0].run ?? '').endsWith(`gh release upload "$TAG" "$RUNNER_TEMP/sums/SHA256SUMS" --clobber\n${GPUI_SIGN_ATTACH_SUMS}\n`)) {
+    problems.push(`job "attach": the step that uploads SHA256SUMS has id: attach, and its last line, right after that upload, is \`${GPUI_SIGN_ATTACH_SUMS}\``);
+  }
+  // publish.
+  const publish = jobs.publish ?? {};
+  const steps = Array.isArray(publish.steps) ? publish.steps : [];
+  if (!drSame(publish.env, GPUI_SIGN_PUBLISH_ENV)) problems.push(`job "publish" env must be exactly ${JSON.stringify(GPUI_SIGN_PUBLISH_ENV)}`);
+  const recheck = runs(steps, (run) => run === GPUI_SIGN_PUBLISH_RECHECK);
+  const undraft = runs(steps, (run) => run === GPUI_SIGN_UNDRAFT);
+  if (!(recheck >= 0 && undraft === recheck + 1 && undraft === steps.length - 1)) problems.push('publish checks the draft again and only then, as its last step, publishes');
+  if (undraft >= 0 && steps[undraft]?.if !== GPUI_SIGN_PUBLISH_IF) problems.push(`publish's last step must carry exactly if: ${GPUI_SIGN_PUBLISH_IF} (the D9 dry-run tag is never published)`);
+  if (steps.some((s, i) => i !== undraft && Object.hasOwn(s ?? {}, 'if'))) problems.push('job "publish": only its last step carries an if: (the re-check runs on the dry-run tag too, so the held path is never a rarely used one)');
+  const [, checkout, node, feed] = steps;
+  const shape = steps.length === 6 && isCheckout(checkout) && drSame(checkout.with, { 'persist-credentials': false })
+    && /^actions\/setup-node@/.test(String(node?.uses ?? '')) && drSame(node.with, { 'node-version-file': '.nvmrc', 'package-manager-cache': false })
+    && String(feed?.uses ?? '').startsWith('actions/download-artifact@') && drSame(feed.with, GPUI_SIGN_PUBLISH_FEED);
+  if (!shape) {
+    problems.push(`job "publish" runs exactly six steps: first attempt only, main's checkout (persist-credentials: false and nothing else), setup-node, the signed feed (${JSON.stringify(GPUI_SIGN_PUBLISH_FEED)}), the re-check and the un-draft; nothing else runs after the go`);
+  }
   return problems;
 }
 
@@ -2700,6 +2791,11 @@ export function checkDeployKey(root) {
  * case), no job anywhere names its environment through an expression, no workflow reads `toJSON(secrets)`,
  * `secrets[...]` or `secrets.*`, no job calls a reusable workflow but a local ./.github/workflows/ file, and no
  * workflow with a job in an environment runs on pull_request_target.
+ *
+ * The release hold (backlog R4): desktop-publish is the environment whose reviewer's approval publishes a desktop
+ * release. Only the `file:job` pairs of DESKTOP_PUBLISH_JOBS may enter it (in any form or case of the name): another
+ * job there would wait for the same approval, and be started by it. It holds no secret, so a job that enters it names
+ * none, anywhere.
  */
 export const DESKTOP_RELEASE_JOBS = Object.freeze([
   'desktop-sign.yml:build-mac',
@@ -2714,6 +2810,8 @@ export const DESKTOP_RELEASE_JOBS = Object.freeze([
   // The hand-run Store submission of a published release: the same vars and credential; checkStoreSubmitWorkflow pins it.
   'store-submit.yml:submit',
 ]);
+/** The one job that may enter PUBLISH_ENVIRONMENT (the release hold). It is not in DESKTOP_RELEASE_JOBS: no key reaches it. */
+export const DESKTOP_PUBLISH_JOBS = Object.freeze(['desktop-sign.yml:publish']);
 const SECRETS_BY_EXPRESSION = [
   { re: /toJSON\s*\(\s*secrets\b/i, what: 'toJSON(secrets)' },
   { re: /\bsecrets\s*\[/, what: 'secrets[...]' },
@@ -2752,6 +2850,14 @@ export function checkSecretsReach(root) {
       }
       if (envName.trim().toLowerCase() === PAGES_ENVIRONMENT && !DESKTOP_RELEASE_JOBS.includes(`${file}:${name}`)) {
         problems.push(`${file}: job "${name}" enters environment: ${PAGES_ENVIRONMENT}, which holds the release keys; only ${DESKTOP_RELEASE_JOBS.join(', ')} may`);
+      }
+      if (envName.trim().toLowerCase() === PUBLISH_ENVIRONMENT) {
+        if (!DESKTOP_PUBLISH_JOBS.includes(`${file}:${name}`)) {
+          problems.push(`${file}: job "${name}" enters environment: ${PUBLISH_ENVIRONMENT}, whose reviewer's approval publishes a desktop release; only ${DESKTOP_PUBLISH_JOBS.join(', ')} may`);
+        }
+        if (expressions(JSON.stringify(job)).some((expr) => /\bsecrets\b/.test(expr))) {
+          problems.push(`${file}: job "${name}" enters environment: ${PUBLISH_ENVIRONMENT} and names a secret; that environment holds none, and its job names none`);
+        }
       }
     }
     if (environments && triggerNames(doc?.on).includes('pull_request_target')) {
