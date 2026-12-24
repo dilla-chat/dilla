@@ -3156,6 +3156,61 @@ test('feed_and_store_submit_still_need_publish_and_carry_no_status_check', () =>
   assertReported(gpuiSignProblems(inJob('store-submit', storeIf, '')), 'job "store-submit" must carry exactly if:');
 });
 
+test('feed_checks_the_release_is_public_before_it_pushes', () => {
+  assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
+  const { feed } = signJobs();
+  const names = feed.steps.map((s) => s.name ?? s.uses.split('@')[0]);
+  const at = (name) => { assert.ok(names.includes(name), name); return names.indexOf(name); };
+  const PUBLIC = 'The release is public';
+  const PUSH = 'Push gh-pages with the deploy key (a fast-forward, never --force)';
+  assert.ok(at('Fetch the signed feed') < at(PUBLIC) && at(PUBLIC) < at('Check out gh-pages') && at('Check out gh-pages') < at(PUSH));
+  const step = feed.steps[at(PUBLIC)];
+  assert.equal(step.run, 'test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .draft)" = false');
+  assert.deepEqual([step.env, step.if], [{ GH_TOKEN: '${{ github.token }}' }, undefined]);
+  // Its token only reads, so a release still in draft is a 404 to it.
+  assert.deepEqual(feed.permissions, { contents: 'read' });
+  // The step is gone, comes after the push or the clone, is weakened, or is skipped.
+  const text = signStepText('feed', PUBLIC);
+  const push = signStepText('feed', PUSH);
+  const clone = signStepText('feed', 'Check out gh-pages');
+  const before = 'job "feed" must check that the release is public before it clones, commits or pushes gh-pages';
+  assertReported(gpuiSignProblems((t) => t.replace(text, '')), before);
+  assertReported(gpuiSignProblems((t) => t.replace(text, '').replace(push, push + text)), before);
+  assertReported(gpuiSignProblems((t) => t.replace(text, '').replace(clone, clone + text)), before);
+  assertReported(gpuiSignProblems(inJob('feed', '--jq .draft)" = false', '--jq .draft)" != true')), 'job "feed"');
+  assertReported(gpuiSignProblems(inJob('feed', '--jq .draft)" = false\n', '--jq .draft)" = false || true\n')), '|| true');
+  assertReported(gpuiSignProblems(inJob('feed', `      - name: ${PUBLIC}\n`, `      - name: ${PUBLIC}\n        if: needs.gate.outputs.dry_run == 'true'\n`)), before);
+  assertReported(gpuiSignProblems(inJob('feed', `      - name: ${PUBLIC}\n        env:\n          GH_TOKEN: \${{ github.token }}\n`, `      - name: ${PUBLIC}\n`)), 'must have exactly env');
+  // The script itself: only the API's `false` passes; `true`, a 404 body (what a read token gets for a draft) and nothing fail.
+  const dir = mkdtempSync(join(TEST_ROOT, 'dilla-public-'));
+  const status = (body, exit) => {
+    writeFileSync(join(dir, 'gh'), `#!/bin/sh\n[ "$1 $2 $3 $4" = "api repos/o/r/releases/tags/desktop-v0.2.0-alpha.48 --jq .draft" ] || exit 2\nprintf '%s' '${body}'\nexit ${exit}\n`, { mode: 0o755 });
+    return spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], { encoding: 'utf8', env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', TAG: 'desktop-v0.2.0-alpha.48' } }).status;
+  };
+  assert.equal(status('false\n', 0), 0);
+  assert.equal(status('true\n', 0), 1);
+  assert.equal(status('{"message":"Not Found","status":"404"}', 1), 1);
+  assert.equal(status('', 0), 1);
+});
+
+test('the_signed_feed_outlives_a_hold', () => {
+  const { gate, 'build-mac': mac, 'build-win': win, sign } = signJobs();
+  const upload = sign.steps.at(-1);
+  assert.ok(upload.uses.startsWith('actions/upload-artifact@'));
+  // 30 days, like the MSIX: the only artifacts the jobs after the wait (publish, feed, store-submit) still read.
+  assert.deepEqual(upload.with, { name: 'desktop-gpui-signed-feed', path: '${{ runner.temp }}/signed', 'if-no-files-found': 'error', 'retention-days': 30 });
+  // The artifacts only the first half reads keep their three days.
+  for (const job of [gate, mac, win]) assert.equal(job.steps.at(-1).with['retention-days'], 3);
+  const text = '          name: desktop-gpui-signed-feed\n          path: ${{ runner.temp }}/signed\n          if-no-files-found: error\n          retention-days: 30\n';
+  const exactly = 'job "sign" must upload the signed feed exactly as';
+  for (const days of ['3', '29', '90']) assertReported(gpuiSignProblems(inJob('sign', text, text.replace('retention-days: 30', `retention-days: ${days}`))), exactly);
+  assertReported(gpuiSignProblems(inJob('sign', text, text.replace('          retention-days: 30\n', ''))), exactly);
+  assertReported(gpuiSignProblems(inJob('sign', text, text.replace('          if-no-files-found: error\n', ''))), exactly);
+  assertReported(gpuiSignProblems(inJob('sign', text, text.replace('if-no-files-found: error', 'if-no-files-found: warn'))), exactly);
+  assertReported(gpuiSignProblems(inJob('sign', text, text.replace('${{ runner.temp }}/signed', '${{ runner.temp }}/signed/desktop-alpha.json'))), exactly);
+  assertReported(gpuiSignProblems(inJob('sign', text, '          name: desktop-gpui-signed-feed-2\n')), 'job "sign"');
+});
+
 // The release split (Task 9): Pages from the gh-pages branch, one folder per workflow, and a shared releases feed.
 const RELEASES_FEED = '.github/workflows/releases-feed.yml';
 const REAL_RELEASES_FEED = readFileSync(join(REPO_ROOT, RELEASES_FEED), 'utf8');

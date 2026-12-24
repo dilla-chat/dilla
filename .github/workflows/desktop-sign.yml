@@ -56,7 +56,8 @@
 #              SHA256SUMS attach uploaded, every file the signed feed's), then takes the release out of draft
 #   store-submit  after publish, a desktop-v tag only: submits the MSIX to the Microsoft Store when listed (skips with a
 #              notice otherwise, or when the Store auth or link is not there yet); feed never waits for it
-#   feed       after publish (never on the dry run), in the `pages` concurrency group: commits desktop/ and gpui-alpha/
+#   feed       after publish (never on the dry run), in the `pages` concurrency group: checks that the release is
+#              public, commits desktop/ and gpui-alpha/
 #              (for a desktop-v tag only as the branch's frozen feed re-dated) to the gh-pages branch, one folder per workflow (scripts/pages-branch.mjs), pushes
 #              it without --force, then checks the live site serves them (scripts/desktop-gpui-pages.mjs verify). beta/
 #              and releases/ are not this workflow's.
@@ -498,12 +499,15 @@ jobs:
             desktop-gpui-v*) node scripts/desktop-gpui-gate.mjs check-feed "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" "$VERSION" assets ;;
             *) node scripts/desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/frozen/desktop-gpui-alpha.json" "$RUNNER_TEMP/frozen/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" ;;
           esac
+      # 30 days, not 3: publish and feed still read it after a release was held, and feed may be re-run that long.
+      # (The MSIX keeps 30 days too; nothing else is read after the wait.) An old run's feed cannot roll the site back
+      # with it: its re-sign check refuses dates earlier than the branch's, and apps take no downgrade.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-gpui-signed-feed
           path: ${{ runner.temp }}/signed
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 30
 
   attach:
     needs: [gate, build-mac, build-win, sign]
@@ -767,6 +771,13 @@ jobs:
           name: desktop-gpui-signed-feed
           path: ${{ runner.temp }}/signed
           digest-mismatch: error
+      # An app is never told about a release whose files are not public. needs: publish says so for this run; this
+      # says so inside the job that pushes, on a re-run too. The token only reads, and a draft is visible only to a
+      # token that can write, so a release still in draft is a 404 here and fails the step as well.
+      - name: The release is public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .draft)" = false
       - name: The signed feeds verify and are this release's
         run: |
           node scripts/desktop-gpui-feed.mjs verify "$RUNNER_TEMP/signed/desktop-alpha.json" "$RUNNER_TEMP/signed/desktop-alpha.json.sig" --format 2

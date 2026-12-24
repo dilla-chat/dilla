@@ -2137,7 +2137,7 @@ const PAGES_COMMIT = /pages-branch\.mjs commit "\$RUNNER_TEMP\/pages" (\S+) /g;
  * new for a desktop-gpui-v tag, the frozen bridge document re-signed for a desktop-v tag, fetched from gh-pages in its
  * own step and checked after), an attach that attaches and re-checks and never takes the release out of draft, a
  * publish that checks the draft again and only then (never on the D9 dry-run tag) takes the release out of draft, then
- * the feed job after it (never on the dry run), which commits desktop/ and gpui-alpha/
+ * the feed job after it (never on the dry run), which checks that the release is public and commits desktop/ and gpui-alpha/
  * (for a desktop-v tag only as the branch's frozen feed re-dated) to the gh-pages branch (checkPagesPushes pins how). No AUR job (D4). The releases feed is
  * signed in its own workflow (checkReleasesFeedWorkflow).
  *
@@ -2148,7 +2148,8 @@ const PAGES_COMMIT = /pages-branch\.mjs commit "\$RUNNER_TEMP\/pages" (\S+) /g;
  * checkout, node, this run's signed feed, the re-check GPUI_SIGN_PUBLISH_RECHECK with its exact env, and last the
  * un-draft with the dry-run if), and no secret anywhere. The re-check binds the draft to what attach uploaded through
  * attach's one output, the SHA-256 of its SHA256SUMS. feed and store-submit need publish, with no status check, so
- * "publish succeeded" keeps meaning "public".
+ * "publish succeeded" keeps meaning "public". The signed feed artifact keeps 30 days (GPUI_SIGN_FEED_UPLOAD), since
+ * publish and feed read it after the wait.
  *
  * The Windows Store plan (Task 6): build-win runs the Store gate (store-identity.mjs github-output: listed and the Store
  * page from the gated commit), packages the MSIX from the verified binary and keeps it as the artifact
@@ -2200,8 +2201,14 @@ const GPUI_SIGN_PERMISSIONS = {
 };
 /** feed's live check: desktop/ and gpui-alpha/ for every tag (gpui-alpha/ the frozen feed after the bridge). */
 export const GPUI_FEED_VERIFY = 'node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop gpui-alpha';
-/** The signed feed, sign's artifact: attach, publish and feed fetch it. */
+/**
+ * feed's first check (the release hold): the release is public before anything is pushed. feed's token only reads, and a
+ * draft is visible only to a token that can write, so for a release still in draft the API answers 404 and the step fails.
+ */
+export const GPUI_FEED_PUBLIC = 'test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .draft)" = false';
+/** sign's upload of the signed feed: 30 days, because publish and feed read it after a release was held. */
 export const GPUI_SIGN_FEED_ARTIFACT = 'desktop-gpui-signed-feed';
+export const GPUI_SIGN_FEED_UPLOAD = { name: GPUI_SIGN_FEED_ARTIFACT, path: '${{ runner.temp }}/signed', 'if-no-files-found': 'error', 'retention-days': 30 };
 /** attach's one output and the line that writes it, last in the step that uploads SHA256SUMS (id: attach). */
 export const GPUI_SIGN_ATTACH_OUTPUTS = { sums_sha256: '${{ steps.attach.outputs.sums_sha256 }}' };
 export const GPUI_SIGN_ATTACH_SUMS = 'echo "sums_sha256=$(sha256sum "$RUNNER_TEMP/sums/SHA256SUMS" | cut -d\' \' -f1)" >> "$GITHUB_OUTPUT"';
@@ -2302,7 +2309,7 @@ export const GPUI_SIGN_STEP_ENV = {
   sign: { [GPUI_SIGN_BUILD]: { DESKTOP_METADATA_KEY_A: '${{ secrets.DESKTOP_METADATA_KEY_A }}', WINDOWS_STORE: GPUI_SIGN_WINDOWS_STORE }, [GPUI_FROZEN_FETCH]: PAGES_GIT_ENV },
   publish: { [GPUI_SIGN_PUBLISH_RECHECK]: GPUI_SIGN_PUBLISH_RECHECK_ENV, [GPUI_SIGN_UNDRAFT]: { GH_TOKEN: '${{ github.token }}' } },
   'store-submit': { [STORE_SUBMIT_RUN]: STORE_SUBMIT_ENV },
-  feed: { [PAGES_CLONE]: PAGES_GIT_ENV, [PAGES_PUSH]: PAGES_PUSH_ENV, [GPUI_FEED_VERIFY]: { GH_TOKEN: '${{ github.token }}' } },
+  feed: { [GPUI_FEED_PUBLIC]: { GH_TOKEN: '${{ github.token }}' }, [PAGES_CLONE]: PAGES_GIT_ENV, [PAGES_PUSH]: PAGES_PUSH_ENV, [GPUI_FEED_VERIFY]: { GH_TOKEN: '${{ github.token }}' } },
 };
 const GATED_SHA = '${{ needs.gate.outputs.sha }}';
 /** A workflow_run's own commit: main's head, the commit this workflow file came from. */
@@ -2413,6 +2420,7 @@ export const GPUI_SIGN_STEPS = {
     `run: ${STORE_SUBMIT_RUN}`,
   ],
   feed: [
+    `run: ${GPUI_FEED_PUBLIC}`,
     'node scripts/desktop-gpui-feed.mjs verify "$RUNNER_TEMP/signed/desktop-alpha.json" "$RUNNER_TEMP/signed/desktop-alpha.json.sig" --format 2',
     'test "$(jq -r .version "$RUNNER_TEMP/signed/desktop-alpha.json")" = "$VERSION"',
     'test "$(jq -r .tag "$RUNNER_TEMP/signed/desktop-alpha.json")" = "$TAG"',
@@ -2574,6 +2582,11 @@ export function checkDesktopGpuiSignWorkflow(root) {
   const feedResign = feedAt((run) => run.includes('desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/pages/gpui-alpha/'));
   const feedCommit = feedAt((run) => /pages-branch\.mjs commit /.test(run));
   if (!(feedClone >= 0 && feedResign > feedClone && feedCommit > feedResign)) fail('job "feed" must check the re-signed gpui-alpha/ against the gh-pages checkout after the clone and before the commit');
+  // The release hold: feed checks that the release is public before it touches gh-pages, in a step nothing skips.
+  const feedPublic = feedAt((run) => run === GPUI_FEED_PUBLIC);
+  if (!(feedPublic >= 0 && feedClone > feedPublic && feedCommit > feedPublic) || Object.hasOwn(feedSteps[feedPublic] ?? {}, 'if')) {
+    fail(`job "feed" must check that the release is public before it clones, commits or pushes gh-pages: one step \`${GPUI_FEED_PUBLIC}\`, with no if:`);
+  }
   // feed commits to the gh-pages branch; no Pages artifact (checkPagesPushes pins the push).
   if ((jobs.feed?.steps ?? []).some((s) => typeof s?.uses === 'string' && /^actions\/(?:deploy-pages|upload-pages-artifact)@/.test(s.uses))) fail('job "feed" deploys a Pages artifact; it commits desktop/ to the gh-pages branch');
   const undrafts = Object.values(jobs).flatMap((job) => job?.steps ?? []).filter((s) => TAKES_OUT_OF_DRAFT.test(stepText(s)));
@@ -2586,8 +2599,8 @@ export function checkDesktopGpuiSignWorkflow(root) {
 const TAKES_OUT_OF_DRAFT = /\bdraft[= ]+false\b|gh release edit/;
 
 /**
- * The release hold's rules of desktop-sign.yml (backlog R4): what attach and publish each do. Returns one message per
- * problem.
+ * The release hold's rules of desktop-sign.yml (backlog R4): what attach and publish each do, and the signed feed that
+ * outlives the wait. Returns one message per problem.
  *
  * attach attaches the files, then re-downloads and checks them, and never takes the release out of draft. Its one
  * output is written by the step that uploads SHA256SUMS. publish is exactly six steps: nothing but the re-check and the
@@ -2606,6 +2619,11 @@ function gpuiSignHoldProblems(jobs, stepText) {
   const ids = attachSteps.filter((s) => s?.id === 'attach');
   if (ids.length !== 1 || ids[0] !== attachSteps[upload] || !String(ids[0].run ?? '').endsWith(`gh release upload "$TAG" "$RUNNER_TEMP/sums/SHA256SUMS" --clobber\n${GPUI_SIGN_ATTACH_SUMS}\n`)) {
     problems.push(`job "attach": the step that uploads SHA256SUMS has id: attach, and its last line, right after that upload, is \`${GPUI_SIGN_ATTACH_SUMS}\``);
+  }
+  // sign: the signed feed is kept for as long as a hold may last.
+  const feedUploads = (jobs.sign?.steps ?? []).filter((s) => String(s?.uses ?? '').startsWith('actions/upload-artifact@'));
+  if (feedUploads.length !== 1 || !drSame(feedUploads[0].with, GPUI_SIGN_FEED_UPLOAD)) {
+    problems.push(`job "sign" must upload the signed feed exactly as ${JSON.stringify(GPUI_SIGN_FEED_UPLOAD)} (30 days: publish and feed read it after a release was held)`);
   }
   // publish.
   const publish = jobs.publish ?? {};
