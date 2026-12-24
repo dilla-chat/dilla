@@ -271,8 +271,8 @@ its `std::string` and returns it from the virtual `what()`) and `throw_error(std
 `std::invalid_argument` is a known exclusion) and `include/` (the `src/*.cpp` error paths, `frame_cryptor.h`'s
 key-index errors and `yuv_helper.h`'s `THROW_ON_ERROR`) goes through it, each marked `DILLA PATCH`. Linux and macOS
 behave as before (their `std::runtime_error` already copied). Guard:
-`clients/desktop/dilla-desktop/tests/vendored_patches.rs` (`webrtc_sys_throws_only_owned_errors`) scans the whole text of every file under those directories (skipping
-`src/nvidia/`), with comments and string literals masked, and fails on any `throw` of a std exception type
+`clients/desktop/dilla-desktop/tests/vendored_patches.rs` (`webrtc_sys_throws_only_owned_errors`)
+scans the whole text of every file under those directories (skipping `src/nvidia/`), with comments and string literals masked, and fails on any `throw` of a std exception type
 (`runtime_error`, `logic_error`, `invalid_argument`, ...), spelled `std::` or `::std::` or bare, followed by
 parentheses or brace-init, even when split across lines; and
 `clients/desktop/dilla-media/tests/hook_enforced.rs` checks the reason on every OS. Drop this when upstream owns its
