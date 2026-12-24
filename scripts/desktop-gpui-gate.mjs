@@ -7,8 +7,8 @@
 // dispatched afresh on main (ci-rerun-starved.mjs, alpha.33 Task 2); its tag and release_run inputs are the same
 // untrusted hints. This gate re-derives everything from the API and git, and refuses unless all of it holds:
 //   1. it runs as main's desktop-sign.yml, a workflow_run or a workflow_dispatch, on its first attempt (a partial
-//      re-run would reuse this gate's outputs without re-running it), and no other desktop-sign run is queued or in
-//      progress;
+//      re-run would reuse this gate's outputs without re-running it), and no other desktop-sign run is queued, in
+//      progress or waiting for its reviewer (a held release): none of the newest runs but this one is unfinished;
 //   2. the hint is a desktop release tag (TAG: desktop-v<X.Y.Z>-alpha.<N>, or desktop-gpui-v<X.Y.Z>-alpha.<N> in the
 //      old format, at 0.2.0 or later; the D9 dry run only as desktop-gpui-v0.0.0-alpha.0); the API resolves it to its
 //      commit;
@@ -185,6 +185,13 @@ export async function runGate({ env, api, git, gh, downloadDir, greenRun = green
     const other = result.workflow_runs.find((r) => String(r?.id) !== env.GITHUB_RUN_ID);
     if (other) throw new Error(`another desktop-sign run is ${status}; one release at a time`);
   }
+  // A held release waits in publish, and no other release may pass it. That a run waiting for a reviewer lists under
+  // `waiting` is not confirmed by a real run, so the guard does not rest on the status names alone: among the newest
+  // runs, read with no status filter, any other run that has not completed blocks too.
+  const recent = await api(`/repos/${repo}/actions/workflows/${SIGN_WORKFLOW.split('/').pop()}/runs?per_page=100`);
+  if (!Array.isArray(recent?.workflow_runs)) throw new Error('malformed workflow run list');
+  const unfinished = recent.workflow_runs.find((r) => String(r?.id) !== env.GITHUB_RUN_ID && r?.status !== 'completed');
+  if (unfinished) throw new Error(`another desktop-sign run is ${typeof unfinished.status === 'string' && /^[a-z_]+$/.test(unfinished.status) ? unfinished.status : 'not completed'}; one release at a time`);
 
   // 2. The tag hint is a name to look up; its commit comes from the API.
   const hint = parseTag(env.HINT_TAG ?? '');

@@ -36,6 +36,8 @@ function world(over = {}) {
     [`/repos/${REPO}/releases?per_page=100&page=1`]: over.releases ?? [{ id: 1, tag_name: 'v1.0.0', draft: false }, release],
   };
   for (const status of ['queued', 'in_progress', 'waiting', 'requested', 'pending']) table[`/repos/${REPO}/actions/workflows/desktop-sign.yml/runs?status=${status}&per_page=100`] = { workflow_runs: signRuns[status] ?? [] };
+  // The newest runs with no status filter (the run itself, unless `over` says otherwise).
+  table[`/repos/${REPO}/actions/workflows/desktop-sign.yml/runs?per_page=100`] = { workflow_runs: over.recentRuns === undefined ? [{ id: 7, status: 'in_progress' }] : over.recentRuns };
   // The release hold: the desktop-publish environment as the API gives it (none unless `over` has one: a 404).
   if (over.environment !== undefined) table[ENVIRONMENT] = over.environment;
   const seen = [];
@@ -235,7 +237,7 @@ test('a_release_without_a_server_line_never_reads_the_environment', async () => 
     assert.deepEqual(w.seen.filter((path) => path.includes('/environments')), []);
     rmSync(w.dir, { recursive: true, force: true });
   }
-  // The default gate makes exactly the calls it made before the hold existed.
+  // The default gate reads the four API paths it read before the hold existed, and no other.
   const w = world({ notes: NOTES });
   await w.gate();
   assert.deepEqual(w.seen.map((path) => path.replace(/\?.*$/, '')).filter((path, i, all) => all.indexOf(path) === i), [
@@ -273,6 +275,31 @@ test('a_run_waiting_for_its_go_blocks_every_other_sign_run', async () => {
   const own = world({ signRuns: (r) => { r.waiting = [{ id: 7 }]; } });
   await own.gate();
   rmSync(own.dir, { recursive: true, force: true });
+});
+
+// Not confirmed by a real run: that a run waiting for a reviewer lists under status=waiting. A held release must
+// block every other one whatever GitHub calls its state, so the gate also reads the newest runs with no status filter.
+test('a run that has not completed blocks whatever its status is called', async () => {
+  const done = [{ id: 5, status: 'completed', conclusion: 'success' }, { id: 4, status: 'completed', conclusion: 'failure' }];
+  await refuses({ recentRuns: [{ id: 7, status: 'in_progress' }, { id: 12, status: 'awaiting_review' }, ...done] }, /another desktop-sign run is awaiting_review; one release at a time(?![^]*\b12\b)/);
+  await refuses({ recentRuns: [{ id: 12, status: 'waiting' }, { id: 7, status: 'in_progress' }] }, /another desktop-sign run is waiting; one release at a time/);
+  // A status that is not a plain word is never echoed (a line starting with :: is a workflow command), and a missing one blocks too.
+  for (const status of ['::error::x', 'two words', '', null, undefined, 7]) {
+    await refuses({ recentRuns: [{ id: 12, status }, ...done] }, /another desktop-sign run is not completed; one release at a time/);
+  }
+  await refuses({ ...dispatched(), recentRuns: [{ id: 12, status: 'awaiting_review' }] }, /another desktop-sign run is awaiting_review/);
+  // Completed runs and the run itself never block.
+  const w = world({ recentRuns: [{ id: 7, status: 'in_progress' }, ...done] });
+  await w.gate();
+  assert.ok(w.seen.includes(`/repos/${REPO}/actions/workflows/desktop-sign.yml/runs?per_page=100`));
+  rmSync(w.dir, { recursive: true, force: true });
+  // A list the gate cannot read refuses.
+  for (const recentRuns of [null, {}, 'none']) await refuses({ recentRuns }, /malformed workflow run list/);
+  // It blocks before anything about the new release is read.
+  const blocked = world({ recentRuns: [{ id: 12, status: 'awaiting_review' }] });
+  await assert.rejects(blocked.gate(), /one release at a time/);
+  assert.deepEqual([blocked.gitCalls, blocked.ghCalls, blocked.seen.filter((path) => !path.includes('/runs?'))], [[], [], []]);
+  rmSync(blocked.dir, { recursive: true, force: true });
 });
 
 test('the workflows are the renamed desktop-release.yml and desktop-sign.yml', () => {

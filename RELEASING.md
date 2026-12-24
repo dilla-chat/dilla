@@ -332,8 +332,9 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
   ([Release the server and the desktop together](#release-the-server-and-the-desktop-together)). Nothing is public and
   the run stays that way until its reviewer approves or rejects it. Anything that watches the run must treat this as
   the intended stop, not as a stall. While it waits, every other "desktop sign" run fails at its gate ("another
-  desktop-sign run is waiting; one release at a time"), so a newer release can never overtake a held one. A hotfix
-  release therefore needs the held one approved or rejected first.
+  desktop-sign run is waiting; one release at a time"), so a newer release can never overtake a held one. The gate
+  refuses on any other sign run that has not completed, whatever its status is called. A hotfix release therefore
+  needs the held one approved or rejected first.
 - A held run that was **rejected** fails, and so does one whose `publish` refused the draft after the go (the draft
   changed while it waited). The draft stays, complete, and nothing was published. Recover as for any failure after
   `attach`: delete the draft and run "desktop release" by hand from the tag, or release the next alpha. Do not count
@@ -408,11 +409,13 @@ Two things must have been seen to work before a wire release depends on the hold
 2. one rehearsal: an ordinary release held for ten minutes (steps 2, 3, 5 and 7 below, with no server release), then
    approved. Give its desktop notes a `Server:` line that names the current server release: then the gate's own check
    of the reviewer runs for the first time, with the workflow's token, and a wrong assumption costs a refused gate
-   and not a Mac build. While the release waits, check that a second release could not overtake it. This is the
-   question every other sign run's gate asks, and it must list the waiting run:
+   and not a Mac build. While the release waits, check that a second release could not overtake it. Every other
+   sign run's gate asks these two questions, and refuses when either answer names another run. The first should list
+   the waiting run. The second must show it with a status other than `completed`:
 
    ```sh
    gh api 'repos/dilla-chat/dilla/actions/workflows/desktop-sign.yml/runs?status=waiting' --jq '[.workflow_runs[].id]'
+   gh api 'repos/dilla-chat/dilla/actions/workflows/desktop-sign.yml/runs?per_page=100' --jq '[.workflow_runs[] | select(.status != "completed") | [.id, .status]]'
    ```
 
 ### The steps
