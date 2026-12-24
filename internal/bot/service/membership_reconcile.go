@@ -458,6 +458,19 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 			out.More = true // the next pass syncs the groups just joined
 		}
 	}
+	if len(applied) > 0 {
+		// The groups this pass's Welcomes joined are synced in this pass too, and the sync posts the Bot's cursor for
+		// each. The instance's retention floor counts only devices with a cursor in the group (ds MinCursor): without
+		// one, a sweep after the members read past the Bot's first posts deletes them, the Bot's first catch-up is
+		// E_PRUNED for good, and each later post is sealed at a stale epoch and refused. A quiet Bot channel may send no
+		// hint for a next pass.
+		if groups, err = r.native.Groups(ctx); err != nil {
+			return out, err
+		}
+		if len(groups) > maxMembershipGroups {
+			return out, errors.New("native membership group set exceeds bound")
+		}
+	}
 	for _, g := range groups {
 		if err = client.CooperativeCheckpoint(ctx); err != nil {
 			return out, err
