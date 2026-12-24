@@ -135,15 +135,66 @@
 - [ ] **Step 3: Run** `npm run check:ci` and `npm run test:ci-check`. Expected: PASS.
 - [ ] **Step 4: Commit.**
 
+### Task 6: A signed desktop draft can wait for the owner's approval before it goes public
+
+**Context:** backlog R4; Jonas, 2026-12-17: a release that changes the wire or server behaviour goes out as the signed desktop draft first, then server and desktop published within minutes of each other. Today `desktop-sign.yml` publishes straight after signing. The design is `docs/superpowers/specs/2026-12-24-release-hold-design.md`; its sections 2, 4 and 6 ("Commit 1, the split") are this task's requirements, with the exact jobs, steps, checker constants and test names. Its line numbers are for `origin/main` 9ac596b6f; on this branch the checker's lines are lower and the constant names are the same.
+
+**Files:**
+- Modify: `.github/workflows/desktop-sign.yml`, `scripts/check-ci-workflow.mjs`, `RELEASING.md`
+- Test: `scripts/check-ci-workflow.test.mjs`
+
+**Behaviour (the design decides the details):**
+- The job `publish` is split into `attach` (complete and check the draft; never takes it out of draft) and `publish` (re-checks the nine-file draft against the signed feed, then takes it out of draft as its last step). `publish` enters the environment `desktop-publish`, which holds no secret. `feed` and `store-submit` keep needing `publish`.
+- With no protection rule on the environment a release goes out exactly as today. With a required reviewer it waits, complete and signed, until approved.
+- No new workflow, trigger, input, secret or Mac job. The attempt-1 guard stays. No tag, feed address or asset name changes.
+- Rulings: the notes line is named `Server:` (Task 7). Nothing in this task creates or changes a GitHub environment or any repository setting: that is the owner's step and `RELEASING.md` says how.
+
+- [ ] **Step 1: Write the failing checker tests** the design's section 4 names for the split and the three renames.
+- [ ] **Step 2: Implement** "Commit 1, the split" of section 6.
+- [ ] **Step 3: Run** `npm run check:ci` and `npm run test:ci-check`. Expected: PASS.
+- [ ] **Step 4: `RELEASING.md`** items 1, 2, 4 and 5 of the design's "What `RELEASING.md` gains". Commit.
+
+### Task 7: A wire release declares its server, and the gate refuses it without a reviewer
+
+**Context:** the design's section 2 ("How a hold is asked for") and section 6 ("Commit 2, the declared intent"). GitHub creates a missing environment with no rules, so a hold that was forgotten would publish at once. The declared intent closes that.
+
+**Files:**
+- Modify: `scripts/check-release-notes.mjs`, `scripts/desktop-gpui-gate.mjs`, `scripts/ci-rerun-starved.mjs`, `RELEASING.md`
+- Test: their `*.test.mjs` files
+
+**Behaviour:**
+- Desktop release notes may hold one line `Server: <version>`. It must name a server version whose notes file exists. The newest desktop notes must hold it when their `Wire:` differs from the previous desktop notes'. Server notes never hold it.
+- The desktop gate, for a version whose notes hold a `Server:` line, refuses before any Mac job unless the `desktop-publish` environment has a required-reviewers rule with at least one reviewer. A missing notes file means no hold.
+- The starved-run rerunner does not dispatch a fresh sign run when the run's `attach` job succeeded.
+
+- [ ] **Step 1: Write the failing tests** the design's section 4 names for these three scripts.
+- [ ] **Step 2: Implement** "Commit 2" of section 6.
+- [ ] **Step 3: Run** `npm run check:release-notes`, `npm run check:ci` and `npm run test:ci-check`. Expected: PASS.
+- [ ] **Step 4: `RELEASING.md`** item 3. Commit.
+
+### Task 8: The Windows bridge installer is pinned
+
+**Context:** backlog R5; the design's section 3 and section 6 ("Commit 3, the pin"). `clients/desktop/packaging/windows/bridge.json` holds nulls, so every release builds a new `win-x64-setup.exe`. This task is done last, when the pull request is finalised, so that it names the newest published release: alpha.48 if it is out, else alpha.47 (digest in the design, read from GitHub's API without a download).
+
+**Files:**
+- Modify: `clients/desktop/packaging/windows/bridge.json`, `scripts/desktop-gpui-win-bridge.mjs`, `.github/workflows/desktop-release.yml` (one step in the `tag` job), `scripts/check-ci-workflow.mjs`, `RELEASING.md`
+- Test: `scripts/desktop-gpui-win-bridge.test.mjs`, `scripts/check-ci-workflow.test.mjs`
+
+**Behaviour:**
+- `validatePin` refuses a tag below `desktop-v0.2.0-alpha.43`. A `check` subcommand compares the pin with the published release's asset digest, read with the run's own token.
+- The release workflow's `tag` job runs `check` before anything is built.
+
+- [ ] **Step 1: Write the failing tests** of the design's section 4 for the pin.
+- [ ] **Step 2: Implement** "Commit 3" of section 6; read the digest from `gh api repos/dilla-chat/dilla/releases/tags/<tag>` (the asset's `digest` field). Do not download the asset.
+- [ ] **Step 3: Run** `npm run check:ci` and `npm run test:ci-check`. Expected: PASS. Commit.
+
 ## Later in this batch
 
-These need a design note or a triage first; their tasks are added to this plan when that is written.
-
-- **Publish hold and the Windows bridge pin** (backlog R4, R5): a signed desktop draft that waits for the server release, and `clients/desktop/packaging/windows/bridge.json` filled per `RELEASING.md`.
-- **Dependabot triage** (backlog R9): why #306 and #309 fail, and what a port needs.
+- **Dependabot** (backlog R9): the triage is done; the config changes and the ports follow the alpha.48 release.
 - **Monthly fork check** (backlog R10).
+- **Trials on the owner's go** (design section 5): a ten-minute toy run of a job waiting on an environment, one ordinary release, one rehearsal hold, and only then a wire release.
 
 ## Order and models
 
-- **Order:** T1, T3 and T4 touch disjoint files and run in parallel. T2 builds the desktop crates. T5 (added after the review of T4) touches the same workflow and checker as T1, so it follows T1.
-- **Models:** Fable for T1, T2 and every review; Opus for T3, T4 and T5.
+- **Order:** T1, T3 and T4 touch disjoint files and run in parallel. T2 builds the desktop crates. T5 (added after the review of T4) touches the same workflow and checker as T1, so it follows T1. T6, then T7 (the release hold) edit the checker too and follow T5. T8 is done last, when the pull request is finalised.
+- **Models:** Fable for T1, T2, T6, T7, T8 and every review; Opus for T3, T4 and T5.
