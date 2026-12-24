@@ -138,10 +138,36 @@ pub fn call_peer() -> PathBuf {
         .clone()
 }
 
+/// `cmd/dilla-mediabot`, the Go peer (internal/media and internal/sframe over server-sdk-go), built once per test
+/// binary (or `DILLA_MEDIABOT`).
+pub fn mediabot() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            if let Some(p) = std::env::var_os("DILLA_MEDIABOT") {
+                return PathBuf::from(p);
+            }
+            let root = repo_root();
+            let out = root.join("target/dilla-mediabot");
+            let status = Command::new("go")
+                .args(["build", "-o"])
+                .arg(&out)
+                .arg("./cmd/dilla-mediabot")
+                .current_dir(&root)
+                .status()
+                .expect("go");
+            assert!(status.success(), "go build ./cmd/dilla-mediabot");
+            out
+        })
+        .clone()
+}
+
 /// [`start_host`] with more flags for dilla-testhost (`-sfu-av1`: the SFU offers AV1 too).
 pub fn start_host_with(flags: &[&str]) -> Host {
-    // Every host's peers are call-peer processes: the example is built before the host starts (B2).
+    // Every host's peers are call-peer processes, and the cross-SDK test's Go peer: both are built before the host
+    // starts (B2), so no parallel test's timed section shares the machine with a build.
     call_peer();
+    mediabot();
     let root = repo_root();
     let core = wasi_core(&root);
     assert!(core.exists(), "{} is missing", core.display());

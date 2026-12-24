@@ -1,5 +1,5 @@
 //! One desktop call participant (`dilla_media::Call`), driven over stdin/stdout by the live tests
-//! (tests/live.rs) and the browser interop spec (browser/desktop-call.spec.ts).
+//! (tests/live.rs, tests/capture.rs).
 //!
 //! ```text
 //! call-peer --url WS --token JWT [--tone HZ | --script ring|dtx] [--noise off|standard|enhanced]
