@@ -1434,6 +1434,21 @@ the all-zero id when the device was already gone). It outlives the ciphertext. N
 A newcomer's shared history is checked against these rows after the ciphertext has expired.
 
 Cursors: a device's cursor advances only on an **explicit client acknowledgement**, never on
-fan-out — a frame put on a writer queue is not a delivery. The prune floor is the minimum cursor
-over devices that are not revoked, not disabled and seen within the 90-day inactivity window; a
-device outside that set does not hold the floor.
+fan-out — a frame put on a writer queue is not a delivery. The prune floor of a group is the lowest
+value over the two sets below, or 0 when both are empty. A floor of 0 deletes nothing by cursor; the
+30-day window still applies.
+
+- Each **current member device** that is not revoked, whose user is not disabled, and that was seen
+  within the 90-day inactivity window (`01` § Cadence). A device is seen when a gateway connection
+  of its reaches `ready`. It counts at its cursor, or at **0** when it has no cursor in the group
+  yet, so nothing is deleted by cursor before a device that has just joined acknowledges for the
+  first time. How long ago its cursor last moved does not count, in either direction. In a group
+  that was silent for 90 days no cursor has moved, and each member that was seen still holds the
+  next message until it acknowledges it.
+- Each cursor of a device that is **not** a current member of the group, while that device is not
+  revoked, its user is not disabled, and the cursor itself last moved within the same 90 days. The
+  instance keeps a cursor after its device leaves the group or is removed from it.
+
+A device in neither set does not hold the floor. A device whose record the instance does not hold
+has no time at which it was seen: as a member it counts at 0 while it has no cursor, and by its
+cursor's own age once it has one.

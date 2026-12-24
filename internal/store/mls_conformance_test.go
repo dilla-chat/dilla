@@ -258,62 +258,122 @@ func TestMLSMessagesAndCursorsConformance(t *testing.T) {
 				}
 			})
 
-			// Task 10 (2026-12-24): a current member device with no cursor row counts as 0, on the
-			// cursor rule's eligibility with the device's last_seen as the horizon. A member whose
-			// devices row is missing holds the floor, the conservative direction the cursor half's
-			// LEFT JOINs already take.
-			t.Run("MinCursor counts an eligible cursorless member as 0", func(t *testing.T) {
+			// Who holds the floor (Task 10 and its fix round 1, 2026-12-24). A current member device
+			// holds it while the DEVICE is seen inside the horizon: at its cursor's last_seq, or at 0
+			// with no cursor row in the group. How long ago that cursor last moved says nothing, in
+			// either direction: in a group silent for 90 days every cursor is idle. A cursor row
+			// whose devices row is missing, or whose device is not a current member of the group, is
+			// measured by its own `updated` instead. Each case adds one device to a group whose
+			// reader holds a fresh cursor at 50, and its own cursor, when it has one, is at 3.
+			t.Run("MinCursor measures a current member by the last_seen of its device", func(t *testing.T) {
+				const (
+					horizon  = int64(1_000)
+					inside   = int64(2_000)
+					outside  = int64(100)
+					noDevice = int64(-1)
+				)
+				type leaf int
+				const (
+					current   leaf = iota // a current leaf of this group
+					removed               // a leaf of this group with removed_epoch set
+					none                  // no leaf at all, which is what a committed Remove leaves
+					elsewhere             // a current leaf of another group only
+				)
 				u := seedUser(ctx, t, repo)
 				disabled := seedUser(ctx, t, repo)
 				at := int64(1_500)
 				if err := repo.SetUserDisabled(ctx, disabled.ID, &at); err != nil {
 					t.Fatalf("SetUserDisabled: %v", err)
 				}
-				device := func(user id.ID, lastSeen int64, revokedAt *int64) id.ID {
-					did := id.New()
-					if err := repo.CreateDevice(ctx, store.DeviceRow{ID: did, UserID: user,
-						DSKPub: make([]byte, 32), CredentialBlob: []byte{1}, RevokedAt: revokedAt,
-						LastSeen: lastSeen, Created: 1}); err != nil {
-						t.Fatalf("CreateDevice: %v", err)
-					}
-					return did
-				}
-				removed := uint64(2)
+				removedAt := uint64(2)
 				for _, c := range []struct {
-					name      string
-					user      id.ID
-					device    func() id.ID
-					removed   *uint64
-					cursorAt  int64 // 0 = no cursor row
-					wantFloor uint64
+					name        string
+					lastSeen    int64 // devices.last_seen, or noDevice for no devices row
+					revoked     bool
+					disabled    bool  // the device's user is disabled
+					leaf        leaf  // the zero value is a current member
+					cursorAt    int64 // when its cursor in this group last moved; 0 is no cursor row
+					cursorOther bool  // it holds a fresh cursor in another group
+					want        uint64
 				}{
-					{"seen, no cursor", u.ID, func() id.ID { return device(u.ID, 2_000, nil) }, nil, 0, 0},
-					{"unseen past the horizon", u.ID, func() id.ID { return device(u.ID, 100, nil) }, nil, 0, 50},
-					{"removed", u.ID, func() id.ID { return device(u.ID, 2_000, nil) }, &removed, 0, 50},
-					{"revoked", u.ID, func() id.ID { return device(u.ID, 2_000, &at) }, nil, 0, 50},
-					{"disabled user", disabled.ID, func() id.ID { return device(disabled.ID, 2_000, nil) }, nil, 0, 50},
-					{"no devices row", u.ID, id.New, nil, 0, 0},
-					{"an idle cursor row decides, not the member", u.ID, func() id.ID { return device(u.ID, 2_000, nil) }, nil, 100, 50},
+					// No cursor row in the group: the member counts as 0 while its device is seen.
+					{name: "seen, no cursor", lastSeen: inside, want: 0},
+					{name: "no cursor in this group, a cursor in another group", lastSeen: inside, cursorOther: true, want: 0},
+					{name: "last seen exactly at the horizon, no cursor", lastSeen: horizon, want: 0},
+					{name: "last seen one second before the horizon, no cursor", lastSeen: horizon - 1, want: 50},
+					{name: "unseen past the horizon", lastSeen: outside, want: 50},
+					{name: "removed", lastSeen: inside, leaf: removed, want: 50},
+					{name: "revoked", lastSeen: inside, revoked: true, want: 50},
+					{name: "disabled user", lastSeen: inside, disabled: true, want: 50},
+					{name: "no devices row", lastSeen: noDevice, want: 0},
+
+					// A cursor row: the member holds the floor at its last_seq, on the same horizon.
+					{name: "seen, an idle cursor", lastSeen: inside, cursorAt: outside, want: 3},
+					{name: "seen, a fresh cursor", lastSeen: inside, cursorAt: inside, want: 3},
+					{name: "unseen, a fresh cursor", lastSeen: outside, cursorAt: inside, want: 50},
+					{name: "last seen exactly at the horizon, an idle cursor", lastSeen: horizon, cursorAt: outside, want: 3},
+					{name: "last seen one second before the horizon, a fresh cursor", lastSeen: horizon - 1, cursorAt: inside, want: 50},
+					{name: "revoked, a fresh cursor", lastSeen: inside, revoked: true, cursorAt: inside, want: 50},
+					{name: "disabled user, a fresh cursor", lastSeen: inside, disabled: true, cursorAt: inside, want: 50},
+
+					// No devices row: the cursor's own `updated` decides, so an orphan does not hold the
+					// floor for ever.
+					{name: "no devices row, a fresh cursor", lastSeen: noDevice, cursorAt: inside, want: 3},
+					{name: "no devices row, a cursor moved exactly at the horizon", lastSeen: noDevice, cursorAt: horizon, want: 3},
+					{name: "no devices row, an idle cursor", lastSeen: noDevice, cursorAt: outside, want: 50},
+
+					// Not a current member of this group: the cursor's own `updated` decides, as it did
+					// before the member rule. Nothing deletes a cursor row when its device leaves.
+					{name: "not a member, seen, an idle cursor", lastSeen: inside, leaf: none, cursorAt: outside, want: 50},
+					{name: "not a member, unseen, a fresh cursor", lastSeen: outside, leaf: none, cursorAt: inside, want: 3},
+					{name: "removed, seen, an idle cursor", lastSeen: inside, leaf: removed, cursorAt: outside, want: 50},
+					{name: "a member of another group only, seen, an idle cursor", lastSeen: inside, leaf: elsewhere, cursorAt: outside, want: 50},
 				} {
 					t.Run(c.name, func(t *testing.T) {
 						g := seedGroup(ctx, t, repo, 1_000)
-						if err := repo.PutCursor(ctx, id.New(), g.GroupID, 50, 1, 2_000); err != nil {
+						other := seedGroup(ctx, t, repo, 1_000)
+						if err := repo.PutCursor(ctx, id.New(), g.GroupID, 50, 1, inside); err != nil {
 							t.Fatalf("PutCursor: %v", err)
 						}
-						member := c.device()
-						if err := repo.ReplaceMembers(ctx, g.GroupID, 2, []store.MemberRow{{
-							GroupID: g.GroupID, LeafIndex: 0, UserID: c.user, DeviceID: member,
-							SignatureKey: make([]byte, 32), AddedEpoch: 1, RemovedEpoch: c.removed,
-						}}); err != nil {
-							t.Fatalf("ReplaceMembers: %v", err)
+						owner, member := u.ID, id.New()
+						if c.disabled {
+							owner = disabled.ID
+						}
+						if c.lastSeen != noDevice {
+							row := store.DeviceRow{ID: member, UserID: owner, DSKPub: make([]byte, 32),
+								CredentialBlob: []byte{1}, LastSeen: c.lastSeen, Created: 1}
+							if c.revoked {
+								row.RevokedAt = &at
+							}
+							if err := repo.CreateDevice(ctx, row); err != nil {
+								t.Fatalf("CreateDevice: %v", err)
+							}
+						}
+						if c.leaf != none {
+							row := store.MemberRow{GroupID: g.GroupID, LeafIndex: 0, UserID: owner, DeviceID: member,
+								SignatureKey: make([]byte, 32), AddedEpoch: 1}
+							switch c.leaf {
+							case removed:
+								row.RemovedEpoch = &removedAt
+							case elsewhere:
+								row.GroupID = other.GroupID
+							}
+							if err := repo.ReplaceMembers(ctx, row.GroupID, 2, []store.MemberRow{row}); err != nil {
+								t.Fatalf("ReplaceMembers: %v", err)
+							}
 						}
 						if c.cursorAt != 0 {
 							if err := repo.PutCursor(ctx, member, g.GroupID, 3, 1, c.cursorAt); err != nil {
 								t.Fatalf("PutCursor: %v", err)
 							}
 						}
-						if floor, err := repo.MinCursor(ctx, g.GroupID, 1_000); err != nil || floor != c.wantFloor {
-							t.Fatalf("MinCursor = %d, %v; want %d", floor, err, c.wantFloor)
+						if c.cursorOther {
+							if err := repo.PutCursor(ctx, member, other.GroupID, 9, 1, inside); err != nil {
+								t.Fatalf("PutCursor in the other group: %v", err)
+							}
+						}
+						if floor, err := repo.MinCursor(ctx, g.GroupID, horizon); err != nil || floor != c.want {
+							t.Fatalf("MinCursor = %d, %v; want %d", floor, err, c.want)
 						}
 					})
 				}

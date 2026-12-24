@@ -665,7 +665,8 @@ type Messages interface {
 	TombstoneAppMessage(ctx context.Context, groupID id.ID, seq uint64, at int64) error
 	// PruneAppMessages applies invariant 10's TWO independent deletion triggers (R28/D14) in one
 	// statement: delivery retention (`cursorFloor`, the lowest seq every ELIGIBLE device has
-	// passed -- 0 meaning no eligible cursor exists and so no deletion -- or `deliveryFloor`,
+	// passed -- 0 meaning that no device is eligible, or that an eligible member device has
+	// acknowledged nothing yet, and so no deletion either way -- or `deliveryFloor`,
 	// now - MessageRetention) and archival retention (`expires` against `now`, where NULL means
 	// retained indefinitely). Deviation D14: three parameters, not two, and `now` is not the
 	// delivery floor. In the same transaction it raises the group's PrunedBelow to the highest
@@ -699,7 +700,13 @@ type Messages interface {
 type Cursors interface {
 	PutCursor(ctx context.Context, deviceID, groupID id.ID, lastSeq, lastEpoch uint64, at int64) error
 	GetCursor(ctx context.Context, deviceID, groupID id.ID) (CursorRow, error)
-	MinCursor(ctx context.Context, groupID id.ID, activeSince int64) (uint64, error) // eligible devices only
+	// MinCursor is the group's retention floor: the lowest seq an eligible device has
+	// acknowledged, or 0. No eligible device is revoked or belongs to a disabled user. A current
+	// member device is eligible while its `last_seen` is at or after `activeSince`, and counts at
+	// its cursor's last_seq, or at 0 with no cursor row in the group. A cursor row with no
+	// `devices` row, or of a device that is not a current member, is eligible while its own
+	// `updated` is at or after `activeSince`.
+	MinCursor(ctx context.Context, groupID id.ID, activeSince int64) (uint64, error)
 }
 
 // Structure is 006_structure.sql and its successors, implemented from Plan 2

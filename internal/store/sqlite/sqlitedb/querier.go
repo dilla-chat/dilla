@@ -436,35 +436,48 @@ type Querier interface {
 	// messages that still exist, and the catch-up would answer E_PRUNED for a range it can serve. An
 	// archival deletion removes the row for every device alike; it never moves the mark.
 	MaxPrunableAppMessageSeq(ctx context.Context, arg MaxPrunableAppMessageSeqParams) (int64, error)
-	// The retention floor: the lowest seq an ELIGIBLE device has acknowledged in this group, where an
-	// eligible CURRENT MEMBER device with no cursor row counts as 0 (Task 10, Jonas 2026-12-24: "count
-	// cursorless as 0"), or 0 when nothing is eligible. A device has no cursor row until its first
-	// POST /cursor; without the second half a member that has not posted one yet (a Bot that has just
-	// joined, a device added while offline) was absent from the aggregate, the sweep deleted past it,
-	// and its first catch-up read E_PRUNED for good.
+	// The retention floor: the lowest seq an ELIGIBLE device has acknowledged in this group, or 0 when
+	// nothing is eligible. A device is eligible when it is not revoked, its user is not disabled, and
+	// it is inside the 90-day inactivity horizon, `active_since`.
 	//
-	// Eligibility is the same for both halves: the device is not revoked and its user is not disabled.
-	// The 90-day inactivity horizon is the cursor's `updated` for a cursor row, and the device's
-	// `last_seen` for a member with no cursor row -- one abandoned phone must not pin a community's
-	// storage forever. A member is current when its leaf has no `removed_epoch`. A member that HAS a
-	// cursor row is decided by that row alone, so an idle cursor is not brought back through the
-	// member half.
+	// A CURRENT MEMBER device (a leaf with no `removed_epoch`) is measured by `devices.last_seen`, the
+	// activity the 90-day inactivity removal reads too. It holds the floor at its cursor's `last_seq`,
+	// or at 0 with no cursor row in the group (Task 10, Jonas 2026-12-24: "count cursorless as 0"): a
+	// device has no cursor row until its first POST /cursor, so a Bot that had just joined, or a
+	// device added while offline, was absent from the aggregate, the sweep deleted past it, and its
+	// first catch-up read E_PRUNED for good. The cursor's own `updated` is NOT a member's horizon
+	// (Task 10 fix round 1): it moves only when the device acknowledges something new, so in a group
+	// silent for 90 days every cursor is idle, and the next message was pruned as soon as its sender's
+	// device acknowledged it. A member unseen past the horizon does not hold the floor, whatever its
+	// cursor says -- one abandoned phone must not pin a community's storage forever.
+	//
+	// A cursor row is measured by its own `updated` in two cases. Its `devices` row is missing: there
+	// is no `last_seen` to read, and an orphan must not hold the floor for ever. Or its device is not
+	// a current member of the group: nothing deletes a cursor row when its device leaves or is
+	// removed, so such rows exist, and they keep the rule every cursor row had before.
 	//
 	// The joins are LEFT joins on purpose: a cursor or a member whose `devices` or `users` row is
-	// missing counts as eligible and so HOLDS the floor, which is the conservative direction. Holding
-	// costs storage (at most MessageRetention of it: the delivery floor still deletes by age);
-	// dropping costs ciphertext a device never received.
+	// missing passes the revoked and disabled tests, and a member with neither a `devices` row nor a
+	// cursor row HOLDS the floor at 0, which is the conservative direction. Holding costs storage (at
+	// most MessageRetention of it: the delivery floor still deletes by age); dropping costs
+	// ciphertext a device never received.
+	//
+	// The member set in the first half is an uncorrelated IN on purpose: both engines build it once a
+	// call, from the group's own leaves. Written as a correlated EXISTS it took more than three times
+	// as long on both. SQLite probed `mls_members_by_device` once per cursor row and walked every
+	// group that device is in, and Postgres hashed the whole member table.
 	MinCursor(ctx context.Context, arg MinCursorParams) (int64, error)
 	NextChannelSeq(ctx context.Context, arg NextChannelSeqParams) (int64, error)
 	OldestHandshakeSeq(ctx context.Context, arg OldestHandshakeSeqParams) (int64, error)
 	// Invariant 10 has TWO independent deletion triggers (R28/D14); a row goes when EITHER fires.
 	//   (1) DELIVERY retention: every ELIGIBLE cursor has passed the row (cursor_floor), or the row
-	//       is older than MessageRetention (delivery_floor). cursor_floor = 0 means "no eligible
-	//       device has acknowledged anything in this group", which must delete NOTHING rather than
-	//       everything -- hence the guard. `seq` is 1-based, so `seq <= 0` already matches nothing
-	//       and the guard is belt-and-braces: it is kept because it states the rule where the rule
-	//       is enforced, and because it stops a future 0-based or signed cursor from emptying a
-	//       group silently.
+	//       is older than MessageRetention (delivery_floor). cursor_floor = 0 means one of two
+	//       things: no device of the group is eligible, or an eligible member device has
+	//       acknowledged nothing yet (it has no cursor row, or one at 0). Either must delete NOTHING
+	//       rather than everything -- hence the guard. `seq` is 1-based, so `seq <= 0` already
+	//       matches nothing and the guard is belt-and-braces: it is kept because it states the rule
+	//       where the rule is enforced, and because it stops a future 0-based or signed cursor from
+	//       emptying a group silently.
 	//   (2) ARCHIVAL retention: `expires` is a wall-clock deadline compared against NOW, never
 	//       against the delivery floor. NULL -- the value Upload writes -- means retained
 	//       indefinitely, and this half never touches such a row.
@@ -579,8 +592,8 @@ type Querier interface {
 	// has no cursor row at all until its first POST /cursor. The catch-up predicate reads this column,
 	// never a freshly recomputed floor.
 	//
-	// MONOTONE by the `<`: a later sweep whose eligible cursors have gone (every one revoked, disabled
-	// or 90 days idle, so the floor falls back to 0) must not walk the high-water back down and
+	// MONOTONE by the `<`: a later sweep whose eligible devices have gone (every one revoked, disabled
+	// or 90 days unseen, so the floor falls back to 0) must not walk the high-water back down and
 	// un-say a deletion that happened.
 	RaisePrunedBelow(ctx context.Context, arg RaisePrunedBelowParams) error
 	RecordLoginAttempt(ctx context.Context, arg RecordLoginAttemptParams) error
