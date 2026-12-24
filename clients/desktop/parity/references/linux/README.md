@@ -231,15 +231,11 @@ worktree root, every step in order. `CC=clang CXX=clang++` is needed on Linux (t
 ```
 export CC=clang CXX=clang++
 npm ci                                                                  #   3 s
-wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install \
-  --out-dir ../../packages/core-wasm/pkg                                # 1 m 48 s: the web client imports @dilla/core-wasm
-# (removed: npm run build:desktop-strings -w @dilla/web, the web client is gone) #  15 s (failed with "Failed to resolve entry for package
-                                                                        #  @dilla/core-wasm" if the wasm-pack step is missing)
 go build -o target/dilla-testhost ./cmd/dilla-testhost                  #   9 s
 cargo build -p dilla-core-wasi --target wasm32-wasip1 --release         # 2 m 01 s
 ```
 
-The removed `npm run build:desktop-strings -w @dilla/web` did not build `packages/core-wasm/pkg`; one ran `wasm-pack` by hand as above. Playwright's
+Playwright's
 Chromium (revision 1248) must be in `~/.cache/ms-playwright` (`npx playwright install chromium` otherwise).
 
 ## Shooting

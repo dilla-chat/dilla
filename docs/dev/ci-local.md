@@ -48,9 +48,8 @@ The server-scripts job's `npm run test:ci-check` runs in a fresh copy of the tra
 aren't tracked.
 
 Steps that several jobs share run once per run: `npm ci` (before any job, so it never removes `node_modules` from
-under a running job), the `install-ci-tool.sh` installs, the `wasm-pack build`s and the Playwright installs. The pinned
-CI tools that `install-ci-tool.sh` downloads (golangci-lint with its gosec rules, wasm-pack, wasm-bindgen, binaryen,
-cargo-deny and sqlc) land in `target/ci-local/runner-temp/dilla-ci-tools`. They go ahead of your own copies on PATH,
+under a running job), the `install-ci-tool.sh` installs and the Playwright installs. The pinned
+CI tools that `install-ci-tool.sh` downloads (golangci-lint with its gosec rules, cargo-deny and sqlc) land in `target/ci-local/runner-temp/dilla-ci-tools`. They go ahead of your own copies on PATH,
 so the lint is the one CI runs.
 
 `npm run check:ci` (the docs job) runs `localMirrorProblems`. If any workflow gains a job, step, action, service,

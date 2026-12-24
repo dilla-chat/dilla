@@ -425,148 +425,13 @@ function assertEveryUploadFailsOnNoFiles(text, problems, file) {
   }
 }
 
-/** C16 / L-CI-05: also cover any wasm-pack build line added tomorrow. */
-function assertWasmPackUsesTheSizeProfile(text, problems, file) {
-  text.split('\n').forEach((line, i) => {
-    if (!line.includes('wasm-pack build')) return;
-    if (!line.includes('--profile wasm-release') || / --release(?:\s|$)/.test(line)) {
-      problems.push(`${file}:${i + 1}: wasm-pack build must use --profile wasm-release, not --release (C16)`);
-    }
-  });
-}
-
-/**
- * Ruling of 2026-10-13 (Jonas; web-2c D5 in CI): the wasm C build (sqlite-wasm-rs compiles SQLite3MC through
- * cc) uses clang 23, the dev box's major. The runner's own clang made the same tree about 25 KB larger, so the
- * 3,450,000-byte budget measured different bytes in CI than on the box it was set on.
- *
- * The compiler comes from a third-party apt archive and its output is what CI measures and tests (the D5 wasm size budget, and the core-harness build the encrypted-core integration suite runs), so the step is pinned: the archive key is checked by fingerprint on the very keyring
- * apt is pointed at, every llvm-toolchain-23 package is installed at one exact version and read back with
- * dpkg-query, and cc gets absolute paths, which a PATH entry added by a later action cannot shadow. A newer
- * upload to apt.llvm.org removes the pinned build from the archive and fails the step closed; the fix is to
- * re-pin in scripts/ci-llvm.sh and in the checker's tests, after checking the new build's size.
- *
- * Since run 639 (2026-11-03: apt.llvm.org answered nothing for over twenty minutes and every Linux job failed at
- * this step) the install is scripts/ci-llvm.sh between an actions/cache restore and save of the build's eight
- * .deb files: an archive that cannot be reached at all installs the cached build, which apt verified against the
- * archive's signed index on the run that fetched it. A reachable archive is still pinned or fails closed.
- *
- * The checker holds the canonical text and compares whole blocks, not substrings: a substring rule passes a
- * workflow that names the strings in a comment or another step while the job runs something else (the
- * validator differential of the d3429ce scanner lead). Outside the canonical lines, no workflow line may name
- * a variable cc reads for the compiler, archiver or flags, no wasm job may write GITHUB_ENV or GITHUB_PATH,
- * and the workflow may use no YAML anchor, alias or merge key, whose expansion a line-based checker cannot see.
- */
-export const WASM_LLVM_VERSION = '23.1';
-export const WASM_LLVM_KEY_FPR = '6084F3CF814B57C1CF12EFD515CF4D18AF4F7421';
-export const WASM_LLVM_PACKAGES = [
-  'clang-23', 'llvm-23', 'libllvm23', 'libclang-cpp23', 'libclang1-23', 'libclang-common-23-dev',
-  'llvm-23-linker-tools', 'llvm-23-runtime',
-];
-export const WASM_CLANG_ENV_BLOCK = [
-  '    env:',
-  '      CC_wasm32_unknown_unknown: /usr/bin/clang-23',
-  '      AR_wasm32_unknown_unknown: /usr/bin/llvm-ar-23',
-].join('\n');
-/** The three steps every wasm job runs right after checkout, as one block: the cached build of the pinned
- *  clang 23 line is restored, scripts/ci-llvm.sh installs the line (from apt.llvm.org, or from that cache when the
- *  archive cannot be reached at all; its pin, fingerprint check and read-back are what the checker's tests hold it
- *  to), and a build the cache did not hold is saved under its own key. */
-export const WASM_CLANG_STEPS = [
-  [
-    '      - id: clang23-cache',
-    '        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0',
-    '        with:',
-    '          path: ~/.cache/llvm-23-debs',
-    '          key: llvm-23-debs-${{ runner.arch }}-ubuntu-24.04-latest',
-    '          restore-keys: llvm-23-debs-${{ runner.arch }}-ubuntu-24.04-',
-  ].join('\n'),
-  [
-    '      - id: clang23',
-    '        name: clang 23 for the wasm C build',
-    '        run: bash scripts/ci-llvm.sh install',
-  ].join('\n'),
-  [
-    '      - if: steps.clang23.outputs.changed == \'true\'',
-    '        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0',
-    '        with:',
-    '          path: ~/.cache/llvm-23-debs',
-    '          key: llvm-23-debs-${{ runner.arch }}-ubuntu-24.04-${{ steps.clang23.outputs.build }}',
-  ].join('\n'),
-];
-export const WASM_CLANG_BLOCK = WASM_CLANG_STEPS.join('\n');
-
-/** A job builds for the browser target when it names it or runs wasm-pack; the cache key alone also counts. */
-const WASM_JOB = /wasm32[-_]unknown[-_]unknown|wasm-pack/;
-/** Every variable cc consults for the compiler, the archiver or their flags, in any target spelling. */
-const CC_VARIABLE =
-  /\b(?:CC|CXX|AR|RANLIB|CFLAGS|CXXFLAGS|CPPFLAGS|ARFLAGS|TARGET_CC|TARGET_CXX|TARGET_AR|TARGET_CFLAGS|TARGET_CXXFLAGS|TARGET_ARFLAGS|HOST_CC|HOST_AR|HOST_CFLAGS|CRATE_CC_NO_DEFAULTS|CC_SHELL_ESCAPED_FLAGS|CC_FORCE_DISABLE)(?:[-_]wasm32[-_]unknown[-_]unknown)?\b/;
 /** A YAML anchor (&name), alias (*name) or merge key (<<:) outside a quoted glob. */
 const YAML_INDIRECTION = /(?:^|[\s:[,{-])[&*][A-Za-z0-9_-]+(?=[\s,\]}]|$)|<<\s*:/;
 
-/** The `- ` items of a job's `steps:` list, each as its exact lines, trailing blank lines dropped. */
-function stepItems(lines) {
-  const items = [];
-  const at = lines.indexOf('    steps:');
-  if (at === -1) return items;
-  for (const line of lines.slice(at + 1)) {
-    if (/^ {6}- /.test(line)) items.push([line]);
-    else if (items.length > 0 && (line === '' || /^ {7,}\S/.test(line))) items.at(-1).push(line);
-    else if (/^ {0,5}\S/.test(line)) break;
-  }
-  return items.map((item) => {
-    while (item.at(-1) === '') item.pop();
-    return item.join('\n');
-  });
-}
-
-function assertWasmJobsUseClang23(text, jobs, problems, file) {
-  const canonicalEnv = new Set(WASM_CLANG_ENV_BLOCK.split('\n').slice(1));
-  const wasmJobs = Object.entries(jobs).filter(([, body]) => WASM_JOB.test(body));
-  const allowedEnvLines = new Set();
-  for (const [name, body] of wasmJobs) {
-    const lines = body.split('\n');
-    const envAt = lines.indexOf('    env:');
-    const envLines = envAt === -1 ? [] : lines.slice(envAt, lines.findIndex((l, i) => i > envAt && !/^ {6,}\S/.test(l)));
-    // The CI workflows' Rust jobs also carry the four sccache variables (SCCACHE_JOB_ENV, held exactly by checkSccache);
-    // what remains must still be exactly the clang 23 pair. A release build carries no sccache line at all.
-    const clangEnv = file === 'server-release.yml' ? envLines : envLines.filter((l) => !SCCACHE_ENV_LINES.includes(l));
-    if (lines.filter((l) => /^ {4}env:/.test(l)).length !== 1 || clangEnv.join('\n') !== WASM_CLANG_ENV_BLOCK) {
-      problems.push(`${file}: job "${name}" builds for wasm32-unknown-unknown; its job-level env must be exactly:\n${WASM_CLANG_ENV_BLOCK}`);
-    } else {
-      for (let i = envAt + 1; i < envAt + envLines.length; i++) allowedEnvLines.add(`${name}:${i}`);
-    }
-    const steps = stepItems(lines);
-    // A release build starts clean (no build cache in server-release.yml), so it runs the install step alone: an archive
-    // that cannot be reached fails that build closed.
-    const expected = file === 'server-release.yml' ? [WASM_CLANG_STEPS[1]] : WASM_CLANG_STEPS;
-    if (lines.filter((l) => /^ {4}steps:/.test(l)).length !== 1 || steps[0] !== '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7' || steps.slice(1, 1 + expected.length).join('\n') !== expected.join('\n')) {
-      problems.push(`${file}: job "${name}" builds for wasm32-unknown-unknown; its ${expected.length === 1 ? 'second step' : 'second to fourth steps'}, right after actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7, must be exactly the pinned clang 23 ${expected.length === 1 ? 'install step (WASM_CLANG_STEPS[1]; a release build starts clean, without the cache steps)' : 'steps (WASM_CLANG_STEPS)'}`);
-    }
-    if (steps.filter((s) => s === WASM_CLANG_STEPS[1]).length > 1) {
-      problems.push(`${file}: job "${name}" carries the clang 23 step more than once`);
-    }
-    if (/GITHUB_ENV|GITHUB_PATH/.test(body)) {
-      problems.push(`${file}: job "${name}" builds for wasm32-unknown-unknown and writes GITHUB_ENV or GITHUB_PATH, which could replace the pinned compiler`);
-    }
-  }
-  // Line by line over the whole file: a compiler variable anywhere else (workflow env, a step env, a flow
-  // mapping, a quoted key, the hyphenated target spelling cc reads first) could override the job's.
-  const wasmLineOwner = [];
-  let job = null;
-  let jobLine = 0;
+/** The workflow may use no YAML anchor, alias or merge key: a line-based checker cannot see what they expand to. */
+function assertNoYamlIndirection(text, problems, file) {
   text.split('\n').forEach((line, i) => {
-    const key = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
-    if (key) {
-      job = key[1];
-      jobLine = -1;
-    }
-    wasmLineOwner[i] = job === null ? null : `${job}:${jobLine}`;
-    jobLine++;
     if (YAML_INDIRECTION.test(line)) problems.push(`${file}:${i + 1}: YAML anchors, aliases and merge keys are not allowed: the checker could not see what they expand to`);
-    if (!CC_VARIABLE.test(line)) return;
-    if (canonicalEnv.has(line) && allowedEnvLines.has(wasmLineOwner[i])) return;
-    problems.push(`${file}:${i + 1}: names a C toolchain variable outside the canonical clang 23 job env`);
   });
 }
 
@@ -835,8 +700,7 @@ function checkCiWorkflow(root, workflow) {
     assertPostgresAPITestsMatchRun(root, problems);
   }
   assertEveryUploadFailsOnNoFiles(text, problems, file);
-  assertWasmPackUsesTheSizeProfile(text, problems, file);
-  assertWasmJobsUseClang23(text, jobs, problems, file);
+  assertNoYamlIndirection(text, problems, file);
 
   // Ruling T4-b narrows desktop-gpui's main push only: server.yml's main push runs every area (Jonas, 2026-11-18), and
   // the server release gate counts those runs as full ones.
@@ -1097,8 +961,7 @@ export function checkReleaseWorkflow(root) {
     }
   }
   assertEveryUploadFailsOnNoFiles(text, problems, file);
-  assertWasmPackUsesTheSizeProfile(text, problems, file);
-  assertWasmJobsUseClang23(text, jobs, problems, file);
+  assertNoYamlIndirection(text, problems, file);
   // A v* tag run uses the workflow file at the tagged commit, which any tag pusher controls: no job here may enter an
   // environment or name a secret, no job may run past a failed gate, and every checkout is the tag's own commit.
   let doc;
@@ -3242,8 +3105,8 @@ export const SCCACHE_START = 'bash scripts/ci-sccache-start.sh';
 const SCCACHE_CLEAN_FILES = ['desktop-release.yml', 'desktop-sign.yml', 'server-release.yml'];
 /** Jobs that run cargo without compiling the workspace: `cargo deny` downloads a prebuilt binary and reads manifests. */
 const SCCACHE_EXEMPT_JOBS = new Set(['server.yml:deny']);
-/** A step that compiles: cargo or wasm-pack on a command line (the install-ci-tool.sh downloads are prebuilt binaries). */
-const compilesRust = (step) => String(step?.run ?? '').split('\n').some((l) => !/install-ci-tool\.sh/.test(l) && /(?:^|[\s;&|(])(?:cargo|wasm-pack)\s/.test(l.replace(/#.*/, '')));
+/** A step that compiles: cargo on a command line (the install-ci-tool.sh downloads are prebuilt binaries). */
+const compilesRust = (step) => String(step?.run ?? '').split('\n').some((l) => !/install-ci-tool\.sh/.test(l) && /(?:^|[\s;&|(])cargo\s/.test(l.replace(/#.*/, '')));
 
 export function checkSccache(root) {
   const problems = [];
@@ -3264,7 +3127,7 @@ export function checkSccache(root) {
         if (String(job.env?.[k]) !== v) problems.push(`${file}: Rust job "${name}" must set env ${k}: '${v}'${k === 'SCCACHE_IGNORE_SERVER_IO_ERROR' ? ' (a fork PR or a cold cache must compile uncached, not fail)' : ''}`);
       }
       const at = steps.findIndex((step) => step?.uses === SCCACHE_ACTION);
-      if (at < 0 || at > first) problems.push(`${file}: Rust job "${name}" must run ${SCCACHE_ACTION} before its first cargo or wasm-pack command`);
+      if (at < 0 || at > first) problems.push(`${file}: Rust job "${name}" must run ${SCCACHE_ACTION} before its first cargo command`);
       // RUSTC_WRAPPER is job-level: a cargo step that still runs after a failure (`!cancelled()`, `always()`) needs the
       // sccache install and server to run then too. Run 48794135767: the apt step failed, both sccache steps were
       // skipped, and the `!cancelled()` wasm build died on "could not execute process `sccache ...`", hiding the cause.

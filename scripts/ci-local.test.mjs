@@ -240,7 +240,7 @@ test('step mapping: GitHub-only steps become local equivalents, the rest runs as
   assert.deepEqual(harness.filter((m) => m.kind === 'download').map((m) => [m.name, m.path]), [
     ['dilla-core-wasi', 'internal/mlswasi/testdata'], ['dilla-testkit', 'artifacts'],
   ]);
-  // The step forms no server.yml job carries today: a playwright install, the apt cache, the clang step and a failure upload.
+  // The step forms no server.yml job carries today: a playwright install, the apt cache and a failure upload.
   const one = (step) => classifyStep(step, job('docs'));
   for (const run of ['npx playwright install --with-deps chromium', 'node node_modules/playwright/cli.js install --with-deps chromium']) {
     const pw = one({ run });
@@ -250,10 +250,6 @@ test('step mapping: GitHub-only steps become local equivalents, the rest runs as
   for (const run of ['bash scripts/ci-apt-cache.sh prepare', 'bash scripts/ci-apt-cache.sh stash', 'echo "suffix=$(bash scripts/ci-apt-cache.sh key)" >> "$GITHUB_OUTPUT"']) {
     assert.match(one({ run }).reason, /apt cache/);
   }
-  // The clang step (scripts/ci-llvm.sh) checks the local LLVM line its name gives instead of apt-installing it.
-  const clang = one({ id: 'clang23', name: 'clang 23 for the wasm C build', run: 'bash scripts/ci-llvm.sh install' });
-  assert.equal(clang.tool, 'llvm');
-  assert.equal(clang.version, '23');
   assert.match(one({ if: 'failure()', uses: 'actions/upload-artifact@0000000000000000000000000000000000000000', with: { name: 'r', path: 'target/test-results' } }).reason, /failure upload/);
   // install-ci-tool runs as written (pinned, hash-checked downloads), once per run.
   assert.ok(steps('go-lint').some((m) => m.memo === 'bash scripts/install-ci-tool.sh golangci-lint'));

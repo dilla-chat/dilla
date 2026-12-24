@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
+import { checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS } from './check-ci-workflow.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
 // A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
@@ -378,31 +378,6 @@ ${goShardMatrix('go-postgres')}    services:
 
 `;
 
-// server.yml builds nothing for wasm32-unknown-unknown, but a wasm job added tomorrow must still carry the canonical
-// clang 23 job env and, right after checkout, the canonical pinned install steps (ruling of 2026-10-13; hardened after
-// the d3429ce lead). The rules are tested on this one fixture-only job, which WASM_GOOD adds to GOOD.
-const WASM_JOBS = ['wasm-extra'];
-const WASM_JOB_FIXTURE = `  wasm-extra:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: wasm-pack build core/example-wasm --target web --profile wasm-release --mode no-install --out-dir ../../example/wasm
-`;
-
-function withWasmClang(text) {
-  const out = [];
-  let job = null;
-  for (const line of text.split('\n')) {
-    const key = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
-    if (key) job = key[1];
-    if (WASM_JOBS.includes(job) && line === '    steps:') {
-      out.push(WASM_CLANG_ENV_BLOCK, line, '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7', WASM_CLANG_BLOCK);
-      continue;
-    }
-    out.push(line);
-  }
-  return out.join('\n');
-}
-
 // The shape each CI workflow gives the change filter: a `changes` job, server's `docs` job that always runs, and every
 // other job gated on `changes` as JOB_GATES[workflow] says (its own needs merged in).
 const CHANGES_JOB = `  changes:
@@ -493,9 +468,6 @@ function withChanges(text) {
 }
 
 const GOOD = withChanges(GOOD_BASE);
-// GOOD with the fixture-only wasm job (WASM_JOB_FIXTURE) before deny: it reports only that the job is no server job.
-const WASM_GOOD = GOOD.replace('  deny:\n', () => `${withWasmClang(WASM_JOB_FIXTURE)}  deny:\n`);
-
 // The race-gated Go tests of the repository (ruling I8), as GOOD's non-race step names them.
 const GATED = [
   ['cmd/dilla-loadrig', 'TestALoopbackCellDecryptsEverything'],
@@ -1068,30 +1040,6 @@ test('race gates under node_modules and dot-directories are not the module\'s', 
   assert.deepEqual(checkWorkflow(root), []);
 });
 
-test('a wasm-pack build with --release instead of the size profile is reported with its line', () => {
-  const body = WASM_GOOD.replace(
-    'wasm-pack build core/example-wasm --target web --profile wasm-release --mode no-install --out-dir ../../example/wasm',
-    'wasm-pack build core/example-wasm --target web --release --mode no-install --out-dir ../../example/wasm',
-  );
-  assert.notEqual(body, WASM_GOOD, 'fixture sanity');
-  const lineNo = body.split('\n').findIndex((l) => l.includes('--release --mode no-install --out-dir ../../example/wasm')) + 1;
-  const problems = checkWorkflow(fixture(body));
-  assert.ok(
-    problems.includes(`server.yml:${lineNo}: wasm-pack build must use --profile wasm-release, not --release (C16)`),
-    problems.join('\n'),
-  );
-});
-
-test('a wasm-pack build with no profile at all is reported', () => {
-  const body = WASM_GOOD.replace(
-    'wasm-pack build core/example-wasm --target web --profile wasm-release --mode no-install --out-dir ../../example/wasm',
-    'wasm-pack build core/example-wasm --target web --mode no-install --out-dir ../../example/wasm',
-  );
-  assert.notEqual(body, WASM_GOOD, 'fixture sanity');
-  const problems = checkWorkflow(fixture(body));
-  assert.ok(problems.some((p) => p.endsWith('wasm-pack build must use --profile wasm-release, not --release (C16)')), problems.join('\n'));
-});
-
 /** One job of GOOD (or of `base`), from its key line to the line before the next job key. */
 function jobBody(job, base = GOOD) {
   const lines = base.split('\n');
@@ -1130,160 +1078,13 @@ test('the server workflow runs the scripts release.yml ships, gated on any serve
   }
 });
 
-// Ruling of 2026-10-13 (web-2c D5 in CI), hardened after the d3429ce scanner lead: every wasm32-unknown-unknown
-// build compiles SQLite with one exact clang 23 build, and the checker compares whole blocks, not substrings.
-/** GOOD (WASM_GOOD for the fixture-only wasm job) with one job's body passed through `edit`. */
+/** GOOD with one job's body passed through `edit`. */
 function editJob(job, edit) {
-  const base = WASM_JOBS.includes(job) ? WASM_GOOD : GOOD;
-  const body = jobBody(job, base);
+  const body = jobBody(job, GOOD);
   const edited = edit(body);
   assert.notEqual(edited, body, `fixture sanity: the edit of ${job} changed nothing`);
-  return base.replace(body, edited);
+  return GOOD.replace(body, edited);
 }
-
-const STEP_RULE = (job) =>
-  `${fileOfJob(job)}: job "${job}" builds for wasm32-unknown-unknown; its second to fourth steps, right after actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7, must be exactly the pinned clang 23 steps (WASM_CLANG_STEPS)`;
-const ENV_RULE = (job) =>
-  `${fileOfJob(job)}: job "${job}" builds for wasm32-unknown-unknown; its job-level env must be exactly:\n${WASM_CLANG_ENV_BLOCK}`;
-
-const LLVM_PACKAGES = ['clang-23', 'llvm-23', 'libllvm23', 'libclang-cpp23', 'libclang1-23', 'libclang-common-23-dev', 'llvm-23-linker-tools', 'llvm-23-runtime'];
-
-/** The install script the canonical steps run: the pin, the fingerprint check and the read-back live there now. */
-const CLANG_SCRIPT = readFileSync(new URL('./ci-llvm.sh', import.meta.url), 'utf8');
-
-test('the canonical steps restore the cached build, run the install script and save a build the cache lacked', () => {
-  assert.equal(WASM_CLANG_STEPS.length, 3);
-  assert.equal(WASM_CLANG_STEPS[1], '      - id: clang23\n        name: clang 23 for the wasm C build\n        run: bash scripts/ci-llvm.sh install');
-  assert.match(WASM_CLANG_STEPS[0], /^      - id: clang23-cache\n        uses: actions\/cache\/restore@[0-9a-f]{40} # v[\d.]+\n/);
-  assert.ok(WASM_CLANG_STEPS[0].includes('          path: ~/.cache/llvm-23-debs\n'));
-  assert.ok(WASM_CLANG_STEPS[0].includes('          restore-keys: llvm-23-debs-${{ runner.arch }}-ubuntu-24.04-'));
-  assert.match(WASM_CLANG_STEPS[2], /^      - if: steps\.clang23\.outputs\.changed == 'true'\n        uses: actions\/cache\/save@[0-9a-f]{40} # v[\d.]+\n/);
-  assert.ok(WASM_CLANG_STEPS[2].includes('          key: llvm-23-debs-${{ runner.arch }}-ubuntu-24.04-${{ steps.clang23.outputs.build }}'));
-  assert.equal(WASM_CLANG_BLOCK, WASM_CLANG_STEPS.join('\n'));
-});
-
-test('the install script pins every llvm-toolchain-23 package at one version and reads each back', () => {
-  assert.ok(CLANG_SCRIPT.includes('v=$(apt-cache policy clang-23 | awk \'/Candidate:/ { print $2 }\')'));
-  assert.match(WASM_LLVM_VERSION, /^23\.\d+$/);
-  assert.ok(CLANG_SCRIPT.includes(`case "$v" in 1:${WASM_LLVM_VERSION}.*~++*) ;; *) echo "expected clang ${WASM_LLVM_VERSION}.x candidate, got $v" >&2; exit 1 ;; esac`), 'the signed apt source candidate must stay on LLVM 23.1');
-  const install = CLANG_SCRIPT.split('\n').find((l) => l.includes('apt-get install') && l.includes('clang-23='));
-  for (const p of LLVM_PACKAGES) {
-    assert.ok(install.includes(` "${p}=$v"`), `${p} is not installed at the pinned version`);
-  }
-  assert.ok(!/\s(clang-23|llvm-23)(\s|$)/.test(install), 'an unpinned package name in the install line');
-  assert.ok(CLANG_SCRIPT.includes(`for p in ${LLVM_PACKAGES.join(' ')}; do test "$(dpkg-query -W -f='\${Version}' "$p")" = "$v"; done`));
-  assert.ok(CLANG_SCRIPT.includes(`case "$v" in 1:${WASM_LLVM_VERSION}.*~++*) ;; *) echo "expected an installed clang ${WASM_LLVM_VERSION}.x build, got $v" >&2; exit 1 ;; esac`), 'the cached build is read back against the same pin');
-  assert.ok(CLANG_SCRIPT.includes(`"$bin/clang-23" --version | grep -F "clang version ${WASM_LLVM_VERSION}."`));
-  assert.ok(CLANG_SCRIPT.includes('bin="${LLVM_BIN:-/usr/bin}"'), 'the compiler is read back by its absolute path');
-  assert.ok(CLANG_SCRIPT.includes('apt-cache policy clang-23 llvm-23'));
-  assert.ok(CLANG_SCRIPT.includes('packages=(' + LLVM_PACKAGES.join(' ') + ')'), 'the cached build is the same eight packages');
-});
-
-test('the install script checks the fingerprint on the keyring apt is pointed at', () => {
-  const lines = CLANG_SCRIPT.split('\n').map((l) => l.trim());
-  assert.ok(lines.includes(`fingerprint=${WASM_LLVM_KEY_FPR}`));
-  assert.ok(lines.includes('keyring="${LLVM_KEYRING:-/usr/share/keyrings/apt-llvm.gpg}"'));
-  const dearmor = lines.indexOf('gpg --dearmor -o "$temp/apt-llvm.gpg" "$temp/llvm-snapshot.asc"');
-  const check = lines.indexOf('test "$primaries" = "$fingerprint"');
-  const install = lines.indexOf('sudo install -m 0644 "$temp/apt-llvm.gpg" "$keyring"');
-  const same = lines.indexOf('cmp "$temp/apt-llvm.gpg" "$keyring"');
-  const source = lines.findIndex((l) => l.includes('[signed-by=$keyring]'));
-  assert.ok(dearmor !== -1 && dearmor < check && check < install && install < same && same < source, lines.join('\n'));
-  assert.ok(lines[check - 1].startsWith('primaries=$(gpg --show-keys --with-colons "$temp/apt-llvm.gpg"'));
-  assert.ok(WASM_CLANG_ENV_BLOCK.includes('CC_wasm32_unknown_unknown: /usr/bin/clang-23'));
-  assert.ok(WASM_CLANG_ENV_BLOCK.includes('AR_wasm32_unknown_unknown: /usr/bin/llvm-ar-23'));
-});
-
-for (const job of WASM_JOBS) {
-  test(`a ${job} job without the clang 23 job env is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob(job, (b) => b.replace(`${WASM_CLANG_ENV_BLOCK}\n`, ''))));
-    assert.ok(problems.includes(ENV_RULE(job)), problems.join('\n'));
-  });
-  test(`a ${job} job whose CC is a bare clang-23 that PATH resolves is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob(job, (b) => b.replace(': /usr/bin/clang-23', ': clang-23'))));
-    assert.ok(problems.includes(ENV_RULE(job)), problems.join('\n'));
-  });
-  test(`a ${job} job env with an extra compiler flag is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob(job, (b) => b.replace(WASM_CLANG_ENV_BLOCK, `${WASM_CLANG_ENV_BLOCK}\n      CFLAGS_wasm32_unknown_unknown: -O0`))));
-    assert.ok(problems.includes(ENV_RULE(job)), problems.join('\n'));
-  });
-  test(`a ${job} job running the install script with another argument is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob(job, (b) => b.replace('bash scripts/ci-llvm.sh install', 'bash scripts/ci-llvm.sh install --any'))));
-    assert.ok(problems.includes(STEP_RULE(job)), problems.join('\n'));
-  });
-  test(`a ${job} job restoring another cache is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob(job, (b) => b.replace('~/.cache/llvm-23-debs', '~/.cache/llvm-24-debs'))));
-    assert.ok(problems.includes(STEP_RULE(job)), problems.join('\n'));
-  });
-  test(`a ${job} job saving the cache unconditionally is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob(job, (b) => b.replace("      - if: steps.clang23.outputs.changed == 'true'\n        uses: actions/cache/save", '      - uses: actions/cache/save'))));
-    assert.ok(problems.includes(STEP_RULE(job)), problems.join('\n'));
-  });
-  test(`a ${job} job that skips the clang 23 step with an if: is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob(job, (b) => b.replace('        name: clang 23 for the wasm C build\n', '        name: clang 23 for the wasm C build\n        if: false\n'))));
-    assert.ok(problems.includes(STEP_RULE(job)), problems.join('\n'));
-  });
-  test(`a ${job} job that installs clang 23 after other steps is reported`, () => {
-    const moved = editJob(job, (b) => {
-      const without = b.replace(`${WASM_CLANG_BLOCK}\n`, '');
-      return `${without.replace(/\n*$/, '')}\n${WASM_CLANG_BLOCK}\n`;
-    });
-    const problems = checkWorkflow(fixture(moved));
-    assert.ok(problems.includes(STEP_RULE(job)), problems.join('\n'));
-  });
-}
-
-// The validator differential of the d3429ce lead: the earlier rule matched substrings, so this job passed it while
-// running no install at all, with the required strings in a comment and in an echo.
-test('an evading job that only names the pinned strings in a comment and an echo is reported', () => {
-  const evading = editJob('wasm-extra', (b) =>
-    b.replace(
-      `${WASM_CLANG_BLOCK}\n`,
-      `      # ${WASM_CLANG_BLOCK.split('\n').map((l) => l.trim()).join(' ; ')}\n` +
-        `      - run: echo '${WASM_CLANG_BLOCK.split('\n').filter((l) => l.includes('ci-llvm.sh')).join('').trim()}'\n`,
-    ),
-  );
-  const problems = checkWorkflow(fixture(evading));
-  assert.ok(problems.includes(STEP_RULE('wasm-extra')), problems.join('\n'));
-});
-
-for (const [what, edit, expected] of [
-  [
-    'the hyphenated target variable on a step, which cc reads before the underscored one',
-    (b) => b.replace('      - run: wasm-pack build', '      - env:\n          CC_wasm32-unknown-unknown: /usr/bin/gcc\n        run: wasm-pack build'),
-    /names a C toolchain variable outside the canonical clang 23 job env/,
-  ],
-  [
-    'a TARGET_CC in a flow-style step env',
-    (b) => b.replace('      - run: wasm-pack build', '      - env: { TARGET_CC: gcc }\n        run: wasm-pack build'),
-    /names a C toolchain variable outside the canonical clang 23 job env/,
-  ],
-  [
-    'a quoted CC key on a step',
-    (b) => b.replace('      - run: wasm-pack build', '      - env:\n          "CC": gcc\n        run: wasm-pack build'),
-    /names a C toolchain variable outside the canonical clang 23 job env/,
-  ],
-  [
-    'a step that exports the compiler through GITHUB_ENV',
-    (b) => b.replace('      - run: wasm-pack build', '      - run: echo "CC_wasm32_unknown_unknown=/usr/bin/gcc" >> "$GITHUB_ENV"\n      - run: wasm-pack build'),
-    /writes GITHUB_ENV or GITHUB_PATH/,
-  ],
-  [
-    'a step that puts another clang first on PATH',
-    (b) => b.replace('      - run: wasm-pack build', '      - run: echo "$RUNNER_TEMP/fake" >> "$GITHUB_PATH"\n      - run: wasm-pack build'),
-    /writes GITHUB_ENV or GITHUB_PATH/,
-  ],
-]) {
-  test(`a wasm job with ${what} is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob('wasm-extra', edit)));
-    assert.ok(problems.some((p) => expected.test(p)), problems.join('\n'));
-  });
-}
-
-test('a compiler variable in the workflow-level env is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace('env:\n  CARGO_TERM_COLOR: always\n', 'env:\n  CARGO_TERM_COLOR: always\n  CC: gcc\n')));
-  assert.ok(problems.some((p) => /names a C toolchain variable outside the canonical clang 23 job env/.test(p)), problems.join('\n'));
-});
 
 test('a YAML anchor and alias that would reuse an env block is reported', () => {
   const anchored = GOOD.replace('env:\n  CARGO_TERM_COLOR: always\n', 'env: &shared\n  CARGO_TERM_COLOR: always\n').replace(
@@ -1292,22 +1093,6 @@ test('a YAML anchor and alias that would reuse an env block is reported', () => 
   );
   const problems = checkWorkflow(fixture(anchored));
   assert.ok(problems.some((p) => p.includes('YAML anchors, aliases and merge keys are not allowed')), problems.join('\n'));
-});
-
-test('a wasm job added tomorrow without the pinned clang 23 is reported', () => {
-  const extra =
-    '  wasm-extra:\n' +
-    '    runs-on: ubuntu-latest\n' +
-    '    steps:\n' +
-    '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n' +
-    '      - run: cargo build -p dilla-core --target wasm32-unknown-unknown --locked\n';
-  const problems = checkWorkflow(fixture(GOOD.replace('  deny:\n', () => `${extra}  deny:\n`)));
-  assert.ok(problems.includes(ENV_RULE('wasm-extra')), problems.join('\n'));
-  assert.ok(problems.includes(STEP_RULE('wasm-extra')), problems.join('\n'));
-});
-
-test('jobs that build no wasm need no clang 23', () => {
-  assert.deepEqual(checkWorkflow(fixture(GOOD)), []);
 });
 
 // install-release (2026-10-14): the release workflow, checked against the real CI workflows it must match.

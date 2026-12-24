@@ -161,7 +161,7 @@ function toolVersion(bin, flag = '--version') {
   return r.status === 0 ? `${r.stdout}${r.stderr}` : null;
 }
 
-/** setup-node / setup-go / the clang step / the audio server: checked here, never installed. Returns { ok, text, env? }. */
+/** setup-node / setup-go / the audio server: checked here, never installed. Returns { ok, text, env? }. */
 function checkPrereq(m, job, ns = null) {
   if (m.tool === 'node') {
     const want = readFileSync(join(ROOT, m.versionFile ?? '.nvmrc'), 'utf8').trim().replace(/^v/, '');
@@ -177,30 +177,6 @@ function checkPrereq(m, job, ns = null) {
     const cmp = compareVersions(have, want);
     if (cmp < 0) return { ok: false, text: `go ${have} is older than go.mod's ${want}: install ${TOOL_HINTS.go}` };
     return { ok: true, text: cmp === 0 ? `go ${have} matches go.mod` : `go ${have} is newer than go.mod's ${want} (CI uses ${want}); results may differ` };
-  }
-  if (m.tool === 'llvm') {
-    const env = {};
-    const notes = [];
-    for (const [variable, local] of [['CC_wasm32_unknown_unknown', 'clang'], ['AR_wasm32_unknown_unknown', 'llvm-ar']]) {
-      const ciPath = job.env[variable];
-      if (ciPath === undefined) continue;
-      const line = (bin) => {
-        const v = toolVersion(bin);
-        return v !== null && new RegExp(`version ${m.version.replace('.', '\\.')}\\.`).test(v) ? v.split('\n').find((l) => /version/.test(l)).trim() : null;
-      };
-      if (existsSync(ciPath) && line(ciPath)) {
-        notes.push(`${variable}=${ciPath} (${line(ciPath)})`);
-        continue;
-      }
-      const found = spawnSync('bash', ['-c', `command -v ${local}`], { encoding: 'utf8' }).stdout.trim();
-      if (found && line(found)) {
-        env[variable] = found;
-        notes.push(`${variable}=${found} stands in for ${ciPath} (${line(found)})`);
-        continue;
-      }
-      return { ok: false, text: `${ciPath} is missing and no ${local} on PATH is LLVM ${m.version}.x: install clang and llvm ${m.version} (Arch: pacman -S clang llvm; Debian/Ubuntu: apt.llvm.org clang-${m.version.split('.')[0]} llvm-${m.version.split('.')[0]})` };
-    }
-    return { ok: true, text: notes.join('\n'), env };
   }
   if (m.tool === 'audio') {
     if (!has('pactl')) return { ok: false, text: `no pactl: install ${TOOL_HINTS.pactl}` };

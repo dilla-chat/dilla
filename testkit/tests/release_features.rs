@@ -22,7 +22,6 @@ const SHIPPING: &[&str] = &[
     "dilla-client",
     "dilla-media",
     "dilla-bot-core",
-    "dilla-core-wasm",
     "dilla-core-wasi",
 ];
 
@@ -240,22 +239,14 @@ fn no_release_workflow_turns_on_all_features_or_testing_host() {
                 continue;
             }
             // A release-only workflow may not mention either anywhere; in the others, a `--release`
-            // cargo build (the shipping form) or a wasm-pack build may not.
-            let release_line = release_only
-                || (code.contains("cargo build") && code.contains("--release"))
-                || code.contains("wasm-pack build");
+            // cargo build (the shipping form) may not.
+            let release_line = release_only || (code.contains("cargo build") && code.contains("--release"));
             if !release_line {
                 continue;
             }
             assert!(
                 !code.contains("--all-features") && !code.contains("testing-host"),
                 "{file}:{}: a release step enables every feature or `testing-host`: {code}",
-                n + 1
-            );
-            // wasm-pack builds dilla-core-wasm; it takes no features at all.
-            assert!(
-                !(code.contains("wasm-pack build") && code.contains("--features")),
-                "{file}:{}: wasm-pack builds dilla-core-wasm with extra features: {code}",
                 n + 1
             );
         }

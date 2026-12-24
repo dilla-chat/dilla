@@ -47,24 +47,7 @@ for c in cargo-clippy rustfmt; do
   [ -x "$cargo_home/bin/$c" ] || note "component binary $cargo_home/bin/$c"
 done
 
-# 4. wasm-bindgen-cli must match the wasm-bindgen crate in Cargo.lock exactly:
-#    the crate and the CLI share a SCHEMA_VERSION (facts-ci.md 1.6).
-#    Skipped until the workspace lockfile exists (it arrives in task 1).
-if [ -f "$here/Cargo.lock" ]; then
-  locked=$(awk '/^name = "wasm-bindgen"$/{getline; sub(/^version = "/,""); sub(/"$/,""); print; exit}' "$here/Cargo.lock")
-  if [ -z "$locked" ]; then
-    printf 'note: Cargo.lock does not contain wasm-bindgen; skipping the CLI check\n'
-  elif [ ! -x "$cargo_home/bin/wasm-bindgen" ]; then
-    note "$cargo_home/bin/wasm-bindgen (Cargo.lock pins wasm-bindgen $locked)"
-  else
-    cli=$("$cargo_home/bin/wasm-bindgen" --version | awk '{print $2}')
-    [ "$cli" = "$locked" ] || note "wasm-bindgen CLI $locked (found $cli)"
-  fi
-else
-  printf 'note: no Cargo.lock yet; skipping the wasm-bindgen CLI check\n'
-fi
-
-# 5. the other two toolchains this repository builds with
+# 4. the other two toolchains this repository builds with
 node_major=$(node --version 2>/dev/null | sed 's/^v//' | cut -d. -f1 || true)
 if [ -z "$node_major" ] || [ "$node_major" -lt 24 ]; then
   note "node >= 24 (found ${node_major:-none})"

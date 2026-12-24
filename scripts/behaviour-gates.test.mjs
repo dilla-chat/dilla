@@ -53,10 +53,10 @@ test('behaviour_gate_table_complete: every Rust reference is a real test functio
   assert.deepEqual(missing, [], 'Rust references that name no test function');
 });
 
-test('the frozen titles of the retired suites are all there and none is read from a deleted directory', () => {
+test('the frozen titles of the retired suites are all there', () => {
   const frozen = frozenTitles();
   assert.ok(frozen.length > 200, `${FROZEN_TITLES} holds the frozen web, voice and Electron titles`);
-  assert.ok(frozen.every(([file]) => /^(e2e\/web|e2e\/voice|packages\/desktop\/test\/electron)\//.test(file)));
+  assert.ok(frozen.every(([file]) => /^(e2e\/web|e2e\/voice|packages\/desktop\/test\/electron|retired-media)\//.test(file)));
   assert.ok(e2eTitles().length >= frozen.length);
 });
 

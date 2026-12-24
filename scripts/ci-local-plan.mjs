@@ -153,7 +153,6 @@ export const TOP_LEVEL_KEYS = ['name', 'on', 'permissions', 'concurrency', 'env'
 const MEMO_RUNS = [
   /^npm ci$/,
   /^bash scripts\/install-ci-tool\.sh \S+$/,
-  /^wasm-pack build .+$/,
 ];
 
 const APT_RUNS = [
@@ -162,7 +161,6 @@ const APT_RUNS = [
 ];
 
 const PLAYWRIGHT_INSTALL =/^(?:npx playwright|node node_modules\/playwright\/cli\.js) install --with-deps ((?:chromium|firefox|webkit)(?: (?:chromium|firefox|webkit))*)$/;
-const CLANG_STEP_NAME = /^clang (\d+) for the wasm C build$/;
 const PRLIMIT_LINE = /^sudo prlimit --pid "\$\$" --memlock=(\d+):(\d+)$/;
 
 /** Expressions a step that runs may carry, and what they are locally. */
@@ -257,13 +255,6 @@ export function classifyStep(step, job = {}) {
   }
   if (step.run === undefined) throw new Error('a step with neither uses: nor run: is unmapped');
   const script = String(step.run).replace(/\n$/, '');
-  const clang = CLANG_STEP_NAME.exec(step.name ?? '');
-  if (clang) {
-    // scripts/ci-llvm.sh pins the apt.llvm.org build of the line the step names; an inline step checks its version.
-    const version = script === 'bash scripts/ci-llvm.sh install' ? clang[1] : /clang version (\d+\.\d+)\./.exec(script)?.[1];
-    if (!version) throw new Error(`step "${step.name}" no longer checks a clang version`);
-    return { kind: 'prereq', tool: 'llvm', version, reason: 'apt.llvm.org packages: the local LLVM of the same line stands in' };
-  }
   if (APT_RUNS.some((re) => re.test(script))) return { kind: 'noop', reason: 'apt cache: no apt here' };
   if (script === 'sccache --show-stats' || script === 'bash scripts/ci-sccache-start.sh') return { kind: 'noop', reason: 'sccache: CI-only compiler cache' };
   // The runner's AppArmor strips capabilities from unprivileged user namespaces; a local host either allows them,
