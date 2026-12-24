@@ -416,6 +416,66 @@ func TestRemovalInAnUnviewableChannelAnswersAsIfItDidNotExist(t *testing.T) {
 	})
 }
 
+// An exact replay is no exception to the view requirement (protocol/07, protocol/10): the receipt of an accepted
+// removal is handed back only to an actor who still sees the channel. Once the view is gone, the same bytes get the
+// unknown group's answer, with and without receipt_only, so a moderator shut out of a channel cannot use a proof
+// they kept to learn that its group is still there. The removal itself stands.
+func TestAReplayAfterTheActorLostTheViewAnswersAsAnUnknownGroup(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		f := newRemovalFixture(t, repo)
+		mod := f.member(t, f.role(t, "mods", 5, api.PermManageMessages))
+		support, group := f.textChannel(t, "support")
+		unknown := id.New()
+		post := func(g id.ID, query string, body []byte) *httptest.ResponseRecorder {
+			return doCBORAuth(f.h, http.MethodPost, removalPath(g)+query, body, mod.token)
+		}
+		queries := []string{"", "?receipt_only=1"}
+		body := f.proofOf(t, mod, group, 1)
+		first := post(group, "", body)
+		f.removed(t, "the removal", first, group, 1)
+		// While the moderator sees the channel, the same bytes return the first receipt.
+		for _, query := range queries {
+			if again := post(group, query, body); again.Code != http.StatusOK || !bytes.Equal(again.Body.Bytes(), first.Body.Bytes()) {
+				t.Fatalf("an exact replay%s by an actor who sees the channel = %d %x, want the receipt 200 %x",
+					query, again.Code, again.Body.Bytes(), first.Body.Bytes())
+			}
+		}
+		// The channel is taken from the moderator.
+		overwrite(t, repo, support, overwriteOfAMember, mod.user.ID, 0, api.PermViewChannel)
+		for _, query := range queries {
+			missing := post(unknown, query, f.proofOf(t, mod, unknown, 1))
+			if code, detail := refusal(t, missing.Body.Bytes()); missing.Code != http.StatusNotFound || code != codeNotFound || detail != detailNoSuchObject {
+				t.Fatalf("an unknown group%s = %d %s %q, want 404 %s %q", query, missing.Code, code, detail, codeNotFound, detailNoSuchObject)
+			}
+			got := post(group, query, body)
+			if got.Code != missing.Code || !bytes.Equal(got.Body.Bytes(), missing.Body.Bytes()) {
+				t.Fatalf("an exact replay%s after the actor lost the view = %d %x, want the unknown group's %d %x",
+					query, got.Code, got.Body.Bytes(), missing.Code, missing.Body.Bytes())
+			}
+			for _, header := range []string{"Content-Type", "Cache-Control"} {
+				if g, w := got.Header().Get(header), missing.Header().Get(header); g != w {
+					t.Fatalf("an exact replay%s after the actor lost the view has %s %q, want the unknown group's %q", query, header, g, w)
+				}
+			}
+		}
+		// The removal stands, recorded once: the tombstone, its row, one event and one notification.
+		if row, err := repo.GetAppMessage(t.Context(), group, 1); err != nil || row.DeletedAt == nil {
+			t.Fatalf("after the refused replays the message is %+v, %v; want the tombstone kept", row, err)
+		}
+		if page, err := repo.ListModerationRemovals(t.Context(), group, 0, 10); err != nil || len(page.Rows) != 1 {
+			t.Fatalf("after the refused replays the group's removals are %+v, %v; want the one accepted", page, err)
+		}
+		if events, notified := f.recorded(t); events != 1 || notified != 1 {
+			t.Fatalf("the removal and its replays recorded %d events and %d notifications, want 1 and 1", events, notified)
+		}
+		// The receipt was withheld, not lost: with the view back the same bytes return it again.
+		noOverwrite(t, repo, support, overwriteOfAMember, mod.user.ID)
+		if again := post(group, "", body); again.Code != http.StatusOK || !bytes.Equal(again.Body.Bytes(), first.Body.Bytes()) {
+			t.Fatalf("an exact replay once the view is back = %d %x, want the receipt 200 %x", again.Code, again.Body.Bytes(), first.Body.Bytes())
+		}
+	})
+}
+
 // badSignatureOf is a removal request body with one bit of its signature flipped (the body's last byte).
 func badSignatureOf(body []byte) []byte {
 	out := bytes.Clone(body)
@@ -691,6 +751,43 @@ func TestAMuteWhoseCallCannotBeListedChangesNothing(t *testing.T) {
 	}
 	if flags := m.flagsOf(t); len(flags) != 0 {
 		t.Fatalf("a mute that could not be decided stored %v", flags)
+	}
+}
+
+// A channel hidden from the caller is never asked, so its room is never listed (protocol/09 "A channel's deny"). With
+// an SFU that can list no room, a mute of a member who sits in a hidden channel that denies the caller lands all the
+// same, and the SFU was not asked about any room. Listing that room would be an oracle by itself, whatever was done
+// with the answer: a round trip to the SFU, and a failure, that depend on a hidden channel's call.
+func TestAMuteNeverListsTheRoomOfAChannelHiddenFromTheCaller(t *testing.T) {
+	m := newMoveEnv(t, 0)
+	muters := createRole(t, m.e, m.cid, m.ownerTok, "muters", 11, api.PermMuteMembers)
+	grant(t, m.e, m.cid, m.ownerTok, m.mod, muters, http.StatusNoContent)
+	// "voice" holds the member (newMoveEnv), is private to the member and denies the moderator's role.
+	everyone := everyoneRoleOf(t, m.e, m.cid)
+	overwrite(t, m.e.Repo, m.ch, overwriteOfARole, everyone, 0, api.PermViewChannel)
+	overwrite(t, m.e.Repo, m.ch, overwriteOfAMember, m.member, api.PermViewChannel, 0)
+	overwrite(t, m.e.Repo, m.ch, overwriteOfARole, muters, 0, api.PermMuteMembers)
+	m.stub.mu.Lock()
+	m.stub.listFail = errors.New("stub SFU: the room cannot be listed")
+	m.stub.mu.Unlock()
+	before := len(m.stub.listedRooms())
+	m.muted(t, "a mute of a member in a hidden channel, while no room can be listed", m.member, m.modTok, 1, 0)
+	m.muted(t, "the deafen there", m.member, m.modTok, 1, 1)
+	m.muted(t, "the undo there", m.member, m.modTok, 0, 0)
+	if listed := m.stub.listedRooms()[before:]; len(listed) != 0 {
+		t.Fatalf("a mute of a member in a channel hidden from the moderator listed %d rooms, want none", len(listed))
+	}
+	// The same channel is asked once the moderator can view it: it denies them, so whether the member is there
+	// decides, and that cannot be read. This is what tells the mutes above passed for the view, not for the setup.
+	overwrite(t, m.e.Repo, m.ch, overwriteOfAMember, m.mod, api.PermViewChannel, 0)
+	if status, body := putVoiceMod(m.e, m.cid, m.member, m.modTok, 1, 0); status != http.StatusInternalServerError {
+		t.Fatalf("a mute once the moderator views the denying channel, while its room cannot be listed = %d %x, want 500", status, body)
+	}
+	if listed := m.stub.listedRooms()[before:]; len(listed) != 1 || listed[0] != m.room {
+		t.Fatalf("a mute a viewable channel may deny listed %d rooms, want the channel's one", len(listed))
+	}
+	if flags := m.flagsOf(t); len(flags) != 0 {
+		t.Fatalf("after the undo and a mute that could not be decided the flags are %v, want none", flags)
 	}
 }
 
