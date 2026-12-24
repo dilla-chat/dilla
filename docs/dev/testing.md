@@ -27,8 +27,8 @@ assertions, each in its own `cargo test` call. What a miss does differs:
   is a `Share frame rate` warning on the run.
 - The 60 fps budget is a `Share frame rate` warning in every tier. Its figure depends on the runner's CPU: on the shared
   runner it missed in 7 of the 8 nightly-tier runs of 20 to 24 December 2026, while the 30 fps budget held in all of
-  them. The test prints its numbers when it misses (they are in the job's log, under the failed test), so a real
-  regression shows when you compare nights. A night that meets the budget prints none.
+  them. The test's numbers are in the job's log on every run, met or missed (`--show-output`), so a real regression
+  shows when you compare nights.
 
 What each tier proves:
 
