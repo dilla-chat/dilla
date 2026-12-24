@@ -4,7 +4,7 @@
 
 **Goal:** Close the follow-ups parked by the winter batch (PR #303): a pins loading and error state, gone voice channels and players, a livekit-client 2.26 re-audit, one error-code vocabulary, fewer privacy-guard false positives, a wider Windows throw guard, and the missing tests.
 
-**Architecture:** Small, independent fixes in the GPUI desktop client (`clients/desktop/dilla-client`, `dilla-desktop`, `dilla-media`), the vendored webrtc-sys guard, the web media harness (`packages/media`) and `scripts/check-log-privacy.mjs`. No wire or server change.
+**Architecture:** Small, independent fixes in the GPUI desktop client (`clients/desktop/dilla-client`, `dilla-desktop`, `dilla-media`), the vendored webrtc-sys guard, the web media harness (`packages/media`) and `scripts/check-log-privacy.mjs`. T10 changes server retention, so the server ships with the next desktop release.
 
 **Tech Stack:** Rust (GPUI, tokio), TypeScript (livekit-client 2.26.3), Node test runner, Go (comments only).
 
@@ -270,7 +270,54 @@
 - [ ] **Step 5: Docs.** README (what works, and the packages table), CONTRIBUTING CI areas, docs/dev/testing.md: media coverage is the Rust `dilla-media` live tests. No user-visible change.
 - [ ] **Step 6: Commit.**
 
+### Task 10: A member device with no cursor holds the prune floor
+
+**Context:** Jonas, 2026-12-24: "Count cursorless as 0". `MinCursor` (`internal/store/sqlite/queries/messages.sql:121-136` and the Postgres twin) takes the minimum over `device_cursors` rows only, so the sweep (`internal/ds/retention.go:131`, `:149`) can prune past a member device that has never posted a cursor. That device then reads 410 `E_PRUNED` for good (`internal/ds/message.go:295`). This is the root of the Bot release-post failure on main; see `.superpowers/sdd/2026-12-24-winter-followups/bot-release-debug-report.md`.
+
+**Files:**
+- Modify: `internal/store/sqlite/queries/messages.sql` and `internal/store/postgres/queries/messages.sql` (`MinCursor`), then regenerate sqlc. Find the project's sqlc command; don't hand-edit `*.sql.go`.
+- Modify: `internal/store/{sqlite,postgres}/repo.go` `MinCursor`, only if the signature must change.
+- Test: `internal/ds/retention_test.go`. Replace the pinned "a row at zero versus no row" behaviour (`:619-625`, `silentMember`/`laggardMember`).
+- Docs: the retention section of the design and deploy docs that describe the floor (grep "MinCursor" and "until every member cursor").
+
+**Rule (exact):** the floor is the minimum over every eligible **current member device** of the group, where a member device with no cursor row counts as `0`.
+- **Current member device:** a `group_members` row (or the equivalent) with no removed epoch.
+- **Eligibility, cursor rows:** unchanged. The device isn't revoked, the user isn't disabled, and `c.updated >= activeSince`.
+- **Eligibility, no cursor row:** the same, except that the horizon is measured from when the device became a member (its membership or added timestamp; use the column the schema has, and name it in the report). So a member added more than 90 days ago that has never read stops holding the floor, like an abandoned cursor.
+- **Holding the floor:** a cursor row whose device or user row is missing still holds it (the existing LEFT JOIN rule).
+
+**Interfaces:** `MinCursor(ctx, groupID, activeSince) (uint64, error)` keeps its signature unless the horizon needs another argument; if it changes, update every caller.
+
+- [ ] **Step 1: Write the failing tests** in retention_test.go:
+  - `a_member_device_with_no_cursor_holds_the_floor_at_zero`: two members, one cursor at 50, one member with no row; the sweep prunes nothing.
+  - `a_cursorless_member_added_past_the_horizon_does_not_hold_the_floor`: the membership's added time is more than 90 days before now; the floor is the other cursor.
+  - `a_removed_member_without_a_cursor_does_not_hold_the_floor`: removed epoch set; the floor is the other cursor.
+  - `a_revoked_cursorless_device_does_not_hold_the_floor`.
+  - Run them on SQLite and Postgres, the way the existing retention tests do.
+- [ ] **Step 2: Run** them and expect the first test to FAIL. Then implement in both dialects and regenerate.
+- [ ] **Step 3: Run** `go test ./internal/ds/ ./internal/store/...` on both dialects, using the repo's Postgres test setup (see server.yml's go-postgres job), plus `go vet`. Expected: PASS.
+- [ ] **Step 4: Docs.** Note the change in the server release notes draft if the repo keeps one for the next release; otherwise mention it in the report. Commit.
+
+### Task 11: A Bot stuck on E_PRUNED asks to be re-added
+
+**Context:** Jonas, 2026-12-24: "Ask to be re-added". Today a text-group sync that gets `E_PRUNED` fails the group forever (`internal/bot/service/membership_reconcile.go:516-519`). The only `E_PRUNED` handling is in the music call join (`cmd/dillabot/music_call_join.go:523`). Task 10 makes this rare, but a long outage past the 90-day horizon can still cause it.
+
+**Files:** `internal/bot/service/membership_reconcile.go` and its tests. Touch `cmd/dillabot/*` only where the re-add request is wired.
+
+**Behaviour:**
+- When a Bot channel's text-group sync gets `E_PRUNED`, the Bot forgets its local MLS state for that group. Reuse the existing forget path (`forgetNonBotChannelGroups` or the helper it calls), and don't write a new one.
+- The channel is then reported through the existing `needsReAdd` and `channels.Membership(left, needsReAdd)` path, so it gets re-added exactly as when no Welcome arrives. Read where `needsReAdd` leads and confirm that this ends in a fresh Welcome. If it ends only in a log line, report it as NEEDS_CONTEXT, and don't invent a server call.
+- The Bot does this once per pruned episode, with no loop: a group that keeps returning `E_PRUNED` after re-adding is logged once by error class.
+- Log class only. New log lines carry no id, name or content.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `a_pruned_bot_channel_group_is_forgotten_and_reported_for_re_add`
+  - `a_pruned_group_does_not_stop_the_other_groups` (keep it if the debugger's fix round already added an equivalent; cite it)
+  - `a_group_that_stays_pruned_is_reported_once`
+- [ ] **Step 2: Implement.** Run `go test ./internal/bot/... ./cmd/dillabot/...` and `go vet`. Expected: PASS.
+- [ ] **Step 3: Commit.**
+
 ## Order and models
 
-- **Order:** T1, T2 and T6 touch disjoint files, so they can run in parallel. T3 runs alone (opus). T4, then T5, because both touch `check-log-privacy.mjs`. T7 runs after T1 and T4, because it touches the messages.rs and session.rs areas. T8, then T9 (added 2026-12-24 for Jonas's "Remove, Rust peer"): T9 deletes what T8 replaces.
-- **Models:** sonnet for T1, T2, T4, T5, T6, T7, T9; opus for T3, T8 (E2EE test design) and the final reviews.
+- **Order:** T1, T2 and T6 touch disjoint files, so they can run in parallel. T3 runs alone (opus). T4, then T5, because both touch `check-log-privacy.mjs`. T7 runs after T1 and T4, because it touches the messages.rs and session.rs areas. T8, then T9 (added 2026-12-24 for Jonas's "Remove, Rust peer"): T9 deletes what T8 replaces. T10 and T11 (added 2026-12-24 for Jonas's "Count cursorless as 0" and "Ask to be re-added"): T10 runs at once, because it touches the store and ds; T11 runs after the Bot cursor fix round, in the same files.
+- **Models:** sonnet for T1, T2, T4, T5, T6, T7, T9; opus for T3, T8 (E2EE test design), T10 and T11 (retention and MLS group state) and the final reviews.
