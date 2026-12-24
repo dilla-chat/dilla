@@ -116,8 +116,12 @@ What that means in practice:
   push always runs the Bot shard, and a push that a green pull request run already covered (same tree) runs only that Bot shard. When no green base is found, everything runs.
 
 A gate tests `!= 'false'`, so a missing output runs the job.
-Skipped jobs count as passed for required checks. Each `*-ok` job needs every other job of its workflow and is red
-when any failed or was cancelled. No container image is built or published. A new
+Skipped jobs count as passed for required checks. Each `*-ok` job needs every other job of its workflow and passes only
+when every one of them ended `success` or `skipped` and at least one succeeded. Every other result fails the check:
+`failure`, `cancelled`, an empty value, a word GitHub adds later, and `abandoned`, which GitHub reports for a job that
+never got a runner (its documentation lists four results, and `abandoned` is not one of them). The nightly report
+applies the same rule (`conclusionOf` in `scripts/ci-nightly-issue.mjs`), and `npm run check:ci` holds both workflows
+and the script to it. No container image is built or published. A new
 job belongs to one workflow (`REQUIRED_JOBS` in `scripts/check-ci-workflow.mjs`) and needs `needs: changes`, an
 `if:`, an entry in that workflow's `JOB_GATES`, and a place in the workflow's completion needs (server jobs go in `server-work-complete`, desktop-gpui jobs in `desktop-gpui-ok`'s `needs`);
 `npm run check:ci` enforces them. A new test or build that reads a file from another area needs a path rule: a guard test in
@@ -137,7 +141,8 @@ evidence exists.
 
 `ci-rerun-starved.yml` re-runs the failed jobs of a `server` or `desktop-gpui` run once. It acts only on attempt 1 of a run
 that concluded `failure`, when at least one job never got a runner and no job really failed. A run with a real failure
-is never re-run.
+is never re-run. A job that never got a runner fails the workflow's required check, so when the job starves in the
+re-run too, the check stays red until you re-run the job by hand.
 
 ### Dependency updates
 

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AREAS, gateExpression, JOB_GATES, jobRuns, MIRRORED_WORKFLOWS, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
+import { PASSING_RESULTS } from './ci-nightly-issue.mjs';
 import { localMirrorProblems } from './ci-local-plan.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 import { createRequire } from 'node:module';
@@ -20,7 +21,7 @@ export const REQUIRED_JOBS = {
     'docs',
     'ci-watchdog',
     'server-work-complete',
-    // The aggregator: one check that is red when any job failed or was cancelled and green when the rest passed or were skipped by design.
+    // The aggregator: one check that is green only when every other job ended success or skipped (a skip is by design), OK_NEEDS_STEP.
     'server-ok',
     // The installers server-release.yml publishes and the Bot operation drift guard, with their tests.
     'server-scripts',
@@ -54,6 +55,44 @@ export const REQUIRED_JOBS = {
   // the three OS builds, the Linux shards, the two package jobs, the aggregate check and the nightly issue.
   'desktop-gpui': ['check-tree', 'same-tree', 'changes', 'gpui', 'gpui-linux', 'gpui-mac-package', 'gpui-win-package', 'desktop-gpui-ok', 'nightly-report'],
 };
+
+/**
+ * The one rule of both required checks (server-ok, desktop-gpui-ok): a check passes only when every job it needs ended
+ * `success` or `skipped` and at least one succeeded. It is conclusionOf's rule (scripts/ci-nightly-issue.mjs) in jq, built
+ * from the same PASSING_RESULTS, so the two cannot drift. An allowlist fails closed: `failure`, `cancelled`, an empty
+ * value and a word nobody has seen yet are all red, and so is `abandoned`, the result a job that never got a runner
+ * reports (nightly run 51562972317: the old test, `contains(needs.*.result, 'failure') || contains(needs.*.result,
+ * 'cancelled')`, passed it, and the check went green with no Mac leg).
+ *
+ * The ok jobs have no checkout, so the rule is one jq program (jq is on the runner image) over `toJSON(needs)`, which
+ * reaches it through env and never inline in the script. `jq -e` exits 1 on false; a missing jq, an empty value and
+ * JSON it cannot read fail the step as well.
+ */
+export const OK_NEEDS_RULE = `all(.[]; ${PASSING_RESULTS.map((result) => `.result == "${result}"`).join(' or ')}) and any(.[]; .result == "success")`;
+export const OK_NEEDS_STEP = {
+  name: 'Every needed job ended success or skipped, and at least one succeeded',
+  env: { NEEDS: '${{ toJSON(needs) }}' },
+  run: `jq -e '${OK_NEEDS_RULE}' <<<"$NEEDS"`,
+};
+/** The rule server-ok keeps beside it: a skipped ci-watchdog is accepted on a fork pull request only (its token cannot cancel a run). */
+const OK_WATCHDOG_STEP = { if: "needs.ci-watchdog.result == 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)", run: 'exit 1' };
+/**
+ * The problems with an ok job's steps (`job` is the parsed job): OK_NEEDS_STEP first, then `extra` (server-ok's watcher
+ * rule), then `echo ok`, and nothing else. So the job stays cheap (no checkout, no action), both workflows carry the
+ * rule in the same words, and no other step can turn a red need green. The old two-word test is named when it is
+ * found, alone or beside the new rule.
+ */
+function okStepProblems(job, name, file, extra = []) {
+  const steps = Array.isArray(job?.steps) ? job.steps : [];
+  const problems = [];
+  if (JSON.stringify(steps).includes('needs.*.result')) {
+    problems.push(`${file}: job "${name}" uses the old two-word test (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')): every other result passes it, such as the abandoned of a job that never got a runner`);
+  }
+  if (!drSame(steps, [OK_NEEDS_STEP, ...extra, { run: 'echo ok' }])) {
+    problems.push(`${file}: job "${name}" must pass only when every needed job ended success or skipped: its steps are the needs rule (name: ${OK_NEEDS_STEP.name}; env NEEDS: ${OK_NEEDS_STEP.env.NEEDS}; run: ${OK_NEEDS_STEP.run})${extra.length > 0 ? ', the watcher rule' : ''} and \`echo ok\`, and nothing else`);
+  }
+  return problems;
+}
 
 /** The nightly run (02:17 UTC) on main of the workflows WORKFLOWS marks `nightly` (desktop). */
 export const NIGHTLY_CRON = '17 2 * * *';
@@ -143,8 +182,7 @@ const REQUIRED_STEPS = {
     "uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        if: needs.changes.outputs.text != 'false'",
     "name: profile-text tables are current\n        if: needs.changes.outputs.text != 'false'\n        run: node scripts/gen-profile-text-tables.mjs --download --check \"$RUNNER_TEMP/ucd\"",
   ],
-  // The final gate of each workflow runs regardless of dependency results, alongside its no-op completion barrier.
-  'server-ok': ["contains(needs.*.result, 'failure')", "contains(needs.*.result, 'cancelled')"],
+  // server-ok has no entry here: its steps are pinned whole (okStepProblems), the needs rule first.
   // The testkit artifact hand-off: rust-native builds and uploads it, go downloads it.
   'rust-native': [
     'cargo fmt --all --check',
@@ -670,6 +708,7 @@ function checkCiWorkflow(root, workflow) {
       if (!body.includes("      - if: needs.ci-watchdog.result == 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)\n        run: exit 1")) {
         problems.push(`${file}: job "${ok}" may accept a skipped watcher only for fork pull requests`);
       }
+      if (doc !== null) problems.push(...okStepProblems(doc?.jobs?.[ok], ok, file, [OK_WATCHDOG_STEP]));
       for (const other of Object.keys(jobs)) {
         if (other !== ok && !needList.includes(other)) problems.push(`${file}: job "${ok}" must list "${other}" in its needs:`);
       }
@@ -1009,6 +1048,21 @@ const drSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /** The desktop strings' and design tokens' node tests (release split, Task 1); the gpui job runs them on every OS. */
 export const DESKTOP_NODE_TESTS = 'node --test clients/desktop/strings/*.test.ts clients/desktop/design/*.test.ts';
 /**
+ * The share frame-rate budgets (1080p at 60 and at 30 fps from one app to another): the two tests, run alone, and what a
+ * miss does in each tier. In the nightly tier it fails the step, so the nightly gates on the budgets ($TIER is `nightly`
+ * on the schedule and on a dispatch with tier=nightly: the test nightly-report's `if` repeats). In the pr and release
+ * tiers it is a warning, since a shared runner's spare CPU moves the number. Until 2026-12-24 the line ended in
+ * `|| echo "::warning …"` in every tier, so the budgets gated nothing.
+ */
+export const GPUI_SHARE_FPS_TEST = 'cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1 a_60_fps_share_reaches_the_viewer_at_60_fps a_30_fps_share_reaches_the_viewer_at_30_fps';
+export const GPUI_SHARE_FPS_LINES = [
+  `if ! ${GPUI_SHARE_FPS_TEST}; then`,
+  '  if [ "$TIER" = nightly ]; then echo "::error title=Share frame rate::a share frame-rate budget was missed in the nightly tier, which gates on it; the numbers are in the test output"; exit 1; fi',
+  '  echo "::warning title=Share frame rate::a share frame-rate budget was missed on this runner; the numbers are in the test output"',
+  'fi',
+];
+
+/**
  * desktop-gpui.yml (the GPUI desktop client, on three OSes) is pinned where a silent edit would hide a gap: the token
  * freshness test, the step that builds the Go test host and the WASI core and exports them to every later step, and the
  * `--ignored` runs on Linux (the parity render and dilla-client's real-dillad tests, which a plain `cargo test` skips).
@@ -1135,8 +1189,8 @@ export const GPUI_PINNED_STEPS = {
     '    cargo test -p dilla-parity --locked -- --ignored',
     '    cargo test -p dilla-desktop --features automation --locked --test members',
     '    cargo test -p dilla-desktop --test attachments --test diagnostics --test factors --test hidden_start --test instances --test messages --test notify --test onboarding --test reactions --test search --test server_settings --test share --test shell --test threads --test user_settings --test voice --test voice_settings --locked -- --ignored --skip parity_ --skip a_60_fps_share_reaches_the_viewer_at_60_fps --skip a_30_fps_share_reaches_the_viewer_at_30_fps',
-    '    # The share frame-rate tests are throughput budgets (1080p software encode and decode for two apps): measured one at a time, not beside the other ignored tests. A miss is a warning, not a failure: on a shared runner the budget measures its spare CPU as much as the app (42-60 fps for the same tree).',
-    '    cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1 a_60_fps_share_reaches_the_viewer_at_60_fps a_30_fps_share_reaches_the_viewer_at_30_fps || echo "::warning title=Share frame rate::a share frame-rate budget was missed on this runner; the numbers are in the test output"',
+    "    # The share frame-rate tests are throughput budgets (1080p software encode and decode for two apps): measured one at a time, not beside the other ignored tests. A miss fails the step in the nightly tier, the run that gates on the budgets (TIER is nightly on the schedule and on a dispatch with tier=nightly, the test nightly-report's `if` repeats). In the pr and release tiers it is a warning: on a shared runner the budget measures its spare CPU as much as the app (42-60 fps for the same tree).",
+    ...GPUI_SHARE_FPS_LINES.map((line) => `    ${line}`),
     '    cargo test -p dilla-desktop --features automation --locked --test members -- --ignored --skip parity_',
     '    cargo test -p dilla-desktop --features automation --test integration --locked -- --ignored',
     '    cargo test -p dilla-desktop --features testing --test soundboard_e2e --locked -- --ignored',
@@ -1261,6 +1315,22 @@ function liveIgnoreSource(source) {
     if (reasons.every((r) => r.startsWith('parity after T6c'))) s = s.replace(forwarded, '');
   }
   return s;
+}
+
+/**
+ * The problems with how the workflow runs the share frame-rate budgets: one step runs them, once, as GPUI_SHARE_FPS_LINES,
+ * so a miss fails the nightly tier and warns in the others. A line counts as running them when it names a budget test
+ * after `--exact` (the plain ignored run names both only to `--skip` them); comment lines do not count.
+ */
+function gpuiShareFrameRateProblems(text, file) {
+  let doc;
+  try { doc = yaml.load(text); } catch { return []; }
+  const runs = Object.values(doc?.jobs ?? {}).flatMap((job) => (Array.isArray(job?.steps) ? job.steps : [])).map((step) => step?.run).filter((run) => typeof run === 'string');
+  const budgetLines = (run) => run.split('\n').filter((line) => !/^\s*#/.test(line) && /--exact\b.*\ba_(?:60|30)_fps_share_reaches_the_viewer_at_(?:60|30)_fps\b/.test(line));
+  const all = runs.flatMap(budgetLines);
+  const want = GPUI_SHARE_FPS_LINES.join('\n');
+  if (all.length === 1 && runs.some((run) => `\n${run}\n`.includes(`\n${want}\n`))) return [];
+  return [`${file}: the share frame-rate budgets must fail their step in the nightly tier and warn in the pr and release tiers: one step runs them, once, exactly as\n${want}`];
 }
 
 /**
@@ -1420,12 +1490,8 @@ const GPUI_CHANGES_JOB = {
     { id: 'areas', run: 'node scripts/ci-areas.mjs', env: { EVENT_NAME: '${{ github.event_name }}', BASE_SHA: '${{ github.event.pull_request.base.sha }}', PUSH_BASE_SHA: '${{ steps.base.outputs.base }}', WITH_BOT: GPUI_WITH_BOT } },
   ],
 };
-/** desktop-gpui-ok, the workflow's one required check: after every job but nightly-report, red on a failure or a cancellation. */
+/** desktop-gpui-ok, the workflow's one required check: after every job but nightly-report, green only by OK_NEEDS_STEP (okStepProblems). */
 const GPUI_OK = 'desktop-gpui-ok';
-const GPUI_OK_STEPS = [
-  { if: "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')", run: 'exit 1' },
-  { run: 'echo ok' },
-];
 
 /**
  * The problems with desktop-gpui.yml's tiers (pr, nightly, release): triggers, run-name, TIER, concurrency and the Bot
@@ -1536,9 +1602,9 @@ function sameTreeProblems(text, file) {
 /**
  * The area gating of desktop-gpui.yml (release split, Task 4): exactly REQUIRED_JOBS['desktop-gpui'], the changes job as
  * pinned, and desktop-gpui-ok, the required check, shaped like server-ok: job-level `if: always()`, every job but
- * nightly-report in its needs, red on a failed or cancelled need. A skipped job (an area the change does not touch) counts
- * as passed, so the check always reports. No line may carry a fail-open escape hatch (FORBIDDEN), but for the ok job's
- * `if: always()` and the sccache statistics step.
+ * nightly-report in its needs, green only when each ended success or skipped and one succeeded (OK_NEEDS_STEP). A skipped
+ * job (an area the change does not touch) counts as passed, so the check always reports. No line may carry a fail-open
+ * escape hatch (FORBIDDEN), but for the ok job's `if: always()` and the sccache statistics step.
  */
 function gpuiAreaProblems(text, file) {
   let doc;
@@ -1557,7 +1623,7 @@ function gpuiAreaProblems(text, file) {
       problems.push(`${file}: job "${GPUI_OK}" must list every other job but nightly-report exactly once in its needs: (missing: ${others.filter((name) => !needs.includes(name)).join(', ') || 'none'})`);
     }
     if (ok.if !== 'always()') problems.push(`${file}: job "${GPUI_OK}" must carry the job-level if: always(), or it is skipped when a job fails and the required check never reports`);
-    if (!drSame(ok.steps, GPUI_OK_STEPS)) problems.push(`${file}: job "${GPUI_OK}" must fail on a failed or cancelled need and otherwise echo ok, and do nothing else`);
+    problems.push(...okStepProblems(ok, GPUI_OK, file));
   }
   const lines = text.split('\n');
   let currentJob = null;
@@ -1615,6 +1681,7 @@ export function checkDesktopGpuiWorkflow(root) {
   problems.push(...hdiutilHelperProblems(root));
   problems.push(...gpuiTierProblems(text, file));
   problems.push(...gpuiNightlyReportProblems(text, file));
+  problems.push(...gpuiShareFrameRateProblems(text, file));
   problems.push(...sameTreeProblems(text, file));
   problems.push(...gpuiAreaProblems(text, file));
   // The macOS CI plan, Task 6: DILLA_PARITY_MEASURE turns every parity comparison into a printed MEASURE line that always

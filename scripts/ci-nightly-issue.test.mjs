@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { conclusionOf, report, ISSUE_TITLE, ISSUE_LABEL } from './ci-nightly-issue.mjs';
+import { conclusionOf, report, ISSUE_TITLE, ISSUE_LABEL, PASSING_RESULTS } from './ci-nightly-issue.mjs';
 
 const RUN = 'https://github.com/o/r/actions/runs/42';
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -87,4 +87,32 @@ test('conclusionOf: any failure or cancelled is failure, a skipped job beside a 
   assert.equal(conclusionOf(['skipped']), 'failure');
   assert.equal(conclusionOf(['skipped', 'skipped']), 'failure');
   assert.equal(conclusionOf([]), 'failure');
+});
+
+// Nightly run 51562972317: a job that never got a runner reported the result `abandoned`, a word GitHub's documentation
+// of `needs.<job>.result` does not list (success, failure, cancelled, skipped). Both attempts' report steps logged these
+// NEEDS_RESULTS, the run counted as green and no issue was opened.
+test('an_abandoned_job_makes_the_nightly_red', () => {
+  assert.equal(conclusionOf(['success', 'abandoned', 'success']), 'failure');
+  assert.equal(conclusionOf('success success success abandoned success abandoned success success'.split(' ')), 'failure', 'attempt 1 of the run');
+  assert.equal(conclusionOf('success success success abandoned success success success success'.split(' ')), 'failure', 'attempt 2 of the run');
+  assert.equal(conclusionOf(['abandoned']), 'failure');
+});
+
+// An allowlist: a result this script has never seen is red, and so is an empty one.
+test('an_unknown_result_makes_the_nightly_red', () => {
+  assert.equal(conclusionOf(['success', 'neutral']), 'failure');
+  assert.equal(conclusionOf(['success', '']), 'failure');
+  for (const result of ['timed_out', 'action_required', 'Success', 'SKIPPED', ' success', 'success ', undefined, null]) {
+    assert.equal(conclusionOf(['success', result]), 'failure', JSON.stringify(result));
+  }
+  assert.deepEqual(PASSING_RESULTS, ['success', 'skipped'], 'the two results a needed job may end with');
+});
+
+test('a_run_of_skipped_and_successful_jobs_is_green', () => {
+  assert.equal(conclusionOf(['success', 'skipped', 'skipped']), 'success');
+  assert.equal(conclusionOf(['skipped', 'success']), 'success');
+  assert.equal(conclusionOf(['success']), 'success');
+  // A run where nothing succeeded proved nothing.
+  assert.equal(conclusionOf(['skipped', 'skipped', 'skipped']), 'failure');
 });

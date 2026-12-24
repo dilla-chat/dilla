@@ -13,10 +13,19 @@ export const ISSUE_LABEL = 'ci-nightly';
 const API_ORIGIN = 'https://api.github.com';
 
 /**
- * The workflow's conclusion from its jobs' `needs.*.result` values: any failure or cancellation is a failure, and so is a
- * run where nothing succeeded (all skipped, or no jobs): a nightly that proved nothing is not green.
+ * The two results a needed job may end with for a run to count as green. An allowlist: every other value is red, which
+ * covers `failure` and `cancelled`, an empty value, a word GitHub adds later, and `abandoned`, the result a job that never
+ * got a runner reports although the documentation of `needs.<job>.result` lists four words (nightly run 51562972317
+ * counted as green on it). The ok jobs of both workflows carry the same rule (OK_NEEDS_STEP in
+ * scripts/check-ci-workflow.mjs is built from this list).
  */
-export const conclusionOf = (results) => (results.some((r) => r === 'failure' || r === 'cancelled') || !results.includes('success') ? 'failure' : 'success');
+export const PASSING_RESULTS = ['success', 'skipped'];
+
+/**
+ * The workflow's conclusion from its jobs' `needs.*.result` values: a result outside PASSING_RESULTS is a failure, and so
+ * is a run where nothing succeeded (all skipped, or no jobs): a nightly that proved nothing is not green.
+ */
+export const conclusionOf = (results) => (results.every((r) => PASSING_RESULTS.includes(r)) && results.includes('success') ? 'success' : 'failure');
 
 /** One GitHub API call. Redirects are refused and the token is never logged. A 4xx/5xx is an error unless its status is in `tolerate`. */
 async function call({ token, fetchImpl, method = 'GET', path, body, tolerate = [] }) {

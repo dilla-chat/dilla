@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS } from './check-ci-workflow.mjs';
+import { checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_TEST, GPUI_NIGHTLY_REPORT_IF } from './check-ci-workflow.mjs';
+import { conclusionOf, PASSING_RESULTS } from './ci-nightly-issue.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
 // A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
@@ -420,8 +421,10 @@ const OK_JOB = (workflow, jobs) => `  ${WORKFLOWS[workflow].ok}:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-        run: exit 1
+      - name: ${OK_NEEDS_STEP.name}
+        env:
+          NEEDS: \${{ toJSON(needs) }}
+        run: ${OK_NEEDS_STEP.run}
       - if: needs.ci-watchdog.result == 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         run: exit 1
       - run: echo ok
@@ -1469,10 +1472,10 @@ test('each ok job lists every other job of its workflow', () => {
   }
 });
 
-test('an ok job without the failure check, or without always(), is reported', () => {
-  let problems = checkWorkflow(fixture(GOOD.replace("contains(needs.*.result, 'cancelled')", 'false')));
-  assert.ok(problems.some((p) => p.includes('"server-ok"') && p.includes('cancelled')), problems.join('\n'));
-  problems = checkWorkflow(fixture(GOOD.replace('    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - if: contains', '    runs-on: ubuntu-latest\n    steps:\n      - if: contains')));
+test('an ok job without the needs rule, or without always(), is reported', () => {
+  let problems = checkWorkflow(fixture(mustChange(GOOD, `run: ${OK_NEEDS_STEP.run}`, 'run: true')));
+  assert.ok(problems.some((p) => p.includes('"server-ok"') && p.includes('success or skipped')), problems.join('\n'));
+  problems = checkWorkflow(fixture(mustChange(GOOD, `    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - name: ${OK_NEEDS_STEP.name}`, `    runs-on: ubuntu-latest\n    steps:\n      - name: ${OK_NEEDS_STEP.name}`)));
   assert.ok(problems.some((p) => p.includes('"server-ok"') && p.includes('always()')), problems.join('\n'));
 });
 
@@ -1678,9 +1681,10 @@ test('each pinned property of the re-run-starved workflow is enforced', () => {
 });
 
 // Plan Review Focus 3: ci-watchdog fails open (an API error ends it with exit 0), so a green watcher says nothing about
-// the work. Each ok job's own steps must still turn red on a failed or cancelled need. This runs the real ok job's
-// steps against crafted `needs` results with a small evaluator for the expression forms they use.
-function evalExpression(source, ctx) {
+// the work. Each ok job's own steps must still turn red on a need that ended neither success nor skipped. This runs the
+// real ok job's steps against crafted `needs` results: the needs rule in bash and jq, the `if:` of the others with a small
+// evaluator for the expression forms they use.
+function evalExpression(source, ctx, raw = false) {
   const tokens = source.match(/'[^']*'|&&|\|\||==|!=|[(),]|[A-Za-z_][\w.*-]*/g);
   assert.equal(tokens.join(''), source.replace(/\s+/g, ''), `unparsed expression: ${source}`);
   let at = 0;
@@ -1707,14 +1711,36 @@ function evalExpression(source, ctx) {
   const or = () => { let value = and(); while (peek() === '||') { take(); const right = and(); value = value || right; } return value; };
   const value = or();
   assert.equal(at, tokens.length, `trailing tokens in: ${source}`);
-  return Boolean(value);
+  return raw ? value : Boolean(value);
 }
 
-/** Whether the ok job ends green: its steps run in order and the first one that runs `exit 1` fails it. */
+/**
+ * Runs a step that reads the needs the way the runner runs it (no `shell:`, so `bash -e`), with the step's env: `needs`
+ * fills `${{ toJSON(needs) }}`, as JSON or, when it is a string, as that text. The result depends on the script and
+ * that text alone, so a repeat (the same needs for another event) is answered from the first run.
+ */
+const needsStepRuns = new Map();
+function runNeedsStep(step, needs) {
+  const text = typeof needs === 'string' ? needs : JSON.stringify(needs, null, 2);
+  const env = { PATH: process.env.PATH };
+  for (const [key, value] of Object.entries(step.env)) {
+    assert.equal(value, '${{ toJSON(needs) }}', `an expression this test cannot fill: ${value}`);
+    env[key] = text;
+  }
+  const id = JSON.stringify([step.run, Object.keys(env), text]);
+  if (!needsStepRuns.has(id)) needsStepRuns.set(id, spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', step.run], { encoding: 'utf8', env }));
+  return needsStepRuns.get(id);
+}
+
+/**
+ * Whether the ok job ends green: its steps run in order, and the first one that fails fails it: an `exit 1` whose `if`
+ * holds, or the needs rule (the step with an env), which really runs in bash and jq.
+ */
 function okJobPasses(job, needs, github) {
   for (const step of job.steps) {
     if (step.if !== undefined && !evalExpression(String(step.if), { needs, github })) continue;
     if (/^\s*exit 1\s*$/.test(step.run)) return false;
+    if (step.env !== undefined && runNeedsStep(step, needs).status !== 0) return false;
   }
   return true;
 }
@@ -1728,13 +1754,13 @@ for (const [workflow, text] of [['server', REAL_SERVER]]) {
   const job = yaml.load(text).jobs[ok];
   const results = (over = {}) => Object.fromEntries(job.needs.map((name) => [name, { result: over[name] ?? 'success' }]));
 
-  test(`${ok} fails on a failed or cancelled need even though ci-watchdog succeeded after failing open`, () => {
+  test(`${ok} fails on a failed, cancelled or abandoned need even though ci-watchdog succeeded after failing open`, () => {
     assert.equal(job.if, 'always()');
     assert.ok(job.needs.includes('ci-watchdog'));
     for (const github of [SAME_REPO_PR, MAIN_PUSH]) {
       assert.equal(okJobPasses(job, results(), github), true, 'every need green');
       for (const need of job.needs.filter((name) => name !== 'ci-watchdog')) {
-        for (const result of ['failure', 'cancelled']) {
+        for (const result of ['failure', 'cancelled', 'abandoned']) {
           assert.equal(okJobPasses(job, results({ [need]: result }), github), false, `${need} ${result} on ${github.event_name}`);
         }
         assert.equal(okJobPasses(job, results({ [need]: 'skipped' }), github), true, `${need} skipped by its area gate`);
@@ -1749,8 +1775,9 @@ for (const [workflow, text] of [['server', REAL_SERVER]]) {
     assert.equal(okJobPasses(job, results({ 'ci-watchdog': 'failure' }), FORK_PR), false);
   });
 
-  test(`${ok} without its failure step would pass a failed need (the test can fail)`, () => {
-    const gutted = { ...job, steps: job.steps.filter((step) => !String(step.if ?? '').includes("contains(needs.*.result, 'failure')")) };
+  test(`${ok} without its needs rule would pass a failed need (the test can fail)`, () => {
+    const gutted = { ...job, steps: job.steps.filter((step) => step.env === undefined) };
+    assert.equal(gutted.steps.length, job.steps.length - 1);
     const need = job.needs.find((name) => name !== 'ci-watchdog' && name !== 'changes');
     assert.equal(okJobPasses(gutted, results({ [need]: 'failure' }), MAIN_PUSH), true);
   });
@@ -1764,6 +1791,136 @@ const gpuiProblems = (change) => {
   return problems;
 };
 const indent = (block) => block.split('\n').map((l) => `      ${l}`).join('\n');
+
+// Nightly run 51562972317: a job that never got a runner reported `abandoned`, a word GitHub's documentation of
+// `needs.<job>.result` does not list, and the ok jobs' two-word test (failure, cancelled) passed it: desktop-gpui-ok went
+// green with no Mac leg. Both ok jobs now carry OK_NEEDS_STEP, conclusionOf's allowlist in jq.
+const OLD_OK_STEP = "      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')\n        run: exit 1\n";
+const NEW_OK_STEP = `      - name: ${OK_NEEDS_STEP.name}\n        env:\n          NEEDS: \${{ toJSON(needs) }}\n        run: ${OK_NEEDS_STEP.run}\n`;
+const REAL_GPUI = readFileSync(join(REPO_ROOT, GPUI), 'utf8');
+const OK_JOBS = [['server-ok', REAL_SERVER], ['desktop-gpui-ok', REAL_GPUI]].map(([name, text]) => ({ name, text, job: yaml.load(text).jobs[name] }));
+/** An ok job's problems after `change` to its workflow: server-ok in the server fixture, desktop-gpui-ok in the real file. */
+const okProblems = (name, change) => (name === 'server-ok' ? checkWorkflow(fixture(change(GOOD))) : gpuiProblems(change));
+
+test('the_ok_jobs_pass_only_on_success_or_skipped', () => {
+  assert.equal(spawnSync('jq', ['--version']).status, 0, 'jq is needed here: the ok jobs run their rule in jq, as on the runner image');
+  // One rule, in the same words: the step the checker builds from conclusionOf's list, in both workflows.
+  assert.deepEqual(PASSING_RESULTS, ['success', 'skipped']);
+  assert.equal(OK_NEEDS_RULE, 'all(.[]; .result == "success" or .result == "skipped") and any(.[]; .result == "success")');
+  for (const { name, text, job } of OK_JOBS) {
+    assert.deepEqual(job.steps[0], OK_NEEDS_STEP, `${name}: the first step is the needs rule`);
+    assert.ok(text.includes(NEW_OK_STEP), `${name}: the same words`);
+    assert.ok(!JSON.stringify(job).includes('needs.*.result'), `${name}: nothing left of the two-word test`);
+    assert.ok(job.steps.every((step) => step.uses === undefined), `${name}: no checkout and no other action`);
+  }
+  // The checker accepts both as committed, and the fixture with the new step.
+  assert.deepEqual(checkServerWorkflow(REPO_ROOT), []);
+  assert.deepEqual(checkDesktopGpuiWorkflow(REPO_ROOT), []);
+  assert.deepEqual(checkWorkflow(fixture(GOOD)).filter((p) => p.includes('"server-ok"')), []);
+  for (const { name } of OK_JOBS) {
+    // The old step alone, and the old step beside the new one.
+    assertReported(okProblems(name, (text) => mustChange(text, NEW_OK_STEP, OLD_OK_STEP)), `job "${name}" uses the old two-word test`);
+    assertReported(okProblems(name, (text) => mustChange(text, NEW_OK_STEP, NEW_OK_STEP + OLD_OK_STEP)), `job "${name}" uses the old two-word test`);
+    for (const [what, from, to] of [
+      ['a third passing word', ' or .result == "skipped")', ' or .result == "skipped" or .result == "abandoned")'],
+      ['a denylist again', OK_NEEDS_RULE, 'all(.[]; .result != "failure" and .result != "cancelled")'],
+      ['nothing succeeded', ' and any(.[]; .result == "success")', ''],
+      ['jq without -e', "run: jq -e '", "run: jq '"],
+      ['results that are not the needs', 'NEEDS: ${{ toJSON(needs) }}', "NEEDS: '{}'"],
+      ['a condition on the step', `      - name: ${OK_NEEDS_STEP.name}\n`, `      - name: ${OK_NEEDS_STEP.name}\n        if: github.event_name == 'push'\n`],
+      ['the step gone', NEW_OK_STEP, ''],
+      ['a step after it', '      - run: echo ok\n', '      - run: exit 0\n      - run: echo ok\n'],
+    ]) {
+      const change = (text) => { const at = text.indexOf(`\n  ${name}:\n`); assert.ok(at >= 0, name); return text.slice(0, at) + mustChange(text.slice(at), from, to); };
+      const problems = okProblems(name, change);
+      assert.ok(problems.some((p) => p.includes(`job "${name}" must pass only when every needed job ended success or skipped`)), `${name}, ${what}:\n${problems.join('\n')}`);
+    }
+  }
+  // The step itself, run as the runner runs it, agrees with conclusionOf on every table: one rule.
+  const tables = [
+    ['success'], ['success', 'skipped'], ['success', 'skipped', 'skipped'], ['skipped'], ['skipped', 'skipped'], [],
+    ['success', 'failure'], ['success', 'cancelled'], ['success', 'abandoned'], ['success', ''], ['success', 'neutral'],
+    ['success', 'timed_out'], ['success', 'Success'], ['success', ' success'], ['abandoned'], ['skipped', 'abandoned'],
+    // The NEEDS_RESULTS lines the two attempts of run 51562972317 logged.
+    'success success success abandoned success abandoned success success'.split(' '),
+    'success success success abandoned success success success success'.split(' '),
+  ];
+  for (const { name, job } of OK_JOBS) {
+    for (const results of tables) {
+      const needs = Object.fromEntries(results.map((result, i) => [`job-${i}`, { result, outputs: {} }]));
+      assert.equal(okJobPasses(job, needs, MAIN_PUSH) ? 'success' : 'failure', conclusionOf(results), `${name} on ${JSON.stringify(results)}`);
+    }
+    // Each real need in turn, abandoned: what a job that never got a runner reports.
+    const results = (over = {}) => Object.fromEntries(job.needs.map((need) => [need, { result: over[need] ?? 'success', outputs: {} }]));
+    assert.equal(okJobPasses(job, results(), MAIN_PUSH), true, `${name}: every need green`);
+    for (const need of job.needs) {
+      assert.equal(okJobPasses(job, results({ [need]: 'abandoned' }), MAIN_PUSH), false, `${name}: ${need} abandoned`);
+    }
+  }
+  // Anything jq cannot read as the needs fails the step: an empty value, no JSON, a need without a result.
+  for (const needs of ['', 'null', 'not json', '{"changes":{"result":"success"}', '{"changes":{}}', '{"changes":null}', '{"changes":"success"}', '{}']) {
+    assert.notEqual(runNeedsStep(OK_NEEDS_STEP, needs).status, 0, `passed on ${JSON.stringify(needs)}`);
+  }
+  assert.equal(runNeedsStep(OK_NEEDS_STEP, '{"changes":{"result":"success"}}').status, 0);
+});
+
+// The share frame-rate budgets ended in `|| echo "::warning …"`, so they gated nothing in any tier.
+test('the_frame_rate_budgets_fail_the_nightly_tier', () => {
+  const block = GPUI_SHARE_FPS_LINES.map((line) => `          ${line}\n`).join('');
+  const old = `          ${GPUI_SHARE_FPS_TEST} || echo "::warning title=Share frame rate::a share frame-rate budget was missed on this runner; the numbers are in the test output"\n`;
+  // The selection is the one the step always had: the two tests, by exact name, one at a time.
+  assert.equal(GPUI_SHARE_FPS_TEST, 'cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1 a_60_fps_share_reaches_the_viewer_at_60_fps a_30_fps_share_reaches_the_viewer_at_30_fps');
+  assert.equal(REAL_GPUI.split(GPUI_SHARE_FPS_TEST).length - 1, 1, 'the workflow runs the budgets once');
+  // The workflow's own lines, run as the runner runs a `shell: bash` step, with a cargo that passes or fails.
+  const step = yaml.load(REAL_GPUI).jobs['gpui-linux'].steps.find((s) => s.name === 'Run the ignored tests (Linux, desktop)');
+  assert.equal(step.shell, 'bash');
+  const lines = step.run.split('\n');
+  const at = lines.indexOf(GPUI_SHARE_FPS_LINES[0]);
+  assert.deepEqual(lines.slice(at, at + GPUI_SHARE_FPS_LINES.length), GPUI_SHARE_FPS_LINES);
+  const dir = mkdtempSync(join(TEST_ROOT, 'dilla-fps-'));
+  writeFileSync(join(dir, 'cargo'), '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$CARGO_LOG"\nexit "$CARGO_EXIT"\n', { mode: 0o755 });
+  const run = (tier, cargoExit) => {
+    const log = join(dir, `cargo-${tier}-${cargoExit}.log`);
+    const env = { PATH: `${dir}:${process.env.PATH}`, CARGO_LOG: log, CARGO_EXIT: String(cargoExit), TIER: tier };
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', `${GPUI_SHARE_FPS_LINES.join('\n')}\necho the step went on\n`], { encoding: 'utf8', env });
+    assert.equal(readFileSync(log, 'utf8'), `${GPUI_SHARE_FPS_TEST.replace(/^cargo /, '')}\n`, 'cargo ran once, with the selection');
+    return result;
+  };
+  const missed = run('nightly', 101);
+  assert.equal(missed.status, 1, 'a missed budget fails the step in the nightly tier');
+  assert.match(missed.stdout, /^::error title=Share frame rate::/);
+  assert.doesNotMatch(missed.stdout, /the step went on/);
+  for (const tier of ['pr', 'release']) {
+    const warned = run(tier, 101);
+    assert.equal(warned.status, 0, `a missed budget is a warning in the ${tier} tier`);
+    assert.match(warned.stdout, /^::warning title=Share frame rate::[^\n]*\nthe step went on\n$/);
+  }
+  for (const tier of ['nightly', 'pr', 'release']) {
+    const met = run(tier, 0);
+    assert.equal(met.status, 0, tier);
+    assert.equal(met.stdout, 'the step went on\n', `a met budget says nothing in the ${tier} tier`);
+  }
+  // $TIER is `nightly` exactly where nightly-report's tier test holds (a job `if` cannot read env, so it repeats it).
+  const reportTier = "github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier == 'nightly')";
+  assert.ok(GPUI_NIGHTLY_REPORT_IF.includes(`(${reportTier})`));
+  assert.equal(yaml.load(REAL_GPUI).env.TIER, `\${{ ${TIER_EXPR} }}`);
+  for (const [event_name, tier] of [['schedule', ''], ['workflow_dispatch', 'nightly'], ['workflow_dispatch', 'release'], ['pull_request', ''], ['push', '']]) {
+    const ctx = { github: { event_name }, inputs: { tier } };
+    assert.equal(evalExpression(TIER_EXPR, ctx, true) === 'nightly', evalExpression(reportTier, ctx), `${event_name} ${tier}`);
+  }
+  // The checker refuses a step that can only warn in the nightly tier, the old line first.
+  for (const [what, to] of [
+    ['a warning in every tier', old],
+    ['no exit in the nightly tier', block.replace('; exit 1; fi', '; fi')],
+    ['the release tier in place of the nightly', block.replace('[ "$TIER" = nightly ]', '[ "$TIER" = release ]')],
+    ['never', block.replace('[ "$TIER" = nightly ]', 'false')],
+    ['a second, forgiving run', `${block}${old}`],
+  ]) {
+    assert.notEqual(to, block, what);
+    const problems = gpuiProblems((text) => mustChange(text, block, to));
+    assert.ok(problems.some((p) => p.includes('the share frame-rate budgets must fail their step in the nightly tier')), `${what}:\n${problems.join('\n')}`);
+  }
+});
 
 test('the desktop-gpui workflow as committed has no problems', () => {
   assert.deepEqual(checkDesktopGpuiWorkflow(REPO_ROOT), []);
@@ -2308,13 +2465,13 @@ test('desktop-gpui triggers on every change and always reports desktop-gpui-ok',
   assertReported(gpuiProblems((text) => text.replace('  pull_request:\n', "  pull_request:\n    paths:\n      - 'clients/desktop/**'\n")), 'with no paths');
   assertReported(gpuiProblems((text) => text.replace('    branches: [main]\n', "    branches: [main]\n    paths-ignore:\n      - 'docs/**'\n")), 'with no paths');
   assertReported(gpuiProblems((text) => text.replace('  pull_request:\n', '')), 'with no paths');
-  // The ok job: job-level if: always(), every job but nightly-report, and the failure step.
+  // The ok job: job-level if: always(), every job but nightly-report, and the needs rule.
   assertReported(gpuiProblems(inJob('desktop-gpui-ok', '    if: always()\n', '')), 'must carry the job-level if: always()');
   assertReported(gpuiProblems(inJob('desktop-gpui-ok', '    if: always()\n', "    if: ${{ !cancelled() }}\n")), 'must carry the job-level if: always()');
   assertReported(gpuiProblems(inJob('desktop-gpui-ok', ', gpui-win-package]', ']')), 'must list every other job but nightly-report');
   assertReported(gpuiProblems(inJob('desktop-gpui-ok', 'needs: [check-tree, ', 'needs: [')), 'must list every other job but nightly-report');
-  assertReported(gpuiProblems(inJob('desktop-gpui-ok', "      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')\n        run: exit 1\n", '')), 'must fail on a failed or cancelled need');
-  assertReported(gpuiProblems(inJob('desktop-gpui-ok', " || contains(needs.*.result, 'cancelled')", '')), 'must fail on a failed or cancelled need');
+  assertReported(gpuiProblems(inJob('desktop-gpui-ok', NEW_OK_STEP, '')), 'must pass only when every needed job ended success or skipped');
+  assertReported(gpuiProblems(inJob('desktop-gpui-ok', ' or .result == "skipped"', ' or .result == "skipped" or .result == "cancelled"')), 'must pass only when every needed job ended success or skipped');
   assertReported(gpuiProblems((text) => text.replace('\n  desktop-gpui-ok:\n', '\n  desktop-gpui-okx:\n')), 'missing job "desktop-gpui-ok"');
   // always() is the ok job's alone: elsewhere it is the fail-open escape hatch.
   assertReported(gpuiProblems(inJob('gpui-mac-package', `    if: ${gpuiRootIf('gpui-mac-package')}\n`, '    if: always()\n')), 'forbidden "if: always()"');

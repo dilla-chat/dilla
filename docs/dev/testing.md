@@ -19,6 +19,12 @@ The four extra checks are moved out of the `pr` tier, not weakened: their assert
 `pr` tier the Bot shard is absent from the job matrix, so nothing builds or starts for it. The workflow's tier
 conditions are pinned by `scripts/check-ci-workflow.mjs`.
 
+The share frame-rate budgets (`a_60_fps_share_reaches_the_viewer_at_60_fps` and
+`a_30_fps_share_reaches_the_viewer_at_30_fps`, in the Linux `desktop` shard) run in every tier with the same
+assertions. What a miss does depends on the tier: in the `nightly` tier it fails the step, so the nightly gates on the
+budgets; in the `pr` and `release` tiers it is a `Share frame rate` warning on the run, because a shared runner's spare
+CPU moves the number.
+
 What each tier proves:
 
 - `pr`: the change builds, passes the unit tests and lints on Linux, Windows and macOS. It says nothing about calls,
@@ -32,6 +38,24 @@ through dilla-testhost's in-process LiveKit SFU, with every frame end-to-end enc
 
 `server.yml` has no tiers. It runs every area on every push to `main`, with no skip. The browser client and its
 `desktop-ci.yml` workflow are gone: the two required checks are `server-ok` and `desktop-gpui-ok`.
+
+### What a required check requires
+
+Each workflow ends in one job that needs the others: `server-ok` needs every other job of `server.yml`, and
+`desktop-gpui-ok` every job of `desktop-gpui.yml` but `nightly-report`. The check passes only when every needed job
+ended `success` or `skipped` and at least one succeeded. A skip is by design: an area the change does not touch, or a
+`main` push that a pull request run already proved.
+
+Every other result fails the check: `failure`, `cancelled`, an empty value, a word GitHub adds later, and `abandoned`.
+GitHub reports `abandoned` to the job that needs one which never got a runner, while its API lists that job as
+`cancelled`; the documentation of `needs.<job>.result` lists four results, and `abandoned` is not one of them. Until
+2026-12-24 the checks failed on `failure` and `cancelled` only, so a pull request could go green with a Mac job that
+never ran.
+
+Both workflows carry the rule as the same step (jq over `toJSON(needs)`, no checkout), the nightly report applies it
+too (`conclusionOf` in `scripts/ci-nightly-issue.mjs`), and `npm run check:ci` holds all three to the same two words.
+`ci-rerun-starved.yml` re-runs a run once when its only damage is jobs that never got a runner; if a job starves in the
+re-run too, the check stays red until someone re-runs the job by hand.
 
 ### A main push that repeats a PR run
 
@@ -97,6 +121,10 @@ A red nightly is loud and blocks releases until it is green again. The `nightly-
 - if the run was red, it opens the issue `nightly desktop-gpui red` (label `ci-nightly`) or, when that issue is
   already open, comments on it. Both link the run;
 - if the run was green, it closes the issue.
+
+Green is the required check's rule: every job ended `success` or `skipped`, and at least one succeeded. So a failed job,
+a cancelled one, one that never got a runner (`abandoned`) and a missed share frame-rate budget each make the nightly
+red.
 
 Whoever is on duty fixes a red nightly the same day (CI is fail-fast). The next green nightly closes the issue; the
 gate stays shut while it is open.
