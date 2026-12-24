@@ -43,6 +43,10 @@ pub(super) struct BotSide {
     healthy: Arc<AtomicUsize>,
     /// The Bot intake's "bot command refused" lines, for a failing test to print.
     refusals: Arc<Mutex<Vec<String>>>,
+    /// The Bot's "bot text group resynced after prune" lines seen (winter follow-ups Task 11).
+    resynced: Arc<AtomicUsize>,
+    /// The Bot's "bot text group resync refused" lines (each names a fixed code).
+    resync_refusals: Arc<Mutex<Vec<String>>>,
     running: AtomicBool,
     /// Stops the wall-clock follower.
     stop_clock: Arc<AtomicBool>,
@@ -110,7 +114,10 @@ pub(super) fn args(
 pub(super) fn watch(stderr: std::process::ChildStderr, state_dir: PathBuf) -> BotSide {
     let healthy = Arc::new(AtomicUsize::new(0));
     let refusals = Arc::new(Mutex::new(Vec::new()));
+    let resynced = Arc::new(AtomicUsize::new(0));
+    let resync_refusals = Arc::new(Mutex::new(Vec::new()));
     let (h, r) = (healthy.clone(), refusals.clone());
+    let (rs, rr) = (resynced.clone(), resync_refusals.clone());
     std::thread::spawn(move || {
         for line in BufReader::new(stderr).lines() {
             let Ok(line) = line else { break };
@@ -120,6 +127,12 @@ pub(super) fn watch(stderr: std::process::ChildStderr, state_dir: PathBuf) -> Bo
             if line.contains("bot command refused") {
                 r.lock().unwrap().push(line.clone());
             }
+            if line.contains("bot text group resynced after prune") {
+                rs.fetch_add(1, Ordering::SeqCst);
+            }
+            if line.contains("bot text group resync refused") {
+                rr.lock().unwrap().push(line.clone());
+            }
             eprintln!("{line}");
         }
     });
@@ -127,6 +140,8 @@ pub(super) fn watch(stderr: std::process::ChildStderr, state_dir: PathBuf) -> Bo
         state_dir,
         healthy,
         refusals,
+        resynced,
+        resync_refusals,
         running: AtomicBool::new(false),
         stop_clock: Arc::new(AtomicBool::new(false)),
     }
@@ -334,6 +349,16 @@ impl Host {
     /// The Bot intake's "bot command refused" lines so far (a failing first command names the gate that refused it).
     pub fn bot_refusals(&self) -> Vec<String> {
         self.bot_side().refusals.lock().unwrap().clone()
+    }
+
+    /// The Bot's own-leaf text resyncs so far (winter follow-ups Task 11), read off its log: how many landed ("bot text
+    /// group resynced after prune"), and the line of each one refused ("bot text group resync refused", with its code).
+    pub fn bot_text_resyncs(&self) -> (usize, Vec<String>) {
+        let b = self.bot_side();
+        (
+            b.resynced.load(Ordering::SeqCst),
+            b.resync_refusals.lock().unwrap().clone(),
+        )
     }
 
     /// The operator runtime credential's installation list (GET /debug/bot/installations): each row's community id and

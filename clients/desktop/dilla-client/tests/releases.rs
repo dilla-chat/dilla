@@ -14,13 +14,13 @@ use std::time::Duration;
 use dilla_client::Client;
 use dilla_client::state::channels::ChannelGroupState;
 use dilla_client::state::{
-    AppState, ChannelId, CommunityId, TimelineItem, TimelineItemState, UserId,
+    AppState, ChannelId, CommunityId, ConnectionStatus, TimelineItem, TimelineItemState, UserId,
 };
 use dilla_client::sync::trust::faults::fail_device_list_reads;
 use dilla_client::testing::host::bot::{cap, enable_bot};
 use dilla_client::testing::host::{
-    Host, Person, clear_session, community, second_device, sign_up, start, start_bot_host_with,
-    wait_for,
+    Host, Person, advance_clock, clear_session, community, hex, second_device, sign_up, start,
+    start_bot_host_with, wait_for,
 };
 use serde_json::{Value, json};
 
@@ -265,6 +265,49 @@ async fn opened(client: &Client, channel: ChannelId) {
             .is_some_and(|ch| ch.group == ChannelGroupState::Active)
     })
     .await;
+}
+
+/// The instance's own record of `channel`'s text group (POST /debug/group-state).
+struct GroupState {
+    epoch: u64,
+    /// The head of the group's one sequence of handshakes and messages.
+    seq: u64,
+    /// The application messages the instance still stores.
+    messages: u64,
+}
+
+async fn group_state(host: &Host, channel: ChannelId) -> GroupState {
+    let r = reqwest::Client::new()
+        .post(format!("{}/debug/group-state", host.control))
+        .header("content-type", "application/json")
+        .body(json!({ "target": hex(&channel.0) }).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "group-state: {}", r.status());
+    let v: Value = serde_json::from_slice(&r.bytes().await.unwrap()).unwrap();
+    let groups = v["groups"].as_array().expect("the groups");
+    assert_eq!(groups.len(), 1, "the channel has one open text group");
+    let n = |k: &str| groups[0][k].as_u64().unwrap();
+    GroupState {
+        epoch: n("epoch"),
+        seq: n("seq"),
+        messages: n("messages"),
+    }
+}
+
+/// The fixed `code` of each of the Bot's refused text resyncs, read off its log lines (never the line itself).
+fn refusal_codes(lines: &[String]) -> Vec<String> {
+    lines
+        .iter()
+        .map(|l| {
+            l.split("\"code\":\"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .unwrap_or("?")
+                .to_owned()
+        })
+        .collect()
 }
 
 /// Turning the channel on posts the newest server and the newest desktop release, each a heading, the notes and a
@@ -732,5 +775,141 @@ async fn a_held_bot_post_shows_once_the_bot_list_reads_again() {
         fault.trust_failures(),
         1,
         "released by the first retry after the only failed read"
+    );
+}
+
+/// Winter follow-ups Task 11 (review finding I5): a Bot pruned past its cursor comes back by itself, through a real
+/// instance. Nothing here is faked: the Bot is dillad's supervised Bot with its helper, the delivery service checks the
+/// Bot's external commit in its own MLS guest, and the member is a desktop client.
+///
+///   1. The Bot is a member of the releases channel's group (a Bot channel) and posts there.
+///   2. It is stopped, a newcomer joins the group (a commit the Bot never reads), and 31 days pass on the instance's
+///      clock. Delivery retention is 30 days whatever the cursors say, so the sweep deletes the log behind the Bot. Its
+///      leaf stays. (The 90-day inactivity horizon is no way to get here: its sweep also proposes the Bot's leaf out,
+///      and the delivery service then answers a resync E_REMOVE_PENDING, which ends in a re-add.)
+///   3. The Bot starts again and its catch-up is answered 410 E_PRUNED,
+///   4. so it resyncs its own leaf by external commit,
+///   5. which the instance accepts: the group's epoch moves.
+///   6. The owner's client applies that commit,
+///   7. because it then reads a release the Bot posts at the new epoch.
+///
+/// Steps 3 and 4 are read off the Bot's log (`Host::bot_text_resyncs`): "bot text group resynced after prune" is logged
+/// only when a pruned group's resync landed.
+///
+/// The Bot's clock is the wall clock, so from step 2 on it is 31 days behind the instance's. Nothing on this path
+/// compares the two: a session the instance no longer takes is renewed, and the Bot's 90-day KeyPackages are still
+/// valid. The Bot's command-key publication is refused meanwhile (its `not_after` has passed on the instance's clock);
+/// that is this host's clock, not the resync, and release posts do not need it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot: target/dilla-testhost (-tags dilla_testhost), target/dillabot, dilla-bot-core and the wasi core"]
+async fn a_pruned_bot_resyncs_its_leaf_and_posts_again() {
+    const DAY: u64 = 86_400;
+    let w = world("rel-resync", "1.2.0").await;
+    let mut feed = first_feed(&w.host).await;
+    let channel = turn_on(&w.a, w.c, "releases").await;
+    let s = wait_for(&w.a, WAIT, "the two release posts", |s| {
+        bot_posts(s, channel).len() >= 2
+    })
+    .await;
+    let posted: Vec<String> = bot_posts(&s, channel).into_iter().map(|p| p.body).collect();
+    let joined = group_state(&w.host, channel).await;
+    assert!(joined.messages >= 2, "the Bot's posts are stored");
+
+    // The Bot is away. A newcomer joins the channel's group meanwhile: a commit above the Bot's cursor.
+    tokio::task::block_in_place(|| w.host.stop_bot());
+    let (_carol, c) = newcomer(&w).await;
+    opened(&c, channel).await;
+    // The owner's device shares the earlier posts with the newcomer, so it has applied the newcomer's commit and is at
+    // the group's head before it goes offline for the 31 days.
+    let alice = UserId(w.alice.user_id);
+    wait_for(&c, WAIT, "the owner's share of the earlier posts", |s| {
+        let shown = bot_posts(s, channel);
+        posted.iter().all(|b| {
+            shown
+                .iter()
+                .any(|p| &p.body == b && p.shared_by() == Some(alice))
+        })
+    })
+    .await;
+    c.stop();
+    let readies = w.a.state().borrow().connection.readies;
+    w.a.disconnect();
+    // Nobody is connected now, so the group stays as it is until the Bot returns.
+    let away = group_state(&w.host, channel).await;
+    assert!(
+        away.epoch > joined.epoch && away.seq > joined.seq,
+        "the newcomer's join is a commit the Bot has not read: epoch {} to {}, seq {} to {}",
+        joined.epoch,
+        away.epoch,
+        joined.seq,
+        away.seq
+    );
+
+    // 31 days on the instance's clock, and its sweep: everything stored so far is older than delivery retention.
+    tokio::task::block_in_place(|| advance_clock(&w.host, 31 * DAY));
+    let pruned = group_state(&w.host, channel).await;
+    assert_eq!(
+        pruned.messages, 0,
+        "the sweep deleted the group's ciphertext"
+    );
+    assert_eq!(
+        pruned.epoch, away.epoch,
+        "no commit landed: the Bot still holds its leaf at the newcomer's epoch"
+    );
+    assert_eq!(w.host.bot_text_resyncs().0, 0, "no resync before the prune");
+
+    w.a.reconnect();
+    wait_for(&w.a, WAIT, "the owner online again", |s| {
+        s.connection.readies > readies && s.connection.status == ConnectionStatus::Online
+    })
+    .await;
+
+    // The Bot comes back, meets E_PRUNED in its first pass and resyncs its own leaf.
+    tokio::task::block_in_place(|| w.host.start_bot());
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let (landed, refused) = w.host.bot_text_resyncs();
+        assert!(
+            refused.is_empty(),
+            "the Bot's resync was refused: {:?}",
+            refusal_codes(&refused)
+        );
+        if landed > 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the Bot did not resync its pruned group within {WAIT:?}; the group is at epoch {}",
+            group_state(&w.host, channel).await.epoch
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let resynced = group_state(&w.host, channel).await;
+    assert!(
+        resynced.epoch > pruned.epoch,
+        "the instance accepted the Bot's external commit: epoch {} to {}",
+        pruned.epoch,
+        resynced.epoch
+    );
+
+    // The Bot posts again, at the new epoch, and the owner's client reads it: it applied the Bot's resync.
+    feed.push(server("1.3.0", now(&w.host).await, NOTES));
+    publish(&w.host, &feed).await;
+    wake(&w.host).await;
+    let post = post_titled(&w.a, channel, "dilla 1.3.0").await;
+    assert_eq!(
+        post.body,
+        format!("# dilla 1.3.0\n\n{NOTES}\n\n{PAGE}server-v1.3.0)")
+    );
+    let after = group_state(&w.host, channel).await;
+    assert!(
+        after.epoch >= resynced.epoch && after.messages >= 1,
+        "the instance stored the post at the resynced group's epoch"
+    );
+    let (landed, refused) = w.host.bot_text_resyncs();
+    assert_eq!(
+        (landed, refusal_codes(&refused)),
+        (1, vec![]),
+        "one resync, none refused"
     );
 }
