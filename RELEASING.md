@@ -371,6 +371,12 @@ or **Re-run failed jobs** on the run's page. Only the failed job and the jobs th
   every file, leaves it alone, and `feed` and `store-submit` follow.
 - **`publish` was rejected by mistake:** re-run, and approve when it asks. Expect a held release to wait for its
   approval again.
+- **Before you re-run `publish` of a held release, read the hold back** (the second command of
+  [step 2](#the-steps)): it must print `[false,"<your login>"]`. If it prints nothing, switch the hold on first. A
+  re-run waits for an approval only while the environment has its reviewer. `publish` checks this itself: for a
+  release whose notes have a `Server:` line it reads the environment again before it publishes, and refuses when no
+  reviewer is there ("this release is published only on the owner's go ..."). Nothing is published then and the draft
+  stays complete: switch the hold on, re-run the failed jobs, and approve.
 - **`feed` failed** after the release went public: re-run. It commits the same signed files, and a folder that did
   not change commits nothing.
 - **`store-submit` failed:** re-run, or run "store submit" by hand ([Microsoft Store](#microsoft-store)). It deletes a
@@ -490,8 +496,10 @@ Two things must have been seen to work before a wire release depends on the hold
    environment and refuses, before the Mac and Windows builds start, unless it finds a required reviewer there. It
    also refuses when it cannot read the environment at all. A refused gate costs no build: the draft still holds only
    the Linux files, so switch the hold on and dispatch "desktop sign" again
-   ([When a desktop run fails](#when-a-desktop-run-fails)). A release **without** the line is not checked: there, the
-   read-back above is all there is.
+   ([When a desktop run fails](#when-a-desktop-run-fails)). `publish` asks the same question again, after the wait
+   and on every re-run, so the reviewer must stay on the environment until the release is public (step 7 comes
+   last). A release **without** the line is not checked, by the gate or by `publish`: there, the read-back above is
+   all there is.
 3. **Tag the desktop only**, as in [Cut a release](#cut-a-release-1), and watch "desktop release" and then "desktop
    sign". A Mac job that never got a runner is retried as always. Wait until the sign run's page shows `publish` as
    *Waiting*, with a "Review deployments" button, and check that the draft is complete:
@@ -520,7 +528,16 @@ Two things must have been seen to work before a wire release depends on the hold
    `feed` fails here, nothing has to be signed again:
    [Re-run the jobs after attach](#re-run-the-jobs-after-attach).
 6. **Tell the person who runs production to upgrade**, as in the server's "Cut a release", step 5.
-7. **Switch the hold off**, and read it back:
+7. **Switch the hold off**, and read it back. Do this only when no "desktop sign" run is unfinished: a held release
+   that is still building or waiting needs the reviewer to be there when its `publish` runs, and `publish` refuses
+   without it. (A held release whose `publish` failed needs the hold on again before it is re-run:
+   [Re-run the jobs after attach](#re-run-the-jobs-after-attach).) This must print `[]`:
+
+   ```sh
+   gh api 'repos/dilla-chat/dilla/actions/workflows/desktop-sign.yml/runs?per_page=100' --jq '[.workflow_runs[] | select(.status != "completed") | [.id, .status]]'
+   ```
+
+   Then:
 
    ```sh
    printf '{"reviewers":null,"prevent_self_review":false,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' \

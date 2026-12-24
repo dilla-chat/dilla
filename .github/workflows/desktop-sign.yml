@@ -42,7 +42,8 @@
 #              (a `Server:` line), desktop-publish has a required reviewer, so publish will wait for the go -> green
 #              desktop-gpui nightly or release run on the tree -> no desktop release with a higher version is public
 #              -> draft prerelease by github-actions[bot] with exactly the Linux files -> their
-#              digests equal SHA256SUMS and the build-provenance attestation subjects. Hands the verified files on.
+#              digests equal SHA256SUMS and the build-provenance attestation subjects. Hands the verified files on,
+#              and whether a hold was declared (the output `hold`).
 #   build-mac  macos-15, desktop-release: the release binary from the tagged commit (pinned libwebrtc, --locked, no
 #              cache), Dilla.app signed with Developer ID, notarized and stapled, the DMG and the updater's zip
 #   build-win  windows-latest, keyless: the static-CRT release binary, the Store gate (listed and the Store page from the
@@ -56,8 +57,9 @@
 #              file against it and the signed feed. It never takes the release out of draft; it hands on the SHA-256 of
 #              the SHA256SUMS it uploaded
 #   publish    desktop-publish (no secret): checks the release again (the gated one, nine files, the SHA256SUMS attach
-#              uploaded, every file the signed feed's; for a draft also that no newer desktop release is public),
-#              then takes it out of draft, unless it is already public
+#              uploaded, every file the signed feed's; for a draft also that no newer desktop release is public, and,
+#              unless the gate said hold=false, that the environment still has its reviewer), then takes it out of
+#              draft, unless it is already public
 #   store-submit  after publish, a desktop-v tag only: submits the MSIX to the Microsoft Store when listed (skips with a
 #              notice otherwise, or when the Store auth or link is not there yet); feed never waits for it
 #   feed       after publish (never on the dry run), in the `pages` concurrency group: checks that the release is
@@ -128,6 +130,7 @@ jobs:
       release_id: ${{ steps.gate.outputs.release_id }}
       sums_sha256: ${{ steps.gate.outputs.sums_sha256 }}
       dry_run: ${{ steps.gate.outputs.dry_run }}
+      hold: ${{ steps.gate.outputs.hold }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -662,12 +665,17 @@ jobs:
       # of this job passes no gate, and the run may have waited while a newer release went out. The gate script's own
       # check answers (not-overtaken; the dry-run tag is not asked). A release that is already public is not asked:
       # nothing is being published.
+      # A held release is published only while the environment still has its reviewer (fix round 2, B). The gate read
+      # it before the builds and hands on whether a hold was declared (hold: true or false); this job runs later, on
+      # a re-run days later. Only the word `false` skips the question, so an output that was lost asks too. An unheld
+      # release has hold=false and is not asked.
       - name: The release is still the complete, signed one
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.gate.outputs.release_id }}
           SUMS_SHA256: ${{ needs.attach.outputs.sums_sha256 }}
+          HOLD: ${{ needs.gate.outputs.hold }}
         run: |
           found="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '[.tag_name, .draft, (.assets | length)] | @tsv')"
           case "$found" in
@@ -676,6 +684,7 @@ jobs:
             *) echo "the release is not $TAG with nine files"; exit 1 ;;
           esac
           if [ "$state" = draft ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" not-overtaken "$TAG"; fi
+          if [ "$state" = draft ] && [ "$HOLD" != false ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" hold-is-on; fi
           gh release download "$TAG" --dir "$RUNNER_TEMP/check"
           cd "$RUNNER_TEMP/check"
           test "$(ls | wc -l)" -eq 9

@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ACTIVE_STATUSES, cargoVersion, checkFeed, linuxAssets, listReleases, parseSums, parseTag, PUBLISH_ENVIRONMENT, RELEASE_WORKFLOW, RELEASE_WORKFLOW_NAME, requireNotOvertaken, runGate, SIGN_WORKFLOW, TAG as TAG_PATTERN } from './desktop-gpui-gate.mjs';
+import { ACTIVE_STATUSES, cargoVersion, checkFeed, linuxAssets, listReleases, parseSums, parseTag, PUBLISH_ENVIRONMENT, RELEASE_WORKFLOW, RELEASE_WORKFLOW_NAME, requireHoldIsOn, requireNotOvertaken, runGate, SIGN_WORKFLOW, TAG as TAG_PATTERN } from './desktop-gpui-gate.mjs';
 import { assetNames, build } from './desktop-gpui-feed.mjs';
 
 const REPO = 'o/r';
@@ -16,6 +16,8 @@ const VERSION = '0.2.0-alpha.3';
 const RUN = '4242';
 const hex = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const ENVIRONMENT = `/repos/${REPO}/environments/desktop-publish`;
+/** The script itself, for the tests that run it as a command. */
+const SCRIPT = fileURLToPath(new URL('./desktop-gpui-gate.mjs', import.meta.url));
 
 /** A consistent world: the draft's files, the API's view of them, git, gh and the attestations. */
 function world(over = {}) {
@@ -95,7 +97,7 @@ async function refuses(over, pattern) {
 test('the gate passes a consistent draft and writes its outputs', async () => {
   const w = world();
   const out = await w.gate();
-  assert.deepEqual(out, { tag: TAG, version: VERSION, sha: SHA, release_run: RUN, release_id: '99', sums_sha256: hex(w.files.SHA256SUMS), dry_run: 'false' });
+  assert.deepEqual(out, { tag: TAG, version: VERSION, sha: SHA, release_run: RUN, release_id: '99', sums_sha256: hex(w.files.SHA256SUMS), dry_run: 'false', hold: 'false' });
   assert.equal(readFileSync(w.env.GITHUB_OUTPUT, 'utf8'), Object.entries(out).map(([k, v]) => `${k}=${v}\n`).join(''));
   assert.deepEqual(w.greenCalls, [{ genv: { GH_TOKEN: 't', GITHUB_REPOSITORY: REPO }, sha: SHA, workflow: 'desktop-gpui' }]);
   // One attestation check per Linux asset, pinned to the release workflow, the tag, the commit and hosted runners.
@@ -134,7 +136,7 @@ const dispatched = (env = {}) => ({ env: { GITHUB_EVENT_NAME: 'workflow_dispatch
 test('a_dispatched_sign_run_on_main_passes_the_gate', async () => {
   const w = world(dispatched());
   const out = await w.gate();
-  assert.deepEqual(out, { tag: TAG, version: VERSION, sha: SHA, release_run: RUN, release_id: '99', sums_sha256: hex(w.files.SHA256SUMS), dry_run: 'false' });
+  assert.deepEqual(out, { tag: TAG, version: VERSION, sha: SHA, release_run: RUN, release_id: '99', sums_sha256: hex(w.files.SHA256SUMS), dry_run: 'false', hold: 'false' });
   assert.ok(w.seen.includes(`/repos/${REPO}/actions/runs/${RUN}`), 'the release run is re-read from the API');
   rmSync(w.dir, { recursive: true, force: true });
 });
@@ -173,6 +175,23 @@ const HELD_NOTES = '# dilla desktop\n\nA new wire.\n\nServer: 0.6.0\nWire: 11\n'
 const reviewer = (type = 'User', id = 583231) => ({ type, reviewer: { login: 'the-owner', id } });
 const heldBy = (...reviewers) => ({ id: 1, name: 'desktop-publish', protection_rules: [{ id: 2, type: 'branch_policy' }, { id: 3, type: 'required_reviewers', prevent_self_review: false, reviewers }], deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } });
 const NO_RULES = { id: 1, name: 'desktop-publish', protection_rules: [{ id: 2, type: 'branch_policy' }], deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } };
+/** Environments that hold a release: a required reviewer who is a person or a team. */
+const HELD = [heldBy(reviewer()), heldBy(reviewer('Team', 9)), heldBy(reviewer(), reviewer('User', 2))];
+/** Environments that do not: no rule, a rule without reviewers, or only a wait timer. The release would go public by itself. */
+const UNHELD = [
+  NO_RULES,
+  { ...NO_RULES, protection_rules: [] },
+  heldBy(),
+  { ...NO_RULES, protection_rules: [{ id: 4, type: 'wait_timer', wait_timer: 30 }] },
+  { ...NO_RULES, protection_rules: [{ id: 3, type: 'required_reviewers', reviewers: null }] },
+  { ...NO_RULES, protection_rules: [{ id: 3, type: 'required_reviewers' }] },
+  // Reviewers the gate cannot recognise count as none.
+  heldBy({}), heldBy(null), heldBy({ type: 'User' }), heldBy({ type: 'User', reviewer: {} }), heldBy({ type: 'App', reviewer: { id: 5 } }), heldBy({ type: 'User', reviewer: { id: '5' } }),
+  // Reviewers on a rule of another type are not a required-reviewers rule.
+  { ...NO_RULES, protection_rules: [{ id: 3, type: 'branch_policy', reviewers: [reviewer()] }] },
+];
+/** Answers that are not the desktop-publish environment with its rules. */
+const NOT_AN_ENVIRONMENT = [{}, null, [], 'desktop-publish', { name: 'desktop-publish' }, { name: 'desktop-publish', protection_rules: {} }, { ...heldBy(reviewer()), name: 'desktop-release' }];
 
 test('a_release_that_names_a_server_release_needs_a_reviewer_on_desktop_publish', async () => {
   assert.equal(PUBLISH_ENVIRONMENT, 'desktop-publish');
@@ -180,36 +199,24 @@ test('a_release_that_names_a_server_release_needs_a_reviewer_on_desktop_publish'
   const workflow = readFileSync(new URL('../.github/workflows/desktop-sign.yml', import.meta.url), 'utf8');
   assert.deepEqual(workflow.match(/^ {4}environment: desktop-publish$/gm), ['    environment: desktop-publish']);
   assert.match(workflow, /\n {2}publish:\n {4}needs: \[gate, attach\]\n {4}runs-on: ubuntu-24\.04\n {4}timeout-minutes: 15\n {4}environment: desktop-publish\n/);
-  // With the line and a reviewer (a person or a team), the gate passes, reads the environment once and has no new output.
-  for (const environment of [heldBy(reviewer()), heldBy(reviewer('Team', 9)), heldBy(reviewer(), reviewer('User', 2))]) {
+  // With the line and a reviewer (a person or a team), the gate passes, reads the environment once and says so (hold).
+  for (const environment of HELD) {
     const w = world({ notes: HELD_NOTES, environment });
     const out = await w.gate();
-    assert.deepEqual(Object.keys(out), ['tag', 'version', 'sha', 'release_run', 'release_id', 'sums_sha256', 'dry_run']);
+    assert.deepEqual(Object.keys(out), ['tag', 'version', 'sha', 'release_run', 'release_id', 'sums_sha256', 'dry_run', 'hold']);
+    assert.equal(out.hold, 'true');
     assert.equal(w.seen.filter((path) => path === ENVIRONMENT).length, 1);
     assert.ok(w.gitCalls.includes(`show ${SHA}:${w.notesPath}`), 'the notes are read at the gated commit');
     rmSync(w.dir, { recursive: true, force: true });
   }
-  // No rule, a rule without reviewers, or only a wait timer: the release would go public by itself.
   const named = /docs\/releases\/desktop\/0\.2\.0-alpha\.3\.md names a server release \(a "Server:" line\), so this release must wait for the owner's go, but /;
   const how = /RELEASING\.md, "Release the server and the desktop together"/;
-  const unheld = [
-    NO_RULES,
-    { ...NO_RULES, protection_rules: [] },
-    heldBy(),
-    { ...NO_RULES, protection_rules: [{ id: 4, type: 'wait_timer', wait_timer: 30 }] },
-    { ...NO_RULES, protection_rules: [{ id: 3, type: 'required_reviewers', reviewers: null }] },
-    { ...NO_RULES, protection_rules: [{ id: 3, type: 'required_reviewers' }] },
-    // Reviewers the gate cannot recognise count as none.
-    heldBy({}), heldBy(null), heldBy({ type: 'User' }), heldBy({ type: 'User', reviewer: {} }), heldBy({ type: 'App', reviewer: { id: 5 } }), heldBy({ type: 'User', reviewer: { id: '5' } }),
-    // Reviewers on a rule of another type are not a required-reviewers rule.
-    { ...NO_RULES, protection_rules: [{ id: 3, type: 'branch_policy', reviewers: [reviewer()] }] },
-  ];
-  for (const environment of unheld) {
+  for (const environment of UNHELD) {
     await refuses({ notes: HELD_NOTES, environment }, (error) => named.test(error.message) && /the desktop-publish environment has no required reviewer/.test(error.message) && how.test(error.message));
   }
   // The environment does not exist (GitHub would create it bare at the publish job), or its answer is not an environment.
   await refuses({ notes: HELD_NOTES }, (error) => named.test(error.message) && /the desktop-publish environment cannot be read \(GitHub API GET [^)]*failed \(404\)\)/.test(error.message) && how.test(error.message));
-  for (const environment of [{}, null, [], 'desktop-publish', { name: 'desktop-publish' }, { name: 'desktop-publish', protection_rules: {} }, { ...heldBy(reviewer()), name: 'desktop-release' }]) {
+  for (const environment of NOT_AN_ENVIRONMENT) {
     await refuses({ notes: HELD_NOTES, environment }, (error) => named.test(error.message) && /the desktop-publish environment's protection rules cannot be read/.test(error.message) && how.test(error.message));
   }
   // Any line starting with Server: declares the hold, a malformed one too: the gate never guesses it away.
@@ -263,6 +270,73 @@ test('a_tag_without_notes_is_not_held', async () => {
   await refuses({ lsTree: `docs/releases/desktop/${VERSION}.md\n` }, /unexpected git show/);
 });
 
+// Fix round 2 (B). The gate reads the reviewer once, before the builds. publish may run hours later, or days later on
+// a re-run, and nothing then knew whether the hold was still there: a reviewer taken off meanwhile (step 7 of another
+// release's checklist) let a release that names its server out by itself. So the gate hands on whether a hold was
+// declared, and publish asks the environment again unless that answer is an explicit "false".
+test('the_gate_hands_on_whether_a_hold_was_declared', async () => {
+  const hold = async (over) => {
+    const w = world(over);
+    try {
+      const out = await w.gate();
+      assert.match(readFileSync(w.env.GITHUB_OUTPUT, 'utf8'), new RegExp(`^hold=${out.hold}$`, 'm'));
+      return out.hold;
+    } finally { rmSync(w.dir, { recursive: true, force: true }); }
+  };
+  // Declared and on: true. Notes without the line, no notes file at the commit, and the dry-run tag: false.
+  assert.equal(await hold({ notes: HELD_NOTES, environment: heldBy(reviewer()) }), 'true');
+  assert.equal(await hold({ ...dispatched(), notes: HELD_NOTES, environment: heldBy(reviewer('Team', 9)) }), 'true');
+  assert.equal(await hold({ notes: NOTES }), 'false');
+  assert.equal(await hold({}), 'false');
+  assert.equal(await hold({ version: '0.0.0-alpha.0' }), 'false');
+  // The workflow's gate job hands on exactly what the script writes, each output under its own name. A `hold` the
+  // job did not hand on would reach publish empty, and publish would then ask for a reviewer on every release.
+  const w = world();
+  const written = Object.keys(await w.gate());
+  rmSync(w.dir, { recursive: true, force: true });
+  const workflow = readFileSync(new URL('../.github/workflows/desktop-sign.yml', import.meta.url), 'utf8');
+  const handed = /\n {2}gate:\n[^]*?\n {4}outputs:\n((?: {6}\S.*\n)+) {4}steps:\n/.exec(workflow)[1].trimEnd().split('\n').map((line) => line.trim());
+  assert.deepEqual(handed, written.map((name) => `${name}: \${{ steps.gate.outputs.${name} }}`));
+});
+
+test('publish_asks_again_whether_a_declared_hold_still_has_its_reviewer', async () => {
+  const environmentApi = (environment) => {
+    const seen = [];
+    const api = async (path) => {
+      seen.push(path);
+      if (path !== ENVIRONMENT || environment === undefined) throw new Error(`GitHub API GET ${path} failed (404)`);
+      return structuredClone(environment);
+    };
+    return Object.assign(api, { seen });
+  };
+  // The reviewer is still there: publish may go on. One read, of the environment and nothing else.
+  for (const environment of HELD) {
+    const api = environmentApi(environment);
+    await requireHoldIsOn({ api, repo: REPO });
+    assert.deepEqual(api.seen, [ENVIRONMENT]);
+  }
+  // Taken off, never set, unreadable, or not an environment: publish refuses, and says what to do with a draft that
+  // is complete (nothing is built again).
+  const publish = (why) => (error) => error.message.startsWith('this release is published only on the owner\'s go (its notes name a server release, or the gate\'s answer was lost), but ')
+    && why.test(error.message) && /Nothing was published and the draft is complete/.test(error.message) && /RELEASING\.md, "Re-run the jobs after attach"/.test(error.message)
+    && !/Nothing was built|dispatch desktop sign again/.test(error.message);
+  for (const environment of UNHELD) await assert.rejects(requireHoldIsOn({ api: environmentApi(environment), repo: REPO }), publish(/the desktop-publish environment has no required reviewer, so publish would not wait/));
+  await assert.rejects(requireHoldIsOn({ api: environmentApi(undefined), repo: REPO }), publish(/the desktop-publish environment cannot be read \(GitHub API GET [^)]*failed \(404\)\)/));
+  for (const environment of NOT_AN_ENVIRONMENT) await assert.rejects(requireHoldIsOn({ api: environmentApi(environment), repo: REPO }), publish(/the desktop-publish environment's protection rules cannot be read/));
+  // Who the reviewers are stays out of the log here too.
+  await assert.rejects(requireHoldIsOn({ api: environmentApi(heldBy({ type: 'App', reviewer: { login: 'the-owner', id: 583231 } })), repo: REPO }), (error) => !/the-owner|583231/.test(error.message));
+  // The command line publish runs: `desktop-gpui-gate.mjs hold-is-on`, with no argument. With no network it can
+  // only refuse, and it must: no token, no repository, or an argument too many.
+  const run = (args, env = {}) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, GITHUB_REPOSITORY: REPO, GH_TOKEN: 't', ...env } });
+  for (const env of [{ GH_TOKEN: '' }, { GITHUB_REPOSITORY: '' }]) {
+    const refused = run(['hold-is-on'], env);
+    assert.equal(refused.status, 1, JSON.stringify(env));
+    assert.match(refused.stderr, /^desktop-gpui-gate: (GH_TOKEN is required|GITHUB_REPOSITORY must be owner\/name)/);
+  }
+  assert.equal(run(['hold-is-on', 'false']).status, 2);
+  assert.equal(run(['hold-is-on', '--help']).status, 2);
+});
+
 // A held run waits in publish with the status `waiting`. No other sign run may pass its gate meanwhile: a newer
 // release would overtake the held one and the feed would later move backwards.
 test('a_run_waiting_for_its_go_blocks_every_other_sign_run', async () => {
@@ -311,7 +385,6 @@ test('a run that has not completed blocks whatever its status is called', async 
 // an old, unreleased tag had the same hole at the gate. One check closes both: no desktop release with a higher
 // version is public. Versions are compared as versions (compareVersions, the order the notes check and the release
 // notes use), never by publication time, by the order of the list or as text.
-const SCRIPT = fileURLToPath(new URL('./desktop-gpui-gate.mjs', import.meta.url));
 const publicRelease = (tag, more = {}) => ({ id: 500, tag_name: tag, draft: false, prerelease: true, published_at: '2026-12-25T00:00:00Z', ...more });
 /** An API that serves the release list in pages of 100, and nothing else. */
 function releasesApi(releases) {

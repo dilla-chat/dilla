@@ -25,12 +25,14 @@
 //   7. the downloaded files' SHA-256 equal the API's asset digests and SHA256SUMS, and each Linux asset verifies under
 //      `gh attestation verify` (signed by desktop-release.yml at that tag and commit, in the triggering run, on a
 //      GitHub-hosted runner) with an attestation whose subjects are exactly the five assets and their digests.
-// Outputs (GITHUB_OUTPUT): tag, version, sha, release_run, release_id, sums_sha256, dry_run. The verified files stay in the
-// download directory for the workflow to pass on as an artifact.
+// Outputs (GITHUB_OUTPUT): tag, version, sha, release_run, release_id, sums_sha256, dry_run, and hold: whether 4b found
+// a declared hold (`true` or `false`). The verified files stay in the download directory for the workflow to pass on
+// as an artifact.
 //
 // The jobs after attach (publish, store-submit, feed) may run on a later attempt of the same run, and then read these
 // outputs again while this gate has not re-run. That is why publish does not rest on them: before it acts it checks the
-// release against the signed feed and the SHA256SUMS attach uploaded (desktop-sign.yml).
+// release against the signed feed and the SHA256SUMS attach uploaded (desktop-sign.yml), and asks again what only the
+// gate asked before (fix round 2): `not-overtaken`, and `hold-is-on`.
 //
 // `check-feed` is the cross-check of the sign, attach and publish jobs: a signed feed verifies under the pinned key,
 // names the release's version (with --tag: it is the format-2 feed, and names the release's tag too), and lists exactly
@@ -40,10 +42,15 @@
 // publishes it asks again whether a newer desktop release went public meanwhile (fix round 2, A). One function
 // (requireNotOvertaken) serves the gate and the command.
 //
+// `hold-is-on` is 4b's second half by itself, for publish (fix round 2, B): the environment still has its required
+// reviewer. The gate read it once, before the builds; publish runs later, and on a re-run much later. The workflow
+// asks unless the gate's `hold` output is the word `false`, so an output that was lost asks too.
+//
 // Usage:
 //   GH_TOKEN=... HINT_TAG=... HINT_RUN=... desktop-gpui-gate.mjs gate <download-dir>
 //   desktop-gpui-gate.mjs check-feed <feed.json> <feed.json.sig> <version> <assets-dir> [--tag <tag>]
 //   GH_TOKEN=... GITHUB_REPOSITORY=... desktop-gpui-gate.mjs not-overtaken <tag>
+//   GH_TOKEN=... GITHUB_REPOSITORY=... desktop-gpui-gate.mjs hold-is-on
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -147,10 +154,11 @@ export function parseSums(text) {
  * public by itself: its publish job has to wait for a reviewer on PUBLISH_ENVIRONMENT. GitHub creates a missing
  * environment with no rules, and a job whose environment has no reviewer starts at once, so a forgotten switch would
  * publish silently. This refuses instead, before anything is built, unless the API shows a required-reviewers rule with
- * at least one reviewer. Whatever it cannot establish is a refusal.
+ * at least one reviewer (reviewedEnvironment). Whatever it cannot establish is a refusal.
  *
  * The notes are read at the gated commit, as data. No notes file there (the dry-run tag, an old tag) declares nothing,
- * and notes without the line never reach the API. Returns whether a hold is declared.
+ * and notes without the line never reach the API. Returns whether a hold is declared; the gate hands that on as its
+ * `hold` output.
  */
 export async function requireDeclaredHold({ api, git, repo, sha, version }) {
   const path = `docs/releases/desktop/${version}.md`;
@@ -159,6 +167,16 @@ export async function requireDeclaredHold({ api, git, repo, sha, version }) {
   if (listed !== path) throw new Error(`cannot tell whether ${path} exists at ${sha}`);
   if (serverLines(git(['show', `${sha}:${path}`])).length === 0) return false;
   const refuse = (why) => new Error(`${path} names a server release (a "Server:" line), so this release must wait for the owner's go, but ${why}. Nothing was built and the draft is untouched: switch the hold on, then dispatch desktop sign again (RELEASING.md, "Release the server and the desktop together")`);
+  await reviewedEnvironment({ api, repo, refuse });
+  return true;
+}
+
+/**
+ * PUBLISH_ENVIRONMENT as the API gives it, when it has a required-reviewers rule with at least one reviewer; else
+ * `refuse(why)` is thrown. An environment that cannot be read, or an answer that is not that environment with its
+ * rules, is a refusal too.
+ */
+async function reviewedEnvironment({ api, repo, refuse }) {
   let environment;
   try { environment = await api(`/repos/${repo}/environments/${PUBLISH_ENVIRONMENT}`); } catch (error) { throw refuse(`the ${PUBLISH_ENVIRONMENT} environment cannot be read (${error?.message ?? 'no answer'})`); }
   if (environment?.name !== PUBLISH_ENVIRONMENT || !Array.isArray(environment.protection_rules)) throw refuse(`the ${PUBLISH_ENVIRONMENT} environment's protection rules cannot be read`);
@@ -168,7 +186,21 @@ export async function requireDeclaredHold({ api, git, repo, sha, version }) {
     .flatMap((rule) => rule.reviewers)
     .filter((entry) => ['User', 'Team'].includes(entry?.type) && Number.isSafeInteger(entry.reviewer?.id) && entry.reviewer.id > 0);
   if (reviewers.length === 0) throw refuse(`the ${PUBLISH_ENVIRONMENT} environment has no required reviewer, so publish would not wait`);
-  return true;
+  return environment;
+}
+
+/**
+ * The hold is still on (fix round 2, B): publish's own question, asked inside the publish job, after the wait. The
+ * gate asked it before the builds, and a reviewer taken off since then (another release's checklist, a mistake) would
+ * let a held release out: at once on the first attempt, or on a re-run days later, which passes no gate. The workflow
+ * runs this unless the gate said `hold=false`. It reads the environment only: the notes were the gate's to read.
+ *
+ * A refusal leaves a complete, signed draft. Nothing has to be built again: the hold is switched on and the failed
+ * jobs are re-run, and the run then waits for its approval.
+ */
+export async function requireHoldIsOn({ api, repo }) {
+  const refuse = (why) => new Error(`this release is published only on the owner's go (its notes name a server release, or the gate's answer was lost), but ${why}. Nothing was published and the draft is complete: switch the hold on and read it back, then re-run the failed jobs and approve (RELEASING.md, "Re-run the jobs after attach")`);
+  await reviewedEnvironment({ api, repo, refuse });
 }
 
 /** Every release of the repository, page by page. Drafts are in the list only for a token that can write. */
@@ -268,7 +300,8 @@ export async function runGate({ env, api, git, gh, downloadDir, greenRun = green
   if (cargo !== version) throw new Error(`dilla-desktop is ${cargo} at ${sha}, the tag says ${version}`);
 
   // 4b. A release whose notes name a server release waits for the owner's go: a reviewer must hold its publish job.
-  if (await requireDeclaredHold({ api, git, repo, sha, version })) log(`${tag} names a server release: ${PUBLISH_ENVIRONMENT} has a required reviewer, so publish will wait for the go`);
+  const hold = await requireDeclaredHold({ api, git, repo, sha, version });
+  if (hold) log(`${tag} names a server release: ${PUBLISH_ENVIRONMENT} has a required reviewer, so publish will wait for the go`);
 
   // 5. A green nightly or release desktop-gpui run on this commit's tree, and no open ci-nightly issue.
   await greenRun({ GH_TOKEN: env.GH_TOKEN, GITHUB_REPOSITORY: repo }, sha, { workflow: 'desktop-gpui', log, ...greenRunOptions });
@@ -325,7 +358,7 @@ export async function runGate({ env, api, git, gh, downloadDir, greenRun = green
     if (!match) throw new Error(`${name}: no attestation from the triggering run whose subjects are exactly the five Linux assets of the draft`);
   }
 
-  const outputs = { tag, version, sha, release_run: env.HINT_RUN, release_id: String(release.id), sums_sha256: local.get('SHA256SUMS'), dry_run: String(version === DRY_RUN_VERSION) };
+  const outputs = { tag, version, sha, release_run: env.HINT_RUN, release_id: String(release.id), sums_sha256: local.get('SHA256SUMS'), dry_run: String(version === DRY_RUN_VERSION), hold: String(hold === true) };
   for (const [key, value] of Object.entries(outputs)) {
     if (/[\r\n]/.test(value)) throw new Error(`output ${key} has a line break`);
   }
@@ -376,8 +409,11 @@ if (startedAs.some((path) => pathToFileURL(path).href === import.meta.url)) {
     } else if (command === 'not-overtaken' && args.length === 1) {
       await requireNotOvertaken({ ...fromEnv(), tag: args[0] });
       console.log(parseTag(args[0]).version === DRY_RUN_VERSION ? 'the dry-run tag is never published: not asked' : `no newer desktop release than ${args[0]} is public`);
+    } else if (command === 'hold-is-on' && args.length === 0) {
+      await requireHoldIsOn(fromEnv());
+      console.log(`${PUBLISH_ENVIRONMENT} still has a required reviewer: the hold is on`);
     } else {
-      console.error('usage: desktop-gpui-gate.mjs gate DOWNLOAD_DIR | check-feed FEED_JSON FEED_SIG VERSION ASSETS_DIR [--tag TAG] | not-overtaken TAG');
+      console.error('usage: desktop-gpui-gate.mjs gate DOWNLOAD_DIR | check-feed FEED_JSON FEED_SIG VERSION ASSETS_DIR [--tag TAG] | not-overtaken TAG | hold-is-on');
       process.exit(2);
     }
   } catch (error) {

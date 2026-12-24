@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { areasFor, BOT_AREA, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { botShardProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { botShardProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
@@ -3191,6 +3191,8 @@ const UNDRAFT_STEP = "      - name: Publish the release\n        if: needs.gate.
 const RECHECK_STEP = 'The release is still the complete, signed one';
 /** publish's re-check, right after it knows the release is a draft or public (fix round 2, A). */
 const NOT_OVERTAKEN_LINE = 'if [ "$state" = draft ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" not-overtaken "$TAG"; fi';
+/** And the next line: unless the gate said `hold=false`, the environment still has its reviewer (fix round 2, B). */
+const HOLD_LINE = 'if [ "$state" = draft ] && [ "$HOLD" != false ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" hold-is-on; fi';
 const UNDRAFT_IF = "        if: needs.gate.outputs.dry_run == 'false' && steps.release.outputs.state == 'draft'\n";
 const ATTACH_STEP = 'Attach the macOS and Windows assets and the full SHA256SUMS';
 const REDOWNLOAD_STEP = "The draft's files are the signed ones";
@@ -3279,7 +3281,7 @@ test('publish_rechecks_the_draft_after_the_wait_and_publishes_last', () => {
   assert.deepEqual(fetch.with, { name: 'desktop-gpui-signed-feed', path: 'signed', 'digest-mismatch': 'error' });
   // The re-check: the gated release id, nine files, still a draft or already public (it says which); SHA256SUMS is the
   // one attach uploaded; every file matches it and the signed feed. It runs on the dry-run tag too, so it carries no if.
-  assert.deepEqual(recheck.env, { GH_TOKEN: '${{ github.token }}', RELEASE_ID: '${{ needs.gate.outputs.release_id }}', SUMS_SHA256: '${{ needs.attach.outputs.sums_sha256 }}' });
+  assert.deepEqual(recheck.env, { GH_TOKEN: '${{ github.token }}', RELEASE_ID: '${{ needs.gate.outputs.release_id }}', SUMS_SHA256: '${{ needs.attach.outputs.sums_sha256 }}', HOLD: '${{ needs.gate.outputs.hold }}' });
   assert.deepEqual([recheck.if, recheck.id], [undefined, 'release']);
   const lines = [
     `found="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '[.tag_name, .draft, (.assets | length)] | @tsv')"`,
@@ -3290,6 +3292,8 @@ test('publish_rechecks_the_draft_after_the_wait_and_publishes_last', () => {
     'esac',
     // Fix round 2 (A): a draft is published only while no newer desktop release is public.
     NOT_OVERTAKEN_LINE,
+    // Fix round 2 (B): and, unless the gate said there is no hold, only while the environment has its reviewer.
+    HOLD_LINE,
     'gh release download "$TAG" --dir "$RUNNER_TEMP/check"',
     'cd "$RUNNER_TEMP/check"',
     'test "$(ls | wc -l)" -eq 9',
@@ -3353,6 +3357,47 @@ test('publish_refuses_a_draft_that_a_newer_release_has_overtaken', () => {
   assertReported(gpuiSignProblems((t) => inJob('publish', written, `${written}          ${NOT_OVERTAKEN_LINE}\n`)(inJob('publish', `          ${NOT_OVERTAKEN_LINE}\n`, '')(t))), no);
 });
 
+// Fix round 2 (B). The gate reads the reviewer once, before the builds. publish asks again, inside the job, unless
+// the gate's `hold` output is the word `false`: so a release that names its server release is never published while
+// the environment has no reviewer, on the first attempt or on a re-run days later. A lost or empty output asks too.
+// An unheld release has `hold=false` and is not asked: with no rule on the environment it goes out as it always did.
+test('publish_asks_the_hold_again_unless_the_gate_said_false', () => {
+  const { gate, publish } = signJobs();
+  // The gate job hands the script's output on, with the others.
+  assert.deepEqual(gate.outputs, GPUI_SIGN_GATE_OUTPUTS);
+  assert.deepEqual(Object.keys(GPUI_SIGN_GATE_OUTPUTS), ['tag', 'version', 'sha', 'release_run', 'release_id', 'sums_sha256', 'dry_run', 'hold']);
+  for (const [name, value] of Object.entries(GPUI_SIGN_GATE_OUTPUTS)) assert.equal(value, `\${{ steps.gate.outputs.${name} }}`);
+  const outputs = 'job "gate" outputs must be exactly';
+  const holdOutput = '      hold: ${{ steps.gate.outputs.hold }}\n';
+  assertReported(gpuiSignProblems(inJob('gate', holdOutput, '')), outputs);
+  assertReported(gpuiSignProblems(inJob('gate', holdOutput, "      hold: 'false'\n")), outputs);
+  assertReported(gpuiSignProblems(inJob('gate', holdOutput, '      hold: ${{ steps.gate.outputs.dry_run }}\n')), outputs);
+  assertReported(gpuiSignProblems(inJob('gate', holdOutput, `${holdOutput}      held: \${{ steps.gate.outputs.hold }}\n`)), outputs);
+  // publish reads it in the re-check's env, from the gate and from nowhere else.
+  const recheck = publish.steps.find((s) => s.name === RECHECK_STEP);
+  assert.equal(recheck.env.HOLD, '${{ needs.gate.outputs.hold }}');
+  assert.equal(GPUI_SIGN_PUBLISH_RECHECK_ENV.HOLD, '${{ needs.gate.outputs.hold }}');
+  const holdEnv = '          HOLD: ${{ needs.gate.outputs.hold }}\n';
+  assertReported(gpuiSignProblems(inJob('publish', holdEnv, '')), 'must have exactly env');
+  assertReported(gpuiSignProblems(inJob('publish', holdEnv, "          HOLD: 'false'\n")), 'must have exactly env');
+  assertReported(gpuiSignProblems(inJob('publish', holdEnv, '          HOLD: ${{ needs.gate.outputs.dry_run }}\n')), 'must have exactly env');
+  // The line: after the newer-release check, before anything is downloaded, and written so that only the word
+  // `false` skips the question.
+  const lines = recheck.run.split('\n');
+  assert.equal(lines[lines.indexOf(NOT_OVERTAKEN_LINE) + 1], HOLD_LINE);
+  assert.ok(lines.indexOf(HOLD_LINE) < lines.indexOf('gh release download "$TAG" --dir "$RUNNER_TEMP/check"'));
+  assert.ok(GPUI_SIGN_PUBLISH_RECHECK.split('\n').includes(HOLD_LINE));
+  assert.match(readFileSync(join(REPO_ROOT, 'scripts/desktop-gpui-gate.mjs'), 'utf8'), /command === 'hold-is-on' && args\.length === 0/);
+  const edited = (to) => gpuiSignProblems(inJob('publish', `          ${HOLD_LINE}\n`, to));
+  const no = 'job "publish" step `found="$(gh api';
+  assertReported(edited(''), no);
+  // Asked only for an explicit "true": a lost output would then publish without asking.
+  assertReported(edited(`          ${HOLD_LINE.replace('"$HOLD" != false', '"$HOLD" = true')}\n`), no);
+  assertReported(edited(`          ${HOLD_LINE.replace('; fi', ' || true; fi')}\n`), no);
+  assertReported(edited(`          ${HOLD_LINE.replace('hold-is-on', 'hold-is-on || echo "no hold"')}\n`), no);
+  assertReported(edited(`          ${HOLD_LINE.replace('= draft', '= public')}\n`), no);
+});
+
 // Fix round 1: publish may run again, so it must be safe to. The un-draft can take effect and still report a failure;
 // then the release is public, feed never ran, and a second publish that insisted on a draft could never pass. So the
 // re-check accepts the same release when it is already public, with every file still checked, and reports which it
@@ -3404,6 +3449,7 @@ test('the publish re-check passes the draft attach completed and refuses any cha
     '#!/bin/sh', '{ printf \'%s\' "$PWD"; printf \'\\t%s\' "$@"; echo; } >> "$STUB_NODE_LOG"', 'case "$2" in',
     '  check-feed) exit "$STUB_FEED_STATUS" ;;',
     '  not-overtaken) exit "$STUB_OVERTAKEN_STATUS" ;;',
+    '  hold-is-on) exit "$STUB_HOLD_STATUS" ;;',
     '  *) echo "unexpected node $*" >&2; exit 64 ;;', 'esac', '',
   ].join('\n'), { mode: 0o755 });
   const linux = ['AppImage', 'tar.gz', 'deb', 'rpm', 'aur.tar.gz'].map((ext) => `dilla-${version}-linux-x64.${ext}`);
@@ -3413,7 +3459,7 @@ test('the publish re-check passes the draft attach completed and refuses any cha
   writeFileSync(join(assets, 'SHA256SUMS'), linux.map((name) => `${digest(join(assets, name))}  ${name}\n`).join(''));
   const gatedSums = digest(join(assets, 'SHA256SUMS'));
   for (const name of [...linux, 'SHA256SUMS']) writeFileSync(join(draft, name), readFileSync(join(assets, name)));
-  const bash = (script, cwd, env) => spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { cwd, encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', TAG: tag, VERSION: version, STUB_TAG: tag, STUB_IS_DRAFT: 'true', STUB_FEED_STATUS: '0', STUB_OVERTAKEN_STATUS: '0', STUB_NODE_LOG: join(dir, 'node.log'), ...env } });
+  const bash = (script, cwd, env) => spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { cwd, encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', TAG: tag, VERSION: version, STUB_TAG: tag, STUB_IS_DRAFT: 'true', STUB_FEED_STATUS: '0', STUB_OVERTAKEN_STATUS: '0', STUB_HOLD_STATUS: '0', STUB_NODE_LOG: join(dir, 'node.log'), ...env } });
   // attach's step: the draft holds nine files afterwards, and the output is the digest of the SHA256SUMS in it.
   const output = join(dir, 'output');
   writeFileSync(output, '');
@@ -3433,7 +3479,8 @@ test('the publish re-check passes the draft attach completed and refuses any cha
     for (const name of readdirSync(draft)) writeFileSync(join(copy, name), readFileSync(join(draft, name)));
     change(copy);
     for (const name of ['output', 'node']) writeFileSync(join(dir, `${name}-${n}`), '');
-    const run = bash(recheck.run, dir, { RUNNER_TEMP: join(dir, `temp-${n}`), GITHUB_WORKSPACE: '/w', RELEASE_ID: '99', SUMS_SHA256: attachedSums, STUB_DRAFT: copy, GITHUB_OUTPUT: join(dir, `output-${n}`), STUB_NODE_LOG: join(dir, `node-${n}`), ...env });
+    // HOLD is the gate's output as an unheld release has it; the held cases below say otherwise.
+    const run = bash(recheck.run, dir, { RUNNER_TEMP: join(dir, `temp-${n}`), GITHUB_WORKSPACE: '/w', RELEASE_ID: '99', SUMS_SHA256: attachedSums, HOLD: 'false', STUB_DRAFT: copy, GITHUB_OUTPUT: join(dir, `output-${n}`), STUB_NODE_LOG: join(dir, `node-${n}`), ...env });
     // What the step asked the gate script, in order: each call's directory and arguments.
     const asked = readFileSync(join(dir, `node-${n}`), 'utf8').split('\n').filter(Boolean).map((line) => line.split('\t'));
     return { status: run.status, stderr: run.stderr, stdout: run.stdout, output: readFileSync(join(dir, `output-${n}`), 'utf8'), asked, downloaded: existsSync(join(dir, `temp-${n}`, 'check')) };
@@ -3458,6 +3505,27 @@ test('the publish re-check passes the draft attach completed and refuses any cha
   // downloaded, the feed is not asked, and no state is written, so the un-draft cannot run.
   const overtaken = rechecked(() => {}, { STUB_OVERTAKEN_STATUS: '1' });
   assert.deepEqual([overtaken.status, overtaken.output, overtaken.asked, overtaken.downloaded], [1, '', [notOvertaken], false], overtaken.stderr);
+  // Fix round 2 (B): the hold. An unheld release (the gate said hold=false, above) is not asked. A held one is asked,
+  // after the newer-release check and before the files; and so is every answer but the word `false`: an output that
+  // was lost, an empty one, another spelling.
+  const holdIsOn = [dir, '/w/scripts/desktop-gpui-gate.mjs', 'hold-is-on'];
+  const held = rechecked(() => {}, { HOLD: 'true' });
+  assert.deepEqual([held.status, held.output], [0, 'state=draft\n'], held.stderr);
+  assert.deepEqual(held.asked, [notOvertaken, holdIsOn, checkFeed()]);
+  for (const hold of ['', undefined, 'False', 'FALSE', 'no', '0', ' false', 'false ', 'null']) {
+    const lost = rechecked(() => {}, { HOLD: hold });
+    assert.deepEqual([lost.status, lost.asked.map((call) => call[2])], [0, ['not-overtaken', 'hold-is-on', 'check-feed']], `HOLD=${JSON.stringify(hold)}`);
+    // ... and with no reviewer there, the release is refused: nothing downloaded, no state, so no un-draft.
+    const refusedHold = rechecked(() => {}, { HOLD: hold, STUB_HOLD_STATUS: '1' });
+    assert.deepEqual([refusedHold.status, refusedHold.output, refusedHold.asked, refusedHold.downloaded], [1, '', [notOvertaken, holdIsOn], false], `HOLD=${JSON.stringify(hold)}`);
+  }
+  const gone = rechecked(() => {}, { HOLD: 'true', STUB_HOLD_STATUS: '1' });
+  assert.deepEqual([gone.status, gone.output, gone.asked, gone.downloaded], [1, '', [notOvertaken, holdIsOn], false], gone.stderr);
+  // The unheld path does not depend on the environment at all: with hold=false a failing answer is never asked for.
+  assert.deepEqual(rechecked(() => {}, { STUB_HOLD_STATUS: '1' }).asked, [notOvertaken, checkFeed()]);
+  // A held release that is already public is not asked either: nothing is being published.
+  const heldPublic = rechecked(() => {}, { HOLD: 'true', STUB_IS_DRAFT: 'false', STUB_HOLD_STATUS: '1', STUB_OVERTAKEN_STATUS: '1' });
+  assert.deepEqual([heldPublic.status, heldPublic.output, heldPublic.asked], [0, 'state=public\n', [checkFeed()]], heldPublic.stderr);
   const refused = {
     'public, and a file changed': [(copy) => writeFileSync(join(copy, dmg), 'other bytes'), { STUB_IS_DRAFT: 'false' }],
     'public, with a tenth file': [(copy) => writeFileSync(join(copy, 'extra.bin'), 'x'), { STUB_IS_DRAFT: 'false' }],
@@ -3473,6 +3541,8 @@ test('the publish re-check passes the draft attach completed and refuses any cha
     'the signed feed disagrees': [() => {}, { STUB_FEED_STATUS: '1' }],
     'a newer release is public': [() => {}, { STUB_OVERTAKEN_STATUS: '1' }],
     'the newer-release check cannot run': [() => {}, { STUB_OVERTAKEN_STATUS: '2' }],
+    'held, and the reviewer is gone': [() => {}, { HOLD: 'true', STUB_HOLD_STATUS: '1' }],
+    'held, and the hold check cannot run': [() => {}, { HOLD: 'true', STUB_HOLD_STATUS: '2' }],
     'no digest from attach': [() => {}, { SUMS_SHA256: '' }],
     "the gate's digest, of the six-file draft": [() => {}, { SUMS_SHA256: gatedSums }],
   };

@@ -2308,6 +2308,12 @@ export const GPUI_SIGN_ATTACH_SUMS = 'echo "sums_sha256=$(sha256sum "$RUNNER_TEM
  * (desktop-gpui-gate.mjs not-overtaken, the function the gate's step 6 calls) runs right after the step knows the
  * release is a draft, before anything is downloaded. Under the runner's `bash -e` a failing command in the `then`
  * part ends the step, so no state is written and the un-draft cannot run.
+ *
+ * Fix round 2 (B): the gate reads the hold's reviewer once, before the builds, and hands on whether a hold was
+ * declared (GPUI_SIGN_GATE_OUTPUTS.hold: `true` or `false`). publish asks the environment again
+ * (desktop-gpui-gate.mjs hold-is-on) unless HOLD is the word `false`: so a lost or empty output asks, and a release
+ * that names its server release is not published while the environment has no reviewer. An unheld release has
+ * hold=false and is not asked.
  */
 export const GPUI_SIGN_PUBLISH_RECHECK = [
   `found="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '[.tag_name, .draft, (.assets | length)] | @tsv')"`,
@@ -2317,6 +2323,7 @@ export const GPUI_SIGN_PUBLISH_RECHECK = [
   '  *) echo "the release is not $TAG with nine files"; exit 1 ;;',
   'esac',
   'if [ "$state" = draft ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" not-overtaken "$TAG"; fi',
+  'if [ "$state" = draft ] && [ "$HOLD" != false ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" hold-is-on; fi',
   'gh release download "$TAG" --dir "$RUNNER_TEMP/check"',
   'cd "$RUNNER_TEMP/check"',
   'test "$(ls | wc -l)" -eq 9',
@@ -2327,7 +2334,13 @@ export const GPUI_SIGN_PUBLISH_RECHECK = [
   'echo "state=$state" >> "$GITHUB_OUTPUT"',
   '',
 ].join('\n');
-export const GPUI_SIGN_PUBLISH_RECHECK_ENV = { GH_TOKEN: '${{ github.token }}', RELEASE_ID: '${{ needs.gate.outputs.release_id }}', SUMS_SHA256: '${{ needs.attach.outputs.sums_sha256 }}' };
+export const GPUI_SIGN_PUBLISH_RECHECK_ENV = { GH_TOKEN: '${{ github.token }}', RELEASE_ID: '${{ needs.gate.outputs.release_id }}', SUMS_SHA256: '${{ needs.attach.outputs.sums_sha256 }}', HOLD: '${{ needs.gate.outputs.hold }}' };
+/**
+ * What the gate job hands on: exactly what desktop-gpui-gate.mjs writes, each output under its own name
+ * (desktop-gpui-gate.test.mjs compares this block with the script's outputs). `hold` matters most: without it publish
+ * would read an empty HOLD and ask for a reviewer on every release, after the Mac job.
+ */
+export const GPUI_SIGN_GATE_OUTPUTS = Object.fromEntries(['tag', 'version', 'sha', 'release_run', 'release_id', 'sums_sha256', 'dry_run', 'hold'].map((name) => [name, `\${{ steps.gate.outputs.${name} }}`]));
 /** The one command, in the whole workflow, that takes the release out of draft: publish's last step. */
 export const GPUI_SIGN_UNDRAFT = 'gh release edit "$TAG" --draft=false';
 /** publish's job env and the signed feed it fetches (this run's own artifact). */
@@ -2589,6 +2602,7 @@ export function checkDesktopGpuiSignWorkflow(root) {
   }
   const gateStep = (doc?.jobs?.gate?.steps ?? []).find((step) => step?.run === 'node scripts/desktop-gpui-gate.mjs gate "$RUNNER_TEMP/draft"');
   if (gateStep?.env?.HINT_TAG !== GPUI_SIGN_HINT_TAG || gateStep?.env?.HINT_RUN !== GPUI_SIGN_HINT_RUN) fail(`the gate step must take exactly HINT_TAG: ${GPUI_SIGN_HINT_TAG} and HINT_RUN: ${GPUI_SIGN_HINT_RUN}`);
+  if (gateStep?.id !== 'gate' || !drSame(doc?.jobs?.gate?.outputs, GPUI_SIGN_GATE_OUTPUTS)) fail(`job "gate" outputs must be exactly ${JSON.stringify(GPUI_SIGN_GATE_OUTPUTS)}, from the gate step (id: gate): what the script writes, and nothing rebuilt`);
   // P26: the metadata key is named exactly once, in sign's signing step; the per-step rules below refuse it anywhere else.
   const keyUses = Object.entries(doc?.jobs ?? {}).flatMap(([name, job]) => (job?.steps ?? []).flatMap((step) => expressions(JSON.stringify(step ?? {})).filter((e) => /DESKTOP_METADATA_KEY_A/.test(e)).map(() => name)));
   if (!drSame(keyUses, GPUI_METADATA_KEY_JOBS)) fail(`DESKTOP_METADATA_KEY_A must be named exactly once, in sign (found in: ${keyUses.join(', ') || 'none'})`);
