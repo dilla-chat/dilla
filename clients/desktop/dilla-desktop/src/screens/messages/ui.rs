@@ -217,6 +217,8 @@ pub struct MessageUi {
     pub menu: Option<String>,
     /// The channel whose pins dialog is open.
     pub pins: Option<ChannelId>,
+    /// The channels whose pins read failed while their dialog was open (shown as an error with Retry, like `bans_error`).
+    pub pins_error: std::collections::HashSet<ChannelId>,
     /// The row a jump flashes, and since when: the flash starts at the row's first draw (the log may need frames to bring
     /// the row in), not at the jump.
     pub flash: Option<(String, Option<Instant>)>,
@@ -677,6 +679,7 @@ pub fn release(client: &Rc<Client>, cx: &mut App) {
                 if let Some(channel) = ui.pins.take() {
                     client.messages().close_pins(channel);
                 }
+                ui.pins_error.clear();
                 ui.deleting = None;
                 ui.deleting_busy = false;
                 ui.menu = None;
@@ -1163,7 +1166,22 @@ impl MessageUi {
 
     pub fn open_pins(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         self.pins = Some(channel);
+        self.pins_error.remove(&channel);
         cx.notify();
+    }
+
+    /// A pins read failed: recorded only while that channel's dialog is still open (a read that outlives its dialog
+    /// leaves nothing behind). Answers whether the view must be drawn again.
+    pub fn pins_read_failed(&mut self, channel: ChannelId) -> bool {
+        self.pins == Some(channel) && self.pins_error.insert(channel)
+    }
+
+    /// The pins dialog's Retry: forgets the failure and calls `read` once. With no failure recorded (a second press before
+    /// the redraw, a closed dialog) it does nothing.
+    pub fn retry_pins(&mut self, channel: ChannelId, read: impl FnOnce()) {
+        if self.pins == Some(channel) && self.pins_error.remove(&channel) {
+            read();
+        }
     }
 
     pub fn close_pins(&mut self, cx: &mut Context<Self>) {
@@ -1173,6 +1191,9 @@ impl MessageUi {
             self.ctx.as_ref().and_then(|ctx| ctx.client.as_ref()),
         ) {
             client.messages().close_pins(channel);
+        }
+        if let Some(channel) = self.pins {
+            self.pins_error.remove(&channel);
         }
         self.pins = None;
         cx.notify();
@@ -1326,16 +1347,38 @@ where
 
 /// Opens the pins dialog of `channel` (the channel header's pin button calls this).
 pub fn open_pins(channel: ChannelId, client: Option<&Rc<Client>>, window: &Window, cx: &mut App) {
+    let Some(ui) = handle(window, cx) else {
+        return;
+    };
+    // The dialog opens first, so a read that fails at once finds it open.
+    ui.update(cx, |ui, cx| ui.open_pins(channel, cx));
     if let Some(client) = client {
         let loaded = client.messages().load_pins(channel);
-        cx.background_spawn(async move {
-            let _ = loaded.await;
-        })
-        .detach();
+        watch_pins_read(ui, channel, loaded, cx);
     }
-    if let Some(ui) = handle(window, cx) {
-        ui.update(cx, |ui, cx| ui.open_pins(channel, cx));
-    }
+}
+
+/// Waits for a pins read; a failure is recorded for the dialog (error with Retry) and logged by its code only. A read
+/// parked for a group that cannot be read yet answers Ok, so it keeps showing the skeleton.
+pub fn watch_pins_read<E: 'static>(
+    ui: gpui::Entity<MessageUi>,
+    channel: ChannelId,
+    loaded: impl std::future::Future<Output = Result<Result<(), dilla_client::ClientError>, E>>
+    + 'static,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        let Some(code) = super::actions::failure_code(&loaded.await) else {
+            return;
+        };
+        log::warn!("pins read failed: {code}");
+        cx.update(|cx| {
+            if ui.update(cx, |ui, _| ui.pins_read_failed(channel)) {
+                cx.refresh_windows();
+            }
+        });
+    })
+    .detach();
 }
 
 #[cfg(test)]
@@ -1754,5 +1797,50 @@ mod unread_tests {
             || async { panic!("nothing to load") },
         ));
         assert_eq!(found, Ok(None));
+    }
+}
+
+#[cfg(test)]
+mod pins_state_tests {
+    use super::*;
+
+    /// A parked read answers Ok with no pins: nothing is recorded, so the dialog keeps its skeleton.
+    #[test]
+    fn a_parked_pins_read_shows_the_skeleton_not_the_error() {
+        use super::super::dialogs::{PinsView, pins_view};
+        let ui = MessageUi::default();
+        let c = ChannelId([1; 16]);
+        assert!(ui.pins_error.is_empty());
+        assert_eq!(
+            pins_view(None, ui.pins_error.contains(&c)),
+            PinsView::Loading
+        );
+    }
+
+    #[test]
+    fn retry_clears_the_error_and_reads_once() {
+        let mut ui = MessageUi::default();
+        let c = ChannelId([1; 16]);
+        ui.pins = Some(c);
+        assert!(ui.pins_read_failed(c));
+        let mut reads = 0;
+        // Two presses within one frame: the second finds no failure.
+        ui.retry_pins(c, || reads += 1);
+        ui.retry_pins(c, || reads += 1);
+        assert_eq!(reads, 1);
+        assert!(ui.pins_error.is_empty());
+    }
+
+    #[test]
+    fn a_failure_after_the_dialog_closed_leaves_nothing_behind() {
+        let mut ui = MessageUi::default();
+        let c = ChannelId([1; 16]);
+        ui.pins = Some(c);
+        ui.pins = None;
+        assert!(!ui.pins_read_failed(c));
+        assert!(ui.pins_error.is_empty());
+        let mut reads = 0;
+        ui.retry_pins(c, || reads += 1);
+        assert_eq!(reads, 0);
     }
 }

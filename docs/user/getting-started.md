@@ -1467,7 +1467,7 @@ packing list, "pinned by Mira", go to message and unpin, and Close](screenshots/
 **pin** pins a message for everyone in the conversation, and it shows "pinned". **pinned** in the channel's row menu in the channel list
 opens "Pinned in #{channel}" ("Pinned with {name}" in a direct message): each pinned message with its author, its
 time, its first words and "pinned by {name}", with **go to message** and **unpin**. With nothing pinned it says
-"Nothing is pinned here yet." In a channel, who may pin follows the pinner's current right ([Pins, @everyone and @here](#pins-everyone-and-here)); the
+"Nothing is pinned here yet." While the list loads it shows placeholder rows, and if it can't load it says so with **Try again**. In a channel, who may pin follows the pinner's current right ([Pins, @everyone and @here](#pins-everyone-and-here)); the
 list says who pinned each one.
 
 ### Mentions

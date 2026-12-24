@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 3005] = [
+pub static STRINGS: [(&str, &str); 3007] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -2441,7 +2441,9 @@ pub static STRINGS: [(&str, &str); 3005] = [
     ("shell.pins.by", "Pinned by {name}"),
     ("shell.pins.close", "Close"),
     ("shell.pins.empty", "Nothing is pinned here yet."),
+    ("shell.pins.failed", "Couldn't load pinned messages."),
     ("shell.pins.jump", "Go to message"),
+    ("shell.pins.loading", "Loading pinned messages…"),
     ("shell.pins.open", "Pinned messages"),
     ("shell.pins.title", "Pinned in #{channel}"),
     ("shell.pins.titleDm", "Pinned with {name}"),

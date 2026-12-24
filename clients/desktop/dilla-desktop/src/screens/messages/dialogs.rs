@@ -2,11 +2,13 @@
 //! `conversation/Pins.tsx` and the delete `Dialog` of `Conversation.tsx`). They are drawn over the whole window, so the
 //! shell hosts them with the other overlays (`slots::overlays` calls [`overlays`]).
 
+use dilla_client::state::messages::PinnedItem;
 use dilla_client::state::{AppState, ChannelId, Member, MessageId};
 use gpui::{AnyElement, App, IntoElement, ParentElement, Pixels, Styled, Window, div};
 
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::dialog::Dialog;
+use dilla_desktop_ui::components::settings::states::{CouldNotLoad, Skeleton};
 use dilla_desktop_ui::text::{columns, line, paragraph, text_advance, wrap};
 use dilla_desktop_ui::tokens::{color, font, text};
 
@@ -63,7 +65,7 @@ pub fn overlays(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
         );
     }
     if let Some(channel) = pins {
-        out.push(pins_dialog(ctx, channel, &ui, window));
+        out.push(pins_dialog(ctx, channel, &ui, window, cx));
     }
     if let Some(dialog) = moderation::dialog(&ui, window, cx) {
         out.push(dialog);
@@ -93,22 +95,62 @@ fn name_of(
         )
 }
 
+/// What the pins dialog shows for a channel: told apart so a read that has not landed (or failed) never reads as
+/// "nothing is pinned".
+#[derive(Debug, PartialEq, Eq)]
+pub enum PinsView<'a> {
+    /// The read has not landed (or is parked for a group that cannot be read yet).
+    Loading,
+    /// The read failed; Retry reads again.
+    Failed,
+    /// Read, and nothing is pinned.
+    Empty,
+    List(&'a [PinnedItem]),
+}
+
+/// `loaded` is the client's published pins (absent until the read lands: `close_pins` removes them), `failed` the UI's
+/// record of a failed read. A failure wins over stale pins.
+pub fn pins_view(loaded: Option<&Vec<PinnedItem>>, failed: bool) -> PinsView<'_> {
+    match (failed, loaded) {
+        (true, _) => PinsView::Failed,
+        (false, None) => PinsView::Loading,
+        (false, Some(pins)) if pins.is_empty() => PinsView::Empty,
+        (false, Some(pins)) => PinsView::List(pins),
+    }
+}
+
+/// The pins dialog's Retry: forgets the failure and reads the pins once more. A press while no failure is recorded
+/// (a second press before the redraw, a closed dialog) reads nothing.
+fn retry_pins(ui: &gpui::Entity<ui::MessageUi>, channel: ChannelId, cx: &mut App) {
+    let client = ui.read(cx).ctx.as_ref().and_then(|c| c.client.clone());
+    let mut read = None;
+    ui.update(cx, |u, _| {
+        u.retry_pins(channel, || {
+            read = client.map(|c| c.messages().load_pins(channel))
+        });
+    });
+    if let Some(read) = read {
+        ui::watch_pins_read(ui.clone(), channel, read, cx);
+    }
+}
+
 fn pins_dialog(
     ctx: &SlotCx,
     channel: ChannelId,
     ui: &gpui::Entity<ui::MessageUi>,
     _window: &mut Window,
+    cx: &App,
 ) -> AnyElement {
     let state = &ctx.state;
     let name = state
         .channel(channel)
         .map_or_else(String::new, |c| c.name.clone());
-    let pins = state
-        .messages
-        .pins
-        .get(&channel)
-        .cloned()
-        .unwrap_or_default();
+    let failed = ui.read(cx).pins_error.contains(&channel);
+    let view = pins_view(state.messages.pins.get(&channel), failed);
+    let pins: &[PinnedItem] = match view {
+        PinsView::List(pins) => pins,
+        _ => &[],
+    };
     let (can_unpin, note) = pins_gate_of(state, channel);
     let mut list = div().flex().flex_col().w_full();
     // PinsDialog.css `__note`: the meta size in --fg-3, 12px over the list.
@@ -121,7 +163,22 @@ fn pins_dialog(
             480.0 - 32.0,
         )));
     }
-    if pins.is_empty() {
+    if view == PinsView::Loading {
+        list = list.child(Skeleton::new("pins-loading", 3, t("shell.pins.loading")));
+    }
+    if view == PinsView::Failed {
+        let retry = ui.clone();
+        list = list.child(CouldNotLoad::new(
+            "pins-error",
+            t("shell.pins.failed"),
+            t("settingsRedesign.state.retry"),
+            move |_w, cx| {
+                retry_pins(&retry, channel, cx);
+                cx.refresh_windows();
+            },
+        ));
+    }
+    if view == PinsView::Empty {
         list = list.child(
             div()
                 .w_full()
@@ -437,6 +494,30 @@ impl PinRow for gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pin() -> PinnedItem {
+        PinnedItem {
+            msg_id: MessageId([1; 16]),
+            seq: 1,
+            sender_user: None,
+            excerpt: String::new(),
+            pinned_by: dilla_client::state::UserId([2; 16]),
+            pinned_seq: 1,
+            ts: 0,
+            thread_root: None,
+        }
+    }
+
+    #[test]
+    fn pins_view_tells_unread_from_empty() {
+        assert_eq!(pins_view(None, false), PinsView::Loading);
+        assert_eq!(pins_view(Some(&vec![]), false), PinsView::Empty);
+        let one = vec![pin()];
+        assert!(matches!(pins_view(Some(&one), false), PinsView::List(l) if l.len() == 1));
+        assert_eq!(pins_view(None, true), PinsView::Failed);
+        // A failed retry wins over stale pins.
+        assert_eq!(pins_view(Some(&one), true), PinsView::Failed);
+    }
 
     const PIN: u64 = dilla_client::features::roles::perm::PIN_MESSAGES as u64;
     /// The previews' font size in these tests: 10px, so a mono cell is 6px.
