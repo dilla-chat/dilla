@@ -73,19 +73,27 @@ func textPollStage(err error) string {
 // subscriptions, and one page of the event journal drained. Each failure names its stage.
 func newTextPoller(membership installationMembership, session *client.Session, subscribe func(context.Context) error, events groupEventPoller) func(context.Context) error {
 	return func(ctx context.Context) error {
+		// One group's failed sync (service.IsSourceSyncFailure) leaves the rest of the poll to run: the pass synced the
+		// other groups, and the subscribe and the journal drain do not depend on that group (review I-2). The poll then
+		// still reports the membership failure first, so its class and the health counting are unchanged. Any other
+		// membership failure stops the poll here, as before.
+		var groupErr error
 		if _, err := membership.ReconcileOnce(ctx, session); err != nil {
-			return &textPollError{stage: textPollMembership, err: err}
+			if !service.IsSourceSyncFailure(err) {
+				return &textPollError{stage: textPollMembership, err: err}
+			}
+			groupErr = &textPollError{stage: textPollMembership, err: err}
 		}
 		if err := subscribe(ctx); err != nil {
-			return &textPollError{stage: textPollSubscribe, err: err}
+			return errors.Join(groupErr, &textPollError{stage: textPollSubscribe, err: err})
 		}
 		result, err := events.PollOnce(ctx, ignoredGroupEvents{})
 		if err == nil && result.RateLimited != nil {
-			return result.RateLimited
+			return errors.Join(groupErr, result.RateLimited)
 		}
 		if err != nil {
-			return &textPollError{stage: textPollEvents, err: err}
+			return errors.Join(groupErr, &textPollError{stage: textPollEvents, err: err})
 		}
-		return nil
+		return groupErr
 	}
 }

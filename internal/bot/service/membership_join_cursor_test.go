@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
@@ -83,5 +84,155 @@ func TestAJoinedBotChannelGroupPostsItsCursorInTheSamePass(t *testing.T) {
 	}
 	if result.GroupsSynced != 1 {
 		t.Fatalf("the joined group was not synced in its joining pass: result=%+v", result)
+	}
+}
+
+// multiNative is membershipFakeNative holding several groups: InspectGroup reads each from groups, GroupCursor answers
+// each group's cursor, and a Welcome apply adds the joined groups.
+type multiNative struct {
+	*membershipFakeNative
+	join    []native.GroupInfo
+	cursors map[id.ID]native.GroupCursor
+}
+
+func (n *multiNative) ApplyWelcomes(ctx context.Context, ws []native.GroupWelcome, expected []native.GroupExpected) ([]native.GroupWelcomeOutcome, error) {
+	out, err := n.membershipFakeNative.ApplyWelcomes(ctx, ws, expected)
+	if err == nil {
+		n.groups = append(n.groups, n.join...)
+	}
+	return out, err
+}
+
+func (n *multiNative) InspectGroup(_ context.Context, group id.ID) (native.GroupInfo, error) {
+	for _, g := range n.groups {
+		if g.ID == group {
+			return g, nil
+		}
+	}
+	return native.GroupInfo{}, errors.New("unknown group")
+}
+
+func (n *multiNative) GroupCursor(_ context.Context, group id.ID) (*native.GroupCursor, error) {
+	if c, ok := n.cursors[group]; ok {
+		return &c, nil
+	}
+	return nil, nil
+}
+
+// multiSession answers each group's head and page refusal, and records the order the groups were synced in and the
+// cursors posted.
+type multiSession struct {
+	*membershipFakeSession
+	heads   map[id.ID]uint64
+	refuse  map[id.ID]error
+	synced  []id.ID
+	cursors map[id.ID]uint64
+}
+
+func (s *multiSession) GroupInfo(_ context.Context, group id.ID) (client.GroupInfo, error) {
+	s.synced = append(s.synced, group)
+	return client.GroupInfo{NextSequence: s.heads[group]}, nil
+}
+
+func (s *multiSession) GroupPage(_ context.Context, group id.ID, _ string, from, _ uint64) (client.Page, error) {
+	if err := s.refuse[group]; err != nil {
+		return client.Page{}, err
+	}
+	return client.Page{Next: from}, nil
+}
+
+func (s *multiSession) AdvanceCursor(_ context.Context, group id.ID, seq, _ uint64) error {
+	if s.cursors == nil {
+		s.cursors = map[id.ID]uint64{}
+	}
+	s.cursors[group] = seq
+	return nil
+}
+
+// twoGroupFixture is membershipFixture with a second text channel (5) whose group (6) the Bot already holds, at
+// next_seq 1 while the server's head is at 3: its sync reads pages.
+func twoGroupFixture(t *testing.T) (*MembershipReconciler, *multiNative, *multiSession, id.ID, id.ID, id.ID) {
+	t.Helper()
+	_, fake, fakeSession, community, channel, group := membershipFixture(t)
+	other, otherGroup := membershipID(5), membershipID(6)
+	fakeSession.channels = append(fakeSession.channels, client.Channel{ID: other, CommunityID: community, Kind: 0, TextGroupID: &otherGroup})
+	fake.groups = []native.GroupInfo{{ID: otherGroup, Kind: 0, Community: &community, Target: other, State: 2, NextSequence: 1, Epoch: 1}}
+	n := &multiNative{membershipFakeNative: fake, cursors: map[id.ID]native.GroupCursor{}}
+	r, err := newMembershipReconciler(n, sourceSyncOptions{}, membershipOptions{WelcomePageLimit: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &multiSession{membershipFakeSession: fakeSession, heads: map[id.ID]uint64{otherGroup: 3}, refuse: map[id.ID]error{}}
+	_ = channel
+	return r, n, s, community, group, otherGroup
+}
+
+// The groups a pass's Welcomes joined are synced, and their cursors posted, before any group the Bot already held: a
+// held group whose sync fails (here a 503) cannot leave the new group without a cursor (review I-1).
+func TestAJoinedGroupPostsItsCursorBeforeAnEarlierGroupsFailingSync(t *testing.T) {
+	r, n, s, community, group, otherGroup := twoGroupFixture(t)
+	n.join = []native.GroupInfo{{ID: group, Kind: 0, Community: &community, Target: membershipID(3), State: 2, NextSequence: 3, Epoch: 1}}
+	n.cursors[group] = native.GroupCursor{Sequence: 2, Epoch: 1}
+	s.heads[group] = 3
+	unavailable := &client.APIError{Status: 503, Code: "E_UNAVAILABLE"}
+	s.refuse[otherGroup] = unavailable
+	s.welcomes = []client.Welcome{{ID: 1, GroupID: group, Epoch: 1, CommitSequence: 2, Blob: []byte{1}, Tree: []byte{2}, TreeHash: make([]byte, 32)}}
+	n.outcomes = []native.GroupWelcomeOutcome{{ID: 1, Group: group, Outcome: 0}}
+
+	_, err := r.reconcileOnce(context.Background(), s)
+	requireMembershipPhase(t, err, MembershipPhaseTextSourceSync, unavailable)
+	if s.cursors[group] != 2 {
+		t.Fatalf("the joined group's cursor = %v, want the Welcome's commit (2)", s.cursors)
+	}
+	if len(s.synced) != 2 || s.synced[0] != group {
+		t.Fatalf("sync order %v, want the joined group first", s.synced)
+	}
+}
+
+// One group's failed sync (E_PRUNED: the Bot is wedged in it) no longer stops the groups after it: they are synced and
+// their cursors posted, and the pass still reports the failure's phase and cause for the health and back-off (review
+// I-2). Nothing recovers the pruned group itself.
+func TestAPrunedGroupDoesNotStopTheGroupsAfterIt(t *testing.T) {
+	r, n, s, community, group, otherGroup := twoGroupFixture(t)
+	n.groups = append(n.groups, native.GroupInfo{ID: group, Kind: 0, Community: &community, Target: membershipID(3), State: 2, NextSequence: 7, Epoch: 2})
+	n.cursors[group] = native.GroupCursor{Sequence: 6, Epoch: 2}
+	s.heads[group] = 7
+	pruned := &client.APIError{Status: 410, Code: "E_PRUNED"}
+	s.refuse[otherGroup] = pruned
+
+	result, err := r.reconcileOnce(context.Background(), s)
+	requireMembershipPhase(t, err, MembershipPhaseTextSourceSync, pruned)
+	if s.cursors[group] != 6 || result.GroupsSynced != 1 {
+		t.Fatalf("the group after the pruned one: cursors %v, result %+v; want it synced with cursor 6", s.cursors, result)
+	}
+	if !IsSourceSyncFailure(err) {
+		t.Fatal("a group's sync failure is not reported as one")
+	}
+}
+
+// The same join with the feed link the daemon runs (Bot channels known, the channel marked): leaving, forgetting and
+// the Bot channel reconcile run before the sync and do not drop the just-joined group (review M-3).
+func TestAJoinedBotChannelGroupPostsItsCursorWhenTheBotChannelsAreKnown(t *testing.T) {
+	_, fake, fakeSession, community, channel, group := membershipFixture(t)
+	n := &joiningNative{membershipFakeNative: fake,
+		joined: native.GroupInfo{ID: group, Kind: 0, Community: &community, Target: channel, State: 2, NextSequence: 3, Epoch: 1},
+		cursor: native.GroupCursor{Sequence: 2, Epoch: 1}}
+	r, err := newMembershipReconciler(n, sourceSyncOptions{}, membershipOptions{WelcomePageLimit: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.UseBotChannels(BotChannelsFunc(func() (map[id.ID]bool, bool) { return map[id.ID]bool{channel: true}, true }), nil)
+	s := &cursorSession{membershipFakeSession: fakeSession}
+	s.welcomes = []client.Welcome{{ID: 1, GroupID: group, Epoch: 1, CommitSequence: 2, Blob: []byte{1}, Tree: []byte{2}, TreeHash: make([]byte, 32)}}
+	s.groupInfo = client.GroupInfo{NextSequence: 3}
+	n.outcomes = []native.GroupWelcomeOutcome{{ID: 1, Group: group, Outcome: 0}}
+
+	result, err := r.reconcileOnce(context.Background(), s)
+	if err != nil {
+		t.Fatalf("join pass: %v", err)
+	}
+	if len(fake.forgotten) != 0 || len(s.posted) != 1 || s.posted[0].Sequence != 2 || result.GroupsSynced != 1 {
+		t.Fatalf("forgotten %v, posted %+v, result %+v; want the joined group kept, synced and its cursor at 2",
+			fake.forgotten, s.posted, result)
 	}
 }
