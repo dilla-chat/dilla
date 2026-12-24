@@ -1,6 +1,6 @@
-//! The native leg of the cross-target conformance triangle. The other two are
-//! `cargo test -p dilla-core --target wasm32-unknown-unknown` (task 16) and the Go wazero test
-//! (Plan B task 4); all three drive this same module.
+//! The native leg of the cross-target conformance check. The other leg is the Go wazero test
+//! (Plan B task 4), which runs the same vector module in the WASI core; the browser (wasm32-unknown-unknown) leg was
+//! removed with the browser core.
 
 #![cfg(feature = "vectors")]
 

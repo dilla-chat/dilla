@@ -31,12 +31,6 @@ unsafe_code = "warn"          # dilla-core forbids it outright; the wasi crate o
 lto = "thin"
 codegen-units = 1
 
-# C16 / web-1 ruling 23: the browser core. wasm-pack selects it with --profile wasm-release.
-[profile.wasm-release]
-inherits = "release"
-opt-level = "z"
-strip = true
-
 [patch.crates-io]
 # libsqlite3-sys 0.39.1 with a `bundled-sqlite3mc` feature: the native store is SQLite3 Multiple
 # Ciphers 2.6.1 on SQLite 3.54.0 (RUSTSEC-2026-0459 fixed) with its built-in crypto, so no OpenSSL

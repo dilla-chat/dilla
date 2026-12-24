@@ -4,8 +4,8 @@
  * web, voice, Electron and media suites (frozen in clients/desktop/behaviour-gates-titles.tsv, `file<TAB>title` rows; the
  * web, voice and Electron ones at desktop-v0.1.0-beta.5, the media ones at their removal; all those sources are deleted) maps to the Rust test that now holds that behaviour, to "n/a (browser/phone only)"
  * with its reason, to "next plan (native)", or to a "TODO: <proposed test name>" the Task 28 test lane writes.
- * scripts/behaviour-gates.test.mjs (CI: desktop-gpui.yml, `npm run ci:local`) fails on an e2e title missing from the table, on a
- * table row whose title no e2e source has any more, and on a Rust reference whose test function does not exist.
+ * scripts/behaviour-gates.test.mjs (CI: desktop-gpui.yml, `npm run ci:local`) fails on a frozen title missing from the table, on a
+ * table row whose title is not in the frozen file, and on a Rust reference whose test function does not exist.
  *
  * `node scripts/behaviour-gates.mjs` prints the frozen titles as `file<TAB>title`, one per line.
  */
