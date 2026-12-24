@@ -633,6 +633,7 @@ fn three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new
         ae2.roster.iter().all(|(_, d)| *d != bob.device),
         "Bob left the roster"
     );
+    let installed = Instant::now();
     a.epoch(&ae2);
     c.epoch(&ce2);
     let (a2, c2) = (
@@ -660,6 +661,7 @@ fn three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new
             .unwrap_or(0)
     };
     let (sa, sc) = (a.stats(), c.stats());
+    let counted_after = installed.elapsed();
     let at_alice_carol = (opened(&sa, &b1), opened(&sc, &b1));
     let mismatch_at = (mismatch(&sa), mismatch(&sc));
     hears(&mut a, &c_dev, 700.0, ten);
@@ -736,7 +738,8 @@ fn three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new
     // `all_open` that took the whole 10 s) fails here; it does not pass with the removal unchecked.
     assert!(
         mismatch(&sa) > mismatch_at.0 && mismatch(&sc) > mismatch_at.1,
-        "Bob's frames were not refused as a removed member's after the count: {sa} {sc}"
+        "the count came {counted_after:?} after the e+2 install, past e+1's 10 s retention: this run could not check \
+         the removal (no frame of Bob's was refused as a removed member's after it): {sa} {sc}"
     );
     for (dev, frames) in [(&a_dev, &bob_cams[&a_dev]), (&c_dev, &bob_cams[&c_dev])] {
         assert_eq!(
