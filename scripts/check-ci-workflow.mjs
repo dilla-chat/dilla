@@ -1164,7 +1164,7 @@ export const GPUI_PINNED_STEPS = {
   // The desktop strings' flow tables and the design tokens' own tests (release split, Task 1 moved them out of packages/).
   // Linux only: they compare docs and generated CSS byte for byte, and a Windows checkout is CRLF (PR #249's first run).
   desktopNodeTests: ["# Linux only, as in the old web CI: they read docs and generated CSS byte for byte, and a Windows checkout is CRLF.", "- if: runner.os == 'Linux'", `  run: ${DESKTOP_NODE_TESTS}`].join('\n'),
-  // Every e2e test title has a row in clients/desktop/BEHAVIOUR-GATES.md (scripts/behaviour-gates.test.mjs, Task 28).
+  // Every behaviour-gate test title has a row in clients/desktop/BEHAVIOUR-GATES.md (scripts/behaviour-gates.test.mjs, Task 28).
   behaviourGates: '- run: node --test scripts/behaviour-gates.test.mjs',
   // dilla-client's route-table test runs tests/support/dump-routes.mjs, which imports the typescript package.
   npm: ['- uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7', '  with:', '    node-version-file: .nvmrc', '    cache: npm', "# dilla-client's route-table test runs scripts that import the typescript package.", '- run: npm ci'].join('\n'),
@@ -1230,7 +1230,7 @@ export const GPUI_PINNED_STEPS = {
     "  if: matrix.shard == 'client' && !cancelled()",
     '  shell: bash',
     '  run: |',
-    // The null sound card (callPrereqs) for these steps only: Chromium's AudioContext in the media step never renders on it.
+    // The null sound card (callPrereqs) for these steps only.
     '    export ALSA_CONFIG_PATH="$RUNNER_TEMP/asound-null.conf"',
     '    cargo test -p dilla-client --test gateway --locked -- --ignored',
     '    cargo test -p dilla-client --test sync --locked -- --ignored',
@@ -1279,73 +1279,13 @@ export const GPUI_PINNED_STEPS = {
     '    cargo test -p dilla-desktop --features testing --test soundboard_e2e --locked -- --ignored',
     '    cargo test -p dilla-desktop --test slice --locked -- --ignored',
   ].join('\n'),
-  // The media tests need the e2e media suite's prerequisites, which the steps before this one build on Linux.
-  mediaWasm: [
-    '- name: Build packages/media\'s wasm core (Linux)',
-    "  if: runner.os == 'Linux' && !cancelled()",
-    '  env:',
-    '    CC_wasm32_unknown_unknown: /usr/bin/clang-23',
-    '    AR_wasm32_unknown_unknown: /usr/bin/llvm-ar-23',
-    '  run: |',
-    '    bash scripts/install-ci-tool.sh wasm-bindgen',
-    '    bash scripts/install-ci-tool.sh wasm-pack',
-    '    bash scripts/install-ci-tool.sh binaryen',
-    // install-ci-tool.sh adds its directory to GITHUB_PATH, which only the later steps see.
-    '    export PATH="$RUNNER_TEMP/dilla-ci-tools:$PATH"',
-    '    wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
-  ].join('\n'),
-  // The wasm core's wasm32 tests and clippy (Ruling 40: native clippy never compiles the wasm-only modules) and
-  // packages/media's own checks, which ran in the removed desktop-ci.yml's rust-wasm-node job: they run where the
-  // media shard builds packages/media's wasm.
-  mediaChecks: [
-    "- name: The wasm core's and packages/media's checks (Linux, media)",
-    "  if: matrix.shard == 'media' && !cancelled()",
-    '  env:',
-    '    CC_wasm32_unknown_unknown: /usr/bin/clang-23',
-    '    AR_wasm32_unknown_unknown: /usr/bin/llvm-ar-23',
-    '  run: |',
-    "    want=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name==\"wasm-bindgen\") | .version')",
-    "    have=$(wasm-bindgen --version | awk '{print $2}')",
-    '    test "$want" = "$have" || { echo "wasm-bindgen-cli $have != crate $want"; exit 1; }',
-    '    cargo test -p dilla-core --target wasm32-unknown-unknown --locked --features vectors',
-    '    cargo test -p dilla-core-wasm --target wasm32-unknown-unknown --locked --features vectors',
-    '    cargo clippy -p dilla-core-wasm --target wasm32-unknown-unknown --lib --locked -- -D warnings',
-    '    npm run typecheck -w @dilla/media',
-    '    npm test -w @dilla/media',
-    '    npm run test:wasm -w @dilla/media',
-    '    npm run check:schema -w @dilla/media',
-    '    npm test -w @dilla/e2e',
-  ].join('\n'),
-  // The e2e media suite and the AV1 fail-closed spec, which ran in the removed browser-media job: Chromium against
-  // dilla-testhost's in-process SFU, with the release testkit and the media bot the driver reads, and its evidence upload.
-  mediaE2e: [
-    '- name: The e2e media suite (Linux, media)',
-    "  if: matrix.shard == 'media' && !cancelled()",
-    '  shell: bash',
-    '  run: |',
-    '    cargo build -p dilla-testkit --bin dilla-testkit --release --locked',
-    '    go build -o target/dilla-mediabot ./cmd/dilla-mediabot',
-    '    node packages/media/scripts/extract-rnnoise-wasm.mjs',
-    '    export DILLA_TESTKIT="$GITHUB_WORKSPACE/target/release/dilla-testkit"',
-    '    npm run test:e2e:media -w @dilla/e2e',
-    '    DILLA_MEDIA_SFU_AV1=1 npx playwright test --config e2e/playwright.media.config.ts --project=chromium-media unsupported-sfu-codec.spec.ts',
-    '- uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7',
-    "  if: matrix.shard == 'media' && failure() && hashFiles('e2e/test-results/**') != ''",
-    '  with:',
-    '    name: gpui-media-e2e-results',
-    '    path: e2e/test-results',
-    '    if-no-files-found: error',
-  ].join('\n'),
-  // The runner has no sound card (a call's media opens the default speaker): a null one for the ignored step. The
-  // media tests' web peer reads the git-ignored WASI core from internal/mlswasi/testdata.
+  // The runner has no sound card (a call's media opens the default speaker): a null one for the ignored step.
   callPrereqs: [
-    '- name: A null sound card and the WASI core for the call tests (Linux)',
+    '- name: A null sound card for the call tests (Linux)',
     "  if: runner.os == 'Linux' && !cancelled()",
     '  shell: bash',
     '  run: |',
     "    printf 'pcm.!default {\\n  type null\\n}\\n' > \"$RUNNER_TEMP/asound-null.conf\"",
-    '    mkdir -p internal/mlswasi/testdata',
-    '    cp target/wasm32-wasip1/release/dilla_core_wasi.wasm internal/mlswasi/testdata/',
   ].join('\n'),
   chromium: [
     '- name: Playwright Chromium (Linux)',
@@ -1363,7 +1303,7 @@ export const GPUI_PINNED_STEPS = {
     '  shell: bash',
     '  run: |',
     '    cargo test -p dilla-media --test live --test call --test e2e_call --test capture --test app_audio --locked -- --ignored --skip bot_play_from_enter_to_first_audio_frame_meets_g3 --skip bot_next_queued_track_gap_is_under_150_ms --skip bot_repeated_track_starts_within_500_ms_at_p95 --skip a_new_device_uses_play_within_its_first_session',
-    '    # The Bot music timing tests (G3) are latency budgets: measured one at a time, not beside a Bot restart or a browser call.',
+    '    # The Bot music timing tests (G3) are latency budgets: measured one at a time, not beside a Bot restart or another call.',
     '    cargo test -p dilla-media --test call --locked -- --ignored --exact --test-threads=1 bot_play_from_enter_to_first_audio_frame_meets_g3 bot_next_queued_track_gap_is_under_150_ms bot_repeated_track_starts_within_500_ms_at_p95 a_new_device_uses_play_within_its_first_session',
   ].join('\n'),
   // macOS CI plan (2026-11-16), Task 4 and D-D: a real CoreAudio default input and output for the macOS call tests, the

@@ -1,5 +1,4 @@
-//! The dilla-sframe/1 transform behind the webrtc-sys hook: the desktop's equivalent of the browser
-//! media worker's pipeline (packages/media/src/worker/pipeline.ts), built only from
+//! The dilla-sframe/1 transform behind the webrtc-sys hook: the desktop's media pipeline, built only from
 //! `dilla_core::sframe`. Promoted from Task 2's proof (`experiments/gpui-voice-proof/src/media.rs`).
 //!
 //! One [`Router`] is installed as the process-wide hook (once, before any PeerConnection). It knows
@@ -56,8 +55,8 @@ fn slot_is_audio(slot: Slot) -> bool {
     matches!(slot, Slot::Microphone | Slot::ScreenAudio)
 }
 
-/// True when `frame` ends in the room's server-injected-frame trailer (packages/media
-/// worker/sif.ts `hasSifSuffix`): an empty trailer matches nothing.
+/// True when `frame` ends in the room's server-injected-frame trailer
+/// (an empty trailer matches nothing).
 pub fn has_sif_suffix(frame: &[u8], trailer: &[u8]) -> bool {
     !trailer.is_empty() && frame.len() >= trailer.len() && frame.ends_with(trailer)
 }

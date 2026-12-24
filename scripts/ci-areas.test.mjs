@@ -39,7 +39,7 @@ test('docs-only changes set no area', () => {
     ['README.md'],
     ['docs/deploy/README.md', 'docs/screenshots/channel.png'],
     ['docs/superpowers/plans/2026-10-14-plan.md', 'docs/spikes/2026-09-wazero.md'],
-    ['internal/api/README.md', 'e2e/README.md', 'scripts/README.md'],
+    ['internal/api/README.md', 'scripts/README.md'],
     ['CONTRIBUTING.md', 'docs/a.md', 'LICENSE'],
   ]) {
     assert.deepEqual(areasFor(files), NONE, files.join(' '));
@@ -65,8 +65,8 @@ test('a desktop-only PR runs no server job', () => {
   assert.deepEqual(outputs, out(['desktop']));
   assert.deepEqual(ranJobs('server', outputs), []);
   assert.deepEqual(ranJobs('desktop-gpui', outputs).sort(), ['gpui', 'gpui-mac-package', 'gpui-win-package']);
-  // packages/media and the e2e media suite are desktop too.
-  for (const file of ['packages/media/src/x.ts', 'e2e/media/x.spec.ts', 'experiments/gpui-pixel-proof/src/main.rs']) {
+  // The experiments are desktop too.
+  for (const file of ['experiments/gpui-pixel-proof/src/main.rs', 'clients/desktop/dilla-media/src/x.rs']) {
     assert.deepEqual(areasFor([file]), out(['desktop']), file);
     assert.deepEqual(ranJobs('server', areasFor([file])), [], file);
   }
@@ -137,7 +137,7 @@ test('the desktop brand tray icon is read by a Go test (internal/web/downloads_t
   assert.ok(PATH_RULES.some((rule) => rule.areas.includes('server') && rule.patterns.includes('clients/desktop/assets/brand/tray.png')));
 });
 
-test('the LiveKit signal schema is read by packages/media/scripts/check-protocol-schema.mjs, so it runs the desktop jobs', () => {
+test('the LiveKit signal schema the SFU tests pin also runs the desktop jobs', () => {
   const outputs = areasFor(['internal/sfu/testdata/livekit-signal-schema.json']);
   assert.equal(outputs.desktop, true);
   assert.equal(outputs.server, true);
@@ -205,8 +205,8 @@ test('a workflow or CI-machinery script change runs everything', () => {
 });
 
 test('a mixed change is the union of its files, and docs files add nothing', () => {
-  assert.deepEqual(areasFor(['docs/a.md', 'packages/media/src/a.ts']), out(['desktop']));
-  assert.deepEqual(areasFor(['README.md', 'cmd/dillad/main.go', 'packages/media/src/a.ts']), out(['server', 'desktop']));
+  assert.deepEqual(areasFor(['docs/a.md', 'clients/desktop/dilla-media/src/a.rs']), out(['desktop']));
+  assert.deepEqual(areasFor(['README.md', 'cmd/dillad/main.go', 'clients/desktop/dilla-media/src/a.rs']), out(['server', 'desktop']));
   assert.deepEqual(areasFor(['deploy/install.sh']), out(['server']));
 });
 
@@ -305,7 +305,7 @@ test("a docs-only PR runs every workflow's changes job and reports its ok job", 
 // The guard for the whole table: every file that a test or a build reads from another place must trigger the
 // reader's jobs when it changes. It scans the sources for relative paths in reads and resolves them.
 const UNRUN_READERS = [];
-const READER_AREA = { internal: 'server', cmd: 'server', core: 'shared', testkit: 'shared', clients: 'desktop', e2e: 'desktop', packages: 'desktop' };
+const READER_AREA = { internal: 'server', cmd: 'server', core: 'shared', testkit: 'shared', clients: 'desktop', packages: 'desktop' };
 const READER_PATH_AREA = {};
 /** The directory (repo-relative) of the crate a source file belongs to: the nearest parent holding a Cargo.toml. */
 function crateDir(file) {
@@ -443,7 +443,7 @@ test('the profile-text tables are regenerated only when the generator, the table
     assert.equal(areasFor([file]).text, true, file);
     assert.equal(jobRuns('server', 'server-scripts', areasFor([file])), true, file);
   }
-  for (const file of ['internal/api/accounts.go', 'clients/desktop/dilla-desktop/src/app.rs', 'core/dilla-core/src/lib.rs', 'e2e/media/x.spec.ts', 'internal/auth/handle.go']) {
+  for (const file of ['internal/api/accounts.go', 'clients/desktop/dilla-desktop/src/app.rs', 'core/dilla-core/src/lib.rs', 'clients/desktop/dilla-media/src/x.rs', 'internal/auth/handle.go']) {
     assert.equal(areasFor([file]).text, false, file);
   }
   assert.equal(areasFor(['README.md', 'docs/user/getting-started.md']).text, false);

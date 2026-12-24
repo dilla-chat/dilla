@@ -226,8 +226,8 @@ test('if: expressions of the forms the CI workflows use', () => {
   assert.equal(evalIf(null, { ...ctx, failed: true }), false);
   assert.equal(evalIf('failure()', { ...ctx, failed: true }), true);
   assert.equal(evalIf('failure()', ctx), false);
-  assert.equal(evalIf("failure() && hashFiles('e2e/test-results/**') != ''", { ...ctx, failed: true }), true);
-  assert.equal(evalIf("failure() && hashFiles('e2e/test-results/**') != ''", ctx), false);
+  assert.equal(evalIf("failure() && hashFiles('target/test-results/**') != ''", { ...ctx, failed: true }), true);
+  assert.equal(evalIf("failure() && hashFiles('target/test-results/**') != ''", ctx), false);
   assert.equal(evalIf("needs.changes.outputs.server != 'false'", { ...ctx, failed: true }), false);
   assert.throws(() => evalIf("github.ref == 'refs/heads/main'", ctx), /unmapped if:/);
 });
@@ -254,7 +254,7 @@ test('step mapping: GitHub-only steps become local equivalents, the rest runs as
   const clang = one({ id: 'clang23', name: 'clang 23 for the wasm C build', run: 'bash scripts/ci-llvm.sh install' });
   assert.equal(clang.tool, 'llvm');
   assert.equal(clang.version, '23');
-  assert.match(one({ if: 'failure()', uses: 'actions/upload-artifact@0000000000000000000000000000000000000000', with: { name: 'r', path: 'e2e/test-results' } }).reason, /failure upload/);
+  assert.match(one({ if: 'failure()', uses: 'actions/upload-artifact@0000000000000000000000000000000000000000', with: { name: 'r', path: 'target/test-results' } }).reason, /failure upload/);
   // install-ci-tool runs as written (pinned, hash-checked downloads), once per run.
   assert.ok(steps('go-lint').some((m) => m.memo === 'bash scripts/install-ci-tool.sh golangci-lint'));
   // sudo prlimit becomes an unprivileged prlimit; the cargo test still runs.
@@ -337,7 +337,7 @@ test('F1: a caller\'s database, test-switch and tool-override variables never re
   assert.deepEqual(Object.keys(env).sort(), ['GOFLAGS', 'GOPATH', 'HOME', 'PATH', 'PULSE_SERVER', 'XDG_RUNTIME_DIR']);
 });
 
-test('F1: every database or credential variable the Go code and the e2e helpers read is scrubbed', () => {
+test('F1: every database or credential variable the Go code reads is scrubbed', () => {
   const names = new Set();
   const walk = (dir, exts) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -352,7 +352,6 @@ test('F1: every database or credential variable the Go code and the e2e helpers 
   };
   walk(join(ROOT, 'internal'), ['.go']);
   walk(join(ROOT, 'cmd'), ['.go']);
-  walk(join(ROOT, 'e2e'), ['.ts', '.mjs']);
   const sensitive = [...names].filter((n) => /PG|DATABASE|TOKEN|SECRET|PASSWORD|DSN/.test(n));
   assert.ok(sensitive.includes('DILLA_TEST_PG'));
   for (const n of sensitive) assert.match(n, SCRUBBED_ENV, `${n} is read by the tests but would pass through to a job`);

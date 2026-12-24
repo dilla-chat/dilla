@@ -1,6 +1,6 @@
-//! Voice activity on the voice itself (gpui13 Task 7), the web client's primary gate: RNNoise's per-frame voice
+//! Voice activity on the voice itself (gpui13 Task 7), the primary gate: RNNoise's per-frame voice
 //! probability ([`VoiceDetector`], through `nnnoiseless`, the pure-Rust RNNoise port) decides whether the microphone
-//! may be heard ([`VoiceGate`], packages/media/src/audio/gate.ts), in series with the level gate
+//! may be heard ([`VoiceGate`]), in series with the level gate
 //! ([`crate::gate::InputStage`]). A key click or a steady room is over the level line often enough, but it is not a
 //! voice, so it is not sent.
 //!

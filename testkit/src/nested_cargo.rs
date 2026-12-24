@@ -10,8 +10,7 @@
 //! (`CARGO`, `CARGO_HOME`, `CARGO_TARGET_DIR`, `CARGO_BUILD_*`, `RUSTFLAGS`, `CC`, ...).
 //!
 //! `dilla-parity` carries a copy of this (`clients/desktop/parity/src/driver.rs`): it has no
-//! dependency on the testkit, and gains none for a helper this small. Keep the two in step. So does
-//! `clients/desktop/dilla-media/browser/desktop-web-call.spec.ts` (`cargoEnv`), for its own `cargo build`.
+//! dependency on the testkit, and gains none for a helper this small. Keep the two in step.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};

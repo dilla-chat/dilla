@@ -30,9 +30,8 @@ var ErrClientProtocol = errors.New("sfu: client protocol not supported")
 // sends PROTOCOL = 17 (protocolversion.go:17, handed to its signal transport at engine.go:207).
 // livekit-server v1.14.1 is newer (types.CurrentProtocol = 20) and serves every older protocol;
 // TestTheGoSDKSpeaksTheAdmittedProtocol fails if the Go SDK moves or the server falls behind an
-// admitted protocol. The web client no longer sends 17: livekit-client 2.26.3 (pinned in
-// packages/media/package.json) sends 18, like the desktop (RustClientProtocol), and
-// packages/media/test/protocol-version.test.ts pins that number so a livekit-client bump that
+// admitted protocol. The desktop sends 18 (RustClientProtocol), and
+// clients/desktop/dilla-media/tests/protocol.rs pins that number so a livekit bump that
 // changes it fails there before any join is refused.
 const ClientProtocol = 17
 

@@ -1,5 +1,5 @@
-//! Proof (Task 2): LiveKit's Rust SDK carrying dilla-sframe/1 frames that the browser's
-//! `MediaReceiver` / `MediaSender` (core/dilla-core-wasm) accept, through the vendored webrtc-sys
+//! Proof (Task 2): LiveKit's Rust SDK carrying dilla-sframe/1 frames that the browser core's
+//! `MediaReceiver` / `MediaSender` (since removed) accepted, through the vendored webrtc-sys
 //! encoded-frame hook (core/vendor/webrtc-sys, `dilla_transform`). See REPORT.md.
 
 /// `dilla_core::sframe`, compiled from dilla-core's own source files — the same code, not a copy —

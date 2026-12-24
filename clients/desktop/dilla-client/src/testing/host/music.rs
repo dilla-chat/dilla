@@ -1,8 +1,7 @@
-//! Task 28 wave 2 (lane C): the Bot's music in a real call, for the music timing tests (ported from the retired browser bot-music spec).
+//! Task 28 wave 2 (lane C): the Bot's music in a real call, for the music timing tests.
 //!
 //! - [`super::start_music_host`]: a Bot host with dilla-testhost's in-process LiveKit SFU, whose Bot finds the music
-//!   fixtures ([`write_fixtures`]: a 30 s 440 Hz and a 5 s 660 Hz Ogg Opus file, made with ffmpeg as
-//!   e2e/media/support/fixtures.ts `writeMusicFixtures` makes them) in its state directory.
+//!   fixtures ([`write_fixtures`]: a 30 s 440 Hz and a 5 s 660 Hz Ogg Opus file, made with ffmpeg) in its state directory.
 //! - [`Seat`]: one device in a voice room: its client's own join (`Client::voice`), and its media in a `call-peer`
 //!   process of its own (dilla-media's example: the frame hook is process-wide), fed every epoch the call group reaches.
 //!   It listens only (no microphone), and measures on the receive side: each verified device's decoded audio turning

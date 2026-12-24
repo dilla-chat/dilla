@@ -114,8 +114,7 @@ export const EXTRA_JOBS = {
       'cargo test -p dilla-desktop --features automation --test bot --test bot_admin --test members --test search --test server_settings --test settings_host --test shell --test sign_in --test user_settings --test voice_settings --locked -- --ignored --skip parity_',
       'cargo test -p dilla-desktop --features automation --test integration --locked -- --ignored',
       'cargo test -p dilla-desktop --test slice --locked -- --ignored',
-      // The media call tests' prerequisites (desktop-gpui.yml builds packages/media's wasm with clang 23 and installs Chromium).
-      'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
+      // Chromium for dilla-parity's web shooter (desktop-gpui.yml's "Playwright Chromium" step).
       'npx playwright install chromium',
       'cargo test -p dilla-media --test live --test call --test e2e_call --locked -- --ignored',
       // Live bugs #37: the application-audio tests capture a real pw-play through this machine's own PipeWire session;

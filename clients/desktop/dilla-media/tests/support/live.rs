@@ -164,7 +164,7 @@ pub fn start_host_with(flags: &[&str]) -> Host {
     host
 }
 
-/// `POST /debug/sfu/token` (e2e/media/support/lk.ts `debugToken`).
+/// `POST /debug/sfu/token`: a debug token for the room.
 pub fn token(control: &str, room: &str, identity: &str) -> (String, String) {
     let addr = control.trim_start_matches("http://");
     let body = json!({"room": room, "identity": identity, "create": true}).to_string();

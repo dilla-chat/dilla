@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
  * - server: the Go server (internal/, cmd/, deploy/), the two desktop files Go tests read, and the scripts server.yml's
  *   server-scripts and Go jobs and the server release run.
  * - shared: what both products build from: core/, testkit/, protocol/, the Cargo and npm manifests, the protocol vectors.
- * - desktop: the GPUI desktop client (clients/desktop/), packages/media, the e2e media suite, and the scripts
+ * - desktop: the GPUI desktop client (clients/desktop/) and the scripts
  *   desktop-gpui.yml and the desktop release flows run.
  * Every file under scripts/ is named by a rule (the guard test in ci-areas.test.mjs): a script both products' CI
  * runs, and CI machinery itself (this table, the workflow checker, ci:local, the release gates), is `ci`.
@@ -98,13 +98,13 @@ export const PATH_RULES = [
   { areas: ['server'], patterns: ['internal/**', 'cmd/**', 'go.mod', 'go.sum', 'sqlc*', 'deploy/**', '.golangci.yml'] },
   { areas: ['lock'], patterns: ['Cargo.lock'] },
   { areas: ['shared'], patterns: ['core/**', 'testkit/**', 'protocol/**', 'Cargo.*', 'rust-toolchain.toml', 'deny.toml', '.cargo/**', 'package.json', 'package-lock.json', '.nvmrc', 'packages/protocol-vectors/**'] },
-  { areas: ['desktop'], patterns: ['clients/desktop/**', 'packages/media/**', 'e2e/**', 'experiments/**'] },
+  { areas: ['desktop'], patterns: ['clients/desktop/**', 'experiments/**'] },
   // What cmd/dilla-testhost builds from, which dilla-client's real-server suites run against. `go list -deps
   // ./cmd/dilla-testhost` reaches far beyond the wire-facing packages (internal/store, internal/web, internal/bot/...,
   // internal/ops, internal/obs and more) and no other cmd/ package, so every Go package under internal/ counts (fix
   // round 1, ruling T4-a): a store migration that breaks the suites runs the client shard. Other cmd/ binaries stay server-only.
   { areas: ['server-contract'], patterns: ['internal/**', 'cmd/dilla-testhost/**', 'go.mod', 'go.sum'] },
-  // packages/media/scripts/check-protocol-schema.mjs reads the LiveKit signal schema the SFU tests pin.
+  // internal/sfu/schema_test.go pins the LiveKit signal schema the desktop's media speaks; a change to it runs the desktop jobs too.
   { areas: ['desktop'], patterns: ['internal/sfu/testdata/**'] },
   // The generator, the tables it writes and the Go rule that reads them: `server-scripts`' "profile-text tables are current" step.
   { areas: ['text'], patterns: ['internal/auth/profile_tables.go', 'internal/auth/profile_text.go', 'internal/auth/testdata/rgi-zwj-sequences.txt'] },

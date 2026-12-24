@@ -11,7 +11,7 @@ in `docs/superpowers/specs/2026-11-18-ci-speed-design.md`; where that differs fr
 
 | Tier | When it runs | What it runs |
 |---|---|---|
-| `pr` | every pull request, narrowed by product area: the desktop jobs run for a desktop or shared change (`clients/desktop/**`, `core/**`, `packages/media/**`, the Cargo files), and a Go change under `internal/**` runs only the Linux client shard (see `CONTRIBUTING.md`); a push to `main`, narrowed from the last green `main` push run (`scripts/ci-push-base.mjs`) and not repeated when a green PR run already proved the tree (see below). A main push always runs the Bot shard | all Linux legs except the Bot ignored tests; Windows build, unit tests, clippy and `gpui-win-package`; macOS build, `cargo test`, clippy and `gpui-mac-package` |
+| `pr` | every pull request, narrowed by product area: the desktop jobs run for a desktop or shared change (`clients/desktop/**`, `core/**`, the Cargo files), and a Go change under `internal/**` runs only the Linux client shard (see `CONTRIBUTING.md`); a push to `main`, narrowed from the last green `main` push run (`scripts/ci-push-base.mjs`) and not repeated when a green PR run already proved the tree (see below). A main push always runs the Bot shard | all Linux legs except the Bot ignored tests; Windows build, unit tests, clippy and `gpui-win-package`; macOS build, `cargo test`, clippy and `gpui-mac-package` |
 | `nightly` | `schedule` at 03:17 UTC (`17 3 * * *`) on `main`, or `workflow_dispatch` with `tier=nightly` | the `pr` tier plus the macOS call tests, the macOS parity screens, the Linux Bot ignored tests (the Bot shard) and the macOS VideoToolbox decode |
 | `release` | `workflow_dispatch` with `tier=release`, started by the release gate on a tag | the same set as nightly, on the tagged commit, without the Bot shard when main's push run on the tree has a green or running one (the gate counts that job) |
 
@@ -25,6 +25,10 @@ What each tier proves:
   parity screens, Bot behaviour or hardware video decode.
 - `nightly` and `release`: the full set on one tree. Only these may release a desktop build. Because the nightly runs
   on `main`, it also keeps `main`'s sccache scope warm for the PR runs that read it.
+
+Media coverage is the Rust `dilla-media` live tests (`clients/desktop/dilla-media/tests/`: real calls
+through dilla-testhost's in-process LiveKit SFU, with every frame end-to-end encrypted). They run in the
+`media` shard of the Linux job, in the `pr` tier too. There is no browser media suite any more.
 
 `server.yml` has no tiers. It runs every area on every push to `main`, with no skip. The browser client and its
 `desktop-ci.yml` workflow are gone: the two required checks are `server-ok` and `desktop-gpui-ok`.

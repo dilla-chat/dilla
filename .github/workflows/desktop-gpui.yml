@@ -183,7 +183,7 @@ jobs:
       # GPUI's Linux build and the libwebrtc behind LiveKit need the X11, Wayland, xkbcommon, font, Vulkan and GBM
       # development packages and libclang (bindgen). mesa-vulkan-drivers is lavapipe, the software Vulkan adapter
       # dilla-parity's headless screenshot test renders on. ffmpeg (with libopus) makes the Bot's music fixtures and plays
-      # them for dilla-media's Bot music timing tests (testing::host::music, as e2e/media/support/fixtures.ts does).
+      # them for dilla-media's Bot music timing tests (testing::host::music).
       # Retried only on mirror and DNS failures.
       # LiveKit's prebuilt libwebrtc on Windows links the static MSVC runtime (/MT); a dynamic-CRT Rust build gets
       # LNK2005/LNK1169 duplicate std symbols. .cargo/config.toml may not carry rustflags (workspace_policy), so the
@@ -445,70 +445,17 @@ jobs:
             echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost$exe"
             echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"
           } >> "$GITHUB_ENV"
-      # dilla-media's live and web-interop call tests: dilla-testhost's in-process LiveKit SFU (no separate server), the
-      # WASI core built above, packages/media's wasm and Playwright's Chromium (the e2e media suite's prerequisites).
-      # The wasm C build (sqlite-wasm-rs) uses clang 23, the dev box's LLVM line.
-      - id: clang23-cache
-        if: runner.os == 'Linux' && !cancelled()
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/llvm-23-debs
-          key: llvm-23-debs-${{ runner.arch }}-ubuntu-24.04-latest
-          restore-keys: llvm-23-debs-${{ runner.arch }}-ubuntu-24.04-
-      - id: clang23
-        name: clang 23 for the wasm C build (Linux)
-        if: runner.os == 'Linux' && !cancelled()
-        run: bash scripts/ci-llvm.sh install
-      - if: runner.os == 'Linux' && !cancelled() && steps.clang23.outputs.changed == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/llvm-23-debs
-          key: llvm-23-debs-${{ runner.arch }}-ubuntu-24.04-${{ steps.clang23.outputs.build }}
-      - name: Build packages/media's wasm core (Linux)
-        if: runner.os == 'Linux' && !cancelled()
-        env:
-          CC_wasm32_unknown_unknown: /usr/bin/clang-23
-          AR_wasm32_unknown_unknown: /usr/bin/llvm-ar-23
-        run: |
-          bash scripts/install-ci-tool.sh wasm-bindgen
-          bash scripts/install-ci-tool.sh wasm-pack
-          bash scripts/install-ci-tool.sh binaryen
-          export PATH="$RUNNER_TEMP/dilla-ci-tools:$PATH"
-          wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm
-      # The wasm core and packages/media against the wasm built above: the core's wasm32 tests and lint (clippy alone never
-      # compiles the wasm-only modules), and the media worker's typecheck, unit, wasm-backed and LiveKit schema checks,
-      # and the e2e media fixtures' unit test.
-      - name: The wasm core's and packages/media's checks (Linux, media)
-        if: matrix.shard == 'media' && !cancelled()
-        env:
-          CC_wasm32_unknown_unknown: /usr/bin/clang-23
-          AR_wasm32_unknown_unknown: /usr/bin/llvm-ar-23
-        run: |
-          want=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name=="wasm-bindgen") | .version')
-          have=$(wasm-bindgen --version | awk '{print $2}')
-          test "$want" = "$have" || { echo "wasm-bindgen-cli $have != crate $want"; exit 1; }
-          cargo test -p dilla-core --target wasm32-unknown-unknown --locked --features vectors
-          cargo test -p dilla-core-wasm --target wasm32-unknown-unknown --locked --features vectors
-          cargo clippy -p dilla-core-wasm --target wasm32-unknown-unknown --lib --locked -- -D warnings
-          npm run typecheck -w @dilla/media
-          npm test -w @dilla/media
-          npm run test:wasm -w @dilla/media
-          npm run check:schema -w @dilla/media
-          npm test -w @dilla/e2e
+      # dilla-media's live and call tests run against dilla-testhost's in-process LiveKit SFU (no separate server) and the
+      # WASI core built above.
       # The runner has no sound card, and a call's media opens the default speaker (dilla-media's Speaker): without one
       # the desktop's join fails (MediaFailed) and the call tests' peer never sees the other in the call. ALSA's null
-      # device stands in, for the ignored-tests step only (its ALSA_CONFIG_PATH): it never paces, so a Chromium
-      # AudioContext on it never renders, and the media call tests' page must keep Chromium's own fake output (the
-      # one it takes with no sound device at all). The media call tests' web peer (e2e/media/support/testhost.ts)
-      # reads the WASI core from internal/mlswasi/testdata, which is git-ignored: the core built above goes there.
-      - name: A null sound card and the WASI core for the call tests (Linux)
+      # device stands in, for the ignored-tests step only (its ALSA_CONFIG_PATH).
+      - name: A null sound card for the call tests (Linux)
         if: runner.os == 'Linux' && !cancelled()
         shell: bash
         run: |
           printf 'pcm.!default {\n  type null\n}\n' > "$RUNNER_TEMP/asound-null.conf"
-          mkdir -p internal/mlswasi/testdata
-          cp target/wasm32-wasip1/release/dilla_core_wasi.wasm internal/mlswasi/testdata/
-      # Chromium for the media tests and for dilla-parity's web shooter (parity/shoot.mjs).
+      # Chromium for dilla-parity's web shooter (parity/shoot.mjs).
       - name: Playwright Chromium (Linux)
         if: runner.os == 'Linux' && !cancelled()
         timeout-minutes: 8
@@ -616,28 +563,8 @@ jobs:
         shell: bash
         run: |
           cargo test -p dilla-media --test live --test call --test e2e_call --test capture --test app_audio --locked -- --ignored --skip bot_play_from_enter_to_first_audio_frame_meets_g3 --skip bot_next_queued_track_gap_is_under_150_ms --skip bot_repeated_track_starts_within_500_ms_at_p95 --skip a_new_device_uses_play_within_its_first_session
-          # The Bot music timing tests (G3) are latency budgets: measured one at a time, not beside a Bot restart or a browser call.
+          # The Bot music timing tests (G3) are latency budgets: measured one at a time, not beside a Bot restart or another call.
           cargo test -p dilla-media --test call --locked -- --ignored --exact --test-threads=1 bot_play_from_enter_to_first_audio_frame_meets_g3 bot_next_queued_track_gap_is_under_150_ms bot_repeated_track_starts_within_500_ms_at_p95 a_new_device_uses_play_within_its_first_session
-      # The e2e media suite (e2e/media: packages/media's worker against dilla-testhost's in-process LiveKit SFU, which
-      # dilla-media's browser call path loads) and the AV1 fail-closed check, as the removed browser-media job ran them:
-      # Chromium only, after the PipeWire session above (its pulse server; Chromium uses its own fake devices). The
-      # suite's driver reads the release testkit and target/dilla-mediabot.
-      - name: The e2e media suite (Linux, media)
-        if: matrix.shard == 'media' && !cancelled()
-        shell: bash
-        run: |
-          cargo build -p dilla-testkit --bin dilla-testkit --release --locked
-          go build -o target/dilla-mediabot ./cmd/dilla-mediabot
-          node packages/media/scripts/extract-rnnoise-wasm.mjs
-          export DILLA_TESTKIT="$GITHUB_WORKSPACE/target/release/dilla-testkit"
-          npm run test:e2e:media -w @dilla/e2e
-          DILLA_MEDIA_SFU_AV1=1 npx playwright test --config e2e/playwright.media.config.ts --project=chromium-media unsupported-sfu-codec.spec.ts
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: matrix.shard == 'media' && failure() && hashFiles('e2e/test-results/**') != ''
-        with:
-          name: gpui-media-e2e-results
-          path: e2e/test-results
-          if-no-files-found: error
       - name: sccache statistics
         if: always()
         run: sccache --show-stats

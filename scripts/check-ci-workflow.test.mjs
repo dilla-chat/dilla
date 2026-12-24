@@ -26,11 +26,6 @@ const fileOfJob = () => 'server.yml';
 
 const REAL_RELEASE = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'server-release.yml'), 'utf8');
 
-function addE2ePackage(root) {
-  mkdirSync(join(root, 'e2e'), { recursive: true });
-  writeFileSync(join(root, 'e2e/package.json'), readFileSync(join(REPO_ROOT, 'e2e/package.json')));
-}
-
 test('CI refuses installing an unsupported browser engine', () => {
   const changed = GOOD.replace(NPM_TEST, `      - run: npx playwright install --with-deps chromium firefox\n${NPM_TEST}`);
   assert.notEqual(changed, GOOD);
@@ -390,7 +385,7 @@ const WASM_JOBS = ['wasm-extra'];
 const WASM_JOB_FIXTURE = `  wasm-extra:
     runs-on: ubuntu-24.04
     steps:
-      - run: wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm
+      - run: wasm-pack build core/example-wasm --target web --profile wasm-release --mode no-install --out-dir ../../example/wasm
 `;
 
 function withWasmClang(text) {
@@ -519,7 +514,6 @@ function gatedTest(name) {
 function fixture(body, gated = GATED) {
   const dir = mkdtempSync(join(TEST_ROOT, 'dilla-ci-'));
   mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
-  addE2ePackage(dir);
   writeFileSync(join(dir, '.github', 'workflows', 'server.yml'), body);
   // The CLI also checks server-release.yml.
   writeFileSync(join(dir, '.github', 'workflows', 'server-release.yml'), REAL_RELEASE);
@@ -1076,11 +1070,11 @@ test('race gates under node_modules and dot-directories are not the module\'s', 
 
 test('a wasm-pack build with --release instead of the size profile is reported with its line', () => {
   const body = WASM_GOOD.replace(
-    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
-    'wasm-pack build core/dilla-core-wasm --target web --release --mode no-install --out-dir ../../packages/media/wasm',
+    'wasm-pack build core/example-wasm --target web --profile wasm-release --mode no-install --out-dir ../../example/wasm',
+    'wasm-pack build core/example-wasm --target web --release --mode no-install --out-dir ../../example/wasm',
   );
   assert.notEqual(body, WASM_GOOD, 'fixture sanity');
-  const lineNo = body.split('\n').findIndex((l) => l.includes('--release --mode no-install --out-dir ../../packages/media/wasm')) + 1;
+  const lineNo = body.split('\n').findIndex((l) => l.includes('--release --mode no-install --out-dir ../../example/wasm')) + 1;
   const problems = checkWorkflow(fixture(body));
   assert.ok(
     problems.includes(`server.yml:${lineNo}: wasm-pack build must use --profile wasm-release, not --release (C16)`),
@@ -1090,8 +1084,8 @@ test('a wasm-pack build with --release instead of the size profile is reported w
 
 test('a wasm-pack build with no profile at all is reported', () => {
   const body = WASM_GOOD.replace(
-    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
-    'wasm-pack build core/dilla-core-wasm --target web --mode no-install --out-dir ../../packages/media/wasm',
+    'wasm-pack build core/example-wasm --target web --profile wasm-release --mode no-install --out-dir ../../example/wasm',
+    'wasm-pack build core/example-wasm --target web --mode no-install --out-dir ../../example/wasm',
   );
   assert.notEqual(body, WASM_GOOD, 'fixture sanity');
   const problems = checkWorkflow(fixture(body));
@@ -1320,7 +1314,6 @@ test('jobs that build no wasm need no clang 23', () => {
 function releaseFixture(release) {
   const dir = mkdtempSync(join(TEST_ROOT, 'dilla-release-'));
   mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
-  addE2ePackage(dir);
   writeFileSync(join(dir, '.github', 'workflows', 'server.yml'), REAL_SERVER);
   writeFileSync(join(dir, '.github', 'workflows', 'server-release.yml'), release);
   return dir;
@@ -3274,27 +3267,6 @@ test('ci-apt-install.sh without DILLA_APT_FETCH_TIMEOUT runs the plain unbounded
   const { r, calls } = runAptScript({ fetchTimeout: undefined, viaRetry: false });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(calls, ['sudo apt-get update', 'sudo apt-get install -y somepkg']);
-});
-
-test('the media shard runs the e2e media suite and the AV1 fail-closed spec, with the release testkit and the media bot', () => {
-  const step = GPUI_PINNED_STEPS.mediaE2e;
-  for (const line of [
-    "if: matrix.shard == 'media' && !cancelled()",
-    'cargo build -p dilla-testkit --bin dilla-testkit --release --locked',
-    'go build -o target/dilla-mediabot ./cmd/dilla-mediabot',
-    'export DILLA_TESTKIT="$GITHUB_WORKSPACE/target/release/dilla-testkit"',
-    'npm run test:e2e:media -w @dilla/e2e',
-    'DILLA_MEDIA_SFU_AV1=1 npx playwright test --config e2e/playwright.media.config.ts --project=chromium-media unsupported-sfu-codec.spec.ts',
-  ]) assert.ok(step.includes(line), line);
-  // The suite runs after Chromium and the PipeWire session are set up in the same job.
-  const text = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'desktop-gpui.yml'), 'utf8');
-  const at = text.indexOf('- name: The e2e media suite (Linux, media)');
-  assert.ok(at > text.indexOf('- name: Playwright Chromium (Linux)') && at > text.indexOf('- name: A PipeWire session for the application-audio tests (Linux)'));
-  // Dropping the AV1 run or the suite is reported.
-  for (const dropped of ['npm run test:e2e:media -w @dilla/e2e', 'unsupported-sfu-codec.spec.ts']) {
-    const problems = gpuiProblems((t) => t.replace(new RegExp(`\\n {10}[^\\n]*${dropped.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), ''));
-    assert.ok(problems.some((p) => p.includes('the mediaE2e step')), `${dropped}: ${problems.join('|')}`);
-  }
 });
 
 // Jonas, 2026-12-09: gh-pages is locked to a write deploy key, held only by the two push steps.
