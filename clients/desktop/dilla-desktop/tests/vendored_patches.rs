@@ -662,9 +662,79 @@ fn files_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// The 1-based lines of `text` that throw a std exception type (parens or brace-init) instead of going through
+/// `throw_error`. Text after `//` is a comment and not read.
+fn offending_throws(text: &str) -> Vec<usize> {
+    const TYPES: [&str; 10] = [
+        "runtime_error",
+        "logic_error",
+        "invalid_argument",
+        "domain_error",
+        "length_error",
+        "out_of_range",
+        "range_error",
+        "overflow_error",
+        "underflow_error",
+        "exception",
+    ];
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut found = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let code = line.split("//").next().unwrap_or("");
+        let mut from = 0;
+        while let Some(at) = code[from..].find("throw") {
+            let start = from + at;
+            from = start + "throw".len();
+            if code[..start].chars().next_back().is_some_and(word) {
+                continue;
+            }
+            let rest = &code[from..];
+            let after = rest.trim_start();
+            if after.len() == rest.len() {
+                continue; // `throw;`, `throw_error(`: no space after the keyword
+            }
+            let after = after.strip_prefix("std::").unwrap_or(after);
+            let hit = TYPES.iter().any(|t| {
+                after.strip_prefix(t).is_some_and(|tail| {
+                    let tail = tail.trim_start();
+                    tail.starts_with('(') || tail.starts_with('{')
+                })
+            });
+            if hit {
+                found.push(n + 1);
+                break;
+            }
+        }
+    }
+    found
+}
+
+/// The vendored NVIDIA SDK (`src/nvidia/`): its exceptions own their text, so the guard skips it.
+fn is_nvidia(path: &std::path::Path) -> bool {
+    path.components().any(|c| c.as_os_str() == "nvidia")
+}
+
+#[test]
+fn offending_throws_flags_std_exceptions_with_parens_or_braces() {
+    let bad = "a\nthrow std::runtime_error(\"x\");\nthrow std::logic_error{msg};\n  throw std::invalid_argument(s);\n";
+    assert_eq!(offending_throws(bad), vec![2, 3, 4]);
+    let ok =
+        "throw;\nthrow_error(\"x\");\nthrow OwnedError(s);\n// throw std::runtime_error(\"x\");\n";
+    assert!(offending_throws(ok).is_empty());
+}
+
+#[test]
+fn nvidia_sources_are_skipped() {
+    let root = std::path::Path::new("webrtc-sys");
+    assert!(is_nvidia(&root.join("src/nvidia/NvCodecUtils.h")));
+    assert!(!is_nvidia(&root.join("src/frame_cryptor.cpp")));
+    assert!(!is_nvidia(&root.join("include/livekit/rtc_error.h")));
+}
+
 /// The webrtc-sys DILLA PATCH (core/vendor/README.md): on Windows the glue is compiled with
 /// `_HAS_EXCEPTIONS=0`, where `std::runtime_error` keeps only a pointer to its message, so a thrown
-/// temporary's text was freed before cxx read it. Every throw goes through `throw_error`, which owns it.
+/// temporary's text was freed before cxx read it. Every throw goes through `throw_error`, which owns it
+/// (except the vendored NVIDIA SDK in `src/nvidia/`).
 #[test]
 fn webrtc_sys_throws_only_owned_errors() {
     let root =
@@ -679,17 +749,18 @@ fn webrtc_sys_throws_only_owned_errors() {
         root.display()
     );
     let mut sites = Vec::new();
-    for file in &files {
+    for file in files
+        .iter()
+        .filter(|f| !is_nvidia(f.strip_prefix(&root).unwrap()))
+    {
         let text = std::fs::read(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
         let text = String::from_utf8_lossy(&text);
-        for (n, line) in text.lines().enumerate() {
-            if line.contains("throw std::runtime_error(") {
-                sites.push(format!(
-                    "{}:{}",
-                    file.strip_prefix(&root).unwrap().display(),
-                    n + 1
-                ));
-            }
+        for n in offending_throws(&text) {
+            sites.push(format!(
+                "{}:{}",
+                file.strip_prefix(&root).unwrap().display(),
+                n
+            ));
         }
     }
     assert!(

@@ -287,7 +287,7 @@ EncryptedPacket DataPacketCryptor::encrypt_data_packet(
   if (!result.ok()) {
     // DILLA PATCH: owned error text (livekit/rtc_error.h throw_error).
     throw_error(std::string("Failed to encrypt data packet: ") +
-                             result.error().message());
+                result.error().message());
   }
 
   auto& packet = result.value();
@@ -328,7 +328,7 @@ rust::Vec<::std::uint8_t> DataPacketCryptor::decrypt_data_packet(
   if (!result.ok()) {
     // DILLA PATCH: owned error text (livekit/rtc_error.h throw_error).
     throw_error(std::string("Failed to decrypt data packet: ") +
-                             result.error().message());
+                result.error().message());
   }
 
   rust::Vec<uint8_t> decrypted_data;

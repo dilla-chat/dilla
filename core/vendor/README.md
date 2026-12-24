@@ -267,10 +267,11 @@ before cxx's `catch (const std::exception&)` copied it. The text arrived garbled
 `E_DILLA_NO_FRAME_HOOK` check on Windows), or, when the heap reused the block, the debug `copy_nonoverlapping`
 precondition aborted the test process. `include/livekit/rtc_error.h` adds `OwnedError` (a `std::exception` that owns
 its `std::string` and returns it from the virtual `what()`) and `throw_error(std::string)`; every throw under `src/`
-and `include/` (the `src/*.cpp` error paths, `frame_cryptor.h`'s key-index errors and `yuv_helper.h`'s
+(except the vendored NVIDIA SDK in `src/nvidia/`, whose exceptions own their text; `NvCodecUtils.h`'s
+`std::invalid_argument` is a known exclusion) and `include/` (the `src/*.cpp` error paths, `frame_cryptor.h`'s key-index errors and `yuv_helper.h`'s
 `THROW_ON_ERROR`) goes through it, each marked `DILLA PATCH`. Linux and macOS behave as before (their
 `std::runtime_error` already copied). Guard: `clients/desktop/dilla-desktop/tests/vendored_patches.rs`
-(`webrtc_sys_throws_only_owned_errors`) fails on any `throw std::runtime_error(` under those directories; and
+(`webrtc_sys_throws_only_owned_errors`) fails on any `throw` of a std exception type (`runtime_error`, `logic_error`, `invalid_argument`, ...) with parentheses or braces under those directories; and
 `clients/desktop/dilla-media/tests/hook_enforced.rs` checks the reason on every OS. Drop this when upstream owns its
 messages or the glue stops inheriting `_HAS_EXCEPTIONS=0`.
 
