@@ -210,9 +210,15 @@ test('a desktop-only diff runs desktop-gpui locally and a server-only diff does 
 });
 
 test('--changed fails safe: an unknown path or a ci change turns everything on', () => {
-  assert.deepEqual(changedOutputs('base', ['no-rule-names-this']), EVERYTHING);
-  assert.deepEqual(changedOutputs('base', ['scripts/ci-local.mjs']), EVERYTHING);
-  assert.deepEqual(changedOutputs(undefined, ['internal/x.go']), EVERYTHING);
+  // Every area, that is: the Bot's own area (ci-areas.mjs BOT_AREA) is no part of "everything" and gates no local job.
+  const everything = { ...EVERYTHING, bot: false };
+  assert.deepEqual(changedOutputs('base', ['no-rule-names-this']), everything);
+  assert.deepEqual(changedOutputs('base', ['scripts/ci-local.mjs']), everything);
+  assert.deepEqual(changedOutputs(undefined, ['internal/x.go']), everything);
+  // A Bot change is its own areas plus `bot`, which no local job reads: --changed runs for it what it ran before.
+  const bot = changedOutputs('base', ['cmd/dillabot/main.go']);
+  assert.deepEqual(bot, { ...EVERYTHING, shared: false, desktop: false, 'server-contract': false, text: false, lock: false, bot: true });
+  assert.deepEqual(selectJobs(JOBS, { only: null, outputs: bot }), selectJobs(JOBS, { only: null, outputs: { ...bot, bot: false } }));
 });
 
 // ---------------------------------------------------------------- steps

@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url';
 // Every fixture lives under one per-process root that is removed on exit, so test runs never pile up in the temp dir.
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
-import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { areasFor, BOT_AREA, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
+import { botShardProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
@@ -2224,13 +2224,63 @@ test('desktop-gpui runs the Mac call and parity steps only outside the PR tier',
   }
 });
 
-test('desktop-gpui runs the Linux Bot shard only outside pull requests', () => {
-  // A pull request's shards come from gpuiLinuxShards, which never names the Bot shard for any reachable change.
-  for (const outputs of reachableOutputs()) assert.ok(!gpuiLinuxShards('pull_request', outputs).includes('bot'), JSON.stringify(outputs));
+// Honest labels plan, Task 10. A pull request never listed the Bot shard, so a change to the Bot was first tested after
+// it merged. Now the Bot's own area admits the shard to a pull request, and the checker holds gpuiLinuxShards to that:
+// no other area, no forced area and no fail-safe answer admits it, and the area changes nothing else.
+test('the_bot_shard_is_admitted_to_a_pull_request_only_by_the_bot_area', () => {
+  assert.equal(BOT_AREA, 'bot');
+  assert.deepEqual(botShardProblems(), []);
+  // The real function over every set of outputs a diff of the tracked files can produce.
+  const sets = reachableOutputs();
+  assert.ok(sets.some((o) => o.bot === true && o.desktop === false) && sets.some((o) => o.bot === true && o.desktop === true), 'Bot changes with and without the desktop area are reachable');
+  assert.ok(sets.some((o) => o.bot === false && o.desktop === true) && sets.some((o) => o.bot === false && o['server-contract'] === true && o.desktop === false));
+  for (const outputs of sets) {
+    const listed = gpuiLinuxShards('pull_request', outputs);
+    assert.equal(listed.includes('bot'), outputs.bot === true, JSON.stringify(outputs));
+    assert.deepEqual(listed.filter((shard) => shard !== 'bot'), gpuiLinuxShards('pull_request', { ...outputs, bot: false }), JSON.stringify(outputs));
+  }
+
+  // The checker refuses every other condition for the shard. `real` is gpuiLinuxShards; each stand-in differs in one way.
+  const real = gpuiLinuxShards;
+  const withBot = (list) => (list.includes('bot') ? list : list.includes('client') ? ['client', 'bot', ...list.slice(1)] : ['bot']);
+  const ADMITS = 'a pull request must list the Bot shard exactly when the bot area is on';
+  for (const [what, shards, needle] of [
+    ['the tier gate gone: every pull request lists it', (event, o, opt) => real(event === 'pull_request' ? 'push' : event, o, opt), ADMITS],
+    ['the desktop area admits it', (event, o, opt) => (event === 'pull_request' && o.desktop !== false ? withBot(real(event, o, opt)) : real(event, o, opt)), ADMITS],
+    ['the server-contract area admits it', (event, o, opt) => (event === 'pull_request' && o['server-contract'] !== false ? withBot(real(event, o, opt)) : real(event, o, opt)), ADMITS],
+    ['any code change admits it', (event, o, opt) => (event === 'pull_request' && o.code !== false ? withBot(real(event, o, opt)) : real(event, o, opt)), ADMITS],
+    ['no pull request lists it, as before', (event, o, opt) => real(event, { ...o, bot: false }, opt), ADMITS],
+    ['the Bot area also brings the desktop shards', (event, o, opt) => (event === 'pull_request' && o.bot === true ? ['client', 'bot', 'desktop', 'media'] : real(event, o, opt)), 'change no other shard'],
+    ['the Bot area replaces the other shards', (event, o, opt) => (event === 'pull_request' && o.bot === true ? ['bot'] : real(event, o, opt)), 'change no other shard'],
+    ['the area decides on a push too', (event, o, opt) => real(event, o, opt).filter((shard) => shard !== 'bot' || o.bot === true), 'outside a pull request the Bot shard must run whatever the bot area says'],
+    ['the area overrides bot off', (event, o, opt) => (o.bot === true ? withBot(real(event, o, opt)) : real(event, o, opt)), 'a run with bot off'],
+  ]) {
+    assert.notDeepEqual(sets.map((o) => ['pull_request', 'push'].map((event) => [shards(event, o), shards(event, o, { bot: false })])), sets.map((o) => ['pull_request', 'push'].map((event) => [real(event, o), real(event, o, { bot: false })])), `${what}: the stand-in differs`);
+    assertReported(botShardProblems({ shards }), needle);
+  }
+  // The area is turned on by the Bot's paths alone: never forced, never the fail-safe answer, and it gates no job.
+  for (const area of ['ci', 'shared', 'desktop', 'server', 'server-contract']) {
+    assertReported(botShardProblems({ forces: { ...FORCES, [area]: [...FORCES[area], 'bot'] } }), `FORCES.${area} must not force the bot area`);
+  }
+  assertReported(botShardProblems({ forces: { ...FORCES, bot: ['desktop'] } }), 'FORCES.bot must be empty');
+  assertReported(botShardProblems({ failSafe: { ...areasFor(null), bot: true } }), 'the fail-safe answer must leave the bot area off');
+  assertReported(botShardProblems({ sets: sets.filter((o) => o.bot !== true) }), 'no path turns the bot area on');
+  for (const [workflow, job] of [['desktop-gpui', 'gpui-mac-package'], ['desktop-gpui', 'gpui-win-package'], ['desktop-gpui', 'gpui'], ['server', 'go']]) {
+    const gates = { ...JOB_GATES, [workflow]: { ...JOB_GATES[workflow], [job]: [...JOB_GATES[workflow][job], 'bot'] } };
+    assertReported(botShardProblems({ gates }), `JOB_GATES.${workflow}.${job} must not read the bot area`);
+  }
+  assert.equal(areasFor(null).bot, false);
+  for (const [area, forced] of Object.entries(FORCES)) assert.ok(!forced.includes('bot'), area);
+  for (const jobs of Object.values(JOB_GATES)) for (const [job, areas] of Object.entries(jobs)) assert.ok(!areas.includes('bot'), job);
+
+  // The workflow takes its shards from the changes job and nowhere else, so that rule is the whole condition.
   const problems = gpuiProblems((text) => { assert.ok(text.includes(GPUI_SHARDS)); return text.replace(GPUI_SHARDS, '[client, bot, desktop, media]'); });
   assert.ok(problems.some((p) => p.includes('gpui-linux matrix')), problems.join('\n'));
   const inPr = gpuiProblems((text) => text.replace('|| needs.changes.outputs.linux_shards) }}', `|| '["client","bot","desktop","media"]') }}`));
   assert.ok(inPr.some((p) => p.includes('gpui-linux matrix')), inPr.join('\n'));
+  // And the Bot step runs in the Bot shard only.
+  const steps = yaml.load(REAL_GPUI).jobs['gpui-linux'].steps;
+  assert.equal(steps.find((step) => step.name === 'Run the ignored tests (Linux, Bot)').if, "matrix.shard == 'bot' && !cancelled()");
 });
 
 test("desktop-gpui's VideoToolbox step runs in nightly and release", () => {

@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AREAS, gateExpression, JOB_GATES, jobRuns, MIRRORED_WORKFLOWS, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
+import { AREAS, areasFor, BOT_AREA, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, jobRuns, MIRRORED_WORKFLOWS, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
 import { PASSING_RESULTS } from './ci-nightly-issue.mjs';
 import { localMirrorProblems } from './ci-local-plan.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
@@ -1502,9 +1502,9 @@ export const GPUI_TIER_EXPR = "github.event_name == 'schedule' && 'nightly' || g
 const GPUI_NIGHTLY_CRON = '17 3 * * *';
 /**
  * The Linux shard matrix (release split, Task 4): the shards the changes job names for the event (gpuiLinuxShards in
- * scripts/ci-areas.mjs: never the Bot shard in a pull request, all four on a push, the nightly and a release run), and
- * the Bot shard alone on a main push that same-tree skips. The '["bot"]' literal is what keeps a covered main push from
- * leaving the Bot suites to the release tag (the alpha.24 failure mode).
+ * scripts/ci-areas.mjs: the Bot shard in a pull request only when it changes the Bot (botShardProblems), all four on a
+ * push, the nightly and a release run), and the Bot shard alone on a main push that same-tree skips. The '["bot"]'
+ * literal is what keeps a covered main push from leaving the Bot suites to the release tag (the alpha.24 failure mode).
  */
 export const GPUI_SHARDS = `\${{ fromJSON(needs.same-tree.outputs.skip == 'true' && '["bot"]' || needs.changes.outputs.linux_shards) }}`;
 /**
@@ -1512,6 +1512,54 @@ export const GPUI_SHARDS = `\${{ fromJSON(needs.same-tree.outputs.skip == 'true'
  * skipped the rest (the Bot shard, above). A failed changes job leaves linux_shards empty: the job runs and fails on it.
  */
 export const GPUI_LINUX_IF = "${{ !cancelled() && needs.changes.outputs.linux_shards != '[]' && (needs.same-tree.outputs.skip != 'true' || github.event_name == 'push') }}";
+/**
+ * The Bot shard in a pull request (honest labels plan, Task 10). It builds the Bot and its helper and runs about half
+ * of the real-server suites, so a pull request ran it never, and a change to the Bot was first tested after it merged.
+ * Now the Bot's own area admits it (BOT_AREA in scripts/ci-areas.mjs), and nothing else may. Over every set of outputs
+ * a diff can produce (`sets`):
+ * - a pull request lists the Bot shard exactly when the area is on, and the area adds that shard and no other;
+ * - outside a pull request the area changes nothing: a push, the schedule and a dispatch list the Bot shard whatever
+ *   it says, and a release run dispatched with bot off lists none;
+ * - some path turns the area on, and the fail-safe answer (`failSafe`: a diff that cannot be read) leaves it off;
+ * - no area forces it and it forces none (`forces`), and no job is gated on it (`gates`), so a Bot change starts no
+ *   Mac or Windows job of its own.
+ * The arguments default to the real tables; a test passes others to see each rule refuse.
+ */
+export function botShardProblems({ shards = gpuiLinuxShards, forces = FORCES, gates = JOB_GATES, sets = reachableOutputs(), failSafe = areasFor(null) } = {}) {
+  const file = 'scripts/ci-areas.mjs';
+  const problems = new Set();
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const BOT_SHARD = 'bot';
+  for (const outputs of sets) {
+    const on = { ...outputs, [BOT_AREA]: true };
+    const off = { ...outputs, [BOT_AREA]: false };
+    const listed = shards('pull_request', outputs);
+    if (listed.includes(BOT_SHARD) !== (outputs[BOT_AREA] === true)) {
+      problems.add(`${file}: a pull request must list the Bot shard exactly when the bot area is on: only a change to the Bot's own paths admits it (gpuiLinuxShards lists ${JSON.stringify(listed)} for ${JSON.stringify(outputs)})`);
+    }
+    if (!same(shards('pull_request', on).filter((shard) => shard !== BOT_SHARD), shards('pull_request', off))) {
+      problems.add(`${file}: the bot area must add the Bot shard to a pull request and change no other shard (${JSON.stringify(shards('pull_request', on))} with it, ${JSON.stringify(shards('pull_request', off))} without, for ${JSON.stringify(off)})`);
+    }
+    for (const event of ['push', 'schedule', 'workflow_dispatch']) {
+      if (!shards(event, off).includes(BOT_SHARD) || !same(shards(event, on), shards(event, off))) {
+        problems.add(`${file}: outside a pull request the Bot shard must run whatever the bot area says (${event}: ${JSON.stringify(shards(event, on))} with it, ${JSON.stringify(shards(event, off))} without)`);
+      }
+      if (shards(event, on, { bot: false }).includes(BOT_SHARD)) problems.add(`${file}: a run with bot off (a release run the gate dispatches) must list no Bot shard, whatever the bot area says (${event})`);
+    }
+  }
+  if (!sets.some((outputs) => outputs[BOT_AREA] === true)) problems.add(`${file}: no path turns the bot area on, so a change to the Bot would not run the Bot shard in its pull request`);
+  if (failSafe[BOT_AREA] !== false) problems.add(`${file}: the fail-safe answer must leave the bot area off: a pull request whose diff cannot be read is no Bot change, and the push to main runs the Bot shard`);
+  for (const [area, forced] of Object.entries(forces)) {
+    if (area !== BOT_AREA && forced.includes(BOT_AREA)) problems.add(`${file}: FORCES.${area} must not force the bot area: only a change to the Bot's own paths admits the Bot shard to a pull request`);
+  }
+  if (!same(forces[BOT_AREA], [])) problems.add(`${file}: FORCES.${BOT_AREA} must be empty: a Bot change turns on no other area`);
+  for (const [workflow, jobs] of Object.entries(gates)) {
+    for (const [job, areas] of Object.entries(jobs)) {
+      if (areas.includes(BOT_AREA)) problems.add(`${file}: JOB_GATES.${workflow}.${job} must not read the bot area: it admits the Linux Bot shard and starts no job`);
+    }
+  }
+  return [...problems];
+}
 /** A desktop-gpui root's job-level `if:` (gpui, gpui-mac-package, gpui-win-package): SAME_TREE_IF and its areas (JOB_GATES). */
 export const gpuiRootIf = (job) => `\${{ !cancelled() && needs.same-tree.outputs.skip != 'true' && (${gateExpression('desktop-gpui', job)}) }}`;
 /**
@@ -1746,6 +1794,7 @@ export function checkDesktopGpuiWorkflow(root) {
   problems.push(...bareHdiutilProblems(text, file));
   problems.push(...hdiutilHelperProblems(root));
   problems.push(...gpuiTierProblems(text, file));
+  problems.push(...botShardProblems());
   problems.push(...gpuiNightlyReportProblems(text, file));
   problems.push(...gpuiShareFrameRateProblems(text, file));
   problems.push(...sameTreeProblems(text, file));

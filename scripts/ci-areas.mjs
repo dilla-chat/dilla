@@ -25,6 +25,8 @@ import { fileURLToPath } from 'node:url';
  *   regenerates them against unicode.org runs for.
  * - lock: Cargo.lock changed, whatever packages it touches: the workspace's dependency policy (the deny job: advisories,
  *   bans, licenses, sources) must run for every lock change, including the ones lockAreas narrows to the desktop.
+ * - bot (BOT_AREA, apart from AREAS): the Bot's own paths. It gates no job: a pull request that changes them also runs
+ *   the Linux Bot shard (gpuiLinuxShards), which every other pull request leaves to the push to main.
  * `code` is true when anything other than docs changed. Docs-only changes (every file under docs/ or a *.md at any
  * depth, README.md and protocol/*.md included) set no area, so only each workflow's infrastructure
  * (WORKFLOWS[workflow].always: changes, server's docs, the watchdog, the barrier, desktop-gpui's same-tree check and the
@@ -41,6 +43,14 @@ import { fileURLToPath } from 'node:url';
  * does, so its main push runs every area.
  */
 export const AREAS = ['server', 'shared', 'desktop', 'server-contract', 'text', 'lock'];
+/**
+ * The Bot's area, kept apart from AREAS: it gates no job and is no part of "every area". It is on only when a changed
+ * file is the Bot's own (its rule in PATH_RULES), and all it does is add the Bot shard to a pull request's Linux shards
+ * (gpuiLinuxShards). Nothing forces it (FORCES), not even `ci`, and the fail-safe cases leave it off. So a pull request
+ * that does not touch the Bot runs exactly what it ran before the area existed, and the push to main that follows runs
+ * the Bot shard as it always did. scripts/check-ci-workflow.mjs holds the shard to that (botShardProblems).
+ */
+export const BOT_AREA = 'bot';
 
 /**
  * The path tables. A pattern with a slash matches the whole path (`**` crosses directories, `*` does not); a pattern
@@ -62,6 +72,8 @@ export const DOC_RULES = [
   // dilla-desktop's markdown.rs tests parse the gpui14 release notes (include_str!(concat!(env!("CARGO_MANIFEST_DIR"), ...))).
   // The notes of new releases (docs/releases/**) are read only by scripts, which force every area.
   { areas: ['desktop'], patterns: ['docs/deploy/releases/v0.1.0-gpui14.md'] },
+  // The Bot's helper crate is under core/, so the same holds for it: a file beside its sources may be compiled in.
+  { areas: [BOT_AREA], patterns: ['core/dilla-bot-core/**'] },
 ];
 export const PATH_RULES = [
   { areas: ['ci'], patterns: ['.github/**', '.editorconfig', '.gitattributes', '.gitignore', '.gitleaks.toml'] },
@@ -110,11 +122,31 @@ export const PATH_RULES = [
   { areas: ['text'], patterns: ['internal/auth/profile_tables.go', 'internal/auth/profile_text.go', 'internal/auth/testdata/rgi-zwj-sequences.txt'] },
   // Go tests read these two desktop files (internal/web/downloads_test.go: the brand tray icon; internal/api/invites_test.go: the tokens).
   { areas: ['server'], patterns: ['clients/desktop/assets/brand/tray.png', 'clients/desktop/design/tokens.css'] },
+  // The Bot (BOT_AREA): what exists for the Bot and only desktop-gpui.yml's Bot shard runs against a live one. Each
+  // path keeps the areas the rules above give it; this one adds the Bot shard to its pull request.
+  // - The Bot itself: dillabot (cmd/dillabot, the shard's `go build -tags dilla_testhost ./cmd/dillabot`), its packages
+  //   (internal/bot/**), its native helper (core/dilla-bot-core, the shard's `cargo build -p dilla-bot-core --release`)
+  //   and the keeper dillad and the test host run it under (internal/botsupervisor).
+  // - The test host's Bot side, in both languages: cmd/dilla-testhost's `-bot` and dilla-client's src/testing/host/.
+  // - The Bot's own suites, which only the Bot shard runs: dilla-client's bot, bot_admin and releases, dilla-desktop's
+  //   bot and bot_admin (a guard test in ci-areas.test.mjs finds each in the Bot step's cargo lines).
+  // Not the Bot's: the Go that dillabot shares with dillad (internal/api, internal/store and the rest: the test host
+  // builds from it too), the libraries it links beside other tools (internal/media, internal/sframe, internal/permbits),
+  // the server's Bot routes, and the desktop app's own Bot screens and commands.
+  {
+    areas: [BOT_AREA],
+    patterns: [
+      'internal/bot/**', 'internal/botsupervisor/**', 'cmd/dillabot/**', 'core/dilla-bot-core/**',
+      'cmd/dilla-testhost/bot*.go', 'clients/desktop/dilla-client/src/testing/host/**',
+      'clients/desktop/dilla-client/tests/bot.rs', 'clients/desktop/dilla-client/tests/bot_admin.rs', 'clients/desktop/dilla-client/tests/releases.rs',
+      'clients/desktop/dilla-desktop/tests/bot.rs', 'clients/desktop/dilla-desktop/tests/bot_admin.rs',
+    ],
+  },
 ];
 
 /**
  * What an area drags in with it: the shared core is built into both products. A server-only or desktop-only change
- * drags in nothing of the other product.
+ * drags in nothing of the other product. No area drags the Bot's in, `ci` included, and the Bot's drags none.
  */
 export const FORCES = {
   ci: ['server', 'shared', 'desktop', 'server-contract', 'text', 'lock'],
@@ -124,18 +156,22 @@ export const FORCES = {
   'server-contract': [],
   text: [],
   lock: [],
+  [BOT_AREA]: [],
 };
 
 /**
  * The Linux shards of the desktop workflow's gpui-linux job for an event: the desktop ones when the desktop changed,
  * and otherwise only the integration shard (dilla-client's real-server suites) when the test host's Go changed. Every
  * event but a pull request adds the Bot shard: a push to main always runs it (narrowed by its push base or not), and
- * the schedule and a manual run turn every area on, so they run all four. `bot: false` drops the Bot shard: a release
- * run the gate dispatches with the input bot off (desktop-gpui.yml's WITH_BOT), when main's push run on the tree has a
- * green or running one the gate counts instead (scripts/server-release-gate.mjs).
+ * the schedule and a manual run turn every area on, so they run all four. A pull request adds it only when it changes
+ * the Bot (BOT_AREA is `true`; a missing output is no Bot change): the shard builds the Bot and its helper and runs
+ * about half of the real-server suites, so every other pull request leaves it to the push to main, as before.
+ * `bot: false` drops the Bot shard: a release run the gate dispatches with the input bot off (desktop-gpui.yml's
+ * WITH_BOT), when main's push run on the tree has a green or running one the gate counts instead
+ * (scripts/server-release-gate.mjs).
  */
 export function gpuiLinuxShards(eventName, outputs, { bot: withBot = true } = {}) {
-  const bot = eventName !== 'pull_request' && withBot;
+  const bot = withBot && (eventName !== 'pull_request' || outputs[BOT_AREA] === true);
   if (outputs.desktop !== false) return bot ? ['client', 'bot', 'desktop', 'media'] : ['client', 'desktop', 'media'];
   if (outputs['server-contract'] !== false) return bot ? ['client', 'bot'] : ['client'];
   return bot ? ['bot'] : [];
@@ -234,7 +270,8 @@ export function classifyFile(file) {
   return areas.length === 0 ? { unknown: true, areas: [] } : { areas };
 }
 
-const everything = () => ({ ...Object.fromEntries(AREAS.map((area) => [area, true])), code: true });
+/** Every area on: the fail-safe answer. The Bot's area stays off: it is no part of "every area" (BOT_AREA). */
+const everything = () => ({ ...Object.fromEntries(AREAS.map((area) => [area, true])), code: true, [BOT_AREA]: false });
 
 /** Parses a Cargo.lock into its header and its packages, keyed `name version`; throws on anything it does not understand. */
 function parseLock(text) {
@@ -369,7 +406,7 @@ export function areasFor(files, { lock = null } = {}) {
       for (const forced of FORCES[area]) on.add(forced);
     }
   }
-  return { ...Object.fromEntries(AREAS.map((area) => [area, on.has(area)])), code: on.size > 0 };
+  return { ...Object.fromEntries(AREAS.map((area) => [area, on.has(area)])), code: on.size > 0, [BOT_AREA]: on.has(BOT_AREA) };
 }
 
 /** The files of the checkout, NUL-separated by git so that no name is split. */
@@ -377,7 +414,7 @@ export function trackedFiles() {
   return execFileSync('git', ['ls-files', '-z'], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', maxBuffer: 64 << 20 }).split('\0').filter(Boolean);
 }
 
-const OUTPUT_NAMES = [...AREAS, 'code'];
+const OUTPUT_NAMES = [...AREAS, 'code', BOT_AREA];
 const NONE = Object.fromEntries(OUTPUT_NAMES.map((name) => [name, false]));
 
 /**

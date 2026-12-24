@@ -11,13 +11,21 @@ in `docs/superpowers/specs/2026-11-18-ci-speed-design.md`; where that differs fr
 
 | Tier | When it runs | What it runs |
 |---|---|---|
-| `pr` | every pull request, narrowed by product area: the desktop jobs run for a desktop or shared change (`clients/desktop/**`, `core/**`, the Cargo files), and a Go change under `internal/**` runs only the Linux client shard (see `CONTRIBUTING.md`); a push to `main`, narrowed from the last green `main` push run (`scripts/ci-push-base.mjs`) and not repeated when a green PR run already proved the tree (see below). A main push always runs the Bot shard | all Linux legs except the Bot ignored tests; Windows build, unit tests, clippy and `gpui-win-package`; macOS build, `cargo test`, clippy and `gpui-mac-package` |
+| `pr` | every pull request, narrowed by product area: the desktop jobs run for a desktop or shared change (`clients/desktop/**`, `core/**`, the Cargo files), and a Go change under `internal/**` runs only the Linux client shard (see `CONTRIBUTING.md`); a push to `main`, narrowed from the last green `main` push run (`scripts/ci-push-base.mjs`) and not repeated when a green PR run already proved the tree (see below). A main push always runs the Bot shard | all Linux legs except the Bot ignored tests (the Bot shard), which a pull request runs only when it changes the Bot; Windows build, unit tests, clippy and `gpui-win-package`; macOS build, `cargo test`, clippy and `gpui-mac-package` |
 | `nightly` | `schedule` at 03:17 UTC (`17 3 * * *`) on `main`, or `workflow_dispatch` with `tier=nightly` | the `pr` tier plus the macOS call tests, the macOS parity screens, the Linux Bot ignored tests (the Bot shard) and the macOS VideoToolbox decode |
 | `release` | `workflow_dispatch` with `tier=release`, started by the release gate on a tag | the same set as nightly, on the tagged commit, without the Bot shard when main's push run on the tree has a green or running one (the gate counts that job) |
 
 The four extra checks are moved out of the `pr` tier, not weakened: their assertions are the same in every tier. In the
 `pr` tier the Bot shard is absent from the job matrix, so nothing builds or starts for it. The workflow's tier
 conditions are pinned by `scripts/check-ci-workflow.mjs`.
+
+One pull request does run the Bot shard: one that changes the Bot. The `bot` area of `scripts/ci-areas.mjs` is the
+Bot's own paths (`internal/bot/**`, `internal/botsupervisor/**`, `cmd/dillabot/**`, `core/dilla-bot-core/**`, the test
+host's Bot side and the Bot's suites; the table in `CONTRIBUTING.md` lists them), and it adds that shard to the pull
+request and nothing else. Until 2026-12-24 a change to the Bot was first tested by the push to `main`, after it had
+merged. The shard takes about an hour (57 to 80 minutes in the runs of 23 and 24 December 2026), which is why every
+other pull request still leaves it to the push. No other area turns `bot` on, `ci` included, and neither does a diff
+that cannot be read; `npm run check:ci` holds `gpuiLinuxShards` to that.
 
 The share frame-rate budgets (`a_60_fps_share_reaches_the_viewer_at_60_fps` and
 `a_30_fps_share_reaches_the_viewer_at_30_fps`, in the Linux `desktop` shard) run in every tier with the same
@@ -34,7 +42,8 @@ assertions, each in its own `cargo test` call, the 30 fps one first. What a miss
 What each tier proves:
 
 - `pr`: the change builds, passes the unit tests and lints on Linux, Windows and macOS. It says nothing about calls,
-  parity screens, Bot behaviour or hardware video decode.
+  parity screens, Bot behaviour or hardware video decode. A pull request that changes the Bot also proves the Bot
+  shard's suites.
 - `nightly` and `release`: the full set on one tree. Only these may release a desktop build. Because the nightly runs
   on `main`, it also keeps `main`'s sccache scope warm for the PR runs that read it.
 
