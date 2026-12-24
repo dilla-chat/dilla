@@ -162,9 +162,13 @@ overrides:
       - xdg-desktop-portal
       - google-noto-color-emoji-fonts
       - mesa-vulkan-drivers
+# xz for both (nfpm's default is gzip): smaller downloads, and every dpkg and rpm on a supported distribution reads it.
+# Not zstd: Debian 11's dpkg cannot open a zstd deb. No level: nfpm refuses one on the deb's xz.
 rpm:
   group: Applications/Internet
   summary: Dilla desktop client
+  compression: xz
 deb:
+  compression: xz
   fields:
     Bugs: https://github.com/dilla-chat/dilla/issues
