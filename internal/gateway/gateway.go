@@ -503,6 +503,9 @@ func (g *Gateway) keepSeen(ctx context.Context, c *conn, now time.Time) {
 		case <-ctx.Done():
 		}
 	}()
+	// A known hazard: the deadline reaches the write only through ctx. This call is not
+	// abandoned, so a store whose TouchDevice ignores its context would hold the read loop for as
+	// long as it blocks. Both stores hand ctx to database/sql, which gives the statement up.
 	g.touch(ctx, c, now)
 }
 
