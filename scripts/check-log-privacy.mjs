@@ -24,6 +24,41 @@ const NESTED_FMT = /\b(?:format|format_args)!\s*\(/g;
 // `.kind()` stays only for `std::io::ErrorKind` (a fieldless enum: its Debug is safe); our own error types say `.code()`.
 const ALLOWED_ARG = /\.code\(\)|\.kind\(\)|\broom_code\(|\bopen_code\(|\bapi_code\(/;
 
+const CHAR_LIT = /^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'])'/;
+/** At a `'` that opens a char literal, the index of its closing quote; otherwise `i` (a lifetime has no closing quote). */
+function skipChar(src, i) {
+  if (src[i] !== "'") return i;
+  const m = CHAR_LIT.exec(src.slice(i, i + 14));
+  return m ? i + m[0].length - 1 : i;
+}
+
+// Blank line comments and (nested) block comments, keeping strings, raw strings, char literals and every newline.
+export function maskComments(src) {
+  let out = '';
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    let j = i;
+    if (c === '"') j = skipString(src, i);
+    else if (c === 'r' && /^r#*"/.test(src.slice(i, i + 8)) && !/[A-Za-z0-9_]/.test(src[i - 1] ?? '')) j = skipRaw(src, i);
+    else if (c === "'") j = skipChar(src, i);
+    else if (c === '/' && src[i + 1] === '/') {
+      while (i < src.length && src[i] !== '\n') { out += ' '; i++; }
+      i--; continue;
+    } else if (c === '/' && src[i + 1] === '*') {
+      let depth = 0; let k = i;
+      for (; k < src.length; k++) {
+        if (src[k] === '/' && src[k + 1] === '*') { depth++; out += '  '; k++; }
+        else if (src[k] === '*' && src[k + 1] === '/') { depth--; out += '  '; k++; if (depth === 0) break; }
+        else out += src[k] === '\n' ? '\n' : ' ';
+      }
+      i = k; continue;
+    }
+    out += src.slice(i, j + 1);
+    i = j;
+  }
+  return out;
+}
+
 /** From the `(` at `open`, return { end, text } of the balanced call, honouring strings and comments. */
 function readCall(src, open) {
   let depth = 0;
@@ -31,7 +66,7 @@ function readCall(src, open) {
     const c = src[i];
     if (c === '"' ) { i = skipString(src, i); continue; }
     if (c === 'r' && /^r#*"/.test(src.slice(i, i + 8)) && !/[A-Za-z0-9_]/.test(src[i - 1] ?? '')) { i = skipRaw(src, i); continue; }
-    if (c === "'" && src[i + 1] === '"' && src[i + 2] === "'") { i += 2; continue; }
+    if (c === "'") { i = skipChar(src, i); continue; }
     if (c === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
     if (c === '/' && src[i + 1] === '*') { i = src.indexOf('*/', i + 2); if (i < 0) break; i++; continue; }
     if (c === '(') depth++;
@@ -54,6 +89,7 @@ function splitArgs(text) {
     const c = text[i];
     if (c === '"') { const j = skipString(text, i); cur += text.slice(i, j + 1); i = j; continue; }
     if (c === 'r' && /^r#*"/.test(text.slice(i, i + 8)) && !/[A-Za-z0-9_]/.test(text[i - 1] ?? '')) { const j = skipRaw(text, i); cur += text.slice(i, j + 1); i = j; continue; }
+    if (c === "'") { const j = skipChar(text, i); if (j > i) { cur += text.slice(i, j + 1); i = j; continue; } }
     if (c === '/' && text[i + 1] === '/') { while (i < text.length && text[i] !== '\n') i++; continue; }
     if ('([{'.includes(c)) depth++;
     else if (')]}'.includes(c)) depth--;
@@ -69,10 +105,16 @@ const stripStrings = (s) => s.replace(/"(?:[^"\\]|\\.)*"/g, '""');
 function reasonFor(callText) {
   const pieces = splitArgs(callText);
   if (pieces.length && /^target\s*:/.test(pieces[0])) pieces.shift();
+  // `name = expr` arguments whose expression is a safe code: `{name}` in the literal prints only that code.
+  const safe = new Set();
+  for (const raw of pieces) {
+    const m = /^([A-Za-z_]\w*)\s*=(?!=)\s*([\s\S]*)$/.exec(raw);
+    if (m && ALLOWED_ARG.test(m[2])) safe.add(m[1]);
+  }
   for (const raw of pieces) {
     const piece = raw.replace(/^[A-Za-z_]\w*\s*=(?!=)\s*/, '');
     if (/^(?:r#*)?"/.test(piece)) {
-      const r = literalReason(piece);
+      const r = literalReason(piece, safe);
       if (r) return r;
       continue;
     }
@@ -91,9 +133,9 @@ function reasonFor(callText) {
   return null;
 }
 
-function literalReason(text) {
+function literalReason(text, safe = new Set()) {
   for (const m of text.matchAll(/r(#*)"[\s\S]*?"\1|"(?:[^"\\]|\\.)*"/g)) {
-    const lit = m[0];
+    const lit = safe.size ? m[0].replace(/\{(\w+)(?::[^}]*)?\}/g, (all, n) => (safe.has(n) ? '{}' : all)) : m[0];
     if (NAMED_ERR.test(lit)) return 'a named error interpolation prints raw error text; log .code()';
     if (SIZE.test(lit)) return 'a {w}x{h} size in a log line says what is on screen';
     for (const p of lit.matchAll(/\{(\w+)(?::[^}]*)?\}/g)) {
@@ -116,7 +158,7 @@ function maskTestModules(src) {
         const c = src[i];
         if (c === '"') { i = skipString(src, i); continue; }
         if (c === 'r' && /^r#*"/.test(src.slice(i, i + 8)) && !/[A-Za-z0-9_]/.test(src[i - 1] ?? '')) { i = skipRaw(src, i); continue; }
-        if (c === "'" && src[i + 2] === "'") { i += 2; continue; }
+        if (c === "'") { i = skipChar(src, i); continue; }
         if (c === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
         if (c === '{') depth++;
         else if (c === '}' && --depth === 0) { end = i + 1; break; }
@@ -130,7 +172,7 @@ function maskTestModules(src) {
 
 /** Leaks in one Rust source: `#[cfg(test)]` modules are skipped, code after them is not. */
 export function findLeaks(source, file) {
-  const src = maskTestModules(source);
+  const src = maskTestModules(maskComments(source));
   const found = [];
   for (const m of src.matchAll(MACRO)) {
     const open = m.index + m[0].length - 1;
@@ -154,11 +196,14 @@ function walk(dir, acc = [], inSrc = false) {
 export function loadAllowlist(path) {
   if (!existsSync(path)) return [];
   const out = [];
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    const t = line.replace(/\s+#.*$/, '').trim();
+  const lines = readFileSync(path, 'utf8').split('\n');
+  for (let n = 0; n < lines.length; n++) {
+    // A comment is ` # ` (a space on both sides); a needle may contain `#` (`{:#?}`, `#tag`).
+    const t = lines[n].replace(/\s#(?:\s.*)?$/, '').trim();
     if (!t || t.startsWith('#')) continue;
-    const i = t.indexOf(':');
-    out.push({ path: t.slice(0, i), needle: t.slice(i + 1).trim() });
+    const m = /^([^\s:]+):\s*(.*)$/.exec(t);
+    if (!m || !m[2]) throw new Error(`${path}: line ${n + 1}: allowlist line needs "path: needle", got "${t}"`);
+    out.push({ path: m[1], needle: m[2] });
   }
   return out;
 }
