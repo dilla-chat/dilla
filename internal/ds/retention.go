@@ -172,13 +172,20 @@ func (d *DS) Sweep(ctx context.Context) (SweepReport, error) {
 // device holding a live connection has connected, whatever that column says. It rejoins by
 // external commit.
 //
-// A member is proposed out of a group only when it is away by the prune floor's own test for that
-// group (MinCursor, protocol/02 § Retention): neither seen nor acknowledging inside the window.
-// So a member whose `last_seen` is stale and that holds no connection keeps its leaf in a group
-// where its cursor moved inside the window, and the sweep never proposes out a device the floor
-// still holds messages for. A cursor moves only over a gateway connection, which records the
-// device as seen, so that member is one whose `last_seen` writes all failed; the cursor is read
-// only for a member already stale and offline, one primary-key read each.
+// A member is proposed out of a group only when it is away by the prune floor's own window test
+// for that group (MinCursor, protocol/02 § Retention): neither seen nor acknowledging inside the
+// window. So a member whose `last_seen` is stale and that holds no connection keeps its leaf in a
+// group where its cursor moved inside the window, and the sweep never proposes out a device the
+// floor still holds messages for.
+//
+// That state is ordinary, and no write has to fail for it. A cursor moves whenever the device
+// acknowledges, between two of those `last_seen` writes, so it can be up to about a day newer
+// than its device's `last_seen`, and more when a daily write failed. A device that acknowledged
+// after its connection's last write and then went away is, once its `last_seen` is 90 days old,
+// stale and offline with a cursor inside the window for as long as that lead. The cursor read
+// makes the removal agree with the floor during it: without it the sweep proposed the leaf out
+// while the floor still counted the cursor. It is read only for a member already stale and
+// offline, one primary-key read each.
 //
 // One Remove per leaf: a leaf an outstanding non-void instance Remove already targets is left
 // alone, so a sweep every minute does not stack a proposal per tick on a device that stays away.

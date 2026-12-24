@@ -112,11 +112,15 @@ func TestAnInactivityRemoveOfALeafReusedSinceTheReadIsRefused(t *testing.T) {
 // cursor in the group moved inside the window while its `last_seen` was older. The floor held
 // every message for that device and the same sweep proposed its leaf out.
 //
-// No production path reaches that state: a cursor moves only over a gateway connection, and a
-// connection records its device as seen. So this pins the rule and repairs no live fault. The
-// removal asks the floor's own question, the member's cursor in THAT group, before it proposes a
-// stale and offline member out. Each case also asserts the floor's half: a member that keeps its
-// leaf holds the floor at its cursor, and one that is proposed out does not hold it.
+// The ordinary path reaches that state, with no write failing. `last_seen` is written at `ready`,
+// at `resumed` and once a day while the connection stays up, and a cursor moves whenever the
+// device acknowledges in between. So a cursor can be up to about a day newer than its device's
+// `last_seen` (more when a daily write failed), and a device that acknowledged after its
+// connection's last write and then went away is, once its `last_seen` is 90 days old, in that
+// state for as long as that lead. The removal now asks the floor's own question, the member's
+// cursor in THAT group, before it proposes a stale and offline member out, so the two agree
+// during it. Each case also asserts the floor's half: a member that keeps its leaf holds the
+// floor at its cursor, and one that is proposed out does not hold it.
 func TestTheInactivityRemovalAgreesWithThePruneFloor(t *testing.T) {
 	const stale = 91 * 24 * time.Hour
 	window := ds.DefaultPolicy().InactivityRemove
