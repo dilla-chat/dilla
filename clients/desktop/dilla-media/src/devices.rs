@@ -210,7 +210,7 @@ pub fn watch_host(host: Arc<dyn AudioHost>, every: Duration) -> DeviceWatch {
             }
         });
     if let Err(e) = spawned {
-        log::warn!("dilla-media: device watcher not started: {e}");
+        log::warn!("dilla-media: device watcher not started ({})", e.kind());
     }
     DeviceWatch { rx, stop }
 }
@@ -863,7 +863,10 @@ impl CpalHost {
                 })
             });
         if let Err(e) = spawned {
-            log::warn!("dilla-media: the default follower did not start: {e}");
+            log::warn!(
+                "dilla-media: the default follower did not start ({})",
+                e.kind()
+            );
             self.follower.lock().polling = false;
         }
     }

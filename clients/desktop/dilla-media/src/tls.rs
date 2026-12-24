@@ -12,43 +12,9 @@ pub fn ensure_provider() {
     }
 }
 
-/// `url` fit for a log: no query or fragment (a room URL may carry `access_token`) and no user information.
-pub fn redacted_url(url: &str) -> String {
-    let end = url.find(['?', '#']).unwrap_or(url.len());
-    let url = &url[..end];
-    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
-    let auth_end = rest.find('/').unwrap_or(rest.len());
-    let rest = match rest[..auth_end].rfind('@') {
-        Some(at) => &rest[at + 1..],
-        None => rest,
-    };
-    if scheme.is_empty() {
-        rest.to_owned()
-    } else {
-        format!("{scheme}://{rest}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::Write;
-
-    #[test]
-    fn redacted_urls_keep_no_token_or_credentials() {
-        assert_eq!(
-            super::redacted_url("wss://dilla.example/rtc?access_token=eyJ.secret&x=1"),
-            "wss://dilla.example/rtc"
-        );
-        assert_eq!(
-            super::redacted_url("wss://user:pw@dilla.example:7880/a#frag"),
-            "wss://dilla.example:7880/a"
-        );
-        assert_eq!(
-            super::redacted_url("wss://dilla.example"),
-            "wss://dilla.example"
-        );
-        assert_eq!(super::redacted_url("host/x?t=1"), "host/x");
-    }
 
     /// The regression of the macOS report "Could not join voice": a `wss://` room failed before any byte left the
     /// machine because the signalling socket had no TLS. Here the socket reaches a local listener that is no TLS server:

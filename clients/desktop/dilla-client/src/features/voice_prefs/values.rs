@@ -328,6 +328,16 @@ pub enum VoiceError {
     Prefs(String),
 }
 
+impl VoiceError {
+    /// The kind for a log line, never the text.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Invalid => "invalid",
+            Self::Prefs(_) => "prefs",
+        }
+    }
+}
+
 impl From<PrefsError> for VoiceError {
     fn from(e: PrefsError) -> Self {
         Self::Prefs(e.to_string())

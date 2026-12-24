@@ -85,10 +85,14 @@ fn past_sign_ups(host: &Host) {
     advance_clock(host, 300);
 }
 
-/// Waits until `c` publishes `community`'s catalog (its assets group held and its list read).
+/// Waits until `c` publishes `community`'s catalog, complete (its assets group held and all three lists read), so an
+/// add made next is not parked behind a list still arriving.
 async fn catalog_read(c: &Client, community: CommunityId) -> std::sync::Arc<AppState> {
     wait_for(c, WAIT, "the catalog is read", |s| {
-        s.soundboard.catalogs.contains_key(&community)
+        s.soundboard
+            .catalogs
+            .get(&community)
+            .is_some_and(|k| k.complete)
     })
     .await
 }

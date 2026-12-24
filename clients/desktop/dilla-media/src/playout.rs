@@ -558,7 +558,10 @@ impl Worker {
     fn open_or_default(&mut self, device: Option<&DeviceId>) -> Result<(), MediaError> {
         match self.open(device) {
             Err(e) if device.is_some() => {
-                log::warn!("dilla-media: speaker unavailable ({e}); using the default");
+                log::warn!(
+                    "dilla-media: speaker unavailable ({}); using the default",
+                    e.code()
+                );
                 self.open(None)?;
                 self.send(MediaEvent::SpeakerNotOpened);
                 Ok(())
@@ -605,7 +608,7 @@ impl Worker {
         while self.reference.len() >= FRAME_SAMPLES {
             self.reference.pop(frame);
             if let Err(e) = self.apm.process_render(frame) {
-                log::warn!("dilla-media: echo reference: {e}");
+                log::warn!("dilla-media: echo reference ({})", e.code());
             }
         }
     }
@@ -657,7 +660,10 @@ impl Worker {
                                     && same_device(before.as_deref(), self.stream.as_deref()) => {}
                             Ok(()) => self.send(MediaEvent::DevicesChanged(Side::Output)),
                             Err(e) => {
-                                log::warn!("dilla-media: no speaker after a device loss: {e}");
+                                log::warn!(
+                                    "dilla-media: no speaker after a device loss ({})",
+                                    e.code()
+                                );
                                 self.send(MediaEvent::SpeakerLost);
                                 if waits {
                                     self.retry = Some((Instant::now(), true));
@@ -742,7 +748,10 @@ impl Speaker {
                 };
                 let opened = match first {
                     Err(e) if waits => {
-                        log::warn!("dilla-media: no output device ({e}): playing nowhere");
+                        log::warn!(
+                            "dilla-media: no output device ({}): playing nowhere",
+                            e.code()
+                        );
                         worker.retry = Some((Instant::now(), false));
                         Ok(())
                     }

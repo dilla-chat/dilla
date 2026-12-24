@@ -223,7 +223,8 @@ std::shared_ptr<PeerConnection> PeerConnectionFactory::create_peer_connection(
   // DILLA PATCH: the hook is mandatory. Without it every attach would be a no-op and LiveKit's own
   // FrameCryptor, or no transform at all, would carry the media.
   if (!dilla_owns_transforms()) {
-    throw std::runtime_error(serialize_error(to_error(webrtc::RTCError(
+    // DILLA PATCH: owned error text (livekit/rtc_error.h throw_error).
+    throw_error(serialize_error(to_error(webrtc::RTCError(
         webrtc::RTCErrorType::INVALID_STATE,
         "E_DILLA_NO_FRAME_HOOK: install webrtc_sys::dilla_transform before any PeerConnection"))));
   }
@@ -231,7 +232,8 @@ std::shared_ptr<PeerConnection> PeerConnectionFactory::create_peer_connection(
       rtc_runtime_, peer_factory_, std::move(observer));
 
   if (!pc->Initialize(to_native_rtc_configuration(config))) {
-    throw std::runtime_error(serialize_error(to_error(webrtc::RTCError(
+    // DILLA PATCH: owned error text (livekit/rtc_error.h throw_error).
+    throw_error(serialize_error(to_error(webrtc::RTCError(
         webrtc::RTCErrorType::INTERNAL_ERROR, "failed to initialize pc"))));
   }
 

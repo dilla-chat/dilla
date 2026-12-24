@@ -26,18 +26,17 @@ var ErrBadJoinRequest = errors.New("sfu: malformed join_request")
 // (branch review SFU-1).
 var ErrClientProtocol = errors.New("sfu: client protocol not supported")
 
-// ClientProtocol is the LiveKit signalling protocol the web client and the Go SDK speak:
-// livekit-client 2.22.3 (pinned in packages/media/package.json) sends protocolVersion = 17
-// (src/version.ts:4, as `protocol` on the v0 query, SignalClient.ts:1375, and as
-// client_info.protocol in the v1 join_request, room/utils.ts:483), and server-sdk-go v2.20.0
-// (go.mod) sends PROTOCOL = 17 (protocolversion.go:17, handed to its signal transport at
-// engine.go:207). livekit-server v1.14.1 is newer (types.CurrentProtocol = 20) and serves every
-// older protocol; TestTheGoSDKSpeaksTheAdmittedProtocol fails if the Go SDK moves or the server
-// falls behind an admitted protocol, and packages/media/test/protocol-version.test.ts if
-// livekit-client moves: move them together.
+// ClientProtocol is the LiveKit signalling protocol the Go SDK speaks: server-sdk-go v2.20.0 (go.mod)
+// sends PROTOCOL = 17 (protocolversion.go:17, handed to its signal transport at engine.go:207).
+// livekit-server v1.14.1 is newer (types.CurrentProtocol = 20) and serves every older protocol;
+// TestTheGoSDKSpeaksTheAdmittedProtocol fails if the Go SDK moves or the server falls behind an
+// admitted protocol. The web client no longer sends 17: livekit-client 2.26.3 (pinned in
+// packages/media/package.json) sends 18, like the desktop (RustClientProtocol), and
+// packages/media/test/protocol-version.test.ts pins that number so a livekit-client bump that
+// changes it fails there before any join is refused.
 const ClientProtocol = 17
 
-// RustClientProtocol is the signalling protocol the GPUI desktop speaks: its `livekit =0.11.0` crate
+// RustClientProtocol is the signalling protocol the GPUI desktop and the web client speak. The desktop's: its `livekit =0.11.0` crate
 // (pinned in clients/desktop/dilla-media/Cargo.toml) connects through livekit-signaling 0.2.0, whose
 // PROTOCOL_VERSION = 18 (src/lib.rs:63) is sent as `protocol` on the v0 query and as
 // client_info.protocol; Room::connect does not let the caller lower it. dilla-media's

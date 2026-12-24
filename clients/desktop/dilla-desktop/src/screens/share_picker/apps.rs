@@ -110,7 +110,7 @@ pub fn lister(cx: &App) -> impl FnOnce() -> Vec<AppSource> + Send + 'static + us
             None => dilla_media::app_audio::sources(),
         };
         found.unwrap_or_else(|e| {
-            log::warn!("voice: no application list: {e}");
+            log::warn!("voice: no application list ({})", e.kind());
             Vec::new()
         })
     }

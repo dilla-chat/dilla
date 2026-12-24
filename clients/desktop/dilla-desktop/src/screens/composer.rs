@@ -1136,13 +1136,19 @@ fn tool(icon: IconName) -> impl IntoElement {
         .child(Icon::new(icon).size(len(14.)).color(color::FG_3))
 }
 
+/// The mention list's width in a host `host` px wide: 340px, less what the host leaves (never under 1px).
+pub(crate) fn mention_list_width(host: f32) -> f32 {
+    host.clamp(1.0, 340.0)
+}
+
 /// The mention list over the box (MentionList.css): 340px (less the 32px sides) wide, the members title, 34px lines, the
-/// chosen one on `--surface-hi` with a 2px accent bar.
+/// chosen one on `--surface-hi` with a 2px accent bar. `max_w` is the room the host gives it.
 pub(crate) fn mention_list(
     options: &[MentionOption],
     active: usize,
     window: gpui::WindowId,
     slots: &SlotCx,
+    max_w: f32,
     cx: &gpui::App,
 ) -> gpui::AnyElement {
     let mut list = div().flex().flex_col().px(len(4.)).pb(len(4.));
@@ -1294,7 +1300,7 @@ pub(crate) fn mention_list(
                 "shell.composer.mentions"
             }),
         )
-        .w(len(340.))
+        .w(len(mention_list_width(max_w)))
         .overflow_hidden()
         .bg(color::SURFACE_2)
         .border_1()
@@ -1771,7 +1777,14 @@ impl Render for Composer {
                         .left(len(AREA_PAD_X))
                         .bottom_full()
                         .mb(len(6.))
-                        .child(mention_list(&options, active, wid, &self.slots, cx))
+                        .child(mention_list(
+                            &options,
+                            active,
+                            wid,
+                            &self.slots,
+                            width - 2.0 * AREA_PAD_X,
+                            cx,
+                        ))
                         .child(crate::screens::messages::probe(list_probe(&options))),
                 )
                 .with_priority(crate::screens::voice::menu::layer::MENU)
@@ -1802,6 +1815,13 @@ fn bot_area_first(raw: &str, files: bool, chipped: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mention_list_width_fits_the_host() {
+        assert_eq!(mention_list_width(200.0), 200.0);
+        assert_eq!(mention_list_width(800.0), 340.0);
+        assert_eq!(mention_list_width(0.0), 1.0);
+    }
 
     #[test]
     fn characters_and_bytes_convert_both_ways() {

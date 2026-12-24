@@ -284,9 +284,9 @@ fn show_manager(cx: &mut App) {
         return;
     }
     if let Some(host) = NativeShell::host(cx)
-        && let Err(e) = crate::windows::open_manager(cx, &host.launch, host.allow_loopback)
+        && crate::windows::open_manager(cx, &host.launch, host.allow_loopback).is_err()
     {
-        log::warn!("dilla-desktop: the manager did not open: {e}");
+        log::warn!("dilla-desktop: the manager did not open");
     }
 }
 
@@ -329,7 +329,7 @@ pub fn install(cx: &mut App) {
             set_backend(backend, cx);
             NativeShell::set_background(true, cx);
         }
-        Err(e) => log::warn!("dilla-desktop: no tray ({e}); closing the last window quits"),
+        Err(_) => log::warn!("dilla-desktop: no tray; closing the last window quits"),
     }
 }
 
@@ -393,8 +393,8 @@ pub fn show_instance(id: InstanceId, cx: &mut App) -> bool {
     };
     match crate::windows::open_instance(cx, &host.launch, cfg, None, host.allow_loopback) {
         Ok(()) => true,
-        Err(e) => {
-            log::warn!("dilla-desktop: an instance did not open: {e}");
+        Err(_) => {
+            log::warn!("dilla-desktop: an instance did not open");
             false
         }
     }
@@ -608,7 +608,7 @@ mod os {
                     let refs: Vec<&dyn IsMenuItem> = children.iter().map(|c| c.as_ref()).collect();
                     match Submenu::with_items(label, true, &refs) {
                         Ok(sub) => out.push(Box::new(sub)),
-                        Err(e) => log::warn!("dilla-desktop: a tray submenu failed: {e}"),
+                        Err(_) => log::warn!("dilla-desktop: a tray submenu failed"),
                     }
                 }
                 Row::Separator => out.push(Box::new(PredefinedMenuItem::separator())),
@@ -630,7 +630,7 @@ mod os {
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = paths;
                     self.icon.set_menu(Some(Box::new(menu)));
                 }
-                Err(e) => log::warn!("dilla-desktop: the tray menu failed: {e}"),
+                Err(_) => log::warn!("dilla-desktop: the tray menu failed"),
             }
             let _ = self.icon.set_tooltip(Some(&model.tooltip));
         }

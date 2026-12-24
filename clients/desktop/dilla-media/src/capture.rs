@@ -119,7 +119,10 @@ impl Worker {
         match self.try_open(device) {
             Ok(()) => Ok(()),
             Err(e) if device.is_some() => {
-                log::warn!("dilla-media: microphone unavailable ({e}); using the default");
+                log::warn!(
+                    "dilla-media: microphone unavailable ({}); using the default",
+                    e.code()
+                );
                 self.try_open(None)?;
                 self.event(MediaEvent::DevicesChanged(Side::Input));
                 Ok(())
@@ -158,7 +161,10 @@ impl Worker {
             match loaded {
                 Ok(p) => self.dfn = Some(p),
                 Err(e) => {
-                    log::warn!("dilla-media: enhanced noise suppression unavailable: {e}");
+                    log::warn!(
+                        "dilla-media: enhanced noise suppression unavailable ({})",
+                        e.code()
+                    );
                     self.event(MediaEvent::EnhancedUnavailable);
                     effective = NoiseMode::Standard;
                 }
@@ -202,7 +208,7 @@ impl Worker {
             let level_db = match &processed {
                 Ok(db) => *db,
                 Err(e) => {
-                    log::warn!("dilla-media: capture processing: {e}");
+                    log::warn!("dilla-media: capture processing ({})", e.code());
                     frame.fill(0);
                     crate::gate::MIN_DB
                 }
@@ -215,7 +221,7 @@ impl Worker {
                 && let Err(e) = dfn.process(&mut frame)
             {
                 // `process` silenced the frame.
-                log::warn!("dilla-media: noise processor: {e}");
+                log::warn!("dilla-media: noise processor ({})", e.code());
                 if !self.dfn_failed {
                     self.dfn_failed = true;
                     self.event(MediaEvent::EnhancedFailed);
@@ -291,7 +297,10 @@ impl Worker {
                                 && same_device(before.as_deref(), self.stream.as_deref()) => {}
                         Ok(()) => self.event(MediaEvent::DevicesChanged(Side::Input)),
                         Err(e) => {
-                            log::warn!("dilla-media: no microphone after a device loss: {e}");
+                            log::warn!(
+                                "dilla-media: no microphone after a device loss ({})",
+                                e.code()
+                            );
                             self.event(MediaEvent::MicLost);
                         }
                     }

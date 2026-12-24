@@ -24,6 +24,8 @@
 //! (the "off" fails it in the core call that queues it), and the share counts as withdrawn. A 429 anywhere (the claim,
 //! a part, the type 7) drops the request until the next signal or ready pass: nothing sleeps and nothing retries. Any
 //! failure past the claim leaves the claim to lapse, and a share whose parts were not all stored never queues a type 7.
+//! A request parked after its claim (its group held meanwhile) is answered again under this device's own claim while it
+//! is live: the instance refuses a second claim of it then.
 //!
 //! Part keys stay in the core's zeroized answer and are never decoded here; errors and diagnostics carry codes only.
 
@@ -333,6 +335,12 @@ pub(crate) struct Sharer {
     /// feed retry: [`Outcome::RemovalsUnread`]), by request: answered again, every check run anew, when the gate
     /// releases a group ([`on_released`]). At most [`PARKED_MAX`].
     parked: Mutex<HashMap<[u8; 16], Wanted>>,
+    /// This device's own claims, by request: the claim's expiry (unix seconds by the instance's clock), recorded from
+    /// the instance's `200` to this device's claim and nothing else. A request parked after its claim
+    /// ([`still_readable`]) is answered again under it ([`claim_once`]): the instance refuses a second claim while this
+    /// one is live (409). Forgotten on every outcome but a park ([`Sharer::settle`]), and once it lapsed; one near its
+    /// expiry is waited out before the request is claimed again.
+    claimed: Mutex<HashMap<[u8; 16], u64>>,
     /// Woken whenever a group's rows or outbox changed: a share waiting for its type 7 to be stored looks again.
     changed: tokio::sync::Notify,
     #[cfg(feature = "testing")]
@@ -340,6 +348,17 @@ pub(crate) struct Sharer {
     /// Feature `testing`: a share whose type 7 was stored waits here before it reports the request done.
     #[cfg(feature = "testing")]
     done_hold: HoldSlot,
+}
+
+/// This device's kept claim of a request ([`Sharer::own_claim`]), each with its expiry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OwnClaim {
+    /// Live past [`STORE_WAIT_FLOOR`]: the share goes on under it.
+    Live(u64),
+    /// Still live, but within [`STORE_WAIT_FLOOR`] of its expiry: too near to finish under, and the instance answers a
+    /// second claim 409 until it lapses.
+    Lapsing(u64),
+    None,
 }
 
 impl Sharer {
@@ -360,22 +379,75 @@ impl Sharer {
     /// Keeps `w` to answer again once its group may be read (`park`), or forgets it (any other outcome).
     /// Kept without the depth the request named: a moderator may narrow the channel's history while it waits, so the
     /// replay reads the policy again ([`policy`], which fails closed as `PolicyUnknown` when it does not read).
-    fn park(&self, w: Wanted, park: bool) {
+    /// Whether it was kept (none is past [`PARKED_MAX`]).
+    fn park(&self, w: Wanted, park: bool) -> bool {
         let mut parked = self
             .parked
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !park {
             parked.remove(&w.request_id);
-        } else if parked.len() < PARKED_MAX || parked.contains_key(&w.request_id) {
-            parked.insert(
-                w.request_id,
-                Wanted {
-                    depth_wire: None,
-                    ..w
-                },
-            );
+            return false;
         }
+        if parked.len() >= PARKED_MAX && !parked.contains_key(&w.request_id) {
+            return false;
+        }
+        parked.insert(
+            w.request_id,
+            Wanted {
+                depth_wire: None,
+                ..w
+            },
+        );
+        true
+    }
+
+    /// What `outcome` leaves of `w`: kept, with its claim, when it is parked ([`Outcome::RemovalsUnread`]); else the
+    /// request and its claim are forgotten.
+    fn settle(&self, w: Wanted, outcome: Outcome) {
+        if !self.park(w, outcome == Outcome::RemovalsUnread) {
+            self.claimed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&w.request_id);
+        }
+    }
+
+    /// This device's claim of `request` while it is live at `now` past [`STORE_WAIT_FLOOR`]: its expiry.
+    #[cfg(test)]
+    fn live_claim(&self, request: [u8; 16], now: u64) -> Option<u64> {
+        match self.own_claim(request, now) {
+            OwnClaim::Live(expires) => Some(expires),
+            OwnClaim::Lapsing(_) | OwnClaim::None => None,
+        }
+    }
+
+    /// This device's kept claim of `request` at `now`: live past [`STORE_WAIT_FLOOR`], live but within it (kept: the
+    /// instance refuses a second claim until it lapses), or none (a lapsed claim is forgotten).
+    fn own_claim(&self, request: [u8; 16], now: u64) -> OwnClaim {
+        let mut claimed = self
+            .claimed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(&expires) = claimed.get(&request) else {
+            return OwnClaim::None;
+        };
+        if expires > now.saturating_add(STORE_WAIT_FLOOR.as_secs()) {
+            return OwnClaim::Live(expires);
+        }
+        if expires > now {
+            return OwnClaim::Lapsing(expires);
+        }
+        claimed.remove(&request);
+        OwnClaim::None
+    }
+
+    /// The instance answered this device's claim of `request` with `expires`.
+    fn claimed_now(&self, request: [u8; 16], expires: u64) {
+        self.claimed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(request, expires);
     }
 
     /// The parked requests, taken out (each is parked again if it is still blocked).
@@ -385,6 +457,16 @@ impl Sharer {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .drain()
             .map(|(_, w)| w)
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn claims(&self) -> Vec<([u8; 16], u64)> {
+        self.claimed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(r, e)| (*r, *e))
             .collect()
     }
 
@@ -538,7 +620,7 @@ async fn answer(inner: &Arc<Inner>, wanted: Wanted) {
         return;
     }
     let outcome = share(inner, &sharer, &wanted).await;
-    sharer.park(wanted, outcome == Outcome::RemovalsUnread);
+    sharer.settle(wanted, outcome);
     sharer.end(wanted.request_id);
     record(inner, outcome);
 }
@@ -661,7 +743,7 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
     }
 
     // Claim.
-    let expires = match claim(inner, w.request_id).await {
+    let expires = match claim_once(inner, sharer, w.request_id).await {
         Ok(expires) => expires,
         Err(no) => return no,
     };
@@ -1025,6 +1107,25 @@ async fn build(
     .await
     .map(Zeroizing::new)
     .map_err(|e| e.code)
+}
+
+/// This device's claim of `request`: its own claim from an earlier answer of the request (parked after it) while it is
+/// live past [`STORE_WAIT_FLOOR`], else a new one ([`claim`]), recorded. A claim of its own still live but within the
+/// floor is waited out first (one second past it, for the clocks): the instance answers a claim before it lapsed 409
+/// (`claimable()`), and that `ClaimConflict` would drop a parked request.
+async fn claim_once(inner: &Inner, sharer: &Sharer, request: [u8; 16]) -> Result<u64, Outcome> {
+    let now = inner.api().server_now_s();
+    match sharer.own_claim(request, now) {
+        OwnClaim::Live(expires) => return Ok(expires),
+        OwnClaim::Lapsing(expires) => {
+            let left = expires.saturating_sub(now).min(STORE_WAIT_FLOOR.as_secs());
+            tokio::time::sleep(Duration::from_secs(left + 1)).await;
+        }
+        OwnClaim::None => {}
+    }
+    let expires = claim(inner, request).await?;
+    sharer.claimed_now(request, expires);
+    Ok(expires)
 }
 
 /// `POST /v1/history/requests/{id}/claim` → `200 [claim_expires]`.
@@ -1861,7 +1962,7 @@ mod tests {
             "still blocked: kept"
         );
         // Another outcome forgets it.
-        inner.sharer().park(wanted, false);
+        assert!(!inner.sharer().park(wanted, false));
         assert!(inner.sharer().parked().is_empty());
         on_released(&inner);
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -1885,7 +1986,7 @@ mod tests {
             join_epoch: 1,
             depth_wire: Some(0x7fff),
         };
-        sharer.park(wanted, true);
+        assert!(sharer.park(wanted, true));
         let replayed = sharer.take_parked();
         assert_eq!(
             replayed,
@@ -1894,5 +1995,234 @@ mod tests {
                 ..wanted
             }]
         );
+    }
+
+    /// An instance answering only `POST /v1/history/requests/{id}/claim`, from a script of `(status, claim_expires)`,
+    /// counting the claims it was sent.
+    struct ClaimSocket {
+        socket: Arc<crate::sync::requests::SocketRequests>,
+        script: Mutex<std::collections::VecDeque<(u64, u64)>>,
+        claims: std::sync::atomic::AtomicUsize,
+    }
+
+    impl crate::sync::requests::RequestSink for ClaimSocket {
+        fn send_now(&self, frame: Vec<u8>) -> Result<(), crate::seams::GatewayError> {
+            use crate::gateway::frames::{self, Op};
+            let f = frames::decode(&frame).expect("a request frame");
+            let id = f.payload[0].as_uint().expect("an id");
+            let route = f.payload[2].as_text().expect("a route").to_owned();
+            assert!(route.ends_with("/claim"), "only claims are sent");
+            self.claims
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (status, expires) = self
+                .script
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("a scripted answer");
+            let body = if status == 200 {
+                Value::Array(vec![Value::Uint(expires)]).encode()
+            } else {
+                Value::Array(vec![
+                    Value::Text("E_CONFLICT".into()),
+                    Value::Text(String::new()),
+                    Value::Null,
+                ])
+                .encode()
+            };
+            let reply = frames::encode(&frames::Frame {
+                op: Op::RESPONSE,
+                n: 0,
+                group_id: None,
+                payload: vec![Value::Uint(id), Value::Uint(status), Value::Bytes(body)],
+            })
+            .expect("a response frame");
+            let socket = self.socket.clone();
+            tokio::spawn(async move { socket.on_response(&reply) });
+            Ok(())
+        }
+    }
+
+    /// An offline client whose socket is a [`ClaimSocket`] answering `script`; the instance's time now.
+    fn claim_client(
+        script: impl FnOnce(u64) -> Vec<(u64, u64)>,
+    ) -> (Arc<Inner>, Arc<ClaimSocket>, u64, tempfile::TempDir) {
+        use crate::client::tests::{offline_inner, seeded_community_store, seeded_state};
+        let (store, _) = seeded_community_store();
+        let (inner, _published, dir) = offline_inner(store, seeded_state());
+        let now = inner.api().server_now_s();
+        let socket = inner.socket_requests();
+        let fake = Arc::new(ClaimSocket {
+            socket: socket.clone(),
+            script: Mutex::new(script(now).into()),
+            claims: std::sync::atomic::AtomicUsize::new(0),
+        });
+        socket.attach_sink(Some(fake.clone()));
+        socket.on_ready("one".into());
+        (inner, fake, now, dir)
+    }
+
+    fn claims_sent(fake: &ClaimSocket) -> usize {
+        fake.claims.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    const PARKED_REQUEST: Wanted = Wanted {
+        request_id: [0x23; 16],
+        channel_id: [7; 16],
+        joiner_user: JOINER,
+        joiner_device: DEVICE,
+        join_epoch: 1,
+        depth_wire: Some(1),
+    };
+
+    /// Winter batch Task 7: a request parked after its claim ([`still_readable`] answered `RemovalsUnread`) is answered
+    /// again on the release under its own claim. The instance refuses a second claim of this device while the first is
+    /// live (`claimable()`: 409), so claiming again would drop it as `ClaimConflict` until the claim lapsed. Once the
+    /// replay ends in any other outcome, the claim is forgotten.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_parked_after_its_claim_replays_without_claiming_again() {
+        let (inner, fake, now, _dir) = claim_client(|now| vec![(200, now + 600), (409, 0)]);
+        let sharer = inner.sharer().clone();
+        let w = PARKED_REQUEST;
+        assert_eq!(
+            claim_once(&inner, &sharer, w.request_id).await,
+            Ok(now + 600)
+        );
+        assert_eq!(claims_sent(&fake), 1);
+        // The group was held between the claim and the build: parked, its claim kept.
+        sharer.settle(w, Outcome::RemovalsUnread);
+        assert_eq!(sharer.parked(), vec![w.request_id]);
+        assert_eq!(sharer.claims(), vec![(w.request_id, now + 600)]);
+        // The release replays it ([`on_released`] takes the parked requests): the claim it holds goes on.
+        let replayed = sharer.take_parked();
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(
+            claim_once(&inner, &sharer, replayed[0].request_id).await,
+            Ok(now + 600),
+            "its own live claim, not a second POST"
+        );
+        assert_eq!(claims_sent(&fake), 1, "claimed once");
+        sharer.settle(replayed[0], Outcome::Shared);
+        assert!(sharer.claims().is_empty(), "forgotten once shared");
+        assert!(sharer.parked().is_empty());
+    }
+
+    /// Winter batch Task 7, PR #303 review: a kept claim within [`STORE_WAIT_FLOOR`] of its expiry is not used, nor
+    /// claimed again while it is live (the instance's `claimable()` answers 409, and that `ClaimConflict` would drop
+    /// the parked request): the replay waits until it lapsed, then claims, and only the new answer is kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claim_near_its_expiry_is_waited_out_then_claimed_again() {
+        let floor = STORE_WAIT_FLOOR.as_secs();
+        let (inner, fake, now, _dir) = claim_client(|now| vec![(200, now + 600)]);
+        let sharer = inner.sharer().clone();
+        let w = PARKED_REQUEST;
+        // This device's own claim, parked with one second left.
+        sharer.claimed_now(w.request_id, now + 1);
+        sharer.settle(w, Outcome::RemovalsUnread);
+        assert_eq!(
+            sharer.own_claim(w.request_id, now),
+            OwnClaim::Lapsing(now + 1)
+        );
+        assert_eq!(
+            sharer.live_claim(w.request_id, now),
+            None,
+            "too near to share under"
+        );
+        assert_eq!(
+            sharer.claims(),
+            vec![(w.request_id, now + 1)],
+            "kept while live"
+        );
+        let replay = {
+            let (inner, sharer) = (inner.clone(), sharer.clone());
+            tokio::spawn(async move { claim_once(&inner, &sharer, w.request_id).await })
+        };
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(claims_sent(&fake), 0, "no claim while its own is live");
+        assert_eq!(replay.await.unwrap(), Ok(now + 600));
+        assert!(
+            inner.api().server_now_s() > now + 1,
+            "claimed again only once it lapsed"
+        );
+        assert_eq!(claims_sent(&fake), 1, "claimed again");
+        assert_eq!(sharer.claims(), vec![(w.request_id, now + 600)]);
+        assert_eq!(
+            sharer.parked(),
+            vec![w.request_id],
+            "the parked request stays"
+        );
+        assert_eq!(sharer.live_claim(w.request_id, now), Some(now + 600));
+        assert_eq!(
+            sharer.live_claim(w.request_id, now + 600 - floor),
+            None,
+            "lapsing within the floor"
+        );
+        assert_eq!(
+            sharer.own_claim(w.request_id, now + 600),
+            OwnClaim::None,
+            "a lapsed claim is forgotten"
+        );
+        assert!(sharer.claims().is_empty());
+    }
+
+    /// Winter batch Task 7: another device's claim (409) is a `ClaimConflict` as before and records nothing; a request
+    /// that is not parked (the parked set is full) forgets its claim with it; any other outcome forgets the claim.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_this_devices_claim_of_a_parked_request_is_kept() {
+        let (inner, fake, now, _dir) = claim_client(|now| {
+            vec![
+                (409, 0),
+                (200, now + 600),
+                (200, now + 600),
+                (200, now + 600),
+            ]
+        });
+        let sharer = inner.sharer().clone();
+        let w = PARKED_REQUEST;
+        assert_eq!(
+            claim_once(&inner, &sharer, w.request_id).await,
+            Err(Outcome::ClaimConflict)
+        );
+        assert!(sharer.claims().is_empty(), "a refused claim is not kept");
+        sharer.settle(w, Outcome::ClaimConflict);
+        assert!(sharer.parked().is_empty());
+        // Any outcome but a park forgets the claim.
+        assert_eq!(
+            claim_once(&inner, &sharer, w.request_id).await,
+            Ok(now + 600)
+        );
+        sharer.settle(w, Outcome::BuildFailed);
+        assert!(sharer.claims().is_empty());
+        // A park refused for room forgets the claim too.
+        for i in 0..PARKED_MAX {
+            let mut other = w;
+            other.request_id = [
+                0x80,
+                u8::try_from(i).unwrap(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ];
+            assert!(sharer.park(other, true));
+        }
+        assert_eq!(
+            claim_once(&inner, &sharer, w.request_id).await,
+            Ok(now + 600)
+        );
+        sharer.settle(w, Outcome::RemovalsUnread);
+        assert!(!sharer.parked().contains(&w.request_id), "no room");
+        assert!(sharer.claims().is_empty(), "not parked: forgotten");
+        assert_eq!(claims_sent(&fake), 3);
     }
 }

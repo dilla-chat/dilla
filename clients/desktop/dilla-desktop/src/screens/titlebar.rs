@@ -230,7 +230,7 @@ pub fn window_menu(window: &Window, cx: &App) -> Option<gpui::AnyElement> {
     let (rows, actions) = menu_rows(crate::native::menus::menus(cx));
     let (x, y) = menu_popup_at();
     Some(
-        ActionMenu::new("window-menu-popup", MENU, rows)
+        ActionMenu::new("window-menu-popup", menu_name(), rows)
             .open(true)
             .no_trigger(None)
             .at(gpui::point(Pixels::from(x), Pixels::from(y)))
@@ -271,7 +271,7 @@ fn menu_button(open: bool, host: gpui::SharedString) -> impl IntoElement {
                 .bg(color::FG_2)
         }));
     let button = interactive(div().id("window-menu"))
-        .a11y(Role::Button, MENU)
+        .a11y(Role::Button, menu_name())
         .aria_expanded(open)
         .node_props(|n| n.set_has_popup(gpui::accesskit::HasPopup::Menu))
         .tab_index(0)
@@ -299,10 +299,13 @@ fn menu_button(open: bool, host: gpui::SharedString) -> impl IntoElement {
     button
 }
 
-/// The window buttons' names (packages/web DesktopTitlebar.tsx holds them as literals; `strings.rs` has no key).
-pub(crate) const MINIMIZE: &str = "Minimize window";
-pub(crate) const MAXIMIZE: &str = "Maximize window";
-pub(crate) const RESTORE: &str = "Restore window";
+/// The window buttons' names, from the strings table (`titlebar.*`).
+pub(crate) fn minimize_name() -> &'static str {
+    t("titlebar.minimize")
+}
+pub(crate) fn close_name() -> &'static str {
+    t("titlebar.close")
+}
 
 /// The window controls' icons: minimize is a dash, maximize a square, and a maximized window offers restore (two
 /// stacked squares), as every desktop's standard caption does.
@@ -311,16 +314,19 @@ pub(crate) const MINIMIZE_ICON: IconName = IconName::WindowMinimize;
 /// The maximize button's icon and name: restore while the window is maximized, maximize otherwise.
 pub(crate) fn maximize_control(maximized: bool) -> (IconName, &'static str) {
     if maximized {
-        (IconName::WindowRestore, RESTORE)
+        (IconName::WindowRestore, t("titlebar.restore"))
     } else {
-        (IconName::WindowMaximize, MAXIMIZE)
+        (IconName::WindowMaximize, t("titlebar.maximize"))
     }
 }
-pub(crate) const CLOSE: &str = "Close window";
-/// The title bar's menu button (DesktopTitlebar.tsx `aria-label="Dilla menu"`).
-const MENU: &str = "Dilla menu";
-/// The compact windows' close button (DesktopTitlebar.tsx `dw-desktop-card-close`).
-const CLOSE_LOGIN: &str = "Close login window";
+/// The title bar's menu button name (DesktopTitlebar.tsx `aria-label="Dilla menu"`).
+fn menu_name() -> &'static str {
+    t("titlebar.menu")
+}
+/// The compact windows' close button name (DesktopTitlebar.tsx `dw-desktop-card-close`).
+fn close_login_name() -> &'static str {
+    t("titlebar.closeLogin")
+}
 
 /// The bar is the window's drag region except where the web excludes it (`button, input, a, .d-topbar__search`): an
 /// interactive child takes its own press, so a click on it is a click and not the start of a window move. It also
@@ -749,7 +755,7 @@ pub fn render(
             .child(window_button(
                 "window-minimize",
                 MINIMIZE_ICON,
-                MINIMIZE,
+                minimize_name(),
                 false,
                 |window, _| window.minimize_window(),
             ))
@@ -763,7 +769,7 @@ pub fn render(
             .child(window_button(
                 "window-close",
                 IconName::X,
-                CLOSE,
+                close_name(),
                 true,
                 |window, _| window.remove_window(),
             ));
@@ -843,7 +849,7 @@ pub fn compact_chrome() -> impl IntoElement {
             }
         });
     let close = interactive(div().id("window-card-close"))
-        .a11y(Role::Button, CLOSE_LOGIN)
+        .a11y(Role::Button, close_login_name())
         .tab_index(0)
         .absolute()
         .top(Pixels::from(css::CARD_CLOSE_INSET))
@@ -1061,7 +1067,7 @@ mod tests {
             let u = window.a11y_tree_update().expect("a tree");
             u.nodes
                 .iter()
-                .filter(|(_, n)| n.label() == Some(MENU))
+                .filter(|(_, n)| n.label() == Some(menu_name()))
                 .map(|(_, n)| n.role())
                 .collect::<Vec<_>>()
         });
@@ -1127,7 +1133,7 @@ mod tests {
             let u = window.a11y_tree_update().expect("a tree");
             u.nodes
                 .into_iter()
-                .filter(|(_, n)| n.label() == Some(MENU))
+                .filter(|(_, n)| n.label() == Some(menu_name()))
                 .map(|(_, n)| n)
                 .collect()
         })

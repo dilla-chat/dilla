@@ -108,6 +108,7 @@ export const stage = {
   // "Control music" role permission is wave C), worded like the /play refusal.
   'music.error.operation-unavailable': "{bot} couldn't do that right now. Try again.",
   'music.error.unavailable': "{bot} couldn't load that track. Try again or try another link.",
+  'music.error.not-found': "{bot} isn't playing music here.",
   'music.error.conflict': 'The player changed. Try again.',
   'music.error.unconfirmed': "The track didn't start. Try again.",
   'music.error.transport': "Couldn't reach {bot}. Check your connection and try again.",

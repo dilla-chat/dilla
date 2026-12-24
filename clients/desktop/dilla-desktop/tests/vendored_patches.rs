@@ -649,3 +649,52 @@ fn altgr_s_state_is_kept_for_the_app() {
     gpui_linux::set_level3_shift_active(false);
     assert!(!gpui_linux::level3_shift_active());
 }
+
+/// Every file under `dir`, walked depth-first (no fixed list: a new source file is checked too).
+fn files_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files_under(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// The webrtc-sys DILLA PATCH (core/vendor/README.md): on Windows the glue is compiled with
+/// `_HAS_EXCEPTIONS=0`, where `std::runtime_error` keeps only a pointer to its message, so a thrown
+/// temporary's text was freed before cxx read it. Every throw goes through `throw_error`, which owns it.
+#[test]
+fn webrtc_sys_throws_only_owned_errors() {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../core/vendor/webrtc-sys");
+    let mut files = Vec::new();
+    files_under(&root.join("src"), &mut files);
+    files_under(&root.join("include"), &mut files);
+    assert!(
+        files.len() > 20,
+        "walked only {} files under {}",
+        files.len(),
+        root.display()
+    );
+    let mut sites = Vec::new();
+    for file in &files {
+        let text = std::fs::read(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        let text = String::from_utf8_lossy(&text);
+        for (n, line) in text.lines().enumerate() {
+            if line.contains("throw std::runtime_error(") {
+                sites.push(format!(
+                    "{}:{}",
+                    file.strip_prefix(&root).unwrap().display(),
+                    n + 1
+                ));
+            }
+        }
+    }
+    assert!(
+        sites.is_empty(),
+        "throw livekit_ffi::throw_error(..) instead at:\n{}",
+        sites.join("\n")
+    );
+}

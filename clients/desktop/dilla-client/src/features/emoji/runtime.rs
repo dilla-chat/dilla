@@ -925,7 +925,7 @@ impl Ports for InnerPorts {
     }
 
     async fn refresh(&self, community: CommunityId) {
-        crate::features::soundboard::refresh_list(&self.0, community).await;
+        let _ = crate::features::soundboard::refresh_list(&self.0, community).await;
     }
 
     async fn rows(&self, community: CommunityId) -> Option<Vec<Row>> {

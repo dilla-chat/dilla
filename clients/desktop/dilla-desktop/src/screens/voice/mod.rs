@@ -1832,7 +1832,7 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
         let started = MediaSession::start_on(client, sources, host);
         let session = started
             .map(Rc::new)
-            .map_err(|e| log::warn!("voice: no media session: {e}"))
+            .map_err(|e| log::warn!("voice: no media session ({:?})", e.kind()))
             .ok();
         let player = session
             .as_ref()
@@ -2933,6 +2933,8 @@ pub fn join_failure_key(e: &dilla_client::ClientError) -> Option<&'static str> {
         "E_CALL_FULL" => Some("voice.full"),
         "E_CALL_SHARERS_FULL" => Some("voice.sharersFull"),
         "E_CALL_IN_OTHER_TAB" => Some("voice.otherTab"),
+        // The channel is deleted, archived or no longer visible: a retry cannot help.
+        "E_HTTP_404" | "E_NOT_FOUND" => Some("voice.gone"),
         // A start the person cancelled (a leave, or another join, while joining: the client's `E_CANCELLED`, the web's
         // `E_ABORTED`) says nothing.
         "E_CANCELLED" | "E_ABORTED" => None,
@@ -2944,7 +2946,7 @@ pub fn join_failure_key(e: &dilla_client::ClientError) -> Option<&'static str> {
 }
 
 /// A join's error for the log: its kind and, for a refusal, its `E_*` code (the HTTP status was logged where it was
-/// known, dilla-client calls/join.rs). Never a message, key or token: [`dilla_client::ClientError`] carries none.
+/// known, dilla-client calls/join.rs). Never the error's text.
 pub fn join_error_line(e: &dilla_client::ClientError) -> String {
     use dilla_client::ClientError as E;
     let kind = match e {
@@ -2953,12 +2955,12 @@ pub fn join_error_line(e: &dilla_client::ClientError) -> String {
         E::Revoked => "revoked",
         E::FactorRequired => "factor required",
         E::Network(_) => "network",
-        E::Sync(_) => "refused",
+        E::Sync(_) => return format!("refused {}", e.code()),
         E::UnknownChannel => "unknown channel",
         E::Stopped => "stopped",
         E::Runtime(_) => "runtime",
     };
-    format!("{kind}: {e}")
+    kind.to_owned()
 }
 
 /// A join that did not happen: `window` says so (VoiceView.tsx's `voice.failed`).
@@ -6914,6 +6916,7 @@ fn notice_text(notice: VoiceNotice) -> &'static str {
         | VoiceNotice::EnhancedFailed
         | VoiceNotice::MicNotRepublished => t("voice.micFailed"),
         VoiceNotice::ShareCancelled => t("voice.why.noShare"),
+        VoiceNotice::ShareSlotsFull => t("voice.sharersFull"),
         VoiceNotice::ShareWithoutSound => t("voice.shareAudio.none.application"),
         VoiceNotice::MediaFailed => t("voice.failed"),
     }
@@ -7821,6 +7824,20 @@ fn count_label(n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A refused sharing slot (a full call) says so, not "not available here".
+    #[test]
+    fn a_full_call_s_share_notice_says_sharers_full() {
+        use super::{VoiceNotice, notice_text};
+        assert_eq!(
+            notice_text(VoiceNotice::ShareSlotsFull),
+            crate::strings::t("voice.sharersFull")
+        );
+        assert_ne!(
+            notice_text(VoiceNotice::ShareSlotsFull),
+            notice_text(VoiceNotice::ShareCancelled)
+        );
+    }
+
     /// Final review I1: a device that went names its side, and "did not change" (a refused output switch) is never
     /// shown for a device that went.
     #[test]

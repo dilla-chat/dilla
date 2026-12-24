@@ -66,6 +66,13 @@ updates:
       npm-major:
         patterns: ["*"]
         update-types: ["major"]
+    ignore:
+      # @types/node follows .nvmrc (Node 24); raise both together.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # typescript-api is TypeScript 6.x kept for its JS compiler API (dump-routes.mjs); 7.x has none.
+      - dependency-name: "typescript-api"
+        update-types: ["version-update:semver-major"]
   # The GPUI pixel proof, which gpui-proofs.yml installs on its own.
   - package-ecosystem: npm
     directory: "/experiments/gpui-pixel-proof"
@@ -83,6 +90,10 @@ updates:
       npm-pixel-proof-major:
         patterns: ["*"]
         update-types: ["major"]
+    ignore:
+      # @types/node follows .nvmrc (Node 24); raise both together.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

@@ -5444,6 +5444,8 @@ fn a_join_failure_maps_as_the_web_s() {
     assert_eq!(key(sync("E_CALL_FULL")), Some("voice.full"));
     assert_eq!(key(sync("E_CALL_SHARERS_FULL")), Some("voice.sharersFull"));
     assert_eq!(key(sync("E_CALL_IN_OTHER_TAB")), Some("voice.otherTab"));
+    assert_eq!(key(sync("E_HTTP_404")), Some("voice.gone"));
+    assert_eq!(key(sync("E_NOT_FOUND")), Some("voice.gone"));
     for quiet in [
         "E_CANCELLED",
         "E_ABORTED",

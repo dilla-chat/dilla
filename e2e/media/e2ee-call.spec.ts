@@ -150,7 +150,22 @@ test('three contexts decrypt per KID; a join and a leave move every receiver to 
     for (const codec of activeVideo.filter((value) => value.toLowerCase().includes('h264'))) expect(codec).toContain('packetization-mode=1');
 
     // SP-06 simulcast half: three rids sent; no receiver sees a replayed (KID, slot, layer, seq).
-    await expect.poll(async () => (await alice.page.evaluate(() => (globalThis as unknown as W).harness.dillaSenderRids())).length, { timeout: 15_000 }).toBe(3);
+    // Chromium starts the top rid ("f") only once its send-side bandwidth estimate has room for it. Up to
+    // livekit-client 2.22.3 every publisher offer wrote x-google-start-bitrate, and alice's screen share (no
+    // 1 Mbps camera cap) re-seeded the estimator at about 2.8 Mbps, so "f" started at once. Since 2.26 the hint
+    // is written once per peer connection (PCTransport.ts hasAppliedVideoStartBitrate, capped at 1 Mbps by the
+    // first camera offer), so the estimate ramps from about 1.1 Mbps, settles near 2.2 Mbps while the encoders
+    // are application-limited, and the probe that lifts it past "f"'s threshold came 17-18 s after the screen
+    // share on a 2-core run. 60 s covers that ramp with room; the count is still three.
+    await expect.poll(async () => (await alice.page.evaluate(() => (globalThis as unknown as W).harness.dillaSenderRids())).length, { timeout: 60_000 }).toBe(3)
+      .catch(async (err) => {
+        console.log('SIMULCAST_RIDS_DIAG', JSON.stringify({
+          sending: (await alice.page.evaluate(() => (globalThis as unknown as W).harness.dillaSenderRids())).sort(),
+          limitation: (await alice.page.evaluate(() => (globalThis as unknown as W).harness.dillaSenderLayerStats())).map((l) => `${l.rid}:${l.limitation}`).sort(),
+          estimateKbps: await alice.page.evaluate(() => (globalThis as unknown as W).harness.dillaSendEstimateKbps()),
+        }));
+        throw err;
+      });
     await expect.poll(async () => {
       const layers = await alice.page.evaluate(() => (globalThis as unknown as W).harness.dillaSenderLayerStats());
       const encrypted = (await stats(alice.page)).encrypted[kidOf(alice, e)]?.[1] ?? 0;

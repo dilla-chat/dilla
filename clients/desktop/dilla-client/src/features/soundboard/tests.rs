@@ -533,3 +533,81 @@ fn join_retry_backs_off_and_stops_on_terminal_codes() {
         assert!(!join_error_terminal(s), "{s}");
     }
 }
+
+#[test]
+fn an_icon_list_error_is_not_a_complete_read() {
+    assert_eq!(read_outcome(&[Err(Some(503)), Ok(()), Ok(())]), Read::Retry);
+    assert_eq!(read_outcome(&[Ok(()), Ok(()), Err(None)]), Read::Retry);
+    assert_eq!(read_outcome(&[Ok(()), Ok(()), Ok(())]), Read::Done);
+}
+
+#[test]
+fn a_refused_list_is_final() {
+    assert_eq!(read_outcome(&[Ok(()), Err(Some(403)), Ok(())]), Read::Final);
+    assert_eq!(
+        read_outcome(&[Err(Some(503)), Err(Some(404)), Ok(())]),
+        Read::Final
+    );
+}
+
+/// A failed read is run again after the join backoff, until it completes.
+#[tokio::test]
+async fn a_failed_icon_list_read_is_retried_until_the_catalog_completes() {
+    let reads = AtomicUsize::new(0);
+    let waits = std::sync::Mutex::new(Vec::new());
+    let done = read_until_complete(
+        || async {
+            if reads.fetch_add(1, Ordering::SeqCst) >= 1 {
+                Read::Done
+            } else {
+                Read::Retry
+            }
+        },
+        |d| {
+            waits.lock().unwrap().push(d);
+            async {}
+        },
+    )
+    .await;
+    assert_eq!(done, Read::Done);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert_eq!(*waits.lock().unwrap(), vec![JOIN_RETRY]);
+}
+
+/// A list that never reads stops after three tries; nothing re-arms it until the next ready or op 54 (the caller keeps
+/// the community in `reconciled`, which the tick consults).
+#[tokio::test]
+async fn a_list_that_always_fails_stops_after_three_tries() {
+    let reads = AtomicUsize::new(0);
+    let waits = std::sync::Mutex::new(Vec::new());
+    let done = read_until_complete(
+        || async {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Read::Retry
+        },
+        |d| {
+            waits.lock().unwrap().push(d);
+            async {}
+        },
+    )
+    .await;
+    assert_eq!(done, Read::Retry);
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    assert_eq!(*waits.lock().unwrap(), vec![JOIN_RETRY, JOIN_RETRY * 2]);
+}
+
+/// A refusal (403/404) ends the tries at once.
+#[tokio::test]
+async fn a_refused_list_is_not_retried() {
+    let reads = AtomicUsize::new(0);
+    let done = read_until_complete(
+        || async {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Read::Final
+        },
+        |_| async { panic!("no wait after a refusal") },
+    )
+    .await;
+    assert_eq!(done, Read::Final);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+}

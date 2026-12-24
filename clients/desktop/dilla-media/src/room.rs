@@ -210,6 +210,19 @@ pub struct AudioEdge {
     pub audible: bool,
 }
 
+/// A room error's kind for a log line: a variant label, never the error's text (it carries the server's message, a
+/// track's SID or a room's name). A refused request adds its reason, which is an enum.
+fn room_kind(e: &RoomError) -> String {
+    match e {
+        RoomError::Engine(_) => "engine".into(),
+        RoomError::Internal(_) => "room".into(),
+        RoomError::Rtc(_) => "rtc".into(),
+        RoomError::TrackAlreadyPublished => "already-published".into(),
+        RoomError::AlreadyClosed => "already-closed".into(),
+        RoomError::Request { reason, .. } => format!("request {reason:?}"),
+    }
+}
+
 /// The call's audio as a whole, as the web specs hear it (the loudest of every remote analyser): audible while any
 /// stream is. Answers each change `(at_ms, audible)` of `edges` (oldest first); a stream's quiet edge with no audible
 /// one before it changes nothing.
@@ -795,11 +808,11 @@ impl SelfView {
         }
         let (w, h) = (i420.width(), i420.height());
         if w == 0 || h == 0 || w > MAX_VIDEO_W || h > MAX_VIDEO_H {
-            // Never expected (every share is sent within 4K: `send_bound`), so never silent: once per share, its size
-            // only.
+            // Never expected (every share is sent within 4K: `send_bound`), so never silent: once per share, with no
+            // size (a height is not logged).
             if !self.warned {
                 log::warn!(
-                    "dilla-media: a {w}x{h} {:?} frame is over {MAX_VIDEO_W}x{MAX_VIDEO_H}: not on the own tile",
+                    "dilla-media: a {:?} frame is over the own tile's cap: not on the own tile",
                     self.tap.kind
                 );
                 self.warned = true;
@@ -927,7 +940,7 @@ impl EndOfShare {
             }
         }
         if let Err(e) = self.participant.unpublish_track(&self.sid).await {
-            log::warn!("dilla-media: unpublish an ended share: {e}");
+            log::warn!("dilla-media: unpublish an ended share ({})", room_kind(&e));
         }
         let _ = self.ended.send(kind);
     }
@@ -1520,7 +1533,7 @@ impl Call {
                     }
                     Err(MediaError::Closed) => false,
                     Err(e) => {
-                        log::warn!("dilla-media: epoch {epoch} not installed: {e}");
+                        log::warn!("dilla-media: epoch {epoch} not installed ({})", e.code());
                         true
                     }
                 }
@@ -1588,12 +1601,8 @@ impl Call {
         let (room, events) = Room::connect(&token.url, &token.token, room_options)
             .await
             .map_err(|e| {
-                // The scheme and host only: the token never goes into a log (it is a separate argument here, and the
-                // URL's query, if any, is dropped).
-                log::warn!(
-                    "dilla-media: the room did not connect ({}): {e}",
-                    crate::tls::redacted_url(&token.url)
-                );
+                // A kind only: neither the room URL nor the token goes into a log.
+                log::warn!("dilla-media: the room did not connect: {}", room_kind(&e));
                 MediaError::Room(e.to_string())
             })?;
 
@@ -2312,7 +2321,7 @@ impl Call {
             .unpublish_track(&share.sid)
             .await
         {
-            log::warn!("dilla-media: unpublish: {e}");
+            log::warn!("dilla-media: unpublish ({})", room_kind(&e));
         }
         // The same source goes on: its self-view stays, so the own tile does not blink, and its last picture goes on to
         // the new track (a still KDE share sends nothing new).
@@ -2451,7 +2460,7 @@ impl Call {
                 .unpublish_track(&share.sid)
                 .await
             {
-                log::warn!("dilla-media: unpublish: {e}");
+                log::warn!("dilla-media: unpublish ({})", room_kind(&e));
             }
         }
     }
@@ -2559,7 +2568,10 @@ impl Call {
             let sid = a.sid.clone();
             drop(a);
             if let Err(e) = self.room().local_participant().unpublish_track(&sid).await {
-                log::warn!("dilla-media: unpublish the application sound: {e}");
+                log::warn!(
+                    "dilla-media: unpublish the application sound ({})",
+                    room_kind(&e)
+                );
             }
         }
     }
@@ -2651,7 +2663,7 @@ impl Call {
         if let Some(room) = self.room.take()
             && let Err(e) = room.close().await
         {
-            log::warn!("dilla-media: room close: {e}");
+            log::warn!("dilla-media: room close ({})", room_kind(&e));
         }
         self.router.end(&self.media);
         self.capture.take();
@@ -2671,7 +2683,7 @@ impl Drop for Call {
         if let Some(room) = self.room.take() {
             let close = self.runtime.spawn(async move {
                 if let Err(e) = room.close().await {
-                    log::warn!("dilla-media: room close: {e}");
+                    log::warn!("dilla-media: room close ({})", room_kind(&e));
                 }
             });
             self.room_closes.add(close);
@@ -2861,7 +2873,7 @@ impl Feeder {
             }
             if let Err(e) = self.processor.process(samples) {
                 // The processor silenced the frame: never the unprocessed samples.
-                log::warn!("dilla-media: noise processor: {e}");
+                log::warn!("dilla-media: noise processor ({})", e.code());
             }
             if !enhanced && let Some(detector) = &mut self.detector {
                 voice = Voice::Frame(detector.probability(samples));
@@ -2976,7 +2988,10 @@ async fn feed_app_audio(
     if let Some(a) = mine {
         drop(a);
         if let Err(e) = participant.unpublish_track(&sid).await {
-            log::warn!("dilla-media: unpublish an ended application sound: {e}");
+            log::warn!(
+                "dilla-media: unpublish an ended application sound ({})",
+                room_kind(&e)
+            );
         }
         let _ = ended.send(());
     }
@@ -3036,13 +3051,11 @@ async fn remote_tracks(
                 let (Some(device), Some(slot)) =
                     (device_of(&identity), slot_of(publication.source()))
                 else {
-                    log::warn!("dilla-media: unverified stream from {identity:?}: never played");
+                    log::warn!("dilla-media: an unverified stream: never played");
                     continue;
                 };
                 if publication.encryption_type() == EncryptionType::None {
-                    log::warn!(
-                        "dilla-media: a NONE-flagged publication of {identity}: never played"
-                    );
+                    log::warn!("dilla-media: a NONE-flagged publication: never played");
                     continue;
                 }
                 let audio_slot = matches!(slot, Slot::Microphone | Slot::ScreenAudio);
@@ -3050,18 +3063,16 @@ async fn remote_tracks(
                     (RemoteTrack::Audio(t), true) => ffi::receiver_handle_audio(&t.rtc_track()),
                     (RemoteTrack::Video(t), false) => ffi::receiver_handle_video(&t.rtc_track()),
                     _ => {
-                        log::warn!(
-                            "dilla-media: a track of {identity} whose kind does not match its source"
-                        );
+                        log::warn!("dilla-media: a track whose kind does not match its source");
                         continue;
                     }
                 };
                 let Some(handle) = handle else {
-                    log::warn!("dilla-media: a track of {identity} has no receiver transformer");
+                    log::warn!("dilla-media: a track has no receiver transformer");
                     continue;
                 };
                 if let Err(e) = media.bind_remote(handle, device, slot) {
-                    log::warn!("dilla-media: {e}");
+                    log::warn!("dilla-media: a remote track was not bound ({})", e.code());
                     continue;
                 }
                 if let RemoteTrack::Video(t) = &track {
@@ -3393,10 +3404,7 @@ async fn read_video(
         // A stream larger than 4K is not converted: its BGRA would be unbounded memory per frame.
         if w == 0 || h == 0 || w > MAX_VIDEO_W || h > MAX_VIDEO_H {
             if !warned {
-                log::warn!(
-                    "dilla-media: a {w}x{h} stream from {} is larger than {MAX_VIDEO_W}x{MAX_VIDEO_H}: not shown",
-                    key.device
-                );
+                log::warn!("dilla-media: a stream is larger than the cap: not shown");
                 warned = true;
             }
             continue;

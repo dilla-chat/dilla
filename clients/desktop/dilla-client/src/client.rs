@@ -72,6 +72,24 @@ pub enum ClientError {
     Runtime(String),
 }
 
+impl ClientError {
+    /// A stable code for a log line: a sync step's `E_*` code, else the error's kind. Never the text (a network
+    /// error or a runtime error can carry an address or an OS message).
+    pub fn code(&self) -> &str {
+        match self {
+            Self::Sync(code) if code.starts_with("E_") => code
+                .split(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+                .next()
+                .unwrap_or("sync"),
+            Self::Sync(_) => "sync",
+            Self::Network(_) => "network",
+            Self::Revoked => "revoked",
+            Self::Stopped => "stopped",
+            _ => "other",
+        }
+    }
+}
+
 impl From<StoreError> for ClientError {
     fn from(e: StoreError) -> Self {
         Self::Store(e.to_string())
@@ -449,6 +467,7 @@ impl SyncHooks for Hooks {
                 drop(crate::features::ring::read_afk(
                     &inner,
                     crate::state::CommunityId(community),
+                    true,
                 ));
             }
             // op 54 also says the Bot channels changed (a releases turn-on marks its channel): the Bot catalog of the named
@@ -614,8 +633,8 @@ pub(crate) struct Inner {
     /// (`features::preview`).
     previews: Arc<crate::features::preview::Runtime>,
     /// The channels whose pins were asked while their group could not be read (`features::messages::load_pins`): read
-    /// again on a release.
-    pins_waiting: Arc<Mutex<HashMap<ChannelId, [u8; 16]>>>,
+    /// again on a release; and each pins dialog's generation, so a read for a closed dialog publishes nothing.
+    pins_waiting: Arc<Mutex<crate::features::messages::PinReads>>,
     /// The publisher's removal gate, read by every reader of stored messages ([`Inner::stored_access`]).
     removals: SharedGate,
     #[cfg_attr(
@@ -1627,7 +1646,7 @@ impl Inner {
         &self.previews
     }
 
-    pub(crate) fn pins_waiting(&self) -> &Mutex<HashMap<ChannelId, [u8; 16]>> {
+    pub(crate) fn pins_waiting(&self) -> &Arc<Mutex<crate::features::messages::PinReads>> {
         &self.pins_waiting
     }
 
@@ -3172,6 +3191,14 @@ impl Publisher {
                 // The op 55 frames sent while the gateway was down are lost (the instance clears a member's away after
                 // 30 s with no connection): every held AFK list is read again, and drawn meanwhile.
                 self.state.ring.afk_stale = self.state.ring.afk.keys().copied().collect();
+                // No view is needed to refresh them: each held list is read now, once ([`read_afk`] refuses a second).
+                // Forced: a read in flight may predate the gap, and a failure within AFK_RETRY must not drop the refresh,
+                // so a refused read is read again after the one in flight or after the back-off.
+                if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+                    for community in self.state.ring.afk_stale.clone() {
+                        drop(crate::features::ring::read_afk(&inner, community, true));
+                    }
+                }
                 self.after_ready(&info);
                 self.removals_due = true;
                 // The failures before this ready do not slow the read it starts, and their waits end unheard.
@@ -4098,3 +4125,20 @@ async fn watch_poison(core: CoreHandle, updates: mpsc::UnboundedSender<Update>) 
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod error_code_tests {
+    use super::ClientError;
+
+    /// A log line names a refusal's code or the kind, never the text after it or an address.
+    #[test]
+    fn client_error_code_names_only_the_code() {
+        assert_eq!(ClientError::Sync("E_X: some text".into()).code(), "E_X");
+        assert_eq!(ClientError::Sync("plain".into()).code(), "sync");
+        assert_eq!(
+            ClientError::Network("10.0.0.1 refused the connection".into()).code(),
+            "network"
+        );
+        assert_eq!(ClientError::Runtime("/home/x".into()).code(), "other");
+    }
+}

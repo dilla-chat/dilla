@@ -233,6 +233,9 @@ jobs:
         run: node --test clients/desktop/strings/*.test.ts clients/desktop/design/*.test.ts
       # Behaviour gates: every e2e test title has a row in clients/desktop/BEHAVIOUR-GATES.md (behaviour_gate_table_complete).
       - run: node --test scripts/behaviour-gates.test.mjs
+      # Log privacy: no log line prints raw error text, a size, or a device/window name (a code or a kind instead).
+      - run: node --test scripts/check-log-privacy.test.mjs
+      - run: npm run check:log-privacy
       - name: sccache
         if: ${{ !cancelled() }}  # the !cancelled() cargo steps below run with RUSTC_WRAPPER=sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
@@ -265,6 +268,9 @@ jobs:
       # The window test runs on GPUI's test platform, so it needs no display.
       - run: cargo test $GPUI_CRATES --locked --no-fail-fast  # every OS reports all its failing test binaries in one run
         shell: bash
+        # Windows: an abort in the C++ glue (e.g. cxxbridge1$exception) names its frame in the log.
+        env:
+          RUST_BACKTRACE: ${{ runner.os == 'Windows' && '1' || '0' }}
       # The vendored GPUI's Linux notification test claims org.freedesktop.Notifications on a session bus, so it runs on a
       # private one (DILLA_PRIVATE_BUS=1 is only safe under dbus-run-session; without it the test skips itself).
       - name: Linux notifications close and replace by tag (private session bus)

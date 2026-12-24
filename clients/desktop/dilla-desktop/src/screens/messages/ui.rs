@@ -674,7 +674,9 @@ pub fn release(client: &Rc<Client>, cx: &mut App) {
         handle.0.update(cx, |ui, cx| {
             if ui.ctx.as_ref().is_some_and(|ctx| holds(&ctx.client)) {
                 ui.ctx = None;
-                ui.pins = None;
+                if let Some(channel) = ui.pins.take() {
+                    client.messages().close_pins(channel);
+                }
                 ui.deleting = None;
                 ui.deleting_busy = false;
                 ui.menu = None;
@@ -1165,6 +1167,13 @@ impl MessageUi {
     }
 
     pub fn close_pins(&mut self, cx: &mut Context<Self>) {
+        // The client forgets a read waiting for a gate release, and the pins it published.
+        if let (Some(channel), Some(client)) = (
+            self.pins,
+            self.ctx.as_ref().and_then(|ctx| ctx.client.as_ref()),
+        ) {
+            client.messages().close_pins(channel);
+        }
         self.pins = None;
         cx.notify();
     }

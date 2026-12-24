@@ -259,6 +259,21 @@ dilla-desktop's tests which build they run in. It feeds the decoder access units
 each picture to BGRA with libyuv (the colour matrix the bitstream names, BT.601 when it names none), scaled down to
 fit the box Rust gives. No PeerConnection, transformer or network is involved, and nothing in libwebrtc is rebuilt.
 
+Also changed (winter batch Task 4, 2026-12-23): the C++ glue's error text is owned by the exception. On Windows,
+`build.rs` compiles the glue with libwebrtc's `webrtc.ninja` defines, which include `_HAS_EXCEPTIONS=0`. There
+MSVC's `std::exception` is `stdext::exception`, which keeps only the `const char*` it is given, so
+`throw std::runtime_error(serialize_error(..))` left `what()` pointing at a temporary `std::string` that was freed
+before cxx's `catch (const std::exception&)` copied it. The text arrived garbled (`hook_enforced` skipped its
+`E_DILLA_NO_FRAME_HOOK` check on Windows), or, when the heap reused the block, the debug `copy_nonoverlapping`
+precondition aborted the test process. `include/livekit/rtc_error.h` adds `OwnedError` (a `std::exception` that owns
+its `std::string` and returns it from the virtual `what()`) and `throw_error(std::string)`; every throw under `src/`
+and `include/` (the `src/*.cpp` error paths, `frame_cryptor.h`'s key-index errors and `yuv_helper.h`'s
+`THROW_ON_ERROR`) goes through it, each marked `DILLA PATCH`. Linux and macOS behave as before (their
+`std::runtime_error` already copied). Guard: `clients/desktop/dilla-desktop/tests/vendored_patches.rs`
+(`webrtc_sys_throws_only_owned_errors`) fails on any `throw std::runtime_error(` under those directories; and
+`clients/desktop/dilla-media/tests/hook_enforced.rs` checks the reason on every OS. Drop this when upstream owns its
+messages or the glue stops inheriting `_HAS_EXCEPTIONS=0`.
+
 ## libwebrtc 0.4.1
 
 Upstream: <https://github.com/livekit/rust-sdks> (`libwebrtc/`; `.cargo_vcs_info.json` has the

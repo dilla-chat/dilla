@@ -178,7 +178,7 @@ impl MicTest {
                 flag.store(true, Ordering::Release);
                 on_event(TestEvent::Ended);
             })
-            .map_err(|e| log::warn!("dilla: the microphone test did not start: {e}"))
+            .map_err(|e| log::warn!("dilla: the microphone test did not start ({:?})", e.kind()))
             .ok();
         MicTest { ctl, worker, over }
     }
@@ -317,7 +317,10 @@ fn open_chain(
     };
     let device = settings.input.clone().map(DeviceId);
     let mic = Mic::open_with(config, device, mode_of(settings.noise)).map_err(|e| {
-        log::warn!("dilla: the microphone test could not open the microphone: {e}");
+        log::warn!(
+            "dilla: the microphone test could not open the microphone ({})",
+            e.code()
+        );
     })?;
     if cancel.load(Ordering::Acquire) {
         return Err(());
@@ -329,7 +332,12 @@ fn open_chain(
         Some(events),
         settings.output.clone().map(DeviceId),
     )
-    .map_err(|e| log::warn!("dilla: the microphone test could not open the speaker: {e}"))?;
+    .map_err(|e| {
+        log::warn!(
+            "dilla: the microphone test could not open the speaker ({})",
+            e.code()
+        )
+    })?;
     Ok((mic, speaker, speaker_rx))
 }
 

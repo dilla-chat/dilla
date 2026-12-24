@@ -97,6 +97,20 @@ pub enum Error {
     Apply(String),
 }
 
+impl Error {
+    /// The variant for a log line, never its text (a URL, a path or an OS message).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Network(_) => "network",
+            Self::Feed(_) => "feed",
+            Self::Download(_) => "download",
+            Self::NotWritable(_) => "not-writable",
+            Self::Io(_) => "io",
+            Self::Apply(_) => "apply",
+        }
+    }
+}
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -341,8 +355,8 @@ fn apply(staged: &Path, update: &Update) {
     } else {
         recheck(staged, update).and_then(|()| platform::apply(staged))
     };
-    if let Err(e) = result {
-        log::error!("dilla-desktop: the update could not be applied: {e}");
+    if result.is_err() {
+        log::error!("dilla-desktop: the update could not be applied");
         platform::relaunch_current();
     }
 }
@@ -771,7 +785,7 @@ fn on_event(event: Event, cx: &mut App) {
             _ => NativeShell::refresh_tray(cx),
         },
         Event::Failed(e) => {
-            log::warn!("dilla-desktop: update: {e}");
+            log::warn!("dilla-desktop: the update check failed ({})", e.kind());
             if let (Error::NotWritable(_), Phase::Downloading) = (&e, &phase) {
                 // This copy sits where this user cannot write: offer the release page instead.
                 if let Some((version, tag)) = cx.global::<Updater>().found.clone() {

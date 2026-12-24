@@ -212,7 +212,7 @@ fn main() {
         for cfg in wanted {
             match windows::open_instance(cx, &launch, cfg, None, args.allow_loopback) {
                 Ok(()) => opened = true,
-                Err(e) => log::warn!("dilla-desktop: an instance did not open: {e}"),
+                Err(_) => log::warn!("dilla-desktop: an instance did not open"),
             }
         }
         if !opened {

@@ -2360,10 +2360,13 @@ pub fn render(
         crate::release::hold(
             client,
             &ui,
-            |u, _| {
-                u.ctx = None;
+            move |u, _| {
+                // The client comes from the slot's ctx, read before it is cleared: the closure holds no Rc.
+                let client = u.ctx.take().and_then(|ctx| ctx.client);
                 u.editing = None;
-                u.pins = None;
+                if let (Some(channel), Some(client)) = (u.pins.take(), client) {
+                    client.messages().close_pins(channel);
+                }
                 u.deleting = None;
                 // Review M10: a delete in flight at release must not block the next dialog (`ask_delete` waits for it).
                 u.deleting_busy = false;

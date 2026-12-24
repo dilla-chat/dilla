@@ -9,6 +9,7 @@
 //!
 //! Receives op 49 `typing` from the gateway (`crate::sync::route`), through [`AreaFrames`].
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -162,45 +163,91 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// [`Messages::load_pins`]'s read.
-async fn read_pins(inner: Arc<Inner>, channel: ChannelId) -> Result<(), ClientError> {
+/// The pins reads of a client: those asked while their group could not be read (read again on a release, under the
+/// dialog generation they were asked in), and each channel's dialog generation, raised when its dialog closes
+/// ([`Messages::close_pins`]): a read asked before the close neither waits for a release nor publishes.
+#[derive(Debug, Default)]
+pub(crate) struct PinReads {
+    pub(crate) waiting: HashMap<ChannelId, (u64, [u8; 16])>,
+    closed: HashMap<ChannelId, u64>,
+}
+
+impl PinReads {
+    /// `channel`'s dialog generation: how often its pins dialog closed.
+    fn generation(&self, channel: ChannelId) -> u64 {
+        self.closed.get(&channel).copied().unwrap_or(0)
+    }
+}
+
+/// `channel`'s pins dialog generation now ([`PinReads`]).
+fn pins_generation(inner: &Inner, channel: ChannelId) -> u64 {
+    inner
+        .pins_waiting()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .generation(channel)
+}
+
+/// [`Messages::load_pins`]'s read, asked in dialog generation `asked`.
+async fn read_pins(inner: Arc<Inner>, channel: ChannelId, asked: u64) -> Result<(), ClientError> {
     let g = Messages::group_of(&inner, channel).await?;
-    pins_of(inner, channel, g).await
+    pins_of(inner, channel, g, asked).await
 }
 
 /// The pins of `channel`'s opened group `g`, unless the group may not be shown now: then they are read again on a
-/// release ([`on_released`]).
-async fn pins_of(inner: Arc<Inner>, channel: ChannelId, g: [u8; 16]) -> Result<(), ClientError> {
-    let waiting = |inner: &Inner, on: bool| {
-        let mut w = inner
-            .pins_waiting()
+/// release ([`on_released`]). Asked in dialog generation `asked`: once the dialog closed since, nothing is kept or
+/// published.
+async fn pins_of(
+    inner: Arc<Inner>,
+    channel: ChannelId,
+    g: [u8; 16],
+    asked: u64,
+) -> Result<(), ClientError> {
+    let reads = inner.pins_waiting().clone();
+    // Whether the dialog the read was asked for is still open; parks the read for a release (`on`) or forgets it.
+    let waiting = |on: bool| {
+        let mut w = reads
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if on {
-            w.insert(channel, g);
-        } else {
-            w.remove(&channel);
+        if w.generation(channel) != asked {
+            return false;
         }
+        if on {
+            w.waiting.insert(channel, (asked, g));
+        } else {
+            w.waiting.remove(&channel);
+        }
+        true
     };
     // A pin is a stored message: none of a group that may not be shown ([`Inner::stored_access`]). A held group's are
-    // taken down; one waiting for a ready's feed read keeps what it shows. Either is read again on a release.
+    // taken down (whatever the dialog does); one waiting for a ready's feed read keeps what it shows. Either is read
+    // again on a release, while its dialog is open.
     let row = inner.engine().row(g).await;
     let access = row.as_ref().map(|row| inner.stored_access(row));
     if access != Some(crate::client::StoredAccess::Read) {
-        waiting(&inner, true);
+        waiting(true);
         if access != Some(crate::client::StoredAccess::Wait) {
             inner.publish(move |s| crate::client::take_down_stored(s, channel));
         }
         return Ok(());
     }
-    waiting(&inner, false);
+    if !waiting(false) {
+        return Ok(());
+    }
     let raw = try_core(inner.engine().core(), move |c| c.pins(&g))
         .await
         .map_err(|e| ClientError::Runtime(e.to_string()))?
         .map_err(|e| ClientError::Sync(e.code.to_owned()))?;
     let items = decode_pins(&raw).map_err(|e| ClientError::Sync(e.to_string()))?;
+    // Checked where the close's own removal is applied: a close raises the generation before it publishes, so pins
+    // read for a closed dialog never land after (or instead of) that removal.
     inner.publish_checked(row.into_iter().collect(), move |s, readable| {
-        if readable(&g) {
+        let open = reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .generation(channel)
+            == asked;
+        if open && readable(&g) {
             s.messages.pins.insert(channel, items);
         }
     });
@@ -209,14 +256,15 @@ async fn pins_of(inner: Arc<Inner>, channel: ChannelId, g: [u8; 16]) -> Result<(
 
 /// The gate released a group: the pins asked while their group could not be read are read again (every check anew).
 pub(crate) fn on_released(inner: &Arc<Inner>) {
-    let channels: Vec<(ChannelId, [u8; 16])> = inner
+    let channels: Vec<(ChannelId, (u64, [u8; 16]))> = inner
         .pins_waiting()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .waiting
         .drain()
         .collect();
-    for (channel, g) in channels {
-        drop(inner.spawn(pins_of(inner.clone(), channel, g)));
+    for (channel, (asked, g)) in channels {
+        drop(inner.spawn(pins_of(inner.clone(), channel, g, asked)));
     }
 }
 
@@ -361,7 +409,28 @@ impl Messages {
     /// releases a group ([`on_released`]).
     pub fn load_pins(&self, channel: ChannelId) -> oneshot::Receiver<Result<(), ClientError>> {
         let inner = self.inner.clone();
-        self.inner.spawn(read_pins(inner, channel))
+        // The generation is taken now, not when the read starts: a close before it starts still stops it.
+        let asked = pins_generation(&inner, channel);
+        self.inner.spawn(read_pins(inner, channel, asked))
+    }
+
+    /// The pins dialog of `channel` closed: a read waiting for a gate release is forgotten, a read in flight neither
+    /// waits nor publishes (its dialog generation is past, [`PinReads`]), and the published pins go, so a later release
+    /// reads nothing for a dialog nobody looks at and a reopen never shows stale pins.
+    pub fn close_pins(&self, channel: ChannelId) {
+        {
+            let mut reads = self
+                .inner
+                .pins_waiting()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            reads.waiting.remove(&channel);
+            let next = reads.generation(channel).wrapping_add(1);
+            reads.closed.insert(channel, next);
+        }
+        self.inner.publish(move |s| {
+            s.messages.pins.remove(&channel);
+        });
     }
 
     /// Tells the channel the person starts (`on`) or stops typing (`gateway.sendTyping`, controller.ts `typing`): an
@@ -623,14 +692,23 @@ mod tests {
         let (inner, mut published, _dir) = offline_inner_closed(store, seeded_state());
         let channel = ChannelId(SEED_CHANNEL);
         // The read after the channel's group is opened (opening waits on the instance, offline).
-        pins_of(inner.clone(), channel, SEED_GROUP).await.unwrap();
+        pins_of(inner.clone(), channel, SEED_GROUP, 0)
+            .await
+            .unwrap();
         let mut state = seeded_state();
         published.apply(&mut state);
         assert!(
             !state.messages.pins.contains_key(&channel),
             "waiting: none read"
         );
-        assert!(inner.pins_waiting().lock().unwrap().contains_key(&channel));
+        assert!(
+            inner
+                .pins_waiting()
+                .lock()
+                .unwrap()
+                .waiting
+                .contains_key(&channel)
+        );
         open_removals(&inner);
         on_released(&inner);
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -644,6 +722,95 @@ mod tests {
         })
         .await
         .expect("the pins are read once the gate opened");
-        assert!(inner.pins_waiting().lock().unwrap().is_empty());
+        assert!(inner.pins_waiting().lock().unwrap().waiting.is_empty());
+    }
+
+    /// A closed pins dialog forgets its waiting read: a later release reads nothing for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_the_pins_dialog_forgets_the_waiting_read() {
+        use crate::client::tests::{
+            SEED_CHANNEL, SEED_GROUP, offline_inner_closed, open_removals, seeded_community_store,
+            seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, mut published, _dir) = offline_inner_closed(store, seeded_state());
+        let channel = ChannelId(SEED_CHANNEL);
+        pins_of(inner.clone(), channel, SEED_GROUP, 0)
+            .await
+            .unwrap();
+        assert!(
+            inner
+                .pins_waiting()
+                .lock()
+                .unwrap()
+                .waiting
+                .contains_key(&channel)
+        );
+        Messages {
+            inner: inner.clone(),
+        }
+        .close_pins(channel);
+        assert!(inner.pins_waiting().lock().unwrap().waiting.is_empty());
+        open_removals(&inner);
+        on_released(&inner);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        assert!(!state.messages.pins.contains_key(&channel), "no pins read");
+    }
+
+    /// PR #303 review: a pins read asked before the dialog closed (in flight while it closed) neither waits for a
+    /// release nor publishes; a read asked after a reopen does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pins_read_in_flight_when_the_dialog_closes_keeps_nothing() {
+        use crate::client::tests::{
+            SEED_CHANNEL, SEED_GROUP, offline_inner_closed, open_removals, seeded_community_store,
+            seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, mut published, _dir) = offline_inner_closed(store, seeded_state());
+        let channel = ChannelId(SEED_CHANNEL);
+        let messages = Messages {
+            inner: inner.clone(),
+        };
+        let asked = pins_generation(&inner, channel);
+        messages.close_pins(channel);
+        // The gate is shut: the stale read does not park for a release.
+        pins_of(inner.clone(), channel, SEED_GROUP, asked)
+            .await
+            .unwrap();
+        assert!(
+            inner.pins_waiting().lock().unwrap().waiting.is_empty(),
+            "a closed dialog's read waits for nothing"
+        );
+        // The gate is open: the stale read publishes nothing.
+        open_removals(&inner);
+        pins_of(inner.clone(), channel, SEED_GROUP, asked)
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        assert!(
+            !state.messages.pins.contains_key(&channel),
+            "a closed dialog's read publishes nothing"
+        );
+        // Reopened: a read asked now lands.
+        let reopened = pins_generation(&inner, channel);
+        assert_ne!(reopened, asked);
+        pins_of(inner.clone(), channel, SEED_GROUP, reopened)
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                published.apply(&mut state);
+                if state.messages.pins.contains_key(&channel) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the reopened dialog's pins are read");
     }
 }

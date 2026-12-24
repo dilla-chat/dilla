@@ -615,7 +615,7 @@ pub(crate) async fn publish_trust(inner: &Arc<Inner>) -> Result<(), ClientError>
 /// [`Trust::verify`].
 pub(crate) async fn after_merge(inner: &Arc<Inner>) {
     if let Err(e) = publish_trust(inner).await {
-        log::warn!("sync: the trust slice was not read again: {e}");
+        log::warn!("sync: the trust slice was not read again ({})", e.code());
     }
     republish_timelines(inner).await;
 }

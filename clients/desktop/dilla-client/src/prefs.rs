@@ -25,6 +25,16 @@ pub enum PrefsError {
     Io(String),
 }
 
+impl PrefsError {
+    /// The kind for a log line, never the text (a path or an OS message).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Encode(_) => "encode",
+            Self::Io(_) => "io",
+        }
+    }
+}
+
 /// One preferences file. Cheap to clone; clones share the cache. Its Debug names the file and counts the keys: a value
 /// can be a decrypted message draft (`drafts.<channel>`), so none is printed (R21).
 #[derive(Clone)]
