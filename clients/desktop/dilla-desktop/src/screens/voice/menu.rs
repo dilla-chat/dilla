@@ -324,8 +324,11 @@ pub fn rooms_where(
 
 /// The moderator's items on `user`'s person tile, appended to `items`: Server mute or its undo and Server deafen or its undo
 /// (`mute_members` and rank), then Move to each of the community's other voice channels and Disconnect (`move_members` and
-/// rank). Returns the rooms a Move can go to, for [`choose`]: none for a managed Bot (R21), whom the instance refuses to
-/// move (409 `E_BOT_NOT_MOVABLE`). Nothing in a call that has no community (a DM call has no roles).
+/// rank). Each permission is read where the instance decides it, from the viewer's resolved bits in the channel:
+/// `mute_members` in the voice channels the person is in (`holds_mute_over`), `move_members` in `channel` and, for a Move,
+/// in the room it goes to (`holds_move_in`), so a room that denies the viewer is not offered. Returns the rooms a Move can
+/// go to, for [`choose`]: none for a managed Bot (R21), whom the instance refuses to move (409 `E_BOT_NOT_MOVABLE`).
+/// Nothing in a call that has no community (a DM call has no roles).
 pub fn moderation_items(
     state: &AppState,
     channel: &Channel,
@@ -333,7 +336,9 @@ pub fn moderation_items(
     bot: bool,
     items: &mut Vec<MenuItem>,
 ) -> Vec<(ChannelId, String, usize)> {
-    use dilla_client::features::members::{MenuAction, may_move, voice_actions};
+    use dilla_client::features::members::{
+        MenuAction, holds_move_in, holds_mute_over, may_move, voice_actions,
+    };
     let community = channel.community_id;
     let (Some(me), Some(owner)) = (
         state.account.user_id,
@@ -363,7 +368,8 @@ pub fn moderation_items(
             item
         }
     };
-    for a in voice_actions(member, access, me, owner, roles, bits) {
+    let mute = holds_mute_over(state, community, user);
+    for a in voice_actions(member, access, me, owner, roles, bits, mute) {
         let (id, label, icon) = match a {
             MenuAction::ServerMute => ("server-mute", "voiceMod.mute", IconName::MicOff),
             MenuAction::ServerUnmute => ("server-unmute", "voiceMod.unmute", IconName::Mic),
@@ -378,9 +384,17 @@ pub fn moderation_items(
         items.push(sep(MenuItem::new(id, t(label)).icon(icon)));
     }
     let mut move_rooms = Vec::new();
-    if may_move(member, access, me, owner, roles) {
+    if may_move(
+        member,
+        access,
+        me,
+        owner,
+        roles,
+        holds_move_in(state, channel.id),
+    ) {
         if !bot {
             move_rooms = rooms_where(state, channel, true);
+            move_rooms.retain(|(room, ..)| holds_move_in(state, *room));
             for (i, (id, room, n)) in move_rooms.iter().enumerate() {
                 let mut item = MenuItem::new(
                     format!("{MOD_MOVE}{}", id.hex()),

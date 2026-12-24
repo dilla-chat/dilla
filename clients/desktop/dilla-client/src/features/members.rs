@@ -11,14 +11,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::client::{Client, Inner};
-use crate::features::roles::{call, rank};
+use crate::features::roles::{call, perm, rank, viewer_channel_bits};
 use crate::features::server_admin::PermContext;
 use crate::gateway::frames::{Frame, Value};
 use crate::http::routes as r;
 use crate::state::members::{Member, Presence, decode_members};
 use crate::state::roles::{CommunityAccess, RoleSummary};
 use crate::state::server_admin::Overwrite;
-use crate::state::{ChannelId, CommunityId, UserId};
+use crate::state::{AppState, ChannelId, CommunityId, UserId};
 use crate::sync::api::ApiError;
 use crate::sync::route::AreaFrames;
 use crate::sync::value::{Rows, at_least, bin16, u53};
@@ -476,9 +476,52 @@ pub enum MenuAction {
     ServerUndeafen,
 }
 
+/// Whether the caller's resolved bits in `channel` ([`viewer_channel_bits`]: the channel's overwrites applied, the owner
+/// and an administrator holding everything) hold `bit`. Bits that are not read yet hold nothing, and neither does a
+/// channel the caller cannot view.
+fn holds_in(state: &AppState, channel: ChannelId, bit: u32) -> bool {
+    viewer_channel_bits(state, channel).is_some_and(|bits| bits & u64::from(bit) != 0)
+}
+
+/// Whether the caller holds `mute_members` over `target` now, as the instance decides a server mute, a server deafen and
+/// their undo (internal/api/voicemod.go `voiceModerationPut`): in every voice channel of `community` whose call lists a
+/// device of the target, from the caller's resolved bits there (a channel's deny removes the right, its allow grants
+/// it); with the target in no call, server-wide (`access.mute_members`). A call in a channel hidden from the caller is
+/// not in the voice list, so the instance can still refuse what this offers.
+pub fn holds_mute_over(state: &AppState, community: CommunityId, target: UserId) -> bool {
+    let mut channels = state
+        .voice
+        .calls
+        .iter()
+        .filter(|(channel, call)| {
+            call.participants.iter().any(|p| p.user_id == target)
+                && state
+                    .channel(**channel)
+                    .is_some_and(|c| c.community_id == community && c.kind == 1)
+        })
+        .map(|(channel, _)| *channel)
+        .peekable();
+    if channels.peek().is_none() {
+        return state
+            .roles
+            .access
+            .get(&community)
+            .is_some_and(|a| a.loaded && a.mute_members);
+    }
+    channels.all(|channel| holds_in(state, channel, perm::MUTE_MEMBERS))
+}
+
+/// Whether the caller holds `move_members` in `channel`, from their resolved bits there: what the instance asks in the
+/// channel a move or a disconnect starts in, and again in a move's destination (internal/api/voicemod.go
+/// `voiceModChannel`).
+pub fn holds_move_in(state: &AppState, channel: ChannelId) -> bool {
+    holds_in(state, channel, perm::MOVE_MEMBERS)
+}
+
 /// The voice moderation actions a caller may take on `member`, given the target's current `moderated` bits
-/// ([`crate::state::voice::moderation`]): Server mute or its undo, Server deafen or its undo, each only with
-/// `mute_members` and a target ranking below the caller (never the owner or oneself). Advisory: the instance decides.
+/// ([`crate::state::voice::moderation`]): Server mute or its undo, Server deafen or its undo, each only with `mute`
+/// (`mute_members` where the instance decides it: [`holds_mute_over`]) and a target ranking below the caller (never the
+/// owner or oneself). Advisory: the instance decides.
 pub fn voice_actions(
     member: &Member,
     access: Option<&CommunityAccess>,
@@ -486,9 +529,10 @@ pub fn voice_actions(
     owner: UserId,
     roles: &[RoleSummary],
     moderated: u8,
+    mute: bool,
 ) -> Vec<MenuAction> {
     use crate::state::voice::moderation::{DEAFENED, MUTED};
-    let Some(access) = access.filter(|a| a.loaded && a.mute_members) else {
+    let Some(access) = access.filter(|a| a.loaded && mute) else {
         return Vec::new();
     };
     if !rank::can_moderate(
@@ -514,16 +558,19 @@ pub fn voice_actions(
     ]
 }
 
-/// Whether a caller may move or disconnect `member` from voice (`move_members` and rank). A managed Bot is not movable
-/// (R21: the instance answers 409 `E_BOT_NOT_MOVABLE`); the caller offers Disconnect for it all the same.
+/// Whether a caller may move or disconnect `member` from the voice channel they are in: `moves` (`move_members` in that
+/// channel, [`holds_move_in`]) and rank. A move needs `move_members` in its destination as well, so the caller offers
+/// only the rooms where [`holds_move_in`] holds. A managed Bot is not movable (R21: the instance answers 409
+/// `E_BOT_NOT_MOVABLE`); the caller offers Disconnect for it all the same.
 pub fn may_move(
     member: &Member,
     access: Option<&CommunityAccess>,
     me: UserId,
     owner: UserId,
     roles: &[RoleSummary],
+    moves: bool,
 ) -> bool {
-    let Some(a) = access.filter(|a| a.loaded && a.move_members) else {
+    let Some(a) = access.filter(|a| a.loaded && moves) else {
         return false;
     };
     rank::can_moderate(
@@ -551,7 +598,8 @@ pub fn block_action(state: &crate::state::AppState, target: UserId) -> Option<Me
 
 /// members-model.ts `menuFor`: message and compare (never on oneself), roles with manage_roles, and warn, timeout, kick
 /// and ban only when the loaded access allows it and the target ranks below the caller (never the owner or oneself).
-/// With no access loaded nothing gated is offered. Advisory only: the instance decides again.
+/// With no access loaded nothing gated is offered. `mute` is [`voice_actions`]'s, for the undo of a server mute or
+/// deafen. Advisory only: the instance decides again.
 pub fn menu_for(
     member: &Member,
     access: Option<&CommunityAccess>,
@@ -559,6 +607,7 @@ pub fn menu_for(
     owner: UserId,
     roles: &[RoleSummary],
     moderated: u8,
+    mute: bool,
 ) -> Vec<MenuAction> {
     let mut out = Vec::new();
     if member.user_id != me {
@@ -589,7 +638,7 @@ pub fn menu_for(
     // The undo of a server mute or deafen: offered from the card even once the target left voice (the offer to start
     // one is the voice person menu's, [`voice_actions`]).
     out.extend(
-        voice_actions(member, Some(access), me, owner, roles, moderated)
+        voice_actions(member, Some(access), me, owner, roles, moderated, mute)
             .into_iter()
             .filter(|a| matches!(a, MenuAction::ServerUnmute | MenuAction::ServerUndeafen)),
     );
@@ -612,7 +661,7 @@ pub struct MemberCard {
     pub actions: Vec<MenuAction>,
 }
 
-/// member-card.ts `memberCardData`.
+/// member-card.ts `memberCardData`. `mute` is [`menu_for`]'s.
 pub fn member_card(
     member: &Member,
     access: Option<&CommunityAccess>,
@@ -620,6 +669,7 @@ pub fn member_card(
     owner: UserId,
     roles: &[RoleSummary],
     moderated: u8,
+    mute: bool,
 ) -> MemberCard {
     let mut held: Vec<&RoleSummary> = roles
         .iter()
@@ -636,7 +686,7 @@ pub fn member_card(
         is_you: member.user_id == me,
         is_bot: member.kind == 1,
         roles: held.iter().map(|r| (r.name.clone(), r.color)).collect(),
-        actions: menu_for(member, access, me, owner, roles, moderated),
+        actions: menu_for(member, access, me, owner, roles, moderated, mute),
     }
 }
 

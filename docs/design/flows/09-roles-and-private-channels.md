@@ -167,7 +167,7 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `perm.send='Send messages'`
 - `perm.send.hint='Post in text channels'`
 - `perm.manageMessages='Manage messages'`
-- `perm.manageMessages.hint='Remove messages sent by members whose highest role is below theirs, and close anyone’s poll.'`
+- `perm.manageMessages.hint='Remove messages sent by members whose highest role is below theirs and close anyone’s poll, unless a channel’s settings say otherwise.'`
 - `perm.pin='Pin messages'`
 - `perm.pin.hint='Pin for everyone in a conversation'`
 - `perm.attach='Attach files'`
@@ -211,9 +211,9 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `perm.admin='Administrator'`
 - `perm.admin.hint='Every permission in every channel, whatever the channel’s settings say. Give it only to people you would trust with the whole server.'`
 - `perm.mute='Mute members'`
-- `perm.mute.hint='Use Server mute and Server deafen on members whose highest role is below theirs, whatever a channel’s settings say.'`
+- `perm.mute.hint='Use Server mute and Server deafen on members whose highest role is below theirs, unless a channel’s settings say otherwise.'`
 - `perm.move='Move members'`
-- `perm.move.hint='Move members whose highest role is below theirs to another voice channel, or disconnect them.'`
+- `perm.move.hint='Move members whose highest role is below theirs to another voice channel or disconnect them, unless a channel’s settings say otherwise.'`
 - `perm.nicknames='Manage nicknames'`
 - `perm.nicknames.hint='Has no effect in this version.'`
 - `perm.pinsNote='A pin shows while the person who pinned it may pin in this channel.'`

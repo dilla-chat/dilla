@@ -1173,6 +1173,7 @@ pub fn profile_card(
         owner,
         state.roles.roles_of(community),
         moderated,
+        dilla_client::features::members::holds_mute_over(state, community, user),
     );
     let presence = shown_presence(state, community, user);
     let sub = if card.status.is_empty() {
@@ -1256,6 +1257,7 @@ fn person_menu(
         owner,
         state.roles.roles_of(community),
         moderated,
+        dilla_client::features::members::holds_mute_over(state, community, user),
     );
     let mut items = vec![MenuItem::new("profile", t("members.menu.profile")).icon(IconName::User)];
     if card.actions.contains(&MenuAction::Message) {

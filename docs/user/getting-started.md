@@ -436,7 +436,8 @@ Moderation:
 - **kick members** and **ban members**: remove members whose highest role is below theirs. A kicked member can come
   back with an invite; a banned member is kept out ([Members](#members)).
 - **manage messages**: remove a message sent by a member whose highest role is below theirs, for everyone and with a
-  reason ([Delete for everyone](#delete-for-everyone)), and close anyone's poll.
+  reason ([Delete for everyone](#delete-for-everyone)), and close anyone's poll. It is decided for the channel the
+  message is in ([Moderation permissions in a channel](#moderation-permissions-in-a-channel)).
 - **warn and time out members**: warn members, or block their messages and reactions for a while.
 - **manage nicknames**: nothing yet. It is in the editor so that a later version can use it, and it is the only
   permission marked "No effect yet": no route changes another member's nickname.
@@ -447,8 +448,9 @@ Moderation:
 - **manage server**: rename the server, and open **Overview**, **Emoji & GIFs**, **Bot**, **New members** and
   **Music** in the server settings.
 - **view audit log**: read **Moderation log** in the server settings: the Bot's sealed log of moderation cases, with
-  voice actions. Its entries come from the Bot, so a server without the Bot has none. The instance's own audit log is
-  for the instance's admins.
+  voice actions. A case shows the reason and, for a removed message, an excerpt of it, whatever channel it was in. Its
+  entries come from the Bot, so a server without the Bot has none. The instance's own audit log is for the instance's
+  admins.
 - **administrator**: every permission in every channel, whatever the channel's settings say. Give it only to people
   you would trust with the whole server.
 
@@ -458,10 +460,13 @@ Voice:
 - **speak**: be heard in voice.
 - **share screen**: share a screen in calls.
 - **video**: turn on a camera in calls.
-- **mute members**: use **Server mute** and **Server deafen** on members whose highest role is below theirs. It
-  applies in the whole server: a channel's settings do not change it.
-- **move members**: move members whose highest role is below theirs to another voice channel, or disconnect them.
-  See [Moderating voice](voice.md#moderating-voice) for both.
+- **mute members**: use **Server mute** and **Server deafen** on members whose highest role is below theirs. It is
+  decided for the voice channel the person is in. For someone who is in no voice channel, the roles alone decide.
+- **move members**: move members whose highest role is below theirs to another voice channel, or disconnect them. It
+  is decided per channel: a move needs it in the channel the person is in and in the channel they go to, a disconnect
+  only in the channel they are in.
+  See [Moderating voice](voice.md#moderating-voice) for both, and
+  [Moderation permissions in a channel](#moderation-permissions-in-a-channel) for what a channel's settings change.
 - **use soundboard**: play sounds in a channel's calls.
 - **manage sounds**: add and remove the server's sounds.
 
@@ -541,6 +546,26 @@ entry chooses **allow**, **default** or **deny**. Each role or person row opens 
 refusal shows in the section: "You cannot change this. The role or person is at or above your highest role, or the
 change names a permission you do not hold here.", "This channel no longer exists." or "Could not read who can see
 this channel. Close this and open it again."
+
+### Moderation permissions in a channel
+
+Three moderation permissions are rows of a channel's **Advanced permissions**
+([Per-channel settings](#per-channel-settings)) as well as of a role, and the server decides each one for the channel
+the action happens in:
+
+- **manage messages**: the channel the message is in.
+- **mute members**: the voice channel the person is in. For someone who is in no voice channel, the roles alone
+  decide.
+- **move members**: the voice channel the person is in, and for a move also the channel they go to.
+
+**deny** takes the permission away in that channel from someone whose roles give it. **allow** gives it in that
+channel to someone whose roles do not. Nobody moderates in a channel they cannot see: there the server answers as if
+the channel did not exist. The owner and administrators keep every permission in every channel. The rank still
+applies everywhere: a moderator acts only on people whose highest role is below their own.
+
+The app offers **remove for everyone**, **Server mute**, **Server deafen**, **Move to** and **Disconnect** from the
+same settings. It cannot see a voice channel that is hidden from you, so for a person who sits in one it may still
+offer **Undo server mute** on their profile card, and the server refuses it.
 
 ### History for new members
 
@@ -1377,11 +1402,14 @@ cannot reach a copy that someone saved or a screenshot someone took. If the app 
 conversation before it has asked the instance to delete its copy, the instance keeps that copy until the app rejoins
 or the instance's retention removes it.
 
-Only the author can delete a message this way. In a server channel, a person whose roles give **manage messages** can
-remove someone else's message: **remove for everyone**, among the message's actions, asks "Remove this message for
-everyone?" and for a reason. "The message is removed from this community channel for everyone. Copies someone already
-saved stay with them. This cannot be undone." It works on messages from people whose highest role is below theirs, the
-server checks the permission and the rank again, and the reason goes to the moderation log when the server has the Bot.
+Only the author can delete a message this way. In a server channel, a person who holds **manage messages** in that
+channel, from a role or from the channel's own settings
+([Moderation permissions in a channel](#moderation-permissions-in-a-channel)), can remove someone else's message:
+**remove for everyone**, among the message's actions, asks "Remove this message for everyone?" and for a reason. "The
+message is removed from this community channel for everyone. Copies someone already saved stay with them. This cannot
+be undone." The app offers it by the permission alone. The server checks the permission in that channel and that the
+author's highest role is below the remover's, so it can refuse a removal the app offered. The reason goes to the
+moderation log when the server has the Bot.
 
 ### Replies
 

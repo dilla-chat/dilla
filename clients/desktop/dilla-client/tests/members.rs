@@ -789,7 +789,8 @@ fn menu_for_follows_rank_and_each_loaded_permission() {
     use MenuAction::*;
     let w = world();
     let (me, owner) = (UserId(hid(ME)), UserId(hid(OWNER)));
-    let menu = |m: &Member, a: Option<&CommunityAccess>| menu_for(m, a, me, owner, &w.roles, 0);
+    let menu =
+        |m: &Member, a: Option<&CommunityAccess>| menu_for(m, a, me, owner, &w.roles, 0, false);
     let crew = w.roles[0].id;
     let lower = member(CAL, "carol", &[crew], 0, "");
     let plain = member(CAL, "carol", &[], 0, "");
@@ -860,66 +861,380 @@ fn menu_offers_moderation_only_with_the_permission_and_rank() {
     let lower = member(CAL, "carol", &[w.roles[0].id], 0, "");
     let plain = member(CAL, "carol", &[], 0, "");
     let bob = &w.members[2];
-    let mute = access(|a| a.mute_members = true);
-    let mv = access(|a| a.move_members = true);
-    // The permission and the rank gate it; neither mute nor deafen without `mute_members`.
+    let a = access(|_| {});
+    // The permission (decided by the caller, per channel: `holds_mute_over`, `holds_move_in`) and the rank gate it;
+    // neither mute nor deafen without `mute_members`.
     assert_eq!(
-        voice_actions(&plain, Some(&mute), me, owner, roles, 0),
+        voice_actions(&plain, Some(&a), me, owner, roles, 0, true),
         [ServerMute, ServerDeafen]
     );
     assert_eq!(
-        voice_actions(&lower, Some(&mute), me, owner, roles, 0),
+        voice_actions(&lower, Some(&a), me, owner, roles, 0, true),
         [ServerMute, ServerDeafen]
     );
     assert_eq!(
-        voice_actions(&plain, Some(&access(|_| {})), me, owner, roles, 0),
+        voice_actions(&plain, Some(&a), me, owner, roles, 0, false),
         []
     );
-    assert_eq!(voice_actions(&plain, Some(&mv), me, owner, roles, 0), []);
-    assert_eq!(voice_actions(&plain, None, me, owner, roles, 0), []);
-    let unloaded = access(|a| {
+    // The server-wide flags decide nothing by themselves: only what the caller resolved does.
+    let wide = access(|a| {
         a.mute_members = true;
-        a.loaded = false;
+        a.move_members = true;
     });
     assert_eq!(
-        voice_actions(&plain, Some(&unloaded), me, owner, roles, 0),
+        voice_actions(&plain, Some(&wide), me, owner, roles, 0, false),
+        []
+    );
+    assert!(!may_move(&plain, Some(&wide), me, owner, roles, false));
+    assert_eq!(voice_actions(&plain, None, me, owner, roles, 0, true), []);
+    let unloaded = access(|a| a.loaded = false);
+    assert_eq!(
+        voice_actions(&plain, Some(&unloaded), me, owner, roles, 0, true),
         []
     );
     // Rank: never the owner, oneself, or one at or above the caller.
     assert_eq!(
-        voice_actions(&w.members[0], Some(&mute), me, owner, roles, 0),
+        voice_actions(&w.members[0], Some(&a), me, owner, roles, 0, true),
         []
     );
     assert_eq!(
-        voice_actions(&w.members[1], Some(&mute), me, owner, roles, 0),
+        voice_actions(&w.members[1], Some(&a), me, owner, roles, 0, true),
         []
     );
     assert_eq!(
-        voice_actions(
-            bob,
-            Some(&access(|a| {
-                a.mute_members = true;
-                a.top = 2
-            })),
-            me,
-            owner,
-            roles,
-            0
-        ),
+        voice_actions(bob, Some(&access(|a| a.top = 2)), me, owner, roles, 0, true),
         []
     );
     // The current flags pick the undo.
     assert_eq!(
-        voice_actions(&plain, Some(&mute), me, owner, roles, 1),
+        voice_actions(&plain, Some(&a), me, owner, roles, 1, true),
         [ServerUnmute, ServerDeafen]
     );
     assert_eq!(
-        voice_actions(&plain, Some(&mute), me, owner, roles, 3),
+        voice_actions(&plain, Some(&a), me, owner, roles, 3, true),
         [ServerUnmute, ServerUndeafen]
     );
-    assert!(may_move(&plain, Some(&mv), me, owner, roles));
-    assert!(!may_move(&plain, Some(&mute), me, owner, roles));
-    assert!(!may_move(&w.members[0], Some(&mv), me, owner, roles));
+    assert!(may_move(&plain, Some(&a), me, owner, roles, true));
+    assert!(!may_move(&plain, Some(&a), me, owner, roles, false));
+    assert!(!may_move(&w.members[0], Some(&a), me, owner, roles, true));
+    assert!(!may_move(&plain, Some(&unloaded), me, owner, roles, true));
+    assert!(!may_move(&plain, None, me, owner, roles, true));
+}
+
+/// A server with three voice channels for the offers of Task 9 (honest labels): the viewer holds the role "mods"
+/// (position 5, `mods_allow` on top of what @everyone gives), Carol holds no role and sits in the Lobby, and the owner is
+/// someone else. The access is what the instance answers for those roles, server-wide.
+struct VoiceWorld {
+    state: dilla_client::state::AppState,
+    community: CommunityId,
+    lobby: ChannelId,
+    stage: ChannelId,
+    attic: ChannelId,
+    everyone: [u8; 16],
+    mods: [u8; 16],
+    me: UserId,
+    owner: UserId,
+    carol: Member,
+}
+
+impl VoiceWorld {
+    fn new(mods_allow: u32) -> Self {
+        use dilla_client::state::channels::{Channel, ChannelGroupState, Community};
+        let (community, everyone, mods) = (CommunityId(hid(0x30)), hid(0xab), hid(10));
+        let (me, owner) = (UserId(hid(ME)), UserId(hid(OWNER)));
+        let (lobby, stage, attic) = (
+            ChannelId(hid(0x31)),
+            ChannelId(hid(0x32)),
+            ChannelId(hid(0x33)),
+        );
+        let mut state = dilla_client::state::AppState::default();
+        state.account.user_id = Some(me);
+        state.communities.push(Community {
+            id: community,
+            name: "Home".into(),
+            owner,
+            policy_version: 0,
+        });
+        for (id, name) in [(lobby, "Lobby"), (stage, "Stage"), (attic, "Attic")] {
+            state.channels.push(Channel {
+                id,
+                community_id: community,
+                kind: 1,
+                mode: 0,
+                name: name.into(),
+                topic: String::new(),
+                parent_id: None,
+                position: 0,
+                slowmode: 0,
+                text_group_id: None,
+                group: ChannelGroupState::Active,
+                private: false,
+            });
+        }
+        let mut everyone_role = role(everyone, 0);
+        everyone_role.allow = perm::VIEW_CHANNEL | perm::CONNECT | perm::SPEAK;
+        let mut mods_role = role(mods, 5);
+        mods_role.allow = mods_allow;
+        let wide = u64::from(everyone_role.allow | mods_allow);
+        state
+            .roles
+            .roles
+            .insert(community, vec![everyone_role, mods_role]);
+        state.roles.access.insert(
+            community,
+            CommunityAccess {
+                everyone_id: Some(everyone),
+                ..access_of(wide, 5, false)
+            },
+        );
+        state.roles.overwrites.entry(community).or_default();
+        let carol = member(CAL, "carol", &[], 0, "");
+        state.members.insert(
+            community,
+            vec![
+                member(OWNER, "olivia", &[], 0, ""),
+                member(ME, "me", &[mods], 0, ""),
+                carol.clone(),
+            ],
+        );
+        let mut world = Self {
+            state,
+            community,
+            lobby,
+            stage,
+            attic,
+            everyone,
+            mods,
+            me,
+            owner,
+            carol,
+        };
+        world.join(lobby, 1);
+        world
+    }
+
+    /// Carol's device `n` is in `channel`'s call.
+    fn join(&mut self, channel: ChannelId, n: u8) {
+        self.state.voice.apply(
+            channel,
+            channel.0,
+            dilla_client::state::voice::VoiceParticipant {
+                user_id: self.carol.user_id,
+                device_id: dilla_client::state::DeviceId(hid(0x50 + n)),
+                flags: 1,
+                own: false,
+            },
+        );
+    }
+
+    /// Carol is in no call.
+    fn leave_all(&mut self) {
+        self.state.voice.calls.clear();
+    }
+
+    /// `channel`'s only overwrite: of a role (kind 0) or a member (kind 1).
+    fn overwrite(&mut self, channel: ChannelId, kind: u8, target: [u8; 16], allow: u32, deny: u32) {
+        use dilla_client::state::roles::OverwriteSummary;
+        self.state
+            .roles
+            .overwrites
+            .entry(self.community)
+            .or_default()
+            .insert(
+                channel,
+                vec![OverwriteSummary {
+                    kind,
+                    target_id: target,
+                    allow,
+                    deny,
+                }],
+            );
+    }
+
+    fn clear(&mut self, channel: ChannelId) {
+        self.state
+            .roles
+            .overwrites
+            .entry(self.community)
+            .or_default()
+            .remove(&channel);
+    }
+
+    /// Whether Move to and Disconnect are offered on Carol in the Lobby, and the rooms a Move is offered into.
+    fn moves(&self) -> (bool, Vec<ChannelId>) {
+        use dilla_client::features::members::{holds_move_in, may_move};
+        let s = &self.state;
+        let offered = may_move(
+            &self.carol,
+            s.roles.access.get(&self.community),
+            s.account.user_id.unwrap(),
+            self.owner,
+            s.roles.roles_of(self.community),
+            holds_move_in(s, self.lobby),
+        );
+        let rooms = [self.stage, self.attic]
+            .into_iter()
+            .filter(|room| offered && holds_move_in(s, *room))
+            .collect();
+        (offered, rooms)
+    }
+
+    /// The voice actions offered on Carol, who is server-muted when `moderated` is 1.
+    fn mutes(&self, moderated: u8) -> Vec<MenuAction> {
+        use dilla_client::features::members::{holds_mute_over, voice_actions};
+        let s = &self.state;
+        voice_actions(
+            &self.carol,
+            s.roles.access.get(&self.community),
+            s.account.user_id.unwrap(),
+            self.owner,
+            s.roles.roles_of(self.community),
+            moderated,
+            holds_mute_over(s, self.community, self.carol.user_id),
+        )
+    }
+}
+
+/// Honest labels Task 9: Move to and Disconnect are offered from the viewer's resolved bits in the channel, as the
+/// instance decides them (internal/api/voicemod.go `voiceModChannel`): `move_members` in the channel the member is in,
+/// and for a move in the destination as well. A channel's deny removes the offer there, its allow grants it there, and
+/// the owner and an administrator are offered it everywhere.
+#[test]
+fn move_members_is_offered_where_the_server_allows_it() {
+    const MOVE: u32 = perm::MOVE_MEMBERS;
+    // The role holds move_members in the whole server: every room, until a channel says otherwise.
+    let mut w = VoiceWorld::new(MOVE);
+    let (lobby, stage, attic, mods, me) = (w.lobby, w.stage, w.attic, w.mods, w.me.0);
+    assert_eq!(w.moves(), (true, vec![stage, attic]));
+    // The Lobby, where Carol sits, denies the role: the instance refuses both a move and a disconnect there.
+    w.overwrite(lobby, 0, mods, 0, MOVE);
+    assert_eq!(w.moves(), (false, vec![]));
+    w.clear(lobby);
+    // A destination that denies the viewer is not offered; the other one and Disconnect stay.
+    w.overwrite(stage, 1, me, 0, MOVE);
+    assert_eq!(w.moves(), (true, vec![attic]));
+    // A destination hidden from the viewer is not offered either.
+    w.overwrite(attic, 0, w.everyone, 0, perm::VIEW_CHANNEL);
+    assert_eq!(w.moves(), (true, vec![]));
+
+    // The role holds no move_members: nothing, until a channel allows it.
+    let mut w = VoiceWorld::new(0);
+    assert_eq!(w.moves(), (false, vec![]));
+    // An allow in another channel offers nothing on someone in the Lobby.
+    w.overwrite(stage, 0, mods, MOVE, 0);
+    assert_eq!(w.moves(), (false, vec![]));
+    // The Lobby allows the role: Disconnect, and Move into each room that allows it too.
+    w.overwrite(lobby, 0, mods, MOVE, 0);
+    assert_eq!(w.moves(), (true, vec![stage]));
+    w.overwrite(attic, 1, me, MOVE, 0);
+    assert_eq!(w.moves(), (true, vec![stage, attic]));
+    // The rank still decides: the same bits offer nothing on a member whose role is not below the viewer's.
+    {
+        use dilla_client::features::members::{holds_move_in, may_move};
+        let peer = member(BOB, "bob", &[mods], 0, "");
+        let s = &w.state;
+        assert!(holds_move_in(s, lobby));
+        assert!(!may_move(
+            &peer,
+            s.roles.access.get(&w.community),
+            w.me,
+            w.owner,
+            s.roles.roles_of(w.community),
+            holds_move_in(s, lobby),
+        ));
+    }
+    // Bits that are not read yet offer nothing.
+    w.state.roles.overwrites.remove(&w.community);
+    assert_eq!(w.moves(), (false, vec![]));
+
+    // An administrator and the owner are offered everything, whatever the channels deny them.
+    for owner_views in [false, true] {
+        let mut w = VoiceWorld::new(perm::ADMINISTRATOR);
+        if owner_views {
+            w.state.account.user_id = Some(w.owner);
+            w.state.roles.access.insert(
+                w.community,
+                CommunityAccess {
+                    everyone_id: Some(w.everyone),
+                    ..access_of(0, OWNER_TOP, true)
+                },
+            );
+        }
+        for channel in [lobby, stage, attic] {
+            w.overwrite(channel, 0, w.everyone, 0, MOVE | perm::VIEW_CHANNEL);
+        }
+        assert_eq!(
+            w.moves(),
+            (true, vec![stage, attic]),
+            "owner: {owner_views}"
+        );
+    }
+}
+
+/// Honest labels Task 9: Server mute, Server deafen and their undo are offered from the viewer's resolved bits in the
+/// voice channel the member is in, as the instance decides them (internal/api/voicemod.go `voiceModerationPut`). With
+/// the member in no call the server-wide permission decides, as it did before.
+#[test]
+fn server_mute_is_offered_from_the_channel_the_member_is_in() {
+    use MenuAction::*;
+    const MUTE: u32 = perm::MUTE_MEMBERS;
+    // The role holds mute_members in the whole server.
+    let mut w = VoiceWorld::new(MUTE);
+    let (lobby, stage, mods, me) = (w.lobby, w.stage, w.mods, w.me.0);
+    assert_eq!(w.mutes(0), [ServerMute, ServerDeafen]);
+    assert_eq!(w.mutes(1), [ServerUnmute, ServerDeafen]);
+    // The Lobby, where Carol sits, denies the role: neither the action nor its undo.
+    w.overwrite(lobby, 0, mods, 0, MUTE);
+    assert_eq!(w.mutes(0), []);
+    assert_eq!(w.mutes(1), []);
+    // A deny in a channel Carol is not in changes nothing.
+    w.clear(lobby);
+    w.overwrite(stage, 1, me, 0, MUTE);
+    assert_eq!(w.mutes(0), [ServerMute, ServerDeafen]);
+    // Carol's second device joins the Stage: one channel's deny is enough.
+    w.join(stage, 2);
+    assert_eq!(w.mutes(0), []);
+    // Out of every call no channel decides: the role's server-wide permission does.
+    w.overwrite(lobby, 0, mods, 0, MUTE);
+    w.leave_all();
+    assert_eq!(w.mutes(1), [ServerUnmute, ServerDeafen]);
+
+    // The role holds no mute_members: nothing, until the channel Carol is in allows it.
+    let mut w = VoiceWorld::new(0);
+    assert_eq!(w.mutes(0), []);
+    w.overwrite(stage, 0, mods, MUTE, 0);
+    assert_eq!(w.mutes(0), [], "an allow in another channel");
+    w.overwrite(lobby, 1, me, MUTE, 0);
+    assert_eq!(w.mutes(0), [ServerMute, ServerDeafen]);
+    // In two calls: both channels have to allow it.
+    w.join(w.attic, 2);
+    assert_eq!(w.mutes(0), []);
+    w.overwrite(w.attic, 0, mods, MUTE, 0);
+    assert_eq!(w.mutes(0), [ServerMute, ServerDeafen]);
+    // The allow reaches no further than its channel: out of every call the server-wide permission decides.
+    w.leave_all();
+    assert_eq!(w.mutes(1), []);
+    // The profile card's undo follows the same decision.
+    let card = |w: &VoiceWorld| {
+        use dilla_client::features::members::holds_mute_over;
+        let s = &w.state;
+        member_card(
+            &w.carol,
+            s.roles.access.get(&w.community),
+            w.me,
+            w.owner,
+            s.roles.roles_of(w.community),
+            1,
+            holds_mute_over(s, w.community, w.carol.user_id),
+        )
+        .actions
+    };
+    assert_eq!(card(&w), [Message, Compare]);
+    w.join(lobby, 1);
+    assert_eq!(card(&w), [Message, Compare, ServerUnmute]);
+    // Bits that are not read yet offer nothing.
+    w.state.roles.overwrites.remove(&w.community);
+    assert_eq!(w.mutes(0), []);
 }
 
 #[test]
@@ -928,8 +1243,8 @@ fn the_undo_shows_on_the_profile_card_after_they_leave_voice() {
     let w = world();
     let (me, owner) = (UserId(hid(ME)), UserId(hid(OWNER)));
     let plain = member(CAL, "carol", &[], 0, "");
-    let a = access(|a| a.mute_members = true);
-    let card = |bits| member_card(&plain, Some(&a), me, owner, &w.roles, bits).actions;
+    let a = access(|_| {});
+    let card = |bits| member_card(&plain, Some(&a), me, owner, &w.roles, bits, true).actions;
     // Not flagged: the card offers no start (that is the voice menu's); flagged: the undo, in voice or not.
     assert_eq!(card(0), [Message, Compare, Kick, Ban]);
     assert_eq!(card(1), [Message, Compare, Kick, Ban, ServerUnmute]);
@@ -937,9 +1252,9 @@ fn the_undo_shows_on_the_profile_card_after_they_leave_voice() {
         card(3),
         [Message, Compare, Kick, Ban, ServerUnmute, ServerUndeafen]
     );
-    let none = access(|_| {});
+    // Without `mute_members` where the instance decides it (`holds_mute_over`): no undo.
     assert_eq!(
-        member_card(&plain, Some(&none), me, owner, &w.roles, 3).actions,
+        member_card(&plain, Some(&a), me, owner, &w.roles, 3, false).actions,
         [Message, Compare, Kick, Ban]
     );
 }
@@ -990,12 +1305,21 @@ fn the_card_leaves_everyone_out_and_carries_status_and_bio() {
         UserId(hid(0x78)),
         &[everyone.clone(), modr.clone()],
         0,
+        false,
     );
     assert_eq!(card.roles, [("mods".to_owned(), 0x34_98db)]);
     assert_eq!((card.status.as_str(), card.bio.as_str()), ("", ""));
     m.status_msg = "on a call".into();
     m.bio = "one\ntwo".into();
-    let card = member_card(&m, None, UserId(hid(1)), UserId(hid(0x78)), &[everyone], 0);
+    let card = member_card(
+        &m,
+        None,
+        UserId(hid(1)),
+        UserId(hid(0x78)),
+        &[everyone],
+        0,
+        false,
+    );
     assert_eq!(
         (card.status.as_str(), card.bio.as_str()),
         ("on a call", "one\ntwo")

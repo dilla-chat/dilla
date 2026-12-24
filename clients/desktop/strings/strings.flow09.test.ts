@@ -36,6 +36,17 @@ describe('flow 09 (v0.1.0-web3.5, roles and private channels)', () => {
     const live = hints.filter(k => !noEffect.includes(k.slice('perm.'.length, -'.hint'.length)));
     assert.deepStrictEqual(live.filter(k => table[k] === 'Has no effect in this version.'), []);
   });
+  // Manage messages, Mute members and Move members are drawn in the role editor and as rows of a channel's permission
+  // grid, and the server decides each for the channel the action happens in (internal/api/moderation_removal.go,
+  // voicemod.go). So each hint says a channel's settings can change it, and none says they cannot.
+  it('a_moderation_hint_says_a_channel_can_change_it', () => {
+    const table = en as Readonly<Record<string, string>>;
+    for (const key of ['perm.manageMessages.hint', 'perm.mute.hint', 'perm.move.hint']) {
+      assert.match(table[key], /, unless a channel’s settings say otherwise\.$/, key);
+      assert.doesNotMatch(table[key], /whatever/, key);
+      assert.strictEqual((table[key].match(/[.!?](\s|$)/g) ?? []).length, 1, `${key} is one sentence`);
+    }
+  });
   it('sections: States, Keyboard map, Focus rules and Announcements have content, and States has 20 or more rows', () => {
     const body = (title: string) => {
       const start = doc.indexOf(`## ${title}\n`);

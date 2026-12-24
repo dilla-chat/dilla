@@ -532,17 +532,21 @@ row has no join icon when you point at it.
 
 ## Moderating voice
 
-Two permissions, both given in a role ([What each permission does](getting-started.md#what-each-permission-does)
-lists the others), let a moderator act on someone in a voice channel. They apply to community voice channels only,
-not to calls in direct messages.
+Two permissions, given in a role ([What each permission does](getting-started.md#what-each-permission-does)
+lists the others), let a moderator act on someone in a voice channel. A channel's own settings can deny or allow each
+of them in that channel
+([Moderation permissions in a channel](getting-started.md#moderation-permissions-in-a-channel)), and nobody moderates
+in a voice channel they cannot see. They apply to community voice channels only, not to calls in direct messages.
 
-- **mute members** (community-wide) gives **Server mute** and **Server deafen** in a person's menu. A server deafen
-  also mutes. Both also stop the person's screen-share audio; their picture and camera stay. The server enforces it:
-  changing the app does not get around it. It lasts until someone undoes it with **Undo server mute** or **Undo server
-  deafen**, also from the person's profile card, and it survives leaving and rejoining the channel (and the server).
-  Someone who has left voice can be unmuted only once they rejoin a voice channel, where their menu offers the undo.
+- **mute members** (in the voice channel the person is in) gives **Server mute** and **Server deafen** in a person's
+  menu. A server deafen also mutes. Both also stop the person's screen-share audio; their picture and camera stay. The
+  server enforces it: changing the app does not get around it. The mute itself is for the whole server: it lasts until
+  someone undoes it with **Undo server mute** or **Undo server deafen**, also from the person's profile card, and it
+  survives leaving and rejoining the channel (and the server). While the person is in a voice channel, the undo needs
+  the permission in that channel; once they are in none, the roles alone decide.
 - **move members** (in both channels) gives **Move to** a channel in the person's menu, the AFK channel included (they
-  are then shown as away), and **Disconnect**.
+  are then shown as away), and **Disconnect**, which needs it only in the channel the person is in. **Move to** lists
+  the channels where you hold the permission.
 - **The person's side.** A server-muted person's microphone button says "Muted by a moderator" and cannot be toggled.
   They are told "A moderator moved you to {room}." or "A moderator disconnected you."; a moved app lands in the new
   channel by itself.

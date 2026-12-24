@@ -1886,9 +1886,15 @@ fn the_menu_reads_volumes_and_rooms_as_the_web() {
     assert_eq!(rooms, vec![(ChannelId([10; 16]), "Upstairs".to_owned(), 0)]);
 }
 
-/// Batch 4, Task 14: the viewer (user 0) holds `mute` and `move` in the community and outranks everyone listed; the owner
-/// is someone else. `bot` makes user 1 a managed Bot.
+/// The role the viewer of [`moderating`] holds.
+const MODS: [u8; 16] = [0xcd; 16];
+
+/// Batch 4, Task 14: the viewer (user 0) holds the role "mods" (position 5), which gives `mute` and `move` in the whole
+/// server, and outranks everyone listed; the owner is someone else. `bot` makes user 1 a managed Bot. The roles, the
+/// viewer's own and the overwrites (none) are read, so the menu resolves the viewer's bits in each channel.
 fn moderating(mute: bool, mv: bool, bot: bool) -> Arc<AppState> {
+    use dilla_client::features::roles::perm;
+    use dilla_client::state::roles::RoleSummary;
     let mut s = (*state(3)).clone();
     s.communities.push(dilla_client::state::Community {
         id: COMMUNITY,
@@ -1896,6 +1902,33 @@ fn moderating(mute: bool, mv: bool, bot: bool) -> Arc<AppState> {
         owner: UserId([9; 16]),
         policy_version: 0,
     });
+    let everyone = [0xab; 16];
+    let role = |id, name: &str, position, allow| RoleSummary {
+        id,
+        name: name.into(),
+        color: 0,
+        position,
+        hoist: false,
+        mentionable: false,
+        allow,
+        deny: 0,
+        members: 0,
+    };
+    let held = if mute { perm::MUTE_MEMBERS } else { 0 } | if mv { perm::MOVE_MEMBERS } else { 0 };
+    s.roles.roles.insert(
+        COMMUNITY,
+        vec![
+            role(
+                everyone,
+                "@everyone",
+                0,
+                perm::VIEW_CHANNEL | perm::CONNECT | perm::SPEAK,
+            ),
+            role(MODS, "mods", 5, held),
+        ],
+    );
+    s.roles.overwrites.entry(COMMUNITY).or_default();
+    s.members.get_mut(&COMMUNITY).unwrap()[0].role_ids = vec![MODS];
     s.roles.access.insert(
         COMMUNITY,
         dilla_client::state::roles::CommunityAccess {
@@ -1903,6 +1936,7 @@ fn moderating(mute: bool, mv: bool, bot: bool) -> Arc<AppState> {
             loaded: true,
             mute_members: mute,
             move_members: mv,
+            everyone_id: Some(everyone),
             ..Default::default()
         },
     );
@@ -1996,6 +2030,51 @@ fn menu_offers_moderation_only_with_the_permission_and_rank(cx: &mut TestAppCont
     assert!(vcx.debug_bounds("menu-item-server-unmute").is_some());
     assert!(vcx.debug_bounds("menu-item-server-mute").is_none());
     assert!(vcx.debug_bounds("menu-item-server-deafen").is_some());
+    press(vcx, "escape");
+    // Honest labels Task 9: each channel decides, as on the instance. The Lounge, where person 1 sits, denies the role
+    // `mute_members`, and Upstairs denies it `move_members`: no server mute or deafen, no Move to Upstairs, and
+    // Disconnect, which is the Lounge's to decide, stays.
+    use dilla_client::features::roles::perm;
+    use dilla_client::state::roles::OverwriteSummary;
+    let ow = |allow, deny| {
+        vec![OverwriteSummary {
+            kind: 0,
+            target_id: MODS,
+            allow,
+            deny,
+        }]
+    };
+    let mut s = (*moderating(true, true, false)).clone();
+    let overwrites = s.roles.overwrites.entry(COMMUNITY).or_default();
+    overwrites.insert(VOICE, ow(0, perm::MUTE_MEMBERS));
+    overwrites.insert(ChannelId([10; 16]), ow(0, perm::MOVE_MEMBERS));
+    let vcx = host(cx, Arc::new(s));
+    open_person_menu(vcx);
+    assert!(vcx.debug_bounds("menu-item-server-mute").is_none());
+    assert!(vcx.debug_bounds("menu-item-server-deafen").is_none());
+    assert!(vcx.debug_bounds("menu-item-disconnect").is_some());
+    assert!(
+        vcx.debug_bounds(upstairs).is_none(),
+        "Upstairs denies the move"
+    );
+    press(vcx, "escape");
+    // The role holds neither in the server; the Lounge allows it both. Server mute and Disconnect are offered there,
+    // and no Move to Upstairs, which allows nothing.
+    let mut s = (*moderating(false, false, false)).clone();
+    s.roles
+        .overwrites
+        .entry(COMMUNITY)
+        .or_default()
+        .insert(VOICE, ow(perm::MUTE_MEMBERS | perm::MOVE_MEMBERS, 0));
+    let vcx = host(cx, Arc::new(s));
+    open_person_menu(vcx);
+    assert!(vcx.debug_bounds("menu-item-server-mute").is_some());
+    assert!(vcx.debug_bounds("menu-item-server-deafen").is_some());
+    assert!(vcx.debug_bounds("menu-item-disconnect").is_some());
+    assert!(
+        vcx.debug_bounds(upstairs).is_none(),
+        "Upstairs does not allow the move"
+    );
 }
 
 /// Task 14: the people list and the tile caption mark a moderator's mute or deafen in the danger colour with its own words.
