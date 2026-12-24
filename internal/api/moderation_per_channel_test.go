@@ -1,0 +1,880 @@
+package api_test
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/fxamacker/cbor/v2"
+	"github.com/livekit/protocol/livekit"
+
+	"github.com/dilla-chat/dilla/internal/api"
+	"github.com/dilla-chat/dilla/internal/bot/protocol"
+	"github.com/dilla-chat/dilla/internal/cborx"
+	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/store"
+)
+
+// The three moderation permissions a channel's permission grid shows are decided for the channel the action happens
+// in (honest labels, Task 9): manage_messages for the channel a message is in, mute_members for the voice channel the
+// member is in, move_members for the channels a move starts and ends in. A channel's deny removes the right there, its
+// allow grants it there, a channel the moderator cannot view gives nothing, and the owner and an administrator keep
+// every right everywhere. Every test runs on SQLite and, when DILLA_TEST_PG names a server, on Postgres.
+
+// onEachEngine runs test once per engine policyEngines offers, each over a migrated repository of its own.
+func onEachEngine(t *testing.T, test func(t *testing.T, repo store.Repository)) {
+	t.Helper()
+	for engine, repo := range policyEngines(t) {
+		t.Run(engine, func(t *testing.T) { test(t, repo) })
+	}
+}
+
+// overwrite puts ch's overwrite for a role (kind 0) or a member (kind 1).
+func overwrite(t *testing.T, repo store.Repository, ch id.ID, kind uint8, target id.ID, allow, deny api.Bits) {
+	t.Helper()
+	if err := repo.PutOverwrite(t.Context(), store.OverwriteRow{
+		ChannelID: ch, TargetKind: kind, TargetID: target, Allow: uint64(allow), Deny: uint64(deny),
+	}); err != nil {
+		t.Fatalf("PutOverwrite: %v", err)
+	}
+}
+
+// noOverwrite removes ch's overwrite for the role or member.
+func noOverwrite(t *testing.T, repo store.Repository, ch id.ID, kind uint8, target id.ID) {
+	t.Helper()
+	if err := repo.DeleteOverwrite(t.Context(), ch, kind, target); err != nil {
+		t.Fatalf("DeleteOverwrite: %v", err)
+	}
+}
+
+// refusal is an error body's code and detail.
+func refusal(t *testing.T, body []byte) (code, detail string) {
+	t.Helper()
+	var arr []cbor.RawMessage
+	if err := cborx.Unmarshal(body, &arr); err != nil || len(arr) < 2 {
+		t.Fatalf("error body %x: %v", body, err)
+	}
+	mustUnmarshal(t, arr[0], &code)
+	mustUnmarshal(t, arr[1], &detail)
+	return code, detail
+}
+
+// The refusals the three routes answer, by their detail: the tests tell a permission's refusal from the rank's.
+const (
+	detailNoPermission  = "missing permission"
+	detailNoManage      = "manage messages permission required"
+	detailRank          = "the target holds a role at or above yours"
+	detailOwner         = "the owner cannot be moderated"
+	detailRemovalRank   = "target is not below the moderator in the community hierarchy"
+	detailNoSuchObject  = "no such object"
+	codeForbidden       = "E_FORBIDDEN"
+	codeNotFound        = "E_NOT_FOUND"
+	overwriteOfARole    = uint8(0)
+	overwriteOfAMember  = uint8(1)
+	removalDomainPrefix = "dilla moderation removal v1"
+)
+
+// ---- manage_messages: POST /v1/groups/{group}/moderation/removals ----
+
+// removalActor is an account with one device, its signing key and a live session.
+type removalActor struct {
+	user  store.UserRow
+	dev   store.DeviceRow
+	key   ed25519.PrivateKey
+	token string
+}
+
+// removalFixture is a community whose @everyone may view its channels, and an author who holds no role and whose
+// device sent the first message of every channel the fixture makes.
+type removalFixture struct {
+	h         http.Handler
+	deps      api.Deps
+	cid       id.ID
+	everyone  id.ID
+	owner     removalActor
+	authorDev id.ID
+	notified  *int // MessageDeleted calls
+}
+
+func newRemovalFixture(t *testing.T, repo store.Repository) *removalFixture {
+	t.Helper()
+	return newRemovalFixtureWired(t, repo, nil)
+}
+
+// newRemovalFixtureWired is newRemovalFixture with one more hook into the routes' dependencies.
+func newRemovalFixtureWired(t *testing.T, repo store.Repository, wire func(*api.Deps)) *removalFixture {
+	t.Helper()
+	notified := new(int)
+	h, deps := newTestAPIFullWithRepo(t, repo, nil, func(d *api.Deps) {
+		d.MessageDeleted = func(id.ID, uint64, int64) { *notified++ }
+		if wire != nil {
+			wire(d)
+		}
+	})
+	f := &removalFixture{h: h, deps: deps, cid: id.New(), everyone: id.New(), notified: notified}
+	ctx, now := t.Context(), deps.Clock.Now().Unix()
+	f.owner = f.account(t)
+	if err := repo.CreateCommunity(ctx, store.CommunityRow{ID: f.cid, Owner: f.owner.user.ID, Name: "c",
+		PolicyJSON: []byte(`{}`), PolicyVersion: 1, Created: now}); err != nil {
+		t.Fatalf("CreateCommunity: %v", err)
+	}
+	if err := repo.PutRole(ctx, store.RoleRow{ID: f.everyone, CommunityID: f.cid, Name: "@everyone",
+		Allow: uint64(api.DefaultEveryoneAllow), Created: now}); err != nil {
+		t.Fatalf("PutRole: %v", err)
+	}
+	f.join(t, f.owner)
+	author := f.account(t)
+	f.join(t, author)
+	f.authorDev = author.dev.ID
+	return f
+}
+
+// account is a new account that is not a member of the community yet.
+func (f *removalFixture) account(t *testing.T) removalActor {
+	t.Helper()
+	u, d, k, tok := seedKeyedSession(t, f.deps)
+	return removalActor{user: u, dev: d, key: k, token: tok}
+}
+
+func (f *removalFixture) join(t *testing.T, a removalActor) {
+	t.Helper()
+	if err := f.deps.Repo.PutMember(t.Context(), store.MemberOfCommunityRow{CommunityID: f.cid, UserID: a.user.ID,
+		Joined: f.deps.Clock.Now().Unix()}); err != nil {
+		t.Fatalf("PutMember: %v", err)
+	}
+}
+
+// role is a new role of the community at position with allow.
+func (f *removalFixture) role(t *testing.T, name string, position uint64, allow api.Bits) id.ID {
+	t.Helper()
+	role := id.New()
+	if err := f.deps.Repo.PutRole(t.Context(), store.RoleRow{ID: role, CommunityID: f.cid, Name: name, Position: position,
+		Allow: uint64(allow), Created: f.deps.Clock.Now().Unix()}); err != nil {
+		t.Fatalf("PutRole: %v", err)
+	}
+	return role
+}
+
+// member is a new member of the community holding role.
+func (f *removalFixture) member(t *testing.T, role id.ID) removalActor {
+	t.Helper()
+	a := f.account(t)
+	f.join(t, a)
+	if err := f.deps.Repo.PutMemberRole(t.Context(), f.cid, a.user.ID, role); err != nil {
+		t.Fatalf("PutMemberRole: %v", err)
+	}
+	return a
+}
+
+// textChannel is a new text channel of the community and its text group, holding the author's message at seq 1.
+func (f *removalFixture) textChannel(t *testing.T, name string) (channel, group id.ID) {
+	t.Helper()
+	ctx, now := t.Context(), f.deps.Clock.Now().Unix()
+	channel, group = id.New(), id.New()
+	if err := f.deps.Repo.CreateChannel(ctx, store.ChannelRow{ID: channel, CommunityID: &f.cid, Kind: api.ChannelText,
+		Name: name, SettingsJSON: []byte("{}"), HostPolicyVersion: 1, Created: now}); err != nil {
+		t.Fatalf("CreateChannel: %v", err)
+	}
+	if err := f.deps.Repo.CreateGroup(ctx, store.GroupRow{GroupID: group, Binding: []byte{0x80}, Kind: api.GroupText,
+		CommunityID: &f.cid, TargetID: channel, Ciphersuite: 1, ExternalSenderKeyID: id.New(), E2EEVersion: 1,
+		MediaVersion: 1, PolicyVersion: 1, Created: now}); err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	f.message(t, group, 1, f.authorDev)
+	return channel, group
+}
+
+// message stores one message of group at seq, uploaded by dev.
+func (f *removalFixture) message(t *testing.T, group id.ID, seq uint64, dev id.ID) {
+	t.Helper()
+	if err := f.deps.Repo.PutAppMessage(t.Context(), store.AppMessageRow{GroupID: group, Seq: seq, UploaderDevice: dev,
+		Blob: []byte("ciphertext"), FrankingTag: make([]byte, 32), Created: f.deps.Clock.Now().Unix(),
+		FrankingKeyID: f.deps.Instance.FrankingKeyID}); err != nil {
+		t.Fatalf("PutAppMessage: %v", err)
+	}
+}
+
+// proofOf is a's signed removal proof of group's message seq under a new request id: the request body.
+func (f *removalFixture) proofOf(t *testing.T, a removalActor, group id.ID, seq uint64) []byte {
+	t.Helper()
+	proof := protocol.RemovalProof{RequestID: id.New(), ActorUser: a.user.ID, ActorDevice: a.dev.ID, CommunityID: f.cid,
+		GroupID: group, TargetSequence: seq, Expires: uint64(f.deps.Clock.Now().Unix() + 20)}
+	unsigned, err := protocol.RemovalPreimage(proof)
+	if err != nil {
+		t.Fatalf("RemovalPreimage: %v", err)
+	}
+	body, err := cborx.Marshal([]any{unsigned[len(removalDomainPrefix):], ed25519.Sign(a.key, unsigned)})
+	if err != nil {
+		t.Fatalf("cborx.Marshal: %v", err)
+	}
+	return body
+}
+
+func removalPath(group id.ID) string { return "/v1/groups/" + group.String() + "/moderation/removals" }
+
+// remove posts a's signed removal of group's message seq.
+func (f *removalFixture) remove(t *testing.T, a removalActor, group id.ID, seq uint64) *httptest.ResponseRecorder {
+	t.Helper()
+	return doCBORAuth(f.h, http.MethodPost, removalPath(group), f.proofOf(t, a, group, seq), a.token)
+}
+
+// refused fails unless rec is status with the code and detail, and group's message seq is still there.
+func (f *removalFixture) refused(t *testing.T, what string, rec *httptest.ResponseRecorder, status int, code, detail string, group id.ID, seq uint64) {
+	t.Helper()
+	if rec.Code != status {
+		t.Fatalf("%s = %d %x, want %d", what, rec.Code, rec.Body.Bytes(), status)
+	}
+	if gotCode, gotDetail := refusal(t, rec.Body.Bytes()); gotCode != code || gotDetail != detail {
+		t.Fatalf("%s = %s %q, want %s %q", what, gotCode, gotDetail, code, detail)
+	}
+	if row, err := f.deps.Repo.GetAppMessage(t.Context(), group, seq); err != nil || row.DeletedAt != nil {
+		t.Fatalf("%s: the message is %+v, %v; want it intact", what, row, err)
+	}
+}
+
+// removed fails unless rec is 200 and group's message seq is a tombstone.
+func (f *removalFixture) removed(t *testing.T, what string, rec *httptest.ResponseRecorder, group id.ID, seq uint64) {
+	t.Helper()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%s = %d %x, want 200", what, rec.Code, rec.Body.Bytes())
+	}
+	if row, err := f.deps.Repo.GetAppMessage(t.Context(), group, seq); err != nil || row.DeletedAt == nil {
+		t.Fatalf("%s: the message is %+v, %v; want a tombstone", what, row, err)
+	}
+}
+
+// recorded is how many removals the community recorded: its moderation events, and the deletion notifications sent.
+func (f *removalFixture) recorded(t *testing.T) (events, notified int) {
+	t.Helper()
+	page, err := f.deps.Repo.ListBotStructuralEvents(t.Context(), f.cid, 0, 100)
+	if err != nil {
+		t.Fatalf("ListBotStructuralEvents: %v", err)
+	}
+	return len(page.Events), *f.notified
+}
+
+func TestAChannelDenyRemovesManageMessagesThere(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		f := newRemovalFixture(t, repo)
+		mods := f.role(t, "mods", 5, api.PermManageMessages)
+		mod := f.member(t, mods)
+		support, supportGroup := f.textChannel(t, "support")
+		_, generalGroup := f.textChannel(t, "general")
+		// The role holds manage_messages in the whole server; #support denies it to the role.
+		overwrite(t, repo, support, overwriteOfARole, mods, 0, api.PermManageMessages)
+		f.refused(t, "a removal where the channel denies the role manage_messages", f.remove(t, mod, supportGroup, 1),
+			http.StatusForbidden, codeForbidden, detailNoManage, supportGroup, 1)
+		if events, notified := f.recorded(t); events != 0 || notified != 0 {
+			t.Fatalf("a refused removal recorded %d events and %d notifications", events, notified)
+		}
+		// A deny of the member alone does the same.
+		noOverwrite(t, repo, support, overwriteOfARole, mods)
+		overwrite(t, repo, support, overwriteOfAMember, mod.user.ID, 0, api.PermManageMessages)
+		f.refused(t, "a removal where the channel denies the member manage_messages", f.remove(t, mod, supportGroup, 1),
+			http.StatusForbidden, codeForbidden, detailNoManage, supportGroup, 1)
+		// The deny is #support's: the same moderator still removes a message in #general.
+		f.removed(t, "a removal in a channel with no deny", f.remove(t, mod, generalGroup, 1), generalGroup, 1)
+		// Without the deny the role's permission is back in #support.
+		noOverwrite(t, repo, support, overwriteOfAMember, mod.user.ID)
+		f.removed(t, "a removal once the deny is gone", f.remove(t, mod, supportGroup, 1), supportGroup, 1)
+	})
+}
+
+func TestAChannelAllowGrantsManageMessagesThere(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		f := newRemovalFixture(t, repo)
+		// A role above the author's (none) without the permission: the rank passes, so a 403 is the permission's.
+		helpers := f.role(t, "helpers", 5, 0)
+		helper := f.member(t, helpers)
+		support, supportGroup := f.textChannel(t, "support")
+		_, generalGroup := f.textChannel(t, "general")
+		f.refused(t, "a removal without manage_messages", f.remove(t, helper, supportGroup, 1),
+			http.StatusForbidden, codeForbidden, detailNoManage, supportGroup, 1)
+		// #support allows the role manage_messages.
+		overwrite(t, repo, support, overwriteOfARole, helpers, api.PermManageMessages, 0)
+		// The allow is #support's: it grants nothing in #general.
+		f.refused(t, "a removal in a channel the allow does not name", f.remove(t, helper, generalGroup, 1),
+			http.StatusForbidden, codeForbidden, detailNoManage, generalGroup, 1)
+		f.removed(t, "a removal where the channel allows the role manage_messages", f.remove(t, helper, supportGroup, 1),
+			supportGroup, 1)
+		// Nothing else about the action changed: one moderation event of the removal, one notification.
+		page, err := repo.ListBotStructuralEvents(t.Context(), f.cid, 0, 100)
+		if err != nil || len(page.Events) != 1 || page.Events[0].Kind != protocol.EventModeration ||
+			len(page.Events[0].Data) != 9 || page.Events[0].Data[7] != uint64(4) {
+			t.Fatalf("the removal's events = %+v, %v; want one moderation event of action 4", page, err)
+		}
+		if *f.notified != 1 {
+			t.Fatalf("the removal sent %d notifications, want 1", *f.notified)
+		}
+		// An allow of the member alone grants it too.
+		lone := f.member(t, helpers)
+		bugs, bugsGroup := f.textChannel(t, "bugs")
+		overwrite(t, repo, bugs, overwriteOfAMember, lone.user.ID, api.PermManageMessages, 0)
+		f.removed(t, "a removal where the channel allows the member manage_messages", f.remove(t, lone, bugsGroup, 1),
+			bugsGroup, 1)
+	})
+}
+
+// The coordinator's ruling on the Task 2 security review: a moderation action in a channel needs the moderator to see
+// that channel. Before it the route asked for server membership, the server-wide permission and the rank only.
+func TestAModeratorCannotRemoveAMessageInAChannelTheyCannotView(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		f := newRemovalFixture(t, repo)
+		mods := f.role(t, "mods", 5, api.PermManageMessages)
+		mod := f.member(t, mods)
+		staffRole := f.role(t, "staff", 6, 0)
+		staff, staffGroup := f.textChannel(t, "staff")
+		// #staff is private: @everyone is denied the view and the staff role is given it. The moderator is not staff.
+		overwrite(t, repo, staff, overwriteOfARole, f.everyone, 0, api.PermViewChannel)
+		overwrite(t, repo, staff, overwriteOfARole, staffRole, api.PermViewChannel, 0)
+		f.refused(t, "a removal in a channel the moderator cannot view", f.remove(t, mod, staffGroup, 1),
+			http.StatusNotFound, codeNotFound, detailNoSuchObject, staffGroup, 1)
+		if events, notified := f.recorded(t); events != 0 || notified != 0 {
+			t.Fatalf("a refused removal recorded %d events and %d notifications", events, notified)
+		}
+		if page, err := repo.ListModerationRemovals(t.Context(), staffGroup, 0, 10); err != nil || len(page.Rows) != 0 {
+			t.Fatalf("a refused removal stored %+v, %v", page, err)
+		}
+		// Even an allow of manage_messages there gives nothing to someone who cannot view the channel.
+		overwrite(t, repo, staff, overwriteOfAMember, mod.user.ID, api.PermManageMessages, 0)
+		f.refused(t, "a removal by an allow in a channel the moderator cannot view", f.remove(t, mod, staffGroup, 1),
+			http.StatusNotFound, codeNotFound, detailNoSuchObject, staffGroup, 1)
+		// A moderator who can view it removes the message.
+		noOverwrite(t, repo, staff, overwriteOfAMember, mod.user.ID)
+		if err := repo.PutMemberRole(t.Context(), f.cid, mod.user.ID, staffRole); err != nil {
+			t.Fatalf("PutMemberRole: %v", err)
+		}
+		f.removed(t, "a removal once the moderator can view the channel", f.remove(t, mod, staffGroup, 1), staffGroup, 1)
+	})
+}
+
+// The answer for a group whose channel the caller cannot view is the answer for a group that does not exist, byte for
+// byte, whatever else is wrong with the request: the route is no way to learn that a private channel's group exists.
+func TestRemovalInAnUnviewableChannelAnswersAsIfItDidNotExist(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		f := newRemovalFixture(t, repo)
+		mod := f.member(t, f.role(t, "mods", 5, api.PermManageMessages))
+		staff, staffGroup := f.textChannel(t, "staff")
+		overwrite(t, repo, staff, overwriteOfARole, f.everyone, 0, api.PermViewChannel)
+		_, openGroup := f.textChannel(t, "general")
+		outsider := f.account(t) // not a member of the community
+		unknown := id.New()
+
+		post := func(group id.ID, query string, body []byte, a removalActor) *httptest.ResponseRecorder {
+			return doCBORAuth(f.h, http.MethodPost, removalPath(group)+query, body, a.token)
+		}
+		same := func(what string, got, want *httptest.ResponseRecorder) {
+			t.Helper()
+			if got.Code != want.Code || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
+				t.Fatalf("%s = %d %x, want the unknown group's %d %x", what, got.Code, got.Body.Bytes(), want.Code, want.Body.Bytes())
+			}
+		}
+		// What an unknown group answers a well-formed, well-signed request.
+		missing := post(unknown, "", f.proofOf(t, mod, unknown, 1), mod)
+		if code, detail := refusal(t, missing.Body.Bytes()); missing.Code != http.StatusNotFound || code != codeNotFound || detail != detailNoSuchObject {
+			t.Fatalf("an unknown group = %d %s %q, want 404 %s %q", missing.Code, code, detail, codeNotFound, detailNoSuchObject)
+		}
+		same("a valid removal in a channel the moderator cannot view", post(staffGroup, "", f.proofOf(t, mod, staffGroup, 1), mod), missing)
+		same("a receipt lookup there", post(staffGroup, "?receipt_only=1", f.proofOf(t, mod, staffGroup, 1), mod), missing)
+		// Each of these is told apart from an unknown group once the caller may see the channel (the checks below), so
+		// none of them may run for a caller who may not: a proof of another group, a signature that does not verify
+		// and a message that is not there.
+		same("a proof of another group there", post(staffGroup, "", f.proofOf(t, mod, openGroup, 1), mod), missing)
+		same("a bad signature there", post(staffGroup, "", badSignatureOf(f.proofOf(t, mod, staffGroup, 1)), mod), missing)
+		same("a message that does not exist there", post(staffGroup, "", f.proofOf(t, mod, staffGroup, 99), mod), missing)
+		// Someone who is not a member of the server sees no channel of it.
+		same("a valid removal by a non-member", post(openGroup, "", f.proofOf(t, outsider, openGroup, 1), outsider), missing)
+		same("a bad signature by a non-member", post(openGroup, "", badSignatureOf(f.proofOf(t, outsider, openGroup, 1)), outsider), missing)
+		// The same requests in a channel the moderator may view are answered for what they are.
+		if rec := post(openGroup, "", f.proofOf(t, mod, staffGroup, 1), mod); rec.Code != http.StatusForbidden {
+			t.Fatalf("a proof of another group in a viewable channel = %d %x, want 403", rec.Code, rec.Body.Bytes())
+		}
+		if rec := post(openGroup, "", badSignatureOf(f.proofOf(t, mod, openGroup, 1)), mod); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("a bad signature in a viewable channel = %d %x, want 401", rec.Code, rec.Body.Bytes())
+		}
+		// Nothing was removed or recorded by any of it.
+		for _, group := range []id.ID{staffGroup, openGroup} {
+			if row, err := repo.GetAppMessage(t.Context(), group, 1); err != nil || row.DeletedAt != nil {
+				t.Fatalf("the message is %+v, %v; want it intact", row, err)
+			}
+		}
+		if events, notified := f.recorded(t); events != 0 || notified != 0 {
+			t.Fatalf("the refused removals recorded %d events and %d notifications", events, notified)
+		}
+	})
+}
+
+// badSignatureOf is a removal request body with one bit of its signature flipped (the body's last byte).
+func badSignatureOf(body []byte) []byte {
+	out := bytes.Clone(body)
+	out[len(out)-1] ^= 1
+	return out
+}
+
+// ---- mute_members: PUT /v1/communities/{id}/voice-moderation/{user_id} ----
+
+// newVoiceEnv is moveEnv on repo: the owner's call in "voice" (m.ch) with the member's device in its room, a second
+// voice channel "stage" (m.to) with no call, and a moderator (m.mod) whose role at position 10 holds move_members.
+func newVoiceEnv(t *testing.T, repo store.Repository) *moveEnv {
+	t.Helper()
+	return newMoveEnvOn(t, newEnvOn(t, repo), 0)
+}
+
+// present sets who the SFU lists in room, by device.
+func (m *moveEnv) present(room string, devs ...id.ID) {
+	parts := make([]*livekit.ParticipantInfo, 0, len(devs))
+	for _, dev := range devs {
+		parts = append(parts, &livekit.ParticipantInfo{Identity: dev.String()})
+	}
+	m.stub.setPresent(room, parts...)
+}
+
+// callIn starts the owner's call in the voice channel ch and returns its room.
+func (m *moveEnv) callIn(t *testing.T, ch id.ID) string {
+	t.Helper()
+	group := seedCallGroup(t, m.e, ch, m.cid, callGroupEpoch)
+	seedLeaf(t, m.e, group, deviceOf(t, m.e, m.ownerTok), 3, nil)
+	if status, body := m.e.Do(http.MethodPost, "/v1/channels/"+ch.String()+"/calls", m.ownerTok, []any{}); status != http.StatusCreated {
+		t.Fatalf("owner start = %d %s", status, m.e.ErrCode(body))
+	}
+	return m.stub.lastMint().Room
+}
+
+// moderator is a new member holding a new role at position with allow.
+func (m *moveEnv) moderator(t *testing.T, name string, position uint64, allow api.Bits) (user id.ID, tok string, role id.ID) {
+	t.Helper()
+	user, tok = m.e.NewUser(name)
+	joinCommunity(t, m.e, m.cid, tok)
+	role = createRole(t, m.e, m.cid, m.ownerTok, name+"s", position, allow)
+	grant(t, m.e, m.cid, m.ownerTok, user, role, http.StatusNoContent)
+	return user, tok, role
+}
+
+// muteRefused fails unless a PUT [muted, deafened] on target as tok is 403 with detail.
+func (m *moveEnv) muteRefused(t *testing.T, what string, target id.ID, tok string, muted, deafened uint64, detail string) {
+	t.Helper()
+	status, body := putVoiceMod(m.e, m.cid, target, tok, muted, deafened)
+	if status != http.StatusForbidden {
+		t.Fatalf("%s = %d %x, want 403", what, status, body)
+	}
+	if code, got := refusal(t, body); code != codeForbidden || got != detail {
+		t.Fatalf("%s = %s %q, want %s %q", what, code, got, codeForbidden, detail)
+	}
+}
+
+// muted fails unless a PUT [muted, deafened] on target as tok is 204.
+func (m *moveEnv) muted(t *testing.T, what string, target id.ID, tok string, muted, deafened uint64) {
+	t.Helper()
+	if status, body := putVoiceMod(m.e, m.cid, target, tok, muted, deafened); status != http.StatusNoContent {
+		t.Fatalf("%s = %d %s, want 204", what, status, m.e.ErrCode(body))
+	}
+}
+
+// flagsOf is the voice moderation list as the owner reads it: each listed member's flags.
+func (m *moveEnv) flagsOf(t *testing.T) map[id.ID]uint64 {
+	t.Helper()
+	status, list := listVoiceMod(t, m.e, m.cid, m.ownerTok)
+	if status != http.StatusOK {
+		t.Fatalf("the voice moderation list = %d", status)
+	}
+	out := map[id.ID]uint64{}
+	for _, entry := range list {
+		out[entry.UserID] = entry.Flags
+	}
+	return out
+}
+
+func TestAChannelDenyRemovesMuteMembersThere(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		m := newVoiceEnv(t, repo)
+		// The moderator's second role holds mute_members in the whole server.
+		muters := createRole(t, m.e, m.cid, m.ownerTok, "muters", 11, api.PermMuteMembers)
+		grant(t, m.e, m.cid, m.ownerTok, m.mod, muters, http.StatusNoContent)
+		// The member sits in "voice". That channel denies the role mute_members.
+		overwrite(t, repo, m.ch, overwriteOfARole, muters, 0, api.PermMuteMembers)
+		m.muteRefused(t, "a mute where the member's channel denies the role mute_members", m.member, m.modTok, 1, 0, detailNoPermission)
+		m.muteRefused(t, "a deafen there", m.member, m.modTok, 0, 1, detailNoPermission)
+		m.nothingRemoved(t, "a refused mute")
+		if flags := m.flagsOf(t); len(flags) != 0 {
+			t.Fatalf("a refused mute stored %v", flags)
+		}
+		// A deny of the member alone does the same.
+		noOverwrite(t, repo, m.ch, overwriteOfARole, muters)
+		overwrite(t, repo, m.ch, overwriteOfAMember, m.mod, 0, api.PermMuteMembers)
+		m.muteRefused(t, "a mute where the member's channel denies the moderator mute_members", m.member, m.modTok, 1, 0, detailNoPermission)
+		// A deny in a channel the member is not in changes nothing.
+		noOverwrite(t, repo, m.ch, overwriteOfAMember, m.mod)
+		overwrite(t, repo, m.to, overwriteOfARole, muters, 0, api.PermMuteMembers)
+		m.muted(t, "a mute where only another channel denies it", m.member, m.modTok, 1, 0)
+		// The deny in the member's channel refuses the undo as well.
+		overwrite(t, repo, m.ch, overwriteOfARole, muters, 0, api.PermMuteMembers)
+		m.muteRefused(t, "an unmute where the member's channel denies the role mute_members", m.member, m.modTok, 0, 0, detailNoPermission)
+		if flags := m.flagsOf(t); flags[m.member] != 1 {
+			t.Fatalf("after a refused unmute the flags are %v, want the mute kept", flags)
+		}
+		// A member in two calls: one channel's deny is enough.
+		noOverwrite(t, repo, m.ch, overwriteOfARole, muters)
+		stage := m.callIn(t, m.to)
+		m.present(stage, m.memberDev)
+		m.muteRefused(t, "an unmute of a member who is also in a channel that denies it", m.member, m.modTok, 0, 0, detailNoPermission)
+		// Out of every call no channel decides: the role's server-wide permission does, as before.
+		overwrite(t, repo, m.ch, overwriteOfARole, muters, 0, api.PermMuteMembers)
+		m.present(stage)
+		m.present(m.room, deviceOf(t, m.e, m.ownerTok))
+		m.muted(t, "an unmute of a member in no call", m.member, m.modTok, 0, 0)
+	})
+}
+
+func TestAChannelAllowGrantsMuteMembersThere(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		m := newVoiceEnv(t, repo)
+		// The moderator's role (position 10) is above the member's (none) and holds no mute_members: the rank passes,
+		// so a 403 is the permission's.
+		m.muteRefused(t, "a mute without mute_members", m.member, m.modTok, 1, 0, detailNoPermission)
+		// An allow in a channel the member is not in grants nothing.
+		overwrite(t, repo, m.to, overwriteOfAMember, m.mod, api.PermMuteMembers, 0)
+		m.muteRefused(t, "a mute by an allow in another channel", m.member, m.modTok, 1, 0, detailNoPermission)
+		m.nothingRemoved(t, "a refused mute")
+		noOverwrite(t, repo, m.to, overwriteOfAMember, m.mod)
+		// "voice", where the member sits, allows the moderator mute_members.
+		overwrite(t, repo, m.ch, overwriteOfAMember, m.mod, api.PermMuteMembers, 0)
+		m.muted(t, "a mute where the member's channel allows the moderator mute_members", m.member, m.modTok, 1, 0)
+		// Nothing else about the action changed: the stored flag, one event that names no channel, one audit row
+		// detailed with the community, the Bot's feed told once, and the member's grant without the microphone.
+		if flags := m.flagsOf(t); len(flags) != 1 || flags[m.member] != 1 {
+			t.Fatalf("flags after the mute = %v, want the member muted", flags)
+		}
+		events, err := repo.ListVoiceModerationEvents(t.Context(), m.cid, 0, 0, 100)
+		if err != nil || len(events) != 1 || events[0].Action != api.VoiceModMute || events[0].Actor != m.mod ||
+			events[0].Target != m.member || events[0].ChannelID != (id.ID{}) || events[0].ToChannelID != nil {
+			t.Fatalf("events = %+v, %v; want one mute by the moderator that names no channel", events, err)
+		}
+		audit := voiceAudit(t, m.e)
+		if len(audit) != 1 || audit[0].Action != "voice.mute" || audit[0].Actor == nil || *audit[0].Actor != m.mod ||
+			audit[0].Target != m.member.String() || audit[0].Detail != m.cid.String() {
+			t.Fatalf("audit = %+v, want one voice.mute by the moderator detailed with the community", audit)
+		}
+		if got := m.feed.n.Load(); got != 1 {
+			t.Fatalf("the feed was told %d times, want 1", got)
+		}
+		m.calls.ProcessQueueForTest(t.Context())
+		if p := m.memberPerm(t); hasMic(p) {
+			t.Fatalf("the muted member's grant = %v, want no microphone", p)
+		}
+		// An allow of a role grants it too: a member in two calls needs it in both.
+		stage := m.callIn(t, m.to)
+		m.present(stage, m.memberDev)
+		m.muteRefused(t, "an unmute of a member who is also in a channel without the allow", m.member, m.modTok, 0, 0, detailNoPermission)
+		overwrite(t, repo, m.to, overwriteOfARole, m.modsRole, api.PermMuteMembers, 0)
+		m.muted(t, "an unmute where both of the member's channels allow it", m.member, m.modTok, 0, 0)
+		// The allow reaches no further than its channel: with the member out of every call the server-wide permission
+		// decides, and the moderator does not hold it.
+		m.present(stage)
+		m.present(m.room, deviceOf(t, m.e, m.ownerTok))
+		m.muteRefused(t, "a mute of a member in no call by a channel's allow", m.member, m.modTok, 1, 0, detailNoPermission)
+	})
+}
+
+// The Mute route names no channel, so before this change it never asked whether the moderator could see the channel
+// the member sits in. It refuses now, with the answer a channel's deny gets: a 404 here would tell anyone, with the
+// permission or without, that the member is in a channel hidden from them.
+func TestAModeratorCannotMuteAMemberInAChannelTheyCannotView(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		m := newVoiceEnv(t, repo)
+		muters := createRole(t, m.e, m.cid, m.ownerTok, "muters", 11, api.PermMuteMembers)
+		grant(t, m.e, m.cid, m.ownerTok, m.mod, muters, http.StatusNoContent)
+		// What a deny in a channel the moderator can view answers.
+		overwrite(t, repo, m.ch, overwriteOfARole, muters, 0, api.PermMuteMembers)
+		_, denied := putVoiceMod(m.e, m.cid, m.member, m.modTok, 1, 0)
+		noOverwrite(t, repo, m.ch, overwriteOfARole, muters)
+		// "voice" becomes private to the member: the moderator, who holds mute_members in the whole server, cannot view it.
+		everyone := everyoneRoleOf(t, m.e, m.cid)
+		overwrite(t, repo, m.ch, overwriteOfARole, everyone, 0, api.PermViewChannel)
+		overwrite(t, repo, m.ch, overwriteOfAMember, m.member, api.PermViewChannel, 0)
+		status, body := putVoiceMod(m.e, m.cid, m.member, m.modTok, 1, 0)
+		if status != http.StatusForbidden || !bytes.Equal(body, denied) {
+			t.Fatalf("a mute of a member in a channel the moderator cannot view = %d %x, want 403 %x (a channel's deny)", status, body, denied)
+		}
+		// An allow of mute_members there gives nothing to someone who cannot view the channel.
+		overwrite(t, repo, m.ch, overwriteOfAMember, m.mod, api.PermMuteMembers, 0)
+		m.muteRefused(t, "a mute by an allow in a channel the moderator cannot view", m.member, m.modTok, 1, 0, detailNoPermission)
+		m.nothingRemoved(t, "a refused mute")
+		if flags := m.flagsOf(t); len(flags) != 0 {
+			t.Fatalf("a refused mute stored %v", flags)
+		}
+		// Someone with no mute_members anywhere gets the same answer, so it tells nobody where the member is.
+		_, plainTok, _ := m.moderator(t, "plain", 12, 0)
+		if status, body := putVoiceMod(m.e, m.cid, m.member, plainTok, 1, 0); status != http.StatusForbidden || !bytes.Equal(body, denied) {
+			t.Fatalf("a mute without the permission = %d %x, want 403 %x", status, body, denied)
+		}
+		// The owner sees every channel.
+		m.muted(t, "the owner's mute of a member in a private channel", m.member, m.ownerTok, 1, 0)
+	})
+}
+
+// A room the SFU cannot list is no answer to "where is the member": nothing is decided on a guess.
+func TestAMuteWhoseCallCannotBeListedChangesNothing(t *testing.T) {
+	m := newMoveEnv(t, 0)
+	m.stub.mu.Lock()
+	m.stub.listFail = errors.New("stub SFU: the room cannot be listed")
+	m.stub.mu.Unlock()
+	if status, _ := putVoiceMod(m.e, m.cid, m.member, m.ownerTok, 1, 0); status != http.StatusInternalServerError {
+		t.Fatalf("a mute while the member's call cannot be listed = %d, want 500", status)
+	}
+	m.nothingRemoved(t, "a mute that could not be decided")
+	if flags := m.flagsOf(t); len(flags) != 0 {
+		t.Fatalf("a mute that could not be decided stored %v", flags)
+	}
+}
+
+// ---- move_members: POST /v1/channels/{id}/voice/{user_id}/move and /disconnect ----
+
+// The move routes already answered a channel the caller cannot view as they answer an unknown one (voiceModChannel);
+// this pins it for the source and for a move's destination.
+func TestMoveInAnUnviewableChannelAnswersAsIfItDidNotExist(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		m := newVoiceEnv(t, repo)
+		everyone := everyoneRoleOf(t, m.e, m.cid)
+		unknown := id.New()
+		moveFrom := func(from, to id.ID) (int, []byte) {
+			return m.e.Do(http.MethodPost, "/v1/channels/"+from.String()+"/voice/"+m.member.String()+"/move", m.modTok, []any{to[:]})
+		}
+		disconnectFrom := func(from id.ID) (int, []byte) {
+			return m.e.Do(http.MethodPost, "/v1/channels/"+from.String()+"/voice/"+m.member.String()+"/disconnect", m.modTok, []any{})
+		}
+		wantStatus, want := moveFrom(m.ch, unknown)
+		if code, detail := refusal(t, want); wantStatus != http.StatusNotFound || code != codeNotFound || detail != detailNoSuchObject {
+			t.Fatalf("a move into an unknown channel = %d %s %q, want 404 %s %q", wantStatus, code, detail, codeNotFound, detailNoSuchObject)
+		}
+		same := func(what string, status int, body []byte) {
+			t.Helper()
+			if status != wantStatus || !bytes.Equal(body, want) {
+				t.Fatalf("%s = %d %x, want the unknown channel's %d %x", what, status, body, wantStatus, want)
+			}
+		}
+		// The destination is private to the member; the moderator holds move_members in the whole server.
+		overwrite(t, repo, m.to, overwriteOfARole, everyone, 0, api.PermViewChannel)
+		overwrite(t, repo, m.to, overwriteOfAMember, m.member, api.PermViewChannel, 0)
+		status, body := moveFrom(m.ch, m.to)
+		same("a move into a channel the moderator cannot view", status, body)
+		// The source is private to the member.
+		noOverwrite(t, repo, m.to, overwriteOfARole, everyone)
+		overwrite(t, repo, m.ch, overwriteOfARole, everyone, 0, api.PermViewChannel)
+		overwrite(t, repo, m.ch, overwriteOfAMember, m.member, api.PermViewChannel, 0)
+		status, body = moveFrom(m.ch, m.to)
+		same("a move out of a channel the moderator cannot view", status, body)
+		status, body = disconnectFrom(m.ch)
+		same("a disconnect in a channel the moderator cannot view", status, body)
+		status, body = disconnectFrom(unknown)
+		same("a disconnect in an unknown channel", status, body)
+		m.nothingRemoved(t, "a refused move")
+	})
+}
+
+// ---- the rank rule and the administrator, for all three ----
+
+// A right a channel grants is still bound by the role order: its holder acts only on members whose highest role is
+// below their own, never on the owner and never on themself.
+func TestTheRoleOrderRuleStillHoldsPerChannel(t *testing.T) {
+	t.Run("manage messages", func(t *testing.T) {
+		onEachEngine(t, func(t *testing.T, repo store.Repository) {
+			f := newRemovalFixture(t, repo)
+			helpers := f.role(t, "helpers", 5, 0)
+			helper, peer := f.member(t, helpers), f.member(t, helpers)
+			senior := f.member(t, f.role(t, "seniors", 6, 0))
+			support, group := f.textChannel(t, "support")
+			overwrite(t, repo, support, overwriteOfARole, helpers, api.PermManageMessages, 0)
+			f.message(t, group, 2, peer.dev.ID)
+			f.message(t, group, 3, senior.dev.ID)
+			f.message(t, group, 4, f.owner.dev.ID)
+			f.message(t, group, 5, helper.dev.ID)
+			for _, c := range []struct {
+				what string
+				seq  uint64
+			}{{"a member with the same role", 2}, {"a member with a higher role", 3}, {"the owner", 4}, {"the moderator", 5}} {
+				f.refused(t, "a removal of a message by "+c.what, f.remove(t, helper, group, c.seq),
+					http.StatusForbidden, codeForbidden, detailRemovalRank, group, c.seq)
+			}
+			f.removed(t, "a removal of a message by a member below", f.remove(t, helper, group, 1), group, 1)
+		})
+	})
+	t.Run("mute members", func(t *testing.T) {
+		onEachEngine(t, func(t *testing.T, repo store.Repository) {
+			m := newVoiceEnv(t, repo)
+			// The moderator's role holds no mute_members: "voice" allows it to the role. A peer holds the same role.
+			peer, peerTok := m.e.NewUser("peer")
+			joinCommunity(t, m.e, m.cid, peerTok)
+			grant(t, m.e, m.cid, m.ownerTok, peer, m.modsRole, http.StatusNoContent)
+			senior, seniorTok, _ := m.moderator(t, "senior", 11, 0)
+			overwrite(t, repo, m.ch, overwriteOfARole, m.modsRole, api.PermMuteMembers, 0)
+			owner := userOf(t, m.e, m.ownerTok)
+			m.present(m.room, deviceOf(t, m.e, m.ownerTok), m.memberDev, deviceOf(t, m.e, peerTok), deviceOf(t, m.e, seniorTok),
+				deviceOf(t, m.e, m.modTok))
+			m.muteRefused(t, "a mute of a member with the same role", peer, m.modTok, 1, 0, detailRank)
+			m.muteRefused(t, "a mute of a member with a higher role", senior, m.modTok, 1, 0, detailRank)
+			m.muteRefused(t, "a mute of the owner", owner, m.modTok, 1, 0, detailOwner)
+			m.muteRefused(t, "a mute of oneself", m.mod, m.modTok, 1, 0, detailRank)
+			m.nothingRemoved(t, "a mute the rank refuses")
+			m.muted(t, "a mute of a member below", m.member, m.modTok, 1, 0)
+		})
+	})
+	t.Run("move members", func(t *testing.T) {
+		onEachEngine(t, func(t *testing.T, repo store.Repository) {
+			m := newVoiceEnv(t, repo)
+			// A moderator whose role holds no move_members: both channels allow it to them.
+			chanmod, chanmodTok, role := m.moderator(t, "chanmod", 12, 0)
+			peer, peerTok := m.e.NewUser("peer")
+			joinCommunity(t, m.e, m.cid, peerTok)
+			grant(t, m.e, m.cid, m.ownerTok, peer, role, http.StatusNoContent)
+			for _, ch := range []id.ID{m.ch, m.to} {
+				overwrite(t, repo, ch, overwriteOfAMember, chanmod, api.PermMoveMembers, 0)
+			}
+			owner := userOf(t, m.e, m.ownerTok)
+			m.present(m.room, deviceOf(t, m.e, m.ownerTok), m.memberDev, deviceOf(t, m.e, peerTok), deviceOf(t, m.e, chanmodTok))
+			for _, c := range []struct {
+				what   string
+				target id.ID
+				detail string
+			}{{"a member with the same role", peer, detailRank}, {"the owner", owner, detailOwner}, {"oneself", chanmod, detailRank}} {
+				for name, act := range map[string]func(id.ID) (int, []byte){
+					"move":       func(u id.ID) (int, []byte) { return m.move(u, m.to, chanmodTok) },
+					"disconnect": func(u id.ID) (int, []byte) { return m.disconnect(u, chanmodTok) },
+				} {
+					status, body := act(c.target)
+					if status != http.StatusForbidden {
+						t.Fatalf("a %s of %s = %d %x, want 403", name, c.what, status, body)
+					}
+					if code, detail := refusal(t, body); code != codeForbidden || detail != c.detail {
+						t.Fatalf("a %s of %s = %s %q, want %s %q", name, c.what, code, detail, codeForbidden, c.detail)
+					}
+				}
+			}
+			m.nothingRemoved(t, "a move the rank refuses")
+			if status, body := m.move(m.member, m.to, chanmodTok); status != http.StatusNoContent {
+				t.Fatalf("a move of a member below = %d %s, want 204", status, m.e.ErrCode(body))
+			}
+		})
+	})
+}
+
+// The owner and an administrator hold every permission in every channel: no overwrite takes a moderation right from
+// them, and none hides a channel from them.
+func TestAnAdministratorKeepsEveryModerationRightInEveryChannel(t *testing.T) {
+	const taken = api.PermViewChannel | api.PermManageMessages | api.PermMuteMembers | api.PermMoveMembers
+	t.Run("manage messages", func(t *testing.T) {
+		onEachEngine(t, func(t *testing.T, repo store.Repository) {
+			f := newRemovalFixture(t, repo)
+			admins := f.role(t, "admins", 9, api.PermAdministrator)
+			admin := f.member(t, admins)
+			staff, group := f.textChannel(t, "staff")
+			f.message(t, group, 2, f.authorDev)
+			// Every overwrite that could take the channel or the right: from @everyone, the role, the administrator
+			// and the owner.
+			overwrite(t, repo, staff, overwriteOfARole, f.everyone, 0, taken)
+			overwrite(t, repo, staff, overwriteOfARole, admins, 0, taken)
+			overwrite(t, repo, staff, overwriteOfAMember, admin.user.ID, 0, taken)
+			overwrite(t, repo, staff, overwriteOfAMember, f.owner.user.ID, 0, taken)
+			f.removed(t, "an administrator's removal in a channel that denies them everything", f.remove(t, admin, group, 1), group, 1)
+			f.removed(t, "the owner's removal in a channel that denies them everything", f.remove(t, f.owner, group, 2), group, 2)
+		})
+	})
+	t.Run("mute and move members", func(t *testing.T) {
+		onEachEngine(t, func(t *testing.T, repo store.Repository) {
+			m := newVoiceEnv(t, repo)
+			admin, adminTok, admins := m.moderator(t, "admin", 20, api.PermAdministrator)
+			owner := userOf(t, m.e, m.ownerTok)
+			everyone := everyoneRoleOf(t, m.e, m.cid)
+			// The member keeps the view of both channels, so a move's destination admits them; everyone else, the
+			// administrator's role, the administrator and the owner are denied the view and the rights in both.
+			for _, ch := range []id.ID{m.ch, m.to} {
+				overwrite(t, repo, ch, overwriteOfARole, everyone, 0, taken)
+				overwrite(t, repo, ch, overwriteOfARole, admins, 0, taken)
+				overwrite(t, repo, ch, overwriteOfAMember, admin, 0, taken)
+				overwrite(t, repo, ch, overwriteOfAMember, owner, 0, taken)
+				overwrite(t, repo, ch, overwriteOfAMember, m.member, api.PermViewChannel|api.PermConnect, 0)
+			}
+			m.muted(t, "an administrator's mute in a channel that denies them everything", m.member, adminTok, 1, 0)
+			m.muted(t, "the owner's unmute in a channel that denies them everything", m.member, m.ownerTok, 0, 0)
+			if status, body := m.move(m.member, m.to, adminTok); status != http.StatusNoContent {
+				t.Fatalf("an administrator's move between channels that deny them everything = %d %s, want 204", status, m.e.ErrCode(body))
+			}
+			if status, body := m.disconnect(m.member, m.ownerTok); status != http.StatusNoContent {
+				t.Fatalf("the owner's disconnect in a channel that denies them everything = %d %s, want 204", status, m.e.ErrCode(body))
+			}
+		})
+	})
+}
+
+// ---- under the community lock ----
+
+// A change that commits after a route's checks and before its transaction is seen: the view of the channel and the
+// channel's permission are taken again inside the transaction, under the community lock (beforeTx is that change).
+func TestAModerationRightIsCheckedAgainUnderTheLock(t *testing.T) {
+	t.Run("manage messages", func(t *testing.T) {
+		onEachEngine(t, func(t *testing.T, repo store.Repository) {
+			// Only the routes read through the hooked repository: the session middleware keeps the plain one, so the
+			// first transaction after arming is the removal's.
+			hooked := &beforeTx{Repository: repo}
+			f := newRemovalFixtureWired(t, repo, func(d *api.Deps) { d.Repo = hooked })
+			mods := f.role(t, "mods", 5, api.PermManageMessages)
+			mod := f.member(t, mods)
+			support, group := f.textChannel(t, "support")
+			ran := 0
+			// The channel is taken from the moderator between the route's first look and its transaction.
+			hooked.arm(func() {
+				ran++
+				overwrite(t, repo, support, overwriteOfAMember, mod.user.ID, 0, api.PermViewChannel)
+			})
+			f.refused(t, "a removal whose channel was hidden before the transaction", f.remove(t, mod, group, 1),
+				http.StatusNotFound, codeNotFound, detailNoSuchObject, group, 1)
+			// The channel's allow is withdrawn in the same window.
+			helpers := f.role(t, "helpers", 4, 0)
+			helper := f.member(t, helpers)
+			overwrite(t, repo, support, overwriteOfARole, helpers, api.PermManageMessages, 0)
+			hooked.arm(func() {
+				ran++
+				noOverwrite(t, repo, support, overwriteOfARole, helpers)
+			})
+			f.refused(t, "a removal whose allow was withdrawn before the transaction", f.remove(t, helper, group, 1),
+				http.StatusForbidden, codeForbidden, detailNoManage, group, 1)
+			if ran != 2 {
+				t.Fatalf("the changes ran %d times, want once before each transaction", ran)
+			}
+			if events, notified := f.recorded(t); events != 0 || notified != 0 {
+				t.Fatalf("the refused removals recorded %d events and %d notifications", events, notified)
+			}
+		})
+	})
+	t.Run("mute members", func(t *testing.T) {
+		onEachEngine(t, func(t *testing.T, repo store.Repository) {
+			hooked := &beforeTx{Repository: repo}
+			m := newMoveEnvOn(t, newEnvOn(t, hooked), 0)
+			ran := 0
+			// "voice" allows the moderator mute_members; the allow is withdrawn before the transaction.
+			overwrite(t, repo, m.ch, overwriteOfAMember, m.mod, api.PermMuteMembers, 0)
+			hooked.arm(func() {
+				ran++
+				noOverwrite(t, repo, m.ch, overwriteOfAMember, m.mod)
+			})
+			m.muteRefused(t, "a mute whose allow was withdrawn before the transaction", m.member, m.modTok, 1, 0, detailNoPermission)
+			// The role's server-wide permission is denied in "voice" before the transaction.
+			muters := createRole(t, m.e, m.cid, m.ownerTok, "muters", 11, api.PermMuteMembers)
+			grant(t, m.e, m.cid, m.ownerTok, m.mod, muters, http.StatusNoContent)
+			hooked.arm(func() {
+				ran++
+				overwrite(t, repo, m.ch, overwriteOfARole, muters, 0, api.PermMuteMembers)
+			})
+			m.muteRefused(t, "a mute whose channel denied it before the transaction", m.member, m.modTok, 1, 0, detailNoPermission)
+			if ran != 2 {
+				t.Fatalf("the changes ran %d times, want once before each transaction", ran)
+			}
+			m.nothingRemoved(t, "a mute refused under the lock")
+			if flags := m.flagsOf(t); len(flags) != 0 {
+				t.Fatalf("a mute refused under the lock stored %v", flags)
+			}
+		})
+	})
+}

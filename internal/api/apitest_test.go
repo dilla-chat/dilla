@@ -68,7 +68,13 @@ func newEnv(t *testing.T) *env {
 	}
 	repo := sqlite.New(write, read)
 	t.Cleanup(func() { _ = repo.Close() })
+	return newEnvOn(t, repo)
+}
 
+// newEnvOn is newEnv over a migrated repository the caller owns and closes: the Postgres leg of a test that runs on
+// both engines (policyEngines).
+func newEnvOn(t *testing.T, repo store.Repository) *env {
+	t.Helper()
 	clk := clock.NewFake(time.Unix(1_790_000_000, 0).UTC())
 	e := &env{
 		t:    t,

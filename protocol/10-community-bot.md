@@ -1759,12 +1759,27 @@ meanings. Owners and administrators are exempt from automatic moderation.
 | `GET /v1/bot-runtime/installations/{installation}/moderation/removals/{request}` | B, ready installation with removal capability | — | `[action_id,community_id,group_id,actor_user_id,actor_device_id,target_seq,removal_revision,accepted_at]`; authoritative accepted-action lookup for encrypted case attachment |
 | `GET /v1/groups/{group}/moderation/removals?after=N&limit=L` | E or B, group access | — | `[removal_rows, next_revision]` |
 
-Removal request IDs are idempotency keys. An exact accepted proof/signature replay
-returns its original receipt before checking proof expiry or mutable moderator
-authority. If no receipt exists and the proof is outside its acceptance window,
-the server returns `400 E_REMOVAL_PROOF_EXPIRED`; the signer may create a fresh
-proof with the same request ID. Clients must preserve the exact proof after any
-unknown network outcome and must not infer expiry from transport errors.
+A removal acts in the channel the group is the text group of. The session's user
+must be able to view that channel, with its overwrites applied (`09` § Permissions;
+the owner and an administrator view every channel). A group whose channel the
+caller cannot view, a group whose channel is gone and a caller who is not a member
+of the community all answer `404 E_NOT_FOUND` with the body an unknown group gets,
+before the proof, the signature or a receipt is looked at, so the route does not
+reveal a private channel's group. The caller then needs `manage_messages` in that
+channel, resolved with the channel's overwrites (`403 E_FORBIDDEN` otherwise): a
+channel's deny removes it there and its allow grants it there. The rank rule is
+the community's: the caller's highest role is strictly above the uploader's (the
+owner is above every role, and a caller who holds no role is above nobody). The
+view, the permission and the rank are checked under the community lock in the
+transaction that accepts the removal.
+
+Removal request IDs are idempotency keys. For a caller who can view the channel,
+an exact accepted proof/signature replay returns its original receipt before
+checking proof expiry, the permission or the rank. If no receipt exists and the
+proof is outside its acceptance window, the server returns
+`400 E_REMOVAL_PROOF_EXPIRED`; the signer may create a fresh proof with the same
+request ID. Clients must preserve the exact proof after any unknown network
+outcome and must not infer expiry from transport errors.
 
 Role lists have at most 100 unique ids and entries are `[role_id, emoji|null]`,
 emoji at most32 UTF8 bytes. Configuring human must satisfy normal rank and

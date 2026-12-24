@@ -37,7 +37,12 @@ func (f *countingVoiceFeed) VoiceModerationChanged(id.ID) { f.n.Add(1) }
 // newMoveEnv builds moveEnv; maxVoice is livekit.max_voice_participants (0 counts nothing).
 func newMoveEnv(t *testing.T, maxVoice int) *moveEnv {
 	t.Helper()
-	e := newEnv(t)
+	return newMoveEnvOn(t, newEnv(t), maxVoice)
+}
+
+// newMoveEnvOn is newMoveEnv over e, whose repository the caller chose (newEnvOn: a test on both engines).
+func newMoveEnvOn(t *testing.T, e *env, maxVoice int) *moveEnv {
+	t.Helper()
 	log := slog.New(slog.DiscardHandler)
 	stub := &stubSFU{}
 	calls := api.NewCalls(e.Repo, api.NewResolver(e.Repo), stub,

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"errors"
 	"math"
@@ -82,6 +83,12 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	communityID := *group.CommunityID
+	// A moderation action in a channel needs the actor to see that channel. This comes before anything else is said
+	// about the group: every answer below would tell a private channel's group from one that does not exist.
+	if _, err := removalChannel(r.Context(), h.deps.Repo, group, s.UserID); err != nil {
+		server.WriteError(w, h.deps.storeError(r, err))
+		return
+	}
 	requestNow := h.deps.Clock.Now().Unix()
 	if requestNow < 0 {
 		server.WriteError(w, server.Errorf(server.CodeUnavailable, "server clock is invalid"))
@@ -110,7 +117,8 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// An exact replay returns the immutable original receipt even after the
-	// acceptance window has expired or the actor's role has since changed.
+	// acceptance window has expired or the actor's role has since changed. The
+	// actor still has to see the channel (removalChannel above).
 	prior, priorErr := h.deps.Repo.GetModerationRemoval(r.Context(), groupID, proof.RequestID)
 	if priorErr == nil {
 		if bytes.Equal(prior.Proof, body.Proof) && bytes.Equal(prior.Signature, body.Signature) {
@@ -179,7 +187,7 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		if actorUser.Kind == 1 {
 			return botRemovalRefused()
 		}
-		targetUser, err := authorizeMessageRemoval(r, tx, communityID, groupID, lockedGroup.TargetID, s.UserID, proof.TargetSequence)
+		targetUser, err := authorizeMessageRemoval(r, tx, communityID, lockedGroup, s.UserID, proof.TargetSequence)
 		if err != nil {
 			return err
 		}
@@ -212,21 +220,43 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 	writeRemovalResult(w, accepted)
 }
 
-func authorizeMessageRemoval(r *http.Request, repo store.Repository, communityID, groupID, channelID, actorID id.ID, targetSeq uint64) (id.ID, error) {
-	if targetSeq == 0 || targetSeq > math.MaxInt64 {
-		return id.ID{}, server.Errorf(server.CodeInvalidRequest, "invalid target sequence")
+// removalChannel is the channel g's messages are in, for an actor who may see it: g's target, a live channel of g's
+// community that the actor can view with the channel's overwrites applied (Resolver.Require, the check every channel
+// route makes, visibleIn). Anything else is the 404 an unknown group gets, byte for byte, so the route does not tell a
+// private channel's group from no group: the actor is not a member of the community, an overwrite takes the channel
+// from them, the channel is gone, or it is another community's. The owner and an administrator see every channel.
+func removalChannel(ctx context.Context, repo store.Repository, g store.GroupRow, actor id.ID) (store.ChannelRow, error) {
+	ch, err := repo.GetChannel(ctx, g.TargetID)
+	if err != nil {
+		return ch, notFound(err)
 	}
-	if _, err := repo.GetMember(r.Context(), communityID, actorID); err != nil {
-		return id.ID{}, notFound(err)
+	if g.CommunityID == nil || ch.CommunityID == nil || *ch.CommunityID != *g.CommunityID {
+		return ch, notFound(store.ErrNotFound)
 	}
-	actor, err := LoadSnapshot(r.Context(), repo, communityID, actorID, &channelID)
+	return ch, notFound(NewResolver(repo).Require(ctx, actor, ch, PermViewChannel))
+}
+
+// authorizeMessageRemoval decides one removal inside the transaction that holds the community lock, and answers the
+// user whose message it is. The actor must still see the group's channel (removalChannel: 404 otherwise, for someone
+// who is not a member too) and hold manage_messages in that channel, as ResolveChannel resolves it: a channel's deny
+// removes the right there, its allow grants it there, and the owner and an administrator hold it everywhere (403
+// otherwise). The rank rule is the community's: the uploader's highest role is below the actor's.
+func authorizeMessageRemoval(r *http.Request, repo store.Repository, communityID id.ID, group store.GroupRow, actorID id.ID, targetSeq uint64) (id.ID, error) {
+	ch, err := removalChannel(r.Context(), repo, group, actorID)
 	if err != nil {
 		return id.ID{}, err
 	}
-	if !actor.Resolve(actorID).Has(PermManageMessages) {
+	if targetSeq == 0 || targetSeq > math.MaxInt64 {
+		return id.ID{}, server.Errorf(server.CodeInvalidRequest, "invalid target sequence")
+	}
+	actor, err := LoadSnapshot(r.Context(), repo, communityID, actorID, &ch.ID)
+	if err != nil {
+		return id.ID{}, err
+	}
+	if !actor.ResolveChannel(actorID).Has(PermManageMessages) {
 		return id.ID{}, server.Errorf(server.CodeForbidden, "manage messages permission required")
 	}
-	message, err := repo.GetAppMessage(r.Context(), groupID, targetSeq)
+	message, err := repo.GetAppMessage(r.Context(), group.GroupID, targetSeq)
 	if err != nil {
 		return id.ID{}, notFound(err)
 	}
