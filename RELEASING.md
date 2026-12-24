@@ -37,6 +37,21 @@ which is `WireVersion` in `internal/auth/session.go` and `WIRE_VERSION` in `core
 agree. An older file keeps the wire it shipped. `npm run check:release-notes` checks this in CI, so a wire bump
 cannot merge with notes that still say the old number.
 
+Desktop notes may also have **one line** that reads `Server: <version>`, for example `Server: 0.6.0`, next to the
+`Wire:` line. It says that this desktop release goes out together with that server release, and must wait for it
+([Release the server and the desktop together](#release-the-server-and-the-desktop-together)). The rules, which the
+same check enforces:
+
+- `<version>` is a server version whose notes file `docs/releases/server/<version>.md` exists, so both notes ship in
+  the one pull request;
+- the newest desktop notes **must** have the line when their `Wire:` differs from the previous desktop notes', so a
+  wire change can never be tagged without naming its server release;
+- any other desktop release may have it, when it needs its server release for another reason;
+- server notes never have it, and no notes file has two.
+
+The line is a promise the sign workflow keeps: for a release whose notes have it, "desktop sign" refuses at its gate
+unless the release will really be held.
+
 What the GitHub release shows:
 
 - **Server:** the notes file, then a generated table of which files changed since the previous server release
@@ -299,6 +314,11 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
   `main` for the same tag and release run. The draft stays; do not delete it. If that run starves too, dispatch it
   yourself: `gh workflow run desktop-sign.yml --ref main -f tag=<tag> -f release_run=<desktop release run id>`.
   The gate refuses it if the draft holds anything but the five Linux files.
+- A gate that refused with "names a server release ... must wait for the owner's go": the notes have a `Server:`
+  line, and `desktop-publish` has no required reviewer, or could not be read. Nothing was built and the draft is
+  untouched. Switch the hold on
+  ([Release the server and the desktop together](#release-the-server-and-the-desktop-together), step 2) and dispatch
+  "desktop sign" yourself, with the command above.
 - Anything else that failed in "desktop sign" before `publish`'s last step left the release a **draft**. Fix the cause on
   `main`, then either dispatch desktop sign as above (when the draft holds only the five Linux files; the draft
   stays), or delete the draft (`gh release delete <tag> --yes`, keeping the tag) and run "desktop release" by hand
@@ -306,7 +326,8 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
 - Once `attach` has uploaded anything, the draft holds more than the Linux files, and the gate refuses a fresh
   dispatch. So after a failure at or after that upload, in `attach` or in `publish`, only the second way is left:
   delete the draft and run "desktop release" by hand from the tag. That builds, notarizes and signs again, on a new
-  Mac job.
+  Mac job. For the same reason ci-rerun-starved dispatches nothing once `attach` has succeeded, even when a later job
+  never got a runner: a starved `feed` is re-run by hand (it may be), and a starved `publish` is recovered this way.
 - A run whose `publish` job shows **Waiting** has not failed: the release is held
   ([Release the server and the desktop together](#release-the-server-and-the-desktop-together)). Nothing is public and
   the run stays that way until its reviewer approves or rejects it. Anything that watches the run must treat this as
@@ -385,8 +406,10 @@ Two things must have been seen to work before a wire release depends on the hold
 
 1. one ordinary release through `attach` and `publish` with no reviewer set, to the live feed;
 2. one rehearsal: an ordinary release held for ten minutes (steps 2, 3, 5 and 7 below, with no server release), then
-   approved. While it waits, check that a second release could not overtake it. This is the question every other
-   sign run's gate asks, and it must list the waiting run:
+   approved. Give its desktop notes a `Server:` line that names the current server release: then the gate's own check
+   of the reviewer runs for the first time, with the workflow's token, and a wrong assumption costs a refused gate
+   and not a Mac build. While the release waits, check that a second release could not overtake it. This is the
+   question every other sign run's gate asks, and it must list the waiting run:
 
    ```sh
    gh api 'repos/dilla-chat/dilla/actions/workflows/desktop-sign.yml/runs?status=waiting' --jq '[.workflow_runs[].id]'
@@ -395,7 +418,10 @@ Two things must have been seen to work before a wire release depends on the hold
 ### The steps
 
 1. **The pull request.** It ships both releases: `docs/releases/server/<version>.md` and
-   `docs/releases/desktop/<version>.md`, the desktop version in `Cargo.toml`, and the change itself. Merge it.
+   `docs/releases/desktop/<version>.md`, the desktop version in `Cargo.toml`, and the change itself. The desktop notes
+   name the server release on one line, `Server: <version>`
+   ([The notes and their Wire line](#the-notes-and-their-wire-line)). `npm run check:release-notes` demands the line
+   when the wire changes. Merge it.
 2. **Switch the hold on**, and read it back. The reviewer is you:
 
    ```sh
@@ -408,6 +434,13 @@ Two things must have been seen to work before a wire release depends on the hold
    The second command must print `[false,"<your login>"]`. If it prints nothing, there is no hold: do not tag. Send
    the whole body every time, because a `PUT` may reset what it leaves out, and trust only what the read-back shows.
    `prevent_self_review` must stay `false`: the same person pushes the tag and approves.
+
+   The gate checks the same thing for you. For a release whose notes have a `Server:` line, `gate` reads the
+   environment and refuses, before the Mac and Windows builds start, unless it finds a required reviewer there. It
+   also refuses when it cannot read the environment at all. A refused gate costs no build: the draft still holds only
+   the Linux files, so switch the hold on and dispatch "desktop sign" again
+   ([When a desktop run fails](#when-a-desktop-run-fails)). A release **without** the line is not checked: there, the
+   read-back above is all there is.
 3. **Tag the desktop only**, as in [Cut a release](#cut-a-release-1), and watch "desktop release" and then "desktop
    sign". A Mac job that never got a runner is retried as always. Wait until the sign run's page shows `publish` as
    *Waiting*, with a "Review deployments" button, and check that the draft is complete:
@@ -460,6 +493,9 @@ follow [When a desktop run fails](#when-a-desktop-run-fails).
   admin is the owner.
 - **It does not hold the server.** The server release is created published, in one step, on purpose. Tag it only when
   the desktop draft is waiting.
+- **The gate guards only a declared hold.** Without a `Server:` line in the notes, nothing checks that the reviewer is
+  set, and a forgotten switch publishes at once. The line also does not check which server release is public: the
+  approval is the moment to look.
 
 ## The feeds and the Pages site
 
