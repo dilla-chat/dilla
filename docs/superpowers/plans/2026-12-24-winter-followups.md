@@ -410,7 +410,30 @@
 - [ ] **Step 3: Run** `go test ./internal/bot/... ./cmd/dillabot/... -count=1`, `go vet`, `gofmt -l` and `golangci-lint run ./internal/bot/... ./cmd/dillabot/...`. Then rebuild the Bot and the test host and run `clients/desktop/dilla-client/tests/releases.rs` (it includes `a_pruned_bot_resyncs_its_leaf_and_posts_again`). Expected: PASS.
 - [ ] **Step 4: Commit**, one commit per numbered behaviour where they separate cleanly.
 
+### Task 15: The protocol and the user guide say what the retention floor and the Bot's resync now do
+
+**Context:** Tasks 10 and 11 changed behaviour the protocol documents describe, and their reviews left the documents and a few small points open (kept in the plan's SDD workspace: `task-10-r12-review.md` Minors 3 to 7, `task-11-review.md`, `task-11-s1-report.md` concern 2, `task-11-bot-report.md` concern 8).
+
+**Files:**
+- Modify: `protocol/07-versioning.md`, `protocol/10-community-bot.md`, `protocol/02-delivery-service.md` (only where it still states an earlier rule)
+- Modify: the user guide page that describes the Bot in a channel and the Devices list (`docs/user/`; find the pages)
+- Modify: `internal/ds/retention.go` and its test, `internal/gateway/` (the daily `last_seen` write) and its test, and the three comments the review names
+- Not in this task: anything in `internal/bot/**` or `cmd/dillabot/**` (Task 14 is there)
+
+**Behaviour and text:**
+- `protocol/07-versioning.md` gets the rows its own change process asks for: the retention floor of `protocol/02` § Retention (a current member holds it while seen or acknowledging inside the window, at 0 with no cursor), and the Bot-channel rules of `protocol/10` (a Bot's own-leaf resync of a text group needs its leaf and a Bot channel it participates in; a heal cannot join a Bot to a text group; a Bot registers a text group only for its Bot channel). No wire version changes; say so in the rows as that document expects.
+- `protocol/10-community-bot.md` § Bot channels states those three server rules and that a Bot whose text-group history was pruned rejoins by resyncing its own leaf, and otherwise is reported for a re-add.
+- The user guide says, in one or two plain sentences where the Bot in a channel is described: if the Bot falls behind in a channel it catches up by itself, and when it cannot, the Bot page shows "Add the Bot again".
+- The inactivity removal agrees with the floor by construction: a member that is stale and offline is still skipped when its cursor in that group moved inside the window (the review's check 5 gives the exact place).
+- The daily `last_seen` write cannot hold up a connection's read loop: it has a deadline, and whether or not it lands the next try is a day later (review Minors 3 and 4).
+- The three comments that still state round 1's rule are corrected (review Minor 6), and the two unpinned directions get their conformance cases (Minors 1 and 2) if they are one case each.
+
+- [ ] **Step 1: Write the failing tests:** `a_stale_offline_member_with_a_fresh_cursor_is_not_proposed_out` (ds), `the_daily_last_seen_write_has_a_deadline_and_is_tried_again_a_day_later` (gateway, fake clock), and the conformance cases for Minors 1 and 2.
+- [ ] **Step 2: Implement** the two small code changes.
+- [ ] **Step 3: Write the documents.** Run `npm run check:docs` and `npm run check:private-refs`.
+- [ ] **Step 4: Run** `go test ./internal/ds/ ./internal/store/... ./internal/gateway/... -count=1`, the store tests on Postgres, `golangci-lint`. Expected: PASS. Commit: code and documents apart.
+
 ## Order and models
 
-- **Order:** T1, T2 and T6 touch disjoint files, so they can run in parallel. T3 runs alone (opus). T4, then T5, because both touch `check-log-privacy.mjs`. T7 runs after T1 and T4, because it touches the messages.rs and session.rs areas. T8, then T9 (added 2026-12-24 for Jonas's "Remove, Rust peer"): T9 deletes what T8 replaces. T10 and T11 (added 2026-12-24 for Jonas's "Count cursorless as 0" and "Ask to be re-added"): T10 runs at once, because it touches the store and ds; T11 runs after the Bot cursor fix round, in the same files. T12 (added 2026-12-24, found while pruning) touches only the ci-local file-system scripts and runs at once. T13 (added 2026-12-24, from a flake that was a product bug) touches the vendored LiveKit SDK and dilla-media. T14 (added 2026-12-24, from the reviews of T11 and PR #310) follows the merge of main, in the Bot's service and daemon.
+- **Order:** T1, T2 and T6 touch disjoint files, so they can run in parallel. T3 runs alone (opus). T4, then T5, because both touch `check-log-privacy.mjs`. T7 runs after T1 and T4, because it touches the messages.rs and session.rs areas. T8, then T9 (added 2026-12-24 for Jonas's "Remove, Rust peer"): T9 deletes what T8 replaces. T10 and T11 (added 2026-12-24 for Jonas's "Count cursorless as 0" and "Ask to be re-added"): T10 runs at once, because it touches the store and ds; T11 runs after the Bot cursor fix round, in the same files. T12 (added 2026-12-24, found while pruning) touches only the ci-local file-system scripts and runs at once. T13 (added 2026-12-24, from a flake that was a product bug) touches the vendored LiveKit SDK and dilla-media. T14 (added 2026-12-24, from the reviews of T11 and PR #310) follows the merge of main, in the Bot's service and daemon. T15 (documents and the last review points of T10 and T11) touches the protocol documents, the delivery service's retention and the gateway.
 - **Models:** sonnet for T1, T2, T4, T5, T6, T7, T9; opus for T3, T8 (E2EE test design), T10 and T11 (retention and MLS group state) and the final reviews.
