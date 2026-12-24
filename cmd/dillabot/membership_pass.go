@@ -69,6 +69,32 @@ func textPollStage(err error) string {
 	return ""
 }
 
+// textPollJoin is a poll that failed in more than one stage: a group's failed sync (the membership stage) and a later
+// stage's failure. The whole is not transient when the group's failure is permanent, so each part is logged on its own
+// (textPollParts), at the level and through the line it takes alone (review r1 m-1). It unwraps to its parts, so
+// helper.Class, textPollStage and the health counting see the poll error as before.
+type textPollJoin struct{ parts []error }
+
+func (e *textPollJoin) Error() string   { return errors.Join(e.parts...).Error() }
+func (e *textPollJoin) Unwrap() []error { return e.parts }
+
+// joinPollStages is the poll error of a group failure (may be nil) and a later stage's failure.
+func joinPollStages(groupErr, stageErr error) error {
+	if groupErr == nil {
+		return stageErr
+	}
+	return &textPollJoin{parts: []error{groupErr, stageErr}}
+}
+
+// textPollParts is the failures to log for one poll: each part of a textPollJoin, or err itself.
+func textPollParts(err error) []error {
+	var joined *textPollJoin
+	if errors.As(err, &joined) {
+		return joined.parts
+	}
+	return []error{err}
+}
+
 // newTextPoller is an installation's hint-driven pass: membership (Welcomes, Bot channel groups), the gateway's group
 // subscriptions, and one page of the event journal drained. Each failure names its stage.
 func newTextPoller(membership installationMembership, session *client.Session, subscribe func(context.Context) error, events groupEventPoller) func(context.Context) error {
@@ -85,14 +111,14 @@ func newTextPoller(membership installationMembership, session *client.Session, s
 			groupErr = &textPollError{stage: textPollMembership, err: err}
 		}
 		if err := subscribe(ctx); err != nil {
-			return errors.Join(groupErr, &textPollError{stage: textPollSubscribe, err: err})
+			return joinPollStages(groupErr, &textPollError{stage: textPollSubscribe, err: err})
 		}
 		result, err := events.PollOnce(ctx, ignoredGroupEvents{})
 		if err == nil && result.RateLimited != nil {
-			return errors.Join(groupErr, result.RateLimited)
+			return joinPollStages(groupErr, result.RateLimited)
 		}
 		if err != nil {
-			return errors.Join(groupErr, &textPollError{stage: textPollEvents, err: err})
+			return joinPollStages(groupErr, &textPollError{stage: textPollEvents, err: err})
 		}
 		return groupErr
 	}

@@ -588,7 +588,11 @@ func (r *botGatewayRuntime) PollText(ctx context.Context) {
 		if ctx.Err() == nil {
 			r.noteEventsStage(installation, err)
 		}
-		if err != nil && ctx.Err() == nil {
+		if err == nil || ctx.Err() != nil {
+			continue
+		}
+		// A group's failed sync beside a later stage's failure logs each part on its own (review r1 m-1).
+		for _, err := range textPollParts(err) {
 			if refusal := client.RateLimitError(err); refusal != nil {
 				logBotRateLimit(r.log, installation, refusal)
 			} else {
