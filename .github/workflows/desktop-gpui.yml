@@ -231,7 +231,7 @@ jobs:
       # Linux only, as in the old web CI: they read docs and generated CSS byte for byte, and a Windows checkout is CRLF.
       - if: runner.os == 'Linux'
         run: node --test clients/desktop/strings/*.test.ts clients/desktop/design/*.test.ts
-      # Behaviour gates: every e2e test title has a row in clients/desktop/BEHAVIOUR-GATES.md (behaviour_gate_table_complete).
+      # Behaviour gates: every frozen retired-media title has a row in clients/desktop/BEHAVIOUR-GATES.md and every row cites a real test.
       - run: node --test scripts/behaviour-gates.test.mjs
       # Log privacy: no log line prints raw error text, a size, or a device/window name (a code or a kind instead).
       - run: node --test scripts/check-log-privacy.test.mjs
