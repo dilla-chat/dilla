@@ -49,6 +49,11 @@ updates:
       gomod-major:
         patterns: ["*"]
         update-types: ["major"]
+    ignore:
+      # B13 (go.mod): v2.20.1 went back to upstream pion dtls/v3 and does not build against the webrtc-pion fork's
+      # dtls/v4; later versions are still offered.
+      - dependency-name: "github.com/livekit/server-sdk-go/v2"
+        versions: ["2.20.1"]
   # The root package.json and its workspaces (packages/media, packages/protocol-vectors, e2e) share one lockfile.
   - package-ecosystem: npm
     directory: "/"
