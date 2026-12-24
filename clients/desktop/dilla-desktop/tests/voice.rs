@@ -5437,6 +5437,19 @@ fn a_full_call_says_it_is_full(cx: &mut TestAppContext) {
 
 /// Review L I1: `joinFailureKey`, code by code (shell-model.test.ts).
 #[test]
+fn a_gone_voice_channel_refreshes_the_channel_list() {
+    use dilla_client::ClientError;
+    let sync = |c: &str| ClientError::Sync(c.into());
+    assert!(voice::join_failure_refreshes(&sync("E_HTTP_404")));
+    assert!(voice::join_failure_refreshes(&sync("E_NOT_FOUND")));
+    assert!(!voice::join_failure_refreshes(&sync("E_CALL_FULL")));
+    assert!(!voice::join_failure_refreshes(&sync("E_CANCELLED")));
+    assert!(!voice::join_failure_refreshes(&ClientError::Network(
+        "x".into()
+    )));
+}
+
+#[test]
 fn a_join_failure_maps_as_the_web_s() {
     use dilla_client::ClientError;
     let key = |e: ClientError| voice::join_failure_key(&e);

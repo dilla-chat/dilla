@@ -2859,6 +2859,13 @@ fn handover_then(
                 if let Some(Some(key)) = failure {
                     join_notice(window, key, cx);
                 }
+                // A gone channel leaves the list: the structure is read again (one per failed join, `voice.gone` only).
+                if let Err(e) = &answer
+                    && join_failure_refreshes(e)
+                    && let Some(client) = client_of(window, cx)
+                {
+                    client.refresh();
+                }
                 tell(answer, cx);
             }
         });
@@ -2943,6 +2950,12 @@ pub fn join_failure_key(e: &dilla_client::ClientError) -> Option<&'static str> {
         | "E_TIER_MISMATCH" | "E_BINDING" => None,
         _ => Some("voice.failed"),
     }
+}
+
+/// Whether a join that answered `e` leaves the channel list stale: the channel is gone (`voice.gone`), so the structure is
+/// read again and the row goes. Never for a cancel or a full call.
+pub fn join_failure_refreshes(e: &dilla_client::ClientError) -> bool {
+    join_failure_key(e) == Some("voice.gone")
 }
 
 /// A join's error for the log: its kind and, for a refusal, its `E_*` code (the HTTP status was logged where it was

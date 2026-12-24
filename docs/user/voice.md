@@ -703,7 +703,7 @@ checks every device again.
 | "Voice is open in another dilla window." | Voice runs in one window at a time: use the window that has it, or close it |
 | "This voice is full." | The call has as many people as the instance allows |
 | "Could not join voice. Try again." | Press **join voice** again |
-| "That voice channel is gone, or you can no longer see it." | The channel was deleted, or your access to it ended, before you joined. There is nothing to join there; pick another channel |
+| "That voice channel is gone, or you can no longer see it." | The channel was deleted, or your access to it ended, before you joined. There is nothing to join there; pick another channel. After the notice the channel list is read again, so a deleted channel leaves it |
 | "{bot} isn't playing music here." | A music control reached a Bot that is not playing in this call (the notice shows the Bot's name where it says {bot}). Start something first, then try the control again |
 | "Voice moved to your other device." | You joined voice on another of your devices, and this one gave it up. It does not rejoin; press **join voice** to take it back |
 | "You were removed from voice." | Your device was taken out of the call; join again if you can still open the channel |
