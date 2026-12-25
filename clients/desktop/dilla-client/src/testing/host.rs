@@ -61,21 +61,10 @@ impl Drop for Host {
     }
 }
 
-/// Starts a test host on free ports. `web_root`: the built web client the host serves (the parity world), else none.
-/// A host that serves the web client is the parity world's, so it also runs in the host's parity-fixture mode
-/// (`-parity-fixture`: GET /v1/instance carries the marker that makes the web client's diagnostics deterministic).
+/// Starts a test host listening on `listen`, with a control listener on a port of the host's own pick.
+/// `web_root`: a directory the host serves at its public listener (`-web-root`), else none.
 pub fn start_host(tag: &str, listen: &str, web_root: Option<&Path>) -> Host {
-    launch(tag, listen, web_root, false)
-}
-
-/// [`start_host`] with the host's in-process LiveKit (`-sfu -sfu-any-port`: the host picks its signalling and ICE
-/// ports), listening on a port of the host's own pick: a browser the host serves reaches LiveKit at `ws://<listen>`
-/// through the host's `/rtc` gate (dilla-testhost's `-web-root` rule), and the host binds its listener before it names
-/// it there, so `127.0.0.1:0` is a real port by then (printed as `public …`). Never a port probed here and released: a
-/// parallel test can take it before the host binds it (CI run 44520186466). The parity world's fixtures whose viewer
-/// joins a call in the browser.
-pub fn start_host_with_sfu(tag: &str, web_root: Option<&Path>) -> Host {
-    launch_with(tag, "127.0.0.1:0", web_root, false, Sfu::Parity)
+    launch_with(tag, listen, web_root, false, Sfu::Off)
 }
 
 /// [`start_host`] with dilla's real Bot supervised beside the instance (`-bot`, see [`bot`]): the Bot is started and
@@ -88,14 +77,6 @@ pub fn start_bot_host(tag: &str, listen: &str) -> Host {
 /// Blocking.
 pub fn start_bot_host_with(tag: &str, listen: &str, extra: &[String]) -> Host {
     let host = launch_with_args(tag, listen, None, true, Sfu::Off, extra);
-    host.start_bot();
-    host
-}
-
-/// [`start_bot_host`] that also serves the built web client, as the parity world's host does ([`start_host`]): a fixture whose
-/// server carries a Bot (`ServerSpec::bot`) is shot against it. Blocking.
-pub fn start_bot_host_with_web(tag: &str, listen: &str, web_root: &Path) -> Host {
-    let host = launch(tag, listen, Some(web_root), true);
     host.start_bot();
     host
 }
@@ -150,15 +131,9 @@ pub fn start_host_logging(tag: &str, level: &str) -> Host {
 enum Sfu {
     /// None.
     Off,
-    /// On ports the host picks, for the parity world's call fixtures ([`start_host_with_sfu`]: the host serves the web client).
-    Parity,
     /// The music host's and [`start_sfu_host`]'s ([`music::sfu_args`]: its own one-page web root and a 90 s departure
     /// timeout).
     Music,
-}
-
-fn launch(tag: &str, listen: &str, web_root: Option<&Path>, with_bot: bool) -> Host {
-    launch_with(tag, listen, web_root, with_bot, Sfu::Off)
 }
 
 /// [`start_host`] whose account archive quota (`backups.archive_quota_bytes_per_user`) is `bytes`: an archive test
@@ -237,13 +212,10 @@ fn launch_with_args(
     .arg(&data);
     cmd.args(extra);
     if let Some(web) = web_root {
-        cmd.arg("-web-root").arg(web).arg("-parity-fixture");
+        cmd.arg("-web-root").arg(web);
     }
     match sfu {
         Sfu::Off => {}
-        Sfu::Parity => {
-            cmd.args(["-sfu", "-sfu-any-port"]);
-        }
         Sfu::Music => music::sfu_args(&mut cmd, &data),
     }
     let bot_state = with_bot.then(|| {
