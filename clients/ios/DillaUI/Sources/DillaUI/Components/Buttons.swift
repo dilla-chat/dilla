@@ -1,0 +1,113 @@
+import SwiftUI
+
+/// The wide button of a form. One main button per screen.
+struct WideButton: View {
+  enum Kind { case main, secondary, danger, join }
+
+  @Environment(\.look) private var look
+  let title: String
+  var kind = Kind.main
+  /// Drawn after the title; not said.
+  var arrow = false
+  var busy = false
+  var off = false
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: Sizes.buttonGap) {
+        if busy { Spinner() }
+        Text(verbatim: arrow ? "\(title) →" : title).type(Type.row.bold).multilineTextAlignment(.center)
+      }
+      .foregroundStyle(ink)
+      .padding(.vertical, Sizes.buttonPaddingVertical).padding(.horizontal, Sizes.buttonPaddingHorizontal)
+      .frame(maxWidth: .infinity, minHeight: Sizes.button)
+      .background(ground, in: shape)
+      .overlay { if kind == .secondary && !isOff { shape.strokeBorder(look.colors.controlEdge) } }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .disabled(isOff)
+    .accessibilityLabel(Text(verbatim: title))
+  }
+
+  private var isOff: Bool { off || busy }
+  private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Sizes.radiusButton) }
+
+  private var ink: Color {
+    if isOff { return look.colors.textQuiet }
+    return kind == .secondary ? Colors.text : Colors.inkOnAccent
+  }
+
+  private var ground: Color {
+    if isOff { return Colors.surfaceHigh }
+    return switch kind {
+    case .main: Colors.accent
+    case .secondary: .clear
+    case .danger: Colors.danger
+    case .join: Colors.live
+    }
+  }
+}
+
+/// A smaller outlined button: beside a field, under it, or in a banner.
+struct SmallButton: View {
+  @Environment(\.look) private var look
+  let title: String
+  var wide = false
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      Text(verbatim: title).type(Type.interfaceLarge.semibold).foregroundStyle(Colors.text).multilineTextAlignment(.center)
+        .padding(.horizontal, wide ? 0 : Sizes.bannerButtonPadding)
+        .frame(maxWidth: wide ? .infinity : nil, minHeight: Sizes.buttonSmall)
+        .overlay { RoundedRectangle(cornerRadius: Sizes.radiusButton).strokeBorder(look.colors.controlEdge) }
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+  }
+}
+
+/// A button that is only a text: a way on in the accent, a way out in grey.
+struct TextButton: View {
+  @Environment(\.look) private var look
+  let title: String
+  var quiet = false
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      Text(verbatim: title).type(Type.body).foregroundStyle(quiet ? Colors.textStrong : look.colors.accentSign).multilineTextAlignment(.center)
+        .frame(minHeight: Sizes.buttonSmall).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+  }
+}
+
+/// Turns while something is under way; stands still with reduced motion. The text beside it says what.
+struct Spinner: View {
+  @Environment(\.look) private var look
+  @State private var turning = false
+
+  var body: some View {
+    Circle().stroke(look.colors.controlEdge, lineWidth: Sizes.spinnerEdge)
+      .overlay { Circle().trim(from: 0, to: 0.25).stroke(Colors.accent2, lineWidth: Sizes.spinnerEdge) }
+      .padding(Sizes.spinnerEdge / 2)
+      .frame(width: Sizes.spinner, height: Sizes.spinner)
+      .rotationEffect(.degrees(turning ? 360 : 0))
+      .onAppear {
+        let seconds = Motion.loadingSweep.seconds(look)
+        if seconds > 0 { withAnimation(.linear(duration: seconds).repeatForever(autoreverses: false)) { turning = true } }
+      }
+      .accessibilityHidden(true)
+  }
+}
+
+/// A row takes the raised ground while a finger is on it.
+struct RowStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.contentShape(Rectangle())
+      .background(configuration.isPressed ? Colors.surfaceHigh : .clear, in: RoundedRectangle(cornerRadius: Sizes.radiusRow))
+  }
+}

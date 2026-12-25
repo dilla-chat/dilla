@@ -55,7 +55,7 @@ struct GalleryScreen: View {
         NotBuilt(id: id)
       }
     } else if let walk = request.walk {
-      NotBuilt(id: "walk \(walk)")
+      if Walk.paths.contains(walk) { Walk() } else { NotBuilt(id: "walk \(walk)") }
     } else {
       IdList { request.id = $0 }
     }

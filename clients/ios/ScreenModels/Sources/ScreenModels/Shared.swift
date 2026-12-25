@@ -50,16 +50,22 @@ public enum Mark: Equatable, Sendable {
   case mention(Int)
 }
 
+/// Where a call is.
+public enum CallPlace: Equatable, Sendable {
+  case room(name: String, server: String)
+  /// With one person or a group, by its title.
+  case dm(title: String)
+}
+
 /// The bar of a running call, above the tabs.
 public struct CallBar: Equatable, Sendable {
   public enum State: Equatable, Sendable, CaseIterable { case connected, muted, rejoining }
 
-  /// A voice channel, a person or a group.
-  public let place: String
+  public let place: CallPlace
   public let time: String?
   public let state: State
 
-  public init(place: String, time: String? = nil, state: State) {
+  public init(place: CallPlace, time: String? = nil, state: State) {
     self.place = place
     self.time = time
     self.state = state
@@ -83,6 +89,39 @@ public enum TrustStop: Equatable, Sendable {
   case unknownDevice
   case otherIdentity
   case nothingToCompare
+}
+
+/// The one sign a person in a voice channel carries, besides speaking and sharing.
+public enum VoiceMark: Equatable, Sendable, CaseIterable { case none, muted, deafened, mutedByModerator, idle }
+
+public struct VoicePerson: Equatable, Identifiable, Sendable {
+  public let person: Person
+  public let you: Bool
+  public let speaking: Bool
+  public let voice: VoiceMark
+  public let sharing: Bool
+  public let camera: Bool
+  public var id: String { person.id }
+
+  public init(person: Person, you: Bool = false, speaking: Bool = false, voice: VoiceMark = .none, sharing: Bool = false, camera: Bool = false) {
+    self.person = person
+    self.you = you
+    self.speaking = speaking
+    self.voice = voice
+    self.sharing = sharing
+    self.camera = camera
+  }
+}
+
+/// How far something is, in whole steps.
+public struct Progress: Equatable, Sendable {
+  public let done: Int
+  public let total: Int
+
+  public init(done: Int, total: Int) {
+    self.done = done
+    self.total = total
+  }
 }
 
 /// How a person without a picture is drawn. The rule is the desktop's, so one person looks the same everywhere.

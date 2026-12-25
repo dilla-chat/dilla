@@ -1,0 +1,19 @@
+import ScreenModels
+import SwiftUI
+
+// Which screen shows which state of Home.
+
+extension HomeState: ScreenState {
+  @MainActor public static func screen(_ model: any ScreenModel<HomeState, HomeAction>) -> some View { Observed(model: model) { HomeScreen(state: $0, send: $1) } }
+}
+
+extension TabsState: ScreenState {
+  @MainActor public static func screen(_ model: any ScreenModel<TabsState, TabsAction>) -> some View {
+    Observed(model: model) { state, send in
+      VStack(spacing: 0) {
+        Spacer(minLength: 0)
+        TabsBar(active: state.active, marks: state.marks) { send(.tab($0)) }
+      }
+    }
+  }
+}

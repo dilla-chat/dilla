@@ -1,0 +1,207 @@
+// The five steps from the first start to Home. What is typed lives in the state, so it survives whatever else changes.
+
+// MARK: Which instance?
+
+public struct InstanceRow: Equatable, Identifiable, Sendable {
+  public let id: String
+  public let host: String
+  public let handle: String
+
+  public init(id: String, host: String, handle: String) {
+    self.id = id
+    self.host = host
+    self.handle = handle
+  }
+}
+
+public enum StartProblem: Equatable, Sendable, CaseIterable { case couldNotConnect, badInvite }
+
+public struct StartState: Equatable, Sendable {
+  public var invite: String
+  public var address: String
+  public var instances: [InstanceRow]
+  public var checking: Bool
+  public var problem: StartProblem?
+
+  public init(invite: String = "", address: String = "", instances: [InstanceRow] = [], checking: Bool = false, problem: StartProblem? = nil) {
+    self.invite = invite
+    self.address = address
+    self.instances = instances
+    self.checking = checking
+    self.problem = problem
+  }
+}
+
+public enum StartAction: Equatable, Sendable {
+  case editInvite(String)
+  case pasteInvite
+  case editAddress(String)
+  case connect
+  case open(instanceId: String)
+}
+
+// MARK: Name and password, or a passkey
+
+public enum PasskeyWay: Equatable, Sendable, CaseIterable {
+  case offered
+  /// The instance's page is open in a sheet over this screen.
+  case waiting
+  /// Only on iPhone: the instance's certificate is not one that everybody trusts.
+  case notPossibleHere
+}
+
+public enum SignInProblem: Equatable, Sendable {
+  case wrongPassword
+  case tooManyTries(seconds: Int)
+  case passkeyClosed
+  case passkeyUnknown
+  /// The account is older than the rule that asks for a second factor.
+  case noSecondFactor
+  /// Nothing on this phone can help: the account has to be opened on its first device.
+  case noRecoveryData
+  case connectionDropped
+}
+
+public struct SignInState: Equatable, Sendable {
+  public var instance: String
+  public var name: String
+  public var password: String
+  public var passkey: PasskeyWay
+  public var problem: SignInProblem?
+  public var busy: Bool
+
+  public init(instance: String, name: String = "", password: String = "", passkey: PasskeyWay = .offered, problem: SignInProblem? = nil, busy: Bool = false) {
+    self.instance = instance
+    self.name = name
+    self.password = password
+    self.passkey = passkey
+    self.problem = problem
+    self.busy = busy
+  }
+}
+
+public enum SecondFactor: Equatable, Sendable, CaseIterable { case authenticatorApp, passkey }
+
+public enum SignInAction: Equatable, Sendable {
+  case editName(String)
+  case editPassword(String)
+  case signIn
+  case usePasskey
+  case useIdentityProvider
+  case openPageAgain
+  case cancelPasskey
+  case usePassword
+  case addSecondFactor(SecondFactor)
+  case createAccount
+  case useAnotherAccount
+  case backToInstances
+  case back
+}
+
+// MARK: The code
+
+public struct CodeState: Equatable, Sendable {
+  public static let length = 6
+
+  public var instance: String
+  public var handle: String
+  public var digits: String
+  public var wrong: Bool
+  public var busy: Bool
+
+  public init(instance: String, handle: String, digits: String = "", wrong: Bool = false, busy: Bool = false) {
+    self.instance = instance
+    self.handle = handle
+    self.digits = digits
+    self.wrong = wrong
+    self.busy = busy
+  }
+
+  /// The digits of what was typed or pasted: "123 456" is a code too.
+  public static func digits(in text: String) -> String {
+    String(text.filter { $0.isASCII && $0.isNumber }.prefix(length))
+  }
+}
+
+public enum CodeAction: Equatable, Sendable {
+  case edit(String)
+  case verify
+  case useBackupCode
+  case back
+}
+
+// MARK: The recovery key
+
+public enum KeyHelper: Equatable, Hashable, Sendable, CaseIterable { case paste, scanText, passwords }
+
+public enum KeyProblem: Equatable, Sendable {
+  /// Counted from 1, as they are said; empty when only the whole key is known to be wrong.
+  case wrongKey(wrongGroups: [Int])
+  case damagedData
+  case tooShort
+  case backupCodeTyped
+  case tooManyDevices
+  case signInRanOut
+}
+
+public struct AddDeviceState: Equatable, Sendable {
+  public static let length = 52
+  public static let groupLength = 4
+
+  public var instance: String
+  public var handle: String
+  public var key: String
+  public var helpers: Set<KeyHelper>
+  public var problem: KeyProblem?
+  public var adding: Bool
+
+  public init(instance: String, handle: String, key: String = "", helpers: Set<KeyHelper> = Set(KeyHelper.allCases), problem: KeyProblem? = nil, adding: Bool = false) {
+    self.instance = instance
+    self.handle = handle
+    self.key = key
+    self.helpers = helpers
+    self.problem = problem
+    self.adding = adding
+  }
+
+  /// The characters of a key, without the spaces, dashes and small letters it may have been written down with.
+  public static func key(in text: String) -> String {
+    String(text.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(length))
+  }
+
+  /// The key's 13 groups of four; those not typed yet are shorter or empty.
+  public var groups: [String] {
+    let all = Array(key)
+    return stride(from: 0, to: Self.length, by: Self.groupLength).map { from in
+      String(all[min(from, all.count)..<min(from + Self.groupLength, all.count)])
+    }
+  }
+}
+
+public enum AddDeviceAction: Equatable, Sendable {
+  case edit(String)
+  case use(KeyHelper)
+  case add
+  case signInAgain
+  case backToInstances
+  case back
+}
+
+// MARK: Done
+
+public struct AddedState: Equatable, Sendable {
+  public var instance: String
+  public var handle: String
+  public var deviceName: String
+  /// How much of the history is there; nothing once it all is.
+  public var restored: Progress?
+
+  public init(instance: String, handle: String, deviceName: String, restored: Progress? = nil) {
+    self.instance = instance
+    self.handle = handle
+    self.deviceName = deviceName
+    self.restored = restored
+  }
+}
+
+public enum AddedAction: Equatable, Sendable { case openDilla }
