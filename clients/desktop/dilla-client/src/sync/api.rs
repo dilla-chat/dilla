@@ -330,6 +330,12 @@ impl Api {
         self.http.server_ahead_s()
     }
 
+    /// Puts the instance's clock `ahead` seconds ahead of this device's.
+    #[cfg(test)]
+    pub(crate) fn set_server_ahead_s(&self, ahead: i64) {
+        self.http.set_server_ahead_s(ahead);
+    }
+
     // ---- the transports ----
 
     /// One socket route: `R`'s table row names its path, method, accepted statuses and body bound.

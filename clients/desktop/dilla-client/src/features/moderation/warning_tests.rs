@@ -429,6 +429,23 @@ async fn a_warning_before_the_catalog_is_read_reads_it() {
     }
 }
 
+/// Final review CLIENT-MOD-M2: a held catalog that says "no Bot" may be an old one, as a Bot was installed since and the
+/// read its notice asked for failed. A fresh warning reads it again, and gives the case up only on a read that worked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_warning_does_not_trust_an_old_no_bot() {
+    let w = world(catalog(4, None), Says::Stored).await;
+    *w.fake.catalog_failures.lock().unwrap() = 1;
+    let receipt = w.warn(OK, [1; 16], "be kind").await.unwrap();
+    assert_eq!(receipt.evidence, Evidence::Pending, "the read failed");
+    assert_eq!(w.owed().await, [([1; 16], 1)]);
+    *w.fake.catalog.lock().unwrap() = Some(with_bot());
+    let receipt = w.warn(OK, [2; 16], "be kind").await.unwrap();
+    assert_eq!(receipt.evidence, Evidence::Accepted, "a Bot came since");
+    // The first is still owed, and the next ready sends it.
+    w.resume().await;
+    assert!(w.owed().await.is_empty());
+}
+
 /// The resume reads the catalog first: a Bot installed since is found, and the case is sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bot_installed_since_takes_the_owed_case() {
@@ -475,6 +492,23 @@ async fn a_failed_read_of_the_bots_channels_holds_no_case_back() {
     assert!(w.owed().await.is_empty());
 }
 
+/// The same for the Bot user's pin, the last part of the read, which here never ends (a stalled core call or lookup).
+#[tokio::test(start_paused = true)]
+async fn a_failed_read_of_the_bots_pin_holds_no_case_back() {
+    let w = world(with_bot(), Says::Stored).await;
+    w.left(2, Some(DAY)).await;
+    let never = Arc::new(tokio::sync::Semaphore::new(0));
+    w.fake.bot_user_stalls.lock().unwrap().push(never);
+    let failed = w.sealed.refresh(COMMUNITY).await;
+    assert!(failed.is_err(), "the read of the pin fails");
+    let never = Arc::new(tokio::sync::Semaphore::new(0));
+    w.fake.bot_user_stalls.lock().unwrap().push(never);
+    w.resume().await;
+    assert!(w.fake.bot_user_stalls.lock().unwrap().is_empty());
+    assert_eq!(w.cases().len(), 1);
+    assert!(w.owed().await.is_empty());
+}
+
 /// 32 warnings with no answer refuse nothing: the next one is sent, and the oldest of them gives way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_33rd_warning_does_not_wait_for_the_answers() {
@@ -508,4 +542,53 @@ async fn a_locked_out_device_warns_again_after_a_ready() {
     assert!(w.owed().await.is_empty());
     let receipt = w.warn(OK, [33; 16], "be kind").await.unwrap();
     assert_eq!(receipt.evidence, Evidence::Accepted);
+}
+
+/// Final review CLIENT-MOD-M3: the Bot keys a removal's evidence by its proof and refuses the same proof with another
+/// reason for good. "Retry evidence" therefore sends what the core holds for it, not what the dialog holds, and the core
+/// lets the row go once it is stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_of_a_removals_evidence_sends_the_reason_it_was_filed_with() {
+    use crate::client::tests::{SEED_CHANNEL, SEED_GROUP};
+    let w = world(with_bot(), Says::Stored).await;
+    let proof = [7; 16];
+    on_core(&w.inner, move |c| {
+        let now = now_s();
+        c.prepare_manual_removal_evidence(
+            &proof,
+            &[8; 16],
+            &SEED_COMMUNITY,
+            &SEED_GROUP,
+            &SEED_CHANNEL,
+            &[6; 16],
+            1,
+            "spam",
+            "buy now",
+            now,
+            now + PROOF_LIFETIME_S,
+            now,
+        )
+        .map_err(core_err)?;
+        c.mark_manual_removal_accepted(&proof).map_err(core_err)
+    })
+    .await
+    .unwrap();
+    let moderation = Moderation::of(&w.inner);
+    // The second time the core holds no row any more: what the dialog holds is sent.
+    for (reason, excerpt) in [("spam", "buy now"), ("rude", "other")] {
+        let (_, evidence) = moderation
+            .send_removal_evidence(COMMUNITY, proof, "rude", "other")
+            .await;
+        assert_eq!(evidence, Evidence::Accepted);
+        let sent = w.cases().pop().unwrap().2;
+        assert_eq!(
+            sent[1..],
+            [
+                Value::Bytes(proof.to_vec()),
+                Value::Text(reason.into()),
+                Value::Text(excerpt.into()),
+            ]
+        );
+        assert!(removal_ids(&w.inner).await.unwrap().is_empty());
+    }
 }

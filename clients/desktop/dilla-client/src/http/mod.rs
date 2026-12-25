@@ -145,6 +145,14 @@ impl ReqwestHttp {
         self.clock.ahead_s()
     }
 
+    /// The instance's clock is `ahead` seconds ahead of this device's (negative: behind), as if an answer had said so.
+    #[cfg(test)]
+    pub(crate) fn set_server_ahead_s(&self, ahead: i64) {
+        self.clock
+            .offset
+            .store(ahead, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// A transport for the instance at `base`. It fails only when the TLS backend cannot start.
     pub fn new(base: Url, auth: AuthToken) -> Result<Self, HttpError> {
         let client = reqwest::Client::builder()
