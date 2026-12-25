@@ -161,7 +161,7 @@ the tag's, and it is the only workflow that touches the Apple and update-signing
    "desktop sign", and restore the new rule afterwards. Nobody has had to do that yet. A
    server tag is not affected: its gate reads only the `server` workflow's runs.
 
-4. Watch "desktop release": `tag` checks the tag and the notes file, `build-linux` builds and packages, `smoke`
+4. Watch "desktop release": `tag` checks the tag, the [Windows bridge pin](#microsoft-store) and the notes file, `build-linux` builds and packages, `smoke`
    installs every asset in clean Ubuntu, Debian, Fedora and Arch containers (and over beta.5's deb and rpm) and
    launches the AppImage, and `publish` creates the **draft** prerelease with every Linux file and checks it against
    `SHA256SUMS`.
@@ -173,8 +173,8 @@ the tag's, and it is the only workflow that touches the Apple and update-signing
      notes name a server release (a `Server:` line), it also checks that the hold is on and lets `main` deploy. It
      checks them against `SHA256SUMS` and runs
      `gh attestation verify` on each.
-   - `build-mac` (signed, notarized and stapled) and `build-win` (the MSIX, and the setup unsigned for the alpha) build
-     the gated commit.
+   - `build-mac` (signed, notarized and stapled) and `build-win` (the MSIX) build the gated commit. `build-win` also
+     fetches the pinned Windows setup, unsigned for the alpha ([Microsoft Store](#microsoft-store)).
    - `sign` signs the update feed over all eight files. For a `desktop-v` tag it also re-signs the frozen
      `gpui-alpha/` feed (below).
    - `attach` attaches the macOS and Windows files, rewrites `SHA256SUMS` over all eight, re-downloads everything and
@@ -244,10 +244,39 @@ before, the feed names no Store page, and `store-submit` skips with the notice "
 yet". **It is `true` from desktop-v0.2.0-alpha.43**, the switch release, and alpha.43 is the first CI Store submission.
 The switch release's pull request flipped it together with dropping the "until the Store listing is live" sentences from
 the README and `docs/user/desktop.md`. With it true, `build-win` builds a **bridge**: a last installer that
-tells its users to move to the Store, and the feed names the Store page, so `/download/win-x64` redirects there. After
-the switch release is published, **pin the bridge**: commit `clients/desktop/packaging/windows/bridge.json` with the
-switch release's tag and the setup's SHA-256 from its `SHA256SUMS`. Later releases then carry that same setup
-(downloaded and checked against the pin) instead of building a new one.
+tells its users to move to the Store, and the feed names the Store page, so `/download/win-x64` redirects there.
+
+**The bridge is pinned to desktop-v0.2.0-alpha.48.** `clients/desktop/packaging/windows/bridge.json` holds that tag and
+the SHA-256 of its setup. alpha.43 to alpha.48 each built their own bridge. Every release tagged with the pin in its
+tree carries alpha.48's setup instead: `build-win` downloads it, checks it against the pin and attaches it under the
+new release's name (`dilla-<v>-win-x64-setup.exe`), so what it installs says 0.2.0-alpha.48. That is intended: the
+people who still update from an old installer land on it once, and it sends them to the Store. The MSIX is still built
+from source every time. The pin names the newest bridge there was, not the switch release's, so that it carries the
+Windows fixes made since. It may never name a tag below alpha.43: those setups update themselves and never show the
+Store notice, and `scripts/desktop-gpui-win-bridge.mjs` refuses them.
+
+The `tag` job of "desktop release" runs `desktop-gpui-win-bridge.mjs check` right after it has checked the tag, before
+anything is built. It reads the pinned release from GitHub, without a download, and fails unless that release is
+published and holds exactly one Windows setup whose digest is the pin's. Run it before you tag, too:
+
+```sh
+node scripts/desktop-gpui-win-bridge.mjs check --pin clients/desktop/packaging/windows/bridge.json
+```
+
+The pin is read at the tagged commit, so a fix on `main` does not help a tag that already has a wrong one: that tag
+stays unreleased, and the next alpha takes its place.
+
+- **To pin another release** (a fix matters to people who have not moved yet): first ship one release with
+  `{"tag":null,"sha256":null}` in `bridge.json`. `check` passes when nothing is pinned, and that release builds a new
+  bridge. When it is public, commit its tag and its setup's SHA-256, from its `SHA256SUMS`. Change the test
+  `the_committed_pin_is_a_published_bridge` with the file each time.
+- **Never delete the pinned release.** If it is gone, `check` fails with "the pinned release could not be read". Pin
+  another published release from alpha.43 on, or ship one release with nothing pinned, as above. The same message
+  comes from a GitHub outage: then re-run the failed job.
+- **If the digest no longer matches the pin**, do not copy the new digest into `bridge.json`. A published release is
+  immutable, so its setup cannot change by itself. Either the pin was edited (compare it with the release's
+  `SHA256SUMS` and with this file's history), or the release was replaced: then find out by whom, and pin another
+  release.
 
 **Store checklist for the switch release (alpha.43).**
 1. `store-identity.json` says `"listed": true`, and the README and the desktop guide no longer say the listing is not
@@ -255,7 +284,7 @@ switch release's tag and the setup's SHA-256 from its `SHA256SUMS`. Later releas
 2. Finish or submit any manual draft in Partner Center first: `store-submit` deletes a pending draft.
 3. Tag the release. Watch `build-win` build the bridge and `store-submit` send the MSIX (it never holds back the
    release or the feed).
-4. After the release is published, pin the bridge in `bridge.json`.
+4. After the release is published, pin the bridge in `bridge.json`. Done on 2026-12-25, with alpha.48's setup (above).
 
 **`store-submit`** runs after `publish`, in the `desktop-release` environment, and is `continue-on-error`: a failed
 submission shows as an annotation, never as a red release. It authenticates with OIDC federation first (the Entra app
@@ -324,6 +353,8 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
 - A "desktop release" run that failed before its `publish` job left no release: fix the cause on `main`, then re-run
   the failed jobs, or run "desktop release" by hand (Run workflow, **Use workflow from: the tag itself**, and type the
   same tag).
+- A "desktop release" run whose `tag` job refused the Windows bridge pin built nothing. What to do depends on the
+  message: [Microsoft Store](#microsoft-store), the bridge.
 - A "desktop release" run that failed inside its `publish` job may have left a **draft**. Delete it
   (`gh release delete <tag>`, keeping the tag) and run the workflow by hand from the tag. A release that already
   exists, draft or published, is refused.

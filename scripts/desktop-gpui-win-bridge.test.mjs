@@ -10,6 +10,7 @@ import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { BRIDGE_PATH, MAX_BRIDGE_BYTES, bridgeMode, carry, check, readPin, validatePin } from './desktop-gpui-win-bridge.mjs';
+import { readIdentity } from './store-identity.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./desktop-gpui-win-bridge.mjs', import.meta.url));
 // The switch release: the oldest tag a pin may name.
@@ -33,9 +34,13 @@ function stubDownload(files) {
   return { download, calls };
 }
 
-test('the committed pin is the empty one: no bridge has been released yet', () => {
-  assert.equal(readFileSync(BRIDGE_PATH, 'utf8'), '{"tag":null,"sha256":null}\n');
-  assert.deepEqual(readPin(), { tag: null, sha256: null });
+// The reviewed pin. To pin another release, change bridge.json and this test together (RELEASING.md, Microsoft Store).
+test('the_committed_pin_is_a_published_bridge', () => {
+  const pin = { tag: 'desktop-v0.2.0-alpha.48', sha256: '86b6dcb6a16419410f04abd7283733bd0232d7b6cbf8114c0d65e4bddf0c085f' };
+  assert.equal(readFileSync(BRIDGE_PATH, 'utf8'), `${JSON.stringify(pin)}\n`);
+  assert.deepEqual(readPin(), pin);
+  // With the committed store-identity.json (listed: true), the next release carries it.
+  assert.equal(bridgeMode({ listed: readIdentity().listed, pin: readPin() }), 'carry');
 });
 
 test('bridge_mode_follows_listed_and_the_pin', () => {
