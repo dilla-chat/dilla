@@ -1,0 +1,412 @@
+//! A warning and its case, through the whole of [`Moderation::warn`] and the resume after a ready: a scripted socket is
+//! the instance, and the sealed path runs against a fake Bot.
+
+use std::time::Duration;
+
+use dilla_core::bot::command::seal_reply;
+
+use super::*;
+use crate::client::tests::{
+    Published, SEED_COMMUNITY, offline_inner, seeded_community_store, seeded_state,
+};
+use crate::features::bot::sealed::tests::{Fake, publication, ready_fake};
+use crate::features::bot::sealed::{Sealed, encode_answer};
+use crate::gateway::frames::BotReplyFrame;
+use crate::sync::requests::script::{Script, refusal as body, response};
+
+const COMMUNITY: CommunityId = CommunityId(SEED_COMMUNITY);
+const ADA: UserId = UserId([0xad; 16]);
+const DAY: u64 = 86_400;
+
+/// How the fake Bot answers every case.
+#[derive(Clone, Copy)]
+enum Says {
+    Stored,
+    Refused(u16, &'static str),
+    Nothing,
+}
+
+struct World {
+    script: Arc<Script>,
+    inner: Arc<Inner>,
+    fake: Arc<Fake>,
+    sealed: Arc<Sealed>,
+    says: Arc<Mutex<Says>>,
+    _keep: (Published, tempfile::TempDir),
+}
+
+/// `GET /bot/catalog` of a Bot in `state` (0 ready, 4 absent) whose only command is `operation`.
+fn catalog(state: u64, operation: Option<u64>) -> Vec<u8> {
+    let command = |operation| {
+        Value::Array(vec![
+            Value::Text("moderation evidence".into()),
+            Value::Text("For the app".into()),
+            Value::Uint(operation),
+            Value::Array(vec![]),
+            Value::Uint(0),
+            Value::Uint(0),
+            Value::Uint(1),
+        ])
+    };
+    Value::Array(vec![
+        Value::Uint(1),
+        Value::Array(operation.into_iter().map(command).collect()),
+        operation.map_or(Value::Null, |_| Value::Bytes(publication(SEED_COMMUNITY))),
+        Value::Array(vec![Value::Uint(state), Value::Null]),
+    ])
+    .encode()
+}
+
+/// An offline client over the seeded community, its scripted socket up, whose community has the Bot `catalog` describes.
+async fn world(catalog: Vec<u8>, says: Says) -> World {
+    let (store, _) = seeded_community_store();
+    let (inner, published, dir) = offline_inner(store, seeded_state());
+    let script = Arc::new(Script::default());
+    let socket = inner.api().socket();
+    socket.attach_sink(Some(script.clone()));
+    socket.on_ready("incarnation".into());
+    let fake = ready_fake();
+    *fake.catalog.lock().unwrap() = Some(catalog);
+    let sealed = Sealed::new(fake.clone());
+    crate::features::bot::seal_with(&inner, sealed.clone());
+    sealed.refresh(COMMUNITY).await.unwrap();
+    let says = Arc::new(Mutex::new(says));
+    tokio::spawn(answer_cases(fake.clone(), sealed.clone(), says.clone()));
+    World {
+        script,
+        inner,
+        fake,
+        sealed,
+        says,
+        _keep: (published, dir),
+    }
+}
+
+/// The fake Bot: answers each command posted to it, once.
+async fn answer_cases(fake: Arc<Fake>, sealed: Arc<Sealed>, says: Arc<Mutex<Says>>) {
+    let mut seen = 0;
+    loop {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let Some(posted) = fake.posted.lock().unwrap().get(seen).cloned() else {
+            continue;
+        };
+        let key = fake.reply_keys.lock().unwrap()[seen];
+        seen += 1;
+        let (status, answer) = match *says.lock().unwrap() {
+            Says::Stored => {
+                let stored = Value::Array(vec![Value::Null, Value::Bytes(Vec::new())]);
+                (200, stored.encode())
+            }
+            Says::Refused(status, code) => (status, code.as_bytes().to_vec()),
+            Says::Nothing => continue,
+        };
+        let request_id = case_of(&posted).0;
+        let answer = encode_answer(status, &answer, true);
+        sealed.on_reply(&BotReplyFrame {
+            request_id,
+            seq: 0,
+            sealed: seal_reply(&key, request_id, 0, &answer).unwrap(),
+            final_: false,
+        });
+    }
+}
+
+/// A command the fake Bot was sent (its seal leaves the request readable): its request id, operation and arguments.
+fn case_of(posted: &[u8]) -> ([u8; 16], u64, Vec<Value>) {
+    let v = Value::decode(posted).unwrap();
+    let sealed = v.as_array().unwrap()[1].as_bytes().unwrap();
+    let request = Value::decode(sealed).unwrap();
+    let f = request.as_array().unwrap();
+    assert_eq!(f[1].as_bytes(), Some(&SEED_COMMUNITY[..]));
+    (
+        bin16(&f[0]).unwrap(),
+        f[3].as_uint().unwrap(),
+        f[4].as_array().unwrap().to_vec(),
+    )
+}
+
+impl World {
+    fn cases(&self) -> Vec<([u8; 16], u64, Vec<Value>)> {
+        let posted = self.fake.posted.lock().unwrap();
+        posted.iter().map(|p| case_of(p)).collect()
+    }
+
+    fn says(&self, says: Says) {
+        *self.says.lock().unwrap() = says;
+    }
+
+    /// The outbox: each warning still owed, and its state.
+    async fn owed(&self) -> Vec<([u8; 16], u8)> {
+        on_core(&self.inner, |c| {
+            let rows = c.manual_warning_evidence().map_err(core_err)?;
+            Ok(rows.iter().map(|r| (r.request_id, r.state)).collect())
+        })
+        .await
+        .unwrap()
+    }
+
+    /// Runs `job` with an instance that answers every warning with `status` and `code` (200: its receipt) and everything
+    /// else with a 500: what it returned, and how many warnings were posted.
+    async fn run<T: Send + 'static>(
+        &self,
+        (status, code): (u16, &'static str),
+        job: impl std::future::Future<Output = T> + Send + 'static,
+    ) -> (T, usize) {
+        let mut n = self.script.written();
+        let task = tokio::spawn(job);
+        tokio::pin!(task);
+        let mut posts = 0;
+        loop {
+            tokio::select! {
+                done = &mut task => return (done.unwrap(), posts),
+                () = tokio::time::sleep(Duration::from_millis(1)) => {}
+            }
+            while n < self.script.written() {
+                let (id, _) = self.script.request(n).await;
+                let answer = if self.script.route(n).ends_with("/warning") {
+                    posts += 1;
+                    let answer = match status {
+                        200 => receipt(&self.script.body(n)),
+                        _ => body(code, None),
+                    };
+                    response(id, status, &answer)
+                } else {
+                    response(id, 500, &body("E_INTERNAL", None))
+                };
+                self.inner.api().socket().on_response(&answer);
+                n += 1;
+            }
+        }
+    }
+
+    async fn warn(
+        &self,
+        answer: (u16, &'static str),
+        request: [u8; 16],
+        reason: &'static str,
+    ) -> Result<WarnReceipt, ApiError> {
+        let moderation = Moderation::of(&self.inner);
+        let job = async move { moderation.warn(COMMUNITY, ADA, request, reason).await };
+        self.run(answer, job).await.0
+    }
+
+    /// The resume after a ready: how many warnings it posted to the instance.
+    async fn resume(&self) -> usize {
+        self.run(OK, resume_warning_evidence(self.inner.clone()))
+            .await
+            .1
+    }
+
+    /// Stores warning `n` as an earlier session left it: accepted `age` seconds ago, or never.
+    async fn left(&self, n: u8, accepted: Option<u64>) {
+        on_core(&self.inner, move |c| {
+            let now = now_s();
+            c.prepare_manual_warning_evidence(
+                &[n; 16],
+                &[0xe0; 16],
+                &SEED_COMMUNITY,
+                &ADA.0,
+                "left",
+                now,
+                now,
+            )
+            .map_err(core_err)?;
+            if let Some(age) = accepted {
+                c.mark_manual_warning_accepted(&[n; 16], &[1; 16], 1, now - age)
+                    .map_err(core_err)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+}
+
+const OK: (u16, &str) = (200, "");
+
+/// The instance's receipt of the warning whose post is `posted`.
+fn receipt(posted: &[u8]) -> Vec<u8> {
+    let request = Value::decode(posted).unwrap().as_array().unwrap()[0].clone();
+    Value::Array(vec![
+        request,
+        Value::Bytes(vec![0xac; 16]),
+        Value::Uint(3),
+        Value::Uint(now_s()),
+    ])
+    .encode()
+}
+
+fn with_bot() -> Vec<u8> {
+    catalog(0, Some(161))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_warnings_case_is_sealed_to_the_bot_and_settled_once_it_is_stored() {
+    let w = world(with_bot(), Says::Stored).await;
+    let receipt = w.warn(OK, [1; 16], "be kind").await.unwrap();
+    assert_eq!(
+        (receipt.evidence, receipt.refused),
+        (Evidence::Accepted, None)
+    );
+    let cases = w.cases();
+    assert_eq!(cases.len(), 1);
+    let (_, operation, args) = &cases[0];
+    // `[revision 0, the warning's request id, the reason, no excerpt]`.
+    assert_eq!(*operation, 161);
+    assert_eq!(
+        *args,
+        [
+            Value::Uint(0),
+            Value::Bytes(vec![1; 16]),
+            Value::Text("be kind".into()),
+            Value::Text(String::new()),
+        ]
+    );
+    assert!(w.owed().await.is_empty());
+    assert_eq!(w.resume().await, 0);
+    assert_eq!(w.cases().len(), 1, "nothing is sent again");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_case_the_bot_refuses_is_given_up_and_the_answer_says_so() {
+    for (status, code) in [(400, "E_INVALID"), (403, "E_FORBIDDEN")] {
+        let w = world(with_bot(), Says::Refused(status, code)).await;
+        let receipt = w.warn(OK, [1; 16], "be kind").await.unwrap();
+        assert_eq!(
+            (receipt.evidence, receipt.refused),
+            (Evidence::Rejected, Some(code))
+        );
+        assert!(w.owed().await.is_empty(), "{code}");
+        // The same from the resume: it never sends a refused case again.
+        w.left(2, Some(DAY)).await;
+        w.resume().await;
+        assert_eq!(w.cases().len(), 2, "{code}");
+        assert!(w.owed().await.is_empty(), "{code}");
+    }
+}
+
+/// The Bot takes the case and its answer never comes (the transport waits twice, 10 s in all).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unanswered_case_is_owed_and_the_next_ready_sends_the_same_request() {
+    let w = world(with_bot(), Says::Nothing).await;
+    let receipt = w.warn(OK, [1; 16], "be kind").await.unwrap();
+    assert_eq!(receipt.evidence, Evidence::Pending);
+    assert_eq!(w.owed().await, [([1; 16], 1)]);
+    w.says(Says::Stored);
+    assert_eq!(w.resume().await, 0, "the warning itself is not sent again");
+    let cases = w.cases();
+    assert!(cases.len() >= 2);
+    assert!(
+        cases.iter().all(|c| *c == cases[0]),
+        "one and the same case"
+    );
+    assert!(w.owed().await.is_empty());
+}
+
+/// A Bot that is offline, or busy, has not refused the case.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_that_cannot_take_the_case_now_leaves_it_owed() {
+    let w = world(with_bot(), Says::Refused(503, "E_UNAVAILABLE")).await;
+    let receipt = w.warn(OK, [1; 16], "be kind").await.unwrap();
+    assert_eq!(receipt.evidence, Evidence::Pending);
+    assert_eq!(w.owed().await, [([1; 16], 1)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_warning_the_instance_refused_leaves_nothing_owed() {
+    for (status, code) in [
+        (403, "E_FORBIDDEN"),
+        (404, "E_NOT_FOUND"),
+        (409, "E_CONFLICT"),
+        (422, "E_INVALID_REQUEST"),
+    ] {
+        let w = world(with_bot(), Says::Stored).await;
+        let refused = w.warn((status, code), [1; 16], "be kind").await;
+        assert_eq!(refused.unwrap_err().code, code);
+        assert!(w.owed().await.is_empty(), "{code}");
+        assert!(w.cases().is_empty(), "{code}");
+        // The dialog stays open: its next try, with other words, is not mistaken for the refused one.
+        let again = w.warn(OK, [1; 16], "be kinder").await.unwrap();
+        assert_eq!(again.evidence, Evidence::Accepted, "{code}");
+    }
+}
+
+/// No verdict: the row waits for the dialog's retry in this session, over any number of readies, and never beyond it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_warning_with_no_verdict_waits_for_its_retry_in_this_session() {
+    for (status, code) in [
+        (500, "E_INTERNAL"),
+        (408, "E_TIMEOUT"),
+        (403, "E_FACTOR_REQUIRED"),
+    ] {
+        let w = world(with_bot(), Says::Stored).await;
+        let failed = w.warn((status, code), [1; 16], "be kind").await;
+        assert!(failed.is_err(), "{code}");
+        assert_eq!(w.resume().await, 0, "{code}: only the person sends it");
+        assert_eq!(w.owed().await, [([1; 16], 0)], "{code}");
+        let other = w.warn(OK, [1; 16], "another reason").await;
+        assert_eq!(other.unwrap_err().code, "E_CONFLICT");
+        let again = w.warn(OK, [1; 16], "be kind").await.unwrap();
+        assert_eq!(again.evidence, Evidence::Accepted, "{code}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_bot_for_it_a_case_is_given_up() {
+    // No Bot at all, and one with none of its moderation features on.
+    for catalog in [catalog(4, None), catalog(0, Some(80))] {
+        let w = world(catalog, Says::Stored).await;
+        w.left(2, Some(DAY)).await;
+        let receipt = w.warn(OK, [1; 16], "be kind").await.unwrap();
+        assert_eq!(receipt.evidence, Evidence::NoBot);
+        assert_eq!(w.owed().await, [([2; 16], 1)]);
+        w.resume().await;
+        assert!(w.owed().await.is_empty());
+        assert!(w.cases().is_empty());
+    }
+}
+
+/// The resume reads the catalog first: a Bot installed since is found, and the case is sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_installed_since_takes_the_owed_case() {
+    let w = world(catalog(4, None), Says::Stored).await;
+    w.left(2, Some(DAY)).await;
+    *w.fake.catalog.lock().unwrap() = Some(with_bot());
+    w.resume().await;
+    assert!(w.sealed.view(COMMUNITY).unwrap().takes_cases());
+    assert_eq!(w.cases().len(), 1);
+    assert!(w.owed().await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn thirty_three_warnings_in_a_row_all_go_through() {
+    let w = world(with_bot(), Says::Stored).await;
+    for n in 1..=33 {
+        let receipt = w.warn(OK, [n; 16], "be kind").await.unwrap();
+        assert_eq!(receipt.evidence, Evidence::Accepted, "warning {n}");
+    }
+    assert_eq!(w.cases().len(), 33);
+}
+
+/// What locked devices hold today: 32 warnings no session ever settled. The next ready posts none of them, sends the
+/// cases the Bot still takes, drops the rest, and the 33rd warning works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_locked_out_device_warns_again_after_a_ready() {
+    let w = world(with_bot(), Says::Stored).await;
+    for n in 1..=32 {
+        let accepted = match n % 4 {
+            0 => None,
+            1 => Some(0),
+            2 => Some(89 * DAY),
+            _ => Some(91 * DAY),
+        };
+        w.left(n, accepted).await;
+    }
+    let full = w.warn(OK, [33; 16], "be kind").await.unwrap_err();
+    assert_eq!(full.code, "E_CORE_LIMIT");
+    assert_eq!(w.resume().await, 0, "no old warning is issued late");
+    assert_eq!(w.cases().len(), 16);
+    assert!(w.owed().await.is_empty());
+    let receipt = w.warn(OK, [33; 16], "be kind").await.unwrap();
+    assert_eq!(receipt.evidence, Evidence::Accepted);
+}

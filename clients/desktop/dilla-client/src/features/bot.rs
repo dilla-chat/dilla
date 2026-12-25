@@ -803,7 +803,7 @@ pub fn removal_step(o: &RemovalOutcome, resolved: bool, evidence_sent: bool) -> 
             let evidence = match o.evidence {
                 Evidence::Pending => "pending",
                 Evidence::Rejected => "rejected",
-                Evidence::Accepted | Evidence::Unknown => "unknown",
+                Evidence::Accepted | Evidence::Unknown | Evidence::NoBot => "unknown",
             };
             let hex = crate::state::hex(&proof);
             let text = if resolved {
@@ -2113,6 +2113,15 @@ impl AreaFrames for Bot {
             _ => {}
         }
     }
+}
+
+/// Gives the client `inner` the sealed path `sealed` (a test's fake Bot), before its first use.
+#[cfg(test)]
+pub(crate) fn seal_with(inner: &Arc<Inner>, sealed: Arc<Sealed>) {
+    let mut r = REGISTRY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    r.push((Arc::downgrade(inner), sealed));
 }
 
 #[cfg(test)]

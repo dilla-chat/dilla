@@ -19,11 +19,13 @@
 //! advisory: the instance decides each request again. A 403 means the access the view held is stale, so the access
 //! and the member list are read again before the refusal is handed on with its own code.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use dilla_core::client::{ClientCore, ClientError as CoreError, ManualRemovalEvidence};
+use dilla_core::client::{
+    ClientCore, ClientError as CoreError, ManualRemovalEvidence, ManualWarningEvidence,
+};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::client::{Client, Inner};
@@ -155,6 +157,8 @@ pub enum Evidence {
     Pending,
     Rejected,
     Unknown,
+    /// A warning's only: the community has no Bot that takes cases, so its reason is kept nowhere.
+    NoBot,
 }
 
 /// The instance's receipt of a warning.
@@ -165,6 +169,8 @@ pub struct WarnReceipt {
     pub revision: u64,
     pub accepted_at: u64,
     pub evidence: Evidence,
+    /// The Bot's code, when it refused the case ([`Evidence::Rejected`]).
+    pub refused: Option<&'static str>,
 }
 
 /// Unix seconds by this device's clock: `/timeout`'s expiry is `now_s() + seconds` (builtin.ts:238).
@@ -489,13 +495,13 @@ impl Moderation {
         }
     }
 
-    /// worker `warnMember`: the reason is staged as durable evidence in the core first (bound to its request id), the
-    /// warning is posted (the request carries no reason), and the instance's receipt marks the evidence accepted. The
-    /// sealed evidence for the Bot (operation 61) is Task 20's Bot operations: until it lands here the evidence stays
-    /// staged on this device and the answer says [`Evidence::Pending`], as the web says when the Bot did not answer.
+    /// worker `warnMember`: the reason is staged in the core first (bound to its request id), the warning is posted (the
+    /// request carries no reason), and on the instance's receipt the case, which is the reason, goes to the Bot like a
+    /// removal's evidence. [`Evidence::Pending`]: the case is still owed, and the resume after each ready sends it again.
     ///
-    /// `request` is the caller's id for this warning: the same id again (a retry after a lost answer) is the same
-    /// warning; the same id with another reason or member is refused (E_CONFLICT).
+    /// `request` is the caller's id for this warning: the same id again (a retry after a lost answer, in this session) is
+    /// the same warning; while it is held, the same id with another reason or member is refused (E_CONFLICT). A warning
+    /// the instance refuses is dropped, so the next try with its id is a new one.
     pub async fn warn(
         &self,
         community: CommunityId,
@@ -507,44 +513,37 @@ impl Moderation {
             return Err(refusal("E_BAD_INPUT", "manual warning reason is invalid"));
         }
         self.listed(community)?;
-        let core = self.inner.engine().core().clone();
-        let now = now_s();
-        let staged = {
-            let reason = reason.to_owned();
-            let evidence = request_id();
-            try_core(&core, move |c| -> Result<(), ApiError> {
-                let rows = c
-                    .manual_warning_evidence()
-                    .map_err(|e| ApiError::local(0, e.code, &e.detail))?;
-                match rows.iter().find(|r| r.request_id == request) {
-                    Some(r)
-                        if r.community_id != community.0
-                            || r.target_user_id != user.0
-                            || r.reason != reason =>
-                    {
-                        Err(refusal(
-                            "E_CONFLICT",
-                            "warning request id is already bound to another reason or member",
-                        ))
-                    }
-                    Some(_) => Ok(()),
-                    None => c
-                        .prepare_manual_warning_evidence(
-                            &request,
-                            &evidence,
-                            &community.0,
-                            &user.0,
-                            &reason,
-                            now,
-                            now,
-                        )
-                        .map_err(|e| ApiError::local(0, e.code, &e.detail)),
+        // Before it is staged: a resume that runs meanwhile takes it for this session's.
+        self.inner.session_warnings().add(request);
+        let staged = Zeroizing::new(reason.to_owned());
+        on_core(&self.inner, move |c| {
+            let mut held = c.manual_warning_evidence().map_err(core_err)?;
+            let same = held.iter().find(|r| r.request_id == request).map(|r| {
+                r.community_id == community.0 && r.target_user_id == user.0 && r.reason == *staged
+            });
+            held.iter_mut().for_each(|r| r.reason.zeroize());
+            match same {
+                Some(true) => Ok(()),
+                Some(false) => Err(refusal(
+                    "E_CONFLICT",
+                    "warning request id is already bound to another reason or member",
+                )),
+                None => {
+                    let (now, evidence) = (now_s(), request_id());
+                    c.prepare_manual_warning_evidence(
+                        &request,
+                        &evidence,
+                        &community.0,
+                        &user.0,
+                        &staged,
+                        now,
+                        now,
+                    )
+                    .map_err(core_err)
                 }
-            })
-            .await
-            .map_err(|_| refusal("E_CORE_STATE", "the client core stopped"))?
-        };
-        staged?;
+            }
+        })
+        .await?;
         let body = Value::Array(vec![Value::Bytes(request.to_vec())]).encode();
         let (c, u) = (community.hex(), user.hex());
         let raw =
@@ -553,6 +552,9 @@ impl Moderation {
             {
                 Ok(raw) => raw,
                 Err(e) => {
+                    if retires(&e, OnRefusal::Retire) {
+                        let _ = settle(&self.inner, Case::Warning(request), Case::retire).await;
+                    }
                     self.stale(community, &e).await;
                     return Err(e);
                 }
@@ -568,21 +570,40 @@ impl Moderation {
         let action_id = bin16(&a[1]).map_err(bad)?;
         let revision = u53(&a[2]).map_err(bad)?;
         let accepted_at = u53(&a[3]).map_err(bad)?;
-        let marked = try_core(&core, move |c| {
+        let marked = on_core(&self.inner, move |c| {
             c.mark_manual_warning_accepted(&request, &action_id, revision, accepted_at)
+                .map_err(core_err)
         })
         .await;
-        let evidence = match marked {
-            Ok(Ok(())) => Evidence::Pending,
-            _ => Evidence::Unknown,
+        let filed = match marked {
+            Ok(()) => file_warning(&self.inner, community, request, reason).await,
+            Err(_) => Evidence::Unknown.into(),
         };
         Ok(WarnReceipt {
             request_id: request,
             action_id,
             revision,
             accepted_at,
-            evidence,
+            evidence: filed.evidence,
+            refused: filed.refused,
         })
+    }
+}
+
+/// The warnings this session asked for, by request id. The core keeps a warning whose post had no answer; only the
+/// session that asked may send it again, so the resume drops any other ([`resume_warning_evidence`]).
+#[derive(Clone, Default)]
+pub(crate) struct SessionWarnings(Arc<Mutex<HashSet<[u8; 16]>>>);
+
+impl SessionWarnings {
+    fn add(&self, request: [u8; 16]) {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.insert(request);
+    }
+
+    fn ids(&self) -> Vec<[u8; 16]> {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.iter().copied().collect()
     }
 }
 
@@ -853,6 +874,71 @@ fn definite_refusal(e: &ApiError) -> bool {
     (400..500).contains(&e.status) && e.status != 408
 }
 
+/// What the Bot is owed about an action the instance accepted, named by the action's request id: a removal's proof, or a
+/// warning. Both are uploaded, settled and given up the same way; they differ in the core's outbox that holds the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Case {
+    Removal([u8; 16]),
+    Warning([u8; 16]),
+}
+
+impl Case {
+    fn action(self) -> [u8; 16] {
+        let (Self::Removal(id) | Self::Warning(id)) = self;
+        id
+    }
+
+    /// The upload's own request id, stable while its reservation is fresh, and that reservation's expiry.
+    fn reserve(self, c: &mut ClientCore) -> Result<([u8; 16], u64), CoreError> {
+        let (fresh, now) = (request_id(), now_s());
+        match self {
+            Self::Removal(id) => c.ensure_manual_removal_evidence_request(&id, &fresh, now),
+            Self::Warning(id) => c.ensure_manual_warning_evidence_request(&id, &fresh, now),
+        }
+    }
+
+    /// The Bot stored it: the core lets the row go.
+    fn complete(self, c: &mut ClientCore) -> Result<(), CoreError> {
+        match self {
+            Self::Removal(id) => c.complete_manual_removal_evidence(&id, now_s()),
+            Self::Warning(id) => c.complete_manual_warning_evidence(&id, now_s()),
+        }
+    }
+
+    /// Nothing will come of it: the instance refused the action, or (a warning) the case has nowhere to go.
+    fn retire(self, c: &mut ClientCore) -> Result<(), CoreError> {
+        match self {
+            Self::Removal(id) => c.reject_manual_removal(&id, now_s()),
+            Self::Warning(id) => c.retire_manual_warning(&id),
+        }
+    }
+}
+
+/// Ends `case`'s row in the core, by [`Case::complete`] or [`Case::retire`].
+async fn settle(
+    inner: &Inner,
+    case: Case,
+    how: fn(Case, &mut ClientCore) -> Result<(), CoreError>,
+) -> Result<(), ApiError> {
+    on_core(inner, move |c| how(case, c).map_err(core_err)).await
+}
+
+/// What became of one upload, and the Bot's code when it refused it.
+#[derive(Clone, Copy)]
+struct Filed {
+    evidence: Evidence,
+    refused: Option<&'static str>,
+}
+
+impl From<Evidence> for Filed {
+    fn from(evidence: Evidence) -> Self {
+        Self {
+            evidence,
+            refused: None,
+        }
+    }
+}
+
 /// controller.ts `sealedEvidence`: the evidence as the sealed app operation 161 (v1 61, revision 0) to the community's
 /// Bot. Accepted only on the Bot's own success; a refusal of the Bot's (1 invalid, 2 forbidden) is rejected; a Bot that
 /// did not take it (offline, no catalog yet) leaves it pending; no answer leaves it unknown. The operations handle is
@@ -861,17 +947,17 @@ async fn sealed_evidence(
     inner: &Arc<Inner>,
     community: CommunityId,
     request_id: [u8; 16],
-    proof: [u8; 16],
+    action: [u8; 16],
     reason: &str,
     excerpt: &str,
-) -> Evidence {
+) -> Filed {
     let ops = BotOperations::new(community, default_transport(inner));
     let answer = ops
         .request(BotRequest {
             operation: EVIDENCE_OPERATION,
             channel: None,
             args: vec![
-                BotArg::Text(hex(&proof)),
+                BotArg::Text(hex(&action)),
                 BotArg::Text(reason.to_owned()),
                 BotArg::Text(excerpt.to_owned()),
             ],
@@ -880,14 +966,19 @@ async fn sealed_evidence(
         })
         .await;
     drop(ops);
+    let refused = |code| Filed {
+        evidence: Evidence::Rejected,
+        refused: Some(code),
+    };
     match answer {
-        Ok(r) if r.status == 0 => Evidence::Accepted,
-        Ok(r) if r.status == 1 || r.status == 2 => Evidence::Rejected,
-        Ok(_) | Err(OpError::Refused { .. }) => Evidence::Pending,
+        Ok(r) if r.status == 0 => Evidence::Accepted.into(),
+        Ok(r) if r.status == 1 => refused("E_INVALID"),
+        Ok(r) if r.status == 2 => refused("E_FORBIDDEN"),
+        Ok(_) | Err(OpError::Refused { .. }) => Evidence::Pending.into(),
         // An answer that cannot be read is deliberately unknown (Task 30, R30): the web says `unknown` for a decode throw
         // but `pending` for a malformed shape (manual-removal.ts:49, controller.ts:5501); here both may have been
         // stored, and unknown is the conservative reading.
-        Err(_) => Evidence::Unknown,
+        Err(_) => Evidence::Unknown.into(),
     }
 }
 
@@ -896,40 +987,72 @@ async fn sealed_evidence(
 async fn upload_evidence(
     inner: &Arc<Inner>,
     community: CommunityId,
-    proof: [u8; 16],
+    case: Case,
     reason: &str,
     excerpt: &str,
-) -> Evidence {
-    let reserved = on_core(inner, move |c| {
-        c.ensure_manual_removal_evidence_request(&proof, &request_id(), now_s())
-            .map_err(core_err)
-    })
-    .await;
+) -> Filed {
+    let reserved = on_core(inner, move |c| case.reserve(c).map_err(core_err)).await;
     let Ok((request, _expires)) = reserved else {
-        return Evidence::Unknown;
+        return Evidence::Unknown.into();
     };
-    let evidence = sealed_evidence(inner, community, request, proof, reason, excerpt).await;
-    if evidence == Evidence::Accepted {
-        evidence_stored(inner, proof, request).await;
+    let filed = sealed_evidence(inner, community, request, case.action(), reason, excerpt).await;
+    if filed.evidence == Evidence::Accepted {
+        evidence_stored(inner, case, request).await;
     }
-    evidence
+    filed
 }
 
-/// The Bot stored the evidence (`request`) of an accepted removal: the verdict is kept, and the core lets the row go.
-async fn evidence_stored(inner: &Inner, proof: [u8; 16], request: [u8; 16]) {
-    let (landed, stored) = (Removal::Accepted, Evidence::Accepted);
-    let outcome = RemovalOutcome::new(landed, proof, Some(request), stored);
-    let row = removal_row(inner, move |r| r.proof_request_id == proof).await;
-    let gone = row.ok().flatten().map(|mut r| {
-        wipe(&mut r);
-        (r.group_id, r.message_id, r.target_sequence)
-    });
-    inner.settled_removals().note(outcome, gone);
-    let _ = on_core(inner, move |c| {
-        c.complete_manual_removal_evidence(&proof, now_s())
-            .map_err(core_err)
-    })
-    .await;
+/// The Bot stored the evidence (`request`) of an accepted action: a removal's verdict is kept, and the core lets the row
+/// go.
+async fn evidence_stored(inner: &Inner, case: Case, request: [u8; 16]) {
+    if let Case::Removal(proof) = case {
+        let (landed, stored) = (Removal::Accepted, Evidence::Accepted);
+        let outcome = RemovalOutcome::new(landed, proof, Some(request), stored);
+        let row = removal_row(inner, move |r| r.proof_request_id == proof).await;
+        let gone = row.ok().flatten().map(|mut r| {
+            wipe(&mut r);
+            (r.group_id, r.message_id, r.target_sequence)
+        });
+        inner.settled_removals().note(outcome, gone);
+    }
+    let _ = settle(inner, case, Case::complete).await;
+}
+
+/// Reads `community`'s catalog, the first time a resume (`read` is its own) meets the community. At a start the Bot's
+/// verified key is not read yet (the catalog sync runs beside the resume): read here, the owed evidence can be sealed now
+/// instead of waiting for another ready.
+async fn catalog_once(inner: &Arc<Inner>, read: &mut HashSet<CommunityId>, community: CommunityId) {
+    if read.insert(community) {
+        let _ = crate::features::bot::Bot::of(inner)
+            .sync_catalog(community)
+            .await;
+    }
+}
+
+/// Files the case of an accepted warning: uploads it, or gives it up when the Bot refuses it or there is no Bot for it.
+/// Anything else leaves it owed.
+async fn file_warning(
+    inner: &Arc<Inner>,
+    community: CommunityId,
+    request: [u8; 16],
+    reason: &str,
+) -> Filed {
+    let case = Case::Warning(request);
+    let bot = crate::features::bot::sealed_for(inner).view(community);
+    let filed = if bot.is_none_or(|b| b.takes_cases()) {
+        upload_evidence(inner, community, case, reason, "").await
+    } else {
+        Evidence::NoBot.into()
+    };
+    match filed.evidence {
+        Evidence::Rejected | Evidence::NoBot => {
+            let _ = settle(inner, case, Case::retire).await;
+            filed
+        }
+        // The Bot keys the case by the warning's id, so one that may have been stored is safe to send again, and is.
+        Evidence::Unknown => Evidence::Pending.into(),
+        _ => filed,
+    }
 }
 
 /// Whether the instance answers `e` before it looks for a proof's receipt, whatever the proof: a refused session, an owed
@@ -1058,20 +1181,14 @@ async fn post_proof(
         Err(e) if retires(&e, on) => {
             let why = Refusal::of(&e);
             inner.settled_removals().note(refused(proof, why), None);
-            let _ = on_core(inner, move |c| {
-                c.reject_manual_removal(&proof, now_s()).map_err(core_err)
-            })
-            .await;
+            let _ = settle(inner, Case::Removal(proof), Case::retire).await;
             Err(Removal::Rejected(why).into())
         }
         Err(e) if on == OnRefusal::RetireUnsent && e.status == 0 && e.code == "E_NETWORK" => {
             // Never written (a socket request fails `E_NETWORK` only then). The row is retired HERE, before the failure
             // leaves, so no resume can post a row the person is about to be told was not sent. A row that cannot be
             // retired stays as it is: the removal is unknown, with its check-or-retry.
-            let retired = on_core(inner, move |c| {
-                c.reject_manual_removal(&proof, now_s()).map_err(core_err)
-            })
-            .await;
+            let retired = settle(inner, Case::Removal(proof), Case::retire).await;
             Err(match retired {
                 Ok(_) => PostFailure {
                     removal: Removal::Unknown,
@@ -1236,12 +1353,13 @@ impl Moderation {
                 evidence,
             ));
         }
-        let evidence = upload_evidence(&self.inner, community, proof, &reason, &excerpt).await;
+        let case = Case::Removal(proof);
+        let filed = upload_evidence(&self.inner, community, case, &reason, &excerpt).await;
         Ok(RemovalOutcome::new(
             Removal::Accepted,
             proof,
             Some(evidence_request),
-            evidence,
+            filed.evidence,
         ))
     }
 
@@ -1330,12 +1448,13 @@ impl Moderation {
             Zeroizing::new(std::mem::take(&mut row.excerpt)),
         );
         wipe(&mut row);
-        let evidence = upload_evidence(&self.inner, community, proof, &reason, &excerpt).await;
+        let case = Case::Removal(proof);
+        let filed = upload_evidence(&self.inner, community, case, &reason, &excerpt).await;
         Ok(RemovalOutcome::new(
             Removal::Accepted,
             proof,
             Some(evidence_request),
-            evidence,
+            filed.evidence,
         ))
     }
 
@@ -1350,9 +1469,8 @@ impl Moderation {
         excerpt: &str,
     ) -> ([u8; 16], Evidence) {
         let request = crate::features::bot_admin::new_request_id();
-        let evidence =
-            sealed_evidence(&self.inner, community, request, proof, reason, excerpt).await;
-        (request, evidence)
+        let filed = sealed_evidence(&self.inner, community, request, proof, reason, excerpt).await;
+        (request, filed.evidence)
     }
 }
 
@@ -1368,7 +1486,7 @@ pub(crate) async fn resume_removal_evidence(inner: Arc<Inner>) {
         return;
     }
     let groups = inner.engine().groups().await;
-    let mut catalogs = std::collections::HashSet::new();
+    let mut catalogs = HashSet::new();
     for (proof, group, community, state) in saved {
         if inner.engine().stopped() {
             return;
@@ -1416,16 +1534,41 @@ pub(crate) async fn resume_removal_evidence(inner: Arc<Inner>) {
             Zeroizing::new(std::mem::take(&mut row.excerpt)),
         );
         wipe(&mut row);
-        // At a start the Bot's verified key is not read yet (the catalog sync runs beside this): it is read once per
-        // community here, so the owed evidence can be sealed now instead of waiting for another ready.
-        if catalogs.insert(community) {
-            let _ = crate::features::bot::Bot::of(&inner)
-                .sync_catalog(CommunityId(community))
-                .await;
-        }
-        let _ = upload_evidence(&inner, CommunityId(community), proof, &reason, &excerpt).await;
+        let community = CommunityId(community);
+        catalog_once(&inner, &mut catalogs, community).await;
+        let case = Case::Removal(proof);
+        let _ = upload_evidence(&inner, community, case, &reason, &excerpt).await;
     }
 }
+
+/// controller.ts `resumeManualWarningEvidence`, run after each ready: drops the warnings nothing can come of any more
+/// (`retire_stale_manual_warnings`), then sends the case of every accepted one. Unlike the web's, it never posts a warning:
+/// one that an earlier session left without an answer would be issued late.
+pub(crate) async fn resume_warning_evidence(inner: Arc<Inner>) {
+    let session = inner.session_warnings().clone();
+    let owed = on_core(&inner, move |c| {
+        c.retire_stale_manual_warnings(&session.ids(), now_s())
+            .map_err(core_err)?;
+        let held = c.manual_warning_evidence().map_err(core_err)?;
+        let owed = |mut r: ManualWarningEvidence| {
+            let reason = Zeroizing::new(std::mem::take(&mut r.reason));
+            (r.state == 1).then_some((CommunityId(r.community_id), r.request_id, reason))
+        };
+        Ok(held.into_iter().filter_map(owed).collect::<Vec<_>>())
+    })
+    .await;
+    let mut catalogs = HashSet::new();
+    for (community, request, reason) in owed.unwrap_or_default() {
+        if inner.engine().stopped() {
+            return;
+        }
+        catalog_once(&inner, &mut catalogs, community).await;
+        file_warning(&inner, community, request, &reason).await;
+    }
+}
+
+#[cfg(test)]
+mod warning_tests;
 
 #[cfg(test)]
 mod removal_tests {
@@ -1865,7 +2008,7 @@ mod removal_refusal_tests {
         }
         resume.abort();
         // No Bot runs here: its answer is given by hand, as the upload hears it.
-        evidence_stored(&inner, proof, [4; 16]).await;
+        evidence_stored(&inner, Case::Removal(proof), [4; 16]).await;
         assert!(removal_ids(&inner).await.unwrap().is_empty());
         let outcome = Moderation::of(&inner).resolve_removal(proof).await;
         let stored = Evidence::Accepted;
@@ -1908,7 +2051,7 @@ mod removal_refusal_tests {
         })
         .await
         .unwrap();
-        evidence_stored(&inner, proof, [4; 16]).await;
+        evidence_stored(&inner, Case::Removal(proof), [4; 16]).await;
         // One that did not land says nothing of a message that is gone.
         let refused = [78; 16];
         let unsent = expired(&inner, refused, 2, false).await;
@@ -1941,7 +2084,7 @@ mod removal_refusal_tests {
         })
         .await
         .unwrap();
-        evidence_stored(&inner, proof, [4; 16]).await;
+        evidence_stored(&inner, Case::Removal(proof), [4; 16]).await;
         let moderation = Moderation::of(&inner);
         let again = tokio::spawn(async move {
             moderation
@@ -1965,8 +2108,8 @@ mod removal_refusal_tests {
         })
         .await
         .unwrap();
-        evidence_stored(&inner, proof, [4; 16]).await;
-        evidence_stored(&inner, proof, [4; 16]).await;
+        evidence_stored(&inner, Case::Removal(proof), [4; 16]).await;
+        evidence_stored(&inner, Case::Removal(proof), [4; 16]).await;
         let outcome = Moderation::of(&inner)
             .remove_message(ChannelId(SEED_CHANNEL), MessageId(gone), 1, "spam", "")
             .await

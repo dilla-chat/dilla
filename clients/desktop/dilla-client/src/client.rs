@@ -649,6 +649,8 @@ pub(crate) struct Inner {
     /// How this session's moderated removals ended, for a dialog that asks after the resume settled its own
     /// (`features::moderation`).
     settled_removals: crate::features::moderation::SettledRemovals,
+    /// The warnings this session asked for (`features::moderation`).
+    session_warnings: crate::features::moderation::SessionWarnings,
     /// The publisher's removal gate, read by every reader of stored messages ([`Inner::stored_access`]).
     removals: SharedGate,
     #[cfg_attr(
@@ -914,6 +916,7 @@ impl Client {
             pins_waiting: Arc::default(),
             purges: crate::features::purge::Runs::default(),
             settled_removals: Default::default(),
+            session_warnings: Default::default(),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -1668,6 +1671,10 @@ impl Inner {
 
     pub(crate) fn settled_removals(&self) -> &crate::features::moderation::SettledRemovals {
         &self.settled_removals
+    }
+
+    pub(crate) fn session_warnings(&self) -> &crate::features::moderation::SessionWarnings {
+        &self.session_warnings
     }
 
     pub(crate) fn purges(&self) -> &crate::features::purge::Runs {
@@ -3331,6 +3338,12 @@ impl Publisher {
         let resume = inner.clone();
         drop(inner.spawn(async move {
             crate::features::moderation::resume_removal_evidence(resume).await;
+            Ok(())
+        }));
+        // The same for the warnings whose case the Bot is still owed (`resumeManualWarningEvidence`).
+        let resume = inner.clone();
+        drop(inner.spawn(async move {
+            crate::features::moderation::resume_warning_evidence(resume).await;
             Ok(())
         }));
         let backups = inner.clone();

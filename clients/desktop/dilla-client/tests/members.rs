@@ -2201,33 +2201,39 @@ mod live {
         .await;
     }
 
-    /// The warning half of the moderation dialog: the instance's receipt; the same request id with another reason is
-    /// refused before any request.
+    /// The warning half of the moderation dialog on a server without a Bot: the instance's receipt, and an answer that says
+    /// the reason is kept nowhere. More warnings than the core's outbox holds (32) all go through, since none is owed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
-    async fn warn_lands_with_a_receipt_and_its_evidence_is_staged() {
+    async fn a_warning_without_a_bot_is_recorded_and_owes_nothing() {
+        use dilla_client::features::moderation::Evidence;
+        use dilla_client::features::roles::request_id;
         let (_host, ps, c) = people("t14-warn", 2).await;
         let c = CommunityId(c);
         let owner = start(&ps[0]).await;
         listed(&owner, c, 2).await;
+        wait_for(
+            &owner,
+            Duration::from_secs(30),
+            "the catalog says no Bot",
+            |s| !s.bot.takes_cases(c),
+        )
+        .await;
         let ada = UserId(ps[1].user_id);
-        let request = dilla_client::features::roles::request_id();
-        let receipt = owner
-            .moderation()
-            .warn(c, ada, request, "be kind")
-            .await
-            .unwrap();
-        assert_eq!(receipt.request_id, request);
-        assert!(receipt.revision > 0 && receipt.accepted_at > 0);
-        let conflict = owner
-            .moderation()
-            .warn(c, ada, request, "another reason")
-            .await
-            .unwrap_err();
-        assert_eq!(conflict.code, "E_CONFLICT");
+        for n in 0..33 {
+            let request = request_id();
+            let receipt = owner
+                .moderation()
+                .warn(c, ada, request, "be kind")
+                .await
+                .unwrap_or_else(|e| panic!("warning {n}: {e}"));
+            assert_eq!(receipt.request_id, request);
+            assert!(receipt.revision > 0 && receipt.accepted_at > 0);
+            assert_eq!(receipt.evidence, Evidence::NoBot, "warning {n}");
+        }
         let empty = owner
             .moderation()
-            .warn(c, ada, dilla_client::features::roles::request_id(), "  ")
+            .warn(c, ada, request_id(), "  ")
             .await
             .unwrap_err();
         assert_eq!(empty.code, "E_BAD_INPUT");
@@ -2300,7 +2306,8 @@ mod live {
 
 /// e2e/web/moderation-removal-recovery.spec.ts and e2e/web/moderation-evidence.spec.ts, through the client's own flow
 /// (`Moderation::remove_message`, the worker's `moderateRemoveMessage`): the owner, a moderator holding only
-/// manage_messages by a role, the author and a member without it.
+/// manage_messages by a role, the author and a member without it. A warning's case, which takes the same way to the Bot,
+/// is at the end.
 mod removal {
     use std::time::{Duration, Instant};
 
@@ -2682,5 +2689,102 @@ mod removal {
         );
         // And the person who checks now hears that it is done.
         wait_settled(&bea, outcome.proof_request_id).await;
+    }
+
+    const WARNED: &str = "third time this week";
+    const WARNED_LATER: &str = "said while the Bot was away";
+
+    /// The reasons of the manual warnings `client` reads in the moderation log, once there are `n` of them.
+    async fn warnings_of(client: &Client, c: CommunityId, n: usize) -> Vec<ModerationCase> {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let rows = evidence_of(client, c).await;
+            if let Ok(rows) = &rows
+                && rows.len() >= n
+            {
+                assert_eq!(rows.len(), n, "{rows:?}");
+                assert!(rows.iter().all(|r| r.action == "warn"), "{rows:?}");
+                return rows.clone();
+            }
+            assert!(Instant::now() < deadline, "{n} cases never came: {rows:?}");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// Bea (moderate_members and view_audit_log by a role) warns Cato: the Bot's list holds one manual case with her
+    /// reason, on both of her devices, and not for Cato. A warning made while the Bot is stopped is accepted with its case
+    /// owed, and Bea's next start sends it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn a_warnings_case_reaches_the_moderation_log() {
+        use dilla_client::features::roles::request_id;
+        use dilla_client::testing::host::second_device;
+        let (host, mut ps, c) = lab("m7-warn").await;
+        let ada = start(&ps[0]).await;
+        general(&ada, c).await;
+        enable_bot(&ada, c.0, cap::WARNINGS).await;
+        let may = perm::VIEW_CHANNEL | perm::MODERATE_MEMBERS | perm::VIEW_AUDIT_LOG;
+        let roles = ada.roles();
+        let role = roles
+            .create_role(c, "Moderators", 0, false, false, may)
+            .await
+            .expect("the role");
+        roles
+            .grant_role(c, UserId(ps[1].user_id), role)
+            .await
+            .expect("the grant");
+        let bea = start(&ps[1]).await;
+        let cato = start(&ps[2]).await;
+        for client in [&bea, &cato] {
+            wait_for_catalog(client, c.0, Duration::from_secs(90)).await;
+        }
+        let target = UserId(ps[2].user_id);
+        let warn = async |bea: &Client, reason: &str| {
+            let receipt = bea.moderation().warn(c, target, request_id(), reason).await;
+            receipt.expect("the warning").evidence
+        };
+
+        assert_eq!(warn(&bea, WARNED).await, Evidence::Accepted);
+        let rows = warnings_of(&bea, c, 1).await;
+        assert_eq!(
+            (rows[0].reason.as_str(), rows[0].excerpt.as_str()),
+            (WARNED, "")
+        );
+        // The row names neither the member nor the moderator: the Bot's list carries no such field (protocol/10,
+        // operation 64), and the client fills in zero ids.
+        assert_eq!(rows[0].actor_id, "0".repeat(32));
+        assert!(
+            evidence_of(&cato, c).await.is_err(),
+            "the warned member may not read the log"
+        );
+        let (second, root) = second_device(&host, &mut ps[1], "m7-warn").await;
+        wait_for_catalog(&second, c.0, Duration::from_secs(90)).await;
+        assert_eq!(warnings_of(&second, c, 1).await, rows);
+
+        let host = tokio::task::spawn_blocking(move || {
+            host.stop_bot();
+            host
+        })
+        .await
+        .unwrap();
+        assert_eq!(warn(&bea, WARNED_LATER).await, Evidence::Pending);
+        bea.stop();
+        let host = tokio::task::spawn_blocking(move || {
+            host.start_bot();
+            host
+        })
+        .await
+        .unwrap();
+        let bea = start(&ps[1]).await;
+        wait_for_catalog(&bea, c.0, Duration::from_secs(90)).await;
+        let mut reasons: Vec<_> = warnings_of(&bea, c, 2)
+            .await
+            .into_iter()
+            .map(|r| r.reason)
+            .collect();
+        reasons.sort();
+        assert_eq!(reasons, [WARNED_LATER, WARNED]);
+        drop(host);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
