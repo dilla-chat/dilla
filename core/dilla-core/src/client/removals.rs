@@ -4,6 +4,7 @@ use super::error::{E_CORE_INPUT, E_CORE_NOT_FOUND};
 use super::fold;
 use super::{ClientCore, ClientError};
 use crate::bot::RemovalProof;
+use crate::envelope::EnvelopeType;
 use crate::identity::{CredentialIdentity, DeviceList};
 use crate::ids::UserId;
 use crate::mls::StorageError;
@@ -529,10 +530,22 @@ fn hide(
     set_aside(c, group_id, seq)
 }
 
-/// Moves what the rows hold of the message at `seq`, and of its edits, to `app_removal_held`.
+/// A row that takes something away or puts something else in its place: an edit, a delete, a taken back reaction, an
+/// unpin. Without it the old text, the message, the reaction or the pin would be back, so an unverified removal, which
+/// may only hide, leaves such a row and its effect as they are.
+fn stays(kind: Option<i64>) -> bool {
+    matches!(kind, Some(1 | 2 | 4 | 6))
+}
+
+/// Moves what the rows hold of the message at `seq`, and of its edits, to `app_removal_held`. A row that [`stays`] keeps
+/// what it holds.
 fn set_aside(c: &rusqlite::Connection, group_id: &[u8; 16], seq: u64) -> Result<(), StorageError> {
+    let row = stored_target(c, group_id, seq)?;
+    if row.as_ref().is_some_and(|row| stays(row.kind)) {
+        return Ok(());
+    }
     let mut seqs = vec![seq as i64];
-    if let Some(row) = stored_target(c, group_id, seq)?
+    if let Some(row) = row
         && let Some(id) = row.message(c, group_id, seq)?
     {
         let mut edits = c.prepare_cached(
@@ -665,6 +678,17 @@ fn exists(
     .query_row(params![group_id.as_slice(), seq as i64], |r| r.get(0))?)
 }
 
+/// Whether a removal of `seq` keeps out a copy of the row, of `kind`, that the archive or another member brings.
+pub(super) fn keeps_out(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+    kind: EnvelopeType,
+) -> Result<bool, StorageError> {
+    Ok(is_tombstoned(c, group_id, seq)?
+        && !(stays(Some(i64::from(kind.as_u8()))) && is_unverified(c, group_id, seq)?))
+}
+
 /// Only a proof that has passed `verify_entry_with_list` above can move the durable outbox to
 /// accepted. All local request context is compared so a colliding ID cannot release another
 /// action's evidence.
@@ -696,7 +720,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::envelope::{Envelope, EnvelopeType};
+    use crate::envelope::Envelope;
     use crate::ids::MsgId;
     use std::sync::{Arc, Mutex};
 
@@ -1026,6 +1050,84 @@ mod tests {
             assert_eq!(store.count("SELECT COUNT(*) FROM app_removal_held"), 0);
             assert_eq!(store.message(), 2);
         }
+    }
+
+    /// An entry this device cannot check names a row that itself takes something away or replaces it: a delete, an edit, an
+    /// unpin, a taken back reaction. Its effect stays, whether the row comes before the entry or after it, live or from
+    /// the archive, and the entry is still remembered as unverified.
+    #[test]
+    fn an_unverified_removal_brings_nothing_back() {
+        use EnvelopeType::{
+            Delete, Edit as Edits, Message as Text, Pin, ReactionAdd, ReactionRemove, Unpin,
+        };
+        const LATE: u64 = 14;
+        // What was there, the row the entry names, and a count that is 1 while its effect holds.
+        let cases = [
+            (
+                vec![],
+                (Delete, ""),
+                "app_messages WHERE seq=10 AND status=2 AND body=''",
+            ),
+            (
+                vec![(12, Edits, "older")],
+                (Edits, EDITED),
+                "app_messages WHERE seq=10 AND status=0 AND edit_body='zebra finch'",
+            ),
+            (
+                vec![(12, Pin, "")],
+                (Unpin, ""),
+                "app_messages WHERE seq=10 AND NOT EXISTS (SELECT 1 FROM app_pins)",
+            ),
+            (
+                vec![(12, ReactionAdd, "x")],
+                (ReactionRemove, "x"),
+                "app_messages WHERE seq=10 AND NOT EXISTS (SELECT 1 FROM app_reactions)",
+            ),
+        ];
+        let mut undone = Vec::new();
+        for (before, (kind, body), holds) in cases {
+            for restored in [false, true] {
+                // Where the message and the entry come, among the rows in the order the feed serves them.
+                for (message_last, entry_first) in
+                    [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let what = format!(
+                        "{kind:?} restored {restored} message last {message_last} entry first {entry_first}"
+                    );
+                    let mut store = Store::new(restored);
+                    if !message_last {
+                        store.arrive(T, Text, TEXT);
+                    }
+                    for (seq, kind, body) in &before {
+                        store.arrive(*seq, *kind, body);
+                    }
+                    let entry = |store: &mut Store| {
+                        write(&mut store.core, |c| {
+                            apply_removal(c, &G, LATE, 1, false, &ME)
+                        });
+                    };
+                    if entry_first {
+                        entry(&mut store);
+                    }
+                    store.arrive(LATE, kind, body);
+                    if !entry_first {
+                        entry(&mut store);
+                    }
+                    if message_last {
+                        store.arrive(T, Text, TEXT);
+                    }
+                    if store.count(&format!("SELECT COUNT(*) FROM {holds}")) != 1 {
+                        undone.push(what.clone());
+                    }
+                    assert_eq!(
+                        store.count("SELECT COUNT(*) FROM app_removal_unverified WHERE seq=14"),
+                        1,
+                        "{what}"
+                    );
+                }
+            }
+        }
+        assert!(undone.is_empty(), "the entry undid: {undone:#?}");
     }
 
     /// The same orders without a deletion this device can check: nothing shows or finds the message, and its text and its

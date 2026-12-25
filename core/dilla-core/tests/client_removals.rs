@@ -495,12 +495,22 @@ fn holds(lab: &Lab, word: &str) -> i64 {
         .sum()
 }
 
-/// An edit hidden without a check, whose message is then deleted for good: the edit's text set aside goes with it.
+/// An entry that cannot be checked names a message, whose text and edit are set aside, or its edit, which stays as it is.
+/// The message is then deleted for good: no text of either is left.
 #[test]
-fn a_deleted_message_takes_the_held_text_of_its_edits() {
-    for path in ["verified", "author", "instance"] {
-        let (mut lab, [seq, _]) = hidden_of_mods(1);
-        assert_eq!(holds(&lab, PEER_EDIT), 1, "{path}");
+fn a_deleted_message_takes_the_text_of_its_edits() {
+    for (hidden, path) in [0, 1]
+        .into_iter()
+        .flat_map(|h| ["verified", "author", "instance"].map(|p| (h, p)))
+    {
+        let what = format!("{path}, the entry names {hidden}");
+        let (mut lab, [seq, _]) = hidden_of_mods(hidden);
+        // The edit's own row, and the copy on its message.
+        assert_eq!(holds(&lab, PEER_EDIT), 2, "{what}");
+        if hidden == 1 {
+            assert_eq!(lab.a.row_at(&GROUP, seq).body, PEER_EDIT, "{what}");
+            assert_eq!(lab.count("app_removal_held"), 0, "{what}");
+        }
         match path {
             "verified" => {
                 let entry = lab.verified(2, seq);
@@ -515,12 +525,12 @@ fn a_deleted_message_takes_the_held_text_of_its_edits() {
                 lab.a.core.message_deleted(&GROUP, seq).unwrap();
             }
         }
-        assert_eq!(lab.a.row_at(&GROUP, seq).status, 2, "{path}");
-        assert_eq!(lab.count("app_removal_held"), 0, "{path}");
+        assert_eq!(lab.a.row_at(&GROUP, seq).status, 2, "{what}");
+        assert_eq!(lab.count("app_removal_held"), 0, "{what}");
         assert_eq!(
             holds(&lab, PEER_EDIT) + holds(&lab, "peer zebra"),
             0,
-            "{path}"
+            "{what}"
         );
     }
 }
@@ -602,9 +612,10 @@ fn an_edit_that_came_before_its_hidden_message_is_kept() {
     assert_eq!(holds(&lab, "late zebra") + holds(&lab, PEER_EDIT), 0);
 }
 
-/// An edit hidden by itself, before a message whose removal is verified arrives: the edit's text set aside goes too.
+/// An entry that cannot be checked names an edit, before the message, whose removal is verified, arrives: the edit's text
+/// goes too.
 #[test]
-fn a_removed_message_that_comes_late_takes_the_held_text_of_its_edit() {
+fn a_removed_message_that_comes_late_takes_the_text_of_its_edit() {
     let (mut lab, seq, edit) = edit_first();
     let page = [lab.entry(1, edit, &lab.phone, |_| ()), lab.verified(2, seq)];
     lab.a.core.ingest_removals(&GROUP, &page).unwrap();

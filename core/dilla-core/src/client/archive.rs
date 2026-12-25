@@ -755,20 +755,20 @@ pub(super) fn restore_entry(
     if target != entry.channel_id {
         return Ok(Fate::Skipped);
     }
-    // A removal always wins (ruling R54): a removed message is never restored.
-    if super::removals::is_tombstoned(c, &entry.group_id, entry.seq)? {
-        // The writer's device saw it deleted: what an unverified removal set aside here goes, as the copy would.
-        if entry.envelope.is_none() && restored_copy(c, entry)? {
-            super::removals::drop_held(c, &entry.group_id, entry.seq)?;
-        }
-        return Ok(Fate::Skipped);
-    }
     let (Some(envelope), Some(sender_user)) = (entry.envelope, entry.sender_user.as_ref()) else {
+        // The writer's device saw it deleted. A removal this device checked has nothing left to blank.
+        if super::removals::is_removed(c, &entry.group_id, entry.seq)? {
+            return Ok(Fate::Skipped);
+        }
         return restore_deletion(c, entry);
     };
     let Ok(env) = Envelope::decode(envelope) else {
         return Ok(Fate::Skipped);
     };
+    // A removal always wins (ruling R54): a removed message is never restored.
+    if super::removals::keeps_out(c, &entry.group_id, entry.seq, env.kind)? {
+        return Ok(Fate::Skipped);
+    }
     // protocol/04 § Envelope limits: an entry carries no credential, so a type-0 body over 4 000
     // bytes needs the instance's attestation that its sender is a Bot. Without one yet, the entry
     // waits unseen for it (`account_kind_ingest` settles it); another kind refuses it for good.
@@ -908,15 +908,6 @@ pub(super) fn restore_entry(
         None,
     )?;
     Ok(Fate::Imported)
-}
-
-/// Whether the row held at the entry's seq is a restored or shared copy, which a deletion entry may take.
-fn restored_copy(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<bool, StorageError> {
-    Ok(c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM app_messages WHERE group_id = ?1 AND seq = ?2 AND provenance <> 0)",
-        rusqlite::params![entry.group_id.as_slice(), entry.seq as i64],
-        |r| r.get(0),
-    )?)
 }
 
 /// A deletion entry (ruling R55): the writer's device saw the row deleted or removed. It blanks a
