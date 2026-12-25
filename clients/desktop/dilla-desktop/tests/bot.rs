@@ -1,9 +1,8 @@
 //! Task 20's parity, behaviour and keyboard tests for the bot area (standard procedure S4-S6), driven through the
 //! automation build.
 //!
-//! The poll card draws from the polls facet of a fixture (`src/fixture/polls.rs`). Its web references are shot with the
-//! server's test Bot (`ServerSpec::bot`): the world's creator asks it for the poll, the voters vote and it posts the card
-//! (`examples/parity_world/seed/polls.rs`).
+//! The poll card draws from the polls facet of a fixture (`src/fixture/polls.rs`). Its web references were shot with the
+//! server's test Bot (`ServerSpec::bot`): the world's creator asked it for the poll, the voters voted and it posted the card.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
