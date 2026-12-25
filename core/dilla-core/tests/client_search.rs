@@ -725,3 +725,58 @@ fn a_blocked_persons_messages_are_not_found_until_unblocked() {
     alice.core.unblock_user(&AUTHOR, NOW + 1).expect("unblock");
     on_both_paths(&alice, |path| assert_eq!(found(&alice), both, "{path}"));
 }
+
+/// Hits read a while ago are asked for again: one deleted, one edited to other words and one of a person blocked since
+/// are left out, one edited that still matches comes with its new text, and the untouched one as it was.
+#[test]
+fn a_hit_is_found_again_only_as_its_message_is_now() {
+    let (_, mut relay, mut alice, mut bob) = alice_and_bob_trusted();
+    let mut said = Vec::new();
+    for (i, body) in ["comet one", "comet two", "comet three", "comet four"]
+        .iter()
+        .enumerate()
+    {
+        said.push(bob.send(&mut relay, &GROUP, body, NOW + 1 + i as u64));
+    }
+    alice.sync(&relay);
+    let (_, own) = alice.send(&mut relay, &GROUP, "comet of mine", NOW + 6);
+    let mut asked: Vec<_> = said.iter().map(|(_, seq)| (GROUP, *seq)).collect();
+    asked.push((GROUP, own));
+    asked.push((GROUP, 9_999));
+    let again = |alice: &Core| -> Vec<(u64, String)> {
+        let answer = alice.core.search_again("comet", &asked).expect("again");
+        let (next, found) = search_page(&answer);
+        assert_eq!(next, None);
+        found.into_iter().map(|h| (h.seq, h.snippet)).collect()
+    };
+    let hit = |i: usize, text: &str| (said[i].1, text.to_owned());
+    let mine = (own, "comet of mine".to_owned());
+    assert_eq!(
+        again(&alice),
+        [
+            hit(0, "comet one"),
+            hit(1, "comet two"),
+            hit(2, "comet three"),
+            hit(3, "comet four"),
+            mine.clone()
+        ]
+    );
+    alice
+        .core
+        .message_deleted(&GROUP, said[0].1)
+        .expect("delete");
+    for (i, body) in [(1, "lantern"), (2, "comet anew")] {
+        let edit = request(1, Some(&said[i].0), body, &[]);
+        bob.send_request(&mut relay, &GROUP, &edit, NOW + 10);
+    }
+    alice.sync(&relay);
+    let left = [hit(2, "comet anew"), hit(3, "comet four"), mine.clone()];
+    assert_eq!(again(&alice), left);
+    alice.core.block_user(&bob.user, NOW + 11).expect("block");
+    assert_eq!(again(&alice), [mine]);
+    let many = vec![(GROUP, own); 51];
+    assert_eq!(
+        code(alice.core.search_again("comet", &many)),
+        "E_CORE_INPUT"
+    );
+}

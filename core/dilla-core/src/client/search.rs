@@ -151,13 +151,15 @@ enum Reach {
     Matches,
     /// The messages newest first (`app_messages_by_recency`), to the end of the store or, when `bounded`, to a last one.
     Recency { bounded: bool },
+    /// The one message named, to see whether it is still a hit.
+    Named,
 }
 
 /// One page of matches, newest first. Every condition a hit must meet is here, before the limit, so stale rows and other
 /// groups' matches take no place on a page.
 ///
 /// `?1` the rarest word for `MATCH`, `?2` and `?3` the scope, `?4` to `?6` the cursor when there is one, `?7` the limit,
-/// `?8` to `?10` the last message to read when bounded; then the `terms`, and the `groups` allowed when they are named.
+/// `?8` to `?10` the last message to read when bounded, or the message named; then the `terms`, and the `groups` allowed when they are named.
 /// `CROSS JOIN` fixes the order the tables are read in, and a unary `+` keeps a condition from choosing an index: the
 /// planner has no statistics to choose by.
 fn search_sql(reach: Reach, cursor: bool, groups: Option<usize>, terms: usize) -> String {
@@ -172,6 +174,7 @@ fn search_sql(reach: Reach, cursor: bool, groups: Option<usize>, terms: usize) -
              CROSS JOIN app_search_rows AS r ON r.group_id=w.group_id AND r.seq=w.seq ",
             "w",
         ),
+        Reach::Named => ("app_search_rows AS r ", "m"),
     };
     let mut sql = format!(
         "SELECT r.group_id,r.seq,r.body,m.recv_ts,m.sender_user FROM {from}\
@@ -189,6 +192,7 @@ fn search_sql(reach: Reach, cursor: bool, groups: Option<usize>, terms: usize) -
                 sql.push_str("AND (w.recv_ts,w.group_id,w.seq)>=(?8,?9,?10) ");
             }
         }
+        Reach::Named => sql.push_str("AND r.group_id=?9 AND r.seq=?10 "),
     }
     if cursor {
         sql.push_str(&format!(
@@ -295,6 +299,20 @@ struct Match {
     thread_root: Option<[u8; 16]>,
 }
 
+impl Match {
+    /// A row of [`search_sql`]; its thread root is read apart.
+    fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            group: r.get(0)?,
+            seq: r.get::<_, i64>(1)? as u64,
+            body: r.get(2)?,
+            recv_ts: r.get::<_, i64>(3)? as u64,
+            author: r.get(4)?,
+            thread_root: None,
+        })
+    }
+}
+
 /// A message's place in the order of a search: `(recv_ts, group, seq)`.
 type Place = (u64, [u8; 16], u64);
 
@@ -362,16 +380,7 @@ impl ClientCore {
             let sql = search_sql(reach, before.is_some(), groups.map(<[_]>::len), terms.len());
             let mut stmt = c.prepare(&sql)?;
             let mut found = stmt
-                .query_map(params_from_iter(args.iter()), |r| {
-                    Ok(Match {
-                        group: r.get(0)?,
-                        seq: r.get::<_, i64>(1)? as u64,
-                        body: r.get(2)?,
-                        recv_ts: r.get::<_, i64>(3)? as u64,
-                        author: r.get(4)?,
-                        thread_root: None,
-                    })
-                })?
+                .query_map(params_from_iter(args.iter()), Match::read)?
                 .collect::<Result<Vec<_>, _>>()?;
             // Each hit with its thread root when it shows in a thread (fix round 1, M3).
             for hit in found.iter_mut().take(limit as usize) {
@@ -386,25 +395,64 @@ impl ClientCore {
         } else {
             end
         };
-        let mut e = Encoder::new();
-        e.array(2);
-        match next {
-            Some((ts, group, seq)) => e.array(3).uint(ts).bytes(&group).uint(seq),
-            None => e.null(),
-        };
-        e.array(found.len());
-        for hit in found {
-            let snippet: String = hit.body.chars().take(160).collect();
-            e.array(6)
-                .bytes(&hit.group)
-                .uint(hit.seq)
-                .text(&snippet)
-                .uint(hit.recv_ts)
-                .opt_bytes(hit.thread_root.as_ref().map(|t| t.as_slice()))
-                .bytes(&hit.author);
-        }
-        Ok(e.into_vec())
+        Ok(encode_page(next, &found))
     }
+
+    /// Those of `messages`, by `(group, seq)`, that [`Self::search`] would still find for `query`, as they are now: the
+    /// same page, in the order given, its `next` null. One that was removed, deleted or purged, whose text was edited to
+    /// one without the words, or whose author was blocked since is left out. At most 50 messages, each read by its key.
+    pub fn search_again(
+        &self,
+        query: &str,
+        messages: &[([u8; 16], u64)],
+    ) -> Result<Vec<u8>, ClientError> {
+        if messages.len() > 50 {
+            return Err(ClientError::new(E_CORE_INPUT, "at most 50 messages"));
+        }
+        let terms = parse_query(query)?;
+        let found: Vec<Match> = self.read(|c| {
+            let mut stmt = c.prepare(&search_sql(Reach::Named, false, None, terms.len()))?;
+            let mut found = Vec::with_capacity(messages.len());
+            for (group, seq) in messages {
+                let mut args = vec![Value::Null, Value::Integer(2), Value::Null];
+                args.extend(place_args(None));
+                args.push(Value::Integer(1));
+                args.extend(place_args(Some((0, *group, *seq))));
+                args.extend(terms.iter().map(|t| Value::Text(escape_like(t))));
+                let hit = stmt
+                    .query_row(params_from_iter(args), Match::read)
+                    .optional()?;
+                if let Some(mut hit) = hit {
+                    hit.thread_root = super::messages::shown_thread_root(c, group, *seq)?;
+                    found.push(hit);
+                }
+            }
+            Ok(found)
+        })?;
+        Ok(encode_page(None, &found))
+    }
+}
+
+/// `[next|null, [[group, seq, snippet, recv_ts, thread_root|null, author]]]`.
+fn encode_page(next: Option<Place>, found: &[Match]) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(2);
+    match next {
+        Some((ts, group, seq)) => e.array(3).uint(ts).bytes(&group).uint(seq),
+        None => e.null(),
+    };
+    e.array(found.len());
+    for hit in found {
+        let snippet: String = hit.body.chars().take(160).collect();
+        e.array(6)
+            .bytes(&hit.group)
+            .uint(hit.seq)
+            .text(&snippet)
+            .uint(hit.recv_ts)
+            .opt_bytes(hit.thread_root.as_ref().map(|t| t.as_slice()))
+            .bytes(&hit.author);
+    }
+    e.into_vec()
 }
 
 #[cfg(test)]
@@ -437,6 +485,8 @@ mod tests {
     fn a_search_never_sorts_the_whole_store() {
         let db = rusqlite::Connection::open_in_memory().expect("db");
         super::super::schema::migrate_conn(&db).expect("schema");
+        let named = plan(&db, &search_sql(Reach::Named, false, None, 2));
+        assert!(named[0].starts_with("SEARCH r "), "{named:?}");
         for cursor in [false, true] {
             for groups in [None, Some(1), Some(3)] {
                 let few = plan(&db, &search_sql(Reach::Matches, cursor, groups, 2));
