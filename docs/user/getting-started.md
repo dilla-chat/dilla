@@ -26,8 +26,8 @@ for 24 hours and can be used once. It is an invite to the instance, not to a ser
 2. **Open dilla** opens the app, which has no server in it yet:
 
    ![The app on a new instance: the main pane says "You are not in a server yet" with the buttons Start a server
-   and Join a server, the sidebar is Direct messages with "no direct messages yet", and the rail has the @ tile and
-   the + tile](screenshots/create-empty.png)
+   and Join a server, the sidebar is Direct messages with "no direct messages yet", and the rail has the messages
+   tile, the @ tile and the + tile](screenshots/create-empty.png)
 
    "You are not in a server yet" "Start a server and invite your friends, or join one with an invite someone sent
    you." The sidebar stands on **direct messages**: it says "no direct messages yet" and offers **message someone**.
@@ -48,11 +48,11 @@ for 24 hours and can be used once. It is an invite to the instance, not to a ser
 5. The dialog closes, the server is selected and `#general` opens with the cursor in its message field. The server
    also has a voice channel called general. You are its owner.
 
-The server rail is now: the **@** tile for your direct messages at the top, a line, your servers, and one dashed **+**
-tile ("add a server") under them. The **+** opens one window, "add a server", with two choices: **join a server**, for an
-invite someone sent you, and **new server**. Beside the server's name sits the **⌄** server menu (settings, mute, notifications), and the owner has a
-**+** ("new channel") at the top of the channel list. Invite links are made in server settings, under **invites**
-([Invite people](#invite-people)).
+The server rail is now: the messages tile for your direct messages at the top, the **@** tile for your mentions, a
+line, your servers, and one dashed **+** tile ("add a server") under them. The **+** opens one window, "add a server",
+with two choices: **join a server**, for an invite someone sent you, and **new server**. Beside the server's name sits
+the **⌄** server menu (settings, mute, notifications), and the owner has a **+** ("new channel") at the top of the
+channel list. Invite links are made in server settings, under **invites** ([Invite people](#invite-people)).
 
 ![The dialog "add a server", opened from the dashed + tile in the rail, with join a server, new server and Close, over
 Midgard Crew's #general](screenshots/create-rail-menu.png)
@@ -213,15 +213,15 @@ key you set is never shown again; **Replace** sets a new one, and **Remove** ask
 ![The Add emoji dialog with an image chosen, its name, and the preview at three sizes](screenshots/emoji-add-dialog.png)
 
 **Invites** makes and lists invite links, as in [Invite people](#invite-people). Under "Active links" each live
-link shows its uses ("3 / 10 uses", or "3 / ∞ uses" with no limit) and its expiry ("expires {date}", or "expires
-never"), with **Revoke**. **Invites** is open to everyone whose roles allow them to invite, not only to the owner.
+link shows its uses ("3 of 10 uses", or "3 uses, no limit"), its expiry ("expires in 6 days", or "never expires") and
+who made it, with **Revoke**. **Invites** is open to everyone whose roles allow them to invite, not only to the owner.
 
 A link that never expires or has no use limit keeps working after the person who made it loses the right to make
-one, or leaves the server: revoke it from "Active links" if it should stop. Such links are marked "∞" or "expires
-never" in the list.
+one, or leaves the server: revoke it from "Active links" if it should stop. Such links say "no limit" or "never
+expires" in the list.
 
-Invite links cannot be shown again. "The server keeps only a fingerprint of each link, so a link cannot be shown
-again. Make a new one to share." Copy a link when you make it; if it is lost, revoke it and make another.
+"A link is shown in full only once, when it is made." Copy a link when you make it; if it is lost, revoke it and make
+another.
 
 **Members** lists everyone in the server, grouped by role, with a count and a search field ("Search members"). The menu on
 each row has **Warn**, **Kick** and **Ban**, as far as your permissions allow. Kick and ban work as in
@@ -309,8 +309,9 @@ down from the top](screenshots/messages-release-post.png)
 
 ### Members
 
-The **members** button in the channel header opens the list of "members of {server}", grouped by role: one group
-for each role shown apart, highest first ("{name} — {count}"), then "members". A row is the avatar with its status
+The **members** button in the channel header opens the list of the server's members, in groups with a count
+("{name} — {count}"): the people online in each role shown apart, highest role first, then everyone else online, the
+Bots, and the people who are offline. A row is the avatar with its status
 dot and the name, centred in the row; there are no "owner" or "you" tags in it, and a bot keeps a small "bot" tag after its name, as in Discord. A person's name is drawn in the colour of their highest
 coloured role (in the normal text colour when that colour would be hard to read in your theme), and the owner has a small
 crown after the name. A person who has set a status line shows it under the name, and then the row is two lines tall. On a
@@ -332,10 +333,10 @@ manage roles, and **kick** and **ban**. Kick and ban follow rank: they are offer
 banning and the person's highest role is below yours. The owner is never offered them, and you are not offered them on
 yourself. The server still checks every kick and ban.
 
-A mention of a person in a message, and a message's author name or avatar, open the same card, in channels and in threads The card sits under the mention or the name. Tab reaches the mention and the author name
-inside the message, Enter opens the card and Escape closes it and returns to where you were. A mention of someone who has
-left the server opens a card with no roles and no actions, titled "former member" because the server no longer tells us their name, and only while one of their messages is still
-held in this device. Role mentions and @everyone are not clickable. In direct messages a mention is plain text for now.
+A mention of a person in a message, and a message's author name or avatar, open the same card, in channels and in
+threads. The card sits under the mention or the name. Tab reaches the mention and the author name inside the message,
+Enter opens the card and Escape closes it and returns to where you were. A mention of someone who has left the server
+opens nothing. Role mentions and @everyone are not clickable. In direct messages a mention is plain text for now.
 
 **Kick** and **Ban** ask you to confirm. For a ban, choose its length and, if needed, a reason. A kicked person
 can join again with an invite; a banned person must wait until the ban ends or is lifted. Messages they already
@@ -513,7 +514,8 @@ yet. Make one in Server settings, under roles." A refusal shows in the dialog an
 "You cannot give or take {role}. …", "{name} needs a second sign-in factor before they can hold a moderator role in
 this server." or "{name} is no longer in this server." **Done** closes it. Between the opening text and the list of
 roles, the dialog says "Roles decide who can see private channels. People who lose a channel keep the messages they
-already have; people who gain one see only messages sent after they join it."
+already have; people who gain one see only messages sent after they join it." (Someone who gains a channel also sees as
+much of its recent past as [History for new members](#history-for-new-members) allows.)
 
 ### Private channels
 
@@ -534,7 +536,8 @@ Advanced permissions](screenshots/server-settings-channel-access-private.png)
 - **Making it private.** Remove the **Everyone** chip and add the roles and people who may see it. In the edit
   view this asks "Make #{name} private?": "When you save, people who are not given access leave the channel. They keep
   the messages they already have." Putting **Everyone** back asks "Open #{name} to everyone?": "When you save, everyone
-  in {server} joins the channel. They see only messages sent after they join." Both start on **Cancel**.
+  in {server} joins the channel. They see only messages sent after they join." (They also see as
+  much of the recent past as [History for new members](#history-for-new-members) allows.) Both start on **Cancel**.
 - **Nothing is changed until you press Save.** In the edit view the chips are a draft: removing a chip or adding one
   changes only what you see, and **Cancel** throws it away.
 - **Hide someone from a channel that is open to everyone.** Under the chips, **Except** lists roles and people the
@@ -553,18 +556,17 @@ Advanced permissions](screenshots/server-settings-channel-access-private.png)
 
 People who lose a channel keep the messages they already have. Someone who gains one gets its recent past from a
 member's device, as the channel's setting allows ([History for new members](#history-for-new-members)). A channel that
-leaves your list, because it was hidden from you or deleted, is announced as "{name} is no longer available to you."
-(with a # before the name of a text channel); the app cannot tell which it was.
+is hidden from you or deleted leaves your list without a message.
 
 ### Per-channel settings
 
-Under **Advanced permissions**, "Permissions" in a channel's settings has "Who has settings here": the entries that change what the channel's
-defaults allow, each a role (or "@everyone") or a person ("member"). **add a role or person** ("Role or person")
-adds an entry; **remove** drops it ("No role or person has settings of their own here yet."). For each permission an
-entry chooses **allow**, **default** or **deny**. Each role or person row opens with a chevron. It saves with "Saving…", then "Permissions of #{name} saved." A
-refusal shows in the section: "You cannot change this. The role or person is at or above your highest role, or the
-change names a permission you do not hold here.", "This channel no longer exists." or "Could not read who can see
-this channel. Close this and open it again."
+Under **Advanced permissions**, a channel's settings have a list, "Custom permissions": the entries that change what
+the channel's defaults allow, each a role (or "@everyone") or a person ("member"). **add a role or person** ("Role or
+person") adds an entry; **remove** drops it ("No role or person has settings of their own here yet."). For each
+permission an entry chooses **allow**, **default** or **deny**. Each role or person row opens with a chevron. It saves
+with "Saving…", then "Permissions of #{name} saved." A refusal shows in the section: "You cannot change this. The role
+or person is at or above your highest role, or the change names a permission you do not hold here.", "This channel no
+longer exists." or "Could not read who can see this channel. Close this and open it again."
 
 ### Moderation permissions in a channel
 
@@ -665,13 +667,16 @@ who holds which role. Nothing in the group checks or signs the role view. The
 
 ### Notifications for a server
 
-Under **notifications**, "Servers" has one row for each server: "A server's setting applies to its channels unless a
-channel has its own." Choose **default**, **all messages**, **mentions** or **nothing**; **mute server** silences it;
-**ignore @everyone and @here** stops the desktop notification for @everyone and @here in this server, whoever sent
-them; the mention badge and the highlighted row still count an @everyone or @here the sender was allowed to send. A
-direct `@` mention of you (by your name or one of your roles) is not affected by it. It notifies unless the server or
-channel is muted, or the mode that applies is **nothing**; with **mentions** it notifies, and with **all messages**
-every message does. A channel's own setting beats the server's.
+Open **Settings → Notifications** and pick the server beside "Servers". Under "Notify me for", choose **All**,
+**Mentions** or **Nothing**. With **All** every message notifies you, and with **Mentions** only the messages that
+mention you. A channel's own setting beats the server's.
+
+Switch **@everyone and @here** off to get no desktop notification for them in this server. The mention badge and the
+highlighted row still count one that the sender was allowed to send. A direct `@` mention of you (by your name or one
+of your roles) is not affected by this switch: it notifies you unless the server or channel is muted, or the mode that
+applies is **Nothing**.
+
+To silence a whole server, choose **Mute server** in the **⌄** menu beside its name.
 
 ### Upgrading from an earlier version
 
@@ -686,7 +691,7 @@ upgrade, in an existing server:
 
 To give everyone the old behaviour back, the owner opens
 **server settings**, **roles**, picks "@everyone" and switches on **pin messages** and **mention @everyone and @here**
-under "Text"; each switch saves at once. To give them to some people only, make a role with them and give it
+under **General**; each switch saves at once. To give them to some people only, make a role with them and give it
 from the member list.
 
 ## Slow mode, announcement channels and threads
@@ -778,7 +783,8 @@ For an app: "In the app, add an account and scan this code. If you cannot scan i
 **setup key** is the same secret as text, with a **Copy** button. Type the code the app shows now into the six boxes. A wrong one says
 "That code did not match. Type the code the app shows now, and check that your phone sets its clock automatically."
 (a phone whose clock is off by a minute or more makes every code wrong). For a passkey the button is **Add passkey**, which
-opens your system's browser, and a cancelled prompt says "No passkey was added. Try again, or use an authenticator app."
+opens your system's browser. If no passkey was made there, the app says "That did not work ({code}). Try again." Press
+**Add passkey** again, or use an authenticator app.
 
 ### Backup codes are not the recovery key
 
@@ -887,7 +893,7 @@ account, Back and "Already have an account? Sign in"](screenshots/onboarding-ide
 
 There is no display name here. Until you set one in Settings → Profile, people see your username.
 
-**Create account** makes your keys on this device ("Making your keys"). The account itself is created on step 3.
+**Create account** makes your keys on this device. The account itself is created on step 3.
 
 ### Step 3 of 6: Save your recovery key
 
@@ -959,8 +965,8 @@ If the invite was for the instance only, the app shows "You are not in a server 
 Each device you add is a device of your account. When you sign up, the app makes a key for itself (a
 "device" key) and keeps it in its own store for that instance, whose database key is in the operating system's
 keychain (one per instance; see [Dilla desktop](desktop.md)). The messages of a text channel are
-encrypted end to end with MLS (RFC 9420) between the members' devices, and the instance stores and forwards
-them encrypted. This device decrypts them and keeps a copy in that same store, itself encrypted with a key
+encrypted end to end between the members' devices (with an open standard, MLS, RFC 9420), and the instance stores and
+forwards them encrypted. This device decrypts them and keeps a copy in that same store, itself encrypted with a key
 that only this device can unwrap. The next time you open the instance in the app, it signs in with
 its device key, without a password. (Nothing here has had an independent security review yet. Each device of
 a contact is checked against that person's signed device list, but the first key this device sees for a person
@@ -970,13 +976,14 @@ What follows from that:
 
 - **Removing the app's data** (deleting the profile folder, or the instance from "Your instances…") deletes this
   device's key and kept messages. You can add a fresh device with your password and recovery key, but messages from
-  before it joins are not shown there.
+  before it joins are not shown there, unless Sync was on, which brings your history back ([History backup and a new
+  device](#history-backup-and-a-new-device)).
 - **If only the key is gone** and the stored data is still there, the app says "This device can no longer
   open its saved data" and offers **Reset this device**, which, after "Reset this device?", deletes dilla's
   data for this instance so you can sign up again.
 - **One window per instance.** Starting dilla again brings the running app forward; two copies never run on one profile.
 - **Signed out by the account.** If the account no longer accepts this device (another device removed it
-  in Settings → Devices), the app says "This device was signed out". See [Devices](#7-devices).
+  in Settings → Devices & sync), the app says "This device was signed out". See [Devices](#7-devices).
 
 ## 4. The app
 
@@ -1021,7 +1028,7 @@ your direct messages instead of a server's channels, and the tile stays selected
 message with unread messages has a dot in that list. A link to a direct message opens it with that tile selected too.
 The **@** tile under it is your mentions inbox ([Catching up](#catching-up)).
 
-![Home: the @ tile selected and the list of direct messages, Mira with an unread dot and Björn](screenshots/dms-home.png)
+![Home: the messages tile selected and the list of direct messages, Mira with an unread dot and Björn](screenshots/dms-home.png)
 
 ### Servers and categories
 
@@ -1107,8 +1114,8 @@ and deafen](screenshots/voice-dock.png)
 | Shift+Enter | Starts a new line in the message |
 | Alt+Arrow Up, Alt+Arrow Down | Opens the previous or next channel, from anywhere in the app |
 | Escape | In the message list: back to the message field. In a dialog: closes it |
-| Tab, Shift+Tab | Moves between the regions: "skip to messages", the server rail, the server's actions (each its own stop), the channel list, the border between the channel list and the conversation, the user panel (with the call panel above it, in a call), the channel header, the messages, the message field |
-| Arrow keys | Move within the server rail (the @ tile, your servers, then add a server) and the channel list, which are one Tab stop each. On a border between panes they resize it ([Desktop layout](#desktop-layout)) |
+| Tab, Shift+Tab | Moves between the regions: the server rail, the server's actions (each its own stop), the channel list, the border between the channel list and the conversation, the user panel (with the call panel above it, in a call), the channel header, the messages, the message field |
+| Arrow keys | Move within the server rail (the messages tile, the @ tile, your servers, then add a server) and the channel list, which are one Tab stop each. On a border between panes they resize it ([Desktop layout](#desktop-layout)) |
 | Ctrl+End | Jumps the open conversation to its newest message, from anywhere in the window except a text field (there it moves the cursor to the end of the text) |
 | Control+K (⌘+K on a Mac) | Opens search across everything this device holds |
 | Control+/ | Opens the same search (Control on a Mac too) |
@@ -1137,7 +1144,7 @@ From 1 December to 6 January, except on New Year's Eve and New Year's Day, snow 
 message box, call tiles, link cards, attachments and code blocks, reactions, and avatars in messages and the member list. It never covers the top
 bar or the server rail, and it never gets in the way of a click or the keyboard. Shake the window (drag its title bar
 quickly back and forth) or move the pointer through a pile to brush the snow off; it falls and settles again. On
-Wayland the compositor does not tell the app where the window is, so dragging cannot shake the snow off there. It works
+Wayland the system does not tell the app where the window is, so dragging cannot shake the snow off there. It works
 on X11, Windows and macOS. On Wayland, brush the snow with the pointer or choose **Shake it off** in Ctrl+K (see below). With Reduce Motion on (Settings → Appearance →
 Motion, or your system's setting) the snow is turned off entirely and the app looks as it does outside winter. Battery
 saver, your own camera or screen share shown full screen, and a minimised window pause it, and an image or video shown
@@ -1167,12 +1174,10 @@ On some holidays the season brings something of its own. Turn it off like the sn
 
 ### You are no longer a member
 
-If you were removed from the server while the app was open, the app moves to your first other server and shows
-"You are no longer in {server}." ([What a removed person sees](#what-a-removed-person-sees)). If the app stays on
-the channel instead, the next message you send is "not sent" and the message field is blocked with "you cannot post in
-this channel and new messages will not arrive. Restart the app, or ask the host." Ask whoever runs the server for a new invite. Once you have joined again,
-restart the app: the channel opens again and new messages arrive. Messages sent while you were out are not
-shown.
+If you were removed from the server while the app was open, the app moves to your first other server and shows "You
+are no longer in {server}." ([What a removed person sees](#what-a-removed-person-sees)). Ask whoever runs the server
+for a new invite. Once you have joined again, restart the app: the channel opens again and new messages arrive.
+Messages sent while you were out are not shown.
 
 ### A message could not be read
 
@@ -1183,11 +1188,9 @@ a short code (for example `E_CORE_MLS`) instead of its text. Nothing in this ver
 
 | The app shows | What to do |
 |---|---|
-| "This channel did not open" | **try again**; the code in brackets says what failed |
-| "This server did not load ({code})." | **try again** in the channel list |
-| "That did not work ({code}). Try again, or restart the app." | Dismiss it and try again, or restart the app |
-| "This server needs a newer client." | The instance was upgraded past this app: update the app |
-| "dilla could not start" | Restart the app |
+| "That did not work ({code}). Try again." | Try again; the code in brackets says what failed |
+| "This server needs a newer client. Update the app." | The instance was upgraded past this app: update the app |
+| "Dilla could not start" | Restart the app |
 | "Too many attempts from this network." | Wait as long as it says, then try again |
 
 ## 6. Use your account in a second device
@@ -1277,10 +1280,10 @@ the key, a device sees new messages, not what was said before it joined.
 | "Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again." | The five minutes after the second factor ran out while you read the key. Sign in again from step 1; nothing was used up |
 | "Someone else is signing in to this account. Change your password from a device you still have, or ask the operator." | Another sign-in with your password took this device's place before it was added. If that was not you, someone else has your password: change it in Settings → Sign-in on a device you still have, or tell whoever runs the instance. Meanwhile your other devices keep working, and a device that signed in with the password alone cannot read anything |
 | "The account’s devices changed while you were signing in. Sign in again." | Another of your devices changed the account's devices meanwhile. Start again from **Already have an account? Sign in** |
-| "This account already has as many devices as {instance} allows. Remove one in Settings on another device first." | Remove a device in Settings → Devices on a device you still have, then continue |
+| "This account already has as many devices as {instance} allows. Remove one in Settings on another device first." | Remove a device in Settings → Devices & sync on a device you still have, then continue |
 | "Too many sign-in attempts. Try again in {seconds} s." | Wait that long, then continue |
 | "This device cannot use passkeys here. Use a backup code instead, or sign in from a device that can." | The account's factor is a passkey and this device cannot use one at this address. Type a backup code, or use another device |
-| "This account has no backup to recover from on {instance}. Sign in on a device that still holds this account and open dilla there; it repairs the backup. Then try again." | Open dilla on a device that already holds the account and let it connect; then sign in here again |
+| "This account has no recovery data on {instance}. It was created before recovery existed, and its first device has not been online since. Open it there first." | Open dilla on the account's first device and let it connect; then sign in here again |
 | "The connection dropped. Check it and try again." | Check the network and continue |
 
 ## 7. Devices
@@ -1314,15 +1317,13 @@ Tab to the row's actions and press Enter.
 ![The dialog "Sign out and remove this device?" with the Recovery key field, "0 of 52 characters", Close and Sign
 out](screenshots/user-settings-devices-sign-out-named.png)
 
-**If the recovery data is not yours.** If the instance holds recovery data that this account did not make,
-a red warning stays at the top of the app and of Settings → Devices: "The recovery data stored for this
-account on {instance} is not this account’s. The recovery key will not work until the operator resets it."
-It cannot be dismissed. Until it goes away, removing a device with the key and adding a device will fail;
-keep using the apps you have and ask whoever runs the instance to reset the account's recovery data.
+**If the recovery data is not yours.** If the instance holds recovery data that this account did not make, your
+recovery key does not work: adding a device fails, and so does removing a device with the key. The app shows no warning
+about this. Keep using the devices you have, and ask whoever runs the instance to reset the account's recovery data.
 
 **If a device you don't know uses your account.** Your own devices are checked like a contact's. If a device in
-one of your conversations uses your account but is not on your device list, a red warning stays at the top of the
-app and of Settings → Devices: "A device that is not on your device list is using your account in some
+one of your conversations uses your account but is not on your device list, a red warning stays above the
+conversation: "A device that is not on your device list is using your account in some
 conversations. Sending is paused there. Remove it in Devices." If it presents a different identity for your
 account: "A device using your account under a different identity is in some of your conversations. Sending is
 paused there. Open Devices and remove any device you don’t recognise." Neither can be dismissed; **Open devices**
@@ -1363,7 +1364,7 @@ direct message marks it read, and the bold row and the unread count clear. Your 
 Under the direct-message tile, choose **message someone** ("Pick a member of this server."), choose **message** next
 to a person and write. A direct message someone else starts appears at once. Direct messages stay
 reachable when you are in no server, or when a server did not load: the direct-message tile is still
-there, and the channel list says what is wrong. Starting a new one needs a server, because the list of
+there. Starting a new one needs a server, because the list of
 people comes from it.
 
 ![A direct message with Mira: her name, @mira and her status in the header, the conversation, and the message field
@@ -1375,14 +1376,13 @@ It is named after its members, "A, B, C +n" when the names do not fit.
 
 ![The direct-message picker with two people chosen and Start group](screenshots/dms-picker-group.png)
 
-Settings → **Notifications** ("What reaches you, and how.") has a row for the server you are in, "Notify me for" with
-**All**, **Mentions** or **Nothing**; **@everyone and @here** ("Notify when someone allowed to use them"); **Desktop
-notifications** on this device, which says "Blocked by the system. Allow notifications for dilla in the system
-settings." while the operating system blocks them. **Call sounds** (joins, leaves, shares and cameras) and **Ring for
-calls** (silent while your status is do not disturb) moved to Settings → **Voice & audio**, where your speakers are
-chosen. A channel's own notify mode is
-in its row menu in the channel list. A muted channel still shows its mention badge ([Notifications for a
-server](#notifications-for-a-server)).
+Settings → **Notifications** ("What reaches you, and how.") has a list to pick a server from, and for that server
+"Notify me for" with **All**, **Mentions** or **Nothing**; **@everyone and @here** ("Notify when someone allowed to
+use them"); **Desktop notifications** on this device, which says "Blocked by the system. Allow notifications for dilla
+in the system settings." while the operating system blocks them. **Call sounds** (joins, leaves, shares and cameras)
+and **Ring for calls** (silent while your status is do not disturb) moved to Settings → **Voice & audio**, where your
+speakers are chosen. A channel's own notify mode is in its row menu in the channel list. A muted channel still shows
+its mention badge ([Notifications for a server](#notifications-for-a-server)).
 
 What raises a notification, what it says and what a click does are in
 [Notifications](desktop.md#notifications) in the desktop guide.
@@ -1514,13 +1514,13 @@ Enter picks, Escape closes and puts the focus back where it was.
 - **Skin tone.** The button beside the search field sets one tone, from Light to Dark or No skin tone, for every
   emoji that has tones. It is remembered, and follows you to your other devices when Sync is on, like your recent emoji.
 
-![The picker with a skin tone chosen: the people's emoji are drawn in it](screenshots/emoji-picker-tone.png)
+![The emoji picker with a skin tone chosen beside the search field, and the Recent, Server emoji and Smileys groups](screenshots/emoji-picker-tone.png)
 
 **Shortcodes.** In the message field, type `:` and two letters of a name, like `:smi`, and a list offers up to eight
 emoji, the server's own first. Arrow Up and Arrow Down move, Enter or Tab inserts, Escape closes. A whole `:smile:`
 turns into the emoji when you type the closing colon, though not inside code.
 
-![Typing :par in the message field: the list offers the server's :party: and the party popper](screenshots/emoji-shortcodes.png)
+![Typing :pa in the message field: the list offers the server's own :party: first, then the partying face and six more](screenshots/emoji-shortcodes.png)
 
 **Custom emoji.** A server can have its own emoji. Pick one from **Server emoji**, or type `:name:`, and it is drawn in
 the message at the size of the text (larger when the message is only emoji), and in reactions. An animated one plays
@@ -1583,7 +1583,7 @@ others".
 packing list, "pinned by Mira", go to message and unpin, and Close](screenshots/messages-pins.png)
 
 **pin** pins a message for everyone in the conversation, and it shows "pinned". **pinned** in the channel's row menu in the channel list
-opens "Pinned in #{channel}" ("Pinned with {name}" in a direct message): each pinned message with its author, its
+opens "Pinned in #{channel}": each pinned message with its author, its
 time, its first words and "pinned by {name}", with **go to message** and **unpin**. With nothing pinned it says
 "Nothing is pinned here yet." While the list loads it shows placeholder rows, and if it can't load it says so with **Try again**. In a channel, who may pin follows the pinner's current right ([Pins, @everyone and @here](#pins-everyone-and-here)); the
 list says who pinned each one.
@@ -1647,7 +1647,7 @@ everyone](#delete-for-everyone)).
 
 ### GIFs
 
-When the server's managers have entered a Giphy key (server settings → GIFs, "GIFs (Giphy)"), a **gif** button
+When the server's managers have entered a Giphy key (server settings → Emoji & GIFs), a **gif** button
 (named "add a gif") sits next to **attach files** in that server's channels. It opens a small picker above the message
 field: type to search (or leave it empty for what is trending), use the arrow keys or Tab to move over the results, and
 press Enter, Space or click to pick one. **more** loads the next page. The search row says "Search Giphy" with "VIA GIPHY" beside it. Escape closes
@@ -1677,9 +1677,10 @@ server and asks again. Revoking consent closes an open picker, stops further sea
 a GIF download still in flight. A file already added to the tray stays there until you send or remove it; requests
 already sent cannot be recalled.
 
-For a server manager: in server settings → GIFs, the "GIFs (Giphy)" row takes the server's Giphy API key (get one at
-developers.giphy.com). Type it, press **save**, and the dialog confirms a key is set: the key is never shown again, only
-**replace** (type a new one) or **remove**. The **rating** select (pg-13 by default) limits what search returns.
+For a server manager: in server settings → Emoji & GIFs, under "GIFs", the **Giphy key** row takes the server's key
+(get one at developers.giphy.com). Type it, press **save**, and the dialog confirms a key is set: the key is never
+shown again, only **replace** (type a new one) or **remove**. The **rating** select (pg-13 by default) limits what
+search returns.
 
 Two things to know about privacy. Your searches go to {instance}, which asks Giphy for you using the server's key, so
 Giphy sees the instance and not your client; the instance and Giphy see the search text and GIF requests. The instance
@@ -1859,7 +1860,7 @@ to…" field in the top bar opens it too.
 
 ### Sync
 
-![Settings → Devices & sync: Sync on, "Synced 5 minutes ago" with Sync now, the History backup row, and the note that audio devices, window layout and system-wide shortcuts stay on this device](screenshots/user-settings-sync-on.png)
+![Settings → Devices & sync: this device and another one, then Sync on, "Synced 5 minutes ago" with Sync now, the History backup row, and the note that audio devices, window layout and system-wide shortcuts stay on this device](screenshots/user-settings-sync-on.png)
 
 Sync keeps the small things that make the app yours the same on every device you use. It is off until you turn it on,
 and the server cannot read any of it: it only keeps what your devices put there, in a form it cannot open.
@@ -1880,22 +1881,23 @@ and the server cannot read any of it: it only keeps what your devices put there,
 **What stays on each device:** your microphone, speaker and camera, the window layout, the "Shortcuts work in other apps"
 switch, how the app starts and shows notifications on this device, drafts, and the theme.
 
-**Turn it on.** Open **Settings → Sync** and press **Turn on sync**. "Enter your recovery key once to turn on sync on
-this device." The app does not store your recovery key. A wrong key is refused in the dialog and sync stays off. A device you set up before this feature, or that
-signed in without the key, asks for it once; every device you want in sync needs turning on this way. The first time you
-open the app after updating, a one-time line (once per account on each device) says "Turn on sync to keep your settings the same on every device." with
-**Not now**; **Not now** hides it on this device only.
+**Turn it on.** Open **Settings → Devices & sync** and press **Turn on sync**. "Enter your recovery key once to turn
+on sync on this device." The app does not store your recovery key. A wrong key is refused in the dialog and sync stays
+off. A device you set up before this feature, or that signed in without the key, asks for it once; every device you
+want in sync needs turning on this way. The first time you open the app after updating, a one-time line (once per
+account on each device) says "Turn on sync to keep your settings the same on every device." with **Not now**; **Not
+now** hides it on this device only.
 
 **While it is on,** the row says "Synced {when}" and **Sync now** checks straight away. Changes reach your other devices
 within about a minute. If a sync cannot finish, the row says "Sync didn’t finish. It’ll try again." and the app tries
 again by itself. When you turn it on, what a device already has is added to your account without replacing what the
 account has; a block or a mute you set on one device never undoes what you set later on another.
 
-If you remove a device in **Settings → Devices**, it can no longer change your synced settings.
+If you remove a device in **Settings → Devices & sync**, it can no longer change your synced settings.
 
 ### History backup and a new device
 
-![Sign-in done with "Restoring your history" and the count "3 of 10" under it, beside Open dilla](screenshots/onboarding-restoring.png)
+![The last step, "You’re in", with "Restoring your history", its bar and the count "3 of 10", above the backup codes and Open Dilla](screenshots/onboarding-restoring.png)
 
 Your devices keep your message history in an encrypted backup on your instance, so a new device can bring it back. A
 device backs up when Sync is on ([Sync](#sync)). The instance cannot read the backup; only your recovery key opens it.
@@ -1917,11 +1919,11 @@ still comes back.
 backup.
 
 **How much it can hold.** Your backup has a size limit on your instance, 2 GiB by default (the person who runs the
-instance can change it). **Settings → Sync** has a **History backup** row, shown when Sync is on:
-"Your messages are backed up, encrypted, so a new device can restore them." Once the instance has told your device its
-limit, the row also shows "{used} of {quota} used". When your backup reaches the limit, your device removes just
-enough of its own oldest backed-up messages from the backup to make room (they stay on the device) and tries once more.
-If that is not enough, it stops backing up until you next start the app.
+instance can change it). **Settings → Devices & sync** has a **History backup** row, shown when Sync is on: "Your
+messages are backed up, so a new device can restore them. Only your recovery key opens the backup." Once the instance
+has told your device its limit, the row also shows "{used} of {quota} used". When your backup reaches the limit, your
+device removes just enough of its own oldest backed-up messages from the backup to make room (they stay on the device)
+and tries once more. If that is not enough, it stops backing up until you next start the app.
 
 **Removing a device.** A device you remove with the recovery key can no longer add to your backup, but your history
 still restores on a new device.
