@@ -1106,6 +1106,7 @@ and deafen](screenshots/voice-dock.png)
 | Ctrl+End | Jumps the open conversation to its newest message, from anywhere in the window except a text field (there it moves the cursor to the end of the text) |
 | Control+K (⌘+K on a Mac) | Opens search across everything this device holds |
 | Control+/ | Opens the same search (Control on a Mac too) |
+| Control+F (⌘+F on a Mac) | Opens search on the open channel only |
 | Control/⌘+Shift+M, Control/⌘+Shift+D | Mute or unmute, deafen or undeafen: in a call, or before one to set how the next call starts ([Voice, calls and media files](voice.md#mute-deafen-and-push-to-talk)) |
 
 Settings uses Arrow Up, Arrow Down, Home and End to move between sections; Escape closes it.
@@ -1824,11 +1825,18 @@ message result shows the #channel (or the person, in a direct message), the auth
 
 1. Press **Control+K** (⌘+K on a Mac) or **Control+/**; both open the same search.
 2. Type into "Search channels, people and messages". With nothing typed it lists your channels, people and actions; from
-   two characters it also searches messages, those of the open conversation first. Matching settings appear under
-   "Settings" and open their section.
+   two characters it also searches messages and lists the 50 newest that match, whatever their channel, with those of the
+   open conversation at the top. Matching settings appear under "Settings" and open their section.
 3. Arrow Down and Arrow Up move through the results while the cursor stays in the field; Enter or a click opens the
    result (a message gets the focus). The window's footer reminds you: arrows to move, Enter to open. Escape
    closes search from anywhere in it, and gives the focus back to where it was. While search is open, the rest of the app cannot be reached with Tab.
+
+**To search one channel**, press **Control+F** (⌘+F on a Mac) while it is open: search opens with the channel already
+written, as in `in:#general`, and you type what to look for after it. You can also write `in:#` and a channel's whole
+name yourself, before or after the words. Only that channel's messages are listed then, the newest 50 that match. If two
+servers have a channel of that name, the one you have open is searched, then the open server's. A name that is not in
+your channel list counts as ordinary text. In a direct message or a voice channel, Control+F opens search empty; a
+search cannot be limited to a direct message yet.
 
 "Searching your messages" shows while it searches, "Nothing in this device matches …" when nothing matched, and "That
 message is no longer available" when the message was deleted or its conversation is gone. The "Search or jump
@@ -1916,9 +1924,9 @@ follow you to your other devices when [sync](#sync) is on.
 **Deafen** (Control/⌘+Shift+D), each with **Change** and **Reset**; **Push to talk**, which shows its key and a **Voice &
 audio** button (the key is set only there, with its release delay); and last **Work in other apps** (the switch
 "Shortcuts work in other apps").
-**Fixed shortcuts**: **Open search** (Control/⌘+K), **Open search (alternate key)** (Control+/), **Open settings**
-(Control+, or ⌘+, on a Mac), then closing a window, jumping to the present, calling the open direct message and jumping
-to the first unread message. There are no single-key shortcuts.
+**Fixed shortcuts**: **Open search** (Control/⌘+K), **Open search (alternate key)** (Control+/), **Search this
+channel** (Control/⌘+F), **Open settings** (Control+, or ⌘+, on a Mac), then closing a window, jumping to the present,
+calling the open direct message and jumping to the first unread message. There are no single-key shortcuts.
 
 ### Diagnostics
 

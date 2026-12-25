@@ -299,6 +299,7 @@ Control+/ stay Control there).
 | Windows and Linux | macOS | What it does |
 |---|---|---|
 | Control+K, Control+/ | ⌘+K, Control+/ | Opens search (Escape closes it; the arrows choose, Enter opens) |
+| Control+F | ⌘+F | Opens search on the open channel only (in a direct message or a voice channel it opens empty) |
 | Control+, | ⌘+, | Opens your settings |
 | Alt+Arrow Up, Alt+Arrow Down | ⌥+Arrow Up, ⌥+Arrow Down | Opens the previous or next channel |
 | Alt+Arrow Left, Alt+Arrow Right | ⌥+Arrow Left, ⌥+Arrow Right | Goes back or forward through the places you have been |
@@ -320,7 +321,7 @@ Control+/ stay Control there).
 | Enter, Escape on an incoming ring | the same | Answers, declines |
 | Arrow Up, Arrow Down, Tab, Enter, Escape in the `/` list | the same | Chooses, completes, runs, closes |
 
-Settings → Keyboard lists seven of these, and lets you rebind mute and deafen (**Change**, **Reset**; a chord Dilla already uses, or a key that types text without Control, Alt or ⌘ (on macOS without Control or ⌘), is refused with the reason). Mute and deafen keys are kept per device, the push-to-talk key per instance and is set in **Settings → Voice & audio**, which Keyboard links to. [More in Voice & audio](voice.md#rebinding-the-keys). A direct message's header has no call button: right-click the direct message in the list for its menu, which starts (or joins) its call and opens its pinned
+Settings → Keyboard lists ten of these, and lets you rebind mute and deafen (**Change**, **Reset**; a chord Dilla already uses, or a key that types text without Control, Alt or ⌘ (on macOS without Control or ⌘), is refused with the reason). Mute and deafen keys are kept per device, the push-to-talk key per instance and is set in **Settings → Voice & audio**, which Keyboard links to. [More in Voice & audio](voice.md#rebinding-the-keys). A direct message's header has no call button: right-click the direct message in the list for its menu, which starts (or joins) its call and opens its pinned
 messages.
 
 ### Platform notes

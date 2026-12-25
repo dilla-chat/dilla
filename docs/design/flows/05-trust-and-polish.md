@@ -25,7 +25,7 @@ This flow extends Flow 04's shell order: skip link → rail → channel list →
 
 First sight means first seen **here**, on this device. An instance may withhold newer signed lists, including on first sight; the first pin is not evidence that the list is current. An unknown history leaves the affected leaf pending and its message body unavailable. A validated Remove restores sending only in the group whose current tree no longer contains that leaf. The changed contact key stays unverified in other shared groups. A remote member can provoke repeated changed-key refusals, so a group-local Remove gives the honest sender a way to recover without approving that key.
 
-Search has no visible scopes (Signal §5.8, task 9): one palette groups Channels, People, Settings, Actions and Messages, the open conversation's messages first. Loading retains the textbox. An empty current request shows `search.empty`; an older response cannot replace a newer one. A result opens its channel, then focuses the target row only after the timeline publishes that row. If the target is missing, deleted or quarantined, announce `search.unavailable`, focus a persistent channel heading or palette textbox, and only then remove the overlay. Search hits never expose quarantined text.
+Search has no scope control (Signal §5.8, task 9): one palette groups Channels, People, Settings, Actions and Messages, the open conversation's messages first. A typed `in:#channel` limits it to that channel's messages, and then only Messages is listed; Control/⌘+F opens the palette with the open channel's typed. Loading retains the textbox. An empty current request shows `search.empty`; an older response cannot replace a newer one. A result opens its channel, then focuses the target row only after the timeline publishes that row. If the target is missing, deleted or quarantined, announce `search.unavailable`, focus a persistent channel heading or palette textbox, and only then remove the overlay. Search hits never expose quarantined text.
 
 Appearance, Keyboard and Diagnostics settings are device-local. Diagnostics displays connection, generation, the instance name (as the status bar shows it), own-device count and the last 20 stable codes with their times; with none it says `diagnostics.empty`. `diagnostics.copy` copies codes only, with no details, tokens or message bodies. Typing is deduplicated by user: one user maps to `typing.one`, multiple users to `typing.many`, even when one user has multiple devices. The other tab has `other-tab` (the `tabs.use` action), waiting, busy, failed, paused and ready phases. Busy keeps the waiting surface while accepted work drains; ready appears only after the old lock releases and this tab acquires it. Failed or paused does not claim release. No follower conversation or message view is rendered.
 
@@ -186,6 +186,7 @@ The compare dialog traps focus and returns it to a surviving opener on close. Ac
 | search.placeholder | Search channels, people and messages | palette textbox (Signal §5.8, task 9; it also finds settings, task 10) |
 | search.empty | Nothing in this browser matches “{query}”. | global empty state (Signal §5.8, task 9) |
 | search.note | Searches messages held in this browser | palette footer (Signal §5.8, task 9) |
+| search.scopeTip | Type in:#channel to search one channel. | palette footer while nothing is typed, in place of search.note |
 | search.group.channels | Channels | palette results heading (task 9 fix round 1) |
 | search.group.people | People | palette results heading (task 9 fix round 1) |
 | search.group.actions | Actions | palette results heading (task 9 fix round 1) |
@@ -207,6 +208,8 @@ The compare dialog traps focus and returns it to a surviving opener on close. Ac
 | keyboard.dmCallAction | Call the open direct message | Keyboard settings, the action of keyboard.dmCall |
 | keyboard.searchAlt | Control+/ | Keyboard settings, the Search row's second chord (opens the same palette) |
 | keyboard.or | or | Keyboard settings, between a row's two chords |
+| keyboard.searchChannel | ⌘+F | Keyboard settings, opens search on the open channel (Control off a Mac) |
+| keyboard.searchChannelAction | Search this channel | Keyboard settings, the action of keyboard.searchChannel |
 | keyboard.jumpUnread | Shift+Page Up | Keyboard settings, jumps to the first unread message of the open channel (batch 4) |
 | keyboard.jumpUnreadAction | Jump to the first unread message | Keyboard settings, the action of keyboard.jumpUnread |
 | diagnostics.title | Diagnostics | heading |
