@@ -96,7 +96,9 @@ describe('the copy rules', () => {
     // Honest labels Task 9 adds shell.banner.unavailable, a command the server cannot do right now (503 E_UNAVAILABLE).
     // Moderation that works Task 2 adds shell.moderation.refused{NotAllowed,Gone,Other}, why the server refused a removal (+3).
     // Its final review adds shell.moderation.refusedClock, a removal this device refuses itself (+1).
-    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 186);
+    // The reader's rule for a removal a device cannot check adds shell.message.deletedUnverified, shell.log.feedRefused,
+    // shell.log.feedInvalid and shell.banner.channelUnavailable (+4).
+    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 190);
   });
   it('holds the conversation copy of L-COPY-03: chrome lower case, dialogs and refusals sentence case', () => {
     assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.emoji.'))).length, 0);
