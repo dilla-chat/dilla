@@ -16,11 +16,11 @@ pub(super) enum Scope {
     #[default]
     Everywhere,
     Channel(ChannelId),
-    /// A token whose name, as typed, is the start of a listed text channel's: it may still be on its way there, so nothing
-    /// is searched and nothing is said.
+    /// A token that is the last thing typed and whose name is the start of a listed text channel's: it may still be on its
+    /// way there, so nothing is searched and nothing is said.
     Unfinished,
-    /// A token whose name, as typed, neither is nor starts a listed text channel's: nothing is searched. Its words are no search of
-    /// everything, which would find them in other channels.
+    /// A token whose name is no listed text channel's, and not the start of one still being typed: nothing is searched. Its
+    /// words are no search of everything, which would find them in other channels.
     NoChannel(String),
 }
 
@@ -43,7 +43,8 @@ impl std::fmt::Debug for Scope {
 /// The token stands anywhere in the text, after a space or at the start, and its name ends at a space or at the end. The
 /// name is a channel's whole name, compared in lower case; of a name and a longer one it starts (a name made elsewhere may
 /// have spaces), the longer. Of two channels with one name, the first of `channels`. The first token counts; another stays
-/// in the text. `in:#` with no name after it is no token. A name that is only started leaves no text to search for.
+/// in the text. `in:#` with no name after it is no token. A name that is only started is half typed while it is the last
+/// thing in the text (its next word too, for a name with spaces); with other text after it, it is no channel's.
 pub(super) fn parse_scope(input: &str, channels: &[(ChannelId, &str)]) -> (Scope, String) {
     let token = input.char_indices().find_map(|(at, _)| {
         let before = input[..at].chars().next_back();
@@ -58,14 +59,14 @@ pub(super) fn parse_scope(input: &str, channels: &[(ChannelId, &str)]) -> (Scope
     let (scope, after) = if let Some((channel, end)) = named(tail, channels) {
         (Scope::Channel(channel), &tail[end..])
     } else {
-        let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
-        let typed = tail[..end].to_lowercase();
+        let typed = tail.trim_end().to_lowercase();
         if channels
             .iter()
             .any(|(_, name)| name.to_lowercase().starts_with(&typed))
         {
             return (Scope::Unfinished, String::new());
         }
+        let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
         (Scope::NoChannel(tail[..end].to_owned()), &tail[end..])
     };
     let rest = format!("{} {}", before.trim(), after.trim());
@@ -175,10 +176,14 @@ mod tests {
             // The whole name only; with a space in it too.
             ("in:#gen rope", here(2), "rope"),
             ("in:#genes rope", none("genes"), "rope"),
-            // The start of a name, in either case, with a space in the name or text after it too.
+            // The start of a name, in either case, while it is the last thing typed.
             ("in:#g", Scope::Unfinished, ""),
             ("rope in:#GENE", Scope::Unfinished, ""),
-            ("in:#gene rope", Scope::Unfinished, ""),
+            ("in:#gene ", Scope::Unfinished, ""),
+            ("rope in:#raid-", Scope::Unfinished, ""),
+            // With text after it, it is finished.
+            ("in:#gene rope", none("gene"), "rope"),
+            ("a in:#GENE rope", none("GENE"), "a rope"),
             ("in:#üb", Scope::Unfinished, ""),
             ("in:#general, rope", none("general,"), "rope"),
             ("in:#gen two rope", here(6), "rope"),
@@ -204,6 +209,24 @@ mod tests {
                 (scope, text.to_owned()),
                 "{input:?}"
             );
+        }
+    }
+
+    /// A name of more than one word is half typed after its first word too, until what follows is not its next one.
+    #[test]
+    fn a_name_of_two_words_is_typed_past_its_space() {
+        let channels = [(id(1), "Raid night"), (id(2), "raid nights out")];
+        for (input, scope, text) in [
+            ("in:#raid", Scope::Unfinished, ""),
+            ("in:#raid ", Scope::Unfinished, ""),
+            ("rope in:#raid ni", Scope::Unfinished, ""),
+            ("in:#RAID night", Scope::Channel(id(1)), ""),
+            ("in:#raid night rope", Scope::Channel(id(1)), "rope"),
+            ("in:#raid nights out rope", Scope::Channel(id(2)), "rope"),
+            ("in:#raid rope", Scope::NoChannel("raid".into()), "rope"),
+        ] {
+            let read = parse_scope(input, &channels);
+            assert_eq!(read, (scope, text.to_owned()), "{input:?}");
         }
     }
 
