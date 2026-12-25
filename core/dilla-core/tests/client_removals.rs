@@ -658,6 +658,105 @@ fn a_message_after_its_unverified_removal_is_hidden() {
     assert_eq!(lab.count("app_messages WHERE archived=0 AND status=2"), 0);
 }
 
+/// Every column of every table of Alice's store that holds `word`.
+fn places(lab: &Lab, word: &str) -> Vec<String> {
+    let c = lab.a.probe.lock().unwrap();
+    let columns: Vec<(String, String)> = c
+        .prepare(
+            "SELECT m.name,p.name FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type='table'",
+        )
+        .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        .expect("columns");
+    let holds = |(table, column): &(String, String)| {
+        let sql = format!(
+            "SELECT EXISTS(SELECT 1 FROM \"{table}\" WHERE instr(CAST(\"{column}\" AS BLOB),CAST(?1 AS BLOB))>0)"
+        );
+        c.query_row(&sql, [word], |r| r.get::<_, bool>(0))
+            .expect(&sql)
+    };
+    let found = columns.iter().filter(|at| holds(at));
+    found.map(|(t, c)| format!("{t}.{c}")).collect()
+}
+
+/// A peer whose device list Alice does not have writes a message, which waits for that list, and an entry she cannot check
+/// hides it. Answers the lab, the peer and the message's seq.
+fn hidden_while_waiting() -> (Lab, RawPeer, u64) {
+    let mut lab = lab();
+    let mut peer = RawPeer::new(0xe5, 0xe6);
+    peer.join_external(&mut lab.relay);
+    let seq = peer.send(&mut lab.relay, "waiting zebra");
+    lab.a.sync(&lab.relay);
+    assert_eq!(lab.a.row_at(&GROUP, seq).reason, "E_DEVICE_LIST_STALE");
+    let entry = lab.entry(1, seq, &lab.phone, |_| ());
+    lab.a.core.ingest_removals(&GROUP, &[entry]).unwrap();
+    assert_eq!(lab.a.row_at(&GROUP, seq).reason, UNVERIFIED);
+    assert_eq!(
+        places(&lab, "waiting zebra"),
+        ["app_pending_history.envelope"]
+    );
+    (lab, peer, seq)
+}
+
+/// The peer's list arrives, and what waited for it is read.
+fn list_arrives(lab: &mut Lab, peer: &RawPeer) {
+    let list = peer.device_list_body();
+    ingest_list_body(&mut lab.a, &lab.relay, peer.user, peer.device, &list);
+    let leaf = lab.relay.leaf_of(peer.device);
+    lab.a.core.revalidate_pending(&GROUP, leaf, 256).unwrap();
+}
+
+/// A message hidden while it waits for its sender's list is still hidden when the list arrives, and its text is kept.
+#[test]
+fn a_waiting_message_that_was_hidden_stays_hidden() {
+    let (mut lab, peer, seq) = hidden_while_waiting();
+    list_arrives(&mut lab, &peer);
+    let row = lab.a.row_at(&GROUP, seq);
+    assert_eq!((row.status, row.reason.as_str()), (2, UNVERIFIED));
+    assert_eq!(lab.finds("waiting"), 0);
+    assert_eq!(
+        places(&lab, "waiting zebra"),
+        ["app_removal_held.body", "app_removal_held.envelope"]
+    );
+}
+
+/// The same message is then deleted for good, before the list arrives or after it: no table keeps its text.
+#[test]
+fn a_deletion_takes_the_waiting_copy_of_a_hidden_message() {
+    for path in ["author", "verified", "instance"] {
+        for list_first in [false, true] {
+            let (mut lab, mut peer, seq) = hidden_while_waiting();
+            if list_first {
+                list_arrives(&mut lab, &peer);
+            }
+            match path {
+                "author" => {
+                    let delete =
+                        fold_envelope([0x5c; 16], EnvelopeType::Delete, Some([0x5a; 16]), "");
+                    peer.send_envelope(&mut lab.relay, &delete);
+                    lab.a.sync(&lab.relay);
+                }
+                "verified" => {
+                    let entry = lab.verified(2, seq);
+                    lab.a.core.ingest_removals(&GROUP, &[entry]).unwrap();
+                }
+                _ => {
+                    lab.a.core.message_deleted(&GROUP, seq).unwrap();
+                }
+            }
+            if !list_first {
+                list_arrives(&mut lab, &peer);
+            }
+            let what = format!("{path}, list first {list_first}");
+            assert_eq!(lab.a.row_at(&GROUP, seq).status, 2, "{what}");
+            assert!(
+                places(&lab, "waiting zebra").is_empty(),
+                "{what}: {:?}",
+                places(&lab, "waiting zebra")
+            );
+        }
+    }
+}
+
 /// A store of today's released client, which has neither table: it opens, keeps its verified removal, and reads on.
 #[test]
 fn an_older_store_opens_and_reads_past_an_unverified_entry() {

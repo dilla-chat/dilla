@@ -298,6 +298,8 @@ impl ClientCore {
     /// current leaf verdict both pass in one unit.
     /// The held reasons below are the ones a later validation can end; `E_DEVICE_REVOKED` is not
     /// among them: a revoked device's rows are final (`trust::apply_verdict`).
+    /// A row that an unverified removal hid while it waited is released too, and is set aside again as
+    /// the message it is (`removals::arrived`): without its id, no deletion of the message would find it.
     pub fn revalidate_pending(
         &mut self,
         id: &[u8; 16],
@@ -320,7 +322,8 @@ impl ClientCore {
             let pending: Vec<PendingHistoryRow> = self.read(|c| {
                 let mut stmt = c.prepare("SELECT p.seq,p.envelope,p.sender_leaf,p.sender_credential,m.epoch,m.recv_ts,m.sender_device,m.franking_tag,p.user_id,p.device_id \
                     FROM app_pending_history p INDEXED BY app_pending_history_by_leaf_seq JOIN app_messages m ON m.group_id=p.group_id AND m.seq=p.seq \
-                    WHERE p.group_id=?1 AND p.user_id=?2 AND p.device_id=?3 AND p.sender_leaf=?4 AND p.seq>?5 AND m.status=1 AND m.reason IN ('E_DEVICE_LIST_STALE','E_UMK_CHANGED','E_CREDENTIAL','E_DEVICE_UNLISTED','E_TIER_MISMATCH') ORDER BY p.seq LIMIT ?6")?;
+                    LEFT JOIN app_removal_held h ON h.group_id=m.group_id AND h.seq=m.seq AND m.status=2 \
+                    WHERE p.group_id=?1 AND p.user_id=?2 AND p.device_id=?3 AND p.sender_leaf=?4 AND p.seq>?5 AND COALESCE(h.status,m.status)=1 AND COALESCE(h.reason,m.reason) IN ('E_DEVICE_LIST_STALE','E_UMK_CHANGED','E_CREDENTIAL','E_DEVICE_UNLISTED','E_TIER_MISMATCH') ORDER BY p.seq LIMIT ?6")?;
                 stmt.query_map(params![id.as_slice(),pending_user.as_slice(),pending_device.as_slice(), i64::from(leaf_index), cursor, i64::from(limit)], |r| {
                     Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get(2)?, r.get(3)?,
                         r.get::<_, i64>(4)? as u64, r.get::<_, i64>(5)? as u64, r.get(6)?, r.get(7)?,r.get(8)?,r.get(9)?))
@@ -347,14 +350,15 @@ impl ClientCore {
                         if sender.device_id.as_bytes() != uploader || sender.user_id.as_bytes() != user || sender.device_id.as_bytes() != device { continue; }
                         u.with_conn(|c| {
                             let still_pending: bool = c.query_row(
-                                "SELECT 1 FROM app_messages WHERE group_id=?1 AND seq=?2 AND status=1 AND reason IN ('E_DEVICE_LIST_STALE','E_UMK_CHANGED','E_CREDENTIAL','E_DEVICE_UNLISTED','E_TIER_MISMATCH')",
+                                "SELECT 1 FROM app_messages m LEFT JOIN app_removal_held h ON h.group_id=m.group_id AND h.seq=m.seq AND m.status=2 \
+                                 WHERE m.group_id=?1 AND m.seq=?2 AND COALESCE(h.status,m.status)=1 AND COALESCE(h.reason,m.reason) IN ('E_DEVICE_LIST_STALE','E_UMK_CHANGED','E_CREDENTIAL','E_DEVICE_UNLISTED','E_TIER_MISMATCH')",
                                 params![id.as_slice(), *seq as i64], |_| Ok(1_i64)).optional()?.is_some();
                             if !still_pending { return Ok(()); }
                             // The sender rule of protocol/04 § Envelope limits, as on a live row:
                             // a refused body is final, its evidence dropped.
                             if !super::account_kind::body_allowed(c, envelope.kind, envelope.body.len(),
                                 sender.user_id.as_bytes(), Some(sender.kind))? {
-                                c.execute("UPDATE app_messages SET reason=?3 WHERE group_id=?1 AND seq=?2",
+                                c.execute("UPDATE app_messages SET reason=?3 WHERE group_id=?1 AND seq=?2 AND status=1",
                                     params![id.as_slice(), *seq as i64, ProtocolError::EnvelopeLimit.code()])?;
                                 c.execute("DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2", params![id.as_slice(), *seq as i64])?;
                                 return Ok(());
@@ -392,7 +396,7 @@ impl ClientCore {
                                 super::avatars::receive_dm(c, *sender.user_id.as_bytes(), *sender.device_id.as_bytes(), &envelope.body)?;
                             }
                             c.execute("DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2", params![id.as_slice(), *seq as i64])?;
-                            Ok(())
+                            super::removals::arrived(c, id, *seq, &own.user_id)
                         })?;
                         recovered += 1;
                     }
