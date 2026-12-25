@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AREAS, areasFor, BOT_AREA, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, jobRuns, MIRRORED_WORKFLOWS, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
+import { AREAS, areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, jobRuns, MIRRORED_WORKFLOWS, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
 import { PASSING_RESULTS } from './ci-nightly-issue.mjs';
 import { localMirrorProblems } from './ci-local-plan.mjs';
 import { goCode, goFunctions, POSTGRES_ENV, SETS as GO_SHARD_SETS, testsReading } from './go-shard.mjs';
@@ -1145,10 +1145,25 @@ export const GPUI_PINNED_STEPS = {
     '      echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"',
     '    } >> "$GITHUB_ENV"',
   ].join('\n'),
+  // The same step in the gpui-linux job, but for the one shard that starts no server.
+  linuxBuild: [
+    '- name: Build the test host and the WASI core',
+    "  if: matrix.shard != 'bot-app'",
+    '  shell: bash',
+    '  run: |',
+    '    exe=""',
+    '    if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi',
+    '    cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked',
+    '    go build -tags dilla_testhost -o "target/dilla-testhost$exe" ./cmd/dilla-testhost',
+    '    {',
+    '      echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost$exe"',
+    '      echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"',
+    '    } >> "$GITHUB_ENV"',
+  ].join('\n'),
   // dilla's real Bot for the Bot tests (Task 28: dilla-testhost -bot, clients/desktop/dilla-client/src/testing/host/bot.rs).
   bot: [
     '- name: Build the Bot for the Bot tests (Linux)',
-    "  if: runner.os == 'Linux' && !cancelled()",
+    "  if: matrix.shard != 'bot-app' && !cancelled()",
     '  shell: bash',
     '  run: |',
     '    go build -tags dilla_testhost -o target/dillabot ./cmd/dillabot',
@@ -1188,7 +1203,7 @@ export const GPUI_PINNED_STEPS = {
     '      echo "DILLA_REQUIRE_PIPEWIRE=1"',
     '    } >> "$GITHUB_ENV"',
   ].join('\n'),
-  // The real-server tests run in the gpui-linux job's four shards (client, Bot, desktop, media), one step each.
+  // The real-server tests run in the gpui-linux job's shards (client, bot, desktop, media), one step each.
   ignored: [
     '- name: Run the ignored tests (Linux, client)',
     "  if: matrix.shard == 'client' && !cancelled()",
@@ -1223,9 +1238,21 @@ export const GPUI_PINNED_STEPS = {
     '    cargo test -p dilla-client --test attachments --test bot --test bot_admin --test diagnostics --test factors --test members --test messages --test onboarding --test reactions --test releases --test search --test server_settings --test threads --test user_settings --test voice_settings --locked -- --ignored --skip enter_to_first_answer_is_within_rtt_plus_100ms_at_p95',
     "    # G2 is a latency budget: measured alone, not beside the other Bot tests' instances on the same four cores.",
     '    cargo test -p dilla-client --test bot --locked -- --ignored --exact enter_to_first_answer_is_within_rtt_plus_100ms_at_p95',
-    '    cargo clippy -p dilla-desktop --all-targets --features automation --locked -- -D warnings',
-    '    cargo test -p dilla-desktop --features automation --locked',
+    '    # The app\'s own suites with the automation interface run in two parts. These nine are built here anyway, for the',
+    '    # --ignored run below; bot-app runs every other one (check:ci holds each suite to exactly one of the two).',
+    '    cargo test -p dilla-desktop --features automation --test bot --test bot_admin --test members --test search --test server_settings --test settings_host --test shell --test sign_in --test user_settings --locked',
     '    cargo test -p dilla-desktop --features automation --test a11y --test bot --test bot_admin --test members --test search --test server_settings --test settings_host --test shell --test sign_in --test user_settings --test voice_settings --locked -- --ignored --skip parity_',
+  ].join('\n'),
+  // The second Bot shard: the app's automation suites the first one does not run (desktopAutomationSuiteProblems), and their lint.
+  botApp: [
+    "- name: Run the app's automation suites (Linux, Bot app)",
+    "  if: matrix.shard == 'bot-app' && !cancelled()",
+    '  shell: bash',
+    '  run: |',
+    '    export ALSA_CONFIG_PATH="$RUNNER_TEMP/asound-null.conf"',
+    '    cargo clippy -p dilla-desktop --all-targets --features automation --locked -- -D warnings',
+    '    cargo test -p dilla-desktop --features automation --lib --bins --test a11y --test a11y_components --test about_theme --test afk_row --test attachments --test call_sounds --test component_layout --test components --test density --test diagnostics --test dms --test effects --test effects_christmas --test effects_midnight --test effects_new_year --test factors --test global_menu_bus --test hidden_start --test instances --test integration --test links --test messages --test notify --test onboarding --test people --test quit --test reactions --test ring --test scaffold --test seasonal --test selection --test settings_copy_anchors --test settings_redesign --test share --test slice --test soundboard --test soundboard_e2e --test threads --test toasts --test vendored_patches --test video_player_shot --test voice --test voice_settings --test voice_stats --test window --locked',
+    '    cargo test -p dilla-desktop --features automation --doc --locked',
   ].join('\n'),
   ignoredDesktop: [
     '- name: Run the ignored tests (Linux, desktop)',
@@ -1253,7 +1280,7 @@ export const GPUI_PINNED_STEPS = {
   ].join('\n'),
   chromium: [
     '- name: Playwright Chromium (Linux)',
-    "  if: runner.os == 'Linux' && !cancelled()",
+    "  if: matrix.shard != 'bot-app' && !cancelled()",
     '  timeout-minutes: 8',
     '  # --with-deps runs apt-get update over the apt.llvm.org source added above, which can be briefly unreachable.',
     '  run: >-',
@@ -1341,7 +1368,7 @@ export const GPUI_PINNED_STEPS = {
 };
 
 /** The job(s) each GPUI_PINNED_STEPS entry must be in; an entry not named here belongs to the gpui-linux job. */
-const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], npm: ['gpui'], build: ['gpui', 'gpui-linux'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], linuxGlobalMenu: ['gpui'], linuxPackageFormat: ['gpui'] };
+const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], npm: ['gpui'], build: ['gpui'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], linuxGlobalMenu: ['gpui'], linuxPackageFormat: ['gpui'] };
 
 /** The GPUI crates' integration-test directories (relative to the repository root) and the `cargo test -p` crate each one's `--ignored` run names. */
 const GPUI_IGNORED_TEST_DIRS = [['clients/desktop/dilla-client/tests', 'dilla-client'], ['clients/desktop/dilla-desktop/tests', 'dilla-desktop'], ['clients/desktop/dilla-media/tests', 'dilla-media'], ['clients/desktop/dilla-desktop-ui/tests', 'dilla-desktop-ui'], ['clients/desktop/parity/tests', 'dilla-parity']];
@@ -1398,6 +1425,51 @@ function gpuiShareFrameRateProblems(text, file) {
   };
   if (all.length === 2 && runs.some(carries)) return [];
   return [`${file}: the 30 fps share frame-rate budget must fail its step in the nightly tier, at the end of the step, and warn in the pr and release tiers, and the 60 fps budget must only warn in every tier (its figure depends on the runner's CPU): one step runs each once, the 30 fps one first, exactly as\n${want}\nand its last line is\n${GPUI_SHARE_FPS_END}`];
+}
+
+/**
+ * dilla-desktop's suites with the automation interface run in two parts, one in each Bot shard, each naming its suites
+ * (`--test <name>`). Every test target of the crate must be in exactly one part: a suite in neither runs with the
+ * interface nowhere (most of it exists only there), and a plain `cargo test` in either would run every suite again. The
+ * library, the binary and the doc tests are bot-app's. A line counts when its step's `if` is the shard's own and it is
+ * no --ignored run. A tests directory that cannot be read is a problem, not a pass.
+ */
+export const GPUI_AUTOMATION_TEST = 'cargo test -p dilla-desktop --features automation';
+export function desktopAutomationSuiteProblems(root) {
+  const file = WORKFLOWS['desktop-gpui'].file;
+  const dir = 'clients/desktop/dilla-desktop/tests';
+  let steps, suites;
+  try {
+    steps = yaml.load(readFileSync(join(root, '.github', 'workflows', file), 'utf8')).jobs['gpui-linux'].steps;
+    suites = readdirSync(join(root, dir), { withFileTypes: true }).flatMap((e) => {
+      if (e.isFile()) return e.name.endsWith('.rs') ? [e.name.slice(0, -3)] : [];
+      return e.isDirectory() && readdirSync(join(root, dir, e.name)).includes('main.rs') ? [e.name] : [];
+    });
+  } catch { return [`${file}: cannot compare the Bot shards' automation suites with ${dir}`]; }
+  const problems = [];
+  const at = new Map();
+  const wholes = { '--lib': [], '--bins': [], '--doc': [] };
+  for (const shard of BOT_SHARDS) {
+    const runs = steps.filter((step) => step?.if === `matrix.shard == '${shard}' && !cancelled()`).map((step) => String(step.run ?? ''));
+    const lines = runs.flatMap((run) => run.split('\n')).map((line) => line.trim()).filter((line) => line.startsWith(`${GPUI_AUTOMATION_TEST} `) && !line.includes('--ignored'));
+    if (lines.length === 0) problems.push(`${file}: the ${shard} shard runs none of dilla-desktop's automation suites; the two Bot shards share them`);
+    for (const line of lines) {
+      const words = line.slice(GPUI_AUTOMATION_TEST.length).trim().split(/\s+/);
+      const named = words.flatMap((word, i) => (word === '--test' ? [words[i + 1]] : []));
+      const kinds = Object.keys(wholes).filter((flag) => words.includes(flag));
+      for (const flag of kinds) wholes[flag].push(shard);
+      if (named.length === 0 && kinds.length === 0) problems.push(`${file}: the ${shard} shard runs every automation suite (${line}); name its own part with --test, the other Bot shard runs the rest`);
+      if (words.includes('--')) problems.push(`${file}: the ${shard} shard filters its automation suites (${line}); a filtered test runs nowhere`);
+      for (const name of named) at.set(name, [...(at.get(name) ?? []), shard]);
+    }
+  }
+  for (const [flag, where] of Object.entries(wholes)) if (where.length !== 1) problems.push(`${file}: exactly one Bot shard must run dilla-desktop's ${flag} tests with the automation interface (${where.length} do)`);
+  for (const name of suites.sort()) {
+    const where = at.get(name) ?? [];
+    if (where.length !== 1) problems.push(`${file}: ${dir}/${name} must be in exactly one Bot shard's \`${GPUI_AUTOMATION_TEST} --test ...\` line (${where.length === 0 ? 'it is in none: add it to the shorter shard' : `it is in ${where.join(', ')}`})`);
+  }
+  for (const name of at.keys()) if (!suites.includes(name)) problems.push(`${file}: a Bot shard names --test ${name}, which ${dir} does not have`);
+  return problems;
 }
 
 /**
@@ -1518,22 +1590,23 @@ export const GPUI_TIER_EXPR = "github.event_name == 'schedule' && 'nightly' || g
 const GPUI_NIGHTLY_CRON = '17 3 * * *';
 /**
  * The Linux shard matrix (release split, Task 4): the shards the changes job names for the event (gpuiLinuxShards in
- * scripts/ci-areas.mjs: the Bot shard in a pull request only when it changes the Bot (botShardProblems), all four on a
- * push, the nightly and a release run), and the Bot shard alone on a main push that same-tree skips. The '["bot"]'
- * literal is what keeps a covered main push from leaving the Bot suites to the release tag (the alpha.24 failure mode).
+ * scripts/ci-areas.mjs: the Bot shards in a pull request only when it changes the Bot (botShardProblems), all five on
+ * a push, the nightly and a release run), and the two Bot shards alone on a main push that same-tree skips. Their
+ * literal list is what keeps a covered main push from leaving the Bot suites to the release tag (the alpha.24 failure mode).
  */
-export const GPUI_SHARDS = `\${{ fromJSON(needs.same-tree.outputs.skip == 'true' && '["bot"]' || needs.changes.outputs.linux_shards) }}`;
+export const GPUI_SHARDS = `\${{ fromJSON(needs.same-tree.outputs.skip == 'true' && '${JSON.stringify(BOT_SHARDS)}' || needs.changes.outputs.linux_shards) }}`;
 /**
  * gpui-linux runs unless the run was cancelled or the change needs no shard, and on a main push also when same-tree
- * skipped the rest (the Bot shard, above). A failed changes job leaves linux_shards empty: the job runs and fails on it.
+ * skipped the rest (the Bot shards, above). A failed changes job leaves linux_shards empty: the job runs and fails on it.
  */
 export const GPUI_LINUX_IF = "${{ !cancelled() && needs.changes.outputs.linux_shards != '[]' && (needs.same-tree.outputs.skip != 'true' || github.event_name == 'push') }}";
 /**
- * The Bot shard in a pull request (honest labels plan, Task 10). It builds the Bot and its helper and runs about half
- * of the real-server suites, so a pull request ran it never, and a change to the Bot was first tested after it merged.
+ * The Bot shards (BOT_SHARDS: two since 2026-12-25, always listed together) in a pull request (honest labels plan, Task
+ * 10). They take the longest of all, so a pull request ran them never, and a change to the Bot was first tested after it merged.
  * Now the Bot's own area admits it (BOT_AREA in scripts/ci-areas.mjs), and nothing else may. Over every set of outputs
  * a diff can produce (`sets`):
- * - a pull request lists the Bot shard exactly when the area is on, and the area adds that shard and no other;
+ * - every list holds both Bot shards or neither: one alone is half of the suites, under a gate that wants two green;
+ * - a pull request lists the Bot shards exactly when the area is on, and the area adds those and no other;
  * - outside a pull request the area changes nothing: a push, the schedule and a dispatch list the Bot shard whatever
  *   it says, and a release run dispatched with bot off lists none;
  * - some path turns the area on, and the fail-safe answer (`failSafe`: a diff that cannot be read) leaves it off;
@@ -1545,22 +1618,27 @@ export function botShardProblems({ shards = gpuiLinuxShards, forces = FORCES, ga
   const file = 'scripts/ci-areas.mjs';
   const problems = new Set();
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  const BOT_SHARD = 'bot';
+  const isBot = (shard) => BOT_SHARDS.includes(shard);
+  const all = (list) => BOT_SHARDS.every((shard) => list.includes(shard));
+  const none = (list) => !list.some(isBot);
   for (const outputs of sets) {
     const on = { ...outputs, [BOT_AREA]: true };
     const off = { ...outputs, [BOT_AREA]: false };
     const listed = shards('pull_request', outputs);
-    if (listed.includes(BOT_SHARD) !== (outputs[BOT_AREA] === true)) {
+    for (const list of [listed, ...['push', 'schedule', 'workflow_dispatch'].flatMap((event) => [shards(event, on), shards(event, off)])]) {
+      if (!all(list) && !none(list)) problems.add(`${file}: gpuiLinuxShards must list every Bot shard (${BOT_SHARDS.join(', ')}) or none, never a part of them (it lists ${JSON.stringify(list)})`);
+    }
+    if (!(outputs[BOT_AREA] === true ? all(listed) : none(listed))) {
       problems.add(`${file}: a pull request must list the Bot shard exactly when the bot area is on: only a change to the Bot's own paths admits it (gpuiLinuxShards lists ${JSON.stringify(listed)} for ${JSON.stringify(outputs)})`);
     }
-    if (!same(shards('pull_request', on).filter((shard) => shard !== BOT_SHARD), shards('pull_request', off))) {
+    if (!same(shards('pull_request', on).filter((shard) => !isBot(shard)), shards('pull_request', off))) {
       problems.add(`${file}: the bot area must add the Bot shard to a pull request and change no other shard (${JSON.stringify(shards('pull_request', on))} with it, ${JSON.stringify(shards('pull_request', off))} without, for ${JSON.stringify(off)})`);
     }
     for (const event of ['push', 'schedule', 'workflow_dispatch']) {
-      if (!shards(event, off).includes(BOT_SHARD) || !same(shards(event, on), shards(event, off))) {
+      if (!all(shards(event, off)) || !same(shards(event, on), shards(event, off))) {
         problems.add(`${file}: outside a pull request the Bot shard must run whatever the bot area says (${event}: ${JSON.stringify(shards(event, on))} with it, ${JSON.stringify(shards(event, off))} without)`);
       }
-      if (shards(event, on, { bot: false }).includes(BOT_SHARD)) problems.add(`${file}: a run with bot off (a release run the gate dispatches) must list no Bot shard, whatever the bot area says (${event})`);
+      if (!none(shards(event, on, { bot: false }))) problems.add(`${file}: a run with bot off (a release run the gate dispatches) must list no Bot shard, whatever the bot area says (${event})`);
     }
   }
   if (!sets.some((outputs) => outputs[BOT_AREA] === true)) problems.add(`${file}: no path turns the bot area on, so a change to the Bot would not run the Bot shard in its pull request`);
@@ -1585,7 +1663,7 @@ export const gpuiRootIf = (job) => `\${{ !cancelled() && needs.same-tree.outputs
  */
 export const GPUI_WITH_BOT = "${{ github.event_name != 'workflow_dispatch' || inputs.tier != 'release' || inputs.bot }}";
 /** The dispatch input bot (release tier only), exactly. */
-const GPUI_BOT_INPUT = { type: 'boolean', default: true, description: "release tier only: run the Bot shard (the release gate turns it off when main's push run on this tree has one)" };
+const GPUI_BOT_INPUT = { type: 'boolean', default: true, description: "release tier only: run the Bot shards (the release gate turns it off when main's push run on this tree has them)" };
 /** The changes job: scripts/ci-areas.mjs on the full history, with the outputs this workflow reads. It needs nothing. */
 const GPUI_CHANGES_JOB = {
   'runs-on': 'ubuntu-latest',
@@ -1631,7 +1709,7 @@ function gpuiTierProblems(text, file) {
   if (doc?.['run-name'] !== `desktop-gpui [\${{ ${GPUI_TIER_EXPR} }}]`) problems.push(`${file}: run-name must be exactly 'desktop-gpui [<tier>]' (the release gate reads the tier from it)`);
   if (doc?.env?.TIER !== `\${{ ${GPUI_TIER_EXPR} }}`) problems.push(`${file}: env.TIER must be the one tier expression (${GPUI_TIER_EXPR}), set at workflow level for every job`);
   if (doc?.concurrency?.group !== `desktop-gpui-\${{ ${GPUI_TIER_EXPR} }}-\${{ github.ref }}` || doc?.concurrency?.['cancel-in-progress'] !== true) problems.push(`${file}: the concurrency group must carry the tier, so a nightly or release run never cancels or is cancelled by a pull-request run`);
-  if (doc?.jobs?.['gpui-linux']?.strategy?.matrix?.shard !== GPUI_SHARDS) problems.push(`${file}: the gpui-linux matrix must be the changes job's shards, or the Bot shard alone on a main push same-tree skips (${GPUI_SHARDS})`);
+  if (doc?.jobs?.['gpui-linux']?.strategy?.matrix?.shard !== GPUI_SHARDS) problems.push(`${file}: the gpui-linux matrix must be the changes job's shards, or the two Bot shards alone on a main push same-tree skips (${GPUI_SHARDS})`);
   if (doc?.jobs?.['gpui-linux']?.if !== GPUI_LINUX_IF) problems.push(`${file}: job "gpui-linux" must run with \`if: ${GPUI_LINUX_IF}\` (the Bot shard runs on a main push same-tree skips)`);
   return problems;
 }
@@ -3565,7 +3643,7 @@ export function checkSccache(root) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const root = process.argv[2] ?? process.cwd();
-  const problems = [...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root)];
+  const problems = [...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...desktopAutomationSuiteProblems(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root)];
   for (const p of problems) console.error(p);
   process.exit(problems.length === 0 ? 0 : 1);
 }

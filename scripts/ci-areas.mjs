@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
  * - lock: Cargo.lock changed, whatever packages it touches: the workspace's dependency policy (the deny job: advisories,
  *   bans, licenses, sources) must run for every lock change, including the ones lockAreas narrows to the desktop.
  * - bot (BOT_AREA, apart from AREAS): the Bot's own paths. It gates no job: a pull request that changes them also runs
- *   the Linux Bot shard (gpuiLinuxShards), which every other pull request leaves to the push to main.
+ *   the two Linux Bot shards (gpuiLinuxShards), which every other pull request leaves to the push to main.
  * `code` is true when anything other than docs changed. Docs-only changes (every file under docs/ or a *.md at any
  * depth, README.md and protocol/*.md included) set no area, so only each workflow's infrastructure
  * (WORKFLOWS[workflow].always: changes, server's docs, the watchdog, the barrier, desktop-gpui's same-tree check and the
@@ -45,10 +45,10 @@ import { fileURLToPath } from 'node:url';
 export const AREAS = ['server', 'shared', 'desktop', 'server-contract', 'text', 'lock'];
 /**
  * The Bot's area, kept apart from AREAS: it gates no job and is no part of "every area". It is on only when a changed
- * file is the Bot's own (its rule in PATH_RULES), and all it does is add the Bot shard to a pull request's Linux shards
+ * file is the Bot's own (its rule in PATH_RULES), and all it does is add the Bot shards to a pull request's Linux shards
  * (gpuiLinuxShards). Nothing forces it (FORCES), not even `ci`, and the fail-safe cases leave it off. So a pull request
  * that does not touch the Bot runs exactly what it ran before the area existed, and the push to main that follows runs
- * the Bot shard as it always did. scripts/check-ci-workflow.mjs holds the shard to that (botShardProblems).
+ * the Bot shards as it always did. scripts/check-ci-workflow.mjs holds the shard to that (botShardProblems).
  */
 export const BOT_AREA = 'bot';
 
@@ -122,8 +122,8 @@ export const PATH_RULES = [
   { areas: ['text'], patterns: ['internal/auth/profile_tables.go', 'internal/auth/profile_text.go', 'internal/auth/testdata/rgi-zwj-sequences.txt'] },
   // Go tests read these two desktop files (internal/web/downloads_test.go: the brand tray icon; internal/api/invites_test.go: the tokens).
   { areas: ['server'], patterns: ['clients/desktop/assets/brand/tray.png', 'clients/desktop/design/tokens.css'] },
-  // The Bot (BOT_AREA): what exists for the Bot and only desktop-gpui.yml's Bot shard runs against a live one. Each
-  // path keeps the areas the rules above give it; this one adds the Bot shard to its pull request.
+  // The Bot (BOT_AREA): what exists for the Bot and only desktop-gpui.yml's Bot shards run against a live one. Each
+  // path keeps the areas the rules above give it; this one adds the Bot shards to its pull request.
   // - The Bot itself: dillabot (cmd/dillabot, the shard's `go build -tags dilla_testhost ./cmd/dillabot`), its packages
   //   (internal/bot/**), its native helper (core/dilla-bot-core, the shard's `cargo build -p dilla-bot-core --release`)
   //   and the keeper dillad and the test host run it under (internal/botsupervisor).
@@ -160,21 +160,29 @@ export const FORCES = {
 };
 
 /**
+ * The Bot shards of the gpui-linux job, always listed together: `bot` runs the suites that need a live Bot or server
+ * and the app suites that share their builds, `bot-app` the rest of the app's suites with the automation interface.
+ * They were one shard until 2026-12-25: it took 57 to 80 minutes of a 90-minute limit. The release gate needs both
+ * green (BOT_JOBS in scripts/server-release-gate.mjs; check-ci-workflow.test.mjs holds the two lists together).
+ */
+export const BOT_SHARDS = ['bot', 'bot-app'];
+
+/**
  * The Linux shards of the desktop workflow's gpui-linux job for an event: the desktop ones when the desktop changed,
  * and otherwise only the integration shard (dilla-client's real-server suites) when the test host's Go changed. Every
- * event but a pull request adds the Bot shard: a push to main always runs it (narrowed by its push base or not), and
- * the schedule and a manual run turn every area on, so they run all four. A pull request adds it only when it changes
- * the Bot (BOT_AREA is `true`; a missing output is no Bot change): the shard builds the Bot and its helper and runs
- * about half of the real-server suites, so every other pull request leaves it to the push to main, as before.
- * `bot: false` drops the Bot shard: a release run the gate dispatches with the input bot off (desktop-gpui.yml's
- * WITH_BOT), when main's push run on the tree has a green or running one the gate counts instead
+ * event but a pull request adds the two Bot shards (BOT_SHARDS): a push to main always runs them (narrowed by its push
+ * base or not), and the schedule and a manual run turn every area on, so they run all five. A pull request adds them
+ * only when it changes the Bot (BOT_AREA is `true`; a missing output is no Bot change): they take the longest of all,
+ * so every other pull request leaves them to the push to main, as before.
+ * `bot: false` drops both: a release run the gate dispatches with the input bot off (desktop-gpui.yml's WITH_BOT), when
+ * main's push run on the tree has them green or running and the gate counts those instead
  * (scripts/server-release-gate.mjs).
  */
 export function gpuiLinuxShards(eventName, outputs, { bot: withBot = true } = {}) {
-  const bot = withBot && (eventName !== 'pull_request' || outputs[BOT_AREA] === true);
-  if (outputs.desktop !== false) return bot ? ['client', 'bot', 'desktop', 'media'] : ['client', 'desktop', 'media'];
-  if (outputs['server-contract'] !== false) return bot ? ['client', 'bot'] : ['client'];
-  return bot ? ['bot'] : [];
+  const bot = withBot && (eventName !== 'pull_request' || outputs[BOT_AREA] === true) ? BOT_SHARDS : [];
+  if (outputs.desktop !== false) return ['client', ...bot, 'desktop', 'media'];
+  if (outputs['server-contract'] !== false) return ['client', ...bot];
+  return [...bot];
 }
 
 /**

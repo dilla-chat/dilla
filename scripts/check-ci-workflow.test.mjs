@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url';
 // Every fixture lives under one per-process root that is removed on exit, so test runs never pile up in the temp dir.
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
-import { areasFor, BOT_AREA, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { botShardProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
+import { botShardProblems, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
@@ -998,9 +998,21 @@ function runCli(root, cwd) {
   return spawnSync(process.execPath, [SCRIPT_PATH, root], { cwd, encoding: 'utf8' });
 }
 
+const APP_SUITES = 'clients/desktop/dilla-desktop/tests';
+/** Writes dilla-desktop's test targets into a fixture root, empty: <name>.rs and <name>/main.rs, beside a helper directory that is none. */
+function writeAppSuites(root) {
+  mkdirSync(join(root, APP_SUITES, 'support'), { recursive: true });
+  writeFileSync(join(root, APP_SUITES, 'support', 'mod.rs'), '');
+  for (const e of readdirSync(join(REPO_ROOT, APP_SUITES), { withFileTypes: true })) {
+    if (e.isFile() && e.name.endsWith('.rs')) writeFileSync(join(root, APP_SUITES, e.name), '');
+    if (e.isDirectory() && existsSync(join(REPO_ROOT, APP_SUITES, e.name, 'main.rs'))) { mkdirSync(join(root, APP_SUITES, e.name)); writeFileSync(join(root, APP_SUITES, e.name, 'main.rs'), ''); }
+  }
+}
+
 test('the CLI honours a root argument passed from a different cwd', () => {
   // The real workflows: the CLI also checks server-release.yml, whose actions must be theirs at the same versions.
   const root = fixture(REAL_CI);
+  writeAppSuites(root);
   const cwd = mkdtempSync(join(TEST_ROOT, 'dilla-ci-cwd-'));
   const result = runCli(root, cwd);
   assert.equal(result.status, 0, `stdout: ${result.stdout}\nstderr: ${result.stderr}`);
@@ -2313,13 +2325,13 @@ test('the_bot_shard_is_admitted_to_a_pull_request_only_by_the_bot_area', () => {
   assert.ok(sets.some((o) => o.bot === false && o.desktop === true) && sets.some((o) => o.bot === false && o['server-contract'] === true && o.desktop === false));
   for (const outputs of sets) {
     const listed = gpuiLinuxShards('pull_request', outputs);
-    assert.equal(listed.includes('bot'), outputs.bot === true, JSON.stringify(outputs));
-    assert.deepEqual(listed.filter((shard) => shard !== 'bot'), gpuiLinuxShards('pull_request', { ...outputs, bot: false }), JSON.stringify(outputs));
+    for (const shard of BOT_SHARDS) assert.equal(listed.includes(shard), outputs.bot === true, JSON.stringify(outputs));
+    assert.deepEqual(listed.filter((shard) => !BOT_SHARDS.includes(shard)), gpuiLinuxShards('pull_request', { ...outputs, bot: false }), JSON.stringify(outputs));
   }
 
   // The checker refuses every other condition for the shard. `real` is gpuiLinuxShards; each stand-in differs in one way.
   const real = gpuiLinuxShards;
-  const withBot = (list) => (list.includes('bot') ? list : list.includes('client') ? ['client', 'bot', ...list.slice(1)] : ['bot']);
+  const withBot = (list) => (list.includes('bot') ? list : list.includes('client') ? ['client', ...BOT_SHARDS, ...list.slice(1)] : BOT_SHARDS);
   const ADMITS = 'a pull request must list the Bot shard exactly when the bot area is on';
   for (const [what, shards, needle] of [
     ['the tier gate gone: every pull request lists it', (event, o, opt) => real(event === 'pull_request' ? 'push' : event, o, opt), ADMITS],
@@ -2327,9 +2339,11 @@ test('the_bot_shard_is_admitted_to_a_pull_request_only_by_the_bot_area', () => {
     ['the server-contract area admits it', (event, o, opt) => (event === 'pull_request' && o['server-contract'] !== false ? withBot(real(event, o, opt)) : real(event, o, opt)), ADMITS],
     ['any code change admits it', (event, o, opt) => (event === 'pull_request' && o.code !== false ? withBot(real(event, o, opt)) : real(event, o, opt)), ADMITS],
     ['no pull request lists it, as before', (event, o, opt) => real(event, { ...o, bot: false }, opt), ADMITS],
-    ['the Bot area also brings the desktop shards', (event, o, opt) => (event === 'pull_request' && o.bot === true ? ['client', 'bot', 'desktop', 'media'] : real(event, o, opt)), 'change no other shard'],
-    ['the Bot area replaces the other shards', (event, o, opt) => (event === 'pull_request' && o.bot === true ? ['bot'] : real(event, o, opt)), 'change no other shard'],
-    ['the area decides on a push too', (event, o, opt) => real(event, o, opt).filter((shard) => shard !== 'bot' || o.bot === true), 'outside a pull request the Bot shard must run whatever the bot area says'],
+    ['the Bot area also brings the desktop shards', (event, o, opt) => (event === 'pull_request' && o.bot === true ? ['client', ...BOT_SHARDS, 'desktop', 'media'] : real(event, o, opt)), 'change no other shard'],
+    ['the Bot area replaces the other shards', (event, o, opt) => (event === 'pull_request' && o.bot === true ? BOT_SHARDS : real(event, o, opt)), 'change no other shard'],
+    ['the area decides on a push too', (event, o, opt) => real(event, o, opt).filter((shard) => !BOT_SHARDS.includes(shard) || o.bot === true), 'outside a pull request the Bot shard must run whatever the bot area says'],
+    ['one Bot shard again', (event, o, opt) => real(event, o, opt).filter((shard) => shard !== 'bot-app'), 'must list every Bot shard (bot, bot-app) or none'],
+    ['the second Bot shard in a pull request only', (event, o, opt) => real(event, o, opt).filter((shard) => event === 'pull_request' || shard !== 'bot-app'), 'must list every Bot shard (bot, bot-app) or none'],
     ['the area overrides bot off', (event, o, opt) => (o.bot === true ? withBot(real(event, o, opt)) : real(event, o, opt)), 'a run with bot off'],
   ]) {
     assert.notDeepEqual(sets.map((o) => ['pull_request', 'push'].map((event) => [shards(event, o), shards(event, o, { bot: false })])), sets.map((o) => ['pull_request', 'push'].map((event) => [real(event, o), real(event, o, { bot: false })])), `${what}: the stand-in differs`);
@@ -2558,6 +2572,44 @@ test('the desktop-gpui workflow is reported when it is missing', () => {
   rmSync(join(root, GPUI));
   assert.deepEqual(checkDesktopGpuiWorkflow(root), ['desktop-gpui.yml: missing']);
   rmSync(root, { recursive: true, force: true });
+});
+
+// Small client wins, Task 3. One Bot shard took 57 to 80 minutes of its 90. The two that replace it split
+// dilla-desktop's automation suites by name, so a suite named by neither would run with the interface nowhere.
+test('the_two_bot_shards_split_every_automation_suite_of_the_app_between_them', () => {
+  assert.deepEqual(desktopAutomationSuiteProblems(REPO_ROOT), []);
+  const TESTS = APP_SUITES;
+  const problems = (change, add = []) => {
+    const root = releaseRoot(change ? { [GPUI]: change } : {});
+    writeAppSuites(root);
+    for (const file of add) { mkdirSync(dirname(join(root, TESTS, file)), { recursive: true }); writeFileSync(join(root, TESTS, file), ''); }
+    const found = desktopAutomationSuiteProblems(root);
+    rmSync(root, { recursive: true, force: true });
+    return found;
+  };
+  assert.deepEqual(problems(null), []);
+  // A new suite, as a file or as a directory, must be put in one of the two.
+  assertReported(problems(null, ['brand_new.rs']), `${TESTS}/brand_new must be in exactly one Bot shard's`);
+  assertReported(problems(null, ['brand_new/main.rs']), `${TESTS}/brand_new must be in exactly one Bot shard's`);
+  const inStep = (from, to) => (text) => mustChange(text, from, to);
+  assertReported(problems(inStep(' --test effects --test', ' --test')), `${TESTS}/effects must be in exactly one`);
+  assertReported(problems(inStep(' --lib --bins --test', ' --lib --bins --test bot --test')), `${TESTS}/bot must be in exactly one Bot shard's`);
+  assertReported(problems(inStep(' --lib --bins --test', ' --test')), "must run dilla-desktop's --lib tests");
+  assertReported(problems(inStep('          cargo test -p dilla-desktop --features automation --doc --locked\n', '')), "must run dilla-desktop's --doc tests");
+  assertReported(problems(inStep(' --lib --bins --test', ' --lib --bins --test gone_suite --test')), 'names --test gone_suite, which');
+  assertReported(problems(inStep(' --features automation --doc --locked\n', ' --features automation --doc --locked\n          cargo test -p dilla-desktop --features automation --locked\n')), 'runs every automation suite');
+  assertReported(problems(inStep(' --features automation --doc --locked\n', ' --features automation --doc --locked -- --skip slow\n')), 'filters its automation suites');
+  // The old single shard: everything under `bot`, and no second step.
+  assertReported(problems(inStep("if: matrix.shard == 'bot-app' && !cancelled()", "if: matrix.shard == 'bot' && !cancelled()")), 'the bot-app shard runs none');
+  // A tests directory that is not there is no pass.
+  const bare = releaseRoot();
+  assertReported(desktopAutomationSuiteProblems(bare), 'cannot compare');
+  rmSync(bare, { recursive: true, force: true });
+  // And the exact steps: the second shard builds no server and no Bot, and every other shard does.
+  for (const [from, to, name] of [
+    ["      - name: Build the test host and the WASI core\n        if: matrix.shard != 'bot-app'\n", '      - name: Build the test host and the WASI core\n        if: matrix.shard == \'client\'\n', 'linuxBuild'],
+    ["        if: matrix.shard != 'bot-app' && !cancelled()\n        shell: bash\n        run: |\n          go build", "        if: matrix.shard == 'bot-app' && !cancelled()\n        shell: bash\n        run: |\n          go build", 'bot'],
+  ]) assertReported(gpuiProblems((text) => mustChange(text, from, to)), `the ${name} step must be exactly`);
 });
 
 test('every GPUI integration-test file with #[ignore]d tests has a --ignored run in desktop-gpui.yml', () => {
@@ -2815,12 +2867,14 @@ test('the Bot shard runs alone on a main push that same-tree skips', () => {
   assert.equal(linux.strategy.matrix.shard, GPUI_SHARDS);
   assert.equal(linux.if, GPUI_LINUX_IF);
   assert.deepEqual(linux.needs, ['changes', 'same-tree']);
-  assert.equal(linux.name, 'gpui-linux-x64-${{ matrix.shard }}', 'the release gates and the ruleset read gpui-linux-x64-bot');
-  // The '["bot"]' literal and the push clause are what keep the Bot shard on a covered main push (the alpha.24 failure mode).
-  assert.equal(GPUI_SHARDS, `\${{ fromJSON(needs.same-tree.outputs.skip == 'true' && '["bot"]' || needs.changes.outputs.linux_shards) }}`);
+  assert.equal(linux.name, 'gpui-linux-x64-${{ matrix.shard }}', 'the release gate reads gpui-linux-x64-bot and gpui-linux-x64-bot-app (BOT_JOBS)');
+  // The '["bot","bot-app"]' literal and the push clause are what keep the Bot shard on a covered main push (the alpha.24 failure mode).
+  assert.equal(GPUI_SHARDS, `\${{ fromJSON(needs.same-tree.outputs.skip == 'true' && '["bot","bot-app"]' || needs.changes.outputs.linux_shards) }}`);
   assert.equal(GPUI_LINUX_IF, "${{ !cancelled() && needs.changes.outputs.linux_shards != '[]' && (needs.same-tree.outputs.skip != 'true' || github.event_name == 'push') }}");
-  assertReported(gpuiProblems(inJob('gpui-linux', `'["bot"]'`, `'[]'`)), 'the gpui-linux matrix must be');
-  assertReported(gpuiProblems(inJob('gpui-linux', `'["bot"]'`, `'["client","bot","desktop","media"]'`)), 'the gpui-linux matrix must be');
+  assertReported(gpuiProblems(inJob('gpui-linux', `'["bot","bot-app"]'`, `'[]'`)), 'the gpui-linux matrix must be');
+  // One Bot shard on a covered push proves half of the suites.
+  for (const one of [`'["bot"]'`, `'["bot-app"]'`]) assertReported(gpuiProblems(inJob('gpui-linux', `'["bot","bot-app"]'`, one)), 'the gpui-linux matrix must be');
+  assertReported(gpuiProblems(inJob('gpui-linux', `'["bot","bot-app"]'`, `'["client","bot","desktop","media"]'`)), 'the gpui-linux matrix must be');
   assertReported(gpuiProblems(inJob('gpui-linux', " || github.event_name == 'push')", ')')), 'job "gpui-linux" must run with');
   assertReported(gpuiProblems(inJob('gpui-linux', "needs.changes.outputs.linux_shards != '[]' && ", '')), 'job "gpui-linux" must run with');
   // The plain same-tree gate would skip the Bot shard with the rest.

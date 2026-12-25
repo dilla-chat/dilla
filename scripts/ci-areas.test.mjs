@@ -8,7 +8,7 @@ process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { areasFor, BOT_AREA, classifyFile, computeAreas, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, lockAreas, lockVerdict, manifestNames, PATH_RULES, jobRuns, reachableOutputs, trackedFiles, WORKFLOWS } from './ci-areas.mjs';
+import { areasFor, BOT_AREA, BOT_SHARDS, classifyFile, computeAreas, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, lockAreas, lockVerdict, manifestNames, PATH_RULES, jobRuns, reachableOutputs, trackedFiles, WORKFLOWS } from './ci-areas.mjs';
 import { parseYaml } from './ci-local-yaml.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./ci-areas.mjs', import.meta.url));
@@ -102,8 +102,12 @@ test('core/, protocol/ (not its Markdown), Cargo.lock and rust-toolchain.toml ru
   }
 });
 
-test('the Bot shard runs on every event but a pull request', () => {
-  for (const event of ['push', 'schedule', 'workflow_dispatch']) assert.deepEqual(gpuiLinuxShards(event, areasFor(null)), ['client', 'bot', 'desktop', 'media']);
+test('the Bot shards run on every event but a pull request', () => {
+  // Two since 2026-12-25: one took 57 to 80 minutes of a 90-minute limit. Always both or neither.
+  assert.deepEqual(BOT_SHARDS, ['bot', 'bot-app']);
+  assert.deepEqual(gpuiLinuxShards('push', areasFor(['cmd/dillabot/main.go'])), ['bot', 'bot-app']);
+  assert.deepEqual(gpuiLinuxShards('pull_request', areasFor(['cmd/dillabot/main.go'])), ['bot', 'bot-app']);
+  for (const event of ['push', 'schedule', 'workflow_dispatch']) assert.deepEqual(gpuiLinuxShards(event, areasFor(null)), ['client', ...BOT_SHARDS, 'desktop', 'media']);
 });
 
 // Honest labels plan, Task 10. The Bot shard ran on a push to main, in the nightly and in a release run only, so a change
@@ -125,29 +129,29 @@ test('a_bot_change_runs_the_bot_shard_in_a_pull_request', () => {
   // Go the test host builds from too: the client shard it ran before, and now the Bot shard.
   for (const file of BOT_GO) {
     assert.deepEqual(areasFor([file]), out(['server', 'server-contract', 'bot']), file);
-    assert.deepEqual(pr([file]), ['client', 'bot'], file);
+    assert.deepEqual(pr([file]), ['client', ...BOT_SHARDS], file);
   }
   // The Bot's binary alone: no shard before, the Bot shard now.
   for (const file of BOT_BINARY) {
     assert.deepEqual(areasFor([file]), out(['server', 'bot']), file);
-    assert.deepEqual(pr([file]), ['bot'], file);
+    assert.deepEqual(pr([file]), BOT_SHARDS, file);
   }
   // Its native helper is under core/, so it was a shared change and stays one; the Bot shard is what it gains.
   for (const file of BOT_HELPER) {
     assert.deepEqual(areasFor([file]), out(['server', 'shared', 'desktop', 'bot']), file);
-    assert.deepEqual(pr([file]), ['client', 'bot', 'desktop', 'media'], file);
+    assert.deepEqual(pr([file]), ['client', ...BOT_SHARDS, 'desktop', 'media'], file);
   }
   // The Bot's suites and the Bot side of the test host: desktop changes, which never ran the suite they changed.
   for (const file of BOT_DESKTOP) {
     assert.deepEqual(areasFor([file]), out(['desktop', 'bot']), file);
-    assert.deepEqual(pr([file]), ['client', 'bot', 'desktop', 'media'], file);
+    assert.deepEqual(pr([file]), ['client', ...BOT_SHARDS, 'desktop', 'media'], file);
   }
   for (const file of [...BOT_GO, ...BOT_BINARY, ...BOT_HELPER, ...BOT_DESKTOP]) {
     const outputs = areasFor([file]);
     const before = { ...outputs, bot: false };
-    // The job-count effect: one more Linux shard and nothing else. The shards it had are the ones it has, and no job
+    // The job-count effect: the two Bot shards and nothing else. The shards it had are the ones it has, and no job
     // of either workflow starts or stops for the area (no extra Mac or Windows job).
-    assert.deepEqual(pr([file]).filter((shard) => shard !== 'bot'), gpuiLinuxShards('pull_request', before), file);
+    assert.deepEqual(pr([file]).filter((shard) => !BOT_SHARDS.includes(shard)), gpuiLinuxShards('pull_request', before), file);
     for (const wf of WFS) assert.deepEqual(ranJobs(wf, outputs), ranJobs(wf, before), `${wf}: ${file}`);
     // The file is still named by the rule that named it before, so the area takes nothing away.
     assert.ok(classifyFile(file).areas.some((area) => area !== 'bot'), file);
@@ -155,8 +159,8 @@ test('a_bot_change_runs_the_bot_shard_in_a_pull_request', () => {
   assert.deepEqual(ranJobs('desktop-gpui', areasFor(['cmd/dillabot/main.go'])), [], 'a Go Bot change starts no desktop build');
   assert.deepEqual(ranJobs('desktop-gpui', areasFor(['clients/desktop/dilla-client/tests/bot.rs'])).sort(), DESKTOP_JOBS, 'a Bot suite change runs the desktop jobs it ran before');
   // In a mixed change one Bot file is enough, and docs beside it change nothing.
-  assert.deepEqual(pr(['docs/user/voice.md', 'cmd/dillad/main.go', 'cmd/dillabot/main.go']), ['bot']);
-  assert.deepEqual(pr(['clients/desktop/dilla-desktop/src/app.rs', 'internal/bot/service/text_resync.go']), ['client', 'bot', 'desktop', 'media']);
+  assert.deepEqual(pr(['docs/user/voice.md', 'cmd/dillad/main.go', 'cmd/dillabot/main.go']), BOT_SHARDS);
+  assert.deepEqual(pr(['clients/desktop/dilla-desktop/src/app.rs', 'internal/bot/service/text_resync.go']), ['client', ...BOT_SHARDS, 'desktop', 'media']);
   // Every tracked file the Bot's rule names is tracked under another rule too, and the real tree has such files.
   const tracked = trackedFiles().filter((file) => classifyFile(file).areas.includes('bot'));
   for (const dir of ['internal/bot/', 'internal/botsupervisor/', 'cmd/dillabot/', 'core/dilla-bot-core/', 'clients/desktop/dilla-client/src/testing/host/']) assert.ok(tracked.some((file) => file.startsWith(dir)), dir);
@@ -172,10 +176,10 @@ test('a_bot_change_runs_the_bot_shard_in_a_pull_request', () => {
   }
   // The other tiers are as they were: every event but a pull request runs the Bot shard whatever changed.
   for (const event of ['push', 'schedule', 'workflow_dispatch']) {
-    assert.deepEqual(gpuiLinuxShards(event, areasFor(['README.md'])), ['bot'], event);
-    assert.deepEqual(gpuiLinuxShards(event, areasFor(['cmd/dillabot/main.go'])), ['bot'], event);
-    assert.deepEqual(gpuiLinuxShards(event, areasFor(['internal/api/messages.go'])), ['client', 'bot'], event);
-    assert.deepEqual(gpuiLinuxShards(event, areasFor(['clients/desktop/dilla-desktop/src/app.rs'])), ['client', 'bot', 'desktop', 'media'], event);
+    assert.deepEqual(gpuiLinuxShards(event, areasFor(['README.md'])), BOT_SHARDS, event);
+    assert.deepEqual(gpuiLinuxShards(event, areasFor(['cmd/dillabot/main.go'])), BOT_SHARDS, event);
+    assert.deepEqual(gpuiLinuxShards(event, areasFor(['internal/api/messages.go'])), ['client', ...BOT_SHARDS], event);
+    assert.deepEqual(gpuiLinuxShards(event, areasFor(['clients/desktop/dilla-desktop/src/app.rs'])), ['client', ...BOT_SHARDS, 'desktop', 'media'], event);
   }
   // A release run dispatched with bot off still drops it, Bot change or not.
   assert.deepEqual(gpuiLinuxShards('workflow_dispatch', areasFor(['cmd/dillabot/main.go']), { bot: false }), []);
@@ -218,15 +222,15 @@ test('a_desktop_only_change_runs_no_bot_shard', () => {
   // Every tracked file the Bot's rule does not name: no Bot shard, alone or beside any other.
   const others = trackedFiles().filter((file) => !classifyFile(file).areas.includes('bot'));
   assert.ok(others.length > 500);
-  for (const file of others) assert.ok(!pr([file]).includes('bot'), file);
-  for (const outputs of reachableOutputs()) assert.equal(gpuiLinuxShards('pull_request', outputs).includes('bot'), outputs.bot === true, JSON.stringify(outputs));
+  for (const file of others) assert.ok(!pr([file]).some((shard) => BOT_SHARDS.includes(shard)), file);
+  for (const outputs of reachableOutputs()) for (const shard of BOT_SHARDS) assert.equal(gpuiLinuxShards('pull_request', outputs).includes(shard), outputs.bot === true, JSON.stringify(outputs));
 });
 
 test('a release run the gate dispatches with bot off lists no Bot shard', () => {
   const allOn = areasFor(null);
   assert.deepEqual(gpuiLinuxShards('workflow_dispatch', allOn, { bot: false }), ['client', 'desktop', 'media']);
-  assert.deepEqual(gpuiLinuxShards('workflow_dispatch', allOn), ['client', 'bot', 'desktop', 'media']);
-  assert.deepEqual(gpuiLinuxShards('workflow_dispatch', allOn, { bot: true }), ['client', 'bot', 'desktop', 'media']);
+  assert.deepEqual(gpuiLinuxShards('workflow_dispatch', allOn), ['client', ...BOT_SHARDS, 'desktop', 'media']);
+  assert.deepEqual(gpuiLinuxShards('workflow_dispatch', allOn, { bot: true }), ['client', ...BOT_SHARDS, 'desktop', 'media']);
 });
 
 test('no product path is unknown', () => {
@@ -511,15 +515,15 @@ test('the CLI writes the Linux shards of the desktop workflow as JSON', () => {
     return JSON.parse(readFileSync(out, 'utf8').split('\n').find((line) => line.startsWith('linux_shards=')).slice('linux_shards='.length));
   };
   assert.deepEqual(shards({ EVENT_NAME: 'pull_request', BASE_SHA: base }), ['client']);
-  assert.deepEqual(shards({ EVENT_NAME: 'push', BASE_SHA: '' }), ['client', 'bot', 'desktop', 'media']);
+  assert.deepEqual(shards({ EVENT_NAME: 'push', BASE_SHA: '' }), ['client', ...BOT_SHARDS, 'desktop', 'media']);
   // A pull request that changes the Bot lists the Bot shard: beside the client shard, and alone when the Bot is all it changes.
   const before = git('rev-parse', 'HEAD').trim();
   mkdirSync(join(dir, 'cmd', 'dillabot'), { recursive: true });
   writeFileSync(join(dir, 'cmd', 'dillabot', 'main.go'), 'package main\n');
   git('add', 'cmd');
   git('commit', '-q', '-m', 'bot');
-  assert.deepEqual(shards({ EVENT_NAME: 'pull_request', BASE_SHA: base }), ['client', 'bot']);
-  assert.deepEqual(shards({ EVENT_NAME: 'pull_request', BASE_SHA: before }), ['bot']);
+  assert.deepEqual(shards({ EVENT_NAME: 'pull_request', BASE_SHA: base }), ['client', ...BOT_SHARDS]);
+  assert.deepEqual(shards({ EVENT_NAME: 'pull_request', BASE_SHA: before }), BOT_SHARDS);
   // A release run dispatched with bot off still drops it.
   assert.deepEqual(shards({ EVENT_NAME: 'workflow_dispatch', BASE_SHA: '', WITH_BOT: 'false' }), ['client', 'desktop', 'media']);
 });

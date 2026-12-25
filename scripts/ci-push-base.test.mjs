@@ -99,12 +99,12 @@ test('a server-only push after a green desktop state runs the client and Bot sha
   const outputs = areasCli(dir, { PUSH_BASE_SHA: base });
   assert.equal(outputs.desktop, 'false');
   assert.equal(outputs['server-contract'], 'true');
-  assert.equal(outputs.linux_shards, '["client","bot"]');
-  // A docs-only push after a green server-only one runs the Bot shard alone.
+  assert.equal(outputs.linux_shards, '["client","bot","bot-app"]');
+  // A docs-only push after a green server-only one runs the Bot shards alone.
   commit('docs/a.md', 'x\n');
   const docs = areasCli(dir, { PUSH_BASE_SHA: serverOnly });
   assert.equal(docs.desktop, 'false');
-  assert.equal(docs.linux_shards, '["bot"]');
+  assert.equal(docs.linux_shards, '["bot","bot-app"]');
 });
 
 test('a cancelled desktop push followed by a server-only push turns the desktop on', async () => {
@@ -117,7 +117,7 @@ test('a cancelled desktop push followed by a server-only push turns the desktop 
   assert.equal(base, green);
   const outputs = areasCli(dir, { PUSH_BASE_SHA: base });
   assert.equal(outputs.desktop, 'true');
-  assert.equal(outputs.linux_shards, '["client","bot","desktop","media"]');
+  assert.equal(outputs.linux_shards, '["client","bot","bot-app","desktop","media"]');
 });
 
 test('the areas CLI fails closed on a push: no base, or a base the checkout lacks, turns every area on', () => {
@@ -126,7 +126,7 @@ test('the areas CLI fails closed on a push: no base, or a base the checkout lack
   for (const env of [{ PUSH_BASE_SHA: '' }, { PUSH_BASE_SHA: 'e'.repeat(40) }]) {
     const outputs = areasCli(dir, env);
     assert.equal(outputs.desktop, 'true', JSON.stringify(env));
-    assert.equal(outputs.linux_shards, '["client","bot","desktop","media"]', JSON.stringify(env));
+    assert.equal(outputs.linux_shards, '["client","bot","bot-app","desktop","media"]', JSON.stringify(env));
   }
   // The real ancestry check throws on a commit the checkout lacks.
   assert.throws(() => gitIsAncestor('e'.repeat(40), 'HEAD', dir), /not in the checkout/);

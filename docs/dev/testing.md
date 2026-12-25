@@ -11,21 +11,32 @@ in `docs/superpowers/specs/2026-11-18-ci-speed-design.md`; where that differs fr
 
 | Tier | When it runs | What it runs |
 |---|---|---|
-| `pr` | every pull request, narrowed by product area: the desktop jobs run for a desktop or shared change (`clients/desktop/**`, `core/**`, the Cargo files), and a Go change under `internal/**` runs only the Linux client shard (see `CONTRIBUTING.md`); a push to `main`, narrowed from the last green `main` push run (`scripts/ci-push-base.mjs`) and not repeated when a green PR run already proved the tree (see below). A main push always runs the Bot shard | all Linux legs except the Bot ignored tests (the Bot shard), which a pull request runs only when it changes the Bot; Windows build, unit tests, clippy and `gpui-win-package`; macOS build, `cargo test`, clippy and `gpui-mac-package` |
-| `nightly` | `schedule` at 03:17 UTC (`17 3 * * *`) on `main`, or `workflow_dispatch` with `tier=nightly` | the `pr` tier plus the macOS call tests, the macOS parity screens, the Linux Bot ignored tests (the Bot shard) and the macOS VideoToolbox decode |
-| `release` | `workflow_dispatch` with `tier=release`, started by the release gate on a tag | the same set as nightly, on the tagged commit, without the Bot shard when main's push run on the tree has a green or running one (the gate counts that job) |
+| `pr` | every pull request, narrowed by product area: the desktop jobs run for a desktop or shared change (`clients/desktop/**`, `core/**`, the Cargo files), and a Go change under `internal/**` runs only the Linux client shard (see `CONTRIBUTING.md`); a push to `main`, narrowed from the last green `main` push run (`scripts/ci-push-base.mjs`) and not repeated when a green PR run already proved the tree (see below). A main push always runs the two Bot shards | all Linux legs except the two Bot shards, which a pull request runs only when it changes the Bot; Windows build, unit tests, clippy and `gpui-win-package`; macOS build, `cargo test`, clippy and `gpui-mac-package` |
+| `nightly` | `schedule` at 03:17 UTC (`17 3 * * *`) on `main`, or `workflow_dispatch` with `tier=nightly` | the `pr` tier plus the macOS call tests, the macOS parity screens, the two Linux Bot shards and the macOS VideoToolbox decode |
+| `release` | `workflow_dispatch` with `tier=release`, started by the release gate on a tag | the same set as nightly, on the tagged commit, without the Bot shards when main's push run on the tree has both green or running (the gate counts those jobs) |
 
 The four extra checks are moved out of the `pr` tier, not weakened: their assertions are the same in every tier. In the
-`pr` tier the Bot shard is absent from the job matrix, so nothing builds or starts for it. The workflow's tier
+`pr` tier the Bot shards are absent from the job matrix, so nothing builds or starts for them. The workflow's tier
 conditions are pinned by `scripts/check-ci-workflow.mjs`.
 
-One pull request does run the Bot shard: one that changes the Bot. The `bot` area of `scripts/ci-areas.mjs` is the
+One pull request does run the Bot shards: one that changes the Bot. The `bot` area of `scripts/ci-areas.mjs` is the
 Bot's own paths (`internal/bot/**`, `internal/botsupervisor/**`, `cmd/dillabot/**`, `core/dilla-bot-core/**`, the test
-host's Bot side and the Bot's suites; the table in `CONTRIBUTING.md` lists them), and it adds that shard to the pull
-request and nothing else. Until 2026-12-24 a change to the Bot was first tested by the push to `main`, after it had
-merged. The shard takes about an hour (57 to 80 minutes in the runs of 23 and 24 December 2026), which is why every
-other pull request still leaves it to the push. No other area turns `bot` on, `ci` included, and neither does a diff
-that cannot be read; `npm run check:ci` holds `gpuiLinuxShards` to that.
+host's Bot side and the Bot's suites; the table in `CONTRIBUTING.md` lists them), and it adds those shards to the
+pull request and nothing else. Until 2026-12-24 a change to the Bot was first tested by the push to `main`, after it had
+merged. No other area turns `bot` on, `ci` included, and neither does a diff that cannot be read; `npm run check:ci`
+holds `gpuiLinuxShards` to that.
+
+The Bot shards are two jobs, always listed together (`BOT_SHARDS` in `scripts/ci-areas.mjs`):
+
+- `gpui-linux-x64-bot` builds the test host and the Bot. It runs the `dilla-client` suites that need them, the ignored
+  tests of the app's automation suites, and nine of those suites in full.
+- `gpui-linux-x64-bot-app` builds neither. It runs the lint of the automation build and every other automation suite of
+  `dilla-desktop`, with its library, binary and doc tests.
+
+They were one shard until 2026-12-25, which took 57 to 80 minutes of a 90-minute limit in the runs of 23 and 24 December.
+From those runs' times each of the two is estimated at 30 to 44 minutes. A new test file in
+`clients/desktop/dilla-desktop/tests/` must be named in exactly one of the two steps: `npm run check:ci` says so, and the
+shorter shard is the place for it.
 
 The share frame-rate budgets (`a_60_fps_share_reaches_the_viewer_at_60_fps` and
 `a_30_fps_share_reaches_the_viewer_at_30_fps`, in the Linux `desktop` shard) run in every tier with the same
@@ -43,7 +54,7 @@ What each tier proves:
 
 - `pr`: the change builds, passes the unit tests and lints on Linux, Windows and macOS. It says nothing about calls,
   parity screens, Bot behaviour or hardware video decode. A pull request that changes the Bot also proves the Bot
-  shard's suites.
+  shards' suites.
 - `nightly` and `release`: the full set on one tree. Only these may release a desktop build. Because the nightly runs
   on `main`, it also keeps `main`'s sccache scope warm for the PR runs that read it.
 
@@ -106,7 +117,7 @@ A push to `main` runs the `pr` tier again unless a green PR run already proved t
 - its tree equals the pushed commit's tree.
 
 Any error, missing field or unexpected answer means "not covered". An uncovered push is not run in full: it is narrowed from the last green main push run
-(`scripts/ci-push-base.mjs`), and every area runs only when no green base is found. A covered push skips everything except the Bot shard, which still runs. A skipped run concludes
+(`scripts/ci-push-base.mjs`), and every area runs only when no green base is found. A covered push skips everything except the two Bot shards, which still run. A skipped run concludes
 success but proves nothing: the release gate never counts a run with a `same-tree: skipped` job.
 
 ### Rust compile cache
@@ -205,16 +216,17 @@ counts for a tag when its head commit's tree equals the tagged commit's tree.
 1. It refuses while an open issue labelled `ci-nightly` exists.
 2. It passes on the newest green `desktop-gpui.yml` run on the tag's tree titled `desktop-gpui [nightly]` or
    `desktop-gpui [release]`. A `[pr]` run never counts, and neither does any run with a `same-tree: skipped` job.
-   The run must also prove the Bot suites: with a green `gpui-linux-x64-bot` job of its own, or through main's push
-   run on the same tree, whose green `gpui-linux-x64-bot` job counts for it (a `same-tree: skipped` push still runs
-   that shard, and its Bot job counts). While that push job is still running the gate waits for it; when it is red or
+   The run must also prove the Bot suites: with both of its own Bot jobs green (`gpui-linux-x64-bot` and
+   `gpui-linux-x64-bot-app`), or through main's push run on the same tree, whose two green Bot jobs count for it (a
+   `same-tree: skipped` push still runs those shards, and its Bot jobs count). One green job of the two proves nothing,
+   and jobs of two runs never add up. While a push job is still running the gate waits for it; when one is red or
    missing, the run does not count. A push run alone never passes the gate.
 3. If such a run is queued or in progress, it waits for it. Otherwise it dispatches `desktop-gpui.yml` on the tag with
    `tier=release` and follows that run: green passes; anything else, `cancelled` included, refuses. The dispatch sets
-   `bot=false` while main's push run on the tree has a green or running Bot job, so the release run skips the Bot
-   shard, and `bot=true` otherwise. A release run green without the Bot shard then needs main's push Bot job to go
-   green; if it goes red, the gate refuses, and you run `desktop-release.yml` by hand from the tag, whose dispatch
-   then runs the Bot shard itself. The one exception to "anything else refuses" is a run whose attempt 1 failed only
+   `bot=false` while main's push run on the tree has both Bot jobs green or running, so the release run skips the Bot
+   shards, and `bot=true` otherwise. A release run green without the Bot shards then needs main's two push Bot jobs to
+   go green; if one goes red, the gate refuses, and you run `desktop-release.yml` by hand from the tag, whose dispatch
+   then runs both Bot shards itself. The one exception to "anything else refuses" is a run whose attempt 1 failed only
    because a job never got a runner (no runner, no steps, cancelled; the rule is `scripts/ci-rerun-starved.mjs`): the
    gate re-runs the failed jobs once, keeps following the same run and waits up to 120 minutes more. A second red or
    starved attempt, or any real failure, refuses.
