@@ -1,6 +1,7 @@
 //! The composer's rules, apart from its drawing (packages/web `conversation/ComposerArea.tsx` and packages/ui
 //! `Composer`): what a send carries, the `</>` fence, the per-channel draft, who may post where, and slow mode's wait.
 
+use dilla_client::features::roles::{perm, viewer_channel_bits};
 use dilla_client::state::{AppState, Channel, ChannelId, TimelineItem, TimelineItemState, UserId};
 
 use super::slow;
@@ -108,7 +109,7 @@ pub fn may_send(state: &AppState, channel: &Channel) -> Result<(), Blocked> {
     // The thread pane's `can_send` rule: a releases channel is the Bot's alone, and the viewer's resolved bits must hold
     // Send Messages. Unknown bits (the roles slice still loading) allow, as the shell does.
     let denied = state.threads.releases_channels.contains(&channel.id)
-        || dilla_client::features::roles::viewer_channel_bits(state, channel.id)
+        || viewer_channel_bits(state, channel.id)
             .is_some_and(|b| b & dilla_client::state::threads::SEND_MESSAGES == 0);
     if denied {
         return Err(Blocked::CannotSend);
@@ -180,6 +181,35 @@ pub fn slow_state_since(
             && items
                 .iter()
                 .any(|i| i.own && i.state == TimelineItemState::Pending),
+    }
+}
+
+/// The viewer's wait in `channel` at `now_ms`, for a composer opened at `opened_s`: both, and the answer, are by this
+/// device's clock, which the instance's is `ahead_s` seconds ahead of. The messages carry the instance's time, so the
+/// wait is reckoned by that. Nobody waits whose resolved channel bits hold `bypass_slowmode` (the owner's and an
+/// administrator's hold every bit), as the server lets them send (`internal/api/postpolicy.go`); while the bits are not
+/// read yet, the wait shows.
+pub fn slow_wait(
+    state: &AppState,
+    channel: &Channel,
+    now_ms: u64,
+    opened_s: u64,
+    ahead_s: i64,
+) -> Slow {
+    let items = state
+        .timelines
+        .get(&channel.id)
+        .map(|tl| tl.items.as_slice())
+        .unwrap_or_default();
+    let viewer = state.account.user_id;
+    let bypass = viewer_channel_bits(state, channel.id)
+        .is_some_and(|b| b & u64::from(perm::BYPASS_SLOWMODE) != 0);
+    let now = now_ms.saturating_add_signed(ahead_s.saturating_mul(1000));
+    let since = opened_s.saturating_add_signed(ahead_s);
+    let slow = slow_state_since(channel, items, viewer, bypass, now, since);
+    Slow {
+        until_ms: now_ms + slow.until_ms.saturating_sub(now),
+        ..slow
     }
 }
 

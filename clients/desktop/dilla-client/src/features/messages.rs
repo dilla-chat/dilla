@@ -375,6 +375,12 @@ impl Messages {
         })
     }
 
+    /// How many seconds the instance's clock is ahead of this device's (negative: behind): messages carry the instance's
+    /// time, so slow mode's countdown is reckoned by it.
+    pub fn server_ahead_s(&self) -> i64 {
+        self.inner.api().server_ahead_s()
+    }
+
     /// Pins (`on`) or unpins `msg`.
     pub fn pin(
         &self,

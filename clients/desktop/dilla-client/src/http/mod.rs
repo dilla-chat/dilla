@@ -92,11 +92,15 @@ impl ServerClock {
         }
     }
 
+    /// How many seconds the instance's clock is ahead of this device's (negative: behind); 0 while no answer was seen.
+    pub fn ahead_s(&self) -> i64 {
+        let offset = self.offset.load(std::sync::atomic::Ordering::Relaxed);
+        if offset == i64::MIN { 0 } else { offset }
+    }
+
     /// Unix seconds by the instance's clock, else this device's (no answer seen yet).
     pub fn now_s(&self) -> u64 {
-        let offset = self.offset.load(std::sync::atomic::Ordering::Relaxed);
-        let offset = if offset == i64::MIN { 0 } else { offset };
-        u64::try_from(local_now_s().saturating_add(offset)).unwrap_or(0)
+        u64::try_from(local_now_s().saturating_add(self.ahead_s())).unwrap_or(0)
     }
 }
 
@@ -134,6 +138,11 @@ impl ReqwestHttp {
     /// Unix seconds by the instance's clock (its last `Date` header), else this device's.
     pub fn server_now_s(&self) -> u64 {
         self.clock.now_s()
+    }
+
+    /// How far the instance's clock is ahead of this device's ([`ServerClock::ahead_s`]).
+    pub fn server_ahead_s(&self) -> i64 {
+        self.clock.ahead_s()
     }
 
     /// A transport for the instance at `base`. It fails only when the TLS backend cannot start.
@@ -536,6 +545,7 @@ mod clock_tests {
             (3599..=3601).contains(&(ahead as i64 - local_now_s())),
             "an hour ahead is taken: {date}"
         );
+        assert!((3599..=3601).contains(&clock.ahead_s()));
     }
 
     fn chrono_free_date(t: i64) -> String {

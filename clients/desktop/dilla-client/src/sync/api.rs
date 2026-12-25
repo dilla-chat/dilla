@@ -325,6 +325,11 @@ impl Api {
         self.http.server_now_s()
     }
 
+    /// How many seconds the instance's clock is ahead of this device's (negative: behind).
+    pub fn server_ahead_s(&self) -> i64 {
+        self.http.server_ahead_s()
+    }
+
     // ---- the transports ----
 
     /// One socket route: `R`'s table row names its path, method, accepted statuses and body bound.
