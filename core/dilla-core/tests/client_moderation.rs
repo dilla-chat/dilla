@@ -230,13 +230,65 @@ fn settled_removals_make_room_and_unsettled_ones_do_not() {
     }
     // A row still held refuses its proof id for other evidence: the newest settled one is, the oldest is gone.
     assert_eq!(prepare(299, "other"), Err("E_CORE_STATE"));
-    assert_eq!(prepare(31, "settled"), Ok(()));
-    // The 32nd unsettled fits, the 33rd does not, and no unsettled one was dropped for room.
-    assert_eq!(prepare(300, "waiting"), Ok(()));
-    assert_eq!(prepare(301, "waiting"), Err("E_CORE_LIMIT"));
+    // It comes back as the 32nd unsettled, the 33rd is refused, and no unsettled one was dropped for room.
+    assert_eq!(prepare(31, "waiting"), Ok(()));
+    assert_eq!(prepare(300, "waiting"), Err("E_CORE_LIMIT"));
     let held = core.core.manual_removal_evidence().unwrap();
     assert_eq!(held.len(), 32);
     assert!((0..31).all(|n| held.iter().any(|r| r.proof_request_id == id(n))));
+}
+
+/// The same for warnings: settled ones make room, oldest first, and unsettled ones (asked for, or accepted with the reason
+/// still owed to the Bot) are never dropped.
+#[test]
+fn settled_warnings_make_room_and_unsettled_ones_do_not() {
+    let (mut core, _) = ready_core_with_key(0x4b, "moderator");
+    let id = |n: u16| {
+        let mut id = [0x90; 16];
+        id[..2].copy_from_slice(&n.to_be_bytes());
+        id
+    };
+    let mut prepare = |n: u16, reason: &str| {
+        let at = NOW + u64::from(n);
+        let member = [0x73; 16];
+        core.core
+            .prepare_manual_warning_evidence(
+                &id(n),
+                &[0x91; 16],
+                &COMMUNITY,
+                &member,
+                reason,
+                at,
+                at,
+            )
+            .map_err(|e| e.code)?;
+        if reason != "asked" {
+            core.core
+                .mark_manual_warning_accepted(&id(n), &[0x74; 16], 9, at)
+                .unwrap();
+        }
+        if reason == "settled" {
+            core.core
+                .complete_manual_warning_evidence(&id(n), at)
+                .unwrap();
+        }
+        Ok::<_, &str>(())
+    };
+    // Unsettled first, so they are the oldest rows of all.
+    for n in 0..31 {
+        prepare(n, if n % 2 == 0 { "asked" } else { "accepted" }).unwrap();
+    }
+    for n in 31..300 {
+        assert_eq!(prepare(n, "settled"), Ok(()), "warning {n}");
+    }
+    // A row still held refuses its request id for another reason: the newest settled one is, the oldest is gone.
+    assert_eq!(prepare(299, "other"), Err("E_CORE_STATE"));
+    // It comes back as the 32nd unsettled, the 33rd is refused, and no unsettled one was dropped for room.
+    assert_eq!(prepare(31, "asked"), Ok(()));
+    assert_eq!(prepare(300, "asked"), Err("E_CORE_LIMIT"));
+    let held = core.core.manual_warning_evidence().unwrap();
+    assert_eq!(held.len(), 32);
+    assert!((0..31).all(|n| held.iter().any(|r| r.request_id == id(n))));
 }
 
 #[test]

@@ -54,9 +54,63 @@ pub struct ManualWarningEvidence {
 }
 
 const MANUAL_EVIDENCE_PENDING_MAX: i64 = 32;
-/// Settled removals beyond it make room, oldest first; a settled warning counts until its retention ends.
+/// Settled rows beyond it make room, oldest first ([`EvidenceOutbox::make_room`]).
 const MANUAL_EVIDENCE_TOTAL_MAX: i64 = 256;
 const MANUAL_EVIDENCE_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// An outbox of manual evidence: its table, the column of a row's own request id, and the state of a settled row.
+struct EvidenceOutbox {
+    table: &'static str,
+    key: &'static str,
+    settled: i64,
+    full: &'static str,
+}
+
+const REMOVALS: EvidenceOutbox = EvidenceOutbox {
+    table: "app_manual_removal_evidence",
+    key: "proof_request_id",
+    settled: 3,
+    full: "manual removal evidence outbox is full",
+};
+const WARNINGS: EvidenceOutbox = EvidenceOutbox {
+    table: "app_manual_warning_evidence",
+    key: "request_id",
+    settled: 2,
+    full: "manual warning evidence outbox is full",
+};
+
+impl EvidenceOutbox {
+    /// Makes room for one more row. Unsettled rows are never dropped: at their limit the new one is refused. A settled row
+    /// is a local record, read only when its own random request id comes again, so at the total limit the oldest go.
+    fn make_room(&self, c: &rusqlite::Connection) -> Result<(), ClientError> {
+        let Self {
+            table,
+            key,
+            settled,
+            full,
+        } = self;
+        let count = |which: &str| -> Result<i64, ClientError> {
+            let sql = format!("SELECT count(*) FROM {table} WHERE {which}");
+            Ok(c.query_row(&sql, [], |r| r.get(0))
+                .map_err(StorageError::from)?)
+        };
+        if count(&format!("state<{settled}"))? >= MANUAL_EVIDENCE_PENDING_MAX {
+            return Err(ClientError::new(super::error::E_CORE_LIMIT, *full));
+        }
+        let over = count("1")? + 1 - MANUAL_EVIDENCE_TOTAL_MAX;
+        if over > 0 {
+            let oldest = format!(
+                "SELECT {key} FROM {table} WHERE state={settled} ORDER BY created_at,{key} LIMIT ?1"
+            );
+            c.execute(
+                &format!("DELETE FROM {table} WHERE {key} IN ({oldest})"),
+                [over],
+            )
+            .map_err(StorageError::from)?;
+        }
+        Ok(())
+    }
+}
 
 fn manual_evidence_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ManualRemovalEvidence> {
     use rusqlite::types::Type;
@@ -264,18 +318,9 @@ impl ClientCore {
                             && prior.signed_body == signed_body { return Ok(()); }
                         return Err(ClientError::new(E_CORE_STATE, "proof request id is already bound to other evidence"));
                     }
-                    let pending: i64 = c.query_row("SELECT count(*) FROM app_manual_removal_evidence WHERE state<3", [], |r| r.get(0)).map_err(StorageError::from)?;
-                    let total: i64 = c.query_row("SELECT count(*) FROM app_manual_removal_evidence", [], |r| r.get(0)).map_err(StorageError::from)?;
-                    if pending >= MANUAL_EVIDENCE_PENDING_MAX {
-                        return Err(ClientError::new(super::error::E_CORE_LIMIT, "manual removal evidence outbox is full"));
-                    }
-                    // A settled row is a local record, read only when its own random proof id is prepared again. What
-                    // keeps a removed message removed and a feed entry from being taken twice is the group's own (app_removal_entries, _cursor and _tombstones).
-                    let over = total + 1 - MANUAL_EVIDENCE_TOTAL_MAX;
-                    if over > 0 {
-                        c.execute("DELETE FROM app_manual_removal_evidence WHERE proof_request_id IN (SELECT proof_request_id FROM app_manual_removal_evidence WHERE state=3 ORDER BY created_at,proof_request_id LIMIT ?1)",
-                            [over]).map_err(StorageError::from)?;
-                    }
+                    // Safe to drop: what keeps a removed message removed and a feed entry from being taken twice is the
+                    // group's own (app_removal_entries, _cursor and _tombstones).
+                    REMOVALS.make_room(c)?;
                     c.execute(
                         "INSERT INTO app_manual_removal_evidence(proof_request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,group_id,channel_id,message_id,target_sequence,reason,excerpt,signed_body,state,created_at,expires,evidence_expires) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?14,0)",
                         rusqlite::params![proof_request_id.as_slice(), evidence_request_id.as_slice(), own.user_id.as_slice(), own.device_id.as_slice(), community_id.as_slice(), group_id.as_slice(), channel_id.as_slice(), message_id.as_slice(), target_sql, reason, excerpt, signed_body, created, expires_sql],
@@ -523,11 +568,7 @@ impl ClientCore {
                         }
                         return Err(ClientError::new(E_CORE_STATE, "warning request id is already bound to other evidence"));
                     }
-                    let pending: i64 = c.query_row("SELECT count(*) FROM app_manual_warning_evidence WHERE state<2", [], |r| r.get(0)).map_err(StorageError::from)?;
-                    let total: i64 = c.query_row("SELECT count(*) FROM app_manual_warning_evidence", [], |r| r.get(0)).map_err(StorageError::from)?;
-                    if pending >= MANUAL_EVIDENCE_PENDING_MAX || total >= MANUAL_EVIDENCE_TOTAL_MAX {
-                        return Err(ClientError::new(super::error::E_CORE_LIMIT, "manual warning evidence outbox is full"));
-                    }
+                    WARNINGS.make_room(c)?;
                     c.execute("INSERT INTO app_manual_warning_evidence(request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,target_user_id,reason,state,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,0,?8)",
                         rusqlite::params![request_id.as_slice(), evidence_request_id.as_slice(), own.user_id.as_slice(), own.device_id.as_slice(), community_id.as_slice(), target_user_id.as_slice(), reason, created]).map_err(StorageError::from)?;
                     Ok(())
