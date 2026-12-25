@@ -3484,8 +3484,8 @@ test('a_sign_run_the_automation_dispatched_asks_for_the_releases_feed_itself', (
   // Only for the automation's own dispatch: every other run is followed by workflow_run, and would get two.
   const asks = (event_name, actor) => evalExpression(job.if, { github: { event_name, actor } });
   assert.equal(asks('workflow_dispatch', 'github-actions[bot]'), true);
-  assert.equal(asks('workflow_dispatch', 'jonasthim'), false);
-  assert.equal(asks('workflow_run', 'jonasthim'), false);
+  assert.equal(asks('workflow_dispatch', 'a-person'), false);
+  assert.equal(asks('workflow_run', 'a-person'), false);
   assert.equal(asks('workflow_run', 'github-actions[bot]'), false);
   // What it starts: a workflow of that file name, on a plain dispatch, admitted on main by its own sign job.
   const step = job.steps[0];
