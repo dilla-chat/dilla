@@ -92,6 +92,9 @@ fn stored_blob_ids(envelope: &[u8]) -> Vec<[u8; 32]> {
 
 /// Records the purge of the message at `seq`: the blob ids come from its stored envelope, so this runs before the
 /// envelope is blanked, in the same unit. A row already recorded stays as it is.
+///
+/// Files that another shown row of the same author and message id names are left out: one envelope stored twice is shown
+/// twice, and the files go with the last of the two.
 fn record_purge(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
@@ -111,7 +114,20 @@ fn record_purge(
         params![g, seq as i64],
         |r| r.get(0),
     )?;
-    let ids = envelope.as_deref().map(stored_blob_ids).unwrap_or_default();
+    let mut ids = envelope.as_deref().map(stored_blob_ids).unwrap_or_default();
+    if !ids.is_empty() {
+        let mut others = c.prepare_cached(
+            "SELECT o.envelope FROM app_messages AS m JOIN app_messages AS o INDEXED BY app_messages_by_msg \
+             ON o.group_id = m.group_id AND o.msg_id = m.msg_id AND o.seq <> m.seq AND o.type = 0 \
+             AND o.status = 0 AND o.sender_user = m.sender_user AND o.envelope IS NOT NULL \
+             WHERE m.group_id = ?1 AND m.seq = ?2",
+        )?;
+        let mut rows = others.query(params![g, seq as i64])?;
+        while let Some(row) = rows.next()? {
+            let shown = stored_blob_ids(&row.get::<_, Vec<u8>>(0)?);
+            ids.retain(|id| !shown.contains(id));
+        }
+    }
     c.execute(
         "INSERT OR IGNORE INTO app_purges (group_id, seq, channel_id, blob_ids) VALUES (?1, ?2, ?3, ?4)",
         params![g, seq as i64, channel_id, wire::encode_blob_ids(&ids)],

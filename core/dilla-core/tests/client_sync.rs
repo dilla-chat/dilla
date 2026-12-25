@@ -323,6 +323,38 @@ fn a_row_served_again_as_deleted_records_a_purge() {
     assert_eq!(a.purges(), want);
 }
 
+/// Two stored rows of the author with one message id (one envelope stored twice) name the same files, and the repeat is
+/// shown too: removing one leaves the files the other still shows, removing both takes them all.
+#[test]
+fn a_purge_leaves_the_files_another_shown_row_of_the_message_names() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (seq, mut want) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    let (other, _) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    a.probe
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_messages SET (msg_id, envelope) = \
+             (SELECT msg_id, envelope FROM app_messages WHERE group_id=?1 AND seq=?2) \
+             WHERE group_id=?1 AND seq=?3",
+            rusqlite::params![GROUP.as_slice(), sql_seq(seq), sql_seq(other)],
+        )
+        .expect("the envelope stored twice");
+    a.core.message_deleted(&GROUP, seq).expect("the frame");
+    assert_eq!(a.row_at(&GROUP, other).status, 0, "still shown");
+    let files = std::mem::take(&mut want[0].blob_ids);
+    assert_eq!(a.purges(), want, "the message, none of its files");
+
+    a.core.message_deleted(&GROUP, other).expect("the frame");
+    want.push(PurgeRow {
+        group_id: GROUP,
+        seq: other,
+        channel_id: CHANNEL,
+        blob_ids: files,
+    });
+    assert_eq!(a.purges(), want);
+}
+
 fn hold_as(core: &Core, seq: u64, provenance: i64) {
     core.probe
         .lock()
