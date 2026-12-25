@@ -661,7 +661,7 @@ mod tests {
              VALUES(x'01010101010101010101010101010101',5,0,0,2,x'02020202020202020202020202020202',zeroblob(16), \
              x'03030303030303030303030303030303',0,zeroblob(32)); \
              INSERT INTO app_removal_unverified VALUES(x'01010101010101010101010101010101',5,1); \
-             INSERT INTO app_removal_held VALUES(x'01010101010101010101010101010101',5,5,0,'','kept',NULL,0,NULL,1,NULL); \
+             INSERT INTO app_removal_held VALUES(x'01010101010101010101010101010101',5,5,0,'','kept',NULL,0,NULL,1); \
              INSERT INTO app_messages(group_id,seq,epoch,recv_ts,status,sender_user,sender_device,msg_id,type,franking_tag, \
              reply_to,provenance) VALUES(x'01010101010101010101010101010101',6,0,0,0, \
              x'02020202020202020202020202020202',zeroblob(16),zeroblob(16),2,zeroblob(32), \

@@ -936,17 +936,16 @@ fn an_unverified_removal_withholds_the_queued_event_and_wipes_nothing() {
     };
     assert_eq!(bot.ingest_removals(&GROUP, &[entry]).expect("moves on"), 1);
     assert!(decode_events(&bot.bot_events_read(0, 10).expect("withheld")).is_empty());
-    let kept: (Option<String>, Option<String>) = connection
+    let kept: String = connection
         .lock()
         .expect("lock")
         .query_row(
-            "SELECT body,event_body FROM app_removal_held WHERE group_id=?1 AND seq=?2",
+            "SELECT body FROM app_removal_held WHERE group_id=?1 AND seq=?2",
             rusqlite::params![GROUP.as_slice(), source_seq as i64],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .expect("the held message");
-    let body = Some("removed by whom".to_owned());
-    assert_eq!(kept, (body.clone(), body));
+    assert_eq!(kept, "removed by whom");
 }
 
 #[test]

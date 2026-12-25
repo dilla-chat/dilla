@@ -363,7 +363,7 @@ CREATE TABLE IF NOT EXISTS app_removal_unverified (
 CREATE TABLE IF NOT EXISTS app_removal_held (
   group_id BLOB NOT NULL CHECK(length(group_id)=16), seq INTEGER NOT NULL CHECK(seq>0),
   target INTEGER NOT NULL CHECK(target>0), status INTEGER NOT NULL, reason TEXT NOT NULL, body TEXT NOT NULL,
-  edit_body TEXT, edit_seq INTEGER NOT NULL, envelope BLOB, archived INTEGER NOT NULL, event_body TEXT,
+  edit_body TEXT, edit_seq INTEGER NOT NULL, envelope BLOB, archived INTEGER NOT NULL,
   PRIMARY KEY(group_id,seq)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS app_removal_actor_lists (

@@ -572,9 +572,8 @@ pub(super) fn set_row_aside(
     target: u64,
 ) -> Result<(), StorageError> {
     c.execute(
-            "INSERT INTO app_removal_held(group_id,seq,target,status,reason,body,edit_body,edit_seq,envelope,archived,event_body) \
-             SELECT m.group_id,m.seq,?3,m.status,m.reason,m.body,m.edit_body,m.edit_seq,m.envelope,m.archived, \
-             (SELECT b.original_body FROM app_bot_events b WHERE b.group_id=m.group_id AND b.source_seq=m.seq) \
+            "INSERT INTO app_removal_held(group_id,seq,target,status,reason,body,edit_body,edit_seq,envelope,archived) \
+             SELECT m.group_id,m.seq,?3,m.status,m.reason,m.body,m.edit_body,m.edit_seq,m.envelope,m.archived \
              FROM app_messages m WHERE m.group_id=?1 AND m.seq=?2 AND m.status<>2 ON CONFLICT(group_id,seq) DO NOTHING",
             params![group_id.as_slice(), row, target as i64],
         )?;
