@@ -13,8 +13,8 @@ use dilla_client::features::soundboard::clip::{MAX_SAMPLES, SAMPLE_RATE, canonic
 use dilla_client::features::soundboard::{AddError, AssetId, NewSound, PlayRefused, SoundEvent};
 use dilla_client::state::{AppState, ChannelId, CommunityId, UserId};
 use dilla_client::testing::host::{
-    Host, Person, advance_clock, clear_session, community_with, second_device, sign_up, start,
-    start_host, start_sfu_host, wait_for,
+    Host, Person, advance_clock, clear_session, community_with, second_device, sign_up,
+    sign_up_ahead, start, start_host, start_sfu_host, wait_for,
 };
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -43,15 +43,15 @@ fn long_sound(name: &str) -> NewSound {
 
 /// `host` with alice (the owner) and bob in one community with a voice channel, `room`.
 async fn people(tag: &'static str, sfu: bool) -> (Host, Person, Person, CommunityId) {
-    people_with(tag, sfu, true).await
+    people_with(tag, sfu, None).await
 }
 
-/// [`people`]; `advance` false leaves the host's clock before the sign-ups, as a device whose clock ran ahead when it
-/// enrolled sees it: its device-list entry is dated after every reference it makes.
+/// [`people`]; with `bob_ahead`, bob's device signed up with its clock that many seconds ahead, and the host's clock stays
+/// before that time: his device-list entry is dated after every reference he makes.
 async fn people_with(
     tag: &'static str,
     sfu: bool,
-    advance: bool,
+    bob_ahead: Option<u64>,
 ) -> (Host, Person, Person, CommunityId) {
     let host = tokio::task::spawn_blocking(move || {
         if sfu {
@@ -64,10 +64,13 @@ async fn people_with(
     .unwrap();
     let invite = host.invites.last().unwrap().clone();
     let alice = sign_up(&host, &invite, "alice", "alice", tag).await;
-    let bob = sign_up(&host, &invite, "bob", "bob", tag).await;
+    let bob = match bob_ahead {
+        None => sign_up(&host, &invite, "bob", "bob", tag).await,
+        Some(ahead) => sign_up_ahead(&host, &invite, "bob", "bob", tag, ahead).await,
+    };
     tokio::task::spawn_blocking(move || {
         let c = community_with(&host, &alice, "sounds", &[&bob], &[(1, "room", None)]);
-        if advance {
+        if bob_ahead.is_none() {
             past_sign_ups(&host);
         }
         clear_session(&alice);
@@ -232,7 +235,7 @@ async fn add_then_other_online_device_has_entry_and_clip() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
 async fn clock_ahead_add_is_refused_and_leaves_nothing() {
-    let (host, alice, bob, c) = people_with("sb-clock", false, false).await;
+    let (host, alice, bob, c) = people_with("sb-clock", false, Some(60)).await;
     let a = start(&alice).await;
     catalog_read(&a, c).await;
     let b = start(&bob).await;

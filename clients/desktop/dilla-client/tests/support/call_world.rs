@@ -32,6 +32,7 @@ use dilla_client::instances::Instances;
 use dilla_client::keychain::MemoryKeychain;
 use dilla_client::seams::{Http, InstanceConfig};
 use dilla_client::store::open_store;
+use dilla_client::testing::host::ADDED_BEFORE_S;
 use dilla_core::cbor::{Encoder, decode_strict};
 use serde_json::{Value, json};
 
@@ -493,8 +494,7 @@ pub async fn sign_up(host: &Host, invite: &str, username: &str, tag: &str) -> Pe
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    // Added a while ago, as a person's device was: one added in the last few seconds removes no message yet.
-    core.signup_complete(&user_id, username, now - 20, &signer)
+    core.signup_complete(&user_id, username, now - ADDED_BEFORE_S, &signer)
         .expect("signup complete");
 
     let authed = ReqwestHttp::new(cfg.server.clone(), AuthToken::new(token.as_str())).unwrap();

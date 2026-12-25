@@ -23,6 +23,7 @@ use dilla_client::seams::{Gateway, GatewayEvent, Http, InstanceConfig};
 use dilla_client::state::{AppState, ChannelId, TimelineItemState, UserId};
 use dilla_client::store::open_store;
 use dilla_client::sync::requests::SocketRequests;
+use dilla_client::testing::host::ADDED_BEFORE_S;
 use dilla_core::cbor::{Encoder, decode_strict};
 
 pub const IGNORE: &str = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)";
@@ -201,10 +202,6 @@ pub async fn advance_clock(host: &Host, seconds: u64) {
     );
 }
 
-/// How many seconds ago a harness's device was added, as a person's was a while ago: one added in the last few seconds
-/// removes no message yet (the core's `E_REMOVAL_CLOCK`).
-const ADDED_BEFORE: u64 = 20;
-
 /// signup.ts `submit` from a fresh client core, then the device list and (unless `owe_factor`) an authenticator app.
 /// An account that owes its second factor can establish a session, but the gateway refuses it.
 pub async fn sign_up_with(
@@ -275,7 +272,7 @@ pub async fn sign_up_with(
     // The instance's clock, not this machine's: the device list entry's `added_at` is compared with times the
     // instance records (a removal's acceptance), and the testhost's clock is its own.
     let now = host_now(host).await;
-    core.signup_complete(&user_id, username, now - ADDED_BEFORE, &signer)
+    core.signup_complete(&user_id, username, now - ADDED_BEFORE_S, &signer)
         .expect("signup complete");
 
     let authed = ReqwestHttp::new(base.clone(), AuthToken::new(token.as_str())).unwrap();

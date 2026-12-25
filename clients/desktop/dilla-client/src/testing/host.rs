@@ -436,12 +436,13 @@ pub async fn sign_up_at(
         username,
         display,
         true,
-        ADDED_BEFORE,
+        -ADDED_BEFORE_S.cast_signed(),
     )
     .await
 }
 
-/// [`sign_up`] on a device whose clock is `ahead` seconds ahead of the instance's, as its signed device list then says.
+/// [`sign_up`] on a device whose clock is `ahead` seconds ahead of this machine's, as its signed device list then says (0:
+/// added at the present second). The other sign-ups date their device [`ADDED_BEFORE_S`] back.
 pub async fn sign_up_ahead(
     host: &Host,
     invite: &str,
@@ -492,16 +493,17 @@ pub async fn sign_up_answer_lost(
         username,
         display,
         false,
-        ADDED_BEFORE,
+        -ADDED_BEFORE_S.cast_signed(),
     )
     .await;
     person.cleanup = Some(root);
     person
 }
 
-/// When a harness's device was added, in seconds from now: a while ago, as a person's was. A device added in the last few
-/// seconds removes no message yet (the core's `E_REMOVAL_CLOCK`); [`sign_up_ahead`] makes one that is added later.
-const ADDED_BEFORE: i64 = -20;
+/// How many seconds ago the device of every test harness was added (this one, and `tests/support`), as a person's was a
+/// while ago: a device added in the last few seconds removes no message yet (the core's `E_REMOVAL_CLOCK`). A test about a
+/// device added now or later asks for it with [`sign_up_ahead`].
+pub const ADDED_BEFORE_S: u64 = 20;
 
 /// `added` is the time the device's signed list gives it, in seconds from now.
 #[allow(clippy::too_many_arguments)]
