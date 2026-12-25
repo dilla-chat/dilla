@@ -12,6 +12,8 @@
 //! gives libwebrtc the start bitrate once, in bits per second, with no minimum and no maximum, and the offer that
 //! becomes the local description is the one that came in, byte for byte.
 //!
+//! And nothing in the vendored file calls that rewrite, inside the block or outside it ([`calls_the_rewrite`]).
+//!
 //! The pin fails when a piece is not found, when the pieces do not compile, when a test fails, and when the tests that
 //! passed are not exactly the expected ones. The `_fails_the_pin` tests below show it failing: each changes the
 //! vendored text in one place and expects the failure.
@@ -503,6 +505,12 @@ fn changed(source: &str, from: &str, to: &str) -> String {
     source.replacen(from, to, 1)
 }
 
+/// Whether the SDK's own code in `source` rewrites an offer for the start bitrate, anywhere: the block that [`pin`] runs
+/// is only a part of the file. Upstream's tests of the rewrite write `PeerTransport::` and do not count.
+fn calls_the_rewrite(source: &str) -> bool {
+    source.contains("Self::munge_x_google_start_bitrate(")
+}
+
 /// The patch's statement in `create_and_send_offer`.
 const PATCHED_CALL: &str = "                applied_start_bitrate =
                     Self::apply_start_bitrate(&self.peer_connection, start_kbps);
@@ -534,6 +542,23 @@ fn the_start_bitrate_goes_through_libwebrtc_s_api_and_the_offer_is_not_rewritten
     let mut expected: Vec<&str> = OWN_TESTS.iter().chain(&UPSTREAM_TESTS).copied().collect();
     expected.sort_unstable();
     assert_eq!(passed, expected);
+    assert!(
+        !calls_the_rewrite(SOURCE),
+        "the vendored SDK writes the start bitrate into the offer again"
+    );
+}
+
+/// Upstream's rewrite before the block, beside the patch's call: the block passes, and the call is seen.
+#[test]
+fn a_rewrite_outside_the_block_is_seen() {
+    let start = "        let mut applied_start_bitrate = false;\n";
+    let moved = changed(
+        SOURCE,
+        start,
+        &format!("        sdp = Self::munge_x_google_start_bitrate(&sdp, 1000);\n{start}"),
+    );
+    assert!(pin(&moved).is_ok(), "the block alone does not show it");
+    assert!(calls_the_rewrite(&moved));
 }
 
 /// Upstream's rewrite back in the block: the offer that becomes the local description is no longer the one that came
