@@ -67,10 +67,10 @@ func groupFailedIn(phase service.MembershipPhase, causes ...error) error {
 }
 
 // groupFailedInItsTurn is the membership pass's error when the resync try of a group in trouble failed with cause in
-// its turn, after the groups that are well (service.GroupFailures.TakeTurns). served is whether one of those synced.
+// its turn, after the groups that are well (service.GroupFailures.TakeTurn). served is whether one of those synced.
 func groupFailedInItsTurn(served bool, cause error) error {
 	var failures service.GroupFailures
-	failures.TakeTurns(served)
+	failures.TakeTurn(served)
 	if ended := failures.Failed(context.Background(), service.MembershipPhaseTextSourceSync, cause); ended != nil {
 		return ended
 	}

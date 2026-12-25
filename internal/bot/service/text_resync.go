@@ -45,7 +45,8 @@ package service
 // textResyncRetryBase, doubled by each such try in a row, up to textResyncRetryCap, where it stays until a try is
 // judged. It stands where the pass's back-off stood while a group's failure still failed the whole pass.
 //
-// Turns (Task 14, review I-1). A group whose last try went unjudged is in trouble. It takes its whole step, the plain
+// Turns (Task 14, review I-1). A group whose last try went unjudged is in trouble, and so is one, a call's included,
+// whose plain sync the server failed (fix round 2, m-1). It takes its whole step, the plain
 // sync that begins it included, in its turn: after the groups that are well, and among the groups in trouble the one
 // that has waited longest goes first (the membership pass's sync loop). So one group in trouble cannot take every
 // pass's try from the others, however far apart the passes are. In those turns a failure of the server's is the
@@ -168,9 +169,9 @@ type textResyncStep struct {
 	retryAt time.Time
 }
 
-// ResyncMemory is what an installation's membership passes remember about its text resyncs between passes, in
-// memory only: for each group whose last try the server did not judge, when that try was made and how long the group
-// backs off after it. A reconciler has one of its own; the daemon hands every reconciler of an installation the same
+// ResyncMemory is what an installation's membership passes remember about its groups in trouble between passes, in
+// memory only: for each group whose last resync try the server did not judge, or whose last plain sync it failed, when
+// that was and how long the group backs off after it. A reconciler has one of its own; the daemon hands every reconciler of an installation the same
 // one (UseResyncMemory), because it builds a reconciler for each pass. A restart forgets it, and the first try after
 // it starts the back-off again.
 //
@@ -196,7 +197,7 @@ func (m *ResyncMemory) newReAdds(channels map[id.ID]bool) []id.ID {
 	return fresh
 }
 
-// resyncBackOff is a group's last try that the server did not judge: when it was made, and the back-off that follows
+// resyncBackOff is a group's last sync or try that the server failed: when it was made, and the back-off that follows
 // it.
 //
 // failedAt also gives the group its place among the groups in trouble, so it moves with every failure. The back-off
@@ -230,8 +231,8 @@ func (m *ResyncMemory) backingOff(group id.ID, now time.Time) (time.Time, bool) 
 	return b.until, true
 }
 
-// lastFailure is when group's last try went unjudged. It answers false for a group whose last try was judged, or
-// that has made none.
+// lastFailure is when the server last failed group's sync or left its try unjudged. It answers false for a group that
+// is well: its last step was served or judged, or it has made none.
 func (m *ResyncMemory) lastFailure(group id.ID) (time.Time, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -239,9 +240,9 @@ func (m *ResyncMemory) lastFailure(group id.ID) (time.Time, bool) {
 	return b.failedAt, ok
 }
 
-// failed records a try of group's at now that the server did not judge, and answers when the back-off after it ends.
+// failed records a sync or a try of group's at now that the server failed, and answers when the back-off after it ends.
 // The back-off is twice the group's last one, at most textResyncRetryCap. It starts from the base again only once a
-// try is judged or the group stops resyncing (clear), however late a try comes.
+// sync is served, a try is judged or the group stops resyncing (clear), however late a try comes.
 func (m *ResyncMemory) failed(group id.ID, now time.Time) time.Time {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -274,7 +275,7 @@ func (m *ResyncMemory) failed(group id.ID, now time.Time) time.Time {
 	return next.until
 }
 
-// clear forgets group's last failure: its try was judged, or the group is no longer resyncing.
+// clear forgets group's last failure: its sync was served, its try was judged, or the group is no longer resyncing.
 func (m *ResyncMemory) clear(group id.ID) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

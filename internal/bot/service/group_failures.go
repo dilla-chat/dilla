@@ -23,11 +23,11 @@ import (
 
 // GroupFailures is the error of a membership pass that ran to its end while groups failed alone. It holds one failure
 // for each class of failure in each phase, the first of its class, so every class is reported and none twice. It also
-// knows which part of the pass the sync loop is in (TakeTurns), because Failed's decision depends on it. The zero value
+// knows which part of the pass the sync loop is in (TakeTurn), because Failed's decision depends on it. The zero value
 // is ready to use, in the pass's first part.
 type GroupFailures struct {
 	failures []*MembershipPhaseError
-	// turns: the pass is in its second part (TakeTurns). served: a group synced in its first part.
+	// turns: the pass is in its second part (TakeTurn). served: a group has synced on this pass.
 	turns, served bool
 	// turnsEnded: a failure of the server's, taken for a group's own, has ended the turns.
 	turnsEnded bool
@@ -52,10 +52,11 @@ func (f *GroupFailures) Err() error {
 	return f
 }
 
-// TakeTurns moves the pass into its second part. Every group that is not in trouble has had its sync, and the groups
-// whose last resync try the server did not judge now take their turns, each of them a retry. served is whether a
-// group's sync was served on this pass: that is all the pass knows of the server's health when a turn fails.
-func (f *GroupFailures) TakeTurns(served bool) { f.turns, f.served = true, served }
+// TakeTurn begins the turn of a group in trouble. The first one moves the pass into its second part: every group that
+// is well has had its sync, and the groups whose last sync or resync the server failed now take their turns, each of
+// them a retry. served is whether a group has synced on this pass so far, in either part: that is all the pass knows
+// of the server's health when a turn fails.
+func (f *GroupFailures) TakeTurn(served bool) { f.turns, f.served = true, served }
 
 // TurnsEnded reports whether a failure of the server's has ended the turns: no group in trouble is tried after it on
 // this pass.

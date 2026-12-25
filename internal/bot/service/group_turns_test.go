@@ -226,6 +226,74 @@ func TestAGroupInTroubleIsNotSyncedBeforeItsTurn(t *testing.T) {
 	})
 }
 
+// Fix round 2 (m-1). A group whose reads answer 5xx from its very first sync, a text group or a call, never came as far
+// as a resync try, so it was never held to be in trouble: it ended every pass at its place in the scan, with the groups
+// behind it not synced and the installation's music closed. Its first failure still ends its pass, and puts it in
+// trouble: from then on it takes its turn, and every pass runs to its end.
+func TestAGroupTheServerFailsFromItsFirstSyncTakesItsTurn(t *testing.T) {
+	unavailable := apiRefusal(503, "E_UNAVAILABLE")
+	for _, tc := range []struct {
+		name  string
+		phase MembershipPhase
+		setup func(f *resyncFixture) (failing, healthy id.ID)
+	}{
+		{"a text group", MembershipPhaseTextSourceSync, func(f *resyncFixture) (failing, healthy id.ID) {
+			_, healthy = f.addHealthyGroup()
+			return f.group, healthy
+		}},
+		{"a call", MembershipPhaseCallSourceSync, func(f *resyncFixture) (failing, healthy id.ID) {
+			_, failing = f.addCall(2)
+			_, healthy = f.addHealthyGroup()
+			f.n.groups = f.n.groups[1:]
+			f.s.channels = f.s.channels[1:]
+			return failing, healthy
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newResyncFixture(t)
+			failing, healthy := tc.setup(f)
+			f.n.row(failing).NextSequence = f.s.infos[failing].NextSequence
+			f.s.infoErrFor = map[id.ID]error{failing: unavailable}
+			res, err := f.pass(t)
+			requireMembershipPhase(t, err, tc.phase, unavailable)
+			if failedAlone(err) || res.GroupsSynced != 0 || res.RetryAfter != textResyncRetryBase {
+				t.Fatalf("first pass: %v, result %+v; want the first failure to end it, and a retry on the group's back-off", err, res)
+			}
+			for pass := range 4 {
+				res, err = f.passAt(t, 2*time.Second)
+				requireMembershipPhase(t, err, tc.phase, unavailable)
+				if !failedAlone(err) || res.GroupsSynced != 1 || res.More || res.RetryAfter == 0 {
+					t.Fatalf("pass %d: %v, result %+v; want it run to its end with the healthy group synced", pass+2, err, res)
+				}
+			}
+			// The back-off does not hold the plain sync: the server serves the group again, and the next pass syncs it.
+			f.s.infoErrFor = nil
+			if res, err = f.passAt(t, time.Millisecond); err != nil || res.GroupsSynced != 2 {
+				t.Fatalf("once the server is well: %v, result %+v; want both groups synced", err, res)
+			}
+			// And it is well again: its next failure is met in the scan and ends the pass, as an outage would.
+			f.s.infoErrFor = map[id.ID]error{failing: unavailable, healthy: unavailable}
+			for range 4 {
+				if res, err = f.passAt(t, 2*time.Second); failedAlone(err) || !errors.Is(err, unavailable) || res.GroupsSynced != 0 {
+					t.Fatalf("an outage: %v, result %+v; want every pass ended by it", err, res)
+				}
+			}
+			// The outage is over for the healthy group alone. It is synced in its turn, and that is enough to show the
+			// server serving a group: the other one's failure is its own again.
+			f.s.infoErrFor = map[id.ID]error{failing: unavailable}
+			ended := 0
+			for range 4 {
+				if _, err = f.passAt(t, 2*time.Second); !failedAlone(err) {
+					ended++
+				}
+			}
+			if ended > 1 || !failedAlone(err) {
+				t.Fatalf("%d passes ended early after the outage, the last one %v; want at most the one whose first turn was the failing group's", ended, err)
+			}
+		})
+	}
+}
+
 // Such a failure ends the turns: the groups in trouble after it are not tried on that pass, because the server may be
 // failing for them all. They wait for the pass's try, so another pass is asked for, and each gets its turn.
 func TestAServerFailureInTheTurnsEndsTheTurnsNotThePass(t *testing.T) {

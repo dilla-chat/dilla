@@ -649,7 +649,7 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 	}
 	// syncStep is one group's whole step: its plain sync and, when that says the Bot's leaf must be replaced, its
 	// resync. The error it answers ends the pass.
-	syncStep := func(g native.GroupInfo, ch client.Channel, inTurn bool) error {
+	syncStep := func(g native.GroupInfo, ch client.Channel) error {
 		phase := MembershipPhaseTextSourceSync
 		if g.Kind == 1 {
 			phase = MembershipPhaseCallSourceSync
@@ -706,17 +706,18 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 			// Pruned past the Bot's cursor (410 proves the server still counts its leaf): resync its own leaf.
 			return resyncNow(g, ch, e)
 		}
-		if inTurn && serverFailed(e) && !endsPass(ctx, e) {
-			// The server did not judge this retry either: the group stays in trouble, and its back-off goes on.
+		if serverFailed(e) && !endsPass(ctx, e) {
+			// The server failed the sync itself: from here on the group is in trouble, a call's too, and its next steps
+			// are taken in its turn (fix round 2, m-1).
 			retry(memory.failed(g.ID, r.clock()))
 		}
 		return failures.Failed(ctx, phase, e)
 	}
-	// later is the groups in trouble: those whose last try the server did not judge (ResyncMemory). The scan leaves
+	// later is the groups in trouble: those whose last sync or resync the server failed (ResyncMemory). The scan leaves
 	// them alone, their plain sync included (fix round 2, I-1a). Each takes its whole step in its turn, after the groups
 	// that are well, the one that has waited longest first: a group in trouble cannot take every pass's try from the
 	// others (review I-1), however far apart the passes are, and the groups in trouble take turns. A failure of the
-	// server's in those turns is that group's own when a group synced before them (failures.TakeTurns).
+	// server's in those turns is that group's own when a group synced before it (failures.TakeTurn).
 	type laterStep struct {
 		group    native.GroupInfo
 		channel  client.Channel
@@ -752,17 +753,17 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 			later = append(later, laterStep{group: g, channel: ch, failedAt: failedAt})
 			continue
 		}
-		if err = syncStep(g, ch, false); err != nil {
+		if err = syncStep(g, ch); err != nil {
 			return out, err
 		}
 	}
 	slices.SortStableFunc(later, func(a, b laterStep) int { return a.failedAt.Compare(b.failedAt) })
-	failures.TakeTurns(out.GroupsSynced > 0)
 	for _, turn := range later {
 		if err = client.CooperativeCheckpoint(ctx); err != nil {
 			return out, err
 		}
-		if err = syncStep(turn.group, turn.channel, true); err != nil {
+		failures.TakeTurn(out.GroupsSynced > 0)
+		if err = syncStep(turn.group, turn.channel); err != nil {
 			return out, err
 		}
 	}
