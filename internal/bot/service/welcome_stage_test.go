@@ -360,6 +360,50 @@ func TestARefusedWelcomeToACallTheBotIsPlayingInKeepsTheCall(t *testing.T) {
 	}
 }
 
+// Fix round 2 (n-2). Music joins calls while a pass runs. A call that was not yet one the Bot is in when the pass
+// sorted its Welcomes, and is by the time an unproven Welcome is dismissed, is kept: the row is read again first. The
+// same Welcome with no active call session, or for a channel that is gone, leaves nothing held.
+func TestAnUnprovenWelcomeDoesNotEndACallJoinedDuringThePass(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// state is the row's at the dismissal; it was REGISTERING when the pass began.
+		state               uint64
+		playing, channelOut bool
+		kept                bool
+	}{
+		{name: "joined and playing", state: 2, playing: true, kept: true},
+		{name: "its join under way", state: 1, playing: true, kept: true},
+		{name: "a row that needs a resync", state: 3, playing: true},
+		{name: "no active call session", state: 2},
+		{name: "its channel is gone", state: 2, playing: true, channelOut: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := served(t)
+			channel, call := f.addCall(0)
+			if tc.playing {
+				f.playingIn(channel)
+			}
+			// The pass reads the channel list once at its start, and again to dismiss the Welcome.
+			f.s.beforeChannels = func(read int) {
+				if read < 2 {
+					return
+				}
+				f.n.row(call).State = tc.state
+				if tc.channelOut {
+					f.s.channels = f.s.channels[:1]
+				}
+			}
+			f.s.welcomes = []client.Welcome{welcomeTo(1, call)}
+			if _, err := f.pass(t); err != nil {
+				t.Fatalf("pass: %v", err)
+			}
+			if !slices.Equal(f.s.acked, []uint64{1}) || f.held(call) != tc.kept || (len(f.n.callsForgotten) == 0) != tc.kept {
+				t.Fatalf("acked %v, held %v, call groups forgotten %v; want the Welcome acknowledged and the call kept: %v", f.s.acked, f.held(call), f.n.callsForgotten, tc.kept)
+			}
+		})
+	}
+}
+
 // Review m-8: the other order. The helper accepted the page's first Welcome and refused the second for good. What the
 // Bot holds is not what the server's last Welcome says, so it is forgotten, for a text group and for a call group alike.
 func TestAWelcomeRefusedAfterAnAcceptedOneLeavesNothingHeld(t *testing.T) {

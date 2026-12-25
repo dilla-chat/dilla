@@ -506,9 +506,11 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 				//     Welcome is redundant, and its refusal says nothing against the membership.
 				keep := acceptedLater(i)
 				if !keep && !text {
-					if keep, err = r.callInUse(ctx, group); err != nil {
-						return out, membershipPhaseError(MembershipPhaseWelcomeApply, err)
+					now, stillHeld, rowErr := r.heldRow(ctx, group)
+					if rowErr != nil {
+						return out, membershipPhaseError(MembershipPhaseWelcomeApply, rowErr)
 					}
+					keep = !stillHeld || r.callInUse(now) // music may have forgotten the row itself since
 				}
 				if !keep {
 					if err = r.holdNothingFor(ctx, group, !text); err != nil {
@@ -561,7 +563,7 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		out.Acknowledged++
 		log.Info("bot welcome to a non-Bot channel group refused", "channel_id", ch.ID.String())
 	}
-	dismissed, err := r.dismissUnprovenWelcomes(ctx, session, unproven, rowByGroup, dropped, log)
+	dismissed, err := r.dismissUnprovenWelcomes(ctx, session, unproven, dropped, log)
 	out.Acknowledged += dismissed
 	if err != nil {
 		return out, err
@@ -770,29 +772,32 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 	return out, failures.Err()
 }
 
-// callInUse reports whether the Bot is using its membership of call group now: the helper holds the group's row as
-// ACTIVE, or as JOINING (the Bot's own external commit is under way), and the Bot has an active call session in its
-// channel. Music joins and leaves calls while a pass runs, so the row is read here and not taken from the pass's start.
-//
-// The session is the sign that the membership works. The server cannot tell: it counts a leaf of the Bot's for the
-// Welcome itself, and so does a leaf probe (GroupLeafHeld).
-func (r *MembershipReconciler) callInUse(ctx context.Context, group id.ID) (bool, error) {
-	r.mu.Lock()
-	inCall := r.inCall
-	r.mu.Unlock()
-	if inCall == nil {
-		return false, nil
-	}
+// heldRow reads the helper's row of group as it is now, not as the pass found it at its start. held is false when the
+// helper holds nothing for the group: no row, or a gone one.
+func (r *MembershipReconciler) heldRow(ctx context.Context, group id.ID) (row native.GroupInfo, held bool, err error) {
 	groups, err := r.heldGroups(ctx)
 	if err != nil {
-		return false, err
+		return native.GroupInfo{}, false, err
 	}
 	for _, g := range groups {
 		if g.ID == group {
-			return g.Kind == 1 && (g.State == 1 || g.State == 2) && inCall(g.Target), nil
+			return g, g.State != 4, nil
 		}
 	}
-	return false, nil
+	return native.GroupInfo{}, false, nil
+}
+
+// callInUse reports whether the Bot is using its membership of the call group row now: the row is ACTIVE, or JOINING
+// (the Bot's own external commit is under way), and the Bot has an active call session in its channel. row is read
+// just before (heldRow), because music joins and leaves calls while a pass runs.
+//
+// The session is the sign that the membership works. The server cannot tell: it counts a leaf of the Bot's for the
+// Welcome itself, and so does a leaf probe (GroupLeafHeld).
+func (r *MembershipReconciler) callInUse(row native.GroupInfo) bool {
+	r.mu.Lock()
+	inCall := r.inCall
+	r.mu.Unlock()
+	return inCall != nil && row.Kind == 1 && (row.State == 1 || row.State == 2) && inCall(row.Target)
 }
 
 // heldGroups reads the helper's groups, within the pass's bound.
@@ -1123,8 +1128,10 @@ func (r *MembershipReconciler) holdNothingFor(ctx context.Context, group id.ID, 
 // neither a channel's text group nor a call the Bot is in. Such a Welcome is never applied, and the server served it
 // on every pass for 30 days, each of which ended at it. Acknowledged, it stops coming back, and the pass runs on.
 //
-// The Bot holds nothing for such a group once its Welcome is acknowledged: a row it still has (rows, as the Welcome
-// stage found them) is forgotten first, and recorded in forgotten. A text group of its community goes the way every
+// The Bot holds nothing for such a group once its Welcome is acknowledged: a row it still has is forgotten first, and
+// recorded in forgotten. The rows are read again here, because music joins calls while a pass runs (fix round 2, n-2).
+// The one row that stays is that of a listed voice channel's call the Bot is using (callInUse): it became a call the
+// Bot is in after the pass sorted the Welcomes, or its join is under way. A text group of its community goes the way every
 // text group does, and a call group goes as one does when music leaves it; the Bot joins a call again by its own
 // external commit when music needs it.
 //
@@ -1135,7 +1142,7 @@ func (r *MembershipReconciler) holdNothingFor(ctx context.Context, group id.ID, 
 //   - a row the Bot has no way to forget (not a text group of its community, and not a call group), which the helper
 //     never makes for a Bot. The Bot will not acknowledge a Welcome and keep what it holds for its group.
 func (r *MembershipReconciler) dismissUnprovenWelcomes(ctx context.Context, session membershipSession, unproven []client.Welcome,
-	rows map[id.ID]native.GroupInfo, forgotten map[id.ID]bool, log *slog.Logger,
+	forgotten map[id.ID]bool, log *slog.Logger,
 ) (acknowledged uint64, err error) {
 	if len(unproven) == 0 {
 		return 0, nil
@@ -1144,8 +1151,9 @@ func (r *MembershipReconciler) dismissUnprovenWelcomes(ctx context.Context, sess
 	if err != nil {
 		return 0, membershipPhaseError(MembershipPhaseWelcomeRevalidation, err)
 	}
-	named := map[id.ID]bool{}
+	named, voice := map[id.ID]bool{}, map[id.ID]bool{}
 	for _, ch := range channels {
+		voice[ch.ID] = ch.Kind == 1
 		if ch.Kind == 0 && ch.TextGroupID != nil {
 			named[*ch.TextGroupID] = true
 		}
@@ -1154,7 +1162,11 @@ func (r *MembershipReconciler) dismissUnprovenWelcomes(ctx context.Context, sess
 		if named[w.GroupID] {
 			return acknowledged, membershipPhaseError(MembershipPhaseWelcomeRevalidation, ErrMembershipUnproven)
 		}
-		if row, held := rows[w.GroupID]; held && row.State != 4 && !forgotten[w.GroupID] {
+		row, held, rowErr := r.heldRow(ctx, w.GroupID)
+		if rowErr != nil {
+			return acknowledged, membershipPhaseError(MembershipPhaseWelcomeApply, rowErr)
+		}
+		if held && (!voice[row.Target] || !r.callInUse(row)) {
 			if !r.ownTextRow(row) && row.Kind != 1 {
 				return acknowledged, membershipPhaseError(MembershipPhaseWelcomeRevalidation, ErrMembershipUnproven)
 			}
