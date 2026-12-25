@@ -1925,7 +1925,8 @@ without a visible reaction on the panel. The instance keeps no order of panel ac
 either: the last one it applies decides, whatever its event sequence. So a client keeps at
 most one unanswered action for each emoji of a panel message, the one with the highest event
 sequence of the group, and never sends an action before an older one of the same emoji is
-answered or given up.
+answered or given up. It drops an action unsent once 24 hours have passed since the reaction was
+accepted, so that an old choice does not undo a newer one.
 
 Two conditions of a panel action pass by themselves and answer `503 E_UNAVAILABLE` with
 `retry_after_ms`: the panel's Bot is installed but not ready (pending, enrolling, joining
