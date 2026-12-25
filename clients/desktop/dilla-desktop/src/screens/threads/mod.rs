@@ -1775,14 +1775,28 @@ mod tests {
         );
     }
 
-    /// Review HL item 12 (weak test) and A M4, driven through the drawn pane as a person does: hovering a row shows its
-    /// toolbar; the own reply's Edit opens the messages area's editor on it and its Delete asks through the delete dialog;
-    /// another person's reply offers a moderator Remove for everyone, which opens the moderation dialog on it.
-    #[gpui::test]
-    fn the_thread_pane_s_toolbar_acts_through_the_drawn_rows(cx: &mut TestAppContext) {
+    /// Who looks at the pane of [`open_pane`]: the server's owner.
+    const PANE_ME: UserId = UserId([5; 16]);
+
+    /// A reply for [`open_pane`]: [`PANE_ME`]'s own, or another person's.
+    fn pane_reply(key: &str, msg: u8, seq: u64, own: bool) -> TimelineItem {
+        let mut i = item(TimelineItemState::Ok, "a reply");
+        i.key = key.into();
+        i.msg_id = Some(MessageId([msg; 16]));
+        i.seq = Some(seq);
+        i.own = own;
+        i.sender_user = Some(if own { PANE_ME } else { UserId([6; 16]) });
+        i
+    }
+
+    /// The drawn shell with a thread of `replies` open in its pane.
+    fn open_pane(
+        cx: &mut TestAppContext,
+        replies: Vec<TimelineItem>,
+    ) -> &mut gpui::VisualTestContext {
         use crate::screens::shell::{Clock, ShellView};
         cx.update(crate::install);
-        let (me, them) = (UserId([5; 16]), UserId([6; 16]));
+        let me = PANE_ME;
         let channel = ChannelId([2; 16]);
         let root = MessageId([7; 16]);
         let mut s = dilla_client::state::AppState::default();
@@ -1808,23 +1822,14 @@ mod tests {
             private: false,
         }];
         s.account.user_id = Some(me);
-        let reply = |key: &str, msg: u8, seq: u64, own: bool| {
-            let mut i = item(TimelineItemState::Ok, "a reply");
-            i.key = key.into();
-            i.msg_id = Some(MessageId([msg; 16]));
-            i.seq = Some(seq);
-            i.own = own;
-            i.sender_user = Some(if own { me } else { them });
-            i
-        };
         s.threads.threads.insert(
             root,
             dilla_client::state::threads::ThreadData {
                 channel,
                 root: None,
-                replies: vec![reply("s2", 8, 2, true), reply("s3", 9, 3, false)],
+                count: replies.len() as u32,
+                replies,
                 has_earlier: false,
-                count: 2,
             },
         );
         let state = Arc::new(s);
@@ -1851,6 +1856,16 @@ mod tests {
             vcx.debug_bounds("thread-close").is_some(),
             "the pane is drawn"
         );
+        vcx
+    }
+
+    /// Review HL item 12 (weak test) and A M4, driven through the drawn pane as a person does: hovering a row shows its
+    /// toolbar; the own reply's Edit opens the messages area's editor on it and its Delete asks through the delete dialog;
+    /// another person's reply offers a moderator Remove for everyone, which opens the moderation dialog on it.
+    #[gpui::test]
+    fn the_thread_pane_s_toolbar_acts_through_the_drawn_rows(cx: &mut TestAppContext) {
+        let replies = vec![pane_reply("s2", 8, 2, true), pane_reply("s3", 9, 3, false)];
+        let vcx = open_pane(cx, replies);
         let press =
             |vcx: &mut gpui::VisualTestContext, row: &'static str, selector: &'static str| {
                 // The toolbar shows on hover only: the row is hovered first, then the button is clicked.
@@ -1910,6 +1925,89 @@ mod tests {
             ui.read_with(vcx, |u, _| u.moderating.is_some()),
             "Remove for everyone opens the moderation dialog"
         );
+    }
+
+    /// Moderation Task 5 fix round 1, I2: a reply shows the change that waits for it ("saving…") or was refused ("not
+    /// saved", with retry and discard) on the log's own line, inside its row; a reply that was not sent offers both too.
+    #[gpui::test]
+    fn the_thread_pane_says_what_waits_and_what_was_refused(cx: &mut TestAppContext) {
+        let with = |key: &str, msg: u8, kind: u8, failed: bool| {
+            let mut i = pane_reply(key, msg, u64::from(msg), true);
+            i.actions = vec![dilla_client::state::PendingAction {
+                msg_id: MessageId([msg + 100; 16]),
+                kind,
+                failed,
+                reason: if failed { "E_FORBIDDEN" } else { "" }.into(),
+            }];
+            i
+        };
+        let mut unsent = pane_reply("o6", 6, 6, true);
+        unsent.state = TimelineItemState::Failed;
+        unsent.reason = "E_FORBIDDEN".into();
+        unsent.seq = None;
+        let vcx = open_pane(
+            cx,
+            vec![
+                pane_reply("s1", 1, 1, true),
+                with("s2", 2, 1, true),
+                with("s3", 3, 1, false),
+                with("s4", 4, 2, false),
+                with("s5", 5, 3, false),
+                unsent,
+            ],
+        );
+        assert!(vcx.debug_bounds("msg-pending-s1").is_none());
+        for (row, line) in [
+            ("thread-row-s2", "msg-pending-s2"),
+            ("thread-row-s3", "msg-pending-s3"),
+            ("thread-row-s4", "msg-pending-s4"),
+            ("thread-row-s5", "msg-pending-s5"),
+            ("thread-row-s2", "msg-pending-retry-s2"),
+            ("thread-row-s2", "msg-pending-discard-s2"),
+            ("thread-row-o6", "msg-retry-o6"),
+            ("thread-row-o6", "msg-discard-o6"),
+        ] {
+            let drawn = vcx.debug_bounds(line);
+            let drawn = drawn.unwrap_or_else(|| panic!("{line} is drawn"));
+            let row = vcx.debug_bounds(row).expect("its row");
+            assert!(
+                row.top() < drawn.top() && drawn.bottom() <= row.bottom(),
+                "{line} is inside its row: {drawn:?} {row:?}"
+            );
+            assert!(drawn.right() <= row.right(), "{line} fits the pane");
+        }
+        for waiting in [
+            "msg-pending-retry-s3",
+            "msg-pending-discard-s4",
+            "msg-pending-discard-s5",
+        ] {
+            assert!(vcx.debug_bounds(waiting).is_none(), "{waiting}");
+        }
+    }
+
+    /// The pane's divider goes by the person: their reply from another device is not new to them.
+    #[test]
+    fn my_reply_from_another_device_is_not_unread_in_the_pane() {
+        use dilla_client::state::{AppState, DividerKey, threads::OpenThread};
+        let (channel, root) = (ChannelId([2; 16]), MessageId([7; 16]));
+        let mut mine = pane_reply("s2", 8, 2, true);
+        mine.own = false;
+        let mut s = AppState::default();
+        s.account.user_id = Some(PANE_ME);
+        let thread = Some(root);
+        s.dividers.insert(DividerKey { channel, thread }, 1);
+        s.threads.threads.insert(
+            root,
+            dilla_client::state::threads::ThreadData {
+                channel,
+                root: None,
+                replies: vec![mine, pane_reply("s3", 9, 3, false)],
+                has_earlier: false,
+                count: 2,
+            },
+        );
+        let at = view::unread_of(&s, OpenThread { channel, root });
+        assert_eq!(at, crate::screens::timeline::UnreadAt::Row(1));
     }
 
     /// Task 28 item 12: the thread pane's Edit opens the messages area's editor on that message, and its Delete asks

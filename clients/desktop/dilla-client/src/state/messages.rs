@@ -491,8 +491,63 @@ fn list<T>(v: &Value, f: impl Fn(&Value) -> Result<T, DecodeError>) -> Result<Ve
         .collect()
 }
 
-/// derive.ts `buildTimeline`, without the fold actions (edits, reactions and pins still queued) and threads.
+/// A change still in the outbox, with the message it aims at.
+pub(crate) type AimedFold = (MessageId, PendingAction);
+
+/// The edits, deletes, reactions and pins of `outbox`, in queue order.
+pub(crate) fn pending_folds(outbox: &[OutboxRow]) -> Vec<AimedFold> {
+    let folds = outbox.iter().filter(|r| r.kind != 0);
+    folds
+        .filter_map(|row| {
+            let failed = row.state == 2;
+            let action = PendingAction {
+                msg_id: MessageId(row.msg_id),
+                kind: row.kind,
+                failed,
+                reason: if failed {
+                    row.error.clone()
+                } else {
+                    String::new()
+                },
+            };
+            Some((MessageId(row.reply_to?), action))
+        })
+        .collect()
+}
+
+/// derive.ts: each fold shows on the item it aims at, in queue order; what an item showed before is dropped.
+pub(crate) fn aim_folds(items: &mut [TimelineItem], folds: &[AimedFold]) {
+    for item in items.iter_mut() {
+        item.actions.clear();
+    }
+    for (target, action) in folds {
+        if let Some(item) = items.iter_mut().find(|i| i.msg_id == Some(*target)) {
+            item.actions.push(action.clone());
+        }
+    }
+}
+
+/// derive.ts `buildTimeline`: the channel's log. A pending thread reply is not a row of the channel (controller.ts
+/// `threadSends`; Task 11), so it is left out; the thread's pane shows it ([`build_rows`]).
 pub(crate) fn build_timeline(
+    channel_id: ChannelId,
+    group: ChannelGroupState,
+    rows: &[TimelineRow],
+    outbox: &[OutboxRow],
+    own_user: [u8; 16],
+    own_device: [u8; 16],
+    limit: u32,
+) -> Timeline {
+    let mut timeline = build_rows(channel_id, group, rows, outbox, own_user, own_device, limit);
+    let thread_send = |id: MessageId| crate::features::threads::is_thread_send(&id.0);
+    timeline
+        .items
+        .retain(|i| i.seq.is_some() || !i.msg_id.is_some_and(thread_send));
+    timeline
+}
+
+/// The items of `rows` (the log's, or a thread's) and of the outbox's posts, each with the changes that wait for it.
+pub(crate) fn build_rows(
     channel_id: ChannelId,
     group: ChannelGroupState,
     rows: &[TimelineRow],
@@ -551,12 +606,8 @@ pub(crate) fn build_timeline(
         });
     }
     for row in outbox {
-        // An edit, delete, reaction or pin is never an item of its own; nor is a pending thread reply, which is not a
-        // row of the channel (controller.ts `threadSends`; Task 11).
-        if row.kind != 0
-            || stored.contains(&row.msg_id)
-            || crate::features::threads::is_thread_send(&row.msg_id)
-        {
+        // An edit, delete, reaction or pin is never an item of its own.
+        if row.kind != 0 || stored.contains(&row.msg_id) {
             continue;
         }
         let failed = row.state == 2;
@@ -591,27 +642,7 @@ pub(crate) fn build_timeline(
             actions: Vec::new(),
         });
     }
-    // derive.ts: each fold (an edit, delete, reaction or pin) shows on the item it aims at, in queue order.
-    for row in outbox.iter().filter(|r| r.kind != 0) {
-        let Some(target) = row.reply_to else { continue };
-        let Some(item) = items
-            .iter_mut()
-            .find(|i| i.msg_id == Some(MessageId(target)))
-        else {
-            continue;
-        };
-        let failed = row.state == 2;
-        item.actions.push(PendingAction {
-            msg_id: MessageId(row.msg_id),
-            kind: row.kind,
-            failed,
-            reason: if failed {
-                row.error.clone()
-            } else {
-                String::new()
-            },
-        });
-    }
+    aim_folds(&mut items, &pending_folds(outbox));
     Timeline {
         channel_id,
         group,

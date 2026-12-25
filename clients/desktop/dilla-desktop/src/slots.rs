@@ -132,7 +132,11 @@ pub fn message_extras(
         commands::poll_card_below_body(item, ctx, last, window, cx),
         reactions::reaction_bar(item, ctx, window, cx),
         threads::thread_count(item, ctx, window, cx),
-        crate::screens::messages::send_state::send_state(item, ctx, window, cx),
+        crate::screens::messages::send_state::send_state(
+            item,
+            ctx,
+            crate::screens::reactions::column_width(window, cx),
+        ),
     ];
     stack_after(slot, parts.into_iter().flatten())
 }

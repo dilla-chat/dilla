@@ -122,9 +122,10 @@ pub fn earlier_shown(data: Option<&ThreadData>, loading: bool) -> Option<bool> {
     data.filter(|d| d.has_earlier).map(|_| !loading)
 }
 
-/// Task 28 item 12 (ThreadView.tsx's MessageItem rows): what a thread message offers: Edit and Delete for the message of `viewer`
-/// (from any of their devices) once it is stored (an id and a seq, read as sent); and (review A M4) Remove for everyone on another person's stored
-/// message, for a reader whose channel `bits` are known and hold manage_messages (`may_remove_for_everyone`).
+/// Task 28 item 12 (ThreadView.tsx's MessageItem rows): what a thread message offers: Edit and Delete for the message of
+/// `viewer` (from any of their devices) once it is stored (an id and a seq, read as sent); and (review A M4) Remove for
+/// everyone on another person's stored message, for a reader whose channel `bits` are known and hold manage_messages
+/// (`may_remove_for_everyone`).
 pub fn row_actions(
     item: &TimelineItem,
     viewer: Option<UserId>,
@@ -840,13 +841,12 @@ impl PaneView {
         // The reactions under it (and the open grid), wrapped in the pane's text column.
         let reactions =
             crate::screens::reactions::thread_reaction_bar(item, ctx, column, window, cx);
-        if poll.is_some() || reactions.is_some() {
-            // The row's own gap sits above the first part, so that part is the slot and the next one follows it.
-            let (slot, rest) = match poll {
-                Some(poll) => (Some(poll), reactions),
-                None => (reactions, None),
-            };
-            let (element, height) = crate::slots::stack_after(slot, rest);
+        // A change that waits or was refused, and a reply that was not sent: the log's own lines.
+        let state = crate::screens::messages::send_state::send_state(item, ctx, column);
+        // The row's own gap sits above the first part, so that part is the slot and the next ones follow it.
+        let mut parts = [poll, reactions, state].into_iter().flatten();
+        if let Some(first) = parts.next() {
+            let (element, height) = crate::slots::stack_after(Some(first), parts);
             row = row.extra(element, height);
         }
         // Task 28 item 12: the message being edited shows the messages area's editor in its body's place.
