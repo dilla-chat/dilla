@@ -1433,7 +1433,7 @@ fn refusal_text(kind: ModKind, e: &ApiError, name: &str, server: &str) -> String
         (ModKind::Timeout, "E_FORBIDDEN", _) => tf("mod.timeout.error.forbidden", &vars),
         (ModKind::Timeout, "E_INVALID_REQUEST", 400) => t("mod.timeout.error.clock").to_owned(),
         (ModKind::Warn, "E_FORBIDDEN", _) => tf("mod.warn.error.forbidden", &vars),
-        (_, "E_NETWORK", _) => failure_text("E_NETWORK"),
+        (_, code @ ("E_NETWORK" | "E_UNAVAILABLE"), _) => failure_text(code),
         (_, code, _) => tf("mod.error.other", &[("code", code)]),
     }
 }
@@ -2856,6 +2856,17 @@ mod tests {
         assert!(row(vcx).is_some(), "the list is back");
     }
 
+    /// An instance that cannot act right now says so in words, as anywhere else, and not by its code.
+    #[test]
+    fn a_refusal_by_an_unavailable_instance_says_try_again() {
+        for code in ["E_UNAVAILABLE", "E_NETWORK"] {
+            let e = ApiError::local(503, code, "");
+            for kind in [ModKind::Warn, ModKind::Timeout, ModKind::Kick] {
+                assert_eq!(refusal_text(kind, &e, "Bea", "Midgard"), failure_text(code));
+            }
+        }
+    }
+
     /// Where a warning's case went, in the words of the dialog's toast and of `/warn`.
     #[test]
     fn a_warning_says_where_its_case_went() {
@@ -2884,8 +2895,8 @@ mod tests {
             (Evidence::NoBot, None, "Warning recorded for Bea."),
             (
                 Evidence::Rejected,
-                Some("E_FORBIDDEN"),
-                "Warning recorded for Bea, but the Bot refused its case (E_FORBIDDEN).",
+                Some("E_INVALID"),
+                "Warning recorded for Bea, but the Bot refused its case (E_INVALID).",
             ),
         ] {
             assert_eq!(said(evidence, refused), text);

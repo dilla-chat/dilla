@@ -2339,7 +2339,7 @@ pub static STRINGS: [(&str, &str); 2817] = [
     ("shell.pins.by", "Pinned by {name}"),
     ("shell.pins.close", "Close"),
     ("shell.pins.empty", "Nothing is pinned here yet."),
-    ("shell.pins.failed", "Couldn't load pinned messages."),
+    ("shell.pins.failed", "Couldn’t load pinned messages."),
     ("shell.pins.jump", "Go to message"),
     ("shell.pins.loading", "Loading pinned messages…"),
     ("shell.pins.open", "Pinned messages"),

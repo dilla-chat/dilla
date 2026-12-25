@@ -2,6 +2,8 @@
 //! `conversation/Pins.tsx` and the delete `Dialog` of `Conversation.tsx`). They are drawn over the whole window, so the
 //! shell hosts them with the other overlays (`slots::overlays` calls [`overlays`]).
 
+use std::rc::Rc;
+
 use dilla_client::state::messages::PinnedItem;
 use dilla_client::state::{AppState, ChannelId, Member, MessageId};
 use gpui::{AnyElement, App, IntoElement, ParentElement, Pixels, Styled, Window, div};
@@ -327,8 +329,9 @@ pub fn confirm_delete(window: &mut Window, cx: &mut App) {
     .detach();
 }
 
-/// The pins dialog's Unpin on the pin of `msg` in `channel`: the pin goes and the list is read again; the dialog stays.
-/// A refused unpin is the command error toast.
+/// The pins dialog's Unpin on the pin of `msg` in `channel`: the list is read until the pin is gone from it
+/// ([`ui::read_until_unpinned`]); the dialog stays. An unpin that could not be queued is the command error toast, and a
+/// failed read the dialog's error.
 pub fn unpin_from_pins(channel: ChannelId, msg: MessageId, window: &mut Window, cx: &mut App) {
     let Some(ui) = handle(window, cx) else {
         return;
@@ -344,12 +347,27 @@ pub fn unpin_from_pins(channel: ChannelId, msg: MessageId, window: &mut Window, 
     }
     if let Some(client) = ui.read(cx).ctx.as_ref().and_then(|c| c.client.clone()) {
         let done = client.messages().pin(channel, msg, false);
-        let reload = client.messages().load_pins(channel);
         let id = window.window_handle().window_id();
+        let client = Rc::downgrade(&client);
+        let ui = ui.clone();
         cx.spawn(async move |cx| {
             let code = failure_code(&done.await);
-            let _ = reload.await;
-            cx.update(|cx| report_failure(id, code, cx));
+            cx.update(|cx| {
+                if code.is_some() {
+                    report_failure(id, code, cx);
+                    return;
+                }
+                let held = client.clone();
+                let read = move || Some(client.upgrade()?.messages().load_pins(channel));
+                let listed = move || {
+                    held.upgrade().is_some_and(|client| {
+                        let state = client.state().borrow().clone();
+                        let pins = state.messages.pins.get(&channel);
+                        pins.is_some_and(|pins| pins.iter().any(|p| p.msg_id == msg))
+                    })
+                };
+                ui::read_until_unpinned(ui, channel, read, listed, cx);
+            });
         })
         .detach();
     }

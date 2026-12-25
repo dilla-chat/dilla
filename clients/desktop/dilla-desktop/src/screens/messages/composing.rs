@@ -142,6 +142,23 @@ pub fn edit_target(items: &[TimelineItem], viewer: Option<UserId>) -> Option<&Ti
 pub struct Slow {
     pub until_ms: u64,
     pub queued: bool,
+    /// The time (unix seconds) of the post that is waited after, when it is later than now: the clocks disagree, or the
+    /// instance's is not known yet.
+    pub ahead: Option<u64>,
+}
+
+impl Slow {
+    /// While the post is ahead of the clock, each reckoning gives the whole interval from its own moment, so the wait
+    /// would stand still. `held`, the post and the end first reckoned for it, keeps the first.
+    pub fn hold(mut self, held: &mut Option<(u64, u64)>) -> Slow {
+        if let Some(post) = self.ahead {
+            if held.is_none_or(|(of, _)| of != post) {
+                *held = Some((post, self.until_ms));
+            }
+            self.until_ms = held.map_or(self.until_ms, |(_, until)| until);
+        }
+        self
+    }
 }
 
 /// The wait on `channel`, from the timeline: the channel's slow-mode seconds after the newest stored post of `viewer`,
@@ -181,6 +198,7 @@ pub fn slow_state_since(
             && items
                 .iter()
                 .any(|i| i.own && i.state == TimelineItemState::Pending),
+        ahead: last.filter(|last| until_ms > now_ms && last * 1000 > now_ms),
     }
 }
 
@@ -469,6 +487,27 @@ mod tests {
             item(false, TimelineItemState::Pending, 999),
         ];
         assert!(!slow_state(&ch, &theirs, viewer, false, now).queued);
+    }
+
+    /// While this device takes a post to be of a later time than now (the instance's clock is not known yet), each
+    /// reckoning gives the whole interval again. The wait still runs down once from the first.
+    #[test]
+    fn a_post_ahead_of_the_clock_waits_one_interval() {
+        let ch = channel(0, 30);
+        let mut held = None;
+        let mut left = |post: u64, now_s: u64| {
+            let items = [item(true, TimelineItemState::Ok, post)];
+            let now = now_s * 1000;
+            let slow = slow_state(&ch, &items, None, false, now).hold(&mut held);
+            slow.until_ms.saturating_sub(now) / 1000
+        };
+        assert_eq!(left(1_060, 1_000), 30);
+        assert_eq!(left(1_060, 1_010), 20);
+        assert_eq!(left(1_060, 1_030), 0, "over");
+        assert_eq!(left(1_060, 1_040), 0, "and it does not start again");
+        assert_eq!(left(1_100, 1_040), 30, "the next post");
+        // The clock is known now: the post's own time counts.
+        assert_eq!(left(1_100, 1_105), 25);
     }
 
     /// An own post from before this session starts no wait (the web's slow slice starts at a post confirmed while it runs).

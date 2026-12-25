@@ -114,6 +114,8 @@ pub struct Composer {
     /// The text `used` was worked out for, and the bytes of it as posted (mentions encoded).
     /// When this composer first drew (unix seconds): only own posts from then on start slow mode's wait.
     opened_s: Option<u64>,
+    /// Slow mode's wait after a post that is ahead of the clock ([`composing::Slow::hold`]).
+    slow_held: Option<(u64, u64)>,
     /// The message the reply bar aimed this field at when it last drew: a new target takes the keyboard.
     reply_seen: Option<dilla_client::state::MessageId>,
     /// Tracks the box, so the ring follows the focus anywhere in it (Composer.css `.d-composer__box:focus-within`): the
@@ -602,6 +604,7 @@ impl Composer {
             loaded: None,
             mentions: MentionPicker::default(),
             opened_s: None,
+            slow_held: None,
             reply_seen: None,
             box_focus: cx.focus_handle(),
             used_for: SharedString::default(),
@@ -1441,6 +1444,7 @@ impl Render for Composer {
             };
             composing::slow_wait(&ctx.state, c, now_ms, opened_s, ahead_s)
         });
+        let slow_wait = slow_wait.map(|s| s.hold(&mut self.slow_held));
         let waiting = slow_wait.is_some_and(|s| s.until_ms > now_ms);
         // A timeout lifts by itself at its expiry: the tick redraws until then (Shell.tsx's expiry timer).
         self.arm_tick(waiting || matches!(blocked, Some(Blocked::TimedOut(_))), cx);

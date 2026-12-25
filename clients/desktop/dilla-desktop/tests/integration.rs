@@ -1178,6 +1178,12 @@ fn edit_reply_react_pin_delete_one_flow(cx: &mut TestAppContext) {
     until_item(vcx, &ada, general, theirs, "the row unpinned", |i| {
         !i.pinned
     });
+    until(vcx, "the dialog's list without the pin", |_| {
+        let state = ada.state();
+        let state = state.borrow();
+        let pins = state.messages.pins.get(&general);
+        pins.is_some_and(|p| p.iter().all(|pin| pin.msg_id != theirs))
+    });
     w.wait(&bjorn, "the unpin at the peer", |s| {
         s.timelines.get(&general).is_some_and(|t| {
             t.items
