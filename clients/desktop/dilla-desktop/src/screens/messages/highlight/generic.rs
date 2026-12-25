@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 
-use super::{Token, TokenKind};
+use super::{Token, TokenKind, bump, run};
 use TokenKind::{Add, Bool, Com, Del, Key, Kw, Num, Punct, Str, Text};
 
 mod langs;
@@ -290,6 +290,7 @@ fn starts(s: &[char], at: usize, what: &str) -> bool {
     let mut i = at;
     what.chars().all(|c| {
         i += 1;
+        bump(1);
         s.get(i - 1) == Some(&c)
     })
 }
@@ -298,16 +299,9 @@ fn starts_any_case(s: &[char], at: usize, what: &str) -> bool {
     let mut i = at;
     what.chars().all(|c| {
         i += 1;
+        bump(1);
         s.get(i - 1).is_some_and(|s| s.eq_ignore_ascii_case(&c))
     })
-}
-
-/// The end of the run of characters `ok` takes, from `at`.
-fn run(s: &[char], at: usize, ok: impl Fn(char) -> bool) -> usize {
-    s[at..]
-        .iter()
-        .position(|c| !ok(*c))
-        .map_or(s.len(), |n| at + n)
 }
 
 fn space(c: char) -> bool {
@@ -328,12 +322,14 @@ fn find_close(s: &[char], from: usize, open: &Open) -> Option<usize> {
         return None;
     }
     let n = open.close.chars().count();
+    bump(n);
     if open.span == Span::ToLineStart {
         return (from == 0 && starts(s, 0, &open.close)).then_some(n);
     }
     let quotes = n >= 3 && open.close.chars().all(quote);
     let mut i = from;
     while i < s.len() {
+        bump(1);
         if open.esc == Esc::By(s[i]) {
             i += 2;
         } else if quotes && open.close.starts_with(s[i]) {
@@ -360,6 +356,7 @@ fn number(lang: &Lang, s: &[char], at: usize) -> usize {
     let hex = s[at] == '0' && matches!(s.get(at + 1), Some('x' | 'X'));
     let mut i = at + 1;
     while let Some(&c) = s.get(i) {
+        bump(1);
         let next = s.get(i + 1).copied().unwrap_or(' ');
         let part = match c {
             '.' => next.is_ascii_digit(),
@@ -395,6 +392,7 @@ fn listed(word: &[char], list: &[&str], any_case: bool) -> bool {
 impl Lexer<'_> {
     fn line(&mut self) -> Vec<Token> {
         let s: Vec<char> = self.lines[self.no].chars().collect();
+        bump(s.len());
         let mut out = Out { runs: Vec::new() };
         match self.lang.shape {
             Shape::Diff => out.push(self.diff(&s), s.len()),
@@ -433,6 +431,7 @@ impl Lexer<'_> {
             i = s.len();
         }
         while depth > 0 && i < s.len() {
+            bump(1);
             if starts(s, i, b.close) {
                 depth -= 1;
                 i += b.close.chars().count();
@@ -497,6 +496,7 @@ impl Lexer<'_> {
         let last = *self.last_close[form].get_or_insert_with(|| {
             lines.iter().rposition(|l| {
                 let s: Vec<char> = l.chars().collect();
+                bump(s.len());
                 find_close(&s, 0, open).is_some()
             })
         });
@@ -637,6 +637,7 @@ impl Lexer<'_> {
         let mut declaration = true;
         let mut value = false;
         while i < s.len() {
+            bump(1);
             let c = s[i];
             if space(c) {
                 i = run(s, i, space);
@@ -879,6 +880,7 @@ impl Lexer<'_> {
         // The next thing in the tag is an attribute's value.
         let mut value = false;
         while i < s.len() {
+            bump(1);
             let c = s[i];
             if !self.tag {
                 if let Some(close) = self.text_until {
@@ -1030,6 +1032,7 @@ fn css_property(s: &[char], at: usize) -> Option<usize> {
         '{' => s[*i - 1] != '#',
         c => c == ';' || c == '}',
     });
+    bump(stop.unwrap_or(s.len()) - colon);
     let property = match stop {
         Some(i) => s[i] != '{',
         // `a:hover,` is part of a selector list.

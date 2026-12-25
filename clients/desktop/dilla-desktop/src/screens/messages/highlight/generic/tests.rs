@@ -1,6 +1,4 @@
-use std::time::{Duration, Instant};
-
-use super::super::{Token, TokenKind, highlight};
+use super::super::{Token, TokenKind, WORK, highlight};
 use TokenKind::{Add, Bool, Com, Del, Key, Kw, Num, Punct, Str, Text};
 
 /// One name of each language of this file.
@@ -1059,27 +1057,27 @@ fn no_mix_of_openers_and_closers_panics_or_loses_text() {
     }
 }
 
-/// The time of the first run under 50 ms, or the fastest of five: a busy machine does not fail a test.
-fn fastest(lang: &str, code: &str) -> Duration {
-    let mut best = Duration::MAX;
-    for _ in 0..5 {
-        let at = Instant::now();
-        std::hint::black_box(highlight(Some(lang), code));
-        best = best.min(at.elapsed());
-        if best < Duration::from_millis(50) {
-            break;
-        }
-    }
-    best
+/// The most characters the lexer may look at for each one of the code.
+const LOOKS: usize = 20;
+
+/// Lexing `code` looks at a number of characters in proportion to its length: counted, since a clock on a busy machine
+/// proves nothing.
+#[track_caller]
+fn check_work(lang: &str, code: &str, what: &str) {
+    let before = WORK.with(std::cell::Cell::get);
+    drop(highlight(Some(lang), code));
+    let work = WORK.with(std::cell::Cell::get) - before;
+    let most = LOOKS * code.len();
+    assert!(work >= code.len(), "{lang} {what}: the work is counted");
+    assert!(work <= most, "{lang} {what}: {work} > {most}");
 }
 
 #[test]
-fn a_100_000_character_line_is_tokenized_in_under_50_ms() {
+fn a_100_000_character_line_takes_work_in_proportion_to_it() {
     let code = "a(b);".repeat(20_000);
     assert_eq!(code.chars().count(), 100_000);
     for lang in EACH {
-        let took = fastest(lang, &code);
-        assert!(took < Duration::from_millis(50), "{lang}: {took:?}");
+        check_work(lang, &code, "a(b);");
     }
 }
 
@@ -1090,13 +1088,11 @@ fn no_repeated_opener_makes_the_lexer_quadratic() {
         "\"", "'", "`", "#", "$", "[=", "r#", "--[", "$\"", "R\"", "{a:", "#{a:", "a-", "a ", "${",
         "<a ", "\"\n", "'\n", "\\\"\n",
     ] {
-        let code = unit.repeat(20_000 / unit.len());
-        for lang in EACH {
-            let took = fastest(lang, &code);
-            assert!(
-                took < Duration::from_millis(250),
-                "{lang} {unit:?}: {took:?}"
-            );
+        for len in [3_990, 16_000] {
+            let code = unit.repeat(len / unit.len());
+            for lang in EACH {
+                check_work(lang, &code, unit);
+            }
         }
     }
 }
@@ -1105,12 +1101,13 @@ fn no_repeated_opener_makes_the_lexer_quadratic() {
 /// once, not from each of its quotes.
 #[test]
 fn a_long_raw_string_closer_is_searched_in_linear_time() {
-    let code = format!("{}\n{}", "\"".repeat(10_000), "\"".repeat(9_999));
-    let took = fastest("csharp", &code);
-    assert!(took < Duration::from_millis(50), "{took:?}");
-    let last = &marked("csharp", &format!("{code}\n{}x", "\"".repeat(10_000)))[2];
-    assert_eq!(last.len(), 1);
-    assert_eq!(last[0].1.len(), 10_000, "the closer closes");
+    for n in [1_995, 8_000] {
+        let code = format!("{}\n{}", "\"".repeat(n), "\"".repeat(n - 1));
+        check_work("csharp", &code, "a closer one short");
+        let last = &marked("csharp", &format!("{code}\n{}x", "\"".repeat(n)))[2];
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].1.len(), n, "the closer closes");
+    }
 }
 
 #[test]

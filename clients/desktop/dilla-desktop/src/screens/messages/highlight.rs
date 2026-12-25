@@ -46,6 +46,29 @@ impl std::fmt::Debug for Token {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `k` characters or places looked at (tests only: they hold the work to the length of the line, which a clock on a
+/// busy machine cannot).
+#[cfg(test)]
+fn bump(k: usize) {
+    WORK.with(|w| w.set(w.get() + k));
+}
+
+#[cfg(not(test))]
+fn bump(_: usize) {}
+
+/// The end of the run of characters `ok` takes, from `at`.
+fn run(s: &[char], at: usize, ok: impl Fn(char) -> bool) -> usize {
+    let end = s.iter().skip(at).position(|c| !ok(*c));
+    let end = end.map_or(s.len().max(at), |n| at + n);
+    bump(end - at + 1);
+    end
+}
+
 /// Whether a rule matches at a place in the rest of the line: where the match ends.
 type Rule = fn(&[char], usize) -> Option<usize>;
 
@@ -81,7 +104,12 @@ fn is_line_end(c: char) -> bool {
 /// `<marker>.*$`: from the first marker with no line terminator after it.
 // Searched from the line's end, where a `\r` is.
 fn comment(s: &[char], p: usize, marker: &[char]) -> Option<usize> {
-    (s[p..].starts_with(marker) && !s[p..].iter().rev().any(|c| is_line_end(*c))).then_some(s.len())
+    if !s[p..].starts_with(marker) {
+        return None;
+    }
+    let after_end = s[p..].iter().rposition(|c| is_line_end(*c));
+    bump(s.len() - p - after_end.unwrap_or(0));
+    after_end.is_none().then_some(s.len())
 }
 
 fn hash_comment(s: &[char], p: usize) -> Option<usize> {
@@ -99,6 +127,7 @@ fn quoted_escaped(s: &[char], p: usize, q: char) -> Option<usize> {
     }
     let mut i = p + 1;
     while i < s.len() {
+        bump(1);
         match s[i] {
             c if c == q => return Some(i + 1),
             '\\' => {
@@ -118,10 +147,8 @@ fn single_plain(s: &[char], p: usize) -> Option<usize> {
     if s.get(p) != Some(&'\'') {
         return None;
     }
-    s[p + 1..]
-        .iter()
-        .position(|c| *c == '\'')
-        .map(|e| p + 1 + e + 1)
+    let end = run(s, p + 1, |c| c != '\'');
+    (end < s.len()).then_some(end + 1)
 }
 
 fn yaml_str(s: &[char], p: usize) -> Option<usize> {
@@ -140,11 +167,7 @@ fn json_str(s: &[char], p: usize) -> Option<usize> {
 
 /// `(?=\s*:)` at `at`.
 fn colon_ahead(s: &[char], at: usize) -> bool {
-    let mut i = at;
-    while s.get(i).is_some_and(|c| js_space(*c)) {
-        i += 1;
-    }
-    s.get(i) == Some(&':')
+    s.get(run(s, at, js_space)) == Some(&':')
 }
 
 fn json_key(s: &[char], p: usize) -> Option<usize> {
@@ -156,28 +179,19 @@ fn yaml_key(s: &[char], p: usize) -> Option<usize> {
     if p > 0 {
         return None;
     }
-    let mut i = 0;
-    while s.get(i).is_some_and(|c| js_space(*c)) {
-        i += 1;
-    }
-    let run = |from: usize| -> Option<usize> {
-        let mut j = from;
-        while s.get(j).is_some_and(|c| word(*c) || *c == '.' || *c == '-') {
-            j += 1;
-        }
-        (j > from && colon_ahead(s, j)).then_some(j)
+    let i = run(s, 0, js_space);
+    let name = |from: usize| -> Option<usize> {
+        let end = run(s, from, |c| word(c) || c == '.' || c == '-');
+        (end > from && colon_ahead(s, end)).then_some(end)
     };
     // With the list prefix first, as the regex tries it.
-    if s.get(i) == Some(&'-') && s.get(i + 1).is_some_and(|c| js_space(*c)) {
-        let mut j = i + 1;
-        while s.get(j).is_some_and(|c| js_space(*c)) {
-            j += 1;
-        }
-        if let Some(e) = run(j) {
-            return Some(e);
-        }
+    if s.get(i) == Some(&'-')
+        && s.get(i + 1).is_some_and(|c| js_space(*c))
+        && let Some(e) = name(run(s, i + 1, js_space))
+    {
+        return Some(e);
     }
-    run(i)
+    name(i)
 }
 
 /// `\b(a|b|...)\b` for the first word of the list that fits at `p`.
@@ -221,13 +235,7 @@ fn number_at(s: &[char], q: usize, exponent: bool) -> Option<usize> {
     if !boundary(s, q) {
         return None;
     }
-    let digits = |from: usize| {
-        let mut j = from;
-        while s.get(j).is_some_and(char::is_ascii_digit) {
-            j += 1;
-        }
-        j
-    };
+    let digits = |from: usize| run(s, from, |c| c.is_ascii_digit());
     let e = digits(q);
     if e == q {
         return None;
@@ -299,18 +307,23 @@ fn bash_punct(s: &[char], p: usize) -> Option<usize> {
 
 /// `[A-Za-z_$][\w$]*(?=\()`.
 fn js_key(s: &[char], p: usize) -> Option<usize> {
-    // Inside a name: the name's own start did not match, and it ends where this would.
-    if p > 0 && (s[p - 1].is_ascii_alphabetic() || s[p - 1] == '_' || s[p - 1] == '$') {
+    let start = |c: char| c.is_ascii_alphabetic() || c == '_' || c == '$';
+    if !start(s[p]) {
         return None;
     }
-    if !(s[p].is_ascii_alphabetic() || s[p] == '_' || s[p] == '$') {
+    // Inside a name, digits or none after a character that starts one: that start did not match, and it ends where this
+    // would.
+    let digits = s[..p]
+        .iter()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    bump(digits);
+    if p > digits && start(s[p - digits - 1]) {
         return None;
     }
-    let mut j = p + 1;
-    while s.get(j).is_some_and(|c| word(*c) || *c == '$') {
-        j += 1;
-    }
-    (s.get(j) == Some(&'(')).then_some(j)
+    let end = run(s, p + 1, |c| word(c) || c == '$');
+    (s.get(end) == Some(&'(')).then_some(end)
 }
 
 /// `\$\{?\w+\}?`.
@@ -318,17 +331,10 @@ fn bash_var(s: &[char], p: usize) -> Option<usize> {
     if s[p] != '$' {
         return None;
     }
-    let run = |from: usize| {
-        let mut j = from;
-        while s.get(j).is_some_and(|c| word(*c)) {
-            j += 1;
-        }
-        j
-    };
     let braced = s.get(p + 1) == Some(&'{');
-    let mut end = if braced { run(p + 2) } else { 0 };
+    let mut end = if braced { run(s, p + 2, word) } else { 0 };
     if !braced || end == p + 2 {
-        end = run(p + 1);
+        end = run(s, p + 1, word);
         if end == p + 1 {
             return None;
         }
@@ -348,15 +354,12 @@ fn bash_key(s: &[char], p: usize) -> Option<usize> {
     while b > 0 && js_space(s[b - 1]) {
         b -= 1;
     }
+    bump(p - b);
     let ok = p == 0 || (b > 0 && s[b - 1] == '|');
     if !ok {
         return None;
     }
-    let mut j = p + 1;
-    while s.get(j).is_some_and(|c| word(*c) || *c == '-') {
-        j += 1;
-    }
-    Some(j)
+    Some(run(s, p + 1, |c| word(c) || c == '-'))
 }
 
 /// `\s--?[\w-]+`.
@@ -364,19 +367,16 @@ fn bash_flag(s: &[char], p: usize) -> Option<usize> {
     if !js_space(s[p]) || s.get(p + 1) != Some(&'-') {
         return None;
     }
-    let run = |from: usize| {
-        let mut j = from;
-        while s.get(j).is_some_and(|c| word(*c) || *c == '-') {
-            j += 1;
-        }
-        (j > from).then_some(j)
+    let name = |from: usize| {
+        let end = run(s, from, |c| word(c) || c == '-');
+        (end > from).then_some(end)
     };
     if s.get(p + 2) == Some(&'-')
-        && let Some(e) = run(p + 3)
+        && let Some(e) = name(p + 3)
     {
         return Some(e);
     }
-    run(p + 2)
+    name(p + 2)
 }
 
 fn rules_for(lang: Option<&str>) -> &'static [(Rule, Before, TokenKind)] {
@@ -435,22 +435,23 @@ fn next_match(
     kept: &mut Option<Option<(usize, usize)>>,
 ) -> Option<(usize, usize)> {
     let rest = &chars[start..];
-    if let Some(end) = rule(rest, 0) {
+    let rule = |p: usize| {
+        bump(1);
+        rule(rest, p)
+    };
+    if let Some(end) = rule(0) {
         return Some((start, start + end));
     }
     if *before == Before::Start {
         return None;
     }
     let holds = match kept {
-        Some(Some((a, _))) => {
-            *a > start && (*before != Before::Pipe || rule(rest, *a - start).is_some())
-        }
+        Some(Some((a, _))) => *a > start && (*before != Before::Pipe || rule(*a - start).is_some()),
         Some(None) => true,
         None => false,
     };
     if !holds {
-        *kept =
-            Some((1..rest.len()).find_map(|p| rule(rest, p).map(|end| (start + p, start + end))));
+        *kept = Some((1..rest.len()).find_map(|p| rule(p).map(|end| (start + p, start + end))));
     }
     kept.flatten()
 }
@@ -681,12 +682,13 @@ mod tests {
     /// of them.
     #[test]
     fn the_ported_rules_cut_the_same_tokens_as_the_rescan() {
-        const PIECES: [&str; 63] = [
-            "\"", "'", "`", "\\", "#", "//", "/", "$", "${", "}", "{", "|", " | ", "&", ";", ":",
-            " :", ",", "(", ")", "[", "]", "=", "<", ">", "-", "--", " -v", " --a-b", ".", "_",
-            " ", "  ", "\t", "\r", "\u{85}", "\u{2028}", "\u{feff}", "é", "🙂", "a", "b1", "1",
-            "0", "1.5", "1e9", "-2.5e-3", "e+", "x", "Z", "if", "in", "of", "true", "false",
-            "null", "no", "yes", "this", "const", "return", "grep", "word",
+        const PIECES: [&str; 70] = [
+            "\"a\":", "\"b\" :", "\"c\"", "f(", "$x1(", "0x", "x00", "\"", "'", "`", "\\", "#",
+            "//", "/", "$", "${", "}", "{", "|", " | ", "&", ";", ":", " :", ",", "(", ")", "[",
+            "]", "=", "<", ">", "-", "--", " -v", " --a-b", ".", "_", " ", "  ", "\t", "\r",
+            "\u{85}", "\u{2028}", "\u{feff}", "é", "🙂", "a", "b1", "1", "0", "1.5", "1e9",
+            "-2.5e-3", "e+", "x", "Z", "if", "in", "of", "true", "false", "null", "no", "yes",
+            "this", "const", "return", "grep", "word",
         ];
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
         let mut next = |n: usize| {
@@ -710,8 +712,20 @@ mod tests {
         }
     }
 
+    /// The most places and characters the ported rules may look at for each one of a line, with each of its (at most
+    /// seven) rules.
+    const LOOKS: usize = 12;
+
+    fn work_of(run: impl FnOnce()) -> usize {
+        let before = WORK.with(std::cell::Cell::get);
+        run();
+        WORK.with(std::cell::Cell::get) - before
+    }
+
+    /// A line is searched once a rule, not once a token. The engine before looked at the whole rest again for each token,
+    /// so the bound does not hold for it.
     #[test]
-    fn a_long_line_is_tokenized_in_under_50_ms_by_the_ported_rules() {
+    fn the_ported_rules_do_work_in_proportion_to_the_line() {
         for unit in [
             "a(b);",
             "a ",
@@ -720,23 +734,26 @@ mod tests {
             "- a: 'b' ",
             "//",
             "#",
+            "0x",
+            "x00",
+            "a",
         ] {
-            let line = unit.repeat(20_000 / unit.len()) + "\r";
-            for lang in ["yaml", "json", "js", "bash"] {
-                // The fastest of five, so a busy machine does not fail it.
-                let took = (0..5)
-                    .map(|_| {
-                        let at = std::time::Instant::now();
-                        std::hint::black_box(highlight(Some(lang), &line));
-                        at.elapsed()
-                    })
-                    .min();
-                assert!(
-                    took < Some(std::time::Duration::from_millis(50)),
-                    "{lang} {unit:?}: {took:?}"
-                );
+            for len in [3_990, 16_000] {
+                let line = unit.repeat(len / unit.len()) + "\r";
+                for lang in ["yaml", "json", "js", "bash"] {
+                    let work = work_of(|| drop(highlight(Some(lang), &line)));
+                    assert!(work >= line.len(), "{lang} {unit:?}: the work is counted");
+                    let most = LOOKS * line.len();
+                    assert!(work <= most, "{lang} {unit:?} {len}: {work} > {most}");
+                }
             }
         }
+        let line = "a(b);".repeat(3_990 / 5);
+        let before = work_of(|| drop(rescan::highlight_line(&line, rescan::rules_for(Some("js")))));
+        assert!(
+            before > 10 * LOOKS * line.len(),
+            "the engine before: {before}"
+        );
     }
 
     #[test]

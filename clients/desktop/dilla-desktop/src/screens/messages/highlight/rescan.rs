@@ -1,5 +1,5 @@
 //! The ported engine as it was before it kept its matches: every rule searched the whole rest of the line again for every
-//! token. Test only, kept word for word: `tests::the_ported_rules_cut_the_same_tokens_as_the_rescan` holds the engine to it.
+//! token. Test only, kept word for word (but for `bump` in `leftmost`, which counts): `tests::the_ported_rules_cut_the_same_tokens_as_the_rescan` holds the engine to it.
 
 use super::{Token, TokenKind};
 
@@ -22,7 +22,10 @@ fn boundary(s: &[char], at: usize) -> bool {
 }
 
 fn leftmost(s: &[char], at: impl Fn(usize) -> Option<usize>) -> Option<(usize, usize)> {
-    (0..s.len()).find_map(|p| at(p).map(|e| (p, e)))
+    (0..s.len()).find_map(|p| {
+        super::bump(1);
+        at(p).map(|e| (p, e))
+    })
 }
 
 fn is_line_end(c: char) -> bool {
