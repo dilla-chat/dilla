@@ -1,0 +1,190 @@
+{
+  "people": {
+    "ada": { "name": "Ada", "handle": "ada" },
+    "mira": { "name": "Mira", "handle": "mira" },
+    "sam": { "name": "Sam", "handle": "sam" },
+    "bjorn": { "name": "Björn", "handle": "bjorn" },
+    "lin": { "name": "Lin", "handle": "lin" },
+    "kari": { "name": "Kari", "handle": "kari" },
+    "tor": { "name": "Tor", "handle": "tor" },
+    "edda": { "name": "Edda", "handle": "edda" },
+    "finn": { "name": "Finn", "handle": "finn" },
+    "greta": { "name": "Greta", "handle": "greta" },
+    "hugo": { "name": "Hugo", "handle": "hugo" },
+    "idun": { "name": "Idun", "handle": "idun" },
+    "joar": { "name": "Joar", "handle": "joar" },
+    "liv": { "name": "Liv", "handle": "liv" },
+    "nils": { "name": "Nils", "handle": "nils" },
+    "vex": { "name": "vex_44", "handle": "vex_44" },
+    "maple": { "name": "Maple Syrup", "handle": "maple" },
+    "rota": { "name": "Rota Bot", "handle": "rota", "isBot": true }
+  },
+  "servers": {
+    "midgard": { "name": "Midgard Crew", "host": "chat.midgard.example", "handle": "ada" },
+    "vanaheim": { "name": "Vanaheim", "host": "chat.midgard.example", "handle": "ada" },
+    "bridgeWatch": { "name": "Bridge Watch", "host": "dilla.bridgewatch.example", "handle": "ada_bw" }
+  },
+  "texts": {
+    "hosts": {
+      "midgard": "chat.midgard.example",
+      "bridgeWatch": "dilla.bridgewatch.example",
+      "home": "dilla.home.example",
+      "maps": "maps.midgard.example",
+      "wiki": "wiki.midgard.example"
+    },
+    "channels": {
+      "general": "general",
+      "loot": "loot",
+      "random": "random",
+      "officers": "officers",
+      "announcements": "announcements",
+      "planning": "planning",
+      "patchNotes": "patch-notes",
+      "market": "market",
+      "trades": "trades",
+      "longName": "screenshots-and-clips-from-saturday"
+    },
+    "rooms": {
+      "lounge": "Lounge",
+      "harbour": "Harbour",
+      "hall": "Hall",
+      "afk": "AFK"
+    },
+    "categories": {
+      "raids": "RAIDS",
+      "archive": "ARCHIVE"
+    },
+    "roles": {
+      "raider": "Raider",
+      "keys": "Keys",
+      "snacks": "Snacks"
+    },
+    "devices": {
+      "phone": "Ada’s iPhone",
+      "laptop": "Ada’s MacBook",
+      "oldLaptop": "Old laptop",
+      "earbuds": "Ada’s earbuds"
+    },
+    "profiles": {
+      "longName": "Maximilian-Alexander von Jotunheim",
+      "adaStatus": "feeding the troll",
+      "adaBio": "Shields, maps, snacks. Usually late.",
+      "bjornBio": "Keeper of the bridge key. Loses it weekly."
+    },
+    "messages": {
+      "raidTonight": "raid tonight at 20:00? last time the bridge troll took everything we had",
+      "shields": "in. I bring the good shields",
+      "theMap": "@Ada the map from saturday is in #loot, the one with the coffee stain",
+      "packingList": "packing list: rope, torches, snacks for Björn",
+      "atTheBridge": "see you at the bridge",
+      "cheapGold": "selling raid carries and gold, cheap. message me, or see carry-shop.example",
+      "lastChance": "last chance for cheap gold, answer me",
+      "hello": "hello??",
+      "sealedCommand": "can you look at the sealed-command retry?",
+      "afterStandup": "on it after standup",
+      "outbox": "thanks, the outbox keeps the order now",
+      "sendTheMap": "send me the map when you’re home?",
+      "foundIt": "found it, sending the map in a minute",
+      "patchNotes": "patch notes are up",
+      "whoBringsSnacks": "who brings snacks?",
+      "streamIsTiny": "sam your stream is tiny on my phone, going full screen",
+      "trollIsDown": "nice, the troll is down",
+      "whichChest": "which chest was it?",
+      "behindTheTroll": "the one behind the troll",
+      "whoHasTheKey": "who has the bridge key?",
+      "inTheChest": "me. it is in the chest behind the troll",
+      "first": "first!",
+      "lunchbox": "that chest is the troll’s lunchbox, björn",
+      "noKey": "so no key",
+      "thursdayWorks": "thursday works",
+      "rotaIsUp": "rota for the week is up",
+      "thursdayItIs": "then thursday it is",
+      "agreed": "agreed",
+      "rotaIsIn": "the rota is in #planning",
+      "bringTheRope": "and bring the rope",
+      "seeYouThere": "see you there",
+      "bossDrops": "the boss drops",
+      "everyTime": "every time",
+      "spoilers": "lin!! spoilers",
+      "fourPictures": "saturday in four pictures",
+      "andThePlan": "and the plan",
+      "twoTorches": "selling two torches",
+      "thursdayThen": "thursday then",
+      "comingTonight": "are you coming tonight?",
+      "triedToCall": "tried to call, ping me when you can",
+      "rules": "rules: no spoilers, feed the troll",
+      "hereTheyAre": "here they are",
+      "foundTheStain": "found it. the stain is the lake",
+      "turnLeft": "so we turn left at the stain",
+      "bridgeAtSunset": "the bridge at sunset"
+    },
+    "drafts": {
+      "shieldsAndRope": "in. I bring the good shields and rope",
+      "shop": "the shop: https://carry-shop.example",
+      "mention": "thanks @mi",
+      "nearTheLimit": "…and that is the whole story of the bridge",
+      "overTheLimit": "…and that is the whole story of the bridge, twice"
+    },
+    "files": {
+      "map": "map.jpg",
+      "oldMap": "map-old.png",
+      "sunset": "bridge-at-sunset.jpg",
+      "plan": "raid-plan-thursday-final.pdf",
+      "planThree": "raid-plan-thursday-final-v3.pdf",
+      "horn": "war-horn.ogg",
+      "video": "troll-fight.mkv",
+      "tooLarge": "troll-fight.mov",
+      "recording": "full-recording.mp4"
+    },
+    "links": {
+      "map": "https://maps.midgard.example/bridge",
+      "mapTitle": "The old bridge and its troll",
+      "mapText": "Opening hours of the troll, tolls, and the two ways around it.",
+      "mapTextCut": "Opening hours of the troll, tolls…",
+      "guide": "https://wiki.midgard.example/r/7",
+      "guideTitle": "A complete and very long guide to every chest, key and lunchbox north of the bridge, with pictures",
+      "guideText": "Sorted by danger."
+    },
+    "invites": {
+      "raid": "https://chat.midgard.example/i/k7f2-raid",
+      "vanaheim": "https://chat.midgard.example/i/v4n4-heim",
+      "bad": "chat.midgard.example/k7f2",
+      "badAddress": "chat.midgard"
+    },
+    "emoji": {
+      "gg": "gg",
+      "rip": "rip",
+      "loot": "loot",
+      "troll": "troll",
+      "afk": "afk"
+    },
+    "reactions": {
+      "thumbsUp": "thumbs up",
+      "heart": "heart",
+      "laughing": "laughing",
+      "party": "party",
+      "eyes": "eyes"
+    },
+    "secrets": {
+      "password": "correct-horse-battery",
+      "setupKey": "DILL AFIX TURE TOTP KEYF ORDO CSHO TSAA",
+      "recoveryKey": "0123456789ABCDEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJK",
+      "contact": "host@midgard.example"
+    },
+    "technical": {
+      "node": "eu-north-2",
+      "quality": "1080p60",
+      "lowerQuality": "720p30",
+      "startError": "E-START-07",
+      "reportError": "E-403",
+      "error": "E-1042",
+      "otherError": "E-502"
+    }
+  },
+  "lists": {
+    "backupCodes": ["7K2M-9QXD", "P4TV-H8RA", "W3NC-6FJE", "B9GY-2MKS", "D5HX-R7PL", "T8QA-4VNZ", "J2FE-K9WC", "M6RS-3BYD", "X4LP-8HGT", "C7VN-5QJA"],
+    "safetyNumber": ["40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418"],
+    "days": ["THURSDAY 26 NOVEMBER", "MONDAY 21 DECEMBER"],
+    "times": ["Tue", "Mon", "12 Dec", "25 November", "21 December", "Mon 18:02", "Mon 21:41", "today 19:41", "today 19:58", "today 20:12", "today 20:21"]
+  }
+}

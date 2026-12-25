@@ -38,20 +38,38 @@ public enum Words {
   /// Microphone on.
   public static func s413MicrophoneOn() -> String { text("4_13.microphone_on") }
 
+  /// {name}, channel
+  public static func s413NameChannel(name: String) -> String { text("4_13.name_channel", name) }
+
   /// {name} joined.
   public static func s413NameJoined(name: String) -> String { text("4_13.name_joined", name) }
 
   /// {name} left.
   public static func s413NameLeft(name: String) -> String { text("4_13.name_left", name) }
 
+  /// {name}’s screen, live
+  public static func s413NameSScreenLive(name: String) -> String { text("4_13.name_s_screen_live", name) }
+
   /// {name} started sharing a screen.
   public static func s413NameStartedSharingAScreen(name: String) -> String { text("4_13.name_started_sharing_a_screen", name) }
+
+  /// {name}, voice channel, {n} in voice
+  public static func s413NameVoiceChannelNIn(name: String, n: Int) -> String { text("4_13.name_voice_channel_n_in", name, n) }
 
   /// Next
   public static func s413Next() -> String { text("4_13.next") }
 
+  /// picture, {n} of {total}
+  public static func s413PictureNOfTotal(n: Int, total: Int) -> String { text("4_13.picture_n_of_total", n, total) }
+
   /// Previous
   public static func s413Previous() -> String { text("4_13.previous") }
+
+  /// Read the recovery key aloud
+  public static func s413ReadTheRecoveryKeyAloud() -> String { text("4_13.read_the_recovery_key_aloud") }
+
+  /// reply to {name}: {text}
+  public static func s413ReplyToNameText(name: String, text: String) -> String { text("4_13.reply_to_name_text", name, text) }
 
   /// The call ended.
   public static func s413TheCallEnded() -> String { text("4_13.the_call_ended") }
@@ -2189,8 +2207,17 @@ public enum Words {
   /// No update is ready for this app yet. Try again later.
   public static func updateRequiredUnavailable() -> String { text("update.requiredUnavailable") }
 
+  /// Connecting to {where}.
+  public static func voiceAnnounceConnecting(where: String) -> String { text("voice.announce.connecting", `where`) }
+
   /// Sound off.
   public static func voiceAnnounceDeafened() -> String { text("voice.announce.deafened") }
+
+  /// You left {where}.
+  public static func voiceAnnounceLeft(where: String) -> String { text("voice.announce.left", `where`) }
+
+  /// Microphone muted.
+  public static func voiceAnnounceMuted() -> String { text("voice.announce.muted") }
 
   /// Rejoining {where}. This can take up to 30 seconds.
   public static func voiceAnnounceRejoining(where: String) -> String { text("voice.announce.rejoining", `where`) }

@@ -53,6 +53,11 @@ object Words {
     fun s413MicrophoneOn(): String =
         stringResource(R.string.s4_13_microphone_on)
 
+    /** {name}, channel */
+    @Composable
+    fun s413NameChannel(name: String): String =
+        stringResource(R.string.s4_13_name_channel, name)
+
     /** {name} joined. */
     @Composable
     fun s413NameJoined(name: String): String =
@@ -63,20 +68,45 @@ object Words {
     fun s413NameLeft(name: String): String =
         stringResource(R.string.s4_13_name_left, name)
 
+    /** {name}’s screen, live */
+    @Composable
+    fun s413NameSScreenLive(name: String): String =
+        stringResource(R.string.s4_13_name_s_screen_live, name)
+
     /** {name} started sharing a screen. */
     @Composable
     fun s413NameStartedSharingAScreen(name: String): String =
         stringResource(R.string.s4_13_name_started_sharing_a_screen, name)
+
+    /** {name}, voice channel, {n} in voice */
+    @Composable
+    fun s413NameVoiceChannelNIn(name: String, n: Int): String =
+        stringResource(R.string.s4_13_name_voice_channel_n_in, name, n)
 
     /** Next */
     @Composable
     fun s413Next(): String =
         stringResource(R.string.s4_13_next)
 
+    /** picture, {n} of {total} */
+    @Composable
+    fun s413PictureNOfTotal(n: Int, total: Int): String =
+        stringResource(R.string.s4_13_picture_n_of_total, n, total)
+
     /** Previous */
     @Composable
     fun s413Previous(): String =
         stringResource(R.string.s4_13_previous)
+
+    /** Read the recovery key aloud */
+    @Composable
+    fun s413ReadTheRecoveryKeyAloud(): String =
+        stringResource(R.string.s4_13_read_the_recovery_key_aloud)
+
+    /** reply to {name}: {text} */
+    @Composable
+    fun s413ReplyToNameText(name: String, text: String): String =
+        stringResource(R.string.s4_13_reply_to_name_text, name, text)
 
     /** The call ended. */
     @Composable
@@ -3678,10 +3708,25 @@ object Words {
     fun updateRequiredUnavailable(): String =
         stringResource(R.string.update_requiredUnavailable)
 
+    /** Connecting to {where}. */
+    @Composable
+    fun voiceAnnounceConnecting(where: String): String =
+        stringResource(R.string.voice_announce_connecting, where)
+
     /** Sound off. */
     @Composable
     fun voiceAnnounceDeafened(): String =
         stringResource(R.string.voice_announce_deafened)
+
+    /** You left {where}. */
+    @Composable
+    fun voiceAnnounceLeft(where: String): String =
+        stringResource(R.string.voice_announce_left, where)
+
+    /** Microphone muted. */
+    @Composable
+    fun voiceAnnounceMuted(): String =
+        stringResource(R.string.voice_announce_muted)
 
     /** Rejoining {where}. This can take up to 30 seconds. */
     @Composable

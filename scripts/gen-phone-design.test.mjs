@@ -5,7 +5,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { ANDROID_RES, FONTS, IOS_RESOURCES, buildIcons, buildValues, buildWords, camel, generate, readSources, shapePath, wordsXml } from './gen-phone-design.mjs';
+import { ANDROID_RES, FONTS, IOS_RESOURCES, buildCatalogue, buildIcons, buildValues, buildWords, camel, generate, readSources, shapePath, wordsXml } from './gen-phone-design.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const CANVAS = join(ROOT, 'docs', 'design', 'mobile-handoff', 'return-2026-12-25', 'canvas');
@@ -209,6 +209,96 @@ test('no word names a fixture', () => {
   for (const { key, ios } of buildWords(sources)) assert.doesNotMatch(ios?.text ?? '', /Android/, key);
 });
 
+// ---- The list of screens and states
+
+const list = sources.catalogue;
+const built = ({ kind }) => kind === 'screen' || kind === 'component';
+/** The names a language's Catalogue holds, in order. */
+const listedIn = (end) => [...file(end).matchAll(/CatalogueEntry\((?:id: )?"([^"]+)"/g)].map((m) => m[1]);
+
+test('every artboard and every drawn state of the index is in the list', () => {
+  const index = sources.screens;
+  assert.equal(index.length, 167);
+  const wanted = [];
+  let together = 0, values = 0;
+  for (const { id, name, kind, states } of index) {
+    if (kind === 'states, drawn together') {
+      together += states.length;
+      states.forEach((title, i) => wanted.push([`${id.replace('States-', '')}.${i + 1}`, id, title]));
+    } else if (kind === 'screen with states') {
+      for (const [key, all] of states.map((state) => state.split(': '))) for (const value of all.split(' | ')) { values += 1; wanted.push([`${id}:${key}=${value}`, id, null]); }
+    } else wanted.push([id, id, name]);
+  }
+  // Two parts of a board that the phone draws are ours.
+  for (const part of ['icon', 'launch']) wanted.push([`K-6-system:part=${part}`, 'K-6-system', null]);
+  assert.deepEqual([together, values], [177, 92]);
+  assert.deepEqual(list.map(({ id }) => id).sort(), wanted.map(([id]) => id).sort());
+  const byId = new Map(list.map((entry) => [entry.id, entry]));
+  assert.equal(byId.size, list.length);
+  for (const [id, artboard, title] of wanted) {
+    assert.equal(byId.get(id).artboard, artboard, id);
+    if (title !== null) assert.equal(byId.get(id).title, title, id);
+  }
+  for (const [kind, now] of [['table', 'table'], ['component board', 'component']]) {
+    for (const { id } of index.filter((entry) => entry.kind === kind && entry.id !== 'K-6-system')) assert.equal(byId.get(id).kind, now, id);
+  }
+  assert.throws(() => buildCatalogue([list[0], list[0]]), /twice/);
+  assert.throws(() => buildCatalogue([{ ...list[0], family: 'settings' }]), /family.*settings/);
+  assert.throws(() => buildCatalogue([{ ...list[0], platforms: [] }]), /platforms/);
+});
+
+test('what is not built says why', () => {
+  const said = whole(parse('HO-6-not-designed'));
+  for (const entry of list) {
+    const { id, kind, why, looks } = entry;
+    if (built(entry)) {
+      assert.equal(why, undefined, id);
+      continue;
+    }
+    assert.deepEqual(looks, [], id);
+    if (kind !== 'table') assert.ok(why?.length > 20, `${id}: no reason`);
+    // One drawing is an alternative the values decided against; every other one is a row of the return's own list.
+    if (kind === 'later' && id !== 'Channel:messageType=proportional') assert.ok(why.includes(': ') && tidy(said).includes(why.split(': ')[0]), `${id}: “${why}” names no row of HO-6`);
+  }
+  assert.throws(() => buildCatalogue([{ ...list.find(({ kind }) => kind === 'system'), why: undefined }]), /why/);
+});
+
+test("an Android artboard is not on the iPhone's list", () => {
+  const android = sources.screens.filter(({ page }) => page.startsWith('Android')).map(({ id }) => id).filter((id) => id !== 'T-AN');
+  assert.equal(android.length, 7);
+  for (const { artboard, id, platforms } of list) if (android.includes(artboard)) assert.deepEqual(platforms, ['android'], id);
+  for (const [platform, end] of [['android', 'gallery/Catalogue.kt'], ['ios', 'Generated/Catalogue.swift']]) {
+    assert.deepEqual(listedIn(end).sort(), list.filter((entry) => built(entry) && entry.platforms.includes(platform)).map(({ id }) => id).sort(), platform);
+  }
+});
+
+test('every family has a large-text look, a small one and a reading order', () => {
+  const families = Map.groupBy(list.filter(built), ({ family }) => family);
+  assert.deepEqual([...families.keys()], ['signin', 'components', 'join', 'home', 'conversation', 'people', 'voice', 'call', 'you', 'system-messages']);
+  for (const [family, entries] of families) {
+    for (const look of ['large', 'small']) assert.ok(entries.some(({ looks }) => looks.includes(look)), `${family}: ${look}`);
+    assert.ok(entries.some(({ spoken }) => spoken?.length > 1), `${family}: no reading order`);
+  }
+  for (const { id, kind, looks } of list) if (kind === 'screen') for (const look of ['normal', 'large', 'small']) assert.ok(looks.includes(look), `${id}: ${look}`);
+  const contrast = list.filter(({ looks }) => looks.includes('contrast')).map(({ id }) => id);
+  assert.deepEqual(contrast, ['K-1-navigation', 'K-2-rows', 'K-3-messages', 'K-4-sheets', 'K-5-calls', 'Channel:call=none', 'Channel:call=voice', 'Channel:messageType=mono', '414-1.2']);
+  // What is said is a word of the phones or a text of the cast, part by part.
+  const said = (text) => isValue(text) || sourced(text) || [...text.matchAll(/ · /g)].some(({ index }) => said(text.slice(0, index)) && said(text.slice(index + 3)));
+  assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.filter((stop) => !said(stop)).map((stop) => `${id}: ${stop}`)), []);
+});
+
+test('the cast is in both languages, and nowhere in the screens', () => {
+  const kt = file('gallery/Cast.kt'), sw = file('Generated/Cast.swift');
+  assert.match(kt, /val bjorn: CastPerson = CastPerson\(id = "bjorn", name = "Björn", handle = "bjorn", isBot = false\)/);
+  assert.match(sw, /static let bjorn: CastPerson = CastPerson\(id: "bjorn", name: "Björn", handle: "bjorn", isBot: false\)/);
+  assert.match(kt, /val midgard: CastServer = CastServer\(id = "midgard", name = "Midgard Crew", host = "chat\.midgard\.example", handle = "ada"\)/);
+  for (const text of [kt, sw]) assert.match(text, /general(: String)? = "general"/);
+  const hosts = JSON.stringify(sources.cast).match(/[\w-]+(\.[\w-]+)*\.(example|com|net|org|chat|io)\b/g);
+  assert.ok(hosts.length > 5);
+  for (const host of hosts) assert.match(host, /\.example$/);
+  for (const [path] of files) if (/Cast\.(kt|swift)$/.test(path)) assert.match(path, /^clients\/(android\/gallery|ios\/ScreenModels\/Sources\/ScreenFixtures)\//);
+});
+
 test('every drawing of the artboards is an icon, and an icon is paths only', () => {
   const known = new Map(buildIcons(sources.icons).map((icon) => [icon.shapes.map(shapePath).join(' '), icon.name]));
   const drawn = new Map();
@@ -317,7 +407,9 @@ const known = await (async () => {
   }
   return list;
 })();
-const cast = new Set([...DRAWN.cast.names, ...DRAWN.cast.texts]);
+/** Every text of the cast. */
+const leaves = (value) => (typeof value === 'object' ? Object.values(value).flatMap(leaves) : typeof value === 'string' ? [value] : []);
+const cast = new Set([...leaves(sources.cast), ...DRAWN.pieces]);
 const used = new Set();
 const VALUE = /^(\d[\d.,: ]*( ?(B|KB|MB|GB|s|ms|%))?|[@#+]?\d+|[ap]m)$/;
 const inCapitals = (text) => /\p{Lu}{2}/u.test(text) && text === text.toUpperCase();
@@ -342,7 +434,7 @@ function keyOf(text) {
     const match = pattern(word.text, inCapitals(bare) ? 'i' : '').exec(bare);
     if (match === null) continue;
     const names = [...word.text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]);
-    if (match.slice(1).every((value, i) => isValue(value.trim()) || (names[i] === 'status' && known.some((other) => other.text === value)))) return word.key;
+    if (match.slice(1).every((value, i) => isValue(value.trim()) || (['status', 'route'].includes(names[i]) && known.some((other) => other.text === value)))) return word.key;
   }
   return null;
 }
@@ -380,5 +472,11 @@ test('every text of the artboards has a source', () => {
 test('the list of drawn texts holds nothing the words hold, and nothing that is not drawn', () => {
   for (const [text, key] of same) assert.ok(known.some((word) => word.key === key), `${text}: no word ${key}`);
   for (const text of DRAWN.missing) assert.equal(keyOf(text), null, `“${text}” has a source now: take it off the list`);
-  for (const text of [...cast, ...listed.keys(), ...same.keys()]) assert.ok(used.has(text), `“${text}” is on the list and on no artboard`);
+  for (const text of [...DRAWN.pieces, ...listed.keys(), ...same.keys()]) assert.ok(used.has(text), `“${text}” is on the list and on no artboard`);
+});
+
+test('the cast is only what the artboards draw', () => {
+  // With and without the markup: a text may stand in an attribute or a script, or be drawn in several colours.
+  const drawn = artboards().map((name) => readFileSync(join(CANVAS, `${name}.dc.html`), 'utf8')).map((html) => `${tidy(html)}\n${tidy(html.replace(/<[^>]*>/g, ''))}`).join('\n');
+  for (const text of leaves(sources.cast)) assert.ok(drawn.includes(text), `“${text}” is on no artboard`);
 });

@@ -100,6 +100,17 @@
         }
       }
     },
+    "4_13.name_channel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, channel"
+          }
+        }
+      }
+    },
     "4_13.name_joined": {
       "extractionState": "manual",
       "localizations": {
@@ -122,6 +133,17 @@
         }
       }
     },
+    "4_13.name_s_screen_live": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@’s screen, live"
+          }
+        }
+      }
+    },
     "4_13.name_started_sharing_a_screen": {
       "extractionState": "manual",
       "localizations": {
@@ -129,6 +151,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ started sharing a screen."
+          }
+        }
+      }
+    },
+    "4_13.name_voice_channel_n_in": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, voice channel, %2$lld in voice"
           }
         }
       }
@@ -144,6 +177,17 @@
         }
       }
     },
+    "4_13.picture_n_of_total": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "picture, %1$lld of %2$lld"
+          }
+        }
+      }
+    },
     "4_13.previous": {
       "extractionState": "manual",
       "localizations": {
@@ -151,6 +195,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Previous"
+          }
+        }
+      }
+    },
+    "4_13.read_the_recovery_key_aloud": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read the recovery key aloud"
+          }
+        }
+      }
+    },
+    "4_13.reply_to_name_text": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "reply to %1$@: %2$@"
           }
         }
       }
@@ -8317,6 +8383,17 @@
         }
       }
     },
+    "voice.announce.connecting": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecting to %1$@."
+          }
+        }
+      }
+    },
     "voice.announce.deafened": {
       "extractionState": "manual",
       "localizations": {
@@ -8324,6 +8401,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sound off."
+          }
+        }
+      }
+    },
+    "voice.announce.left": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You left %1$@."
+          }
+        }
+      }
+    },
+    "voice.announce.muted": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Microphone muted."
           }
         }
       }
