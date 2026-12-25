@@ -42,4 +42,4 @@ SUPPORT
 About & updates
 Audio devices, window layout and system-wide shortcuts stay on this device.
 Diagnostics
-Dilla 0.2.0-alpha.48
+Dilla 0.2.0-alpha.49
