@@ -1,0 +1,377 @@
+//! A deleted message's files leave the server (`features::purge`), against a real dillad: Alice owns the community, Bob
+//! writes a message with a file and it is deleted by him, by Alice's signed removal, or through the instance while he is
+//! timed out. Each test ends with what another member gets for the file.
+//!
+//! `#[ignore]`d as every test on a real dillad is: a plain `cargo test` needs no Go toolchain.
+
+#[path = "support/world.rs"]
+mod world;
+
+use std::time::Duration;
+
+use dilla_client::Client;
+use dilla_client::features::attachments::NewFile;
+use dilla_client::features::moderation::TimeoutLength;
+use dilla_client::features::purge::{self, PurgeReport, faults};
+use dilla_client::http::routes::{self as r, NoBody};
+use dilla_client::seams::{Http, Keychain};
+use dilla_client::state::attachments::TrayPhase;
+use dilla_client::state::{ChannelId, CommunityId, MessageId, TimelineItemState, UserId};
+use dilla_client::store::{DB_FILE, open_store, store_keychain_account};
+use dilla_client::sync::GroupRow;
+use dilla_client::sync::api::with_core;
+use dilla_core::cbor::decode_strict;
+use dilla_core::client::ClientCore;
+use dilla_core::native_store::open_keyed;
+use world::*;
+
+const BODY: &str = "a message with a file";
+const WAIT: Duration = Duration::from_secs(60);
+
+/// A stored message with one file.
+#[derive(Clone, Copy)]
+struct Sent {
+    group: [u8; 16],
+    seq: u64,
+    msg: MessageId,
+    blob: [u8; 32],
+}
+
+struct World {
+    host: Host,
+    alice: Person,
+    bob: Person,
+    community: CommunityId,
+    channel: ChannelId,
+    a: Client,
+    b: Client,
+}
+
+async fn world(tag: &str) -> World {
+    let (host, alice, bob, c) = two_people(tag).await;
+    let (a, b) = (start(&alice).await, start(&bob).await);
+    let channel = general(&a, c).await;
+    general(&b, c).await;
+    both_in(&a, &b, channel).await;
+    World {
+        host,
+        alice,
+        bob,
+        community: CommunityId(c),
+        channel,
+        a,
+        b,
+    }
+}
+
+fn group_of(core: &ClientCore, channel: ChannelId) -> [u8; 16] {
+    GroupRow::decode_all(&core.groups().unwrap())
+        .unwrap()
+        .iter()
+        .find(|r| r.kind == 0 && r.target_id == channel.0)
+        .expect("the channel's group")
+        .group_id
+}
+
+/// The message `body` as `client` holds it, once stored, with its first file's blob id.
+async fn stored(client: &Client, channel: ChannelId, body: &str) -> Sent {
+    let find = |s: &dilla_client::state::AppState| {
+        s.timelines.get(&channel).and_then(|t| {
+            t.items
+                .iter()
+                .find(|i| i.body == body && i.state == TimelineItemState::Ok && i.seq.is_some())
+                .and_then(|i| Some((i.seq?, i.msg_id?)))
+        })
+    };
+    let s = wait_for(client, WAIT, "the stored message", |s| find(s).is_some()).await;
+    let (seq, msg) = find(&s).unwrap();
+    with_core(&client.core_handle(), move |c| {
+        let group = group_of(c, channel);
+        let file = c.attachment_get(&group, seq, 0).expect("its file");
+        let blob = decode_strict(&file, |d| {
+            let n = d.array_len()?;
+            let id = d.bytes_exact::<32>()?;
+            for _ in 1..n {
+                d.skip()?;
+            }
+            Ok(id)
+        })
+        .unwrap();
+        Sent {
+            group,
+            seq,
+            msg,
+            blob,
+        }
+    })
+    .await
+}
+
+/// `client` sends `body` with a file of its own.
+async fn send_file(client: &Client, channel: ChannelId, body: &str) -> Sent {
+    let tray = client.attachments().tray(channel);
+    let bytes = body.as_bytes().repeat(100);
+    tray.add(vec![NewFile::from_bytes(
+        "notes.bin",
+        "application/octet-stream",
+        bytes,
+    )])
+    .await
+    .expect("the tray takes the file");
+    wait_for(client, WAIT, "the uploaded file", |s| {
+        let t = s.attachments.tray(channel);
+        t.len() == 1 && t[0].phase == TrayPhase::Ready
+    })
+    .await;
+    let files = tray.take_all().expect("the file is ready");
+    client
+        .attachments()
+        .send(channel, body.to_owned(), files, None)
+        .await
+        .unwrap()
+        .expect("queued");
+    stored(client, channel, body).await
+}
+
+/// What the instance answers `who` for the file.
+async fn fetch(host: &Host, who: &Person, channel: ChannelId, blob: [u8; 32]) -> u16 {
+    authed(host, who)
+        .call::<r::GetBlob>(&[&channel.hex(), &hex(&blob)], NoBody)
+        .await
+        .expect("an answer for the file")
+        .status
+}
+
+async fn gone(host: &Host, who: &Person, channel: ChannelId, blob: [u8; 32]) {
+    poll(WAIT, "the file gone from the server", || async {
+        (fetch(host, who, channel, blob).await == 404).then_some(())
+    })
+    .await;
+}
+
+fn count(raw: &[u8]) -> usize {
+    decode_strict(raw, |d| {
+        let n = d.array_len()?;
+        for _ in 0..n {
+            d.skip()?;
+        }
+        Ok(n)
+    })
+    .unwrap()
+}
+
+async fn queued(client: &Client) -> usize {
+    count(
+        &with_core(&client.core_handle(), |c| c.purges())
+            .await
+            .unwrap(),
+    )
+}
+
+async fn queue_empty(client: &Client) {
+    poll(WAIT, "an empty purge queue", || async {
+        (queued(client).await == 0).then_some(())
+    })
+    .await;
+}
+
+async fn delete(client: &Client, channel: ChannelId, msg: MessageId) {
+    client
+        .messages()
+        .delete(channel, msg)
+        .await
+        .unwrap()
+        .expect("the delete is taken");
+}
+
+/// Alice's signed removal of `sent`: her client stops, since the proof is signed from her store.
+async fn remove(host: &Host, alice: &Person, a: Client, sent: Sent) {
+    stop(a).await;
+    let now = host_now(host).await;
+    let body = {
+        let mut core = open_store(&alice.cfg, alice.kc.as_ref()).unwrap();
+        core.sign_removal(&[7; 16], &sent.group, sent.seq, now + 30, now)
+            .expect("signed removal")
+    };
+    let socket = Socket::open(host, alice).await;
+    let path = format!("/v1/groups/{}/moderation/removals", hex(&sent.group));
+    let (status, _) = socket.request("POST", path, body).await;
+    assert_eq!(status, 200, "the removal is accepted");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn an_authors_delete_removes_the_files_from_the_server() {
+    let w = world("purge-author").await;
+    let sent = send_file(&w.b, w.channel, BODY).await;
+    stored(&w.a, w.channel, BODY).await;
+    assert_eq!(fetch(&w.host, &w.alice, w.channel, sent.blob).await, 200);
+    delete(&w.b, w.channel, sent.msg).await;
+    gone(&w.host, &w.alice, w.channel, sent.blob).await;
+    queue_empty(&w.b).await;
+}
+
+/// Bob is away when Alice removes his message: his device learns it from the signed feed on its next ready.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_moderators_removal_is_cleaned_up_by_the_authors_device() {
+    let w = world("purge-mod-away").await;
+    let sent = send_file(&w.b, w.channel, BODY).await;
+    stored(&w.a, w.channel, BODY).await;
+    stop(w.b).await;
+    remove(&w.host, &w.alice, w.a, sent).await;
+    // Past the instance's resume window: no parked frame reaches Bob, only the feed.
+    advance_clock(&w.host, 150).await;
+    assert_eq!(fetch(&w.host, &w.alice, w.channel, sent.blob).await, 200);
+    let b = start(&w.bob).await;
+    gone(&w.host, &w.alice, w.channel, sent.blob).await;
+    queue_empty(&b).await;
+}
+
+/// Bob is online: `message.deleted` reaches his device before the feed is read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_moderators_removal_is_cleaned_up_while_the_author_is_online() {
+    let w = world("purge-mod-live").await;
+    let sent = send_file(&w.b, w.channel, BODY).await;
+    stored(&w.a, w.channel, BODY).await;
+    remove(&w.host, &w.alice, w.a, sent).await;
+    gone(&w.host, &w.alice, w.channel, sent.blob).await;
+    queue_empty(&w.b).await;
+}
+
+/// The instance refuses a timed-out member's fold, so the delete goes through its own route and comes back as
+/// `message.deleted`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_timed_out_authors_delete_removes_the_files_too() {
+    let w = world("purge-timeout").await;
+    let sent = send_file(&w.b, w.channel, BODY).await;
+    stored(&w.a, w.channel, BODY).await;
+    let bob = UserId(w.bob.user_id);
+    w.a.moderation()
+        .timeout(w.community, bob, TimeoutLength::Hour)
+        .await
+        .expect("bob is timed out");
+    delete(&w.b, w.channel, sent.msg).await;
+    gone(&w.host, &w.alice, w.channel, sent.blob).await;
+    queue_empty(&w.b).await;
+}
+
+/// The row an earlier version recorded and never acted on: made by the core as that version made it (the delete's own
+/// purge is refused every time), and still in the store when the client starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_purge_queued_before_this_version_is_drained_on_the_first_ready() {
+    let w = world("purge-old").await;
+    let sent = send_file(&w.b, w.channel, BODY).await;
+    faults::fail_next(sent.group, faults::Step::Message, u32::MAX);
+    delete(&w.b, w.channel, sent.msg).await;
+    poll(WAIT, "the recorded purge", || async {
+        (queued(&w.b).await == 1).then_some(())
+    })
+    .await;
+    stop(w.b).await;
+    {
+        let core = open_store(&w.bob.cfg, w.bob.kc.as_ref()).unwrap();
+        assert_eq!(count(&core.purges().unwrap()), 1, "the row is in the store");
+    }
+    assert_eq!(fetch(&w.host, &w.alice, w.channel, sent.blob).await, 200);
+    faults::fail_next(sent.group, faults::Step::Message, 0);
+    let b = start(&w.bob).await;
+    gone(&w.host, &w.alice, w.channel, sent.blob).await;
+    queue_empty(&b).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_purge_that_fails_stays_queued() {
+    use faults::Step::{Blob, Message};
+    let w = world("purge-503").await;
+    let sent = send_file(&w.b, w.channel, BODY).await;
+    faults::fail_next(sent.group, Message, u32::MAX);
+    delete(&w.b, w.channel, sent.msg).await;
+    poll(WAIT, "the first refusal", || async {
+        (faults::failed(sent.group, Message) == 1).then_some(())
+    })
+    .await;
+    // Life goes on in the channel: the refused row is not asked for again on every message.
+    for i in 0..3 {
+        let text = format!("message {i}");
+        w.b.send_text(w.channel, text.clone())
+            .await
+            .unwrap()
+            .expect("queued");
+        wait_for(&w.b, WAIT, "the next message", |s| {
+            bodies_from(s, w.channel, w.bob.user_id).contains(&text)
+        })
+        .await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(faults::failed(sent.group, Message), 1, "no spinning");
+
+    let left = PurgeReport { done: 0, left: 1 };
+    assert_eq!(purge::run_once(&w.b).await, left);
+    assert_eq!(queued(&w.b).await, 1);
+
+    // The message is deleted and the file is not: the row still waits.
+    faults::fail_next(sent.group, Message, 0);
+    faults::fail_next(sent.group, Blob, 1);
+    assert_eq!(purge::run_once(&w.b).await, left);
+    assert_eq!(fetch(&w.host, &w.alice, w.channel, sent.blob).await, 200);
+
+    let done = PurgeReport { done: 1, left: 0 };
+    assert_eq!(purge::run_once(&w.b).await, done);
+    assert_eq!(queued(&w.b).await, 0);
+    assert_eq!(fetch(&w.host, &w.alice, w.channel, sent.blob).await, 404);
+}
+
+/// Puts a purge in `p`'s store, whose client is stopped. The core records one only for a message it holds, so a row the
+/// instance knows nothing of is written straight into this test's own database.
+fn insert_purge(p: &Person, group: [u8; 16], seq: u64, channel: ChannelId, blobs: &[[u8; 32]]) {
+    let account = store_keychain_account(&p.cfg).unwrap();
+    let key = p.kc.get(&account).unwrap().expect("the store's key");
+    let key: [u8; 32] = key.as_slice().try_into().unwrap();
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE;
+    let store = open_keyed(&p.cfg.data_dir.join(DB_FILE), flags, &key, |_| Ok(())).unwrap();
+    let ids = cbor(|e| {
+        e.array(blobs.len());
+        for blob in blobs {
+            e.bytes(blob);
+        }
+    });
+    store
+        .conn
+        .execute(
+            "INSERT INTO app_purges (group_id, seq, channel_id, blob_ids) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![group.as_slice(), seq as i64, channel.0.as_slice(), ids],
+        )
+        .unwrap();
+}
+
+/// The instance has no such message (404) and no such file, and the other file is Alice's upload (403): nothing of Bob's
+/// is left to delete, so the row is done, and Alice's file stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_missing_message_or_blob_counts_as_done() {
+    const NEVER: u64 = 1_000_000;
+    let w = world("purge-missing").await;
+    let theirs = send_file(&w.a, w.channel, BODY).await;
+    let socket = Socket::open(&w.host, &w.bob).await;
+    let path = format!("/v1/groups/{}/messages/{NEVER}", hex(&theirs.group));
+    let (status, _) = socket.request("DELETE", path, Vec::new()).await;
+    assert_eq!(status, 404, "no such message");
+    let refused = authed(&w.host, &w.bob)
+        .call::<r::DeleteBlob>(&[&w.channel.hex(), &hex(&theirs.blob)], NoBody)
+        .await
+        .expect_err("not Bob's to delete");
+    assert!(refused.to_string().contains("E_NOT_UPLOADER"), "{refused}");
+    drop(socket);
+
+    stop(w.b).await;
+    let blobs = [theirs.blob, [9; 32]];
+    insert_purge(&w.bob, theirs.group, NEVER, w.channel, &blobs);
+    let b = start(&w.bob).await;
+    queue_empty(&b).await;
+    assert_eq!(fetch(&w.host, &w.alice, w.channel, theirs.blob).await, 200);
+}

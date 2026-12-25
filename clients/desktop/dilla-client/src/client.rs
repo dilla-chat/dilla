@@ -394,6 +394,8 @@ impl SyncHooks for Hooks {
             crate::features::history::receive::on_group_changed(&inner, group);
             // Wire 9: an apply may have queued avatar changes (records, requests, answers).
             crate::features::avatars::runtime::on_group_changed(&inner);
+            // A deletion of this account's own message may have been applied: its files leave the server.
+            crate::features::purge::on_group_changed(&inner);
         }
     }
     fn account_changed(&self) {
@@ -431,6 +433,8 @@ impl SyncHooks for Hooks {
                 crate::features::history::share::on_ready(&inner);
                 // And the shared histories whose import may pass now.
                 crate::features::history::receive::on_ready(&inner);
+                // Deleted messages whose files the server still holds.
+                crate::features::purge::on_ready(&inner);
             }
         }
         let _ = self.tx.send(Update::Connection(event));
@@ -639,6 +643,8 @@ pub(crate) struct Inner {
     /// The channels whose pins were asked while their group could not be read (`features::messages::load_pins`): read
     /// again on a release; and each pins dialog's generation, so a read for a closed dialog publishes nothing.
     pins_waiting: Arc<Mutex<crate::features::messages::PinReads>>,
+    /// The runs that take deleted messages' files off the server (`features::purge`).
+    purges: crate::features::purge::Runs,
     /// The publisher's removal gate, read by every reader of stored messages ([`Inner::stored_access`]).
     removals: SharedGate,
     #[cfg_attr(
@@ -902,6 +908,7 @@ impl Client {
             emoji: Arc::default(),
             previews: Arc::default(),
             pins_waiting: Arc::default(),
+            purges: crate::features::purge::Runs::default(),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -1652,6 +1659,10 @@ impl Inner {
 
     pub(crate) fn pins_waiting(&self) -> &Arc<Mutex<crate::features::messages::PinReads>> {
         &self.pins_waiting
+    }
+
+    pub(crate) fn purges(&self) -> &crate::features::purge::Runs {
+        &self.purges
     }
 
     /// The instance's host name (a link to it is never previewed), lower-case; empty when its URL has none.
