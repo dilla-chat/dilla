@@ -54,6 +54,7 @@ pub struct ManualWarningEvidence {
 }
 
 const MANUAL_EVIDENCE_PENDING_MAX: i64 = 32;
+/// Settled removals beyond it make room, oldest first; a settled warning counts until its retention ends.
 const MANUAL_EVIDENCE_TOTAL_MAX: i64 = 256;
 const MANUAL_EVIDENCE_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
 
@@ -265,8 +266,15 @@ impl ClientCore {
                     }
                     let pending: i64 = c.query_row("SELECT count(*) FROM app_manual_removal_evidence WHERE state<3", [], |r| r.get(0)).map_err(StorageError::from)?;
                     let total: i64 = c.query_row("SELECT count(*) FROM app_manual_removal_evidence", [], |r| r.get(0)).map_err(StorageError::from)?;
-                    if pending >= MANUAL_EVIDENCE_PENDING_MAX || total >= MANUAL_EVIDENCE_TOTAL_MAX {
+                    if pending >= MANUAL_EVIDENCE_PENDING_MAX {
                         return Err(ClientError::new(super::error::E_CORE_LIMIT, "manual removal evidence outbox is full"));
+                    }
+                    // A settled row is a local record, read only when its own random proof id is prepared again. What
+                    // keeps a removed message removed and a feed entry from being taken twice is the group's own (app_removal_entries, _cursor and _tombstones).
+                    let over = total + 1 - MANUAL_EVIDENCE_TOTAL_MAX;
+                    if over > 0 {
+                        c.execute("DELETE FROM app_manual_removal_evidence WHERE proof_request_id IN (SELECT proof_request_id FROM app_manual_removal_evidence WHERE state=3 ORDER BY created_at,proof_request_id LIMIT ?1)",
+                            [over]).map_err(StorageError::from)?;
                     }
                     c.execute(
                         "INSERT INTO app_manual_removal_evidence(proof_request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,group_id,channel_id,message_id,target_sequence,reason,excerpt,signed_body,state,created_at,expires,evidence_expires) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?14,0)",

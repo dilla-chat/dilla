@@ -181,6 +181,64 @@ fn manual_removal_evidence_is_durable_and_follows_the_acceptance_state() {
     assert!(core.core.manual_removal_evidence().unwrap().is_empty());
 }
 
+/// The settled rows of a busy month never refuse a new removal: at the total limit the oldest settled one goes. Unsettled
+/// rows are never dropped, and 32 of them still refuse the next.
+#[test]
+fn settled_removals_make_room_and_unsettled_ones_do_not() {
+    let (mut core, _) = ready_core_with_key(0x49, "moderator");
+    let instance = Instance::generate();
+    core.core
+        .group_create(&GROUP, Some(&COMMUNITY), &CHANNEL, 1, &instance.public())
+        .expect("create group");
+    core.core.group_registered(&GROUP, 1).expect("active group");
+    let id = |n: u16| {
+        let mut id = [0x90; 16];
+        id[..2].copy_from_slice(&n.to_be_bytes());
+        id
+    };
+    let mut prepare = |n: u16, reason: &str| {
+        let at = NOW + u64::from(n);
+        core.core
+            .prepare_manual_removal_evidence(
+                &id(n),
+                &[0x91; 16],
+                &COMMUNITY,
+                &GROUP,
+                &CHANNEL,
+                &[0x92; 16],
+                TARGET_SEQUENCE,
+                reason,
+                "",
+                at,
+                at + 30,
+                at,
+            )
+            .map(|_| ())
+            .map_err(|e| e.code)?;
+        if reason == "settled" {
+            core.core.mark_manual_removal_submitted(&id(n)).unwrap();
+            core.core.reject_manual_removal(&id(n), at).unwrap();
+        }
+        Ok::<_, &str>(())
+    };
+    // Unsettled first, so they are the oldest rows of all.
+    for n in 0..31 {
+        prepare(n, "waiting").unwrap();
+    }
+    for n in 31..300 {
+        assert_eq!(prepare(n, "settled"), Ok(()), "removal {n}");
+    }
+    // A row still held refuses its proof id for other evidence: the newest settled one is, the oldest is gone.
+    assert_eq!(prepare(299, "other"), Err("E_CORE_STATE"));
+    assert_eq!(prepare(31, "settled"), Ok(()));
+    // The 32nd unsettled fits, the 33rd does not, and no unsettled one was dropped for room.
+    assert_eq!(prepare(300, "waiting"), Ok(()));
+    assert_eq!(prepare(301, "waiting"), Err("E_CORE_LIMIT"));
+    let held = core.core.manual_removal_evidence().unwrap();
+    assert_eq!(held.len(), 32);
+    assert!((0..31).all(|n| held.iter().any(|r| r.proof_request_id == id(n))));
+}
+
 #[test]
 fn manual_warning_reason_is_durable_before_action_and_follows_its_receipt() {
     let (mut core, _) = ready_core_with_key(0x4a, "moderator");
