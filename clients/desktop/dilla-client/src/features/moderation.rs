@@ -871,13 +871,14 @@ enum OnRefusal {
     /// The page's retry of a proof that was never submitted: the refusal is the instance's verdict, and the row is
     /// retired, unless the answer can come before the receipt ([`before_the_receipt`]). A post that was never written leaves the row as it is.
     Retire,
-    /// The page's retry of a proof that was submitted before, whose first post may have landed: only a refusal the
-    /// instance gives after it looked for that post's receipt and found none retires the row ([`refused_without_receipt`]).
+    /// The page's retry of a proof that was submitted before, or the resume's once it expired ([`on_resume`]). Its first
+    /// post may have landed: only a refusal the instance gives after it looked for that post's receipt and found none
+    /// retires the row ([`refused_without_receipt`]).
     Reposted,
     /// The removal's own first post: as [`OnRefusal::Retire`], and a post that was never written retires the row too.
     RetireUnsent,
-    /// The resume after a ready (controller.ts `resumeManualRemovalEvidence`, `catch { continue; }`): the row stays as
-    /// it is, an explicit unknown, retried at the next ready (review A I1).
+    /// The resume's post of a fresh proof (controller.ts `resumeManualRemovalEvidence`, `catch { continue; }`): the row
+    /// stays as it is, an explicit unknown, retried at the next ready (review A I1).
     Keep,
 }
 
@@ -888,6 +889,26 @@ fn on_retry(state: u8) -> OnRefusal {
     } else {
         OnRefusal::Reposted
     }
+}
+
+/// What a refusal of the resume's post does to its row. While the proof is fresh the row stays, whatever the refusal. Once
+/// the proof is `stale` no post of it can land any more, so a refusal given after the receipt was looked for settles it;
+/// without that a removal that did not land would be held for good, and 32 of them fill the core's outbox.
+fn on_resume(stale: bool) -> OnRefusal {
+    if stale {
+        OnRefusal::Reposted
+    } else {
+        OnRefusal::Keep
+    }
+}
+
+/// Retires a removal whose proof expired before it was ever posted: it is known not to have landed.
+async fn retire_unsent(inner: &Inner, proof: [u8; 16], now: u64) {
+    let _ = on_core(inner, move |c| {
+        c.reject_unsubmitted_manual_removal(&proof, now)
+            .map_err(core_err)
+    })
+    .await;
 }
 
 /// Whether `e` says that the instance holds no receipt for the proof, so that no earlier post of it landed
@@ -981,16 +1002,22 @@ async fn post_proof(
     }
 }
 
+/// A removal this device refuses itself, before a proof is signed: there is no request to name, so its id is zero.
+fn refused_here(why: Refusal) -> RemovalOutcome {
+    RemovalOutcome::new(Removal::Rejected(why), [0; 16], None, Evidence::Rejected)
+}
+
 impl Moderation {
     /// controller.ts `moderateRemoveMessage`: removes another person's message `msg` (stored at `seq`) of the community
     /// channel `channel` for everyone, with `reason` and the message's `excerpt` as its evidence.
     ///
     /// Checked first, as the worker checks: the bounds of the reason and excerpt, the channel's active community text
     /// group, the stored row (still readable, still `msg`), and the reader's `manage_messages` in this channel through the
-    /// one resolver (rights not read yet are E_NOT_READY). A removal of this message already waiting in the core is
-    /// resolved instead of signing another. Then the core signs the proof and keeps it with the evidence before anything
-    /// is sent; the proof is posted; and on its acceptance the evidence goes to the Bot. The instance checks the proof and
-    /// the right again.
+    /// one resolver (rights not read yet are E_NOT_READY). A message that is gone and a missing right are answered as the
+    /// instance's refusal is, with nothing sent. A removal of this message already waiting in the core is resolved
+    /// instead of signing another, unless its proof expired unsent. Then the core signs the proof and keeps it with the
+    /// evidence before anything is sent; the proof is posted; and on its acceptance the evidence goes to the Bot. The
+    /// instance checks the proof and the right again.
     pub async fn remove_message(
         &self,
         channel: ChannelId,
@@ -1052,10 +1079,7 @@ impl Moderation {
         })
         .await?;
         if !stored {
-            return Err(refusal(
-                "E_BAD_INPUT",
-                "target message is no longer available",
-            ));
+            return Ok(refused_here(Refusal::Gone));
         }
         let Some(bits) = viewer_channel_bits(&snapshot, channel) else {
             return Err(refusal(
@@ -1064,22 +1088,23 @@ impl Moderation {
             ));
         };
         if bits & u64::from(perm::MANAGE_MESSAGES) == 0 {
-            return Err(refusal(
-                "E_FORBIDDEN",
-                "manage messages permission required",
-            ));
+            return Ok(refused_here(Refusal::NotAllowed));
         }
         let waiting = removal_row(&self.inner, move |r| {
             r.group_id == group && r.message_id == msg.0 && r.target_sequence == seq
         })
         .await?;
+        let now = now_s();
         if let Some(mut row) = waiting {
             let proof = row.proof_request_id;
+            let never_sent = row.state == 0 && row.expires <= now;
             wipe(&mut row);
-            return self.resolve_removal(proof).await;
+            if !never_sent {
+                return self.resolve_removal(proof).await;
+            }
+            retire_unsent(&self.inner, proof, now).await;
         }
         let (proof, evidence_request) = (request_id(), request_id());
-        let now = now_s();
         let signed = {
             let (reason, excerpt) = (reason.clone(), excerpt.clone());
             on_core(&self.inner, move |c| {
@@ -1132,7 +1157,9 @@ impl Moderation {
 
     /// controller.ts `resolveManualRemoval`: settles a removal the core still holds (the dialog's "Check or retry
     /// removal"). One whose post may have landed is first looked for in the group's verified removal feed; one not yet
-    /// accepted is posted again with the same proof (unless it expired); an accepted one has its evidence sent again.
+    /// accepted is posted again with the same proof; an accepted one has its evidence sent again. An expired proof is
+    /// posted again too when it was submitted before: the instance looks for its receipt first, so its answer says
+    /// whether that post landed, and it can carry out nothing new. One that was never submitted is retired instead.
     /// E_NOT_FOUND when the core no longer holds it.
     pub async fn resolve_removal(&self, proof: [u8; 16]) -> Result<RemovalOutcome, ApiError> {
         let gone = || refusal("E_NOT_FOUND", "manual removal request is no longer pending");
@@ -1154,20 +1181,11 @@ impl Moderation {
             let now = now_s();
             let (group, evidence_request) = (row.group_id, row.evidence_request_id);
             let on = on_retry(row.state);
-            if row.expires <= now {
-                let removal = if row.state == 0 {
-                    let _ = on_core(&self.inner, move |c| {
-                        c.reject_unsubmitted_manual_removal(&proof, now)
-                            .map_err(core_err)
-                    })
-                    .await;
-                    Removal::Rejected(Refusal::Other)
-                } else {
-                    Removal::Unknown
-                };
+            if row.state == 0 && row.expires <= now {
+                retire_unsent(&self.inner, proof, now).await;
                 wipe(&mut row);
                 return Ok(RemovalOutcome::new(
-                    removal,
+                    Removal::Rejected(Refusal::Other),
                     proof,
                     Some(evidence_request),
                     Evidence::Unknown,
@@ -1240,9 +1258,9 @@ impl Moderation {
 }
 
 /// controller.ts `resumeManualRemovalEvidence`, run after each ready: every removal the core still holds for an active
-/// group of its community is reconciled (a maybe-landed one against the verified feed), posted again while its proof is
-/// fresh, and its evidence sent; whatever fails waits for the next ready. One whose post may have landed stays unknown
-/// until the feed says.
+/// group of its community is reconciled (a maybe-landed one against the verified feed), posted again, and its evidence
+/// sent; whatever fails waits for the next ready. One whose post may have landed stays unknown until the feed says, or
+/// until its proof expired and the instance says that it did not land ([`on_resume`]).
 pub(crate) async fn resume_removal_evidence(inner: Arc<Inner>) {
     let Ok(saved) = removal_ids(&inner).await else {
         return;
@@ -1273,23 +1291,16 @@ pub(crate) async fn resume_removal_evidence(inner: Arc<Inner>) {
         };
         if row.state < 2 {
             let now = now_s();
-            if row.expires <= now {
-                if row.state == 0 {
-                    let _ = on_core(&inner, move |c| {
-                        c.reject_unsubmitted_manual_removal(&proof, now)
-                            .map_err(core_err)
-                    })
-                    .await;
-                }
+            let stale = row.expires <= now;
+            if row.state == 0 && stale {
+                retire_unsent(&inner, proof, now).await;
                 wipe(&mut row);
                 continue;
             }
+            let on = on_resume(stale);
             let signed = Zeroizing::new(std::mem::take(&mut row.signed_body));
             wipe(&mut row);
-            if post_proof(&inner, group, proof, signed, OnRefusal::Keep)
-                .await
-                .is_err()
-            {
+            if post_proof(&inner, group, proof, signed, on).await.is_err() {
                 continue;
             }
             match removal_row(&inner, move |r| r.proof_request_id == proof).await {
@@ -1355,17 +1366,20 @@ mod removal_tests {
     }
 
     /// Review A I1 (controller.ts `resumeManualRemovalEvidence`: `catch { continue; }`): a removal's own post retires it
-    /// on a definite refusal, but the resume after a ready never does. The instance answers some 4xx before its replay
-    /// check (a closed group's 404, a 429), so a removal that may have landed stays an explicit unknown, retried at the
+    /// on a definite refusal, but the resume after a ready never does while the proof is fresh. The instance answers some
+    /// 4xx before its replay check (a closed group's 404, a 429), so a removal that may have landed stays an explicit unknown, retried at the
     /// next ready, and its evidence still reaches the Bot once the feed says it landed.
     #[test]
-    fn the_resume_never_retires_a_removal_on_a_refusal() {
+    fn the_resume_never_retires_a_fresh_removal_on_a_refusal() {
         let e = |status| ApiError::local(status, "E_X", "");
         assert!(retires(&e(403), OnRefusal::Retire));
         assert!(!retires(&e(503), OnRefusal::Retire));
         for status in [404, 429, 403, 409, 503] {
             assert!(!retires(&e(status), OnRefusal::Keep), "{status}");
         }
+        assert_eq!(on_resume(false), OnRefusal::Keep);
+        // An expired proof can land no more, so there a refusal after the receipt is the end of it.
+        assert_eq!(on_resume(true), OnRefusal::Reposted);
     }
 
     /// Honest labels Task 9, review M7. The instance answers an actor who lost the view of the channel as it answers an
@@ -1418,21 +1432,30 @@ mod removal_tests {
 #[cfg(test)]
 mod removal_refusal_tests {
     use super::*;
-    use crate::client::tests::{SEED_CHANNEL, offline_inner, seeded_community_store, seeded_state};
+    use crate::client::tests::{
+        SEED_CHANNEL, SEED_COMMUNITY, SEED_GROUP, offline_inner, seeded_community_store,
+        seeded_state,
+    };
     use crate::sync::requests::script::{Script, refusal as body, response};
 
     type Removing = tokio::task::JoinHandle<Result<RemovalOutcome, ApiError>>;
     /// What an offline client is built over, held until the test ends.
     type Keep = (crate::client::tests::Published, tempfile::TempDir);
 
-    /// The owner removes the seeded message, and its proof is written (request 0), not answered.
-    async fn removing() -> (Removing, Arc<Script>, Arc<Inner>, Keep) {
+    /// An offline client over the seeded community and `state`, its scripted socket up, and the seeded message's id.
+    fn scripted(state: AppState) -> (Arc<Script>, Arc<Inner>, [u8; 16], Keep) {
         let (store, root) = seeded_community_store();
-        let (inner, published, dir) = offline_inner(store, seeded_state());
+        let (inner, published, dir) = offline_inner(store, state);
         let script = Arc::new(Script::default());
         let socket = inner.api().socket();
         socket.attach_sink(Some(script.clone()));
         socket.on_ready("incarnation".into());
+        (script, inner, root, (published, dir))
+    }
+
+    /// The owner removes the seeded message, and its proof is written (request 0), not answered.
+    async fn removing() -> (Removing, Arc<Script>, Arc<Inner>, Keep) {
+        let (script, inner, root, keep) = scripted(seeded_state());
         let moderation = Moderation::of(&inner);
         let removing = tokio::spawn(async move {
             moderation
@@ -1444,7 +1467,7 @@ mod removal_refusal_tests {
             script.route(0).ends_with("/moderation/removals"),
             "the proof is posted"
         );
-        (removing, script, inner, (published, dir))
+        (removing, script, inner, keep)
     }
 
     /// The first post is answered `status` and `code`: what the page is told, and how many removals the core still holds.
@@ -1547,6 +1570,201 @@ mod removal_refusal_tests {
             }
             assert_eq!(retry.await.unwrap().unwrap().removal, expected, "{code}");
             assert_eq!(removal_ids(&inner).await.unwrap().len(), held, "{code}");
+        }
+    }
+
+    /// A removal of message `msg` at `seq` whose proof expired a while ago: `submitted` when its post was sent and its
+    /// answer never came, else signed and never sent.
+    async fn expired(inner: &Arc<Inner>, msg: [u8; 16], seq: u64, submitted: bool) -> [u8; 16] {
+        let proof = request_id();
+        on_core(inner, move |c| {
+            let then = now_s() - 100;
+            c.prepare_manual_removal_evidence(
+                &proof,
+                &request_id(),
+                &SEED_COMMUNITY,
+                &SEED_GROUP,
+                &SEED_CHANNEL,
+                &msg,
+                seq,
+                "spam",
+                "",
+                then,
+                then + PROOF_LIFETIME_S,
+                then,
+            )
+            .map_err(core_err)?;
+            if submitted {
+                c.mark_manual_removal_submitted(&proof).map_err(core_err)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        proof
+    }
+
+    /// Runs `task`, answering every post of a proof with `status` and `code` and everything else (the feed's reads) with a
+    /// 500: what it returned, and how many proofs were posted.
+    async fn answering<T>(
+        task: tokio::task::JoinHandle<T>,
+        script: &Script,
+        inner: &Arc<Inner>,
+        (status, code): (u16, &str),
+    ) -> (T, usize) {
+        tokio::pin!(task);
+        let (mut n, mut posts) = (0, 0);
+        loop {
+            let id = tokio::select! {
+                done = &mut task => return (done.unwrap(), posts),
+                (id, _) = script.request(n) => id,
+            };
+            let answer = if script.route(n).ends_with("/moderation/removals") {
+                posts += 1;
+                let refused = if status < 300 {
+                    Vec::new()
+                } else {
+                    body(code, None)
+                };
+                response(id, status, &refused)
+            } else {
+                response(id, 500, &body("E_INTERNAL", None))
+            };
+            inner.api().socket().on_response(&answer);
+            n += 1;
+        }
+    }
+
+    /// Fix round 1, I1: once its proof expired, a removal whose first answer was lost is still settled by the instance: the
+    /// same proof is posted again, and the answer comes after the receipt was looked for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_expired_proof_that_was_submitted_is_posted_again_and_settled() {
+        for (answer, expected, held) in [
+            (
+                (400, "E_REMOVAL_PROOF_EXPIRED"),
+                Removal::Rejected(Refusal::Other),
+                None,
+            ),
+            ((200, ""), Removal::Accepted, Some(2)),
+            // No verdict: the row is kept, as while the proof was fresh.
+            ((404, "E_NOT_FOUND"), Removal::Unknown, Some(1)),
+        ] {
+            let (script, inner, root, _keep) = scripted(seeded_state());
+            let proof = expired(&inner, root, 1, true).await;
+            let moderation = Moderation::of(&inner);
+            let retry = tokio::spawn(async move { moderation.resolve_removal(proof).await });
+            let (outcome, posts) = answering(retry, &script, &inner, answer).await;
+            assert_eq!(outcome.unwrap().removal, expected, "{answer:?}");
+            assert_eq!(posts, 1, "{answer:?}");
+            let state = removal_ids(&inner).await.unwrap().first().map(|r| r.3);
+            assert_eq!(state, held, "{answer:?}");
+        }
+    }
+
+    /// The other half: a proof that was never sent is not sent once it expired, and the person's next removal of the
+    /// message signs a fresh one at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_expired_proof_that_was_never_sent_makes_way_for_a_fresh_one() {
+        let (script, inner, root, _keep) = scripted(seeded_state());
+        let old = expired(&inner, root, 1, false).await;
+        let moderation = Moderation::of(&inner);
+        let again = tokio::spawn(async move {
+            moderation
+                .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam", "")
+                .await
+        });
+        let (outcome, posts) = answering(again, &script, &inner, (200, "")).await;
+        let outcome = outcome.unwrap();
+        assert_eq!((outcome.removal, posts), (Removal::Accepted, 1));
+        assert_ne!(outcome.proof_request_id, old);
+    }
+
+    /// Fix round 1, I1 and m3: the core holds at most 32 unsettled removals, and expired ones whose answer was lost filled
+    /// it for good. The resume after a ready settles them, and removing works again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_resume_settles_expired_removals_that_did_not_land() {
+        let (script, inner, root, _keep) = scripted(seeded_state());
+        for n in 0..32u8 {
+            expired(&inner, [100 + n; 16], 100 + u64::from(n), true).await;
+        }
+        let remove = |inner: &Arc<Inner>| {
+            let moderation = Moderation::of(inner);
+            tokio::spawn(async move {
+                moderation
+                    .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam", "")
+                    .await
+            })
+        };
+        let full = remove(&inner).await.unwrap().unwrap_err();
+        assert_eq!(full.code, "E_CORE_LIMIT");
+
+        let resume = tokio::spawn(resume_removal_evidence(inner.clone()));
+        let ((), posts) =
+            answering(resume, &script, &inner, (400, "E_REMOVAL_PROOF_EXPIRED")).await;
+        assert_eq!(posts, 32);
+        assert_eq!(removal_ids(&inner).await.unwrap().len(), 0);
+
+        let written = script.written();
+        let removing = remove(&inner);
+        let (id, _) = script.request(written).await;
+        assert!(script.route(written).ends_with("/moderation/removals"));
+        let refused = response(id, 403, &body("E_FORBIDDEN", None));
+        inner.api().socket().on_response(&refused);
+        let outcome = removing.await.unwrap().unwrap();
+        assert_eq!(outcome.removal, Removal::Rejected(Refusal::NotAllowed));
+    }
+
+    /// Fix round 1, I2: what this device already knows is said as the instance's own refusal is, and nothing is sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_this_device_refuses_says_why_like_the_instance() {
+        use crate::state::roles::{CommunityAccess, RoleSummary};
+        let community = CommunityId(SEED_COMMUNITY);
+        let mut member = seeded_state();
+        member.communities[0].owner = UserId([9; 16]);
+        let everyone = RoleSummary {
+            id: [3; 16],
+            name: String::new(),
+            color: 0,
+            position: 0,
+            hoist: false,
+            mentionable: false,
+            allow: perm::VIEW_CHANNEL,
+            deny: 0,
+            members: 0,
+        };
+        member.roles.roles.insert(community, vec![everyone]);
+        member.roles.access.insert(
+            community,
+            CommunityAccess {
+                loaded: true,
+                everyone_id: Some([3; 16]),
+                ..CommunityAccess::default()
+            },
+        );
+        member.roles.overwrites.entry(community).or_default();
+        let me = crate::state::Member {
+            user_id: UserId([2; 16]),
+            username: "dag".into(),
+            display: String::new(),
+            kind: 0,
+            role_ids: Vec::new(),
+            status_msg: String::new(),
+            bio: String::new(),
+        };
+        member.members.insert(community, vec![me]);
+        for (state, other, why) in [
+            (member, None, Refusal::NotAllowed),
+            (seeded_state(), Some([77; 16]), Refusal::Gone),
+        ] {
+            let (script, inner, root, _keep) = scripted(state);
+            let msg = MessageId(other.unwrap_or(root));
+            let outcome = Moderation::of(&inner)
+                .remove_message(ChannelId(SEED_CHANNEL), msg, 1, "spam", "")
+                .await
+                .unwrap_or_else(|e| panic!("{why:?}: {e}"));
+            assert_eq!(outcome.removal, Removal::Rejected(why));
+            assert_eq!(outcome.evidence, Evidence::Rejected);
+            assert_eq!(script.written(), 0, "{why:?}: nothing is sent");
         }
     }
 }

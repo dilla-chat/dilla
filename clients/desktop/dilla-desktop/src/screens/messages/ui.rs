@@ -153,7 +153,7 @@ pub struct Moderating {
     pub removal: Option<Removal>,
     pub proof: Option<[u8; 16]>,
     pub evidence: Option<Evidence>,
-    /// Why the last attempt was refused, said under the reason until the reason is changed or sent again.
+    /// Why the last attempt was refused, said under the message's excerpt until the reason is changed or sent again.
     pub refused: Option<Refusal>,
     /// The dialog is open (`moderateDialogOpen`); closed on an unsettled result, the status line shows instead.
     pub open: bool,
@@ -1063,7 +1063,7 @@ impl MessageUi {
     }
 
     /// Conversation.tsx `removeForEveryone`: sends the removal with the typed reason. A refused removal goes back to the
-    /// reason and says why under it; a failure goes back to it too and is shown (the shell's command error).
+    /// reason and says why; a failure goes back to it too and is shown (the shell's command error).
     pub fn remove_for_everyone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = self.moderating.as_mut() else {
             return;

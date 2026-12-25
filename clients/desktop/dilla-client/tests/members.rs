@@ -2306,7 +2306,7 @@ mod removal {
 
     use dilla_client::Client;
     use dilla_client::features::moderation::{
-        Evidence, Removal, RemovalOutcome, may_remove_for_everyone,
+        Evidence, Refusal, Removal, RemovalOutcome, may_remove_for_everyone,
     };
     use dilla_client::features::roles::{perm, viewer_channel_bits};
     use dilla_client::state::bot_admin::{MODERATION_EVIDENCE, ModerationCase};
@@ -2541,8 +2541,9 @@ mod removal {
             .moderation()
             .remove_message(ch, msg, seq, REASON, BODY)
             .await
-            .unwrap_err();
-        assert_eq!(refused.code, "E_FORBIDDEN", "{refused}");
+            .expect("an answer");
+        let not_allowed = Removal::Rejected(Refusal::NotAllowed);
+        assert_eq!(refused.removal, not_allowed, "{refused:?}");
         // The author deletes her own message; a moderated removal of it is not offered to her.
         let cato_bits = bits_until(&cato, c, ch, |_| true).await;
         assert!(!may_remove_for_everyone(true, true, Some(cato_bits)));
@@ -2582,8 +2583,8 @@ mod removal {
             .moderation()
             .remove_message(ch, msg, seq, REASON, BODY)
             .await
-            .unwrap_err();
-        assert_eq!(again.code, "E_BAD_INPUT");
+            .expect("an answer");
+        assert_eq!(again.removal, Removal::Rejected(Refusal::Gone), "{again:?}");
 
         // The owner (view_audit_log) reads the evidence back; nobody without view_audit_log may.
         let rows = evidence_of(&ada, c)
