@@ -44,7 +44,7 @@ Not testing
 Let’s check
 Microphone testing is unavailable during a call.
 -38 dB
-Dilla 0.2.0-alpha.47
+Dilla 0.2.0-alpha.48
 -100 dB
 -50
 0 dB
