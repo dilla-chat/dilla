@@ -394,8 +394,15 @@ or **Re-run failed jobs** on the run's page. Only the failed job and the jobs th
   (`["main"]`), then re-run. The draft is complete and nothing is signed again.
 - **`feed` failed** after the release went public: re-run. It commits the same signed files, and a folder that did
   not change commits nothing.
-- **`store-submit` failed:** re-run, or run "store submit" by hand ([Microsoft Store](#microsoft-store)). It deletes a
-  stale draft submission, skips while one is in certification and refuses a version the Store already has.
+- **`store-submit` failed:** that job may fail without failing the run, and `--failed` may then find nothing to
+  re-run. Re-run that one job. It comes after `publish`, so this spends nothing:
+
+  ```sh
+  gh run rerun --job "$(gh run view <desktop sign run id> --json jobs --jq '.jobs[] | select(.name == "store-submit") | .databaseId')"
+  ```
+
+  Or run "store submit" by hand ([Microsoft Store](#microsoft-store)). Either way it deletes a stale draft
+  submission, skips while one is in certification and refuses a version the Store already has.
 
 A re-run does not help when:
 
@@ -411,9 +418,11 @@ A re-run does not help when:
 
 Three rules:
 
-- **Never "Re-run all jobs"** (`gh run rerun` without `--failed`). It re-runs `gate`, which refuses a second
-  attempt, and every other job is skipped. The run is then spent: `attach`'s success is no longer its latest result,
-  so no later re-run can reach `publish`, and only deleting the draft and signing again is left.
+- **Never "Re-run all jobs"** (`gh run rerun` without `--failed`), **or a single job before `publish`** (the re-run
+  button beside `gate`, a build, `sign` or `attach`, or `gh run rerun --job` with one of them). Either one re-runs a
+  job that refuses a second attempt, and the jobs that need it are skipped. The run is then spent: `attach`'s success
+  is no longer its latest result, so no later re-run can reach `publish`, and only deleting the draft and signing
+  again is left.
 - **Never re-run or cancel a run that is waiting for approval.** It has not failed. Approve it or reject it.
 - **Only a person re-runs a sign run.** ci-rerun-starved never does, and nothing that watches a run may.
 
@@ -476,20 +485,48 @@ not the command.
 
 ### Before you rely on it
 
-Two things must have been seen to work before a wire release depends on the hold:
+Two things must have been seen to work before a wire release depends on the hold. Each is a real release, and each
+has a list of what it must show. Nothing on these lists has been seen in a run yet: the workflow and its tests rest
+on GitHub's documentation for them.
 
-1. one ordinary release through `attach` and `publish` with no reviewer set, to the live feed;
-2. one rehearsal: an ordinary release held for ten minutes (steps 2, 3, 5 and 7 below, with no server release), then
-   approved. Give its desktop notes a `Server:` line that names the current server release: then the gate's own check
-   of the reviewer runs for the first time, with the workflow's token, and a wrong assumption costs a refused gate
-   and not a Mac build. While the release waits, check that a second release could not overtake it. Every other
-   sign run's gate asks these two questions, and refuses when either answer names another run. The first should list
-   the waiting run. The second must show it with a status other than `completed`:
+1. **One ordinary release** through `attach` and `publish` with no reviewer set, to the live feed. It must show:
+   - `publish` started by itself when `attach` was done, and published;
+   - its step "The release is still the complete, signed one" printed "no newer desktop release than `<tag>` is
+     public": the job's token may read the release list;
+   - that step asked nothing about a hold (no line about `desktop-publish` in its log);
+   - `feed` and `store-submit` followed, and the live feed names the release.
+2. **One rehearsal:** an ordinary release held for ten minutes (steps 2, 3, 5 and 7 below, with no server release),
+   then approved. Give its desktop notes a `Server:` line that names the current server release: then the gate's own
+   checks of the environment run for the first time, with the workflow's token, and a wrong assumption costs a
+   refused gate and not a Mac build. It must show:
+   - the gate printed "names a server release: desktop-publish has a required reviewer and lets main deploy": its
+     token may read the environment and the branch list;
+   - the run waited at `publish`, and a second release could not overtake it. Every other sign run's gate asks these
+     two questions, and refuses when either answer names another run. The first should list the waiting run. The
+     second must show it with a status other than `completed`:
 
-   ```sh
-   gh api 'repos/dilla-chat/dilla/actions/workflows/desktop-sign.yml/runs?status=waiting' --jq '[.workflow_runs[].id]'
-   gh api 'repos/dilla-chat/dilla/actions/workflows/desktop-sign.yml/runs?per_page=100' --jq '[.workflow_runs[] | select(.status != "completed") | [.id, .status]]'
-   ```
+     ```sh
+     gh api 'repos/dilla-chat/dilla/actions/workflows/desktop-sign.yml/runs?status=waiting' --jq '[.workflow_runs[].id]'
+     gh api 'repos/dilla-chat/dilla/actions/workflows/desktop-sign.yml/runs?per_page=100' --jq '[.workflow_runs[] | select(.status != "completed") | [.id, .status]]'
+     ```
+
+   - after the approval `publish` ran as **attempt 1**, with the gate's outputs and the signed-feed artifact still
+     readable;
+   - its re-check printed "desktop-publish still has a required reviewer: the hold is on": the `publish` job's own
+     token, which may only write releases, may read the environment (GitHub documents that a public repository's
+     environment needs no permission to read). If it cannot, `publish` refuses here, and a re-run refuses again,
+     because a re-run uses the run's own workflow file. The fix is then one line on `main` (`actions: read` on
+     `publish`, with its pin in `scripts/check-ci-workflow.mjs`), and the rehearsal release is signed again: delete
+     its draft and run "desktop release" by hand from the tag;
+   - the environment let `main` in (the job did not fail before its first step).
+
+   To see the re-run path as well, **reject the rehearsal first**, then re-run and approve. That must show:
+   - the rejected run failed, and started neither `feed` nor `store-submit`;
+   - "Re-run failed jobs" picked up the rejected `publish`, and ran only `publish`, `feed` and `store-submit`: the
+     gate, the builds, `sign` and `attach` kept their results (GitHub's re-run rule, as the workflow's tests model it);
+   - the re-run `publish` **waited for an approval again**. If it does not, a re-run of a held release publishes
+     without a new go, and the rule becomes: re-run only on the owner's go;
+   - on attempt 2, `publish` and `feed` could still read the signed-feed artifact of attempt 1.
 
 ### The steps
 

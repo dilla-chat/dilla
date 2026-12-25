@@ -1,6 +1,6 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -2240,6 +2240,20 @@ test('the_linux_job_proves_the_package_format', () => {
   }
 });
 
+// Fix round 2 (F, the review's Minor 6). The step runs the script by its path. Started through a path with a link in
+// it, the script compared that path with its own as text, found them different, did nothing and exited 0: a check
+// that passes without running. GitHub's workspace has no link in it, but the check must not depend on that.
+test('the package-format check runs when it is started through a link', { skip: process.platform !== 'linux' }, () => {
+  const dir = mkdtempSync(join(TEST_ROOT, 'dilla-format-link-'));
+  symlinkSync(join(REPO_ROOT, 'scripts'), join(dir, 'scripts'));
+  // With an nfpm that does not exist the check cannot pass: by its own path and through the link it fails and says so.
+  for (const script of [join(REPO_ROOT, 'scripts', 'desktop-gpui-package-format.mjs'), join(dir, 'scripts', 'desktop-gpui-package-format.mjs')]) {
+    const run = spawnSync(process.execPath, [script], { encoding: 'utf8', env: { ...process.env, DILLA_NFPM: join(dir, 'no-such-nfpm'), TMPDIR: dir } });
+    assert.equal(run.status, 1, `${script}: ${run.stdout}${run.stderr}`);
+    assert.match(run.stderr, /^desktop-gpui-package-format: /m, script);
+  }
+});
+
 test('the macOS parity and VideoToolbox steps cannot lose a line, their guard or their nightly gate (macOS CI plan)', () => {
   const edits = [
     ['    cargo test -p dilla-desktop --features automation --locked --test video_player_shot\n', '', 'macParity'],
@@ -3424,8 +3438,11 @@ test('a_second_publish_finds_the_release_public_and_does_nothing', () => {
   assertReported(gpuiSignProblems(inJob('publish', 'state=public; echo "already public: nothing to publish" ;;', 'state=draft ;;')), 'job "publish"');
 });
 
-// The two halves, run as the runner runs them (bash -eo pipefail), over a draft kept as a directory: what attach
-// uploads and reports is what publish accepts, and publish refuses a draft that changed while it waited.
+// The two halves, run as the runner runs them, over a draft kept as a directory: what attach uploads and reports is
+// what publish accepts, and publish refuses a draft that changed while it waited. Neither step names a shell, so the
+// runner runs each as `bash -e {0}`, the script in a file: -e alone, no pipefail (that is `shell: bash`). Under -e a
+// failing line ends the step. In a pipe only the last command's status counts: the two checks that are pipes end in
+// the check itself, and a digest that attach's last line wrote empty is refused by publish ("no digest from attach").
 test('the publish re-check passes the draft attach completed and refuses any change to it', { skip: process.platform !== 'linux' }, () => {
   const { attach, publish } = signJobs();
   const attachStep = attach.steps.find((s) => s.id === 'attach');
@@ -3459,7 +3476,14 @@ test('the publish re-check passes the draft attach completed and refuses any cha
   writeFileSync(join(assets, 'SHA256SUMS'), linux.map((name) => `${digest(join(assets, name))}  ${name}\n`).join(''));
   const gatedSums = digest(join(assets, 'SHA256SUMS'));
   for (const name of [...linux, 'SHA256SUMS']) writeFileSync(join(draft, name), readFileSync(join(assets, name)));
-  const bash = (script, cwd, env) => spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { cwd, encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', TAG: tag, VERSION: version, STUB_TAG: tag, STUB_IS_DRAFT: 'true', STUB_FEED_STATUS: '0', STUB_OVERTAKEN_STATUS: '0', STUB_HOLD_STATUS: '0', STUB_NODE_LOG: join(dir, 'node.log'), ...env } });
+  // `bash -e {0}`: what the runner does with a step that has no shell: key (the checker refuses one on publish's steps).
+  assert.deepEqual([attachStep.shell, recheck.shell, attach.defaults, publish.defaults], [undefined, undefined, undefined, undefined]);
+  let scripts = 0;
+  const bash = (script, cwd, env) => {
+    const file = join(dir, `step-${++scripts}.sh`);
+    writeFileSync(file, script);
+    return spawnSync('/bin/bash', ['-e', file], { cwd, encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', TAG: tag, VERSION: version, STUB_TAG: tag, STUB_IS_DRAFT: 'true', STUB_FEED_STATUS: '0', STUB_OVERTAKEN_STATUS: '0', STUB_HOLD_STATUS: '0', STUB_NODE_LOG: join(dir, 'node.log'), ...env } });
+  };
   // attach's step: the draft holds nine files afterwards, and the output is the digest of the SHA256SUMS in it.
   const output = join(dir, 'output');
   writeFileSync(output, '');

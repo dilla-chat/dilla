@@ -88,7 +88,10 @@
 # store-submit sends the MSIX whose digest build-win recorded. Each needs attach's success, directly or through
 # publish, so none can run unless attach succeeded in this run. So when one of them failed (the un-draft call, a
 # hold rejected by mistake, a push), "Re-run failed jobs" runs only that tail, on the complete, signed draft, with no
-# Mac job. "Re-run all jobs" re-runs the gate, which refuses; that also spends the run for good, so never use it.
+# Mac job. "Re-run all jobs" re-runs the gate, which refuses; that also spends the run for good, so never use it, and
+# never re-run a single job before publish, which spends the run the same way.
+# A re-run of publish passes no gate, so publish asks again what only the gate asked (fix round 2): that no newer
+# desktop release is public, and, for a release the gate declared held, that the environment still has its reviewer.
 # Recovery and the dry-run tag desktop-gpui-v0.0.0-alpha.0 (D9: everything but the publish step and the feed job) are
 # in RELEASING.md.
 name: desktop sign

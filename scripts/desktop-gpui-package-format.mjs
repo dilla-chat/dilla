@@ -11,7 +11,7 @@
 // Environment: DILLA_NFPM   the pinned nfpm (scripts/install-ci-tool.sh nfpm; default: nfpm on PATH)
 // Exit: 0 both payloads are xz, 1 one is not, or the packaging or a tool failed.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,7 +63,10 @@ function main() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// Run directly. node loads the main script by its real path, so the path it was started by is compared with its links
+// resolved too: through a path with a link in it, the two never match as text, and a check that then did nothing would
+// exit 0 without having run.
+if (process.argv[1] && [process.argv[1], realpathSync(process.argv[1])].includes(fileURLToPath(import.meta.url))) {
   let problems;
   try { problems = main(); } catch (error) { problems = [error.message]; }
   for (const problem of problems) console.error(`desktop-gpui-package-format: ${problem}`);
