@@ -2313,7 +2313,6 @@ mod removal {
     use dilla_client::state::{
         AppState, ChannelId, CommunityId, MessageId, TimelineItemState, UserId,
     };
-    use dilla_client::sync::api::ApiError;
     use dilla_client::testing::host::bot::{cap, enable_bot, wait_for_catalog};
     use dilla_client::testing::host::{
         Host, Person, clear_session, community, sign_up, start, start_bot_host, wait_for,
@@ -2487,17 +2486,17 @@ mod removal {
             .expect("the grant");
     }
 
-    /// Waits until the core no longer holds the removal (its evidence was stored); answers the refusal that says so.
-    async fn wait_settled(client: &Client, proof: [u8; 16]) -> ApiError {
+    /// Waits until the removal is settled: it landed and its evidence was stored.
+    async fn wait_settled(client: &Client, proof: [u8; 16]) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            match client.moderation().resolve_removal(proof).await {
-                Err(e) => return e,
-                Ok(o) => assert!(
-                    Instant::now() < deadline,
-                    "the removal is still held: {o:?}"
-                ),
+            let o = client.moderation().resolve_removal(proof).await;
+            let o = o.expect("held, or settled by this client");
+            assert_eq!(o.removal, Removal::Accepted, "{o:?}");
+            if o.evidence == Evidence::Accepted {
+                return;
             }
+            assert!(Instant::now() < deadline, "the evidence is owed: {o:?}");
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }
@@ -2544,6 +2543,8 @@ mod removal {
             .expect("an answer");
         let not_allowed = Removal::Rejected(Refusal::NotAllowed);
         assert_eq!(refused.removal, not_allowed, "{refused:?}");
+        // No proof was signed, so the refusal is this device's and not the instance's.
+        assert_eq!(refused.proof_request_id, [0; 16]);
         // The author deletes her own message; a moderated removal of it is not offered to her.
         let cato_bits = bits_until(&cato, c, ch, |_| true).await;
         assert!(!may_remove_for_everyone(true, true, Some(cato_bits)));
@@ -2575,9 +2576,8 @@ mod removal {
         ] {
             removed_for(client, ch, seq, who).await;
         }
-        // The core's outbox is settled: the removal is no longer held.
-        let gone = wait_settled(&bea, outcome.proof_request_id).await;
-        assert_eq!(gone.code, "E_NOT_FOUND");
+        // The core's outbox is settled, and a late "Check or retry" still hears that it was removed.
+        wait_settled(&bea, outcome.proof_request_id).await;
         // A removal of the tombstone is refused before anything is signed.
         let again = bea
             .moderation()
@@ -2679,8 +2679,7 @@ mod removal {
             ),
             ("remove", REASON, BODY)
         );
-        // And the core's outbox let it go once the Bot stored it.
-        let settled = wait_settled(&bea, outcome.proof_request_id).await;
-        assert_eq!(settled.code, "E_NOT_FOUND");
+        // And the person who checks now hears that it is done.
+        wait_settled(&bea, outcome.proof_request_id).await;
     }
 }

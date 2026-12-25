@@ -470,6 +470,30 @@ mod refusal_tests {
         assert_eq!(reason(&ui, vcx), "rude");
     }
 
+    /// The other answer of a retry: the removal landed and its evidence is stored, so the dialog says removed and is done.
+    #[gpui::test]
+    fn a_retry_that_finds_the_removal_done_says_removed(cx: &mut TestAppContext) {
+        let (ctx, ui, vcx) = shell(cx);
+        ask(&ctx, &ui, 3, vcx);
+        type_reason("rude", vcx);
+        answer(&ui, Removal::Unknown, vcx);
+        vcx.update(|_, cx| {
+            ui.update(cx, |ui, _| {
+                let m = ui.moderating.as_mut().unwrap();
+                assert_eq!(m.result_key(), "shell.moderation.removalUnknown");
+                m.phase = ModPhase::Sending;
+                m.take(RemovalOutcome {
+                    removal: Removal::Accepted,
+                    proof_request_id: [7; 16],
+                    evidence_request_id: Some([8; 16]),
+                    evidence: Evidence::Accepted,
+                });
+                assert_eq!(m.result_key(), "shell.moderation.evidenceSent");
+                assert!(m.settled());
+            });
+        });
+    }
+
     #[gpui::test]
     fn typing_or_a_new_attempt_clears_the_line(cx: &mut TestAppContext) {
         let (ctx, ui, vcx) = shell(cx);

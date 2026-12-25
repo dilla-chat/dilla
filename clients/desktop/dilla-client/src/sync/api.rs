@@ -335,6 +335,37 @@ impl Api {
         idem: Option<Vec<u8>>,
         retry429: bool,
     ) -> Result<Answer, ApiError> {
+        self.socket_turns::<R>(args, body, idem, retry429, &mut false)
+            .await
+    }
+
+    /// [`Self::socket_call`] of a mutation whose caller must know whether it may have landed. The socket layer writes a lost
+    /// request again by itself, so a 429 may answer a second write of one that landed. Once a turn ended in a 429, a next
+    /// turn that is never written is therefore `E_OUTCOME_UNKNOWN` here, and not the `E_NETWORK` that says "never sent".
+    pub(crate) async fn socket_mutation<R: Route>(
+        &self,
+        args: &[&str],
+        body: Option<Vec<u8>>,
+    ) -> Result<Answer, ApiError> {
+        let mut waited = false;
+        let answer = self.socket_turns::<R>(args, body, None, true, &mut waited);
+        answer.await.map_err(|mut e| {
+            if waited && e.is(0, "E_NETWORK") {
+                e.code = "E_OUTCOME_UNKNOWN".into();
+            }
+            e
+        })
+    }
+
+    /// The turns of one socket route; `waited` says that a turn was answered 429 and waited out.
+    async fn socket_turns<R: Route>(
+        &self,
+        args: &[&str],
+        body: Option<Vec<u8>>,
+        idem: Option<Vec<u8>>,
+        retry429: bool,
+        waited: &mut bool,
+    ) -> Result<Answer, ApiError> {
         let entry = r::lookup(&R::METHOD, R::PATH)
             .ok_or_else(|| ApiError::local(0, "E_ROUTE", "the route is not in the table"))?;
         let route = fill_path(entry.path, args).map_err(|e| ApiError::of_http(&e))?;
@@ -364,7 +395,6 @@ impl Api {
         // copy is a zeroizing one too.
         let body = Zeroizing::new(body.unwrap_or_default());
         let started = tokio::time::Instant::now();
-        let mut waited = false;
         loop {
             let answer = self
                 .socket
@@ -398,10 +428,10 @@ impl Api {
                 && let Some(wait) = super::requests::rate_limit_wait(
                     error.retry_after_ms,
                     started.elapsed(),
-                    !waited,
+                    !*waited,
                 )
             {
-                waited = true;
+                *waited = true;
                 tokio::time::sleep(wait).await;
                 continue;
             }

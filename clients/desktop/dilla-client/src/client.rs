@@ -645,6 +645,9 @@ pub(crate) struct Inner {
     pins_waiting: Arc<Mutex<crate::features::messages::PinReads>>,
     /// The runs that take deleted messages' files off the server (`features::purge`).
     purges: crate::features::purge::Runs,
+    /// How this session's moderated removals ended, for a dialog that asks after the resume settled its own
+    /// (`features::moderation`).
+    settled_removals: crate::features::moderation::SettledRemovals,
     /// The publisher's removal gate, read by every reader of stored messages ([`Inner::stored_access`]).
     removals: SharedGate,
     #[cfg_attr(
@@ -909,6 +912,7 @@ impl Client {
             previews: Arc::default(),
             pins_waiting: Arc::default(),
             purges: crate::features::purge::Runs::default(),
+            settled_removals: Default::default(),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -1659,6 +1663,10 @@ impl Inner {
 
     pub(crate) fn pins_waiting(&self) -> &Arc<Mutex<crate::features::messages::PinReads>> {
         &self.pins_waiting
+    }
+
+    pub(crate) fn settled_removals(&self) -> &crate::features::moderation::SettledRemovals {
+        &self.settled_removals
     }
 
     pub(crate) fn purges(&self) -> &crate::features::purge::Runs {

@@ -1641,6 +1641,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
         previews: Arc::default(),
         pins_waiting: Arc::default(),
         purges: Default::default(),
+        settled_removals: Default::default(),
         taps: Taps::default(),
     });
     let client = Client {
@@ -1771,6 +1772,7 @@ fn offline_client_tapped(
             previews: Arc::default(),
             pins_waiting: Arc::default(),
             purges: Default::default(),
+            settled_removals: Default::default(),
             taps: Taps::default(),
         })
     };
@@ -3191,6 +3193,7 @@ pub(crate) fn offline_inner_closed(
         previews: Arc::default(),
         pins_waiting: Arc::default(),
         purges: Default::default(),
+        settled_removals: Default::default(),
         taps: Taps::default(),
     });
     (inner, Published(rx), dir)
@@ -3711,6 +3714,7 @@ fn inner_of(
         previews: Arc::default(),
         pins_waiting: Arc::default(),
         purges: Default::default(),
+        settled_removals: Default::default(),
         taps: Taps::default(),
     });
     let _ = p.inner.set(Arc::downgrade(&inner));
