@@ -1,0 +1,78 @@
+import Foundation
+import Testing
+
+import ScreenFixtures
+import ScreenModels
+
+@MainActor @Suite struct FixtureTests {
+  @Test func everyFixtureIsOfAnIdOfItsFamily() {
+    for family in Family.allCases {
+      let ids = Fixtures.of(family).map(\.id)
+      #expect(Set(ids).count == ids.count, "an id has two fixtures in \(family)")
+      #expect(Set(ids).isSubset(of: Catalogue.of(family).map(\.id)), "a fixture of \(family) is on no list")
+    }
+  }
+
+  /// A family is built whole: with its first fixture, every one of its ids needs one.
+  @Test func aFamilyThatIsBegunIsWhole() {
+    for family in Family.allCases where !Fixtures.of(family).isEmpty {
+      let ids = Set(Fixtures.of(family).map(\.id))
+      #expect(Catalogue.of(family).map(\.id).filter { !ids.contains($0) } == [], "\(family)")
+    }
+  }
+
+  /// Two ids with one state would show one picture twice: then one of them misses what makes it another.
+  @Test func noTwoIdsOfAFamilyShowTheSame() {
+    func same(_ one: any Equatable, _ other: any Equatable) -> Bool {
+      func equal<Value: Equatable>(_ value: Value) -> Bool { value == other as? Value }
+      return equal(one)
+    }
+    for family in Family.allCases {
+      let states = Fixtures.of(family).map { (id: $0.id, state: $0.model().anyState) }
+      let pairs = states.indices.flatMap { at in states[(at + 1)...].filter { same(states[at].state, $0.state) }.map { "\(states[at].id) = \($0.id)" } }
+      #expect(pairs == [], "\(family)")
+    }
+  }
+
+  @Test func aFixtureModelKeepsWhatWasSentAndMoves() throws {
+    let fixture = Fixture("id", 1) { (state: Int, action: String) in state + action.count }
+    let model = try #require(fixture.model() as? FixtureModel<Int, String>)
+    model.send("two")
+    model.send("x")
+    #expect(model.state == 5)
+    #expect(model.sent == ["two", "x"])
+    #expect((fixture.model() as? FixtureModel<Int, String>)?.state == 1, "every opening starts afresh")
+  }
+
+  @Test func aFixtureWithoutAMoveOnlyListens() throws {
+    let model = try #require(Fixture("id", 7, sends: String.self).model() as? FixtureModel<Int, String>)
+    model.send("tap")
+    #expect(model.state == 7)
+    #expect(model.sent == ["tap"])
+  }
+}
+
+@Suite struct AvatarRuleTests {
+  private struct Example: Decodable {
+    let name: String
+    let ground: Int
+    let initials: String
+  }
+
+  /// The examples come from the desktop's rule, so one person looks the same everywhere.
+  @Test func aNameHasTheDesktopsGroundAndInitials() throws {
+    let file = URL(filePath: #filePath).appending(path: "../../../../../phone-core/design/avatars.json").standardized
+    let examples = try JSONDecoder().decode([Example].self, from: Data(contentsOf: file))
+    #expect(examples.count > 20)
+    for example in examples {
+      #expect(AvatarRule.ground(of: example.name, among: 7) == example.ground, "\(example.name)")
+      // Scalar by scalar: two strings are equal in Swift when they only look the same.
+      #expect(Array(AvatarRule.initials(of: example.name).unicodeScalars) == Array(example.initials.unicodeScalars), "\(example.name)")
+    }
+  }
+
+  @Test func aNameOfNothingHasNoInitials() {
+    #expect(AvatarRule.initials(of: " ").isEmpty)
+    #expect(AvatarRule.initials(of: "").isEmpty)
+  }
+}

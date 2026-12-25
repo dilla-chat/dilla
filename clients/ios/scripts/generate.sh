@@ -1,0 +1,10 @@
+#!/bin/sh
+# Writes Gallery/Gallery.xcodeproj from project.yml. XcodeGen 2.49.1 is $XCODEGEN, or the one on the path. It is run only when
+# it is the program of the release on GitHub, by its digest.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+tool=${XCODEGEN:-$(command -v xcodegen || true)}
+[ -n "$tool" ] && [ -x "$tool" ] || { echo "no XcodeGen: set XCODEGEN to version 2.49.1" >&2; exit 2; }
+digest=$(shasum -a 256 "$(realpath "$tool")" | cut -d ' ' -f 1)
+[ "$digest" = d89afcc689615bfd22b84f36c429d873a636884f5c5576db8b1004d2d3c3f663 ] || { echo "this XcodeGen is not the released 2.49.1: $digest" >&2; exit 2; }
+"$tool" generate --quiet --spec "$here/Gallery/project.yml" --project "$here/Gallery"

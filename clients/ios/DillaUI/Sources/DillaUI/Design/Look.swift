@@ -1,0 +1,75 @@
+import SwiftUI
+import UIKit
+
+/// How the phone asks to be drawn: its text size, more contrast, less motion.
+public struct LookSettings: Equatable, Sendable {
+  /// 1 is the normal text size.
+  public var textFactor: CGFloat
+  public var contrast: Bool
+  public var reducedMotion: Bool
+
+  public init(textFactor: CGFloat, contrast: Bool, reducedMotion: Bool) {
+    self.textFactor = textFactor
+    self.contrast = contrast
+    self.reducedMotion = reducedMotion
+  }
+
+  public init(system: EnvironmentValues) {
+    self.init(textFactor: Self.textFactor(of: system.dynamicTypeSize), contrast: system.colorSchemeContrast == .increased, reducedMotion: system.accessibilityReduceMotion)
+  }
+
+  /// How much the system's body text, 17 at the normal size, grows at this step.
+  public static func textFactor(of step: DynamicTypeSize) -> CGFloat {
+    let body = 17.0
+    let asked = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(step))
+    return UIFontMetrics(forTextStyle: .body).scaledValue(for: body, compatibleWith: asked) / body
+  }
+
+  public var colors: Palette { Palette(contrast: contrast) }
+}
+
+/// The colours that change when the phone asks for more contrast. A view takes these from here, and all others from Colors.
+public struct Palette: Equatable, Sendable {
+  /// Hints, times, counts, placeholders.
+  public let textQuiet: Color
+  /// Message text.
+  public let textBody: Color
+  /// The border of a button, a field or a chip.
+  public let controlEdge: Color
+  /// The same on raised ground: a filled control, a toast.
+  public let controlEdgeRaised: Color
+  /// The border of a card or a sheet.
+  public let cardEdge: Color
+  /// Lines between rows and bars.
+  public let hairline: Color
+  /// The accent on links, icons and the back arrow. What is filled with the accent keeps Colors.accent.
+  public let accentSign: Color
+  /// Behind a sheet.
+  public let scrim: Color
+  /// The ground of words that lie on a picture, and the line around it.
+  public let chipOnPicture: Color
+  public let chipOnPictureEdge: Color
+
+  public init(contrast: Bool) {
+    textQuiet = contrast ? Colors.icTextQuiet : Colors.text2
+    textBody = contrast ? Colors.icTextBody : Colors.textBody
+    controlEdge = contrast ? Colors.icControlEdge : Colors.controlEdgePhone
+    controlEdgeRaised = contrast ? Colors.icControlEdge : Colors.controlEdgePhoneRaised
+    cardEdge = contrast ? Colors.icControlEdge : Colors.hairline2
+    hairline = contrast ? Colors.icHairline : Colors.hairline
+    accentSign = contrast ? Colors.icAccent : Colors.accent
+    scrim = contrast ? Colors.icScrim : Colors.scrim
+    chipOnPicture = contrast ? Colors.icChipOnPicture : Colors.chipOnPicture
+    chipOnPictureEdge = contrast ? Colors.icChipOnPictureOutline : .clear
+  }
+}
+
+extension MotionToken {
+  public func seconds(_ look: LookSettings) -> Double { Double(look.reducedMotion ? reducedMs : ms) / 1000 }
+
+  /// On the design's one curve. No animation when it takes no time: then the change just appears.
+  public func animation(_ look: LookSettings) -> Animation? {
+    let seconds = seconds(look)
+    return seconds > 0 ? .timingCurve(Motion.curve.x1, Motion.curve.y1, Motion.curve.x2, Motion.curve.y2, duration: seconds) : nil
+  }
+}
