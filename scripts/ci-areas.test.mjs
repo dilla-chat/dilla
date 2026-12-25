@@ -113,7 +113,7 @@ test('the Bot shards run on every event but a pull request', () => {
 // Honest labels plan, Task 10. The Bot shard ran on a push to main, in the nightly and in a release run only, so a change
 // to the Bot was first tested after it merged (main went red that way on 2026-12-24). The bot area is the Bot's own
 // paths, and it alone admits the shard to a pull request.
-const BOT_GO = ['internal/bot/service/text_resync.go', 'internal/bot/native/groups.go', 'internal/botsupervisor/keeper_linux.go', 'cmd/dilla-testhost/bot.go'];
+const BOT_GO = ['internal/bot/service/text_resync.go', 'internal/bot/native/groups.go', 'internal/botsupervisor/keeper_linux.go', 'internal/permbits/permbits.go', 'cmd/dilla-testhost/bot.go', 'cmd/dilla-testhost/releases_feed.go'];
 const BOT_BINARY = ['cmd/dillabot/main.go', 'cmd/dillabot/testdata/v1-state/rows.json'];
 const BOT_HELPER = ['core/dilla-bot-core/src/main.rs', 'core/dilla-bot-core/Cargo.toml'];
 const BOT_DESKTOP = [
@@ -164,7 +164,7 @@ test('a_bot_change_runs_the_bot_shard_in_a_pull_request', () => {
   // Every tracked file the Bot's rule names is tracked under another rule too, and the real tree has such files.
   const tracked = trackedFiles().filter((file) => classifyFile(file).areas.includes('bot'));
   for (const dir of ['internal/bot/', 'internal/botsupervisor/', 'cmd/dillabot/', 'core/dilla-bot-core/', 'clients/desktop/dilla-client/src/testing/host/']) assert.ok(tracked.some((file) => file.startsWith(dir)), dir);
-  for (const file of [...BOT_DESKTOP, 'cmd/dilla-testhost/bot.go']) assert.ok(tracked.includes(file), `${file} is in the tree`);
+  for (const file of [...BOT_DESKTOP, ...BOT_GO]) assert.ok(tracked.includes(file), `${file} is in the tree`);
   for (const file of tracked) assert.ok(classifyFile(file).areas.some((area) => area !== 'bot'), file);
   // The shard the area admits runs the suite that changed: each Bot suite is named by the Bot step's own cargo lines.
   const step = readWorkflow('desktop-gpui').jobs['gpui-linux'].steps.find((s) => s.name === 'Run the ignored tests (Linux, Bot)');
@@ -183,6 +183,15 @@ test('a_bot_change_runs_the_bot_shard_in_a_pull_request', () => {
   }
   // A release run dispatched with bot off still drops it, Bot change or not.
   assert.deepEqual(gpuiLinuxShards('workflow_dispatch', areasFor(['cmd/dillabot/main.go']), { bot: false }), []);
+});
+
+// The CI-gaps review, Minor 3: the fail-safe answer for a path no rule names left the Bot shards out of a Bot change.
+test('a Bot path runs the Bot shards even beside a path no rule names, in either order', () => {
+  for (const files of [['internal/bot/service/x.go', 'newdir/x.txt'], ['newdir/x.txt', 'internal/bot/service/x.go']]) {
+    assert.deepEqual(areasFor(files), { ...ALL, bot: true });
+    assert.deepEqual(gpuiLinuxShards('pull_request', areasFor(files)), ['client', ...BOT_SHARDS, 'desktop', 'media']);
+  }
+  assert.equal(areasFor(['newdir/x.txt', 'internal/api/x.go']).bot, false, 'an unknown path alone is no Bot change');
 });
 
 test('a_desktop_only_change_runs_no_bot_shard', () => {

@@ -20,7 +20,7 @@ The four extra checks are moved out of the `pr` tier, not weakened: their assert
 conditions are pinned by `scripts/check-ci-workflow.mjs`.
 
 One pull request does run the Bot shards: one that changes the Bot. The `bot` area of `scripts/ci-areas.mjs` is the
-Bot's own paths (`internal/bot/**`, `internal/botsupervisor/**`, `cmd/dillabot/**`, `core/dilla-bot-core/**`, the test
+Bot's own paths (`internal/bot/**`, `internal/botsupervisor/**`, `internal/permbits/**`, `cmd/dillabot/**`, `core/dilla-bot-core/**`, the test
 host's Bot side and the Bot's suites; the table in `CONTRIBUTING.md` lists them), and it adds those shards to the
 pull request and nothing else. Until 2026-12-24 a change to the Bot was first tested by the push to `main`, after it had
 merged. No other area turns `bot` on, `ci` included, and neither does a diff that cannot be read; `npm run check:ci`
@@ -76,9 +76,11 @@ packages without the variable, so a leg that `go-postgres` does not run would ru
 pattern of name fragments, and 105 of the 119 tests with a Postgres leg were not in it.
 
 `npm run check:ci` keeps the reading honest: in those three packages' test files the variable's name must be a string inside
-the function that reads it (a constant or a package variable is refused, because a test reading it that way would not
-be found), and at least one test of each must read it. One of the API tests builds the Bot's native helper with `cargo`, in
-`go-postgres` as in `go-api`. The job has three shards; its times in `scripts/go-shard-timings.json` are estimates
+the function that reads it. A constant or a package variable that holds the name is refused, and so is a package variable
+that holds a function reading it, or a reading in `init` or `TestMain`: a test behind one of those would not be found.
+And at least one test of each must read it. One of the API tests builds the Bot's native helper with `cargo`, under
+a five-minute limit of its own; `go-postgres` builds it in a step before the tests, so a slow cold build does not use that
+limit up. The job has three shards; its times in `scripts/go-shard-timings.json` are estimates
 until a run with every leg has been measured.
 
 A test that reads the variable in any other package fails `scripts/go-shard.test.mjs`: add its package to the

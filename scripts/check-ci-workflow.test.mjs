@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { botShardProblems, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
@@ -358,6 +358,7 @@ ${goShardMatrix('go-postgres')}    services:
         env:
           POSTGRES_INITDB_ARGS: --locale-provider=builtin --builtin-locale=C.UTF-8
     steps:
+      - run: ${BOT_HELPER_BUILD}
       - run: ${goShardCommand('go-postgres')}
         env:
           DILLA_TEST_PG: postgres://dilla:dilla@127.0.0.1:5432/dilla?sslmode=disable
@@ -833,6 +834,50 @@ test('api tests that read DILLA_TEST_PG through a helper of the package pass', (
   assert.deepEqual(checkWorkflow(withAPITests({ 'plain_test.go': 'package api_test\n\nfunc TestPlain(t *testing.T) {}\n' })), []);
   // A comment or a message that names the variable is no reading of it, and no fault either.
   assert.deepEqual(checkWorkflow(withAPITests({ 'x_test.go': `package api_test\n\n// DILLA_TEST_PG adds Postgres.\nfunc TestLog(t *testing.T) {\n\tt.Log("DILLA_TEST_PG is unset")\n}\n` })), []);
+});
+
+// The CI-gaps review, Minor 8: each of these compiled, ran its Postgres leg nowhere, and passed the checker.
+test('a reader of DILLA_TEST_PG named outside a function, or run by init or TestMain, is reported', () => {
+  const USES = 'func TestHeld(t *testing.T) {\n\tfor range held(t) {\n\t}\n}\n';
+  for (const [what, body] of [
+    ['a package variable that holds it', `var held = engines\n\n${USES}`],
+    ['one in a var block', `var (\n\tother = 1\n\theld  = engines\n)\n\n${USES}`],
+    ['a table of engines', 'var tables = []func(*testing.T) []string{engines}\n\nfunc TestTable(t *testing.T) {\n\t_ = tables[0](t)\n}\n'],
+    ['a function literal that calls it', `var held = func(t *testing.T) []string { return engines(t) }\n\n${USES}`],
+  ]) assertReported(checkWorkflow(withAPITests({ 'held_test.go': `package api_test\n\n${body}` })), 'internal/api/held_test.go: engines, which reads DILLA_TEST_PG, is named outside a function', what);
+  for (const [name, params] of [['init', ''], ['TestMain', 'm *testing.M']]) {
+    assertReported(checkWorkflow(withAPITests({ 'held_test.go': `package api_test\n\nvar dsn string\n\nfunc ${name}(${params}) {\n\tdsn = os.Getenv("DILLA_TEST_PG")\n}\n\nfunc TestHeld(t *testing.T) {\n\t_ = dsn\n}\n` })), `internal/api: ${name} reads DILLA_TEST_PG`);
+  }
+  // A comment, a message or another name that holds the reader's is no use of it.
+  assert.deepEqual(checkWorkflow(withAPITests({ 'fine_test.go': 'package api_test\n\n// engines is in engines_test.go.\nvar enginesTotal = "engines"\n\nfunc TestFine(t *testing.T) {}\n' })), []);
+});
+
+test('the go-postgres test step carries the variable in its env, and the Bot helper is built before it', () => {
+  const steps = (change) => goPostgres((body) => mustChange(body, ...change));
+  const goPostgres = (edit) => checkWorkflow(fixture(editJob('go-postgres', edit)));
+  assert.deepEqual(checkWorkflow(fixture(GOOD)), []);
+  const ENV = `        env:\n          DILLA_TEST_PG: ${GO_POSTGRES_DSN}\n`;
+  const RUN = `      - run: ${goShardCommand('go-postgres')}\n`, BUILD = `      - run: ${BOT_HELPER_BUILD}\n`;
+  const NO_ENV = 'test step must set env DILLA_TEST_PG', NO_BUILD = `must run \`${BOT_HELPER_BUILD}\` in an unconditional step before its tests`;
+  // Minor 2: a comment that names the variable is not the variable.
+  assertReported(steps([ENV, '        # DILLA_TEST_PG names the server\n']), NO_ENV);
+  assertReported(steps(['DILLA_TEST_PG: postgres', 'DILLA_TEST_PGS: postgres']), NO_ENV);
+  assertReported(steps([GO_POSTGRES_DSN, "''"]), NO_ENV);
+  assertReported(steps([`${RUN}${ENV}`, `${RUN}      - run: echo\n${ENV}`]), NO_ENV);
+  // Minor 1: the helper is built cold inside a test otherwise, under its five minutes.
+  assertReported(steps([BUILD, '']), NO_BUILD);
+  assertReported(steps([BUILD, `      # run: ${BOT_HELPER_BUILD}\n`]), NO_BUILD);
+  assertReported(steps([BUILD, `${BUILD}        if: matrix.shard == 1\n`]), NO_BUILD);
+  assertReported(steps([`${BUILD}${RUN}${ENV}`, `${RUN}${ENV}${BUILD}`]), NO_BUILD);
+  // The build is the test's own command, so the test finds it done.
+  const [, args] = /exec\.CommandContext\(buildCtx, ([^)]*)\)/.exec(readFileSync(join(REPO_ROOT, 'internal/api/bot_helper_test.go'), 'utf8'));
+  assert.equal(JSON.parse(`[${args}]`).join(' '), BOT_HELPER_BUILD);
+});
+
+// Minor 4: the list reachableOutputs falls back to without git held no Bot path, so check:ci failed in a tree from `git archive`.
+test('the checker passes where git is not available', () => {
+  const result = spawnSync(process.execPath, [SCRIPT_PATH], { cwd: REPO_ROOT, encoding: 'utf8', env: { PATH: mkdtempSync(join(TEST_ROOT, 'no-git-')) } });
+  assert.equal(result.status, 0, `stdout: ${result.stdout}\nstderr: ${result.stderr}`);
 });
 
 test('a package where no api test reads DILLA_TEST_PG any more is reported', () => {
@@ -1941,7 +1986,8 @@ test('the_ok_jobs_pass_only_on_success_or_skipped', () => {
 
 // Task 1's review, Minor 1: jq read `$NEEDS` as a stream of JSON texts and `-e` judged the last output. An array of needs
 // passed, and so did two objects with the good one last, though resultsOfNeeds calls both unreadable. `toJSON(needs)` is
-// always one object; the rule now requires one, so the step and the script agree on every text.
+// always one object; the rule now requires one, so the step and the script agree on every text
+// `toJSON` can write. (jq also reads a byte-order mark, NaN, 01 and .5, which JSON.parse refuses and toJSON never writes.)
 test('the_ok_rule_refuses_text_that_is_not_one_object', () => {
   assert.equal(spawnSync('jq', ['--version']).status, 0, 'jq is needed here: the ok jobs run their rule in jq, as on the runner image');
   const good = '{"changes":{"result":"success"}}';
@@ -1968,7 +2014,8 @@ test('the_ok_rule_refuses_text_that_is_not_one_object', () => {
     assert.equal(runNeedsStep(job.steps[0], good).status, 0, name);
     assert.equal(runNeedsStep(job.steps[0], { changes: { result: 'success', outputs: {} }, gpui: { result: 'skipped', outputs: {} } }).status, 0, name);
   }
-  // One rule in two languages: the step and conclusionOf(resultsOfNeeds(text)) give the same verdict on every text.
+  // One rule in two languages: the step and conclusionOf(resultsOfNeeds(text)) give the same verdict on every text
+  // `toJSON` can write, and on these that it cannot.
   const texts = [
     ...notOneObject.map(([, text]) => text), good, bad, '', ' ', 'null', 'not json', '{}', '[]', '{"changes":{"result":"success"}',
     '{"changes":{}}', '{"changes":null}', '{"changes":"success"}', '{"changes":["success"]}', '{"changes":7}',

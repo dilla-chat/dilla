@@ -61,15 +61,18 @@ export const SETS = {
 
 const PREFIXES = ['Test', 'Fuzz', 'Example'];
 
+/** A Go identifier: a Unicode letter or `_`, then letters, digits and `_` (the language spec), not only ASCII ones. */
+const GO_NAME = '[\\p{L}_][\\p{L}\\p{Nd}_]*';
+
 /** Whether `go test` treats a top-level function name as a test, fuzz test or example (`TestMain` is none). */
 export function isTestName(name) {
   if (name === 'TestMain') return false;
-  return PREFIXES.some((prefix) => name.startsWith(prefix) && (name.length === prefix.length || !/[a-z]/.test(name[prefix.length])));
+  return PREFIXES.some((prefix) => name.startsWith(prefix) && (name.length === prefix.length || !/^\p{Ll}/u.test(name.slice(prefix.length))));
 }
 
 /** The top-level test, fuzz and example functions a Go test file declares, in source order. */
 export function scanTests(source) {
-  return [...source.matchAll(/^func\s+([A-Za-z_]\w*)\s*\(/gm)].map((m) => m[1]).filter(isTestName);
+  return [...source.matchAll(new RegExp(`^func\\s+(${GO_NAME})\\s*\\(`, 'gmu'))].map((m) => m[1]).filter(isTestName);
 }
 
 const GO_COMMENT_OR_LITERAL = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|`[^`]*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])+'/g;
@@ -93,7 +96,7 @@ export function goCode(source, keep) {
  */
 export function goFunctions(code) {
   const text = `${code}\n`;
-  const starts = [...text.matchAll(/^func\s+(\([^)]*\)\s*)?([A-Za-z_]\w*)\s*[[(]/gm)];
+  const starts = [...text.matchAll(new RegExp(`^func\\s+(\\([^)]*\\)\\s*)?(${GO_NAME})\\s*[[(]`, 'gmu'))];
   return starts.map((start, i) => {
     const next = i + 1 < starts.length ? starts[i + 1].index : text.length;
     const first = text.slice(start.index, text.indexOf('\n', start.index));
@@ -112,23 +115,35 @@ export function goFunctions(code) {
  *
  * That is how a test with a Postgres leg is recognised (POSTGRES_ENV): it reads the variable itself, or calls a helper
  * that does. It is a reading of names, not of types: a method of the same name on another type counts too, which can
- * only add a test. What it cannot see is a reader outside these files (a helper in another package, or the name held
- * in a constant), so scripts/check-ci-workflow.mjs refuses a test file that names the variable outside a function.
+ * only add a test. What it cannot see is a reader outside these files (a helper in another package) and one behind
+ * package state (the name held in a constant, a reader held in a variable, a value `init` read), so
+ * scripts/check-ci-workflow.mjs refuses a test file that names the variable or a reader outside a function, or reads
+ * it in `init` or `TestMain`.
  */
 export function testsReading(sources, env) {
+  return [...new Set(functionsReading(sources, env).filter((f) => !f.method && isTestName(f.name)).map((f) => f.name))].sort();
+}
+
+/** Whether Go code (goCode) names one of these functions: a plain one standing alone, a method after a dot. */
+export function namesFunction(code, f) {
+  return new RegExp(`${f.method ? '\\.' : '(?<![\\p{L}\\p{Nd}_.])'}${f.name}(?![\\p{L}\\p{Nd}_])`, 'u').test(code);
+}
+
+/** Every function of these files that reads `env`, tests and helpers alike: goFunctions' entries (testsReading says how). */
+export function functionsReading(sources, env) {
   const funcs = sources.flatMap((source) => goFunctions(goCode(source, env)));
   const reaching = new Set(funcs.filter((f) => f.code.includes(`"${env}"`)));
   for (let grew = true; grew;) {
     grew = false;
-    const named = [...reaching].map((f) => new RegExp(f.method ? `\\.${f.name}\\b` : `(?<![\\w.])${f.name}\\b`));
+    const found = [...reaching];
     for (const f of funcs) {
       if (reaching.has(f)) continue;
       // The body alone: the function's own name and parameters are no use of another function.
       const body = f.code.slice(f.code.indexOf('{') + 1);
-      if (named.some((re) => re.test(body))) { reaching.add(f); grew = true; }
+      if (found.some((g) => namesFunction(body, g))) { reaching.add(f); grew = true; }
     }
   }
-  return [...new Set([...reaching].filter((f) => !f.method && isTestName(f.name)).map((f) => f.name))].sort();
+  return [...reaching];
 }
 
 /** `go test -json -list` output → { importPath: [names] } (benchmarks left out: -run never runs them). */
@@ -139,7 +154,7 @@ export function parseListJSON(text) {
     const event = JSON.parse(line);
     if (event.Action !== 'output' || !event.Package) continue;
     const name = String(event.Output ?? '').trim();
-    if (/^(?:Test|Fuzz|Example)\w*$/.test(name) && isTestName(name)) (found[event.Package] ??= []).push(name);
+    if (new RegExp(`^${GO_NAME}$`, 'u').test(name) && isTestName(name)) (found[event.Package] ??= []).push(name);
   }
   return found;
 }

@@ -130,14 +130,16 @@ export const PATH_RULES = [
   // - The test host's Bot side, in both languages: cmd/dilla-testhost's `-bot` and dilla-client's src/testing/host/.
   // - The Bot's own suites, which only the Bot shard runs: dilla-client's bot, bot_admin and releases, dilla-desktop's
   //   bot and bot_admin (a guard test in ci-areas.test.mjs finds each in the Bot step's cargo lines).
+  // - What only they reach: internal/permbits, which no other binary links, and the test host's releases feed
+  //   (cmd/dilla-testhost/releases_feed*.go), which only the releases suite drives.
   // Not the Bot's: the Go that dillabot shares with dillad (internal/api, internal/store and the rest: the test host
-  // builds from it too), the libraries it links beside other tools (internal/media, internal/sframe, internal/permbits),
+  // builds from it too), the libraries it links beside other tools (internal/media, internal/sframe),
   // the server's Bot routes, and the desktop app's own Bot screens and commands.
   {
     areas: [BOT_AREA],
     patterns: [
-      'internal/bot/**', 'internal/botsupervisor/**', 'cmd/dillabot/**', 'core/dilla-bot-core/**',
-      'cmd/dilla-testhost/bot*.go', 'clients/desktop/dilla-client/src/testing/host/**',
+      'internal/bot/**', 'internal/botsupervisor/**', 'internal/permbits/**', 'cmd/dillabot/**', 'core/dilla-bot-core/**',
+      'cmd/dilla-testhost/bot*.go', 'cmd/dilla-testhost/releases_feed*.go', 'clients/desktop/dilla-client/src/testing/host/**',
       'clients/desktop/dilla-client/tests/bot.rs', 'clients/desktop/dilla-client/tests/bot_admin.rs', 'clients/desktop/dilla-client/tests/releases.rs',
       'clients/desktop/dilla-desktop/tests/bot.rs', 'clients/desktop/dilla-desktop/tests/bot_admin.rs',
     ],
@@ -401,19 +403,22 @@ export function lockVerdict({ files, base, head }) {
 
 /**
  * The outputs for a list of changed files. `null` (the diff could not be computed), an empty list and an unnamed
- * file all fail safe to everything.
+ * file all fail safe to everything. A file no rule names turns every area on beside the Bot's own answer: a change to
+ * the Bot next to it is still a change to the Bot.
  */
 export function areasFor(files, { lock = null } = {}) {
   if (files === null || files.length === 0) return everything();
   const on = new Set();
+  let unknown = false;
   for (const file of files) {
     const result = file === 'Cargo.lock' && lock !== null && lockNarrowed(lock) ? { areas: ['desktop', 'lock'] } : classifyFile(file);
-    if (result.unknown) return everything();
+    unknown ||= result.unknown === true;
     for (const area of result.areas) {
       on.add(area);
       for (const forced of FORCES[area]) on.add(forced);
     }
   }
+  if (unknown) return { ...everything(), [BOT_AREA]: on.has(BOT_AREA) };
   return { ...Object.fromEntries(AREAS.map((area) => [area, on.has(area)])), code: on.size > 0, [BOT_AREA]: on.has(BOT_AREA) };
 }
 
@@ -438,7 +443,7 @@ export function reachableOutputs(files = null) {
     try {
       list = trackedFiles();
     } catch {
-      list = ['docs/a.md', 'scripts/ci-areas.mjs', 'internal/x.go', 'core/x.rs', 'clients/desktop/x.rs', 'internal/api/x.go', 'no-rule-names-this'];
+      list = ['docs/a.md', 'scripts/ci-areas.mjs', 'internal/x.go', 'core/x.rs', 'clients/desktop/x.rs', 'internal/api/x.go', 'internal/bot/x.go', 'cmd/dillabot/x.go', 'no-rule-names-this'];
     }
   }
   const singles = new Map();

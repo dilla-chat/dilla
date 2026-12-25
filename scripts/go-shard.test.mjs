@@ -331,6 +331,13 @@ test('no_test_outside_the_postgres_set_reads_the_postgres_variable', () => {
   assert.deepEqual(outside, [], `tests in ${outside.join(', ')} read DILLA_TEST_PG, but go-postgres takes none of those packages: their Postgres legs run in no job`);
 });
 
+test('a test whose name is not ASCII is a test, and its Postgres leg is found', () => {
+  const source = 'func engines(t *testing.T) []string {\n\t_ = os.Getenv("DILLA_TEST_PG")\n\treturn nil\n}\n\nfunc TestÅngström(t *testing.T) {\n\tengines(t)\n}\n\nfunc Testånger(t *testing.T) {\n\tengines(t)\n}\n\nfunc TestÖvrigt(t *testing.T) {\n\tåengines(t)\n}\n';
+  assert.deepEqual(scanTests(source), ['TestÅngström', 'TestÖvrigt'], 'a lower-case letter after Test is no test, as in go test');
+  assert.deepEqual(testsReading([source], POSTGRES_ENV), ['TestÅngström']);
+  assert.deepEqual(parseListJSON('{"Action":"output","Package":"m/x","Output":"TestÅngström\\n"}\n'), { 'm/x': ['TestÅngström'] });
+});
+
 test('a_test_reads_a_variable_itself_or_through_any_chain_of_helpers', () => {
   const ENV = 'DILLA_TEST_PG';
   const helpers = [

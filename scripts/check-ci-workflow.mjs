@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { AREAS, areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, jobRuns, MIRRORED_WORKFLOWS, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
 import { PASSING_RESULTS } from './ci-nightly-issue.mjs';
 import { localMirrorProblems } from './ci-local-plan.mjs';
-import { goCode, goFunctions, POSTGRES_ENV, SETS as GO_SHARD_SETS, testsReading } from './go-shard.mjs';
+import { functionsReading, goCode, goFunctions, namesFunction, POSTGRES_ENV, SETS as GO_SHARD_SETS, testsReading } from './go-shard.mjs';
 import { createRequire } from 'node:module';
 const yaml = createRequire(import.meta.url)('js-yaml');
 
@@ -71,7 +71,8 @@ export const REQUIRED_JOBS = {
  * The needs are one JSON object, and the rule says so: jq reads its input as a stream of JSON texts and `-e` judges the
  * last output, so without `-s` an array of needs passed, and so did two objects with the good one last. `-s` gives the
  * rule the whole stream as an array; it passes only one text, an object. That is what resultsOfNeeds
- * (scripts/ci-nightly-issue.mjs) accepts, so the step and the nightly report agree on every text.
+ * (scripts/ci-nightly-issue.mjs) accepts, so the step and the nightly report agree on every text `toJSON` can write. (jq
+ * also reads what no `toJSON` writes and JSON.parse refuses: a byte-order mark, NaN, 01, .5.)
  */
 export const OK_NEEDS_RULE = `length == 1 and (.[0] | type == "object" and all(.[]; ${PASSING_RESULTS.map((result) => `.result == "${result}"`).join(' or ')}) and any(.[]; .result == "success"))`;
 export const OK_NEEDS_STEP = {
@@ -297,7 +298,7 @@ const REQUIRED_STEPS = {
   'go-postgres': [
     'postgres:18.6-alpine3.24',
     '--locale-provider=builtin --builtin-locale=C.UTF-8',
-    'DILLA_TEST_PG',
+    // The step's env, and the helper built before it: goPostgresStepProblems.
     // I7 (fix wave): the packages with a Postgres leg, internal/ops's backup, restore and heal tests among them, and
     // of internal/api, internal/ds and internal/dillad every test that has one (the ones that read DILLA_TEST_PG): the
     // go-postgres set of scripts/go-shard.mjs.
@@ -388,6 +389,27 @@ export function raceGatedTests(root) {
   return found;
 }
 
+/** The Postgres server of the go-postgres job's own service, and the command of the API test that builds the Bot's helper. */
+export const GO_POSTGRES_DSN = 'postgres://dilla:dilla@127.0.0.1:5432/dilla?sslmode=disable';
+export const BOT_HELPER_BUILD = 'cargo build -p dilla-bot-core --bin dilla-bot-core';
+/**
+ * The go-postgres job's parsed steps. Its test step must carry POSTGRES_ENV in its own `env`: without it every Postgres
+ * leg runs on SQLite alone or skips, and the job stays green (a text search of the job was met by a comment that named
+ * the variable). And the Bot's helper is built before that step, always and by the test's own command, so that the build
+ * inside the test, which has five minutes, finds it done.
+ */
+export function goPostgresStepProblems(job, file = WORKFLOWS.server.file) {
+  const steps = Array.isArray(job?.steps) ? job.steps : [];
+  const problems = [];
+  const tests = steps.findIndex((step) => step?.run === goShardCommand('go-postgres'));
+  if (steps[tests]?.env?.[POSTGRES_ENV] !== GO_POSTGRES_DSN) problems.push(`${file}: job "go-postgres"'s test step must set env ${POSTGRES_ENV}: ${GO_POSTGRES_DSN}; without it every Postgres leg runs on SQLite alone or skips, and the job stays green`);
+  const build = steps.findIndex((step) => step?.run === BOT_HELPER_BUILD);
+  if (build < 0 || build > tests || 'if' in steps[build] || 'continue-on-error' in steps[build] || 'working-directory' in steps[build]) {
+    problems.push(`${file}: job "go-postgres" must run \`${BOT_HELPER_BUILD}\` in an unconditional step before its tests: one of them builds the Bot's helper under a five-minute limit`);
+  }
+  return problems;
+}
+
 /** The packages go-postgres takes by their Postgres legs only (EXPECTED_GO_SETS): 'internal/api' and the like. */
 const POSTGRES_LEG_PACKAGES = EXPECTED_GO_SETS['go-postgres'].filter((entry) => entry.reads === POSTGRES_ENV).map((entry) => entry.pattern.replace(/^\.\//, '').replace(/\/\.\.\.$/, ''));
 
@@ -398,6 +420,8 @@ const POSTGRES_LEG_PACKAGES = EXPECTED_GO_SETS['go-postgres'].filter((entry) => 
  * see is refused here, so that no leg drops out without a word:
  * - a test file that names the variable outside a function (a constant, a package variable): a test that reads it
  *   through that name is not found;
+ * - a test file that names a function that reads it outside a function (`var engines = policyEngines`), or one whose
+ *   `init` or `TestMain` reads it: a test behind that package state is not found either;
  * - a package where no test reads it any more (the helpers moved out of its test files): the set would run none of it.
  */
 function assertPostgresLegsAreFound(root, problems, env = POSTGRES_ENV) {
@@ -421,6 +445,14 @@ function assertPostgresLegsOf(pkg, root, problems, env) {
       problems.push(`${pkg}/${f}: ${env} is named outside a function (a constant or a package variable). go-postgres finds a test with a Postgres leg by that name, as a string in the function that reads it (scripts/go-shard.mjs testsReading): a test reading it any other way would run its Postgres leg nowhere`);
     }
   });
+  const readers = functionsReading(sources, env);
+  files.forEach((f, i) => {
+    const code = `${goCode(sources[i], env)}\n`;
+    const fns = goFunctions(goCode(sources[i], env));
+    const outside = fns.reduce((rest, fn) => rest.replace(fn.code, () => ''), code);
+    for (const reader of readers) if (namesFunction(outside, reader)) problems.push(`${pkg}/${f}: ${reader.name}, which reads ${env}, is named outside a function (a package variable). go-postgres finds a test with a Postgres leg by the functions it names itself: call ${reader.name} in the test, or its Postgres leg runs nowhere`);
+  });
+  for (const reader of readers) if (!reader.method && ['init', 'TestMain'].includes(reader.name)) problems.push(`${pkg}: ${reader.name} reads ${env}. go-postgres finds a test with a Postgres leg by the functions it names itself, so a test that uses what ${reader.name} stored would run its Postgres leg nowhere: read it in a helper the test calls`);
   if (testsReading(sources, env).length === 0) {
     problems.push(`scripts/go-shard.mjs: no test of ${pkg} reads ${env} in the package's own test files, so go-postgres would run none of the package and every Postgres leg there would run nowhere`);
   }
@@ -702,6 +734,7 @@ function checkCiWorkflow(root, workflow) {
   for (const name of Object.keys(jobs)) {
     if (!requiredJobs.includes(name)) problems.push(`${file}: job "${name}" does not belong to the ${workflowName} workflow (REQUIRED_JOBS.${workflow})`);
   }
+  if (doc?.jobs?.['go-postgres']) problems.push(...goPostgresStepProblems(doc.jobs['go-postgres'], file));
   checkGoModuleDownloads(jobs, problems, file);
   checkPlaywrightImage(jobs, problems, file);
 

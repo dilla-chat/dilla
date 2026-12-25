@@ -43,16 +43,16 @@
       "./internal/ops": 238,
       "./internal/store/sqlite": 24,
       "./internal/store/postgres": 3,
-      "./internal/api": 700,
+      "./internal/api": 550,
       "./internal/dillad": 100,
       "./internal/ds": 45
     }
   },
   "tests": {
     "go-postgres": {
-      "./internal/api TestManagedBotReachesReadyWithNativeHelperCredentialListAndKeyPackages": 240,
+      "./internal/api TestManagedBotReachesReadyWithNativeHelperCredentialListAndKeyPackages": 90,
       "./internal/api TestManagedBotIdentityLifecycleUsesProductionCoordinator": 40
     }
   },
-  "postgresNote": "go-postgres: store, ops, sqlite and postgres are the package times of run 51667950734 (2026-12-24, two shards added up). ./internal/api is an estimate, not a measurement: until that day the set ran 14 of the 119 tests that have a Postgres leg (66 s). The estimate is 126 Postgres databases at 2 to 5 s each, the SQLite legs, and the two tests named under tests: one builds the Bot's native helper with cargo, cold. ./internal/ds (5 tests) and ./internal/dillad (4 tests) are estimates too: 18 s and 41 s with -race against a local Postgres 18.6 on four cores of a developer machine (2026-12-25), times about 2.5 for the runner. Replace every estimate with measured times from the first runs that have every leg."
+  "postgresNote": "go-postgres: store, ops, sqlite and postgres are the package times of run 51667950734 (2026-12-24, two shards added up). ./internal/api is an estimate, not a measurement: until that day the set ran 14 of the 119 tests that have a Postgres leg (66 s). The estimate is 126 Postgres databases at 2 to 5 s each, the SQLite legs, and the two tests named under tests. The first builds the Bot's native helper with cargo; since 2026-12-25 a step before the tests has built it, in every shard, so its time here is without the build and the step's own (under 5 minutes, cold) comes on top of a shard's. ./internal/ds (5 tests) and ./internal/dillad (4 tests) are estimates too: 18 s and 41 s with -race against a local Postgres 18.6 on four cores of a developer machine (2026-12-25), times about 2.5 for the runner. Replace every estimate with measured times from the first runs that have every leg."
 }

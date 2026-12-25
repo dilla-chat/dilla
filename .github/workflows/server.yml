@@ -571,6 +571,12 @@ jobs:
     if: needs.changes.outputs.server != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # For the Bot's helper, the one Rust build here.
+    env:
+      SCCACHE_GHA_ENABLED: 'true'
+      RUSTC_WRAPPER: sccache
+      SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
+      CARGO_INCREMENTAL: '0'
     strategy:
       fail-fast: true
       matrix:
@@ -599,16 +605,27 @@ jobs:
         with:
           name: dilla-core-wasi
           path: internal/mlswasi/testdata
+      - name: sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: sccache server, with a local-only fallback
+        run: bash scripts/ci-sccache-start.sh
+      # One of the API tests builds this helper itself, under a five-minute limit and beside a second go test call. Built
+      # here first, by the same command, it is up to date by then: a cold build cannot fail that test.
+      - name: Build the Bot's native helper before the test that starts it
+        run: cargo build -p dilla-bot-core --bin dilla-bot-core
       # Only what has a Postgres leg: internal/store (every query, both engines), internal/ops (the Postgres backup,
       # LoadPostgres, identity reset and heal-rollback tests) and, of internal/api, internal/ds and internal/dillad, every
       # test that reads the Postgres variable, itself or through the package's test helpers (scripts/go-shard.mjs finds
       # them in the source, so a new test needs no list; the rest of those packages reads SQLite only and is go-api's,
-      # go-ds's and go's). One of the API tests builds the Bot's native helper with cargo, as it does in go-api. Three
-      # shards: with every leg, two would pass 15 minutes. Every shard gets its own database service.
+      # go-ds's and go's). Three shards: with every leg, two would pass 15 minutes. Every shard gets its own database
+      # service.
       - name: The store and ops tests, and every API, delivery service and composition test with a Postgres leg, against Postgres
         run: node scripts/go-shard.mjs run go-postgres ${{ matrix.shard }} -- -race -shuffle=on -timeout 20m
         env:
           DILLA_TEST_PG: postgres://dilla:dilla@127.0.0.1:5432/dilla?sslmode=disable
+      - name: sccache statistics
+        if: always()
+        run: sccache --show-stats
 
   go-release:
     needs: [changes]

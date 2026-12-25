@@ -103,7 +103,7 @@ per area:
 | shared | `core/**` (Markdown included: a vendored crate compiles its README), `testkit/**`, `protocol/**` (except `*.md`, which counts as server), `Cargo.*`, `package*.json`, the toolchain files, the protocol vectors | server, desktop |
 | server-contract | every Go package under `internal/`, `cmd/dilla-testhost/**`, `go.mod`, `go.sum` | the server jobs, plus only the desktop workflow's Linux client shard (the desktop client's tests against the real server); never the Mac or Windows jobs |
 | text | the profile-text generator, its tables and its rule (`internal/auth/profile_*`) | the server-scripts step that regenerates them |
-| bot | the Bot's own paths: `internal/bot/**`, `internal/botsupervisor/**`, `cmd/dillabot/**`, its helper crate `core/dilla-bot-core/**`, the test host's Bot side (`cmd/dilla-testhost/bot*.go`, `clients/desktop/dilla-client/src/testing/host/**`) and the Bot's suites (`tests/bot.rs`, `tests/bot_admin.rs` and `tests/releases.rs` of `dilla-client`, `tests/bot.rs` and `tests/bot_admin.rs` of `dilla-desktop`) | only the desktop workflow's two Linux Bot shards, in a pull request too. It gates no job, and each path keeps the area it has above |
+| bot | the Bot's own paths: `internal/bot/**`, `internal/botsupervisor/**`, `internal/permbits/**`, `cmd/dillabot/**`, its helper crate `core/dilla-bot-core/**`, the test host's Bot side (`cmd/dilla-testhost/bot*.go`, `cmd/dilla-testhost/releases_feed*.go`, `clients/desktop/dilla-client/src/testing/host/**`) and the Bot's suites (`tests/bot.rs`, `tests/bot_admin.rs` and `tests/releases.rs` of `dilla-client`, `tests/bot.rs` and `tests/bot_admin.rs` of `dilla-desktop`) | only the desktop workflow's two Linux Bot shards, in a pull request too. It gates no job, and each path keeps the area it has above |
 | ci | `.github/**`, `scripts/**` | every area but `bot` |
 
 What that means in practice:
@@ -115,7 +115,7 @@ What that means in practice:
 - A change to the Bot (the `bot` row) runs what its paths ran before and the two Linux Bot shards, estimated at 30 to 44
   minutes each: one runs the suites that need a live Bot or server, the other the app's own automation suites. No other
   pull request runs them, not even one that changes CI itself or one whose diff cannot be read; a push to main always
-  runs both.
+  runs both. A Bot change beside a path no rule names still runs them.
 - A push to main runs every server area, and so does any run whose diff cannot be computed or touches a path no rule names. The desktop workflow narrows it from the last green main push run
   (`scripts/ci-push-base.mjs`), so a server-only merge after a green desktop state starts no Mac or Windows job. A main
   push always runs the two Bot shards, and a push that a green pull request run already covered (same tree) runs only those. When no green base is found, everything runs.
