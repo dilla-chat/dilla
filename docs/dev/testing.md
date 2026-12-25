@@ -68,15 +68,32 @@ through dilla-testhost's in-process LiveKit SFU, with every frame end-to-end enc
 ### The golden screens
 
 `clients/desktop/parity` compares what the app draws with a reference picture. A test loads a screen fixture
-(`parity/fixtures/`), the app's automation build draws it headless (on Linux through Mesa's software Vulkan driver), and
+(`parity/fixtures/`), the app's automation build draws it headless (on the Linux runner through Mesa's software Vulkan driver, on your machine through its own), and
 the harness compares the frame, and for most screens the text, with `parity/references/linux/`. Almost every reference is
 a golden the app itself drew (`references/linux/native/`), blessed with `DILLA_PARITY_BLESS=1` and looked at by eye. A few
 are frames of the removed web client: they are frozen, and nothing can shoot them again. No test launches a browser, and
-`npm run check:ci` refuses a workflow that installs one.
+`npm run check:ci` refuses a CI or release workflow that installs one. (`gpui-proofs.yml`, an experiment started by hand, does.)
 
 The app embeds its own text faces, but an emoji and the katakana in the command list's `/shrug` row come from the
-system's fonts. The Linux shards install those by name (`GPUI_RENDER_FONTS` in `scripts/check-ci-workflow.mjs`). If a
-golden fails only on the runner, on a glyph or on where a line is cut, look for a missing font first.
+system's fonts. The Linux shards (`gpui-linux-x64-…`) install those by name (`GPUI_RENDER_FONTS` in `scripts/check-ci-workflow.mjs`) and
+leave out IPA Mincho, which apt would add as a recommendation. The `gpui-linux-x64` job draws many of the same goldens with
+the runner image's own fonts only. If a golden fails only on the runner, on a glyph or on where a line is cut, compare the
+two jobs first: a golden that passes in `gpui-linux-x64` and fails in a shard points at the fonts.
+
+### The Node tests
+
+What JavaScript is left, and why, is in `CONTRIBUTING.md` ("JavaScript and TypeScript"). Node runs every test itself, the
+`.ts` ones too, and there is nothing to compile.
+
+| Command | What it tests | CI job |
+|---|---|---|
+| `npm run test:ci-check` | the CI, release and packaging scripts | `docs`, on every change |
+| `npm run test:docs-check`, `test:brief-check`, `test:copy-check`, `test:store-identity` | the documentation checks and the Store identity | `docs` |
+| `npm run test:bot-ops-check`, `test:socket-routes-check` | the Bot operation and socket route checks | `server-scripts` |
+| `npm run test:desktop-auth` | the desktop app's browser sign-in page, on a stub browser | `server-scripts` |
+| `npm test -w @dilla/protocol-vectors` | the protocol vector generator. Its runner names every test file and holds the exact number of tests (`COUNT` in `src/run-tests.ts`) | `server-scripts` |
+| `node --test clients/desktop/strings/*.test.ts clients/desktop/design/*.test.ts` | the app's strings and design tokens | `gpui-linux-x64` |
+| `node --test scripts/gen-gpui-strings.test.mjs` (and `gen-gpui-tokens`, `behaviour-gates`, `check-log-privacy`) | the generated Rust tables are current, the behaviour gates, the log privacy rule | `gpui-linux-x64`, `gpui-win-x64`, `gpui-mac-arm64` |
 
 ### The Postgres legs of the Go tests
 

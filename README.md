@@ -192,8 +192,9 @@ camera and screen share, push to talk, the call code, AFK channels, sounds, and 
 | Path | What |
 |---|---|
 | `protocol/` | Normative protocol documents and conformance test vectors (Apache-2.0) |
-| `packages/protocol-vectors` | TypeScript reference implementation that generates the vectors (Apache-2.0) |
+| `packages/protocol-vectors` | TypeScript reference implementation that generates the vectors, run by Node without a compiler (Apache-2.0) |
 | `clients/desktop` | The native Rust/GPUI desktop client (alpha releases for Linux, macOS and Windows) |
+| `scripts` | The checks, generators and release helpers, run by Node ([what JavaScript is left, and why](CONTRIBUTING.md#javascript-and-typescript)) |
 | `docs/superpowers/specs` | Product and system design specifications |
 | `docs/superpowers/plans` | Implementation plans |
 | `docs/design` | Design brief, and the Signal design reference in `docs/design/signal` (the current design) |

@@ -35,6 +35,8 @@ A trailing `/` means the whole directory, its existing stubs and any new file in
 | 6 shared components | `U/{dialog,confirm_dialog,action_menu,tooltip,toast,text_field,toggle,segmented,select,banner,link_banner,empty_state,pill,tag,check_list,choice_cards,icon_button,key_hint,trailing_slot,state_dot,audio_meter,qr_code}.rs` (stubs), `U/settings/` (stubs), `U/{button,row,badge,avatar}.rs`, `dilla-desktop-ui/src/lib.rs` (a new module such as `roving`); `D/{strings,format,edit_state}.rs` (stubs); new `scripts/gen-gpui-strings.mjs` and `.test.mjs`; new `dilla-desktop/examples/gallery.rs`; new `DT/components.rs`; `PF/components/`, `PR/components/` |
 | 7 CI | `.github/workflows/desktop-gpui.yml`, `scripts/ci-local*.mjs`, `scripts/check-ci-workflow*`, `deny.toml`, `core/testkit` (the guard's name), the stale comments in `CT/sync.rs` and `DT/slice.rs`. In Wave 1 the controller appends one matrix line per merged test file |
 
+Row 5's `shoot.mjs` and `examples/parity_world.rs` were removed on 2026-12-25 with the last of the web client's tools.
+
 ## Wave 1 (Tasks 8-27)
 
 Each row also owns the area's test files and parity directories in the last column.

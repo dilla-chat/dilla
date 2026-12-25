@@ -1,4 +1,4 @@
-// Every user-visible string of @dilla/web. Keys are flat and dot-separated; {name} is a placeholder.
+// Every user-visible string of the desktop app. Keys are flat and dot-separated; {name} is a placeholder.
 // Apostrophes are typographic (’). The copy lint (scripts/check-ui-copy.mjs) scans this file.
 import { privacy } from './privacy.ts';
 import { admin } from './admin.ts';

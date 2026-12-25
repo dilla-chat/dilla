@@ -6,7 +6,7 @@
 //!
 //! Against the web screen: the desktop asks for the server's address on the first step (a browser is already on its
 //! instance) unless the window is pinned to one instance (Task 27), and a passkey or the identity provider runs in the
-//! system browser (`features::browser_auth`), as the Electron app does. Each step runs on a thread of its own with a
+//! system browser (`features::browser_auth`), as the Electron app did. Each step runs on a thread of its own with a
 //! small runtime, so the window never waits on the network.
 
 use std::collections::HashMap;

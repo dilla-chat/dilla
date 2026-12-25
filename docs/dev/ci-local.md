@@ -47,7 +47,7 @@ The server-scripts job's `npm run test:ci-check` runs in a fresh copy of the tra
 aren't tracked.
 
 Steps that several jobs share run once per run: `npm ci` (before any job, so it never removes `node_modules` from
-under a running job), the `install-ci-tool.sh` installs and the Playwright installs. The pinned
+under a running job) and the `install-ci-tool.sh` installs. The pinned
 CI tools that `install-ci-tool.sh` downloads (golangci-lint with its gosec rules, cargo-deny and sqlc) land in `target/ci-local/runner-temp/dilla-ci-tools`. They go ahead of your own copies on PATH,
 so the lint is the one CI runs.
 
@@ -138,8 +138,8 @@ The web client is gone from CI and from the repository (`CONTRIBUTING.md`).
 - Node.js of `.nvmrc` (24) with npm
 - Go of `go.mod`'s `go` line (1.27.5)
 - rustup; `rust-toolchain.toml` pins the toolchain, with clippy, rustfmt and the wasm32 targets
-- for the desktop-gpui golden screens: a Vulkan driver, DejaVu Sans, Noto Color Emoji and a font with katakana (the packages
-  the gpui-linux job of `desktop-gpui.yml` installs)
+- for the desktop-gpui golden screens: a Vulkan driver, DejaVu Sans, Noto Color Emoji and a font with katakana (the
+  gpui-linux job of `desktop-gpui.yml` installs them, but for DejaVu Sans, which its runner image has)
 - a running PipeWire-Pulse or PulseAudio server and `pactl`, for the desktop-gpui audio tests
 - util-linux `unshare` and `nsenter`, iproute2 `ip`, and unprivileged user namespaces (`kernel.unprivileged_userns_clone=1`, `user.max_user_namespaces` above 0, `kernel.apparmor_restrict_unprivileged_userns=0` on Ubuntu 24.04), for browser-media
 - podman or docker, for go-postgres

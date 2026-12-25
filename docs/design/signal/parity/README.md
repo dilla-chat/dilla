@@ -28,6 +28,7 @@ The following decisions also apply:
 - Person menus omit Move to, Server mute and Disconnect until wave C.
 - DM GIFs require a named shared-server privacy notice and account/device-local consent; only an explicit button press checks keys, and changing the proxy asks again. Privacy settings can revoke the choice (Jonas, 2026-10-31 security follow-up).
 - The DM list keeps Message someone (✎) and the notification-default menu (⌄). DMs have no Threads button until wave C (Jonas, 2026-10-27/28).
+- On the phone DM list (`gap97-phone-dm-list`), the pencil beside the large heading, which the prototype does not have, was accepted in wave A: “gap97: DM compose and chevron head ACCEPTED (wave A)”. The note was in `app/wave-a-gaps.json`, removed on 2026-12-25.
 - Keyboard settings list the prototype’s shortcuts first, then other real shortcuts such as Open search and Call the open DM. Keycaps and device names reflect the actual platform (“Ctrl K”, “System default”; Jonas, 2026-10-30).
 - The role editor folds real extra permissions into the prototype’s four groups: Attach files, Add reactions, Read message history, Create invites, Kick members and the other supported permissions (Ruling AS; Jonas, 2026-10-29).
 - Settings navigation keeps live extra sections **after the prototype’s entries** in each workspace. You keeps Appearance, Privacy and Diagnostics; Server keeps Channels, GIFs, Members, Self-assignable roles, Welcome messages, Join roles, Automoderation, Moderation log, Bans and Ownership (D2; Jonas, 2026-10-31).

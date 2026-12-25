@@ -3,8 +3,9 @@
 //!
 //! The table is declared once, by the [`routes!`] macro below, which writes each route's type, its `Route` impl and its
 //! [`TABLE`] row together, so a route cannot be in one and not the other. `tests/http.rs`
-//! (`route_table_matches_the_server_manifest`) holds the table to the routes the instance serves. The type names are the TypeScript method names in `UpperCamelCase`
-//! (`getInstance` is [`GetInstance`]); [`Entry::name`] is the snake_case spelling.
+//! (`route_table_matches_the_server_manifest`) holds the table to the routes the instance serves. The type names are the
+//! TypeScript method names in `UpperCamelCase` (`getInstance` is [`GetInstance`]); [`Entry::name`] is the snake_case
+//! spelling.
 //!
 //! Bodies are carried as the TypeScript client carries them. A request body is [`Raw`] (the bytes of a body the caller
 //! built with `dilla_core::cbor`, or an octet stream) or [`NoBody`]; an answer is [`Raw`] (the body, for the caller's
