@@ -374,6 +374,8 @@ async fn a_missing_message_or_blob_counts_as_done() {
     insert_purge(&w.bob, theirs.group, NEVER, w.channel, &blobs);
     let b = start(&w.bob).await;
     queue_empty(&b).await;
+    let asked = faults::answers(theirs.group, NEVER, faults::Step::Message);
+    assert_eq!(asked, [404], "one read settles what one refusal meant");
     assert_eq!(fetch(&w.host, &w.alice, w.channel, own.blob).await, 404);
     assert_eq!(fetch(&w.host, &w.alice, w.channel, theirs.blob).await, 200);
 }
@@ -482,6 +484,9 @@ async fn a_row_of_a_group_the_device_was_removed_from_stays() {
     let left = PurgeReport { done: 0, left: 1 };
     assert_eq!(purge::run_once(&b).await, left);
     assert_eq!(queued(&b).await, 1);
+    let asked = faults::answers(group, 1_000_000, faults::Step::Message);
+    assert!(!asked.is_empty() && asked.iter().all(|s| *s == 404));
+    assert!(faults::marked(&b, group, 1_000_000));
 }
 
 /// Bob's message with a file is deleted by him and his purge of it refused; while his app is closed his device is taken
@@ -586,6 +591,55 @@ async fn a_row_refused_outside_the_group_is_asked_for_once_back_in() {
     assert_eq!(answers().last(), Some(&204));
     assert!(!message_held(&host, &alice, sent).await);
     assert_eq!(fetch(&host, &alice, channel, sent.blob).await, 404);
+}
+
+/// A 404 for the delete of a message the instance shows on reading it is no end of the work: the delete is sent once
+/// more, and after a second 404 the row waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_message_the_server_still_holds_keeps_its_row() {
+    use faults::Step::Message;
+    let w = world("purge-held").await;
+    let sent = send_file(&w.b, w.channel, BODY).await;
+    queue_refused(&w, &[sent]).await;
+    faults::refuse_next(sent.group, None, Message, 2, (404, "E_NOT_FOUND"));
+    let left = PurgeReport { done: 0, left: 1 };
+    assert_eq!(purge::run_once(&w.b).await, left);
+    assert_eq!(faults::failed(sent.group, None, Message), 2);
+    assert!(faults::marked(&w.b, sent.group, sent.seq));
+    assert!(message_held(&w.host, &w.alice, sent).await);
+    assert_eq!(fetch(&w.host, &w.alice, w.channel, sent.blob).await, 200);
+
+    faults::refuse_next(sent.group, None, Message, 1, (404, "E_NOT_FOUND"));
+    let done = PurgeReport { done: 1, left: 0 };
+    assert_eq!(purge::run_once(&w.b).await, done, "the second delete");
+    assert!(!message_held(&w.host, &w.alice, sent).await);
+}
+
+/// "Pruned" is not taken at its first word: the delete is sent again, and a member's is answered for a pruned message as
+/// for one that is there. Only a second 404 and a second "pruned" end it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_pruned_message_is_asked_for_twice() {
+    use faults::Step::{Message, Read};
+    let w = world("purge-pruned").await;
+    let sent = send_file(&w.b, w.channel, BODY).await;
+    let other = send_file(&w.b, w.channel, "another with a file").await;
+    queue_refused(&w, &[sent, other]).await;
+    let (group, absent, pruned) = (sent.group, (404, "E_NOT_FOUND"), (410, "E_PRUNED"));
+    faults::refuse_next(group, Some(sent.seq), Message, 1, absent);
+    faults::refuse_next(group, Some(sent.seq), Read, 1, pruned);
+    faults::refuse_next(group, Some(other.seq), Message, 2, absent);
+    faults::refuse_next(group, Some(other.seq), Read, 2, pruned);
+    faults::fail_next(group, Message, 0);
+    let done = PurgeReport { done: 2, left: 0 };
+    assert_eq!(purge::run_once(&w.b).await, done);
+    assert!(
+        !message_held(&w.host, &w.alice, sent).await,
+        "a second look"
+    );
+    assert_eq!(faults::failed(group, Some(other.seq), Message), 2);
+    assert_eq!(faults::failed(group, Some(other.seq), Read), 2);
 }
 
 /// Bob deletes `sent` while every purge of the group is refused, until the caller lifts it: the rows wait in his queue,

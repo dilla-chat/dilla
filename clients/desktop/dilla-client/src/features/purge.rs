@@ -23,8 +23,8 @@ use crate::client::{Client, Inner};
 use crate::http::routes as r;
 use crate::state::{ChannelId, hex};
 use crate::sync::GroupRow;
-use crate::sync::api::{ApiError, HealState, try_core};
-use crate::sync::value::{DecodeError, Rows, arr, bin16, bin32, uint};
+use crate::sync::api::{ApiError, try_core};
+use crate::sync::value::{DecodeError, Rows, arr, at_least, bin16, bin32, bytes, opt, uint};
 
 /// The group state (`GroupRow::state`) of a group this device is an active member of.
 const ACTIVE: u8 = 2;
@@ -267,11 +267,7 @@ fn going_on(inner: &Inner) -> Result<(), Failure> {
 /// The instance's copy of the message, then each file, then the row.
 async fn carry_out(inner: &Inner, row: &Row) -> Result<(), Failure> {
     going_on(inner)?;
-    if delete_message(inner, row).await? == 404 {
-        #[cfg(feature = "testing")]
-        faults::after_404(row.group).await;
-        delete_as_member(inner, row).await?;
-    }
+    delete_held(inner, row).await?;
     for blob in &row.blobs {
         going_on(inner)?;
         // An absent file is a 204. A 404 is a channel this account may not see: the file may well be there.
@@ -289,37 +285,77 @@ async fn carry_out(inner: &Inner, row: &Row) -> Result<(), Failure> {
     }
 }
 
-/// The message's delete after a 404, which the instance answers both for a message it does not hold and to a device
-/// outside the group. The delete is sent again between two reads only a member is answered, and its second 404 means
-/// "no such message" only when nothing can have changed the members in between ([`same_members`]). A device that comes
-/// back into the group meanwhile gets its message deleted here, or keeps the row.
-async fn delete_as_member(inner: &Inner, row: &Row) -> Result<(), Failure> {
-    going_on(inner)?;
-    let before = inner.api().get_group_heal_state(&row.group).await?;
-    going_on(inner)?;
-    if delete_message(inner, row).await? == 404 {
-        going_on(inner)?;
-        let after = inner.api().get_group_heal_state(&row.group).await?;
-        if !same_members(&before, &after) {
-            return Err(Failure::Row("E_EPOCH_MOVED".into()));
-        }
-    }
-    Ok(())
+/// What a member reads of a message at the instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServerCopy {
+    /// The ciphertext is there.
+    Held,
+    /// It is not: no such row, or a tombstone, whose ciphertext the instance dropped in the same write.
+    Gone,
+    /// `E_PRUNED`: the message is at or below what retention has deleted from the group.
+    Pruned,
 }
 
-/// Whether the group had the same members all the way from one answer to the next. The instance writes a group's members
-/// only with a commit, in the transaction that raises its epoch, or with the heal after a restore, which can keep the
-/// epoch: a restore raises the generation and marks every group as needing a heal. Each answer reads the epoch before it
-/// looks the device up, so with equal epochs the first lookup, the delete and the second lookup all lie in one epoch.
-fn same_members(before: &HealState, after: &HealState) -> bool {
-    let healed = !before.needs_heal && !after.needs_heal;
-    healed && (before.generation, before.epoch) == (after.generation, after.epoch)
+/// Deletes the instance's copy of the message, or finds it gone. The delete's 404 is given both for a message the
+/// instance does not hold and to a device outside the group, so the message is then read. Only a member is answered
+/// that, and the answer shows the copy itself: whoever was a member when, a copy that is there is not deleted. The
+/// delete is sent once more for it (a device that came back into the group meanwhile is let through), and after that the
+/// row waits. A pruned message is asked for twice too: the mark is no look at the row, and a member's delete is answered
+/// 204 for it.
+async fn delete_held(inner: &Inner, row: &Row) -> Result<(), Failure> {
+    let mut copy = ServerCopy::Held;
+    for _ in 0..2 {
+        going_on(inner)?;
+        if delete_message(inner, row).await? != 404 {
+            return Ok(());
+        }
+        #[cfg(feature = "testing")]
+        faults::after_404(row.group).await;
+        going_on(inner)?;
+        copy = read_copy(inner, row).await?;
+        if copy == ServerCopy::Gone {
+            return Ok(());
+        }
+    }
+    match copy {
+        ServerCopy::Held => Err(Failure::Row("E_STILL_HELD".into())),
+        ServerCopy::Gone | ServerCopy::Pruned => Ok(()),
+    }
+}
+
+async fn read_copy(inner: &Inner, row: &Row) -> Result<ServerCopy, Failure> {
+    let read = async {
+        #[cfg(feature = "testing")]
+        faults::check(row.group, row.seq, faults::Step::Read)?;
+        inner.api().get_messages(&row.group, row.seq, 1).await
+    };
+    match read.await {
+        Ok(page) => copy_in(&page.raw, row.seq).map_err(|_| Failure::Row("E_DECODE".into())),
+        Err(e) if e.is(410, "E_PRUNED") => Ok(ServerCopy::Pruned),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The copy of `seq` in a page read from `seq` on: `[seq, epoch, device, ciphertext | null, ...]`, the lowest first.
+fn copy_in(page: &[u8], seq: u64) -> Result<ServerCopy, DecodeError> {
+    let rows = Rows::of(page)?;
+    let Some(first) = rows.iter().next() else {
+        return Ok(ServerCopy::Gone);
+    };
+    let first = at_least(first, 4)?;
+    if uint(&first[0])? != seq || opt(&first[3], bytes)?.is_none() {
+        return Ok(ServerCopy::Gone);
+    }
+    Ok(ServerCopy::Held)
 }
 
 /// The status of the answer: 204, or 404 (the route takes both).
 async fn delete_message(inner: &Inner, row: &Row) -> Result<u16, ApiError> {
     #[cfg(feature = "testing")]
-    faults::check(row.group, row.seq, faults::Step::Message)?;
+    match faults::check(row.group, row.seq, faults::Step::Message) {
+        Err(e) if e.status == 404 => return Ok(404),
+        checked => checked?,
+    }
     let answer = inner
         .api()
         .socket_route::<r::DeleteGroupMessage>(&[&hex(&row.group), &row.seq.to_string()], None)
@@ -365,10 +401,11 @@ pub mod faults {
     use crate::client::Client;
     use crate::sync::api::ApiError;
 
-    /// The two requests of a purge.
+    /// The requests of a purge: the message's delete, the read after its 404, a file's delete.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub enum Step {
         Message,
+        Read,
         Blob,
     }
 
@@ -549,19 +586,30 @@ mod tests {
     }
 
     #[test]
-    fn only_one_epoch_of_one_generation_has_the_same_members() {
-        let at = |epoch, generation, needs_heal| HealState {
-            epoch,
-            next_seq: 9,
-            generation,
-            needs_heal,
+    fn a_message_is_gone_without_its_ciphertext() {
+        use crate::gateway::frames::Value;
+        let page = |rows: &[(u64, Value)]| {
+            let row = |(seq, blob): &(u64, Value)| {
+                Value::Array(vec![
+                    Value::Uint(*seq),
+                    Value::Uint(3),
+                    Value::Bytes(vec![1; 16]),
+                    blob.clone(),
+                    Value::Null,
+                ])
+            };
+            Value::Array(rows.iter().map(row).collect()).encode()
         };
-        let state = at(4, 1, false);
-        assert!(same_members(&state, &state));
-        assert!(!same_members(&state, &at(5, 1, false)), "a commit");
-        assert!(!same_members(&state, &at(4, 2, false)), "a restore");
-        assert!(!same_members(&at(4, 1, true), &state), "a heal between");
-        assert!(!same_members(&state, &at(4, 1, true)));
+        let held = || Value::Bytes(vec![5; 40]);
+        assert_eq!(copy_in(&page(&[(7, held())]), 7).unwrap(), ServerCopy::Held);
+        assert_eq!(
+            copy_in(&page(&[(7, Value::Null)]), 7).unwrap(),
+            ServerCopy::Gone
+        );
+        assert_eq!(copy_in(&page(&[(8, held())]), 7).unwrap(), ServerCopy::Gone);
+        assert_eq!(copy_in(&page(&[]), 7).unwrap(), ServerCopy::Gone);
+        assert!(copy_in(&page(&[(7, Value::Uint(1))]), 7).is_err());
+        assert!(copy_in(&Value::Uint(1).encode(), 7).is_err());
     }
 
     #[test]
