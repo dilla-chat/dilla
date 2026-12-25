@@ -143,10 +143,11 @@ func newRemovalFixtureWired(t *testing.T, repo store.Repository, wire func(*api.
 	return f
 }
 
-// account is a new account that is not a member of the community yet.
+// account is a new account that is not a member of the community yet. Its device list names its one device.
 func (f *removalFixture) account(t *testing.T) removalActor {
 	t.Helper()
 	u, d, k, tok := seedKeyedSession(t, f.deps)
+	publishList(t, f.deps, u.ID, listEntryOf(d, d.Created, nil))
 	return removalActor{user: u, dev: d, key: k, token: tok}
 }
 

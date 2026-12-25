@@ -94,6 +94,10 @@ func (s faultyStore) GetDevice(ctx context.Context, device id.ID) (store.DeviceR
 	return faulty(s, "device", device, func() (store.DeviceRow, error) { return s.Repository.GetDevice(ctx, device) })
 }
 
+func (s faultyStore) GetDeviceList(ctx context.Context, user id.ID) (store.DeviceListRow, error) {
+	return faulty(s, "device list", user, func() (store.DeviceListRow, error) { return s.Repository.GetDeviceList(ctx, user) })
+}
+
 func (s faultyStore) GetChannel(ctx context.Context, channel id.ID) (store.ChannelRow, error) {
 	return faulty(s, "channel", channel, func() (store.ChannelRow, error) { return s.Repository.GetChannel(ctx, channel) })
 }

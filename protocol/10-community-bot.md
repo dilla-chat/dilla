@@ -1914,6 +1914,22 @@ proof is outside its acceptance window, the server returns
 request ID. Clients must preserve the exact proof after any unknown network
 outcome and must not infer expiry from transport errors.
 
+A client that cannot verify one entry of the recovery feed never gets past it and
+shows no messages of that channel. So the instance accepts no removal that clients
+would refuse for its signer. Clients judge the signer by the newest signed device
+list (`03` § Device list), not by the instance's device record, and at acceptance
+the instance makes the same comparisons against the newest list it stores: the
+first entry that names the proof's `actor_device` must carry the `dsk_pub` that
+verifies the signature, with `added_at <= accepted_at` and `revoked_at` null or
+`accepted_at < revoked_at`, where `accepted_at` is the instance's own time that
+the feed carries. Otherwise, and when the account has published no list, the answer
+is `400 E_INVALID_REQUEST` and nothing is stored. The instance makes this check
+last, after the acceptance window. The signature is verified strictly, as clients
+do: one that RFC 8032 verification alone would take, with a public key or an `R` of
+small order, is `401 E_UNAUTHENTICATED`. The instance cannot check which user key a
+client has pinned for the signer, and a device list published after the acceptance
+can still make a client that has not read the entry yet refuse it.
+
 Role lists have at most 100 unique ids and entries are `[role_id, emoji|null]`,
 emoji at most32 UTF8 bytes. Configuring human must satisfy normal rank and
 permission ceilings; privileged roles and roles above the ceiling are refused.

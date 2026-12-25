@@ -23,6 +23,7 @@ func TestSignedModeratorRemovalTombstonesAndPagesDurably(t *testing.T) {
 	})
 	ctx := context.Background()
 	actor, actorDevice, actorKey := seedAPIDevice(t, deps)
+	publishList(t, deps, actor.ID, listEntryOf(actorDevice, actorDevice.Created, nil))
 	nonce, _, err := deps.Sessions.Challenge(ctx, actorDevice.ID)
 	if err != nil {
 		t.Fatal(err)

@@ -90,7 +90,7 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	requestNow := h.deps.Clock.Now().Unix()
-	if requestNow < 0 {
+	if requestNow <= 0 { // clients refuse an acceptance time of 0
 		server.WriteError(w, server.Errorf(server.CodeUnavailable, "server clock is invalid"))
 		return
 	}
@@ -113,7 +113,7 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	preimage, err := protocol.RemovalPreimage(proof)
-	if err != nil || !ed25519.Verify(ed25519.PublicKey(device.DSKPub), preimage, body.Signature) {
+	if err != nil || !protocol.VerifyRemovalSignature(device.DSKPub, preimage, body.Signature) {
 		server.WriteError(w, server.Errorf(server.CodeUnauthenticated, "invalid removal signature"))
 		return
 	}
@@ -178,7 +178,7 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		}
 		lockedDevice, err := tx.GetDevice(r.Context(), s.DeviceID)
 		if err := refuseRow(err, lockedDevice.UserID != s.UserID || lockedDevice.RevokedAt != nil || lockedDevice.QuarantinedAt != nil ||
-			!bytes.Equal(lockedDevice.DSKPub, device.DSKPub) || !ed25519.Verify(ed25519.PublicKey(lockedDevice.DSKPub), preimage, body.Signature),
+			!bytes.Equal(lockedDevice.DSKPub, device.DSKPub) || !protocol.VerifyRemovalSignature(lockedDevice.DSKPub, preimage, body.Signature),
 			server.Errorf(server.CodeUnauthenticated, "registered session device unavailable")); err != nil {
 			return err
 		}
@@ -197,6 +197,9 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		nowUnix, ok := checkedUint64(now)
 		if !ok || protocol.ValidateRemovalContext(proof, communityID, groupID, s.UserID, s.DeviceID, nowUnix) != nil {
 			return server.Errorf(server.CodeRemovalProofExpired, "removal proof has expired or exceeds the acceptance window")
+		}
+		if err := requireListedSigner(r.Context(), tx, lockedDevice, nowUnix); err != nil {
+			return err
 		}
 		accepted, err = tx.AcceptModerationRemoval(r.Context(), store.ModerationRemovalRow{
 			RequestID: proof.RequestID, ActionID: actionID, CommunityID: communityID, GroupID: groupID,
