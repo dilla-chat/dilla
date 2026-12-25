@@ -747,10 +747,14 @@ impl SettledRemovals {
     const MAX: usize = 64;
 
     /// Keeps `outcome`, over an earlier one of the same proof; the oldest goes at [`Self::MAX`]. `gone` is the message a
-    /// removal that landed took away.
+    /// removal that landed took away; a verdict noted without it keeps the one its proof had (the resume and the dialog
+    /// may both upload the evidence, and the second finds the core's row settled).
     fn note(&self, outcome: RemovalOutcome, gone: Option<LogPlace>) {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        held.retain(|(o, _)| o.proof_request_id != outcome.proof_request_id);
+        let proof = outcome.proof_request_id;
+        let earlier = held.iter().position(|(o, _)| o.proof_request_id == proof);
+        let earlier = earlier.and_then(|at| held.remove(at));
+        let gone = gone.or_else(|| earlier.and_then(|(_, place)| place));
         if held.len() == Self::MAX {
             held.pop_front();
         }
@@ -1079,10 +1083,10 @@ impl Moderation {
     ///
     /// Checked first, as the worker checks: the bounds of the reason and excerpt, the channel's active community text
     /// group, the stored row (still readable, still `msg`), and the reader's `manage_messages` in this channel through the
-    /// one resolver (rights not read yet are E_NOT_READY). A message that is gone (unless a removal of this
-    /// person's took it away this session: that one's verdict is the answer) and a missing right are answered as the
-    /// instance's refusal is, with nothing sent. A removal of this message already waiting in the core is resolved
-    /// instead of signing another, unless its proof expired unsent. Then the core signs the proof and keeps it with the
+    /// one resolver (rights not read yet are E_NOT_READY). A message that is gone and a missing right are answered as the
+    /// instance's refusal is, with nothing sent. Before those: a removal of this message already waiting in the core is
+    /// resolved instead of signing another, unless its proof expired unsent, and one of this person's that landed this
+    /// session is the answer. Then the core signs the proof and keeps it with the
     /// evidence before anything is sent; the proof is posted; and on its acceptance the evidence goes to the Bot. The
     /// instance checks the proof and the right again.
     pub async fn remove_message(
@@ -1148,6 +1152,12 @@ impl Moderation {
             }
             retire_unsent(&self.inner, proof, now).await;
         }
+        // Or it settled meanwhile: a removal that landed is final, whether or not the feed read has taken the message out of
+        // this device's log yet.
+        let settled = self.inner.settled_removals();
+        if let Some(own) = settled.that_removed((group, msg.0, seq)) {
+            return Ok(own);
+        }
         let stored = on_core(&self.inner, move |c| {
             let raw = Zeroizing::new(c.timeline(&group, seq + 1, 1).map_err(core_err)?);
             let mut rows = decode_timeline(&raw).map_err(bad)?;
@@ -1161,12 +1171,7 @@ impl Moderation {
         })
         .await?;
         if !stored {
-            // Gone by this person's own removal, settled meanwhile, is not "nothing was removed" either.
-            let own = self
-                .inner
-                .settled_removals()
-                .that_removed((group, msg.0, seq));
-            return Ok(own.unwrap_or_else(|| refused_here(Refusal::Gone)));
+            return Ok(refused_here(Refusal::Gone));
         }
         let Some(bits) = viewer_channel_bits(&snapshot, channel) else {
             return Err(refusal(
@@ -1910,6 +1915,51 @@ mod removal_refusal_tests {
                 .unwrap();
             assert_eq!(outcome.removal, expected);
         }
+        assert_eq!(script.written(), 0, "nothing is asked");
+    }
+
+    /// Follow-up 2: the evidence was stored before the feed read took the message out of the core's log. Asking again answers
+    /// the kept verdict; a second proof would be answered 404, and read "Nothing was removed".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn asking_again_before_the_feed_took_the_message_away_says_removed() {
+        let (script, inner, stored, _keep) = scripted(seeded_state());
+        let proof = expired(&inner, stored, 1, true).await;
+        on_core(&inner, move |c| {
+            c.mark_manual_removal_accepted(&proof).map_err(core_err)
+        })
+        .await
+        .unwrap();
+        evidence_stored(&inner, proof, [4; 16]).await;
+        let moderation = Moderation::of(&inner);
+        let again = tokio::spawn(async move {
+            moderation
+                .remove_message(ChannelId(SEED_CHANNEL), MessageId(stored), 1, "spam", "")
+                .await
+        });
+        let (outcome, posts) = answering(again, &script, &inner, (404, "E_NOT_FOUND")).await;
+        assert_eq!(outcome.unwrap().removal, Removal::Accepted);
+        assert_eq!(posts, 0, "no second proof");
+    }
+
+    /// Follow-up 2: the resume and the dialog uploaded the evidence at the same time. The second finds the core's row
+    /// settled and knows no message; the verdict still answers for the one it took away.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn evidence_stored_twice_keeps_the_message_it_was_for() {
+        let (script, inner, _, _keep) = scripted(seeded_state());
+        let gone = [77; 16];
+        let proof = expired(&inner, gone, 1, true).await;
+        on_core(&inner, move |c| {
+            c.mark_manual_removal_accepted(&proof).map_err(core_err)
+        })
+        .await
+        .unwrap();
+        evidence_stored(&inner, proof, [4; 16]).await;
+        evidence_stored(&inner, proof, [4; 16]).await;
+        let outcome = Moderation::of(&inner)
+            .remove_message(ChannelId(SEED_CHANNEL), MessageId(gone), 1, "spam", "")
+            .await
+            .unwrap();
+        assert_eq!(outcome.removal, Removal::Accepted);
         assert_eq!(script.written(), 0, "nothing is asked");
     }
 
