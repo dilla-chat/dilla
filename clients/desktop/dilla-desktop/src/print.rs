@@ -25,7 +25,7 @@
 
 use std::fmt::Write as _;
 
-use gpui::{AppContext as _, Context, SharedString};
+use gpui::{AppContext as _, Context, SharedString, Window};
 use zeroize::Zeroizing;
 
 use crate::strings::tf;
@@ -68,20 +68,22 @@ pub fn start<V: 'static, F, Fut>(
     title: String,
     document: Zeroizing<Vec<u8>>,
     printer: F,
-    failed: impl FnOnce(&mut V, SharedString) + 'static,
+    failed: impl FnOnce(&mut V, SharedString, &mut Window, &mut Context<V>) + 'static,
+    window: &Window,
     cx: &mut Context<V>,
 ) where
     F: FnOnce(String, Zeroizing<Vec<u8>>) -> Fut + Send + 'static,
     Fut: Future<Output = Result<Printed, PrintError>> + Send + 'static,
 {
-    cx.spawn(async move |this, cx| {
+    cx.spawn_in(window, async move |this, cx| {
         let printed = cx
             .background_spawn(async move { printer(title, document).await })
             .await;
         if let Err(e) = printed {
             log::warn!("print: {}", e.code());
-            let _ = this.update(cx, |this, cx| {
-                failed(this, tf(PRINT_FAILED, &[("code", e.code())]).into());
+            let _ = this.update_in(cx, |this, window, cx| {
+                let line = tf(PRINT_FAILED, &[("code", e.code())]).into();
+                failed(this, line, window, cx);
                 cx.notify();
             });
         }

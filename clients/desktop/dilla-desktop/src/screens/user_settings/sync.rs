@@ -291,6 +291,7 @@ impl UserSettings {
         }
         let Some(client) = self.ctx.client.clone() else {
             self.key_entry.refused("E_NETWORK");
+            self.read_out_refusal(window, cx);
             cx.notify();
             return;
         };
@@ -319,6 +320,7 @@ impl UserSettings {
             Ok(Err(e)) => self.key_entry.refused(&e.to_string()),
             Err(()) => self.key_entry.refused("E_STOPPED"),
         }
+        self.read_out_refusal(window, cx);
         cx.notify();
     }
 }

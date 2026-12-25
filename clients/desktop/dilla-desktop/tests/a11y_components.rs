@@ -247,67 +247,6 @@ fn each_announcement_is_a_new_polite_live_node(cx: &mut TestAppContext) {
     );
 }
 
-// ---- Banner ----
-
-use dilla_desktop_ui::components::banner::{Banner, BannerTone};
-
-struct Banners;
-
-impl Render for Banners {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("root")
-            .size_full()
-            .child(Banner::new("quiet", BannerTone::Danger, "Update required."))
-            .child(
-                Banner::new("warn", BannerTone::Warn, "This server is slow.")
-                    .announced()
-                    .action("Retry", |_, _, _| {})
-                    .secondary_action("Not now", |_, _, _| {}),
-            )
-            .child(
-                Banner::new("danger", BannerTone::Danger, "That did not work.")
-                    .wrapped()
-                    .announced(),
-            )
-    }
-}
-
-/// A banner is an alert only when its caller asks ([`Banner::announced`]). The alert is the text alone, with the text as
-/// its value too (macOS reads the value): an action inside it would inherit its liveness and be read out after it.
-#[gpui::test]
-fn only_an_announced_banner_is_an_alert_and_only_its_text(cx: &mut TestAppContext) {
-    install(cx);
-    let (_, cx) = cx.add_window_view(|_, _| Banners);
-    let tree = draw(cx);
-    let alerts: Vec<_> = tree.by_role("Alert").collect();
-    let said: Vec<_> = alerts
-        .iter()
-        .map(|n| (n.label.as_deref(), n.value.as_deref(), n.live.as_deref()))
-        .collect();
-    let read = |text| (Some(text), Some(text), Some("assertive"));
-    assert_eq!(
-        said,
-        [read("This server is slow."), read("That did not work.")],
-        "the banner that did not ask is no alert"
-    );
-    for name in ["Retry", "Not now"] {
-        let button = tree.find("Button", name).expect("the action");
-        assert_eq!(button.live, None, "{name} is not live itself");
-        assert!(
-            tree.nodes
-                .iter()
-                .filter(|n| n.live.is_some())
-                .all(|n| !n.children.contains(&button.id)),
-            "{name} is in no live node"
-        );
-    }
-    assert!(
-        alerts.iter().all(|n| n.children.is_empty()),
-        "an alert holds nothing else"
-    );
-}
-
 // ---- AccessPicker (Task 7) ----
 
 use dilla_desktop_ui::components::access_picker::{AccessPicker, PickerChip, PickerOption};

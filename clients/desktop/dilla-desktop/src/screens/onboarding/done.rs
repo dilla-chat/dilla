@@ -263,13 +263,13 @@ impl DoneView {
     }
 
     /// Print (Onboarding.tsx `onPrint`, the browser's print): the system's print dialog, given the codes' document.
-    fn print(&mut self, cx: &mut Context<Self>) {
-        self.print_with(crate::print::system, cx);
+    fn print(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.print_with(crate::print::system, window, cx);
     }
 
     /// Print through `printer` (the system's dialog; a test's stand-in). The document is made from the codes the step
     /// holds at the press, so nothing is printed once Open dilla has wiped them; a print that could not start says why.
-    fn print_with<F, Fut>(&mut self, printer: F, cx: &mut Context<Self>)
+    fn print_with<F, Fut>(&mut self, printer: F, window: &Window, cx: &mut Context<Self>)
     where
         F: FnOnce(String, Zeroizing<Vec<u8>>) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<crate::print::Printed, crate::print::PrintError>>
@@ -287,7 +287,8 @@ impl DoneView {
             title,
             document,
             printer,
-            |this: &mut Self, line| this.problem = Some(line),
+            |this: &mut Self, line, _, _| this.problem = Some(line),
+            window,
             cx,
         );
     }
@@ -353,7 +354,7 @@ impl DoneView {
                     t("factor.codes.print"),
                     &self.handles.print,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.print(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.print(window, cx))),
             )))
             .child(share(tracked_focus(
                 "onboarding-codes-show",
@@ -676,8 +677,12 @@ mod tests {
     fn print_hands_the_dialog_the_codes(cx: &mut TestAppContext) {
         let (done, vcx) = print_view(cx);
         let handed = Handed::default();
-        done.update(vcx, |d, cx| {
-            d.print_with(printer(&handed, || Ok(crate::print::Printed::Sent)), cx);
+        done.update_in(vcx, |d, window, cx| {
+            d.print_with(
+                printer(&handed, || Ok(crate::print::Printed::Sent)),
+                window,
+                cx,
+            );
         });
         vcx.run_until_parked();
         let handed = handed.lock().unwrap();
@@ -697,10 +702,14 @@ mod tests {
     fn print_after_the_step_is_left_prints_nothing(cx: &mut TestAppContext) {
         let (done, vcx) = print_view(cx);
         let handed = Handed::default();
-        done.update(vcx, |d, cx| {
+        done.update_in(vcx, |d, window, cx| {
             d.toggle_saved(cx);
             d.open(cx);
-            d.print_with(printer(&handed, || Ok(crate::print::Printed::Sent)), cx);
+            d.print_with(
+                printer(&handed, || Ok(crate::print::Printed::Sent)),
+                window,
+                cx,
+            );
         });
         vcx.run_until_parked();
         assert!(
@@ -715,9 +724,10 @@ mod tests {
     fn a_print_that_cannot_start_says_why(cx: &mut TestAppContext) {
         let (done, vcx) = print_view(cx);
         let handed = Handed::default();
-        done.update(vcx, |d, cx| {
+        done.update_in(vcx, |d, window, cx| {
             d.print_with(
                 printer(&handed, || Ok(crate::print::Printed::Cancelled)),
+                window,
                 cx,
             );
         });
@@ -725,9 +735,10 @@ mod tests {
         done.read_with(vcx, |d, _| {
             assert!(d.problem.is_none(), "a cancel is no problem");
         });
-        done.update(vcx, |d, cx| {
+        done.update_in(vcx, |d, window, cx| {
             d.print_with(
                 printer(&handed, || Err(crate::print::PrintError::Unsupported)),
+                window,
                 cx,
             );
         });

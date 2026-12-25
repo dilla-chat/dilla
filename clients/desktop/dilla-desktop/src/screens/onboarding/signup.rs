@@ -749,7 +749,7 @@ impl SignupView {
     }
 
     /// Save as file: the key once, in the file the person picks (recovery-file.ts), never anywhere else.
-    fn save_key(&mut self, cx: &mut Context<Self>) {
+    fn save_key(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(key) = &self.key else { return };
         let instance = self.instance_name();
         let file = su::recovery_key_file(
@@ -766,7 +766,7 @@ impl SignupView {
             .or_else(std::env::home_dir)
             .unwrap_or_default();
         let chosen = cx.prompt_for_new_path(&dir, Some(&file.name));
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = chosen.await else {
                 return;
             };
@@ -775,13 +775,8 @@ impl SignupView {
                 .background_spawn(async move { su::write_key_file(&path, file.text.as_bytes()) })
                 .await;
             if written.is_err() {
-                let _ = this.update(cx, |this, cx| {
-                    this.banner = Some(BannerState {
-                        tone: BannerTone::Danger,
-                        text: t(SAVE_FAILED).into(),
-                        reload: this.stalled,
-                    });
-                    cx.notify();
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.key_action_failed(t(SAVE_FAILED).into(), window, cx);
                 });
             }
         })
@@ -790,7 +785,7 @@ impl SignupView {
 
     /// Print: the system's print dialog, given the key's document, as the backup codes' step prints its codes. A print that
     /// could not start says why; after a dropped connection its banner keeps Reload, the only way on.
-    fn print_key(&mut self, cx: &mut Context<Self>) {
+    fn print_key(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(key) = &self.key else { return };
         let document = key_document(key, &self.instance_name());
         if !self.stalled {
@@ -802,19 +797,30 @@ impl SignupView {
             t("onboarding.keys.label").to_owned(),
             document,
             move |title, document| printer(title, document),
-            |this: &mut Self, line| {
-                // The person went Back while the dialog was open: the step they are on now has nothing to say.
-                if this.step != Step::Keys {
-                    return;
-                }
-                this.banner = Some(BannerState {
-                    tone: BannerTone::Danger,
-                    text: line,
-                    reload: this.stalled,
-                });
-            },
+            Self::key_action_failed,
+            window,
             cx,
         );
+    }
+
+    /// Print or Save as file did not work: `line` (a fixed sentence, never the key) in the banner, and read out once.
+    fn key_action_failed(
+        &mut self,
+        line: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The person went Back while the dialog was open: the step they are on now has nothing to say.
+        if self.step != Step::Keys {
+            return;
+        }
+        dilla_desktop_ui::a11y::announce_once(line.clone(), window, cx);
+        self.banner = Some(BannerState {
+            tone: BannerTone::Danger,
+            text: line,
+            reload: self.stalled,
+        });
+        cx.notify();
     }
 
     fn primary_label(&self) -> String {
@@ -1073,7 +1079,7 @@ impl Render for SignupView {
                         t("onboarding.keys.print"),
                     )
                     .focus(&self.handles.print)
-                    .on_click(cx.listener(|this, _, _, cx| this.print_key(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.print_key(window, cx))),
                 );
                 let save = tracked_focus(
                     "onboarding-save",
@@ -1084,7 +1090,7 @@ impl Render for SignupView {
                         t("onboarding.keys.save"),
                     )
                     .focus(&self.handles.save)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_key(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.save_key(window, cx))),
                 );
                 let ack = tracked_focus(
                     "onboarding-ack",
@@ -1158,8 +1164,11 @@ mod tests {
 
     struct Host(Entity<SignupView>);
     impl Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(self.0.clone())
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(self.0.clone())
+                .child(dilla_desktop_ui::a11y::announcer(window, cx))
         }
     }
 
@@ -1274,13 +1283,45 @@ mod tests {
     #[gpui::test]
     fn a_key_print_that_fails_after_back_says_nothing(cx: &mut TestAppContext) {
         let (view, vcx, handed) = key_step(cx, || Err(PrintError::Unsupported));
-        view.update(vcx, |v, cx| {
-            v.print_key(cx);
+        view.update_in(vcx, |v, window, cx| {
+            v.print_key(window, cx);
             v.step = Step::Identity;
         });
         vcx.run_until_parked();
         assert_eq!(handed.lock().unwrap().len(), 1);
         view.read_with(vcx, |v, _| assert!(v.banner.is_none()));
+        let said = vcx.update(|window, cx| dilla_desktop_ui::a11y::announcement_seq(window, cx));
+        assert_eq!(said, None);
+    }
+
+    /// A failed Print and a failed Save as file are read out once, at once, by the fixed sentence the banner shows: a
+    /// redraw reads nothing, a second failure is read again, and nothing stays in the tree, nor any part of the key.
+    #[gpui::test]
+    fn a_failed_key_print_or_save_is_read_out_once(cx: &mut TestAppContext) {
+        use crate::screens::testing::ReadOut;
+        let (_view, vcx, _) = key_step(cx, || Err(PrintError::Unsupported));
+        let print = |vcx: &mut VisualTestContext| click(vcx, "onboarding-print");
+        let save = |vcx: &mut VisualTestContext| {
+            click(vcx, "onboarding-save");
+            vcx.simulate_new_path_selection(|_| Some("/nonexistent/dilla/key.txt".into()));
+            vcx.run_until_parked();
+        };
+        let code = PrintError::Unsupported.code();
+        let refused = crate::strings::tf("factor.error.other", &[("code", code)]);
+        let mut read = ReadOut::new(vcx);
+        for (line, fail) in [
+            (refused, &print as &dyn Fn(&mut VisualTestContext)),
+            (t(SAVE_FAILED).to_owned(), &save),
+        ] {
+            let groups = KEY.as_bytes().chunks(4);
+            for group in groups.map(|g| std::str::from_utf8(g).unwrap()) {
+                assert!(!line.contains(group), "no group of the key");
+            }
+            fail(vcx);
+            read.once(&line, vcx);
+            fail(vcx);
+            read.once(&line, vcx);
+        }
     }
 
     #[gpui::test]

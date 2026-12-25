@@ -597,10 +597,19 @@ impl UserSettings {
 
     /// A removal with the recovery key was refused with `code`. A key that did not open the stored root says so, unless
     /// that root is known not to be this account's: then no key opens it, and the dialog says that instead.
-    fn key_refused(&mut self, code: &str) {
+    fn key_refused(&mut self, code: &str, window: &mut Window, cx: &mut Context<Self>) {
         match root_mismatch_line(&self.ctx.state) {
             Some(line) if code == "E_RECOVERY_KEY" => self.key_entry.refused_for_root(line),
             _ => self.key_entry.refused(code),
+        }
+        self.read_out_refusal(window, cx);
+    }
+
+    /// Reads the open key dialog's new banner out, once: the banner is silent. A refusal at the field is the field's own
+    /// alert.
+    pub(super) fn read_out_refusal(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(line) = &self.key_entry.banner {
+            dilla_desktop_ui::a11y::announce_once(line.clone(), window, cx);
         }
     }
 
@@ -620,7 +629,7 @@ impl UserSettings {
             return;
         }
         let Some(client) = self.ctx.client.clone() else {
-            self.key_entry.refused("E_NETWORK");
+            self.key_refused("E_NETWORK", window, cx);
             cx.notify();
             return;
         };
@@ -658,8 +667,8 @@ impl UserSettings {
                         }
                         this.close_dialog(window, cx);
                     }
-                    Ok(Err(e)) => this.key_refused(&code_of(&e)),
-                    Err(_) => this.key_entry.refused("E_NETWORK"),
+                    Ok(Err(e)) => this.key_refused(&code_of(&e), window, cx),
+                    Err(_) => this.key_refused("E_NETWORK", window, cx),
                 }
                 cx.notify();
             });
@@ -1202,8 +1211,8 @@ mod tests {
     ) {
         cx.update(crate::install);
         let (view, vcx) = cx.add_window_view(UserSettings::new);
-        view.update(vcx, |v, _| {
-            v.key_refused("E_RECOVERY_KEY");
+        view.update_in(vcx, |v, window, cx| {
+            v.key_refused("E_RECOVERY_KEY", window, cx);
             assert_eq!(v.key_entry.field_error, Some("devices.error.wrongKey"));
             assert_eq!(v.key_entry.banner, None);
 
@@ -1213,16 +1222,92 @@ mod tests {
             state.profile.root_mismatch = true;
             state.diagnostics.instance_name = Some("home".into());
             v.ctx.state = std::sync::Arc::new(state);
-            v.key_refused("E_RECOVERY_KEY");
+            v.key_refused("E_RECOVERY_KEY", window, cx);
             assert_eq!(v.key_entry.field_error, None, "the key is not blamed");
             assert_eq!(
                 v.key_entry.banner,
                 Some(tf("devices.rootMismatch", &[("instance", "home")]))
             );
             assert!(!v.key_entry.busy);
-            v.key_refused("E_NETWORK");
+            v.key_refused("E_NETWORK", window, cx);
             assert_eq!(v.key_entry.banner, Some(refusal_line("E_NETWORK")));
         });
+    }
+
+    /// The settings with the window's live region, as the app draws them.
+    struct Host(Entity<UserSettings>);
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(self.0.clone())
+                .child(dilla_desktop_ui::a11y::announcer(window, cx))
+        }
+    }
+
+    /// In the key dialog `dialog`, on an instance whose recovery data is not this account's, `refuse` shows `line`, which
+    /// is read out once, and again when the person tried again and was refused again.
+    fn refusal_is_read_out(
+        cx: &mut gpui::TestAppContext,
+        dialog: SettingsDialog,
+        line: &str,
+        refuse: impl Fn(&mut UserSettings, &mut Window, &mut Context<UserSettings>),
+    ) {
+        cx.update(crate::install);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (host, vcx) =
+            cx.add_window_view(|window, cx| Host(cx.new(|cx| UserSettings::new(window, cx))));
+        let view = host.read_with(vcx, |h, _| h.0.clone());
+        view.update_in(vcx, |v, window, cx| {
+            v.which = UserSection::Devices;
+            let mut state = dilla_client::state::AppState::default();
+            state.profile.root_mismatch = true;
+            state.diagnostics.instance_name = Some("home".into());
+            v.ctx.state = std::sync::Arc::new(state);
+            v.open_dialog(dialog, window, cx);
+        });
+        let mut read = crate::screens::testing::ReadOut::new(vcx);
+        for _ in 0..2 {
+            view.update_in(vcx, |v, window, cx| {
+                v.key_entry.typed(&"A".repeat(52));
+                assert!(v.key_entry.submit());
+                refuse(v, window, cx);
+                assert_eq!(v.key_entry.banner.as_deref(), Some(line), "shown");
+                cx.notify();
+            });
+            read.once(line, vcx);
+        }
+    }
+
+    fn mismatch() -> String {
+        tf("devices.rootMismatch", &[("instance", "home")])
+    }
+
+    #[gpui::test]
+    fn the_remove_dialog_reads_the_recovery_data_refusal_out_once(cx: &mut gpui::TestAppContext) {
+        let dialog = SettingsDialog::Revoke(DeviceId([7; 16]));
+        refusal_is_read_out(cx, dialog, &mismatch(), |v, window, cx| {
+            v.key_refused("E_RECOVERY_KEY", window, cx);
+        });
+    }
+
+    #[gpui::test]
+    fn the_sign_out_dialog_reads_the_recovery_data_refusal_out_once(cx: &mut gpui::TestAppContext) {
+        refusal_is_read_out(cx, SettingsDialog::SignOut, &mismatch(), |v, window, cx| {
+            v.key_refused("E_RECOVERY_KEY", window, cx)
+        });
+    }
+
+    /// Turning sync on opens the synced state, not the root: its banner says the other refusals.
+    #[gpui::test]
+    fn the_turn_on_sync_dialog_reads_its_refusal_out_once(cx: &mut gpui::TestAppContext) {
+        use dilla_client::features::sync::SyncError;
+        refusal_is_read_out(
+            cx,
+            SettingsDialog::SyncKey,
+            &refusal_line("E_NETWORK"),
+            |v, window, cx| v.sync_turned_on(Ok(Err(SyncError::Network)), window, cx),
+        );
     }
 
     /// A Profile (or Appearance) read the instance refused is the section's `load_error`, shown in its banner, as the
