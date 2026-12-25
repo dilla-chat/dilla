@@ -845,15 +845,20 @@ async fn two_quick_microphone_switches_end_on_the_second() {
 
 /// How long a callback may take to return before a test calls it stuck. A stall bound, not a budget: the test goes on
 /// as soon as the callback returns, and only a callback that waits ever gets this far. A callback that returns late
-/// (it sleeps, waits a while, or does too much) fails the two `..._stays_within_its_cpu_budget` tests, on Linux.
+/// (it sleeps, waits a while, or does too much) fails the two `..._stays_within_its_cpu_budget` tests, on Linux, and
+/// one that waits a while for room in a full ring fails the test below, on Linux too.
 const STUCK: Duration = Duration::from_secs(30);
 
 /// The capture callback only writes into the device ring, and a full ring drops what does not fit: the callback never
 /// waits for the worker that empties it. The worker is stalled for certain: the switch to Enhanced waits in the model
-/// loader, which says when the worker is in it and keeps it there until the test lets go. Two seconds of audio then go
+/// loader, which says when the worker is in it and keeps it there until the test lets go. 3.5 seconds of audio then go
 /// into the callback, more than the ring holds, so it meets a full ring too. A callback that waited for the worker
 /// could not return before the test lets the worker go, so the return of every one is the proof, however loaded the
 /// machine is.
+///
+/// A callback that waits for room for a while and then gives up does return. On Linux the pushes are therefore counted
+/// as the budget tests count theirs ([`cost_of`]): the ring (65,536 samples) is full from the 137th of the 350 pushes,
+/// so more than 200 of the 300 counted ones meet it full, and at most one of the 300 may wait.
 ///
 /// This slept 200 ms for the worker to get stuck and bounded each callback at 5 ms of wall-clock time: the assertion
 /// that failed the playout test on a busy macOS runner (PR #304, `the_playout_callback_never_waits_for_a_pusher` in
@@ -885,10 +890,14 @@ fn a_stalled_consumer_never_blocks_the_capture_callback() {
         let host = host.clone();
         std::thread::spawn(move || {
             let frame = Noise(5).frame(500.0);
-            for _ in 0..200 {
-                host.push(&frame);
-            }
+            let push = || host.push(&frame);
+            #[cfg(target_os = "linux")]
+            let cost = cost_of(push, || {});
+            #[cfg(not(target_os = "linux"))]
+            (0..350).for_each(|_| push());
             let _ = returned_tx.send(());
+            #[cfg(target_os = "linux")]
+            within_budget("full-ring capture", cost);
         })
     };
     let returned = returned.recv_timeout(STUCK);
@@ -1060,7 +1069,7 @@ fn sources_push_while_the_playout_callback_mixes() {
 
 // ---- what a callback costs its own thread (Linux) ------------------------------------------------
 //
-// The stall bounds above fail a callback that never returns. These two tests fail one that returns late: one that
+// The stall bounds above fail a callback that never returns. These figures fail one that returns late: one that
 // sleeps, waits for a lock or for I/O, or just does too much. A wall clock cannot judge that on a shared runner: it
 // also counts the time the thread is switched out (PR #304's flake). The thread's own account can: its CPU time stands
 // still while it is switched out, and its count of voluntary switches moves only when it gives the CPU up itself.
@@ -1106,54 +1115,81 @@ fn thread_waits() -> i64 {
 #[cfg(target_os = "linux")]
 const CPU_BUDGET: Duration = Duration::from_millis(5);
 
+/// What 300 callbacks cost their thread ([`cost_of`]).
+#[cfg(target_os = "linux")]
+struct Cost {
+    /// The most CPU time one of them used.
+    most: Duration,
+    /// How many used more than [`CPU_BUDGET`].
+    over: usize,
+    /// How many gave the CPU up of their own accord.
+    waited: usize,
+}
+
 /// Calls `callback` 300 times on this thread, with `between` after each call, and answers what the calls cost the
-/// thread: the most CPU time one used, and how many of the 300 gave the CPU up of their own accord.
+/// thread.
 ///
 /// 50 calls before those are not counted. A thread's first calls fault its stack and the code in, and a page fault can
 /// have to wait: the first callback of a process gave the CPU up in 4 of 1000 runs measured for PR #304's flake (49 to
 /// 76 µs, 13 to 16 page faults each).
 #[cfg(target_os = "linux")]
-fn cost_of(mut callback: impl FnMut(), mut between: impl FnMut()) -> (Duration, usize) {
+fn cost_of(mut callback: impl FnMut(), mut between: impl FnMut()) -> Cost {
     for _ in 0..50 {
         callback();
         between();
     }
-    let (mut most, mut waited) = (Duration::ZERO, 0);
+    let mut cost = Cost {
+        most: Duration::ZERO,
+        over: 0,
+        waited: 0,
+    };
     for _ in 0..300 {
         let waits = thread_waits();
         let used = thread_cpu();
         callback();
-        most = most.max(thread_cpu() - used);
-        waited += usize::from(thread_waits() > waits);
+        let used = thread_cpu() - used;
+        cost.most = cost.most.max(used);
+        cost.over += usize::from(used > CPU_BUDGET);
+        cost.waited += usize::from(thread_waits() > waits);
         between();
     }
-    (most, waited)
+    cost
 }
 
-/// Says what 300 callbacks cost ([`cost_of`]), on every run, and fails when more than one of them gave the CPU up or
-/// one used more than [`CPU_BUDGET`].
+/// Prints what 300 callbacks cost ([`cost_of`]; the test harness shows it for a failing test, or with `--show-output`),
+/// and fails when more than one of them gave the CPU up or more than one used more than [`CPU_BUDGET`].
 ///
-/// One waiting callback is let pass, for a run of 300 and no more if more are measured. Neither callback makes a
-/// system call, but the kernel can still make a thread wait, in a page fault it cannot serve at once. After the first
-/// 50 calls, 1 playout callback in 1.5 million measured gave the CPU up and none of 240,000 capture callbacks: with none
-/// allowed, about one run in 5,000 would fail. A callback that blocks does it again and again: all 300 with a 1 ms
-/// sleep in it, 265 of 300 with the source map's lock taken in it.
+/// One of each is let pass, for a run of 300 and no more if more are measured, because the kernel can put either on a
+/// thread whose code did nothing wrong:
+/// - a wait: neither callback makes a system call, but a page fault the kernel cannot serve at once makes the thread
+///   wait. After the first 50 calls, 1 playout callback in 1.5 million measured gave the CPU up and none of 240,000
+///   capture callbacks: with none allowed, about one run in 5,000 would fail;
+/// - CPU time: a kernel that does not account interrupts apart charges them to the thread they interrupt, and a virtual
+///   machine that is not told of the time its host took from a CPU charges that too. Not seen in the runs measured,
+///   which were not on a shared CI runner.
+///
+/// Neither hides a fault in the callback, which costs the same again and again: all 300 waited with a 1 ms sleep in it,
+/// 265 of 300 with the source map's lock taken in it, and at least 299 of 300 were over the budget with 6 ms of
+/// spinning in it.
 #[cfg(target_os = "linux")]
-fn within_budget(what: &str, (most, waited): (Duration, usize)) {
-    println!("{what} callback: at most {most:?} of CPU time, {waited} of 300 gave the CPU up");
+fn within_budget(what: &str, cost: Cost) {
+    let Cost { most, over, waited } = cost;
+    println!(
+        "{what} callback: at most {most:?} of CPU time, {over} of 300 over {CPU_BUDGET:?}, {waited} of 300 gave the CPU up"
+    );
     assert!(
         waited <= 1,
         "{waited} of 300 {what} callbacks slept or waited"
     );
     assert!(
-        most < CPU_BUDGET,
-        "a {what} callback used {most:?} of CPU time"
+        over <= 1,
+        "{over} of 300 {what} callbacks used more than {CPU_BUDGET:?} of CPU time, the worst {most:?}"
     );
 }
 
 /// The playout callback of a full call: every slot has a source, and a second thread pushes a frame of each as fast as
-/// it can, so the source map's lock is held most of the time. No callback sleeps or waits, and none uses more CPU time
-/// than its budget.
+/// it can, so the source map's lock is held most of the time. The callbacks don't sleep or wait, and stay within their
+/// CPU budget ([`within_budget`] says what one of them may do).
 ///
 /// A lock shows here only when the callback has to wait for it. That it never takes the source map's lock at all is
 /// `the_playout_callback_never_waits_for_a_pusher`'s to prove (src/playout.rs).
@@ -1199,7 +1235,8 @@ fn the_playout_callback_never_blocks_and_stays_within_its_cpu_budget() {
 }
 
 /// The capture callback, a 10 ms frame at a time, one a millisecond, so the worker (it wakes every 5 ms) empties the
-/// ring and processes beside it. No callback sleeps or waits, and none uses more CPU time than its budget.
+/// ring and processes beside it: `a_stalled_consumer_never_blocks_the_capture_callback` is the one with a full ring. The
+/// callbacks don't sleep or wait, and stay within their CPU budget ([`within_budget`] says what one of them may do).
 #[cfg(target_os = "linux")]
 #[test]
 fn the_capture_callback_never_blocks_and_stays_within_its_cpu_budget() {
