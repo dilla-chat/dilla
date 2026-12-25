@@ -1415,8 +1415,9 @@ channel, from a role or from the channel's own settings
 **remove for everyone**, among the message's actions, asks "Remove this message for everyone?" and for a reason. "The
 message is removed from this community channel for everyone. Copies someone already saved stay with them. This cannot
 be undone." The app offers it only on messages whose author's highest role is below the remover's, and the server
-checks both the permission in that channel and the roles again. The reason goes to the moderation log when the server
-has the Bot.
+checks both the permission in that channel and the roles again. The message is hidden for everyone at once; its files
+leave the server when the author's app next connects. The reason goes to the moderation log when the server has the
+Bot.
 
 ### Replies
 

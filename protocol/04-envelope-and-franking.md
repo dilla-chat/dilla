@@ -176,7 +176,9 @@ on the order in which rows reach it.
   itself is not held: a receiver then drops the bodies of the type-1 envelopes from the same author
   that name the target. A type-2 envelope from anyone else changes nothing. The sender's client also
   asks the delivery service to delete its copy, which the service does only for the uploading user
-  (`02`), and deletes the message's blob references.
+  (`02`), and deletes the message's blob references. When the deletion came from the delivery
+  service (a moderator's removal, or the author's own delete through it), the author's client does
+  the same once it applies it.
 - **Edit.** Of the type-1 envelopes from the target's author, the one with the highest `seq`
   replaces the shown body. An edit from anyone else changes nothing. An edit raises no mention.
 - **Reactions.** A reaction is kept per user and emoji: of the type-3 and type-4 envelopes from one
