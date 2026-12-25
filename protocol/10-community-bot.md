@@ -1929,11 +1929,13 @@ answered or given up. It drops an action unsent once 24 hours have passed since 
 accepted, so that an old choice does not undo a newer one.
 
 Two conditions of a panel action pass by themselves and answer `503 E_UNAVAILABLE` with
-`retry_after_ms`: the panel's Bot is installed but not ready (pending, enrolling, joining
-or in error), and the session's device has no leaf in the channel's group although its user
-can view the channel and the device is not quarantined, so it may join the group again.
-Every `403 E_FORBIDDEN` is a refusal of the action as it stands, including for a Bot that was
-disabled or removed and for a member who can no longer view the channel.
+`retry_after_ms`: the action takes a role and the panel's Bot is installed but not ready
+(pending, enrolling, joining or in error), or the session's device has no leaf in the
+channel's group although its user can view the channel and the device is not quarantined, so
+it may join the group again. An action that gives a role back does not depend on the Bot's
+state. Every `403 E_FORBIDDEN` is a refusal of the action as it stands, including for taking a
+role from a Bot that was disabled or removed and for a member who can no longer view the
+channel.
 
 What a client does with a pending action after each answer:
 
