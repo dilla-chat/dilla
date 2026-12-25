@@ -72,6 +72,8 @@ test('reports a stale HTTP-only entry and an entry listed twice', () => {
   const twice = problems(goRoutes(go), manifest(json(SOCKET, [...HTTP_ONLY, ['PUT', '/v1/communities/{community}/bot/music']])));
   assert.equal(twice.length, 1);
   assert.match(twice[0], /listed more than once/);
+  const preTwice = problems(goRoutes(go), manifest(json(SOCKET, HTTP_ONLY, [['GET', '/v1/instance'], ['GET', '/v1/instance']])));
+  assert.deepEqual(preTwice, ['GET /v1/instance is listed more than once in preGateway']);
 });
 
 test('reports a Bot socket route the instance does not serve on the socket', () => {

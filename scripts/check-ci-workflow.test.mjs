@@ -2259,7 +2259,9 @@ test('the desktop-gpui token test, test-host build and --ignored runs are each p
     const problems = gpuiProblems((text) => { assert.ok(text.includes(indent(step)), name); return text.replace(indent(step), ''); });
     assert.ok(problems.some((p) => p.includes(`the ${name} step`)), `${name}: ${problems.join('|')}`);
   }
-  for (const dropped of ['cargo test -p dilla-client --test sync --locked -- --ignored', 'cargo test -p dilla-client --test gateway --locked -- --ignored']) {
+  for (const dropped of ['cargo test -p dilla-client --test sync --locked -- --ignored', 'cargo test -p dilla-client --test gateway --locked -- --ignored',
+    // A Go-only pull request runs only the client shard, so these two are named there (JS leftovers task 1).
+    'cargo test -p dilla-client --lib --locked route_table_covers_the_servers_ops', 'cargo test -p dilla-client --test gateway --locked negotiation_preferences_are_the_servers']) {
     assert.ok(gpuiProblems((text) => text.replace(`          ${dropped}\n`, '')).some((p) => p.includes('the ignored step')), dropped);
   }
 });

@@ -1297,6 +1297,10 @@ export const GPUI_PINNED_STEPS = {
     '  run: |',
     // The null sound card (callPrereqs) for these steps only.
     '    export ALSA_CONFIG_PATH="$RUNNER_TEMP/asound-null.conf"',
+    '    # These two read Go files (the opcode table, the versions hello offers). A Go-only pull request runs only this shard,',
+    '    # and the other lines here run ignored tests only.',
+    '    cargo test -p dilla-client --lib --locked route_table_covers_the_servers_ops',
+    '    cargo test -p dilla-client --test gateway --locked negotiation_preferences_are_the_servers',
     '    cargo test -p dilla-client --test gateway --locked -- --ignored',
     '    cargo test -p dilla-client --test sync --locked -- --ignored',
     '    cargo test -p dilla-client --test http_sign_in --locked -- --ignored',

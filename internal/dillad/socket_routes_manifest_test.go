@@ -47,7 +47,11 @@ func socketRouteManifest(t *testing.T) map[string]map[string]bool {
 		for _, r := range l.routes {
 			key := r.Method + " " + r.Pattern
 			// preGateway annotates httpOnly entries; the other two lists are disjoint.
-			if l.name != "preGateway" {
+			if l.name == "preGateway" {
+				if lists[l.name][key] {
+					t.Errorf("%s is listed more than once in %s", key, l.name)
+				}
+			} else {
 				if other, ok := listedIn[key]; ok {
 					t.Errorf("%s is listed more than once (%s and %s)", key, other, l.name)
 				}

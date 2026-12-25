@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
  *   - a socket-list entry has no Go `Socket*` registration (the app would send a request nothing answers);
  *   - a Go HTTP /v1 or /hooks registration is in neither the httpOnly nor the socket list (unclassified; /hooks/ is
  *     the incoming webhooks' public route);
- *   - an httpOnly-list entry has no Go HTTP registration (stale), or an entry is listed twice;
+ *   - an httpOnly-list entry has no Go HTTP registration (stale), or an entry is listed twice (in one list, or in both);
  *   - the Bot's SocketRoutes (internal/bot/client/socket_routes.go) names a route the instance does not serve on the socket;
  *   - a preGateway-list entry (called before the gateway exists, ruling C1) is in the socket list, or is stale.
  * Go registrations are read from source: string literals and local variables or constants assigned one, joined by +.
@@ -107,7 +107,10 @@ export function problems(go, lists, bot = []) {
       else seen.set(key, name);
     }
   }
-  for (const key of lists[PRE_GATEWAY]) {
+  lists[PRE_GATEWAY].forEach((key, i) => {
+    if (lists[PRE_GATEWAY].indexOf(key) !== i) found.push(`${key} is listed more than once in ${PRE_GATEWAY}`);
+  });
+  for (const key of new Set(lists[PRE_GATEWAY])) {
     if (socketList.has(key)) found.push(`${key} is in the preGateway list (called before the gateway exists) and must stay on HTTP, but it is in the socket list`);
     if (!go.http.has(key)) found.push(`${key} is in the preGateway list but has no Go HTTP registration`);
   }

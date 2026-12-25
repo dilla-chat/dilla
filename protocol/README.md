@@ -55,7 +55,7 @@ Notes on single routes:
 | `/v1/bot-runtime/…` in `socket` | the Bot sends them on its own socket; the app never calls them |
 | `/v1/bot-runtime/…` in `httpOnly` | the Bot's enrollment: the runtime credential's routes run before and outside any device session, and the credential finalize runs while the installation is enrolling, when the gateway admits only a joining or ready Bot |
 | `GET /v1/communities/{id}/assets`, `…/assets-group` | the asset references and the assets group id (wire 8); the sealed bodies, `…/assets/{blob_id}`, stay on HTTP like the channel blobs |
-| `GET /v1/users/{user_id}/avatar` | a user's profile picture references (wire 9); the sealed bodies, `…/avatar/{blob_id}`, stay on HTTP like the asset bodies |
+| `GET /v1/users/{user_id}/avatar` | a user's profile picture references (wire 9); the sealed bodies stay on HTTP like the asset bodies: read at `/v1/users/{user_id}/avatar/{blob_id}`, written, confirmed and deleted under `/v1/accounts/me/avatar/{blob_id}` |
 | `PUT /v1/channels/{id}/history-blobs/{blob_id}` | a history bundle part's raw bytes |
 | `GET /v1/communities/{community}/bot/webhook-avatars/{avatar}` | image bytes, like GIF media |
 | `POST /hooks/{webhook_id}/{secret}` | incoming webhooks: public, never called by the app |

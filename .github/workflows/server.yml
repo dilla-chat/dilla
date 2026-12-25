@@ -164,8 +164,8 @@ jobs:
         run: cargo fmt --all --check
       - if: needs.changes.outputs.shared != 'false'
         run: cargo clippy --workspace --exclude dilla-desktop --exclude dilla-media --exclude dilla-desktop-ui --exclude dilla-parity --exclude dilla-client --all-targets --all-features --locked -- -D warnings
-      # dilla-client and dilla-parity are excluded: dilla-client's tests need the Go test host, the WASI core and npm's
-      # typescript, and dilla-parity renders with GPUI + wgpu on a Vulkan adapter; desktop-gpui.yml runs both.
+      # dilla-client and dilla-parity are excluded: dilla-client's tests need the Go test host and the WASI core,
+      # and dilla-parity renders with GPUI + wgpu on a Vulkan adapter; desktop-gpui.yml runs both.
       # Kept as harmless headroom: the Bot store (SQLite3 Multiple Ciphers) no longer locks memory.
       - if: needs.changes.outputs.shared != 'false'
         run: |
