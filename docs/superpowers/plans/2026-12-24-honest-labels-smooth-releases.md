@@ -265,6 +265,30 @@ Rules:
 
 Not proven until a release starves again or a rehearsal with the dry-run tag: that GitHub reports the marker step as `success` on a job of a cancelled run, and that `workflow_run` fires with `conclusion: cancelled` for a run cancelled by its own job's token. The implementer checks both against GitHub's documentation and past runs in this repository (a cancelled run of any workflow with a completed step: `gh api repos/dilla-chat/dilla/actions/runs/<id>/jobs`) and says what was found.
 
+### Task 12: The server's and the Bot's logs keep to the redaction they promise
+
+Added 2026-12-25. A scout walked every log call in `internal/` and `cmd/` (`.superpowers/sdd/2026-12-24-honest-labels-smooth-releases/scout-go-logs.md`: 511 calls, a table of each). No secret, code, cookie or message text is logged. But the redactor (`internal/obs/log.go`, `redactingHandler`) works by key name on string values only, and three kinds of output go around it:
+
+1. An `id.ID` value is logged in full, as an array of 16 numbers: the 8-character shortening only catches strings and a few keys (the scout checked with a small program).
+2. Client IP addresses reach the journal at the default level: socket read and write errors (`internal/gateway/session.go:959`, `writer.go:215`: a `net.OpError` text carries both addresses), the TURN relay's pion lines (`internal/server/turn.go:863-896`, unmasked; the SFU's bridge `internal/sfu/logbridge.go` masks them), and net/http's own "TLS handshake error from IP:port" lines (no `ErrorLog` on `internal/server/tls.go:298`, `cmd/dillad/front.go:595`, `internal/gateway/bot_listener.go:122`).
+3. `internal/api/auth.go:1446` logs an OIDC email, subject and issuer. The Bot's logger has no redactor at all, and two Bot lines can carry text derived from encrypted command arguments (`internal/bot/service/music_interactions.go:241`, `cmd/dillabot/music_runtime.go:770`: a raw error and yt-dlp's stderr).
+
+Ruling on scope: the server keeps its own documented design (ids cut to 8 characters, which `protocol/09` requires for the invite reference and `docs/deploy/README.md` describes for the Bot journal); this task makes that design true everywhere and closes the leaks. It does not remove ids from the 314 call sites.
+
+**Files:**
+- Modify: `internal/obs/log.go` + tests (the handler), `cmd/dillabot` (its logger), the three `http.Server` constructions, `internal/server/turn.go` (the relay's log adapter), `internal/gateway/session.go`, `writer.go`, `internal/api/auth.go:1446`, the two Bot music lines, `docs/deploy/README.md` (what the journals hold).
+- Create: a Go test that walks non-test `internal/` and `cmd/` with `go/parser` (the scout's method) and fails for a new log call the handler cannot make safe.
+
+**Interfaces:**
+- Produces: `obs.NewLogger` unchanged in signature; the handler additionally (a) shortens any attribute value of type `id.ID`, `[16]byte`, `[]id.ID` or a `fmt.Stringer`/`slog.LogValuer` id type to 8 hex characters whatever its key, groups included; (b) masks IPv4 and IPv6 addresses with or without a port in every string value, in error text and in the message itself (one `maskAddrs`, moved from `internal/sfu/logbridge.go` to `obs` and used by both; no second copy); (c) keeps its secret-key rule. An `obs.StdLogger(*slog.Logger) *log.Logger` for `http.Server.ErrorLog`.
+
+- [ ] **Step 1: failing tests** in `internal/obs`: an `id.ID` under an arbitrary key, inside a group, and in a slice comes out as 8 hex characters; an error whose text holds `192.0.2.7:5123` and `[2001:db8::1]:443` comes out masked; a message string with an address is masked; a secret key stays `[redacted]`; a 64-character hex string in an error text is cut (find what the SFU bridge does and match it); ordinary text and numbers are untouched; a benchmark shows the handler's cost per line (report it; the request line is the hot path).
+- [ ] **Step 2:** the handler. Then the Bot uses `obs.NewLogger` (same format and level options as today: read how `cmd/dillabot` builds its logger; its journal format must not change shape for operators beyond the redaction: say exactly what changes).
+- [ ] **Step 3:** `ErrorLog` on the three servers through `obs.StdLogger`; the relay's adapter passes pion's text through the same masking; the gateway's two lines log the error's kind (`timeout`, `closed`, `reset`, `other`), not its text. Tests: a TLS handshake failure against a test server writes one redacted line through the handler and nothing to the std logger; the relay adapter masks a pion-style line.
+- [ ] **Step 4:** `auth.go:1446` logs that auto-creation failed and why (the error's kind), without email, subject or issuer. The two Bot music lines log the diagnostic's kind and exit status, never stderr text or the raw error. Tests for each.
+- [ ] **Step 5: the guard test.** It fails for: a log call that passes a value of a type the handler does not know to be safe under a key ending in `_id`, `email`, `addr`, `ip`, `url`, `path`, `name`, `title`, `reason`, `text`, `body`; a call to `fmt.Sprintf` or string concatenation that builds the message from a non-constant (messages are constants; data goes in attributes); a logger built without `obs.NewLogger`. An allowlist file with a reason per line holds today's exceptions; the test also fails for an allowlist line that no longer matches anything. Report how many lines the allowlist starts with: if it is more than about 30, stop and report the classes instead of listing them.
+- [ ] **Step 6:** `docs/deploy/README.md`: one paragraph on what the server's and the Bot's journals hold and do not hold. `gofmt`, `go vet`, `golangci-lint`, the Go tests of the touched packages on both engines where they have a Postgres leg, `npm run check:docs`. Commit (handler and tests; call sites; guard test; documents).
+
 ## Later in this batch
 
 - **Dependabot** (backlog R9): the triage is done; the config changes and the ports follow the alpha.48 release.
