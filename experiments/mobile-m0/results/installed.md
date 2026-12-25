@@ -77,8 +77,9 @@ Per user, without `sudo`, on 2026-12-25.
 | M4 | Go, `go1.27.5.darwin-arm64.tar.gz`, in `$M0_OUT/tools/go` | 1.27.5 | `sha256:fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0`, the one go.dev gives, checked before unpacking | 68,324,942 bytes downloaded, 272 MB unpacked |
 | M4 | Node, nothing downloaded: `$M0_OUT/tools/node` is a link to the one `nvm` had | 24.22.2 | none noted | – |
 | M6 | The Rust crates of `Cargo.lock` that this Mac missed | as locked | those in `Cargo.lock` (cargo checks them) | 178 MB more in `~/.cargo/registry` |
+| M6 | The Go modules of `go.mod`, in `$M0_OUT/go-mod`, from the Go module proxy | as locked | those in `go.sum`; `go mod verify` says all are as they came | 878 MB |
 
-M2 and M5, the call libraries, and the Go modules of M6 are not there yet.
+M2 and M5, the call libraries, are not there yet.
 
 ## The call library for Android
 
