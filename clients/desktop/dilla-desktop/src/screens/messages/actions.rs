@@ -56,9 +56,10 @@ pub fn report_when_done<T: 'static, E: 'static>(
 }
 
 /// What a failed command says: the unreachable-server copy for `E_NETWORK` (the request could not be sent, or the
-/// network failed), "try again in a moment" for `E_UNAVAILABLE` (the instance could not do it now and changed nothing, as
-/// a server mute or a move while the call's room cannot be listed; the socket has already sent it again a few times), else
-/// the command error with the refusal's `code`. One text for the toast and for a dialog's inline refusal.
+/// network failed), "try again in a moment" for `E_UNAVAILABLE` (the instance could not do it now, as a server mute or a
+/// move while the call's room cannot be listed; the socket has already sent it again a few times. The words claim nothing
+/// about what changed: the same request may still be running there), else the command error with the refusal's `code`.
+/// One text for the toast and for a dialog's inline refusal.
 pub fn failure_text(code: &str) -> String {
     if code == "E_NETWORK" {
         t("shell.banner.unreachable").to_owned()
@@ -457,10 +458,11 @@ mod tests {
         assert_eq!(pick(false, None), ["pin", MARK_UNREAD]);
     }
 
-    /// Honest labels Task 9, review M6: the log's row asks for the rank over the author, not for the permission alone. A
-    /// moderator is offered "remove for everyone" on a message of someone without a role, and not on a peer's.
+    /// Honest labels Task 9, review M6: the log's row and the thread pane's ask for the rank over the author, not for the
+    /// permission alone. A moderator is offered "remove for everyone" on a message of someone without a role, and not on a
+    /// peer's.
     #[test]
-    fn the_log_offers_remove_for_everyone_only_above_the_author() {
+    fn the_log_and_the_thread_pane_offer_remove_for_everyone_only_above_the_author() {
         use dilla_client::features::roles::{perm, rank};
         use dilla_client::state::channels::{Channel, ChannelGroupState, Community};
         use dilla_client::state::roles::{CommunityAccess, RoleSummary};
@@ -533,24 +535,17 @@ mod tests {
                 channel: Some(channel),
                 ..Default::default()
             };
-            crate::slots::message_actions(&item(false, false, TimelineItemState::Ok), &ctx)
+            let item = item(false, false, TimelineItemState::Ok);
+            let log = crate::slots::message_actions(&item, &ctx)
                 .iter()
-                .any(|a| a.id == MODERATE_REMOVE)
+                .any(|a| a.id == MODERATE_REMOVE);
+            let pane = crate::screens::threads::pane_entries(&item, &ctx, None)
+                .iter()
+                .any(|e| e.id == MODERATE_REMOVE);
+            [log, pane]
         };
-        assert!(offered(Vec::new()), "above the author");
-        assert!(!offered(vec![mods]), "an equal rank");
-    }
-
-    /// The thread pane's rows read the same bits (its `pane_actions` is private to the threads area, so its source is
-    /// pinned): never the channel's bits alone, which say nothing about the author.
-    #[test]
-    fn the_thread_pane_reads_the_bits_over_the_message() {
-        let source = include_str!("../threads/view.rs");
-        let from = source.find("fn pane_actions(").expect("the pane's rule");
-        let body = &source[from..];
-        let body = &body[..body.find("\n}\n").expect("its end")];
-        assert!(body.contains("bits_over_message("));
-        assert!(!source.contains("viewer_channel_bits"));
+        assert_eq!(offered(Vec::new()), [true, true], "above the author");
+        assert_eq!(offered(vec![mods]), [false, false], "an equal rank");
     }
 
     /// Task 28 wave 2 (lane A), MessageItem.tsx: "remove for everyone" is another person's stored message, offered to a
