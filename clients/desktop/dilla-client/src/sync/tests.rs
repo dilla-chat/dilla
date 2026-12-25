@@ -1400,6 +1400,8 @@ struct Backlog {
     message_reads: AtomicUsize,
     /// How many removal feed reads still fail with 503 (the rest answer an empty page at the asked cursor).
     feed_fails: AtomicUsize,
+    /// How many are refused before that with the 404 of a lost leaf.
+    feed_gone: AtomicUsize,
     /// The `next_seq` the heal-state answers.
     next_seq: AtomicU64,
 }
@@ -1437,7 +1439,11 @@ impl super::requests::RequestSink for Backlog {
         } else if route.contains("/handshakes?") {
             (200, Value::Array(Vec::new()).encode())
         } else if let Some(query) = route.split("/moderation/removals?after=").nth(1) {
-            if take(&self.feed_fails) {
+            if take(&self.feed_gone) {
+                let refusal = [Value::Text("E_NOT_FOUND".into()), Value::Text("".into())];
+                let refusal = refusal.into_iter().chain([Value::Null]).collect();
+                (404, Value::Array(refusal).encode())
+            } else if take(&self.feed_fails) {
                 (503, Vec::new())
             } else {
                 let after: u64 = query.split('&').next().unwrap().parse().unwrap();
@@ -1470,6 +1476,7 @@ async fn backlog_engine(heal_fails: usize, message_fails: usize) -> (Arc<Engine>
         heal_reads: AtomicUsize::new(0),
         message_reads: AtomicUsize::new(0),
         feed_fails: AtomicUsize::new(0),
+        feed_gone: AtomicUsize::new(0),
         next_seq: AtomicU64::new(0),
     });
     socket.attach_sink(Some(sink.clone() as Arc<dyn super::requests::RequestSink>));
@@ -1657,6 +1664,7 @@ fn a_community_group_is_read_only_while_active() {
 #[derive(Default)]
 struct GateEvents {
     seen: Mutex<Vec<&'static str>>,
+    why: Mutex<Vec<super::removals::FeedFailure>>,
     owed: std::sync::OnceLock<super::RemovalsOwed>,
     owed_seen: Mutex<Vec<bool>>,
 }
@@ -1689,7 +1697,8 @@ impl SyncHooks for GateEvents {
     fn removals_read(&self, _: [u8; 16], _: bool) {
         self.push("read");
     }
-    fn removals_unread(&self, _: [u8; 16], _: super::removals::FeedFailure) {
+    fn removals_unread(&self, _: [u8; 16], why: super::removals::FeedFailure) {
+        self.why.lock().unwrap().push(why);
         self.push("unread");
     }
 }
@@ -1718,6 +1727,7 @@ async fn gated_engine_and_store(
         heal_reads: AtomicUsize::new(0),
         message_reads: AtomicUsize::new(0),
         feed_fails: AtomicUsize::new(feed_fails),
+        feed_gone: AtomicUsize::new(0),
         next_seq: AtomicU64::new(0),
     });
     socket.attach_sink(Some(sink.clone() as Arc<dyn super::requests::RequestSink>));
@@ -1960,6 +1970,46 @@ async fn a_call_whose_rows_cannot_be_read_after_it_marks_its_scope() {
     assert!(engine.clone().feed_read(other).await.is_ok());
     assert!(!owed.contains(&other));
     assert!(owed.contains(&G));
+}
+
+/// A feed that waited for the group's backlog is read again as soon as that is in, not at the publisher's next retry.
+#[tokio::test(start_paused = true)]
+async fn a_feed_that_waited_for_the_backlog_is_read_when_it_is_in() {
+    let (engine, events, _sink) = gated_engine(0).await;
+    {
+        let mut st = engine.st();
+        (st.ready_gen, st.swept_gen) = (1, 1);
+        st.backlog_owed.insert(G, Default::default());
+        st.feed_waits.insert(G);
+    }
+    engine.backlog_read(G).await;
+    let read = || events.seen().contains(&"read");
+    assert!(eventually(Duration::from_secs(1), read).await);
+    engine.stop();
+}
+
+/// A leaf lost as a message is applied leaves the feed to the retry, which resyncs the group: the refusal is not final.
+#[tokio::test(start_paused = true)]
+async fn a_lost_leaf_met_on_an_apply_is_left_to_the_retry() {
+    let (engine, events, sink) = gated_engine(0).await;
+    sink.feed_gone.store(1, Ordering::Release);
+    let applied = super::timeline::ApplyResult {
+        state: 2,
+        epoch: 1,
+        next_seq: 2,
+        new_seqs: vec![1],
+        ..Default::default()
+    };
+    let _ = engine
+        .clone()
+        .apply_hook(G, applied, super::Source::CatchUp)
+        .await;
+    use super::removals::FeedFailure::Transient;
+    assert!(matches!(
+        events.why.lock().unwrap().last(),
+        Some(Transient(_))
+    ));
+    engine.stop();
 }
 
 /// Final review O1: a row that cannot be read is no missing row. Its feed read fails for now and leaves the mark, and an

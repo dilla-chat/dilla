@@ -1941,9 +1941,15 @@ trusted list changes nothing, and the client judges by the list it has.
 
 A signer the client may still come to know is not one it cannot verify. While the
 group's own backlog since the last connection is unread, or while the request for a
-present member's device list fails (no answer, `429` or `5xx`), the client does not
-apply that signer's entries as unverified. It stops before the entry, shows no messages
-of the channel, as after any failed read of the feed, and tries again.
+present member's device list fails for any reason, the client does not apply that signer's
+entries as unverified. An answer that there is no such user or list is not a failure. The
+client stops before the entry, shows no messages of the channel, as after any failed read
+of the feed, and tries again.
+
+A request for a signer's list or history that keeps failing has an end. After ten minutes
+of tries at an entry, without the time in which the backlog is unread, the client applies
+that entry as unverified, also when an older list it has would vouch for the signer. It
+then moves on.
 
 An unverified removal only hides its target. The message is not shown, found, pinned,
 quoted, shared or delivered, whether it arrived before the entry or arrives after it.

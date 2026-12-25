@@ -2004,6 +2004,11 @@ pub mod read_faults {
             .is_some_and(|g| engine.backlog_pending(g.group_id))
     }
 
+    /// `client`'s removal feeds have waited `by` longer for each device list they wait for. Answers whether any does.
+    pub async fn age_list_waits(client: &super::Client, by: std::time::Duration) -> bool {
+        client.inner.engine.age_list_waits(by).await
+    }
+
     /// Whether `client`'s engine ran the last ready's job to its end ([`crate::sync::Engine::ready_job_done`]).
     pub fn ready_job_done(client: &super::Client) -> bool {
         client.inner.engine.ready_job_done()

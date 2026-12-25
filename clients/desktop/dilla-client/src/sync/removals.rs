@@ -25,7 +25,7 @@ use crate::state::messages::TimelineUnavailable;
 
 use super::SyncError;
 use super::api::{Api, ApiError, CoreHandle, with_core};
-use super::trust::{ReadFailure, head_attestation, read_history, signed_head_list};
+use super::trust::{ReadFailure, TrustMemory, head_attestation, read_history, signed_head_list};
 use super::value::{self, DecodeError, arr};
 
 /// removals.ts `PAGE_LIMIT` (routes.ts `MODERATION_REMOVALS_PAGE`).
@@ -95,7 +95,7 @@ pub(crate) fn not_read_yet() -> FeedFailure {
 }
 
 /// Whether an error of the transport or of the instance is one the same request may not meet later.
-pub(super) fn transient(e: &ApiError) -> bool {
+fn transient(e: &ApiError) -> bool {
     match e.status {
         0 => TRANSIENT_LOCAL.contains(&e.code.as_str()),
         status => status >= 500 || status == 429,
@@ -196,12 +196,16 @@ fn check_page(page: &RemovalPage, cursor: u64) -> Result<(), SyncError> {
 /// A moderator, by user id, and their entries of one page.
 type ActorEntries = ([u8; 16], Vec<RemovalFeedEntry>);
 
+fn actor_of(row: &RemovalFeedEntry) -> Result<[u8; 16], SyncError> {
+    let proof = RemovalProof::decode(&row.proof).map_err(|_| feed_error("malformed proof"))?;
+    Ok(*proof.actor_user.as_bytes())
+}
+
 /// The entries of `page` by actor, in the order the actors first appear.
 fn actors_of(page: &RemovalPage) -> Result<Vec<ActorEntries>, SyncError> {
     let mut out: Vec<ActorEntries> = Vec::new();
     for row in &page.rows {
-        let proof = RemovalProof::decode(&row.proof).map_err(|_| feed_error("malformed proof"))?;
-        let actor = *proof.actor_user.as_bytes();
+        let actor = actor_of(row)?;
         match out.iter_mut().find(|(a, _)| *a == actor) {
             Some((_, rows)) => rows.push(row.clone()),
             None => out.push((actor, vec![row.clone()])),
@@ -249,36 +253,40 @@ pub(crate) enum Unchecked {
 pub(crate) enum KnownLater {
     /// Anyone: the group's members are not all read since the last ready, so the signer may be one of them.
     Anyone,
-    /// These members, whose signed lists could not be read for now.
+    /// These members, whose signed lists could not be read for now, for as long as an entry waits.
     Members(HashSet<[u8; 16]>),
 }
 
-impl KnownLater {
-    fn holds(&self, entry: &RemovalFeedEntry) -> bool {
-        match self {
-            Self::Anyone => true,
-            Self::Members(users) => RemovalProof::decode(&entry.proof)
-                .is_ok_and(|p| users.contains(p.actor_user.as_bytes())),
-        }
-    }
+/// What a read of a moderator's history came to ([`refresh_actor`]).
+enum Refreshed {
+    /// The instance answered, whatever its answer is worth.
+    Answered,
+    /// This device trusts no list of theirs to go on from: nothing was asked.
+    NotAsked,
+    /// No request got it, or it was refused.
+    Unanswered,
 }
 
 /// A core error that says nothing about the entry: the store could not be read or written.
 fn store_failed(e: &SyncError) -> bool {
-    !matches!(e, SyncError::Core(c) if c.code != "E_CORE_STORAGE" && c.code != "E_CORE_RELOAD")
+    !matches!(e, SyncError::Core(c) if !store_code(c.code))
+}
+
+/// The core's codes of a store that could not be read or written.
+pub(super) fn store_code(code: &str) -> bool {
+    matches!(code, "E_CORE_STORAGE" | "E_CORE_RELOAD")
 }
 
 /// Refreshes the signed device-list history of `actor` before `entries`, their removals of one page, are judged. It
 /// extends a list this device already trusts; what it cannot do (no such list, a history that does not chain or is too
-/// long to read) leaves the entries to be judged by what is there. Only a request that failed or was refused and a store
-/// that failed are errors, and both are tried again.
+/// long to read) leaves the entries to be judged by what is there. A store that failed is an error, tried again.
 async fn refresh_actor(
     core: &CoreHandle,
     api: &Api,
     group: [u8; 16],
     actor: [u8; 16],
     entries: Vec<RemovalFeedEntry>,
-) -> Result<(), SyncError> {
+) -> Result<Refreshed, SyncError> {
     let mut read = None;
     // An entry with a fault of its own answers for itself only: another one of the page may carry the refresh.
     for entry in entries {
@@ -292,12 +300,12 @@ async fn refresh_actor(
             };
             let (head, history) = match read_history(api, &actor, cached).await {
                 Ok(read) => read,
-                Err(ReadFailure::Api(_)) => return Err(stale()),
-                Err(ReadFailure::Stale) => return Ok(()),
+                Err(ReadFailure::Api(_)) => return Ok(Refreshed::Unanswered),
+                Err(ReadFailure::Stale) => return Ok(Refreshed::Answered),
             };
             ingest_account_kind(core, actor, &head).await;
             let Ok(list) = signed_head_list(&head) else {
-                return Ok(());
+                return Ok(Refreshed::Answered);
             };
             read = Some(Arc::new((history, list)));
         }
@@ -306,22 +314,32 @@ async fn refresh_actor(
             c.refresh_removal_actor_history(&group, &entry, &signed.0, &signed.1)
         });
         match refreshed.await.map_err(SyncError::from) {
-            Ok(_) => return Ok(()),
+            Ok(_) => return Ok(Refreshed::Answered),
             Err(e) if store_failed(&e) => return Err(e),
             Err(_) => {}
         }
     }
-    Ok(())
+    Ok(if read.is_some() {
+        Refreshed::Answered
+    } else {
+        Refreshed::NotAsked
+    })
 }
 
 /// removals.ts `recoverModerationRemovals` for one community group: reads the feed from the core's durable cursor and
 /// ingests every entry, each moderator's history refreshed first. Answers how many entries were ingested. Must run on
 /// the group's lane (it reads and moves the group's cursor). Any error means the timeline is not to be published yet
 /// (the next apply, ready or open tries again).
+///
+/// An entry waits for its moderator's list only so long ([`TrustMemory::list_wait_over`]): then it is ingested as one
+/// that cannot be checked, and stays so when the list comes later. While `behind`, that time does not count. Judging
+/// stored unverified removals again is in the backlog.
 pub(crate) async fn recover_group(
     core: &CoreHandle,
     api: &Api,
+    trust: &tokio::sync::Mutex<TrustMemory>,
     group: [u8; 16],
+    behind: bool,
     unchecked: Unchecked,
 ) -> Result<u64, SyncError> {
     // core-port.ts `removalCursor`: an ingest of nothing answers the cursor.
@@ -334,22 +352,63 @@ pub(crate) async fn recover_group(
             return Ok(ingested);
         }
         // Each previously trusted actor's signed history is refreshed before any proof of the page is verified.
+        // Every actor is tried before the feed stops for one, so that the waits run side by side.
+        let mut refreshed = HashMap::new();
         for (actor, entries) in actors_of(&page)? {
-            refresh_actor(core, api, group, actor, entries).await?;
+            let read = refresh_actor(core, api, group, actor, entries).await?;
+            refreshed.insert(actor, read);
+        }
+        // The entries judged by no list, and those that wait.
+        let (mut unread, mut held, mut waits) = (HashSet::new(), HashSet::new(), false);
+        for row in &page.rows {
+            let (actor, entry) = (actor_of(row)?, (group, row.revision));
+            let mut trust = trust.lock().await;
+            let now = tokio::time::Instant::now();
+            match (refreshed.get(&actor), &unchecked) {
+                (Some(Refreshed::Unanswered), _) => {
+                    if trust.list_wait_over(entry, actor, now, !behind) {
+                        unread.insert(row.revision);
+                    } else {
+                        waits = true;
+                    }
+                }
+                (_, Unchecked::Hide { known_later }) => {
+                    let later = match known_later {
+                        KnownLater::Anyone => true,
+                        KnownLater::Members(users) => {
+                            users.contains(&actor)
+                                && !trust.list_wait_over(entry, actor, now, !behind)
+                        }
+                    };
+                    if later {
+                        held.insert(row.revision);
+                    }
+                }
+                (_, Unchecked::Report) => {}
+            }
+        }
+        if waits {
+            return Err(stale());
         }
         for row in &page.rows {
             let (one, revision) = (row.clone(), row.revision);
+            // The list this device has may be older than what no request gets: it vouches for nothing.
+            let uncheckable = unread.contains(&revision);
             let passed_over = match &unchecked {
+                _ if uncheckable => None,
                 Unchecked::Report => Some(SyncError::Core(dilla_core::client::ClientError {
                     code: "E_CORE_INPUT",
                     detail: "a removal is not verified".into(),
                 })),
-                Unchecked::Hide { known_later } => known_later.holds(row).then(stale),
+                Unchecked::Hide { .. } => held.contains(&revision).then(stale),
             };
             let must_verify = passed_over.is_some();
             let persisted = with_core(core, move |c| {
                 if must_verify && !c.removal_verifies(&group, &one)? {
                     return Ok(None);
+                }
+                if uncheckable {
+                    return c.ingest_unchecked_removal(&group, &one).map(Some);
                 }
                 c.ingest_removals(&group, std::slice::from_ref(&one))
                     .map(Some)
@@ -361,6 +420,7 @@ pub(crate) async fn recover_group(
             if persisted != revision {
                 return Err(feed_error("core cursor mismatch"));
             }
+            trust.lock().await.list_wait_ended(&(group, revision));
             ingested += 1;
         }
         cursor = page.next_revision;

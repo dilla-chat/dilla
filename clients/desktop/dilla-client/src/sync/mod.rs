@@ -1634,19 +1634,31 @@ impl Engine {
             if r.epoch_changed {
                 self.trust.lock().await.forget_group(&g);
             }
-            let feed_read = !self.is_community_group(g).await
-                || match self.recover_removals_with(g, TrustRetry::Apply).await {
-                    Ok(_) => true,
+            let unread = match self.has_feed(g).await {
+                Some(false) => None,
+                Some(true) => match self.recover_removals_with(g, TrustRetry::Apply).await {
+                    Ok(_) => None,
                     Err(e) => {
                         log::warn!(
                             "sync: a removal feed read on apply failed: status {} code {}",
                             e.api().map_or(0, |a| a.status),
                             e.code()
                         );
-                        self.hooks.removals_unread(g, removals::classify(&e));
-                        false
+                        // A lost leaf is resynced by the retry ([`Engine::feed_read`]).
+                        Some(if self.membership_lost(g, &e).await {
+                            removals::not_read_yet()
+                        } else {
+                            removals::classify(&e)
+                        })
                     }
-                };
+                },
+                // The retry finds out whether there is a feed to read.
+                None => Some(removals::not_read_yet()),
+            };
+            let feed_read = unread.is_none();
+            if let Some(why) = unread {
+                self.hooks.removals_unread(g, why);
+            }
             if feed_read {
                 self.hooks.group_changed(g);
             }
@@ -1729,10 +1741,12 @@ impl Engine {
     /// then, whatever the reason (the moderator left, a device's times disagree), hides its own message only. Two things
     /// are no such reason, and the feed waits before the entry as after a failed read: the moderator's list could not be
     /// read for now, and the group's own backlog is not read, which may bring the moderator in
-    /// ([`Engine::backlog_read`] reads the feed again then). The caller reports `g` once its feed is in; the refresh may
+    /// ([`Engine::backlog_read`] reads the feed again then). The first of the two has an end
+    /// ([`crate::account::keypackages::LIST_WAIT_MAX_MS`]). The caller reports `g` once its feed is in; the refresh may
     /// report every group changed, and the publisher's gate holds those whose feed is not.
     ///
-    /// The read leaves are forgotten at most once per group per ready (the annotations kept). A success is reported
+    /// The read leaves are forgotten once per group per ready, and when a wait for a list ends (the annotations kept). A
+    /// success is reported
     /// ([`SyncHooks::removals_read`]).
     async fn recover_removals(&self, g: Gid) -> Result<u64, SyncError> {
         self.recover_removals_with(g, TrustRetry::Read).await
@@ -1746,22 +1760,27 @@ impl Engine {
             TrustRetry::Apply => st.apply_trust_tried.insert(g),
         };
         let started = self.removals_owed.read_started();
-        let read = match removals::recover_group(&self.core, &self.api, g, Unchecked::Report).await
-        {
+        let recover = |behind, unchecked| {
+            removals::recover_group(&self.core, &self.api, &self.trust, g, behind, unchecked)
+        };
+        let read = match recover(self.behind(g), Unchecked::Report).await {
             Err(SyncError::Core(e)) if e.code == "E_CORE_INPUT" && !self.stopped() => {
-                let forget = first_try(&mut self.st());
-                if forget {
+                let first = first_try(&mut self.st());
+                let now = Instant::now();
+                if first || self.trust.lock().await.a_list_wait_ends(&g, now) {
                     self.forget_before_removal_retry().await;
                 }
-                self.refresh_trust().await;
-                let known_later = if self.behind(g) {
+                self.refresh_trust_for(Some(g)).await;
+                let behind = self.behind(g);
+                if behind {
                     self.st().feed_waits.insert(g);
-                    removals::KnownLater::Anyone
-                } else {
-                    removals::KnownLater::Members(self.trust.lock().await.unanswered())
+                }
+                let unanswered = self.trust.lock().await.unanswered();
+                let known_later = match unanswered {
+                    Some(users) if !behind => removals::KnownLater::Members(users),
+                    _ => removals::KnownLater::Anyone,
                 };
-                let unchecked = Unchecked::Hide { known_later };
-                removals::recover_group(&self.core, &self.api, g, unchecked).await
+                recover(behind, Unchecked::Hide { known_later }).await
             }
             other => other,
         };
@@ -1771,6 +1790,12 @@ impl Engine {
             self.hooks.removals_read(g, mark);
         }
         read
+    }
+
+    /// [`trust::TrustMemory::age_list_waits`].
+    #[cfg(feature = "testing")]
+    pub(crate) async fn age_list_waits(&self, by: Duration) -> bool {
+        self.trust.lock().await.age_list_waits(by)
     }
 
     /// Whether the last ready still owes `g`'s backlog: the group's members may not be the ones this device knows.
@@ -1783,7 +1808,12 @@ impl Engine {
     /// groups whose removal feed the core can ingest. A row that cannot be read may be one: its feed is asked for, so
     /// the failure is met there and the group is not taken for one without removals.
     async fn is_community_group(&self, g: Gid) -> bool {
-        self.try_row(g).await.is_none_or(|row| {
+        self.has_feed(g).await.unwrap_or(true)
+    }
+
+    /// [`Engine::is_community_group`], `None` when the row cannot be read.
+    async fn has_feed(&self, g: Gid) -> Option<bool> {
+        self.try_row(g).await.map(|row| {
             row.is_some_and(|r| {
                 r.kind == 0 && r.state == 2 && r.community_id.is_some() && !r.pending_commit
             })
@@ -3472,8 +3502,20 @@ impl Engine {
     /// The controller's `refreshTrust`: reads the signed device lists of the leaves the core cannot judge yet, and
     /// releases the rows they held.
     pub async fn refresh_trust(&self) {
+        self.refresh_trust_for(None).await;
+    }
+
+    /// [`Engine::refresh_trust`], for the feed of `reading` when that is what asks. Any other feed that waited for a list
+    /// this answered is read again at once.
+    async fn refresh_trust_for(&self, reading: Option<Gid>) {
         let due = trust::refresh(self, now_s()).await;
         self.arm_trust_retry(due);
+        let feeds = self.trust.lock().await.take_answered_feeds();
+        if let Some(this) = self.me.upgrade() {
+            for g in feeds.into_iter().filter(|g| Some(*g) != reading) {
+                this.request_removal_read(g);
+            }
+        }
     }
 
     /// A leaf whose read or ingest failed is tried again once its backoff is due (`trust::TrustMemory::failed`): one

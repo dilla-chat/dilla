@@ -3048,7 +3048,8 @@ mod removal {
     /// A removal whose moderator is no longer in the server, read by a device that comes afterwards. Such a device has
     /// no cursor, so it reads the channel's removals from the first one, and it never saw a leaf of the moderator's.
     ///
-    /// CORE-C1: that device cannot check the removal, so it hides the removal's message and nothing else: the device reads the channel, sends to it, and neither sees nor finds what was removed.
+    /// CORE-C1: that device cannot check the removal, so it hides the removal's message and nothing else: it reads the
+    /// channel, sends to it, and neither sees nor finds what was removed.
     mod departed {
         use std::path::PathBuf;
         use std::sync::Arc;
@@ -3060,7 +3061,9 @@ mod removal {
         use dilla_client::state::ChannelGroupState;
         use dilla_client::store::open_store;
         use dilla_client::sync::GroupRow;
-        use dilla_client::sync::trust::faults::fail_device_list_reads;
+        use dilla_client::sync::trust::faults::{
+            fail_device_list_reads, fail_device_list_reads_with,
+        };
         use dilla_client::testing::host::PASSWORD;
 
         use super::super::world::{Socket, hex, repo_root, stop};
@@ -3456,18 +3459,131 @@ mod removal {
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
         async fn a_removal_waits_for_a_device_list_that_was_not_read() {
-            let (_host, bea, cato, c, ch, seq) =
-                removed_while_away("c1-unread", Then::Stays, true).await;
-            let fault = fail_device_list_reads(bea.device_id, cato.user_id);
-            let b = start(&bea).await;
+            // A rate limit, a session that ended, a proxy's refusal, an answer that is no list.
+            for (tag, status, code) in [
+                ("c1-unread", 429, "E_RATE_LIMITED"),
+                ("c1-unread401", 401, "E_UNAUTHORIZED"),
+                ("c1-unread403", 403, "E_HTTP"),
+                ("c1-undecoded", 0, "E_DECODE"),
+            ] {
+                let (_host, bea, cato, c, ch, seq) =
+                    removed_while_away(tag, Then::Stays, true).await;
+                let fault = fail_device_list_reads_with(bea.device_id, cato.user_id, status, code);
+                let b = start(&bea).await;
+                general(&b, c).await;
+                assert!(fault.trust_pass_failed(Duration::from_secs(30)).await);
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                assert_eq!(aside(&bea, seq), None, "{tag}: judged unread");
+                assert!(!b.state().borrow().timelines.contains_key(&ch), "{tag}");
+                fault.lift();
+                assert!(!hidden(&b, ch, seq).await, "{tag}: it could be checked");
+                stop(b).await;
+            }
+        }
+
+        /// Bea's device meets `ch`'s removal at `seq` while no request gets the list of its moderator, `by`. Nine minutes on
+        /// the channel is still closed and nothing is judged. `answered`: the list comes then, and the removal is checked.
+        /// Otherwise the tenth minute hides the message as one that could not be checked, its text kept, and opens the
+        /// channel.
+        async fn waits_ten_minutes(
+            bea: &Person,
+            by: [u8; 16],
+            c: CommunityId,
+            (ch, seq): (ChannelId, u64),
+            answered: bool,
+        ) {
+            use dilla_client::client::read_faults::age_list_waits;
+            const MINUTE: Duration = Duration::from_secs(60);
+            let fault = fail_device_list_reads(bea.device_id, by);
+            let b = start(bea).await;
             general(&b, c).await;
-            assert!(fault.trust_pass_failed(Duration::from_secs(30)).await);
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            let shown = b.state().borrow().timelines.get(&ch).cloned();
-            assert!(shown.is_none_or(|t| t.items.is_empty()), "judged unread");
-            fault.lift();
-            assert!(!hidden(&b, ch, seq).await, "it could be checked");
+            let closed = async |when: &str| {
+                let refused = fault.refused();
+                let deadline = std::time::Instant::now() + MINUTE;
+                while fault.refused() == refused || !age_list_waits(&b, Duration::ZERO).await {
+                    assert!(std::time::Instant::now() < deadline, "{when}: no try");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                let s = b.state().borrow().clone();
+                assert!(!s.timelines.contains_key(&ch), "{when}: open");
+                assert_eq!(aside(bea, seq), None, "{when}: judged");
+            };
+            let again = || {
+                b.disconnect();
+                b.reconnect();
+            };
+            closed("at first").await;
+            assert!(age_list_waits(&b, 9 * MINUTE).await);
+            again();
+            closed("after nine minutes").await;
+            if answered {
+                fault.lift();
+                again();
+                assert!(!hidden(&b, ch, seq).await, "it could be checked");
+                assert_eq!(aside(bea, seq), None);
+            } else {
+                assert!(age_list_waits(&b, MINUTE).await);
+                again();
+                assert!(hidden(&b, ch, seq).await, "nobody was asked");
+                assert_eq!(aside(bea, seq).as_deref(), Some(BODY));
+                still_reads(&b, ch, "after ten minutes").await;
+            }
             stop(b).await;
+        }
+
+        /// The text `who`'s device set aside of the message at `seq`.
+        fn aside(who: &Person, seq: u64) -> Option<String> {
+            use rusqlite::OptionalExtension;
+            let conn = dilla_client::store::open_connection(&who.cfg, who.kc.as_ref()).unwrap();
+            let conn = conn.lock().unwrap();
+            let sql = "SELECT body FROM app_removal_held WHERE seq=?1";
+            conn.query_row(sql, [i64::try_from(seq).unwrap()], |r| r.get(0))
+                .optional()
+                .unwrap()
+        }
+
+        /// A moderator the device has no list of.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_list_that_never_comes_closes_the_channel_for_ten_minutes() {
+            let (_host, bea, cato, c, ch, seq) =
+                removed_while_away("c1-never", Then::Stays, true).await;
+            waits_ten_minutes(&bea, cato.user_id, c, (ch, seq), false).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_list_that_comes_in_the_ninth_minute_checks_the_removal() {
+            let (_host, bea, cato, c, ch, seq) =
+                removed_while_away("c1-ninth", Then::Stays, true).await;
+            waits_ten_minutes(&bea, cato.user_id, c, (ch, seq), true).await;
+        }
+
+        /// A moderator whose list the device has, and cannot learn whether it is the newest: it does not vouch.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_known_moderators_newer_list_is_waited_for_as_long() {
+            for (tag, answered) in [("c1-known", false), ("c1-known9", true)] {
+                let (_host, ada, bea, c) = pair(tag, 0).await;
+                let (a, b) = (start(&ada).await, start(&bea).await);
+                let ch = general(&a, c).await;
+                general(&b, c).await;
+                joined(&a, ch).await;
+                joined(&b, ch).await;
+                b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+                let (msg, seq) = stored(&b, ch).await;
+                assert_eq!(stored(&a, ch).await, (msg, seq));
+                stop(b).await;
+                bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
+                let removed = a
+                    .moderation()
+                    .remove_message(ch, msg, seq, REASON, BODY)
+                    .await;
+                assert_eq!(removed.expect("an answer").removal, Removal::Accepted);
+                waits_ten_minutes(&bea, ada.user_id, c, (ch, seq), answered).await;
+                stop(a).await;
+            }
         }
 
         /// `who` joins `c` by an invite of `owner`'s.
