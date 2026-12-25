@@ -1186,12 +1186,15 @@ It signs the exact removal preimage above after validating the 30-second window.
 
 Op17 accepts only a text group bound to the installation's community. Empty
 entries query its durable cursor. Nonempty entries must have contiguous revisions
-after that cursor; an exact replay is allowed, while a conflicting replay or gap
-fails without a partial write. The core checks each proof's group and community,
-server acceptance window, signed device-list chain anchored to the pinned user
-key, device validity at acceptance and detached signature. An actor whose
-authenticated signing history is unavailable fails closed. Each successful page
-atomically stores tombstones and its cursor, and suppresses late message content.
+after that cursor; an exact replay is allowed, while a conflicting replay, a gap, a
+proof that does not decode or a number out of range fails without a partial write.
+The core checks each proof's group and community, server acceptance window, signed
+device-list chain anchored to the pinned user key, device validity at acceptance
+and detached signature. An entry that fails one of these checks, or whose actor has
+no authenticated signing history here, is applied as an unverified removal
+(§ Role delegation and human moderation API) and does not fail the page: a queued
+event of its target is not delivered. Each successful page atomically stores
+tombstones and its cursor, and suppresses late message content.
 
 Op18 requires an active text group in the installation's community and an
 existing pinned, signed device-list cache for the proof actor. With both history
@@ -1914,21 +1917,50 @@ proof is outside its acceptance window, the server returns
 request ID. Clients must preserve the exact proof after any unknown network
 outcome and must not infer expiry from transport errors.
 
-A client that cannot verify one entry of the recovery feed never gets past it and
-shows no messages of that channel. Clients judge the signer by the signed device
-list (`03` § Device list), not by the instance's device record. So at acceptance
-the instance makes these comparisons against the newest list it stores for the
-account: the first entry that names the proof's `actor_device` must carry the
-`dsk_pub` that verifies the signature, with `added_at <= accepted_at` and
-`revoked_at` null or `accepted_at < revoked_at`, where `accepted_at` is the
-instance's own time that the feed carries. Otherwise, and when the account has
-published no list, the answer is `400 E_INVALID_REQUEST` and nothing is stored. The
-instance makes this check last, after the acceptance window. The signature is
-verified strictly, as clients do: one that RFC 8032 verification alone would take,
-with a public key or an `R` of small order, is `401 E_UNAUTHENTICATED`.
+A client reads the recovery feed in order and verifies each entry. Two kinds of fault
+have two answers:
 
-These checks do not cover every entry a client can refuse. The instance accepts a
-removal that some clients refuse in three cases:
+- The feed itself does not hold together: a page or a proof does not decode, a
+  revision is skipped or repeated with other content, or a revision, a target or an
+  acceptance time is out of range. The client fails closed. It cannot tell which
+  removals it is missing, so it does not move its cursor and shows no messages of the
+  channel.
+- The entry names its target, but the client cannot verify who signed it, for any
+  reason: the signer's user key is not pinned, the device list does not name the
+  device with that key or says that it was added later or revoked earlier, the
+  signature or the acceptance window does not check, or the proof names another group
+  or community. The client applies the entry as an **unverified removal** and moves its
+  cursor on.
+
+An unverified removal only hides its target. The message is not shown, found, pinned,
+quoted, shared or delivered, whether it arrived before the entry or arrives after it.
+The client wipes nothing on such an entry's word: it keeps the stored text and files,
+does not delete its own uploaded blobs, and does not take the entry as the outcome of a
+removal that is still waiting for one. It remembers that the removal is unverified and
+tells the person that it could not check who removed the message. If a verified entry
+for the same target follows, or the author's own delete does, that one applies in full.
+The client does not go back to an unverified entry by itself.
+
+An instance that forges entries can therefore hide messages one by one, one entry for
+each, and the client marks every one of them as unverified. If one such entry closed the
+channel, a single forged entry would hide all of its messages. The rule does not help an
+instance to keep a removed message visible: for that it must withhold the newest
+entries, which a client cannot detect, or break the feed, which closes the channel.
+
+Clients judge the signer by the signed device list (`03` § Device list), not by the
+instance's device record. So at acceptance the instance makes these comparisons
+against the newest list it stores for the account: the first entry that names the
+proof's `actor_device` must carry the `dsk_pub` that verifies the signature, with
+`added_at <= accepted_at` and `revoked_at` null or `accepted_at < revoked_at`, where
+`accepted_at` is the instance's own time that the feed carries. Otherwise, and when
+the account has published no list, the answer is `400 E_INVALID_REQUEST` and nothing
+is stored. The instance makes this check last, after the acceptance window. The
+signature is verified strictly, as clients do: one that RFC 8032 verification alone
+would take, with a public key or an `R` of small order, is `401 E_UNAUTHENTICATED`.
+
+These checks do not cover every entry that a client cannot verify. The instance accepts
+a removal that some clients apply only as an unverified removal, in these cases among
+others:
 
 - A list published after the acceptance changes the answer for a client that has not
   read the entry yet, for example with a `revoked_at` at or before `accepted_at`.
@@ -1937,6 +1969,8 @@ removal that some clients refuse in three cases:
   goes on judging by the earlier list, which may not name the signer.
 - The client has not pinned the signer's user key, or has pinned another one. The
   instance does not know what a client has pinned.
+- The client's trusted list of the account is more than 1024 versions behind the newest
+  one. It does not read a history that long.
 
 Role lists have at most 100 unique ids and entries are `[role_id, emoji|null]`,
 emoji at most32 UTF8 bytes. Configuring human must satisfy normal rank and

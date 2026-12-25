@@ -229,6 +229,7 @@ fn apply_message(
     group: &DillaGroup,
 ) -> Result<(bool, bool), StorageError> {
     if row.deleted {
+        super::removals::release_held(c, id, row.seq)?;
         let stored = stored_kind(c, id, row.seq)?;
         fold::record_own_purge(c, id, row.seq, &own.user_id)?;
         // A sender's deletion wins over any provenance, as `message_deleted` (op 21) does
@@ -305,6 +306,7 @@ fn apply_message(
     // suppresses presentation and retained plaintext; it is never treated as an MLS envelope.
     if super::removals::is_tombstoned(c, id, row.seq)? {
         insert_message(c, &empty_message(id, row, STATUS_DELETED, ""))?;
+        super::removals::keep_unverified_local(c, id, row.seq)?;
         super::search::index_fold(c, id, row.seq)?;
         return Ok((true, false));
     }
@@ -781,6 +783,7 @@ impl ClientCore {
             return Err(ClientError::new(E_CORE_STATE, "state 4"));
         }
         let (changed, proposals): (usize, i64) = self.write(|_, u| Ok(u.with_conn(|c| {
+            super::removals::release_held(c, id, seq)?;
             let stored = stored_kind(c, id, seq)?;
             // The blanking below drops the blob ids, and the removal feed is read only after it.
             fold::record_own_purge(c, id, seq, &own.user_id)?;
@@ -1181,6 +1184,7 @@ impl ClientCore {
                                         } else {
                                             insert_message(c, &empty_message(id, m, STATUS_DELETED, ""))?;
                                         }
+                                        super::removals::keep_unverified_local(c, id, m.seq)?;
                                         super::search::index_fold(c, id, m.seq)?;
                                         return Ok(());
                                     }

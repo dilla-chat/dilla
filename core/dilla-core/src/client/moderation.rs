@@ -56,8 +56,9 @@ pub struct ManualWarningEvidence {
 }
 
 /// This device's signed list says that it was added after the time of the removal it is asked to sign: its clock ran ahead
-/// when it signed in. Every member refuses such a removal (`removals::verify_entry_with_list`) and, as the feed cannot
-/// pass it, reads the channel no more. Nothing was signed; it works once the instance's clock is past that time.
+/// when it signed in. No member can verify such a removal (`removals::verify_entry_with_list`): it would only hide the
+/// message there, and a client older than that rule reads the channel no more. Nothing was signed; it works once the
+/// instance's clock is past that time.
 pub(crate) const E_REMOVAL_CLOCK: &str = "E_REMOVAL_CLOCK";
 /// The caller's `now` is the instance's clock to a second either way, and members compare the instance's own time.
 const REMOVAL_CLOCK_MARGIN_SECS: u64 = 3;

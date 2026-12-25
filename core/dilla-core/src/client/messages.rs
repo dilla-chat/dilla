@@ -147,8 +147,10 @@ fn encode_bot_send_output(message: &[u8; 16], upload: &[u8]) -> Vec<u8> {
 /// summary. The summary is read on a thread root
 /// only (the first type-0 row with its msg id, carrying no `thread_id`): the count and latest
 /// `recv_ts` of the shown type-0 replies naming it that come after it, through
-/// `app_messages_by_thread`.
-pub(super) const TIMELINE_SELECT: &str = "SELECT m.seq,m.epoch,m.recv_ts,m.status,m.reason,m.sender_user,m.sender_device, \
+/// `app_messages_by_thread`. A deleted row has a reason only when this device could not check who removed it.
+pub(super) const TIMELINE_SELECT: &str = "SELECT m.seq,m.epoch,m.recv_ts,m.status, \
+     CASE WHEN m.status=2 AND EXISTS (SELECT 1 FROM app_removal_unverified u WHERE u.group_id=m.group_id AND u.seq=m.seq) \
+     THEN 'E_REMOVAL_UNVERIFIED' ELSE m.reason END,m.sender_user,m.sender_device, \
      m.sender_kind,m.sender_tier,m.msg_id,m.type,m.body,m.edit_body,m.edit_seq,m.reply_to,m.envelope,m.mention, \
      NOT EXISTS (SELECT 1 FROM app_messages e INDEXED BY app_messages_by_msg WHERE e.group_id=m.group_id AND e.msg_id=m.msg_id \
      AND e.type=0 AND e.status IN (0,2) AND e.seq<m.seq AND e.provenance<=m.provenance) \

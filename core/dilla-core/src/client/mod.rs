@@ -97,6 +97,16 @@ impl ClientCore {
         removals::ingest(self, group_id, entries)
     }
 
+    /// Whether this device can check who made the removal of `entry`, a row of `group_id`'s feed, with what it trusts now.
+    /// `false`: [`Self::ingest_removals`] would only hide the message.
+    pub fn removal_verifies(
+        &self,
+        group_id: &[u8; 16],
+        entry: &RemovalFeedEntry,
+    ) -> Result<bool, ClientError> {
+        removals::verifies(self, group_id, entry)
+    }
+
     fn own(&self) -> Result<Own, ClientError> {
         let raw: Option<Vec<u8>> = self.read(|c| {
             c.query_row("SELECT v FROM app_meta WHERE k = 'identity'", [], |r| {
@@ -330,6 +340,8 @@ fn remove_interaction_groups(provider: &DillaProvider) -> Result<u64, ClientErro
                         "app_removal_cursor",
                         "app_removal_tombstones",
                         "app_removal_entries",
+                        "app_removal_unverified",
+                        "app_removal_held",
                         "app_manual_removal_evidence",
                         "app_proposals",
                         "app_handshake_tail",

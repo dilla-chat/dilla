@@ -343,7 +343,11 @@ pub(super) fn refold(
             return Ok(());
         }
         if t.status == 2 {
-            return Ok(());
+            // The author's own delete is one this device can check, so it takes over from an unverified removal.
+            if !super::removals::forget_unverified(c, group_id, t.seq)? {
+                return Ok(());
+            }
+            return refold(c, group_id, target, scope, trigger, own);
         }
     }
     if t.status == 2 && !matches!(scope, FoldScope::Full) {
@@ -497,6 +501,9 @@ mod tests {
             .expect("thread column");
         c.execute_batch(super::super::schema::APP_INDEXES_V5)
             .expect("thread index");
+        // Every open makes these (the timeline reads which removals were not verified).
+        c.execute_batch(super::super::schema::REMOVALS_SCHEMA)
+            .expect("removals");
     }
 
     #[test]

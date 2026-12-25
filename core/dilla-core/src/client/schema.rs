@@ -340,6 +340,9 @@ CREATE TABLE IF NOT EXISTS app_trust_audit (
 ) WITHOUT ROWID;
 ";
 
+/// The removal feed. `app_removal_unverified` names the tombstones whose signer this device could not check, and
+/// `app_removal_held` keeps what their messages held (`removals::hide`). Both are additive, with no schema bump: an older
+/// client meets the tombstone and the blanked row of any other removal.
 pub(super) const REMOVALS_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS app_removal_cursor (
   group_id BLOB PRIMARY KEY CHECK(length(group_id)=16), revision INTEGER NOT NULL CHECK(revision>=0)
@@ -352,6 +355,16 @@ CREATE TABLE IF NOT EXISTS app_removal_entries (
   group_id BLOB NOT NULL CHECK(length(group_id)=16), revision INTEGER NOT NULL CHECK(revision>0),
   seq INTEGER NOT NULL CHECK(seq>0), proof BLOB NOT NULL, signature BLOB NOT NULL CHECK(length(signature)=64),
   accepted_at INTEGER NOT NULL CHECK(accepted_at>0), PRIMARY KEY(group_id,revision)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS app_removal_unverified (
+  group_id BLOB NOT NULL CHECK(length(group_id)=16), seq INTEGER NOT NULL CHECK(seq>0),
+  revision INTEGER NOT NULL CHECK(revision>0), PRIMARY KEY(group_id,seq)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS app_removal_held (
+  group_id BLOB NOT NULL CHECK(length(group_id)=16), seq INTEGER NOT NULL CHECK(seq>0),
+  target INTEGER NOT NULL CHECK(target>0), status INTEGER NOT NULL, reason TEXT NOT NULL, body TEXT NOT NULL,
+  edit_body TEXT, edit_seq INTEGER NOT NULL, envelope BLOB, archived INTEGER NOT NULL, event_body TEXT,
+  PRIMARY KEY(group_id,seq)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS app_removal_actor_lists (
   user_id BLOB PRIMARY KEY CHECK(length(user_id)=16), version INTEGER NOT NULL CHECK(version>0),

@@ -173,6 +173,53 @@ pub(super) fn verify_entry_with_list(
     Ok(proof)
 }
 
+/// Whether this device can check who made the removal of `entry`, and it holds. `Ok(false)` is any reason the proof or its
+/// signer fails: no trust anchor for the moderator, a device the list does not vouch for at that time, a signature that
+/// does not verify, a proof for another place or time. A store that cannot be read is an error, never a verdict.
+fn verdict(
+    core: &ClientCore,
+    group_id: &[u8; 16],
+    community: &[u8; 16],
+    entry: &RemovalFeedEntry,
+    proof: &RemovalProof,
+) -> Result<bool, ClientError> {
+    let checked = trusted_actor(core, &proof.actor_user)
+        .and_then(|actor| verify_entry_with_list(group_id, community, entry, &actor.list));
+    match checked {
+        Ok(_) => Ok(true),
+        Err(e) if e.code == E_CORE_INPUT => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// What the feed itself states about an entry: a proof that decodes, and a positive revision, target and acceptance time
+/// that fit the store.
+fn shape(entry: &RemovalFeedEntry) -> Result<RemovalProof, ClientError> {
+    let proof =
+        RemovalProof::decode(&entry.proof).map_err(|_| malformed("removal proof is malformed"))?;
+    for value in [entry.revision, proof.target_seq, entry.accepted_at] {
+        if value == 0 || value > i64::MAX as u64 {
+            return Err(malformed(
+                "removal revision, target sequence and time must be positive signed integers",
+            ));
+        }
+    }
+    Ok(proof)
+}
+
+/// [`ClientCore::removal_verifies`].
+pub(super) fn verifies(
+    core: &ClientCore,
+    group_id: &[u8; 16],
+    entry: &RemovalFeedEntry,
+) -> Result<bool, ClientError> {
+    let community = group_community(core, group_id)?;
+    verdict(core, group_id, &community, entry, &shape(entry)?)
+}
+
+/// Applies `entries` in feed order (protocol/10). The feed's own shape fails closed: an entry that does not decode, a
+/// revision that is not the next one or a value out of range stores nothing of the page. An entry whose signer this
+/// device cannot check only hides its target ([`hide`]), and the cursor passes it.
 pub(super) fn ingest(
     core: &mut ClientCore,
     group_id: &[u8; 16],
@@ -183,12 +230,12 @@ pub(super) fn ingest(
         return Err(malformed("group id must be nonzero"));
     }
     let community = group_community(core, group_id)?;
-    // Verify every entry before the transaction mutates its cursor or tombstones.
+    // Judge every entry before the transaction mutates the cursor or the tombstones.
+    let mut judged = Vec::with_capacity(entries.len());
     for entry in entries {
-        let proof = RemovalProof::decode(&entry.proof)
-            .map_err(|_| malformed("removal proof is malformed"))?;
-        let trusted = trusted_actor(core, &proof.actor_user)?;
-        verify_entry_with_list(group_id, &community, entry, &trusted.list)?;
+        let proof = shape(entry)?;
+        let verified = verdict(core, group_id, &community, entry, &proof)?;
+        judged.push((entry, proof, verified));
     }
     core.write(|_, u| {
         Ok(u.with_conn(|c| {
@@ -197,16 +244,9 @@ pub(super) fn ingest(
                 [group_id.as_slice()],
                 |r| r.get::<_, i64>(0),
             ).optional()?.unwrap_or(0);
-            for entry in entries {
-                let revision = entry.revision;
-                let seq = RemovalProof::decode(&entry.proof).map_err(|_| StorageError::Codec("removal proof is malformed".into()))?.target_seq;
-                if revision == 0 || seq == 0 || revision > i64::MAX as u64 || seq > i64::MAX as u64 {
-                    return Err(StorageError::Codec("removal revision and target sequence must be positive signed integers".into()));
-                }
-                let rev = revision as i64;
-                let target = seq as i64;
-            let proof = RemovalProof::decode(&entry.proof)
-                .map_err(|_| StorageError::Codec("removal proof is malformed".into()))?;
+            for (entry, proof, verified) in &judged {
+                let rev = entry.revision as i64;
+                let target = proof.target_seq as i64;
                 if rev <= cursor {
                     let prior: Option<(i64, Vec<u8>, Vec<u8>, i64)> = c.query_row(
                         "SELECT seq,proof,signature,accepted_at FROM app_removal_entries WHERE group_id=?1 AND revision=?2",
@@ -217,7 +257,9 @@ pub(super) fn ingest(
                     }) {
                         return Err(StorageError::Codec("removal feed replay does not match stored revision".into()));
                     }
-                    mark_matching_manual_evidence(c, group_id, &proof)?;
+                    if *verified {
+                        mark_matching_manual_evidence(c, group_id, proof)?;
+                    }
                     continue;
                 }
                 if rev != cursor + 1 {
@@ -225,40 +267,19 @@ pub(super) fn ingest(
                 }
                 c.execute("INSERT INTO app_removal_entries(group_id,revision,seq,proof,signature,accepted_at) VALUES(?1,?2,?3,?4,?5,?6)",
                     params![group_id.as_slice(), rev, target, entry.proof, entry.signature.as_slice(), entry.accepted_at as i64])?;
-                mark_matching_manual_evidence(c, group_id, &proof)?;
-                let seq_revision: Option<i64> = c.query_row(
-                    "SELECT revision FROM app_removal_tombstones WHERE group_id=?1 AND seq=?2",
-                    params![group_id.as_slice(), target], |r| r.get(0),
-                ).optional()?;
-                if let Some(existing) = seq_revision {
-                    // A later feed revision may repeat a target, but the original tombstone
-                    // remains authoritative and the revision still advances.
-                    let _ = existing;
-                } else {
-                    c.execute("INSERT INTO app_removal_tombstones(group_id,seq,revision) VALUES(?1,?2,?3)", params![group_id.as_slice(), target, rev])?;
-                    fold::record_own_purge(c, group_id, seq, &own.user_id)?;
-                    let stored: Option<StoredTarget> = c.query_row(
-                        "SELECT type,msg_id,reply_to FROM app_messages WHERE group_id=?1 AND seq=?2",
-                        params![group_id.as_slice(), target],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                    ).optional()?;
-                    if let Some((Some(0), Some(msg_id), _)) = stored.as_ref() {
-                        c.execute("UPDATE app_messages SET body='',envelope=NULL,status=2,reason='',archived=CASE WHEN status=2 THEN archived ELSE 0 END WHERE group_id=?1 AND reply_to=?2 AND type=1",
-                            params![group_id.as_slice(), msg_id])?;
+                // A later revision may repeat a target: the first tombstone stays the authoritative one. Only a
+                // verified entry for a target hidden without a check still has something to do.
+                let first = c.execute(
+                    "INSERT OR IGNORE INTO app_removal_tombstones(group_id,seq,revision) VALUES(?1,?2,?3)",
+                    params![group_id.as_slice(), target, rev],
+                )? > 0;
+                if *verified {
+                    mark_matching_manual_evidence(c, group_id, proof)?;
+                    if first || forget_unverified(c, group_id, proof.target_seq)? {
+                        remove(c, group_id, proof.target_seq, &own.user_id)?;
                     }
-                    c.execute("UPDATE app_messages SET status=2,body='',edit_body=NULL,edit_seq=0,envelope=NULL,reason='',archived=CASE WHEN status=2 THEN archived ELSE 0 END WHERE group_id=?1 AND seq=?2",
-                        params![group_id.as_slice(), target])?;
-                    c.execute("DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2", params![group_id.as_slice(), target])?;
-                    // A copy waiting for its sender's attested kind holds the decrypted entry: it goes too.
-                    c.execute("DELETE FROM app_awaiting_kind WHERE group_id=?1 AND seq=?2", params![group_id.as_slice(), target])?;
-                    super::bot_events::suppress_source(c, group_id, target)?;
-                    if let Some((ty, msg, reply)) = stored
-                        && let (Some(target_id), Some(ty)) = (msg.as_deref().and_then(|v| <[u8;16]>::try_from(v).ok()), ty)
-                        && let Some(fold_target) = fold::target_of(Some(ty), Some(target_id), reply.as_deref().and_then(|v| <[u8;16]>::try_from(v).ok()))
-                    {
-                        fold::refold(c, group_id, &fold_target, &FoldScope::Full, None, None)?;
-                    }
-                    super::search::index_fold(c, group_id, seq)?;
+                } else if first {
+                    hide(c, group_id, proof.target_seq, rev)?;
                 }
                 cursor = rev;
                 c.execute("INSERT INTO app_removal_cursor(group_id,revision) VALUES(?1,?2) ON CONFLICT(group_id) DO UPDATE SET revision=excluded.revision",
@@ -269,12 +290,150 @@ pub(super) fn ingest(
     }).map_err(|e| {
         if e.code == super::error::E_CORE_STORAGE {
             let msg = e.detail.as_str();
-            if msg.contains("revision gap") || msg.contains("replay") || msg.contains("positive signed") {
+            if msg.contains("revision gap") || msg.contains("replay") {
                 return malformed(msg);
             }
         }
         e
     })
+}
+
+/// A verified removal of the message at `seq`: its text and its edits' are gone from the store, and this device deletes
+/// the files of its own message.
+fn remove(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+    own_user: &[u8; 16],
+) -> Result<(), StorageError> {
+    let at = params![group_id.as_slice(), seq as i64];
+    fold::record_own_purge(c, group_id, seq, own_user)?;
+    blank(c, group_id, seq, false)?;
+    c.execute(
+        "DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2",
+        at,
+    )?;
+    // A copy waiting for its sender's attested kind holds the decrypted entry: it goes too.
+    c.execute(
+        "DELETE FROM app_awaiting_kind WHERE group_id=?1 AND seq=?2",
+        at,
+    )?;
+    Ok(())
+}
+
+/// A removal whose signer this device cannot check: nobody sees or finds the message, and that is all. What the store
+/// held of it (the row, its edits, a Bot's undelivered copies) moves aside to `app_removal_held`, so every reader meets a
+/// removed message and nothing is wiped; no file is deleted, and the archive hears of no deletion.
+fn hide(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+    revision: i64,
+) -> Result<(), StorageError> {
+    let at = params![group_id.as_slice(), seq as i64];
+    c.execute(
+        "INSERT INTO app_removal_unverified(group_id,seq,revision) VALUES(?1,?2,?3)",
+        params![group_id.as_slice(), seq as i64, revision],
+    )?;
+    c.execute(
+        "INSERT INTO app_removal_held(group_id,seq,target,status,reason,body,edit_body,edit_seq,envelope,archived,event_body) \
+         SELECT m.group_id,m.seq,?2,m.status,m.reason,m.body,m.edit_body,m.edit_seq,m.envelope,m.archived, \
+         (SELECT b.original_body FROM app_bot_events b WHERE b.group_id=m.group_id AND b.source_seq=m.seq) \
+         FROM app_messages m WHERE m.group_id=?1 AND m.status<>2 AND (m.seq=?2 OR m.type=1 AND m.reply_to= \
+         (SELECT t.msg_id FROM app_messages t WHERE t.group_id=?1 AND t.seq=?2 AND t.type=0)) \
+         ON CONFLICT(group_id,seq) DO NOTHING",
+        at,
+    )?;
+    blank(c, group_id, seq, true)
+}
+
+/// Shows the message at `seq`, and its edits, as deleted: no text is left in their rows. `unverified` keeps the deletion
+/// out of the archive.
+fn blank(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+    unverified: bool,
+) -> Result<(), StorageError> {
+    let target = seq as i64;
+    let stored: Option<StoredTarget> = c
+        .query_row(
+            "SELECT type,msg_id,reply_to FROM app_messages WHERE group_id=?1 AND seq=?2",
+            params![group_id.as_slice(), target],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let Some((Some(0), Some(msg_id), _)) = stored.as_ref() {
+        c.execute("UPDATE app_messages SET body='',envelope=NULL,status=2,reason='',archived=CASE WHEN status=2 THEN archived ELSE ?3 END WHERE group_id=?1 AND reply_to=?2 AND type=1",
+            params![group_id.as_slice(), msg_id, unverified])?;
+    }
+    c.execute("UPDATE app_messages SET status=2,body='',edit_body=NULL,edit_seq=0,envelope=NULL,reason='',archived=CASE WHEN status=2 THEN archived ELSE ?3 END WHERE group_id=?1 AND seq=?2",
+        params![group_id.as_slice(), target, unverified])?;
+    super::bot_events::suppress_source(c, group_id, target)?;
+    if let Some((ty, msg, reply)) = stored
+        && let (Some(target_id), Some(ty)) = (
+            msg.as_deref().and_then(|v| <[u8; 16]>::try_from(v).ok()),
+            ty,
+        )
+        && let Some(fold_target) = fold::target_of(
+            Some(ty),
+            Some(target_id),
+            reply.as_deref().and_then(|v| <[u8; 16]>::try_from(v).ok()),
+        )
+    {
+        fold::refold(c, group_id, &fold_target, &FoldScope::Full, None, None)?;
+    }
+    super::search::index_fold(c, group_id, seq)
+}
+
+/// Puts back what [`hide`] moved aside for the message at `seq`, for a deletion that may wipe it: a verified removal, the
+/// author's own delete, or the instance's `message.deleted`. The caller blanks the rows in the same unit, and a Bot's
+/// undelivered copy goes here.
+pub(super) fn release_held(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<(), StorageError> {
+    let at = params![group_id.as_slice(), seq as i64];
+    c.execute(
+        "UPDATE app_messages SET (status,reason,body,edit_body,edit_seq,envelope,archived)= \
+         (SELECT h.status,h.reason,h.body,h.edit_body,h.edit_seq,h.envelope,h.archived FROM app_removal_held h \
+          WHERE h.group_id=app_messages.group_id AND h.seq=app_messages.seq) \
+         WHERE group_id=?1 AND seq IN (SELECT h.seq FROM app_removal_held h WHERE h.group_id=?1 AND h.target=?2)",
+        at,
+    )?;
+    c.execute(
+        "DELETE FROM app_removal_held WHERE group_id=?1 AND target=?2",
+        at,
+    )?;
+    Ok(())
+}
+
+/// Ends the unverified removal of `seq`, for a deletion this device can check. Answers whether there was one.
+pub(super) fn forget_unverified(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<bool, StorageError> {
+    release_held(c, group_id, seq)?;
+    Ok(c.execute(
+        "DELETE FROM app_removal_unverified WHERE group_id=?1 AND seq=?2",
+        params![group_id.as_slice(), seq as i64],
+    )? > 0)
+}
+
+/// Keeps the deleted marker just stored at `seq` out of the archive when its removal is unverified.
+pub(super) fn keep_unverified_local(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<(), StorageError> {
+    c.execute(
+        "UPDATE app_messages SET archived=1 WHERE group_id=?1 AND seq=?2 \
+         AND EXISTS (SELECT 1 FROM app_removal_unverified WHERE group_id=?1 AND seq=?2)",
+        params![group_id.as_slice(), seq as i64],
+    )?;
+    Ok(())
 }
 
 /// Only a proof that has passed `verify_entry_with_list` above can move the durable outbox to

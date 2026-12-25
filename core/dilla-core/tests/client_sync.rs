@@ -199,24 +199,6 @@ fn moderator_removal_feed_is_contiguous_replay_safe_persistent_and_applies_befor
     assert!(shown.body.is_empty());
 }
 
-/// A removal the instance accepted before the time the signer's own list says it was added is refused, and the feed never
-/// gets past it: why a signer refuses to sign one (`client_moderation.rs`).
-#[test]
-fn a_removal_from_before_its_device_was_added_stops_the_feed() {
-    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
-    let (_, seq) = b.send(&mut relay, &GROUP, "still there", NOW + 1);
-    let mut early = signed_removal(&mut b, &GROUP, 1, seq);
-    early.accepted_at = NOW - 1;
-    let mut late = early.clone();
-    // Its proof lives 30 seconds, so only its own time is wrong here.
-    late.accepted_at = NOW;
-    let next = signed_removal(&mut b, &GROUP, 2, seq + 1);
-    for page in [vec![early.clone()], vec![early, next]] {
-        assert_eq!(code(a.core.ingest_removals(&GROUP, &page)), "E_CORE_INPUT");
-    }
-    assert_eq!(a.core.ingest_removals(&GROUP, &[late]).unwrap(), 1);
-}
-
 /// Alice's message with two files, stored on both devices: its seq and the purge a deletion of it leaves on hers.
 fn a_message_of_alice_with_files(
     relay: &mut Relay,
