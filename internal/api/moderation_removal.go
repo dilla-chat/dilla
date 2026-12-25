@@ -89,14 +89,9 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, h.deps.storeError(r, err))
 		return
 	}
-	requestNow := h.deps.Clock.Now().Unix()
-	if requestNow <= 0 { // clients refuse an acceptance time of 0
-		server.WriteError(w, server.Errorf(server.CodeUnavailable, "server clock is invalid"))
-		return
-	}
-	requestNowUnix, ok := checkedUint64(requestNow)
-	if !ok {
-		server.WriteError(w, server.Errorf(server.CodeUnavailable, "server clock is unavailable"))
+	_, requestNowUnix, err := h.clockNow()
+	if err != nil {
+		server.WriteError(w, err)
 		return
 	}
 	if err := protocol.ValidateRemovalContext(proof, communityID, groupID, s.UserID, s.DeviceID, requestNowUnix); errors.Is(err, protocol.ErrContext) {
@@ -137,9 +132,12 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, server.Errorf(server.CodeNotFound, "moderation receipt not found"))
 		return
 	}
-	now := h.deps.Clock.Now().Unix()
-	nowUnix, ok := checkedUint64(now)
-	if !ok || protocol.ValidateRemovalContext(proof, communityID, groupID, s.UserID, s.DeviceID, nowUnix) != nil {
+	_, nowUnix, err := h.clockNow()
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	if protocol.ValidateRemovalContext(proof, communityID, groupID, s.UserID, s.DeviceID, nowUnix) != nil {
 		server.WriteError(w, server.Errorf(server.CodeRemovalProofExpired, "removal proof has expired or exceeds the acceptance window"))
 		return
 	}
@@ -193,9 +191,11 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		now := h.deps.Clock.Now().Unix()
-		nowUnix, ok := checkedUint64(now)
-		if !ok || protocol.ValidateRemovalContext(proof, communityID, groupID, s.UserID, s.DeviceID, nowUnix) != nil {
+		now, nowUnix, err := h.clockNow()
+		if err != nil {
+			return err
+		}
+		if protocol.ValidateRemovalContext(proof, communityID, groupID, s.UserID, s.DeviceID, nowUnix) != nil {
 			return server.Errorf(server.CodeRemovalProofExpired, "removal proof has expired or exceeds the acceptance window")
 		}
 		if err := requireListedSigner(r.Context(), tx, lockedDevice, nowUnix); err != nil {
@@ -223,6 +223,17 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		h.deps.MessageDeleted(groupID, proof.TargetSequence, accepted.AcceptedAt)
 	}
 	writeRemovalResult(w, accepted)
+}
+
+// clockNow is the instance's time in Unix seconds, signed and unsigned: the time a removal is judged at and stamped
+// with. A clock at 0 or before is refused, because clients refuse an acceptance time of 0.
+func (h *moderationRemovalAPI) clockNow() (int64, uint64, error) {
+	now := h.deps.Clock.Now().Unix()
+	unsigned, ok := checkedUint64(now)
+	if !ok || now == 0 {
+		return 0, 0, server.Errorf(server.CodeUnavailable, "server clock is invalid")
+	}
+	return now, unsigned, nil
 }
 
 // removalChannel is the channel g's messages are in, for an actor who may see it: g's target, a live channel of g's
