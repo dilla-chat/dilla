@@ -29,7 +29,7 @@ dilla is a self-hosted, end-to-end encrypted, Discord-like chat app. The desktop
   2. The queue is read by the host admins only. A server's moderator, whatever their rights there, is refused (2.4).
   3. A queue entry does not say who wrote the message and does not name the server or the channel. It holds who reported, the conversation and the message as numbers, the revealed message, whether the proof held, a status and a time (2.4).
   4. The only actions on a report are resolve, dismiss and open again, each with a note that the queue does not show back. Nothing in the queue removes a message or acts on a person (2.4).
-  5. In a direct conversation a report can come too late. The host drops a message once every active device in the conversation has fetched it, and after 30 days at most; from then on it can no longer be reported. In a server's text channel there is no such limit (2.4).
+  5. In a direct conversation a report can come too late. The host drops a message once every active device in the conversation has fetched it, and after 30 days at most; from then on it can no longer be reported. In a server's text channel there is in practice no such limit (2.4).
 
 **P2. A moderator cannot remove someone else's file.**
 
@@ -148,6 +148,8 @@ If the dialog is closed before that settles, the same line and button sit as pla
 | "The server refused this. Nothing was removed. Try again." | every other definite no, such as a request that arrived too late |
 
 The same line appears when "Check or retry removal" is refused, and the `/delete` command answers with the same three sentences. No frame shows it. **This state is built; it is here so that you know it, not as a request.** Removing a file needs a refused state too: reuse this one, or argue for another.
+
+**Only in a server's channels.** In a direct conversation, a group one included, there is no moderator: nobody can remove another person's message, the entry is not there, and a person can only delete their own (`internal/api/moderation_removal.go:81-84`).
 
 **Age is not a reason for a no.** A moderator can remove a message in a server's channel long after the host dropped its content, as long as the host still knows who wrote it (`internal/api/moderation_removal.go:241-289`; 2.4, "The time limit").
 
@@ -304,7 +306,7 @@ The rights that only make sense for a whole server (kick, ban, manage roles and 
 |---|---|---|
 | **Mute members** | "Use Server mute and Server deafen on members whose highest role is below theirs; a channel’s settings can take this away there, but cannot give it." | **Deny** works: the person cannot server-mute or server-deafen, or undo either, while the target is sitting in this voice channel. It counts only for a moderator who can see the channel. **Default** leaves it to the server's roles. **Allow does nothing.** A server mute follows a person through every channel of the server, so one channel cannot hand it out (`internal/api/voicemod.go:85`, `:198-241`) |
 | **Create invites** | "Make invite links to the server." | **Nothing, whichever is chosen.** An invite is to the server, not to a channel; only the server's roles decide (`internal/api/invites.go:337`, `:434`). The hint does not say so |
-| Manage messages | "Remove messages sent by members whose highest role is below theirs and close anyone’s poll, unless a channel’s settings say otherwise." | all three work here: Allow gives it in this channel, Deny takes it away |
+| Manage messages | "Remove messages sent by members whose highest role is below theirs and close anyone’s poll, unless a channel’s settings say otherwise." | all three work here: Allow gives it in this channel, Deny takes it away. **Removing still goes by rank:** apart from the server's owner, a person can only remove messages of someone whose highest role is below their own. So Allow for a person who has no role lets them remove nobody's message, and the hint's "below theirs" is the only sign of it (`internal/api/moderation_removal.go:248-289`) |
 | Move members | "Move members whose highest role is below theirs to another voice channel or disconnect them, unless a channel’s settings say otherwise." | all three work here |
 
 In every case the grid saves what was chosen, and shows it again next time: an Allow on Mute members stays lit as Allow.
@@ -340,8 +342,8 @@ Facts that follow from part 2 and bear on more than one problem. They are observ
 12. **Three names for one thing.** The spoken marker says "archive", Settings says "History backup", the restore screens say "your history" (2.7). A visible marker makes the mismatch visible too (Q16).
 13. **"This choice does nothing here" will be needed again.** Add reactions and, on the roles page, Manage nicknames already carry "Has no effect…" hints (2.9). What you draw should work for a whole row, for one option of a row, and for the roles page's switches (`shots/role-permission-rows.png`).
 14. **The settings frame already has a place called Moderation.** Server settings lists Bans and Moderation log under a MODERATION heading, and the frame's top switches between **You** and **Server** (`shots/role-permission-rows.png`, the left column). There is no third side for the host.
-15. **Reporting in a direct conversation has a clock nobody sees.** The host drops a message there once every active device has it, and then a report cannot reach it (2.4). The app does not know when that happens until it asks. Design the "too late" answer, in words that do not blame the person for being slow. In a server's channel neither a report nor a moderator's removal has this limit.
-16. **Removing is not the same as erasing the file.** As built a removed message's files stay sealed on the host until the author's app connects and asks for their delete, and for good if it cannot (P2, 4.3, Q25). A file removal that says "removed for everyone" needs the file to leave the host as well; count it among the new work.
+15. **Reporting in a direct conversation has a clock nobody sees.** The host drops a message there once every active device has it, and then a report cannot reach it (2.4). The app does not know when that happens until it asks. Design the "too late" answer, in words that do not blame the person for being slow. In a server's channel neither a report nor a moderator's removal has this limit in practice; the exception is a few very old messages (2.4).
+16. **Removing is not the same as erasing the file.** As built a removed message's files stay sealed on the host until the author's app connects and asks for their delete; if it never can, they stay until the host's own rules or a host admin remove them (P2, 4.3, Q25). A file removal that says "removed for everyone" needs the file to leave the host as well; count it among the new work.
 
 ## 4. Options, not decisions
 
@@ -379,8 +381,10 @@ For each, show the message whose only content was that file.
 
 **Open, and Jonas's to decide (Q25): when a moderator removes a whole message, does the moderator's device delete its files too?** This is not the file removal you are asked to draw. P2 is one file taken from a message that stays; that needs new work on the host whichever way Q25 goes. Q25 is only about what happens to the files when the whole message goes:
 
-* **(a) As today.** The removal hides the message at once, and the files leave when the author's app connects, if the author can still see the channel. The host hears about the files only from the author's own app.
-* **(b) The moderator's device deletes them at once.** It is the only certain way, and it tells the host which files went with a removed message, which dilla has so far chosen not to do. It is new work on the host.
+* **(a) As today.** The removal hides the message at once, and the files leave when the author's app connects, if the author can still see the channel. Only the author's own app may ask for that; if it never does, the files stay until the host's own rules or a host admin remove them.
+* **(b) The moderator's device deletes them at once.** It does not wait for the author. It is new work on the host: today only the person who uploaded a file may delete it, and letting someone else do so needs a signed, recorded request (`internal/api/blobs.go:813-820`).
+
+On what the host learns, the two differ little. Today the author's app asks for the message and then for its files, one after the other (`client/features/purge.rs`), so the host can already work out which went together. Under (b) it could work that out at once, and also when the author never comes back.
 
 Until it is decided, assume (a), and let no sentence promise that the files are gone at once.
 
@@ -409,7 +413,7 @@ Each needs an answer in your return; the options are a start, not a limit.
 |---|---|---|
 | Q1 | **Who reads a report?** | (a) The host's admins, as built. (b) The moderators of the server the message is in. (c) Both. The dialog's sentence about who will read the message depends on this, and (b) and (c) need new work on the host |
 | Q2 | **Does a report carry a reason, a note, both or neither?** | Neither, as built; a fixed list of reasons; a list and an optional note. Anything but "neither" is new work on the host and more leaving the device |
-| Q3 | **On which messages is "report" offered, and where in the menu?** | Other people's only, or your own too; in direct conversations or only in servers; not on a row that is removed, still sending or unreadable (they have no entries today). In a direct conversation a report can come too late, in a server's channel it cannot (2.4). Above or below "mark unread"; red or not; no toolbar button, or one |
+| Q3 | **On which messages is "report" offered, and where in the menu?** | Other people's only, or your own too; in direct conversations or only in servers; not on a row that is removed, still sending or unreadable (they have no entries today). In a direct conversation a report can come too late, in a server's channel it cannot, but for a few very old messages (2.4). Above or below "mark unread"; red or not; no toolbar button, or one |
 | Q4 | **What does the reporter see afterwards?** | (a) A confirmation and nothing more. (b) A private mark on the message that only they see. (c) The outcome, when the report is closed. And: what happens on a second report of the same message, which the host accepts today |
 | Q5 | **Where does the queue live in the app?** | A third side of Settings for the host; a page under Server settings → Moderation (only with Q1 b or c); a window of its own. No screen for host admins exists today |
 | Q6 | **How does an opened report say whether the message was confirmed as sent?** | Two plain states, "confirmed" and "not confirmed", with the reason behind a detail; or the reason always shown. Words for all seven findings, none blaming the reporter |
@@ -429,9 +433,9 @@ Each needs an answer in your return; the options are a start, not a limit.
 | Q20 | **Where does the explanation go?** | The hint, allowed to wrap; a second line; a button that opens a note; a line under the group. Today the hint is one line with room for about 40 characters |
 | Q21 | **What happens to a stored choice that does nothing?** | Shown as stored (an old Allow on Mute members stays lit); shown as Default with a note; flagged so the owner can clear it |
 | Q22 | **Should a text channel's grid show the Voice rows, and a voice channel's the Text rows?** | As built, all 19 everywhere; all 19, with the rows that do not apply marked like Q19's; folded away under their group's title. No row is removed (C15) |
-| Q23 | **What does the app say when a message in a direct conversation can no longer be reported?** | In a server's channel this no longer comes up: the host checks reports and removals against its lasting record (2.4), which is built. For direct conversations what is left is: the entry is always there and the dialog says it is too late, since the app cannot know beforehand. Argue for another answer if you have one. And: the words, and whether the dialog mentions the limit before the person presses Report |
+| Q23 | **What does the app say when a message in a direct conversation can no longer be reported?** | In a server's channel this in practice no longer comes up: the host checks reports and removals against its lasting record (2.4), which is built. The exception is a few very old messages the host kept no record of; a report of one gets the same answer. For direct conversations what is left is: the entry is always there and the dialog says it is too late, since the app cannot know beforehand. Argue for another answer if you have one. And: the words, and whether the dialog mentions the limit before the person presses Report |
 | Q24 | **What does a closed report show?** | Only its status, as built; the status with who closed it, when and their note (new work on the host). And: whether closed reports stay in the same list or behind a filter |
-| Q25 | **When a moderator removes a whole message, how do its files leave the host?** Jonas decides this one; it is not settled | (a) As today, when the author's app connects. (b) The moderator's device deletes them at once, and the host learns which files belonged to the removed message. Both are described in 4.3. Not the same as removing one file from a message that stays (P2, Q9, Q10, Q12) |
+| Q25 | **When a moderator removes a whole message, how do its files leave the host?** Jonas decides this one; it is not settled | (a) As today, when the author's app connects. (b) The moderator's device deletes them at once, which needs new work on the host: a signed, recorded way for someone other than the uploader to delete a file. What the host learns differs little between the two. Both are described in 4.3. Not the same as removing one file from a message that stays (P2, Q9, Q10, Q12) |
 
 ## 6. What Claude Design should return
 
@@ -448,7 +452,7 @@ Each needs an answer in your return; the options are a start, not a limit.
 5. **Tokens only** (Appendix A). Any new colour, size or radius comes with what it is for, why no token works, and its contrast numbers. Draw the Remove dialog's reason field as a Signal field.
 6. **Copy:** every new or changed string, old and new, including replacements for the three strings C8 names and for the Remove dialog's five result lines. Sentence case, no marketing tone, no blame, "Dilla" capitalised in UI copy.
 7. **An answer to each of Q1 to Q24,** and for Q1 and Q2 a plain choice first. Q25 is Jonas's: say only what in your design would change with (b).
-8. **A list of what needs new work on the host:** every element you draw that the host cannot serve today (a reason, an author's name in the queue, moderators reading reports, a moderator removing a file, the removed file leaving the host, a report in a direct conversation after the host dropped the message, a row that says a moderator removed it), so Jonas can weigh each.
+8. **A list of what needs new work on the host:** every element you draw that the host cannot serve today (a reason, an author's name in the queue, moderators reading reports, a moderator removing a file, the removed file leaving the host, a report in a direct conversation after the host dropped the message), so Jonas can weigh each. A row that says a moderator removed the message is not on that list: the host already tells every device in the channel which removals were a moderator's (`internal/api/moderation_removal.go:293-360`), so that is work in the app only.
 9. **A one-page rationale:** which problem each change answers, and what you chose not to do.
 
 Do not design: the Bot's automatic moderation, the dialogs for warning, timing out, kicking or banning, the roles page, the chips that set who can see a channel, how a report is checked or stored, a phone layout, a light theme, or anything that shows encryption beyond C10.
