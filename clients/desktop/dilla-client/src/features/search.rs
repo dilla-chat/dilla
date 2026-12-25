@@ -103,8 +103,8 @@ impl Newest {
         self.request.load(Ordering::SeqCst) == request
     }
 
-    /// Starts the list of `request`, for `query`, and forgets the one before. It goes on until [`Self::add`] says that it
-    /// ended, unless there is nothing to search for. An overtaken request changes nothing.
+    /// Starts the list of `request`, for `query`, and forgets the one before. It goes on until [`Self::add`] or
+    /// [`Self::end`] says that it ended, unless there is nothing to search for. An overtaken request changes nothing.
     async fn begin(&self, request: u64, query: &str) {
         let mut found = self.found.lock().await;
         if self.is(request) {
@@ -450,6 +450,8 @@ fn publish_hits(
                 s.search.failed |= failed;
                 return;
             }
+            // This one lands although something changed after its reading: it can add a message removed since, or a hit
+            // of a group gone since (`rows` are the reading's), until the re-reading just asked for takes it out.
             newest.put_off.store(0, Ordering::SeqCst);
         }
         let hits = hits
@@ -782,12 +784,12 @@ mod tests {
         }
     }
 
-    /// A search the core refuses or fails ends as nothing found, never as "searching" for ever.
+    /// A search that failed ends as failed, never as "searching" for ever.
     #[test]
     fn a_failed_search_stops_loading() {
         let mut s = running(5, "boat");
-        settle(&mut s, 5, Vec::new(), false, false);
-        assert!(!s.loading && s.hits.is_empty());
+        settle(&mut s, 5, Vec::new(), false, true);
+        assert!(s.failed && !s.loading && s.hits.is_empty());
     }
 
     /// The older query is issued first and answered last: its answer never publishes over the newer one's.
