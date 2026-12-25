@@ -2567,7 +2567,7 @@ mod removal {
     }
 
     /// Ada's device signed up with its clock a minute ahead. Every member refuses a removal the instance accepted before
-    /// the time her signed device list gives the device, and shows the channel no more: so none may be sent until then.
+    /// the time her signed device list gives the device, and could only hide the message: so none may be sent until then.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
     async fn a_device_that_signed_in_ahead_never_closes_the_channel() {
@@ -2630,6 +2630,28 @@ mod removal {
             let outcome = mo.remove_message(ch, msg, seq, REASON, BODY).await;
             assert_eq!(outcome.expect("an answer").removal, expected);
         }
+        removed_for(&b, ch, seq, "bea").await;
+    }
+
+    /// The other way: what Ada's device knows of the instance's time is from before it was added. It asks for the time once
+    /// more, and the first try lands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+    async fn a_time_from_before_the_device_was_added_is_asked_for_again() {
+        let (_host, ada, bea, c) = pair("r2-behind", 0).await;
+        let (a, b) = (start(&ada).await, start(&bea).await);
+        let ch = general(&a, c).await;
+        general(&b, c).await;
+        for client in [&a, &b] {
+            client.open_channel(ch).await.unwrap().unwrap();
+        }
+        b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+        let (msg, seq) = stored(&a, ch).await;
+        bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
+        let mo = a.moderation();
+        mo.set_server_ahead_s(-3600);
+        let outcome = mo.remove_message(ch, msg, seq, REASON, BODY).await;
+        assert_eq!(outcome.expect("an answer").removal, Removal::Accepted);
         removed_for(&b, ch, seq, "bea").await;
     }
 
@@ -3026,8 +3048,7 @@ mod removal {
     /// A removal whose moderator is no longer in the server, read by a device that comes afterwards. Such a device has
     /// no cursor, so it reads the channel's removals from the first one, and it never saw a leaf of the moderator's.
     ///
-    /// CORE-C1: that device cannot check the removal, which once closed the channel to it for good. It hides its message
-    /// only: the device reads the channel, sends to it, and neither sees nor finds what was removed.
+    /// CORE-C1: that device cannot check the removal, so it hides the removal's message and nothing else: the device reads the channel, sends to it, and neither sees nor finds what was removed.
     mod departed {
         use std::path::PathBuf;
         use std::sync::Arc;

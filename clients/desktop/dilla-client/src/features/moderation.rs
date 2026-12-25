@@ -1442,7 +1442,7 @@ impl Moderation {
             return Ok(refused_here(Refusal::NotAllowed));
         }
         let (proof, evidence_request) = (request_id(), request_id());
-        let signed = {
+        let sign = async |now: u64| {
             let (reason, excerpt) = (reason.clone(), excerpt.clone());
             on_core(&self.inner, move |c| {
                 c.prepare_manual_removal_evidence(
@@ -1464,6 +1464,12 @@ impl Moderation {
             })
             .await
         };
+        let mut signed = sign(now).await;
+        if signed.as_ref().is_err_and(|e| e.code == "E_REMOVAL_CLOCK") {
+            // What this device knows of the instance's time may be old (its own clock was set since): asked for once more.
+            self.inner.api().read_server_clock().await;
+            signed = sign(self.inner.api().server_now_s()).await;
+        }
         let signed = match signed {
             Err(e) if e.code == "E_REMOVAL_CLOCK" => return Ok(refused_here(Refusal::Clock)),
             signed => signed?,
