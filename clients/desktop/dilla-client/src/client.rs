@@ -1890,6 +1890,7 @@ pub mod read_faults {
         ChannelRefresh,
         ThreadRead,
         CatchUp,
+        Resync,
         Drain,
     }
 
@@ -1963,6 +1964,12 @@ pub mod read_faults {
         Hold::new((Point::CatchUp, device, [0; 16]), 0)
     }
 
+    /// Every rejoin of a group by `device`'s engine (what a ready starts when its list says the device is out) waits
+    /// before it reports or asks anything, until the hold is dropped.
+    pub fn hold_resync(device: [u8; 16]) -> Hold {
+        Hold::new((Point::Resync, device, [0; 16]), 0)
+    }
+
     /// Every drain of `group` by `device`'s engine waits once it picked a queued row and before it seals it, until the
     /// hold is dropped.
     pub fn hold_drain(device: [u8; 16], group: [u8; 16]) -> Hold {
@@ -2016,6 +2023,10 @@ pub mod read_faults {
 
     pub(crate) async fn catch_up(device: [u8; 16]) {
         pass((Point::CatchUp, device, [0; 16]), 1).await;
+    }
+
+    pub(crate) async fn resync(device: [u8; 16]) {
+        pass((Point::Resync, device, [0; 16]), 1).await;
     }
 
     /// How many catch-ups still fail, by device and group ([`fail_next_catch_up`]).

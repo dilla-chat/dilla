@@ -2238,6 +2238,13 @@ impl Engine {
             return false;
         };
         self.st().resync_tried.insert(g);
+        #[cfg(feature = "testing")]
+        {
+            let device = self.st().ready.as_ref().map(|r| r.device_id);
+            if let Some(device) = device {
+                crate::client::read_faults::resync(device).await;
+            }
+        }
         self.report_membership(g, Membership::Resyncing);
         let eg = ExpectedGroup {
             group_id: g,

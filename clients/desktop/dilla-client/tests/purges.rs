@@ -479,6 +479,9 @@ async fn a_row_of_a_group_the_device_was_removed_from_stays() {
     .await;
 
     let _catch_up = read_faults::hold_catch_up(w.bob.device_id);
+    // The ready's rejoin is refused, which tells the device that it is out: a row of such a group is left alone unasked,
+    // and without a mark.
+    let _rejoin = read_faults::hold_resync(w.bob.device_id);
     let b = start(&w.bob).await;
     wait_for(&b, WAIT, "the ready", |s| s.connection.readies >= 1).await;
     let (group, channel) = (sent.group, w.channel);
