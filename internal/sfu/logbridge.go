@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +13,8 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/livekit/protocol/logger"
+
+	"github.com/dilla-chat/dilla/internal/obs"
 )
 
 // The bridge's bounds (branch review SFU-2 and parked item 2). A participant's signalling socket
@@ -84,7 +85,7 @@ func (b logBridge) Handle(ctx context.Context, r slog.Record) error {
 	if strings.Contains(name, "/pion.") && r.Level < slog.LevelError {
 		return nil
 	}
-	msg := capString(maskAddrs(r.Message), maxMessage)
+	msg := capString(obs.MaskAddrs(r.Message), maxMessage)
 	allowed, summaries := b.limits.take(r.Level, name, msg)
 	for _, s := range summaries {
 		_ = b.limits.root.Handle(ctx, s)
@@ -142,7 +143,7 @@ func allow(a slog.Attr) (slog.Attr, bool) {
 	a.Value = a.Value.Resolve()
 	switch {
 	case a.Key == "error" || a.Key == "err":
-		return slog.String("error", capString(maskAddrs(text(a.Value)), maxError)), true
+		return slog.String("error", capString(obs.MaskAddrs(text(a.Value)), maxError)), true
 	case a.Key == "room":
 		return slog.String("room", shortRoom(text(a.Value))), true
 	case renamed[a.Key] != "":
@@ -154,17 +155,17 @@ func allow(a slog.Attr) (slog.Attr, bool) {
 	case slog.KindBool, slog.KindInt64, slog.KindUint64, slog.KindFloat64, slog.KindDuration, slog.KindTime:
 		return a, true
 	case slog.KindString:
-		return slog.String(a.Key, capString(maskAddrs(a.Value.String()), maxValue)), true
+		return slog.String(a.Key, capString(obs.MaskAddrs(a.Value.String()), maxValue)), true
 	case slog.KindAny:
 		v := a.Value.Any()
 		if s, ok := v.(fmt.Stringer); ok {
-			return slog.String(a.Key, capString(maskAddrs(s.String()), maxValue)), true
+			return slog.String(a.Key, capString(obs.MaskAddrs(s.String()), maxValue)), true
 		}
 		switch reflect.ValueOf(v).Kind() {
 		case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
 			reflect.Float32, reflect.Float64, reflect.String:
-			return slog.String(a.Key, capString(maskAddrs(fmt.Sprint(v)), maxValue)), true
+			return slog.String(a.Key, capString(obs.MaskAddrs(fmt.Sprint(v)), maxValue)), true
 		default:
 		}
 	default:
@@ -183,24 +184,6 @@ func text(v slog.Value) string {
 		}
 	}
 	return v.String()
-}
-
-// addrPattern is an IPv4 literal, an IPv6 one (in brackets; with an embedded IPv4 such as the
-// IPv4-mapped ::ffff:203.0.113.7 netip prints; with "::", leading groups included; or with at least
-// five groups), each with an optional %zone and port. A pion ICE or DTLS error embeds both sides'
-// addresses. The embedded-IPv4 form comes before plain IPv4, so no octet survives.
-var addrPattern = regexp.MustCompile(`\[[0-9a-fA-F:.%\w]*:[0-9a-fA-F:.%\w]*\](?::\d{1,5})?` +
-	`|(?:[0-9a-fA-F]{0,4}:){2,6}(?:\d{1,3}\.){3}\d{1,3}(?:%[\w.]+)?(?::\d{1,5})?` +
-	`|(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?` +
-	`|(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)?::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)?(?:%[\w.]+)?` +
-	`|(?:[0-9a-fA-F]{1,4}:){4,7}[0-9a-fA-F]{1,4}(?:%[\w.]+)?`)
-
-// maskAddrs replaces every address in s with [addr].
-func maskAddrs(s string) string {
-	if !strings.ContainsAny(s, ".:") {
-		return s
-	}
-	return addrPattern.ReplaceAllString(s, "[addr]")
 }
 
 // capString cuts s to at most n bytes, on a rune boundary, marking the cut.
@@ -234,7 +217,7 @@ func shortRoom(room string) string {
 	if !found {
 		return call
 	}
-	return call + "-" + capString(maskAddrs(rest), maxValue)
+	return call + "-" + capString(obs.MaskAddrs(rest), maxValue)
 }
 
 // bridgeLimits is the bridge's rate limiter, shared by every handler derived from one NewLogBridge.
