@@ -1,9 +1,10 @@
 # dilla desktop: moderation handoff
 
-For: Claude Design. From: Jonas (dilla's author). State described: branch `fix/winter-followups` at commit `c627dba34`, read on 2026-12-25, 127 commits past `main` at PR #310 (merge `f65b66a7c`, 2026-12-24). One difference from `main` matters here: the three hints quoted in 2.9 for Manage messages, Move members and Mute members read "Has no effect in this version." on `main`; the branch's wording is the one described.
+For: Claude Design. From: Jonas (dilla's author). State described: branch `fix/winter-followups` at commit `34694ba56`, read on 2026-12-25.
+**No published release behaves like this yet.** What is described here ships with desktop 0.2.0-alpha.49 and server 0.6.0. With the latest published app, desktop 0.2.0-alpha.48, and the servers published so far, a refused removal says nothing, "remove for everyone" also shows on messages where it will be refused, a message everyone has fetched can no longer be removed, a removed message's files stay on the host, and the hints for Manage messages, Move members and Mute members (2.9) read "Has no effect in this version."
 This document and the images in `shots/` are everything you get. It is self-contained; where it names a source file and a line it is only citing evidence, you never need to open it. Where the code did not settle something, it says "not established".
 
-**There is no verbatim ask from Jonas for this one.** It opens with four problems, each with its evidence. Treat the four problems as the brief. For three of them the obvious assumption about how the app works is wrong; those places are marked **as built**, because several of your decisions hang on them.
+**There is no verbatim ask from Jonas for this one.** It opens with four problems, each with its evidence. Treat the four problems as the brief. For the first two the obvious assumption about how the app works is wrong; those places are marked **as built**, because several of your decisions hang on them.
 
 ---
 
@@ -20,7 +21,7 @@ dilla is a self-hosted, end-to-end encrypted, Discord-like chat app. The desktop
 **P1. A member cannot report a message from the app.**
 
 * Evidence, the README's "What is not there yet": "Reporting a message from the app. The server takes reports, but the app has no control for it." (`README.md:135`).
-* Evidence, the code: the host has three report routes: file a report, list the queue, set a report's status (`internal/api/reports.go:103-105`). Nothing in the app calls them. A message's menu has no report entry (2.1) and the app has no screen for a queue.
+* Evidence, the code: the host has three report routes: file a report, list the queue, set a report's status (`internal/api/reports.go:107-109`). Nothing in the app calls them. A message's menu has no report entry (2.1) and the app has no screen for a queue.
 * What it costs: a member who sees a message that should not be there can only tell someone about it in their own words. The host cannot read messages, so nobody outside the conversation can check what was said. A report answers exactly that: the reporting member's device hands over the one message, with a proof that it is what was sent (2.4).
 * What to draw: the entry in a message's menu, the dialog, the confirmation, and the queue with a report opened and its actions.
 * **As built, five things differ from what "report it to the moderators" suggests.** Each is an open question in section 5.
@@ -28,27 +29,27 @@ dilla is a self-hosted, end-to-end encrypted, Discord-like chat app. The desktop
   2. The queue is read by the host admins only. A server's moderator, whatever their rights there, is refused (2.4).
   3. A queue entry does not say who wrote the message and does not name the server or the channel. It holds who reported, the conversation and the message as numbers, the revealed message, whether the proof held, a status and a time (2.4).
   4. The only actions on a report are resolve, dismiss and open again, each with a note that the queue does not show back. Nothing in the queue removes a message or acts on a person (2.4).
-  5. The host can take a report only while it still stores the message. It drops a message once every active device in the channel has fetched it, and after 30 days at most. A message everyone has read can no longer be reported (2.4).
+  5. In a direct conversation a report can come too late. The host drops a message once every active device in the conversation has fetched it, and after 30 days at most; from then on it can no longer be reported. In a server's text channel there is no such limit (2.4).
 
 **P2. A moderator cannot remove someone else's file.**
 
 * Evidence, the code, where a stored file is deleted: "at v1 only the uploading user may delete, from any of their devices. There is NO moderator fallback — a channel's manage-messages holder is refused here like anyone else." (`internal/api/blobs.go:813-815`).
 * What a moderator can do today: remove the whole message (2.2). The text goes with the file, and the row reads "message deleted" (2.3).
-* What it costs: a message with a fair question and one picture that must go can only be removed whole. And the removal is weaker than it looks: it hides the message on every device at once, but the file leaves the host later. Only the uploader's own devices may delete it (`blobs.go:835-837`), so the author's app asks for it the next time it connects, if the author can still see the channel (`client/features/purge.rs`). If the author has left, was removed or signed that device out first, the file stays, sealed, until the host's own rules or a host admin remove it. The author's own delete works the same way.
+* What it costs: a message with a fair question and one picture that must go can only be removed whole. And the removal is weaker than it looks: it hides the message on every device at once, but the file leaves the host later. Only the uploader's own devices may delete it (`blobs.go:835-837`), so the author's app asks for it, at once if it is connected and otherwise the next time it connects, if the author can still see the channel (`client/features/purge.rs`). If the author has left, was removed or signed that device out first, the file stays, sealed, until the host's own rules or a host admin remove it. The author's own delete works the same way. Whether a moderator's removal should take the files away directly is an open decision of its own (Q25); this problem is about removing one file from a message that stays.
 * What to draw: where the action sits on an attachment, what the removed file leaves behind in the log for everyone, and how that differs from a removed message.
 * **As built, two more facts.** An attachment has no menu of its own to hang an action on (2.5). And nobody, the sender included, can remove one file from a sent message: the app's only tools are deleting or removing the whole message.
 
 **P3. A restored message says "From your archive" only to a screen reader.**
 
-* Evidence, the user guide: "Screen readers read "From your archive" on restored messages. A visible marker comes later." (`docs/user/getting-started.md:1854-1855`).
-* Evidence, the code, where the spoken name of a row is built: "The details of a row restored from the account's archive say so (R56); the painted row carries no label." (`screens/timeline.rs:1092-1095`). Two tests pin that nothing is painted (`timeline.rs:3360`, `:3460`).
+* Evidence, the user guide: "Screen readers read "From your archive" on restored messages. A visible marker comes later." (`docs/user/getting-started.md:1909-1910`).
+* Evidence, the code, where the spoken name of a row is built: "the painted row carries no label" (`screens/timeline.rs:1101-1104`). Two tests pin that nothing is painted (`timeline.rs:3369`, `:3469`).
 * What it costs: a sighted person cannot tell a restored row from one this device received. A screen-reader user hears three extra words on every restored row, and nothing anywhere says what they mean.
 * What to draw: a quiet visible marker, and the place where its explanation appears.
 * The description of this one holds as written. Section 2.7 has the detail, 2.8 its visible sibling.
 
 **P4. The channel permission grid offers choices that do nothing.**
 
-* Evidence, the code. **Mute members:** Server mute and Server deafen are granted by a server's roles only (`internal/api/voicemod.go:85`); a channel's setting can refuse them (`voicemod.go:198-233`) and can never grant them. So in a channel's grid, **Allow** on this row does nothing. **Create invites:** both invite routes check the server's roles and never a channel (`internal/api/invites.go:337`, `:434`), because an invite is to the server, not to a channel. So the whole row does nothing: Allow, Default and Deny alike.
+* Evidence, the code. **Mute members:** Server mute and Server deafen are granted by a server's roles only (`internal/api/voicemod.go:85`); a channel's setting can refuse them (`voicemod.go:198-241`) and can never grant them. So in a channel's grid, **Allow** on this row does nothing. **Create invites:** both invite routes check the server's roles and never a channel (`internal/api/invites.go:337`, `:434`), because an invite is to the server, not to a channel. So the whole row does nothing: Allow, Default and Deny alike.
 * The grid draws every row with the same three live choices and saves whichever is chosen (2.9).
 * What it costs: an owner sets **Mute members** to Allow for a role in one voice channel, saves, and sees "Permissions of #name saved." Nothing changed for that role, and nothing told them.
 * What to draw: how a row that can only take away (deny-only) and a right a channel cannot change at all look and explain themselves.
@@ -71,10 +72,10 @@ Each has its reason, because a constraint without one gets traded away.
 | C8 | **Wording is plain and never blames. No protocol terms in the UI.** | Say what happened and what the person can do, in everyday words, to whoever reads it: the reporter, the reported, the moderator. No "violation", no "offender", no "you must". None of the system's own words: envelope, franking, commitment, group, blob, epoch, ciphertext, instance, evidence, error codes. *Reason:* these screens are read by someone who is upset or worried; jargon and blame make both worse. Three strings as built break it and are yours to replace: "could not open ({code})" on a file (2.5), "Moderation evidence was submitted." (2.2) and "this community channel" (2.2). |
 | C9 | **A removed message or file never shows its content again anywhere, including logs and notifications.** | Not in the log, a thread, a reply's quote, search, a pin, the moderation log, a report's confirmation or a notification. *Reason:* removal is a promise to the person harmed and to the person who posted by mistake; a place that repeats the content undoes it. **Two places break it today,** and you need to know: the moderation log's dialog shows the first 120 characters of a removed message to its readers for 90 days (2.6), and a system notification already on screen keeps up to 200 characters of the message and is not taken back (section 3). Draw no new place that shows removed content, and answer Q13 about the first. |
 | C10 | **Encryption stays invisible** | No padlocks, no "encrypted" badges, no cryptographic words. The report dialog is where the product has to speak about who can read what; it does so in plain words ("the people who run this host will be able to read this message"). *Reason:* Signal's rule: the app is private by default and does not decorate the fact. |
-| C11 | **An action is offered only to those who may take it** | A menu leaves out what the person may not do; it is not greyed. "remove for everyone" shows only on someone else's message, to a holder of Manage messages in that channel, from a role or from the channel's own setting. **As built this rule is not fully kept:** the app looks at the right alone, and the host also refuses a message by someone of the same or a higher role (`internal/api/moderation_removal.go:244-285`), so the entry shows on some messages where it will fail (2.2). *Reason:* the host enforces every right; a control that will be refused teaches people the app is broken. |
+| C11 | **An action is offered only to those who may take it** | A menu leaves out what the person may not do; it is not greyed. "remove for everyone" shows only on someone else's message, to a holder of Manage messages in that channel, from a role or from the channel's own setting, whose highest role is above the author's (the server's owner is above everyone, and nobody is above the owner). The app and the host use the same rule (`client/features/moderation.rs:709-769`; `internal/api/moderation_removal.go:248-289`), so a refusal is left for what changed in the meantime (2.2). *Reason:* the host enforces every right; a control that will be refused teaches people the app is broken. |
 | C12 | **A removed message keeps its place** | The row stays, with its author, its time and one muted line (2.3). *Reason:* replies, threads and unread marks point at it; a log that closes up silently makes the messages around it read wrong. |
 | C13 | **Removal cannot be undone, and copies already saved stay** | Both dialogs say so today: "Copies someone already saved stay with them. This cannot be undone." Keep saying it wherever something is removed. *Reason:* it is true: a device that is offline or has saved a file keeps what it has, and promising more would be a lie. |
-| C14 | **Restored messages are history, not news, and the marker is not a warning** | A restored row never counts as unread or as a mention and never raises a notification (`docs/user/getting-started.md:1852-1855`). Where a row came from "never changes trust" (`client/state/messages.rs:72-82`). So the marker must not look like a caution, an error or a seal of approval. *Reason:* it answers "why is this here", not "can I believe this". |
+| C14 | **Restored messages are history, not news, and the marker is not a warning** | A restored row never counts as unread or as a mention and never raises a notification (`docs/user/getting-started.md:1907-1910`). Where a row came from "never changes trust" (`client/state/messages.rs:72-82`). So the marker must not look like a caution, an error or a seal of approval. *Reason:* it answers "why is this here", not "can I believe this". |
 | C15 | **No permission row is removed** | Every right keeps its row in the grid, in today's order. A choice that does nothing is shown and explained, not hidden. *Reason:* Jonas's decision. The roles page and the channel grid list the same names; a row that is missing in one makes people doubt they are in the right place. |
 | C16 | **Reduced motion** | With reduced motion every entrance and fade is off: a dialog, a menu, a removed row and a marker appear at once. Design each motion with its still state. *Reason:* the app honours the system setting everywhere else. |
 
@@ -92,24 +93,24 @@ Short paths: `screens/…` and `slots.rs` are under `clients/desktop/dilla-deskt
 
 ### 2.1 A message's actions: the toolbar and the menu
 
-A message has one set of actions, shown two ways (`slots.rs:188-202`).
+A message has one set of actions, shown two ways (`slots.rs:192-206`).
 
 **The toolbar** (`shots/message-toolbar.png`). It floats over the row's top edge, 12 px above it and 16 px from the right, while the pointer is on the row, the row has keyboard focus, or its menu is open (`screens/messages/toolbar.rs:1-4`). 2 px padding, 1 px between buttons, `surface-2` in a 1 px `line-strong` edge, `r-md`, shadow s1. A button is 26 x 24 with a 14 px icon, `r-sm`, hover `hover-hi` (`toolbar.rs:27-29`, `:78-104`). In order: "react" (a smile), "reply" (an arrow), "reply in thread" (two speech bubbles), then `⋯`, named "more actions", which opens the menu. With the row focused, Tab walks the buttons.
 
-**The menu** (`shots/message-menu.png`). It opens from `⋯`, from a right-click on the row, and from Shift+F10 or the Menu key while the row has focus (`screens/messages/row_menu.rs:1-4`). It is named "message actions". Each entry is one word or phrase, **with no icon**: the actions carry icons in the code, but neither menu draws them (`row_menu.rs:104-107`; `toolbar.rs:121-131`). The entries (`screens/messages/actions.rs:105-204`):
+**The menu** (`shots/message-menu.png`). It opens from `⋯`, from a right-click on the row, and from Shift+F10 or the Menu key while the row has focus (`screens/messages/row_menu.rs:1-4`). It is named "message actions". Each entry is one word or phrase, **with no icon**: the actions carry icons in the code, but neither menu draws them (`row_menu.rs:104-107`; `toolbar.rs:121-131`). The entries (`screens/messages/actions.rs:116-217`):
 
 | entry | shown when |
 |---|---|
 | copy | text is selected in this row (the right-click menu only) |
 | copy text | the message has text |
-| edit | your own message |
+| edit | your own message, sent from any of your devices |
 | Pin / Unpin | you hold Pin messages here |
-| delete (red) | your own message |
-| remove for everyone (red) | someone else's message, and you hold Manage messages in this channel (`actions.rs:176-187`; `client/features/moderation.rs:599-603`) |
+| delete (red) | your own message, sent from any of your devices |
+| remove for everyone (red) | someone else's message, you hold Manage messages in this channel, and your highest role is above the author's (`actions.rs:189-200`; `client/features/moderation.rs:709-769`) |
 | mark unread | always |
 | reply, reply in thread, react | the right-click menu only; the `⋯` menu leaves them out because they are on the toolbar |
 
-The words are lowercase except "Pin" and "Unpin" (`strings.rs:2274-2316`): an inconsistency as built. There is no entry for a report. An entry the person may not use is left out, not greyed (C11). The frame shows a member's menu on someone else's message, opened by a right-click with text selected: no edit, delete, pin or remove. A message in the thread pane has the same moderation entry (`screens/threads/view.rs:133`). A row that is still sending, failed to send, could not be read on this device, or was removed has none of the table's entries at all (`actions.rs:113-115`).
+The words are lowercase except "Pin" and "Unpin" (`strings.rs:2274-2316`): an inconsistency as built. There is no entry for a report. An entry the person may not use is left out, not greyed (C11). The frame shows a member's menu on someone else's message, opened by a right-click with text selected: no edit, delete, pin or remove. A message in the thread pane has the same moderation entry (`screens/threads/view.rs:140`). A row that is still sending, failed to send, could not be read on this device, or was removed has none of the table's entries at all (`actions.rs:125-127`).
 
 The menu as built (`ui/components/action_menu.rs:1-8`, `:302-312`, `:478-496`, `:640-680`): 176 to 300 px wide, 4 px padding, `surface-2` in a 1 px `line-strong` edge, `r-menu`, the menu shadow. A row is 32 px high, 8 px in from each side, `r-row`, the word `text-ui` in `fg`, cut with an ellipsis. (Other menus built from the same part, such as a person's, do draw a 14 px icon, 10 px before the word.) Pointer and focus both fill the row `surface-hi`; focus adds the 2 px `accent` ring inside the row. A red row is `danger` text and fills `danger-soft`. A separator, where a menu has one, is a 1 px `hairline` with 4 px above and below. Keys: Up and Down wrap, Home and End jump, Enter or Space choose, Esc closes and returns focus to where it was, Tab closes and moves on.
 
@@ -120,13 +121,13 @@ The menu as built (`ui/components/action_menu.rs:1-8`, `:302-312`, `:478-496`, `
 Choosing "remove for everyone" opens a modal dialog: 520 px wide (the window's width less 24 if that is smaller), its top at 12 % of the window's height, `surface` in a 1 px `line-strong` edge, `r-xxl`, shadow s3 over the `scrim` (`ui/components/dialog.rs:1-2`, `:156-164`). Tab stays inside; Esc, Cancel and a press on the scrim close it.
 
 * **Head:** "Remove this message for everyone?" in `text-base`, 16 px at the sides and 14 px above and below, over a 1 px `hairline`.
-* **Body,** 16 px padding, `text-ui` in `fg-2`, the three parts 12 px apart (`screens/messages/moderation.rs:72-99`):
+* **Body,** 16 px padding, `text-ui` in `fg-2`, the three parts 12 px apart (`screens/messages/moderation.rs:88-107`):
   1. "The message is removed from this community channel for everyone. Copies someone already saved stay with them. This cannot be undone."
-  2. "Reason (required)", and on the same line a text box. **The box is not a Signal field.** It is 201 x 42, filled `#3b3b3b` in a `#858585` edge, with white 13.3 px text: the default look of an unstyled text area, carried over from the retired web client (`moderation.rs:18-40`, `:105-141`). It is off-token and needs drawing.
-  3. "**Message excerpt:**" in bold, then the first 120 characters of the message, or "(empty message)" (`moderation.rs:145-180`; `client/features/moderation.rs:589-593`).
-* **Footer,** 16 px at the sides and 12 px above and below, over a `hairline`; buttons at the right, 8 px apart, 34 px high, `text-ui`, `r-seg` (`ui/components/button.rs:35-37`): **Cancel** (plain, `fg-chip`) and **Remove** (filled `danger`, bold). Remove is blocked while the reason is blank or over 1 024 bytes: dimmed, reported as unavailable, and a press does nothing (`moderation.rs:182-198`; `client/features/moderation.rs:606-608`). Nothing says why it is blocked or counts the length.
+  2. "Reason (required)", and on the same line a text box. **The box is not a Signal field.** It is 201 x 42, filled `#3b3b3b` in a `#858585` edge, with white 13.3 px text: the default look of an unstyled text area, carried over from the retired web client (`moderation.rs:24-46`, `:139-175`). It is off-token and needs drawing.
+  3. "**Message excerpt:**" in bold, then the first 120 characters of the message (text marked as a spoiler stays hidden), or "(empty message)" (`moderation.rs:179-214`; `client/features/moderation.rs:696-700`).
+* **Footer,** 16 px at the sides and 12 px above and below, over a `hairline`; buttons at the right, 8 px apart, 34 px high, `text-ui`, `r-seg` (`ui/components/button.rs:35-37`): **Cancel** (plain, `fg-chip`) and **Remove** (filled `danger`, bold). Remove is blocked while the reason is blank or over 1 024 bytes: dimmed, reported as unavailable, and a press does nothing (`moderation.rs:216-232`; `client/features/moderation.rs:772-774`). Nothing says why it is blocked or counts the length.
 
-After Remove the body becomes "Submitting…" and the dialog cannot be closed. Then one line, and one button (`screens/messages/ui.rs:173-190`; `strings.rs:2317-2331`):
+After Remove the body becomes "Submitting…" and the dialog cannot be closed. Then one line, and one button (`screens/messages/ui.rs:172-189`; `strings.rs:2317-2334`):
 
 | the line | the button |
 |---|---|
@@ -136,19 +137,23 @@ After Remove the body becomes "Submitting…" and the dialog cannot be closed. T
 | "Message removed. The evidence upload could not be confirmed; retry to check or resubmit it." | Retry evidence |
 | "The removal outcome could not be confirmed. Check or retry this same request; do not submit another removal." | Check or retry removal |
 
-If the dialog is closed before that settles, the same line and button sit as plain text over the composer until it does (`moderation.rs:222-253`). No frame shows any of these results.
+If the dialog is closed before that settles, the same line and button sit as plain text over the composer until it does (`moderation.rs:256-287`). No frame shows any of these results.
 
-**When the host says no, the dialog says nothing.** If the host refuses the removal, the dialog goes from "Submitting…" back to the question, with the reason still typed and no message (`screens/messages/ui.rs:1074-1079`). The moderator cannot tell a refusal from a slip. It happens in three cases:
+**When the host says no, the dialog says why.** It goes from "Submitting…" back to the question. The reason is still there as typed, and under the excerpt stands a red line: a 14 px warning triangle, 8 px, and one sentence that wraps, in `text-sm`, weight 600, `danger`. A screen reader is alerted at once. Typing in the reason or pressing Remove again takes the line away; Remove is the way to try again (`screens/messages/moderation.rs:109-134`; `screens/messages/ui.rs:195-207`, `:1012-1021`). There are three sentences (`strings.rs:2325-2327`):
 
-* the author has the same or a higher role (C11);
-* the right was taken away meanwhile;
-* the host no longer stores the message. It looks for the message among the ones it still keeps (`internal/api/moderation_removal.go:259-265`), and it drops those early (2.4, "The time limit"). So an older message that everyone has read cannot be removed by a moderator. This is read from the code, not tried.
+| the line | when |
+|---|---|
+| "You can’t remove this message. Your role must be above the author’s, and you need Manage messages in this channel." | the right was taken away, or a role changed, while the dialog was open. Otherwise the entry is not offered (C11) |
+| "This message is already gone, or you can no longer see the channel. Nothing was removed." | someone else removed or deleted it first; the moderator can no longer see the channel; or, rarely, the host no longer knows who wrote a very old message |
+| "The server refused this. Nothing was removed. Try again." | every other definite no, such as a request that arrived too late |
 
-When the request could not be sent at all, the dialog also goes back to the question, and a toast says "Couldn’t reach the server. Try again." (`ui.rs:1081-1087`; `strings.rs:2200`). Draw a refused state; it is missing for messages and a file's removal will need the same one.
+The same line appears when "Check or retry removal" is refused, and the `/delete` command answers with the same three sentences. No frame shows it. **This state is built; it is here so that you know it, not as a request.** Removing a file needs a refused state too: reuse this one, or argue for another.
 
-**A moderator whose right comes only from a channel's setting always gets the third line.** The removal works, but the Bot takes the reason and excerpt only from someone who holds Manage messages or View audit log for the whole server (`internal/bot/service/interaction_dispatch.go:649-654`). Their "Retry evidence" can never succeed and the reason is not logged. That is a defect in the Bot, not yours to solve; your wording should not promise that a retry will work.
+**Age is not a reason for a no.** A moderator can remove a message in a server's channel long after the host dropped its content, as long as the host still knows who wrote it (`internal/api/moderation_removal.go:241-289`; 2.4, "The time limit").
 
-**What "evidence" is.** Removing does two things. The device tells the host, with the moderator's signature, to remove the message; that request carries no reason (`internal/api/moderation_removal.go:22-26`, `:42-43`). Then it sends the reason and the excerpt, sealed, to the server's Bot, which files them in the moderation log (2.6) (`client/features/moderation.rs:872-900`). The five lines above are about that second step. A moderator reads them as system noise; they are yours to reword (C8).
+**When nothing could be sent,** the dialog also goes back to the question, and a toast says why (`ui.rs:1098-1109`): "Couldn’t reach the server. Try again." when there is no connection (`strings.rs:2200`), or, when 32 of this moderator's removals still have no answer, "Too many of your removals still wait for the server’s answer, so this one was not sent. Dilla checks them each time it connects. Try again after that." (`strings.rs:1174`; `screens/messages/actions.rs:73-77`).
+
+**What "evidence" is.** Removing does two things. The device tells the host, with the moderator's signature, to remove the message; that request carries no reason (`internal/api/moderation_removal.go:22-26`, `:42-43`). Then it sends the reason and the excerpt, sealed, to the server's Bot, which files them in the moderation log (2.6) (`client/features/moderation.rs:1346-1468`). The five lines above are about that second step. A moderator reads them as system noise; they are yours to reword (C8).
 
 **For comparison, deleting your own message** uses a dialog with no reason field: "Delete this message?", then "It is removed for everyone in this conversation, with its reactions and files. Copies someone already saved stay with them. This cannot be undone.", then **Cancel** and a red **Delete** (`screens/messages/dialogs.rs:40-63`; `strings.rs:2225-2228`). While it is being sent the dialog cannot be closed.
 
@@ -156,15 +161,15 @@ When the request could not be sent at all, the dialog also goes back to the ques
 
 ![The first row under TODAY is a removed message with a thread on it](shots/message-deleted-tombstone.png)
 
-The row stays: avatar, author's name, time, and in place of the body the words "message deleted" in `fg-3` (`screens/timeline.rs:946`, `:2459-2465`; `strings.rs:2275`). Its files, link previews, reactions and pin are gone. A thread started on it keeps its chip under the row ("1 reply · last 11:08"), and in the Threads list its entry reads "The message that started this thread cannot be shown here." (`strings.rs:2593`).
+The row stays: avatar, author's name, time, and in place of the body the words "message deleted" in `fg-3` (`screens/timeline.rs:955`, `:2468-2474`; `strings.rs:2275`). Its files, link previews, reactions and pin are gone. A thread started on it keeps its chip under the row ("1 reply · last 11:08"), and in the Threads list its entry reads "The message that started this thread cannot be shown here." (`strings.rs:2587`).
 
-**As built, a moderator's removal and the author's own delete look exactly the same.** A row has five states: fine, sending, failed, could not be read, deleted (`client/state/messages.rs:19-25`). There is no sixth for "removed by a moderator", so nothing tells the author, or anyone, that it was not the author who took it away. A removed row offers none of the entries in 2.1's table (`screens/messages/actions.rs:113-115`).
+**As built, a moderator's removal and the author's own delete look exactly the same.** A row has five states: fine, sending, failed, could not be read, deleted (`client/state/messages.rs:19-25`). There is no sixth for "removed by a moderator", so nothing tells the author, or anyone, that it was not the author who took it away. A removed row offers none of the entries in 2.1's table (`screens/messages/actions.rs:125-127`).
 
 ### 2.4 Reports: what the host takes, and what the app has
 
-The app has nothing: no entry, no dialog, no queue (P1). What follows is the host's side, which exists and is what your design has to be honest about (`internal/api/reports.go`; `protocol/09-http-api.md:2163-2204`; `protocol/04-envelope-and-franking.md:5-24`, `:703-728`).
+The app has nothing: no entry, no dialog, no queue (P1). What follows is the host's side, which exists and is what your design has to be honest about (`internal/api/reports.go`; `protocol/09-http-api.md:2178-2230`; `protocol/04-envelope-and-franking.md:5-24`, `:713-738`).
 
-**Filing.** Any signed-in account can file a report on any message the host still stores, in a server's channel or in a direct conversation (`reports.go:244-280`). The device sends four things:
+**Filing.** Anyone who can see the channel, or has a device in the conversation, can file a report on a message in it, and it is filed whatever the check of its proof says. Anyone else, such as someone removed from the server since, can file only a report whose proof holds; any other report of theirs is answered as if there were no such message, and is not kept (`reports.go:219-247`, `:291-348`). In a direct conversation the host must also still store the message ("The time limit", below). The device sends four things:
 
 | part | in plain words |
 |---|---|
@@ -183,15 +188,18 @@ The host itself adds the reporter's account, the time, and its finding on the pr
 * which message it answers and which thread it is in, as ids. Not those messages;
 * the message's own random id, and a mark that says what kind of message it is.
 
-**A report does not hold:** any other message; the message it answers; the thread; reactions; later edits (an edit is a message of its own, and a report reveals one message, see section 3); who is in the conversation; the conversation's name; anything typed by the reporter. **There is no reason and no note:** the request has four parts and no fifth (`reports.go:202-236`).
+**A report does not hold:** any other message; the message it answers; the thread; reactions; later edits (an edit is a message of its own, and a report reveals one message, see section 3); who is in the conversation; the conversation's name; anything typed by the reporter. **There is no reason and no note:** the request has four parts and no fifth (`reports.go:249-283`).
 
-**The message must still be on the reporter's device.** The host would accept a report on a message deleted a moment ago (`reports.go:162-163`), but a device erases a message's content when it is deleted or removed (`core/dilla-core/src/client/removals.rs:248`), so it has nothing left to send. (Inferred from those two facts, not tested.)
+**The message must still be on the reporter's device.** The host would accept a report on a message deleted a moment ago (`reports.go:169-171`), but a device erases a message's content when it is deleted or removed (`core/dilla-core/src/client/removals.rs:249`), so it has nothing left to send. (Inferred from those two facts, not tested.)
 
-**The time limit: the message must still be on the host, too.** A report is checked against the host's stored copy (`reports.go:168-173`). Every minute the host drops each message that all active devices in the channel have fetched, and any message older than 30 days (`internal/ds/retention.go:94-161`; `internal/ds/watchdog.go:242-256`; 30 is the default and the most a host can set, `internal/config/defaults.go:76`, `validate.go:311`). A device that has not been seen for 90 days does not count. After that a report is refused with "no such message" and is not filed. In a small server where everyone is online that can be minutes; where someone is away it is up to 30 days. The host does keep a small lasting record of each message in a server's text channel, without its content (`protocol/02-delivery-service.md:1434-1442`), but the report route does not use it. Using it would be new work on the host (Q23). This is read from the code, not tried.
+**The time limit: only in direct conversations.** Every minute the host drops each message that all active devices in the conversation have fetched, and any message older than 30 days (`internal/ds/retention.go:94-161`; `internal/ds/watchdog.go:246-260`; 30 is the default and the most a host can set, `internal/config/defaults.go:76`, `validate.go:311`). A device that has not been seen for 90 days does not count.
 
-**The proof.** The host checks the message against what it recorded when the message was first sent, and files the report **whatever the result**: "A report that does not verify is FILED, never refused: it is evidence about the reporter" (`reports.go:21-22`). The finding is one of seven words, of which one means "this is exactly what was sent" (`verified`) and six mean "this could not be confirmed", for reasons from "the message handed over is not the one that was sent" to "the host no longer has what it needs to check" (`reports.go:23-44`). The reader of the queue has to be told which, in plain words (Q6).
+* **In a server's text channel** that does not matter. The host keeps a small lasting record of each message there, without its content, until the channel is deleted (`protocol/02-delivery-service.md:1434-1444`), and checks a report against it, so an old message can be reported and still be found to be exactly what was sent (`reports.go:165-211`; `internal/store/message_origin.go:34-73`). The exception is a message so old that the host never made such a record.
+* **In a direct conversation, a group one included,** there is no such record. Once the host has dropped the message, a report is refused with "no such message" and is not filed. When everyone is online that can be about a minute after it was sent; when someone is away it is up to 30 days. The app does not know that it has happened until it asks (Q23).
 
-**The queue.** Only a host admin can read it or change a report; anyone else is refused (`reports.go:304`, `:346`). It is one list for the whole host, newest first, 100 at a time and at most 1 000 (`reports.go:57-59`, `:298-328`). An entry has exactly eight parts (`reports.go:285-295`):
+**The proof.** The host checks the message against what it recorded when the message was first sent, and, when the reporter can see the conversation, files the report **whatever the result**: "A report that does not verify is FILED, not refused, when the reporter is inside the channel: it is evidence about them" (`reports.go:21-24`). The finding is one of seven words, of which one means "this is exactly what was sent" (`verified`) and six mean "this could not be confirmed", for reasons from "the message handed over is not the one that was sent" to "the host no longer has what it needs to check" (`reports.go:25-46`). The reader of the queue has to be told which, in plain words (Q6).
+
+**The queue.** Only a host admin can read it or change a report; anyone else is refused (`reports.go:372`, `:414`). It is one list for the whole host, newest first, 100 at a time and at most 1 000 (`reports.go:59-61`, `:366-396`). An entry has exactly eight parts (`reports.go:353-363`):
 
 | part | note |
 |---|---|
@@ -204,9 +212,9 @@ The host itself adds the reporter's account, the time, and its finding on the pr
 | status | open, resolved or dismissed. **Not** who changed it, when, or their note |
 | when it was filed | |
 
-**Who wrote the message is not among them.** The message as sent does not name its sender; the host keeps a record of which device uploaded each message, but the queue does not carry it. The protocol says the queue shows these eight parts "and nothing else about the group: no other message and no member list" (`protocol/09-http-api.md:2195-2196`). Whether a host admin's app could look the names up some other way was not established; assume a first version shows what the eight parts give.
+**Who wrote the message is not among them.** The message as sent does not name its sender; the host keeps a record of which device uploaded each message, but the queue does not carry it. The protocol says the queue shows these eight parts "and nothing else about the group: no other message and no member list" (`protocol/09-http-api.md:2221-2222`). Whether a host admin's app could look the names up some other way was not established; assume a first version shows what the eight parts give.
 
-**Actions.** One: set the status to resolved, dismissed or back to open, with a note of at most 1 024 bytes (`reports.go:48-52`, `:56`, `:335-390`). Each change, with its note and who made it, is written to the host's own audit trail and nowhere else: the queue does not return the note (`reports.go:285-295`, `:377-383`), so a closed report shows only that it is closed (Q24). The finding on the proof never changes. Nothing in the host deletes a report or lets the reporter take one back. How long a report is kept was not established; no code was found that expires one.
+**Actions.** One: set the status to resolved, dismissed or back to open, with a note of at most 1 024 bytes (`reports.go:50-54`, `:58`, `:403-458`). Each change, with its note and who made it, is written to the host's own audit trail and nowhere else: the queue does not return the note (`reports.go:353-363`, `:445-451`), so a closed report shows only that it is closed (Q24). The finding on the proof never changes. Nothing in the host deletes a report or lets the reporter take one back. How long a report is kept was not established; no code was found that expires one.
 
 **The host admin has no place in the app.** Being one is a flag on the account, given only by the first invite that setting up a host makes (`internal/api/accounts.go:207-213`; checked at `internal/api/admin.go:110-125`). The app has no screen for host admins at all: the host's other admin tools (delete a stored file for everyone, switch an account off, read the audit trail) have no control in the app either (`admin.go:65-68`). So the queue has no home yet (Q5).
 
@@ -232,21 +240,21 @@ Two places show the same log, which the server's Bot keeps. Reading it needs the
 
 A removed message is a row of the **Manual** tab. **Its By column is empty:** "manual evidence does not say who filed it" (`pages.rs:642`). So the log does not say which moderator removed a message. The table does not show the excerpt.
 
-**The `/modlog` command's dialog** (`shots/moderation-log-dialog.png`; `screens/members/mod.rs:1906-2040`). Three buttons, "Load automatic cases", "Load manual evidence", "Load voice actions", and Close. Each case is two plain lines: "{action} · {reason} · {date}", and under it **the removed message's excerpt** (`members/mod.rs:2006-2025`). This is the one place where a removed message's words are shown again (C9, Q13).
+**The `/modlog` command's dialog** (`shots/moderation-log-dialog.png`; `screens/members/mod.rs:1921-2055`). Three buttons, "Load automatic cases", "Load manual evidence", "Load voice actions", and Close. Each case is two plain lines: "{action} · {reason} · {date}", and under it **the removed message's excerpt** (`members/mod.rs:2021-2040`). This is the one place where a removed message's words are shown again (C9, Q13).
 
 No frame shows either with rows in it.
 
 ### 2.7 A restored message, and the marker only a screen reader gets
 
-When a person signs in on a new device, the app brings back their own earlier messages from their account's backup; the last step of signing in shows "Restoring your history" with a bar and "3 of 10", then "Your history is restored." (`shots/restoring-history.png`, a fixture's frame, headed as a new account; `screens/onboarding/done.rs:132-135`, `:208-230`; `strings.rs:1542-1546`). If part of it could not be brought back, a toast says "Some of your history couldn’t be restored." (`screens/shell.rs:2950-2964`).
+When a person signs in on a new device, the app brings back their own earlier messages from their account's backup; the last step of signing in shows "Restoring your history" with a bar and "3 of 10", then "Your history is restored." (`shots/restoring-history.png`, a fixture's frame, headed as a new account; `screens/onboarding/done.rs:132-135`, `:208-230`; `strings.rs:1540-1544`). If part of it could not be brought back, a toast says "Some of your history couldn’t be restored." (`screens/shell.rs:2960-2974`).
 
 Every row remembers where it came from, one of three (`client/state/messages.rs:72-82`): received by this device as it happened; restored from the person's own history; or shared by another member (2.8).
 
-* **Spoken.** A screen reader reads a row as author, time and text. For a restored row it adds " (From your archive)" at the end (`screens/timeline.rs:1092-1095`; `strings.rs:355`).
-* **Painted.** Nothing. A restored row looks exactly like any other (`timeline.rs:3360-3380`, `:3460-3475`). No frame shows one, because there is nothing to see.
+* **Spoken.** A screen reader reads a row as author, time and text. For a restored row it adds " (From your archive)" at the end (`screens/timeline.rs:1101-1104`; `strings.rs:355`).
+* **Painted.** Nothing. A restored row looks exactly like any other (`timeline.rs:3369-3389`, `:3469-3484`). No frame shows one, because there is nothing to see.
 * **Explained.** Nowhere in the app. The user guide has one sentence (P3).
 
-Restored rows never count as unread or as a mention and never raise a notification (C14). A removed message is never restored (`protocol/06-backup-archive.md:510`). The word "archive" is in no other string of the app. Settings calls the same thing "History backup" ("Your messages are backed up, so a new device can restore them. Only your recovery key opens the backup.", `strings.rs:2560-2562`), and the restore screens say "your history".
+Restored rows never count as unread or as a mention and never raise a notification (C14). A removed message is never restored (`protocol/06-backup-archive.md:510`). The word "archive" is in no other string of the app. Settings calls the same thing "History backup" ("Your messages are backed up, so a new device can restore them. Only your recovery key opens the backup.", `strings.rs:2562-2564`), and the restore screens say "your history".
 
 ### 2.8 Its visible sibling: "Shared by {name}"
 
@@ -254,7 +262,7 @@ Restored rows never count as unread or as a mention and never raise a notificati
 
 Messages from before a person joined a channel can be sent to them by another member's device. Those rows carry a visible caption, and it is the nearest thing to P3 that exists:
 
-* On a row with a head it follows the author's name on the same line, 8 px after it: "Shared by Mira", in `text-meta` (10.5 px) `fg-3`, the same style as the head's other marks, "edited" and "pinned" (`screens/timeline.rs:1481-1496`, `:1602-1622`; `strings.rs:1025`).
+* On a row with a head it follows the author's name on the same line, 8 px after it: "Shared by Mira", in `text-meta` (10.5 px) `fg-3`, the same style as the head's other marks, "edited" and "pinned" (`screens/timeline.rs:1490-1505`, `:1611-1631`; `strings.rs:1025`).
 * On a follow-up row by the same author, which has no head, the caption is a line of its own above the text (the frame's second message).
 * A sharer who has left reads "Shared by a former member".
 * A screen reader hears the same words, in brackets after the row.
@@ -290,11 +298,11 @@ The segmented choice (`ui/components/segmented.rs:120-256`): a group with 2 px p
 
 The rights that only make sense for a whole server (kick, ban, manage roles and so on) are already left out of this grid, with the right to see the channel, which the chips set.
 
-**The two rows with dead choices, and the two that work** (hints from `strings.rs:1355-1376`):
+**The two rows with dead choices, and the two that work** (hints from `strings.rs:1353-1374`):
 
 | row | its hint today | what each choice really does |
 |---|---|---|
-| **Mute members** | "Use Server mute and Server deafen on members whose highest role is below theirs; a channel’s settings can take this away there, but cannot give it." | **Deny** works: the person cannot server-mute or server-deafen, or undo either, while the target is sitting in this voice channel. It counts only for a moderator who can see the channel. **Default** leaves it to the server's roles. **Allow does nothing.** A server mute follows a person through every channel of the server, so one channel cannot hand it out (`internal/api/voicemod.go:85`, `:198-233`) |
+| **Mute members** | "Use Server mute and Server deafen on members whose highest role is below theirs; a channel’s settings can take this away there, but cannot give it." | **Deny** works: the person cannot server-mute or server-deafen, or undo either, while the target is sitting in this voice channel. It counts only for a moderator who can see the channel. **Default** leaves it to the server's roles. **Allow does nothing.** A server mute follows a person through every channel of the server, so one channel cannot hand it out (`internal/api/voicemod.go:85`, `:198-241`) |
 | **Create invites** | "Make invite links to the server." | **Nothing, whichever is chosen.** An invite is to the server, not to a channel; only the server's roles decide (`internal/api/invites.go:337`, `:434`). The hint does not say so |
 | Manage messages | "Remove messages sent by members whose highest role is below theirs and close anyone’s poll, unless a channel’s settings say otherwise." | all three work here: Allow gives it in this channel, Deny takes it away |
 | Move members | "Move members whose highest role is below theirs to another voice channel or disconnect them, unless a channel’s settings say otherwise." | all three work here |
@@ -308,7 +316,7 @@ In every case the grid saves what was chosen, and shows it again next time: an A
 3. **There is no room for an explanation where the hint is.** The hint is one line that does not wrap and is not cut with an ellipsis (`permission_grid.rs:128-133`). Beside the control, in a 520 px dialog, roughly 40 to 45 characters fit; the Mute members hint is 147 characters, and three others are over 130. What the app draws for the rest was not established: there is no frame, and the arithmetic says it cannot fit.
 4. **A reader hears the choice without the right.** The three options are named "Allow", "Default" and "Deny" and the group has no name, so moving through the grid sounds the same on every row (`permission_grid.rs:98-103`; `segmented.rs:132`).
 
-Two rows already carry an honest hint that you can treat as a precedent for tone: Add reactions says "Has no effect in channels the host cannot read in this version." (`strings.rs:1383`), and on the roles page Manage nicknames says "Has no effect in this version."
+Two rows already carry an honest hint that you can treat as a precedent for tone: Add reactions says "Has no effect in channels the host cannot read in this version." (`strings.rs:1381`), and on the roles page Manage nicknames says "Has no effect in this version."
 
 One more thing was not established and you should not assume it either way: the grid lists the Voice rows in a text channel and the Text rows in a voice channel. A text channel has no call and a voice channel no messages, so most of those choices likely do nothing there, but that was not tested row by row (Q22).
 
@@ -325,15 +333,15 @@ Facts that follow from part 2 and bear on more than one problem. They are observ
 5. **The queue cannot say who wrote the message, or where.** A first version can show who reported, the revealed message, the finding, the status and the time (2.4). Draw that honestly first; then, separately, what an author's name and a channel's name would add.
 6. **A report that could not be confirmed is still in the queue.** Six of the seven findings mean "not confirmed", and most of them are no fault of the reporter (the host no longer has what it needs to check, for one). The reader has to tell "confirmed as sent" from "not confirmed" at a glance, without the queue calling the reporter a liar (C8).
 7. **The Remove dialog repeats the message, and the log keeps that.** The excerpt lets a moderator see they picked the right message, and lets the log say what was removed. It is also the breach of C9. The two pull against each other (Q13).
-8. **A notification already on screen is not taken back.** A system notification for a channel message is titled "#channel · Server" and carries the text cut at 200 characters (`docs/user/desktop.md:418-420`). The app takes a notification back for a ring that ended, a closed window, a newer message in the same conversation, and to stay under 64 at once (`clients/desktop/dilla-desktop/src/native/notifier.rs:14-23`); nothing was found that takes one back because its message was removed. Notifications are not yours to redesign, but your removal copy must not promise more than happens.
+8. **A notification already on screen is not taken back.** A system notification for a channel message is titled "#channel · Server" and carries the text cut at 200 characters (`docs/user/desktop.md:426`). The app takes a notification back for a ring that ended, a closed window, a newer message in the same conversation, and to stay under 64 at once (`clients/desktop/dilla-desktop/src/native/notifier.rs:14-23`); nothing was found that takes one back because its message was removed. Notifications are not yours to redesign, but your removal copy must not promise more than happens.
 9. **The author's delete and a moderator's removal are one state, and a removed file would be a third thing.** Telling the first two apart needs a new state for the row (Q11). A removed file is different again: the row around it is alive, with text, other files and reactions.
 10. **A removed file must not look like a failed one.** Today the only "not there" a card can say is a red failure line after a press (2.5). A removal on purpose is not an error: no `danger`, no code, and seen without pressing.
 11. **After a restore, almost every row is a restored row.** A person who signs in on a new device sees their whole past as restored; the rows received from that day on are the exception. A per-row marker in the style of "Shared by" would sit on thousands of rows, and on a follow-up row it costs a line of height each time (2.8). The boundary between restored and received is usually one place per channel (not established that it is always one).
 12. **Three names for one thing.** The spoken marker says "archive", Settings says "History backup", the restore screens say "your history" (2.7). A visible marker makes the mismatch visible too (Q16).
 13. **"This choice does nothing here" will be needed again.** Add reactions and, on the roles page, Manage nicknames already carry "Has no effect…" hints (2.9). What you draw should work for a whole row, for one option of a row, and for the roles page's switches (`shots/role-permission-rows.png`).
 14. **The settings frame already has a place called Moderation.** Server settings lists Bans and Moderation log under a MODERATION heading, and the frame's top switches between **You** and **Server** (`shots/role-permission-rows.png`, the left column). There is no third side for the host.
-15. **Both moderation tools have a clock nobody sees.** The host drops a message once every active device has it, and then neither a report nor a moderator's removal can reach it (2.2, 2.4). The app does not know when that happens until it asks. Design the "too late" answer for both, in words that do not blame the person for being slow.
-16. **Removing is not the same as erasing the file.** As built a removed message's files stay sealed on the host until the author's app connects and asks for their delete, and for good if it cannot (P2, 4.3). A file removal that says "removed for everyone" needs the file to leave the host as well; count it among the new work.
+15. **Reporting in a direct conversation has a clock nobody sees.** The host drops a message there once every active device has it, and then a report cannot reach it (2.4). The app does not know when that happens until it asks. Design the "too late" answer, in words that do not blame the person for being slow. In a server's channel neither a report nor a moderator's removal has this limit.
+16. **Removing is not the same as erasing the file.** As built a removed message's files stay sealed on the host until the author's app connects and asks for their delete, and for good if it cannot (P2, 4.3, Q25). A file removal that says "removed for everyone" needs the file to leave the host as well; count it among the new work.
 
 ## 4. Options, not decisions
 
@@ -369,7 +377,12 @@ What it leaves:
 
 For each, show the message whose only content was that file.
 
-**Open, and Jonas's to decide: whether a moderator deletes files directly.** It is the only certain way, and it tells the host which files went with a removed message, which rulings R29 and R34 chose not to do. Until then a removal hides the message at once and the files leave when the author's app connects, if the author can still see the channel.
+**Open, and Jonas's to decide (Q25): when a moderator removes a whole message, does the moderator's device delete its files too?** This is not the file removal you are asked to draw. P2 is one file taken from a message that stays; that needs new work on the host whichever way Q25 goes. Q25 is only about what happens to the files when the whole message goes:
+
+* **(a) As today.** The removal hides the message at once, and the files leave when the author's app connects, if the author can still see the channel. The host hears about the files only from the author's own app.
+* **(b) The moderator's device deletes them at once.** It is the only certain way, and it tells the host which files went with a removed message, which dilla has so far chosen not to do. It is new work on the host.
+
+Until it is decided, assume (a), and let no sentence promise that the files are gone at once.
 
 ### 4.4 P3, the marker
 
@@ -396,7 +409,7 @@ Each needs an answer in your return; the options are a start, not a limit.
 |---|---|---|
 | Q1 | **Who reads a report?** | (a) The host's admins, as built. (b) The moderators of the server the message is in. (c) Both. The dialog's sentence about who will read the message depends on this, and (b) and (c) need new work on the host |
 | Q2 | **Does a report carry a reason, a note, both or neither?** | Neither, as built; a fixed list of reasons; a list and an optional note. Anything but "neither" is new work on the host and more leaving the device |
-| Q3 | **On which messages is "report" offered, and where in the menu?** | Other people's only, or your own too; in direct conversations or only in servers; not on a row that is removed, still sending or unreadable (they have no entries today). Above or below "mark unread"; red or not; no toolbar button, or one |
+| Q3 | **On which messages is "report" offered, and where in the menu?** | Other people's only, or your own too; in direct conversations or only in servers; not on a row that is removed, still sending or unreadable (they have no entries today). In a direct conversation a report can come too late, in a server's channel it cannot (2.4). Above or below "mark unread"; red or not; no toolbar button, or one |
 | Q4 | **What does the reporter see afterwards?** | (a) A confirmation and nothing more. (b) A private mark on the message that only they see. (c) The outcome, when the report is closed. And: what happens on a second report of the same message, which the host accepts today |
 | Q5 | **Where does the queue live in the app?** | A third side of Settings for the host; a page under Server settings → Moderation (only with Q1 b or c); a window of its own. No screen for host admins exists today |
 | Q6 | **How does an opened report say whether the message was confirmed as sent?** | Two plain states, "confirmed" and "not confirmed", with the reason behind a detail; or the reason always shown. Words for all seven findings, none blaming the reporter |
@@ -416,16 +429,17 @@ Each needs an answer in your return; the options are a start, not a limit.
 | Q20 | **Where does the explanation go?** | The hint, allowed to wrap; a second line; a button that opens a note; a line under the group. Today the hint is one line with room for about 40 characters |
 | Q21 | **What happens to a stored choice that does nothing?** | Shown as stored (an old Allow on Mute members stays lit); shown as Default with a note; flagged so the owner can clear it |
 | Q22 | **Should a text channel's grid show the Voice rows, and a voice channel's the Text rows?** | As built, all 19 everywhere; all 19, with the rows that do not apply marked like Q19's; folded away under their group's title. No row is removed (C15) |
-| Q23 | **What does the app say when a message can no longer be reported or removed?** | (a) The entry is always there and the dialog says it is too late. (b) The host checks reports and removals against its lasting record, so the limit goes away for server channels (new work on the host). (c) Both, with (a) for what is left, such as direct conversations. And: whether the dialog mentions the limit before the person presses Report |
+| Q23 | **What does the app say when a message in a direct conversation can no longer be reported?** | In a server's channel this no longer comes up: the host checks reports and removals against its lasting record (2.4), which is built. For direct conversations what is left is: the entry is always there and the dialog says it is too late, since the app cannot know beforehand. Argue for another answer if you have one. And: the words, and whether the dialog mentions the limit before the person presses Report |
 | Q24 | **What does a closed report show?** | Only its status, as built; the status with who closed it, when and their note (new work on the host). And: whether closed reports stay in the same list or behind a filter |
+| Q25 | **When a moderator removes a whole message, how do its files leave the host?** Jonas decides this one; it is not settled | (a) As today, when the author's app connects. (b) The moderator's device deletes them at once, and the host learns which files belonged to the removed message. Both are described in 4.3. Not the same as removing one file from a message that stays (P2, Q9, Q10, Q12) |
 
 ## 6. What Claude Design should return
 
 1. **HTML prototypes in the style of the existing Signal ones** (`docs/design/settings-redesign/prototypes/dialogs.html` and `server-settings.html` are the nearest relatives for dialogs and settings pages; `docs/design/signal/prototype/Dilla Signal Prototype.dc.html` for the message log: JetBrains Mono, the token CSS variables, dark). One self-contained file per problem area, for example `report.html`, `report-queue.html`, `file-removal.html`, `restored-marker.html` and `permission-grid.html`. Keyboard operable: real Tab order, roving menus, Esc, focus rings.
 2. **Every state, not only the happy path.** Jonas rejects generic mockups and reskins; a good return shows:
-   * report: the menu with the entry, for a member, a moderator and on your own message; the dialog for a message of text only, for one with files and a link preview, and for a very long one; sending; sent; could not be sent (offline, refused, too late because the host no longer has the message); a second report of the same message;
+   * report: the menu with the entry, for a member, a moderator and on your own message; the dialog for a message of text only, for one with files and a link preview, and for a very long one; sending; sent; could not be sent (offline, refused, and in a direct conversation too late because the host no longer has the message); a second report of the same message;
    * queue: loading, empty, could not load, refused (not one of its readers), one report, a hundred; an opened report confirmed as sent and one not confirmed; one with a picture and a file; one whose files are no longer on the host; one whose message has since been removed; resolved and dismissed, as built and with the note if you argue for it (Q24); opening again; a note at its 1 024-byte limit; a reporter who has left;
-   * file removal: the action for a moderator and its absence for a member; the dialog, submitting, done, and each way it can fail, a plain refusal included; what is left for one file of several, for the only file of a message with text, and for the only file of a message without; a picture and a file card; a picture removed while someone has it open large; what the author sees and what everyone else sees; beside them, a removed message and an author's own delete;
+   * file removal: the action for a moderator and its absence for a member; the dialog, submitting, done, and each way it can fail, a refusal included (the message dialog's red line exists, 2.2; reuse it or argue for another); what is left for one file of several, for the only file of a message with text, and for the only file of a message without; a picture and a file card; a picture removed while someone has it open large; what the author sees and what everyone else sees; beside them, a removed message and an author's own delete;
    * restored marker: a head row and a follow-up row; a row that is also edited and pinned; the place where restored history ends; a channel that is all restored; the explanation open;
    * grid: Mute members with Default, with Deny and with an old Allow; Create invites with each stored choice; next to them a row that is off because the viewer lacks the right; focus on each; a text channel and a voice channel;
    * the narrow window (900 x 600), long names (a 60-character display name, a 100-character channel name, a long file name), and reduced motion.
@@ -433,8 +447,8 @@ Each needs an answer in your return; the options are a start, not a limit.
 4. **A screen-reader name for every new control, region and state,** in the app's voice: lowercase names on icon buttons and menu entries ("remove for everyone"), sentence case for words drawn on buttons and titles. In particular: what a row with a removed file says, what a restored row says, and each grid option named with its right.
 5. **Tokens only** (Appendix A). Any new colour, size or radius comes with what it is for, why no token works, and its contrast numbers. Draw the Remove dialog's reason field as a Signal field.
 6. **Copy:** every new or changed string, old and new, including replacements for the three strings C8 names and for the Remove dialog's five result lines. Sentence case, no marketing tone, no blame, "Dilla" capitalised in UI copy.
-7. **An answer to each of Q1 to Q24,** and for Q1 and Q2 a plain choice first.
-8. **A list of what needs new work on the host:** every element you draw that the host cannot serve today (a reason, an author's name in the queue, moderators reading reports, a moderator removing a file, the file leaving the host, a report or removal after the host dropped the message, a row that says a moderator removed it), so Jonas can weigh each.
+7. **An answer to each of Q1 to Q24,** and for Q1 and Q2 a plain choice first. Q25 is Jonas's: say only what in your design would change with (b).
+8. **A list of what needs new work on the host:** every element you draw that the host cannot serve today (a reason, an author's name in the queue, moderators reading reports, a moderator removing a file, the removed file leaving the host, a report in a direct conversation after the host dropped the message, a row that says a moderator removed it), so Jonas can weigh each.
 9. **A one-page rationale:** which problem each change answers, and what you chose not to do.
 
 Do not design: the Bot's automatic moderation, the dialogs for warning, timing out, kicking or banning, the roles page, the chips that set who can see a channel, how a report is checked or stored, a phone layout, a light theme, or anything that shows encryption beyond C10.
@@ -549,7 +563,7 @@ They are byte-for-byte copies of the repository's reference frames for its scree
 
 * anything about a report: the entry, the dialog, the confirmation, the queue, an opened report (2.4). None of it is built;
 * a moderator's menu with "remove for everyone" in it, and your own message's menu with "edit" and "delete" (2.1);
-* the Remove dialog with a reason typed, submitting, with a result, or back at the question after a refusal; the result line over the composer (2.2);
+* the Remove dialog with a reason typed, submitting, with a result, or back at the question with the red line of a refusal; the result line over the composer (2.2);
 * the "Delete this message?" dialog (2.2);
 * a file's state lines, and a file the host no longer has (2.5). A removed file is not built;
 * the moderation log with rows, empty, refused or failed, in either place (2.6);
