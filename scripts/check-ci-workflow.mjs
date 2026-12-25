@@ -91,7 +91,7 @@ const OK_WATCHDOG_STEP = { if: "needs.ci-watchdog.result == 'skipped' && (github
 function okStepProblems(job, name, file, extra = []) {
   const steps = Array.isArray(job?.steps) ? job.steps : [];
   const problems = [];
-  if (/\bneeds\s*\.\s*\*\s*\.\s*result\b/i.test(JSON.stringify(steps))) {
+  if (stringsOf(steps).some((held) => /\bneeds\s*\.\s*\*\s*\.\s*result\b/i.test(held))) {
     problems.push(`${file}: job "${name}" uses the old two-word test (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')): every other result passes it, such as the abandoned of a job that never got a runner`);
   }
   if (!drSame(steps, [OK_NEEDS_STEP, ...extra, { run: 'echo ok' }])) {
@@ -971,10 +971,6 @@ export function checkReleaseWorkflow(root) {
     for (const { re, what } of FORBIDDEN) {
       if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
     }
-    // Workflow-injection: a dispatch input reaches a script only through an env: key.
-    if (expressions(line).some((expr) => READS_INPUT.test(expr)) && !/^\s+[A-Z_]+: \$\{\{\s*(?:github\.event\.)?inputs\.[a-z_]+\s*\}\}\s*$/.test(line)) {
-      problems.push(`${file}:${i + 1}: a workflow_dispatch input is expanded outside an env: key; pass it through env to the script`);
-    }
     const uses = /^\s*(?:- )?uses:\s*(\S+)/.exec(line);
     if (uses && !new RegExp(`uses:\\s*${uses[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$)`, 'm').test(ci)) {
       problems.push(`${file}:${i + 1}: ${uses[1]} is not an action server.yml uses at that version; pin actions as it does`);
@@ -1058,7 +1054,8 @@ export function checkReleaseWorkflow(root) {
   // A v* tag run uses the workflow file at the tagged commit, which any tag pusher controls: no job here may enter an
   // environment or name a secret, no job may run past a failed gate, and every checkout is the tag's own commit.
   let doc;
-  try { doc = yaml.load(text); } catch (error) { problems.push(`${file}: invalid YAML (${error.message.split('\n')[0]})`); return problems; }
+  try { doc = yaml.load(text); } catch (error) { problems.push(...inputExpansionProblems(text, null, file), `${file}: invalid YAML (${error.message.split('\n')[0]})`); return problems; }
+  problems.push(...inputExpansionProblems(text, doc, file));
   for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
     if (Object.hasOwn(job ?? {}, 'environment')) problems.push(`${file}: job "${name}" enters an environment; a tag run's workflow file is the tag's, so server-release.yml holds no environment`);
     if (typeof job?.if === 'string' && STATUS_CHECK.test(job.if)) problems.push(`${file}: job "${name}" has a job-level if: with a status check (${job.if}), which runs it past a failed need`);
@@ -1066,7 +1063,7 @@ export function checkReleaseWorkflow(root) {
       if (isCheckout(step) && Object.hasOwn(step.with ?? {}, 'ref')) problems.push(`${file}: job "${name}" checks out ref ${step.with.ref}; a release builds the tagged commit only`);
     }
   }
-  for (const expr of expressions(text)) {
+  for (const expr of expressionsOf(text, doc)) {
     if (NAMES_SECRETS.test(expr)) problems.push(`${file}: names secrets (\${{${expr}}}); server-release.yml reads no secret`);
   }
   // The release split: a server release starts no other workflow (no `gh workflow run`, no dispatch). The releases feed
@@ -1094,8 +1091,24 @@ export function checkReleaseWorkflow(root) {
 /** A job-level `if:` with a status check runs the job even when a need failed or was skipped. */
 const STATUS_CHECK = /\b(?:always|cancelled|failure|success)\s*\(/;
 const isCheckout = (step) => typeof step?.uses === 'string' && step.uses.startsWith('actions/checkout@');
-/** Every `${{ … }}` expression body in a text. A `}}` inside a quoted string does not end one, as on GitHub. */
-const expressions = (text) => [...text.matchAll(/\$\{\{((?:'[^']*'|(?!\}\})[^'])*)\}\}/g)].map((m) => m[1]);
+/**
+ * Every `${{ … }}` expression of a text, `{ expr, index }`. A `}}` inside a quoted string does not end one, as on GitHub;
+ * an expression with an unclosed quote ends at the first `}}`.
+ */
+const EXPRESSION = /\$\{\{((?:'[^']*'|(?!\}\})[^'])*)\}\}|\$\{\{([\s\S]*?)\}\}/g;
+const expressionsAt = (text) => [...text.matchAll(EXPRESSION)].map((m) => ({ expr: m[1] ?? m[2], index: m.index, end: m.index + m[0].length }));
+const expressions = (text) => expressionsAt(text).map(({ expr }) => expr);
+/** Every string of a parsed YAML value, its keys too, as GitHub reads it. (JSON.stringify turns a line break into the two
+ * characters `\n`, and `\nsecrets` has no word that starts at `secrets`.) */
+const stringsOf = (value) => (typeof value === 'string' ? [value] : Array.isArray(value) ? value.flatMap(stringsOf)
+  : value !== null && typeof value === 'object' ? Object.entries(value).flatMap(([key, held]) => [key, ...stringsOf(held)]) : []);
+/** The `if:` conditions anywhere in a parsed value: expressions, with `${{ }}` or without. */
+const conditionsOf = (value) => (Array.isArray(value) ? value.flatMap(conditionsOf)
+  : value !== null && typeof value === 'object' ? Object.entries(value).flatMap(([key, held]) => [...(key === 'if' && typeof held === 'string' ? [held] : []), ...conditionsOf(held)]) : []);
+/** Every expression of a parsed YAML value. */
+const expressionsIn = (value) => [...stringsOf(value).flatMap(expressions), ...conditionsOf(value).filter((held) => !held.includes('${{'))];
+/** Every expression of a workflow, read twice: as text, comments too, and as parsed YAML, where an escape is resolved. */
+const expressionsOf = (text, doc) => [...expressions(text), ...expressionsIn(doc)];
 /**
  * GitHub looks up context names, their members and secret names without regard to case, and reads `a['b']` as `a.b`
  * (spaces allowed): `${{ SECRETS.CSC_LINK }}`, `${{ secrets['csc_link'] }}` and `${{ secrets.CSC_LINK }}` are one secret.
@@ -1104,9 +1117,37 @@ const expressions = (text) => [...text.matchAll(/\$\{\{((?:'[^']*'|(?!\}\})[^'])
 const NAMES_SECRETS = /\bsecrets\b/i;
 const READS_INPUT = /\binputs\b/i;
 const EXPOSES_SECRETS = /\btoJSON\s*\(\s*secrets\b/i;
-const namesSecret = (value) => expressions(typeof value === 'string' ? value : JSON.stringify(value ?? {})).some((expr) => NAMES_SECRETS.test(expr));
+/** Whether a job (parsed, or its text) names a secret, in an expression or in words that read like one outside it. */
+const namesSecret = (value) => expressionsIn(value).some((expr) => NAMES_SECRETS.test(expr)) || stringsOf(value).some((held) => /secrets\s*[.[]/i.test(held));
 /** Whether an expression reads one of these members of the triggering run, `github.event.workflow_run`, or all of it. */
-const readsTriggeringRun = (expr, members) => new RegExp(`\\bevent['"\\s\\]]*[.[]['"\\s]*workflow_run\\b['"\\s\\]]*(?:[.[]['"\\s]*(?:${members.join('|')}|\\*)|\\)|$)`, 'i').test(expr);
+const readsTriggeringRun = (expr, members) => new RegExp(`\\bevent['"\\s\\]]*[.[]['"\\s]*workflow_run\\b['"\\s\\]]*(?:[.[]['"\\s]*(?:${members.join('|')}|\\*)|\\)|$)`, 'i').test(expr)
+  || /\btoJSON\s*\(\s*github\s*(?:(?:\.\s*|\[\s*['"]\s*)event\b['"\s\]]*)?\)/i.test(expr);
+/**
+ * The members of the triggering run named anywhere in a workflow's text but its comments, inside `${{ }}` or not: the
+ * words are looked for, not the expression, so a spelling the expression reader does not know is still seen.
+ */
+const namesTriggeringRun = (text, members) => new RegExp(`workflow_run['"\\s\\]]*[.[]['"\\s]*(?:${members.join('|')})`, 'i').test(text.replace(/^[ \t]*#.*$/gm, ''));
+/** A dispatch input passed on as the one value of an env key: the only place a release workflow may expand one. */
+const INPUT_ENV_LINE = /^\s+[A-Z_]+: \$\{\{\s*(?:github\.event\.)?inputs\.[a-z_]+\s*\}\}\s*$/;
+/**
+ * Workflow injection, for the release workflows: a dispatch input reaches a script only through an env key. Read over
+ * the whole text, as an expression may run over a line break, and again over each parsed `run:`, where a line that
+ * looks like an env key is still script.
+ */
+function inputExpansionProblems(text, doc, file) {
+  const problems = [];
+  for (const { expr, index, end } of expressionsAt(text)) {
+    if (!READS_INPUT.test(expr)) continue;
+    const from = text.lastIndexOf('\n', index) + 1;
+    const to = text.indexOf('\n', end);
+    if (INPUT_ENV_LINE.test(text.slice(from, to < 0 ? text.length : to))) continue;
+    problems.push(`${file}:${text.slice(0, index).split('\n').length}: a workflow_dispatch input is expanded outside an env: key; pass it through env to the script`);
+  }
+  for (const [name, job] of Object.entries(doc?.jobs ?? {})) for (const step of Array.isArray(job?.steps) ? job.steps : []) {
+    if (typeof step?.run === 'string' && expressions(step.run).some((expr) => READS_INPUT.test(expr))) problems.push(`${file}: job "${name}" expands a workflow_dispatch input inside a run: script; pass it through env`);
+  }
+  return problems;
+}
 /** Structural equality of two parsed YAML values. */
 const drSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -2057,7 +2098,7 @@ function gpuiWinPackageProblems(text, file) {
   // change leaves the desktop alone (sameTreeProblems).
   if (job.if !== gpuiRootIf('gpui-win-package')) problems.push(...fail(`runs independently of the other jobs (if: ${gpuiRootIf('gpui-win-package')})`));
   if (Object.hasOwn(job, 'environment') || !drSame(job.needs, ['changes', 'same-tree']) || Object.hasOwn(job, 'permissions')) problems.push(...fail('is keyless: no environment or permissions, and needs only changes and same-tree'));
-  if (NAMES_SECRETS.test(JSON.stringify(job))) problems.push(...fail('reads no secret'));
+  if (stringsOf(job).some((held) => NAMES_SECRETS.test(held))) problems.push(...fail('reads no secret'));
   if (job.env?.BETA5_WIN_SHA256 !== GPUI_WIN_PACKAGE_SHA256) problems.push(...fail(`pins beta.5's win-x64 installer to SHA-256 ${GPUI_WIN_PACKAGE_SHA256}`));
   if (job.env?.BETA5_UNINSTALL_GUID !== GPUI_WIN_PACKAGE_GUID) problems.push(...fail(`names beta.5's uninstall GUID ${GPUI_WIN_PACKAGE_GUID}`));
   const steps = job.steps ?? [];
@@ -2108,7 +2149,7 @@ function gpuiWinMsixProblems(steps, fail) {
     if (step.shell !== want.shell || typeof step.run !== 'string' || step.run.trim() !== want.run) problems.push(...fail(`step "${name}" must run, in shell: ${want.shell}: ${want.run}`));
     if (step['timeout-minutes'] !== want.timeoutMinutes) problems.push(...fail(want.timeoutMinutes === undefined ? `step "${name}" has no timeout-minutes of its own` : `step "${name}" must have timeout-minutes: ${want.timeoutMinutes}`));
     if (Object.hasOwn(step, 'if') || Object.hasOwn(step, 'continue-on-error')) problems.push(...fail(`step "${name}" must fail the job: no if or continue-on-error`));
-    if (expressions(JSON.stringify(step)).some((expr) => /\b(?:secrets|vars|token)\b/i.test(expr)) || /MS_STORE_/i.test(JSON.stringify(step))) problems.push(...fail(`step "${name}" names no secret, var or token`));
+    if (expressionsIn(step).some((expr) => /\b(?:secrets|vars|token)\b/i.test(expr)) || /MS_STORE_/i.test(JSON.stringify(step))) problems.push(...fail(`step "${name}" names no secret, var or token`));
   }
   // After the Inno smoke's last step (the silent uninstall), then the package, then the smoke.
   const inno = steps.findIndex((s) => typeof s?.run === 'string' && s.run.includes('unins000.exe'));
@@ -2200,17 +2241,15 @@ export function checkDesktopGpuiReleaseWorkflow(root) {
       if (what === 'continue-on-error' && isFirstAttestation(allLines, i)) continue;
       if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
     }
-    if (expressions(line).some((expr) => READS_INPUT.test(expr)) && !/^\s+[A-Z_]+: \$\{\{\s*(?:github\.event\.)?inputs\.[a-z_]+\s*\}\}\s*$/.test(line)) {
-      problems.push(`${file}:${i + 1}: a workflow_dispatch input is expanded outside an env: key; pass it through env to the script`);
-    }
     if (/^\s*run:.*\$\{\{/.test(line)) problems.push(`${file}:${i + 1}: an expression is interpolated inline in a run command; pass it through env`);
   });
+  problems.push(...inputExpansionProblems(text, doc, file));
   if (!drSame(doc?.on?.push, { tags: ['desktop-gpui-v*', 'desktop-v*'] })) fail("must run on a push of tags 'desktop-gpui-v*' and 'desktop-v*' only");
   if (Object.keys(doc?.on ?? {}).some((event) => !['push', 'workflow_dispatch'].includes(event))) fail('runs only on a tag push and workflow_dispatch');
   if (!drSame(doc?.on?.workflow_dispatch?.inputs?.tag?.required, true)) fail('workflow_dispatch takes a required tag input');
   if (!drSame(doc?.permissions, { contents: 'read' })) fail('the workflow permissions must be exactly contents: read');
   if (doc?.concurrency?.['cancel-in-progress'] !== false) fail('a release run is never cancelled by another (cancel-in-progress: false)');
-  for (const expr of expressions(text)) {
+  for (const expr of expressionsOf(text, doc)) {
     if (NAMES_SECRETS.test(expr)) fail(`names secrets (\${{${expr}}}); a tag run's workflow file reads no secret`);
   }
   if (/\bsecrets\s*[.[]/i.test(code)) fail('names secrets; a tag run\'s workflow file reads no secret');
@@ -2773,14 +2812,14 @@ export function checkDesktopGpuiSignWorkflow(root) {
   // The dispatch inputs are hints for the gate: they appear only in the run name and the gate's HINT_TAG and HINT_RUN.
   const inputLines = allLines.filter((line) => !/^\s*#/.test(line) && expressions(line).some((e) => READS_INPUT.test(e)));
   const inputExpressions = expressions(text.replace(/^\s*#.*$/gm, '')).filter((e) => READS_INPUT.test(e));
-  if (!drSame(inputLines, GPUI_SIGN_INPUT_LINES) || inputExpressions.length !== GPUI_SIGN_INPUT_LINES.length) {
+  if (!drSame(inputLines, GPUI_SIGN_INPUT_LINES) || inputExpressions.length !== GPUI_SIGN_INPUT_LINES.length || expressionsIn(doc).filter((e) => READS_INPUT.test(e)).length !== GPUI_SIGN_INPUT_LINES.length) {
     fail('reads a dispatch input outside the run-name and the gate step\'s HINT_TAG and HINT_RUN (each exactly once, in that order)');
   }
   const gateStep = (doc?.jobs?.gate?.steps ?? []).find((step) => step?.run === 'node scripts/desktop-gpui-gate.mjs gate "$RUNNER_TEMP/draft"');
   if (gateStep?.env?.HINT_TAG !== GPUI_SIGN_HINT_TAG || gateStep?.env?.HINT_RUN !== GPUI_SIGN_HINT_RUN) fail(`the gate step must take exactly HINT_TAG: ${GPUI_SIGN_HINT_TAG} and HINT_RUN: ${GPUI_SIGN_HINT_RUN}`);
   if (gateStep?.id !== 'gate' || !drSame(doc?.jobs?.gate?.outputs, GPUI_SIGN_GATE_OUTPUTS)) fail(`job "gate" outputs must be exactly ${JSON.stringify(GPUI_SIGN_GATE_OUTPUTS)}, from the gate step (id: gate): what the script writes, and nothing rebuilt`);
   // P26: the metadata key is named exactly once, in sign's signing step; the per-step rules below refuse it anywhere else.
-  const keyUses = Object.entries(doc?.jobs ?? {}).flatMap(([name, job]) => (job?.steps ?? []).flatMap((step) => expressions(JSON.stringify(step ?? {})).filter((e) => /DESKTOP_METADATA_KEY_A/i.test(e)).map(() => name)));
+  const keyUses = Object.entries(doc?.jobs ?? {}).flatMap(([name, job]) => (job?.steps ?? []).flatMap((step) => expressionsIn(step).filter((e) => /DESKTOP_METADATA_KEY_A/i.test(e)).map(() => name)));
   if (!drSame(keyUses, GPUI_METADATA_KEY_JOBS)) fail(`DESKTOP_METADATA_KEY_A must be named exactly once, in sign (found in: ${keyUses.join(', ') || 'none'})`);
   // The release split: sign, attach and publish read the gated tag from the gate, never one rebuilt from a prefix.
   for (const name of ['sign', 'attach', 'publish']) {
@@ -2790,10 +2829,11 @@ export function checkDesktopGpuiSignWorkflow(root) {
   if (Object.hasOwn(doc ?? {}, 'concurrency')) fail('has a workflow concurrency group, which silently cancels a pending run; the gate refuses overlapping runs instead');
   if (Object.hasOwn(doc ?? {}, 'env')) fail('has a workflow-level env; each job and step names what it needs');
   if (Object.hasOwn(doc ?? {}, 'defaults')) fail('has workflow-level defaults:, which would change the shell of every step that names none; a step that needs another shell says so itself');
-  for (const expr of expressions(text)) {
+  for (const expr of expressionsOf(text, doc)) {
     if (EXPOSES_SECRETS.test(expr)) fail('toJSON(secrets) exposes every secret');
     if (readsTriggeringRun(expr, ['head_sha', 'head_repository', 'pull_requests', 'head_commit'])) fail(`trusts the triggering run's ${expr.trim()}; the gate re-derives the commit`);
   }
+  if (namesTriggeringRun(text, ['head_sha', 'head_repository', 'pull_requests', 'head_commit'])) fail("trusts the triggering run's head outside an expression; the gate re-derives the commit");
   if (/uses:\s*actions\/cache[@/]/.test(code)) fail('restores or saves a cache; the release build is clean');
   if (/aur\.archlinux\.org|ssh:\/\/aur@|makepkg|aurpublish/.test(code)) fail('publishes to the AUR; the recipe is a release asset only (D4)');
   const jobs = doc?.jobs ?? {};
@@ -2828,14 +2868,14 @@ export function checkDesktopGpuiSignWorkflow(root) {
     }
     // Secrets only in the env of their one step; nowhere at job level, in a with:, or in a script.
     const { steps: _steps, ...jobKeys } = job ?? {};
-    for (const expr of expressions(JSON.stringify(jobKeys))) if (NAMES_SECRETS.test(expr)) fail(`job "${name}" names a secret at job level (\${{${expr}}})`);
+    for (const expr of expressionsIn(jobKeys)) if (NAMES_SECRETS.test(expr)) fail(`job "${name}" names a secret at job level (\${{${expr}}})`);
     const allowedSteps = GPUI_SIGN_SECRET_STEPS[name] ?? {};
     for (const stepName of Object.keys(allowedSteps)) if (!steps.some((s) => s?.name === stepName)) fail(`job "${name}" lost its signing step "${stepName}"`);
     steps.forEach((step, index) => {
       const label = step?.name ?? step?.uses ?? step?.run?.split('\n')[0] ?? `step ${index + 1}`;
       const allowed = allowedSteps[step?.name];
       const { env = {}, ...rest } = step ?? {};
-      for (const expr of expressions(JSON.stringify(rest))) if (NAMES_SECRETS.test(expr)) fail(`job "${name}" step "${label}" names a secret outside its env (\${{${expr}}})`);
+      for (const expr of expressionsIn(rest)) if (NAMES_SECRETS.test(expr)) fail(`job "${name}" step "${label}" names a secret outside its env (\${{${expr}}})`);
       for (const [key, value] of Object.entries(env ?? {})) {
         for (const expr of expressions(String(value))) {
           if (!NAMES_SECRETS.test(expr)) continue;
@@ -3174,6 +3214,8 @@ export function checkSecretsReach(root) {
       for (const { index } of code.matchAll(new RegExp(re.source, 'gi'))) {
         problems.push(`${file}:${code.slice(0, index).split('\n').length}: reads ${what}; a step names each secret it needs in its env`);
       }
+      // As GitHub reads it too: a `#` line of a script is no YAML comment, and a quoted scalar may hold escapes.
+      if (!re.test(code) && expressionsIn(doc).some((expr) => re.test(expr))) problems.push(`${file}: reads ${what}; a step names each secret it needs in its env`);
     }
     let environments = false;
     for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
@@ -3196,7 +3238,7 @@ export function checkSecretsReach(root) {
         if (!DESKTOP_PUBLISH_JOBS.includes(`${file}:${name}`)) {
           problems.push(`${file}: job "${name}" enters environment: ${PUBLISH_ENVIRONMENT}, whose reviewer's approval publishes a desktop release; only ${DESKTOP_PUBLISH_JOBS.join(', ')} may`);
         }
-        if (expressions(JSON.stringify(job)).some((expr) => NAMES_SECRETS.test(expr))) {
+        if (namesSecret(job)) {
           problems.push(`${file}: job "${name}" enters environment: ${PUBLISH_ENVIRONMENT} and names a secret; that environment holds none, and its job names none`);
         }
       }
@@ -3265,7 +3307,7 @@ function metadataKeyHolders(root) {
   for (const file of files) {
     let doc;
     try { doc = yaml.load(readFileSync(join(dir, file), 'utf8')); } catch { continue; }
-    if (expressions(JSON.stringify({ ...doc, jobs: undefined })).some((e) => /DESKTOP_METADATA_KEY_A/i.test(e))) holders.push(`${file}:(workflow)`);
+    if (expressionsIn({ ...doc, jobs: undefined }).some((e) => /DESKTOP_METADATA_KEY_A/i.test(e))) holders.push(`${file}:(workflow)`);
     for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
       if (/DESKTOP_METADATA_KEY_A/i.test(JSON.stringify(job ?? {}))) holders.push(`${file}:${name}`);
     }
@@ -3297,14 +3339,15 @@ export function checkReleasesFeedWorkflow(root) {
   if (!drSame(doc?.on, { workflow_run: { workflows: triggers, types: ['completed'] }, workflow_dispatch: null })) {
     fail(`must run only on workflow_run of ${JSON.stringify(triggers)}, types [completed], and a plain workflow_dispatch (no inputs)`);
   }
-  if (expressions(text).some((e) => READS_INPUT.test(e))) fail('reads a dispatch input; the dispatch takes none');
+  if (expressionsOf(text, doc).some((e) => READS_INPUT.test(e))) fail('reads a dispatch input; the dispatch takes none');
   if (!drSame(doc?.permissions, {})) fail('the workflow permissions must be exactly {} (each job asks for its own)');
   if (Object.hasOwn(doc ?? {}, 'concurrency')) fail('has a workflow concurrency group, which silently cancels a pending run; only the pages job holds a group');
   if (Object.hasOwn(doc ?? {}, 'env')) fail('has a workflow-level env; each job and step names what it needs');
-  for (const expr of expressions(text)) {
+  for (const expr of expressionsOf(text, doc)) {
     if (EXPOSES_SECRETS.test(expr)) fail('toJSON(secrets) exposes every secret');
     if (readsTriggeringRun(expr, ['head_sha', 'head_branch', 'head_repository', 'pull_requests', 'head_commit'])) fail(`trusts the triggering run's ${expr.trim()}; it re-derives everything from the API`);
   }
+  if (namesTriggeringRun(text, ['head_sha', 'head_branch', 'head_repository', 'pull_requests', 'head_commit'])) fail("trusts the triggering run's head outside an expression; it re-derives everything from the API");
   const jobs = doc?.jobs ?? {};
   if (!drSame(Object.keys(jobs), RELEASES_FEED_JOBS)) fail(`jobs must be exactly ${RELEASES_FEED_JOBS.join(', ')}, in that order`);
   const sign = jobs.sign ?? {};
@@ -3327,11 +3370,11 @@ export function checkReleasesFeedWorkflow(root) {
     }
     // The one secret, only in the env of sign's signing step; nowhere at job level, in a with:, or in a script.
     const { steps: _steps, ...jobKeys } = job ?? {};
-    for (const expr of expressions(JSON.stringify(jobKeys))) if (NAMES_SECRETS.test(expr)) fail(`job "${name}" names a secret at job level (\${{${expr}}})`);
+    for (const expr of expressionsIn(jobKeys)) if (NAMES_SECRETS.test(expr)) fail(`job "${name}" names a secret at job level (\${{${expr}}})`);
     steps.forEach((step, index) => {
       const label = step?.name ?? step?.uses ?? step?.run?.split('\n')[0] ?? `step ${index + 1}`;
       const { env = {}, ...rest } = step ?? {};
-      for (const expr of expressions(JSON.stringify(rest))) if (NAMES_SECRETS.test(expr)) fail(`job "${name}" step "${label}" names a secret outside its env (\${{${expr}}})`);
+      for (const expr of expressionsIn(rest)) if (NAMES_SECRETS.test(expr)) fail(`job "${name}" step "${label}" names a secret outside its env (\${{${expr}}})`);
       for (const [key, value] of Object.entries(env ?? {})) {
         for (const expr of expressions(String(value))) {
           if (!NAMES_SECRETS.test(expr)) continue;
@@ -3418,7 +3461,8 @@ export function checkRerunStarvedWorkflow(root) {
       if (typeof step?.run === 'string' && step.run.includes('${{')) fail('an expression is interpolated inline in a run command; pass it through env');
     }
   }
-  if (expressions(text).some((expr) => readsTriggeringRun(expr, ['head_sha', 'head_branch', 'head_repository', 'pull_requests']))) fail("the triggering run's head is never used");
+  const HEAD = ['head_sha', 'head_branch', 'head_repository', 'head_commit', 'pull_requests'];
+  if (namesTriggeringRun(text, HEAD) || expressionsOf(text, doc).some((expr) => readsTriggeringRun(expr, HEAD))) fail("the triggering run's head is never used");
   if (NAMES_SECRETS.test(text.replace(/^\s*#.*$/gm, ''))) fail('uses no secrets beyond GITHUB_TOKEN');
   return problems;
 }

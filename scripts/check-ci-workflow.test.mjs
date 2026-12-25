@@ -3498,6 +3498,78 @@ test('publish_rechecks_the_draft_after_the_wait_and_publishes_last', () => {
   assertReported(gpuiSignProblems(inJob('publish', checkoutText, checkoutText.replace('        with:\n', '        with:\n          ref: ${{ needs.gate.outputs.sha }}\n'))), "it runs main's code only");
 });
 
+// The security review of the rewrite: an expression, a secret or the triggering run that the readers above did not see.
+test('the triggering run is refused outside an expression too, and so is the whole event', () => {
+  const RERUN_IF = "    if: github.event.workflow_run.run_attempt == 1";
+  for (const member of ['head_sha', 'head_branch', 'head_repository', 'head_commit', 'pull_requests']) {
+    for (const spelled of [`github.event.workflow_run.${member}`, `GITHUB.EVENT.WORKFLOW_RUN.${member.toUpperCase()}`, `github.event.workflow_run['${member}']`, `github['event']['workflow_run']['${member}']`]) {
+      // A bare `if:` needs no ${{ }}, and a script line is not an expression at all.
+      assertReported(rerunProblems((t) => mustChange(t, RERUN_IF, `${RERUN_IF} && ${spelled} != ''`)), "the triggering run's head is never used", spelled);
+      assertReported(rerunProblems((t) => mustChange(t, '    steps:\n', `    steps:\n      - run: |\n          echo "${spelled}"\n`)), "the triggering run's head is never used", spelled);
+      if (member !== 'head_branch') assertReported(gpuiSignProblems(inJob('gate', '    steps:\n', `    steps:\n      - name: Extra\n        if: ${spelled} != ''\n        run: 'true'\n`)), "trusts the triggering run's", spelled);
+      assertReported(releasesFeedProblems((t) => mustChange(t, '    steps:\n', `    steps:\n      - name: Extra\n        if: ${spelled} != ''\n        run: 'true'\n`)), "trusts the triggering run's", spelled);
+    }
+  }
+  for (const whole of ['toJSON(github.event)', 'TOJSON( GitHub.Event )', "toJSON(github['event'])", 'toJSON(github)', 'toJSON(github.event.workflow_run)']) {
+    const step = `    steps:\n      - name: Extra\n        run: 'true'\n        env:\n          X: \${{ ${whole} }}\n`;
+    assertReported(rerunProblems((t) => mustChange(t, '    steps:\n', step)), "the triggering run's head is never used", whole);
+    assertReported(gpuiSignProblems(inJob('gate', '    steps:\n', step)), "trusts the triggering run's", whole);
+    assertReported(releasesFeedProblems((t) => mustChange(t, '    steps:\n', step)), "trusts the triggering run's", whole);
+  }
+  // A comment may name it: the workflows say in words what they do not read.
+  assert.deepEqual(rerunProblems((t) => `# never github.event.workflow_run.head_sha\n${t}`), []);
+});
+
+test('a dispatch input is refused in an expression that runs over a line break, and inside any script', () => {
+  const release = (edit) => checkReleaseWorkflow(releaseRoot({ '.github/workflows/server-release.yml': edit }));
+  const step = (body) => (t) => mustChange(t, '    steps:\n', `    steps:\n${body}`);
+  const outside = 'a workflow_dispatch input is expanded outside an env: key', inside = 'expands a workflow_dispatch input inside a run: script';
+  for (const [what, body, needle] of [
+    ['a literal block', '      - run: |\n          echo "${{\n            inputs.tag }}"\n', outside],
+    ['a folded block', '      - run: >-\n          echo "${{ github.event\n          .inputs.tag }}"\n', outside],
+    ['an env value over two lines', "      - run: 'true'\n        env:\n          TAG: >-\n            ${{\n            inputs.tag }}\n", outside],
+    ['a script line that looks like an env key', '      - run: |\n          cat <<END\n          TAG: ${{ inputs.tag }}\n          END\n', inside],
+    ['a script line that starts with #', '      - run: |\n          # ${{ inputs.tag }}\n          true\n', inside],
+    ['an escape in a quoted scalar', '      - run: "echo ${{ in\\u0070uts.tag }}"\n', inside],
+  ]) {
+    assertReported(gpuiReleaseProblems(step(body)), needle, what);
+    assertReported(release(step(body)), needle, what);
+  }
+  // The line number is the expression's own.
+  const text = step('      - run: |\n          echo "${{\n            inputs.tag }}"\n')(REAL_GPUI_RELEASE);
+  const at = text.slice(0, text.indexOf('${{\n            inputs.tag')).split('\n').length;
+  assertReported(gpuiReleaseProblems(() => text), `desktop-release.yml:${at}: ${outside}`);
+});
+
+test('a secret right after a line break of a block scalar is refused, and so is one written with an escape', () => {
+  // As JSON the line break before `secrets` is the two characters \n, and `nsecrets` was no word that starts there.
+  for (const [what, value] of [
+    ['a literal block', '|\n            ${{\n            secrets.CSC_LINK }}\n'],
+    ['a literal block, in capitals', "|\n            ${{ format('{0}',\n            SECRETS.CSC_LINK) }}\n"],
+    ['a tab', '"${{\\tsecrets.CSC_LINK }}"\n'],
+    ['an escape', '"${{ secret\\u0073.CSC_LINK }}"\n'],
+  ]) {
+    const FETCH = '      - name: Fetch the signed feed\n';
+    const env = inJob('publish', FETCH, `${FETCH}        env:\n          CSC_LINK: ${value}`);
+    assertReported(gpuiSignProblems(env), 'job "publish" step "Fetch the signed feed" names a secret it may not', what);
+    assertReported(signReach(env), 'job "publish" enters environment: desktop-publish and names a secret', what);
+    assertReported(gpuiSignProblems(inJob('publish', FETCH, `      - name: ${value}`)), 'names a secret outside its env', what);
+    const jobEnv = '      VERSION: ${{ needs.gate.outputs.version }}\n';
+    assertReported(gpuiSignProblems(inJob('publish', jobEnv, `${jobEnv}      X: ${value}`)), 'job "publish" names a secret at job level', what);
+    const extra = (t) => mustChange(t, '    steps:\n', `    steps:\n      - name: ${value}        run: 'true'\n`);
+    assertReported(gpuiReleaseProblems(extra), 'names secrets', what);
+    assertReported(checkReleaseWorkflow(releaseRoot({ '.github/workflows/server-release.yml': extra })), 'names secrets', what);
+    assertReported(releasesFeedProblems(extra), 'names a secret outside its env', what);
+    for (const [job, needle] of [['gpui-mac-package', 'gpui-mac-package is a PR build: no secrets'], ['gpui-win-package', 'reads no secret']]) {
+      const at = REAL_GPUI.indexOf(`\n  ${job}:\n`);
+      const steps = REAL_GPUI.indexOf('    steps:\n', at);
+      assertReported(gpuiProblems((t) => `${t.slice(0, steps)}    steps:\n      - name: ${value}        run: 'true'\n${t.slice(steps + '    steps:\n'.length)}`), needle, `${job}, ${what}`);
+    }
+  }
+  // Every secret at once, from a script line that only looks like a YAML comment.
+  assertReported(signReach(inJob('gate', '    steps:\n', '    steps:\n      - run: |\n          # ${{ toJSON(secrets) }}\n          true\n')), 'reads toJSON(secrets)');
+});
+
 // The re-review's Minor 4: GitHub looks up contexts, their members and secret names without regard to case, and a['b'] is
 // a.b. Each spelling below was read by GitHub and not seen by the rule that refuses the plain one.
 const SECRET_SPELLINGS = ['secrets.CSC_LINK', 'SECRETS.CSC_LINK', 'Secrets.csc_link', "SECRETS['CSC_LINK']", "secrets [ 'csc_link' ]", 'SECRETS . CSC_LINK', "format('}}{0}', SECRETS.CSC_LINK)"];
