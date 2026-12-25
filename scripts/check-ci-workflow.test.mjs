@@ -11,8 +11,8 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
-import { SIGN_BUILD_JOBS, SIGN_STARVED_MARKER, SIGN_WATCHDOG_JOB } from './ci-rerun-starved.mjs';
+import { audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_ASK_FEED, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { SIGN_BUILD_JOBS, SIGN_CANCEL_STEP, SIGN_STARVED_MARKER, SIGN_WATCHDOG_JOB } from './ci-rerun-starved.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
@@ -3234,7 +3234,7 @@ test('the GPUI sign workflow signs no releases feed and commits a desktop releas
   assert.ok(REAL_GPUI_SIGN.includes(FEED_IF), FEED_IF);
   // The release split: the releases feed is signed in its own workflow; a releases job here does not belong.
   assert.doesNotMatch(REAL_GPUI_SIGN, /releases-feed\.mjs|releases_only|^ {2}releases-/m);
-  assertReported(gpuiSignProblems((t) => t.replace('  feed:\n', '  releases-sign:\n    needs: [gate, publish]\n    runs-on: ubuntu-24.04\n    steps:\n      - run: node scripts/releases-feed.mjs fetch x\n  feed:\n')), 'jobs must be exactly gate, build-mac, build-win, starved-watchdog, sign, attach, publish, store-submit, feed');
+  assertReported(gpuiSignProblems((t) => t.replace('  feed:\n', '  releases-sign:\n    needs: [gate, publish]\n    runs-on: ubuntu-24.04\n    steps:\n      - run: node scripts/releases-feed.mjs fetch x\n  feed:\n')), 'jobs must be exactly gate, build-mac, build-win, starved-watchdog, sign, attach, publish, store-submit, feed, ask-releases-feed');
   // The push is checked against the API's newest vetted desktop release, so a dropped feed fails loudly.
   assertReported(gpuiSignProblems(inJob('feed', '      - name: The live site serves the committed feeds and the newest vetted desktop release\n        env:\n          GH_TOKEN: ${{ github.token }}\n', '      - name: The live site serves the committed feeds and the newest vetted desktop release\n')), 'must have exactly env');
   // Task 9: no Pages artifact, no github-pages environment, no pages or id-token permission.
@@ -3434,7 +3434,7 @@ test('starved_watchdog_is_pinned_whole_and_nothing_waits_for_it', () => {
   assert.ok(!('environment' in job) && !/secrets/.test(JSON.stringify(job)));
   for (const [name, other] of Object.entries(jobs)) assert.ok(![other.needs ?? []].flat().includes('starved-watchdog'), name);
   // The marker is an own step before the cancel, and the cancel is last.
-  assert.deepEqual(job.steps.slice(-2).map((step) => step.name), [SIGN_STARVED_MARKER, 'Cancel this run']);
+  assert.deepEqual(job.steps.slice(-2).map((step) => step.name), [SIGN_STARVED_MARKER, SIGN_CANCEL_STEP]);
   // ci-rerun-starved.mjs reads the jobs by name: they run under their own keys, with no display name over them.
   assert.deepEqual([SIGN_WATCHDOG_JOB, SIGN_BUILD_JOBS], ['starved-watchdog', ['build-mac', 'build-win']]);
   for (const name of [SIGN_WATCHDOG_JOB, ...SIGN_BUILD_JOBS]) assert.ok(jobs[name] && !('name' in jobs[name]), name);
@@ -3471,6 +3471,55 @@ test('sign_and_attach_need_both_builds_so_the_watchdogs_cancel_never_meets_a_tou
     ['sign', '[gate, build-mac, build-win]', ['[gate, build-win]', '[gate, build-mac]']],
     ['attach', '[gate, build-mac, build-win, sign]', ['[gate, build-win, sign]', '[gate, build-mac, sign]']],
   ]) for (const fewer of less) assertReported(gpuiSignProblems(inJob(name, `    needs: ${needs}\n`, `    needs: ${fewer}\n`)), `job "${name}" must need both build-mac and build-win: starved-watchdog cancels`);
+});
+
+// GitHub fires no workflow_run for the end of a run its own token dispatched: after 51766438221 (alpha.48, dispatched by
+// ci-rerun-starved) no releases feed followed. So that run asks for it itself.
+test('a_sign_run_the_automation_dispatched_asks_for_the_releases_feed_itself', () => {
+  assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
+  const jobs = yaml.load(REAL_GPUI_SIGN).jobs;
+  const job = jobs['ask-releases-feed'];
+  assert.deepEqual(job, GPUI_SIGN_ASK_FEED);
+  assert.deepEqual([job.needs, job.permissions], [['feed'], { actions: 'write' }]);
+  // Only for the automation's own dispatch: every other run is followed by workflow_run, and would get two.
+  const asks = (event_name, actor) => evalExpression(job.if, { github: { event_name, actor } });
+  assert.equal(asks('workflow_dispatch', 'github-actions[bot]'), true);
+  assert.equal(asks('workflow_dispatch', 'jonasthim'), false);
+  assert.equal(asks('workflow_run', 'jonasthim'), false);
+  assert.equal(asks('workflow_run', 'github-actions[bot]'), false);
+  // What it starts: a workflow of that file name, on a plain dispatch, admitted on main by its own sign job.
+  const step = job.steps[0];
+  const releases = yaml.load(readFileSync(join(REPO_ROOT, '.github/workflows/releases-feed.yml'), 'utf8'));
+  assert.ok(step.run.includes('/actions/workflows/releases-feed.yml/dispatches" -f ref=main') && 'workflow_dispatch' in releases.on);
+  assert.equal(evalExpression(releases.jobs.sign.if, { github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main' } }), true);
+
+  // The step itself, with a fake gh: one POST, and a refusal fails it with what a person does.
+  const dir = mkdtempSync(join(TEST_ROOT, 'ask-feed-'));
+  const play = (exit) => {
+    writeFileSync(join(dir, 'gh'), `#!/bin/sh\necho "$*" >> "${dir}/calls"\nexit ${exit}\n`, { mode: 0o755 });
+    writeFileSync(join(dir, 'calls'), '');
+    const r = spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', step.run], { encoding: 'utf8', env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r' } });
+    return { status: r.status, out: r.stdout, calls: readFileSync(join(dir, 'calls'), 'utf8') };
+  };
+  assert.deepEqual(play(0), { status: 0, out: '', calls: 'api --silent -X POST repos/o/r/actions/workflows/releases-feed.yml/dispatches -f ref=main\n' });
+  const refused = play(1);
+  assert.equal(refused.status, 1);
+  assert.match(refused.out, /^::error title=Releases feed::The release is public.*by hand on main/);
+
+  const whole = 'job "ask-releases-feed" must be exactly';
+  const ask = (from, to) => gpuiSignProblems(inJob('ask-releases-feed', from, to));
+  assertReported(ask('    needs: [feed]\n', '    needs: [publish]\n'), 'job "ask-releases-feed" must need exactly feed');
+  assertReported(ask("github.actor == 'github-actions[bot]'", 'true'), 'job "ask-releases-feed" must carry exactly if:');
+  assertReported(ask('    if: ', '    if: always() && '), 'job "ask-releases-feed" must carry exactly if:');
+  assertReported(ask('      actions: write\n', '      actions: write\n      contents: write\n'), 'job "ask-releases-feed" permissions must be exactly {"actions":"write"}');
+  assertReported(ask('    timeout-minutes: 5\n', '    timeout-minutes: 5\n    environment: desktop-release\n'), 'job "ask-releases-feed" must enter no environment');
+  assertReported(ask('    timeout-minutes: 5\n', '    timeout-minutes: 5\n    continue-on-error: true\n'), 'forbidden "continue-on-error"');
+  assertReported(ask('    runs-on: ubuntu-24.04\n', '    runs-on: macos-15\n'), whole);
+  assertReported(ask('releases-feed.yml/dispatches', 'desktop-sign.yml/dispatches'), whole);
+  assertReported(ask('-f ref=main', '-f ref=other'), whole);
+  assertReported(ask('exit 1;', 'exit 0;'), whole);
+  // No other job of the workflow starts one.
+  assertReported(gpuiSignProblems(inJob('store-submit', '      - name: Fetch the MSIX\n', '      - run: gh workflow run releases-feed.yml\n      - name: Fetch the MSIX\n')), 'job "store-submit" starts a workflow');
 });
 
 test('the re-run-starved workflow lets a cancelled desktop sign run through, and no other cancelled run', () => {
@@ -3582,7 +3631,7 @@ const signReach = (edit) => checkSecretsReach(workflowsRoot({ 'desktop-sign.yml'
 
 test('attach_completes_the_draft_and_publish_alone_takes_it_out_of_draft', () => {
   assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
-  assert.deepEqual(GPUI_SIGN_JOBS, ['gate', 'build-mac', 'build-win', 'starved-watchdog', 'sign', 'attach', 'publish', 'store-submit', 'feed']);
+  assert.deepEqual(GPUI_SIGN_JOBS, ['gate', 'build-mac', 'build-win', 'starved-watchdog', 'sign', 'attach', 'publish', 'store-submit', 'feed', 'ask-releases-feed']);
   const { attach, publish } = signJobs();
   assert.deepEqual(attach.needs, ['gate', 'build-mac', 'build-win', 'sign']);
   assert.deepEqual(publish.needs, ['gate', 'attach']);
@@ -4111,7 +4160,7 @@ const SIGNING_GUARDS = [['build-mac', ''], ['build-win', '        shell: bash\n'
 test('the_jobs_after_attach_may_run_on_a_later_attempt', () => {
   assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
   assert.deepEqual(GPUI_SIGN_FIRST_ATTEMPT_JOBS, ['build-mac', 'build-win', 'sign', 'attach']);
-  assert.deepEqual(GPUI_SIGN_RERUN_JOBS, ['publish', 'store-submit', 'feed']);
+  assert.deepEqual(GPUI_SIGN_RERUN_JOBS, ['publish', 'store-submit', 'feed', 'ask-releases-feed']);
   // Every job is one or the other, but starved-watchdog, which is skipped on a later attempt (its if:); the gate refuses
   // one in its script.
   assert.deepEqual(['gate', ...GPUI_SIGN_FIRST_ATTEMPT_JOBS, ...GPUI_SIGN_RERUN_JOBS], GPUI_SIGN_JOBS.filter((name) => name !== 'starved-watchdog'));
@@ -4124,7 +4173,7 @@ test('the_jobs_after_attach_may_run_on_a_later_attempt', () => {
     const no = `job "${name}" must not check the run attempt`;
     assertReported(gpuiSignProblems(inJob(name, '    steps:\n', `    steps:\n${FIRST_ATTEMPT_STEP}`)), no);
     assertReported(gpuiSignProblems(inJob(name, '    steps:\n', '    steps:\n      - run: \'[ "${GITHUB_RUN_ATTEMPT}" -eq 1 ]\'\n')), no);
-    assertReported(gpuiSignProblems(inJob(name, '    env:\n', '    env:\n      ATTEMPT: ${{ github.run_attempt }}\n')), no);
+    assertReported(gpuiSignProblems(inJob(name, '    steps:\n', '    outputs:\n      attempt: ${{ github.run_attempt }}\n    steps:\n')), no);
   }
   assertReported(gpuiSignProblems(inJob('publish', '    needs: [gate, attach]\n', '    needs: [gate, attach]\n    if: github.run_attempt == 1\n')), 'job "publish" must not check the run attempt');
   // A guard taken off a job that builds, signs or attaches is refused.
@@ -4226,7 +4275,7 @@ test('a_rerun_of_failed_jobs_runs_only_the_tail_and_a_rerun_of_all_jobs_stops_at
   assert.deepEqual(play(1, {}, names), all);
   // A failure in a job after attach: re-running the failed jobs runs that job and the ones that need it, nothing
   // before it, and the run ends green.
-  for (const [failing, tail] of [['publish', ['publish', 'store-submit', 'feed']], ['feed', ['feed']], ['store-submit', ['store-submit']]]) {
+  for (const [failing, tail] of [['publish', ['publish', 'store-submit', 'feed', 'ask-releases-feed']], ['feed', ['feed', 'ask-releases-feed']], ['store-submit', ['store-submit']], ['ask-releases-feed', ['ask-releases-feed']]]) {
     const first = play(1, {}, names, [failing]);
     assert.deepEqual(failedAndTheirDependents(first), tail, failing);
     assert.deepEqual(play(2, first, tail), all, failing);

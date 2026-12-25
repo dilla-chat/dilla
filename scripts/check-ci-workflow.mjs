@@ -2451,13 +2451,14 @@ const PAGES_COMMIT = /pages-branch\.mjs commit "\$RUNNER_TEMP\/pages" (\S+) /g;
  * listed. store-submit (after publish, a desktop-v tag only, in desktop-release with id-token: write) alone names the
  * MS_STORE_* vars and the fallback secret, in its one step "Submit to the Microsoft Store"; feed never waits for it.
  */
-export const GPUI_SIGN_JOBS = ['gate', 'build-mac', 'build-win', 'starved-watchdog', 'sign', 'attach', 'publish', 'store-submit', 'feed'];
+export const GPUI_SIGN_JOBS = ['gate', 'build-mac', 'build-win', 'starved-watchdog', 'sign', 'attach', 'publish', 'store-submit', 'feed', 'ask-releases-feed'];
 export const GPUI_SIGN_NEEDS = {
   'build-mac': ['gate'], 'build-win': ['gate'], 'starved-watchdog': ['gate'], sign: ['gate', 'build-mac', 'build-win'], attach: ['gate', 'build-mac', 'build-win', 'sign'],
   // The hold: publish needs only the gate and the completed draft; feed and store-submit need publish, never attach.
   publish: ['gate', 'attach'],
   'store-submit': ['gate', 'build-win', 'publish'],
   feed: ['gate', 'publish'],
+  'ask-releases-feed': ['feed'],
 };
 /** store-submit: a desktop-v tag only (the dry run is desktop-gpui-v0.0.0-alpha.0), and never the dry run. */
 export const GPUI_SIGN_STORE_SUBMIT_IF = "startsWith(needs.gate.outputs.tag, 'desktop-v') && needs.gate.outputs.dry_run == 'false'";
@@ -2467,6 +2468,8 @@ export const GPUI_SIGN_IF = {
   'starved-watchdog': 'github.run_attempt == 1',
   'store-submit': GPUI_SIGN_STORE_SUBMIT_IF,
   feed: "needs.gate.outputs.dry_run == 'false'",
+  // Only a run the automation dispatched: GitHub fires no workflow_run for its end. Every other run is followed.
+  'ask-releases-feed': "github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'",
 };
 export const GPUI_SIGN_ENVIRONMENTS = { 'build-mac': 'desktop-release', sign: 'desktop-release', publish: PUBLISH_ENVIRONMENT, 'store-submit': 'desktop-release', feed: PAGES_ENVIRONMENT };
 /** The gated tag, which sign signs the feed with and attach and publish check it against. */
@@ -2495,6 +2498,8 @@ const GPUI_SIGN_PERMISSIONS = {
   // id-token: write is required here (the GitHub OIDC token Entra exchanges first), not merely allowed.
   'store-submit': { contents: 'read', actions: 'read', 'id-token': 'write' },
   feed: { contents: 'read' },
+  // actions: write sends the one dispatch.
+  'ask-releases-feed': { actions: 'write' },
 };
 /** feed's live check: desktop/ and gpui-alpha/ for every tag (gpui-alpha/ the frozen feed after the bridge). */
 export const GPUI_FEED_VERIFY = 'node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop gpui-alpha';
@@ -2663,12 +2668,12 @@ const FIRST_ATTEMPT = 'test "$GITHUB_RUN_ATTEMPT" = 1';
  * build, sign and attach start with FIRST_ATTEMPT: a partial re-run would reuse the gate's outputs without re-running
  * the gate, and these jobs hold a key or write the draft.
  *
- * The three jobs after attach carry no such step and never read the run attempt, so "Re-run failed jobs" can run them
+ * The jobs after attach carry no such step and never read the run attempt, so "Re-run failed jobs" can run them
  * on a later attempt of the same run, on the complete, signed draft, with no Mac job. That is safe because none of
  * them builds or signs and each checks what it acts on: publish the draft against the signed feed and attach's
  * SHA256SUMS, feed that the release is public (and it commits the same signed files), store-submit the MSIX against
- * build-win's digest. Each needs attach's success, directly or through publish, with no status check, so none starts
- * unless attach succeeded in this run. "Re-run all jobs" re-runs the gate, which refuses.
+ * build-win's digest; ask-releases-feed only starts a workflow that signs from the API. Each needs attach's success,
+ * directly or through publish or feed, with no status check, so none starts unless attach succeeded in this run. "Re-run all jobs" re-runs the gate, which refuses.
  *
  * Fix round 2 (E): the guard is a step that cannot be switched off. It holds a name, the line and, where the default
  * shell is not bash, `shell: bash`, and nothing else (FIRST_ATTEMPT_STEP_KEYS): an `if:` could skip it on the very
@@ -2676,7 +2681,7 @@ const FIRST_ATTEMPT = 'test "$GITHUB_RUN_ATTEMPT" = 1';
  * not the workflow, has `defaults:`, which would change a step's shell from above.
  */
 export const GPUI_SIGN_FIRST_ATTEMPT_JOBS = ['build-mac', 'build-win', 'sign', 'attach'];
-export const GPUI_SIGN_RERUN_JOBS = ['publish', 'store-submit', 'feed'];
+export const GPUI_SIGN_RERUN_JOBS = ['publish', 'store-submit', 'feed', 'ask-releases-feed'];
 const FIRST_ATTEMPT_STEP_KEYS = ['name', 'run', 'shell'];
 /**
  * starved-watchdog, whole (honest-labels plan, Task 11): it holds actions: write beside the jobs that hold the keys, so
@@ -2698,6 +2703,25 @@ export const GPUI_SIGN_WATCHDOG = {
     { name: 'A build job never got a runner', if: "steps.watch.outputs.starved == 'true'", run: 'echo "This run ends here; ci-rerun-starved dispatches a fresh one."' },
     { name: 'Cancel this run', if: "steps.watch.outputs.starved == 'true'", run: 'python3 scripts/ci-watchdog.py sign-cancel', env: { GH_TOKEN: '${{ github.token }}' } },
   ],
+};
+/**
+ * ask-releases-feed, whole: it holds actions: write, so it runs one call and nothing else, with no checkout, no secret
+ * and no environment. It needs feed (releases-feed's pages job fails while the live desktop feed is behind), and a
+ * failure is loud: the release is public, but releases.json does not list it.
+ */
+export const GPUI_SIGN_ASK_FEED = {
+  needs: ['feed'],
+  if: GPUI_SIGN_IF['ask-releases-feed'],
+  'runs-on': 'ubuntu-24.04',
+  'timeout-minutes': 5,
+  permissions: GPUI_SIGN_PERMISSIONS['ask-releases-feed'],
+  steps: [{
+    name: 'Start releases feed on main',
+    env: { GH_TOKEN: '${{ github.token }}' },
+    run: `gh api --silent -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/releases-feed.yml/dispatches" -f ref=main ||
+  { echo "::error title=Releases feed::The release is public, but releases feed was not started, so releases.json does not list it yet. Re-run the failed jobs of this run, or run releases feed by hand on main (RELEASING.md)"; exit 1; }
+`,
+  }],
 };
 /** The jobs that write the draft or lead to it. Each needs both builds, so while a build is unplaced nothing has touched the draft. */
 const GPUI_SIGN_NEED_BOTH_BUILDS = ['sign', 'attach'];
@@ -2973,7 +2997,11 @@ export function checkDesktopGpuiSignWorkflow(root) {
     for (const message of attestationProblems(jobs[name]?.steps ?? [], signAttested[name], id, name)) fail(message);
   }
   if (!drSame(jobs['starved-watchdog'], GPUI_SIGN_WATCHDOG)) fail(`job "starved-watchdog" must be exactly ${JSON.stringify(GPUI_SIGN_WATCHDOG)}`);
-  // Its cancel is safe only while nothing has touched the draft, whatever GPUI_SIGN_NEEDS comes to say.
+  if (!drSame(jobs['ask-releases-feed'], GPUI_SIGN_ASK_FEED)) fail(`job "ask-releases-feed" must be exactly ${JSON.stringify(GPUI_SIGN_ASK_FEED)}`);
+  for (const [name, job] of Object.entries(jobs)) {
+    if (name !== 'ask-releases-feed' && (job?.steps ?? []).some((step) => STARTS_A_WORKFLOW.test(String(step?.run ?? '')))) fail(`job "${name}" starts a workflow; only ask-releases-feed does, and only releases-feed.yml`);
+  }
+  // The watchdog's cancel is safe only while nothing has touched the draft, whatever GPUI_SIGN_NEEDS comes to say.
   for (const name of GPUI_SIGN_NEED_BOTH_BUILDS) {
     const needs = [jobs[name]?.needs ?? []].flat();
     if (!['build-mac', 'build-win'].every((build) => needs.includes(build))) fail(`job "${name}" must need both build-mac and build-win: starved-watchdog cancels the run while one of them has no runner, which is safe only because nothing has touched the draft by then`);

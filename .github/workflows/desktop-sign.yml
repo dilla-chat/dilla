@@ -10,7 +10,7 @@
 # feed that apps on alpha.27 or older and gpui16 dillads read never expires (release split, final review I4).
 #
 # The releases feed (releases.json, the release notes dillad's Bot posts) is no longer signed here: its own workflow
-# re-signs it when a server or desktop release completes (release split, Task 9).
+# re-signs it when a server or desktop release completes (release split, Task 9), or when ask-releases-feed asks.
 #
 # Why a separate workflow: a tag run uses the workflow file at the tagged commit, which anyone who can push a tag can
 # edit. GitHub always runs main's copy of a workflow_run workflow, so only main's code ever enters the desktop-release
@@ -71,6 +71,8 @@
 #              (for a desktop-v tag only as the branch's frozen feed re-dated) to the gh-pages branch, one folder per workflow (scripts/pages-branch.mjs), pushes
 #              it without --force, then checks the live site serves them (scripts/desktop-gpui-pages.mjs verify). beta/
 #              and releases/ are not this workflow's.
+#   ask-releases-feed  after feed, only in a run ci-rerun-starved dispatched: starts releases-feed.yml on main, because
+#              GitHub fires no workflow_run for the end of such a run
 # No AUR job: the recipe is a release asset only (D4).
 #
 # The release hold (backlog R4, docs/superpowers/specs/2026-12-24-release-hold-design.md): attach and publish were one
@@ -86,8 +88,8 @@
 # hold a key or write the draft. For them a fresh dispatch is the retry, for as long as the draft holds only the gated
 # Linux files (attach has not uploaded yet).
 # starved-watchdog is skipped on a later attempt: the builds it watches cannot run on one.
-# The three jobs after attach (publish, store-submit, feed) may run on a later attempt of the same run. None of them
-# builds or signs, and none trusts the gate's outputs alone: publish checks the draft against the signed feed and
+# The jobs after attach (publish, store-submit, feed, ask-releases-feed) may run on a later attempt of the same run.
+# None of them builds or signs, and none trusts the gate's outputs alone: publish checks the draft against the signed feed and
 # attach's SHA256SUMS before it acts, feed commits the same signed files and checks the release is public, and
 # store-submit sends the MSIX whose digest build-win recorded. Each needs attach's success, directly or through
 # publish, so none can run unless attach succeeded in this run. So when one of them failed (the un-draft call, a
@@ -443,11 +445,12 @@ jobs:
   #
   # A job cannot cancel its run and be sure to finish, so the marker step has already succeeded when the cancel is asked
   # for. ci-rerun-starved.mjs dispatches a fresh run for a cancelled one only when it finds that step: a person's cancel
-  # leaves none, and stops the release. The cancel therefore stays the last step.
+  # leaves none, and stops the release. The cancel therefore stays the last step. When GitHub refuses it, that step
+  # fails and the marker no longer counts: the run goes on, and a later cancel of it is a person's.
   #
-  # A failure of its own must never turn a release red, since releases-feed.yml signs only after a successful run: both
-  # script steps exit 0 whatever happens, the watch ends before the job's timeout, a failed checkout does not fail the run
-  # (the job-level key below), and the job-level if: skips the job on a re-run.
+  # A failure of its own must never turn a release red, since releases-feed.yml signs only after a successful run: the
+  # watch exits 0 whatever happens and ends before the job's timeout, a failed checkout or a refused cancel does not fail
+  # the run (the job-level key below), and the job-level if: skips the job on a re-run.
   starved-watchdog:
     needs: [gate]
     if: github.run_attempt == 1
@@ -931,3 +934,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop gpui-alpha
+
+  # releases-feed.yml follows this workflow by workflow_run, but GitHub fires none for the end of a run that a workflow's
+  # own token dispatched: after 51766438221 (alpha.48, dispatched by ci-rerun-starved) nothing followed, and
+  # releases.json did not list the release. A workflow_dispatch is the event such a token may send, so that run asks for
+  # the feed itself. Any other run, a person's dispatch among them, is followed as always and would get two.
+  # After feed, because releases-feed's pages job fails while the live desktop feed is older than the newest release. A
+  # skipped or failed feed skips this too, so it never runs for the dry run. It holds actions: write and nothing else.
+  # A failure turns the run red, on purpose: the release is public and complete, and only the list is behind. A re-run is
+  # safe, since releases-feed.yml signs the whole list from the API each time (the actor stays the bot on a re-run).
+  ask-releases-feed:
+    needs: [feed]
+    if: github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start releases feed on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --silent -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/releases-feed.yml/dispatches" -f ref=main ||
+            { echo "::error title=Releases feed::The release is public, but releases feed was not started, so releases.json does not list it yet. Re-run the failed jobs of this run, or run releases feed by hand on main (RELEASING.md)"; exit 1; }
