@@ -261,16 +261,8 @@ test('step mapping: GitHub-only steps become local equivalents, the rest runs as
   assert.deepEqual(harness.filter((m) => m.kind === 'download').map((m) => [m.name, m.path]), [
     ['dilla-core-wasi', 'internal/mlswasi/testdata'], ['dilla-testkit', 'artifacts'],
   ]);
-  // The step forms no server.yml job carries today: a playwright install, the apt cache and a failure upload.
+  // A step form no server.yml job carries today: a failure upload.
   const one = (step) => classifyStep(step, job('docs'));
-  for (const run of ['npx playwright install --with-deps chromium', 'node node_modules/playwright/cli.js install --with-deps chromium']) {
-    const pw = one({ run });
-    assert.equal(pw.script, 'npx playwright install chromium');
-    assert.equal(pw.memo, 'playwright install chromium');
-  }
-  for (const run of ['bash scripts/ci-apt-cache.sh prepare', 'bash scripts/ci-apt-cache.sh stash', 'echo "suffix=$(bash scripts/ci-apt-cache.sh key)" >> "$GITHUB_OUTPUT"']) {
-    assert.match(one({ run }).reason, /apt cache/);
-  }
   assert.match(one({ if: 'failure()', uses: 'actions/upload-artifact@0000000000000000000000000000000000000000', with: { name: 'r', path: 'target/test-results' } }).reason, /failure upload/);
   // install-ci-tool runs as written (pinned, hash-checked downloads), once per run.
   assert.ok(steps('go-lint').some((m) => m.memo === 'bash scripts/install-ci-tool.sh golangci-lint'));

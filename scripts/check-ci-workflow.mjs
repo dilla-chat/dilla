@@ -123,7 +123,7 @@ export const completionJobs = (workflow) => WORKFLOWS[workflow].always.filter((j
  * `if: always()` form — `if: ${{ always() }}` is the more common of the two in practice.
  */
 const FORBIDDEN = [
-  { re: /run:.*playwright\s+install[^\n]*\b(?:firefox|webkit)\b/, what: 'unsupported browser engine in desktop-only CI' },
+  { re: /\bplaywright\S*\s+install\b/, what: 'a browser install (no test launches a browser)' },
   { re: /\|\|\s*true/, what: '|| true' },
   { re: /continue-on-error/, what: 'continue-on-error' },
   { re: /if:.*always\(\)/, what: 'if: always()' },
@@ -543,15 +543,6 @@ export function jobSteps(body) {
 const GO_MOD_DOWNLOAD_NAME = 'name: Download Go modules (retried only on known network errors)';
 const GO_MOD_DOWNLOAD_RUN = "node scripts/retry-on.mjs --pattern 'proxy\\.golang\\.org[^\\n]*:\\s(50[0-4]|429)\\b|stream error|INTERNAL_ERROR|TLS handshake timeout|connection reset|i/o timeout' -- go mod download";
 
-/** Playwright's `install --with-deps` knows the packages of the Ubuntu releases it supports only; ubuntu-latest moved to
- *  26.04, where it fails (CI run 20). Every job that runs it is pinned to ubuntu-24.04. */
-export function checkPlaywrightImage(jobs, problems, file) {
-  for (const [name, body] of Object.entries(jobs)) {
-    if (!jobSteps(body).some((step) => step.some((line) => /\binstall --with-deps\b/.test(line) && /playwright/.test(line)))) continue;
-    if (!/^ {4}runs-on: ubuntu-24\.04$/m.test(body)) problems.push(`${file}: job "${name}" runs playwright install --with-deps and must run on ubuntu-24.04 (no package list for 26.04)`);
-  }
-}
-
 /** Every job with actions/setup-go downloads its modules through retry-on.mjs, once, after the Go and Node setup. */
 export function checkGoModuleDownloads(jobs, problems, file) {
   for (const [name, body] of Object.entries(jobs)) {
@@ -736,7 +727,6 @@ function checkCiWorkflow(root, workflow) {
   }
   if (doc?.jobs?.['go-postgres']) problems.push(...goPostgresStepProblems(doc.jobs['go-postgres'], file));
   checkGoModuleDownloads(jobs, problems, file);
-  checkPlaywrightImage(jobs, problems, file);
 
   // Every test/build job needs `changes` and carries its gate, or it would run on a docs-only pull
   // request (or, with a wrong condition, be skipped on code).
@@ -1373,16 +1363,6 @@ export const GPUI_PINNED_STEPS = {
     '  shell: bash',
     '  run: |',
     "    printf 'pcm.!default {\\n  type null\\n}\\n' > \"$RUNNER_TEMP/asound-null.conf\"",
-  ].join('\n'),
-  chromium: [
-    '- name: Playwright Chromium (Linux)',
-    "  if: matrix.shard != 'bot-app' && !cancelled()",
-    '  timeout-minutes: 8',
-    '  # --with-deps runs apt-get update over the apt.llvm.org source added above, which can be briefly unreachable.',
-    '  run: >-',
-    '    node scripts/retry-on.mjs --attempts 4 --wait 30',
-    "    --pattern 'Temporary failure resolving|Could not resolve|Failed to fetch|Unable to fetch|Network is unreachable|no longer has a Release file'",
-    '    -- npx playwright install --with-deps chromium',
   ].join('\n'),
   media: [
     '- name: Run the media call tests (Linux)',
@@ -2034,11 +2014,22 @@ export const GPUI_APT_SCRIPT_LINES = [
   // The real install runs from the cache with no timeout: dpkg is never killed.
   'sudo apt-get "${apt_opts[@]}" install -y "$@"',
 ];
+/**
+ * The system fonts the golden screens of the gpui-linux shards are drawn with, installed by name (until 2026-12-25 they
+ * came as a side effect of `playwright install --with-deps`). The emoji face: without it tests/reactions.rs's two Noto
+ * tests skip themselves and the emoji screens lose their glyphs. The other four hold katakana: the ツ of /shrug's row
+ * (tests/bot.rs `commands/picker-open`, tests/threads.rs `command-list{,-b}`) is in no face the app embeds and not in the
+ * runner image's DejaVu or Liberation, and where that row is cut follows the fallback face (parity/TOLERANCES.md, ruling R15).
+ */
+export const GPUI_RENDER_FONTS = ['fonts-noto-color-emoji', 'fonts-freefont-ttf', 'fonts-ipafont-gothic', 'fonts-unifont', 'fonts-wqy-zenhei'];
 function gpuiAptInstallProblems(text, root, file) {
   const problems = [];
   let doc;
   try { doc = yaml.load(text); } catch { return problems; }
   let steps = 0;
+  const linuxInstall = doc?.jobs?.['gpui-linux']?.steps?.find((step) => step?.name === 'Install the GPUI build dependencies');
+  const installed = String(linuxInstall?.run ?? '').split(/\s+/);
+  for (const font of GPUI_RENDER_FONTS) if (!installed.includes(font)) problems.push(`${file}: gpui-linux's "Install the GPUI build dependencies" must install ${font} (the golden screens are drawn with it)`);
   for (const job of Object.values(doc?.jobs ?? {})) {
     for (const step of job?.steps ?? []) {
       if (step?.name !== 'Install the GPUI build dependencies' || typeof step.run !== 'string') continue;

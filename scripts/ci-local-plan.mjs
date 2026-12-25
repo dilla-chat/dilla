@@ -114,8 +114,6 @@ export const EXTRA_JOBS = {
       'cargo test -p dilla-desktop --features automation --test bot --test bot_admin --test members --test search --test server_settings --test settings_host --test shell --test sign_in --test user_settings --test voice_settings --locked -- --ignored --skip parity_',
       'cargo test -p dilla-desktop --features automation --test integration --locked -- --ignored',
       'cargo test -p dilla-desktop --test slice --locked -- --ignored',
-      // Chromium for dilla-parity's web shooter (desktop-gpui.yml's "Playwright Chromium" step).
-      'npx playwright install chromium',
       'cargo test -p dilla-media --test live --test call --test e2e_call --locked -- --ignored',
       // Live bugs #37: the application-audio tests capture a real pw-play through this machine's own PipeWire session;
       // as in CI (desktop-gpui.yml's PipeWire step), they fail without one instead of passing unmeasured.
@@ -155,12 +153,6 @@ const MEMO_RUNS = [
   /^bash scripts\/install-ci-tool\.sh \S+$/,
 ];
 
-const APT_RUNS = [
-  /^echo "suffix=\$\(bash scripts\/ci-apt-cache\.sh key\)" >> "\$GITHUB_OUTPUT"$/,
-  /^bash scripts\/ci-apt-cache\.sh (?:prepare|stash)$/,
-];
-
-const PLAYWRIGHT_INSTALL =/^(?:npx playwright|node node_modules\/playwright\/cli\.js) install --with-deps ((?:chromium|firefox|webkit)(?: (?:chromium|firefox|webkit))*)$/;
 const PRLIMIT_LINE = /^sudo prlimit --pid "\$\$" --memlock=(\d+):(\d+)$/;
 
 /** Expressions a step that runs may carry, and what they are locally. */
@@ -223,7 +215,7 @@ const actionName = (uses) => String(uses).split('@')[0];
 /**
  * What one step becomes locally: { kind, … } where kind is
  * 'noop' (reason), 'prereq' (tool, and its details), 'upload' (name, paths, required), 'download' (name, path),
- * 'run' (script, memo, note) or 'playwright' (engines). Throws for anything unmapped.
+ * or 'run' (script, memo, note). Throws for anything unmapped.
  */
 export function classifyStep(step, job = {}) {
   const allowed = new Set(['name', 'id', 'uses', 'with', 'run', 'env', 'if', 'timeout-minutes']);
@@ -254,16 +246,10 @@ export function classifyStep(step, job = {}) {
   }
   if (step.run === undefined) throw new Error('a step with neither uses: nor run: is unmapped');
   const script = String(step.run).replace(/\n$/, '');
-  if (APT_RUNS.some((re) => re.test(script))) return { kind: 'noop', reason: 'apt cache: no apt here' };
   if (script === 'sccache --show-stats' || script === 'bash scripts/ci-sccache-start.sh') return { kind: 'noop', reason: 'sccache: CI-only compiler cache' };
   // The runner's AppArmor strips capabilities from unprivileged user namespaces; a local host either allows them,
   // and the Bot keeper's tests run, or they skip with that reason (internal/botsupervisor/keeper_linux_test.go).
   if (script === 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0') return { kind: 'noop', reason: 'runner AppArmor userns restriction: the keeper tests probe and skip locally' };
-  const pw = PLAYWRIGHT_INSTALL.exec(script);
-  if (pw) {
-    const engines = pw[1].split(' ').sort();
-    return { kind: 'run', script: `npx playwright install ${engines.join(' ')}`, memo: `playwright install ${engines.join(' ')}`, note: 'browsers only: --with-deps needs sudo apt, so the system libraries are a prerequisite' };
-  }
   if (script === 'sh scripts/ci-audio-server.sh') return { kind: 'prereq', tool: 'audio', reason: 'apt pulseaudio: a running local audio server (PipeWire or PulseAudio) stands in' };
   const lines = script.split('\n');
   const prlimit = lines.findIndex((l) => PRLIMIT_LINE.test(l.trim()));

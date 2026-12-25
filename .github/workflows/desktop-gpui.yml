@@ -420,6 +420,8 @@ jobs:
             | sudo tee /etc/apt/sources.list.d/llvm-21.list
           echo "CC=clang-21" >> "$GITHUB_ENV"
           echo "CXX=clang++-21" >> "$GITHUB_ENV"
+      # The fonts are for the golden screens (check:ci's GPUI_RENDER_FONTS): the app embeds its own faces, but an emoji and
+      # the katakana of the command list's /shrug row are drawn from the system's.
       - name: Install the GPUI build dependencies
         if: runner.os == 'Linux'
         env:
@@ -433,6 +435,7 @@ jobs:
           libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libpipewire-0.3-dev
           mesa-vulkan-drivers libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxext-dev libxdamage-dev
           libxfixes-dev libxcomposite-dev libxrandr-dev ffmpeg
+          fonts-noto-color-emoji fonts-freefont-ttf fonts-ipafont-gothic fonts-unifont fonts-wqy-zenhei
       # Restore only: the gpui job's Linux leg saves this cache.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -472,15 +475,6 @@ jobs:
         shell: bash
         run: |
           printf 'pcm.!default {\n  type null\n}\n' > "$RUNNER_TEMP/asound-null.conf"
-      # Chromium for dilla-parity's web shooter (parity/shoot.mjs).
-      - name: Playwright Chromium (Linux)
-        if: matrix.shard != 'bot-app' && !cancelled()
-        timeout-minutes: 8
-        # --with-deps runs apt-get update over the apt.llvm.org source added above, which can be briefly unreachable.
-        run: >-
-          node scripts/retry-on.mjs --attempts 4 --wait 30
-          --pattern 'Temporary failure resolving|Could not resolve|Failed to fetch|Unable to fetch|Network is unreachable|no longer has a Release file'
-          -- npx playwright install --with-deps chromium
       # dilla-parity's only GPU test is #[ignore]d (release build has no automation, ~4 min), so the plain run above
       # needs no adapter on any OS: macOS would use Metal and Windows has none, and neither runs the ignored test.
       # Linux renders on lavapipe (mesa-vulkan-drivers, installed above) and runs it, plus dilla-client's real-dillad

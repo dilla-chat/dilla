@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
@@ -27,10 +27,15 @@ const fileOfJob = () => 'server.yml';
 
 const REAL_RELEASE = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'server-release.yml'), 'utf8');
 
-test('CI refuses installing an unsupported browser engine', () => {
-  const changed = GOOD.replace(NPM_TEST, `      - run: npx playwright install --with-deps chromium firefox\n${NPM_TEST}`);
-  assert.notEqual(changed, GOOD);
-  assert.ok(checkWorkflow(fixture(changed)).some(problem => problem.includes('unsupported browser engine')));
+test('CI refuses installing a browser: no test launches one', () => {
+  for (const run of ['npx playwright install --with-deps chromium', 'npx playwright@1.66.1 install firefox', 'node node_modules/playwright/cli.js install chromium']) {
+    const changed = GOOD.replace(NPM_TEST, `      - run: ${run}\n${NPM_TEST}`);
+    assert.notEqual(changed, GOOD);
+    assert.ok(checkWorkflow(fixture(changed)).some(problem => problem.includes('a browser install')), run);
+    // The desktop workflow, where the step was until 2026-12-25: folded over two lines, as it was written there.
+    const desktop = gpuiProblems((text) => text.replace('      - name: A null sound card', `      - name: A browser\n        run: >-\n          node scripts/retry-on.mjs --attempts 4\n          -- ${run}\n      - name: A null sound card`));
+    assert.ok(desktop.some(problem => problem.includes('a browser install')), `desktop-gpui.yml: ${run}`);
+  }
 });
 
 test('CI rejects removing the whole-run watcher or its completion barrier', () => {
@@ -1710,17 +1715,6 @@ test('every Go job downloads its modules through the retry wrapper, after its se
   }
 });
 
-test('every job that runs playwright install --with-deps is pinned to ubuntu-24.04', () => {
-  assert.deepEqual(checkWorkflow(REPO_ROOT), []);
-  const job = 'browser';
-  const body = `  ${job}:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: npx playwright install --with-deps chromium\n`;
-  const found = [];
-  checkPlaywrightImage({ [job]: body }, found, 'server.yml');
-  assert.deepEqual(found, [], job);
-  checkPlaywrightImage({ [job]: body.replace('    runs-on: ubuntu-24.04\n', '    runs-on: ubuntu-latest\n') }, found, 'server.yml');
-  assert.ok(found.some((p) => p.includes(`"${job}"`) && p.includes('ubuntu-24.04')), job);
-});
-
 test('every release Go job downloads its modules through the retry wrapper', () => {
   const step = /      - name: Download Go modules \(retried only on known network errors\)\n        run: [^\n]*\n/;
   assert.match(REAL_RELEASE, step);
@@ -2282,6 +2276,13 @@ test('the desktop-gpui macOS call tests are pinned: the app voice suite, the mac
   ]) {
     const problems = gpuiProblems((text) => { assert.ok(text.includes(from), what); return text.replace(from, to); });
     assert.ok(problems.some((p) => /the mac(Calls|Audio) step/.test(p)), `${what}: ${problems.join('|')}`);
+  }
+});
+
+test('the gpui-linux shards install every font the golden screens are drawn with', () => {
+  for (const font of GPUI_RENDER_FONTS) {
+    const problems = gpuiProblems((text) => { assert.equal(text.split(` ${font}`).length, 2, font); return text.replace(` ${font}`, ''); });
+    assert.ok(problems.some((p) => p.includes(`must install ${font}`)), font);
   }
 });
 
