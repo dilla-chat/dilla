@@ -11,7 +11,8 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("android") {
         return;
     }
-    // configure_jni_symbols() downloads the library, without a digest check, when this names no folder.
+    // configure_jni_symbols() downloads the library, without a digest check, when this names no folder. This covers that call
+    // only: webrtc-sys's own build script may run first, and m0calls (scripts/env.sh) is what stops that one.
     let library = env::var_os("LK_CUSTOM_WEBRTC").unwrap_or_default();
     assert!(
         Path::new(&library).join("lib/libwebrtc.a").is_file(),

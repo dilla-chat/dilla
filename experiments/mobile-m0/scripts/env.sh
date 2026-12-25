@@ -19,8 +19,25 @@ export CARGO_TARGET_DIR="$M0_OUT/cargo" CARGO_BUILD_JOBS=4 GOCACHE="$M0_OUT/go-b
 export DILLA_TESTHOST="$M0_OUT/bin/dilla-testhost"
 export DILLA_CORE_WASI="$CARGO_TARGET_DIR/wasm32-wasip1/release/dilla_core_wasi.wasm"
 mkdir -p "$M0_OUT/bin" "$M0_OUT/shots" && mkdir -p -m 0700 "$M0_OUT/state"
+# LiveKit's build script downloads its library unchecked when LK_CUSTOM_WEBRTC names none, and a crate's own build script
+# runs too late to stop that. So whatever links it (m0-calls-ffi, dilla-media, m0-peer's feature "calls") builds only with a
+# folder that fetch-webrtc.sh made: ORIGIN in it says where its library came from.
+m0webrtc() {
+  m0_lib=${LK_CUSTOM_WEBRTC:-}
+  case "$m0_lib" in
+    '') echo "LK_CUSTOM_WEBRTC is not set: source env.sh, for a phone env-android.sh too" >&2; return 1 ;;
+    /*) ;;
+    *) echo "LK_CUSTOM_WEBRTC is no absolute path: $m0_lib" >&2; return 1 ;;
+  esac
+  [ -f "$m0_lib/lib/libwebrtc.a" ] || { echo "no WebRTC library at $m0_lib: scripts/fetch-webrtc.sh" >&2; return 1; }
+  grep -Eq '^origin: (fetched|copied, unchecked)$' "$m0_lib/ORIGIN" 2>/dev/null ||
+    { echo "no record of where $m0_lib came from (ORIGIN): fetch it again with scripts/fetch-webrtc.sh" >&2; return 1; }
+}
 # m0cargo test -p m0-peer -- --nocapture   (--locked goes in before any second --)
-m0cargo() { m0_sub=$1; shift; (cd "$ROOT" && cargo "$m0_sub" --manifest-path "$M0/Cargo.toml" --locked "$@"); }
-# The same for whatever links LiveKit's library: never without it, or the build script downloads one unchecked.
-m0calls() { [ -d "$LK_CUSTOM_WEBRTC/lib" ] || { echo "no WebRTC library at $LK_CUSTOM_WEBRTC" >&2; return 1; }; m0cargo "$@"; }
+m0cargo() {
+  case " $* " in *calls*|*dilla-media*) m0webrtc || return 1 ;; esac
+  m0_sub=$1; shift; (cd "$ROOT" && cargo "$m0_sub" --manifest-path "$M0/Cargo.toml" --locked "$@")
+}
+# The same for whatever links LiveKit's library, whatever its arguments say.
+m0calls() { m0webrtc && m0cargo "$@"; }
 m0gradle() { "$M0/android/gradlew" -p "$M0/android" --project-cache-dir "$M0_OUT/gradle/cache" "$@"; }

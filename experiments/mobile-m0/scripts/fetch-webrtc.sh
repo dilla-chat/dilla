@@ -6,16 +6,24 @@
 # The archives are the ones webrtc-sys-build 0.3.21 names: tag webrtc-a545de4 of livekit/rust-sdks. When the root
 # Cargo.lock moves webrtc-sys-build, the tag and the digests here move too.
 #
-# Usage: fetch-webrtc.sh <linux-x64|mac-arm64|android-arm64|android-x64|ios-arm64>. Source env.sh first.
-# Leaves the library in $M0_OUT/webrtc/<name>-release and prints that folder, the archive's size and its digest.
-# Exit 1 on bad usage, a digest that does not match (nothing is unpacked, the archive is deleted) or a folder that is
-# already there.
+# Usage: fetch-webrtc.sh <linux-x64|mac-arm64|android-arm64|android-x64|ios-arm64> [--copy FOLDER]. Source env.sh first.
+# Leaves the library in $M0_OUT/webrtc/<name>-release, with a record of its origin in the file ORIGIN, which m0calls
+# (env.sh) asks for, and prints that record. --copy takes a library that is already unpacked instead of the archive;
+# nothing can check that against the digest, and ORIGIN says so.
+# Exit 1 on bad usage, a digest that does not match (nothing is unpacked, the archive is deleted), a folder that is
+# already there, or another run of this script.
 set -euo pipefail
 : "${M0_OUT:?source env.sh first}"
 
 WEBRTC_TAG=webrtc-a545de4
 
-name=${1-}
+usage() {
+  echo 'usage: fetch-webrtc.sh <linux-x64|mac-arm64|android-arm64|android-x64|ios-arm64> [--copy FOLDER]' >&2
+  exit 1
+}
+[ "$#" -eq 1 ] || { [ "$#" -eq 3 ] && [ "$2" = --copy ]; } || usage
+name=$1
+copy=${3-}
 triple=$name-release # the archive's name and its one folder
 case "$name" in
   linux-x64) sha256=2ece73b9a72a2cacd73d0c62ac3a414e202f37885c3c8f49dddb43c1443ac0bd ;;
@@ -27,36 +35,56 @@ case "$name" in
     triple=ios-device-arm64-release
     sha256=a4297461202fabb4d024809a8f958068e0779e2df2502021032c37c5d86428a3
     ;;
-  *) echo 'usage: fetch-webrtc.sh <linux-x64|mac-arm64|android-arm64|android-x64|ios-arm64>' >&2; exit 1 ;;
+  *) usage ;;
 esac
-[ "$#" -eq 1 ] || { echo 'fetch-webrtc: one name only' >&2; exit 1; }
 archive_name=webrtc-$triple.zip
 url=https://github.com/livekit/rust-sdks/releases/download/$WEBRTC_TAG/$archive_name
 
-mkdir -p "$M0_OUT/webrtc"
-dir=$M0_OUT/webrtc/$name-release
+out=$M0_OUT/webrtc
+dir=$out/$name-release
+mkdir -p "$out"
+
+# One run at a time. A killed run leaves the lock: only a person can tell that from a run that still works.
+lock=$out/.fetch-lock
+mkdir "$lock" 2>/dev/null || {
+  echo "fetch-webrtc: another run holds $lock. If none runs, remove that folder (rmdir)" >&2
+  exit 1
+}
+tmp=
+trap 'if [ -n "$tmp" ]; then rm -rf -- "$tmp"; fi; rmdir "$lock"' EXIT
+# What killed runs left: only the names mktemp gives below, and no other run is there to use one.
+rm -rf -- "$out"/.fetch.??????
 [ ! -e "$dir" ] || { echo "fetch-webrtc: $dir already exists" >&2; exit 1; }
 
 # Beside the target, so the last step is a rename and never leaves half a library there.
-tmp=$(mktemp -d "$M0_OUT/webrtc/.fetch.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
-archive=$tmp/$archive_name
-curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 "$url" -o "$archive"
-if command -v sha256sum >/dev/null 2>&1; then
-  got=$(sha256sum "$archive" | cut -d' ' -f1)
+tmp=$(mktemp -d "$out/.fetch.XXXXXX")
+if [ -n "$copy" ]; then
+  mkdir "$tmp/x"
+  cp -R "$copy" "$tmp/x/$triple"
+  origin='copied, unchecked'
+  digest="none checked; the archive's is $sha256"
 else
-  got=$(shasum -a 256 "$archive" | cut -d' ' -f1)
+  archive=$tmp/$archive_name
+  curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 "$url" -o "$archive"
+  if command -v sha256sum >/dev/null 2>&1; then
+    got=$(sha256sum "$archive" | cut -d' ' -f1)
+  else
+    got=$(shasum -a 256 "$archive" | cut -d' ' -f1)
+  fi
+  if [ "$got" != "$sha256" ]; then
+    echo "fetch-webrtc: SHA-256 mismatch for $archive_name ($WEBRTC_TAG): $got" >&2
+    exit 1
+  fi
+  unzip -q "$archive" -d "$tmp/x"
+  origin=fetched
+  digest="$got, $(wc -c <"$archive" | tr -d ' ') bytes"
 fi
-if [ "$got" != "$sha256" ]; then
-  echo "fetch-webrtc: SHA-256 mismatch for $archive_name ($WEBRTC_TAG): $got" >&2
-  exit 1
-fi
-bytes=$(wc -c <"$archive" | tr -d ' ')
-
-unzip -q "$archive" -d "$tmp/x"
 [ "$(ls -A "$tmp/x")" = "$triple" ] || { echo "fetch-webrtc: $archive_name does not hold exactly $triple/" >&2; exit 1; }
 for need in include lib/libwebrtc.a webrtc.ninja; do
-  [ -e "$tmp/x/$triple/$need" ] || { echo "fetch-webrtc: $archive_name has no $triple/$need" >&2; exit 1; }
+  [ -e "$tmp/x/$triple/$need" ] || { echo "fetch-webrtc: no $triple/$need" >&2; exit 1; }
 done
+printf 'name: %s\narchive: %s\ntag: %s\nsha256: %s\norigin: %s\ndate: %s\n' \
+  "$name" "$archive_name" "$WEBRTC_TAG" "$digest" "$origin" "$(date -u +%Y-%m-%d)" >"$tmp/x/$triple/ORIGIN"
 mv "$tmp/x/$triple" "$dir"
-echo "$dir: $archive_name, $bytes bytes, sha256 $got"
+echo "$dir"
+cat "$dir/ORIGIN"

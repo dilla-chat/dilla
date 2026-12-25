@@ -21,14 +21,19 @@ counts 2.8 GiB for the top layer, and next to nothing that only one layer has. S
 store, most of it from other projects, is 149 GiB by `du`; `podman system df` says 36.59 GB for 93 images and 15.03 GB for
 231 volumes.
 
+**L5, L6, L11.** Each folder has a file `ORIGIN` with its name, tag, digest, date, and "fetched" or "copied, unchecked".
+`m0calls` builds with no folder that lacks it.
+
 ## The call library for Android
 
 `libm0_calls_ffi.so` of Task 12a, release build, linked at API level 28 on 2026-12-25. Until Task 12c exports functions, one
-static holds `Call::join`, and with it the whole call, in the library.
+static holds `Call::join` in the library, and with it the join path only: connect, microphone, playout, received video,
+leave. `publish_video`, `link`, `set_mic` and the other functions nothing calls yet are not in it, so the sizes are a lower
+bound.
 
 | Processor | As built | Stripped (`llvm-strip --strip-unneeded`) | Stripped, `gzip -9` | `Java_livekit_org_webrtc_` symbols | `JNI_OnLoad` |
 |---|---|---|---|---|---|
-| arm64 | 68,560,656 bytes | 52,556,208 bytes | 26,239,810 bytes | 224 | 1 |
-| x86_64 | 78,728,160 bytes | 65,235,824 bytes | 29,336,337 bytes | 224 | 1 |
+| arm64 | 68,569,000 bytes | 52,562,120 bytes | 26,239,205 bytes | 224 | 1 |
+| x86_64 | 78,731,280 bytes | 65,237,248 bytes | 29,337,587 bytes | 224 | 1 |
 
 `cmake` is not installed and was not missed: `aws-lc-sys` built for both without it.
