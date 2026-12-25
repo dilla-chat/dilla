@@ -180,6 +180,7 @@ fn state() -> Arc<AppState> {
                     "bring a rope this time",
                     "two ropes then",
                     "the café compass",
+                    "in general the stove in the harbour is out again",
                 ],
             ),
             timeline(3, &["the rope is in the loot pile"]),
@@ -432,12 +433,33 @@ fn a_token_searches_one_channels_messages(cx: &mut TestAppContext) {
     assert_eq!(status(cx).as_deref(), Some(""));
     cx.simulate_keystrokes("escape");
     open(cx);
-    cx.simulate_input("in:#nowhere rope");
-    assert_eq!(labels(cx), Vec::<String>::new());
-    assert_eq!(
-        status(cx).as_deref(),
-        Some("Nothing on this device matches “in:#nowhere rope”.")
-    );
+    // Without the `#` it is plain text, and so is `in:#` with no name.
+    let stove = "in general the stove in the harbour is out again";
+    for text in ["in:general stove", "in:# stove"] {
+        cx.simulate_input(text);
+        assert_eq!(labels(cx), [stove], "{text}");
+        cx.simulate_keystrokes("escape");
+        open(cx);
+    }
+}
+
+/// A token whose name is no text channel's (a voice channel's, the start of a longer name, an unknown one) searches
+/// nothing, though a message elsewhere has every word of it, and says so.
+#[gpui::test]
+fn a_token_that_names_no_channel_searches_nothing(cx: &mut TestAppContext) {
+    let (_host, cx, _) = host(cx, true);
+    for (text, name) in [
+        ("in:#harbour stove", "harbour"),
+        ("stove in:#gen", "gen"),
+        ("in:#out stove", "out"),
+        ("in:#Settings", "Settings"),
+    ] {
+        open(cx);
+        cx.simulate_input(text);
+        assert_eq!(labels(cx), Vec::<String>::new(), "{text}");
+        assert_eq!(status(cx), Some(format!("No channel named #{name}")));
+        cx.simulate_keystrokes("escape");
+    }
 }
 
 /// Ctrl+F (Cmd+F on macOS) opens the palette with the open channel's token typed and the caret after it; an open palette

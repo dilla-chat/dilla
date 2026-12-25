@@ -50,7 +50,7 @@ Start a direct message
 Thi
 ↑↓ move
 ↵ open
-Type in:#channel to search one channel.
+Type in:#channel to search one channel
 TODAY
 Ada
 AD

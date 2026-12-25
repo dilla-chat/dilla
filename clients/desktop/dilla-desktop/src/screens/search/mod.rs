@@ -39,6 +39,7 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
 
 use self::providers::{Group, Inputs, Item};
+use self::scope::Scope;
 use crate::router::{ServerSection, UserSection};
 use crate::screens::FocusPrevious;
 use crate::slots::SlotCx;
@@ -138,6 +139,7 @@ fn forget_palette(window: WindowId, cx: &mut App) {
         p.unavailable = false;
         p.rows.clear();
         p.status.clear();
+        p.asked = Default::default();
         p.input.clone()
     });
     // The field is emptied in its window, once nothing else updates it (a release can run inside that window's update).
@@ -236,6 +238,8 @@ struct Palette {
     rows: Vec<Shown>,
     /// The status line as last drawn.
     status: String,
+    /// The search last asked for ([`search_messages`]): where, and for what.
+    asked: (Scope, String),
     _subscriptions: Vec<Subscription>,
 }
 
@@ -272,6 +276,7 @@ impl Palette {
             focus: OpenFocus::default(),
             rows: Vec::new(),
             status: String::new(),
+            asked: Default::default(),
             _subscriptions: vec![sub],
         }
     }
@@ -287,8 +292,6 @@ impl Palette {
             InputEvent::Change => {
                 self.active = None;
                 self.unavailable = false;
-                let query = input.read(cx).value().to_string();
-                search_messages(window.window_handle().window_id(), &query, cx);
                 window.refresh();
             }
             InputEvent::PressEnter { .. } => {
@@ -310,28 +313,20 @@ impl Palette {
     }
 }
 
-/// The channel the text typed in `window`'s palette names, and what to search for.
-fn scope_of(window: WindowId, input: &str, cx: &App) -> (Option<ChannelId>, String) {
-    let Some(env) = env_of(window, cx) else {
-        return (None, input.trim().to_owned());
-    };
-    let channels = scope::channels(&env.ctx.state, env.ctx.community, env.ctx.channel);
-    scope::parse_scope(input, &channels)
+/// Whether `query` is long enough to search messages for (the palette's own gate).
+fn long_enough(query: &str) -> bool {
+    query.encode_utf16().count() >= 2
 }
 
-/// Starts the message search for `query` on a live client (two or more characters: the palette's own gate).
-fn search_messages(window: WindowId, query: &str, cx: &mut App) {
+/// Starts the message search for `query` on a live client, or forgets the last one when there is nothing to search for.
+fn search_messages(window: WindowId, scope: &Scope, query: &str, cx: &mut App) {
     let Some(client) = env_of(window, cx).and_then(|e| e.ctx.client.clone()) else {
         return;
     };
-    let (scope, query) = scope_of(window, query, cx);
-    if query.encode_utf16().count() < 2 {
-        client.search().clear();
-        return;
-    }
     let answer = match scope {
-        Some(channel) => client.search().query_in(channel, &query),
-        None => client.search().query(&query),
+        Scope::Everywhere if long_enough(query) => client.search().query(query),
+        Scope::Channel(channel) if long_enough(query) => client.search().query_in(*channel, query),
+        _ => return client.search().clear(),
     };
     cx.background_spawn(async move {
         let _ = answer.await;
@@ -356,6 +351,7 @@ fn close(palette: &Entity<Palette>, keep_focus: bool, window: &mut Window, cx: &
         p.open = false;
         p.active = None;
         p.unavailable = false;
+        p.asked = Default::default();
         if keep_focus {
             p.focus = OpenFocus::default();
         }
@@ -492,10 +488,6 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let env = env_of(wid, cx)?;
     let memory = palette_of(window, cx);
     let query = crate::per_window::get_mut::<OpenQuery>(wid, cx).0.take();
-    if let Some(query) = query.clone() {
-        // Text the field is given is no change of the person's, which is what starts the search for typed text.
-        window.defer(cx, move |_, cx| search_messages(wid, &query, cx));
-    }
     if (std::mem::take(&mut crate::per_window::get_mut::<OpenRequest>(wid, cx).0)
         && !memory.read(cx).open)
         || query.is_some()
@@ -531,18 +523,33 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let value = input.read(cx).value().to_string();
     let trimmed = value.trim().to_owned();
     // What is searched for: all of it, or the rest of it in the channel it names.
-    let (scope, wanted) = scope_of(wid, &value, cx);
+    let channels = scope::channels(&state, env.ctx.community, env.ctx.channel);
+    let asked = scope::parse_scope(&value, &channels);
+    // Asked for here, whatever changed it: typing, text a command gave the field, or the channel list, in which a name
+    // can come and go while it stands in the text.
+    if memory.read(cx).asked != asked {
+        memory.update(cx, |p, _| p.asked = asked.clone());
+        let (scope, query) = asked.clone();
+        window.defer(cx, move |_, cx| search_messages(wid, &scope, &query, cx));
+    }
+    let (scope, wanted) = asked;
+    let channel = match &scope {
+        Scope::Channel(id) => Some(*id),
+        _ => None,
+    };
     // The hits for what is typed now: the client's newest search when it is for this query, else (no client) the state's own.
-    let (hits, loading) = if env.ctx.client.is_some() {
+    let (hits, loading) = if matches!(scope, Scope::NoChannel(_)) {
+        (Vec::new(), false)
+    } else if env.ctx.client.is_some() {
         let s = &state.search;
-        if s.query == wanted && s.scope == scope {
+        if s.query == wanted && s.scope == channel {
             (s.hits.clone(), s.loading)
         } else {
             (Vec::new(), true)
         }
     } else {
         (
-            dilla_client::features::search::local_hits(&state, scope, &wanted),
+            dilla_client::features::search::local_hits(&state, channel, &wanted),
             false,
         )
     };
@@ -561,7 +568,7 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             current: env.ctx.channel,
             clock: env.ctx.clock,
             hits: &hits,
-            scoped: scope.is_some(),
+            scoped: scope != Scope::Everywhere,
             people: &[],
             afk: &afk,
             muted: false,
@@ -603,12 +610,14 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         }
     }
 
-    let long_enough = wanted.encode_utf16().count() >= 2;
     let status_text: String = if memory.read(cx).unavailable {
         t("search.unavailable").to_owned()
-    } else if !items.is_empty() || wanted.is_empty() || (scope.is_some() && !long_enough) {
+    } else if let Scope::NoChannel(name) = &scope {
+        tf("search.no_channel", &[("name", name)])
+    } else if !items.is_empty() || wanted.is_empty() || (channel.is_some() && !long_enough(&wanted))
+    {
         String::new()
-    } else if loading && long_enough {
+    } else if loading && long_enough(&wanted) {
         t("search.loading").to_owned()
     } else {
         tf("search.empty", &[("query", &trimmed)])

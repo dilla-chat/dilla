@@ -411,6 +411,133 @@ fn thread_opens_from_search_hit(cx: &mut TestAppContext) {
     scene.bjorn.stop();
 }
 
+/// Ada's window on #general of her server, which has a second channel, #random; one message in each holds `word`.
+fn two_channels_with<'a>(
+    w: &World,
+    cx: &'a mut TestAppContext,
+    word: &str,
+) -> (
+    Rc<Client>,
+    Client,
+    ChannelId,
+    Entity<AppView>,
+    &'a mut VisualTestContext,
+) {
+    let ada = Rc::new(w.start(&w.ada));
+    let bjorn = w.start(&w.bjorn);
+    let general = w.general(&ada);
+    w.general(&bjorn);
+    let random =
+        w.rt.block_on(ada.onboarding().create_channel(
+            CommunityId(w.community),
+            dilla_client::features::signup::NewChannelKind::Text,
+            "random",
+            None,
+            &[],
+        ))
+        .expect("Ada makes #random");
+    w.wait(&bjorn, "#random in Björn's list", |s| {
+        s.channel(random).is_some()
+    });
+    for (channel, name) in [(general, "general"), (random, "random")] {
+        w.open(&ada, channel);
+        w.open(&bjorn, channel);
+        let body = format!("{word} in {name}");
+        w.send(&bjorn, channel, &body);
+        w.stored(&ada, channel, &body);
+    }
+    let (app, vcx) = window_on(cx, &w.ada, &ada);
+    until(vcx, "the shell", |vcx| {
+        app.read_with(vcx, |a, _| a.shell().is_some())
+    });
+    go_to(&app, vcx, w.community, general);
+    (ada, bjorn, random, app, vcx)
+}
+
+/// What the palette lists and says: the rows' labels and the status line.
+fn palette_says(vcx: &mut VisualTestContext) -> (Vec<String>, String) {
+    vcx.update(|window, cx| {
+        dilla_desktop::screens::search::inspect(window, cx).map_or_else(Default::default, |p| {
+            (
+                p.rows.into_iter().map(|(label, _)| label).collect(),
+                p.status,
+            )
+        })
+    })
+}
+
+/// Text a command gives the palette (`/search word`) is searched for as typed text is: its hits come with no key press.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_search_command_finds_its_word(cx: &mut TestAppContext) {
+    let w = world("t3-search-command", 0);
+    let (_ada, bjorn, _, app, vcx) = two_channels_with(&w, cx, "quokka");
+    vcx.update(|window, cx| {
+        let id = window.window_handle().window_id();
+        dilla_desktop::screens::search::request_open_with(id, "quokka".into(), cx);
+    });
+    until(vcx, "the hits", |vcx| palette_says(vcx).0.len() == 2);
+    let (mut rows, status) = palette_says(vcx);
+    rows.sort();
+    assert_eq!(rows, ["quokka in general", "quokka in random"]);
+    assert_eq!(status, "");
+    drop(app);
+    bjorn.stop();
+}
+
+/// Ctrl+F (Cmd+F on macOS) on a real client searches the open channel alone.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn the_channel_chord_finds_only_the_open_channels_messages(cx: &mut TestAppContext) {
+    let w = world("t3-search-chord", 0);
+    let (_ada, bjorn, _, app, vcx) = two_channels_with(&w, cx, "quokka");
+    vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    });
+    until(vcx, "the palette", |vcx| {
+        vcx.update(|window, cx| {
+            dilla_desktop::screens::search::inspect(window, cx).is_some_and(|p| p.open)
+        })
+    });
+    vcx.simulate_input("quokka");
+    until(vcx, "the hit", |vcx| !palette_says(vcx).0.is_empty());
+    assert_eq!(palette_says(vcx).0, ["quokka in general"]);
+    drop(app);
+    bjorn.stop();
+}
+
+/// A token follows the channel list while it stands in the palette, with no key press: a channel that takes the name is
+/// searched, and once it loses the name the palette says there is none.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_typed_token_follows_the_channel_list(cx: &mut TestAppContext) {
+    let w = world("t3-search-rename", 0);
+    let (ada, bjorn, random, app, vcx) = two_channels_with(&w, cx, "quokka");
+    vcx.simulate_keystrokes("ctrl-k");
+    pump(vcx);
+    vcx.simulate_input("in:#harbour quokka");
+    let none = (Vec::new(), "No channel named #harbour".to_owned());
+    until(vcx, "the no-channel row", |vcx| palette_says(vcx) == none);
+    let rename = |name: &str| {
+        let parent = dilla_client::features::server_admin::Parent::Keep;
+        let admin = ada.server_admin();
+        let renamed = admin.update_channel(random, Some(name), None, parent, None);
+        w.rt.block_on(renamed.wait()).expect("renamed");
+    };
+    rename("harbour");
+    until(vcx, "the renamed channel's hit", |vcx| {
+        palette_says(vcx).0 == ["quokka in random"]
+    });
+    rename("random");
+    until(vcx, "the no-channel row again", |vcx| {
+        palette_says(vcx) == none
+    });
+    drop(app);
+    bjorn.stop();
+}
+
 /// Ruling R16: opening a mention in the inbox marks its channel read, as opening the channel does, and nothing else. Ada
 /// sits on the inbox (nothing shown, so nothing reads itself), Björn mentions her in #random (not the server's first
 /// channel) and writes in #general; the click leaves #random with no unread mention and the rail's `@` count at none, and

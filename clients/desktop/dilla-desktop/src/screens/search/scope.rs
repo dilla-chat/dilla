@@ -4,51 +4,56 @@
 use dilla_client::features::roles::{perm, viewer_channel_bits};
 use dilla_client::state::{AppState, ChannelId, CommunityId};
 
+use crate::screens::channel_list::ordered;
+
 /// What starts the token; its letters match in either case.
 const TOKEN: &str = "in:#";
 
-/// The channel `input` names with `in:#name`, and the rest of the text (trimmed), which is what to search for.
+/// Where the palette's text asks to search.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum Scope {
+    /// No token: every conversation.
+    #[default]
+    Everywhere,
+    Channel(ChannelId),
+    /// A token whose name, as typed, is no listed text channel's: nothing is searched. Its words are no search of
+    /// everything, which would find them in other channels.
+    NoChannel(String),
+}
+
+/// Where `input` asks to search with `in:#name`, and the rest of the text (trimmed), which is what to search for.
 ///
 /// The token stands anywhere in the text, after a space or at the start, and its name ends at a space or at the end. The
 /// name is a channel's whole name, compared in lower case; of a name and a longer one it starts (a name made elsewhere may
-/// have spaces), the longer. Of two channels with one name, the first of `channels`. A token that names none of them, and
-/// every token after the first that does, stays in the text.
-pub(super) fn parse_scope(
-    input: &str,
-    channels: &[(ChannelId, &str)],
-) -> (Option<ChannelId>, String) {
-    let starts = input.char_indices().filter(|(at, _)| {
-        let word = input[..*at]
-            .chars()
-            .next_back()
-            .is_none_or(char::is_whitespace);
-        word && input[*at..]
-            .get(..TOKEN.len())
-            .is_some_and(|t| t.eq_ignore_ascii_case(TOKEN))
+/// have spaces), the longer. Of two channels with one name, the first of `channels`. The first token counts; another stays
+/// in the text. `in:#` with no name after it is no token.
+pub(super) fn parse_scope(input: &str, channels: &[(ChannelId, &str)]) -> (Scope, String) {
+    let token = input.char_indices().find_map(|(at, _)| {
+        let before = input[..at].chars().next_back();
+        let (word, tail) = input[at..].split_at_checked(TOKEN.len())?;
+        let starts = before.is_none_or(char::is_whitespace) && word.eq_ignore_ascii_case(TOKEN);
+        let is_named = tail.chars().next().is_some_and(|c| !c.is_whitespace());
+        (starts && is_named).then_some((&input[..at], tail))
     });
-    let mut names = None;
-    for (at, _) in starts {
-        let names = names.get_or_insert_with(|| {
-            let lower = channels.iter().map(|(id, name)| (*id, name.to_lowercase()));
-            lower.collect::<Vec<_>>()
-        });
-        let tail = &input[at + TOKEN.len()..];
-        if let Some((channel, end)) = named(tail, names) {
-            let (before, after) = (input[..at].trim(), tail[end..].trim());
-            let space = if before.is_empty() || after.is_empty() {
-                ""
-            } else {
-                " "
-            };
-            return (Some(channel), format!("{before}{space}{after}"));
-        }
-    }
-    (None, input.trim().to_owned())
+    let Some((before, tail)) = token else {
+        return (Scope::Everywhere, input.trim().to_owned());
+    };
+    let (scope, after) = named(tail, channels).map_or_else(
+        || {
+            let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
+            (Scope::NoChannel(tail[..end].to_owned()), &tail[end..])
+        },
+        |(channel, end)| (Scope::Channel(channel), &tail[end..]),
+    );
+    let rest = format!("{} {}", before.trim(), after.trim());
+    (scope, rest.trim().to_owned())
 }
 
-/// The channel whose whole name (`names`, in lower case) `tail` starts with, up to a space or the end, and where the name
-/// ends. The longest such name.
-fn named(tail: &str, names: &[(ChannelId, String)]) -> Option<(ChannelId, usize)> {
+/// The channel whose whole name `tail` starts with, up to a space or the end, and where the name ends. The longest such
+/// name.
+fn named(tail: &str, channels: &[(ChannelId, &str)]) -> Option<(ChannelId, usize)> {
+    let lower = channels.iter().map(|(id, name)| (*id, name.to_lowercase()));
+    let names: Vec<_> = lower.collect();
     // No longer text can be one of the names, so pasted text is not compared to its end. Lower case is never less than a
     // third of the text's bytes.
     let longest = 3 * names.iter().map(|(_, n)| n.len()).max()?;
@@ -61,7 +66,7 @@ fn named(tail: &str, names: &[(ChannelId, String)]) -> Option<(ChannelId, usize)
     let mut found = None;
     for end in ends {
         let typed = tail[..end].to_lowercase();
-        if let Some((id, _)) = names.iter().find(|(_, n)| !n.is_empty() && *n == typed) {
+        if let Some((id, _)) = names.iter().find(|(_, n)| *n == typed) {
             found = Some((*id, end));
         }
     }
@@ -69,29 +74,24 @@ fn named(tail: &str, names: &[(ChannelId, String)]) -> Option<(ChannelId, usize)
 }
 
 /// The text channels a token may name: those of the person's own list, not one they are known not to see. The `open` one
-/// comes first (Ctrl+F writes its name, so the name means it), then the open server's, then the others, each in the
-/// channel list's order.
+/// comes first (Ctrl+F writes its name, so the name means it), then the open server's, then the other servers', each in
+/// its channel list's order.
 pub(super) fn channels(
     state: &AppState,
     community: Option<CommunityId>,
     open: Option<ChannelId>,
 ) -> Vec<(ChannelId, &str)> {
-    let mut listed: Vec<_> = state
-        .channels
-        .iter()
+    let mut servers: Vec<_> = state.communities.iter().map(|c| c.id).collect();
+    servers.sort_by_key(|id| Some(*id) != community);
+    let mut listed: Vec<_> = servers
+        .into_iter()
+        .flat_map(|id| ordered(state, id))
         .filter(|c| c.kind == 0)
         .filter(|c| {
             viewer_channel_bits(state, c.id).is_none_or(|b| b & u64::from(perm::VIEW_CHANNEL) != 0)
         })
         .collect();
-    listed.sort_by_key(|c| {
-        (
-            Some(c.id) != open,
-            Some(c.community_id) != community,
-            c.position,
-            c.id,
-        )
-    });
+    listed.sort_by_key(|c| Some(c.id) != open);
     listed.iter().map(|c| (c.id, c.name.as_str())).collect()
 }
 
@@ -105,13 +105,13 @@ pub(super) fn token_of(
     let channels = channels(state, community, Some(open));
     let (_, name) = channels.iter().find(|(id, _)| *id == open)?;
     let token = format!("{TOKEN}{name} ");
-    (parse_scope(&token, &channels) == (Some(open), String::new())).then_some(token)
+    (parse_scope(&token, &channels) == (Scope::Channel(open), String::new())).then_some(token)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dilla_client::state::{Channel, ChannelGroupState};
+    use dilla_client::state::{Channel, ChannelGroupState, Community, UserId};
 
     fn id(n: u8) -> ChannelId {
         ChannelId([n; 16])
@@ -126,39 +126,47 @@ mod tests {
             (id(4), "general"),
             (id(5), "Übung"),
             (id(6), "gen two"),
+            (id(7), "🎲"),
         ];
+        let here = |n| Scope::Channel(id(n));
+        let none = |name: &str| Scope::NoChannel(name.to_owned());
         for (input, scope, text) in [
             // First, last, in the middle, alone.
-            ("in:#general rope", Some(1), "rope"),
-            ("rope in:#general", Some(1), "rope"),
-            ("a  in:#general  rope", Some(1), "a rope"),
-            ("in:#general ", Some(1), ""),
+            ("in:#general rope", here(1), "rope"),
+            ("rope in:#general", here(1), "rope"),
+            ("a  in:#general  rope", here(1), "a rope"),
+            ("in:#general ", here(1), ""),
             // Either case, in the token and in the name.
-            ("IN:#GENERAL Rope", Some(1), "Rope"),
-            ("in:#übung rope", Some(5), "rope"),
-            // A dash and digits.
-            ("in:#raid-2024 rope", Some(3), "rope"),
+            ("IN:#GENERAL Rope", here(1), "Rope"),
+            ("in:#übung rope", here(5), "rope"),
+            // A dash and digits, an emoji.
+            ("in:#raid-2024 rope", here(3), "rope"),
+            ("in:#🎲 rope", here(7), "rope"),
             // The whole name only; with a space in it too.
-            ("in:#gen rope", Some(2), "rope"),
-            ("in:#gene rope", None, "in:#gene rope"),
-            ("in:#general, rope", None, "in:#general, rope"),
-            ("in:#gen two rope", Some(6), "rope"),
-            ("in:#gen twofold", Some(2), "twofold"),
-            // Ordinary text.
-            ("in:#nowhere rope", None, "in:#nowhere rope"),
-            ("in:general rope", None, "in:general rope"),
-            ("in:# general", None, "in:# general"),
-            ("in: #general", None, "in: #general"),
-            ("plain:in:#general", None, "plain:in:#general"),
-            ("  rope ", None, "rope"),
-            ("", None, ""),
-            // The first token that names a channel; a later one is text.
-            ("in:#gen in:#general rope", Some(2), "in:#general rope"),
-            ("in:#nowhere in:#gen rope", Some(2), "in:#nowhere rope"),
+            ("in:#gen rope", here(2), "rope"),
+            ("in:#gene rope", none("gene"), "rope"),
+            ("in:#general, rope", none("general,"), "rope"),
+            ("in:#gen two rope", here(6), "rope"),
+            ("in:#gen twofold", here(2), "twofold"),
+            ("rope in:#Nowhere", none("Nowhere"), "rope"),
+            // No token: `in:` in prose, `in:#` with no name, `in:#` inside a word or a quote.
+            ("log in:fast", Scope::Everywhere, "log in:fast"),
+            ("in:general rope", Scope::Everywhere, "in:general rope"),
+            ("in:#", Scope::Everywhere, "in:#"),
+            ("in:# general", Scope::Everywhere, "in:# general"),
+            ("in: #general", Scope::Everywhere, "in: #general"),
+            ("so:in:#general", Scope::Everywhere, "so:in:#general"),
+            ("\"in:#general\"", Scope::Everywhere, "\"in:#general\""),
+            ("  rope ", Scope::Everywhere, "rope"),
+            ("", Scope::Everywhere, ""),
+            // The first token counts, also when it names nothing; another is text.
+            ("in:#gen in:#general rope", here(2), "in:#general rope"),
+            ("in:#nowhere in:#gen x", none("nowhere"), "in:#gen x"),
+            ("in:# in:#gen rope", here(2), "in:# rope"),
         ] {
             assert_eq!(
                 parse_scope(input, &channels),
-                (scope.map(id), text.to_owned()),
+                (scope, text.to_owned()),
                 "{input:?}"
             );
         }
@@ -181,52 +189,63 @@ mod tests {
         }
     }
 
-    /// Two channels of one name: the open one, else the open server's, else the list's first. A voice channel and a
-    /// category have no messages to search.
+    fn community(n: u8) -> Community {
+        Community {
+            id: CommunityId([n; 16]),
+            name: "Midgard".into(),
+            owner: UserId([9; 16]),
+            policy_version: 0,
+        }
+    }
+
+    /// Channels of one name: the open one, else the open server's first in the order its list shows, else the first
+    /// server's. A voice channel and a category have no messages to search.
     #[test]
     fn the_open_servers_channel_has_the_name_first() {
+        let mut in_category = channel(2, 2, "general", 0);
+        in_category.parent_id = Some(id(5));
         let state = AppState {
+            communities: vec![community(1), community(2)],
             channels: vec![
                 channel(1, 1, "general", 0),
-                channel(2, 2, "general", 0),
+                in_category,
                 channel(3, 2, "general", 0),
                 channel(4, 2, "harbour", 1),
                 channel(5, 2, "raids", 2),
             ],
             ..AppState::default()
         };
-        let named = |community: Option<u8>, open: Option<u8>| {
+        let named = |name: &str, community: Option<u8>, open: Option<u8>| {
             let community = community.map(|c| CommunityId([c; 16]));
-            parse_scope("in:#general", &channels(&state, community, open.map(id))).0
+            let input = format!("in:#{name}");
+            parse_scope(&input, &channels(&state, community, open.map(id))).0
         };
-        assert_eq!(named(None, None), Some(id(1)));
-        assert_eq!(named(Some(2), None), Some(id(2)));
-        assert_eq!(named(Some(2), Some(3)), Some(id(3)));
+        assert_eq!(named("general", None, None), Scope::Channel(id(1)));
+        assert_eq!(named("general", Some(2), None), Scope::Channel(id(3)));
+        assert_eq!(named("general", Some(2), Some(2)), Scope::Channel(id(2)));
+        for other in ["harbour", "raids"] {
+            let none = Scope::NoChannel(other.to_owned());
+            assert_eq!(named(other, Some(2), None), none);
+        }
         let of = |open| token_of(&state, Some(CommunityId([2; 16])), id(open));
         assert_eq!(of(3).as_deref(), Some("in:#general "));
         assert_eq!(of(4), None, "a voice channel");
         assert_eq!(of(9), None, "a direct message is in no channel list");
     }
 
-    /// A channel the person is known not to see is no candidate: its name is ordinary text.
+    /// A channel the person is known not to see is no candidate: its name is none.
     #[test]
     fn a_channel_the_person_cannot_see_is_no_scope() {
         use dilla_client::state::members::Member;
         use dilla_client::state::roles::{CommunityAccess, RoleSummary};
-        use dilla_client::state::{Community, UserId};
         use std::collections::HashMap;
-        let community = CommunityId([1; 16]);
+        let server = CommunityId([1; 16]);
         let mut state = AppState {
             channels: vec![channel(1, 1, "vault", 0)],
-            communities: vec![Community {
-                id: community,
-                name: "Midgard".into(),
-                owner: UserId([9; 16]),
-                policy_version: 0,
-            }],
+            communities: vec![community(1)],
             ..AppState::default()
         };
-        let seen = |s: &AppState| channels(s, Some(community), None).len();
+        let seen = |s: &AppState| channels(s, Some(server), None).len();
         state.account.user_id = Some(UserId([9; 16]));
         assert_eq!(viewer_channel_bits(&state, id(1)).map(|b| b & 1), Some(1));
         assert_eq!(seen(&state), 1, "the owner sees it");
@@ -235,16 +254,16 @@ mod tests {
         assert_eq!(seen(&state), 1, "not known yet: listed, so a candidate");
         let everyone = [7u8; 16];
         state.roles.access.insert(
-            community,
+            server,
             CommunityAccess {
                 loaded: true,
                 everyone_id: Some(everyone),
                 ..CommunityAccess::default()
             },
         );
-        state.roles.overwrites.insert(community, HashMap::new());
+        state.roles.overwrites.insert(server, HashMap::new());
         state.members.insert(
-            community,
+            server,
             vec![Member {
                 user_id: UserId([2; 16]),
                 username: "ada".into(),
@@ -267,8 +286,10 @@ mod tests {
                 deny: 0,
                 members: 1,
             };
-            state.roles.roles.insert(community, vec![role]);
+            state.roles.roles.insert(server, vec![role]);
             assert_eq!(seen(&state), candidates, "view: {allow}");
+            let (scope, _) = parse_scope("in:#vault x", &channels(&state, Some(server), None));
+            assert_eq!(scope == Scope::NoChannel("vault".into()), allow == 0);
         }
     }
 }
