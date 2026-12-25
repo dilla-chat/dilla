@@ -1423,10 +1423,12 @@ stay on the server. The reason goes to the moderation log when the server has th
 is removed: the question stays open with your reason in it and says why, such as "This message is already gone, or you
 can no longer see the channel."
 
-If the server's answer is lost on the way, the app says "The removal outcome could not be confirmed." and offers **Check
-or retry removal**. That sends the same removal again, so nothing is removed twice. If it went through, now or the first
-time, the app says so and sends the reason on. If the server refuses it, the question comes back and says why, and you
-can remove the message again. The app also checks by itself the next time it connects.
+If the app cannot tell what the server did (the answer was lost on the way, the server was too busy or had an error, or
+it wants your second factor first), the app says "The removal outcome could not be confirmed." and offers **Check or retry
+removal**. That sends the same removal again, so nothing is removed twice. If it went through, now or the first time, the
+app says so and sends the reason on. If the server refuses it, the question comes back and says why, and you can remove
+the message again. The app also checks by itself the next time it connects, and **Check or retry removal** then tells you
+what it found.
 
 ### Replies
 
