@@ -20,6 +20,8 @@ import (
 	"log"
 	"log/slog"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/dilla-chat/dilla/internal/config"
@@ -96,11 +98,12 @@ func clean(a slog.Attr) slog.Attr {
 	}
 	if a.Key == "room" {
 		if s, ok := idText(a.Value); ok {
-			call, rest, found := strings.Cut(s, "-")
+			// Scrubbed as a whole: the first "-" may stand inside an email.
+			call, rest, found := strings.Cut(scrub(s), "-")
 			if found {
-				return slog.String(a.Key, prefix8(scrub(call))+"-"+scrub(rest))
+				return slog.String(a.Key, prefix8(call)+"-"+rest)
 			}
-			return slog.String(a.Key, prefix8(scrub(call)))
+			return slog.String(a.Key, prefix8(call))
 		}
 	}
 	switch a.Value.Kind() {
@@ -118,7 +121,7 @@ func clean(a slog.Attr) slog.Attr {
 }
 
 // shortID is the eight-character form of a value that is an identifier by its type: id.ID, a pointer to one, and any
-// other 16 bytes. The characters are the first eight of id.ID's own String, which is the form the API, the CLI and
+// other 16 bytes, text of that length included: too much is cut rather than too little. The characters are the first eight of id.ID's own String, which is the form the API, the CLI and
 // every *_id string use.
 func shortID(v slog.Value) (string, bool) {
 	if v.Kind() != slog.KindAny {
@@ -186,15 +189,53 @@ func cleanAny(v slog.Value) slog.Value {
 	default: // a number or a bool, whatever its String method calls it
 		return v
 	}
-	clean := cleanText(v, fmt.Sprintf("%+v", v.Any()))
+	text := fmt.Sprintf("%+v", v.Any())
+	clean := cleanText(v, text)
 	if clean.Kind() != slog.KindAny {
 		return clean
 	}
 	// Behind a String method, or a pointer in a field, the JSON form can say more than the text.
-	if b, err := json.Marshal(v.Any()); err == nil {
-		return cleanText(v, string(b))
+	b, err := json.Marshal(v.Any())
+	if err == nil {
+		if clean = cleanText(v, string(b)); clean.Kind() != slog.KindAny {
+			return clean
+		}
+	}
+	if short := sixteenNumbers.ReplaceAllStringFunc(text, shortNumbers); short != text {
+		return slog.AnyValue(hiddenID{text: short, json: b})
 	}
 	return v
+}
+
+// sixteenNumbers is how fmt prints an id in an unexported field, whose String method it cannot call.
+var sixteenNumbers = regexp.MustCompile(`\[(?:\d{1,3} ){15}\d{1,3}\]`)
+
+func shortNumbers(s string) string {
+	var short strings.Builder
+	for _, n := range strings.Fields(strings.Trim(s, "[]"))[:4] {
+		v, err := strconv.ParseUint(n, 10, 8)
+		if err != nil {
+			return s // sixteen numbers, but not bytes
+		}
+		fmt.Fprintf(&short, "%02x", v)
+	}
+	return short.String()
+}
+
+// hiddenID is a value with an id in an unexported field: its text with the id cut, for the text format, and its JSON
+// form, which leaves that field out, as it was.
+type hiddenID struct {
+	text string
+	json []byte
+}
+
+func (h hiddenID) MarshalText() ([]byte, error) { return []byte(h.text), nil }
+
+func (h hiddenID) MarshalJSON() ([]byte, error) {
+	if h.json == nil {
+		return json.Marshal(h.text)
+	}
+	return h.json, nil
 }
 
 // cleanText is v when text, a form of it, needs no change, and the cleaned text otherwise.

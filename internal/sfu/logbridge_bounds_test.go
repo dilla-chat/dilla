@@ -139,14 +139,14 @@ func TestNoSDPAddressOrIdentityLeavesTheBridge(t *testing.T) {
 func TestTheBridgeCutsALongTextBeforeItMasksIt(t *testing.T) {
 	l, buf, _ := dilladBridged(t)
 	long := strings.Repeat("a", maxRead-20) + "@example.org beyond-the-cut " + strings.Repeat("1:", 1<<19)
-	l.WithValues("room", "x-"+long).Warnw(long, errors.New(long), "reason", long)
+	l.WithValues("room", "x- "+long).Warnw(long, errors.New(long), "reason", long)
 	got := records(t, buf)
 	if len(got) != 1 {
 		t.Fatalf("%d records", len(got))
 	}
 	for _, key := range []string{"msg", "error", "reason", "room"} {
 		s, _ := got[0][key].(string)
-		if s = strings.TrimPrefix(s, "x-"); !strings.HasPrefix(s, "[email] …[") || !strings.HasSuffix(s, " more bytes]") {
+		if s = strings.TrimPrefix(s, "x- "); !strings.HasPrefix(s, "[email] …[") || !strings.HasSuffix(s, " more bytes]") {
 			t.Errorf("%s = %q, want the text cut before it was masked", key, s)
 		}
 	}
@@ -175,6 +175,7 @@ func TestACapShowsNoHalfOfAnIDAnEmailOrAnAddress(t *testing.T) {
 	for value, leaks := range map[string][]string{
 		device:                            {device[:9]},
 		"anna.andersson@mail.example.org": {"anna", "andersson"},
+		"anna-lisa@mail.example.org":      {"anna", "lisa"},
 		"203.0.113.77:51820":              {"203.0", "113."},
 		"2001:db8:1:2:3:4:5:6":            {"2001:", "db8"},
 	} {

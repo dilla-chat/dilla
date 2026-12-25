@@ -46,9 +46,11 @@ import (
 //   - a library that logs by itself and is not in takesLogger or ownLoggers, a value of one that is made without a
 //     literal (var s http.Server) or is an element of a list that leaves the type out, and what a library writes with
 //     its package's own logger, such as certmagic's file storage
+//   - http.ListenAndServe and its relatives, which make a server without an ErrorLog
 //   - a write to stdout or stderr that is no log call
 //
-// testdata/log-guard.allow holds the exceptions, one per line with its reason. A line that matches nothing fails too.
+// testdata/log-guard.allow holds the exceptions, one per line with its reason, and with " x2" and so on before the reason
+// when the file holds that many of the same text. A line that matches another number of calls fails too.
 func TestNoLogCallGoesPastTheRedactor(t *testing.T) {
 	root := filepath.Join("..", "..")
 	found := map[string][]string{} // finding -> where
@@ -93,11 +95,19 @@ func TestNoLogCallGoesPastTheRedactor(t *testing.T) {
 		}
 		entry, reason, _ := strings.Cut(line, " # ")
 		entry = strings.TrimSpace(entry)
+		want := 1
+		if m := times.FindStringSubmatch(entry); m != nil {
+			entry = strings.TrimSuffix(entry, m[0])
+			want, _ = strconv.Atoi(m[1])
+		}
 		if strings.TrimSpace(reason) == "" {
 			t.Errorf("log-guard.allow:%d: no reason: %s", n+1, line)
 		}
-		if _, ok := found[entry]; !ok {
+		switch at := found[entry]; {
+		case len(at) == 0:
 			t.Errorf("log-guard.allow:%d matches no log call any more; remove it: %s", n+1, entry)
+		case len(at) != want:
+			t.Errorf("log-guard.allow:%d allows %d, and there are %d: look at the new one: %s: %s", n+1, want, len(at), strings.Join(at, ", "), entry)
 		}
 		delete(found, entry)
 	}
@@ -113,6 +123,9 @@ func TestNoLogCallGoesPastTheRedactor(t *testing.T) {
 		t.Log("the redactor cannot make these safe: see TestNoLogCallGoesPastTheRedactor's comment for the rule and testdata/log-guard.allow for an exception")
 	}
 }
+
+// times is the number of calls an exception allows, when it is not one.
+var times = regexp.MustCompile(` x(\d+)$`)
 
 // guardSkips are test tools: nothing an operator runs.
 var guardSkips = map[string]bool{

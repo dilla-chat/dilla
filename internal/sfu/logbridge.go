@@ -221,14 +221,15 @@ func short(v slog.Value) string {
 // first eight characters (SFU-9): enough to correlate lines, not the call id. What follows the first
 // "-" is kept, capped. A room already short is unchanged.
 func shortRoom(room string) string {
-	call, rest, found := strings.Cut(room, "-")
-	if call = mask(call); len(call) > 8 {
+	// Masked as a whole: the first "-" may stand inside an email.
+	call, rest, found := strings.Cut(mask(room), "-")
+	if len(call) > 8 {
 		call = call[:8]
 	}
 	if !found {
 		return call
 	}
-	return call + "-" + masked(rest, maxValue)
+	return call + "-" + capString(rest, maxValue)
 }
 
 // bridgeLimits is the bridge's rate limiter, shared by every handler derived from one NewLogBridge.

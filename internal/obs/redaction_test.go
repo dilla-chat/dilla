@@ -56,6 +56,23 @@ func (l lazyID) LogValue() slog.Value { return slog.AnyValue(l.v) }
 
 type member struct{ User id.ID }
 
+// private holds an id where fmt cannot call its String method.
+type private struct {
+	user id.ID
+	name string
+}
+
+// The text format writes a struct by its fields, unexported ones too, and fmt prints an id there as sixteen numbers.
+func TestAnIDInAnUnexportedFieldIsCutToo(t *testing.T) {
+	for _, format := range []string{"text", "json"} {
+		var buf bytes.Buffer
+		obs.NewLogger(config.Log{Format: format}, &buf).Info("x", "who", private{user: mustID(t, fullID), name: "kept"})
+		if out := buf.String(); strings.Contains(out, "1 35 69") || format == "text" && !strings.Contains(out, "{user:01234567 name:kept}") {
+			t.Errorf("%s: %s", format, out)
+		}
+	}
+}
+
 // An identifier is its first eight hex characters whatever its type, its key and its depth: the same eight the API's
 // and the CLI's 32-character form begins with, and the same eight a string under an *_id key is cut to.
 func TestAnIdentifierIsShortWhateverItsTypeKeyOrDepth(t *testing.T) {
