@@ -13,7 +13,8 @@ import { shouldRerun, starvedJobs } from './ci-rerun-starved.mjs';
  * pull_request run (Jonas, 2026-11-18: a PR run may skip areas; the main push runs every one). Runs of other events are
  * ignored: they neither count, nor are waited for, nor refuse. While there is none but such a run
  * is queued or in progress, it polls every 30 s for up to 150 min. It refuses at once when the tree has no run at all,
- * or one concluded anything but success; and when the bound expires.
+ * or one concluded anything but success; and when the bound expires. A push to main never cancels a run that has started,
+ * but one that still waits its turn is replaced by a later push and ends cancelled: the refusal then says what to do.
  *
  * desktop-release.yml (`--workflow=desktop-gpui`):
  *   1. it refuses while an open issue labelled `ci-nightly` (the red nightly's, `nightly desktop-gpui red`) exists;
@@ -38,6 +39,7 @@ import { shouldRerun, starvedJobs } from './ci-rerun-starved.mjs';
  *      refuses when it is not green, pointing at a hand-run desktop-release.yml (whose dispatch then runs the shards).
  * Without RELEASE_TAG (desktop-sign.yml's gate, which may not dispatch) step 3 refuses instead of dispatching; it counts
  * runs and waits exactly as above.
+ * A main push run that waits its turn (concurrency) or was replaced while waiting has no Bot jobs, so the release run runs them.
  * A green server run never satisfies the desktop-gpui gate, nor a desktop-gpui run the server gate.
  *
  * Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name [RELEASE_TAG=...] node scripts/server-release-gate.mjs [--workflow=desktop-gpui] <tag commit sha>
@@ -224,7 +226,7 @@ export async function run(env, sha, { fetchImpl = fetch, sleep = (ms) => delay(m
         return green;
       }
       const red = runs.find((r) => r.status === 'completed' && r.conclusion !== 'success');
-      if (red) throw refuse(`: ${label} run ${red.id} (#${red.run_number}) concluded ${String(red.conclusion)}`);
+      if (red) throw refuse(`: ${label} run ${red.id} (#${red.run_number}) concluded ${String(red.conclusion)}${red.conclusion === 'cancelled' ? " (a later push to main replaces a run that is still waiting): re-run it, then re-run this release's failed jobs" : ''}`);
       const pending = runs.find((r) => r.status !== 'completed');
       if (!pending) throw refuse('');
       await waitOr(pending);

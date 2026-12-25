@@ -265,6 +265,13 @@ test('an in-flight server run that later fails is refused at once when it comple
   assert.deepEqual(clock.sleeps, [30000]);
 });
 
+// A merge right after the tag can replace main's push run while it still waits its turn; the refusal says how to go on.
+test('a_cancelled_server_run_is_refused_with_the_way_on', async () => {
+  const refused = (conclusion) => run(envFor({}), SHA, clocked(fakeGithub({ runs: [serverRun({ conclusion })] })).options);
+  await assert.rejects(refused('cancelled'), /run \d+ \(#\d+\) concluded cancelled \(a later push to main replaces a run that is still waiting\): re-run it, then re-run this release's failed jobs/);
+  await assert.rejects(refused('failure'), (error) => !/re-run/.test(error.message));
+});
+
 test('a completed non-green server run on the tree is refused at once, even beside an in-flight one', async () => {
   for (const conclusion of ['failure', 'cancelled', 'timed_out']) {
     const gh = fakeGithub({ runs: [inProgress(serverRun()), serverRun({ id: 70, run_number: 4, conclusion, head_sha: TWIN })] });
@@ -768,6 +775,16 @@ test('the_dispatch_turns_bot_off_only_while_the_push_bot_job_is_green_or_running
   const { clock, options } = clocked(gh, { onSleep: () => { gh.jobs[300] = ['same-tree: ran', ...botJobs('completed', 'failure')]; } });
   gh.onDispatch = (st) => { st.runs.push(releaseRun(clock)); st.jobs[500] = NO_BOT; };
   await assert.rejects(run(desktopEnv({}), SHA, desktop(options)), (e) => e.message.includes(`: main's push run on this tree does not have both ${BOT_JOBS.join(' and ')} jobs green; run desktop-release.yml by hand from the tag to dispatch a release run with the Bot shards`));
+});
+
+// A push to main waits while the one before it runs. Such a run has no jobs and a third push replaces it, so the gate must
+// not count on its Bot jobs.
+test('a_push_run_that_waits_its_turn_leaves_the_bot_shards_to_the_release_run', async () => {
+  const gh = fakeGithub({ runs: [pushRun({ status: 'pending', conclusion: null })], jobs: { 300: [] } });
+  const { clock, options } = clocked(gh);
+  gh.onDispatch = (st) => { st.runs = [pushRun({ conclusion: 'cancelled' }), releaseRun(clock)]; };
+  assert.equal((await run(desktopEnv({}), SHA, desktop(options))).id, 500);
+  assert.deepEqual(gh.dispatches.map((d) => d.body.inputs), [{ tier: 'release', bot: 'true' }]);
 });
 
 test('a_push_run_alone_never_passes_the_desktop_gate', async () => {

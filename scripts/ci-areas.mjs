@@ -167,7 +167,7 @@ export const FORCES = {
  * The Bot shards of the gpui-linux job, always listed together: `bot` runs the suites that need a live Bot or server
  * and the app suites that share their builds, `bot-app` the rest of the app's suites with the automation interface.
  * They were one shard until 2026-12-25: it took 57 to 80 minutes of a 90-minute limit. The release gate needs both
- * green (BOT_JOBS in scripts/server-release-gate.mjs; check-ci-workflow.test.mjs holds the two lists together).
+ * green (BOT_JOBS in scripts/server-release-gate.mjs; server-release-gate.test.mjs holds the two lists together).
  */
 export const BOT_SHARDS = ['bot', 'bot-app'];
 
