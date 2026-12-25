@@ -291,6 +291,119 @@ fn settled_warnings_make_room_and_unsettled_ones_do_not() {
     assert!((0..31).all(|n| held.iter().any(|r| r.request_id == id(n))));
 }
 
+/// Warnings staged for the retirement tests, `(id, accepted_at)`: `None` was never accepted.
+fn stage_warnings(core: &mut client_support::Core, rows: &[(u8, Option<u64>)]) {
+    for &(n, accepted_at) in rows {
+        let at = NOW + u64::from(n);
+        core.core
+            .prepare_manual_warning_evidence(
+                &[n; 16],
+                &[0x91; 16],
+                &COMMUNITY,
+                &[0x73; 16],
+                "reason",
+                at,
+                at,
+            )
+            .unwrap();
+        if let Some(accepted_at) = accepted_at {
+            core.core
+                .mark_manual_warning_accepted(&[n; 16], &[0x74; 16], 9, accepted_at)
+                .unwrap();
+        }
+    }
+}
+
+fn warning_ids(core: &client_support::Core) -> Vec<u8> {
+    let held = core.core.manual_warning_evidence().unwrap();
+    held.iter().map(|r| r.request_id[0]).collect()
+}
+
+/// What an earlier session left: a warning it never saw accepted is dropped (it must not be issued late), and so is an
+/// accepted one whose case the Bot no longer takes (90 days). This session's own waits for its answer.
+#[test]
+fn stale_warnings_are_retired_and_owed_ones_are_kept() {
+    let (mut core, _) = ready_core_with_key(0x4c, "moderator");
+    let now = NOW + 100 * 86_400;
+    let limit = now - 90 * 86_400;
+    let rows = [
+        (1, None),
+        (2, None),
+        (3, Some(limit)),
+        (4, Some(limit + 1)),
+        (5, Some(now)),
+    ];
+    stage_warnings(&mut core, &rows);
+    let retired = core.core.retire_stale_manual_warnings(&[[2; 16]], now);
+    assert_eq!(retired, Ok(2));
+    assert_eq!(warning_ids(&core), [2, 4, 5]);
+    // Dropped, not settled: no reason of theirs is left on the device.
+    let conn = core.probe.lock().unwrap();
+    let rows: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM app_manual_warning_evidence",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 3);
+}
+
+/// A device that 32 forgotten warnings locked out warns again, and the limit counts only what is still owed.
+#[test]
+fn retired_warnings_free_a_locked_out_device() {
+    let (mut core, _) = ready_core_with_key(0x4d, "moderator");
+    let now = NOW + 100 * 86_400;
+    let rows: Vec<_> = (1..=32u8)
+        .map(|n| match n % 3 {
+            0 => (n, None),
+            1 => (n, Some(NOW)),
+            _ => (n, Some(now)),
+        })
+        .collect();
+    stage_warnings(&mut core, &rows);
+    let full = core.core.prepare_manual_warning_evidence(
+        &[33; 16],
+        &[0x91; 16],
+        &COMMUNITY,
+        &[0x73; 16],
+        "reason",
+        now,
+        now,
+    );
+    assert_eq!(err(full).code, "E_CORE_LIMIT");
+    core.core.retire_stale_manual_warnings(&[], now).unwrap();
+    assert_eq!(warning_ids(&core).len(), 11, "the ones still owed");
+    stage_warnings(&mut core, &(33..=53).map(|n| (n, None)).collect::<Vec<_>>());
+    assert_eq!(warning_ids(&core).len(), 32);
+}
+
+/// A warning the instance or the Bot refused is dropped whole: its reason leaves the device and its request id may be used
+/// again. One whose case is stored stays the local record it was.
+#[test]
+fn a_refused_warning_leaves_nothing_behind() {
+    let (mut core, _) = ready_core_with_key(0x4e, "moderator");
+    stage_warnings(&mut core, &[(1, None), (2, Some(NOW)), (3, Some(NOW))]);
+    core.core
+        .complete_manual_warning_evidence(&[3; 16], NOW)
+        .unwrap();
+    for n in 1..=3 {
+        core.core.retire_manual_warning(&[n; 16]).unwrap();
+    }
+    assert!(warning_ids(&core).is_empty());
+    stage_warnings(&mut core, &[(1, None), (2, None)]);
+    let stored = core.core.prepare_manual_warning_evidence(
+        &[3; 16],
+        &[0x92; 16],
+        &COMMUNITY,
+        &[0x73; 16],
+        "another reason",
+        NOW,
+        NOW,
+    );
+    assert_eq!(err(stored).code, "E_CORE_STATE");
+}
+
 #[test]
 fn manual_warning_reason_is_durable_before_action_and_follows_its_receipt() {
     let (mut core, _) = ready_core_with_key(0x4a, "moderator");

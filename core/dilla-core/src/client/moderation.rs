@@ -57,6 +57,8 @@ const MANUAL_EVIDENCE_PENDING_MAX: i64 = 32;
 /// Settled rows beyond it make room, oldest first ([`EvidenceOutbox::make_room`]).
 const MANUAL_EVIDENCE_TOTAL_MAX: i64 = 256;
 const MANUAL_EVIDENCE_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
+/// How long after a warning was accepted the Bot takes its case (`protocol/10`, operation 61).
+const WARNING_CASE_LIFETIME_SECS: u64 = 90 * 24 * 60 * 60;
 
 /// An outbox of manual evidence: its table, the column of a row's own request id, and the state of a settled row.
 struct EvidenceOutbox {
@@ -689,6 +691,45 @@ impl ClientCore {
             })();
             Ok(result)
         })?)
+    }
+
+    /// Drops a warning whose case will never be stored: the instance or the Bot refused it, or no Bot takes one. The reason
+    /// leaves this device with it, and the request id is free again. A stored case's record stays.
+    pub fn retire_manual_warning(&mut self, request_id: &[u8; 16]) -> Result<(), ClientError> {
+        self.write(|_, unit| {
+            Ok(unit.with_conn(|c| {
+                c.execute(
+                    "DELETE FROM app_manual_warning_evidence WHERE request_id=?1 AND state<2",
+                    [request_id.as_slice()],
+                )
+                .map_err(StorageError::from)?;
+                Ok(())
+            })?)
+        })
+    }
+
+    /// Drops the warnings nothing can come of any more, and answers how many: those never accepted, except the ids in
+    /// `current` (this session's own; an older one must not be issued late), and those accepted so long ago that the Bot
+    /// no longer takes their case.
+    pub fn retire_stale_manual_warnings(
+        &mut self,
+        current: &[[u8; 16]],
+        now: u64,
+    ) -> Result<usize, ClientError> {
+        let oldest = now.saturating_sub(WARNING_CASE_LIFETIME_SECS);
+        let stale: Vec<[u8; 16]> = self
+            .manual_warning_evidence()?
+            .iter()
+            .filter(|r| match r.state {
+                0 => !current.contains(&r.request_id),
+                _ => r.accepted_at <= oldest,
+            })
+            .map(|r| r.request_id)
+            .collect();
+        for request_id in &stale {
+            self.retire_manual_warning(request_id)?;
+        }
+        Ok(stale.len())
     }
 
     #[expect(
