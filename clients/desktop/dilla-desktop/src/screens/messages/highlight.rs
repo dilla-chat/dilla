@@ -124,12 +124,19 @@ fn quoted_escaped(s: &[char], p: usize, q: char) -> Option<usize> {
     if let Some(before) = s[..p].iter().rposition(|c| *c == q) {
         let between = &s[before + 1..p];
         bump(between.len());
-        let escapes = between.iter().rev().take_while(|c| **c == '\\').count();
-        if escapes % 2 == 1
-            && !between
-                .windows(2)
-                .any(|w| w[0] == '\\' && is_line_end(w[1]))
-        {
+        let mut i = 0;
+        while i < between.len() {
+            if between[i] != '\\' {
+                i += 1;
+            } else if between.get(i + 1).is_some_and(|c| is_line_end(*c)) {
+                // It stopped here, before this quote.
+                break;
+            } else {
+                i += 2;
+            }
+        }
+        // Past the end: its last step took a backslash and this quote.
+        if i > between.len() {
             return None;
         }
     }
@@ -757,6 +764,9 @@ mod tests {
             "\\\"",
             "a\\\"",
             "\\'",
+            // A line terminator after an escaped backslash: the string goes on over it.
+            "\\\\\r\\\"",
+            "\\\\\u{2028}\\\"",
         ] {
             for len in [3_990, 16_000] {
                 check_work(&(unit.repeat(len / unit.len()) + "\r"), LOOKS, unit);
