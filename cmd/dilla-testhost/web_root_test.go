@@ -15,9 +15,9 @@ import (
 	"github.com/dilla-chat/dilla/internal/web"
 )
 
-// Task 12: dillad serves no browser client, but -web-root stays a test-only seam. The GPUI tests serve
-// harness and strings trees through it (and a one-page tree to turn on the LiveKit URL rule), so a
-// host built from the flags serves the given tree, with nothing embedded.
+// Task 12: dillad serves no browser client, but -web-root stays a test-only seam. The Rust client's call
+// and music hosts give it a one-page tree to turn on the LiveKit URL rule, so a host built from the flags
+// serves the given tree, with nothing embedded.
 func TestTheWebRootFlagStillServesAGivenTree(t *testing.T) {
 	const index = "<!doctype html><title>strings</title>\n"
 	dir := t.TempDir()
