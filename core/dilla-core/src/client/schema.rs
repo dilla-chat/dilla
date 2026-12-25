@@ -284,7 +284,7 @@ CREATE INDEX IF NOT EXISTS app_messages_by_pin ON app_messages (group_id, reply_
 CREATE INDEX IF NOT EXISTS app_messages_by_reaction ON app_messages (group_id, reply_to, sender_user, body, seq);
 ";
 
-const APP_SCHEMA_V4: &str = "
+pub(super) const APP_SCHEMA_V4: &str = "
 CREATE TABLE IF NOT EXISTS app_device_lists (
   user_id BLOB PRIMARY KEY CHECK(length(user_id)=16),
   version INTEGER NOT NULL, list BLOB NOT NULL,

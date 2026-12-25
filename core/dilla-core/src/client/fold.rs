@@ -122,17 +122,19 @@ fn record_purge(
 }
 
 /// The files that the other shown rows with the author and the message id of the row at `seq` name: one envelope stored
-/// twice is shown twice.
+/// twice is shown twice. A row that an unverified removal only hides counts as shown: it deletes no files.
 fn files_of_repeats(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
     seq: u64,
 ) -> Result<Vec<[u8; 32]>, StorageError> {
     let mut others = c.prepare_cached(
-        "SELECT o.envelope FROM app_messages AS m JOIN app_messages AS o INDEXED BY app_messages_by_msg \
+        "SELECT COALESCE(o.envelope, h.envelope) FROM app_messages AS m JOIN app_messages AS o INDEXED BY app_messages_by_msg \
          ON o.group_id = m.group_id AND o.msg_id = m.msg_id AND o.seq <> m.seq AND o.type = 0 \
-         AND o.status = 0 AND o.sender_user = m.sender_user AND o.envelope IS NOT NULL \
-         WHERE m.group_id = ?1 AND m.seq = ?2",
+         AND o.sender_user = m.sender_user \
+         LEFT JOIN app_removal_held AS h ON h.group_id = o.group_id AND h.seq = o.seq \
+         WHERE m.group_id = ?1 AND m.seq = ?2 AND COALESCE(h.status, o.status) = 0 \
+         AND COALESCE(o.envelope, h.envelope) IS NOT NULL",
     )?;
     let mut rows = others.query(params![group_id.as_slice(), seq as i64])?;
     let mut files = Vec::new();
@@ -375,7 +377,7 @@ pub(super) fn refold(
     if t.status == 2
         && author_deleted
         && matches!(scope, FoldScope::Delete { .. } | FoldScope::Full)
-        && super::removals::forget_unverified(c, group_id, t.seq)?
+        && super::removals::authors_delete(c, group_id, t.seq)?
     {
         return refold(c, group_id, target, scope, trigger, own);
     }
@@ -647,6 +649,7 @@ mod tests {
         let c = rusqlite::Connection::open_in_memory().expect("open");
         for sql in [
             super::super::schema::APP_SCHEMA,
+            super::super::schema::APP_SCHEMA_V4,
             super::super::schema::APP_INDEXES_V3,
             super::super::schema::APP_AUTHORITY,
             super::super::schema::APP_BOT_EVENTS,

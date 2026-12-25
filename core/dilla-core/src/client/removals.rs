@@ -345,10 +345,6 @@ pub(super) fn delete_checked(
     release_held(c, group_id, seq)?;
     // Before the row is blanked: it names the files.
     fold::record_own_purge(c, group_id, seq, own_user)?;
-    c.execute(
-        "DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2",
-        at,
-    )?;
     // A copy waiting for its sender's attested kind holds the decrypted entry: it goes too.
     c.execute(
         "DELETE FROM app_awaiting_kind WHERE group_id=?1 AND seq=?2",
@@ -383,7 +379,7 @@ pub(super) fn delete_checked(
 }
 
 /// The one place that wipes a deleted message: the row at `seq` becomes a deleted one, and no text of it or of its
-/// author's edits of it is left, in the rows, in a Bot's queue or set aside.
+/// author's edits of it is left, in the rows, in a Bot's queue, set aside or waiting for the sender's list.
 pub(super) fn wipe(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
@@ -391,6 +387,10 @@ pub(super) fn wipe(
 ) -> Result<(), StorageError> {
     c.execute(
         "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='',edit_body=NULL,edit_seq=0 WHERE group_id=?1 AND seq=?2",
+        params![group_id.as_slice(), seq as i64],
+    )?;
+    c.execute(
+        "DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2",
         params![group_id.as_slice(), seq as i64],
     )?;
     super::bot_events::suppress_source(c, group_id, seq as i64)?;
@@ -631,8 +631,8 @@ fn release_held(
 }
 
 /// Ends the unverified removal of `seq`, for a deletion that counts and wipes the message in the same unit: a verified
-/// removal, or the author's own delete once the fold found one that counts. Answers whether there was one.
-pub(super) fn forget_unverified(
+/// removal, or the author's own delete ([`authors_delete`]). Answers whether there was one.
+fn forget_unverified(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
     seq: u64,
@@ -642,6 +642,29 @@ pub(super) fn forget_unverified(
         "DELETE FROM app_removal_unverified WHERE group_id=?1 AND seq=?2",
         params![group_id.as_slice(), seq as i64],
     )? > 0)
+}
+
+/// The author's own delete, which the fold found and which counts, ends the unverified removal of `seq`. Answers whether
+/// there was one; the fold then wipes the message.
+pub(super) fn authors_delete(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<bool, StorageError> {
+    if !is_unverified(c, group_id, seq)? {
+        return Ok(false);
+    }
+    // The edits go with the message, whoever sent them: another member's would come back into its row, with its text.
+    c.execute(
+        "DELETE FROM app_removal_held WHERE group_id=?1 AND target=?2 AND seq<>?2",
+        params![group_id.as_slice(), seq as i64],
+    )?;
+    forget_unverified(c, group_id, seq)?;
+    // A message whose sender's device was refused is no target of the fold, which would leave it as an unreadable one.
+    if stored_target(c, group_id, seq)?.is_some_and(|row| row.status == 1) {
+        wipe(c, group_id, seq)?;
+    }
+    Ok(true)
 }
 
 /// Whether the removal of `seq` is one this device could not check.
@@ -725,7 +748,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::envelope::Envelope;
+    use crate::envelope::{Attachment, Envelope};
     use crate::ids::MsgId;
     use std::sync::{Arc, Mutex};
 
@@ -764,6 +787,9 @@ mod tests {
         core: ClientCore,
         /// Whether the archive brings the message, and the rows that name it: they come live if not.
         restored: (bool, bool),
+        /// Who sends what arrives, and the file it names.
+        sender: [u8; 16],
+        file: Option<[u8; 32]>,
         revision: i64,
         /// The instance deleted the message: it serves no content of it from then on.
         deleted: bool,
@@ -787,6 +813,8 @@ mod tests {
             Self {
                 core,
                 restored,
+                sender: AUTHOR,
+                file: None,
                 revision: 0,
                 deleted: false,
             }
@@ -801,11 +829,12 @@ mod tests {
                 kind,
                 thread_id: None,
                 body: body.to_owned(),
-                attachments: Vec::new(),
+                attachments: self.file.map(attachment).into_iter().collect(),
                 previews: Vec::new(),
                 k_f: [6; 32],
             };
             let bytes = env.encode().expect("envelope");
+            let sender = self.sender;
             let restored = if seq == T {
                 self.restored.0
             } else {
@@ -818,7 +847,7 @@ mod tests {
                         channel_id: CHANNEL,
                         epoch: 1,
                         seq,
-                        sender_user: Some(AUTHOR),
+                        sender_user: Some(sender),
                         sender_device: DEVICE,
                         recv_ts: 1,
                         envelope: Some(&bytes),
@@ -837,7 +866,7 @@ mod tests {
                         recv_ts: 1,
                         status: if removed { STATUS_DELETED } else { STATUS_OK },
                         reason: "",
-                        sender_user: Some(&AUTHOR),
+                        sender_user: Some(&sender),
                         sender_device: &DEVICE,
                         sender_leaf: Some(1),
                         sender_sig_key: Some(&[7; 32]),
@@ -854,7 +883,7 @@ mod tests {
                     },
                 )?;
                 if !removed {
-                    refold_insert(c, &G, seq, &env, &AUTHOR, &DEVICE, None)?;
+                    refold_insert(c, &G, seq, &env, &sender, &DEVICE, None)?;
                 }
                 arrived(c, &G, seq, &ME)
             });
@@ -919,6 +948,20 @@ mod tests {
         f: impl FnOnce(&rusqlite::Connection) -> Result<(), StorageError>,
     ) {
         core.write(|_, u| Ok(u.with_conn(f)?)).expect("write");
+    }
+
+    fn attachment(id: [u8; 32]) -> Attachment {
+        Attachment {
+            blob_id: id,
+            key: [1; 32],
+            nonce: [2; 12],
+            size: 1,
+            mime: "a/b".to_owned(),
+            w: None,
+            h: None,
+            thumb: None,
+            name: "f".to_owned(),
+        }
     }
 
     /// The signed list of the account that restores: it names no device.
@@ -1148,6 +1191,53 @@ mod tests {
             }
         }
         assert!(changed.is_empty(), "{changed:#?}");
+    }
+
+    /// Another member's edit of a message never counts. Hidden with the message, it does not come back into the rows when
+    /// the author deletes the message.
+    #[test]
+    fn the_authors_delete_leaves_no_text_of_another_members_edit() {
+        let mut store = Store::new(false);
+        store.run(Message);
+        store.sender = ME;
+        store.arrive(E, EnvelopeType::Edit, EDITED);
+        store.sender = AUTHOR;
+        store.run(Unverified(T));
+        store.run(AuthorsDelete);
+        let left = store.texts("app_messages") + store.texts("app_removal_held");
+        assert_eq!((store.message(), left), (2, 0));
+    }
+
+    /// A message whose sender's device was refused, then hidden, stays a deleted one when its author deletes it.
+    #[test]
+    fn the_authors_delete_of_a_hidden_refused_message_leaves_it_deleted() {
+        let mut store = Store::new(false);
+        store.run(Message);
+        write(&mut store.core, |c| {
+            super::super::trust::retract_signature(c, &G, &[7; 32], "E_DEVICE_UNLISTED").map(|_| ())
+        });
+        assert_eq!(store.message(), 1);
+        store.run(Unverified(T));
+        store.run(AuthorsDelete);
+        assert_eq!(store.message(), 2);
+        assert_eq!(store.count("SELECT COUNT(*) FROM app_removal_held"), 0);
+    }
+
+    /// A repeat of this device's own message is only hidden, so its files are not deleted with the original's.
+    #[test]
+    fn a_hidden_repeat_keeps_its_files() {
+        let mut store = Store::new(false);
+        store.sender = ME;
+        store.file = Some([9; 32]);
+        store.run(Message);
+        store.arrive(20, EnvelopeType::Message, TEXT);
+        store.run(Unverified(20));
+        store.run(Verified);
+        let deleted = "SELECT COUNT(*) FROM app_purges WHERE instr(blob_ids,x'0909090909')>0";
+        assert_eq!(store.count(deleted), 0, "the hidden repeat still names it");
+        store.revision += 1;
+        write(&mut store.core, |c| apply_removal(c, &G, 20, 3, true, &ME));
+        assert_eq!(store.count(deleted), 1, "it goes with the last of the rows");
     }
 
     /// The archive names a hidden message first and the message then comes live: its text is set aside, not lost.
