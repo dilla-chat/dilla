@@ -89,10 +89,6 @@ updates:
       npm-pixel-proof-major:
         patterns: ["*"]
         update-types: ["major"]
-    ignore:
-      # @types/node follows .nvmrc (Node 24); raise both together.
-      - dependency-name: "@types/node"
-        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
