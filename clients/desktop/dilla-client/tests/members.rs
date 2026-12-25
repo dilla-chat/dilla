@@ -30,6 +30,9 @@ use dilla_client::state::roles::{CommunityAccess, RoleSummary};
 use dilla_client::state::server_admin::{AdminRole, Overwrite};
 use dilla_client::state::{ChannelId, CommunityId, UserId};
 
+#[path = "support/world.rs"]
+mod world;
+
 fn id16(n: u8) -> [u8; 16] {
     [n; 16]
 }
@@ -2987,5 +2990,335 @@ mod removal {
         assert_eq!(reasons, [WARNED_LATER, WARNED]);
         drop(host);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A removal whose moderator is no longer in the server, read by a device that comes afterwards. Such a device has
+    /// no cursor, so it reads the channel's removals from the first one, and it never saw a leaf of the moderator's.
+    ///
+    /// CORE-C1, an open fault: that device gets no channel. The tests that show it say what a correct app does (the
+    /// device reads the channel and sends to it), and expect to fail: CI runs the ignored tests, so they
+    /// pass while the fault is there and fail once it is gone. Whoever fixes it takes the `should_panic` and the reason
+    /// in `ignore` away.
+    mod departed {
+        use std::path::PathBuf;
+        use std::sync::Arc;
+
+        use dilla_client::instances::Instances;
+        use dilla_client::keychain::MemoryKeychain;
+        use dilla_client::seams::InstanceConfig;
+        use dilla_client::signin::SignIn;
+        use dilla_client::state::ChannelGroupState;
+        use dilla_client::store::open_store;
+        use dilla_client::sync::GroupRow;
+        use dilla_client::testing::host::PASSWORD;
+
+        use super::super::world::{Socket, hex, repo_root, stop};
+        use super::*;
+
+        /// What becomes of the moderator after the removal.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Then {
+            Stays,
+            Leaves,
+            Kicked,
+            Deletes,
+        }
+
+        /// The device that comes afterwards.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Later {
+            /// Dara's, who joins by an invite.
+            Member,
+            /// Dara's, who has been in another server with the moderator all along.
+            Acquaintance,
+            /// The second one of Bea, who has been in the server all along.
+            SecondDevice,
+        }
+
+        /// A device: what a start needs, and who removes its files.
+        type Device = (InstanceConfig, Arc<MemoryKeychain>);
+
+        async fn start_device((cfg, kc): &Device) -> Client {
+            let (cfg, kc) = (cfg.clone(), kc.clone());
+            tokio::task::spawn_blocking(move || Client::start(cfg, kc).expect("the device starts"))
+                .await
+                .unwrap()
+        }
+
+        /// `person` signs in on another device, as [`second_device`]: not started, so that the test can start it twice.
+        async fn sign_in(host: &Host, person: &mut Person, tag: &str) -> (Device, PathBuf) {
+            let root = repo_root().join(format!(
+                "target/testing-client-{tag}-later-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            let cfg = Instances::load(&root)
+                .unwrap()
+                .add(person.cfg.server.clone())
+                .unwrap();
+            let kc = Arc::new(MemoryKeychain::new());
+            let mut sign_in = SignIn::new(cfg.clone(), kc.clone()).unwrap();
+            sign_in.login(&person.username, PASSWORD).await.unwrap();
+            let code = person.next_code(host);
+            sign_in.code(&code).await.unwrap();
+            sign_in.add_device(&person.recovery_key).await.unwrap();
+            ((cfg, kc), root)
+        }
+
+        /// Opens `ch` until its group is active for `client`.
+        async fn joined(client: &Client, ch: ChannelId) {
+            client.open_channel(ch).await.unwrap().unwrap();
+            wait_for(client, Duration::from_secs(60), "the channel joined", |s| {
+                s.timelines
+                    .get(&ch)
+                    .is_some_and(|t| t.group == ChannelGroupState::Active)
+            })
+            .await;
+        }
+
+        async fn shows(client: &Client, ch: ChannelId, said: &str) -> bool {
+            let until = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < until {
+                let s = client.state().borrow().clone();
+                if s.messages.unavailable.contains_key(&ch) {
+                    return false;
+                }
+                if s.timelines.get(&ch).is_some_and(|t| {
+                    t.items
+                        .iter()
+                        .any(|i| i.body == said && i.state == TimelineItemState::Ok)
+                }) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            false
+        }
+
+        /// Whether `client` reads what `other` says in `ch` now, and `other` what it says; if not, what it has instead.
+        async fn talks(
+            client: &Client,
+            other: &Client,
+            ch: ChannelId,
+            when: &str,
+        ) -> Result<(), String> {
+            let opened = client.open_channel(ch).await.unwrap();
+            let (theirs, own) = (format!("said to it {when}"), format!("said by it {when}"));
+            other.send_text(ch, theirs.clone()).await.unwrap().unwrap();
+            let sent = client.send_text(ch, own.clone()).await.unwrap();
+            let (reads, read) = tokio::join!(shows(client, ch, &theirs), shows(other, ch, &own));
+            let s = client.state().borrow().clone();
+            let why = s.messages.unavailable.get(&ch);
+            if opened.is_ok() && sent.is_ok() && reads && read && why.is_none() {
+                return Ok(());
+            }
+            let items = s.timelines.get(&ch).map(|t| t.items.len());
+            Err(format!(
+                "{when}: open {opened:?}; send {:?}; reads the others {reads}; is read {read}; unavailable {why:?}; \
+                 messages shown {items:?}",
+                sent.map(|_| ()),
+            ))
+        }
+
+        /// Cato, a moderator who is not the owner, removes Bea's message in #general; `then` happens to Cato, and once no
+        /// leaf of Cato's is left in the channel's group, `later` comes. It reads the channel and sends to it: at once,
+        /// after a new connection, and after a restart.
+        async fn a_later_device_reads(tag: &str, then: Then, later: Later) {
+            let (host, ada, mut bea, c) = pair(tag, 0).await;
+            let invite = host.invites.last().unwrap().clone();
+            let cato = sign_up(&host, &invite, "cato", "Cato", tag).await;
+            let dara = sign_up(&host, &invite, "dara", "Dara", tag).await;
+            let host = Arc::new(host);
+            let (ada, cato, dara) = (Arc::new(ada), Arc::new(cato), Arc::new(dara));
+            // Cato joins Ada's server, and Cato and Dara are in one of Cato's where they are to know each other.
+            let shared = tokio::task::spawn_blocking({
+                let (host, ada, cato, dara) =
+                    (host.clone(), ada.clone(), cato.clone(), dara.clone());
+                move || {
+                    invited(&host, &ada, &cato, c);
+                    let shared = (later == Later::Acquaintance)
+                        .then(|| CommunityId(community(&host, &cato, "Other Lab", &[&dara])));
+                    clear_session(&cato);
+                    clear_session(&dara);
+                    shared
+                }
+            })
+            .await
+            .unwrap();
+
+            let (a, b, m) = (start(&ada).await, start(&bea).await, start(&cato).await);
+            let ch = general(&a, c).await;
+            for client in [&a, &b, &m] {
+                general(client, c).await;
+                joined(client, ch).await;
+            }
+            if let Some(shared) = shared {
+                let d = start(&dara).await;
+                let other = general(&m, shared).await;
+                general(&d, shared).await;
+                joined(&m, other).await;
+                joined(&d, other).await;
+                talks(&d, &m, other, "in the other server").await.unwrap();
+                stop(d).await;
+            }
+            moderator(&a, c, &cato).await;
+            b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+            let (msg, seq) = stored(&m, ch).await;
+            bits_until(&m, c, ch, |b| b & MANAGE != 0).await;
+            // Past the seconds in which a device just added removes nothing.
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            let moderation = m.moderation();
+            let removed = moderation.remove_message(ch, msg, seq, REASON, BODY).await;
+            let removed = removed.expect("an answer");
+            assert_eq!(removed.removal, Removal::Accepted, "{removed:?}");
+            removed_for(&a, ch, seq, "ada").await;
+            removed_for(&b, ch, seq, "bea").await;
+            stop(m).await;
+
+            let group = {
+                let core = open_store(&cato.cfg, cato.kc.as_ref()).unwrap();
+                let rows = GroupRow::decode_all(&core.groups().unwrap()).unwrap();
+                rows.iter()
+                    .find(|r| r.kind == 0 && r.target_id == ch.0)
+                    .expect("the channel's group")
+                    .group_id
+            };
+            let as_cato = Socket::connect(&host.public, &cato.token).await;
+            let done = match then {
+                Then::Stays => 204,
+                Then::Leaves => {
+                    let path = format!("/v1/communities/{}/leave", c.hex());
+                    as_cato.request("POST", path, vec![0x80]).await.0
+                }
+                Then::Kicked => {
+                    let kicked = a.moderation().kick(c, UserId(cato.user_id)).await;
+                    kicked.expect("the kick");
+                    204
+                }
+                Then::Deletes => {
+                    let path = "/v1/accounts/me".to_owned();
+                    as_cato.request("DELETE", path, Vec::new()).await.0
+                }
+            };
+            assert_eq!(done, 204, "what happens to the moderator");
+            drop(as_cato);
+            // The instance takes a deleted account out of no group: its leaf stays, and vouches for the removal.
+            if matches!(then, Then::Leaves | Then::Kicked) {
+                let as_ada = Socket::connect(&host.public, &ada.token).await;
+                let deadline = Instant::now() + Duration::from_secs(60);
+                loop {
+                    let path = format!("/v1/groups/{}/tree", hex(&group));
+                    let (status, tree) = as_ada.request("GET", path, Vec::new()).await;
+                    assert_eq!(status, 200, "the group's tree");
+                    if !tree.windows(16).any(|w| w == cato.user_id) {
+                        break;
+                    }
+                    assert!(Instant::now() < deadline, "the moderator's leaf stays");
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }
+
+            let (device, root) = if later == Later::SecondDevice {
+                let (device, root) = sign_in(&host, &mut bea, tag).await;
+                (device, Some(root))
+            } else {
+                let (host, ada, dara) = (host.clone(), ada.clone(), dara.clone());
+                tokio::task::spawn_blocking(move || {
+                    invited(&host, &ada, &dara, c);
+                    ((dara.cfg.clone(), dara.kc.clone()), None)
+                })
+                .await
+                .unwrap()
+            };
+            let mut n = start_device(&device).await;
+            general(&n, c).await;
+            let mut wrong = Vec::new();
+            wrong.extend(talks(&n, &a, ch, "at first").await.err());
+            n.disconnect();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            n.reconnect();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            wrong.extend(talks(&n, &a, ch, "after a new connection").await.err());
+            stop(n).await;
+            let knows = {
+                let core = open_store(&device.0, device.1.as_ref()).unwrap();
+                let pins = core.trust_state().unwrap();
+                pins.windows(16).any(|w| w == cato.user_id)
+            };
+            n = start_device(&device).await;
+            general(&n, c).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            wrong.extend(talks(&n, &a, ch, "after a restart").await.err());
+            stop(n).await;
+            if let Some(root) = root {
+                let _ = std::fs::remove_dir_all(root);
+            }
+            assert!(
+                wrong.is_empty(),
+                "the later device's channel is closed (it has the moderator's key: {knows}):\n{}",
+                wrong.join("\n")
+            );
+        }
+
+        /// `who` joins `c` by an invite of `owner`'s.
+        fn invited(host: &Host, owner: &Person, who: &Person, c: CommunityId) {
+            use dilla_core::ids::DeviceId;
+            use dilla_testkit::HttpDs;
+            let ds = |p: &Person| {
+                HttpDs::with_session(
+                    &host.public,
+                    DeviceId::from_bytes(p.device_id),
+                    p.token.clone(),
+                )
+                .unwrap()
+            };
+            let code = ds(owner).create_invite(&c.0, 1, 3600).unwrap();
+            ds(who).join_community(&c.0, &code).unwrap();
+        }
+
+        /// The control: the moderator is still there.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_new_member_reads_past_a_moderator_who_stays() {
+            a_later_device_reads("c1-stays", Then::Stays, Later::Member).await;
+        }
+
+        /// The moderator left the server.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "CORE-C1: a removal by a departed moderator closes the channel for later devices; open decision"]
+        #[should_panic(expected = "the later device's channel is closed")]
+        async fn a_new_member_reads_past_a_moderator_who_left() {
+            a_later_device_reads("c1-left", Then::Leaves, Later::Member).await;
+        }
+
+        /// The owner kicked the moderator.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "CORE-C1: a removal by a departed moderator closes the channel for later devices; open decision"]
+        #[should_panic(expected = "the later device's channel is closed")]
+        async fn a_new_member_reads_past_a_moderator_who_was_kicked() {
+            a_later_device_reads("c1-kicked", Then::Kicked, Later::Member).await;
+        }
+
+        /// The moderator deleted the account, whose leaf stays in the group.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_new_member_reads_past_a_moderator_whose_account_is_gone() {
+            a_later_device_reads("c1-deleted", Then::Deletes, Later::Member).await;
+        }
+
+        /// The moderator left; the later device is a member's second one.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "CORE-C1: a removal by a departed moderator closes the channel for later devices; open decision"]
+        #[should_panic(expected = "the later device's channel is closed")]
+        async fn a_members_new_device_reads_past_a_moderator_who_left() {
+            a_later_device_reads("c1-second", Then::Leaves, Later::SecondDevice).await;
+        }
+
+        /// The moderator left, and the new member knows them from another server.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_new_member_who_knows_the_departed_moderator_reads_on() {
+            a_later_device_reads("c1-shared", Then::Leaves, Later::Acquaintance).await;
+        }
     }
 }
