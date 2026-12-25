@@ -20,6 +20,7 @@ struct GalleryScreen: View {
         marked
       }
     }
+    .environment(\.hasLooseLines, request.looseLines == true)
     .task(id: Shown(request: request, look: look)) { [asked = request] in // the binding may hold the next request already
       await Frames.wait(3)
       guard !Task.isCancelled else { return }

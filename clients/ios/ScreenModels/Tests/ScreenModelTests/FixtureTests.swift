@@ -21,6 +21,11 @@ import ScreenModels
     }
   }
 
+  /// The ids that may share a state, two by two, and what else makes them another picture.
+  private let meantToBeTheSame: [(ids: Set<String>, why: String)] = [
+    (["Channel:call=none", "48-1.2"], "the conversation held sideways: the phone is turned, the state is the same")
+  ]
+
   /// Two ids with one state would show one picture twice: then one of them misses what makes it another.
   @Test func noTwoIdsOfAFamilyShowTheSame() {
     func same(_ one: any Equatable, _ other: any Equatable) -> Bool {
@@ -29,7 +34,7 @@ import ScreenModels
     }
     for family in Family.allCases {
       let states = Fixtures.of(family).map { (id: $0.id, state: $0.model().anyState) }
-      let pairs = states.indices.flatMap { at in states[(at + 1)...].filter { same(states[at].state, $0.state) }.map { "\(states[at].id) = \($0.id)" } }
+      let pairs = states.indices.flatMap { at in states[(at + 1)...].filter { other in same(states[at].state, other.state) && !meantToBeTheSame.contains { $0.ids == [states[at].id, other.id] } }.map { "\(states[at].id) = \($0.id)" } }
       #expect(pairs == [], "\(family)")
     }
   }

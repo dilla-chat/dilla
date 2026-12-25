@@ -23,7 +23,11 @@ extension TypeToken {
     return ScaledType(size: scaled, line: line + (largestLine - line) * (scaled - size) / (largestSize - size))
   }
 
-  var typeface: String { Fonts.all.first { $0.family == family && $0.weight == weight }?.name ?? "" }
+  var typeface: String {
+    let font = Fonts.all.first { $0.family == family && $0.weight == weight }
+    assert(font != nil) // a weight that the family does not have would be drawn in the system's font
+    return font?.name ?? ""
+  }
 }
 
 /// The package's fonts, known to the app from the first theme or styled text on.
@@ -49,7 +53,8 @@ extension View {
 struct Capitals: View {
   let text: String
 
-  var body: some View { Text(verbatim: text).type(Type.micro).accessibilityLabel(Text(verbatim: text)) }
+  /// A label on the text would become capitals along with it, so a plain text stands in for it.
+  var body: some View { Text(verbatim: text).type(Type.micro).accessibilityRepresentation { Text(verbatim: text).type(Type.micro.asWritten) } }
 }
 
 extension TypeToken {
@@ -60,13 +65,32 @@ extension TypeToken {
   var bold: TypeToken { weight(700) }
   var semibold: TypeToken { weight(600) }
   var regular: TypeToken { weight(400) }
+
+  /// The same style without its capitals.
+  var asWritten: TypeToken {
+    TypeToken(size: size, line: line, weight: weight, tracking: tracking, largestSize: largestSize, largestLine: largestLine, family: family, capitals: false)
+  }
+
+  /// The style at a share of its size, for a name that is made smaller before it is cut.
+  func smaller(_ share: CGFloat) -> TypeToken {
+    TypeToken(size: size * share, line: line * share, weight: weight, tracking: tracking, largestSize: largestSize * share, largestLine: largestLine * share, family: family, capitals: capitals)
+  }
 }
 
 extension View {
   /// For an element whose text the design lets end in "…". The sweep takes a cut text only from elements that carry this.
+  /// A mark on what holds the text does not excuse it.
   public func mayShorten() -> some View { accessibilityIdentifier(Shortening.identifier) }
+
+  /// For a button with a label of its own and such a text inside. The system's audit does not always say which text it means, and
+  /// this tells the sweep that it can be one of these. The children are left out by hand: under a label alone the audit would not
+  /// look at them.
+  func shortensInside() -> some View { accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityIdentifier(Shortening.inside) }
 }
-public enum Shortening { public static let identifier = String(describing: Shortening.self) }
+public enum Shortening {
+  public static let identifier = String(describing: Shortening.self)
+  public static let inside = identifier + identifier
+}
 
 private struct TypeStyle: ViewModifier {
   @Environment(\.look) private var look
@@ -87,13 +111,22 @@ private struct TypeStyle: ViewModifier {
   }
 }
 
+extension EnvironmentValues {
+  /// No line lower than the font's own. Only for the sweep: the system's audit measures a text with the font's own lines, and takes
+  /// the design's lower ones for cut. What is whole with the higher lines is whole with the design's.
+  @Entry public var hasLooseLines = false
+}
+
 /// Makes a line as high as the design says. Most of its lines are lower than the font's own.
 private struct LineBox: ViewModifier {
+  @Environment(\.hasLooseLines) private var hasLooseLines
   let typeface: String
   let scaled: ScaledType
 
   func body(content: Content) -> some View {
-    if #available(iOS 26, *) {
+    if hasLooseLines, let own = UIFont(name: typeface, size: scaled.size)?.lineHeight, own > scaled.line {
+      content
+    } else if #available(iOS 26, *) {
       content.lineHeight(.exact(points: scaled.line))
     } else {
       // Before iOS 26 lines cannot be moved closer than the font sets them: one line is right, more are a little too far apart.

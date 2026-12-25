@@ -24,39 +24,37 @@ import XCTest
 
   // MARK: The sweep
 
-  /// Opens; has names, sizes and an order; nothing lies on a control; and a tap works where a control is.
-  func testEveryScreenAsItIs() throws {
+  /// Each of the four looks for everything that can be wrong; they differ in how the phone is set and in what the system's audit adds.
+  func testEveryScreenAsItIs() {
     sweep(.normal, OpenRequest(), [.sufficientElementDescription, .trait, .hitRegion]) { entry, found in
-      XCTAssertEqual(found.tooSmall + found.unnamed + found.covered + found.issues, [], entry.id)
       if !entry.spoken.isEmpty { XCTAssertEqual(found.order.spoken, entry.spoken, entry.id) }
     }
   }
 
-  func testNoTextIsCutAtTheLargestSize() throws {
-    sweep(.large, OpenRequest(text: 3.1), .textClipped) { entry, found in XCTAssertEqual(found.issues + found.tooSmall + found.beyondTheSides, [], entry.id) }
-  }
+  func testNoTextIsCutAtTheLargestSize() { sweep(.large, OpenRequest(text: 3.1, looseLines: true), .textClipped) }
 
-  func testNothingLeavesTheSmallPhone() throws {
-    sweep(.small, OpenRequest(frame: smallPhone), []) { entry, found in XCTAssertEqual(found.beyondTheSides + found.tooSmall, [], entry.id) }
-  }
+  func testNothingLeavesTheSmallPhone() { sweep(.small, OpenRequest(frame: smallPhone, looseLines: true), .textClipped) }
 
-  func testNothingLeavesTheSmallPhoneAtTheLargestText() throws {
-    sweep(.small, OpenRequest(text: 3.1, frame: smallPhone), .textClipped) { entry, found in XCTAssertEqual(found.beyondTheSides + found.tooSmall + found.issues, [], entry.id) }
-  }
+  func testNothingLeavesTheSmallPhoneAtTheLargestText() { sweep(.small, OpenRequest(text: 3.1, frame: smallPhone, looseLines: true), .textClipped) }
 
   // MARK: The sweep itself, on pages that are wrong on purpose
 
   func testTheSweepFindsWhatIsWrong() throws {
     start()
     XCTAssertFalse(try look("probe-cut", .textClipped).issues.isEmpty, "a cut text")
+    XCTAssertFalse(try look("probe-cut", .textClipped, OpenRequest(text: 3.1, looseLines: true)).issues.isEmpty, "a cut text at the largest size")
     XCTAssertEqual(try look("probe-small").tooSmall, ["Small: 30 x 30"])
     XCTAssertEqual(try look("probe-unnamed").unnamed.count, 1)
     XCTAssertEqual(try look("probe-wide", [], OpenRequest(frame: smallPhone)).beyondTheSides.count, 1)
     XCTAssertEqual(try look("probe-order").order.spoken, ["Second", "First"])
     XCTAssertFalse(try look("probe-untouchable", .hitRegion).issues.isEmpty, "a frame that does not take a tap")
     XCTAssertEqual(try look("probe-under").covered, ["Below under Above"])
+    XCTAssertEqual(try look("probe-last").covered, ["Row 30 under Bar"], "a list whose last row stays under a bar")
+    XCTAssertEqual(try look("probe-sheet").gone, ["Sheet"], "a sheet that a pull closes: the rest would be looked at on the page behind it")
+    XCTAssertThrowsError(try look("probe-stuck"), "a list that no finger reaches")
     XCTAssertEqual(try look("probe-end").tooSmall, ["Tiny: 30 x 30"], "a page that opens at its end")
     XCTAssertFalse(try look("probe-fixed", .textClipped).issues.isEmpty, "a text cut by its height, without …")
+    XCTAssertFalse(try look("probe-fixed", .textClipped, OpenRequest(text: 3.1, looseLines: true)).issues.isEmpty, "a text cut by its height at the largest size")
     XCTAssertEqual(try look("probe-field").unnamed.count, 1, "an empty field with a placeholder and no label: the system's audit lets it pass")
     XCTAssertThrowsError(try look("probe-nothing"))
   }
@@ -64,12 +62,13 @@ import XCTest
   func testTheSweepPassesWhatIsRight() throws {
     start()
     let right = try look("probe-right", [.textClipped, .sufficientElementDescription, .trait, .hitRegion])
-    XCTAssertEqual(right.tooSmall + right.unnamed + right.covered + right.beyondTheSides + right.issues, [])
+    XCTAssertEqual(right.all, [])
+    XCTAssertEqual(try look("probe-on-top", .hitRegion).all, [], "a small button on a large one")
     // Row 20 is called like the one before it: a text may stand on a screen twice.
     let rows = ["Row 1 · 1 new"] + (2...30).map { "Row \($0 == 20 ? 19 : $0)" }
     XCTAssertEqual(right.order.spoken, ["Right"] + rows + ["Sounds · On", "Send"], "a list that builds its rows late")
     let small = try look("probe-right", [], OpenRequest(text: 3.1, frame: smallPhone))
-    XCTAssertEqual(small.tooSmall + small.unnamed + small.covered + small.beyondTheSides, [])
+    XCTAssertEqual(small.all, [])
     XCTAssertEqual(try look("probe-shortens", .textClipped).issues, [], "a text that may end in …")
   }
 
@@ -92,16 +91,23 @@ import XCTest
 
   /// What was found on all parts of one id, each thing once.
   private struct Findings {
-    var tooSmall: [String] = [], unnamed: [String] = [], beyondTheSides: [String] = [], covered: [String] = [], issues: [String] = []
+    var tooSmall: [String] = [], unnamed: [String] = [], beyondTheSides: [String] = [], covered: [String] = [], gone: [String] = [], issues: [String] = []
     var order = ReadingOrder()
+
+    var all: [String] {
+      func say(_ what: String, _ found: [String]) -> [String] { found.map { "\(what): \($0)" } }
+      return say("too small", tooSmall) + say("no name", unnamed) + say("beyond the sides", beyondTheSides) + say("covered", covered) + say("gone after a pull", gone) + issues
+    }
   }
 
-  private func sweep(_ kind: Look, _ request: OpenRequest, _ audits: XCUIAccessibilityAuditType, _ check: (CatalogueEntry, Findings) -> Void) {
+  private func sweep(_ kind: Look, _ request: OpenRequest, _ audits: XCUIAccessibilityAuditType, _ more: (CatalogueEntry, Findings) -> Void = { _, _ in }) {
     for family in families {
       start()
       for entry in Catalogue.of(family) where entry.looks.contains(kind) {
         do {
-          check(entry, try look(entry.id, audits, request))
+          let found = try look(entry.id, audits, request)
+          XCTAssertEqual(found.all, [], entry.id)
+          more(entry, found)
         } catch {
           XCTFail("\(entry.id): \(error)")
           start() // the others are looked at all the same
@@ -110,7 +116,7 @@ import XCTest
     }
   }
 
-  private enum Failure: Error { case notDrawn, notBuilt, empty, endless }
+  private enum Failure: Error { case notDrawn, notBuilt, empty, endless, stuck, closed }
 
   /// Opens an id in the running gallery and waits until the app says that it is drawn.
   private func open(_ id: String, _ look: OpenRequest) throws -> XCUIElement {
@@ -138,51 +144,71 @@ import XCTest
   private func look(_ id: String, _ audits: XCUIAccessibilityAuditType = [], _ request: OpenRequest = OpenRequest()) throws -> Findings {
     let screen = try open(id, request)
     let bounds = bounds(request)
-    var found = Findings(), covered: Set<String> = [], free: Set<String> = []
+    var found = Findings(), covered: [Int: String] = [:], free: Set<Int> = []
     func add(_ new: [String], to list: inout [String]) { list += new.filter { !list.contains($0) } }
-    try walk(screen) { stops in
-      let page = Page(stops, in: bounds)
+    func check(_ page: Page) throws {
       guard !page.stops.isEmpty else { throw Failure.empty }
       add(page.tooSmall, to: &found.tooSmall)
       add(page.unnamed, to: &found.unnamed)
       add(page.beyondTheSides, to: &found.beyondTheSides)
-      found.order.add(page.stops.map(\.spoken))
-      covered.formUnion(page.covered.covered)
-      free.formUnion(page.covered.free)
       if !audits.isEmpty { add(try issues(id, audits), to: &found.issues) }
     }
-    found.covered = covered.filter { one in !free.contains { one.hasPrefix("\($0) under ") } }.sorted()
+    func place(_ page: Page) {
+      let numbers = found.order.add(page.stops.map(\.spoken))
+      for (at, cover) in page.reachable {
+        if let cover { covered[numbers[at]] = "\(page.stops[at].name) under \(cover)" } else { free.insert(numbers[at]) }
+      }
+    }
+
+    // Once before the first touch: a pull may close what is on the screen.
+    let first = Page(try screen.snapshot(), in: bounds)
+    try check(first)
+    let all = screen.scrollViews.allElementsBoundByIndex + screen.collectionViews.allElementsBoundByIndex, lists = all.filter { $0.isHittable && first.isFree($0.frame) }
+    guard all.isEmpty || !lists.isEmpty else { throw Failure.stuck }
+    do {
+      for list in lists {
+        try move(list, on: screen, in: bounds, from: 0.25, to: 0.85) { page in
+          found.gone = first.fixed.subtracting(page.fixed).sorted()
+          if !found.gone.isEmpty { throw Failure.closed }
+        }
+      }
+    } catch Failure.closed { return found }
+    place(lists.isEmpty ? first : Page(try screen.snapshot(), in: bounds))
+    // Every part of the page, down to the end of each list. A row on its way behind a bar is covered on one part and free on the next.
+    for list in lists {
+      try move(list, on: screen, in: bounds, from: 0.85, to: 0.25) { page in
+        try check(page)
+        place(page)
+      }
+    }
+    found.covered = covered.filter { !free.contains($0.key) }.sorted { $0.key < $1.key }.map(\.value)
     return found
   }
 
-  /// Shows every part of the page: each list that a finger can reach is moved to its top and then down to its end.
-  private func walk(_ screen: XCUIElement, _ look: (XCUIElementSnapshot) throws -> Void) throws {
-    let lists = (screen.scrollViews.allElementsBoundByIndex + screen.collectionViews.allElementsBoundByIndex).filter(\.isHittable)
-    for list in lists { try move(list, on: screen, from: 0.25, to: 0.85) { _ in } }
-    try look(try screen.snapshot())
-    for list in lists { try move(list, on: screen, from: 0.85, to: 0.25, look) }
-  }
-
-  private func move(_ list: XCUIElement, on screen: XCUIElement, from: Double, to: Double, _ look: (XCUIElementSnapshot) throws -> Void) throws {
-    var before = Page(try screen.snapshot(), in: .zero).stops
+  private func move(_ list: XCUIElement, on screen: XCUIElement, in bounds: CGRect, from: Double, to: Double, _ look: (Page) throws -> Void) throws {
+    var before = Page(try screen.snapshot(), in: bounds).stops
     for _ in 0..<40 {
       // Held at the end, so that it stops there: a fling would pass rows that are never looked at.
       list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from))
         .press(forDuration: 0, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)), withVelocity: .fast, thenHoldForDuration: 0.1)
-      let now = try screen.snapshot(), stops = Page(now, in: .zero).stops
-      if stops == before { return }
+      let now = Page(try screen.snapshot(), in: bounds)
+      if now.stops == before { return }
       try look(now)
-      before = stops
+      before = now.stops
     }
     throw Failure.endless
   }
 
   private func issues(_ id: String, _ kinds: XCUIAccessibilityAuditType) throws -> [String] {
     var issues: [String] = []
+    func mayShorten(_ element: XCUIElement?) -> Bool {
+      guard let element else { return self.app.descendants(matching: .any)[Shortening.inside].firstMatch.exists }
+      return element.identifier == Shortening.identifier
+    }
     try app.performAccessibilityAudit(for: kinds) { issue in
       let isMeant = self.excused.contains { $0.id == id && $0.kind == issue.auditType }
-        || (issue.auditType == .textClipped && issue.element?.identifier == Shortening.identifier)
-      if !isMeant { issues.append("\(issue.compactDescription): \(issue.element?.label ?? "")") }
+        || (issue.auditType == .textClipped && mayShorten(issue.element))
+      if !isMeant { issues.append("\(issue.compactDescription): \(issue.element?.label ?? "an element that the system does not name")") }
       return true // counted here, so that one id does not stop the others
     }
     return issues

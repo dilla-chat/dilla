@@ -10,6 +10,8 @@ struct OpenRequest: Hashable, Codable {
   var reducedMotion: Bool?
   var frame: CGSize?
   var walk: Int?
+  /// For the audit of cut texts, see `hasLooseLines`.
+  var looseLines: Bool?
   /// Tells two openings of one id apart, for a test that waits for the second.
   var turn: String?
 }

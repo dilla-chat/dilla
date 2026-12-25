@@ -5,6 +5,7 @@ import SwiftUI
 enum Probe: String, View {
   case cut = "probe-cut", small = "probe-small", unnamed = "probe-unnamed", wide = "probe-wide", order = "probe-order", right = "probe-right"
   case untouchable = "probe-untouchable", under = "probe-under", end = "probe-end", shortens = "probe-shortens", fixed = "probe-fixed", field = "probe-field"
+  case onTop = "probe-on-top", last = "probe-last", sheet = "probe-sheet", stuck = "probe-stuck", inside = "probe-inside", header = "probe-header"
 
   var body: some View {
     switch self {
@@ -43,6 +44,38 @@ enum Probe: String, View {
       Text(verbatim: "Three lines of text that are given the height of only one of them, so that the rest of it is gone").type(DillaUI.`Type`.body).frame(height: 24).clipped()
     case .field:
       TextField(text: .constant("")) { Text(verbatim: "Only a placeholder") }.frame(height: 60)
+    case .onTop: // right: the small button lies on the large one, and both take a tap
+      ZStack(alignment: .topTrailing) {
+        button("Large", width: 300, height: 300)
+        button("On top", width: 60, height: 60)
+      }
+    case .last: // the list ends behind the bar, so its last row is never free
+      ZStack(alignment: .bottom) {
+        ScrollView { VStack(spacing: 0) { ForEach(1...30, id: \.self) { button("Row \($0)", width: 300, height: 60) } } }
+        button("Bar", width: 300, height: 60)
+      }
+    case .sheet: PulledSheet()
+    case .stuck:
+      ZStack {
+        ScrollView { Text(verbatim: "Behind").type(DillaUI.`Type`.row).foregroundStyle(Colors.text) }
+        button("In front", width: 400, height: 800)
+      }
+    case .inside: // the button may not shorten, its second text may
+      Button {} label: {
+        VStack {
+          Text(verbatim: "The first sentence is far too long to stand on one single line of a phone").type(DillaUI.`Type`.body).lineLimit(1)
+          Text(verbatim: "The second sentence is far too long to stand on one single line of a phone").type(DillaUI.`Type`.body).lineLimit(1).mayShorten()
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+    case .header: // the whole header is marked, which should not excuse the parts of it
+      HStack {
+        Text(verbatim: "A title that is far too long to stand on one single line of a phone").type(DillaUI.`Type`.body).lineLimit(1)
+        button("Search", width: 60, height: 60)
+      }
+      .accessibilityElement(children: .contain)
+      .mayShorten()
     case .right:
       VStack(spacing: 0) {
         Text(verbatim: "Right").type(DillaUI.`Type`.medium).foregroundStyle(Colors.text)
@@ -61,5 +94,32 @@ enum Probe: String, View {
         Button {} label: { Text(verbatim: "Send").type(DillaUI.`Type`.row).foregroundStyle(Colors.text).frame(maxWidth: .infinity, minHeight: Sizes.touchTarget).contentShape(Rectangle()) }.buttonStyle(.plain)
       }
     }
+  }
+
+  private func button(_ name: String, width: CGFloat, height: CGFloat) -> some View {
+    Button {} label: { Text(verbatim: name).type(DillaUI.`Type`.row).foregroundStyle(Colors.text).frame(width: width, height: height).background(Colors.surfaceHigh).contentShape(Rectangle()) }.buttonStyle(.plain)
+  }
+}
+
+/// A sheet over a list, that goes away when it is pulled down.
+private struct PulledSheet: View {
+  @State private var isOpen = true
+
+  var body: some View {
+    ZStack(alignment: .bottom) {
+      rows("Behind").accessibilityHidden(isOpen)
+      if isOpen {
+        VStack {
+          Text(verbatim: "Sheet").type(DillaUI.`Type`.medium).foregroundStyle(Colors.text)
+          rows("Row")
+        }
+        .frame(height: 500).background(Colors.surfaceHigh)
+        .simultaneousGesture(DragGesture().onEnded { if $0.translation.height > 100 { isOpen = false } })
+      }
+    }
+  }
+
+  private func rows(_ name: String) -> some View {
+    ScrollView { VStack(spacing: 0) { ForEach(1...30, id: \.self) { Text(verbatim: "\(name) \($0)").type(DillaUI.`Type`.row).foregroundStyle(Colors.text).frame(maxWidth: .infinity).frame(height: 60) } } }
   }
 }

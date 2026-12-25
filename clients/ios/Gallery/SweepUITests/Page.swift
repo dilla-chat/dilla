@@ -9,6 +9,9 @@ import XCTest
     let isControl: Bool
     let name: String
     let frame: CGRect
+    let type: XCUIElement.ElementType
+    /// Moves with a list. What does not is on every part of the screen.
+    let isInList: Bool
   }
 
   /// Where the screen lies: the whole phone, or the small one drawn inside it.
@@ -18,13 +21,15 @@ import XCTest
   init(_ screen: XCUIElementSnapshot, in bounds: CGRect) {
     self.bounds = bounds
     var found: [Stop] = []
-    Page.collect(screen.children, into: &found)
+    Page.collect(screen.children, inList: false, into: &found)
     stops = found
   }
 
   private static let controls: Set<XCUIElement.ElementType> = [
     .button, .link, .textField, .secureTextField, .searchField, .textView, .switch, .toggle, .slider, .checkBox, .radioButton, .tab, .menuButton, .segmentedControl, .stepper, .picker,
   ]
+
+  private static let lists: Set<XCUIElement.ElementType> = [.scrollView, .collectionView, .table]
 
   /// A test sees a switch as 1 or 0; a person hears a word.
   private static func spokenValue(of node: XCUIElementSnapshot) -> String {
@@ -33,15 +38,15 @@ import XCTest
   }
 
   /// A control is one stop, whatever is inside it. Anything else is one when it says something itself.
-  private static func collect(_ nodes: [XCUIElementSnapshot], into found: inout [Stop]) {
+  private static func collect(_ nodes: [XCUIElementSnapshot], inList: Bool, into found: inout [Stop]) {
     for node in nodes {
       let isControl = controls.contains(node.elementType)
       let value = spokenValue(of: node)
       let parts = [node.label, value].filter { !$0.isEmpty }
       if isControl || (node.children.isEmpty && !parts.isEmpty) {
-        found.append(Stop(spoken: parts.joined(separator: " · "), isControl: isControl, name: node.label, frame: node.frame))
+        found.append(Stop(spoken: parts.joined(separator: " · "), isControl: isControl, name: node.label, frame: node.frame, type: node.elementType, isInList: inList))
       } else {
-        collect(node.children, into: &found)
+        collect(node.children, inList: inList || lists.contains(node.elementType), into: &found)
       }
     }
   }
@@ -59,17 +64,32 @@ import XCTest
     stops.filter { $0.isControl && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map { "a control at \($0.frame.origin)" }
   }
 
-  /// Controls whose middle lies under another stop, and those that are free. A row on its way behind a bar is covered on one part
-  /// of the screen and free on the next.
-  var covered: (covered: Set<String>, free: Set<String>) {
-    var found: (covered: Set<String>, free: Set<String>) = ([], [])
-    for (at, stop) in stops.enumerated() where stop.isControl {
-      let middle = CGPoint(x: stop.frame.midX, y: stop.frame.midY)
-      let above = stops.indices.first { $0 != at && stops[$0].frame.contains(middle) }
-      if let above { found.covered.insert("\(stop.name) under \(stops[above].name)") } else { found.free.insert(stop.name) }
+  /// The controls whose middle is on the screen, by their place among the stops, each with what covers that point.
+  ///
+  /// Two stops may share a point, and the system does not say which is on top: its tree is sorted by place, and `isHittable` says
+  /// yes to both of two buttons that lie on each other. So: what stays lies over what moves with a list, and a stop that is wholly
+  /// inside another lies on it. A control wholly under a larger one that stays is therefore not found.
+  var reachable: [(place: Int, cover: String?)] {
+    stops.indices.filter { stops[$0].isControl }.compactMap { at in
+      let stop = stops[at], middle = CGPoint(x: stop.frame.midX, y: stop.frame.midY)
+      guard bounds.contains(middle) else { return nil }
+      let cover = stops.indices.first { other in
+        other != at && stops[other].frame.contains(middle) && (stop.isInList && !stops[other].isInList || !stops[other].frame.contains(stop.frame))
+      }
+      return (at, cover.map { stops[$0].name })
     }
-    return found
   }
+
+  /// Whether a finger can take hold of the list, near its top or near its end: something that stays may lie on it.
+  func isFree(_ list: CGRect) -> Bool {
+    [0.25, 0.85].contains { height in
+      let point = CGPoint(x: list.midX, y: list.minY + list.height * height)
+      return !stops.contains { !$0.isInList && $0.frame.contains(point) }
+    }
+  }
+
+  /// What stays when a list is moved.
+  var fixed: Set<String> { Set(stops.filter { !$0.isInList }.map(\.name)) }
 
   var beyondTheSides: [String] {
     stops.filter { $0.frame.minX < bounds.minX - 0.5 || $0.frame.maxX > bounds.maxX + 0.5 }
@@ -80,28 +100,36 @@ import XCTest
 /// The stops of a screen that is longer than the phone, in one order. A list builds only the rows near the screen, so the
 /// parts overlap, and what stays (a header, the tabs) is on each of them. The parts are given from the top down.
 struct ReadingOrder {
-  private(set) var spoken: [String] = []
+  /// A number of its own, because a text may stand on a screen twice.
+  private var known: [(number: Int, text: String)] = []
+  private var next = 0
 
-  /// Lays the part over what is known where most of it fits. A text may stand on a screen twice, so of equal fits the lowest one counts.
-  mutating func add(_ page: [String]) {
-    var fits = Array(repeating: Array(repeating: 0, count: page.count + 1), count: spoken.count + 1)
-    for (i, known) in spoken.enumerated() {
-      for (j, text) in page.enumerated() { fits[i + 1][j + 1] = known == text ? fits[i][j] + 1 : max(fits[i][j + 1], fits[i + 1][j]) }
+  var spoken: [String] { known.map(\.text) }
+
+  /// Lays the part over what is known where most of it fits; of equal fits the lowest one counts. Returns the number of each stop.
+  @discardableResult mutating func add(_ page: [String]) -> [Int] {
+    var fits = Array(repeating: Array(repeating: 0, count: page.count + 1), count: known.count + 1)
+    for (i, stop) in known.enumerated() {
+      for (j, text) in page.enumerated() { fits[i + 1][j + 1] = stop.text == text ? fits[i][j] + 1 : max(fits[i][j + 1], fits[i + 1][j]) }
     }
-    var merged: [String] = []
-    var (i, j) = (spoken.count, page.count)
+    var merged: [(number: Int, text: String)] = []
+    var numbers = Array(repeating: 0, count: page.count)
+    var (i, j) = (known.count, page.count)
     while i > 0 || j > 0 {
-      if i > 0, j > 0, spoken[i - 1] == page[j - 1] {
-        merged.append(page[j - 1])
+      if i > 0, j > 0, known[i - 1].text == page[j - 1] {
+        merged.append(known[i - 1])
+        numbers[j - 1] = known[i - 1].number
         (i, j) = (i - 1, j - 1)
       } else if j > 0, i == 0 || fits[i][j - 1] >= fits[i - 1][j] {
-        merged.append(page[j - 1])
-        j -= 1
+        merged.append((next, page[j - 1]))
+        numbers[j - 1] = next
+        (next, j) = (next + 1, j - 1)
       } else {
-        merged.append(spoken[i - 1])
+        merged.append(known[i - 1])
         i -= 1
       }
     }
-    spoken = merged.reversed()
+    known = merged.reversed()
+    return numbers
   }
 }
