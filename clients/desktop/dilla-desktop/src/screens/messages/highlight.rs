@@ -9,6 +9,8 @@ use std::sync::{Arc, OnceLock};
 use super::cache::{Lru, Shared};
 
 mod generic;
+#[cfg(test)]
+mod rescan;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind {
@@ -44,8 +46,18 @@ impl std::fmt::Debug for Token {
     }
 }
 
-/// The leftmost match of a rule in the rest of the line, as a character range.
-type Rule = fn(&[char]) -> Option<(usize, usize)>;
+/// Whether a rule matches at a place in the rest of the line: where the match ends.
+type Rule = fn(&[char], usize) -> Option<usize>;
+
+/// What of the rest of the line before a match the rule looks at, besides the one character a `\b` does.
+#[derive(Clone, Copy, PartialEq)]
+enum Before {
+    Nothing,
+    /// `^`: it matches at the start only.
+    Start,
+    /// The pipe before a command, which a token can take from the rest while the command is still ahead.
+    Pipe,
+}
 
 fn word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
@@ -62,27 +74,22 @@ fn boundary(s: &[char], at: usize) -> bool {
     before != after
 }
 
-fn leftmost(s: &[char], at: impl Fn(usize) -> Option<usize>) -> Option<(usize, usize)> {
-    (0..s.len()).find_map(|p| at(p).map(|e| (p, e)))
-}
-
 fn is_line_end(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
 /// `<marker>.*$`: from the first marker with no line terminator after it.
-fn comment(s: &[char], marker: &[char]) -> Option<(usize, usize)> {
-    leftmost(s, |p| {
-        (s[p..].starts_with(marker) && !s[p..].iter().any(|c| is_line_end(*c))).then_some(s.len())
-    })
+// Searched from the line's end, where a `\r` is.
+fn comment(s: &[char], p: usize, marker: &[char]) -> Option<usize> {
+    (s[p..].starts_with(marker) && !s[p..].iter().rev().any(|c| is_line_end(*c))).then_some(s.len())
 }
 
-fn hash_comment(s: &[char]) -> Option<(usize, usize)> {
-    comment(s, &['#'])
+fn hash_comment(s: &[char], p: usize) -> Option<usize> {
+    comment(s, p, &['#'])
 }
 
-fn slash_comment(s: &[char]) -> Option<(usize, usize)> {
-    comment(s, &['/', '/'])
+fn slash_comment(s: &[char], p: usize) -> Option<usize> {
+    comment(s, p, &['/', '/'])
 }
 
 /// `q(?:[^q\\]|\\.)*q` at `p`: the end of the string, or `None`.
@@ -117,22 +124,18 @@ fn single_plain(s: &[char], p: usize) -> Option<usize> {
         .map(|e| p + 1 + e + 1)
 }
 
-fn yaml_str(s: &[char]) -> Option<(usize, usize)> {
-    leftmost(s, |p| {
-        quoted_escaped(s, p, '"').or_else(|| single_plain(s, p))
-    })
+fn yaml_str(s: &[char], p: usize) -> Option<usize> {
+    quoted_escaped(s, p, '"').or_else(|| single_plain(s, p))
 }
 
-fn js_str(s: &[char]) -> Option<(usize, usize)> {
-    leftmost(s, |p| {
-        quoted_escaped(s, p, '"')
-            .or_else(|| quoted_escaped(s, p, '\''))
-            .or_else(|| quoted_escaped(s, p, '`'))
-    })
+fn js_str(s: &[char], p: usize) -> Option<usize> {
+    quoted_escaped(s, p, '"')
+        .or_else(|| quoted_escaped(s, p, '\''))
+        .or_else(|| quoted_escaped(s, p, '`'))
 }
 
-fn json_str(s: &[char]) -> Option<(usize, usize)> {
-    leftmost(s, |p| quoted_escaped(s, p, '"'))
+fn json_str(s: &[char], p: usize) -> Option<usize> {
+    quoted_escaped(s, p, '"')
 }
 
 /// `(?=\s*:)` at `at`.
@@ -144,14 +147,15 @@ fn colon_ahead(s: &[char], at: usize) -> bool {
     s.get(i) == Some(&':')
 }
 
-fn json_key(s: &[char]) -> Option<(usize, usize)> {
-    leftmost(s, |p| {
-        quoted_escaped(s, p, '"').filter(|e| colon_ahead(s, *e))
-    })
+fn json_key(s: &[char], p: usize) -> Option<usize> {
+    quoted_escaped(s, p, '"').filter(|e| colon_ahead(s, *e))
 }
 
 /// `^\s*(?:-\s+)?[\w.-]+(?=\s*:)`.
-fn yaml_key(s: &[char]) -> Option<(usize, usize)> {
+fn yaml_key(s: &[char], p: usize) -> Option<usize> {
+    if p > 0 {
+        return None;
+    }
     let mut i = 0;
     while s.get(i).is_some_and(|c| js_space(*c)) {
         i += 1;
@@ -170,10 +174,10 @@ fn yaml_key(s: &[char]) -> Option<(usize, usize)> {
             j += 1;
         }
         if let Some(e) = run(j) {
-            return Some((0, e));
+            return Some(e);
         }
     }
-    run(i).map(|e| (0, e))
+    run(i)
 }
 
 /// `\b(a|b|...)\b` for the first word of the list that fits at `p`.
@@ -188,25 +192,22 @@ fn keyword_at(s: &[char], p: usize, words: &[&str]) -> Option<usize> {
     })
 }
 
-fn words_rule(s: &[char], words: &[&str]) -> Option<(usize, usize)> {
-    leftmost(s, |p| keyword_at(s, p, words))
+fn yaml_bool(s: &[char], p: usize) -> Option<usize> {
+    keyword_at(s, p, &["true", "false", "null", "yes", "no"])
 }
 
-fn yaml_bool(s: &[char]) -> Option<(usize, usize)> {
-    words_rule(s, &["true", "false", "null", "yes", "no"])
+fn json_bool(s: &[char], p: usize) -> Option<usize> {
+    keyword_at(s, p, &["true", "false", "null"])
 }
 
-fn json_bool(s: &[char]) -> Option<(usize, usize)> {
-    words_rule(s, &["true", "false", "null"])
+fn js_bool(s: &[char], p: usize) -> Option<usize> {
+    keyword_at(s, p, &["true", "false", "null", "undefined", "this"])
 }
 
-fn js_bool(s: &[char]) -> Option<(usize, usize)> {
-    words_rule(s, &["true", "false", "null", "undefined", "this"])
-}
-
-fn js_kw(s: &[char]) -> Option<(usize, usize)> {
-    words_rule(
+fn js_kw(s: &[char], p: usize) -> Option<usize> {
+    keyword_at(
         s,
+        p,
         &[
             "const", "let", "var", "function", "return", "if", "else", "for", "while", "import",
             "from", "export", "default", "await", "async", "new", "class", "extends", "try",
@@ -256,166 +257,162 @@ fn number_at(s: &[char], q: usize, exponent: bool) -> Option<usize> {
     candidates.into_iter().find(|end| boundary(s, *end))
 }
 
-fn number(s: &[char], negative: bool, exponent: bool) -> Option<(usize, usize)> {
-    leftmost(s, |p| {
-        if negative && s[p] == '-' {
-            number_at(s, p + 1, exponent).or_else(|| number_at(s, p, exponent))
-        } else {
-            number_at(s, p, exponent)
-        }
-    })
+fn number(s: &[char], p: usize, negative: bool, exponent: bool) -> Option<usize> {
+    if negative && s[p] == '-' {
+        number_at(s, p + 1, exponent).or_else(|| number_at(s, p, exponent))
+    } else {
+        number_at(s, p, exponent)
+    }
 }
 
-fn yaml_num(s: &[char]) -> Option<(usize, usize)> {
-    number(s, true, false)
+fn yaml_num(s: &[char], p: usize) -> Option<usize> {
+    number(s, p, true, false)
 }
 
-fn json_num(s: &[char]) -> Option<(usize, usize)> {
-    number(s, true, true)
+fn json_num(s: &[char], p: usize) -> Option<usize> {
+    number(s, p, true, true)
 }
 
-fn js_num(s: &[char]) -> Option<(usize, usize)> {
-    number(s, false, false)
+fn js_num(s: &[char], p: usize) -> Option<usize> {
+    number(s, p, false, false)
 }
 
-fn set(s: &[char], chars: &str) -> Option<(usize, usize)> {
-    s.iter()
-        .position(|c| chars.contains(*c))
-        .map(|p| (p, p + 1))
+fn set(s: &[char], p: usize, chars: &str) -> Option<usize> {
+    chars.contains(s[p]).then_some(p + 1)
 }
 
-fn yaml_punct(s: &[char]) -> Option<(usize, usize)> {
-    set(s, ":-[]{},|>")
+fn yaml_punct(s: &[char], p: usize) -> Option<usize> {
+    set(s, p, ":-[]{},|>")
 }
 
-fn json_punct(s: &[char]) -> Option<(usize, usize)> {
-    set(s, "{}[],:")
+fn json_punct(s: &[char], p: usize) -> Option<usize> {
+    set(s, p, "{}[],:")
 }
 
-fn js_punct(s: &[char]) -> Option<(usize, usize)> {
-    set(s, "{}()[];,.=<>+-*/!&|?:")
+fn js_punct(s: &[char], p: usize) -> Option<usize> {
+    set(s, p, "{}()[];,.=<>+-*/!&|?:")
 }
 
-fn bash_punct(s: &[char]) -> Option<(usize, usize)> {
-    set(s, "|&;<>")
+fn bash_punct(s: &[char], p: usize) -> Option<usize> {
+    set(s, p, "|&;<>")
 }
 
 /// `[A-Za-z_$][\w$]*(?=\()`.
-fn js_key(s: &[char]) -> Option<(usize, usize)> {
-    leftmost(s, |p| {
-        if !(s[p].is_ascii_alphabetic() || s[p] == '_' || s[p] == '$') {
-            return None;
-        }
-        let mut j = p + 1;
-        while s.get(j).is_some_and(|c| word(*c) || *c == '$') {
-            j += 1;
-        }
-        (s.get(j) == Some(&'(')).then_some(j)
-    })
+fn js_key(s: &[char], p: usize) -> Option<usize> {
+    // Inside a name: the name's own start did not match, and it ends where this would.
+    if p > 0 && (s[p - 1].is_ascii_alphabetic() || s[p - 1] == '_' || s[p - 1] == '$') {
+        return None;
+    }
+    if !(s[p].is_ascii_alphabetic() || s[p] == '_' || s[p] == '$') {
+        return None;
+    }
+    let mut j = p + 1;
+    while s.get(j).is_some_and(|c| word(*c) || *c == '$') {
+        j += 1;
+    }
+    (s.get(j) == Some(&'(')).then_some(j)
 }
 
 /// `\$\{?\w+\}?`.
-fn bash_var(s: &[char]) -> Option<(usize, usize)> {
-    leftmost(s, |p| {
-        if s[p] != '$' {
+fn bash_var(s: &[char], p: usize) -> Option<usize> {
+    if s[p] != '$' {
+        return None;
+    }
+    let run = |from: usize| {
+        let mut j = from;
+        while s.get(j).is_some_and(|c| word(*c)) {
+            j += 1;
+        }
+        j
+    };
+    let braced = s.get(p + 1) == Some(&'{');
+    let mut end = if braced { run(p + 2) } else { 0 };
+    if !braced || end == p + 2 {
+        end = run(p + 1);
+        if end == p + 1 {
             return None;
         }
-        let run = |from: usize| {
-            let mut j = from;
-            while s.get(j).is_some_and(|c| word(*c)) {
-                j += 1;
-            }
-            j
-        };
-        let braced = s.get(p + 1) == Some(&'{');
-        let mut end = if braced { run(p + 2) } else { 0 };
-        if !braced || end == p + 2 {
-            end = run(p + 1);
-            if end == p + 1 {
-                return None;
-            }
-        }
-        if s.get(end) == Some(&'}') {
-            end += 1;
-        }
-        Some(end)
-    })
+    }
+    if s.get(end) == Some(&'}') {
+        end += 1;
+    }
+    Some(end)
 }
 
 /// `(^|(?<=\|\s*))[a-z][\w-]*`.
-fn bash_key(s: &[char]) -> Option<(usize, usize)> {
-    leftmost(s, |p| {
-        let mut b = p;
-        while b > 0 && js_space(s[b - 1]) {
-            b -= 1;
-        }
-        let ok = p == 0 || (b > 0 && s[b - 1] == '|');
-        if !ok || !s[p].is_ascii_lowercase() {
-            return None;
-        }
-        let mut j = p + 1;
-        while s.get(j).is_some_and(|c| word(*c) || *c == '-') {
-            j += 1;
-        }
-        Some(j)
-    })
+fn bash_key(s: &[char], p: usize) -> Option<usize> {
+    if !s[p].is_ascii_lowercase() {
+        return None;
+    }
+    let mut b = p;
+    while b > 0 && js_space(s[b - 1]) {
+        b -= 1;
+    }
+    let ok = p == 0 || (b > 0 && s[b - 1] == '|');
+    if !ok {
+        return None;
+    }
+    let mut j = p + 1;
+    while s.get(j).is_some_and(|c| word(*c) || *c == '-') {
+        j += 1;
+    }
+    Some(j)
 }
 
 /// `\s--?[\w-]+`.
-fn bash_flag(s: &[char]) -> Option<(usize, usize)> {
-    leftmost(s, |p| {
-        if !js_space(s[p]) || s.get(p + 1) != Some(&'-') {
-            return None;
+fn bash_flag(s: &[char], p: usize) -> Option<usize> {
+    if !js_space(s[p]) || s.get(p + 1) != Some(&'-') {
+        return None;
+    }
+    let run = |from: usize| {
+        let mut j = from;
+        while s.get(j).is_some_and(|c| word(*c) || *c == '-') {
+            j += 1;
         }
-        let run = |from: usize| {
-            let mut j = from;
-            while s.get(j).is_some_and(|c| word(*c) || *c == '-') {
-                j += 1;
-            }
-            (j > from).then_some(j)
-        };
-        if s.get(p + 2) == Some(&'-')
-            && let Some(e) = run(p + 3)
-        {
-            return Some(e);
-        }
-        run(p + 2)
-    })
+        (j > from).then_some(j)
+    };
+    if s.get(p + 2) == Some(&'-')
+        && let Some(e) = run(p + 3)
+    {
+        return Some(e);
+    }
+    run(p + 2)
 }
 
-fn rules_for(lang: Option<&str>) -> &'static [(Rule, TokenKind)] {
+fn rules_for(lang: Option<&str>) -> &'static [(Rule, Before, TokenKind)] {
+    use Before::{Nothing, Pipe, Start};
     use TokenKind::{Bool, Com, Key, Kw, Num, Punct, Str};
-    const YAML: &[(Rule, TokenKind)] = &[
-        (hash_comment, Com),
-        (yaml_key, Key),
-        (yaml_str, Str),
-        (yaml_bool, Bool),
-        (yaml_num, Num),
-        (yaml_punct, Punct),
+    const YAML: &[(Rule, Before, TokenKind)] = &[
+        (hash_comment, Nothing, Com),
+        (yaml_key, Start, Key),
+        (yaml_str, Nothing, Str),
+        (yaml_bool, Nothing, Bool),
+        (yaml_num, Nothing, Num),
+        (yaml_punct, Nothing, Punct),
     ];
-    const JSON: &[(Rule, TokenKind)] = &[
-        (json_key, Key),
-        (json_str, Str),
-        (json_bool, Bool),
-        (json_num, Num),
-        (json_punct, Punct),
+    const JSON: &[(Rule, Before, TokenKind)] = &[
+        (json_key, Nothing, Key),
+        (json_str, Nothing, Str),
+        (json_bool, Nothing, Bool),
+        (json_num, Nothing, Num),
+        (json_punct, Nothing, Punct),
     ];
-    const JS: &[(Rule, TokenKind)] = &[
-        (slash_comment, Com),
-        (js_str, Str),
-        (js_kw, Kw),
-        (js_bool, Bool),
-        (js_num, Num),
-        (js_key, Key),
-        (js_punct, Punct),
+    const JS: &[(Rule, Before, TokenKind)] = &[
+        (slash_comment, Nothing, Com),
+        (js_str, Nothing, Str),
+        (js_kw, Nothing, Kw),
+        (js_bool, Nothing, Bool),
+        (js_num, Nothing, Num),
+        (js_key, Nothing, Key),
+        (js_punct, Nothing, Punct),
     ];
-    const BASH: &[(Rule, TokenKind)] = &[
-        (hash_comment, Com),
-        (yaml_str, Str),
-        (bash_var, Num),
-        (bash_key, Key),
-        (bash_flag, Bool),
-        (bash_punct, Punct),
+    const BASH: &[(Rule, Before, TokenKind)] = &[
+        (hash_comment, Nothing, Com),
+        (yaml_str, Nothing, Str),
+        (bash_var, Nothing, Num),
+        (bash_key, Pipe, Key),
+        (bash_flag, Nothing, Bool),
+        (bash_punct, Nothing, Punct),
     ];
     match lang.unwrap_or("").to_lowercase().as_str() {
         "yaml" | "yml" => YAML,
@@ -426,37 +423,69 @@ fn rules_for(lang: Option<&str>) -> &'static [(Rule, TokenKind)] {
     }
 }
 
+/// A rule's leftmost match in the rest of the line from `start`, as a range of the line. `kept` is the one its last search
+/// found (`Some(None)`: there is none), so a line is searched once a rule and not once a token.
+///
+/// A kept match still ahead is still the leftmost: what a rule sees at a place that is not the rest's first character does
+/// not depend on where the rest starts, but for the first character (tried on its own) and for `Before::Pipe` (tried again).
+fn next_match(
+    chars: &[char],
+    start: usize,
+    (rule, before, _): &(Rule, Before, TokenKind),
+    kept: &mut Option<Option<(usize, usize)>>,
+) -> Option<(usize, usize)> {
+    let rest = &chars[start..];
+    if let Some(end) = rule(rest, 0) {
+        return Some((start, start + end));
+    }
+    if *before == Before::Start {
+        return None;
+    }
+    let holds = match kept {
+        Some(Some((a, _))) => {
+            *a > start && (*before != Before::Pipe || rule(rest, *a - start).is_some())
+        }
+        Some(None) => true,
+        None => false,
+    };
+    if !holds {
+        *kept =
+            Some((1..rest.len()).find_map(|p| rule(rest, p).map(|end| (start + p, start + end))));
+    }
+    kept.flatten()
+}
+
 /// One line's tokens. An empty line is one space of text, so its row keeps its height.
-pub fn highlight_line(line: &str, rules: &[(Rule, TokenKind)]) -> Vec<Token> {
+fn highlight_line(line: &str, rules: &[(Rule, Before, TokenKind)]) -> Vec<Token> {
     let chars: Vec<char> = line.chars().collect();
     let mut out = Vec::new();
     let mut start = 0;
     let mut guard = 0;
+    let mut kept = vec![None; rules.len()];
     let text = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
     while start < chars.len() && guard < 400 {
         guard += 1;
-        let rest = &chars[start..];
         let mut best: Option<(usize, usize, TokenKind)> = None;
-        for (rule, kind) in rules {
-            if let Some((a, b)) = rule(rest)
+        for (rule, kept) in rules.iter().zip(&mut kept) {
+            if let Some((a, b)) = next_match(&chars, start, rule, kept)
                 && best.is_none_or(|(i, _, _)| a < i)
             {
-                best = Some((a, b, *kind));
+                best = Some((a, b, rule.2));
             }
         }
         match best {
             Some((a, b, kind)) if b > a => {
-                if a > 0 {
+                if a > start {
                     out.push(Token {
                         kind: TokenKind::Text,
-                        text: text(start, start + a),
+                        text: text(start, a),
                     });
                 }
                 out.push(Token {
                     kind,
-                    text: text(start + a, start + b),
+                    text: text(a, b),
                 });
-                start += b;
+                start = b;
             }
             _ => {
                 out.push(Token {
@@ -646,6 +675,68 @@ mod tests {
             }]
         );
         assert_eq!(highlight(None, "x")[0][0].text, "x");
+    }
+
+    /// Every line the generator makes gets the tokens the engine cut when it searched the whole rest of the line for each
+    /// of them.
+    #[test]
+    fn the_ported_rules_cut_the_same_tokens_as_the_rescan() {
+        const PIECES: [&str; 63] = [
+            "\"", "'", "`", "\\", "#", "//", "/", "$", "${", "}", "{", "|", " | ", "&", ";", ":",
+            " :", ",", "(", ")", "[", "]", "=", "<", ">", "-", "--", " -v", " --a-b", ".", "_",
+            " ", "  ", "\t", "\r", "\u{85}", "\u{2028}", "\u{feff}", "é", "🙂", "a", "b1", "1",
+            "0", "1.5", "1e9", "-2.5e-3", "e+", "x", "Z", "if", "in", "of", "true", "false",
+            "null", "no", "yes", "this", "const", "return", "grep", "word",
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for lang in ["yaml", "json", "js", "bash"] {
+            for round in 0..2500 {
+                // Few different pieces make a line that repeats, and so one that a kept match can go stale in.
+                let kinds: Vec<&str> = (0..1 + next(8))
+                    .map(|_| PIECES[next(PIECES.len())])
+                    .collect();
+                let len = if round % 250 == 0 { 900 } else { 1 + next(30) };
+                let line: String = (0..len).map(|_| kinds[next(kinds.len())]).collect();
+                let new = highlight_line(&line, rules_for(Some(lang)));
+                let old = rescan::highlight_line(&line, rescan::rules_for(Some(lang)));
+                assert!(new == old, "{lang}: {line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_line_is_tokenized_in_under_50_ms_by_the_ported_rules() {
+        for unit in [
+            "a(b);",
+            "a ",
+            "\"a\": 1, ",
+            "| a -b $c ",
+            "- a: 'b' ",
+            "//",
+            "#",
+        ] {
+            let line = unit.repeat(20_000 / unit.len()) + "\r";
+            for lang in ["yaml", "json", "js", "bash"] {
+                // The fastest of five, so a busy machine does not fail it.
+                let took = (0..5)
+                    .map(|_| {
+                        let at = std::time::Instant::now();
+                        std::hint::black_box(highlight(Some(lang), &line));
+                        at.elapsed()
+                    })
+                    .min();
+                assert!(
+                    took < Some(std::time::Duration::from_millis(50)),
+                    "{lang} {unit:?}: {took:?}"
+                );
+            }
+        }
     }
 
     #[test]
