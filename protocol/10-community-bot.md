@@ -1912,7 +1912,9 @@ Role lists have at most 100 unique ids and entries are `[role_id, emoji|null]`,
 emoji at most32 UTF8 bytes. Configuring human must satisfy normal rank and
 permission ceilings; privileged roles and roles above the ceiling are refused.
 Panels must name an accepted bot-authored send receipt in that channel; spoofed
-panels, deleted roles and inactive panels are inert. Human selection acts only
+panels, deleted roles and inactive panels are inert, and so is a panel whose message
+a moderator removed, whether retention pruned the message before the removal, after
+it or not at all. A panel whose message was only pruned stays active. Human selection acts only
 on the session user. In E2EE channels, the client submits an explicit
 human-authenticated panel action only after the encrypted reaction upload is
 accepted. The server binds its event sequence to the session device's accepted

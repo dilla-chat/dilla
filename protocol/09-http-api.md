@@ -508,7 +508,7 @@ actor, device, community, and target; reusing it for another action conflicts.
 The server looks for that receipt before it checks the permission and the rank, so
 a member who retries after a lost answer gets the original receipt even if they may
 no longer warn, and a `403` means that the request recorded nothing. (Servers up to
-0.5.4 checked the permission first.)
+0.5.5 checked the permission first.)
 The human client stages the reason in its encrypted local outbox before posting
 the action, then sends operation 61 to the Bot as a sealed command (app operation
 161, `10`). The Bot attaches the case only when the authoritative receipt matches the
@@ -1946,7 +1946,7 @@ caller who may not view the channel gets `404 E_NOT_FOUND`, as for an unknown on
   `WrappedJoinRequest`'s `JoinRequest`, uncompressed or gzip. A `join_request` the SFU would refuse —
   not base64url, not protobuf, or larger than 1 MiB raw or once decompressed — is
   `400 E_INVALID_REQUEST`. A join the checks above admit must also name signalling protocol 17
-  (the web client and the Go SDK) or 18 (the desktop client's LiveKit Rust SDK) — the `protocol`
+  (the Go SDK) or 18 (the desktop client's LiveKit Rust SDK) — the `protocol`
   query parameter without `join_request`, the `JoinRequest`'s `client_info.protocol` with it —
   and, with `join_request`, a `client_info.sdk` the SFU's enum names; any other value,
   including none, is `400 E_INVALID_REQUEST`, because the SFU labels its metrics with both. The
@@ -2055,7 +2055,10 @@ caller who may not view the channel gets `404 E_NOT_FOUND`, as for an unknown on
   2 prflx, 3 relay), the relay's transport when it is a relay (0 udp, 1 tcp, 2 tls; null for any
   other type), the round-trip time in milliseconds (at most 60 000), the fraction of packets lost in
   thousandths (at most 1000), and the others' frames it failed to decrypt and the frames it encrypted
-  since its previous report (each at most 1 048 576). Anything else is `400 E_INVALID_REQUEST`. The
+  since its previous report (each at most 1 048 576). A device sends no report when it leaves, so what
+  it counted after a call's last report is never reported: the desktop client offers a report every 2
+  seconds and sends one at most every 10, so the sums fall short by up to about 12 seconds of frames
+  for each call. Anything else is `400 E_INVALID_REQUEST`. The
   leaf gate and `connect` apply as for a share (`403 E_FORBIDDEN` without `connect`), and a barred
   device is `403 E_FORBIDDEN`. The instance
   keeps the reports in memory only, for the admin's diagnostics (§ Admin) and counters that name no
