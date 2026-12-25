@@ -73,7 +73,9 @@ pub(crate) fn delete_path(
     }
 }
 
-/// Deletes `msg` of `channel` (text group `g`) through the instance, by its stored seq.
+/// Deletes `msg` of `channel` (text group `g`) through the instance, by its stored seq, and applies the deletion here
+/// once the instance took it: its `message.deleted` may never come (an app closed now and away past the resume window),
+/// and the message's files are queued for deletion where it is applied. The frame then changes nothing.
 async fn delete_through_instance(
     inner: &Arc<Inner>,
     s: &crate::state::AppState,
@@ -82,7 +84,7 @@ async fn delete_through_instance(
     msg: MessageId,
 ) -> Result<(), ClientError> {
     let seq = stored_seq(s, channel, msg).ok_or_else(|| ClientError::Sync("E_BAD_INPUT".into()))?;
-    inner
+    let (status, _) = inner
         .api()
         .socket_route::<crate::http::routes::DeleteGroupMessage>(
             &[&crate::state::hex(&g), &seq.to_string()],
@@ -90,6 +92,17 @@ async fn delete_through_instance(
         )
         .await
         .map_err(crate::features::profile::refusal)?;
+    // A 404 may also be a group this device is out of: nothing to apply.
+    if status == 204 {
+        match try_core(inner.engine().core(), move |c| c.message_deleted(&g, seq)).await {
+            Ok(Ok(_)) => {
+                inner.reread(g);
+                crate::features::purge::on_group_changed(inner);
+            }
+            Ok(Err(e)) => log::warn!("messages: a deletion was not applied: {}", e.code),
+            Err(_) => log::warn!("messages: a deletion was not applied: core"),
+        }
+    }
     Ok(())
 }
 

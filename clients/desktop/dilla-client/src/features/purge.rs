@@ -3,20 +3,23 @@
 //! Ports: packages/client-core/src/worker/controller.ts (`runPurges`, `purgeOnce`).
 //!
 //! The core records a purge (`app_purges`) when a deletion of this account's own message is applied: the device's own
-//! delete, a moderator's removal, or the instance's `message.deleted`. Each row names the message and its files. The job
-//! asks the instance to delete its copy of the message, then this account's reference to each file, and only then takes
-//! the row off the queue; the instance collects the bytes once no reference is left.
+//! delete, a moderator's removal, or the instance's deletion. Each row names the message and its files. The job asks the
+//! instance to delete its copy of the message, then this account's reference to each file, and only then takes the row
+//! off the queue; the instance collects the bytes once no reference is left. An answer that may only mean "not yours to
+//! see" is no proof that anything is gone: the row stays until this device can see the channel again.
 //!
 //! It runs after every ready, over every row, and after a group changed (every applied deletion reports one), over the
-//! rows no earlier run failed at: a refusal is tried again on the next ready, never on every message. One run at a time.
-//! The core is asked between requests, never held across one, and everything runs on the client's runtime.
+//! rows no run failed at since that ready: a refusal is tried again on the next ready, never on every message. A row the
+//! instance refuses does not keep the next one waiting. One run at a time. The core is asked between requests, never held
+//! across one, and everything runs on the client's runtime.
 //!
 //! Logs carry counts and a code, nothing that names a message, a file or a channel.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
-use crate::client::{Client, ClientError, Inner};
+use crate::client::{Client, Inner};
 use crate::http::routes as r;
 use crate::state::{ChannelId, hex};
 use crate::sync::api::{ApiError, try_core};
@@ -25,12 +28,18 @@ use crate::sync::value::{DecodeError, Rows, arr, bin16, bin32, uint};
 /// The group state (`GroupRow::state`) of a group this device is an active member of.
 const ACTIVE: u8 = 2;
 
+/// The rows a run asks for one after the other; each one after them waits [`PAUSE`] first. The requests share the
+/// device's write budget at the instance (a burst of 20, then two a second) with everything the person does, and the
+/// first run after an update may find years of deletes.
+const AT_ONCE: usize = 8;
+const PAUSE: Duration = Duration::from_secs(1);
+
 /// What one run did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PurgeReport {
     /// Rows carried out and taken off the queue.
     pub done: usize,
-    /// Rows still queued: failed, not reached after a failure, or of a group this device is not active in.
+    /// Rows still queued: refused, not reached when the run ended early, or of a group this device is not active in.
     pub left: usize,
 }
 
@@ -69,7 +78,7 @@ pub(crate) struct Runs {
     running: tokio::sync::Mutex<()>,
     /// The run asked for and not started yet, and whether it goes over failed rows too.
     asked: Mutex<Option<bool>>,
-    /// The rows a run failed at, left alone until the next ready.
+    /// The rows a run failed at since the last ready, left alone until the next one.
     failed: Mutex<HashSet<([u8; 16], u64)>>,
 }
 
@@ -126,14 +135,39 @@ pub async fn run_once(client: &Client) -> PurgeReport {
     run(inner, true).await
 }
 
-/// One run, in the queue's order, over every row (`retry`) or those no run failed at. A failure ends it.
+/// Why a row stays queued.
+enum Failure {
+    /// The instance's answer to this row: the next one may fare better.
+    Row(String),
+    /// Nothing about this row (no connection, no session, a limit, the instance's or the core's own trouble): the next
+    /// one would meet the same.
+    Run(String),
+    /// The client stops.
+    Stopped,
+}
+
+impl From<ApiError> for Failure {
+    fn from(e: ApiError) -> Self {
+        match e.status {
+            401 | 429 => Self::Run(e.code),
+            400..=499 => Self::Row(e.code),
+            _ => Self::Run(e.code),
+        }
+    }
+}
+
+/// One run, in the queue's order, over every row (`retry`, which forgets what failed before) or those no run failed at.
+/// Every row is tried at most once.
 async fn run(inner: &Inner, retry: bool) -> PurgeReport {
+    if retry {
+        lock(&inner.purges().failed).clear();
+    }
     let rows = match try_core(inner.engine().core(), |c| c.purges()).await {
         Ok(Ok(raw)) => decode(&raw).map_err(|_| "undecodable"),
         Ok(Err(e)) => Err(e.code),
         Err(_) => Err("core"),
     };
-    let rows = match rows {
+    let mut rows = match rows {
         Ok(rows) => rows,
         Err(class) => {
             log::warn!("purge: the queue could not be read: {class}");
@@ -141,29 +175,48 @@ async fn run(inner: &Inner, retry: bool) -> PurgeReport {
         }
     };
     let total = rows.len();
+    {
+        let failed = lock(&inner.purges().failed);
+        rows.retain(|row| !failed.contains(&(row.group, row.seq)));
+    }
+    if !rows.is_empty() {
+        // A device outside the group is refused everything of it: the row waits until this device is back in.
+        let groups = inner.engine().groups().await;
+        let active: HashSet<_> = groups
+            .iter()
+            .filter(|g| g.state == ACTIVE)
+            .map(|g| g.group_id)
+            .collect();
+        rows.retain(|row| active.contains(&row.group));
+    }
     let mut done = 0;
-    for row in rows {
-        let key = (row.group, row.seq);
-        if !retry && lock(&inner.purges().failed).contains(&key) {
-            continue;
+    let mut refused: Option<(usize, String)> = None;
+    for (i, row) in rows.iter().enumerate() {
+        if i >= AT_ONCE {
+            tokio::time::sleep(PAUSE).await;
         }
-        // To a device outside the group the instance answers 404 for the message, which is a refusal and not the end of
-        // the work (L-HTTP-80): the row waits until this device is back in.
-        let group = inner.engine().row(row.group).await;
-        if group.is_none_or(|g| g.state != ACTIVE) {
-            continue;
-        }
-        match carry_out(inner, &row).await {
+        let failure = match carry_out(inner, row).await {
             Ok(()) => {
-                lock(&inner.purges().failed).remove(&key);
                 done += 1;
+                continue;
             }
-            Err(e) => {
-                lock(&inner.purges().failed).insert(key);
-                log::warn!("purge: a run ended early: {}", e.code());
+            Err(failure) => failure,
+        };
+        match failure {
+            Failure::Row(code) => {
+                lock(&inner.purges().failed).insert((row.group, row.seq));
+                refused = Some((refused.map_or(0, |(n, _)| n) + 1, code));
+            }
+            Failure::Run(code) => {
+                lock(&inner.purges().failed).insert((row.group, row.seq));
+                log::warn!("purge: a run ended early: {code}");
                 break;
             }
+            Failure::Stopped => break,
         }
+    }
+    if let Some((n, last)) = refused {
+        log::warn!("purge: {n} refused, the last: {last}");
     }
     let report = PurgeReport {
         done,
@@ -175,38 +228,53 @@ async fn run(inner: &Inner, retry: bool) -> PurgeReport {
     report
 }
 
-/// The instance's copy of the message, then each file, then the row. The routes take 404 as success: what is gone is
-/// deleted.
-async fn carry_out(inner: &Inner, row: &Row) -> Result<(), ClientError> {
-    let refused = |e: ApiError| ClientError::Sync(e.code);
-    delete_message(inner, row).await.map_err(refused)?;
+fn going_on(inner: &Inner) -> Result<(), Failure> {
+    if inner.engine().stopped() {
+        return Err(Failure::Stopped);
+    }
+    Ok(())
+}
+
+/// The instance's copy of the message, then each file, then the row.
+async fn carry_out(inner: &Inner, row: &Row) -> Result<(), Failure> {
+    going_on(inner)?;
+    if delete_message(inner, row).await? == 404 {
+        // No such message, or this device is not in the group: the instance does not say which. A read only a member is
+        // answered tells them apart (its 404 leaves the row).
+        going_on(inner)?;
+        inner.api().get_group_heal_state(&row.group).await?;
+    }
     for blob in &row.blobs {
+        going_on(inner)?;
+        // An absent file is a 204. A 404 is a channel this account may not see: the file may well be there.
         match delete_blob(inner, row, blob).await {
             // The reference is another account's upload: there is nothing of this one's left to delete.
             Err(e) if e.is(403, "E_NOT_UPLOADER") => {}
-            other => other.map_err(refused)?,
+            other => other?,
         }
     }
     let (group, seq) = (row.group, row.seq);
-    try_core(inner.engine().core(), move |c| c.purge_done(&group, seq))
-        .await
-        .map_err(|_| ClientError::Stopped)?
-        .map_err(|e| ClientError::Sync(e.code.into()))
+    match try_core(inner.engine().core(), move |c| c.purge_done(&group, seq)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(Failure::Run(e.code.into())),
+        Err(_) => Err(Failure::Stopped),
+    }
 }
 
-async fn delete_message(inner: &Inner, row: &Row) -> Result<(), ApiError> {
+/// The status of the answer: 204, or 404 (the route takes both).
+async fn delete_message(inner: &Inner, row: &Row) -> Result<u16, ApiError> {
     #[cfg(feature = "testing")]
-    faults::check(row.group, faults::Step::Message)?;
+    faults::check(row.group, row.seq, faults::Step::Message)?;
     inner
         .api()
         .socket_route::<r::DeleteGroupMessage>(&[&hex(&row.group), &row.seq.to_string()], None)
         .await
-        .map(|_| ())
+        .map(|(status, _)| status)
 }
 
 async fn delete_blob(inner: &Inner, row: &Row, blob: &[u8; 32]) -> Result<(), ApiError> {
     #[cfg(feature = "testing")]
-    faults::check(row.group, faults::Step::Blob)?;
+    faults::check(row.group, row.seq, faults::Step::Blob)?;
     inner
         .api()
         .http_route::<r::DeleteBlob>(&[&row.channel.hex(), &hex(blob)], r::NoBody, true)
@@ -230,34 +298,66 @@ pub mod faults {
         Blob,
     }
 
-    /// Per group and step: how many requests still fail, and how many were failed so far.
-    type Faults = HashMap<([u8; 16], Step), (u32, u32)>;
+    struct Fault {
+        /// How many requests still fail, and with what.
+        left: u32,
+        status: u16,
+        code: &'static str,
+        /// How many were failed so far.
+        failed: u32,
+    }
+
+    /// Per group, row (`None`: every row of the group) and step.
+    type Faults = HashMap<([u8; 16], Option<u64>, Step), Fault>;
     static FAIL: Mutex<Option<Faults>> = Mutex::new(None);
 
     /// The next `n` requests of `step` for `group`'s rows answer 503.
     pub fn fail_next(group: [u8; 16], step: Step, n: u32) {
-        lock(&FAIL)
-            .get_or_insert_with(HashMap::new)
-            .insert((group, step), (n, 0));
+        refuse_next(group, None, step, n, (503, "E_UNAVAILABLE"));
     }
 
-    /// How many requests of `step` for `group`'s rows were failed since [`fail_next`].
-    pub fn failed(group: [u8; 16], step: Step) -> u32 {
+    /// The next `n` requests of `step` for the row of `seq` in `group`, or for all its rows, get `answer`.
+    pub fn refuse_next(
+        group: [u8; 16],
+        seq: Option<u64>,
+        step: Step,
+        n: u32,
+        (status, code): (u16, &'static str),
+    ) {
+        lock(&FAIL).get_or_insert_with(HashMap::new).insert(
+            (group, seq, step),
+            Fault {
+                left: n,
+                status,
+                code,
+                failed: 0,
+            },
+        );
+    }
+
+    /// How many requests of `step` were failed since the [`fail_next`] or [`refuse_next`] of the same `group` and `seq`.
+    pub fn failed(group: [u8; 16], seq: Option<u64>, step: Step) -> u32 {
         lock(&FAIL)
             .as_ref()
-            .and_then(|m| m.get(&(group, step)))
-            .map_or(0, |f| f.1)
+            .and_then(|m| m.get(&(group, seq, step)))
+            .map_or(0, |f| f.failed)
     }
 
-    pub(super) fn check(group: [u8; 16], step: Step) -> Result<(), ApiError> {
-        match lock(&FAIL).as_mut().and_then(|m| m.get_mut(&(group, step))) {
-            Some((n, failed)) if *n > 0 => {
-                *n -= 1;
-                *failed += 1;
-                Err(ApiError::local(503, "E_UNAVAILABLE", "injected"))
+    pub(super) fn check(group: [u8; 16], seq: u64, step: Step) -> Result<(), ApiError> {
+        let mut faults = lock(&FAIL);
+        let Some(faults) = faults.as_mut() else {
+            return Ok(());
+        };
+        for seq in [Some(seq), None] {
+            if let Some(f) = faults.get_mut(&(group, seq, step))
+                && f.left > 0
+            {
+                f.left -= 1;
+                f.failed += 1;
+                return Err(ApiError::local(f.status, f.code, "injected"));
             }
-            _ => Ok(()),
         }
+        Ok(())
     }
 }
 
