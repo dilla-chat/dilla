@@ -9,7 +9,7 @@ Windows](#install-on-macos-and-windows)). From the first signed alpha on it chec
 **The Electron desktop app is discontinued.** Its last release is `desktop-v0.1.0-beta.5`. A copy you already
 installed keeps working against a compatible server, but it gets no further updates and no fixes.
 
-The desktop app needs a server at v0.1.0-signal1.5 or later. Passkey and identity-provider sign-in go through the
+The desktop app needs a server at v0.5.0 or later. Passkey and identity-provider sign-in go through the
 server's `/desktop-auth` routes; an older instance cannot take them, and the app says the instance needs an update.
 
 ## The native client (GPUI)
@@ -232,9 +232,10 @@ own profile's app. The database keys stay in the operating system's keychain, na
 so the two profiles never share a key. A relative path is refused (the app says it cannot store anything); unset or
 empty, the usual data folder is used.
 
-The client keeps its data apart from any installed Electron app. Like it, it is a **new device** on your
-account: sign in, complete your second factor, then enrol it with your saved 52-character recovery key. Messages sent
-before it joined are not shown on it. Keep another signed-in device and the recovery key at hand.
+The client keeps its data apart from any installed Electron app. Like it, it is a **new device** on your account: sign
+in, complete your second factor, then enrol it with your saved 52-character recovery key. Messages sent before it
+joined come back from your [history backup](getting-started.md#history-backup-and-a-new-device), if another device of
+yours has Sync on. Keep another signed-in device and the recovery key at hand.
 
 ### How it works
 
@@ -283,13 +284,13 @@ terminal window and prints its log only to the file):
 | Windows (Microsoft Store copy) | `%LOCALAPPDATA%\Packages\JonasThim.Dilla_xzwwtnqghrg0p\LocalState\logs\dilla-desktop.log` |
 
 At about 5 MiB the file moves to `dilla-desktop.log.1` (the one before that is deleted). By default it holds warnings
-and errors, and Dilla's own progress notes. One error of the call library, about two versions of the Opus codec, is left
-out: it comes with every call and nothing is wrong. For more, start the app with `RUST_LOG` set, for example
-`RUST_LOG=debug` or `RUST_LOG=warn,dilla=debug,livekit=info` (a level, or `name=level` pairs separated by commas; a
-name matches every module whose name starts with it). On macOS, quit Dilla and run
-`open --env RUST_LOG=debug /Applications/Dilla.app`. The log never contains message text, keys, tokens,
-passwords or recovery codes, nor file paths, web and network addresses or long ids, so you can attach it to a bug
-report. A crash logs only where it happened, not its message, and audio errors log only their kind.
+and errors, and Dilla's own progress notes. One error of the call library, about two versions of the Opus codec, is
+always left out, with `RUST_LOG` set too: it comes once your microphone is on in a call, and nothing is wrong. For
+more, start the app with `RUST_LOG` set, for example `RUST_LOG=debug` or `RUST_LOG=warn,dilla=debug,livekit=info` (a
+level, or `name=level` pairs separated by commas; a name matches every module whose name starts with it). On macOS,
+quit Dilla and run `open --env RUST_LOG=debug /Applications/Dilla.app`. The log never contains message text, keys,
+tokens, passwords or recovery codes, nor file paths, web and network addresses or long ids, so you can attach it to a
+bug report. A crash logs only where it happened, not its message, and audio errors log only their kind.
 
 ### Keyboard shortcuts
 
@@ -462,15 +463,19 @@ required second factor, then use the **saved 52-character recovery key** to enro
 account's keys on a fresh device. Backup codes replace a second factor; they are not the recovery key. This is the
 ordinary recovery-key enrolment, not device linking or key export.
 
-Messages sent before a new device joins are not shown on it. Keep an already signed-in device until you have confirmed
+Messages sent before a new device joins come back from your encrypted history backup, if another device of yours has
+Sync on ([History backup and a new device](getting-started.md#history-backup-and-a-new-device)). Without a backup they
+are not shown on it. Keep an already signed-in device until you have confirmed
 that the desktop account, its identity and its conversations are there, and do not sign out, revoke or forget that
 device while it is needed. If the saved recovery key is unavailable, keep the working device and do not remove it.
 
-The server has an explicit `dillad serve` flag, `--desktop-downloads`, which defaults to **false**. When it is on, the
-instance's `/download` page offers the desktop app, and **Open Dilla desktop** on a public invite uses the
+The instance's `/download` page always offers the desktop app, and **Open Dilla desktop** on a public invite uses the
 `dilla://invite/<HTTPS host[:port]>/<code>` link, which carries no credentials. Path-scoped instances still need the
-complete HTTPS instance URL and the displayed code pasted in. Leave the flag off until a native desktop build is
-released: the download page links to the fixed `desktop-beta` release aliases, which are the discontinued Electron builds.
+complete HTTPS instance URL and the displayed code pasted in. Unless the server's operator chose the native line
+([Desktop
+downloads](../deploy/README.md#desktop-downloads---desktop-downloads-channel-and-the-deprecated---desktop-downloads)),
+that page still offers the discontinued Electron builds: install the native client as in [Install the Linux
+alpha](#install-the-linux-alpha) or [Install on macOS and Windows](#install-on-macos-and-windows).
 
 ## Electron app (discontinued)
 
