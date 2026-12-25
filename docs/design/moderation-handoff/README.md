@@ -369,6 +369,8 @@ What it leaves:
 
 For each, show the message whose only content was that file.
 
+**Open, and Jonas's to decide: whether a moderator deletes files directly.** It is the only certain way, and it tells the host which files went with a removed message, which rulings R29 and R34 chose not to do. Until then a removal hides the message at once and the files leave when the author's app connects, if the author can still see the channel. (This is newer than what P2 and item 16 of section 3 say about a removed message's files staying on the host.)
+
 ### 4.4 P3, the marker
 
 * **A. On each row,** a mark in the head like "Shared by", in the same muted style.
