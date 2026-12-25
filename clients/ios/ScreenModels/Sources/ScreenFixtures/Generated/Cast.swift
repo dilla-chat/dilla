@@ -44,7 +44,7 @@ public enum Cast {
 
   public static let backupCodes: [String] = ["7K2M-9QXD", "P4TV-H8RA", "W3NC-6FJE", "B9GY-2MKS", "D5HX-R7PL", "T8QA-4VNZ", "J2FE-K9WC", "M6RS-3BYD", "X4LP-8HGT", "C7VN-5QJA"]
   public static let safetyNumber: [String] = ["40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418"]
-  public static let days: [String] = ["THURSDAY 26 NOVEMBER", "MONDAY 21 DECEMBER"]
+  public static let days: [String] = ["Thursday 26 November", "Monday 21 December"]
   public static let times: [String] = ["Tue", "Mon", "12 Dec", "25 November", "21 December", "Mon 18:02", "Mon 21:41", "today 19:41", "today 19:58", "today 20:12", "today 20:21"]
 
   public enum Hosts {
@@ -76,8 +76,8 @@ public enum Cast {
   }
 
   public enum Categories {
-    public static let raids = "RAIDS"
-    public static let archive = "ARCHIVE"
+    public static let raids = "Raids"
+    public static let archive = "Archive"
   }
 
   public enum Roles {

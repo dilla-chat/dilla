@@ -35,7 +35,7 @@ object Cast {
 
     val backupCodes: List<String> = listOf("7K2M-9QXD", "P4TV-H8RA", "W3NC-6FJE", "B9GY-2MKS", "D5HX-R7PL", "T8QA-4VNZ", "J2FE-K9WC", "M6RS-3BYD", "X4LP-8HGT", "C7VN-5QJA")
     val safetyNumber: List<String> = listOf("40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418")
-    val days: List<String> = listOf("THURSDAY 26 NOVEMBER", "MONDAY 21 DECEMBER")
+    val days: List<String> = listOf("Thursday 26 November", "Monday 21 December")
     val times: List<String> = listOf("Tue", "Mon", "12 Dec", "25 November", "21 December", "Mon 18:02", "Mon 21:41", "today 19:41", "today 19:58", "today 20:12", "today 20:21")
 
     object Hosts {
@@ -67,8 +67,8 @@ object Cast {
     }
 
     object Categories {
-        const val raids = "RAIDS"
-        const val archive = "ARCHIVE"
+        const val raids = "Raids"
+        const val archive = "Archive"
     }
 
     object Roles {

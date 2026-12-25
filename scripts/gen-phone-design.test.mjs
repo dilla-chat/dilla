@@ -395,6 +395,19 @@ test('every family has a large-text look, a small one and a reading order', () =
   assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.filter((stop) => !said(stop)).map((stop) => `${id}: ${stop}`)), []);
 });
 
+test('a text is stored and said as it is written, and the small label alone draws capitals', () => {
+  // A group of a recovery key is no word. AFK is the name of a room.
+  const groups = new Set(sources.cast.texts.secrets.recoveryKey.match(/.{4}/g));
+  const shouted = (text) => (text.match(/\p{Lu}+/gu) ?? []).some((run) => run.length > 3) && !groups.has(text);
+  assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.filter(shouted).map((stop) => `${id}: ${stop}`)), []);
+  // LIVE and CAM are marks, not drawn in that style: their capitals are their own, as OK's are.
+  const marks = ['voice_room.live', 'voice_room.cam', 'i1.ok'];
+  const inCapitals = buildWords(sources).filter(({ android, ios }) => [android, ios].filter(Boolean).some(({ text }) => { const fixed = text.replace(/\{\w+\}/g, ''); return /\p{Lu}{2}/u.test(fixed) && !/\p{Ll}/u.test(fixed); }));
+  assert.deepEqual(inCapitals.map(({ key }) => key).sort(), marks.sort());
+  assert.deepEqual(Object.values(sources.cast.texts.categories), ['Raids', 'Archive']);
+  assert.ok(list.find(({ id }) => id === 'Main').spoken.includes('Raids · expanded'));
+});
+
 test('the cast is in both languages, and nowhere in the screens', () => {
   const kt = file('gallery/Cast.kt'), sw = file('Generated/Cast.swift');
   assert.match(kt, /val bjorn: CastPerson = CastPerson\(id = "bjorn", name = "Björn", handle = "bjorn", isBot = false\)/);
@@ -623,5 +636,6 @@ test('the list of drawn texts holds nothing the words hold, and nothing that is 
 test('the cast is only what the artboards draw', () => {
   // With and without the markup: a text may stand in an attribute or a script, or be drawn in several colours.
   const drawn = artboards().map((name) => readFileSync(join(CANVAS, `${name}.dc.html`), 'utf8')).map((html) => `${tidy(html)}\n${tidy(html.replace(/<[^>]*>/g, ''))}`).join('\n');
-  for (const text of leaves(sources.cast)) assert.ok(drawn.includes(text), `“${text}” is on no artboard`);
+  // A name that is only drawn as a small label stands there in capitals.
+  for (const text of leaves(sources.cast)) assert.ok(drawn.includes(text) || drawn.includes(text.toUpperCase()), `“${text}” is on no artboard`);
 });
