@@ -95,7 +95,7 @@ export const EXTRA_JOBS = {
       'cargo test -p dilla-client --test sync --locked -- --ignored',
       'cargo test -p dilla-client --test http_sign_in --locked -- --ignored',
       'cargo test -p dilla-client --test calls --locked -- --ignored',
-      'cargo test -p dilla-client --test removals --test keypackages --test backups --test lifecycle --test readmit --test send_after_new_device --locked -- --ignored',
+      'cargo test -p dilla-client --test removals --test purges --test keypackages --test backups --test lifecycle --test readmit --test send_after_new_device --locked -- --ignored',
       'cargo test -p dilla-client --test attachments --test bot --test bot_admin --test diagnostics --test factors --test members --test messages --test onboarding --test reactions --test releases --test search --test server_settings --test threads --test user_settings --test voice_settings --locked -- --ignored',
       'cargo test -p dilla-client --test notify --locked -- --ignored',
       'cargo test -p dilla-client --test unread --locked -- --ignored',
