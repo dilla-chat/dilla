@@ -946,6 +946,7 @@ mod tests {
             }],
             loading: false,
             going_on: false,
+            failed: false,
         };
         state.attachments.trays.insert(
             ch,

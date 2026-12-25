@@ -58,6 +58,8 @@ pub struct SearchState {
     pub loading: bool,
     /// It has read a part of the store and goes on: more hits may follow those listed, or the first ones.
     pub going_on: bool,
+    /// This device's store could not be read for it: what is listed, if anything, is not all there is.
+    pub failed: bool,
 }
 
 impl std::fmt::Debug for SearchState {
@@ -69,6 +71,7 @@ impl std::fmt::Debug for SearchState {
             .field("hits", &self.hits)
             .field("loading", &self.loading)
             .field("going_on", &self.going_on)
+            .field("failed", &self.failed)
             .finish()
     }
 }

@@ -18,6 +18,7 @@ This flow extends Flow 04's shell order: skip link → rail → channel list →
 | validated Remove | sending resumes only in this group; contact stays changed and unverified elsewhere | removed leaf absent from this group's current tree | `privacy.removed` |
 | search loading | keep textbox | current request id | `search.loading` |
 | search empty | keep textbox | current hits=[] | `search.empty` |
+| search failed | keep textbox | this device's store could not be read | `search.failed` |
 | search stale | keep destination heading before closing palette | target absent/deleted/quarantined | `search.unavailable` |
 | other tab waiting | no conversation view | no matching release/lock yet | `tabs.wait` |
 | other tab failed or paused | retry, or the paused heading with `tabs.pausedDetail` and Use this tab | lock still owned or local pause failed | `tabs.failed` or `tabs.paused` |
@@ -203,6 +204,7 @@ The compare dialog traps focus and returns it to a surviving opener on close. Ac
 | search.group | Messages | palette results heading (Signal §5.8, task 9) |
 | search.unavailable | That message is no longer available | stale result status |
 | search.loading | Searching your messages | palette status |
+| search.failed | Your messages could not be searched | palette status, also under hits already found |
 | keyboard.title | Keyboard | Keyboard settings heading |
 | keyboard.searchAll | Control/⌘+K | Keyboard settings, opens search |
 | keyboard.dmCall | Control/⌘+Shift+Enter | Keyboard settings, calls the open direct message (Ruling Z, task 6b) |

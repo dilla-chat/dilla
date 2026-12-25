@@ -822,12 +822,13 @@ impl Engine {
 
     /// Read by the publisher too: a poisoned core answers nothing here instead of unwinding its caller.
     pub async fn groups(&self) -> Vec<GroupRow> {
-        api::try_core(&self.core, |c| c.groups())
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|raw| GroupRow::decode_all(&raw).ok())
-            .unwrap_or_default()
+        self.try_groups().await.unwrap_or_default()
+    }
+
+    /// [`Self::groups`] for a reader that says when the store could not be read: `None` then.
+    pub(crate) async fn try_groups(&self) -> Option<Vec<GroupRow>> {
+        let raw = api::try_core(&self.core, |c| c.groups()).await.ok()?.ok()?;
+        GroupRow::decode_all(&raw).ok()
     }
 
     pub async fn row(&self, g: Gid) -> Option<GroupRow> {

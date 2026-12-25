@@ -85,6 +85,8 @@ struct Found {
     query: String,
     hits: Vec<([u8; 16], SearchHit)>,
     going_on: bool,
+    /// The search ended because the store could not be read: a later reading of its hits does not make it whole.
+    failed: bool,
 }
 
 impl Newest {
@@ -111,6 +113,7 @@ impl Newest {
                 query: query.to_owned(),
                 hits: Vec::new(),
                 going_on: !query.is_empty(),
+                failed: false,
             };
         }
     }
@@ -121,6 +124,15 @@ impl Newest {
         if found.request == request {
             found.hits.extend(hits);
             found.going_on = going_on;
+        }
+    }
+
+    /// Ends the search of `request`, which `failed` or read all it was to read.
+    async fn end(&self, request: u64, failed: bool) {
+        let mut found = self.found.lock().await;
+        if found.request == request {
+            found.going_on = false;
+            found.failed = failed;
         }
     }
 }
@@ -245,36 +257,20 @@ impl Search {
                 hits: Vec::new(),
                 loading: true,
                 going_on: false,
+                failed: false,
             };
         });
         let inner = self.inner.clone();
         self.inner.spawn(async move {
             let newest = inner.searches().clone();
             newest.begin(request, &query).await;
-            let mut outcome = Ok(());
-            if searchable(&query) {
-                let mut walk = Walk::of(&inner, request, scope, query).await;
-                let mut first = true;
-                while !walk.ended {
-                    match walk.next().await {
-                        Ok(hits) => {
-                            // Published after the first call and with each new hit, not after every call.
-                            let news = !hits.is_empty() || first;
-                            first = false;
-                            newest.add(request, hits, !walk.ended).await;
-                            if news && !walk.ended {
-                                publish_found(&inner, request).await;
-                            }
-                        }
-                        Err(e) => {
-                            outcome = Err(e);
-                            break;
-                        }
-                    }
-                }
-            }
-            // A failed search still ends "searching": the palette shows what was found, and the caller gets the error.
-            newest.add(request, Vec::new(), false).await;
+            let outcome = if searchable(&query) {
+                walk_all(&inner, request, scope, query).await
+            } else {
+                Ok(())
+            };
+            // A failed search still ends "searching": the palette shows what was found and that it failed.
+            newest.end(request, outcome.is_err()).await;
             publish_found(&inner, request).await;
             outcome
         })
@@ -299,13 +295,44 @@ impl Search {
     }
 }
 
+/// Runs request `request`'s search to its end, publishing the hits as they are found.
+async fn walk_all(
+    inner: &Arc<Inner>,
+    request: u64,
+    scope: Option<ChannelId>,
+    query: String,
+) -> Result<(), ClientError> {
+    let newest = inner.searches();
+    let mut walk = Walk::of(inner, request, scope, query).await?;
+    let mut first = true;
+    while !walk.ended {
+        let hits = walk.next().await?;
+        // Published after the first call and with each new hit, not after every call.
+        let news = !hits.is_empty() || first;
+        first = false;
+        newest.add(request, hits, !walk.ended).await;
+        if news && !walk.ended {
+            publish_found(inner, request).await;
+        }
+    }
+    Ok(())
+}
+
 /// Publishes what request `request` has found into `search`: only the newest request's hits land (the web's
-/// `searchGate`). It is loading until its search has ended, however it ended; until then it is `going_on`.
-fn settle(search: &mut SearchState, request: u64, hits: Vec<SearchHit>, going_on: bool) {
+/// `searchGate`). It is loading until its search has ended, however it ended; until then it is `going_on`. `failed`: the
+/// store could not be read for them.
+fn settle(
+    search: &mut SearchState,
+    request: u64,
+    hits: Vec<SearchHit>,
+    going_on: bool,
+    failed: bool,
+) {
     if search.request == request {
         search.hits = hits;
         search.loading = going_on;
         search.going_on = going_on;
+        search.failed = failed;
     }
 }
 
@@ -318,31 +345,38 @@ async fn publish_found(inner: &Arc<Inner>, request: u64) {
         return;
     }
     let changes = newest.changes.load(Ordering::SeqCst);
-    still_hits(inner, &mut found).await;
-    let hits = found.hits.iter().map(|(_, h)| h.clone()).collect();
-    let rows = inner.engine().groups().await;
-    publish_hits(inner, request, hits, rows, found.going_on, changes);
+    let read = still_hits(inner, &mut found).await;
+    let rows = inner.engine().try_groups().await;
+    let failed = found.failed || !read || rows.is_none();
+    let hits = if read {
+        found.hits.iter().map(|(_, h)| h.clone()).collect()
+    } else {
+        Vec::new()
+    };
+    let rows = rows.unwrap_or_default();
+    publish_hits(inner, request, hits, rows, found.going_on, failed, changes);
 }
 
 /// Asks the core for `found`'s hits again, as their messages are now: one that was removed, deleted or edited to other
-/// words, or whose author was blocked, leaves, and an edited one that still matches has its new text. Hits the core
-/// cannot answer for are not shown.
-async fn still_hits(inner: &Inner, found: &mut Found) {
+/// words, or whose author was blocked, leaves, and an edited one that still matches has its new text. `false`: the store
+/// could not be read, so none may be shown now; they are kept for the next reading.
+async fn still_hits(inner: &Inner, found: &mut Found) -> bool {
     if found.hits.is_empty() {
-        return;
+        return true;
     }
     #[cfg(test)]
     inner.searches().rereads.fetch_add(1, Ordering::SeqCst);
     let query = found.query.clone();
     let messages: Vec<([u8; 16], u64)> = found.hits.iter().map(|(g, h)| (*g, h.seq)).collect();
-    let now = try_core(inner.engine().core(), move |c| {
+    let Some((_, now)) = try_core(inner.engine().core(), move |c| {
         c.search_again(&query, &messages)
     })
     .await
     .ok()
     .and_then(Result::ok)
-    .and_then(|raw| decode_hits(&raw).ok())
-    .map_or_else(Vec::new, |(_, hits)| hits);
+    .and_then(|raw| decode_hits(&raw).ok()) else {
+        return false;
+    };
     let mut now: HashMap<([u8; 16], u64), RawHit> =
         now.into_iter().map(|h| ((h.group, h.seq), h)).collect();
     found.hits.retain_mut(|(group, hit)| {
@@ -353,6 +387,7 @@ async fn still_hits(inner: &Inner, found: &mut Found) {
         hit.thread_root = h.thread_root.map(MessageId);
         true
     });
+    true
 }
 
 /// Stored messages of a group, or the block list, changed, or a group may be shown again: what the newest search found is
@@ -393,6 +428,7 @@ fn publish_hits(
     hits: Vec<SearchHit>,
     rows: Vec<crate::sync::GroupRow>,
     going_on: bool,
+    failed: bool,
     changes: u64,
 ) {
     let weak = Arc::downgrade(inner);
@@ -411,6 +447,7 @@ fn publish_hits(
             publish_again(&inner);
             if newest.put_off.fetch_add(1, Ordering::SeqCst) < MAX_PUT_OFF {
                 s.search.hits.retain(|listed| hits.contains(listed));
+                s.search.failed |= failed;
                 return;
             }
             newest.put_off.store(0, Ordering::SeqCst);
@@ -426,7 +463,7 @@ fn publish_hits(
                 }
             })
             .collect();
-        settle(&mut s.search, request, hits, going_on);
+        settle(&mut s.search, request, hits, going_on, failed);
     });
 }
 
@@ -452,11 +489,16 @@ impl Walk {
     /// The search of `query` in the groups that may be shown now ([`Inner::stored_access`]: their stored messages
     /// readable, their channel listed here), so the matches of the others take no place on the page; with a `scope`, in
     /// that conversation's group only.
-    async fn of(inner: &Inner, request: u64, scope: Option<ChannelId>, query: String) -> Self {
-        let places = inner
-            .engine()
-            .groups()
-            .await
+    async fn of(
+        inner: &Inner,
+        request: u64,
+        scope: Option<ChannelId>,
+        query: String,
+    ) -> Result<Self, ClientError> {
+        let Some(rows) = inner.engine().try_groups().await else {
+            return Err(ClientError::Sync("the groups could not be read".into()));
+        };
+        let places = rows
             .into_iter()
             .filter(|g| g.kind == 0 && scope.is_none_or(|c| c.0 == g.target_id))
             .filter(|g| inner.stored_access(g) == StoredAccess::Read)
@@ -465,7 +507,7 @@ impl Walk {
                 (g.group_id, place)
             })
             .collect();
-        Self {
+        Ok(Self {
             core: inner.engine().core().clone(),
             newest: inner.searches().clone(),
             request,
@@ -475,7 +517,7 @@ impl Walk {
             before: None,
             left: MAX_HITS,
             ended: false,
-        }
+        })
     }
 
     /// One core call, and the hits it found, each with its group. Whether the request is still the newest is asked with the core's lock held:
@@ -626,7 +668,7 @@ mod tests {
     ) -> Result<Vec<SearchHit>, ClientError> {
         let request = NEXT_REQUEST.fetch_add(1, Ordering::SeqCst);
         inner.searches().claim(request);
-        let mut walk = Walk::of(inner, request, scope, query.to_owned()).await;
+        let mut walk = Walk::of(inner, request, scope, query.to_owned()).await?;
         let mut found = Vec::new();
         while !walk.ended {
             found.extend(walk.next().await?.into_iter().map(|(_, h)| h));
@@ -724,6 +766,7 @@ mod tests {
             hits: Vec::new(),
             loading: true,
             going_on: false,
+            failed: false,
         }
     }
 
@@ -743,7 +786,7 @@ mod tests {
     #[test]
     fn a_failed_search_stops_loading() {
         let mut s = running(5, "boat");
-        settle(&mut s, 5, Vec::new(), false);
+        settle(&mut s, 5, Vec::new(), false, false);
         assert!(!s.loading && s.hits.is_empty());
     }
 
@@ -751,14 +794,14 @@ mod tests {
     #[test]
     fn a_stale_answer_never_publishes() {
         let mut s = running(2, "oars"); // the newer request replaced the older one's slice
-        settle(&mut s, 2, vec![hit("two oars")], false);
-        settle(&mut s, 1, vec![hit("one boat")], false); // the older answer arrives last
+        settle(&mut s, 2, vec![hit("two oars")], false, false);
+        settle(&mut s, 1, vec![hit("one boat")], false, false); // the older answer arrives last
         assert_eq!(s.query, "oars");
         assert_eq!(s.hits, vec![hit("two oars")]);
         assert!(!s.loading);
         // And a stale failure leaves the newer search loading, not cleared.
         let mut s = running(4, "x");
-        settle(&mut s, 3, Vec::new(), false);
+        settle(&mut s, 3, Vec::new(), false, false);
         assert!(s.loading);
     }
 
@@ -805,7 +848,7 @@ mod tests {
         hold_removals(&inner, SEED_GROUP);
         let mut state = seeded_state();
         state.search.loading = true;
-        publish_hits(&inner, state.search.request, found, rows, false, 0);
+        publish_hits(&inner, state.search.request, found, rows, false, false, 0);
         published.apply(&mut state);
         assert!(!state.search.loading, "the request settled");
         assert!(
@@ -934,7 +977,11 @@ mod tests {
         let mut walks = Vec::new();
         for query in ["roo", "root", "root m"] {
             let request = NEXT_REQUEST.fetch_add(1, Ordering::SeqCst);
-            walks.push(Walk::of(&inner, request, None, query.to_owned()).await);
+            walks.push(
+                Walk::of(&inner, request, None, query.to_owned())
+                    .await
+                    .unwrap(),
+            );
         }
         let core = inner.engine().core().clone();
         let (release, released) = std::sync::mpsc::channel::<()>();
@@ -1019,7 +1066,9 @@ mod tests {
         let request = NEXT_REQUEST.fetch_add(1, Ordering::SeqCst);
         inner.searches().claim(request);
         let dm = Some(ChannelId([0x44; 16]));
-        let mut walk = Walk::of(&inner, request, dm, "lantern".into()).await;
+        let mut walk = Walk::of(&inner, request, dm, "lantern".into())
+            .await
+            .unwrap();
         assert!(walk.next().await.unwrap().is_empty());
         assert!(!walk.ended, "there is more to read");
         inner
@@ -1064,7 +1113,9 @@ mod tests {
         let newest = inner.searches().clone();
         newest.claim(request);
         newest.begin(request, "lantern").await;
-        let mut walk = Walk::of(&inner, request, None, "lantern".into()).await;
+        let mut walk = Walk::of(&inner, request, None, "lantern".into())
+            .await
+            .unwrap();
         newest.add(request, walk.next().await.unwrap(), true).await;
         publish_found(&inner, request).await;
         let mut state = seeded_state();
@@ -1362,6 +1413,45 @@ mod tests {
         let broken = "DROP TABLE app_search_rows";
         store.lock().unwrap().execute_batch(broken).unwrap();
         assert!(find(&inner, None, "root").await.is_err());
+    }
+
+    /// Final review (M4): a search the store cannot be read for says so, not that nothing matches, and so does a reading of
+    /// its hits again; the next one that reads it, of either kind, takes that back.
+    #[tokio::test]
+    async fn a_store_that_cannot_be_read_is_said_until_it_can_be() {
+        use crate::client::tests::{offline_inner, seeded_community_store, seeded_state};
+        let (store, _) = seeded_community_store();
+        let (inner, mut published, _dir) = offline_inner(store.clone(), seeded_state());
+        let rename = |from: &str, to: &str| {
+            let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+            store.lock().unwrap().execute_batch(&sql).unwrap();
+        };
+        let search = Search {
+            inner: inner.clone(),
+        };
+        let mut state = seeded_state();
+        // What finds the words, and what names the groups.
+        for table in ["app_search_rows", "app_groups"] {
+            rename(table, "away");
+            assert!(search.query("root").await.unwrap().is_err());
+            published.apply(&mut state);
+            let s = &state.search;
+            assert!(s.failed && !s.loading && s.hits.is_empty(), "{table}");
+            rename("away", table);
+            search.query("root").await.unwrap().unwrap();
+            published.apply(&mut state);
+            let s = &state.search;
+            assert!(!s.failed && !s.loading, "{table}");
+            assert_eq!(s.hits.len(), 1, "{table}");
+
+            rename(table, "away");
+            after_change(&inner, &mut published, &mut state, |_| false).await;
+            assert!(state.search.failed && state.search.hits.is_empty());
+            rename("away", table);
+            after_change(&inner, &mut published, &mut state, |_| false).await;
+            assert!(!state.search.failed, "{table}");
+            assert_eq!(state.search.hits.len(), 1, "{table}");
+        }
     }
 
     /// A state with no client behind it lists its hits as the core does: newest first, whatever the conversation.

@@ -335,7 +335,8 @@ fn search_messages(window: WindowId, scope: &Scope, query: &str, cx: &mut App) {
 }
 
 /// The row under the results, empty for none: what the search is doing, or why it lists `nothing`. A search that goes on
-/// past the first part of a large store says so under the hits it has found; before that it is over too soon to say.
+/// past the first part of a large store says so under the hits it has found; before that it is over too soon to say. One
+/// that `failed` says that first, also under hits: they are not all there are.
 fn status_of(
     scope: &Scope,
     wanted: &str,
@@ -343,9 +344,12 @@ fn status_of(
     nothing: bool,
     loading: bool,
     going_on: bool,
+    failed: bool,
 ) -> String {
     if let Scope::NoChannel(name) = scope {
         tf("search.noChannel", &[("name", name)])
+    } else if long_enough(wanted) && failed {
+        t("search.failed").to_owned()
     } else if long_enough(wanted) && (going_on || (loading && nothing)) {
         t("search.loading").to_owned()
     } else if !nothing
@@ -562,18 +566,19 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         _ => None,
     };
     // The hits for what is typed now: the client's newest search when it is for this query, else (no client) the state's own.
-    let (hits, loading, going_on) = if matches!(scope, Scope::NoChannel(_)) {
-        (Vec::new(), false, false)
+    let (hits, loading, going_on, failed) = if matches!(scope, Scope::NoChannel(_)) {
+        (Vec::new(), false, false, false)
     } else if env.ctx.client.is_some() {
         let s = &state.search;
         if s.query == wanted && s.scope == channel {
-            (s.hits.clone(), s.loading, s.going_on)
+            (s.hits.clone(), s.loading, s.going_on, s.failed)
         } else {
-            (Vec::new(), true, false)
+            (Vec::new(), true, false, false)
         }
     } else {
         (
             dilla_client::features::search::local_hits(&state, channel, &wanted),
+            false,
             false,
             false,
         )
@@ -650,6 +655,7 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             items.is_empty(),
             loading,
             going_on,
+            failed,
         )
     };
 
@@ -897,7 +903,7 @@ mod tests {
     /// listed; only a search that ended with nothing says that nothing matches.
     #[test]
     fn the_searching_row_stays_until_the_search_ends() {
-        let status = |nothing, loading, going_on| {
+        let said = |nothing, loading, going_on, failed| {
             status_of(
                 &Scope::Everywhere,
                 "lamp",
@@ -905,8 +911,10 @@ mod tests {
                 nothing,
                 loading,
                 going_on,
+                failed,
             )
         };
+        let status = |nothing, loading, going_on| said(nothing, loading, going_on, false);
         let searching = t("search.loading");
         assert_eq!(status(true, true, false), searching);
         assert_eq!(status(false, true, false), "", "the first part is read");
@@ -915,6 +923,17 @@ mod tests {
         assert_eq!(status(false, false, false), "");
         let none = tf("search.empty", &[("query", "lamp")]);
         assert_eq!(status(true, false, false), none);
+        let failed = t("search.failed");
+        assert_eq!(
+            said(true, false, false, true),
+            failed,
+            "not that nothing matches"
+        );
+        assert_eq!(
+            said(false, false, false, true),
+            failed,
+            "under what was found"
+        );
     }
 
     /// Final review sweep: each window's palette has its own host environment and open request: window B's host never
