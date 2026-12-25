@@ -540,6 +540,60 @@ async fn a_whole_read_or_a_ready_starts_the_partial_count_again() {
     fail_until_given_up(&mut p, &mut rx).await;
 }
 
+/// A clean read is no reason to start the count again while another community is still owed: here the read of every
+/// community lands partial after an op 54 for the other one started its own.
+#[tokio::test(start_paused = true)]
+async fn a_whole_read_beside_an_owed_community_does_not_start_the_partial_count_again() {
+    let (mut p, mut rx, canned) = canned_publisher(500);
+    canned.second(200);
+    for reads in 1..=2 {
+        p.note_structure(Some(CommunityId(COMMUNITY)));
+        let first = p.structure.start();
+        let due = p.privacy_due.replace(HashSet::new());
+        let partial = load_structure(&p.api, due.as_ref()).await.unwrap();
+        p.note_structure(Some(CommunityId(OTHER)));
+        let second = p.structure.start();
+        let due = p.privacy_due.replace(HashSet::new());
+        let whole = load_structure(&p.api, due.as_ref()).await.unwrap();
+        assert!(!p.on_structure_read(first, partial).await);
+        assert!(!p.on_structure_read(second, whole).await);
+        assert_eq!(p.privacy_due, Some(HashSet::from([CommunityId(COMMUNITY)])));
+        assert_eq!(p.structure_retry.partial, reads, "still counted");
+        let (_, generation) = next_retry(&mut rx).await.expect("a retry comes");
+        assert!(p.retry_due(generation));
+    }
+}
+
+/// A ready while the wait for a partial read runs reads everything itself: the wait ends unheard.
+#[tokio::test(start_paused = true)]
+async fn a_ready_ends_the_wait_of_a_partial_read() {
+    let (mut p, mut rx, canned) = canned_publisher(500);
+    assert!(!read_once(&mut p).await);
+    canned.answers(COMMUNITY, 200);
+    assert!(p.on_connection(ConnectionEvent::Ready(Box::new(bare_ready()))));
+    assert!(!read_once(&mut p).await);
+    assert!(locked(&p, VAULT));
+    let (_, generation) = next_retry(&mut rx).await.expect("the old wait ends");
+    assert!(!p.retry_due(generation), "and nothing is read for it");
+}
+
+/// An owed community this account leaves is owed no more: the next read does not list it, and asks nothing for it.
+#[tokio::test(start_paused = true)]
+async fn an_owed_community_that_is_left_is_owed_no_more() {
+    let (mut p, mut rx, canned) = canned_publisher(200);
+    canned.second(500);
+    assert!(!read_once(&mut p).await);
+    assert_eq!(p.privacy_due, Some(HashSet::from([CommunityId(OTHER)])));
+    canned.private_status.lock().unwrap().remove(&OTHER);
+    canned.private_reads.lock().unwrap().clear();
+    let (_, generation) = next_retry(&mut rx).await.expect("a retry comes");
+    assert!(p.retry_due(generation));
+    assert!(!read_once(&mut p).await);
+    assert_eq!(p.privacy_due, named(&[]));
+    assert!(canned.private_reads.lock().unwrap().is_empty());
+    assert!(next_retry(&mut rx).await.is_none(), "no further retry");
+}
+
 /// Failing privacy reads do not slow the retry of a whole read that fails after them: it has its own first wait.
 #[tokio::test(start_paused = true)]
 async fn partial_reads_do_not_slow_the_retry_of_a_failed_whole_read() {
@@ -587,15 +641,17 @@ async fn a_failed_privacy_read_leaves_the_other_communitys_alone() {
 /// However many communities' privacy reads fail in one structure read, the diagnostics (20 entries) get one entry a code.
 #[tokio::test(start_paused = true)]
 async fn a_structure_read_records_a_privacy_failure_once() {
-    let (mut p, mut rx, canned) = canned_publisher(500);
-    canned.second(500);
-    for _ in 0..2 {
-        assert!(!read_once(&mut p).await);
-        let mut recorded = 0;
-        while let Ok(update) = rx.try_recv() {
-            recorded += usize::from(matches!(update, Update::Apply(_)));
+    for (other, entries) in [(500, 1), (429, 2)] {
+        let (mut p, mut rx, canned) = canned_publisher(500);
+        canned.second(other);
+        for _ in 0..2 {
+            assert!(!read_once(&mut p).await);
+            let mut recorded = 0;
+            while let Ok(update) = rx.try_recv() {
+                recorded += usize::from(matches!(update, Update::Apply(_)));
+            }
+            assert_eq!(recorded, entries, "500 and {other}: entries a read");
         }
-        assert_eq!(recorded, 1, "one entry a read");
     }
 }
 

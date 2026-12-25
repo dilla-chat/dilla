@@ -285,19 +285,10 @@ pub trait SyncHooks: Send + Sync {
     /// engine.ts `onUnexpectedWelcome`: a Welcome for a group this device does not expect was kept (a DM another person
     /// just opened). Once per group until the expected set changes; the client reads its DM list again.
     fn unexpected_welcome(&self, _group: Gid) {}
-    /// An own outbox row `msg` of `group` was stored at `seq` (engine.ts `onPosted`): its kind (3 and 4 are a reaction
+    /// An own outbox row of `group` was stored at `seq` (engine.ts `onPosted`): its kind (3 and 4 are a reaction
     /// added and removed), the message it folds onto and its body. The role panels area offers a reaction to the
     /// instance as a panel action.
-    fn posted(
-        &self,
-        _group: Gid,
-        _msg: Gid,
-        _kind: u8,
-        _target: Option<Gid>,
-        _body: &str,
-        _seq: u64,
-    ) {
-    }
+    fn posted(&self, _group: Gid, _kind: u8, _target: Option<Gid>, _body: &str, _seq: u64) {}
     /// The instance refused the own outbox row `msg` of `group` for good (send.ts `drainOne`'s catch-all: the row is
     /// failed): its kind, the message it folds onto and the refusal's code. The messages area repairs a delete refused
     /// because its own copy of the member's timeout was stale ([`crate::features::messages`]).
@@ -3295,8 +3286,7 @@ impl Engine {
                     st.slowed.remove(&msg);
                 }
                 if let Some(seq) = confirmed_seq {
-                    self.hooks
-                        .posted(g, msg, row.kind, row.reply_to, &row.body, seq);
+                    self.hooks.posted(g, row.kind, row.reply_to, &row.body, seq);
                 }
                 self.hooks.group_changed(g);
                 self.request_drain(g);

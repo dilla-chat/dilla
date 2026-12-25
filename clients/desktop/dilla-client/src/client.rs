@@ -533,15 +533,7 @@ impl SyncHooks for Hooks {
             drop(inner.spawn(async move { crate::features::dms::reload(&reading).await }));
         }
     }
-    fn posted(
-        &self,
-        group: [u8; 16],
-        _msg: [u8; 16],
-        kind: u8,
-        target: Option<[u8; 16]>,
-        body: &str,
-        seq: u64,
-    ) {
+    fn posted(&self, group: [u8; 16], kind: u8, target: Option<[u8; 16]>, body: &str, seq: u64) {
         // Task 28 wave 2: a confirmed reaction may be a role panel action (controller.ts `onPosted`).
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
             // Wire 9: this account's post in a DM makes the DM count; its own picture record follows.
@@ -2096,7 +2088,7 @@ struct StructureRetry {
     delay_ms: u64,
     /// The reads in a row that landed without some community's privacy: at [`MAX_PARTIAL_READS`] the retry gives up. The
     /// community stays owed, so the next structure read for any reason (an op 54, a ready) asks again. A read that
-    /// lands with all the privacy it was to read, or a ready, starts the count again.
+    /// lands with all the privacy it was to read and leaves none owed, or a ready, starts the count again.
     partial: u32,
     /// Which wait may still end the failure: a ready starts a new count, and the waits before it end unheard.
     generation: u64,
@@ -3725,8 +3717,8 @@ impl Publisher {
     /// A structure read ended: it lands unless a newer one has. Answers whether the structure is to be read again at once
     /// (a read that did not land owes its privacy). One that landed without some community's privacy
     /// ([`Loaded::unread`]) owes that, and it is read after a wait, a few times ([`Self::privacy_failed`]). The count of
-    /// those starts again with a read that got all it asked for, even if an older read still out owes another community:
-    /// that takes an op 54 each time, so it does not repeat by itself.
+    /// those starts again with a read that got all it asked for while no community is owed. An older read still out may
+    /// owe one yet: that takes an op 54 each time, so it does not repeat by itself.
     async fn on_structure_read(&mut self, seq: u64, loaded: Loaded) -> bool {
         if self.structure.lands(seq) {
             let unread = loaded.unread.clone();
@@ -3735,11 +3727,11 @@ impl Publisher {
                 self.structure_retry.delay_ms = 0;
             }
             self.on_loaded(loaded).await;
-            if unread.is_empty() {
-                self.structure_retry.partial = 0;
-            } else {
+            if !unread.is_empty() {
                 self.privacy_unread(Some(unread));
                 self.privacy_failed();
+            } else if !self.privacy_owed() {
+                self.structure_retry.partial = 0;
             }
             false
         } else {
