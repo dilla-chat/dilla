@@ -37,21 +37,30 @@ func worstText(unit string) string {
 // the masks themselves.
 func TestALongTextIsCutBeforeItIsMasked(t *testing.T) {
 	const limit = 2 * time.Second
+	// The best of three, as in TestEveryMaskIsLinear: a machine with other work to do can stall any one try.
+	best := func(do func()) time.Duration {
+		took := time.Hour
+		for try := 0; try < 3 && took > limit; try++ {
+			start := time.Now()
+			do()
+			took = min(took, time.Since(start))
+		}
+		return took
+	}
 	for name, unit := range crafted {
 		long := worstText(unit)
-		start := time.Now()
-		out, _ := logged(t, func(l *slog.Logger) {
-			l.With("bound", long).Error(long, "s", long, "err", errors.New(long), "group_id", long, "room", long, "list", []string{long})
-		})
-		if took := time.Since(start); took > limit {
+		var out string
+		if took := best(func() {
+			out, _ = logged(t, func(l *slog.Logger) {
+				l.With("bound", long).Error(long, "s", long, "err", errors.New(long), "group_id", long, "room", long, "list", []string{long})
+			})
+		}); took > limit {
 			t.Errorf("%s: a line of 1 MB texts took %s", name, took)
 		}
 		if len(out) > 8*20<<10 {
 			t.Errorf("%s: the line is %d bytes", name, len(out))
 		}
-		start = time.Now()
-		obs.MaskAddrs(long)
-		if took := time.Since(start); took > limit {
+		if took := best(func() { obs.MaskAddrs(long) }); took > limit {
 			t.Errorf("%s: MaskAddrs took %s for 1 MB", name, took)
 		}
 	}
