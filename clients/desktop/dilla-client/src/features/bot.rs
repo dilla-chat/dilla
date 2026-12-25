@@ -1201,7 +1201,9 @@ fn message_plan(
                 return failed("That message is not available in this conversation.");
             };
             let title = "Delete this message?".to_owned();
-            if item.own {
+            // `own` is this device's; the author may delete from any of their devices (protocol/04 § Semantics, "Delete wins").
+            let mine = item.sender_user.is_some() && item.sender_user == state.account.user_id;
+            if item.own || mine {
                 return run(
                     Builtin::DeleteOwn { msg },
                     Some(Ask {
@@ -2251,6 +2253,16 @@ mod tests {
                 }
             }
         };
+        let by_bot = |s: &mut AppState| {
+            for m in s.members.values_mut().flatten() {
+                m.kind = u8::from(m.user_id == bea);
+            }
+            for t in s.timelines.values_mut() {
+                for i in &mut t.items {
+                    i.bot = i.sender_user == Some(bea);
+                }
+            }
+        };
         let refused = Plan::Private(
             ResultStatus::Failed,
             DELETE_OTHER_OUTRANKED.into(),
@@ -2279,12 +2291,61 @@ mod tests {
                 plan(manage, &[], 0, &[], &left),
             ),
             (
-                "the viewer's own message from another device",
-                plan(manage, &[MODS], 5, &[], &own_other_device),
+                "an Administrator author level with the viewer",
+                plan(manage, &[MODS], 5, &[ADMINS], &same),
+            ),
+            (
+                "a Bot author level with the viewer",
+                plan(manage, &[MODS], 5, &[MODS], &by_bot),
             ),
         ] {
             assert_eq!(got, refused, "{why}");
         }
+        // Neither an Administrator nor a Bot is above its highest role.
+        for (why, got) in [
+            (
+                "an Administrator author below the viewer",
+                plan(manage, &[SENIORS], 7, &[ADMINS], &same),
+            ),
+            (
+                "a Bot author below the viewer",
+                plan(manage, &[SENIORS], 7, &[MODS], &by_bot),
+            ),
+        ] {
+            assert!(asks(&got), "{why}");
+        }
+
+        // Fix round 1, n1: the author's own message, sent from another of their devices, is their own to delete: no
+        // permission, rank or reason is asked for, of the owner either.
+        let own = |p: &Plan| {
+            matches!(
+                p,
+                Plan::Builtin {
+                    run: Builtin::DeleteOwn { .. },
+                    confirm: Some(_)
+                }
+            )
+        };
+        assert!(own(&plan(manage, &[MODS], 5, &[], &own_other_device)));
+        assert!(own(&plan(0, &[], 0, &[], &own_other_device)));
+        assert!(own(&plan(manage, &[], 0, &[], &|s| {
+            own_other_device(s);
+            s.communities[0].owner = ada;
+        })));
+    }
+
+    /// The run reads the live log again: a message that left it since the check is refused only on the permission, and the
+    /// instance decides the rank.
+    #[test]
+    fn a_message_that_left_the_log_is_refused_on_the_permission_only() {
+        use crate::features::roles::perm;
+        let (s, _, ch) = message_world(perm::MANAGE_MESSAGES);
+        assert_eq!(delete_other_refused(&s, ch, None, "spam"), None);
+        let blank = delete_other_refused(&s, ch, None, " ");
+        assert_eq!(blank, Some(DELETE_OTHER_REFUSED));
+        let (s, _, ch) = message_world(0);
+        let refused = delete_other_refused(&s, ch, None, "spam");
+        assert_eq!(refused, Some(DELETE_OTHER_REFUSED));
     }
 
     /// A community channel `ch` read by Ada (not the owner) whose `@everyone` grants `allow`, beside a DM channel `dm`. Ada
