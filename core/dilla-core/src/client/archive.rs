@@ -918,9 +918,11 @@ pub(super) fn restore_entry(
 /// A deletion entry (ruling R55): the writer's device saw the row deleted or removed. It blanks a
 /// held restored or shared copy and folds again (`Imported`), or stores a deleted marker at an
 /// unheld seq as provenance 1, archived, so older content for that seq meets an equal rank and is
-/// skipped. A live row (live wins), or a row already deleted, is left as it is (`Skipped`).
+/// skipped. A live row (live wins), or a row already deleted, is left as it is (`Skipped`). A copy
+/// that waits for its sender's attested kind goes in every case.
 fn restore_deletion(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate, StorageError> {
     use rusqlite::{OptionalExtension, params};
+    super::removals::drop_waiting(c, &entry.group_id, entry.seq)?;
     let key = params![entry.group_id.as_slice(), entry.seq as i64];
     let held: Option<(i64, i64, super::messages::FoldShape)> = c
         .query_row(

@@ -345,11 +345,7 @@ pub(super) fn delete_checked(
     release_held(c, group_id, seq)?;
     // Before the row is blanked: it names the files.
     fold::record_own_purge(c, group_id, seq, own_user)?;
-    // A copy waiting for its sender's attested kind holds the decrypted entry: it goes too.
-    c.execute(
-        "DELETE FROM app_awaiting_kind WHERE group_id=?1 AND seq=?2",
-        at,
-    )?;
+    drop_waiting(c, group_id, seq)?;
     let Some(row) = stored_target(c, group_id, seq)? else {
         return Ok(None);
     };
@@ -376,6 +372,20 @@ pub(super) fn delete_checked(
     row.refold(c, group_id)?;
     super::search::index_fold(c, group_id, seq)?;
     Ok(Some(row.status != 2))
+}
+
+/// Drops the copy of the deleted message at `seq` that waits for its sender's attested kind: it holds the decrypted
+/// entry, and there may be no row at `seq` for [`wipe`] to go by.
+pub(super) fn drop_waiting(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<(), StorageError> {
+    c.execute(
+        "DELETE FROM app_awaiting_kind WHERE group_id=?1 AND seq=?2",
+        params![group_id.as_slice(), seq as i64],
+    )?;
+    Ok(())
 }
 
 /// The one place that wipes a deleted message: the row at `seq` becomes a deleted one, and no text of it or of its

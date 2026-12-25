@@ -2561,6 +2561,31 @@ fn a_long_post_that_is_deleted_here_does_not_wait() {
     assert_eq!(held_row(&b, &GROUP, 1), deleted);
 }
 
+/// The other order: the long post waits, and a later chunk says that it was deleted. The waiting copy goes, and an
+/// attestation that comes after it has nothing to show.
+#[test]
+fn the_archives_deletion_takes_a_long_post_that_waits() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let post = env(1, EnvelopeType::Message, None, &"a".repeat(16_000));
+    put_message(&a, &GROUP, 1, (PEER, PEER_DEVICE), &post, 0, None);
+    let mut w = Writer::new();
+    let content = w.chunk(&mut a);
+    a.core.message_deleted(&GROUP, 1).expect("op 21");
+    let deletion = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    b.core
+        .instance_signer_key_pin(&INSTANCE, &INSTANCE_SIGNER_PUB)
+        .expect("pinned");
+    assert_eq!(import(&mut b, &content.0, &content.1), (0, 1, 0, None));
+    assert_eq!(awaiting(&b), 1);
+    assert_eq!(import(&mut b, &deletion.0, &deletion.1), (1, 0, 0, None));
+    assert_eq!(awaiting(&b), 0, "the deleted text waits no more");
+    attest_peer(&mut b, 1);
+    let marker = held_row(&b, &GROUP, 1).expect("the deleted marker");
+    assert_eq!((marker.status, marker.body.as_str()), (2, ""));
+}
+
 #[test]
 fn a_restored_bot_post_waits_for_the_attestation_then_shows() {
     let long = "a".repeat(16_000);

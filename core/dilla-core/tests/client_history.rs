@@ -12,10 +12,12 @@ mod client_support;
 
 use client_support::*;
 use dilla_core::attachment::open_blob;
+use dilla_core::bot::RemovalProof;
 use dilla_core::cbor::{Encoder, decode_strict};
+use dilla_core::client::RemovalFeedEntry;
 use dilla_core::envelope::{Attachment, Envelope, EnvelopeType, HISTORY_MIME, HistoryBody};
 use dilla_core::identity::DeviceList;
-use dilla_core::ids::MsgId;
+use dilla_core::ids::{CommunityId, DeviceId, MsgId, UserId};
 
 /// "me" (alice, 0xa1) created and registered GROUP; the raw peer (user 0xe5, device 0xe6) joined
 /// by external commit at seq 1; me applied it and ingested the peer's device list.
@@ -1577,13 +1579,22 @@ fn joined(n: u8) -> Share {
 /// `joined` with `peer` posting `bodies`; with `peer_kind`, the sharer and the joiner first store
 /// the instance's attestations (`attest`).
 fn joined_with(peer: RawPeer, bodies: &[String], peer_kind: Option<u8>) -> Share {
-    let (instance, mut relay, mut sharer, mut peer) = start_with(peer, peer_kind);
-    let posts = bodies
+    let envelopes: Vec<Envelope> = bodies
         .iter()
         .zip(0u8..)
-        .map(|(body, m)| {
-            let env = fold_envelope([0x40 + m; 16], EnvelopeType::Message, None, body);
-            post(&mut peer, &mut relay, &env, 0)
+        .map(|(body, m)| fold_envelope([0x40 + m; 16], EnvelopeType::Message, None, body))
+        .collect();
+    joined_after(peer, &envelopes, peer_kind)
+}
+
+/// `joined_with`, the peer sending `envelopes`.
+fn joined_after(peer: RawPeer, envelopes: &[Envelope], peer_kind: Option<u8>) -> Share {
+    let (instance, mut relay, mut sharer, mut peer) = start_with(peer, peer_kind);
+    let posts = envelopes
+        .iter()
+        .map(|env| {
+            let class = u64::from(env.kind != EnvelopeType::Message);
+            post(&mut peer, &mut relay, env, class)
         })
         .collect();
     sharer.sync(&relay);
@@ -2045,6 +2056,50 @@ fn a_shared_copy_never_takes_a_live_messages_place() {
         vec![("+".to_owned(), 1, 0)],
         "the live row is still the target"
     );
+}
+
+/// A newcomer reads the removal feed before a member's bundle comes. An entry it cannot check names the author's delete,
+/// or their edit: the row is still imported and still counts, so the deleted message is not shown and the old text of
+/// the edited one is not back.
+#[test]
+fn an_unverified_removal_does_not_undo_a_shared_delete_or_edit() {
+    let message = fold_envelope([0x40; 16], EnvelopeType::Message, None, "first text");
+    for (kind, body, shown) in [
+        (EnvelopeType::Delete, "", ""),
+        (EnvelopeType::Edit, "second text", "second text"),
+    ] {
+        let fold = fold_envelope([0x41; 16], kind, Some([0x40; 16]), body);
+        let rows = [message.clone(), fold];
+        let mut s = joined_after(RawPeer::new(0xe5, 0xe6), &rows, None);
+        // The sharer still has the message, as one who missed the delete would.
+        let envelope = message.encode().expect("envelope");
+        s.tamper(s.posts[0], "status", &0);
+        s.tamper(s.posts[0], "envelope", &envelope);
+        let proof = RemovalProof {
+            request_id: MsgId::from_bytes([0xd1; 16]),
+            actor_user: UserId::from_bytes([0xd2; 16]),
+            actor_device: DeviceId::from_bytes([0xd3; 16]),
+            community_id: CommunityId::from_bytes(COMMUNITY),
+            group_id: MsgId::from_bytes(GROUP),
+            target_seq: s.posts[1],
+            expires: NOW + 30,
+        };
+        let entry = RemovalFeedEntry {
+            revision: 1,
+            proof: proof.encode().expect("proof"),
+            signature: [7; 64],
+            accepted_at: NOW + 1,
+        };
+        let read = s.joiner.core.ingest_removals(&GROUP, &[entry]);
+        assert_eq!(read.expect("the feed moves on"), 1);
+        let b = s.build(&[GROUP]);
+        s.send(&b);
+        let prints = s.prints(&s.posts);
+        assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]), "{kind:?}");
+        let row = s.joiner.row_at(&GROUP, s.posts[0]);
+        assert_eq!(row.body, shown, "{kind:?}");
+        assert_eq!(row.status == 2, kind == EnvelopeType::Delete, "{kind:?}");
+    }
 }
 
 /// A fingerprint row inside the bundle's range with no entry is a gap, stored and shown in the
