@@ -854,6 +854,7 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
             "app_messages_by_msg",
             "app_messages_by_pin",
             "app_messages_by_reaction",
+            "app_messages_by_recency",
             "app_messages_by_reply",
             "app_messages_by_thread",
             "app_messages_legacy_sender",
