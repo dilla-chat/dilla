@@ -142,17 +142,25 @@ pub struct Slow {
     pub queued: bool,
 }
 
-/// The wait on `channel`, from the timeline: the channel's slow-mode seconds after the newest own stored post. A post
-/// of this device still pending in the outbox is the queued one.
-pub fn slow_state(channel: &Channel, items: &[TimelineItem], bypass: bool, now_ms: u64) -> Slow {
-    slow_state_since(channel, items, bypass, now_ms, 0)
+/// The wait on `channel`, from the timeline: the channel's slow-mode seconds after the newest stored post of `viewer`,
+/// whichever of their devices sent it (the server counts per person), from that post's own time. A post of this device still
+/// pending in the outbox is the queued one.
+pub fn slow_state(
+    channel: &Channel,
+    items: &[TimelineItem],
+    viewer: Option<UserId>,
+    bypass: bool,
+    now_ms: u64,
+) -> Slow {
+    slow_state_since(channel, items, viewer, bypass, now_ms, 0)
 }
 
-/// [`slow_state`] counting only own posts made at or after `since_s` (unix seconds): the web starts a channel's wait when
-/// its own post is confirmed in the running session, so a post from an earlier session starts none.
+/// [`slow_state`] counting only the viewer's posts made at or after `since_s` (unix seconds): the web starts a channel's
+/// wait when a post is confirmed in the running session, so a post from an earlier session starts none.
 pub fn slow_state_since(
     channel: &Channel,
     items: &[TimelineItem],
+    viewer: Option<UserId>,
     bypass: bool,
     now_ms: u64,
     since_s: u64,
@@ -160,7 +168,9 @@ pub fn slow_state_since(
     let last = items
         .iter()
         .rev()
-        .find(|i| i.own && i.state == TimelineItemState::Ok && i.seq.is_some() && i.ts >= since_s)
+        .find(|i| {
+            i.mine(viewer) && i.state == TimelineItemState::Ok && i.seq.is_some() && i.ts >= since_s
+        })
         .map(|i| i.ts);
     let until_ms = slow::wait_until_ms(channel.slowmode, last, bypass, now_ms);
     Slow {
@@ -374,21 +384,60 @@ mod tests {
         let now = 1_000 * 1000;
         let ch = channel(0, 30);
         let items = [item(true, TimelineItemState::Ok, 990)];
-        let s = slow_state(&ch, &items, false, now);
+        let s = slow_state(&ch, &items, None, false, now);
         assert_eq!(s.until_ms, 1_020_000);
         assert!(!s.queued);
         let with_pending = [
             items[0].clone(),
             item(true, TimelineItemState::Pending, 995),
         ];
-        assert!(slow_state(&ch, &with_pending, false, now).queued);
-        assert_eq!(slow_state(&ch, &items, true, now), Slow::default());
+        assert!(slow_state(&ch, &with_pending, None, false, now).queued);
+        assert_eq!(slow_state(&ch, &items, None, true, now), Slow::default());
         assert_eq!(
-            slow_state(&channel(0, 0), &items, false, now),
+            slow_state(&channel(0, 0), &items, None, false, now),
             Slow::default()
         );
         // Over: no wait, so nothing is queued either.
-        assert_eq!(slow_state(&ch, &items, false, 2_000_000), Slow::default());
+        assert_eq!(
+            slow_state(&ch, &items, None, false, 2_000_000),
+            Slow::default()
+        );
+    }
+
+    /// The server counts the wait per person: a post from another of the viewer's devices starts it here too, from that
+    /// post's own time, so what is left is what the server still asks.
+    #[test]
+    fn a_post_from_the_viewers_other_device_starts_the_wait_from_its_own_time() {
+        let now = 1_000 * 1000;
+        let ch = channel(0, 10);
+        let viewer = Some(UserId([9; 16]));
+        let wait = |ts, viewer| {
+            let items = [item(false, TimelineItemState::Ok, ts)];
+            slow_state(&ch, &items, viewer, false, now)
+        };
+        assert_eq!(wait(997, viewer).until_ms - now, 7_000);
+        assert_eq!(wait(989, viewer), Slow::default(), "older than the period");
+        assert_eq!(
+            wait(997, Some(UserId([8; 16]))),
+            Slow::default(),
+            "another person's"
+        );
+        assert_eq!(wait(997, None), Slow::default());
+        // The newest of the person's posts counts, whichever device sent it.
+        let both = [
+            item(true, TimelineItemState::Ok, 992),
+            item(false, TimelineItemState::Ok, 997),
+        ];
+        assert_eq!(
+            slow_state(&ch, &both, viewer, false, now).until_ms - now,
+            7_000
+        );
+        // Only this device's outbox can hold a queued post.
+        let theirs = [
+            both[1].clone(),
+            item(false, TimelineItemState::Pending, 999),
+        ];
+        assert!(!slow_state(&ch, &theirs, viewer, false, now).queued);
     }
 
     /// An own post from before this session starts no wait (the web's slow slice starts at a post confirmed while it runs).
@@ -398,11 +447,11 @@ mod tests {
         let ch = channel(0, 30);
         let items = [item(true, TimelineItemState::Ok, 990)];
         assert_eq!(
-            slow_state_since(&ch, &items, false, now, 995),
+            slow_state_since(&ch, &items, None, false, now, 995),
             Slow::default()
         );
         assert_eq!(
-            slow_state_since(&ch, &items, false, now, 990).until_ms,
+            slow_state_since(&ch, &items, None, false, now, 990).until_ms,
             1_020_000
         );
     }

@@ -1110,8 +1110,8 @@ fn spoken_item_of(
 }
 
 /// What the log reads out as it arrives (MessageLog.tsx `aria-live="polite" aria-relevant="additions"`): the newest
-/// readable message of the open log when it is someone else's and newer than `seen`, the key last spoken (or the tail
-/// when the log opened). Returns the key to remember and, when there is one, the text to announce.
+/// readable message of the open log when another person wrote it (the viewer's own from another device is not read out) and
+/// it is newer than `seen`, the key last spoken (or the tail when the log opened). Returns the key to remember and, when there is one, the text to announce.
 pub fn arrival(
     state: &AppState,
     channel: &Channel,
@@ -1140,7 +1140,7 @@ pub fn arrival(
         // Another log (or the first look at this one): its tail is what was already there.
         Some((c, _)) if *c != channel.id => Some((key, None)),
         None => Some((key, None)),
-        Some(_) if last.own || !readable(last) => Some((key, None)),
+        Some(_) if last.mine(state.account.user_id) || !readable(last) => Some((key, None)),
         // A blocked person's message is not read out (T15).
         Some(_)
             if last
@@ -4415,6 +4415,32 @@ mod tests {
         s.bot.polls.insert(id, held);
         let (_, text) = arrival(&s, &channel, clock, Some(&key)).expect("a change");
         assert!(text.expect("announced").ends_with(": bob asked:"));
+    }
+
+    /// The log reads out what other people write: a message the viewer sent from another of their devices is their own.
+    #[test]
+    fn only_another_persons_message_is_announced() {
+        let (mut s, _, _) = poll_world(false);
+        let channel = s.channels[0].clone();
+        s.account.user_id = Some(UserId([9; 16]));
+        let clock = Clock::Fixed { now: 0, utc: true };
+        let seen = Some((channel.id, "first".to_owned()));
+        for (sender, own, announced) in [(1, false, true), (9, false, false), (9, true, false)] {
+            let mut last = item(sender, 2);
+            last.own = own;
+            let key = last.key.clone();
+            let tl = Timeline {
+                channel_id: channel.id,
+                group: Default::default(),
+                items: vec![last],
+                has_earlier: false,
+            };
+            s.timelines.insert(channel.id, tl);
+            let (heard, text) = arrival(&s, &channel, clock, seen.as_ref()).expect("a new row");
+            assert_eq!(text.is_some(), announced, "from {sender}, own {own}");
+            // Remembered either way, so it is not read out later.
+            assert!(heard.1.starts_with(&key));
+        }
     }
 
     #[test]

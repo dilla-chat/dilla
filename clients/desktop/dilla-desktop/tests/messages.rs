@@ -103,7 +103,7 @@ fn slow_mode_wait_queue_and_announcement_read_only() {
     let now = 1_000_000;
     let ch = channel(0, 30);
     let items = [post(true, TimelineItemState::Ok, now - 10)];
-    let wait = composing::slow_state(&ch, &items, false, now * 1000);
+    let wait = composing::slow_state(&ch, &items, None, false, now * 1000);
     assert_eq!(wait.until_ms, (now + 20) * 1000);
     assert!(!wait.queued);
     assert_eq!(
@@ -115,15 +115,15 @@ fn slow_mode_wait_queue_and_announcement_read_only() {
         items[0].clone(),
         post(true, TimelineItemState::Pending, now - 1),
     ];
-    assert!(composing::slow_state(&ch, &queued, false, now * 1000).queued);
+    assert!(composing::slow_state(&ch, &queued, None, false, now * 1000).queued);
     // A person who bypasses slow mode does not wait.
     assert_eq!(
-        composing::slow_state(&ch, &items, true, now * 1000).until_ms,
+        composing::slow_state(&ch, &items, None, true, now * 1000).until_ms,
         0
     );
     // The wait is over: nothing is shown, nothing is queued.
     assert_eq!(
-        composing::slow_state(&ch, &items, false, (now + 21) * 1000),
+        composing::slow_state(&ch, &items, None, false, (now + 21) * 1000),
         composing::Slow::default()
     );
     // The countdown is spoken by the minute, then every ten seconds.

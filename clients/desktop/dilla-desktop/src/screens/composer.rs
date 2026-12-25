@@ -1437,7 +1437,14 @@ impl Render for Composer {
                 .and_then(|id| ctx.state.timelines.get(&id))
                 .map(|tl| tl.items.as_slice())
                 .unwrap_or_default();
-            composing::slow_state_since(c, items, false, now_ms, opened_s)
+            composing::slow_state_since(
+                c,
+                items,
+                ctx.state.account.user_id,
+                false,
+                now_ms,
+                opened_s,
+            )
         });
         let waiting = slow_wait.is_some_and(|s| s.until_ms > now_ms);
         // A timeout lifts by itself at its expiry: the tick redraws until then (Shell.tsx's expiry timer).
@@ -2017,7 +2024,8 @@ mod tests {
                     reason: String::new(),
                     sender_user: state.account.user_id,
                     sender_device: None,
-                    own: true,
+                    // Sent from another of the person's devices: the server makes them wait on this one too.
+                    own: false,
                     bot: false,
                     ts: now - 10,
                     body: "x".into(),
