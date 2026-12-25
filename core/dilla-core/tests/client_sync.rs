@@ -93,7 +93,7 @@ fn signed_removal(
 ) -> RemovalFeedEntry {
     let signed = actor
         .core
-        .sign_removal(&[revision as u8 + 90; 16], group, target, NOW + 30, NOW)
+        .sign_removal(&[revision as u8 + 90; 16], group, target, NOW + 29, NOW)
         .expect("sign proof");
     let (proof, signature) = decode_strict(&signed, |d| {
         d.array(2)?;
@@ -128,9 +128,9 @@ fn moderator_removal_feed_is_contiguous_replay_safe_persistent_and_applies_befor
             seq,
             "manual reason",
             "bounded excerpt",
-            NOW,
+            NOW + 3,
             NOW + 30,
-            NOW,
+            NOW + 3,
         )
         .expect("durably save evidence before posting removal");
     assert_eq!(b.core.manual_removal_evidence().unwrap()[0].state, 0);
@@ -197,6 +197,24 @@ fn moderator_removal_feed_is_contiguous_replay_safe_persistent_and_applies_befor
         .expect("deleted row remains as a marker");
     assert_eq!(shown.status, 2);
     assert!(shown.body.is_empty());
+}
+
+/// A removal the instance accepted before the time the signer's own list says it was added is refused, and the feed never
+/// gets past it: why a signer refuses to sign one (`client_moderation.rs`).
+#[test]
+fn a_removal_from_before_its_device_was_added_stops_the_feed() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (_, seq) = b.send(&mut relay, &GROUP, "still there", NOW + 1);
+    let mut early = signed_removal(&mut b, &GROUP, 1, seq);
+    early.accepted_at = NOW - 1;
+    let mut late = early.clone();
+    // Its proof lives 30 seconds, so only its own time is wrong here.
+    late.accepted_at = NOW;
+    let next = signed_removal(&mut b, &GROUP, 2, seq + 1);
+    for page in [vec![early.clone()], vec![early, next]] {
+        assert_eq!(code(a.core.ingest_removals(&GROUP, &page)), "E_CORE_INPUT");
+    }
+    assert_eq!(a.core.ingest_removals(&GROUP, &[late]).unwrap(), 1);
 }
 
 /// Alice's message with two files, stored on both devices: its seq and the purge a deletion of it leaves on hers.

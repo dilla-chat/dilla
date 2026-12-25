@@ -9,7 +9,10 @@ use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use std::sync::{Arc, Mutex};
 
 mod client_support;
-use client_support::{COMMUNITY, Instance, NOW, ready_core_with_key};
+use client_support::{COMMUNITY, Instance, ready_core_with_key};
+
+/// Ten seconds after the device was added.
+const NOW: u64 = client_support::NOW + 10;
 
 const GROUP: [u8; 16] = [0x61; 16];
 const CHANNEL: [u8; 16] = [0x62; 16];
@@ -87,6 +90,47 @@ fn removal_proof_derives_actor_and_signs_exact_domain_for_active_community_group
             &Signature::from_bytes(&signature),
         )
         .expect("signature uses the registered device key");
+}
+
+/// A device whose clock was ahead when it signed up signs no removal before the time its list gives it: the members would
+/// refuse the entry the instance accepts, and read the group no more. `client_sync.rs` has their side.
+#[test]
+fn no_removal_is_signed_from_before_the_device_was_added() {
+    const ADDED: u64 = client_support::NOW;
+    let (mut core, _) = ready_core_with_key(0x4a, "moderator");
+    let instance = Instance::generate();
+    core.core
+        .group_create(&GROUP, Some(&COMMUNITY), &CHANNEL, 1, &instance.public())
+        .expect("create group");
+    core.core.group_registered(&GROUP, 1).expect("active group");
+    let mut prepare = |at: u64| {
+        core.core
+            .prepare_manual_removal_evidence(
+                &REQUEST,
+                &[0x72; 16],
+                &COMMUNITY,
+                &GROUP,
+                &CHANNEL,
+                &[0x73; 16],
+                TARGET_SEQUENCE,
+                "reason",
+                "",
+                at,
+                at + 25,
+                at,
+            )
+            .map(|_| core.core.manual_removal_evidence().unwrap().len())
+            .map_err(|e| (e.code, core.core.manual_removal_evidence().unwrap().len()))
+    };
+    // The caller's clock is the instance's to a second either way: up to the margin nothing is signed or kept.
+    for at in [ADDED - 3600, ADDED - 60, ADDED, ADDED + 2] {
+        assert_eq!(prepare(at), Err(("E_REMOVAL_CLOCK", 0)), "at {at}");
+    }
+    assert_eq!(prepare(ADDED + 3), Ok(1));
+    // Without evidence too, by the members' own rule.
+    let mut sign = |at| core.core.sign_removal(&REQUEST, &GROUP, 1, at + 30, at);
+    assert_eq!(err(sign(ADDED - 1)).code, "E_REMOVAL_CLOCK");
+    assert!(sign(ADDED).is_ok());
 }
 
 #[test]

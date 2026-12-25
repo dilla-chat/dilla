@@ -2,9 +2,11 @@
 
 use super::bot_identity;
 use super::error::{E_CORE_INPUT, E_CORE_NO_IDENTITY, E_CORE_STATE};
-use super::{ClientCore, ClientError, groups};
+use super::identity::IdentityRecord;
+use super::{ClientCore, ClientError, groups, schema};
 use crate::bot::RemovalProof;
 use crate::cbor::Encoder;
+use crate::identity::DeviceList;
 use crate::ids::{CommunityId, DeviceId, MsgId, UserId};
 use crate::mls::StorageError;
 use openmls_traits::signatures::Signer;
@@ -52,6 +54,13 @@ pub struct ManualWarningEvidence {
     pub accepted_at: u64,
     pub evidence_expires: u64,
 }
+
+/// This device's signed list says that it was added after the time of the removal it is asked to sign: its clock ran ahead
+/// when it signed in. Every member refuses such a removal (`removals::verify_entry_with_list`) and, as the feed cannot
+/// pass it, reads the channel no more. Nothing was signed; it works once the instance's clock is past that time.
+pub(crate) const E_REMOVAL_CLOCK: &str = "E_REMOVAL_CLOCK";
+/// The caller's `now` is the instance's clock to a second either way, and members compare the instance's own time.
+const REMOVAL_CLOCK_MARGIN_SECS: u64 = 3;
 
 const MANUAL_EVIDENCE_PENDING_MAX: i64 = 32;
 /// Settled rows beyond it make room, oldest first ([`EvidenceOutbox::make_room`]).
@@ -268,6 +277,8 @@ fn manual_warning_evidence_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Manu
 impl ClientCore {
     /// Sign and persist the complete evidence record before a caller can POST the removal.
     /// Repeating the same proof request is idempotent only when every input matches.
+    /// `now` is the instance's clock as the caller knows it: until it is a few seconds past the time this device was
+    /// added, nothing is signed or kept (`E_REMOVAL_CLOCK`).
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_manual_removal_evidence(
         &mut self,
@@ -312,6 +323,7 @@ impl ClientCore {
                 "manual removal evidence requires a human identity",
             ));
         }
+        self.check_added_by(now.saturating_sub(REMOVAL_CLOCK_MARGIN_SECS))?;
         let signed_body =
             self.sign_removal(proof_request_id, group_id, target_sequence, expires, now)?;
         let target_sql = i64::try_from(target_sequence)
@@ -787,6 +799,29 @@ impl ClientCore {
         })
     }
 
+    /// The members' check of a signer's time (`removals::verify_entry_with_list`), run by the signer on its own list:
+    /// `E_REMOVAL_CLOCK` when they would refuse what the instance accepts at `at`. A list that does not name this
+    /// device yet decides nothing.
+    fn check_added_by(&self, at: u64) -> Result<(), ClientError> {
+        let raw = self
+            .read(|c| schema::meta_get(c, schema::IDENTITY))?
+            .ok_or_else(|| ClientError::new(E_CORE_NO_IDENTITY, ""))?;
+        let record = IdentityRecord::decode(&raw)?;
+        let list = DeviceList::decode(&record.device_list).map_err(|_| {
+            ClientError::new(
+                super::error::E_CORE_STORAGE,
+                "identity record: device list does not decode",
+            )
+        })?;
+        match list.lookup(&DeviceId::from_bytes(record.device_id)) {
+            Some(entry) if entry.added_at > at => Err(ClientError::new(
+                E_REMOVAL_CLOCK,
+                "members would refuse a removal from before this device was added",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Sign the reviewed moderation-removal preimage for an active community group.
     /// Actor, device and community are taken from the ready identity and stored group binding.
     pub fn sign_removal(
@@ -826,6 +861,7 @@ impl ClientCore {
                 "identity kind is unsupported",
             ));
         }
+        self.check_added_by(now)?;
         let row = self
             .read(|c| groups::group_row(c, group_id))?
             .ok_or_else(|| ClientError::new(E_CORE_STATE, "group is not locally joined"))?;
@@ -844,8 +880,7 @@ impl ClientCore {
             return Err(ClientError::new(E_CORE_STATE, "group community is invalid"));
         }
         if own.kind == 1 {
-            let binding_raw =
-                self.read(|c| super::schema::meta_get(c, super::schema::BOT_BINDING))?;
+            let binding_raw = self.read(|c| schema::meta_get(c, schema::BOT_BINDING))?;
             let binding = binding_raw
                 .as_deref()
                 .map(bot_identity::decode_binding)
