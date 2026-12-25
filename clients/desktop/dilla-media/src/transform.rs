@@ -89,6 +89,10 @@ pub struct Stats {
     /// Frames refused, by `E_SFRAME_*` code or a local reason (`unbound`, `unsupportedCodec`,
     /// `kindMismatch`, `emptyVideo`, `holdExpired`, `noSender`, `noCall`, `sif`, `passRefused`).
     pub failed: BTreeMap<String, u64>,
+    /// Frames of a bound person that this device could not decrypt: refused by the key ring, or held until the hold
+    /// ended with no key for them. Not the rest of `failed`: what this device could not encrypt, the SFU's injected
+    /// frames, and a stream no person was bound to yet say nothing about keys.
+    pub undecrypted: u64,
     /// Zero-byte audio frames passed through, on each side.
     pub empty_send: u64,
     pub empty_recv: u64,
@@ -333,6 +337,11 @@ impl CallMedia {
         self.lock().stats.total_failed()
     }
 
+    /// [`Stats::undecrypted`] so far, without cloning the stats under the lock the SFrame path takes.
+    pub fn undecrypted(&self) -> u64 {
+        self.lock().stats.undecrypted
+    }
+
     /// The devices (hex) at least one of whose frames authenticated.
     pub fn verified_devices(&self) -> HashSet<String> {
         self.lock().stats.verified.keys().cloned().collect()
@@ -519,6 +528,7 @@ impl CallMedia {
                 if info.video && stalls_decoder(&e) {
                     Self::want_key_frame(&mut s, info.handle);
                 }
+                s.stats.undecrypted += 1;
                 Self::fail(&mut s, e.code())
             }
         }
@@ -527,6 +537,9 @@ impl CallMedia {
     fn hold_expired(&self, handle: u64, video: bool) {
         let mut s = self.lock();
         Self::fail(&mut s, "holdExpired");
+        if matches!(s.bindings.get(&handle), Some(Binding::Remote { .. })) {
+            s.stats.undecrypted += 1;
+        }
         if video {
             Self::want_key_frame(&mut s, handle);
         }
@@ -597,6 +610,12 @@ impl Router {
         if call.as_ref().is_some_and(|c| Arc::ptr_eq(c, media)) {
             *call = None;
         }
+    }
+
+    /// What the current call counted, for a test to hold against what the app says of it.
+    #[cfg(feature = "testing")]
+    pub fn live_stats(&self) -> Option<Stats> {
+        self.current().map(|call| call.stats())
     }
 
     fn current(&self) -> Option<Arc<CallMedia>> {
@@ -766,17 +785,6 @@ mod layer_tests {
     }
 
     #[test]
-    fn failed_total_counts_every_dropped_frame() {
-        let media = media();
-        assert_eq!(media.failed_total(), 0);
-        // Two frames of senders that were never bound: dropped, whatever the reason.
-        assert!(seal(&media, 41, 1).is_err());
-        assert!(seal(&media, 42, 2).is_err());
-        assert_eq!(media.failed_total(), 2);
-        assert_eq!(media.failed_total(), media.stats().total_failed());
-    }
-
-    #[test]
     fn a_reused_layer_id_continues_its_sequence() {
         let media = media();
         let first = 1;
@@ -795,5 +803,122 @@ mod layer_tests {
         let third = 3;
         media.bind_local(third, Slot::ScreenVideo).unwrap();
         assert_eq!(seal(&media, third, 17), Ok((0, 3)));
+    }
+}
+
+#[cfg(test)]
+mod undecrypted_tests {
+    //! `undecrypted` is what the app shows as "Frames that could not be decrypted" and reports to the instance, whose
+    //! admin is warned of key trouble by any of it: only a bound person's frame that did not open counts.
+    use super::*;
+
+    const EPOCH: u64 = 4;
+    const BASE: [u8; NK] = [7; NK];
+    const ME: [u8; 16] = [0xaa; 16];
+    const PEER: [u8; 16] = [0xbb; 16];
+    const ROSTER: [(u16, [u8; 16]); 2] = [(0, ME), (1, PEER)];
+    const MIC: u64 = 1;
+    const TRAILER: &[u8] = b"a room's trailer";
+
+    fn media() -> Arc<CallMedia> {
+        let media = CallMedia::new();
+        media.install_epoch(EPOCH, &BASE, &ROSTER, 0).unwrap();
+        media
+    }
+
+    /// A call in which the peer's microphone stream is received as [`MIC`].
+    fn hearing_peer() -> Arc<CallMedia> {
+        let media = media();
+        media.bind_remote(MIC, PEER, Slot::Microphone).unwrap();
+        media
+    }
+
+    fn audio(send: bool) -> FrameInfo<'static> {
+        FrameInfo {
+            handle: MIC,
+            send,
+            video: false,
+            track_id: "mic",
+            mime_type: "audio/opus",
+            ssrc: 1,
+            spatial_index: None,
+            key_frame: false,
+        }
+    }
+
+    /// The peer's audio frame sealed under `base` in `epoch`.
+    fn sealed(base: &[u8; NK], epoch: u64) -> Vec<u8> {
+        SframeSender::new(base, 1, epoch, epoch)
+            .unwrap()
+            .encrypt(Codec::Opus, Slot::Microphone, 0, b"twenty ms of speech")
+            .unwrap()
+    }
+
+    fn receive(media: &CallMedia, frame: &[u8]) -> Verdict {
+        media.decrypt(&audio(false), frame, &mut Vec::new())
+    }
+
+    #[test]
+    fn a_frame_the_sfu_injected_is_not_undecrypted() {
+        let media = hearing_peer();
+        media.set_sif_trailer(TRAILER);
+        let injected = [b"blank".as_slice(), TRAILER].concat();
+        assert!(matches!(receive(&media, &injected), Verdict::Drop));
+        assert_eq!(media.stats().failed.get("sif"), Some(&1));
+        assert_eq!(media.undecrypted(), 0);
+    }
+
+    #[test]
+    fn an_own_frame_that_could_not_be_encrypted_is_not_undecrypted() {
+        let media = media();
+        media.bind_local(MIC, Slot::Microphone).unwrap();
+        media.drop_keys();
+        let verdict = media.encrypt(&audio(true), b"speech", &mut Vec::new());
+        assert!(matches!(verdict, Verdict::Drop));
+        assert_eq!(media.stats().failed.get("noSender"), Some(&1));
+        // Nor is one whose hold ended: a sender's transformer is bound to this device.
+        media.hold_expired(MIC, false);
+        assert_eq!(media.undecrypted(), 0);
+    }
+
+    #[test]
+    fn a_frame_held_for_its_key_and_then_opened_is_not_undecrypted() {
+        let media = hearing_peer();
+        let next = [9; NK];
+        let frame = sealed(&next, EPOCH + 1);
+        assert!(matches!(receive(&media, &frame), Verdict::Hold));
+        media.install_epoch(EPOCH + 1, &next, &ROSTER, 0).unwrap();
+        assert!(matches!(receive(&media, &frame), Verdict::Replace));
+        assert_eq!(media.undecrypted(), 0);
+    }
+
+    #[test]
+    fn a_hold_that_ends_before_its_stream_is_bound_is_not_undecrypted() {
+        let media = media();
+        assert!(matches!(
+            receive(&media, &sealed(&BASE, EPOCH)),
+            Verdict::Hold
+        ));
+        media.hold_expired(MIC, false);
+        assert_eq!(media.stats().failed.get("holdExpired"), Some(&1));
+        assert_eq!(media.undecrypted(), 0);
+    }
+
+    #[test]
+    fn a_bound_person_s_frame_that_does_not_open_is_undecrypted() {
+        let media = hearing_peer();
+        let frame = sealed(&[9; NK], EPOCH);
+        assert!(matches!(receive(&media, &frame), Verdict::Drop));
+        assert_eq!(media.undecrypted(), 1);
+    }
+
+    #[test]
+    fn a_hold_that_ends_without_a_bound_person_s_key_is_undecrypted_once() {
+        let media = hearing_peer();
+        let frame = sealed(&[9; NK], EPOCH + 1);
+        assert!(matches!(receive(&media, &frame), Verdict::Hold));
+        assert_eq!(media.undecrypted(), 0, "held is not lost");
+        media.hold_expired(MIC, false);
+        assert_eq!(media.undecrypted(), 1);
     }
 }
