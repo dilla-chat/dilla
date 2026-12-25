@@ -14,6 +14,8 @@ public struct DillaError: Error, Equatable, CustomStringConvertible {
   public var status: Int?
   /// How long the server asks to wait.
   public var retryAfterMs: UInt64?
+  /// Which of the server's rules a commit broke, in a word of its own.
+  var rule: String?
 
   init(_ origin: Origin, _ code: String, status: Int? = nil, retryAfterMs: UInt64? = nil) {
     self.origin = origin
@@ -38,27 +40,37 @@ public struct DillaError: Error, Equatable, CustomStringConvertible {
     case deviceCap = "E_DEVICE_CAP"
     case insecure = "E_INSECURE"
     case listRace = "E_LIST_RACE"
+    case listStale = "E_DEVICE_LIST_STALE"
     case loginFailed = "E_LOGIN_FAILED"
     case network = "E_NETWORK"
     case noBackup = "E_NO_BACKUP"
     case notSignedIn = "E_NOT_SIGNED_IN"
+    case notConnected = "E_NOT_CONNECTED"
     case otherAccount = "E_OTHER_ACCOUNT"
+    /// A change was asked for, and the connection ended before the answer.
+    case outcomeUnknown = "E_OUTCOME_UNKNOWN"
     case passkeyRequired = "E_PASSKEY_REQUIRED"
-    case recoveryKey = "E_RECOVERY_KEY"
+    /// No recovery key at all. The core's own `E_RECOVERY_KEY` is about a well-formed one that does not open this account.
+    case recoveryKeyForm = "E_RECOVERY_KEY_FORM"
     case redirect = "E_REDIRECT"
     case revoked = "E_REVOKED"
+    case sendFailed = "E_SEND_FAILED"
+    case sessionRefused = "E_SESSION_REFUSED"
     case sessionScope = "E_SESSION_SCOPE"
     case signInEvicted = "E_SIGNIN_EVICTED"
     case signInExpired = "E_SIGNIN_EXPIRED"
     case signInUnfinished = "E_SIGNIN_UNFINISHED"
     case signingIn = "E_SIGNING_IN"
     case storeErase = "E_STORE_ERASE"
+    case storeErasing = "E_STORE_ERASING"
     case storeFolder = "E_STORE_FOLDER"
     case storeKeyLost = "E_STORE_KEY_LOST"
     case storeOpen = "E_STORE_OPEN"
     case core = "E_CORE"
     case timeout = "E_TIMEOUT"
     case tooLarge = "E_TOO_LARGE"
+    case unknownChannel = "E_UNKNOWN_CHANNEL"
+    case version = "E_VERSION"
   }
 
   init(_ own: Own, status: Int? = nil) { self.init(.client, own.rawValue, status: status) }
@@ -66,7 +78,8 @@ public struct DillaError: Error, Equatable, CustomStringConvertible {
   static let decode = DillaError(.decode)
 }
 
-/// One WebSocket to the server's gateway: a binary message holds one frame.
+/// One WebSocket to the server's gateway: a binary message holds one frame. `shut` also ends a `receive` that waits. An
+/// implementation follows no redirect (`LiveSocket` is one).
 public protocol GatewaySocket: Sendable {
   func send(_ frame: Data) async throws
   func receive() async throws -> Data

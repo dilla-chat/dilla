@@ -43,7 +43,7 @@ enum Totp {
     return sha1(pad(0x5c) + sha1(pad(0x36) + message))
   }
 
-  private static func sha1(_ message: [UInt8]) -> [UInt8] {
+  static func sha1(_ message: [UInt8]) -> [UInt8] {
     var h: [UInt32] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0]
     let length = UInt64(message.count) * 8
     let padding = [0x80] + [UInt8](repeating: 0, count: (119 - message.count % 64) % 64)

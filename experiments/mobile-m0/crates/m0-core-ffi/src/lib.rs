@@ -335,6 +335,11 @@ impl M0Core {
         self.with_client(|c| c.group_joined(exact(&group)?, seq))
     }
 
+    /// Gives up a join that was staged and not confirmed: without it a phone killed in between never joins.
+    pub fn group_discard(&self, group: Vec<u8>) -> Result<(), M0Error> {
+        self.with_client(|c| c.group_discard(exact(&group)?))
+    }
+
     pub fn welcomes_apply(
         &self,
         welcomes_body: Vec<u8>,
@@ -394,6 +399,39 @@ impl M0Core {
 /// Trust.
 #[uniffi::export]
 impl M0Core {
+    /// `[version, published, [[id, dsk_pub, tier, added_at, revoked_at | null], …]]`
+    pub fn own_device_list(&self) -> Result<Vec<u8>, M0Error> {
+        self.with_client(|c| c.own_device_list())
+    }
+
+    pub fn own_device_list_update(&self, history_body: Vec<u8>) -> Result<Vec<u8>, M0Error> {
+        self.with_client(|c| c.own_device_list_update(&history_body))
+    }
+
+    pub fn removal_actor_history_version(
+        &self,
+        group: Vec<u8>,
+        entry: RemovalEntry,
+    ) -> Result<u64, M0Error> {
+        self.with_client(|c| {
+            let entry = entry.into_core().ok_or_else(input)?;
+            c.removal_actor_history_version(exact(&group)?, &entry)
+        })
+    }
+
+    pub fn refresh_removal_actor_history(
+        &self,
+        group: Vec<u8>,
+        entry: RemovalEntry,
+        history_body: Vec<u8>,
+        head_list: Vec<u8>,
+    ) -> Result<u64, M0Error> {
+        self.with_client(|c| {
+            let entry = entry.into_core().ok_or_else(input)?;
+            c.refresh_removal_actor_history(exact(&group)?, &entry, &history_body, &head_list)
+        })
+    }
+
     pub fn proposed_adds(
         &self,
         group: Vec<u8>,

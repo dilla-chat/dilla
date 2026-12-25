@@ -37,17 +37,26 @@ struct SignIn: Sendable {
 
   // MARK: 1
 
+  /// What password and code gave, and when. The server keeps it for five minutes.
+  struct Assertion {
+    static let lasts = Duration.seconds(300)
+    let value: String
+    let since: ContinuousClock.Instant
+  }
+
   /// Answers an assertion that owes nothing more: it is good for one registration, for five minutes.
-  func prove(user: String, password: String, code: String) async throws -> String {
+  func prove(user: String, password: String, code: String) async throws -> Assertion {
+    let since = ContinuousClock.now
     let login = try await credential(.loginFailed) {
       try await post("/v1/auth/password/login", .array([.text(user), .text(password)]))
     }.array(2)
     switch try login[1].uint() {
-    case 0: return try login[0].text()
+    case 0: return try Assertion(value: login[0].text(), since: since)
     case 1:
-      return try await credential(.codeFailed) {
+      let proved = try await credential(.codeFailed) {
         try await post("/v1/auth/totp/verify", .array([login[0], .text(code)]))
-      }.array(1)[0].text()
+      }
+      return try Assertion(value: proved.array(1)[0].text(), since: since)
     default: throw DillaError(.passkeyRequired)
     }
   }
@@ -71,18 +80,19 @@ struct SignIn: Sendable {
 
   // MARK: 2
 
-  func enrol(core: CoreActor, assertion: String, user: String, recoveryKey: String) async throws {
+  func enrol(core: CoreActor, assertion: Assertion, user: String, recoveryKey: String) async throws {
     let server = try await instance()
+    let expired = ContinuousClock.now - assertion.since >= Assertion.lasts
     let device = try await Cbor(decoding: core.run { try $0.enrolBegin(instanceId: server.id) }).array(2)[0].bytes(16)
     let nonce = try await challenge(device)
-    let body = try await core.run { try $0.enrolSessionSign(nonce: nonce, login: Data(assertion.utf8)) }
+    let body = try await core.run { try $0.enrolSessionSign(nonce: nonce, login: Data(assertion.value.utf8)) }
     let session: Session
     do {
       session = try await open(device, body)
     } catch let error as DillaError where error.status == 403 {
       throw DillaError(.deviceCap, status: 403)
     } catch let error as DillaError where error.status == 401 {
-      throw DillaError(.signInExpired, status: 401)
+      throw DillaError(expired ? .signInExpired : .loginFailed, status: 401)
     }
     guard session.scope == .pending else { throw DillaError(.sessionScope) }
     try await core.run {
@@ -141,13 +151,17 @@ struct SignIn: Sendable {
     try await core.run { try $0.instanceSignerKeyPin(instanceId: server.id, observedKey: server.signer) }
     let sealed = try await Cbor(decoding: core.run { try $0.sealedObjects() }).array(3)
     if try sealed[2].uint() == 0 {
-      try await http.call("PUT", "/v1/backups/1/0", Cbor.array([sealed[1]]).encoded, token: token)
-      try await core.run { try $0.stateSealedUploaded() }
+      do {
+        try await http.call("PUT", "/v1/backups/1/0", Cbor.array([sealed[1]]).encoded, token: token)
+        try await core.run { try $0.stateSealedUploaded() }
+      } catch let error as DillaError where error == DillaError(.instance, "E_FACTOR_REQUIRED") {
+        // The account owes a second factor first. As on the desktop that ends no sign-in: the state goes up at a later try.
+      }
     }
   }
 
-  /// Publishes the list that names this phone. The answer to an earlier try may have been lost, so a conflict is a race
-  /// with another device only when the server's list is not this very one.
+  /// Publishes the list that names this phone. The answer to an earlier try may have been lost, and another device may have
+  /// put its own list on top since: a conflict is a race only when this phone's list is not among the server's.
   private func publishOwn(_ core: CoreActor, _ user: Data) async throws {
     let list = try await core.run { try $0.deviceListBody() }
     var token = try await core.run { try $0.session()?.token.reveal() }
@@ -166,7 +180,7 @@ struct SignIn: Sendable {
         if last { throw Lost.evicted }
         token = nil
       } catch let error as DillaError where error.status == 409 {
-        guard try await deviceList(user, current) == list else { throw Lost.race }
+        try await adoptOver(list, core, user, current)
         break
       }
     }
@@ -174,6 +188,20 @@ struct SignIn: Sendable {
       try $0.deviceListPublished()
       // It reaches nothing more: the next session is an enrolled one.
       try $0.sessionClear()
+    }
+  }
+
+  /// After a conflict: the server has this very list, or newer ones that stand on it.
+  private func adoptOver(_ list: Data, _ core: CoreActor, _ user: Data, _ token: String) async throws {
+    guard let served = try await deviceList(user, token) else { throw Lost.race }
+    if served == list { return }
+    let (theirs, own) = try (Cbor(decoding: served).array(4)[0].uint(), Cbor(decoding: list).array(4)[0].uint())
+    guard theirs > own else { throw Lost.race }
+    let trust = Trust(core: core, http: http)
+    do {
+      guard try await trust.adoptOwnList(user, token) else { throw Lost.evicted }
+    } catch let error as DillaError where error.origin == .core || error == .decode {
+      throw Lost.race  // Their list stands on another one than this phone's.
     }
   }
 

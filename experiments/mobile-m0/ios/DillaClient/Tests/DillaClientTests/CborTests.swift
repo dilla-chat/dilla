@@ -88,4 +88,15 @@ extension Data {
       append(byte)
     }
   }
+
+  /// Five megabytes of the smallest items: each takes one byte on the wire and many in memory.
+  @Test func aFloodOfSmallItemsIsRefused() throws {
+    func zeros(_ count: Int) -> Data {
+      Data([0x9a] + stride(from: 24, through: 0, by: -8).map { UInt8(truncatingIfNeeded: count >> $0) }) + Data(count: count)
+    }
+    #expect(throws: DillaError.decode) { try Cbor(decoding: zeros(5 << 20)) }
+    // The largest real answer has 512 rows of six.
+    #expect(try Cbor(decoding: zeros(100_000)).array(0).count == 100_000)
+    #expect(MemoryLayout<Cbor>.stride <= 32)
+  }
 }

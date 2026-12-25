@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs Swift on Linux in its container, on ios/DillaClient, with the binding of m0-core-ffi beside it as a package.
 # Usage: swift.sh <swift arguments>      swift.sh build -c release · swift.sh test --filter CborTests
-# `swift.sh test` starts the test host and an account first (swift-world.mjs), and stops them at the end.
+# `swift.sh test` starts two test hosts with an account each first (swift-world.mjs), and stops them at the end.
 # M0_BINDING names the binding's package for Package.swift. What Swift writes goes to $M0_OUT/swift.
 # Source env.sh first, and build the library: m0cargo build -p m0-core-ffi -p uniffi-bindgen --release.
 # Exit: swift's, or 2 when something is missing.
@@ -46,5 +46,5 @@ mkdir -p "$out/home"
 command=$1; shift
 exec nice -n 19 podman run --rm --init --name "m0-swift-$command-$$" --network host --security-opt label=disable \
   -v "$ROOT:$ROOT:ro" -v "$M0_OUT:$M0_OUT" -w "$M0/ios/DillaClient" -e "HOME=$out/home" -e "ROOT=$ROOT" -e "M0_BINDING=$package" \
-  -e M0_SECRETS -e M0_OUT "$image" \
+  -e M0_SECRETS -e M0_SYNC_SECRETS -e M0_SYNC_PEER -e M0_OUT "$image" \
   swift "$command" --scratch-path "$out/build" -Xlinker "-L$lib" -Xlinker -rpath -Xlinker "$lib" "$@"

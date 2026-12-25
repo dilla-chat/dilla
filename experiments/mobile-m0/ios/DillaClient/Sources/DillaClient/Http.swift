@@ -11,7 +11,7 @@ struct Http: Sendable {
 
   /// What a server may make the client hold and wait for.
   struct Limits {
-    /// No route here answers more than a sealed backup, 4 MiB and a little.
+    /// A sealed backup is the largest, 4 MiB and a little. `call` allows the other routes less.
     var answer = 5 << 20
     /// Of every status but a 2xx: a code, a text and a few numbers.
     var refusal = 16 << 10
@@ -40,11 +40,16 @@ struct Http: Sendable {
     request.httpBody = body
     if body != nil { request.setValue("application/cbor", forHTTPHeaderField: "Content-Type") }
     if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-    // A sealed backup may take its time on a slow line.
-    let limits = limits ?? Limits(seconds: path.hasPrefix("/v1/backups/") ? 300 : 60)
+    let limits = limits ?? Http.limits(path)
     let (answer, status) = try await exchange(request, limits)
     guard ok.contains(status) else { throw Http.refusal(status, answer) }
     return (status, answer)
+  }
+
+  private static func limits(_ path: String) -> Limits {
+    // A sealed backup may take its time on a slow line.
+    if path.hasPrefix("/v1/backups/") { return Limits(seconds: 300) }
+    return Limits(answer: path.contains("/device-list") ? 1 << 20 : 64 << 10)
   }
 
   /// The server's refusal is [code, detail, retry_after_ms | null, …]. The detail is somebody's text and stays here.
@@ -52,7 +57,19 @@ struct Http: Sendable {
     let parts = try? Cbor(decoding: body).array(3)
     let code = (try? parts?[0].text()) ?? ""
     let known = code.wholeMatch(of: /E_[A-Z0-9_]{1,46}/) != nil
-    return DillaError(.instance, known ? code : "E_HTTP_\(status)", status: status, retryAfterMs: try? parts?[2].uint())
+    var error = DillaError(.instance, known ? code : "E_HTTP_\(status)", status: status, retryAfterMs: try? parts?[2].uint())
+    if let parts, parts.count > 3 { error.rule = try? parts[3].text() }
+    return error
+  }
+
+  /// No cookie and no cache.
+  static func quiet() -> URLSessionConfiguration {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.httpCookieStorage = nil
+    configuration.httpShouldSetCookies = false
+    configuration.urlCache = nil
+    configuration.urlCredentialStorage = nil
+    return configuration
   }
 
   /// Holds no more of an answer than `limits` allow, and waits no longer.
@@ -102,13 +119,7 @@ final class Answer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
   }
 
   private func start(_ request: URLRequest) {
-    // No cookie and no cache.
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.httpCookieStorage = nil
-    configuration.httpShouldSetCookies = false
-    configuration.urlCache = nil
-    configuration.urlCredentialStorage = nil
-    let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+    let session = URLSession(configuration: Http.quiet(), delegate: self, delegateQueue: nil)
     // Before `end` can see the session: making a task of an invalidated one ends the program.
     let task = session.dataTask(with: request)
     let wanted = lock.withLock {

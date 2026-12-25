@@ -4,7 +4,7 @@ import Foundation
 /// One item of the CBOR this protocol speaks: arrays of unsigned integers, bytes, texts and null, and nothing else.
 /// Encoding is deterministic, and decoding refuses every other spelling of the same value. Printing one shows no content:
 /// it may be a token or a message.
-public indirect enum Cbor: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+public enum Cbor: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
   case uint(UInt64)
   case bytes(Data)
   case text(String)
@@ -12,6 +12,8 @@ public indirect enum Cbor: Equatable, Sendable, CustomStringConvertible, CustomD
   case array([Cbor])
 
   static let deepest = 8
+  /// A one-byte item takes 32 bytes here, so an answer of small items would grow in memory. No real one comes near this.
+  static let most = 1 << 17
 
   public var description: String { "Cbor" }
   public var debugDescription: String { "Cbor" }
@@ -60,6 +62,7 @@ public indirect enum Cbor: Equatable, Sendable, CustomStringConvertible, CustomD
 
   private struct Reader {
     var rest: Data
+    var items = 0
 
     mutating func take(_ count: UInt64) throws -> Data {
       guard count <= UInt64(rest.count) else { throw DillaError.decode }
@@ -80,6 +83,8 @@ public indirect enum Cbor: Equatable, Sendable, CustomStringConvertible, CustomD
     }
 
     mutating func item(depth: Int) throws -> Cbor {
+      items += 1
+      guard items <= Cbor.most else { throw DillaError.decode }
       if rest.first == 0xf6 {
         rest = rest.dropFirst()
         return .null
@@ -96,7 +101,7 @@ public indirect enum Cbor: Equatable, Sendable, CustomStringConvertible, CustomD
         return .text(text)
       case 4:
         // Each item takes a byte or more, so a length nobody sent is refused before anything is made for it.
-        guard depth < Cbor.deepest, value <= UInt64(rest.count) else { throw DillaError.decode }
+        guard depth < Cbor.deepest, value <= UInt64(min(rest.count, Cbor.most)) else { throw DillaError.decode }
         return .array(try (0..<value).map { _ in try item(depth: depth + 1) })
       default: throw DillaError.decode
       }

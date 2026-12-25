@@ -38,13 +38,13 @@ import m0_core_ffi
 
     // All of it is in the store: the program started again is still this device.
     await phone.client.disconnect()
-    let again = try CoreActor(path: phone.store, keys: phone.keys, server: phone.server.absoluteString)
+    let again = try CoreActor(path: phone.store, keys: phone.keys, role: .app)
     let same = try await again.run { try $0.identity() } == me
     #expect(same)
     await again.shut()
     // And only the key opens it.
     #expect(throws: DillaError(code: "E_STORE_KEY_LOST")) {
-      try CoreActor(path: phone.store, keys: MemoryKeys(), server: phone.server.absoluteString)
+      try CoreActor(path: phone.store, keys: MemoryKeys(), role: .app)
     }
   }
 
@@ -73,7 +73,8 @@ import m0_core_ffi
   @Test(arguments: ["", "ABCD", String(repeating: "U", count: 52), String(repeating: "7", count: 52)])
   func aMistypedRecoveryKeyCostsNothing(typed: String) async throws {
     let phone = try Phone()
-    await #expect(throws: DillaError(code: "E_RECOVERY_KEY")) { try await phone.signIn(code: "000000", recoveryKey: typed) }
+    // Not the code of a key that is well typed and another account's: a screen has different words for the two.
+    await #expect(throws: DillaError(code: "E_RECOVERY_KEY_FORM")) { try await phone.signIn(code: "000000", recoveryKey: typed) }
     #expect(phone.wire.seen.withLock { $0 }.isEmpty)
   }
 
@@ -83,6 +84,63 @@ import m0_core_ffi
     await #expect(throws: DillaError(.core, "E_RECOVERY_KEY")) { try await phone.signIn(recoveryKey: other) }
     #expect(phone.keys.isEmpty)
     #expect(!FileManager.default.fileExists(atPath: phone.store))
+  }
+
+  /// Another device came after this one, on top of its list, before this one heard that its list was taken.
+  @Test func aNewerListOfTheServersIsAdopted() async throws {
+    let phone = try Phone()
+    phone.wire.faults.withLock { $0 = [(putList, .answerLost)] }
+    await #expect(throws: DillaError(code: "E_NETWORK")) { try await phone.signIn() }
+    let another = try Phone()
+    try await another.signIn()
+
+    try await phone.client.resumeSignIn()
+    let me = try await phone.core { try $0.identity() }
+    #expect(me.listPublished)
+    let own = try await Cbor(decoding: phone.core { try $0.ownDeviceList() }).array(3)
+    let listed = try own[2].array(0).map { try $0.array(5)[0].bytes(16) }
+    let both = try await [me.deviceId, another.core { try $0.identity() }.deviceId].allSatisfy { id in listed.contains { $0 == id } }
+    #expect(both)
+    // An older one is no reason to: this phone's list was never taken, or the server went back.
+    let older = Cbor.array([.uint(1), .bytes(Data()), .bytes(Data()), .bytes(Data())]).encoded
+    let raced = try Phone()
+    raced.wire.faults.withLock { $0 = [(putList, .refused(409)), ("GET /v1/users/", .answered(200, older))] }
+    // The first list the sign-in reads is the real one.
+    raced.wire.skip.withLock { $0 = 1 }
+    await #expect(throws: DillaError(code: "E_LIST_RACE")) { try await raced.signIn() }
+  }
+
+  /// An account that owes a second factor may not upload its sealed state yet. The phone is signed in all the same, and sends
+  /// it later.
+  @Test func anOwedFactorDoesNotStopTheSignIn() async throws {
+    let phone = try Phone()
+    let owed = Cbor.array([.text("E_FACTOR_REQUIRED"), .text(""), .null]).encoded
+    phone.wire.faults.withLock { $0 = [("PUT /v1/backups/", .answered(403, owed))] }
+    try await phone.signIn()
+    let sealed = { try await Cbor(decoding: phone.core { try $0.sealedObjects() }).array(3)[2].uint() }
+    #expect(try await sealed() == 0)
+    try await phone.client.resumeSignIn()
+    #expect(try await sealed() == 1)
+    // Any other refusal there is still an error.
+    let another = try Phone()
+    another.wire.faults.withLock { $0 = [("PUT /v1/backups/", .refused(403))] }
+    await #expect(throws: DillaError(.instance, "E_TEST")) { try await another.signIn() }
+  }
+
+  /// The server refuses a registration the same way when the assertion ran out and when it is not to be had at all. Only the
+  /// time tells them apart.
+  @Test(arguments: [(0, "E_LOGIN_FAILED"), (301, "E_SIGNIN_EXPIRED")])
+  func aRefusedRegistrationSaysWhy(heldFor seconds: Int, code: String) async throws {
+    let phone = try Phone()
+    phone.wire.faults.withLock { $0 = [("/sessions", .refused(401))] }
+    let signIn = SignIn(http: Http(server: phone.server, allowLoopback: true, exchange: phone.wire.exchange))
+    let held = ContinuousClock.now - .seconds(seconds)
+    let error = await #expect(throws: DillaError.self) {
+      try await signIn.enrol(
+        core: phone.client.opened(), assertion: .init(value: "an assertion", since: held), user: "somebody", recoveryKey: "")
+    }
+    #expect(error?.code == code)
+    await phone.client.disconnect()
   }
 
   /// The server took the device list and its answer was lost: the device is listed, and goes on from its store.
@@ -408,6 +466,9 @@ private final class Wire: Sendable {
   /// Each is for the next request that starts or ends with its text, and once.
   let faults = Mutex<[(request: String, fault: Fault)]>([])
 
+  /// How many requests for a list come before the faults count.
+  let skip = Mutex(0)
+
   /// Runs while the first request that starts with the text is on its way.
   let during = Mutex<(request: String, body: @Sendable () async -> Void)?>(nil)
 
@@ -421,7 +482,11 @@ private final class Wire: Sendable {
     if let (status, code) = hostile.withLock({ $0 }) {
       return (Cbor.array([.text(code), .text("detail"), .null]).encoded, status)
     }
-    let fault = faults.withLock { all in all.firstIndex { line.hasPrefix($0.request) || line.hasSuffix($0.request) }.map { all.remove(at: $0).fault } }
+    let early = line.hasPrefix("GET /v1/users/") && skip.withLock { left in
+      defer { left = max(0, left - 1) }
+      return left > 0
+    }
+    let fault = early ? nil : faults.withLock { all in all.firstIndex { line.hasPrefix($0.request) || line.hasSuffix($0.request) }.map { all.remove(at: $0).fault } }
     if let body = during.withLock({ next -> (@Sendable () async -> Void)? in
       guard let it = next, line.hasPrefix(it.request) else { return nil }
       next = nil

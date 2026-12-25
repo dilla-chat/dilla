@@ -50,7 +50,7 @@ public actor DillaClient {
         guard me.username == user else { throw DillaError(.otherAccount) }
         throw try await DillaError(SignIn.finished(opened()) ? .alreadySignedIn : .signInUnfinished)
       }
-      guard SignIn.looksLikeAKey(recoveryKey) else { throw DillaError(.recoveryKey) }
+      guard SignIn.looksLikeAKey(recoveryKey) else { throw DillaError(.recoveryKeyForm) }
       let signIn = SignIn(http: http)
       let assertion = try await signIn.prove(user: user, password: password, code: code)
       try await erase()  // An enrolment that never got its identity is of no use: its assertion is spent.
@@ -123,7 +123,7 @@ public actor DillaClient {
       if self.closing == closing { self.closing = nil }
     }
     if let core { return core }
-    let opened = try CoreActor(path: path, keys: keys, server: server.absoluteString)
+    let opened = try CoreActor(path: path, keys: keys, role: .app)
     core = opened
     return opened
   }
@@ -137,6 +137,6 @@ public actor DillaClient {
 
   private func erase() async throws {
     await disconnect()
-    try CoreActor.erase(path: path, keys: keys, server: server.absoluteString)
+    try CoreActor.erase(path: path, keys: keys)
   }
 }

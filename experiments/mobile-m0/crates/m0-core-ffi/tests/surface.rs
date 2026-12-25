@@ -152,12 +152,12 @@ fn every_exported_function_can_fail() {
         // Kotlin's generated class has a close() of its own.
         assert_ne!(name, "close");
     }
-    // The reader above sees the whole surface (the 55 of the plan, `reveal` and `panic_now`), and what must stay in Rust is not on it.
+    // The reader above sees the whole surface (the 55 of the plan, 5 the Swift client could not do without, `reveal`, `panic_now` and the self-test), and what must stay in Rust is not on it.
     let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
     for present in ["open", "shut", "timeline", "outbox", "convert_store"] {
         assert!(names.contains(&present), "{present} was not read");
     }
-    assert_eq!(names.len(), 57);
+    assert_eq!(names.len(), 63);
     for inside in ["call_media_epoch", "signup_begin", "signup_complete"] {
         assert!(!names.contains(&inside), "{inside} is exported");
     }
