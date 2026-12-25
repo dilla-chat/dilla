@@ -20,6 +20,12 @@ public enum Words {
   /// This is taking longer than usual. Nothing is wrong with your messages.
   public static func s41ThisIsTakingLongerThan() -> String { Self.text("4_1.this_is_taking_longer_than") }
 
+  /// collapsed
+  public static func s413CategoryCollapsed() -> String { Self.text("4_13.category_collapsed") }
+
+  /// expanded
+  public static func s413CategoryExpanded() -> String { Self.text("4_13.category_expanded") }
+
   /// Channel actions
   public static func s413ChannelActions() -> String { Self.text("4_13.channel_actions") }
 
@@ -64,9 +70,6 @@ public enum Words {
 
   /// Previous
   public static func s413Previous() -> String { Self.text("4_13.previous") }
-
-  /// Read the recovery key aloud
-  public static func s413ReadTheRecoveryKeyAloud() -> String { Self.text("4_13.read_the_recovery_key_aloud") }
 
   /// reply to {name}: {text}
   public static func s413ReplyToNameText(name: String, text: String) -> String { Self.text("4_13.reply_to_name_text", name, text) }
@@ -287,10 +290,10 @@ public enum Words {
   /// Instances
   public static func a2Step1Instances() -> String { Self.text("a2_step_1.instances") }
 
-  /// OTHER WAYS
+  /// Other ways
   public static func a2Step1OtherWays() -> String { Self.text("a2_step_1.other_ways") }
 
-  /// SIGN IN · STEP {n} OF 4
+  /// Sign in · step {n} of 4
   public static func a2Step1SignInStepNOf(n: Int) -> String { Self.text("a2_step_1.sign_in_step_n_of", n) }
 
   /// Digit
@@ -317,7 +320,7 @@ public enum Words {
   /// Connect to {instance}?
   public static func a3Step1ConnectToInstance(instance: String) -> String { Self.text("a3_step_1.connect_to_instance", instance) }
 
-  /// NEW INSTANCE
+  /// New instance
   public static func a3Step1NewInstance() -> String { Self.text("a3_step_1.new_instance") }
 
   /// Only continue if you recognize this address. Your account and conversations stay with that instance.
@@ -707,6 +710,12 @@ public enum Words {
   /// Discard
   public static func dDiscard() -> String { Self.text("d.discard") }
 
+  /// Today
+  public static func d1DayToday() -> String { Self.text("d1.day_today") }
+
+  /// Yesterday
+  public static func d1DayYesterday() -> String { Self.text("d1.day_yesterday") }
+
   /// Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later.
   public static func d1MessagesShowAsSoonAs() -> String { Self.text("d1.messages_show_as_soon_as") }
 
@@ -773,7 +782,7 @@ public enum Words {
   /// Attach
   public static func dEAAttach() -> String { Self.text("d_e_a.attach") }
 
-  /// ATTACH · UP TO 10, 25 MB EACH
+  /// Attach · up to 10, 25 MB each
   public static func dEAAttachUpTo1025() -> String { Self.text("d_e_a.attach_up_to_10_25") }
 
   /// Back to messages
@@ -902,6 +911,9 @@ public enum Words {
   /// Send a smaller version · about {size}
   public static func e3SendASmallerVersionAbout(size: String) -> String { Self.text("e3.send_a_smaller_version_about", size) }
 
+  /// Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again.
+  public static func enrolExpired() -> String { Self.text("enrol.expired") }
+
   /// Back
   public static func factorBack() -> String { Self.text("factor.back") }
 
@@ -953,6 +965,15 @@ public enum Words {
   /// Sign in with your identity provider
   public static func factorSigninOidcSubmit() -> String { Self.text("factorSignin.oidc.submit") }
 
+  /// Finish signing in in your browser…
+  public static func factorSigninOidcWorking() -> String { Self.text("factorSignin.oidc.working") }
+
+  /// That passkey belongs to another account.
+  public static func factorSigninPasskeyOtherAccount() -> String { Self.text("factorSignin.passkey.otherAccount") }
+
+  /// {instance} does not know this passkey. It may belong to another account or another server.
+  public static func factorSigninPasskeyUnknown(instance: String) -> String { Self.text("factorSignin.passkey.unknown", instance) }
+
   /// Use a backup code
   public static func factorSigninUseBackup() -> String { Self.text("factorSignin.useBackup") }
 
@@ -986,13 +1007,13 @@ public enum Words {
   /// Search members
   public static func g2SearchMembers() -> String { Self.text("g2.search_members") }
 
-  /// HISTORY
+  /// History
   public static func g3History() -> String { Self.text("g3.history") }
 
   /// On for you. Not yet for {name}.
   public static func g3OnForYouNotYet(name: String) -> String { Self.text("g3.on_for_you_not_yet", name) }
 
-  /// SAFETY
+  /// Safety
   public static func g3Safety() -> String { Self.text("g3.safety") }
 
   /// To report something, press and hold the message.
@@ -1001,7 +1022,7 @@ public enum Words {
   /// Mentions, direct messages and missed calls show up here.
   public static func g4MentionsDirectMessagesAndMissed() -> String { Self.text("g4.mentions_direct_messages_and_missed") }
 
-  /// EARLIER
+  /// Earlier
   public static func g4ActivityEarlier() -> String { Self.text("g4_activity.earlier") }
 
   /// mentioned you:
@@ -1013,7 +1034,7 @@ public enum Words {
   /// Missed call
   public static func g4ActivityMissedCall() -> String { Self.text("g4_activity.missed_call") }
 
-  /// NEW · {n}
+  /// New · {n}
   public static func g4ActivityNewN(n: Int) -> String { Self.text("g4_activity.new_n", n) }
 
   /// Show older
@@ -1109,10 +1130,10 @@ public enum Words {
   /// This one message as {name} sent it, with your name and the time. No reason, no note, and nothing else from #{channel}.
   public static func h2H3ReportThisOneMessageAsTor(name: String, channel: String) -> String { Self.text("h2_h3_report.this_one_message_as_tor", name, channel) }
 
-  /// WHAT IS SENT
+  /// What is sent
   public static func h2H3ReportWhatIsSent() -> String { Self.text("h2_h3_report.what_is_sent") }
 
-  /// WHO READS IT
+  /// Who reads it
   public static func h2H3ReportWhoReadsIt() -> String { Self.text("h2_h3_report.who_reads_it") }
 
   /// You reported this message
@@ -1199,7 +1220,7 @@ public enum Words {
   /// Nothing notifies and no call rings, on any of your devices.
   public static func i2NothingNotifiesAndNoCall() -> String { Self.text("i2.nothing_notifies_and_no_call") }
 
-  /// ON THIS IPHONE
+  /// On this iPhone
   public static func i2OnThisIphone() -> String { Self.text("i2.on_this_iphone") }
 
   /// Sounds, badges and banners
@@ -1406,7 +1427,7 @@ public enum Words {
   /// Open
   public static func mAfterDeletingOpen() -> String { Self.text("m_after_deleting.open") }
 
-  /// STILL ON THIS PHONE
+  /// Still on this phone
   public static func mAfterDeletingStillOnThisPhone() -> String { Self.text("m_after_deleting.still_on_this_phone") }
 
   /// This account is deleted
@@ -1481,7 +1502,7 @@ public enum Words {
   /// What goes
   public static func mDeleteWhatGoes() -> String { Self.text("m_delete.what_goes") }
 
-  /// WHAT STAYS
+  /// What stays
   public static func mDeleteWhatStays() -> String { Self.text("m_delete.what_stays") }
 
   /// You can close this page. Dilla on this phone signs out by itself.
@@ -1547,10 +1568,10 @@ public enum Words {
   /// Change
   public static func mSignInChange() -> String { Self.text("m_sign_in.change") }
 
-  /// BY INSTANCE
+  /// By instance
   public static func mStorageByInstance() -> String { Self.text("m_storage.by_instance") }
 
-  /// CAN BE FREED
+  /// Can be freed
   public static func mStorageCanBeFreed() -> String { Self.text("m_storage.can_be_freed") }
 
   /// Free
@@ -1559,7 +1580,7 @@ public enum Words {
   /// Messages older than 30 days
   public static func mStorageMessagesOlderThan30Days() -> String { Self.text("m_storage.messages_older_than_30_days") }
 
-  /// ON THE INSTANCE
+  /// On the instance
   public static func mStorageOnTheInstance() -> String { Self.text("m_storage.on_the_instance") }
 
   /// Pictures and files
@@ -1793,8 +1814,17 @@ public enum Words {
   /// Profile
   public static func profileTitle() -> String { Self.text("profile.title") }
 
+  /// Read the recovery key aloud
+  public static func readAloudRecoveryKey() -> String { Self.text("readAloud.recoveryKey") }
+
   /// You are no longer in {server}.
   public static func removedNotice(server: String) -> String { Self.text("removed.notice", server) }
+
+  /// Your history is restored.
+  public static func restoreDone() -> String { Self.text("restore.done") }
+
+  /// Some of your history couldn’t be restored.
+  public static func restoreGaps() -> String { Self.text("restore.gaps") }
 
   /// Restoring your history
   public static func restoreTitle() -> String { Self.text("restore.title") }
@@ -1949,6 +1979,9 @@ public enum Words {
   /// This server needs an update before this app can connect. Ask its admin.
   public static func shellBannerInstanceTooOld() -> String { Self.text("shell.banner.instanceTooOld") }
 
+  /// Couldn’t reach the server. Try again.
+  public static func shellBannerUnreachable() -> String { Self.text("shell.banner.unreachable") }
+
   /// Mark as read
   public static func shellChannelsMarkRead() -> String { Self.text("shell.channels.markRead") }
 
@@ -2102,6 +2135,9 @@ public enum Words {
   /// uploading
   public static func shellTrayUploading() -> String { Self.text("shell.tray.uploading") }
 
+  /// That looks like a backup code, not the recovery key. This step needs the 52-character recovery key you saved when you created the account.
+  public static func signInKeyIsBackupCode() -> String { Self.text("signIn.key.isBackupCode") }
+
   /// Search
   public static func signalSettingsKeyboardSearch() -> String { Self.text("signalSettings.keyboard.search") }
 
@@ -2120,6 +2156,12 @@ public enum Words {
   /// This device is now one of your devices.
   public static func signinDoneBody() -> String { Self.text("signin.done.body") }
 
+  /// This account already has as many devices as {instance} allows. Remove one in Settings on another device first.
+  public static func signinErrorDeviceCap(instance: String) -> String { Self.text("signin.error.deviceCap", instance) }
+
+  /// A recovery key has 52 characters.
+  public static func signinErrorKeyLength() -> String { Self.text("signin.error.keyLength") }
+
   /// That username and password did not work.
   public static func signinErrorLoginFailed() -> String { Self.text("signin.error.loginFailed") }
 
@@ -2131,6 +2173,9 @@ public enum Words {
 
   /// Too many sign-in attempts. Try again in {seconds} s.
   public static func signinErrorTooMany(seconds: Int) -> String { Self.text("signin.error.tooMany", seconds) }
+
+  /// That code did not work. Sign in again with a fresh code.
+  public static func signinErrorTotpFailed() -> String { Self.text("signin.error.totpFailed") }
 
   /// This is not the recovery key of this account. Check every character.
   public static func signinErrorWrongKey() -> String { Self.text("signin.error.wrongKey") }

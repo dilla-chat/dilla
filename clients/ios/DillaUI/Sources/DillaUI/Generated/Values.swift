@@ -131,6 +131,10 @@ public enum Colors {
   public static let avatarInitials: Color = Color(.sRGB, red: 255 / 255, green: 255 / 255, blue: 255 / 255, opacity: 1)
   /// Read from K-2-rows.
   public static let knob: Color = Color(.sRGB, red: 242 / 255, green: 244 / 255, blue: 247 / 255, opacity: 1)
+  /// Read from T-414.
+  public static let icChipOnPicture: Color = Color(.sRGB, red: 0 / 255, green: 0 / 255, blue: 0 / 255, opacity: 1)
+  /// Read from T-414.
+  public static let icChipOnPictureOutline: Color = Color(.sRGB, red: 255 / 255, green: 255 / 255, blue: 255 / 255, opacity: 1)
   public static let avatarGround0: Color = Color(.sRGB, red: 59 / 255, green: 105 / 255, blue: 155 / 255, opacity: 1)
   public static let avatarGround1: Color = Color(.sRGB, red: 152 / 255, green: 59 / 255, blue: 155 / 255, opacity: 1)
   public static let avatarGround2: Color = Color(.sRGB, red: 166 / 255, green: 72 / 255, blue: 48 / 255, opacity: 1)
@@ -685,6 +689,20 @@ public enum Sizes {
   public static let headerCall: CGFloat = 56
   /// Read from Channel.
   public static let headerChannel: CGFloat = 48
+  /// Read from Start.
+  public static let brandTile: CGFloat = 24
+  /// Read from Start.
+  public static let startTitleTop: CGFloat = 28
+  /// Read from Start.
+  public static let startCaretWidth: CGFloat = 16
+  /// Read from Start.
+  public static let startCaretHeight: CGFloat = 32
+  /// Read from Added.
+  public static let cardPadding: CGFloat = 16
+  /// Read from States-A-3.
+  public static let choiceCardPadding: CGFloat = 14
+  /// Read from States-C-1.
+  public static let skeletonRow: CGFloat = 56
 }
 
 /// The text styles at the normal text size, and the largest each grows to.

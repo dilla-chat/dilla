@@ -4,6 +4,8 @@
     <string name="s4_1_checking_with_the_server">checking with the server…</string>
     <string name="s4_1_handle_last_seen_online_time">%1$s · last seen online %2$s</string>
     <string name="s4_1_this_is_taking_longer_than">This is taking longer than usual. Nothing is wrong with your messages.</string>
+    <string name="s4_13_category_collapsed">collapsed</string>
+    <string name="s4_13_category_expanded">expanded</string>
     <string name="s4_13_channel_actions">Channel actions</string>
     <string name="s4_13_connected">Connected.</string>
     <string name="s4_13_fit">Fit</string>
@@ -19,7 +21,6 @@
     <string name="s4_13_next">Next</string>
     <string name="s4_13_picture_n_of_total">picture, %1$,d of %2$,d</string>
     <string name="s4_13_previous">Previous</string>
-    <string name="s4_13_read_the_recovery_key_aloud">Read the recovery key aloud</string>
     <string name="s4_13_reply_to_name_text">reply to %1$s: %2$s</string>
     <string name="s4_13_the_call_ended">The call ended.</string>
     <string name="s4_13_who_is_here">Who is here</string>
@@ -95,8 +96,8 @@
     <string name="a2_step_1_both_open_instance_in_a">Both open %1$s in a sign-in sheet, then bring you back here.</string>
     <string name="a2_step_1_have_an_invite_create_an">Have an invite? Create an account</string>
     <string name="a2_step_1_instances">Instances</string>
-    <string name="a2_step_1_other_ways">OTHER WAYS</string>
-    <string name="a2_step_1_sign_in_step_n_of">SIGN IN · STEP %1$,d OF 4</string>
+    <string name="a2_step_1_other_ways">Other ways</string>
+    <string name="a2_step_1_sign_in_step_n_of">Sign in · step %1$,d of 4</string>
     <string name="a2_step_2_digit">Digit</string>
     <string name="a2_step_2_six_digit_code">Six-digit code</string>
     <string name="a2_step_2_your_phone_can_fill_the">Your phone can fill the code in. If the authenticator is another app on this phone, go and fetch it: this step waits for you.</string>
@@ -105,7 +106,7 @@
     <string name="a3_use_another_instance">Use another instance</string>
     <string name="a3_step_1_already_have_an_account_sign">Already have an account? Sign in</string>
     <string name="a3_step_1_connect_to_instance">Connect to %1$s?</string>
-    <string name="a3_step_1_new_instance">NEW INSTANCE</string>
+    <string name="a3_step_1_new_instance">New instance</string>
     <string name="a3_step_1_only_continue_if_you_recognize">Only continue if you recognize this address. Your account and conversations stay with that instance.</string>
     <string name="a3_step_1_you_opened_an_invite_check">You opened an invite. Check the address before you go on.</string>
     <string name="a3_step_2_at_least_12_characters_your">At least 12 characters. Your phone can suggest and save one.</string>
@@ -254,6 +255,8 @@
     <string name="chperm_create_private">Private channel</string>
     <string name="chperm_privateTag">private</string>
     <string name="d_discard">Discard</string>
+    <string name="d1_day_today">Today</string>
+    <string name="d1_day_yesterday">Yesterday</string>
     <string name="d1_messages_show_as_soon_as">Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later.</string>
     <string name="d1_this_is_where_the_channel">This is where the channel begins.</string>
     <string name="d2_blocked_message">Blocked message</string>
@@ -282,7 +285,7 @@
     <string name="d_a_channel_message_from_name_open_actions">Message from %1$s. Open actions</string>
     <string name="d_e_a_any_file_on_this_phone">Any file on this phone or in the cloud</string>
     <string name="d_e_a_attach">Attach</string>
-    <string name="d_e_a_attach_up_to_10_25">ATTACH · UP TO 10, 25 MB EACH</string>
+    <string name="d_e_a_attach_up_to_10_25">Attach · up to 10, 25 MB each</string>
     <string name="d_e_a_back_to_messages">Back to messages</string>
     <string name="d_e_a_block_name">Block %1$s</string>
     <string name="d_e_a_call_name">Call %1$s</string>
@@ -333,6 +336,7 @@
     <string name="e3_dont_send_it">Don’t send it</string>
     <string name="e3_name_is_size">%1$s is %2$s</string>
     <string name="e3_send_a_smaller_version_about">Send a smaller version · about %1$s</string>
+    <string name="enrol_expired">Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again.</string>
     <string name="factor_back">Back</string>
     <string name="factor_choose_app">Authenticator app</string>
     <string name="factor_choose_label">Second factor</string>
@@ -350,6 +354,9 @@
     <string name="factorSettings_title">Sign-in</string>
     <string name="factorSettings_totp_add">Add authenticator app</string>
     <string name="factorSignin_oidc_submit">Sign in with your identity provider</string>
+    <string name="factorSignin_oidc_working">Finish signing in in your browser…</string>
+    <string name="factorSignin_passkey_otherAccount">That passkey belongs to another account.</string>
+    <string name="factorSignin_passkey_unknown">%1$s does not know this passkey. It may belong to another account or another server.</string>
     <string name="factorSignin_useBackup">Use a backup code</string>
     <string name="factorSignin_usePasskey">Sign in with a passkey</string>
     <string name="g_calling_name_leaves_where">Calling %1$s leaves %2$s.</string>
@@ -364,16 +371,16 @@
     </plurals>
     <string name="g1_messages_n_unread">%1$,d unread</string>
     <string name="g2_search_members">Search members</string>
-    <string name="g3_history">HISTORY</string>
+    <string name="g3_history">History</string>
     <string name="g3_on_for_you_not_yet">On for you. Not yet for %1$s.</string>
-    <string name="g3_safety">SAFETY</string>
+    <string name="g3_safety">Safety</string>
     <string name="g3_to_report_something_press_and">To report something, press and hold the message.</string>
     <string name="g4_mentions_direct_messages_and_missed">Mentions, direct messages and missed calls show up here.</string>
-    <string name="g4_activity_earlier">EARLIER</string>
+    <string name="g4_activity_earlier">Earlier</string>
     <string name="g4_activity_mentioned_you">mentioned you:</string>
     <string name="g4_activity_mentions_unread_direct_messages_and">Mentions, unread direct messages and missed calls.</string>
     <string name="g4_activity_missed_call">Missed call</string>
-    <string name="g4_activity_new_n">NEW · %1$,d</string>
+    <string name="g4_activity_new_n">New · %1$,d</string>
     <string name="g4_activity_show_older">Show older</string>
     <string name="g5_direct_messages">Direct messages</string>
     <string name="g5_everywhere">Everywhere</string>
@@ -405,8 +412,8 @@
     <string name="h2_h3_report_the_report_was_not_sent">The report was not sent and is not kept. Send it again when you are connected.</string>
     <string name="h2_h3_report_this_message_was_deleted">This message was deleted</string>
     <string name="h2_h3_report_this_one_message_as_tor">This one message as %1$s sent it, with your name and the time. No reason, no note, and nothing else from #%2$s.</string>
-    <string name="h2_h3_report_what_is_sent">WHAT IS SENT</string>
-    <string name="h2_h3_report_who_reads_it">WHO READS IT</string>
+    <string name="h2_h3_report_what_is_sent">What is sent</string>
+    <string name="h2_h3_report_who_reads_it">Who reads it</string>
     <string name="h2_h3_report_you_reported_this_message">You reported this message</string>
     <string name="h2_too_late_blocked_people_cant_ring_you">Blocked people can’t ring you, and their messages don’t count as unread. They are not told.</string>
     <string name="h2_too_late_instance_no_longer_holds_it">%1$s no longer holds it, so there is nothing to send. In direct messages the host keeps a message only until everyone’s devices have it, and 30 days at most.</string>
@@ -436,7 +443,7 @@
     <string name="i2_dilla_works_without_them_you">Dilla works without them: you see what is new when you open it. Your choices below are kept and apply once notifications are allowed.</string>
     <string name="i2_do_not_disturb_is_on">Do not disturb is on</string>
     <string name="i2_nothing_notifies_and_no_call">Nothing notifies and no call rings, on any of your devices.</string>
-    <string name="i2_on_this_iphone">ON THIS PHONE</string>
+    <string name="i2_on_this_iphone">On this phone</string>
     <string name="i2_sounds_badges_and_banners">Sounds, badges and banners</string>
     <string name="i2_system_settings">System settings</string>
     <string name="i2_turn_off">Turn off</string>
@@ -507,7 +514,7 @@
     <string name="m_after_deleting_connect_to_another_instance">Connect to another instance</string>
     <string name="m_after_deleting_handle_on_instance_and_its">%1$s on %2$s and its devices are removed. This phone is signed out of it.</string>
     <string name="m_after_deleting_open">Open</string>
-    <string name="m_after_deleting_still_on_this_phone">STILL ON THIS PHONE</string>
+    <string name="m_after_deleting_still_on_this_phone">Still on this phone</string>
     <string name="m_after_deleting_this_account_is_deleted">This account is deleted</string>
     <string name="m_appearance_text_size_and_contrast_follow">Text size and contrast follow the phone’s settings. Dilla is dark only in this version.</string>
     <string name="m_confirm_use_a_code_or_a">Use a code or a passkey</string>
@@ -535,7 +542,7 @@
     <string name="m_delete_type_your_password_to_delete">Type your password to delete this account.</string>
     <string name="m_delete_use_a_passkey_instead">Use a passkey instead</string>
     <string name="m_delete_what_goes">What goes</string>
-    <string name="m_delete_what_stays">WHAT STAYS</string>
+    <string name="m_delete_what_stays">What stays</string>
     <string name="m_delete_you_can_close_this_page">You can close this page. Dilla on this phone signs out by itself.</string>
     <string name="m_delete_you_own_this_server_an">You own this server. An account that owns a server can’t be deleted, because the server would be left without an owner.</string>
     <string name="m_delete_your_account_and_its_devices">Your account and its devices are removed. The name %1$s stays taken.</string>
@@ -557,11 +564,11 @@
     <string name="m_safety_numbers_compare_a_number_with_the">Compare a number with the person, face to face or in another way you trust.</string>
     <string name="m_sign_in_any_change_here_first_asks">Any change here first asks you to confirm it is you.</string>
     <string name="m_sign_in_change">Change</string>
-    <string name="m_storage_by_instance">BY INSTANCE</string>
-    <string name="m_storage_can_be_freed">CAN BE FREED</string>
+    <string name="m_storage_by_instance">By instance</string>
+    <string name="m_storage_can_be_freed">Can be freed</string>
     <string name="m_storage_free">Free</string>
     <string name="m_storage_messages_older_than_30_days">Messages older than 30 days</string>
-    <string name="m_storage_on_the_instance">ON THE INSTANCE</string>
+    <string name="m_storage_on_the_instance">On the instance</string>
     <string name="m_storage_pictures_and_files">Pictures and files</string>
     <string name="m_storage_they_are_fetched_again_when">They are fetched again when you open them.</string>
     <string name="m_storage_they_may_not_come_back">They may not come back: only your own backup holds them.</string>
@@ -639,7 +646,10 @@
     <string name="profile_footnote">Name, status and bio are stored readable by the host, unlike messages.</string>
     <string name="profile_status_label">Status message</string>
     <string name="profile_title">Profile</string>
+    <string name="readAloud_recoveryKey">Read the recovery key aloud</string>
     <string name="removed_notice">You are no longer in %1$s.</string>
+    <string name="restore_done">Your history is restored.</string>
+    <string name="restore_gaps">Some of your history couldn’t be restored.</string>
     <string name="restore_title">Restoring your history</string>
     <string name="room_n_here">%1$,d here</string>
     <string name="room_nobody_else_is_here_yet">Nobody else is here yet.</string>
@@ -694,6 +704,7 @@
     <string name="shell_banner_clientTooOld">This server needs a newer client. Update the app.</string>
     <string name="shell_banner_dismiss">Dismiss</string>
     <string name="shell_banner_instanceTooOld">This server needs an update before this app can connect. Ask its admin.</string>
+    <string name="shell_banner_unreachable">Couldn’t reach the server. Try again.</string>
     <string name="shell_channels_markRead">Mark as read</string>
     <string name="shell_composer_emoji">Emoji</string>
     <string name="shell_composer_label">Message #%1$s</string>
@@ -748,16 +759,20 @@
     <string name="shell_tray_ready">ready</string>
     <string name="shell_tray_remove">Remove %1$s</string>
     <string name="shell_tray_uploading">uploading</string>
+    <string name="signIn_key_isBackupCode">That looks like a backup code, not the recovery key. This step needs the 52-character recovery key you saved when you created the account.</string>
     <string name="signalSettings_keyboard_search">Search</string>
     <string name="signalSettings_menu_notifyAll">Notify: all messages</string>
     <string name="signalSettings_menu_notifyDefault">Notify: default</string>
     <string name="signalSettings_menu_notifyMentions">Notify: mentions only</string>
     <string name="signalSettings_menu_notifyNothing">Notify: nothing</string>
     <string name="signin_done_body">This device is now one of your devices.</string>
+    <string name="signin_error_deviceCap">This account already has as many devices as %1$s allows. Remove one in Settings on another device first.</string>
+    <string name="signin_error_keyLength">A recovery key has 52 characters.</string>
     <string name="signin_error_loginFailed">That username and password did not work.</string>
     <string name="signin_error_network">The connection dropped. Check it and try again.</string>
     <string name="signin_error_noBackup">This account has no recovery data on %1$s. It was created before recovery existed, and its first device has not been online since. Open it there first.</string>
     <string name="signin_error_tooMany">Too many sign-in attempts. Try again in %1$,d s.</string>
+    <string name="signin_error_totpFailed">That code did not work. Sign in again with a fresh code.</string>
     <string name="signin_error_wrongKey">This is not the recovery key of this account. Check every character.</string>
     <string name="signin_key_hint">%1$,d of 52 characters</string>
     <string name="signin_key_submit">Add device</string>

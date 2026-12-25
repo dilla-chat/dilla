@@ -34,6 +34,28 @@
         }
       }
     },
+    "4_13.category_collapsed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "collapsed"
+          }
+        }
+      }
+    },
+    "4_13.category_expanded": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "expanded"
+          }
+        }
+      }
+    },
     "4_13.channel_actions": {
       "extractionState": "manual",
       "localizations": {
@@ -195,17 +217,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Previous"
-          }
-        }
-      }
-    },
-    "4_13.read_the_recovery_key_aloud": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Read the recovery key aloud"
           }
         }
       }
@@ -1041,7 +1052,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "OTHER WAYS"
+            "value": "Other ways"
           }
         }
       }
@@ -1052,7 +1063,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "SIGN IN · STEP %1$lld OF 4"
+            "value": "Sign in · step %1$lld of 4"
           }
         }
       }
@@ -1151,7 +1162,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "NEW INSTANCE"
+            "value": "New instance"
           }
         }
       }
@@ -2619,6 +2630,28 @@
         }
       }
     },
+    "d1.day_today": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Today"
+          }
+        }
+      }
+    },
+    "d1.day_yesterday": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yesterday"
+          }
+        }
+      }
+    },
     "d1.messages_show_as_soon_as": {
       "extractionState": "manual",
       "localizations": {
@@ -2911,7 +2944,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "ATTACH · UP TO 10, 25 MB EACH"
+            "value": "Attach · up to 10, 25 MB each"
           }
         }
       }
@@ -3444,6 +3477,17 @@
         }
       }
     },
+    "enrol.expired": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again."
+          }
+        }
+      }
+    },
     "factor.back": {
       "extractionState": "manual",
       "localizations": {
@@ -3631,6 +3675,39 @@
         }
       }
     },
+    "factorSignin.oidc.working": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finish signing in in your browser…"
+          }
+        }
+      }
+    },
+    "factorSignin.passkey.otherAccount": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That passkey belongs to another account."
+          }
+        }
+      }
+    },
+    "factorSignin.passkey.unknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ does not know this passkey. It may belong to another account or another server."
+          }
+        }
+      }
+    },
     "factorSignin.useBackup": {
       "extractionState": "manual",
       "localizations": {
@@ -3780,7 +3857,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "HISTORY"
+            "value": "History"
           }
         }
       }
@@ -3802,7 +3879,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "SAFETY"
+            "value": "Safety"
           }
         }
       }
@@ -3835,7 +3912,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "EARLIER"
+            "value": "Earlier"
           }
         }
       }
@@ -3879,7 +3956,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "NEW · %1$lld"
+            "value": "New · %1$lld"
           }
         }
       }
@@ -4231,7 +4308,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "WHAT IS SENT"
+            "value": "What is sent"
           }
         }
       }
@@ -4242,7 +4319,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "WHO READS IT"
+            "value": "Who reads it"
           }
         }
       }
@@ -4583,7 +4660,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "ON THIS IPHONE"
+            "value": "On this iPhone"
           }
         }
       }
@@ -5364,7 +5441,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "STILL ON THIS PHONE"
+            "value": "Still on this phone"
           }
         }
       }
@@ -5661,7 +5738,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "WHAT STAYS"
+            "value": "What stays"
           }
         }
       }
@@ -5903,7 +5980,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "BY INSTANCE"
+            "value": "By instance"
           }
         }
       }
@@ -5914,7 +5991,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "CAN BE FREED"
+            "value": "Can be freed"
           }
         }
       }
@@ -5947,7 +6024,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "ON THE INSTANCE"
+            "value": "On the instance"
           }
         }
       }
@@ -6799,6 +6876,17 @@
         }
       }
     },
+    "readAloud.recoveryKey": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read the recovery key aloud"
+          }
+        }
+      }
+    },
     "removed.notice": {
       "extractionState": "manual",
       "localizations": {
@@ -6806,6 +6894,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "You are no longer in %1$@."
+          }
+        }
+      }
+    },
+    "restore.done": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your history is restored."
+          }
+        }
+      }
+    },
+    "restore.gaps": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some of your history couldn’t be restored."
           }
         }
       }
@@ -7393,6 +7503,17 @@
         }
       }
     },
+    "shell.banner.unreachable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t reach the server. Try again."
+          }
+        }
+      }
+    },
     "shell.channels.markRead": {
       "extractionState": "manual",
       "localizations": {
@@ -7976,6 +8097,17 @@
         }
       }
     },
+    "signIn.key.isBackupCode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That looks like a backup code, not the recovery key. This step needs the 52-character recovery key you saved when you created the account."
+          }
+        }
+      }
+    },
     "signalSettings.keyboard.search": {
       "extractionState": "manual",
       "localizations": {
@@ -8042,6 +8174,28 @@
         }
       }
     },
+    "signin.error.deviceCap": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This account already has as many devices as %1$@ allows. Remove one in Settings on another device first."
+          }
+        }
+      }
+    },
+    "signin.error.keyLength": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A recovery key has 52 characters."
+          }
+        }
+      }
+    },
     "signin.error.loginFailed": {
       "extractionState": "manual",
       "localizations": {
@@ -8082,6 +8236,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Too many sign-in attempts. Try again in %1$lld s."
+          }
+        }
+      }
+    },
+    "signin.error.totpFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That code did not work. Sign in again with a fresh code."
           }
         }
       }

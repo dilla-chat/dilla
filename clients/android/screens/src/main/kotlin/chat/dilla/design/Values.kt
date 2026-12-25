@@ -127,6 +127,10 @@ object Colors {
     val avatarInitials: Color = Color(0xFFFFFFFF)
     /** Read from K-2-rows. */
     val knob: Color = Color(0xFFF2F4F7)
+    /** Read from T-414. */
+    val icChipOnPicture: Color = Color(0xFF000000)
+    /** Read from T-414. */
+    val icChipOnPictureOutline: Color = Color(0xFFFFFFFF)
     val avatarGround0: Color = Color(0xFF3B699B)
     val avatarGround1: Color = Color(0xFF983B9B)
     val avatarGround2: Color = Color(0xFFA64830)
@@ -681,6 +685,20 @@ object Sizes {
     val headerCall: Dp = 56.dp
     /** Read from Channel. */
     val headerChannel: Dp = 48.dp
+    /** Read from Start. */
+    val brandTile: Dp = 24.dp
+    /** Read from Start. */
+    val startTitleTop: Dp = 28.dp
+    /** Read from Start. */
+    val startCaretWidth: Dp = 16.dp
+    /** Read from Start. */
+    val startCaretHeight: Dp = 32.dp
+    /** Read from Added. */
+    val cardPadding: Dp = 16.dp
+    /** Read from States-A-3. */
+    val choiceCardPadding: Dp = 14.dp
+    /** Read from States-C-1. */
+    val skeletonRow: Dp = 56.dp
 }
 
 /** The text styles at the normal text size, and the largest each grows to. */

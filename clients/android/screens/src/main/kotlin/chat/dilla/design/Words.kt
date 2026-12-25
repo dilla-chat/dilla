@@ -23,6 +23,16 @@ object Words {
     fun s41ThisIsTakingLongerThan(): String =
         stringResource(R.string.s4_1_this_is_taking_longer_than)
 
+    /** collapsed */
+    @Composable
+    fun s413CategoryCollapsed(): String =
+        stringResource(R.string.s4_13_category_collapsed)
+
+    /** expanded */
+    @Composable
+    fun s413CategoryExpanded(): String =
+        stringResource(R.string.s4_13_category_expanded)
+
     /** Channel actions */
     @Composable
     fun s413ChannelActions(): String =
@@ -97,11 +107,6 @@ object Words {
     @Composable
     fun s413Previous(): String =
         stringResource(R.string.s4_13_previous)
-
-    /** Read the recovery key aloud */
-    @Composable
-    fun s413ReadTheRecoveryKeyAloud(): String =
-        stringResource(R.string.s4_13_read_the_recovery_key_aloud)
 
     /** reply to {name}: {text} */
     @Composable
@@ -463,12 +468,12 @@ object Words {
     fun a2Step1Instances(): String =
         stringResource(R.string.a2_step_1_instances)
 
-    /** OTHER WAYS */
+    /** Other ways */
     @Composable
     fun a2Step1OtherWays(): String =
         stringResource(R.string.a2_step_1_other_ways)
 
-    /** SIGN IN · STEP {n} OF 4 */
+    /** Sign in · step {n} of 4 */
     @Composable
     fun a2Step1SignInStepNOf(n: Int): String =
         stringResource(R.string.a2_step_1_sign_in_step_n_of, n)
@@ -513,7 +518,7 @@ object Words {
     fun a3Step1ConnectToInstance(instance: String): String =
         stringResource(R.string.a3_step_1_connect_to_instance, instance)
 
-    /** NEW INSTANCE */
+    /** New instance */
     @Composable
     fun a3Step1NewInstance(): String =
         stringResource(R.string.a3_step_1_new_instance)
@@ -1228,6 +1233,16 @@ object Words {
     fun dDiscard(): String =
         stringResource(R.string.d_discard)
 
+    /** Today */
+    @Composable
+    fun d1DayToday(): String =
+        stringResource(R.string.d1_day_today)
+
+    /** Yesterday */
+    @Composable
+    fun d1DayYesterday(): String =
+        stringResource(R.string.d1_day_yesterday)
+
     /** Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later. */
     @Composable
     fun d1MessagesShowAsSoonAs(): String =
@@ -1338,7 +1353,7 @@ object Words {
     fun dEAAttach(): String =
         stringResource(R.string.d_e_a_attach)
 
-    /** ATTACH · UP TO 10, 25 MB EACH */
+    /** Attach · up to 10, 25 MB each */
     @Composable
     fun dEAAttachUpTo1025(): String =
         stringResource(R.string.d_e_a_attach_up_to_10_25)
@@ -1548,6 +1563,11 @@ object Words {
     fun e3SendASmallerVersionAbout(size: String): String =
         stringResource(R.string.e3_send_a_smaller_version_about, size)
 
+    /** Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again. */
+    @Composable
+    fun enrolExpired(): String =
+        stringResource(R.string.enrol_expired)
+
     /** Back */
     @Composable
     fun factorBack(): String =
@@ -1633,6 +1653,21 @@ object Words {
     fun factorSigninOidcSubmit(): String =
         stringResource(R.string.factorSignin_oidc_submit)
 
+    /** Finish signing in in your browser… */
+    @Composable
+    fun factorSigninOidcWorking(): String =
+        stringResource(R.string.factorSignin_oidc_working)
+
+    /** That passkey belongs to another account. */
+    @Composable
+    fun factorSigninPasskeyOtherAccount(): String =
+        stringResource(R.string.factorSignin_passkey_otherAccount)
+
+    /** {instance} does not know this passkey. It may belong to another account or another server. */
+    @Composable
+    fun factorSigninPasskeyUnknown(instance: String): String =
+        stringResource(R.string.factorSignin_passkey_unknown, instance)
+
     /** Use a backup code */
     @Composable
     fun factorSigninUseBackup(): String =
@@ -1688,7 +1723,7 @@ object Words {
     fun g2SearchMembers(): String =
         stringResource(R.string.g2_search_members)
 
-    /** HISTORY */
+    /** History */
     @Composable
     fun g3History(): String =
         stringResource(R.string.g3_history)
@@ -1698,7 +1733,7 @@ object Words {
     fun g3OnForYouNotYet(name: String): String =
         stringResource(R.string.g3_on_for_you_not_yet, name)
 
-    /** SAFETY */
+    /** Safety */
     @Composable
     fun g3Safety(): String =
         stringResource(R.string.g3_safety)
@@ -1713,7 +1748,7 @@ object Words {
     fun g4MentionsDirectMessagesAndMissed(): String =
         stringResource(R.string.g4_mentions_direct_messages_and_missed)
 
-    /** EARLIER */
+    /** Earlier */
     @Composable
     fun g4ActivityEarlier(): String =
         stringResource(R.string.g4_activity_earlier)
@@ -1733,7 +1768,7 @@ object Words {
     fun g4ActivityMissedCall(): String =
         stringResource(R.string.g4_activity_missed_call)
 
-    /** NEW · {n} */
+    /** New · {n} */
     @Composable
     fun g4ActivityNewN(n: Int): String =
         stringResource(R.string.g4_activity_new_n, n)
@@ -1893,12 +1928,12 @@ object Words {
     fun h2H3ReportThisOneMessageAsTor(name: String, channel: String): String =
         stringResource(R.string.h2_h3_report_this_one_message_as_tor, name, channel)
 
-    /** WHAT IS SENT */
+    /** What is sent */
     @Composable
     fun h2H3ReportWhatIsSent(): String =
         stringResource(R.string.h2_h3_report_what_is_sent)
 
-    /** WHO READS IT */
+    /** Who reads it */
     @Composable
     fun h2H3ReportWhoReadsIt(): String =
         stringResource(R.string.h2_h3_report_who_reads_it)
@@ -2033,7 +2068,7 @@ object Words {
     fun i2NothingNotifiesAndNoCall(): String =
         stringResource(R.string.i2_nothing_notifies_and_no_call)
 
-    /** ON THIS PHONE */
+    /** On this phone */
     @Composable
     fun i2OnThisIphone(): String =
         stringResource(R.string.i2_on_this_iphone)
@@ -2373,7 +2408,7 @@ object Words {
     fun mAfterDeletingOpen(): String =
         stringResource(R.string.m_after_deleting_open)
 
-    /** STILL ON THIS PHONE */
+    /** Still on this phone */
     @Composable
     fun mAfterDeletingStillOnThisPhone(): String =
         stringResource(R.string.m_after_deleting_still_on_this_phone)
@@ -2498,7 +2533,7 @@ object Words {
     fun mDeleteWhatGoes(): String =
         stringResource(R.string.m_delete_what_goes)
 
-    /** WHAT STAYS */
+    /** What stays */
     @Composable
     fun mDeleteWhatStays(): String =
         stringResource(R.string.m_delete_what_stays)
@@ -2608,12 +2643,12 @@ object Words {
     fun mSignInChange(): String =
         stringResource(R.string.m_sign_in_change)
 
-    /** BY INSTANCE */
+    /** By instance */
     @Composable
     fun mStorageByInstance(): String =
         stringResource(R.string.m_storage_by_instance)
 
-    /** CAN BE FREED */
+    /** Can be freed */
     @Composable
     fun mStorageCanBeFreed(): String =
         stringResource(R.string.m_storage_can_be_freed)
@@ -2628,7 +2663,7 @@ object Words {
     fun mStorageMessagesOlderThan30Days(): String =
         stringResource(R.string.m_storage_messages_older_than_30_days)
 
-    /** ON THE INSTANCE */
+    /** On the instance */
     @Composable
     fun mStorageOnTheInstance(): String =
         stringResource(R.string.m_storage_on_the_instance)
@@ -3018,10 +3053,25 @@ object Words {
     fun profileTitle(): String =
         stringResource(R.string.profile_title)
 
+    /** Read the recovery key aloud */
+    @Composable
+    fun readAloudRecoveryKey(): String =
+        stringResource(R.string.readAloud_recoveryKey)
+
     /** You are no longer in {server}. */
     @Composable
     fun removedNotice(server: String): String =
         stringResource(R.string.removed_notice, server)
+
+    /** Your history is restored. */
+    @Composable
+    fun restoreDone(): String =
+        stringResource(R.string.restore_done)
+
+    /** Some of your history couldn’t be restored. */
+    @Composable
+    fun restoreGaps(): String =
+        stringResource(R.string.restore_gaps)
 
     /** Restoring your history */
     @Composable
@@ -3278,6 +3328,11 @@ object Words {
     fun shellBannerInstanceTooOld(): String =
         stringResource(R.string.shell_banner_instanceTooOld)
 
+    /** Couldn’t reach the server. Try again. */
+    @Composable
+    fun shellBannerUnreachable(): String =
+        stringResource(R.string.shell_banner_unreachable)
+
     /** Mark as read */
     @Composable
     fun shellChannelsMarkRead(): String =
@@ -3533,6 +3588,11 @@ object Words {
     fun shellTrayUploading(): String =
         stringResource(R.string.shell_tray_uploading)
 
+    /** That looks like a backup code, not the recovery key. This step needs the 52-character recovery key you saved when you created the account. */
+    @Composable
+    fun signInKeyIsBackupCode(): String =
+        stringResource(R.string.signIn_key_isBackupCode)
+
     /** Search */
     @Composable
     fun signalSettingsKeyboardSearch(): String =
@@ -3563,6 +3623,16 @@ object Words {
     fun signinDoneBody(): String =
         stringResource(R.string.signin_done_body)
 
+    /** This account already has as many devices as {instance} allows. Remove one in Settings on another device first. */
+    @Composable
+    fun signinErrorDeviceCap(instance: String): String =
+        stringResource(R.string.signin_error_deviceCap, instance)
+
+    /** A recovery key has 52 characters. */
+    @Composable
+    fun signinErrorKeyLength(): String =
+        stringResource(R.string.signin_error_keyLength)
+
     /** That username and password did not work. */
     @Composable
     fun signinErrorLoginFailed(): String =
@@ -3582,6 +3652,11 @@ object Words {
     @Composable
     fun signinErrorTooMany(seconds: Int): String =
         stringResource(R.string.signin_error_tooMany, seconds)
+
+    /** That code did not work. Sign in again with a fresh code. */
+    @Composable
+    fun signinErrorTotpFailed(): String =
+        stringResource(R.string.signin_error_totpFailed)
 
     /** This is not the recovery key of this account. Check every character. */
     @Composable
