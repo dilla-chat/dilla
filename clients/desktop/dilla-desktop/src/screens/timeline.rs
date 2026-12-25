@@ -183,8 +183,8 @@ pub fn centred_offset(top: f32, height: f32, viewport: f32, inner: f32) -> f32 {
     (top + height / 2.0 - viewport / 2.0).clamp(0.0, (inner - viewport).max(0.0))
 }
 
-/// The first item of the log the reader (`viewer`) has not read: `state Ok`, not theirs from any device, and stored after `last_read` (the read
-/// marker the view opened with). The "new messages" divider sits above it.
+/// The first item of the log the reader (`viewer`) has not read: `state Ok`, not theirs from any device, and stored after
+/// `last_read` (the read marker the view opened with). The "new messages" divider sits above it.
 pub fn divider_before(
     items: &[TimelineItem],
     viewer: Option<UserId>,
@@ -4994,6 +4994,29 @@ mod tests {
         items[4].sender_user = Some(UserId([8; 16]));
         assert!(!items[4].own);
         assert_eq!(divider_before(&items, Some(UserId([8; 16])), 3), Some(5));
+    }
+
+    /// The same through the state the log reads: the viewer is the signed-in account.
+    #[test]
+    fn the_logs_divider_goes_by_the_signed_in_account() {
+        let (mut s, _, _) = poll_world(false);
+        let channel = s.channels[0].id;
+        s.account.user_id = Some(UserId([8; 16]));
+        let key = dilla_client::state::DividerKey {
+            channel,
+            thread: None,
+        };
+        s.dividers.insert(key, 3);
+        let mut items = six();
+        items[4].sender_user = s.account.user_id;
+        let tl = Timeline {
+            channel_id: channel,
+            group: Default::default(),
+            items,
+            has_earlier: false,
+        };
+        s.timelines.insert(channel, tl);
+        assert_eq!(unread_in(&s, channel), UnreadAt::Row(5));
     }
 
     #[test]

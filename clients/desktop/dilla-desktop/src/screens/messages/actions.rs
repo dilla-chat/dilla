@@ -105,8 +105,8 @@ pub const MARK_UNREAD: &str = "mark-unread";
 const PIN_MESSAGES: u64 = dilla_client::features::roles::perm::PIN_MESSAGES as u64;
 
 /// The actions of `item` for a reader with the permission `bits` over it (`moderation::bits_over_message`; `None`: not
-/// resolved yet). The author, `viewer` from any of their devices, edits and deletes it. `copyable` is the caller's fact that the row has text to copy (not a collapsed row, the gap marker or an
-/// empty body): then **Copy text** is the first entry.
+/// resolved yet). The author, `viewer` from any of their devices, edits and deletes it. `copyable` is the caller's fact that
+/// the row has text to copy (not a collapsed row, the gap marker or an empty body): then **Copy text** is the first entry.
 pub fn message_actions(
     item: &TimelineItem,
     viewer: Option<UserId>,

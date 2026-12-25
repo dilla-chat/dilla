@@ -2315,21 +2315,6 @@ mod tests {
 
         // Fix round 1, n1: the author's own message, sent from another of their devices, is their own to delete: no
         // permission, rank or reason is asked for, of the owner either.
-        let edits = |change: &dyn Fn(&mut AppState)| {
-            let (mut s, c, ch) = message_world(0);
-            change(&mut s);
-            let draft = format!("/edit message:{} text:x", MessageId([0xb; 16]).hex());
-            matches!(
-                plan_in(&s, Some(c), Some(ch), &draft),
-                Plan::Builtin {
-                    run: Builtin::Edit { .. },
-                    ..
-                }
-            )
-        };
-        assert!(edits(&own_other_device), "and to edit");
-        assert!(!edits(&same), "another person's is not");
-        assert!(!edits(&by_bot), "nor a Bot's");
         let own = |p: &Plan| {
             matches!(
                 p,
@@ -2345,6 +2330,29 @@ mod tests {
             own_other_device(s);
             s.communities[0].owner = ada;
         })));
+    }
+
+    /// Moderation Task 5: `/edit` takes the author's message whichever of their devices sent it, and nobody else's.
+    #[test]
+    fn edit_takes_the_authors_message_from_another_device() {
+        let edits = |change: &dyn Fn(&mut TimelineItem, crate::state::UserId)| {
+            let (mut s, c, ch) = message_world(0);
+            let me = s.account.user_id.unwrap();
+            for t in s.timelines.values_mut() {
+                t.items.iter_mut().for_each(|i| change(i, me));
+            }
+            let draft = format!("/edit message:{} text:x", MessageId([0xb; 16]).hex());
+            matches!(
+                plan_in(&s, Some(c), Some(ch), &draft),
+                Plan::Builtin {
+                    run: Builtin::Edit { .. },
+                    ..
+                }
+            )
+        };
+        assert!(edits(&|i, me| i.sender_user = Some(me)));
+        assert!(!edits(&|_, _| ()), "another person's");
+        assert!(!edits(&|i, _| i.bot = true), "a Bot's");
     }
 
     /// The run reads the live log again: a message that left it since the check is refused only on the permission, and the

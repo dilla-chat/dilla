@@ -64,12 +64,7 @@ pub struct Editing {
 pub(crate) fn edit_refusal<E>(
     answer: Result<Result<(), dilla_client::ClientError>, E>,
 ) -> Option<String> {
-    let code = match answer {
-        Ok(Ok(())) => return None,
-        Ok(Err(dilla_client::ClientError::Sync(code))) => code,
-        Ok(Err(dilla_client::ClientError::Stopped)) | Err(_) => "E_STOPPED".to_owned(),
-        Ok(Err(_)) => "E_NETWORK".to_owned(),
-    };
+    let code = super::actions::failure_code(&answer)?;
     Some(if code == "E_UMK_CHANGED" {
         crate::strings::t("privacy.changed").to_owned()
     } else {
@@ -813,7 +808,9 @@ impl MessageUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Only the viewer's own message, from any of their devices, can be edited (the instance refuses another's fold, and a foreign row must never show an editor).
+        // Only the viewer's own message, from any of their devices, can be edited: the core sends no edit of another
+        // person's and every receiver ignores one (the instance cannot read an edit), so a foreign row never shows an
+        // editor.
         let mine = item.mine(ctx.state.account.user_id);
         if !mine {
             return;

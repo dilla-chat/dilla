@@ -2001,47 +2001,60 @@ mod tests {
         );
     }
 
+    /// A stored post of the account of `state`, sent from this device at `ts`.
+    fn own_post(
+        state: &dilla_client::state::AppState,
+        ts: u64,
+    ) -> dilla_client::state::TimelineItem {
+        dilla_client::state::TimelineItem {
+            provenance: Default::default(),
+            previews: Vec::new(),
+            key: "s1".into(),
+            state: dilla_client::state::TimelineItemState::Ok,
+            reason: String::new(),
+            sender_user: state.account.user_id,
+            sender_device: None,
+            own: true,
+            bot: false,
+            ts,
+            body: "x".into(),
+            msg_id: Some(dilla_client::state::MessageId([1; 16])),
+            seq: Some(1),
+            edited: false,
+            reply: None,
+            reactions: Vec::new(),
+            pinned: false,
+            attachments: Vec::new(),
+            mention: false,
+            actions: Vec::new(),
+        }
+    }
+
+    /// The log of `channel` holding `item` alone.
+    fn log_of(
+        channel: ChannelId,
+        item: dilla_client::state::TimelineItem,
+    ) -> dilla_client::state::Timeline {
+        dilla_client::state::Timeline {
+            channel_id: channel,
+            group: dilla_client::state::ChannelGroupState::Active,
+            items: vec![item],
+            has_earlier: false,
+        }
+    }
+
     /// Composer.tsx: the slow-mode notice comes after `top` (the reply bar and the tray), just above the box.
     #[gpui::test]
     fn the_slow_mode_notice_is_under_the_tray_and_over_the_box(cx: &mut gpui::TestAppContext) {
         use dilla_client::state::attachments::{TrayItem, TrayPhase};
-        use dilla_client::state::messages::{Timeline, TimelineItem, TimelineItemState};
-        use dilla_client::state::{ChannelGroupState, MessageId};
         cx.update(crate::install);
         let now = 1_000_000_u64;
         let (mut state, channel, _) = world(0, false);
         state.channels[0].slowmode = 30;
-        state.timelines.insert(
-            channel,
-            Timeline {
-                channel_id: channel,
-                group: ChannelGroupState::Active,
-                items: vec![TimelineItem {
-                    provenance: Default::default(),
-                    previews: Vec::new(),
-                    key: "s1".into(),
-                    state: TimelineItemState::Ok,
-                    reason: String::new(),
-                    sender_user: state.account.user_id,
-                    sender_device: None,
-                    // Sent from another of the person's devices: the server makes them wait on this one too.
-                    own: false,
-                    bot: false,
-                    ts: now - 10,
-                    body: "x".into(),
-                    msg_id: Some(MessageId([1; 16])),
-                    seq: Some(1),
-                    edited: false,
-                    reply: None,
-                    reactions: Vec::new(),
-                    pinned: false,
-                    attachments: Vec::new(),
-                    mention: false,
-                    actions: Vec::new(),
-                }],
-                has_earlier: false,
-            },
-        );
+        // Sent from another of the person's devices: the server makes them wait on this one too.
+        let mut sent = own_post(&state, now - 10);
+        sent.own = false;
+        state.timelines.insert(channel, log_of(channel, sent));
         state.attachments.trays.insert(
             channel,
             vec![TrayItem {
@@ -2082,6 +2095,29 @@ mod tests {
             notice.bottom() <= boxed.top(),
             "the notice is over the box: {notice:?} {boxed:?}"
         );
+    }
+
+    /// Moderation Task 5: Up in the empty field opens the person's newest message, sent from another of their devices too.
+    #[gpui::test]
+    fn up_opens_the_message_my_other_device_sent(cx: &mut gpui::TestAppContext) {
+        use crate::screens::messages::ui::ui_for_test;
+        cx.update(crate::install);
+        let (mut state, channel, _) = world(0, false);
+        let mut sent = own_post(&state, 10);
+        sent.own = false;
+        state.timelines.insert(channel, log_of(channel, sent));
+        let (composer, vcx) = cx.add_window_view(Composer::new);
+        let ui = vcx.update(|window, cx| ui_for_test(window.window_handle().window_id(), cx));
+        composer.update_in(vcx, |c, window, cx| {
+            c.set_slots(SlotCx {
+                channel: Some(channel),
+                state: std::sync::Arc::new(state),
+                ..SlotCx::default()
+            });
+            assert!(c.nav("up", window, cx), "Up is taken");
+        });
+        let open = ui.read_with(vcx, |u, _| u.editing.as_ref().map(|e| e.key.clone()));
+        assert_eq!(open.as_deref(), Some("s1"));
     }
 
     #[test]

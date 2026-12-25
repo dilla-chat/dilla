@@ -128,7 +128,8 @@ pub fn may_send(state: &AppState, channel: &Channel) -> Result<(), Blocked> {
     }
 }
 
-/// The newest post of `viewer`, from any of their devices, that the instance holds (what Up edits): readable, stored, with its id.
+/// The newest post of `viewer`, from any of their devices, that the instance holds (what Up edits): readable, stored, with
+/// its id.
 pub fn edit_target(items: &[TimelineItem], viewer: Option<UserId>) -> Option<&TimelineItem> {
     items.iter().rev().find(|i| {
         i.mine(viewer) && i.state == TimelineItemState::Ok && i.msg_id.is_some() && i.seq.is_some()

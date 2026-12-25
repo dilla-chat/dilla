@@ -602,8 +602,8 @@ const EVIDENCE_OPERATION: u64 = 61;
 /// MessageItem.tsx: "remove for everyone" is offered on another person's stored message to a reader whose bits over
 /// that message ([`bits_over_message`]: the channel's resolved bits, with `manage_messages` only where the reader also
 /// ranks above the author) are known and hold `manage_messages`. Unknown bits offer nothing.
-pub fn may_remove_for_everyone(own: bool, stored: bool, bits: Option<u64>) -> bool {
-    !own && stored && bits.is_some_and(|b| b & u64::from(perm::MANAGE_MESSAGES) != 0)
+pub fn may_remove_for_everyone(mine: bool, stored: bool, bits: Option<u64>) -> bool {
+    !mine && stored && bits.is_some_and(|b| b & u64::from(perm::MANAGE_MESSAGES) != 0)
 }
 
 /// Whether the viewer ranks above the author of a message in `community`, as the instance decides it for a removal
