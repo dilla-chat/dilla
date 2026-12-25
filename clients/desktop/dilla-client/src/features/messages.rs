@@ -288,13 +288,16 @@ const PIN: u8 = 5;
 const UNPIN: u8 = 6;
 
 impl Messages {
-    /// The channel's text group, opened (a no-op when it is).
-    async fn group_of(inner: &Arc<Inner>, channel: ChannelId) -> Result<[u8; 16], ClientError> {
-        let known = inner
-            .snapshot()
-            .channel(channel)
-            .cloned()
-            .ok_or(ClientError::UnknownChannel)?;
+    /// The text group of `channel`, a server's channel or a direct message, opened (a no-op when it is). What a person does
+    /// to a message goes here (edit, delete, pin, react, the pins list): the channel list holds the servers' only, so any
+    /// other channel is asked of the DMs, as a DM's own sends are.
+    pub(crate) async fn group_of(
+        inner: &Arc<Inner>,
+        channel: ChannelId,
+    ) -> Result<[u8; 16], ClientError> {
+        let Some(known) = inner.snapshot().channel(channel).cloned() else {
+            return crate::features::dms::open_group(inner, channel).await;
+        };
         if !known.is_text() {
             return Err(ClientError::UnknownChannel);
         }

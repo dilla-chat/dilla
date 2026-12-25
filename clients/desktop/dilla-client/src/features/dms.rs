@@ -296,8 +296,12 @@ pub fn opt_in_request(on: bool) -> Vec<u8> {
     .encode()
 }
 
-/// The DM's group, opened through the engine (a DM is a channel of no community).
-async fn open_group(inner: &Arc<Inner>, channel: ChannelId) -> Result<[u8; 16], ClientError> {
+/// The DM's group, opened through the engine (a DM is a channel of no community). A channel that is no DM of this account
+/// is [`ClientError::UnknownChannel`].
+pub(crate) async fn open_group(
+    inner: &Arc<Inner>,
+    channel: ChannelId,
+) -> Result<[u8; 16], ClientError> {
     let memory = memory(inner);
     let mut known = memory
         .lock()
