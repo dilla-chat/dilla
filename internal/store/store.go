@@ -250,11 +250,17 @@ type ModerationRemovalPage struct {
 
 // ModerationRemovals requires Accept to run inside the same transaction as
 // the action event. It allocates a durable per-group revision and tombstones
-// the target application message before returning.
+// the target application message before returning. A target that retention has
+// pruned has no row to tombstone: it is accepted while its fingerprint row is
+// there. A target already removed or deleted, and one the instance holds
+// neither row of, is ErrNotFound.
 type ModerationRemovals interface {
 	AcceptModerationRemoval(context.Context, ModerationRemovalRow) (ModerationRemovalRow, error)
 	GetModerationRemoval(context.Context, id.ID, id.ID) (ModerationRemovalRow, error)
 	GetModerationRemovalByRequest(context.Context, id.ID) (ModerationRemovalRow, error)
+	// GetModerationRemovalOfMessage is the accepted removal of a group's message, by its sequence.
+	// There is at most one.
+	GetModerationRemovalOfMessage(ctx context.Context, groupID id.ID, seq uint64) (ModerationRemovalRow, error)
 	ListModerationRemovals(context.Context, id.ID, uint64, int32) (ModerationRemovalPage, error)
 }
 

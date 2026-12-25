@@ -76,3 +76,89 @@ func TestModerationRemovalReceiptAndFeedAreDurableAndAtomic(t *testing.T) {
 		})
 	}
 }
+
+// A removal whose target retention has pruned is accepted from the fingerprint row the prune leaves, once. A target
+// the instance holds nothing of, and one that is already a tombstone, are ErrNotFound and take no revision.
+func TestAModerationRemovalOfAPrunedMessageNeedsItsFingerprint(t *testing.T) {
+	ctx := context.Background()
+	for engine, repo := range engines(t) {
+		t.Run(engine, func(t *testing.T) {
+			f := newPrunedMessages(ctx, t, repo)
+			accept := func(seq uint64) (store.ModerationRemovalRow, error) {
+				var got store.ModerationRemovalRow
+				err := repo.Tx(ctx, func(tx store.Repository) error {
+					var err error
+					got, err = tx.AcceptModerationRemoval(ctx, store.ModerationRemovalRow{RequestID: id.New(), ActionID: id.New(),
+						CommunityID: f.community, GroupID: f.group, TargetSequence: seq, Proof: []byte{1, 2},
+						Signature: make([]byte, 64), AcceptedAt: 102})
+					return err
+				})
+				return got, err
+			}
+			if _, err := accept(f.noFingerprint); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("a removal of a pruned message with no fingerprint = %v, want ErrNotFound", err)
+			}
+			if _, err := accept(f.tombstone); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("a removal of a tombstone that has a fingerprint = %v, want ErrNotFound", err)
+			}
+			got, err := accept(f.pruned)
+			if err != nil || got.Revision != 1 {
+				t.Fatalf("a removal of a pruned message = %+v, %v; want revision 1", got, err)
+			}
+			if _, err := accept(f.pruned); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("a second removal of a pruned message = %v, want ErrNotFound", err)
+			}
+			page, err := repo.ListModerationRemovals(ctx, f.group, 0, 10)
+			if err != nil || len(page.Rows) != 1 || page.Rows[0].TargetSequence != f.pruned || page.Rows[0].ActionID != got.ActionID {
+				t.Fatalf("feed = %+v, %v; want the one accepted removal", page, err)
+			}
+			if _, err := repo.GetAppMessage(ctx, f.group, f.pruned); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("the removal wrote a message row: %v", err)
+			}
+		})
+	}
+}
+
+// prunedMessages is a text group whose first two messages were pruned: one stored without a fingerprint row, one with.
+// The third is a tombstone the prune has not reached, with its fingerprint row.
+type prunedMessages struct {
+	community, group                 id.ID
+	device                           store.DeviceRow
+	noFingerprint, pruned, tombstone uint64
+}
+
+func newPrunedMessages(ctx context.Context, t *testing.T, repo store.Repository) prunedMessages {
+	t.Helper()
+	f := prunedMessages{community: seedCommunity(ctx, t, repo), group: id.New(), noFingerprint: 1, pruned: 2, tombstone: 3}
+	f.device = store.DeviceRow{ID: id.New(), UserID: seedUser(ctx, t, repo).ID, DSKPub: make([]byte, 32), CredentialBlob: []byte{1}, Created: 100, LastSeen: 100}
+	channel := id.New()
+	for _, err := range []error{
+		repo.CreateDevice(ctx, f.device),
+		repo.CreateChannel(ctx, store.ChannelRow{ID: channel, CommunityID: &f.community, Name: "general", SettingsJSON: []byte(`{}`), HostPolicyVersion: 1, Created: 100}),
+		repo.CreateGroup(ctx, store.GroupRow{GroupID: f.group, Binding: []byte{0x80}, Kind: 0, CommunityID: &f.community, TargetID: channel, Ciphersuite: 1, Epoch: 1, ExternalSenderKeyID: id.New(), E2EEVersion: 1, MediaVersion: 1, PolicyVersion: 1, Created: 100}),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for seq := f.noFingerprint; seq <= f.tombstone; seq++ {
+		row := fingerprintOf(f.group, channel, seq, 101)
+		row.UploaderDevice = f.device.ID
+		if err := repo.PutAppMessage(ctx, store.AppMessageRow{GroupID: f.group, Seq: seq, Epoch: row.Epoch, UploaderDevice: row.UploaderDevice, Blob: []byte("ciphertext"), CommitmentC: row.CommitmentC, FrankingTag: row.FrankingTag, Created: row.RecvTS, FrankingKeyID: row.FrankingKeyID}); err != nil {
+			t.Fatal(err)
+		}
+		if seq == f.noFingerprint {
+			continue
+		}
+		if err := repo.PutFingerprint(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.TombstoneAppMessage(ctx, f.group, f.tombstone, 101); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := repo.PruneAppMessages(ctx, f.group, f.pruned, 0, 0); err != nil || n != 2 {
+		t.Fatalf("PruneAppMessages = %d, %v; want 2", n, err)
+	}
+	return f
+}
