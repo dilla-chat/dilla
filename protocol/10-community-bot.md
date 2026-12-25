@@ -1963,7 +1963,10 @@ entry by itself.
 
 One text can outlast a deletion: an edit names its message by the message's id, so an edit
 whose message was deleted before its id was stored here keeps its text in the device's
-encrypted store. It is shown nowhere.
+encrypted store. That is so when the instance deleted the message before the device had
+it, and when the archive brings its copy of a message that is already removed, since that
+copy is skipped whole. The edit is shown nowhere, but like any stored envelope it goes into
+the account's archive and into history that a member shares.
 
 An instance that forges entries can therefore hide messages one by one, one entry for
 each, and the client marks every message it hides so as unverified. If one such entry closed the
