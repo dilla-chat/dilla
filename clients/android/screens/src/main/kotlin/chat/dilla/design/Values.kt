@@ -664,6 +664,10 @@ object Sizes {
     val largestSettingsRowPadding: Dp = 14.dp
     /** Read from T-AN. */
     val backSwipeEdge: Dp = 24.dp
+    /** Read from Call. */
+    val headerCall: Dp = 56.dp
+    /** Read from Channel. */
+    val headerChannel: Dp = 48.dp
 }
 
 /** The text styles at the normal text size, and the largest each grows to. */

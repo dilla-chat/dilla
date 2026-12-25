@@ -13,6 +13,11 @@ object Words {
     fun s41CheckingWithTheServer(): String =
         stringResource(R.string.s4_1_checking_with_the_server)
 
+    /** {handle} · last seen online {time} */
+    @Composable
+    fun s41HandleLastSeenOnlineTime(handle: String, time: String): String =
+        stringResource(R.string.s4_1_handle_last_seen_online_time, handle, time)
+
     /** This is taking longer than usual. Nothing is wrong with your messages. */
     @Composable
     fun s41ThisIsTakingLongerThan(): String =
@@ -118,6 +123,11 @@ object Words {
     fun s42ThisPhoneWasAwayFor(): String =
         stringResource(R.string.s4_2_this_phone_was_away_for)
 
+    /** Details */
+    @Composable
+    fun s43Details(): String =
+        stringResource(R.string.s4_3_details)
+
     /** Messages show once {instance} is updated and Dilla has checked them with it. */
     @Composable
     fun s43MessagesShowOnceInstanceIs(instance: String): String =
@@ -183,6 +193,11 @@ object Words {
     fun s46MiraSeesTheSame12(name: String): String =
         stringResource(R.string.s4_6_mira_sees_the_same_12, name)
 
+    /** Safety number */
+    @Composable
+    fun s46SafetyNumber(): String =
+        stringResource(R.string.s4_6_safety_number)
+
     /** Sending is paused here. There is nothing for you to do yet. */
     @Composable
     fun s46SendingIsPausedHereThere(): String =
@@ -217,6 +232,26 @@ object Words {
     @Composable
     fun s47ThisPhoneIsAlmostFull(): String =
         stringResource(R.string.s4_7_this_phone_is_almost_full)
+
+    /** failed */
+    @Composable
+    fun s48Failed(): String =
+        stringResource(R.string.s4_8_failed)
+
+    /** {n} failed */
+    @Composable
+    fun s48NFailed(n: Int): String =
+        stringResource(R.string.s4_8_n_failed, n)
+
+    /** {n} files · for one: {n} file */
+    @Composable
+    fun s48NFiles(n: Int): String =
+        pluralStringResource(R.plurals.s4_8_n_files, n, n)
+
+    /** sending */
+    @Composable
+    fun s48Sending(): String =
+        stringResource(R.string.s4_8_sending)
 
     /** Dilla adds this picture to your photos. It cannot see the others. */
     @Composable
@@ -258,6 +293,36 @@ object Words {
     fun a1CheckingHost(host: String): String =
         stringResource(R.string.a1_checking_host, host)
 
+    /** Could not connect. Enter a complete HTTPS instance address, then try again. */
+    @Composable
+    fun a1CouldNotConnectEnterA(): String =
+        stringResource(R.string.a1_could_not_connect_enter_a)
+
+    /** Could not join. Paste a complete invite link, such as https://chat.example.com/i/code, then try again. */
+    @Composable
+    fun a1CouldNotJoinPasteA(): String =
+        stringResource(R.string.a1_could_not_join_paste_a)
+
+    /** An instance you connect to will appear here. */
+    @Composable
+    fun a1StartAnInstanceYouConnectTo(): String =
+        stringResource(R.string.a1_start_an_instance_you_connect_to)
+
+    /** Connect to the Dilla address your community uses. Your account and conversations stay with that instance. */
+    @Composable
+    fun a1StartConnectToTheDillaAddress(): String =
+        stringResource(R.string.a1_start_connect_to_the_dilla_address)
+
+    /** https://… */
+    @Composable
+    fun a1StartHttps(): String =
+        stringResource(R.string.a1_start_https)
+
+    /** Instance address */
+    @Composable
+    fun a1StartInstanceAddress(): String =
+        stringResource(R.string.a1_start_instance_address)
+
     /** Paste */
     @Composable
     fun a1StartPaste(): String =
@@ -267,6 +332,21 @@ object Words {
     @Composable
     fun a1StartTheQuickestWayInTap(): String =
         stringResource(R.string.a1_start_the_quickest_way_in_tap)
+
+    /** Your instance. */
+    @Composable
+    fun a1StartYourInstance(): String =
+        stringResource(R.string.a1_start_your_instance)
+
+    /** Your instances */
+    @Composable
+    fun a1StartYourInstances(): String =
+        stringResource(R.string.a1_start_your_instances)
+
+    /** Your people. */
+    @Composable
+    fun a1StartYourPeople(): String =
+        stringResource(R.string.a1_start_your_people)
 
     /** Back to instances */
     @Composable
@@ -282,6 +362,11 @@ object Words {
     @Composable
     fun a2GoingBackToDilla(): String =
         stringResource(R.string.a2_going_back_to_dilla)
+
+    /** {handle} on {instance} */
+    @Composable
+    fun a2HandleOnInstance(handle: String, instance: String): String =
+        stringResource(R.string.a2_handle_on_instance, handle, instance)
 
     /** Nothing on this phone can fix it. Open Dilla on the device where this account was made, then sign in here again. */
     @Composable
@@ -318,6 +403,11 @@ object Words {
     fun a2UseUsernameAndPassword(): String =
         stringResource(R.string.a2_use_username_and_password)
 
+    /** With a passkey. */
+    @Composable
+    fun a2WithAPasskey(): String =
+        stringResource(R.string.a2_with_a_passkey)
+
     /** You closed the sign-in page. Nothing was changed. */
     @Composable
     fun a2YouClosedTheSignIn(): String =
@@ -327,6 +417,11 @@ object Words {
     @Composable
     fun a2YoureSignedIn(): String =
         stringResource(R.string.a2_youre_signed_in)
+
+    /** Both open {instance} in a sign-in sheet, then bring you back here. */
+    @Composable
+    fun a2Step1BothOpenInstanceInA(instance: String): String =
+        stringResource(R.string.a2_step_1_both_open_instance_in_a, instance)
 
     /** Have an invite? Create an account */
     @Composable
@@ -347,6 +442,16 @@ object Words {
     @Composable
     fun a2Step1SignInStepNOf(n: Int): String =
         stringResource(R.string.a2_step_1_sign_in_step_n_of, n)
+
+    /** Digit */
+    @Composable
+    fun a2Step2Digit(): String =
+        stringResource(R.string.a2_step_2_digit)
+
+    /** Six-digit code */
+    @Composable
+    fun a2Step2SixDigitCode(): String =
+        stringResource(R.string.a2_step_2_six_digit_code)
 
     /** Your phone can fill the code in. If the authenticator is another app on this phone, go and fetch it: this step waits for you. */
     @Composable
@@ -373,10 +478,10 @@ object Words {
     fun a3Step1AlreadyHaveAnAccountSign(): String =
         stringResource(R.string.a3_step_1_already_have_an_account_sign)
 
-    /** NEW ACCOUNT · STEP {n} OF 6 */
+    /** Connect to {instance}? */
     @Composable
-    fun a3Step1NewAccountStepNOf(n: Int): String =
-        stringResource(R.string.a3_step_1_new_account_step_n_of, n)
+    fun a3Step1ConnectToInstance(instance: String): String =
+        stringResource(R.string.a3_step_1_connect_to_instance, instance)
 
     /** NEW INSTANCE */
     @Composable
@@ -433,6 +538,11 @@ object Words {
     fun a3Step4RequiredForSigningInOn(): String =
         stringResource(R.string.a3_step_4_required_for_signing_in_on)
 
+    /** Your screen lock or a security key. The system’s passkey sheet opens over this screen. */
+    @Composable
+    fun a3Step4YourScreenLockOrA(): String =
+        stringResource(R.string.a3_step_4_your_screen_lock_or_a)
+
     /** Add Dilla to your authenticator app, then come back and type the six digits it shows. */
     @Composable
     fun a3Step5AddDillaToYourAuthenticator(): String =
@@ -482,6 +592,11 @@ object Words {
     @Composable
     fun a3TermsIAgreeToBoth(): String =
         stringResource(R.string.a3_terms_i_agree_to_both)
+
+    /** Read */
+    @Composable
+    fun a3TermsRead(): String =
+        stringResource(R.string.a3_terms_read)
 
     /** Rules of {instance} */
     @Composable
@@ -688,6 +803,11 @@ object Words {
     fun b1AddDevice(): String =
         stringResource(R.string.b1_add_device)
 
+    /** History restored */
+    @Composable
+    fun b1HistoryRestored(): String =
+        stringResource(R.string.b1_history_restored)
+
     /** It is the 52 characters you saved when you created the account. Dilla never keeps it. */
     @Composable
     fun b1ItIsThe52Characters(): String =
@@ -707,6 +827,11 @@ object Words {
     @Composable
     fun b1Passwords(): String =
         stringResource(R.string.b1_passwords)
+
+    /** Scan text */
+    @Composable
+    fun b1ScanText(): String =
+        stringResource(R.string.b1_scan_text)
 
     /** The key in 13 groups of four */
     @Composable
@@ -858,6 +983,11 @@ object Words {
     fun c1C3ServerNMentions(n: Int): String =
         pluralStringResource(R.plurals.c1_c3_server_n_mentions, n, n)
 
+    /** Open now */
+    @Composable
+    fun c1C3ServerOpenNow(): String =
+        stringResource(R.string.c1_c3_server_open_now)
+
     /** {server}. Close the server list */
     @Composable
     fun c1C3ServerServerCloseTheServerList(server: String): String =
@@ -872,6 +1002,16 @@ object Words {
     @Composable
     fun c1C3ServerYourServers(): String =
         stringResource(R.string.c1_c3_server_your_servers)
+
+    /** Microphone off */
+    @Composable
+    fun c1HomeMicrophoneOff(): String =
+        stringResource(R.string.c1_home_microphone_off)
+
+    /** {server}. Switch server */
+    @Composable
+    fun c1HomeServerSwitchServer(server: String): String =
+        stringResource(R.string.c1_home_server_switch_server, server)
 
     /** {server}. Switch server. {n} mentions in other servers · for one: {server}. Switch server. {n} mention in other servers */
     @Composable
@@ -893,6 +1033,16 @@ object Words {
     fun c2Notify(): String =
         stringResource(R.string.c2_notify)
 
+    /** {server} is set to all messages */
+    @Composable
+    fun c2ServerIsSetToAll(server: String): String =
+        stringResource(R.string.c2_server_is_set_to_all, server)
+
+    /** {server} is set to nothing */
+    @Composable
+    fun c2ServerIsSetToNothing(server: String): String =
+        stringResource(R.string.c2_server_is_set_to_nothing, server)
+
     /** Can’t be reached right now. Last connected {time}. */
     @Composable
     fun c3CantBeReachedRightNow(time: String): String =
@@ -907,6 +1057,11 @@ object Words {
     @Composable
     fun c3Remove(): String =
         stringResource(R.string.c3_remove)
+
+    /** Remove this instance? */
+    @Composable
+    fun c3RemoveThisInstance(): String =
+        stringResource(R.string.c3_remove_this_instance)
 
     /** This phone signs out of {instance}. Your account there stays, and so do your other devices. */
     @Composable
@@ -1013,6 +1168,11 @@ object Words {
     fun callStageWatchingSpoken(count: Int): String =
         stringResource(R.string.callStage_watching_spoken, count)
 
+    /** End the call */
+    @Composable
+    fun callsystemEndTheCall(): String =
+        stringResource(R.string.callsystem_end_the_call)
+
     /** Open Dilla. The phone unlocks first */
     @Composable
     fun callsystemOpenDillaThePhoneUnlocks(): String =
@@ -1048,6 +1208,16 @@ object Words {
     fun d1ThisIsWhereTheChannel(): String =
         stringResource(R.string.d1_this_is_where_the_channel)
 
+    /** Blocked message */
+    @Composable
+    fun d2BlockedMessage(): String =
+        stringResource(R.string.d2_blocked_message)
+
+    /** Hidden text. Tap to show */
+    @Composable
+    fun d2HiddenTextTapToShow(): String =
+        stringResource(R.string.d2_hidden_text_tap_to_show)
+
     /** Waiting to send · no connection */
     @Composable
     fun d2WaitingToSendNoConnection(): String =
@@ -1058,10 +1228,20 @@ object Words {
     fun d4N(n: Int): String =
         stringResource(R.string.d4_n, n)
 
+    /** Who reacted */
+    @Composable
+    fun d4WhoReacted(): String =
+        stringResource(R.string.d4_who_reacted)
+
     /** {n} of {total} */
     @Composable
     fun d5NOfTotal(n: Int, total: Int): String =
         stringResource(R.string.d5_n_of_total, n, total)
+
+    /** Picture {n} of {total}, from {name} */
+    @Composable
+    fun d5PictureNOfTotalFrom(n: Int, total: Int, name: String): String =
+        stringResource(R.string.d5_picture_n_of_total_from, n, total, name)
 
     /** Report */
     @Composable
@@ -1093,30 +1273,65 @@ object Words {
     fun dAChannelBackToServer(server: String): String =
         stringResource(R.string.d_a_channel_back_to_server, server)
 
+    /** Channel info */
+    @Composable
+    fun dAChannelChannelInfo(): String =
+        stringResource(R.string.d_a_channel_channel_info)
+
     /** Channel info and members */
     @Composable
     fun dAChannelChannelInfoAndMembers(): String =
         stringResource(R.string.d_a_channel_channel_info_and_members)
+
+    /** {emoji}, {n} reactions · for one: {emoji}, {n} reaction */
+    @Composable
+    fun dAChannelEmojiNReactions(emoji: String, n: Int): String =
+        pluralStringResource(R.plurals.d_a_channel_emoji_n_reactions, n, emoji, n)
 
     /** {emoji}, {n} reactions, including yours · for one: {emoji}, {n} reaction, including yours */
     @Composable
     fun dAChannelEmojiNReactionsIncludingYours(emoji: String, n: Int): String =
         pluralStringResource(R.plurals.d_a_channel_emoji_n_reactions_including_yours, n, emoji, n)
 
+    /** Message from {name}. Open actions */
+    @Composable
+    fun dAChannelMessageFromNameOpenActions(name: String): String =
+        stringResource(R.string.d_a_channel_message_from_name_open_actions, name)
+
     /** Any file on this phone or in the cloud */
     @Composable
     fun dEAAnyFileOnThisPhone(): String =
         stringResource(R.string.d_e_a_any_file_on_this_phone)
+
+    /** Attach */
+    @Composable
+    fun dEAAttach(): String =
+        stringResource(R.string.d_e_a_attach)
 
     /** ATTACH · UP TO 10, 25 MB EACH */
     @Composable
     fun dEAAttachUpTo1025(): String =
         stringResource(R.string.d_e_a_attach_up_to_10_25)
 
+    /** Back to messages */
+    @Composable
+    fun dEABackToMessages(): String =
+        stringResource(R.string.d_e_a_back_to_messages)
+
     /** Block {name} */
     @Composable
     fun dEABlockName(name: String): String =
         stringResource(R.string.d_e_a_block_name, name)
+
+    /** Call {name} */
+    @Composable
+    fun dEACallName(name: String): String =
+        stringResource(R.string.d_e_a_call_name, name)
+
+    /** Conversation info */
+    @Composable
+    fun dEAConversationInfo(): String =
+        stringResource(R.string.d_e_a_conversation_info)
 
     /** Files */
     @Composable
@@ -1142,6 +1357,11 @@ object Words {
     @Composable
     fun dEAPickFromYourLibraryDilla(): String =
         stringResource(R.string.d_e_a_pick_from_your_library_dilla)
+
+    /** Picture: {file} */
+    @Composable
+    fun dEAPictureFile(file: String): String =
+        stringResource(R.string.d_e_a_picture_file, file)
 
     /** React with {emoji} */
     @Composable
@@ -1222,6 +1442,16 @@ object Words {
     @Composable
     fun dmCallTheCallGoesOnWhile(): String =
         stringResource(R.string.dm_call_the_call_goes_on_while)
+
+    /** To the conversation with {name}. The call goes on */
+    @Composable
+    fun dmCallToTheConversationWithName(name: String): String =
+        stringResource(R.string.dm_call_to_the_conversation_with_name, name)
+
+    /** You hear no ringing tone. {name}’s devices are ringing. */
+    @Composable
+    fun dmCallYouHearNoRingingTone(name: String): String =
+        stringResource(R.string.dm_call_you_hear_no_ringing_tone, name)
 
     /** blocked · open Settings */
     @Composable
@@ -1553,6 +1783,16 @@ object Words {
     fun h2H3ReportInAVoiceChannelYou(name: String): String =
         stringResource(R.string.h2_h3_report_in_a_voice_channel_you, name)
 
+    /** {instance} refused it ({code}). */
+    @Composable
+    fun h2H3ReportInstanceRefusedItCode(instance: String, code: String): String =
+        stringResource(R.string.h2_h3_report_instance_refused_it_code, instance, code)
+
+    /** {instance} refused it ({code}). Try again, or tell the host another way. */
+    @Composable
+    fun h2H3ReportInstanceRefusedItCodeTry(instance: String, code: String): String =
+        stringResource(R.string.h2_h3_report_instance_refused_it_code_try, instance, code)
+
     /** It was deleted while you were reporting it, so there is nothing left to send. */
     @Composable
     fun h2H3ReportItWasDeletedWhileYou(): String =
@@ -1583,10 +1823,25 @@ object Words {
     fun h2H3ReportSendReportAndBlockName(name: String): String =
         stringResource(R.string.h2_h3_report_send_report_and_block_name, name)
 
+    /** Sending… */
+    @Composable
+    fun h2H3ReportSending(): String =
+        stringResource(R.string.h2_h3_report_sending)
+
     /** Sending opens this one message to them. That is your choice. */
     @Composable
     fun h2H3ReportSendingOpensThisOneMessage(): String =
         stringResource(R.string.h2_h3_report_sending_opens_this_one_message)
+
+    /** The people who run {instance} can now read that message. There is no answer in the app. */
+    @Composable
+    fun h2H3ReportThePeopleWhoRunCan(instance: String): String =
+        stringResource(R.string.h2_h3_report_the_people_who_run_can, instance)
+
+    /** The people who run {instance}. Not the moderators of {server}. {name} is not told, but would see it if {name} helps run this instance. */
+    @Composable
+    fun h2H3ReportThePeopleWhoRunInstance(instance: String, server: String, name: String): String =
+        stringResource(R.string.h2_h3_report_the_people_who_run_instance, instance, server, name)
 
     /** The report was not accepted */
     @Composable
@@ -1627,6 +1882,11 @@ object Words {
     @Composable
     fun h2TooLateBlockedPeopleCantRingYou(): String =
         stringResource(R.string.h2_too_late_blocked_people_cant_ring_you)
+
+    /** {instance} no longer holds it, so there is nothing to send. In direct messages the host keeps a message only until everyone’s devices have it, and 30 days at most. */
+    @Composable
+    fun h2TooLateInstanceNoLongerHoldsIt(instance: String): String =
+        stringResource(R.string.h2_too_late_instance_no_longer_holds_it, instance)
 
     /** This message can no longer be reported */
     @Composable
@@ -1707,6 +1967,11 @@ object Words {
     @Composable
     fun i1NewActivity(): String =
         stringResource(R.string.i1_new_activity)
+
+    /** New message */
+    @Composable
+    fun i1NewMessage(): String =
+        stringResource(R.string.i1_new_message)
 
     /** Notification settings */
     @Composable
@@ -1838,15 +2103,30 @@ object Words {
     fun j3PauseMutesYou(): String =
         stringResource(R.string.j3_pause_mutes_you)
 
+    /** Pause: mutes your microphone */
+    @Composable
+    fun j3PauseMutesYourMicrophone(): String =
+        stringResource(R.string.j3_pause_mutes_your_microphone)
+
     /** Rejoin */
     @Composable
     fun j3Rejoin(): String =
         stringResource(R.string.j3_rejoin)
 
+    /** Rejoining {room}… */
+    @Composable
+    fun j3RejoiningRoom(room: String): String =
+        stringResource(R.string.j3_rejoining_room, room)
+
     /** {room} · {server} */
     @Composable
     fun j3RoomServer(room: String, server: String): String =
         stringResource(R.string.j3_room_server, room, server)
+
+    /** This can take up to 30 seconds */
+    @Composable
+    fun j3ThisCanTakeUpTo(): String =
+        stringResource(R.string.j3_this_can_take_up_to)
 
     /** Voice connected · microphone on */
     @Composable
@@ -1867,6 +2147,16 @@ object Words {
     @Composable
     fun j3HomeDuringNInVoiceYou(n: Int): String =
         stringResource(R.string.j3_home_during_n_in_voice_you, n)
+
+    /** {name}’s screen, live. Back to Dilla */
+    @Composable
+    fun j3HomeDuringNameSScreenLiveDilla(name: String): String =
+        stringResource(R.string.j3_home_during_name_s_screen_live_dilla, name)
+
+    /** {name}’s screen, live. Back to the room */
+    @Composable
+    fun j3HomeDuringNameSScreenLiveRoom(name: String): String =
+        stringResource(R.string.j3_home_during_name_s_screen_live_room, name)
 
     /** Voice connected in {room}. Return to the call */
     @Composable
@@ -1927,6 +2217,11 @@ object Words {
     @Composable
     fun k1HearsNothingFromYou(): String =
         stringResource(R.string.k1_hears_nothing_from_you)
+
+    /** Incoming call */
+    @Composable
+    fun k1IncomingCall(): String =
+        stringResource(R.string.k1_incoming_call)
 
     /** Dilla Audio */
     @Composable
@@ -2038,6 +2333,16 @@ object Words {
     fun mAfterDeletingConnectToAnotherInstance(): String =
         stringResource(R.string.m_after_deleting_connect_to_another_instance)
 
+    /** {handle} on {instance} and its devices are removed. This phone is signed out of it. */
+    @Composable
+    fun mAfterDeletingHandleOnInstanceAndIts(handle: String, instance: String): String =
+        stringResource(R.string.m_after_deleting_handle_on_instance_and_its, handle, instance)
+
+    /** Open */
+    @Composable
+    fun mAfterDeletingOpen(): String =
+        stringResource(R.string.m_after_deleting_open)
+
     /** STILL ON THIS PHONE */
     @Composable
     fun mAfterDeletingStillOnThisPhone(): String =
@@ -2063,15 +2368,30 @@ object Words {
     fun mDeleteBackToDilla(): String =
         stringResource(R.string.m_delete_back_to_dilla)
 
+    /** Back to You */
+    @Composable
+    fun mDeleteBackToYou(): String =
+        stringResource(R.string.m_delete_back_to_you)
+
     /** Check again */
     @Composable
     fun mDeleteCheckAgain(): String =
         stringResource(R.string.m_delete_check_again)
 
+    /** Continue on {instance} */
+    @Composable
+    fun mDeleteContinueOnInstance(instance: String): String =
+        stringResource(R.string.m_delete_continue_on_instance, instance)
+
     /** Delete account for good */
     @Composable
     fun mDeleteDeleteAccountForGood(): String =
         stringResource(R.string.m_delete_delete_account_for_good)
+
+    /** Delete account · step {n} of {total} */
+    @Composable
+    fun mDeleteDeleteAccountStepNOf(n: Int, total: Int): String =
+        stringResource(R.string.m_delete_delete_account_step_n_of, n, total)
 
     /** Delete {handle}? */
     @Composable
@@ -2113,6 +2433,11 @@ object Words {
     fun mDeleteNMembersYouAreThe(n: Int): String =
         pluralStringResource(R.plurals.m_delete_n_members_you_are_the, n, n)
 
+    /** on {instance} */
+    @Composable
+    fun mDeleteOnInstance(instance: String): String =
+        stringResource(R.string.m_delete_on_instance, instance)
+
     /** Ownership is handed over in the desktop app. Come back here when it is done. */
     @Composable
     fun mDeleteOwnershipIsHandedOverIn(): String =
@@ -2137,6 +2462,11 @@ object Words {
     @Composable
     fun mDeleteUseAPasskeyInstead(): String =
         stringResource(R.string.m_delete_use_a_passkey_instead)
+
+    /** What goes */
+    @Composable
+    fun mDeleteWhatGoes(): String =
+        stringResource(R.string.m_delete_what_goes)
 
     /** WHAT STAYS */
     @Composable
@@ -2193,6 +2523,21 @@ object Words {
     fun mDiagnosticsCopyForTheHost(): String =
         stringResource(R.string.m_diagnostics_copy_for_the_host)
 
+    /** Last errors */
+    @Composable
+    fun mDiagnosticsLastErrors(): String =
+        stringResource(R.string.m_diagnostics_last_errors)
+
+    /** Node */
+    @Composable
+    fun mDiagnosticsNode(): String =
+        stringResource(R.string.m_diagnostics_node)
+
+    /** State */
+    @Composable
+    fun mDiagnosticsState(): String =
+        stringResource(R.string.m_diagnostics_state)
+
     /** Blocked people can’t ring you, and their messages don’t count as unread. They are not told. Blocks follow you to your other devices when sync is on. */
     @Composable
     fun mH3PrivacyBlockedPeopleCantRingYou(): String =
@@ -2202,6 +2547,11 @@ object Words {
     @Composable
     fun mH4AboutTheHostHasGivenNo(): String =
         stringResource(R.string.m_h4_about_the_host_has_given_no)
+
+    /** Links */
+    @Composable
+    fun mPrivacyLinks(): String =
+        stringResource(R.string.m_privacy_links)
 
     /** Preview links I write */
     @Composable
@@ -2278,6 +2628,11 @@ object Words {
     fun mVoiceASoundWhenSomeoneJoins(): String =
         stringResource(R.string.m_voice_a_sound_when_someone_joins)
 
+    /** In a call */
+    @Composable
+    fun mVoiceInACall(): String =
+        stringResource(R.string.m_voice_in_a_call)
+
     /** The phone picks the microphone. Where the sound comes out is chosen in the call: speaker, earpiece or a headset. */
     @Composable
     fun mVoiceThePhonePicksTheMicrophone(): String =
@@ -2298,10 +2653,25 @@ object Words {
     fun mYouDirectMessagesCalls(): String =
         stringResource(R.string.m_you_direct_messages_calls)
 
+    /** {n} blocked */
+    @Composable
+    fun mYouNBlocked(n: Int): String =
+        stringResource(R.string.m_you_n_blocked, n)
+
+    /** {n} of {total} codes left */
+    @Composable
+    fun mYouNOfTotalCodesLeft(n: Int, total: Int): String =
+        stringResource(R.string.m_you_n_of_total_codes_left, n, total)
+
     /** Status: {status}. Change status */
     @Composable
     fun mYouStatusStatusChangeStatus(status: String): String =
         stringResource(R.string.m_you_status_status_change_status, status)
+
+    /** Storage */
+    @Composable
+    fun mYouStorage(): String =
+        stringResource(R.string.m_you_storage)
 
     /** Dilla cannot play this file. */
     @Composable
@@ -2638,15 +3008,35 @@ object Words {
     fun roomNobodyElseIsHereYet(): String =
         stringResource(R.string.room_nobody_else_is_here_yet)
 
+    /** Chat of {room} */
+    @Composable
+    fun roomChatAfterChatOfRoom(room: String): String =
+        stringResource(R.string.room_chat_after_chat_of_room, room)
+
+    /** Chat of {room}, {n} new */
+    @Composable
+    fun roomChatAfterChatOfRoomNNew(room: String, n: Int): String =
+        stringResource(R.string.room_chat_after_chat_of_room_n_new, room, n)
+
     /** Chat · {room} */
     @Composable
     fun roomChatAfterChatRoom(room: String): String =
         stringResource(R.string.room_chat_after_chat_room, room)
 
+    /** Close the chat */
+    @Composable
+    fun roomChatAfterCloseTheChat(): String =
+        stringResource(R.string.room_chat_after_close_the_chat)
+
     /** Message {room} */
     @Composable
     fun roomChatAfterMessageRoom(room: String): String =
         stringResource(R.string.room_chat_after_message_room, room)
+
+    /** Open the chat of {room} */
+    @Composable
+    fun roomChatAfterOpenTheChatOfRoom(room: String): String =
+        stringResource(R.string.room_chat_after_open_the_chat_of_room, room)
 
     /** Open settings */
     @Composable
@@ -3383,6 +3773,21 @@ object Words {
     fun voiceRoomBackToRoom(room: String): String =
         stringResource(R.string.voice_room_back_to_room, room)
 
+    /** Back to {server}. The call goes on */
+    @Composable
+    fun voiceRoomBackToServerTheCall(server: String): String =
+        stringResource(R.string.voice_room_back_to_server_the_call, server)
+
+    /** Back to {server}. The call goes on and the share stays, small */
+    @Composable
+    fun voiceRoomBackToServerTheCallShare(server: String): String =
+        stringResource(R.string.voice_room_back_to_server_the_call_share, server)
+
+    /** Back to the room, upright */
+    @Composable
+    fun voiceRoomBackToTheRoomUpright(): String =
+        stringResource(R.string.voice_room_back_to_the_room_upright)
+
     /** Bluetooth */
     @Composable
     fun voiceRoomBluetooth(): String =
@@ -3418,6 +3823,11 @@ object Words {
     fun voiceRoomEveryoneInRoomHearsIt(room: String): String =
         stringResource(R.string.voice_room_everyone_in_room_hears_it, room)
 
+    /** Headset */
+    @Composable
+    fun voiceRoomHeadset(): String =
+        stringResource(R.string.voice_room_headset)
+
     /** Held to the ear */
     @Composable
     fun voiceRoomHeldToTheEar(): String =
@@ -3432,6 +3842,26 @@ object Words {
     @Composable
     fun voiceRoomInUse(): String =
         stringResource(R.string.voice_room_in_use)
+
+    /** LIVE */
+    @Composable
+    fun voiceRoomLive(): String =
+        stringResource(R.string.voice_room_live)
+
+    /** Make it small and keep watching */
+    @Composable
+    fun voiceRoomMakeItSmallAndKeep(): String =
+        stringResource(R.string.voice_room_make_it_small_and_keep)
+
+    /** Mic off */
+    @Composable
+    fun voiceRoomMicOff(): String =
+        stringResource(R.string.voice_room_mic_off)
+
+    /** Move it back to this phone */
+    @Composable
+    fun voiceRoomMoveItBackToThis(): String =
+        stringResource(R.string.voice_room_move_it_back_to_this)
 
     /** muted */
     @Composable
@@ -3468,6 +3898,16 @@ object Words {
     fun voiceRoomNameStoppedSharing(name: String): String =
         stringResource(R.string.voice_room_name_stopped_sharing, name)
 
+    /** Not connected */
+    @Composable
+    fun voiceRoomNotConnected(): String =
+        stringResource(R.string.voice_room_not_connected)
+
+    /** Nothing you say is sent and nothing is played here until it ends. */
+    @Composable
+    fun voiceRoomNothingYouSayIsSent(): String =
+        stringResource(R.string.voice_room_nothing_you_say_is_sent)
+
     /** Off */
     @Composable
     fun voiceRoomOff(): String =
@@ -3477,6 +3917,11 @@ object Words {
     @Composable
     fun voiceRoomOn(): String =
         stringResource(R.string.voice_room_on)
+
+    /** On hold during your phone call */
+    @Composable
+    fun voiceRoomOnHoldDuringYourPhone(): String =
+        stringResource(R.string.voice_room_on_hold_during_your_phone)
 
     /** on the stage */
     @Composable
@@ -3488,6 +3933,11 @@ object Words {
     fun voiceRoomPicturePaused(): String =
         stringResource(R.string.voice_room_picture_paused)
 
+    /** Plugged in */
+    @Composable
+    fun voiceRoomPluggedIn(): String =
+        stringResource(R.string.voice_room_plugged_in)
+
     /** {quality} · lower quality */
     @Composable
     fun voiceRoomQualityLowerQuality(quality: String): String =
@@ -3498,10 +3948,30 @@ object Words {
     fun voiceRoomQualityNWatching(quality: String, n: Int): String =
         stringResource(R.string.voice_room_quality_n_watching, quality, n)
 
+    /** Rejoin {room} */
+    @Composable
+    fun voiceRoomRejoinRoom(room: String): String =
+        stringResource(R.string.voice_room_rejoin_room, room)
+
+    /** {room} was closed for everyone. */
+    @Composable
+    fun voiceRoomRoomWasClosedForEveryone(room: String): String =
+        stringResource(R.string.voice_room_room_was_closed_for_everyone, room)
+
+    /** Show or hide the controls on the picture */
+    @Composable
+    fun voiceRoomShowOrHideTheControls(): String =
+        stringResource(R.string.voice_room_show_or_hide_the_controls)
+
     /** Sound output */
     @Composable
     fun voiceRoomSoundOutput(): String =
         stringResource(R.string.voice_room_sound_output)
+
+    /** Sound output: {route}. Change */
+    @Composable
+    fun voiceRoomSoundOutputRouteChange(route: String): String =
+        stringResource(R.string.voice_room_sound_output_route_change, route)
 
     /** Soundboard */
     @Composable
@@ -3523,6 +3993,11 @@ object Words {
     fun voiceRoomSpeaking(): String =
         stringResource(R.string.voice_room_speaking)
 
+    /** Starting… */
+    @Composable
+    fun voiceRoomStarting(): String =
+        stringResource(R.string.voice_room_starting)
+
     /** Stop watching */
     @Composable
     fun voiceRoomStopWatching(): String =
@@ -3533,15 +4008,45 @@ object Words {
     fun voiceRoomStopWatchingTheCallGoes(): String =
         stringResource(R.string.voice_room_stop_watching_the_call_goes)
 
+    /** Switch between the front and the back camera */
+    @Composable
+    fun voiceRoomSwitchBetweenTheFrontAnd(): String =
+        stringResource(R.string.voice_room_switch_between_the_front_and)
+
     /** tap to watch */
     @Composable
     fun voiceRoomTapToWatch(): String =
         stringResource(R.string.voice_room_tap_to_watch)
 
+    /** The call ended for you with it. */
+    @Composable
+    fun voiceRoomTheCallEndedForYou(): String =
+        stringResource(R.string.voice_room_the_call_ended_for_you)
+
+    /** This call has ended */
+    @Composable
+    fun voiceRoomThisCallHasEnded(): String =
+        stringResource(R.string.voice_room_this_call_has_ended)
+
     /** This phone */
     @Composable
     fun voiceRoomThisIphone(): String =
         stringResource(R.string.voice_room_this_iphone)
+
+    /** This phone is no longer in {room} and sends nothing. The others may still be there. */
+    @Composable
+    fun voiceRoomThisPhoneIsNoLonger(room: String): String =
+        stringResource(R.string.voice_room_this_phone_is_no_longer, room)
+
+    /** This phone left {room}. You are still in the call on {device}. */
+    @Composable
+    fun voiceRoomThisPhoneLeftRoomYou(room: String, device: String): String =
+        stringResource(R.string.voice_room_this_phone_left_room_you, room, device)
+
+    /** This share has no sound. */
+    @Composable
+    fun voiceRoomThisShareHasNoSound(): String =
+        stringResource(R.string.voice_room_this_share_has_no_sound)
 
     /** Undeafen */
     @Composable
@@ -3568,10 +4073,20 @@ object Words {
     fun voiceRoomWatchingUsesMobileData(): String =
         stringResource(R.string.voice_room_watching_uses_mobile_data)
 
+    /** Wired headset */
+    @Composable
+    fun voiceRoomWiredHeadset(): String =
+        stringResource(R.string.voice_room_wired_headset)
+
     /** you */
     @Composable
     fun voiceRoomYou(): String =
         stringResource(R.string.voice_room_you)
+
+    /** You can listen. Only a moderator can unmute you. */
+    @Composable
+    fun voiceRoomYouCanListenOnlyA(): String =
+        stringResource(R.string.voice_room_you_can_listen_only_a)
 
     /** you · deafened */
     @Composable
@@ -3582,6 +4097,11 @@ object Words {
     @Composable
     fun voiceRoomYouMuted(): String =
         stringResource(R.string.voice_room_you_muted)
+
+    /** Your microphone is muted */
+    @Composable
+    fun voiceRoomYourMicrophoneIsMuted(): String =
+        stringResource(R.string.voice_room_your_microphone_is_muted)
 
     /** 1× */
     @Composable
@@ -3597,6 +4117,11 @@ object Words {
     @Composable
     fun voiceRoomZoom2WholePicture(): String =
         stringResource(R.string.voice_room_zoom_2_whole_picture)
+
+    /** Zoomed in two times. Back to the whole picture */
+    @Composable
+    fun voiceRoomZoomedInTwoTimesBack(): String =
+        stringResource(R.string.voice_room_zoomed_in_two_times_back)
 
     /** You */
     @Composable

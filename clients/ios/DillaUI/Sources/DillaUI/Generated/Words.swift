@@ -14,6 +14,9 @@ public enum Words {
   /// checking with the server…
   public static func s41CheckingWithTheServer() -> String { text("4_1.checking_with_the_server") }
 
+  /// {handle} · last seen online {time}
+  public static func s41HandleLastSeenOnlineTime(handle: String, time: String) -> String { text("4_1.handle_last_seen_online_time", handle, time) }
+
   /// This is taking longer than usual. Nothing is wrong with your messages.
   public static func s41ThisIsTakingLongerThan() -> String { text("4_1.this_is_taking_longer_than") }
 
@@ -77,6 +80,9 @@ public enum Words {
   /// This phone was away for more than 90 days. It has rejoined your conversations by itself.
   public static func s42ThisPhoneWasAwayFor() -> String { text("4_2.this_phone_was_away_for") }
 
+  /// Details
+  public static func s43Details() -> String { text("4_3.details") }
+
   /// Messages show once {instance} is updated and Dilla has checked them with it.
   public static func s43MessagesShowOnceInstanceIs(instance: String) -> String { text("4_3.messages_show_once_instance_is", instance) }
 
@@ -116,6 +122,9 @@ public enum Words {
   /// {name} sees the same 12 blocks on their screen. Compare them side by side, or read them to each other on a call you trust. If one block differs, do not mark it.
   public static func s46MiraSeesTheSame12(name: String) -> String { text("4_6.mira_sees_the_same_12", name) }
 
+  /// Safety number
+  public static func s46SafetyNumber() -> String { text("4_6.safety_number") }
+
   /// Sending is paused here. There is nothing for you to do yet.
   public static func s46SendingIsPausedHereThere() -> String { text("4_6.sending_is_paused_here_there") }
 
@@ -136,6 +145,18 @@ public enum Words {
 
   /// This phone is almost full. New messages are kept only while the app is open.
   public static func s47ThisPhoneIsAlmostFull() -> String { text("4_7.this_phone_is_almost_full") }
+
+  /// failed
+  public static func s48Failed() -> String { text("4_8.failed") }
+
+  /// {n} failed
+  public static func s48NFailed(n: Int) -> String { text("4_8.n_failed", n) }
+
+  /// {n} files · for one: {n} file
+  public static func s48NFiles(n: Int) -> String { text("4_8.n_files", n) }
+
+  /// sending
+  public static func s48Sending() -> String { text("4_8.sending") }
 
   /// Dilla adds this picture to your photos. It cannot see the others.
   public static func aDillaAddsThisPictureTo() -> String { text("a.dilla_adds_this_picture_to") }
@@ -164,11 +185,38 @@ public enum Words {
   /// Checking {host}…
   public static func a1CheckingHost(host: String) -> String { text("a1.checking_host", host) }
 
+  /// Could not connect. Enter a complete HTTPS instance address, then try again.
+  public static func a1CouldNotConnectEnterA() -> String { text("a1.could_not_connect_enter_a") }
+
+  /// Could not join. Paste a complete invite link, such as https://chat.example.com/i/code, then try again.
+  public static func a1CouldNotJoinPasteA() -> String { text("a1.could_not_join_paste_a") }
+
+  /// An instance you connect to will appear here.
+  public static func a1StartAnInstanceYouConnectTo() -> String { text("a1_start.an_instance_you_connect_to") }
+
+  /// Connect to the Dilla address your community uses. Your account and conversations stay with that instance.
+  public static func a1StartConnectToTheDillaAddress() -> String { text("a1_start.connect_to_the_dilla_address") }
+
+  /// https://…
+  public static func a1StartHttps() -> String { text("a1_start.https") }
+
+  /// Instance address
+  public static func a1StartInstanceAddress() -> String { text("a1_start.instance_address") }
+
   /// Paste
   public static func a1StartPaste() -> String { text("a1_start.paste") }
 
   /// The quickest way in. Tap the link someone sent you, or paste it here.
   public static func a1StartTheQuickestWayInTap() -> String { text("a1_start.the_quickest_way_in_tap") }
+
+  /// Your instance.
+  public static func a1StartYourInstance() -> String { text("a1_start.your_instance") }
+
+  /// Your instances
+  public static func a1StartYourInstances() -> String { text("a1_start.your_instances") }
+
+  /// Your people.
+  public static func a1StartYourPeople() -> String { text("a1_start.your_people") }
 
   /// Back to instances
   public static func a2BackToInstances() -> String { text("a2.back_to_instances") }
@@ -178,6 +226,9 @@ public enum Words {
 
   /// Going back to Dilla…
   public static func a2GoingBackToDilla() -> String { text("a2.going_back_to_dilla") }
+
+  /// {handle} on {instance}
+  public static func a2HandleOnInstance(handle: String, instance: String) -> String { text("a2.handle_on_instance", handle, instance) }
 
   /// Nothing on this phone can fix it. Open Dilla on the device where this account was made, then sign in here again.
   public static func a2NothingOnThisPhoneCan() -> String { text("a2.nothing_on_this_phone_can") }
@@ -200,11 +251,17 @@ public enum Words {
   /// Use username and password
   public static func a2UseUsernameAndPassword() -> String { text("a2.use_username_and_password") }
 
+  /// With a passkey.
+  public static func a2WithAPasskey() -> String { text("a2.with_a_passkey") }
+
   /// You closed the sign-in page. Nothing was changed.
   public static func a2YouClosedTheSignIn() -> String { text("a2.you_closed_the_sign_in") }
 
   /// You’re signed in
   public static func a2YoureSignedIn() -> String { text("a2.youre_signed_in") }
+
+  /// Both open {instance} in a sign-in sheet, then bring you back here.
+  public static func a2Step1BothOpenInstanceInA(instance: String) -> String { text("a2_step_1.both_open_instance_in_a", instance) }
 
   /// Have an invite? Create an account
   public static func a2Step1HaveAnInviteCreateAn() -> String { text("a2_step_1.have_an_invite_create_an") }
@@ -217,6 +274,12 @@ public enum Words {
 
   /// SIGN IN · STEP {n} OF 4
   public static func a2Step1SignInStepNOf(n: Int) -> String { text("a2_step_1.sign_in_step_n_of", n) }
+
+  /// Digit
+  public static func a2Step2Digit() -> String { text("a2_step_2.digit") }
+
+  /// Six-digit code
+  public static func a2Step2SixDigitCode() -> String { text("a2_step_2.six_digit_code") }
 
   /// Your phone can fill the code in. If the authenticator is another app on this phone, go and fetch it: this step waits for you.
   public static func a2Step2YourPhoneCanFillThe() -> String { text("a2_step_2.your_phone_can_fill_the") }
@@ -233,8 +296,8 @@ public enum Words {
   /// Already have an account? Sign in
   public static func a3Step1AlreadyHaveAnAccountSign() -> String { text("a3_step_1.already_have_an_account_sign") }
 
-  /// NEW ACCOUNT · STEP {n} OF 6
-  public static func a3Step1NewAccountStepNOf(n: Int) -> String { text("a3_step_1.new_account_step_n_of", n) }
+  /// Connect to {instance}?
+  public static func a3Step1ConnectToInstance(instance: String) -> String { text("a3_step_1.connect_to_instance", instance) }
 
   /// NEW INSTANCE
   public static func a3Step1NewInstance() -> String { text("a3_step_1.new_instance") }
@@ -265,6 +328,9 @@ public enum Words {
 
   /// A six-digit code that changes every 30 seconds.
   public static func a3Step4ASixDigitCodeThat() -> String { text("a3_step_4.a_six_digit_code_that") }
+
+  /// Face ID, Touch ID or a security key. Opens {instance} in a sign-in sheet, then brings you back here.
+  public static func a3Step4FaceIdTouchIdOr(instance: String) -> String { text("a3_step_4.face_id_touch_id_or", instance) }
 
   /// Required for signing in on a new device.
   public static func a3Step4RequiredForSigningInOn() -> String { text("a3_step_4.required_for_signing_in_on") }
@@ -298,6 +364,9 @@ public enum Words {
 
   /// I agree to both
   public static func a3TermsIAgreeToBoth() -> String { text("a3_terms.i_agree_to_both") }
+
+  /// Read
+  public static func a3TermsRead() -> String { text("a3_terms.read") }
 
   /// Rules of {instance}
   public static func a3TermsRulesOfInstance(instance: String) -> String { text("a3_terms.rules_of_instance", instance) }
@@ -380,6 +449,9 @@ public enum Words {
   /// Add device →
   public static func b1AddDevice() -> String { text("b1.add_device") }
 
+  /// History restored
+  public static func b1HistoryRestored() -> String { text("b1.history_restored") }
+
   /// It is the 52 characters you saved when you created the account. Dilla never keeps it.
   public static func b1ItIsThe52Characters() -> String { text("b1.it_is_the_52_characters") }
 
@@ -391,6 +463,9 @@ public enum Words {
 
   /// Passwords
   public static func b1Passwords() -> String { text("b1.passwords") }
+
+  /// Scan text
+  public static func b1ScanText() -> String { text("b1.scan_text") }
 
   /// The key in 13 groups of four
   public static func b1TheKeyIn13Groups() -> String { text("b1.the_key_in_13_groups") }
@@ -482,6 +557,9 @@ public enum Words {
   /// {n} mentions · for one: {n} mention
   public static func c1C3ServerNMentions(n: Int) -> String { text("c1_c3_server.n_mentions", n) }
 
+  /// Open now
+  public static func c1C3ServerOpenNow() -> String { text("c1_c3_server.open_now") }
+
   /// {server}. Close the server list
   public static func c1C3ServerServerCloseTheServerList(server: String) -> String { text("c1_c3_server.server_close_the_server_list", server) }
 
@@ -490,6 +568,12 @@ public enum Words {
 
   /// Your servers
   public static func c1C3ServerYourServers() -> String { text("c1_c3_server.your_servers") }
+
+  /// Microphone off
+  public static func c1HomeMicrophoneOff() -> String { text("c1_home.microphone_off") }
+
+  /// {server}. Switch server
+  public static func c1HomeServerSwitchServer(server: String) -> String { text("c1_home.server_switch_server", server) }
 
   /// {server}. Switch server. {n} mentions in other servers · for one: {server}. Switch server. {n} mention in other servers
   public static func c1HomeServerSwitchServerNMentions(server: String, n: Int) -> String { text("c1_home.server_switch_server_n_mentions", server, n) }
@@ -506,6 +590,12 @@ public enum Words {
   /// On this iPhone, channels notify only while Dilla is open.
   public static func c2OnThisIphoneChannelsNotify() -> String { text("c2.on_this_iphone_channels_notify") }
 
+  /// {server} is set to all messages
+  public static func c2ServerIsSetToAll(server: String) -> String { text("c2.server_is_set_to_all", server) }
+
+  /// {server} is set to nothing
+  public static func c2ServerIsSetToNothing(server: String) -> String { text("c2.server_is_set_to_nothing", server) }
+
   /// Can’t be reached right now. Last connected {time}.
   public static func c3CantBeReachedRightNow(time: String) -> String { text("c3.cant_be_reached_right_now", time) }
 
@@ -514,6 +604,9 @@ public enum Words {
 
   /// Remove
   public static func c3Remove() -> String { text("c3.remove") }
+
+  /// Remove this instance?
+  public static func c3RemoveThisInstance() -> String { text("c3.remove_this_instance") }
 
   /// This phone signs out of {instance}. Your account there stays, and so do your other devices.
   public static func c3ThisPhoneSignsOutOf(instance: String) -> String { text("c3.this_phone_signs_out_of", instance) }
@@ -578,6 +671,9 @@ public enum Words {
   /// {count} watching
   public static func callStageWatchingSpoken(count: Int) -> String { text("callStage.watching.spoken", count) }
 
+  /// End the call
+  public static func callsystemEndTheCall() -> String { text("callsystem.end_the_call") }
+
   /// Open Dilla. The phone unlocks first
   public static func callsystemOpenDillaThePhoneUnlocks() -> String { text("callsystem.open_dilla_the_phone_unlocks") }
 
@@ -599,14 +695,26 @@ public enum Words {
   /// This is where the channel begins.
   public static func d1ThisIsWhereTheChannel() -> String { text("d1.this_is_where_the_channel") }
 
+  /// Blocked message
+  public static func d2BlockedMessage() -> String { text("d2.blocked_message") }
+
+  /// Hidden text. Tap to show
+  public static func d2HiddenTextTapToShow() -> String { text("d2.hidden_text_tap_to_show") }
+
   /// Waiting to send · no connection
   public static func d2WaitingToSendNoConnection() -> String { text("d2.waiting_to_send_no_connection") }
 
   /// +{n}
   public static func d4N(n: Int) -> String { text("d4.n", n) }
 
+  /// Who reacted
+  public static func d4WhoReacted() -> String { text("d4.who_reacted") }
+
   /// {n} of {total}
   public static func d5NOfTotal(n: Int, total: Int) -> String { text("d5.n_of_total", n, total) }
+
+  /// Picture {n} of {total}, from {name}
+  public static func d5PictureNOfTotalFrom(n: Int, total: Int, name: String) -> String { text("d5.picture_n_of_total_from", n, total, name) }
 
   /// Report
   public static func d5Report() -> String { text("d5.report") }
@@ -626,20 +734,41 @@ public enum Words {
   /// Back to {server}
   public static func dAChannelBackToServer(server: String) -> String { text("d_a_channel.back_to_server", server) }
 
+  /// Channel info
+  public static func dAChannelChannelInfo() -> String { text("d_a_channel.channel_info") }
+
   /// Channel info and members
   public static func dAChannelChannelInfoAndMembers() -> String { text("d_a_channel.channel_info_and_members") }
+
+  /// {emoji}, {n} reactions · for one: {emoji}, {n} reaction
+  public static func dAChannelEmojiNReactions(emoji: String, n: Int) -> String { text("d_a_channel.emoji_n_reactions", emoji, n) }
 
   /// {emoji}, {n} reactions, including yours · for one: {emoji}, {n} reaction, including yours
   public static func dAChannelEmojiNReactionsIncludingYours(emoji: String, n: Int) -> String { text("d_a_channel.emoji_n_reactions_including_yours", emoji, n) }
 
+  /// Message from {name}. Open actions
+  public static func dAChannelMessageFromNameOpenActions(name: String) -> String { text("d_a_channel.message_from_name_open_actions", name) }
+
   /// Any file on this phone or in the cloud
   public static func dEAAnyFileOnThisPhone() -> String { text("d_e_a.any_file_on_this_phone") }
+
+  /// Attach
+  public static func dEAAttach() -> String { text("d_e_a.attach") }
 
   /// ATTACH · UP TO 10, 25 MB EACH
   public static func dEAAttachUpTo1025() -> String { text("d_e_a.attach_up_to_10_25") }
 
+  /// Back to messages
+  public static func dEABackToMessages() -> String { text("d_e_a.back_to_messages") }
+
   /// Block {name}
   public static func dEABlockName(name: String) -> String { text("d_e_a.block_name", name) }
+
+  /// Call {name}
+  public static func dEACallName(name: String) -> String { text("d_e_a.call_name", name) }
+
+  /// Conversation info
+  public static func dEAConversationInfo() -> String { text("d_e_a.conversation_info") }
 
   /// Files
   public static func dEAFiles() -> String { text("d_e_a.files") }
@@ -655,6 +784,9 @@ public enum Words {
 
   /// Pick from your library. Dilla sees only what you pick.
   public static func dEAPickFromYourLibraryDilla() -> String { text("d_e_a.pick_from_your_library_dilla") }
+
+  /// Picture: {file}
+  public static func dEAPictureFile(file: String) -> String { text("d_e_a.picture_file", file) }
 
   /// React with {emoji}
   public static func dEAReactWithEmoji(emoji: String) -> String { text("d_e_a.react_with_emoji", emoji) }
@@ -706,6 +838,12 @@ public enum Words {
 
   /// The call goes on while you read the conversation or lock the phone.
   public static func dmCallTheCallGoesOnWhile() -> String { text("dm_call.the_call_goes_on_while") }
+
+  /// To the conversation with {name}. The call goes on
+  public static func dmCallToTheConversationWithName(name: String) -> String { text("dm_call.to_the_conversation_with_name", name) }
+
+  /// You hear no ringing tone. {name}’s devices are ringing.
+  public static func dmCallYouHearNoRingingTone(name: String) -> String { text("dm_call.you_hear_no_ringing_tone", name) }
 
   /// blocked · open Settings
   public static func eBlockedOpenSettings() -> String { text("e.blocked_open_settings") }
@@ -905,6 +1043,12 @@ public enum Words {
   /// In a voice channel you still hear {name} until you mute {name} for yourself.
   public static func h2H3ReportInAVoiceChannelYou(name: String) -> String { text("h2_h3_report.in_a_voice_channel_you", name) }
 
+  /// {instance} refused it ({code}).
+  public static func h2H3ReportInstanceRefusedItCode(instance: String, code: String) -> String { text("h2_h3_report.instance_refused_it_code", instance, code) }
+
+  /// {instance} refused it ({code}). Try again, or tell the host another way.
+  public static func h2H3ReportInstanceRefusedItCodeTry(instance: String, code: String) -> String { text("h2_h3_report.instance_refused_it_code_try", instance, code) }
+
   /// It was deleted while you were reporting it, so there is nothing left to send.
   public static func h2H3ReportItWasDeletedWhileYou() -> String { text("h2_h3_report.it_was_deleted_while_you") }
 
@@ -923,8 +1067,17 @@ public enum Words {
   /// Send report and block {name}
   public static func h2H3ReportSendReportAndBlockName(name: String) -> String { text("h2_h3_report.send_report_and_block_name", name) }
 
+  /// Sending…
+  public static func h2H3ReportSending() -> String { text("h2_h3_report.sending") }
+
   /// Sending opens this one message to them. That is your choice.
   public static func h2H3ReportSendingOpensThisOneMessage() -> String { text("h2_h3_report.sending_opens_this_one_message") }
+
+  /// The people who run {instance} can now read that message. There is no answer in the app.
+  public static func h2H3ReportThePeopleWhoRunCan(instance: String) -> String { text("h2_h3_report.the_people_who_run_can", instance) }
+
+  /// The people who run {instance}. Not the moderators of {server}. {name} is not told, but would see it if {name} helps run this instance.
+  public static func h2H3ReportThePeopleWhoRunInstance(instance: String, server: String, name: String) -> String { text("h2_h3_report.the_people_who_run_instance", instance, server, name) }
 
   /// The report was not accepted
   public static func h2H3ReportTheReportWasNotAccepted() -> String { text("h2_h3_report.the_report_was_not_accepted") }
@@ -949,6 +1102,9 @@ public enum Words {
 
   /// Blocked people can’t ring you, and their messages don’t count as unread. They are not told. For now this iPhone may still show “New message”, without a name, when a blocked person writes.
   public static func h2TooLateBlockedPeopleCantRingYou() -> String { text("h2_too_late.blocked_people_cant_ring_you") }
+
+  /// {instance} no longer holds it, so there is nothing to send. In direct messages the host keeps a message only until everyone’s devices have it, and 30 days at most.
+  public static func h2TooLateInstanceNoLongerHoldsIt(instance: String) -> String { text("h2_too_late.instance_no_longer_holds_it", instance) }
 
   /// This message can no longer be reported
   public static func h2TooLateThisMessageCanNoLonger() -> String { text("h2_too_late.this_message_can_no_longer") }
@@ -997,6 +1153,9 @@ public enum Words {
 
   /// New activity
   public static func i1NewActivity() -> String { text("i1.new_activity") }
+
+  /// New message
+  public static func i1NewMessage() -> String { text("i1.new_message") }
 
   /// Notification settings
   public static func i1NotificationSettings() -> String { text("i1.notification_settings") }
@@ -1082,11 +1241,20 @@ public enum Words {
   /// pause mutes you
   public static func j3PauseMutesYou() -> String { text("j3.pause_mutes_you") }
 
+  /// Pause: mutes your microphone
+  public static func j3PauseMutesYourMicrophone() -> String { text("j3.pause_mutes_your_microphone") }
+
   /// Rejoin
   public static func j3Rejoin() -> String { text("j3.rejoin") }
 
+  /// Rejoining {room}…
+  public static func j3RejoiningRoom(room: String) -> String { text("j3.rejoining_room", room) }
+
   /// {room} · {server}
   public static func j3RoomServer(room: String, server: String) -> String { text("j3.room_server", room, server) }
+
+  /// This can take up to 30 seconds
+  public static func j3ThisCanTakeUpTo() -> String { text("j3.this_can_take_up_to") }
 
   /// Voice connected · microphone on
   public static func j3VoiceConnectedMicrophoneOn() -> String { text("j3.voice_connected_microphone_on") }
@@ -1099,6 +1267,12 @@ public enum Words {
 
   /// {n} in voice · you
   public static func j3HomeDuringNInVoiceYou(n: Int) -> String { text("j3_home_during.n_in_voice_you", n) }
+
+  /// {name}’s screen, live. Back to Dilla
+  public static func j3HomeDuringNameSScreenLiveDilla(name: String) -> String { text("j3_home_during.name_s_screen_live_dilla", name) }
+
+  /// {name}’s screen, live. Back to the room
+  public static func j3HomeDuringNameSScreenLiveRoom(name: String) -> String { text("j3_home_during.name_s_screen_live_room", name) }
 
   /// Voice connected in {room}. Return to the call
   public static func j3HomeDuringVoiceConnectedInRoomReturn(room: String) -> String { text("j3_home_during.voice_connected_in_room_return", room) }
@@ -1135,6 +1309,9 @@ public enum Words {
 
   /// hears nothing from you
   public static func k1HearsNothingFromYou() -> String { text("k1.hears_nothing_from_you") }
+
+  /// Incoming call
+  public static func k1IncomingCall() -> String { text("k1.incoming_call") }
 
   /// Dilla Audio
   public static func k1TheSystemDillaAudio() -> String { text("k1_the_system.dilla_audio") }
@@ -1205,6 +1382,12 @@ public enum Words {
   /// Connect to another instance
   public static func mAfterDeletingConnectToAnotherInstance() -> String { text("m_after_deleting.connect_to_another_instance") }
 
+  /// {handle} on {instance} and its devices are removed. This phone is signed out of it.
+  public static func mAfterDeletingHandleOnInstanceAndIts(handle: String, instance: String) -> String { text("m_after_deleting.handle_on_instance_and_its", handle, instance) }
+
+  /// Open
+  public static func mAfterDeletingOpen() -> String { text("m_after_deleting.open") }
+
   /// STILL ON THIS PHONE
   public static func mAfterDeletingStillOnThisPhone() -> String { text("m_after_deleting.still_on_this_phone") }
 
@@ -1220,11 +1403,20 @@ public enum Words {
   /// Back to Dilla
   public static func mDeleteBackToDilla() -> String { text("m_delete.back_to_dilla") }
 
+  /// Back to You
+  public static func mDeleteBackToYou() -> String { text("m_delete.back_to_you") }
+
   /// Check again
   public static func mDeleteCheckAgain() -> String { text("m_delete.check_again") }
 
+  /// Continue on {instance}
+  public static func mDeleteContinueOnInstance(instance: String) -> String { text("m_delete.continue_on_instance", instance) }
+
   /// Delete account for good
   public static func mDeleteDeleteAccountForGood() -> String { text("m_delete.delete_account_for_good") }
+
+  /// Delete account · step {n} of {total}
+  public static func mDeleteDeleteAccountStepNOf(n: Int, total: Int) -> String { text("m_delete.delete_account_step_n_of", n, total) }
 
   /// Delete {handle}?
   public static func mDeleteDeleteHandle(handle: String) -> String { text("m_delete.delete_handle", handle) }
@@ -1250,6 +1442,9 @@ public enum Words {
   /// {n} members · you are the owner · for one: {n} member · you are the owner
   public static func mDeleteNMembersYouAreThe(n: Int) -> String { text("m_delete.n_members_you_are_the", n) }
 
+  /// on {instance}
+  public static func mDeleteOnInstance(instance: String) -> String { text("m_delete.on_instance", instance) }
+
   /// Ownership is handed over in the desktop app. Come back here when it is done.
   public static func mDeleteOwnershipIsHandedOverIn() -> String { text("m_delete.ownership_is_handed_over_in") }
 
@@ -1264,6 +1459,9 @@ public enum Words {
 
   /// Use a passkey instead
   public static func mDeleteUseAPasskeyInstead() -> String { text("m_delete.use_a_passkey_instead") }
+
+  /// What goes
+  public static func mDeleteWhatGoes() -> String { text("m_delete.what_goes") }
 
   /// WHAT STAYS
   public static func mDeleteWhatStays() -> String { text("m_delete.what_stays") }
@@ -1298,11 +1496,23 @@ public enum Words {
   /// Copy for the host
   public static func mDiagnosticsCopyForTheHost() -> String { text("m_diagnostics.copy_for_the_host") }
 
+  /// Last errors
+  public static func mDiagnosticsLastErrors() -> String { text("m_diagnostics.last_errors") }
+
+  /// Node
+  public static func mDiagnosticsNode() -> String { text("m_diagnostics.node") }
+
+  /// State
+  public static func mDiagnosticsState() -> String { text("m_diagnostics.state") }
+
   /// Blocked people can’t ring you, and their messages don’t count as unread. They are not told. For now this iPhone may still show “New message”, without a name, when a blocked person writes. Blocks follow you to your other devices when sync is on.
   public static func mH3PrivacyBlockedPeopleCantRingYou() -> String { text("m_h3_privacy.blocked_people_cant_ring_you") }
 
   /// The host has given no contact.
   public static func mH4AboutTheHostHasGivenNo() -> String { text("m_h4_about.the_host_has_given_no") }
+
+  /// Links
+  public static func mPrivacyLinks() -> String { text("m_privacy.links") }
 
   /// Preview links I write
   public static func mPrivacyPreviewLinksIWrite() -> String { text("m_privacy.preview_links_i_write") }
@@ -1349,6 +1559,9 @@ public enum Words {
   /// A sound when someone joins or leaves.
   public static func mVoiceASoundWhenSomeoneJoins() -> String { text("m_voice.a_sound_when_someone_joins") }
 
+  /// In a call
+  public static func mVoiceInACall() -> String { text("m_voice.in_a_call") }
+
   /// The phone picks the microphone. Where the sound comes out is chosen in the call: speaker, earpiece or a headset.
   public static func mVoiceThePhonePicksTheMicrophone() -> String { text("m_voice.the_phone_picks_the_microphone") }
 
@@ -1361,8 +1574,17 @@ public enum Words {
   /// Direct messages, calls
   public static func mYouDirectMessagesCalls() -> String { text("m_you.direct_messages_calls") }
 
+  /// {n} blocked
+  public static func mYouNBlocked(n: Int) -> String { text("m_you.n_blocked", n) }
+
+  /// {n} of {total} codes left
+  public static func mYouNOfTotalCodesLeft(n: Int, total: Int) -> String { text("m_you.n_of_total_codes_left", n, total) }
+
   /// Status: {status}. Change status
   public static func mYouStatusStatusChangeStatus(status: String) -> String { text("m_you.status_status_change_status", status) }
+
+  /// Storage
+  public static func mYouStorage() -> String { text("m_you.storage") }
 
   /// Dilla cannot play this file.
   public static func mediaError() -> String { text("media.error") }
@@ -1565,11 +1787,23 @@ public enum Words {
   /// Nobody else is here yet.
   public static func roomNobodyElseIsHereYet() -> String { text("room.nobody_else_is_here_yet") }
 
+  /// Chat of {room}
+  public static func roomChatAfterChatOfRoom(room: String) -> String { text("room_chat_after.chat_of_room", room) }
+
+  /// Chat of {room}, {n} new
+  public static func roomChatAfterChatOfRoomNNew(room: String, n: Int) -> String { text("room_chat_after.chat_of_room_n_new", room, n) }
+
   /// Chat · {room}
   public static func roomChatAfterChatRoom(room: String) -> String { text("room_chat_after.chat_room", room) }
 
+  /// Close the chat
+  public static func roomChatAfterCloseTheChat() -> String { text("room_chat_after.close_the_chat") }
+
   /// Message {room}
   public static func roomChatAfterMessageRoom(room: String) -> String { text("room_chat_after.message_room", room) }
+
+  /// Open the chat of {room}
+  public static func roomChatAfterOpenTheChatOfRoom(room: String) -> String { text("room_chat_after.open_the_chat_of_room", room) }
 
   /// Open settings
   public static func searchActionSettings() -> String { text("search.action.settings") }
@@ -2012,6 +2246,15 @@ public enum Words {
   /// Back to {room}
   public static func voiceRoomBackToRoom(room: String) -> String { text("voice_room.back_to_room", room) }
 
+  /// Back to {server}. The call goes on
+  public static func voiceRoomBackToServerTheCall(server: String) -> String { text("voice_room.back_to_server_the_call", server) }
+
+  /// Back to {server}. The call goes on and the share stays, small
+  public static func voiceRoomBackToServerTheCallShare(server: String) -> String { text("voice_room.back_to_server_the_call_share", server) }
+
+  /// Back to the room, upright
+  public static func voiceRoomBackToTheRoomUpright() -> String { text("voice_room.back_to_the_room_upright") }
+
   /// Bluetooth
   public static func voiceRoomBluetooth() -> String { text("voice_room.bluetooth") }
 
@@ -2033,6 +2276,9 @@ public enum Words {
   /// Everyone in {room} hears it.
   public static func voiceRoomEveryoneInRoomHearsIt(room: String) -> String { text("voice_room.everyone_in_room_hears_it", room) }
 
+  /// Headset
+  public static func voiceRoomHeadset() -> String { text("voice_room.headset") }
+
   /// Held to the ear
   public static func voiceRoomHeldToTheEar() -> String { text("voice_room.held_to_the_ear") }
 
@@ -2041,6 +2287,18 @@ public enum Words {
 
   /// ✓ in use
   public static func voiceRoomInUse() -> String { text("voice_room.in_use") }
+
+  /// LIVE
+  public static func voiceRoomLive() -> String { text("voice_room.live") }
+
+  /// Make it small and keep watching
+  public static func voiceRoomMakeItSmallAndKeep() -> String { text("voice_room.make_it_small_and_keep") }
+
+  /// Mic off
+  public static func voiceRoomMicOff() -> String { text("voice_room.mic_off") }
+
+  /// Move it back to this phone
+  public static func voiceRoomMoveItBackToThis() -> String { text("voice_room.move_it_back_to_this") }
 
   /// muted
   public static func voiceRoomMuted() -> String { text("voice_room.muted") }
@@ -2063,11 +2321,20 @@ public enum Words {
   /// {name} stopped sharing.
   public static func voiceRoomNameStoppedSharing(name: String) -> String { text("voice_room.name_stopped_sharing", name) }
 
+  /// Not connected
+  public static func voiceRoomNotConnected() -> String { text("voice_room.not_connected") }
+
+  /// Nothing you say is sent and nothing is played here until it ends.
+  public static func voiceRoomNothingYouSayIsSent() -> String { text("voice_room.nothing_you_say_is_sent") }
+
   /// Off
   public static func voiceRoomOff() -> String { text("voice_room.off") }
 
   /// On
   public static func voiceRoomOn() -> String { text("voice_room.on") }
+
+  /// On hold during your phone call
+  public static func voiceRoomOnHoldDuringYourPhone() -> String { text("voice_room.on_hold_during_your_phone") }
 
   /// on the stage
   public static func voiceRoomOnTheStage() -> String { text("voice_room.on_the_stage") }
@@ -2075,14 +2342,29 @@ public enum Words {
   /// Picture paused
   public static func voiceRoomPicturePaused() -> String { text("voice_room.picture_paused") }
 
+  /// Plugged in
+  public static func voiceRoomPluggedIn() -> String { text("voice_room.plugged_in") }
+
   /// {quality} · lower quality
   public static func voiceRoomQualityLowerQuality(quality: String) -> String { text("voice_room.quality_lower_quality", quality) }
 
   /// {quality} · {n} watching
   public static func voiceRoomQualityNWatching(quality: String, n: Int) -> String { text("voice_room.quality_n_watching", quality, n) }
 
+  /// Rejoin {room}
+  public static func voiceRoomRejoinRoom(room: String) -> String { text("voice_room.rejoin_room", room) }
+
+  /// {room} was closed for everyone.
+  public static func voiceRoomRoomWasClosedForEveryone(room: String) -> String { text("voice_room.room_was_closed_for_everyone", room) }
+
+  /// Show or hide the controls on the picture
+  public static func voiceRoomShowOrHideTheControls() -> String { text("voice_room.show_or_hide_the_controls") }
+
   /// Sound output
   public static func voiceRoomSoundOutput() -> String { text("voice_room.sound_output") }
+
+  /// Sound output: {route}. Change
+  public static func voiceRoomSoundOutputRouteChange(route: String) -> String { text("voice_room.sound_output_route_change", route) }
 
   /// Soundboard
   public static func voiceRoomSoundboard() -> String { text("voice_room.soundboard") }
@@ -2096,17 +2378,38 @@ public enum Words {
   /// speaking
   public static func voiceRoomSpeaking() -> String { text("voice_room.speaking") }
 
+  /// Starting…
+  public static func voiceRoomStarting() -> String { text("voice_room.starting") }
+
   /// Stop watching
   public static func voiceRoomStopWatching() -> String { text("voice_room.stop_watching") }
 
   /// Stop watching. The call goes on
   public static func voiceRoomStopWatchingTheCallGoes() -> String { text("voice_room.stop_watching_the_call_goes") }
 
+  /// Switch between the front and the back camera
+  public static func voiceRoomSwitchBetweenTheFrontAnd() -> String { text("voice_room.switch_between_the_front_and") }
+
   /// tap to watch
   public static func voiceRoomTapToWatch() -> String { text("voice_room.tap_to_watch") }
 
+  /// The call ended for you with it.
+  public static func voiceRoomTheCallEndedForYou() -> String { text("voice_room.the_call_ended_for_you") }
+
+  /// This call has ended
+  public static func voiceRoomThisCallHasEnded() -> String { text("voice_room.this_call_has_ended") }
+
   /// This iPhone
   public static func voiceRoomThisIphone() -> String { text("voice_room.this_iphone") }
+
+  /// This phone is no longer in {room} and sends nothing. The others may still be there.
+  public static func voiceRoomThisPhoneIsNoLonger(room: String) -> String { text("voice_room.this_phone_is_no_longer", room) }
+
+  /// This phone left {room}. You are still in the call on {device}.
+  public static func voiceRoomThisPhoneLeftRoomYou(room: String, device: String) -> String { text("voice_room.this_phone_left_room_you", room, device) }
+
+  /// This share has no sound.
+  public static func voiceRoomThisShareHasNoSound() -> String { text("voice_room.this_share_has_no_sound") }
 
   /// Undeafen
   public static func voiceRoomUndeafen() -> String { text("voice_room.undeafen") }
@@ -2123,14 +2426,23 @@ public enum Words {
   /// Watching uses mobile data
   public static func voiceRoomWatchingUsesMobileData() -> String { text("voice_room.watching_uses_mobile_data") }
 
+  /// Wired headset
+  public static func voiceRoomWiredHeadset() -> String { text("voice_room.wired_headset") }
+
   /// you
   public static func voiceRoomYou() -> String { text("voice_room.you") }
+
+  /// You can listen. Only a moderator can unmute you.
+  public static func voiceRoomYouCanListenOnlyA() -> String { text("voice_room.you_can_listen_only_a") }
 
   /// you · deafened
   public static func voiceRoomYouDeafened() -> String { text("voice_room.you_deafened") }
 
   /// you · muted
   public static func voiceRoomYouMuted() -> String { text("voice_room.you_muted") }
+
+  /// Your microphone is muted
+  public static func voiceRoomYourMicrophoneIsMuted() -> String { text("voice_room.your_microphone_is_muted") }
 
   /// 1×
   public static func voiceRoomZoom1() -> String { text("voice_room.zoom_1") }
@@ -2140,6 +2452,9 @@ public enum Words {
 
   /// 2× · whole picture
   public static func voiceRoomZoom2WholePicture() -> String { text("voice_room.zoom_2_whole_picture") }
+
+  /// Zoomed in two times. Back to the whole picture
+  public static func voiceRoomZoomedInTwoTimesBack() -> String { text("voice_room.zoomed_in_two_times_back") }
 
   /// You
   public static func workspaceGroupYou() -> String { text("workspace.group.you") }

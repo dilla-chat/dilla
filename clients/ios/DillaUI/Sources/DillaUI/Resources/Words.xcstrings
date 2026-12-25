@@ -12,6 +12,17 @@
         }
       }
     },
+    "4_1.handle_last_seen_online_time": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ · last seen online %2$@"
+          }
+        }
+      }
+    },
     "4_1.this_is_taking_longer_than": {
       "extractionState": "manual",
       "localizations": {
@@ -243,6 +254,17 @@
         }
       }
     },
+    "4_3.details": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Details"
+          }
+        }
+      }
+    },
     "4_3.messages_show_once_instance_is": {
       "extractionState": "manual",
       "localizations": {
@@ -386,6 +408,17 @@
         }
       }
     },
+    "4_6.safety_number": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Safety number"
+          }
+        }
+      }
+    },
     "4_6.sending_is_paused_here_there": {
       "extractionState": "manual",
       "localizations": {
@@ -459,6 +492,72 @@
           "stringUnit": {
             "state": "translated",
             "value": "This phone is almost full. New messages are kept only while the app is open."
+          }
+        }
+      }
+    },
+    "4_8.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "failed"
+          }
+        }
+      }
+    },
+    "4_8.n_failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld failed"
+          }
+        }
+      }
+    },
+    "4_8.n_files": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@n@"
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg file"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg files"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "4_8.sending": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "sending"
           }
         }
       }
@@ -562,6 +661,72 @@
         }
       }
     },
+    "a1.could_not_connect_enter_a": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not connect. Enter a complete HTTPS instance address, then try again."
+          }
+        }
+      }
+    },
+    "a1.could_not_join_paste_a": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not join. Paste a complete invite link, such as https://chat.example.com/i/code, then try again."
+          }
+        }
+      }
+    },
+    "a1_start.an_instance_you_connect_to": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An instance you connect to will appear here."
+          }
+        }
+      }
+    },
+    "a1_start.connect_to_the_dilla_address": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to the Dilla address your community uses. Your account and conversations stay with that instance."
+          }
+        }
+      }
+    },
+    "a1_start.https": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "https://…"
+          }
+        }
+      }
+    },
+    "a1_start.instance_address": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instance address"
+          }
+        }
+      }
+    },
     "a1_start.paste": {
       "extractionState": "manual",
       "localizations": {
@@ -580,6 +745,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "The quickest way in. Tap the link someone sent you, or paste it here."
+          }
+        }
+      }
+    },
+    "a1_start.your_instance": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your instance."
+          }
+        }
+      }
+    },
+    "a1_start.your_instances": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your instances"
+          }
+        }
+      }
+    },
+    "a1_start.your_people": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your people."
           }
         }
       }
@@ -613,6 +811,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Going back to Dilla…"
+          }
+        }
+      }
+    },
+    "a2.handle_on_instance": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ on %2$@"
           }
         }
       }
@@ -694,6 +903,17 @@
         }
       }
     },
+    "a2.with_a_passkey": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "With a passkey."
+          }
+        }
+      }
+    },
     "a2.you_closed_the_sign_in": {
       "extractionState": "manual",
       "localizations": {
@@ -712,6 +932,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "You’re signed in"
+          }
+        }
+      }
+    },
+    "a2_step_1.both_open_instance_in_a": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Both open %1$@ in a sign-in sheet, then bring you back here."
           }
         }
       }
@@ -756,6 +987,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "SIGN IN · STEP %1$lld OF 4"
+          }
+        }
+      }
+    },
+    "a2_step_2.digit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Digit"
+          }
+        }
+      }
+    },
+    "a2_step_2.six_digit_code": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Six-digit code"
           }
         }
       }
@@ -815,13 +1068,13 @@
         }
       }
     },
-    "a3_step_1.new_account_step_n_of": {
+    "a3_step_1.connect_to_instance": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "NEW ACCOUNT · STEP %1$lld OF 6"
+            "value": "Connect to %1$@?"
           }
         }
       }
@@ -932,6 +1185,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "A six-digit code that changes every 30 seconds."
+          }
+        }
+      }
+    },
+    "a3_step_4.face_id_touch_id_or": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Face ID, Touch ID or a security key. Opens %1$@ in a sign-in sheet, then brings you back here."
           }
         }
       }
@@ -1053,6 +1317,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "I agree to both"
+          }
+        }
+      }
+    },
+    "a3_terms.read": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read"
           }
         }
       }
@@ -1354,6 +1629,17 @@
         }
       }
     },
+    "b1.history_restored": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "History restored"
+          }
+        }
+      }
+    },
     "b1.it_is_the_52_characters": {
       "extractionState": "manual",
       "localizations": {
@@ -1394,6 +1680,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Passwords"
+          }
+        }
+      }
+    },
+    "b1.scan_text": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan text"
           }
         }
       }
@@ -1750,6 +2047,17 @@
         }
       }
     },
+    "c1_c3_server.open_now": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open now"
+          }
+        }
+      }
+    },
     "c1_c3_server.server_close_the_server_list": {
       "extractionState": "manual",
       "localizations": {
@@ -1779,6 +2087,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Your servers"
+          }
+        }
+      }
+    },
+    "c1_home.microphone_off": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Microphone off"
+          }
+        }
+      }
+    },
+    "c1_home.server_switch_server": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@. Switch server"
           }
         }
       }
@@ -1860,6 +2190,28 @@
         }
       }
     },
+    "c2.server_is_set_to_all": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ is set to all messages"
+          }
+        }
+      }
+    },
+    "c2.server_is_set_to_nothing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ is set to nothing"
+          }
+        }
+      }
+    },
     "c3.cant_be_reached_right_now": {
       "extractionState": "manual",
       "localizations": {
@@ -1889,6 +2241,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Remove"
+          }
+        }
+      }
+    },
+    "c3.remove_this_instance": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove this instance?"
           }
         }
       }
@@ -2124,6 +2487,17 @@
         }
       }
     },
+    "callsystem.end_the_call": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "End the call"
+          }
+        }
+      }
+    },
     "callsystem.open_dilla_the_phone_unlocks": {
       "extractionState": "manual",
       "localizations": {
@@ -2201,6 +2575,28 @@
         }
       }
     },
+    "d2.blocked_message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blocked message"
+          }
+        }
+      }
+    },
+    "d2.hidden_text_tap_to_show": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hidden text. Tap to show"
+          }
+        }
+      }
+    },
     "d2.waiting_to_send_no_connection": {
       "extractionState": "manual",
       "localizations": {
@@ -2223,6 +2619,17 @@
         }
       }
     },
+    "d4.who_reacted": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Who reacted"
+          }
+        }
+      }
+    },
     "d5.n_of_total": {
       "extractionState": "manual",
       "localizations": {
@@ -2230,6 +2637,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$lld of %2$lld"
+          }
+        }
+      }
+    },
+    "d5.picture_n_of_total_from": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Picture %1$lld of %2$lld, from %3$@"
           }
         }
       }
@@ -2300,6 +2718,17 @@
         }
       }
     },
+    "d_a_channel.channel_info": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Channel info"
+          }
+        }
+      }
+    },
     "d_a_channel.channel_info_and_members": {
       "extractionState": "manual",
       "localizations": {
@@ -2307,6 +2736,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Channel info and members"
+          }
+        }
+      }
+    },
+    "d_a_channel.emoji_n_reactions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, %#@n@"
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg reaction"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg reactions"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -2344,6 +2806,17 @@
         }
       }
     },
+    "d_a_channel.message_from_name_open_actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message from %1$@. Open actions"
+          }
+        }
+      }
+    },
     "d_e_a.any_file_on_this_phone": {
       "extractionState": "manual",
       "localizations": {
@@ -2351,6 +2824,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Any file on this phone or in the cloud"
+          }
+        }
+      }
+    },
+    "d_e_a.attach": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attach"
           }
         }
       }
@@ -2366,6 +2850,17 @@
         }
       }
     },
+    "d_e_a.back_to_messages": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back to messages"
+          }
+        }
+      }
+    },
     "d_e_a.block_name": {
       "extractionState": "manual",
       "localizations": {
@@ -2373,6 +2868,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Block %1$@"
+          }
+        }
+      }
+    },
+    "d_e_a.call_name": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Call %1$@"
+          }
+        }
+      }
+    },
+    "d_e_a.conversation_info": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversation info"
           }
         }
       }
@@ -2428,6 +2945,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Pick from your library. Dilla sees only what you pick."
+          }
+        }
+      }
+    },
+    "d_e_a.picture_file": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Picture: %1$@"
           }
         }
       }
@@ -2637,6 +3165,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "The call goes on while you read the conversation or lock the phone."
+          }
+        }
+      }
+    },
+    "dm_call.to_the_conversation_with_name": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To the conversation with %1$@. The call goes on"
+          }
+        }
+      }
+    },
+    "dm_call.you_hear_no_ringing_tone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You hear no ringing tone. %1$@’s devices are ringing."
           }
         }
       }
@@ -3433,6 +3983,28 @@
         }
       }
     },
+    "h2_h3_report.instance_refused_it_code": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ refused it (%2$@)."
+          }
+        }
+      }
+    },
+    "h2_h3_report.instance_refused_it_code_try": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ refused it (%2$@). Try again, or tell the host another way."
+          }
+        }
+      }
+    },
     "h2_h3_report.it_was_deleted_while_you": {
       "extractionState": "manual",
       "localizations": {
@@ -3499,6 +4071,17 @@
         }
       }
     },
+    "h2_h3_report.sending": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sending…"
+          }
+        }
+      }
+    },
     "h2_h3_report.sending_opens_this_one_message": {
       "extractionState": "manual",
       "localizations": {
@@ -3506,6 +4089,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sending opens this one message to them. That is your choice."
+          }
+        }
+      }
+    },
+    "h2_h3_report.the_people_who_run_can": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The people who run %1$@ can now read that message. There is no answer in the app."
+          }
+        }
+      }
+    },
+    "h2_h3_report.the_people_who_run_instance": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The people who run %1$@. Not the moderators of %2$@. %3$@ is not told, but would see it if %3$@ helps run this instance."
           }
         }
       }
@@ -3594,6 +4199,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Blocked people can’t ring you, and their messages don’t count as unread. They are not told. For now this iPhone may still show “New message”, without a name, when a blocked person writes."
+          }
+        }
+      }
+    },
+    "h2_too_late.instance_no_longer_holds_it": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ no longer holds it, so there is nothing to send. In direct messages the host keeps a message only until everyone’s devices have it, and 30 days at most."
           }
         }
       }
@@ -3792,6 +4408,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "New activity"
+          }
+        }
+      }
+    },
+    "i1.new_message": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New message"
           }
         }
       }
@@ -4126,6 +4753,17 @@
         }
       }
     },
+    "j3.pause_mutes_your_microphone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause: mutes your microphone"
+          }
+        }
+      }
+    },
     "j3.rejoin": {
       "extractionState": "manual",
       "localizations": {
@@ -4137,6 +4775,17 @@
         }
       }
     },
+    "j3.rejoining_room": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rejoining %1$@…"
+          }
+        }
+      }
+    },
     "j3.room_server": {
       "extractionState": "manual",
       "localizations": {
@@ -4144,6 +4793,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ · %2$@"
+          }
+        }
+      }
+    },
+    "j3.this_can_take_up_to": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This can take up to 30 seconds"
           }
         }
       }
@@ -4188,6 +4848,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$lld in voice · you"
+          }
+        }
+      }
+    },
+    "j3_home_during.name_s_screen_live_dilla": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@’s screen, live. Back to Dilla"
+          }
+        }
+      }
+    },
+    "j3_home_during.name_s_screen_live_room": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@’s screen, live. Back to the room"
           }
         }
       }
@@ -4320,6 +5002,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "hears nothing from you"
+          }
+        }
+      }
+    },
+    "k1.incoming_call": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incoming call"
           }
         }
       }
@@ -4577,6 +5270,28 @@
         }
       }
     },
+    "m_after_deleting.handle_on_instance_and_its": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ on %2$@ and its devices are removed. This phone is signed out of it."
+          }
+        }
+      }
+    },
+    "m_after_deleting.open": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open"
+          }
+        }
+      }
+    },
     "m_after_deleting.still_on_this_phone": {
       "extractionState": "manual",
       "localizations": {
@@ -4632,6 +5347,17 @@
         }
       }
     },
+    "m_delete.back_to_you": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back to You"
+          }
+        }
+      }
+    },
     "m_delete.check_again": {
       "extractionState": "manual",
       "localizations": {
@@ -4643,6 +5369,17 @@
         }
       }
     },
+    "m_delete.continue_on_instance": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continue on %1$@"
+          }
+        }
+      }
+    },
     "m_delete.delete_account_for_good": {
       "extractionState": "manual",
       "localizations": {
@@ -4650,6 +5387,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Delete account for good"
+          }
+        }
+      }
+    },
+    "m_delete.delete_account_step_n_of": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete account · step %1$lld of %2$lld"
           }
         }
       }
@@ -4764,6 +5512,17 @@
         }
       }
     },
+    "m_delete.on_instance": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "on %1$@"
+          }
+        }
+      }
+    },
     "m_delete.ownership_is_handed_over_in": {
       "extractionState": "manual",
       "localizations": {
@@ -4815,6 +5574,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Use a passkey instead"
+          }
+        }
+      }
+    },
+    "m_delete.what_goes": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "What goes"
           }
         }
       }
@@ -4940,6 +5710,39 @@
         }
       }
     },
+    "m_diagnostics.last_errors": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last errors"
+          }
+        }
+      }
+    },
+    "m_diagnostics.node": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Node"
+          }
+        }
+      }
+    },
+    "m_diagnostics.state": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "State"
+          }
+        }
+      }
+    },
     "m_h3_privacy.blocked_people_cant_ring_you": {
       "extractionState": "manual",
       "localizations": {
@@ -4958,6 +5761,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "The host has given no contact."
+          }
+        }
+      }
+    },
+    "m_privacy.links": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Links"
           }
         }
       }
@@ -5127,6 +5941,17 @@
         }
       }
     },
+    "m_voice.in_a_call": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In a call"
+          }
+        }
+      }
+    },
     "m_voice.the_phone_picks_the_microphone": {
       "extractionState": "manual",
       "localizations": {
@@ -5171,6 +5996,28 @@
         }
       }
     },
+    "m_you.n_blocked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld blocked"
+          }
+        }
+      }
+    },
+    "m_you.n_of_total_codes_left": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld of %2$lld codes left"
+          }
+        }
+      }
+    },
     "m_you.status_status_change_status": {
       "extractionState": "manual",
       "localizations": {
@@ -5178,6 +6025,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Status: %1$@. Change status"
+          }
+        }
+      }
+    },
+    "m_you.storage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Storage"
           }
         }
       }
@@ -5919,6 +6777,28 @@
         }
       }
     },
+    "room_chat_after.chat_of_room": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chat of %1$@"
+          }
+        }
+      }
+    },
+    "room_chat_after.chat_of_room_n_new": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chat of %1$@, %2$lld new"
+          }
+        }
+      }
+    },
     "room_chat_after.chat_room": {
       "extractionState": "manual",
       "localizations": {
@@ -5930,6 +6810,17 @@
         }
       }
     },
+    "room_chat_after.close_the_chat": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close the chat"
+          }
+        }
+      }
+    },
     "room_chat_after.message_room": {
       "extractionState": "manual",
       "localizations": {
@@ -5937,6 +6828,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Message %1$@"
+          }
+        }
+      }
+    },
+    "room_chat_after.open_the_chat_of_room": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open the chat of %1$@"
           }
         }
       }
@@ -7624,6 +8526,39 @@
         }
       }
     },
+    "voice_room.back_to_server_the_call": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back to %1$@. The call goes on"
+          }
+        }
+      }
+    },
+    "voice_room.back_to_server_the_call_share": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back to %1$@. The call goes on and the share stays, small"
+          }
+        }
+      }
+    },
+    "voice_room.back_to_the_room_upright": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back to the room, upright"
+          }
+        }
+      }
+    },
     "voice_room.bluetooth": {
       "extractionState": "manual",
       "localizations": {
@@ -7701,6 +8636,17 @@
         }
       }
     },
+    "voice_room.headset": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Headset"
+          }
+        }
+      }
+    },
     "voice_room.held_to_the_ear": {
       "extractionState": "manual",
       "localizations": {
@@ -7730,6 +8676,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "✓ in use"
+          }
+        }
+      }
+    },
+    "voice_room.live": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LIVE"
+          }
+        }
+      }
+    },
+    "voice_room.make_it_small_and_keep": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make it small and keep watching"
+          }
+        }
+      }
+    },
+    "voice_room.mic_off": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mic off"
+          }
+        }
+      }
+    },
+    "voice_room.move_it_back_to_this": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move it back to this phone"
           }
         }
       }
@@ -7811,6 +8801,28 @@
         }
       }
     },
+    "voice_room.not_connected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not connected"
+          }
+        }
+      }
+    },
+    "voice_room.nothing_you_say_is_sent": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing you say is sent and nothing is played here until it ends."
+          }
+        }
+      }
+    },
     "voice_room.off": {
       "extractionState": "manual",
       "localizations": {
@@ -7829,6 +8841,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "On"
+          }
+        }
+      }
+    },
+    "voice_room.on_hold_during_your_phone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On hold during your phone call"
           }
         }
       }
@@ -7855,6 +8878,17 @@
         }
       }
     },
+    "voice_room.plugged_in": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plugged in"
+          }
+        }
+      }
+    },
     "voice_room.quality_lower_quality": {
       "extractionState": "manual",
       "localizations": {
@@ -7877,6 +8911,39 @@
         }
       }
     },
+    "voice_room.rejoin_room": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rejoin %1$@"
+          }
+        }
+      }
+    },
+    "voice_room.room_was_closed_for_everyone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ was closed for everyone."
+          }
+        }
+      }
+    },
+    "voice_room.show_or_hide_the_controls": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show or hide the controls on the picture"
+          }
+        }
+      }
+    },
     "voice_room.sound_output": {
       "extractionState": "manual",
       "localizations": {
@@ -7884,6 +8951,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sound output"
+          }
+        }
+      }
+    },
+    "voice_room.sound_output_route_change": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sound output: %1$@. Change"
           }
         }
       }
@@ -7932,6 +9010,17 @@
         }
       }
     },
+    "voice_room.starting": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starting…"
+          }
+        }
+      }
+    },
     "voice_room.stop_watching": {
       "extractionState": "manual",
       "localizations": {
@@ -7954,6 +9043,17 @@
         }
       }
     },
+    "voice_room.switch_between_the_front_and": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch between the front and the back camera"
+          }
+        }
+      }
+    },
     "voice_room.tap_to_watch": {
       "extractionState": "manual",
       "localizations": {
@@ -7965,6 +9065,28 @@
         }
       }
     },
+    "voice_room.the_call_ended_for_you": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The call ended for you with it."
+          }
+        }
+      }
+    },
+    "voice_room.this_call_has_ended": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This call has ended"
+          }
+        }
+      }
+    },
     "voice_room.this_iphone": {
       "extractionState": "manual",
       "localizations": {
@@ -7972,6 +9094,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "This iPhone"
+          }
+        }
+      }
+    },
+    "voice_room.this_phone_is_no_longer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This phone is no longer in %1$@ and sends nothing. The others may still be there."
+          }
+        }
+      }
+    },
+    "voice_room.this_phone_left_room_you": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This phone left %1$@. You are still in the call on %2$@."
+          }
+        }
+      }
+    },
+    "voice_room.this_share_has_no_sound": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This share has no sound."
           }
         }
       }
@@ -8031,6 +9186,17 @@
         }
       }
     },
+    "voice_room.wired_headset": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wired headset"
+          }
+        }
+      }
+    },
     "voice_room.you": {
       "extractionState": "manual",
       "localizations": {
@@ -8038,6 +9204,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "you"
+          }
+        }
+      }
+    },
+    "voice_room.you_can_listen_only_a": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can listen. Only a moderator can unmute you."
           }
         }
       }
@@ -8060,6 +9237,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "you · muted"
+          }
+        }
+      }
+    },
+    "voice_room.your_microphone_is_muted": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your microphone is muted"
           }
         }
       }
@@ -8093,6 +9281,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "2× · whole picture"
+          }
+        }
+      }
+    },
+    "voice_room.zoomed_in_two_times_back": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zoomed in two times. Back to the whole picture"
           }
         }
       }

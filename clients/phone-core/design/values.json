@@ -229,5 +229,7 @@
   "largest-dock-disc": { "ios": 64, "android": 64, "from": "States-410-2" },
   "largest-avatar": { "ios": 52, "android": 52, "from": "States-410-2" },
   "largest-settings-row-padding": { "ios": 14, "android": 14, "from": "States-410-2" },
-  "back-swipe-edge": { "ios": 24, "android": 24, "from": "T-AN" }
+  "back-swipe-edge": { "ios": 24, "android": 24, "from": "T-AN" },
+  "header-call": { "ios": 56, "android": 56, "from": "Call" },
+  "header-channel": { "ios": 48, "android": 48, "from": "Channel" }
 }

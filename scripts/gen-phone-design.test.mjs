@@ -33,7 +33,7 @@ const swift = (object) => names(SWIFT.values, `public enum ${object}`, /^ {2}pub
 const words = (returned, overlay = {}, desktop = {}) => buildWords({
   returned: Object.entries(returned).map(([key, text]) => ({ key, text, longest: text })),
   desktop: new Map(Object.entries(desktop)),
-  overlay: { desktop: Object.keys(desktop), change: {}, neverOne: {}, ...overlay },
+  overlay: { desktop: Object.keys(desktop), own: {}, change: {}, neverOne: {}, ...overlay },
 });
 
 test('every token of the return is in both languages', () => {
@@ -84,6 +84,11 @@ test('a token without a unit in px is not a length', () => {
 
 test('our own values say where they were read', () => {
   for (const [token, { from }] of Object.entries(sources.values)) assert.ok(existsSync(join(CANVAS, `${from}.dc.html`)), `${token}: ${from}`);
+  // Whole screens drawn with another header: the comparison is with the artboards.
+  for (const [name, height] of Object.entries({ header: 52, headerCall: 56, headerChannel: 48 })) {
+    assert.match(KT.values, new RegExp(`val ${name}: Dp = ${height}\\.dp\n`));
+    assert.match(SWIFT.values, new RegExp(`static let ${name}: CGFloat = ${height}\n`));
+  }
   assert.throws(() => buildValues(sources.tokens, { tabs: { ios: 1, android: 1, from: 'V-2-space' } }), /two tokens make the name tabs/);
   assert.throws(() => buildValues(sources.tokens, { 'some-gap': { ios: 1, android: 1 } }), /some-gap: .*from/);
 });
@@ -117,6 +122,30 @@ test('a change may split, drop, reword, or leave out a platform', () => {
   ]);
   assert.throws(() => words({ 'a.b': 'x' }, { change: { 'a.b': { txet: 'y', why: 'a typing mistake' } } }), /a\.b: .*txet/);
   assert.throws(() => words({ 'a.b': '{name}' }, { change: { 'a.b': { android: '{host}', why: 'another value' } } }), /a\.b: .*placeholders/);
+});
+
+test('a word of our own is in both languages, and takes the place of no other', () => {
+  assert.match(KT.xml, /<string name="a1_start_your_people">Your people\.<\/string>/);
+  assert.match(KT.words, /fun a1StartYourPeople\(\): String =\n? *stringResource\(R\.string\.a1_start_your_people\)/);
+  assert.match(SWIFT.words, /static func a1StartYourPeople\(\) -> String \{ text\("a1_start\.your_people"\) \}/);
+  assert.equal(SWIFT.strings['a1_start.your_people'].localizations.en.stringUnit.value, 'Your people.');
+  for (const [key, { where }] of Object.entries(sources.overlay.own)) assert.ok(existsSync(join(CANVAS, `${where}.dc.html`)), `${key}: ${where}`);
+
+  const own = (word) => ({ own: { 'a.own': { text: 'Hello', where: 'Start', ...word } } });
+  assert.deepEqual(words({ 'a.b': 'x' }, own({ text: '{n} files', one: '{n} file' })).map(({ key, android, ios }) => [key, android, ios]), [
+    ['a.b', { text: 'x' }, { text: 'x' }], ['a.own', { text: '{n} files', one: '{n} file' }, { text: '{n} files', one: '{n} file' }],
+  ]);
+  const phone = words({}, own({ platforms: ['ios'] }))[0];
+  assert.deepEqual([phone.android, phone.ios], [null, { text: 'Hello' }]);
+
+  assert.throws(() => words({ 'a.own': 'x' }, own({})), /a\.own: .*the return/);
+  // Also a key of the desktop's that the phone does not use.
+  assert.throws(() => words({}, { desktop: [], ...own({}) }, { 'a.own': 'x' }), /a\.own: .*desktop/);
+  assert.throws(() => words({ 'a_own': 'x' }, own({})), /two keys make the name aOwn/);
+  assert.throws(() => words({}, own({ text: '{n} files' })), /a\.own: .*one/);
+  assert.throws(() => words({}, own({ where: '' })), /a\.own: .*where/);
+  assert.throws(() => words({}, own({ platforms: ['web'] })), /a\.own: .*platforms/);
+  assert.throws(() => words({}, own({ txet: 'x' })), /a\.own: .*txet/);
 });
 
 test('placeholders keep their order and their names in both languages', () => {
@@ -165,15 +194,18 @@ test("Android's file survives quotes, percent signs and ampersands", () => {
   ]);
 });
 
+/** The words that hold a name of the design's cast, as a sentence each. */
+const namingCast = (list) => {
+  const cast = ['Ada', 'Mira', 'Sam', 'Björn', 'Lin', 'Kari', 'Tor', 'Midgard', 'Vanaheim', 'Bridge Watch', 'Lounge', 'bridgewatch', 'midgard', '#general', '#loot'];
+  return list.flatMap(({ key, android, ios }) => [...new Set([android?.text, android?.one, ios?.text, ios?.one])].filter(Boolean)
+    .flatMap((text) => cast.filter((name) => new RegExp(`(^|[^\\p{L}])${name}($|[^\\p{L}])`, 'u').test(text)).map((name) => `${key}: “${text}” names ${name}`)));
+};
+
 test('no word names a fixture', () => {
-  const cast = ['Ada', 'Mira', 'Sam', 'Björn', 'Lin', 'Kari', 'Tor', 'Midgard', 'Vanaheim', 'Bridge Watch', 'Lounge', 'bridgewatch', '#general', '#loot'];
-  for (const { key, android, ios } of buildWords(sources)) {
-    for (const text of [android?.text, android?.one, ios?.text, ios?.one].filter(Boolean)) {
-      for (const name of cast) assert.ok(!new RegExp(`(^|[^\\p{L}])${name}($|[^\\p{L}])`, 'u').test(text), `${key}: “${text}” names ${name}`);
-    }
-  }
+  assert.deepEqual(namingCast(buildWords(sources)), []);
+  assert.deepEqual(namingCast(words({}, { own: { 'a.own': { text: 'Mira’s devices are ringing.', where: 'Call' } } })), ['a.own: “Mira’s devices are ringing.” names Mira']);
   // And nothing for Android speaks of the other phone, or for the iPhone of Android.
-  assert.doesNotMatch(KT.xml, /iPhone|App Store/);
+  assert.doesNotMatch(KT.xml, /iPhone|App Store|Face ID|Touch ID/);
   for (const { key, ios } of buildWords(sources)) assert.doesNotMatch(ios?.text ?? '', /Android/, key);
 });
 

@@ -668,6 +668,10 @@ public enum Sizes {
   public static let largestSettingsRowPadding: CGFloat = 14
   /// Read from T-AN.
   public static let backSwipeEdge: CGFloat = 24
+  /// Read from Call.
+  public static let headerCall: CGFloat = 56
+  /// Read from Channel.
+  public static let headerChannel: CGFloat = 48
 }
 
 /// The text styles at the normal text size, and the largest each grows to.

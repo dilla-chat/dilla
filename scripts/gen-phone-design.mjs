@@ -7,8 +7,10 @@
  *     ->  clients/android/screens/src/main/{kotlin/chat/dilla/design,res}  and  clients/ios/DillaUI/Sources/DillaUI/{Generated,Resources}
  * `node scripts/gen-phone-design.mjs` writes; `--check` writes nothing and exits 1 when a file is stale, missing or left over.
  *
- * words.json:  { desktop: [key], change: { key: { text?, one?, android?, ios?, split?, drop?, why } }, neverOne: { key: why } }
+ * words.json:  { desktop: [key], own: { key: { text, one?, where, platforms? } }, change: { key: { text?, one?, android?, ios?, split?, drop?, why } }, neverOne: { key: why } }
  *   desktop    keys of the desktop's strings the phone uses. Their texts are never copied here.
+ *   own        texts the artboards draw and neither the return nor the desktop holds: `where` is an artboard with the text
+ *              (or with the sentence it follows), `platforms` the only ones that have it: ["android"] or ["ios"]
  *   text       the text for both platforms; `android`, `ios`: for one of them, and null where it has none
  *   one        the text for exactly one. A desktop key takes it by itself from its neighbour (`x.other` and `x.one`).
  *   split      several texts in one entry: { new key: text }. A new key can be changed like any other.
@@ -255,6 +257,7 @@ const HOLE = /\{(\w+)\}/g;
 const holes = (text) => [...new Set([...text.matchAll(HOLE)].map((m) => m[1]))];
 /** The placeholders that are whole numbers; every other one is a finished text. */
 const NUMBERS = new Set(['n', 'count', 'online', 'conversations', 'shown', 'total', 'max', 'seconds']);
+const OWN_FIELDS = ['text', 'one', 'where', 'platforms'];
 const FIELDS = ['text', 'one', 'android', 'ios', 'split', 'drop', 'why'];
 
 /** The desktop's text for one, beside the key of its plural: `x.other` or `x.n` and `x.one`, `x` and `xOne`. */
@@ -282,6 +285,14 @@ export function buildWords({ returned, desktop, overlay }) {
     if (!desktop.has(key)) throw new Error(`${key}: no such key in the desktop's strings`);
     if (texts.has(key)) throw new Error(`${key}: twice`);
     texts.set(key, { text: desktop.get(key), one: desktopOne(desktop, key) });
+  }
+  for (const [key, { text, one, where, platforms = ['android', 'ios'], ...odd }] of Object.entries(overlay.own)) {
+    if (desktop.has(key)) throw new Error(`${key}: a key of the desktop's strings; list it under desktop`);
+    if (texts.has(key)) throw new Error(`${key}: a key of the return; reword it under change`);
+    if (Object.keys(odd).length > 0) throw new Error(`${key}: a word of our own cannot hold ${Object.keys(odd).join(', ')}`);
+    if (!text || !where) throw new Error(`${key}: a word of our own needs text, and where, the artboard that draws it`);
+    if (platforms.length === 0 || platforms.some((name) => !['android', 'ios'].includes(name))) throw new Error(`${key}: platforms are android and ios`);
+    texts.set(key, { text, one, ...(!platforms.includes('android') && { android: null }), ...(!platforms.includes('ios') && { ios: null }) });
   }
   const changes = Object.entries(overlay.change);
   for (const [key, change] of changes) {
