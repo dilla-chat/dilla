@@ -65,6 +65,19 @@ through dilla-testhost's in-process LiveKit SFU, with every frame end-to-end enc
 `server.yml` has no tiers. It runs every area on every push to `main`, with no skip. The browser client and its
 `desktop-ci.yml` workflow are gone: the two required checks are `server-ok` and `desktop-gpui-ok`.
 
+### The golden screens
+
+`clients/desktop/parity` compares what the app draws with a reference picture. A test loads a screen fixture
+(`parity/fixtures/`), the app's automation build draws it headless (on Linux through Mesa's software Vulkan driver), and
+the harness compares the frame, and for most screens the text, with `parity/references/linux/`. Almost every reference is
+a golden the app itself drew (`references/linux/native/`), blessed with `DILLA_PARITY_BLESS=1` and looked at by eye. A few
+are frames of the removed web client: they are frozen, and nothing can shoot them again. No test launches a browser, and
+`npm run check:ci` refuses a workflow that installs one.
+
+The app embeds its own text faces, but an emoji and the katakana in the command list's `/shrug` row come from the
+system's fonts. The Linux shards install those by name (`GPUI_RENDER_FONTS` in `scripts/check-ci-workflow.mjs`). If a
+golden fails only on the runner, on a glyph or on where a line is cut, look for a missing font first.
+
 ### The Postgres legs of the Go tests
 
 Some Go tests run on both engines: on SQLite always, and on Postgres when `DILLA_TEST_PG` names a server.

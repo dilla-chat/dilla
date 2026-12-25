@@ -4,7 +4,8 @@ Native Rust/GPUI desktop client — see `docs/superpowers/specs/2026-11-12-gpui-
 
 Crates: `dilla-client` (store, keychain, HTTP, gateway, sync, calls), `dilla-media` (LiveKit Rust SDK with
 `dilla-sframe/1`), `dilla-desktop-ui` (Signal tokens, fonts, icons, components), `dilla-desktop` (the app),
-`parity` (pixel-parity harness).
+`parity` (the golden-screen harness: it draws a fixture with the app and compares the frame with its reference; see
+[docs/dev/testing.md](../../docs/dev/testing.md)).
 
 ## Windows
 
