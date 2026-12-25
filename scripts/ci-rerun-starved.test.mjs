@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AGGREGATE_JOBS, draftIsComplete, run, shouldRerun, SIGN_ATTACH_JOB, SIGN_PATH, SIGN_TITLE, signRedispatchTag, starvedJobs } from './ci-rerun-starved.mjs';
+import { AGGREGATE_JOBS, draftIsComplete, run, shouldRerun, SIGN_ATTACH_JOB, SIGN_PATH, SIGN_STARVED_MARKER, SIGN_TITLE, SIGN_WATCHDOG_JOB, signRedispatchTag, signRunInFlight, signStarvedAndStopped, starvedJobs } from './ci-rerun-starved.mjs';
 
 // Same shape as job() in ci-watchdog.test.py.
 function job(name, { status = 'completed', conclusion = 'success', steps = [], runner_name = 'runner-1' } = {}) {
@@ -58,8 +58,13 @@ test('a failed job beside a starved one does not rerun: a real failure gets no f
 
 test('a cancelled run with a starved job does not rerun', async () => {
   assert.equal(shouldRerun({ attempt: 1, conclusion: 'cancelled', jobs: [starved()] }), false);
-  const fetchImpl = async () => assert.fail('a cancelled run must not call the API');
-  assert.equal(await run(envFor({ RUN_CONCLUSION: 'cancelled' }), { fetchImpl, log: () => {} }), false);
+  // Only the run itself is read (is it a desktop sign run?), and nothing is written. The workflow's if: already skips it.
+  for (const path of ['.github/workflows/server.yml', '.github/workflows/desktop-gpui.yml']) {
+    const calls = [];
+    const fetchImpl = async (url, { method }) => { calls.push(`${method} ${url.pathname}`); return Response.json(ciRun(42, { path, display_title: 'desktop sign desktop-v0.2.0-alpha.33', event: 'workflow_run' })); };
+    assert.equal(await run(envFor({ RUN_CONCLUSION: 'cancelled' }), { fetchImpl, log: () => {} }), false);
+    assert.deepEqual(calls, ['GET /repos/o/r/actions/runs/42'], path);
+  }
 });
 
 test('a starved job plus a failed aggregate reruns', () => {
@@ -158,7 +163,7 @@ const signJobs = () => [
   job('store-submit', { conclusion: 'skipped', runner_name: null }), job('feed', { conclusion: 'skipped', runner_name: null }),
 ];
 /** A fake API for a sign run: records every call (and each POST's body) and serves the run, its jobs and the release runs. */
-function signWorld({ run: theRun = signRun(), jobs = signJobs(), releaseRuns } = {}) {
+function signWorld({ run: theRun = signRun(), jobs = signJobs(), releaseRuns, signRuns = [signRun({ status: 'completed' })] } = {}) {
   const calls = [];
   const bodies = [];
   const fetchImpl = async (url, { method, body }) => {
@@ -169,6 +174,7 @@ function signWorld({ run: theRun = signRun(), jobs = signJobs(), releaseRuns } =
     if (url.pathname === '/repos/o/r/actions/workflows/desktop-release.yml/runs') {
       return Response.json({ workflow_runs: releaseRuns ?? [{ id: 900, head_branch: SIGN_TAG, conclusion: 'success' }, { id: 800, head_branch: SIGN_TAG, conclusion: 'success' }] });
     }
+    if (url.pathname === '/repos/o/r/actions/workflows/desktop-sign.yml/runs') return typeof signRuns === 'function' ? signRuns() : Response.json({ workflow_runs: signRuns });
     return new Response('', { status: 404 });
   };
   return { calls, bodies, fetchImpl };
@@ -194,6 +200,7 @@ test('a_sign_run_starved_on_build_mac_is_dispatched_afresh_never_rerun', async (
     'GET /repos/o/r/actions/runs/42',
     'GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=100&page=1',
     `GET /repos/o/r/actions/workflows/desktop-release.yml/runs?branch=${SIGN_TAG}&status=success&per_page=10`,
+    'GET /repos/o/r/actions/workflows/desktop-sign.yml/runs?per_page=100',
     'POST /repos/o/r/actions/workflows/desktop-sign.yml/dispatches',
   ]);
   assert.deepEqual(w.bodies, [{ ref: 'main', inputs: { tag: SIGN_TAG, release_run: '900' } }]);
@@ -307,4 +314,145 @@ test('a_sign_run_whose_draft_is_complete_is_not_dispatched_again', async () => {
   const ci = signWorld({ run: ciRun(42), jobs: [job('attach'), starved()] });
   assert.equal(await run(envFor({}), { fetchImpl: ci.fetchImpl, log: () => {} }), true);
   assert.deepEqual(ci.calls.filter((c) => c.startsWith('POST')), ['POST /repos/o/r/actions/runs/42/rerun-failed-jobs']);
+});
+
+// A sign run its own watchdog ended (honest-labels Task 11). starved-watchdog (desktop-sign.yml) sees that build-mac or
+// build-win never got a runner, runs the marker step, and cancels the run instead of letting it wait for the other build.
+// The marker is what tells that cancel from a person's. The shapes are run 51763116945's (the starved build) and run
+// 51756321181's (a run cancelled by its own job: the watcher's job is cancelled, its steps keep their success).
+const step = (name, conclusion = 'success') => ({ name, status: 'completed', conclusion });
+const watchdogJob = (over = {}, marker = step(SIGN_STARVED_MARKER)) => job(SIGN_WATCHDOG_JOB, {
+  conclusion: 'cancelled', steps: [step('Set up job'), step('Watch'), ...(marker ? [marker] : []), step('End this run')], ...over,
+});
+const stoppedWin = () => job('build-win', { conclusion: 'cancelled', steps: [step('Set up job'), step('Build the release binary', 'cancelled'), step('Digests', 'skipped')] });
+const stoppedJobs = ({ watchdog = watchdogJob(), win = stoppedWin(), mac = starved('build-mac') } = {}) => [
+  job('gate'), mac, win, ...(watchdog ? [watchdog] : []), ...['sign', 'attach', 'publish', 'store-submit', 'feed'].map(skipped),
+];
+const cancelled = envFor({ RUN_CONCLUSION: 'cancelled' });
+const posts = (w) => w.calls.filter((c) => c.startsWith('POST'));
+
+test('a_sign_run_its_watchdog_ended_is_dispatched_afresh_once', async () => {
+  for (const [what, jobs] of Object.entries({
+    'build-mac starved': stoppedJobs(),
+    'build-win starved': stoppedJobs({ mac: job('build-mac', { conclusion: 'cancelled' }), win: starved('build-win') }),
+    'both starved': stoppedJobs({ win: starved('build-win') }),
+    'the other build had finished': stoppedJobs({ win: job('build-win') }),
+    'the watchdog finished before the cancel reached it': stoppedJobs({ watchdog: watchdogJob({ conclusion: 'success' }) }),
+  })) {
+    assert.equal(signStarvedAndStopped(jobs), true, what);
+    const w = signWorld({ jobs });
+    const lines = [];
+    assert.equal(await run(cancelled, { fetchImpl: w.fetchImpl, log: (l) => lines.push(l) }), true, what);
+    assert.deepEqual(posts(w), ['POST /repos/o/r/actions/workflows/desktop-sign.yml/dispatches'], what);
+    assert.deepEqual(w.bodies, [{ ref: 'main', inputs: { tag: SIGN_TAG, release_run: '900' } }], what);
+    assert.ok(lines.every((l) => !/build-mac|build-win|starved-watchdog/.test(l)), lines.join('\n'));
+  }
+  // The dry-run tag behaves the same, so the path can be rehearsed.
+  const tag = 'desktop-gpui-v0.0.0-alpha.0';
+  const dry = signWorld({ run: signRun({ display_title: `desktop sign ${tag}` }), jobs: stoppedJobs(), releaseRuns: [{ id: 901, head_branch: tag }] });
+  assert.equal(await run(cancelled, { fetchImpl: dry.fetchImpl, log: () => {} }), true);
+  assert.deepEqual(dry.bodies, [{ ref: 'main', inputs: { tag, release_run: '901' } }]);
+});
+
+test('a_sign_run_a_person_cancelled_is_never_dispatched_afresh', async () => {
+  // A person's cancel leaves the same unplaced build behind. What it cannot leave is a succeeded marker step.
+  for (const [what, jobs] of Object.entries({
+    'no watchdog job': stoppedJobs({ watchdog: null }),
+    'the watchdog never reached the marker': stoppedJobs({ watchdog: watchdogJob({}, null) }),
+    'the marker was skipped': stoppedJobs({ watchdog: watchdogJob({}, step(SIGN_STARVED_MARKER, 'skipped')) }),
+    'the marker was cancelled': stoppedJobs({ watchdog: watchdogJob({}, step(SIGN_STARVED_MARKER, 'cancelled')) }),
+    'the marker had not ended': stoppedJobs({ watchdog: watchdogJob({}, { name: SIGN_STARVED_MARKER, status: 'in_progress', conclusion: null }) }),
+    'a step of that name in another job': [...stoppedJobs({ watchdog: null }), job('other', { steps: [step(SIGN_STARVED_MARKER)] })],
+    'the marker, but every build had a runner': stoppedJobs({ mac: job('build-mac', { conclusion: 'cancelled' }) }),
+  })) {
+    assert.equal(signStarvedAndStopped(jobs), false, what);
+    const w = signWorld({ jobs });
+    assert.equal(await run(cancelled, { fetchImpl: w.fetchImpl, log: () => {} }), false, what);
+    assert.deepEqual(w.calls, ['GET /repos/o/r/actions/runs/42', 'GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=100&page=1'], what);
+  }
+});
+
+test('a_real_failure_before_the_watchdogs_stop_is_not_dispatched_afresh', async () => {
+  for (const [what, win] of Object.entries({
+    'the job failed': job('build-win', { conclusion: 'failure' }),
+    'the job timed out': job('build-win', { conclusion: 'timed_out' }),
+    'a step had failed when the cancel came': job('build-win', { conclusion: 'cancelled', steps: [step('Build the release binary', 'failure')] }),
+  })) {
+    const jobs = stoppedJobs({ win });
+    assert.equal(signStarvedAndStopped(jobs), false, what);
+    const w = signWorld({ jobs });
+    assert.equal(await run(cancelled, { fetchImpl: w.fetchImpl, log: () => {} }), false, what);
+    assert.deepEqual(posts(w), [], what);
+  }
+});
+
+test('a_cancelled_sign_run_keeps_the_other_rules', async () => {
+  // A dispatched run that starves is left to a person, and a complete draft needs no fresh run.
+  const dispatched = signWorld({ run: signRun({ event: 'workflow_dispatch' }), jobs: stoppedJobs() });
+  assert.equal(await run(cancelled, { fetchImpl: dispatched.fetchImpl, log: () => {} }), false);
+  assert.deepEqual(posts(dispatched), []);
+  const complete = signWorld({ jobs: stoppedJobs().map((j) => (j.name === 'attach' ? job('attach') : j)) });
+  assert.equal(await run(cancelled, { fetchImpl: complete.fetchImpl, log: () => {} }), false);
+  assert.deepEqual(posts(complete), []);
+  await assert.doesNotReject(run(envFor({ RUN_CONCLUSION: 'cancelled', RUN_ATTEMPT: '2' }), { fetchImpl: async () => assert.fail('attempt 2 must not call the API'), log: () => {} }));
+});
+
+test('the_watchdog_itself_never_decides_a_failed_sign_run', async () => {
+  // It broke, or never got a runner: the starved build is still dispatched afresh when the run ends by itself.
+  for (const watchdog of [job(SIGN_WATCHDOG_JOB, { conclusion: 'failure' }), job(SIGN_WATCHDOG_JOB, { conclusion: 'cancelled' }), starved(SIGN_WATCHDOG_JOB), watchdogJob({ conclusion: 'success' })]) {
+    const w = signWorld({ jobs: [...signJobs(), watchdog] });
+    assert.equal(await run(envFor({}), { fetchImpl: w.fetchImpl, log: () => {} }), true, watchdog.conclusion);
+    assert.equal(posts(w).length, 1);
+  }
+  // Starved alone it is no reason to sign again.
+  const alone = signWorld({ jobs: [job('gate'), job('build-mac'), job('build-win'), job('sign'), job('attach', { conclusion: 'failure' }), starved(SIGN_WATCHDOG_JOB)] });
+  assert.equal(await run(envFor({}), { fetchImpl: alone.fetchImpl, log: () => {} }), false);
+  assert.deepEqual(posts(alone), []);
+  const only = signWorld({ jobs: [job('gate'), job('build-mac'), job('build-win'), starved(SIGN_WATCHDOG_JOB)] });
+  assert.equal(await run(envFor({}), { fetchImpl: only.fetchImpl, log: () => {} }), false);
+  assert.deepEqual(posts(only), []);
+  // On a CI run a job of that name gets no pardon.
+  const ci = signWorld({ run: ciRun(42), jobs: [starved(), job(SIGN_WATCHDOG_JOB, { conclusion: 'failure' })] });
+  assert.equal(await run(envFor({}), { fetchImpl: ci.fetchImpl, log: () => {} }), false);
+});
+
+test('no_second_sign_run_is_dispatched_while_one_for_the_tag_is_in_flight', async () => {
+  const other = (over) => signRun({ id: 50, status: 'in_progress', event: 'workflow_dispatch', ...over });
+  const paths = [['failure', signJobs()], ['cancelled', stoppedJobs()]];
+  for (const [conclusion, jobs] of paths) {
+    for (const status of ['queued', 'in_progress', 'waiting', 'pending', 'requested']) {
+      const w = signWorld({ jobs, signRuns: [other({ status }), signRun({ status: 'completed' })] });
+      const lines = [];
+      assert.equal(await run(envFor({ RUN_CONCLUSION: conclusion }), { fetchImpl: w.fetchImpl, log: (l) => lines.push(l) }), false, status);
+      assert.deepEqual(posts(w), [], status);
+      assert.equal(lines.length, 1);
+      assert.match(lines[0], /another desktop sign run for desktop-v0\.2\.0-alpha\.33 is queued or in progress; nothing dispatched/);
+    }
+    for (const [what, signRuns] of Object.entries({
+      'a completed run of the tag': [other({ status: 'completed' })],
+      'an earlier run of the tag': [other({ id: 41 })],
+      'the starved run itself, not yet shown as completed': [signRun({ status: 'in_progress' })],
+      'a run of another tag': [other({ display_title: 'desktop sign desktop-v0.2.0-alpha.330' })],
+      'no run at all': [],
+    })) {
+      const w = signWorld({ jobs, signRuns });
+      assert.equal(await run(envFor({ RUN_CONCLUSION: conclusion }), { fetchImpl: w.fetchImpl, log: () => {} }), true, what);
+      assert.equal(posts(w).length, 1, what);
+    }
+  }
+});
+
+test('an_unreadable_list_of_sign_runs_dispatches_nothing_and_fails_the_job', async () => {
+  // A wrong second sign run is worse than a late one: a person looks.
+  for (const [what, signRuns, message] of [
+    ['refused', () => new Response('', { status: 403 }), /failed \(403\)/],
+    ['down', () => new Response('', { status: 502 }), /failed \(502\)/],
+    ['malformed', () => Response.json({ message: 'x' }), /list of desktop sign runs/],
+  ]) {
+    const w = signWorld({ jobs: stoppedJobs(), signRuns });
+    await assert.rejects(run(cancelled, { fetchImpl: w.fetchImpl, sleep: async () => {}, log: () => {} }), message, what);
+    assert.deepEqual(posts(w), [], what);
+  }
+  const api = { token: 't', sleep: async () => {}, fetchImpl: async () => Response.json({ workflow_runs: [null, {}, { id: 'x', status: 'queued', display_title: `desktop sign ${SIGN_TAG}` }] }) };
+  await assert.rejects(signRunInFlight({ api, repository: 'o/r', tag: SIGN_TAG, runId: '42' }), /list of desktop sign runs/);
 });

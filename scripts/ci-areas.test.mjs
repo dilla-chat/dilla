@@ -340,6 +340,12 @@ test('a workflow or CI-machinery script change runs everything', () => {
   }
 });
 
+test('a change to the sign run\'s watchdog or to the starved re-run runs server-scripts, where their tests run', () => {
+  for (const file of ['.github/workflows/desktop-sign.yml', '.github/workflows/ci-rerun-starved.yml', 'scripts/ci-rerun-starved.mjs', 'scripts/ci-rerun-starved.test.mjs', 'scripts/ci-watchdog.py', 'scripts/ci-watchdog.test.py']) {
+    assert.ok(jobRuns('server', 'server-scripts', areasFor([file])), file);
+  }
+});
+
 test('a mixed change is the union of its files, and docs files add nothing', () => {
   assert.deepEqual(areasFor(['docs/a.md', 'clients/desktop/dilla-media/src/a.rs']), out(['desktop']));
   assert.deepEqual(areasFor(['README.md', 'cmd/dillad/main.go', 'clients/desktop/dilla-media/src/a.rs']), out(['server', 'desktop']));

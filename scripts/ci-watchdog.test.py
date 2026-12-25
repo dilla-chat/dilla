@@ -522,5 +522,166 @@ class WatchdogTests(unittest.TestCase):
                 self.assertTrue(all(r.get_method() == "GET" for r, _ in transport.requests))
 
 
+def unplaced(name):
+    # A hosted job GitHub never placed (desktop sign run 51763116945's build-mac): cancelled, no runner, no steps.
+    return job(name, conclusion="cancelled", runner_name=None)
+
+
+def waiting(name):
+    return job(name, "queued", None, runner_name=None)
+
+
+def running(name):
+    return job(name, "in_progress", None)
+
+
+class SignWatchdogTests(unittest.TestCase):
+    """The `sign-watch` and `sign-cancel` modes: desktop-sign.yml's starved-watchdog job."""
+
+    ENVIRONMENT = {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_RUN_ID": "123", "GH_TOKEN": "test-token", "GITHUB_RUN_ATTEMPT": "1",
+                   "GITHUB_WORKFLOW_REF": "owner/repo/.github/workflows/desktop-sign.yml@refs/heads/main"}
+
+    def page(self, *jobs):
+        jobs = [job("gate"), *jobs, running("starved-watchdog")]
+        return {"total_count": len(jobs), "jobs": jobs}
+
+    def main(self, mode, responses, env_changes=None):
+        """Runs one mode as its step does. Returns its exit code, what it wrote to GITHUB_OUTPUT, the transport, the clock and its text."""
+        transport, clock, text = Transport(responses), Clock(), io.StringIO()
+        with TemporaryDirectory(prefix="watchdog-test-", dir=path.parent) as directory:
+            output = Path(directory) / "output"
+            output.touch()
+            environment = self.ENVIRONMENT | {"GITHUB_OUTPUT": str(output)} | (env_changes or {})
+            timer = partial(watchdog.watch_sign_builds, sleep=clock.sleep, monotonic=lambda: clock.now)
+            with patch.dict(os.environ, environment, clear=True), \
+                    patch.object(watchdog, "build_opener", return_value=SimpleNamespace(open=transport)), \
+                    patch.object(watchdog, "GitHubRun", partial(watchdog.GitHubRun, sleep=clock.sleep, monotonic=lambda: clock.now)), \
+                    patch.object(watchdog, "watch_sign_builds", timer), redirect_stderr(text), redirect_stdout(text):
+                result = watchdog.main([mode])
+            return result, output.read_text(), transport, clock, text.getvalue()
+
+    def test_the_decision_for_each_state_of_the_two_builds(self):
+        mac, win = "build-mac", "build-win"
+        failed_step = job(win, "in_progress", None, [{"name": "x", "status": "completed", "conclusion": "failure"}])
+        for expected, builds in [
+            ("placed", [running(mac), running(win)]),
+            ("placed", [job(mac), running(win)]),
+            ("placed", [job(mac), job(win)]),
+            ("starved", [unplaced(mac), running(win)]),
+            ("starved", [unplaced(mac), job(win)]),
+            ("starved", [running(mac), unplaced(win)]),
+            ("starved", [unplaced(mac), waiting(win)]),
+            ("starved", [unplaced(mac), unplaced(win)]),
+            ("failed", [job(mac, conclusion="failure"), running(win)]),
+            ("failed", [unplaced(mac), job(win, conclusion="failure")]),
+            ("failed", [unplaced(mac), job(win, conclusion="timed_out")]),
+            ("failed", [unplaced(mac), job(win, conclusion="cancelled")]),
+            ("failed", [unplaced(mac), failed_step]),
+            ("waiting", [waiting(mac), running(win)]),
+            ("waiting", [waiting(mac), waiting(win)]),
+            ("waiting", [running(mac)]),
+            ("waiting", []),
+        ]:
+            with self.subTest(expected=expected, builds=[(b["name"], b["status"], b["conclusion"]) for b in builds]):
+                self.assertEqual(watchdog.sign_builds_state([job("gate"), *builds]), expected)
+        # Only the two builds count: an unplaced job of another name is not this watchdog's business.
+        self.assertEqual(watchdog.sign_builds_state([running(mac), running(win), unplaced("other")]), "placed")
+
+    def test_both_builds_placed_ends_the_watch_without_a_marker_or_a_cancel(self):
+        result, output, transport, clock, _ = self.main("sign-watch", [
+            self.page(waiting("build-mac"), waiting("build-win")),
+            self.page(waiting("build-mac"), running("build-win")),
+            self.page(running("build-mac"), running("build-win")),
+        ])
+        self.assertEqual((result, output, clock.waits), (0, "", [30, 30]))
+        self.assertTrue(all(r.get_method() == "GET" for r, _ in transport.requests))
+
+    def test_a_build_that_never_got_a_runner_sets_the_output_after_a_second_look_and_cancels_nothing_itself(self):
+        starved = self.page(unplaced("build-mac"), running("build-win"))
+        result, output, transport, clock, text = self.main("sign-watch", [starved, starved])
+        self.assertEqual((result, output, clock.waits), (0, "starved=true\n", [20]))
+        self.assertTrue(all(r.get_method() == "GET" for r, _ in transport.requests))
+        # Job ids and conclusions only.
+        self.assertNotIn("build-", text)
+        self.assertNotIn("test-token", text)
+
+    def test_a_person_cancelling_the_run_is_not_taken_for_a_starved_build(self):
+        # Their cancel also leaves queued builds cancelled with no runner. It stops this job within seconds, long
+        # before the second look, so the marker step never runs.
+        def interrupted(request, timeout):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.main("sign-watch", [self.page(unplaced("build-mac"), unplaced("build-win")), interrupted])
+
+    def test_a_real_failure_ends_the_watch_without_a_cancel(self):
+        result, output, transport, _, _ = self.main("sign-watch", [self.page(unplaced("build-mac"), job("build-win", conclusion="failure"))])
+        self.assertEqual((result, output, len(transport.requests)), (0, "", 1))
+
+    def test_a_failure_seen_on_the_second_look_wins(self):
+        result, output, _, _, _ = self.main("sign-watch", [
+            self.page(unplaced("build-mac"), running("build-win")),
+            self.page(unplaced("build-mac"), job("build-win", conclusion="failure")),
+        ])
+        self.assertEqual((result, output), (0, ""))
+
+    def test_reads_that_fail_for_five_minutes_end_the_watch_without_a_cancel(self):
+        def refused(request, timeout):
+            raise HTTPError(request.full_url, 403, "test-token", {}, io.BytesIO(b"test-token"))
+
+        for outage in [refused, URLError("down")]:
+            with self.subTest(outage=outage):
+                result, output, transport, clock, text = self.main("sign-watch", [self.page(waiting("build-mac"), running("build-win"))] + [outage] * 200)
+                self.assertEqual((result, output), (0, ""))
+                self.assertGreaterEqual(clock.now, 300)
+                self.assertLessEqual(clock.now, 300 + 60)
+                self.assertTrue(all(r.get_method() == "GET" for r, _ in transport.requests))
+                self.assertIn("::warning::", text)
+                self.assertNotIn("test-token", text)
+
+    def test_a_short_outage_does_not_end_the_watch(self):
+        starved = self.page(unplaced("build-mac"), running("build-win"))
+        error = HTTPError("https://api.github.com", 403, "x", {}, io.BytesIO(b""))
+        result, output, _, _, _ = self.main("sign-watch", [self.page(waiting("build-mac"), running("build-win")), error, {"jobs": "?"}, starved, error, starved])
+        self.assertEqual((result, output), (0, "starved=true\n"))
+
+    def test_a_build_still_queued_at_the_deadline_is_left_alone(self):
+        # The watch ends itself, green, before the job's 25 minutes: a job that times out would turn the run red.
+        result, output, transport, clock, text = self.main("sign-watch", [self.page(waiting("build-mac"), running("build-win"))] * 100)
+        self.assertEqual((result, output), (0, ""))
+        self.assertEqual(clock.now, watchdog.SIGN_WATCH_SECONDS)
+        self.assertGreater(watchdog.SIGN_WATCH_SECONDS, 20 * 60)
+        self.assertLessEqual(watchdog.SIGN_WATCH_SECONDS, 23 * 60)
+        self.assertTrue(all(r.get_method() == "GET" for r, _ in transport.requests))
+        self.assertIn("::warning::", text)
+
+    def test_the_cancel_mode_cancels_its_own_run_only(self):
+        result, output, transport, _, _ = self.main("sign-cancel", [{}])
+        self.assertEqual((result, output), (0, ""))
+        self.assertEqual([(r.get_method(), r.full_url) for r, _ in transport.requests],
+                         [("POST", "https://api.github.com/repos/owner/repo/actions/runs/123/cancel")])
+
+    def test_a_refused_cancel_never_fails_the_job(self):
+        error = HTTPError("https://api.github.com", 403, "test-token", {}, io.BytesIO(b"test-token"))
+        result, _, _, _, text = self.main("sign-cancel", [error])
+        self.assertEqual(result, 0)
+        self.assertIn("::warning::", text)
+        self.assertNotIn("test-token", text)
+
+    def test_only_mains_sign_workflow_on_its_first_attempt_is_watched_or_cancelled(self):
+        for changes in [{"GITHUB_WORKFLOW_REF": "owner/repo/.github/workflows/server.yml@refs/heads/main"},
+                        {"GITHUB_WORKFLOW_REF": "owner/repo/.github/workflows/desktop-sign.yml@refs/heads/feature"},
+                        {"GITHUB_WORKFLOW_REF": ""}, {"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_ID": "../456"}, {"GH_TOKEN": ""}]:
+            for mode in ["sign-watch", "sign-cancel"]:
+                with self.subTest(changes=changes, mode=mode):
+                    result, output, transport, _, _ = self.main(mode, [], changes)
+                    self.assertEqual((result, output, transport.requests), (0, "", []))
+
+    def test_an_unknown_mode_does_nothing(self):
+        result, output, transport, _, text = self.main("sign-everything", [])
+        self.assertEqual((result, output, transport.requests), (0, "", []))
+        self.assertIn("::warning::", text)
+
+
 if __name__ == "__main__":
     unittest.main()
