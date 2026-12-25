@@ -355,7 +355,8 @@ impl SignIn {
         })
     }
 
-    /// Feature `testing`: the instance's clock is `ahead` seconds ahead of this device's ([`ReqwestHttp::pin_server_ahead_s`]).
+    /// Feature `testing`: the instance's clock is `ahead` seconds ahead of this device's
+    /// ([`ReqwestHttp::pin_server_ahead_s`]).
     #[cfg(feature = "testing")]
     pub fn pin_server_ahead_s(&self, ahead: i64) {
         self.http.pin_server_ahead_s(ahead);

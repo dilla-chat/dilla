@@ -546,8 +546,8 @@ async fn a_locked_out_device_warns_again_after_a_ready() {
 }
 
 /// Final review CLIENT-MOD-M3: the Bot keys a removal's evidence by its proof and refuses the same proof with
-/// another reason for good. "Retry evidence" therefore sends what the core holds for it, not what the dialog holds, and the core
-/// lets the row go once it is stored.
+/// another reason for good. "Retry evidence" therefore sends what the core holds for it, not what the dialog
+/// holds, and the core lets the row go once it is stored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_retry_of_a_removals_evidence_sends_the_reason_it_was_filed_with() {
     use crate::client::tests::{SEED_CHANNEL, SEED_GROUP};
