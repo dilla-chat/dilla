@@ -14,7 +14,6 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/client"
 	"github.com/dilla-chat/dilla/internal/bot/gatewayclient"
 	"github.com/dilla-chat/dilla/internal/bot/health"
-	"github.com/dilla-chat/dilla/internal/bot/helper"
 	"github.com/dilla-chat/dilla/internal/bot/native"
 	"github.com/dilla-chat/dilla/internal/bot/service"
 	"github.com/dilla-chat/dilla/internal/id"
@@ -630,7 +629,7 @@ func (r *botGatewayRuntime) PollText(ctx context.Context) {
 			if refusal := client.RateLimitError(err); refusal != nil {
 				logBotRateLimit(r.log, installation, refusal)
 			} else {
-				attrs := []any{"installation_id", installation.String(), "error_class", helper.Class(err)}
+				attrs := []any{"installation_id", installation.String(), "error_class", passErrorClass(err)}
 				if stage := textPollStage(err); stage != "" {
 					attrs = append(attrs, "stage", stage)
 				}

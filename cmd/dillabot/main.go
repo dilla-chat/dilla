@@ -623,7 +623,7 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 				}
 				gateways.feedFor(installation.ID, installation.CommunityID, *result.Installation.BotUser, helperDeps)
 			}
-			reconcileStage = "membership_source_sync"
+			reconcileStage = membershipStage
 			var membership *service.MembershipReconciler
 			membership, ensureErr = service.NewMembershipReconciler(nativeClient, service.SourceSyncOptions{}, 32)
 			if ensureErr == nil {
@@ -638,7 +638,7 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 					// Groups that failed alone do not fail the installation's pass (Task 14): it comes up, and its music
 					// stays open, while one group waits or retries. Each class of failure is reported when it appears.
 					// The line is the installation's own, like the reconciler's (UseBotChannels): it adds a phase and a code.
-					for _, failure := range gateways.newGroupFailures(installation.ID, groupFailures) {
+					for _, failure := range gateways.newPassFailures(installation.ID, reconcileStage, groupFailures, ensureErr) {
 						logger.With("installation_id", installation.ID.String()).Warn("bot installation group failed alone", groupFailureAttrs(failure)...)
 					}
 					if ensureErr == nil {
@@ -957,7 +957,7 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 				attrs = append(attrs, safeMembershipErrorAttrs(membershipErr)...)
 			}
 			if ensureErr != nil {
-				attrs = append(attrs, "error_class", helper.Class(ensureErr))
+				attrs = append(attrs, "error_class", passErrorClass(ensureErr))
 			} else {
 				attrs = append(attrs, "error_class", helper.Class(closeErr))
 			}

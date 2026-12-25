@@ -37,9 +37,73 @@ func TestForgottenGroupsDoNotCountAgainstThePassesBound(t *testing.T) {
 	for n := range uint64(maxMembershipGroups) {
 		f.n.groups = append(f.n.groups, row(f, 1000+n, 2))
 	}
-	if _, err := f.pass(t); err == nil {
-		t.Fatalf("a pass over %d live groups ran, want the bound to refuse it", maxMembershipGroups+1)
+	for n := range uint64(maxMembershipGroups) {
+		f.s.channels = append(f.s.channels, client.Channel{ID: row(f, 1000+n, 2).Target, CommunityID: f.community, Kind: 1})
 	}
+	if _, err := f.pass(t); !errors.Is(err, ErrTooManyGroups) {
+		t.Fatalf("a pass over %d live groups: %v, want ErrTooManyGroups", maxMembershipGroups+1, err)
+	}
+}
+
+// The call group of a voice channel that is gone is forgotten as an ended call's is: no later call in that channel would
+// make the Bot let go of it. It is forgotten before the bound is checked, so a Bot that already holds too many works
+// again. A call the Bot is using stays until it stops, and so does one whose channel is still there.
+func TestTheCallOfAGoneChannelIsForgotten(t *testing.T) {
+	setup := func(t *testing.T) (f *resyncFixture, channel, call id.ID) {
+		f = newResyncFixture(t)
+		f.s.pageErr = nil
+		f.s.infos[f.group].NextSequence = f.n.row(f.group).NextSequence
+		channel, call = f.addCall(2)
+		return f, channel, call
+	}
+	pass := func(t *testing.T, f *resyncFixture) {
+		t.Helper()
+		if _, err := f.pass(t); err != nil {
+			t.Fatalf("pass: %v", err)
+		}
+	}
+	t.Run("the channel is there", func(t *testing.T) {
+		f, _, call := setup(t)
+		if pass(t, f); !f.held(call) {
+			t.Fatal("the call was forgotten")
+		}
+	})
+	t.Run("the channel is gone", func(t *testing.T) {
+		f, channel, call := setup(t)
+		f.s.channels = f.s.channels[:1]
+		f.playingIn(channel)
+		if pass(t, f); !f.held(call) {
+			t.Fatal("the call was forgotten while the Bot was using it")
+		}
+		f.playingIn(id.ID{})
+		if pass(t, f); f.held(call) || len(f.n.callsForgotten) != 1 || !f.held(f.group) {
+			t.Fatalf("calls forgotten %v; want the call and nothing else", f.n.callsForgotten)
+		}
+		if pass(t, f); len(f.n.callsForgotten) != 1 {
+			t.Fatalf("calls forgotten %v; want it forgotten once", f.n.callsForgotten)
+		}
+	})
+	t.Run("more of them than the bound", func(t *testing.T) {
+		f, _, _ := setup(t)
+		for n := range uint64(maxMembershipGroups) {
+			var group, channel id.ID
+			group[0], channel[0] = 0xE0, 0xE1
+			binary.BigEndian.PutUint64(group[8:], n)
+			binary.BigEndian.PutUint64(channel[8:], n)
+			f.n.groups = append(f.n.groups, native.GroupInfo{ID: group, Kind: 1, Community: &f.community, Target: channel, State: 2})
+		}
+		if pass(t, f); len(f.n.callsForgotten) != maxMembershipGroups {
+			t.Fatalf("%d calls forgotten, want %d", len(f.n.callsForgotten), maxMembershipGroups)
+		}
+	})
+	t.Run("the helper fails the forget", func(t *testing.T) {
+		f, _, call := setup(t)
+		f.s.channels = f.s.channels[:1]
+		f.n.forgetErrFor = map[id.ID]error{call: errForgetRefused}
+		if _, err := f.pass(t); !errors.Is(err, errForgetRefused) || failedAlone(err) {
+			t.Fatalf("pass: %v, want it ended by the helper's failure", err)
+		}
+	})
 }
 
 // A Bot channel's group that the catch-up leaves NEEDS_RESYNC is work the pass leaves (protocol/10 § The Bot's

@@ -463,11 +463,39 @@ func TestAWaitingGroupsFailureIsLoggedWhenItAppearsOrChanges(t *testing.T) {
 			t.Fatalf("poll %d logged %q, want %q", i, got, step.want)
 		}
 	}
-	// The main pass meets the same group: it was logged already.
-	if fresh := r.newGroupFailures(installation, service.IsolatedGroupFailures(needsResync)); len(fresh) != 0 {
-		t.Fatalf("the main pass would log %d failures again", len(fresh))
+	// The main pass meets the same group: it was logged already. One that ends early says nothing about the groups.
+	main := func(pass error) int {
+		_, stage, failures, err := reconcileReadiness(context.Background(), readyInstallation(), testSession(t), passMembership{err: pass}, nil)
+		return len(r.newPassFailures(installation, stage, failures, err))
+	}
+	for i, pass := range []error{needsResync, endedEarly} {
+		if fresh := main(pass); fresh != 0 {
+			t.Fatalf("main pass %d would log %d failures", i, fresh)
+		}
+		if got := poll(needsResync); got != "" {
+			t.Fatalf("the poll after main pass %d logged the waiting group again: %q", i, got)
+		}
+	}
+	// One that fails after its membership pass met the groups all the same.
+	if fresh := r.newPassFailures(installation, "readiness", service.IsolatedGroupFailures(pruned), endedEarly); len(fresh) != 1 {
+		t.Fatalf("a main pass that failed at readiness would log %d failures, want the new one", len(fresh))
 	}
 	if fresh := r.newGroupFailures(id.New(), service.IsolatedGroupFailures(needsResync)); len(fresh) != 1 {
 		t.Fatalf("another installation's failure: %d to log, want 1", len(fresh))
+	}
+}
+
+// A Bot in more groups than a pass takes is told apart from every other failure, by a fixed word alone.
+func TestTooManyGroupsHasAnErrorClassOfItsOwn(t *testing.T) {
+	var out bytes.Buffer
+	r := newBotGatewayRuntime(t.Context(), nil, true, slog.New(slog.NewTextHandler(&out, nil)))
+	defer r.Close()
+	r.SetTextPoller(id.New(), newTextPoller(passMembership{err: service.ErrTooManyGroups}, nil, func(context.Context) error { return nil }, drainEvents{new(bool)}, nil))
+	r.PollText(context.Background())
+	if !strings.Contains(out.String(), "error_class=too_many_groups") {
+		t.Fatalf("logged %q", out.String())
+	}
+	if got := passErrorClass(errors.New("anything else")); got != "other" {
+		t.Fatalf("class of another failure = %q", got)
 	}
 }

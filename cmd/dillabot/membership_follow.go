@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/dilla-chat/dilla/internal/bot/helper"
 	"github.com/dilla-chat/dilla/internal/bot/service"
 	"github.com/dilla-chat/dilla/internal/id"
 )
@@ -137,6 +138,24 @@ func (r *botGatewayRuntime) newGroupFailures(installation id.ID, failures []*ser
 	}
 	r.groupFailures[installation] = met
 	return fresh
+}
+
+// newPassFailures is newGroupFailures for the main pass, from what reconcileReadiness answered. A pass that ended early
+// (an error at the membership stage) says nothing about the groups, so the record stays as it was.
+func (r *botGatewayRuntime) newPassFailures(installation id.ID, stage string, failures []*service.MembershipPhaseError, err error) []*service.MembershipPhaseError {
+	if err != nil && stage == membershipStage {
+		return nil
+	}
+	return r.newGroupFailures(installation, failures)
+}
+
+// passErrorClass is helper.Class with the one failure of a membership pass that needs a word of its own: the Bot holds
+// more groups than a pass takes, and no later pass can work until it holds fewer.
+func passErrorClass(err error) string {
+	if errors.Is(err, service.ErrTooManyGroups) {
+		return "too_many_groups"
+	}
+	return helper.Class(err)
 }
 
 // newPollFailures is the parts of one poll's outcome err to log: what ended the poll, and the group failures that are

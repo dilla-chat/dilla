@@ -40,11 +40,14 @@ func runMembershipPass(ctx context.Context, membership installationMembership, s
 	return nil, err
 }
 
+// membershipStage is the stage of an installation's pass that its membership pass is, as a fixed log word.
+const membershipStage = "membership_source_sync"
+
 // reconcileReadiness runs the installation's membership pass and then marks the installation ready once dillad's
 // prerequisites (the Bot channels' joins) are met. Groups that failed alone do not stop it (Task 14): the installation
 // comes up, and stays up, while one group waits or retries. They are answered as failures, for the caller to report.
 func reconcileReadiness(ctx context.Context, installation client.Installation, session *client.Session, membership installationMembership, follow membershipFollowUp) (ready bool, stage string, failures []*service.MembershipPhaseError, err error) {
-	stage = "membership_source_sync"
+	stage = membershipStage
 	if session == nil {
 		return false, stage, nil, errors.New("identity lifecycle returned no scoped device session")
 	}

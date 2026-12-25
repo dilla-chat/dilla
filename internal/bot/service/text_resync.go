@@ -575,7 +575,7 @@ func (r *MembershipReconciler) resyncPrunedTextGroup(ctx context.Context, sessio
 	step := textResyncStep{outcome: outcome}
 	switch outcome {
 	case textResyncUnjudged:
-		if neverSent(ctx, err) {
+		if notTheGroups(ctx, err) {
 			break
 		}
 		// Not held by the hourly cap, so the group steps aside on its own: the scan moves on to the next group.
@@ -590,9 +590,10 @@ func (r *MembershipReconciler) resyncPrunedTextGroup(ctx context.Context, sessio
 	return step, err
 }
 
-// neverSent reports a try that ended before the server heard of it: there was no gateway connection, or the pass was
-// stopped. A rate refusal is not one: the server refused the try.
-func neverSent(ctx context.Context, err error) bool {
+// notTheGroups reports a try that ended for a reason that says nothing about the group: there was no gateway connection,
+// or the pass was stopped, before its post went out or after. An upload whose answer the stop cut off stays staged, and
+// the next pass resumes it. A rate refusal is not such a reason: the server refused the try.
+func notTheGroups(ctx context.Context, err error) bool {
 	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, client.ErrCooperativeStop) || errors.Is(err, client.ErrNoGateway)
 }
 

@@ -29,6 +29,10 @@ const (
 
 var ErrMembershipUnproven = errors.New("welcome membership target is not currently authorized")
 
+// ErrTooManyGroups refuses a pass of a Bot that holds more groups than a pass takes (maxMembershipGroups). Every pass
+// ends with it until the Bot holds fewer, so the logs have a class of its own for it.
+var ErrTooManyGroups = errors.New("native membership group set exceeds bound")
+
 var ErrMembershipReconcileBusy = errors.New("membership reconciliation is already active")
 
 // MembershipPhase identifies a fixed, non-sensitive step of membership reconciliation.
@@ -338,9 +342,15 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 	// link, no text channel participates until the feed has applied a snapshot (fix round 2, N-2, fail closed): no
 	// Welcome is applied (it is kept) and no text group is synced before the Bot knows its Bot channels.
 	participates := func(ch client.Channel) bool { return !linked || ch.Kind != 0 || known && marked[ch.ID] }
-	groups, err := r.heldGroups(ctx)
+	groups, err := r.liveGroups(ctx)
 	if err != nil {
 		return out, err
+	}
+	if groups, err = r.forgetGoneChannelsCalls(ctx, groups, channelByID, log); err != nil {
+		return out, err
+	}
+	if len(groups) > maxMembershipGroups {
+		return out, ErrTooManyGroups
 	}
 	// Before the Welcome stage, the Bot forgets the text groups it may no longer hold. No Welcome that ends the pass
 	// can then keep one held (review I-3), and a group its channel no longer names has made way for its successor's
@@ -822,19 +832,45 @@ func (r *MembershipReconciler) callInUse(row native.GroupInfo) bool {
 	return inCall != nil && row.Kind == 1 && (row.State == 1 || row.State == 2) && inCall(row.Target)
 }
 
-// heldGroups reads the groups the helper holds, within the pass's bound. The helper lists a forgotten group too, as a
-// gone row (state 4) that it never deletes, one more for each call the Bot has left. Those are left out before the
-// bound is checked: they hold nothing, and counted they would fail every pass for good once there are enough of them.
+// heldGroups reads the groups the helper holds, within the pass's bound.
 func (r *MembershipReconciler) heldGroups(ctx context.Context) ([]native.GroupInfo, error) {
+	groups, err := r.liveGroups(ctx)
+	if err == nil && len(groups) > maxMembershipGroups {
+		return nil, ErrTooManyGroups
+	}
+	return groups, err
+}
+
+// liveGroups reads the groups the helper holds, however many. The helper lists a forgotten group too, as a gone row
+// (state 4) that it never deletes, one more for each call the Bot has left. Those are left out before the bound is
+// checked: they hold nothing, and counted they would fail every pass for good once there are enough of them.
+func (r *MembershipReconciler) liveGroups(ctx context.Context) ([]native.GroupInfo, error) {
 	groups, err := r.native.Groups(ctx)
 	if err != nil {
 		return nil, err
 	}
-	groups = slices.DeleteFunc(groups, func(g native.GroupInfo) bool { return g.State == 4 })
-	if len(groups) > maxMembershipGroups {
-		return nil, errors.New("native membership group set exceeds bound")
+	return slices.DeleteFunc(groups, func(g native.GroupInfo) bool { return g.State == 4 }), nil
+}
+
+// forgetGoneChannelsCalls forgets the call groups of the Bot's community whose voice channel the pass's channel list no
+// longer has, and answers the other groups. Music forgets an ended call's group when it joins the next call in the same
+// channel, which never comes for a channel that is gone. A call the Bot is using stays until a later pass (callInUse).
+// The channel may only be hidden from the Bot: it then joins a later call there by its own external commit, as always.
+// It runs before the pass's bound is checked, so that a Bot that already holds too many groups can come back under it.
+func (r *MembershipReconciler) forgetGoneChannelsCalls(ctx context.Context, groups []native.GroupInfo, channelByID map[id.ID]client.Channel, log *slog.Logger) ([]native.GroupInfo, error) {
+	kept := make([]native.GroupInfo, 0, len(groups))
+	for _, g := range groups {
+		_, listed := channelByID[g.Target]
+		if listed || g.Kind != 1 || g.Community == nil || *g.Community != r.binding.Community || r.callInUse(g) {
+			kept = append(kept, g)
+			continue
+		}
+		if err := r.native.CallGroupForget(ctx, g.ID); err != nil {
+			return nil, fmt.Errorf("forget the call group of a gone channel: %w", err)
+		}
+		log.Info("bot forgot the call group of a gone channel", "code", "channel_gone")
 	}
-	return groups, nil
+	return kept, nil
 }
 
 // welcomeHeldRow is the reason the helper gives when it refuses a Welcome for the row it holds, before it reads the

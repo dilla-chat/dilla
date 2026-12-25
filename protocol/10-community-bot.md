@@ -377,7 +377,9 @@ The Bot keeps its groups current in passes, and a pass that left work to do asks
 community's channel list, then does three steps in this order. Until the Bot has its first feed snapshot it does not
 know its Bot channels: it forgets no `text` group in step 1, reads no Welcome and syncs no `text` group.
 
-**1. Forget.** Before any Welcome is applied, the Bot forgets each `text` group of its community that it still holds
+**1. Forget.** The Bot first forgets each call group of its community whose voice channel is gone from the list, unless
+it is using that call. A Bot that then still holds more than 64 groups ends every pass here and logs
+`error_class=too_many_groups`. Before any Welcome is applied, the Bot also forgets each `text` group of its community that it still holds
 and whose channel is gone, is not a Bot channel, or now names another `text` group. A group that is still its Bot
 channel's `text` group is never forgotten here. A Welcome cannot join a channel's new group while the Bot still holds
 the old one.
@@ -445,8 +447,8 @@ no verdict. A failure of the instance's that puts a group in trouble still ends 
   default).
 - Each failure in a row lengthens the group's back-off: 5 seconds, then twice the last one, up to one hour, where it
   stays. A failure during the back-off does not lengthen it. The back-off holds the resync only: the sync is tried on
-  every pass that reaches the group's turn. Failed syncs and tries without a verdict count alike, but a try that was
-  never sent (no gateway connection, or a stop) does not count. A sync answered `410 E_PRUNED`, or one whose events
+  every pass that reaches the group's turn. Failed syncs and tries without a verdict count alike, but a try that had
+  no gateway connection, or that a stop of the pass cut off, before or after its post, does not count. A sync answered `410 E_PRUNED`, or one whose events
   leave the group `NEEDS_RESYNC`, ends a back-off that only failed syncs built, so the first resync does not wait for
   it.
 - The Bot asks for a pass when the back-off ends, and when the hour after a verdict ends. A group whose turn was not
