@@ -69,7 +69,8 @@ struct EvidenceOutbox {
     /// Orders accepted rows by when the instance accepted them. A removal's row does not keep that time; the instance takes
     /// a proof only within 30 seconds of `created_at`, so that stands for it.
     accepted_order: &'static str,
-    full: &'static str,
+    /// The refusal when no unsettled row has the instance's answer. None: such rows give way too, so nothing is refused.
+    full: Option<&'static str>,
 }
 
 const REMOVALS: EvidenceOutbox = EvidenceOutbox {
@@ -77,21 +78,22 @@ const REMOVALS: EvidenceOutbox = EvidenceOutbox {
     key: "proof_request_id",
     settled: 3,
     accepted_order: "created_at",
-    full: "manual removal evidence outbox is full",
+    full: Some("manual removal evidence outbox is full"),
 };
 const WARNINGS: EvidenceOutbox = EvidenceOutbox {
     table: "app_manual_warning_evidence",
     key: "request_id",
     settled: 2,
     accepted_order: "accepted_at",
-    full: "manual warning evidence outbox is full",
+    full: None,
 };
 
 impl EvidenceOutbox {
     /// Makes room for one more row. At the limit of unsettled rows the one accepted first goes: its action stands, and what
-    /// nobody took from it in that time (no Bot, or one that keeps no such log) must not stop the next action. Rows
-    /// without the instance's answer are never dropped: when all are such, the new one is refused. A settled row is a local
-    /// record, read only when its own random request id comes again, so at the total limit the oldest go.
+    /// nobody took from it in that time (no Bot, or one that keeps no such log) must not stop the next action. When none
+    /// is accepted, a removal is refused, as each row holds the signed proof that settles it, but the oldest warning gives way.
+    /// What is lost is at most the sealed reason of a warning sent 32 warnings ago whose answer never came. A settled row is
+    /// a local record, read only when its own random request id comes again, so at the total limit the oldest go.
     fn make_room(&self, c: &rusqlite::Connection) -> Result<(), ClientError> {
         let Self {
             table,
@@ -115,7 +117,10 @@ impl EvidenceOutbox {
         if count(&format!("state<{settled}"))? >= MANUAL_EVIDENCE_PENDING_MAX
             && drop_first(settled - 1, accepted_order, 1)? == 0
         {
-            return Err(ClientError::new(super::error::E_CORE_LIMIT, *full));
+            if let Some(full) = full {
+                return Err(ClientError::new(super::error::E_CORE_LIMIT, *full));
+            }
+            drop_first(0, "created_at", 1)?;
         }
         let over = count("1")? + 1 - MANUAL_EVIDENCE_TOTAL_MAX;
         if over > 0 {
