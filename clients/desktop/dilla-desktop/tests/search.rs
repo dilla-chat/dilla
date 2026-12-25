@@ -443,14 +443,28 @@ fn a_token_searches_one_channels_messages(cx: &mut TestAppContext) {
     }
 }
 
-/// A token whose name is no text channel's (a voice channel's, the start of a longer name, an unknown one) searches
+/// While a token's name is the start of a channel's, it may still become that channel's: nothing is searched, and the row
+/// says nothing yet.
+#[gpui::test]
+fn a_half_typed_channel_name_is_no_error(cx: &mut TestAppContext) {
+    let (_host, cx, _) = host(cx, true);
+    for text in ["in:#g", "stove in:#gen", "in:#GENERA", "in:#gen stove"] {
+        open(cx);
+        cx.simulate_input(text);
+        assert_eq!(labels(cx), Vec::<String>::new(), "{text}");
+        assert_eq!(status(cx).as_deref(), Some(""), "{text}");
+        cx.simulate_keystrokes("escape");
+    }
+}
+
+/// A token whose name neither is nor starts a text channel's (a voice channel's, an unknown one) searches
 /// nothing, though a message elsewhere has every word of it, and says so.
 #[gpui::test]
 fn a_token_that_names_no_channel_searches_nothing(cx: &mut TestAppContext) {
     let (_host, cx, _) = host(cx, true);
     for (text, name) in [
         ("in:#harbour stove", "harbour"),
-        ("stove in:#gen", "gen"),
+        ("stove in:#generals", "generals"),
         ("in:#out stove", "out"),
         ("in:#Settings", "Settings"),
     ] {

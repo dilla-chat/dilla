@@ -10,15 +10,32 @@ use crate::screens::channel_list::ordered;
 const TOKEN: &str = "in:#";
 
 /// Where the palette's text asks to search.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(super) enum Scope {
     /// No token: every conversation.
     #[default]
     Everywhere,
     Channel(ChannelId),
-    /// A token whose name, as typed, is no listed text channel's: nothing is searched. Its words are no search of
+    /// A token whose name, as typed, is the start of a listed text channel's: it may still be on its way there, so nothing
+    /// is searched and nothing is said.
+    Unfinished,
+    /// A token whose name, as typed, neither is nor starts a listed text channel's: nothing is searched. Its words are no search of
     /// everything, which would find them in other channels.
     NoChannel(String),
+}
+
+/// Its Debug gives the typed name's length only.
+impl std::fmt::Debug for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Everywhere => f.write_str("Everywhere"),
+            Self::Channel(id) => write!(f, "Channel({id:?})"),
+            Self::Unfinished => f.write_str("Unfinished"),
+            Self::NoChannel(name) => {
+                write!(f, "NoChannel({:?})", dilla_client::state::Redacted(name))
+            }
+        }
+    }
 }
 
 /// Where `input` asks to search with `in:#name`, and the rest of the text (trimmed), which is what to search for.
@@ -26,7 +43,7 @@ pub(super) enum Scope {
 /// The token stands anywhere in the text, after a space or at the start, and its name ends at a space or at the end. The
 /// name is a channel's whole name, compared in lower case; of a name and a longer one it starts (a name made elsewhere may
 /// have spaces), the longer. Of two channels with one name, the first of `channels`. The first token counts; another stays
-/// in the text. `in:#` with no name after it is no token.
+/// in the text. `in:#` with no name after it is no token. A name that is only started leaves no text to search for.
 pub(super) fn parse_scope(input: &str, channels: &[(ChannelId, &str)]) -> (Scope, String) {
     let token = input.char_indices().find_map(|(at, _)| {
         let before = input[..at].chars().next_back();
@@ -38,13 +55,19 @@ pub(super) fn parse_scope(input: &str, channels: &[(ChannelId, &str)]) -> (Scope
     let Some((before, tail)) = token else {
         return (Scope::Everywhere, input.trim().to_owned());
     };
-    let (scope, after) = named(tail, channels).map_or_else(
-        || {
-            let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
-            (Scope::NoChannel(tail[..end].to_owned()), &tail[end..])
-        },
-        |(channel, end)| (Scope::Channel(channel), &tail[end..]),
-    );
+    let (scope, after) = if let Some((channel, end)) = named(tail, channels) {
+        (Scope::Channel(channel), &tail[end..])
+    } else {
+        let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
+        let typed = tail[..end].to_lowercase();
+        if channels
+            .iter()
+            .any(|(_, name)| name.to_lowercase().starts_with(&typed))
+        {
+            return (Scope::Unfinished, String::new());
+        }
+        (Scope::NoChannel(tail[..end].to_owned()), &tail[end..])
+    };
     let rest = format!("{} {}", before.trim(), after.trim());
     (scope, rest.trim().to_owned())
 }
@@ -117,6 +140,13 @@ mod tests {
         ChannelId([n; 16])
     }
 
+    /// What a person typed is in no Debug text: a failed assertion or a log line would print it.
+    #[test]
+    fn a_scope_prints_no_typed_text() {
+        let text = format!("{:?}", Scope::NoChannel("hideout".into()));
+        assert_eq!(text, "NoChannel(<7 bytes>)");
+    }
+
     #[test]
     fn a_token_names_one_channel_and_the_rest_is_the_query() {
         let channels = [
@@ -144,7 +174,12 @@ mod tests {
             ("in:#🎲 rope", here(7), "rope"),
             // The whole name only; with a space in it too.
             ("in:#gen rope", here(2), "rope"),
-            ("in:#gene rope", none("gene"), "rope"),
+            ("in:#genes rope", none("genes"), "rope"),
+            // The start of a name, in either case, with a space in the name or text after it too.
+            ("in:#g", Scope::Unfinished, ""),
+            ("rope in:#GENE", Scope::Unfinished, ""),
+            ("in:#gene rope", Scope::Unfinished, ""),
+            ("in:#üb", Scope::Unfinished, ""),
             ("in:#general, rope", none("general,"), "rope"),
             ("in:#gen two rope", here(6), "rope"),
             ("in:#gen twofold", here(2), "twofold"),
