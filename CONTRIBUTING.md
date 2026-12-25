@@ -166,7 +166,8 @@ in the client's table, or in the test's list of what the app does not use.
 
 The server workflow has a `ci-watchdog` job (`scripts/ci-watchdog.py`). It cancels the run at the first failed job, so a broken
 build does not keep the other jobs busy. The watchdog ignores a job that GitHub never gave a runner. It fails open: when its own API
-calls fail, it stops watching with a warning and never cancels a run.
+calls fail, it stops watching with a warning and never cancels a run. "desktop sign" has its own small watcher in the same
+script, the `starved-watchdog` job: it cancels the run only when its Mac or Windows build never got a runner.
 
 `scripts/retry-on.mjs` retries a command, at most three attempts, only when its output matches a known network error.
 It wraps `go mod download` in every Go job (`server-release.yml` included) and the macOS notarization staple in the native
@@ -175,8 +176,9 @@ evidence exists.
 
 `ci-rerun-starved.yml` re-runs the failed jobs of a `server` or `desktop-gpui` run once. It acts only on attempt 1 of a run
 that concluded `failure`, when at least one job never got a runner and no job really failed. A run with a real failure
-is never re-run. A job that never got a runner fails the workflow's required check, so when the job starves in the
-re-run too, the check stays red until you re-run the job by hand.
+is never re-run. A starved "desktop sign" run is not re-run but dispatched afresh, once
+([RELEASING.md](RELEASING.md#when-a-desktop-run-fails)). A job that never got a runner fails the workflow's required
+check, so when the job starves in the re-run too, the check stays red until you re-run the job by hand.
 
 ### Dependency updates
 

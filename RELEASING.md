@@ -323,9 +323,19 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
   re-run: [Re-run the jobs after attach](#re-run-the-jobs-after-attach).
 - A sign job that never got a runner (GitHub cancels a hosted job it cannot place within about 15 minutes, with
   "The job was not acquired by Runner of type hosted"): ci-rerun-starved dispatches one fresh "desktop sign" on
-  `main` for the same tag and release run. The draft stays; do not delete it. If that run starves too, dispatch it
-  yourself: `gh workflow run desktop-sign.yml --ref main -f tag=<tag> -f release_run=<desktop release run id>`.
-  The gate refuses it if the draft holds anything but the five Linux files.
+  `main` for the same tag and release run, by itself. The draft stays; do not delete it.
+  - When the job was `build-mac` or `build-win`, the run does not wait for the other build: its `starved-watchdog` job
+    cancels it within about a minute, so it ends **Cancelled**. That is safe, since nothing touches the draft before
+    both builds are done. The step "A build job never got a runner" in that job says it was the watchdog.
+  - A sign run that **you** cancel has no such step and is never dispatched afresh: cancelling stops the release.
+  - Never dispatch by hand while a sign run for the tag is queued or running. The automation refuses to add a second
+    one, but a hand dispatch does not: the extra run fails at its gate while the first is unfinished, and while it
+    runs the automation sends no fresh one.
+  - If the fresh run starves too, it is left to you. Wait until it has ended, then dispatch it yourself:
+    `gh workflow run desktop-sign.yml --ref main -f tag=<tag> -f release_run=<desktop release run id>`. The gate
+    refuses it if the draft holds anything but the five Linux files.
+  - If "ci-rerun-starved" itself failed, it dispatched nothing (it could not read the list of sign runs, for example).
+    Check that no sign run for the tag is unfinished, then dispatch as above.
 - A gate that refused with "names a server release ... must wait for the owner's go": the notes have a `Server:`
   line, and `desktop-publish` has no required reviewer, does not let `main` deploy (`main` is not in its branch
   list), or could not be read. The message says which. Nothing was built and the draft is untouched. Switch the hold
