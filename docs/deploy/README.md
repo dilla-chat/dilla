@@ -984,12 +984,25 @@ again** on **Server settings → Bot**, and **Add the Bot again** fixes it.
 redactor. A line holds what happened, the route pattern (never the URL), codes, counts, durations and error texts. An
 id (a user, device, channel, group, call, installation or queue item) is cut to its first eight hex characters, the
 same eight that begin the id wherever `dillad admin` prints it whole: enough to follow one through the journal, and to
-search with `journalctl -u dilla | grep 0123abcd`. The network address of a client or a peer is written `[addr]`. The
-values of tokens, passwords, keys and codes are written `[redacted]`. Message content, file contents, email addresses
-and what a member asked the Bot to play are not logged. The journal does hold some of the instance's own details: its
-domain, its relay and media addresses, and file paths on the host. A version of four numbers (`1.2.3.4`) looks like an
-address and is masked too. An error text can still quote a name or a word nothing recognises, so read an excerpt
-before you post it in public.
+search with `journalctl -u dilla | grep 0123abcd`. An IP address of a client or a peer is written `[addr]`, and an email
+address, the ACME contact in your `dilla.toml` included, `[email]`. The values of tokens, passwords, keys and codes are
+written `[redacted]`. A text over 16 KiB is cut and ends `…[N more bytes]`. No line is written to hold message content,
+file contents or what a member asked the Bot to play. When `dillad` answers on port 443 itself, a failed certificate
+challenge says whether the client asked for a `known host` or an `unknown host`, not which.
+
+The journal does hold some of the instance's own details: its domain, its relay and media addresses, and file paths on
+the host. A version of four numbers (`1.2.3.4`) looks like an address and is masked too.
+
+What the redactor does not catch:
+
+- An error text can quote a name, a title or a word that nothing recognises as private.
+- A few lines do not pass through it: the last line of a `dillad` that ends with an error, a failed migration's, a
+  warning about a stale lock file in the certificate storage, and the stack of a crash inside the call server's HTTP
+  handler. The first three name only the instance's own paths, addresses and domain.
+
+A test in the source holds the rules for `dillad`'s and the Bot's own log lines. It reads the code, so it cannot see a
+private text that reaches a line through a variable with an ordinary name, or a library that starts to log on its own.
+Read an excerpt before you post it in public.
 
 ## 4. Backup and restore
 
