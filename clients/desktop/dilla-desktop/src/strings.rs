@@ -1635,7 +1635,7 @@ pub static STRINGS: [(&str, &str); 2818] = [
     ("search.group.people", "People"),
     ("search.group.settings", "Settings"),
     ("search.loading", "Searching your messages"),
-    ("search.no_channel", "No channel named #{name}"),
+    ("search.noChannel", "No channel named #{name}"),
     ("search.note", "Searches messages held on this device"),
     ("search.open", "search"),
     ("search.palette.groupDm", "group DM · {count} people"),

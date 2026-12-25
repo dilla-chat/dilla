@@ -345,7 +345,7 @@ fn status_of(
     going_on: bool,
 ) -> String {
     if let Scope::NoChannel(name) = scope {
-        tf("search.no_channel", &[("name", name)])
+        tf("search.noChannel", &[("name", name)])
     } else if long_enough(wanted) && (going_on || (loading && nothing)) {
         t("search.loading").to_owned()
     } else if !nothing

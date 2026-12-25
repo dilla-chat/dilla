@@ -443,8 +443,8 @@ fn a_token_searches_one_channels_messages(cx: &mut TestAppContext) {
     }
 }
 
-/// While a token's name is the start of a channel's and the last thing typed, it may still become that channel's: nothing is searched, and the row
-/// says nothing yet.
+/// While a token's name is the start of a channel's and the last thing typed, it may still become that channel's:
+/// nothing is searched, and the row says nothing yet.
 #[gpui::test]
 fn a_half_typed_channel_name_is_no_error(cx: &mut TestAppContext) {
     let (_host, cx, _) = host(cx, true);

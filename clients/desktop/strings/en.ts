@@ -138,7 +138,7 @@ export const en = {
   'search.empty': 'Nothing in this browser matches “{query}”.',
   'search.note': 'Searches messages held in this browser',
   'search.scopeTip': 'Type in:#channel to search one channel',
-  'search.no_channel': 'No channel named #{name}',
+  'search.noChannel': 'No channel named #{name}',
   'search.group': 'Messages',
   'search.group.channels': 'Channels',
   'search.group.people': 'People',
