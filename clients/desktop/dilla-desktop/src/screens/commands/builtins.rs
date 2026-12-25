@@ -32,7 +32,6 @@ use dilla_client::calls::CallPhase;
 use dilla_client::features::bot::memory::{Publications, TimeoutAttempt};
 use dilla_client::features::bot::{self, Ask, Attempt, Builtin, GateAction, Outcome, RemovalStep};
 use dilla_client::features::moderation::{self, Evidence, Moderation, Removal, RemovalOutcome};
-use dilla_client::features::roles::{perm, viewer_channel_bits};
 use dilla_client::features::server_admin::{Parent, hex_id};
 use dilla_client::state::bot::{Conversation, ResultStatus};
 use dilla_client::state::roles::SelfRole;
@@ -226,7 +225,15 @@ pub fn run(
             seq,
             reason,
             excerpt,
-        } => remove_other(&client, channel, (msg, seq), reason, excerpt, finish, cx),
+        } => remove_other(
+            &client,
+            conversation,
+            (msg, seq),
+            reason,
+            excerpt,
+            finish,
+            cx,
+        ),
         Builtin::Pin { msg, on } => {
             let done = client.messages().pin(channel, msg, on);
             let text = if on {
@@ -945,11 +952,11 @@ fn sent_answer(sent: Result<MessageId, ClientError>) -> Outcome {
     }
 }
 
-/// builtin.ts `removeOtherMessage` (:337-376): Manage Messages is checked again against the live state, then the one
-/// `remove_message`, then only the steps [`bot::removal_step`] names, on the client's runtime.
+/// builtin.ts `removeOtherMessage` (:337-376): Manage Messages and the rank above the author are checked again against the
+/// live state ([`bot::delete_other_refused`]), then the one `remove_message`, then only the steps [`bot::removal_step`] names, on the client's runtime.
 fn remove_other(
     client: &Rc<Client>,
-    channel: ChannelId,
+    conversation: Conversation,
     (msg, seq): (MessageId, u64),
     reason: String,
     excerpt: String,
@@ -957,11 +964,11 @@ fn remove_other(
     cx: &mut App,
 ) {
     let (reason, excerpt) = (Zeroizing::new(reason), Zeroizing::new(excerpt));
+    let channel = conversation.channel;
     let state = client.state().borrow().clone();
-    let manages = viewer_channel_bits(&state, channel)
-        .is_some_and(|b| b & u64::from(perm::MANAGE_MESSAGES) != 0);
-    if !manages || reason.trim().is_empty() {
-        return finish(failed(bot::DELETE_OTHER_REFUSED));
+    let item = bot::exact_message_in(&state, conversation, &msg.hex());
+    if let Some(why) = bot::delete_other_refused(&state, channel, item, &reason) {
+        return finish(failed(why));
     }
     let Some(community) = state.channel(channel).map(|c| c.community_id) else {
         return finish(failed(
@@ -1359,6 +1366,11 @@ pub(super) mod tests {
         assert_eq!(
             removal_done(ResultStatus::Failed, "x".into(), false),
             failed("x")
+        );
+        // The command refuses a rank with the words the instance's own refusal gets.
+        assert_eq!(
+            removal_refused(moderation::Refusal::NotAllowed),
+            failed(bot::DELETE_OTHER_OUTRANKED)
         );
         assert_eq!(
             removal_refused(moderation::Refusal::Gone),
