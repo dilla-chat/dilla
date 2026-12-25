@@ -312,6 +312,9 @@ stays unreleased, and the next alpha takes its place.
     Otherwise GitHub did not deliver the file. The draft still holds only the five Linux files. When the run has ended,
     dispatch a fresh "desktop sign", with the command and the rules in
     [When a desktop run fails](#when-a-desktop-run-fails). It is a full run, with a new Mac job.
+  - "a file of the failed bridge download could not be removed": something on the runner held a partial file (a virus
+    scanner, as a rule) after a failed try. Nothing was carried. Go on as for a failed download: a fresh "desktop sign"
+    when the run has ended.
   - "SHA-256 does not match the pin", or "must hold exactly one": a fresh run fails the same way. Do as for a digest
     that does not match, above. This tag stays unreleased and the next alpha takes its place.
 
