@@ -428,7 +428,17 @@ pub async fn sign_up_at(
     username: &str,
     display: &str,
 ) -> Person {
-    sign_up_with(public, control, root, invite, username, display, true, 0).await
+    sign_up_with(
+        public,
+        control,
+        root,
+        invite,
+        username,
+        display,
+        true,
+        ADDED_BEFORE,
+    )
+    .await
 }
 
 /// [`sign_up`] on a device whose clock is `ahead` seconds ahead of the instance's, as its signed device list then says.
@@ -453,7 +463,7 @@ pub async fn sign_up_ahead(
         username,
         display,
         true,
-        ahead,
+        ahead.cast_signed(),
     )
     .await;
     person.cleanup = Some(root);
@@ -482,13 +492,18 @@ pub async fn sign_up_answer_lost(
         username,
         display,
         false,
-        0,
+        ADDED_BEFORE,
     )
     .await;
     person.cleanup = Some(root);
     person
 }
 
+/// When a harness's device was added, in seconds from now: a while ago, as a person's was. A device added in the last few
+/// seconds removes no message yet (the core's `E_REMOVAL_CLOCK`); [`sign_up_ahead`] makes one that is added later.
+const ADDED_BEFORE: i64 = -20;
+
+/// `added` is the time the device's signed list gives it, in seconds from now.
 #[allow(clippy::too_many_arguments)]
 async fn sign_up_with(
     public: &str,
@@ -498,7 +513,7 @@ async fn sign_up_with(
     username: &str,
     display: &str,
     list_answered: bool,
-    clock_ahead: u64,
+    added: i64,
 ) -> Person {
     let mut instances = Instances::load(root).unwrap();
     let base = url::Url::parse(public).unwrap();
@@ -552,7 +567,7 @@ async fn sign_up_with(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs()
-        + clock_ahead;
+        .saturating_add_signed(added);
     core.signup_complete(&user_id, username, now, &signer)
         .expect("signup complete");
 

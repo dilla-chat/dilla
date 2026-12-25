@@ -42,6 +42,14 @@ pub struct Host {
     data: PathBuf,
 }
 
+impl Host {
+    /// The instance's database file.
+    #[allow(dead_code)] // not every suite that includes this file reads it
+    pub fn database(&self) -> PathBuf {
+        self.data.join("dilla.db")
+    }
+}
+
 impl Drop for Host {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -193,6 +201,10 @@ pub async fn advance_clock(host: &Host, seconds: u64) {
     );
 }
 
+/// How many seconds ago a harness's device was added, as a person's was a while ago: one added in the last few seconds
+/// removes no message yet (the core's `E_REMOVAL_CLOCK`).
+const ADDED_BEFORE: u64 = 20;
+
 /// signup.ts `submit` from a fresh client core, then the device list and (unless `owe_factor`) an authenticator app.
 /// An account that owes its second factor can establish a session, but the gateway refuses it.
 pub async fn sign_up_with(
@@ -263,7 +275,7 @@ pub async fn sign_up_with(
     // The instance's clock, not this machine's: the device list entry's `added_at` is compared with times the
     // instance records (a removal's acceptance), and the testhost's clock is its own.
     let now = host_now(host).await;
-    core.signup_complete(&user_id, username, now, &signer)
+    core.signup_complete(&user_id, username, now - ADDED_BEFORE, &signer)
         .expect("signup complete");
 
     let authed = ReqwestHttp::new(base.clone(), AuthToken::new(token.as_str())).unwrap();
