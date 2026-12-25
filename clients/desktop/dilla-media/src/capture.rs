@@ -47,9 +47,9 @@ const CAPTURED_MARGIN: Duration = Duration::from_millis(10);
 /// How many frames before the newest one are still heard in what the audio processing gives out: its filters and the
 /// standard suppressor's overlap hold up to 20 ms.
 const APM_REACH: usize = 2;
-/// The same with the enhanced suppressor after it: that delays by 30 ms, and its overlap and its filter over five frames
-/// reach 60 ms back.
-const ENHANCED_REACH: usize = 6;
+/// The same with the enhanced suppressor after it: its overlap and its filter over five frames reach 60 ms back, into
+/// frames that hold what the audio processing did.
+const ENHANCED_REACH: usize = 6 + APM_REACH;
 /// Processed frames waiting for the consumer.
 const OUTPUT_FRAMES: usize = 100;
 /// How often the worker empties the ring and reads the stream's latency.

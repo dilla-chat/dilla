@@ -54,18 +54,26 @@ const SPAN: i64 = 5_000_000_000;
 const LONGEST_GAP: i64 = 100_000_000;
 /// How long a stream's first deliveries may all be late: a backlog longer than this is thrown away ([`Backlog`]).
 const OPENING: i64 = nanos(LATE_SAMPLES as u64);
-/// What a sample counts as late by when the host does not say.
-const UNKNOWN_LATENCY: Duration = Duration::from_nanos(OPENING as u64);
+/// What a sample counts as late by when the host does not say, or says more than [`LONGEST_LATENCY`].
+const UNKNOWN_LATENCY: i64 = OPENING;
+/// A longer latency than this is not believed: a reading from before a stall's backlog was handed over, or a driver whose
+/// clock position is no good (it then says the machine's uptime).
+const LONGEST_LATENCY: Duration = Duration::from_millis(500);
 
 /// The latest moment the samples of a stream can have been captured, from when the deliveries came and how late each says
 /// it is. Samples are captured at the rate's pace and none arrives before that, so the promptest delivery bounds all the
 /// others: a backlog handed over at once after a stall is so known to be old. Every error makes a sample older than it is:
 /// a latency read too high, samples the device lost, a stream too new to have been prompt yet.
+///
+/// A latency that is not believed ([`LONGEST_LATENCY`]) is remembered only for want of any other, or each unmute in the next
+/// 10 s would lose that much speech. A backlog that truly is that old is dated by the prompt deliveries before it.
 struct Arrivals {
     /// Samples delivered, those the ring had no room for included.
     delivered: u64,
     /// The least (capture of a delivery's last sample, less the samples' own time) of this span and of the one before.
     least: [i64; 2],
+    /// The same of the deliveries whose latency is unknown.
+    unknown: [i64; 2],
     last: Option<i64>,
     /// How long deliveries have come in this span, and since the stream opened.
     span: i64,
@@ -77,27 +85,42 @@ impl Arrivals {
         Self {
             delivered: 0,
             least: [i64::MAX; 2],
+            unknown: [i64::MAX; 2],
             last: None,
             span: 0,
             open: 0,
         }
     }
 
-    /// `len` samples arrived at `now` (nanoseconds), the last of them captured `latency` before. Answers the latest moment
-    /// the stream's first sample was captured; the others follow it at the rate's pace.
-    fn arrived(&mut self, now: i64, latency: i64, len: usize) -> i64 {
+    /// `len` samples arrived at `now` (nanoseconds), the last of them captured `latency` before (`None`: unknown).
+    /// Answers the latest moment the stream's first sample was captured; the others follow it at the rate's pace.
+    fn arrived(&mut self, now: i64, latency: Option<i64>, len: usize) -> i64 {
         self.delivered += len as u64;
         let gap = (now - self.last.replace(now).unwrap_or(now)).clamp(0, LONGEST_GAP);
         self.span += gap;
         self.open = self.open.saturating_add(gap);
         if self.span >= SPAN {
             self.least = [i64::MAX, self.least[0]];
+            self.unknown = [i64::MAX, self.unknown[0]];
             self.span = 0;
         }
-        self.least[0] = self.least[0].min(now - latency - nanos(self.delivered));
-        let first = self.least[0].min(self.least[1]);
+        let this = now - latency.unwrap_or(UNKNOWN_LATENCY) - nanos(self.delivered);
+        let of = if latency.is_some() {
+            &mut self.least
+        } else {
+            &mut self.unknown
+        };
+        of[0] = of[0].min(this);
+        let known = self.least[0].min(self.least[1]);
+        let first = if known == i64::MAX {
+            self.unknown[0].min(self.unknown[1])
+        } else {
+            known.min(this)
+        };
         if self.open < OPENING {
-            first - OPENING
+            // Nor later than on a stream that was prompt from its opening: a first backlog of over 200 ms that is taken in
+            // parts is not thrown away.
+            first.min(0) - OPENING
         } else {
             first
         }
@@ -157,8 +180,8 @@ impl StampedRing {
         now: i64,
         latency: Option<Duration>,
     ) {
-        let latency = latency.unwrap_or(UNKNOWN_LATENCY).as_nanos();
-        let latency = i64::try_from(latency).unwrap_or(i64::MAX / 4);
+        let latency = latency.filter(|l| *l <= LONGEST_LATENCY);
+        let latency = latency.map(|l| l.as_nanos() as i64);
         let first = by.arrivals.arrived(now, latency, samples.len());
         self.first.store(first, Ordering::Relaxed);
         let own = nanos(by.arrivals.delivered);
@@ -206,11 +229,26 @@ pub(crate) fn instant(opened: Instant, after: i64, before: Duration) -> Instant 
     let after = after.saturating_sub(before.as_nanos() as i64);
     let apart = Duration::from_nanos(after.unsigned_abs());
     if after < 0 {
-        // `None` only where the clock itself began later than that.
-        opened.checked_sub(apart).unwrap_or(opened)
+        earlier(opened, apart, |at, by| at.checked_sub(by))
     } else {
         opened + apart
     }
+}
+
+/// `at` less `by`; the oldest moment there is where the clock itself began later than that (Windows: at the boot).
+fn earlier(
+    mut at: Instant,
+    mut by: Duration,
+    sub: impl Fn(Instant, Duration) -> Option<Instant>,
+) -> Instant {
+    if let Some(at) = sub(at, by) {
+        return at;
+    }
+    while !by.is_zero() {
+        by /= 2;
+        at = sub(at, by).unwrap_or(at);
+    }
+    at
 }
 
 #[cfg(test)]
@@ -233,7 +271,7 @@ mod tests {
 
     /// Deliveries of 10 ms, `latency` late: the moment each one's last sample counts as captured.
     fn arrive(a: &mut Arrivals, now: i64, latency: i64) -> i64 {
-        a.arrived(now, latency, 480) + nanos(a.delivered)
+        a.arrived(now, Some(latency), 480) + nanos(a.delivered)
     }
 
     #[test]
@@ -334,5 +372,17 @@ mod tests {
         assert_eq!(opened - at, Duration::from_millis(15));
         let at = instant(opened, 25 * MS, Duration::from_millis(20));
         assert_eq!(at - opened, Duration::from_millis(5));
+    }
+
+    /// A clock that began 1 h ago cannot say what was 5 h ago: its beginning, never the moment itself.
+    #[test]
+    fn a_moment_before_the_clock_is_its_beginning() {
+        let hour = Duration::from_secs(3_600);
+        let began = Instant::now();
+        let now = began + hour;
+        let sub = |at: Instant, by| at.checked_sub(by).filter(|at| *at >= began);
+        assert_eq!(earlier(now, hour / 2, sub), began + hour / 2);
+        let at = earlier(now, 5 * hour, sub);
+        assert!(at - began < Duration::from_micros(1), "{:?}", at - began);
     }
 }
