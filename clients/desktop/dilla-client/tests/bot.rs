@@ -102,11 +102,13 @@ async fn private_results_stay_private_and_auto_dismiss() {
     assert!(rows[0].text.starts_with("/help [command]"));
     assert_eq!(rows[1].status, ResultStatus::Failed);
     assert_eq!(rows[1].text, not_a_command("xyz"));
-    let settled = rows
+    // The two rows may settle a few milliseconds apart: the first is due first, the last one last.
+    let stamps: Vec<u64> = rows
         .iter()
         .map(|r| r.settled_at.expect("a finished row is stamped"))
-        .max()
-        .unwrap();
+        .collect();
+    let first_settled = *stamps.iter().min().unwrap();
+    let last_settled = *stamps.iter().max().unwrap();
 
     // An explicit literal is the only thing that posts.
     let RunOutcome::Post(text) = a.bot().run(here, community, "//shrug") else {
@@ -136,7 +138,7 @@ async fn private_results_stay_private_and_auto_dismiss() {
     );
 
     // Not yet due: the rows stay; at the TTL they go.
-    a.bot().sweep_at(settled + PRIVATE_RESULT_TTL_MS - 1);
+    a.bot().sweep_at(first_settled + PRIVATE_RESULT_TTL_MS - 1);
     wait_for(
         &a,
         Duration::from_secs(5),
@@ -144,7 +146,7 @@ async fn private_results_stay_private_and_auto_dismiss() {
         |s| s.bot.results(&here).len() == 2,
     )
     .await;
-    a.bot().sweep_at(settled + PRIVATE_RESULT_TTL_MS);
+    a.bot().sweep_at(last_settled + PRIVATE_RESULT_TTL_MS);
     wait_for(
         &a,
         Duration::from_secs(5),
