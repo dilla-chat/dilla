@@ -3074,7 +3074,9 @@ mod tests {
                     group: [9; 16],
                     seq: 1,
                     snippet: SECRET.into(),
+                    ts: 1,
                     thread_root: None,
+                    author: [9; 16],
                 }
             ),
             format!(

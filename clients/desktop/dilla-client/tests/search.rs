@@ -12,11 +12,19 @@ use std::time::Duration;
 use dilla_client::Client;
 use dilla_client::state::{AppState, ChannelId, CommunityId, UserId};
 use dilla_client::testing::host::{
-    Host, Person, clear_session, community, sign_up, start, start_host, wait_for,
+    ChannelSpec, Host, Person, clear_session, community_with, sign_up, start, start_host, wait_for,
 };
 
 /// Two people in one community, signed up, set up and with their sessions cleared.
 async fn two_people(tag: &str) -> (Host, Person, Person, [u8; 16]) {
+    two_people_with(tag, &[]).await
+}
+
+/// [`two_people`] in a community with `channels` after #general.
+async fn two_people_with(
+    tag: &str,
+    channels: &'static [ChannelSpec<'static>],
+) -> (Host, Person, Person, [u8; 16]) {
     let host = tokio::task::spawn_blocking({
         let tag = tag.to_owned();
         move || start_host(&tag, "127.0.0.1:0", None)
@@ -27,7 +35,7 @@ async fn two_people(tag: &str) -> (Host, Person, Person, [u8; 16]) {
     let a = sign_up(&host, &invite, "alice", "Alice", tag).await;
     let b = sign_up(&host, &invite, "bob", "Bob", tag).await;
     tokio::task::spawn_blocking(move || {
-        let c = community(&host, &a, "gpui", &[&b]);
+        let c = community_with(&host, &a, "gpui", &[&b], channels);
         clear_session(&a);
         clear_session(&b);
         (host, a, b, c)
@@ -37,13 +45,26 @@ async fn two_people(tag: &str) -> (Host, Person, Person, [u8; 16]) {
 }
 
 async fn general(client: &Client, community: [u8; 16]) -> ChannelId {
+    channel(client, community, "general").await
+}
+
+async fn channel(client: &Client, community: [u8; 16], name: &str) -> ChannelId {
     let s = wait_for(client, Duration::from_secs(30), "the channel list", |s| {
-        s.channel_named(CommunityId(community), "general").is_some()
+        s.channel_named(CommunityId(community), name).is_some()
     })
     .await;
-    s.channel_named(CommunityId(community), "general")
-        .unwrap()
-        .id
+    s.channel_named(CommunityId(community), name).unwrap().id
+}
+
+/// Sends `body` from `from` to `channel` and waits until `to` holds it.
+async fn send_to(from: &Client, to: &Client, channel: ChannelId, body: &str) {
+    from.send_text(channel, body.into()).await.unwrap().unwrap();
+    wait_for(to, Duration::from_secs(20), "the message", |s| {
+        s.timelines
+            .get(&channel)
+            .is_some_and(|t| t.items.iter().any(|i| i.body == body))
+    })
+    .await;
 }
 
 fn found(s: &AppState, snippet: &str) -> bool {
@@ -256,4 +277,59 @@ async fn edit_found_by_prefix_deleted_text_gone() {
         !found(&s, "café lamp"),
         "the deleted text is gone from the results"
     );
+}
+
+/// A channel with 60 matches and the open one with 2 newer ones: the page of 50 holds both of the open channel's, first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_busy_channel_does_not_hide_the_open_ones_newer_matches() {
+    let (_host, pa, pb, c) = two_people_with("search-busy", &[(0, "quiet", None)]).await;
+    let alice = start(&pa).await;
+    let bob = start(&pb).await;
+    let busy = general(&alice, c).await;
+    let quiet = channel(&alice, c, "quiet").await;
+    channel(&bob, c, "quiet").await;
+    for open in [quiet, busy] {
+        alice.open_channel(open).await.unwrap().unwrap();
+        bob.open_channel(open).await.unwrap().unwrap();
+    }
+    for i in 1..60 {
+        bob.send_text(busy, format!("comet {i}"))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    send_to(&bob, &alice, busy, "comet 60").await;
+    // A receive time is in whole seconds: the open channel's matches are in a later one.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    alice.open_channel(quiet).await.unwrap().unwrap();
+    send_to(&bob, &alice, quiet, "a quiet comet").await;
+    send_to(&bob, &alice, quiet, "a second quiet comet").await;
+    alice.search().query("comet").await.unwrap().unwrap();
+    let s = wait_for(&alice, Duration::from_secs(10), "the hits", |s| {
+        s.search.query == "comet" && !s.search.loading
+    })
+    .await;
+    assert_eq!(s.search.hits.len(), 50);
+    let first: Vec<_> = s.search.hits[..3]
+        .iter()
+        .map(|h| (h.channel, h.snippet.as_str()))
+        .collect();
+    assert_eq!(
+        first,
+        [
+            (quiet, "a second quiet comet"),
+            (quiet, "a quiet comet"),
+            (busy, "comet 60")
+        ]
+    );
+    assert!(
+        s.search
+            .hits
+            .iter()
+            .all(|h| h.author.is_some() && h.ts.is_some()),
+        "every hit names its author and time"
+    );
+    alice.stop();
+    bob.stop();
 }

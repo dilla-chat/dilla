@@ -50,7 +50,7 @@ pub struct SearchState {
     pub request: u64,
     /// The trimmed query the newest request searches for.
     pub query: String,
-    /// The hits of the newest request, the core's order (newest group, newest message first); empty while it runs.
+    /// The hits of the newest request, newest first whatever the conversation; empty while it runs.
     pub hits: Vec<SearchHit>,
     /// The newest request has not been answered yet.
     pub loading: bool,
