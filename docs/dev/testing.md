@@ -90,8 +90,8 @@ What JavaScript is left, and why, is in `CONTRIBUTING.md` ("JavaScript and TypeS
 | `npm run test:ci-check` | the CI, release and packaging scripts | `docs`, on every change |
 | `npm run test:docs-check`, `test:brief-check`, `test:copy-check`, `test:store-identity` | the documentation checks and the Store identity | `docs` |
 | `npm run test:bot-ops-check`, `test:socket-routes-check` | the Bot operation and socket route checks | `server-scripts` |
-| `npm run test:desktop-auth` | the desktop app's browser sign-in page, on a stub browser | `server-scripts` |
-| `npm test -w @dilla/protocol-vectors` | the protocol vector generator. Its runner names every test file and holds the exact number of tests (`COUNT` in `src/run-tests.ts`) | `server-scripts` |
+| `npm run test:desktop-auth` | the desktop app's browser sign-in page, on a stub browser. The script in `package.json` holds the exact number of tests | `server-scripts` |
+| `npm test -w @dilla/protocol-vectors` | the protocol vector generator. Its runner names every test file and holds the exact number of tests (`COUNT` in `src/run-tests.ts`). Both count with `scripts/run-counted-tests.mjs`, because `node --test` alone passes an emptied file or a skipped test | `server-scripts` |
 | `node --test clients/desktop/strings/*.test.ts clients/desktop/design/*.test.ts` | the app's strings and design tokens | `gpui-linux-x64` |
 | `node --test scripts/gen-gpui-strings.test.mjs` (and `gen-gpui-tokens`, `behaviour-gates`, `check-log-privacy`) | the generated Rust tables are current, the behaviour gates, the log privacy rule | `gpui-linux-x64`, `gpui-win-x64`, `gpui-mac-arm64` |
 

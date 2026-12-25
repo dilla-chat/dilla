@@ -102,9 +102,10 @@ export const PATH_RULES = [
   { areas: ['desktop'], patterns: ['scripts/desktop-gpui-*', 'scripts/desktop-third-party*', 'scripts/check-desktop-release-binary*', 'scripts/check-exe-icon*', 'scripts/fetch-libwebrtc*', 'scripts/ci-hdiutil*', 'scripts/ci-apt-*', 'scripts/ci-audio-server.sh', 'scripts/msix-logos*', 'scripts/store-identity*', 'scripts/msstore-*'] },
   // The desktop docs: the design brief, the user-docs screenshots and the tool that shoots them (docs job).
   { areas: ['desktop'], patterns: ['scripts/check-design-brief*', 'scripts/check-docs-shots*', 'scripts/docs-shots-desktop*'] },
-  // server.yml's server-scripts job (the bot-ops and socket-route guards, the desktop-auth bundle) and its Go jobs (the
+  // server.yml's server-scripts job (the bot-ops and socket-route guards, the desktop-auth bundle, the
+  // runner of the sign-in page's and the protocol vectors' tests) and its Go jobs (the
   // shard splitter and its timings); the protocol-docs check against the Go routes; server-release.yml's notes.
-  { areas: ['server'], patterns: ['scripts/check-bot-operations*', 'scripts/check-socket-routes*', 'scripts/build-desktop-auth.mjs', 'scripts/go-shard*', 'scripts/check-protocol-docs*', 'scripts/server-release-notes*', 'scripts/testdata/server-release-notes/**'] },
+  { areas: ['server'], patterns: ['scripts/check-bot-operations*', 'scripts/check-socket-routes*', 'scripts/build-desktop-auth.mjs', 'scripts/run-counted-tests*', 'scripts/go-shard*', 'scripts/check-protocol-docs*', 'scripts/server-release-notes*', 'scripts/testdata/server-release-notes/**'] },
   // server-scripts' "profile-text tables are current" step: the generator and the fetch it downloads the inputs with.
   { areas: ['server', 'text'], patterns: ['scripts/gen-profile-text-tables.mjs', 'scripts/fetch-retry*'] },
   // internal/** holds the desktop sign-in page too (internal/desktopauth): its script, sources and tests run server-scripts.

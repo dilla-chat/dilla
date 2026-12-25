@@ -318,7 +318,7 @@ test('a desktop-only script runs the desktop jobs and no server job', () => {
 });
 
 test('a server-only script runs server-scripts and no desktop job', () => {
-  for (const file of ['scripts/check-socket-routes.mjs', 'scripts/go-shard.mjs', 'scripts/build-desktop-auth.mjs', 'scripts/gen-profile-text-tables.mjs']) {
+  for (const file of ['scripts/check-socket-routes.mjs', 'scripts/go-shard.mjs', 'scripts/build-desktop-auth.mjs', 'scripts/run-counted-tests.mjs', 'scripts/gen-profile-text-tables.mjs']) {
     const outputs = areasFor([file]);
     assert.equal(outputs.server, true, file);
     assert.ok(jobRuns('server', 'server-scripts', outputs), file);
