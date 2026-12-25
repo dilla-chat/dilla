@@ -280,6 +280,65 @@ async fn edit_found_by_prefix_deleted_text_gone() {
     );
 }
 
+/// The results of a search that has ended follow their messages, with no new query: a deleted message's leaves, an edited
+/// one's leaves or takes the new text, a blocked person's leave, and a new message elsewhere drops nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn listed_hits_follow_their_messages() {
+    let (_host, pa, pb, c) = two_people("search-stale").await;
+    let alice = start(&pa).await;
+    let bob = start(&pb).await;
+    let channel = general(&alice, c).await;
+    general(&bob, c).await;
+    alice.open_channel(channel).await.unwrap().unwrap();
+    bob.open_channel(channel).await.unwrap().unwrap();
+    for body in ["comet one", "comet two", "comet three", "comet four"] {
+        send_to(&bob, &alice, channel, body).await;
+    }
+    alice.search().query("comet").await.unwrap().unwrap();
+    let all = Duration::from_secs(20);
+    wait_for(&alice, all, "four hits", |s| {
+        s.search.hits.len() == 4 && !s.search.loading
+    })
+    .await;
+    let id_of = |body: &str| {
+        let s = bob.state().borrow().clone();
+        let items = &s.timelines[&channel].items;
+        items
+            .iter()
+            .find(|i| i.body == body)
+            .and_then(|i| i.msg_id)
+            .unwrap()
+    };
+    let (one, two, three) = (id_of("comet one"), id_of("comet two"), id_of("comet three"));
+    bob.messages().delete(channel, one).await.unwrap().unwrap();
+    wait_for(&alice, all, "the deleted one gone", |s| {
+        !found(s, "comet one")
+    })
+    .await;
+    for (id, body) in [(two, "a lamp"), (three, "comet anew")] {
+        bob.messages()
+            .edit(channel, id, body.into())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let s = wait_for(&alice, all, "the edits", |s| {
+        found(s, "comet anew") && !found(s, "comet two")
+    })
+    .await;
+    assert_eq!(s.search.hits.len(), 2, "comet anew and comet four");
+    send_to(&bob, &alice, channel, "something else").await;
+    let s = alice.state().borrow().clone();
+    assert_eq!((s.search.hits.len(), s.search.loading), (2, false));
+    let theirs = s.timelines[&channel].items[0].sender_user.unwrap();
+    alice.blocks().block(theirs).await.unwrap().unwrap();
+    wait_for(&alice, all, "the blocked person's gone", |s| {
+        s.search.hits.is_empty()
+    })
+    .await;
+}
+
 /// A channel with 60 matches and the open one with 2 newer ones: the page of 50 holds both of the open channel's, first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]

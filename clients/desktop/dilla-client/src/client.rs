@@ -3011,6 +3011,10 @@ impl Publisher {
             for update in batch {
                 match update {
                     Update::Group(g) => {
+                        // A listed search hit is a copy of a stored message, which may be another one now, or none.
+                        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+                            crate::features::search::stored_changed(&inner, &self.state);
+                        }
                         groups.insert(g);
                     }
                     Update::Membership(g, status) => {
