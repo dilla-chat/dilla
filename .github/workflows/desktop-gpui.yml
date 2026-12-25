@@ -17,9 +17,10 @@ run-name: desktop-gpui [${{ github.event_name == 'schedule' && 'nightly' || gith
 # take the longest of all shards, so every other pull request leaves them to the push to main.
 # A push to main is narrowed the same way from its last green main push run, plus the Bot shards
 # (scripts/ci-push-base.mjs: no green run, or a failed lookup, turns every area on); the nightly and release tiers run all.
-# A main push that a green pull-request run already proved (same-tree) skips the rest but still runs the Bot shards. They
-# share the pr concurrency group of main, so the next main push can cancel them; the gate then finds no two green push
-# Bot jobs and dispatches its release run with the Bot shards.
+# A main push that a green pull-request run already proved (same-tree) skips the rest but still runs the Bot shards. Main's
+# pushes share one concurrency group and never cancel a run that has started, because the release gate may be counting its
+# Bot jobs; GitHub keeps one more waiting and drops an older waiting one. A dropped or waiting run has no Bot jobs, so the
+# gate dispatches its release run with the Bot shards.
 on:
   push:
     branches: [main]
@@ -41,7 +42,7 @@ permissions:
   contents: read
 concurrency:
   group: desktop-gpui-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && inputs.tier || 'pr' }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 env:
   TIER: ${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && inputs.tier || 'pr' }}
   GPUI_CRATES: -p dilla-client -p dilla-emoji -p dilla-media -p dilla-desktop-ui -p dilla-desktop -p dilla-parity
@@ -276,10 +277,11 @@ jobs:
           RUST_BACKTRACE: ${{ runner.os == 'Windows' && '1' || '0' }}
       # The step above drops a passing test's output, so the audio callbacks' measured times never reached the log. This runs
       # those three tests again and prints them. The package list and --lib keep the features of the step above, so nothing is
-      # built again (-p dilla-media alone rebuilds 300 crates); no lib test has one of these names.
+      # built again (-p dilla-media alone rebuilds 300 crates); no lib test has one of these names. A failure here only warns:
+      # the step above is the gate.
       - name: The audio callbacks' CPU figures (Linux)
         if: runner.os == 'Linux' && !cancelled()
-        run: cargo test $GPUI_CRATES --lib --test audio --locked -- --show-output cpu_budget a_stalled_consumer
+        run: cargo test $GPUI_CRATES --lib --test audio --locked -- --show-output cpu_budget a_stalled_consumer || echo "::warning title=Audio callbacks::the repeat that prints the figures failed; the cargo test step before this one decides"
       # The vendored GPUI's Linux notification test claims org.freedesktop.Notifications on a session bus, so it runs on a
       # private one (DILLA_PRIVATE_BUS=1 is only safe under dbus-run-session; without it the test skips itself).
       - name: Linux notifications close and replace by tag (private session bus)

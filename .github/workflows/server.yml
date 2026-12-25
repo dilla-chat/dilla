@@ -5,9 +5,11 @@ on:
   pull_request:
 permissions:
   contents: read
+# A newer commit of a pull request cancels the run before it. A push to main waits for the one before it instead: the
+# release gate counts main's push runs. GitHub keeps one run waiting, so a third push still replaces the second.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 env:
   CARGO_TERM_COLOR: always
 jobs:

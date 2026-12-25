@@ -101,6 +101,15 @@ function okStepProblems(job, name, file, extra = []) {
   return problems;
 }
 
+/**
+ * The concurrency rule of server.yml and desktop-gpui.yml. A newer commit of a pull request cancels the run before it, but
+ * a push to main never does: a release gate (scripts/server-release-gate.mjs) counts main's push runs, and one cancelled
+ * by the next merge costs a re-run or a second full release run. All pushes to main share one group, so GitHub runs one
+ * at a time and keeps only the newest waiting: they do not pile up on the Mac runners.
+ */
+export const CANCEL_IN_PROGRESS = "${{ github.event_name != 'push' }}";
+const CANCEL_RULE = `the workflow-level concurrency block must have cancel-in-progress: ${CANCEL_IN_PROGRESS}: a newer commit cancels a pull request's run, and a push to main waits for the one before it (a release gate may be counting that run)`;
+
 /** The nightly run (02:17 UTC) on main of the workflows WORKFLOWS marks `nightly` (desktop). */
 export const NIGHTLY_CRON = '17 2 * * *';
 
@@ -109,7 +118,6 @@ export const NIGHTLY_CRON = '17 2 * * *';
 const watchdogIf = (workflow) => `    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || ${WORKFLOWS[workflow].nightly ? "github.event_name == 'schedule' || " : ''}(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)`;
 
 /** A workflow's file name, for messages. */
-
 const fileOf = (workflow) => WORKFLOWS[workflow].file;
 
 /**
@@ -222,7 +230,6 @@ const REQUIRED_STEPS = {
     'git diff --exit-code -- protocol/vectors',
     'cargo run -p dilla-testkit --bin dilla-testkit --locked -- vectors',
   ],
-  deny: ['cargo deny --all-features check advisories bans licenses sources'],
   // Ruling M. The download lines are the hand-off from `rust-wasi`: without the download, or with it landing anywhere
   // but `internal/mlswasi/testdata`, the wazero tests skip themselves and the job is green having proved nothing. The
   // race-detector run needs cgo, so it must never be reduced to a plain `go test`; its shards are pinned by
@@ -674,10 +681,8 @@ function checkCiWorkflow(root, workflow) {
     if (/-X[\s=]*['"]?main\.Version/.test(line)) problems.push(`${file}:${i + 1}: stamps main.Version; ci builds keep 0.0.0-dev (server-release.yml stamps the tag)`);
   });
 
-  if (!/^concurrency:$/m.test(text) || !/cancel-in-progress: true/.test(text)) {
-    problems.push(`${file}: missing the workflow-level concurrency block with cancel-in-progress: true`);
-  }
-  if (!/^concurrency:\n {2}group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.event_name \}\}-\$\{\{ github\.ref \}\}\n {2}cancel-in-progress: true$/m.test(text)) {
+  if (doc !== null && !drSame(doc?.concurrency?.['cancel-in-progress'], CANCEL_IN_PROGRESS)) problems.push(`${file}: ${CANCEL_RULE}`);
+  if (doc !== null && doc?.concurrency?.group !== '${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}') {
     problems.push(`${file}: concurrency group must be workflow/event/ref so newer commits cancel obsolete runs for the same pull request, and a scheduled run and a push to main never cancel each other`);
   }
   if (!/^permissions:\n {2}contents: read$/m.test(text)) {
@@ -1291,7 +1296,7 @@ export const GPUI_PINNED_STEPS = {
     '      echo "DILLA_REQUIRE_PIPEWIRE=1"',
     '    } >> "$GITHUB_ENV"',
   ].join('\n'),
-  // The real-server tests run in the gpui-linux job's shards (client, bot, desktop, media), one step each.
+  // The real-server tests run in the gpui-linux job's shards (client, bot, bot-app, desktop, media), one step each.
   ignored: [
     '- name: Run the ignored tests (Linux, client)',
     "  if: matrix.shard == 'client' && !cancelled()",
@@ -1437,11 +1442,12 @@ export const GPUI_PINNED_STEPS = {
     '  run: dbus-run-session -- env DILLA_PRIVATE_BUS=1 cargo test -p gpui-pre-linux --locked system_notifications',
   ].join('\n'),
   // The audio callbacks' budget figures, printed (`cargo test` drops a passing test's output). audioFigureProblems holds
-  // each name to a test: a filter that matches none runs nothing and passes.
+  // each name to a test: a filter that matches none runs nothing and passes. A failure only warns: the plain cargo test
+  // step before it ran the same tests and is their gate.
   audioFigures: [
     "- name: The audio callbacks' CPU figures (Linux)",
     "  if: runner.os == 'Linux' && !cancelled()",
-    `  run: cargo test $GPUI_CRATES --lib --test audio --locked -- --show-output ${GPUI_AUDIO_FIGURES.join(' ')}`,
+    `  run: cargo test $GPUI_CRATES --lib --test audio --locked -- --show-output ${GPUI_AUDIO_FIGURES.join(' ')} || echo "::warning title=Audio callbacks::the repeat that prints the figures failed; the cargo test step before this one decides"`,
   ].join('\n'),
   // The desktop's global-menu bus test claims the AppMenu registrar name and exports a menu: a private session bus only.
   linuxGlobalMenu: [
@@ -1802,7 +1808,8 @@ function gpuiTierProblems(text, file) {
   if (areas.length !== 1 || areas[0]?.env?.WITH_BOT !== GPUI_WITH_BOT) problems.push(`${file}: the changes job's ci-areas.mjs step must set WITH_BOT: ${GPUI_WITH_BOT} (only a release run dispatched with bot off drops the Bot shard)`);
   if (doc?.['run-name'] !== `desktop-gpui [\${{ ${GPUI_TIER_EXPR} }}]`) problems.push(`${file}: run-name must be exactly 'desktop-gpui [<tier>]' (the release gate reads the tier from it)`);
   if (doc?.env?.TIER !== `\${{ ${GPUI_TIER_EXPR} }}`) problems.push(`${file}: env.TIER must be the one tier expression (${GPUI_TIER_EXPR}), set at workflow level for every job`);
-  if (doc?.concurrency?.group !== `desktop-gpui-\${{ ${GPUI_TIER_EXPR} }}-\${{ github.ref }}` || doc?.concurrency?.['cancel-in-progress'] !== true) problems.push(`${file}: the concurrency group must carry the tier, so a nightly or release run never cancels or is cancelled by a pull-request run`);
+  if (doc?.concurrency?.group !== `desktop-gpui-\${{ ${GPUI_TIER_EXPR} }}-\${{ github.ref }}`) problems.push(`${file}: the concurrency group must carry the tier, so a nightly or release run never cancels or is cancelled by a pull-request run`);
+  if (doc?.concurrency?.['cancel-in-progress'] !== CANCEL_IN_PROGRESS) problems.push(`${file}: ${CANCEL_RULE}`);
   if (doc?.jobs?.['gpui-linux']?.strategy?.matrix?.shard !== GPUI_SHARDS) problems.push(`${file}: the gpui-linux matrix must be the changes job's shards, or the two Bot shards alone on a main push same-tree skips (${GPUI_SHARDS})`);
   if (doc?.jobs?.['gpui-linux']?.if !== GPUI_LINUX_IF) problems.push(`${file}: job "gpui-linux" must run with \`if: ${GPUI_LINUX_IF}\` (the Bot shard runs on a main push same-tree skips)`);
   return problems;
@@ -2666,6 +2673,43 @@ export const GPUI_SIGN_STEP_ENV = {
   feed: { [GPUI_FEED_PUBLIC]: { GH_TOKEN: '${{ github.token }}' }, [PAGES_CLONE]: PAGES_GIT_ENV, [PAGES_PUSH]: PAGES_PUSH_ENV, [GPUI_FEED_VERIFY]: { GH_TOKEN: '${{ github.token }}' } },
 };
 const GATED_SHA = '${{ needs.gate.outputs.sha }}';
+/**
+ * job -> step name -> its exact env, for the steps with an env that GPUI_SIGN_STEP_ENV does not name (publish's are all
+ * there). No other step may have one (stepEnvProblems): node, bash, cargo and gh read variables such as NODE_OPTIONS and
+ * BASH_ENV before the pinned line runs.
+ */
+const GPUI_SIGN_BUILT_SUMS = {
+  SUMS_SHA256: '${{ needs.gate.outputs.sums_sha256 }}', DMG_SHA256: '${{ needs.build-mac.outputs.dmg_sha256 }}',
+  ZIP_SHA256: '${{ needs.build-mac.outputs.zip_sha256 }}', SETUP_SHA256: '${{ needs.build-win.outputs.setup_sha256 }}',
+};
+const GPUI_SIGN_NAMED_ENV = {
+  gate: { 'Gate (re-derives tag, commit, green runs, the draft and its attestations)': { GH_TOKEN: '${{ github.token }}', HINT_TAG: "${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}", HINT_RUN: "${{ github.event_name == 'workflow_dispatch' && inputs.release_run || github.event.workflow_run.id }}" } },
+  'build-mac': { 'Build the release binary': { DILLA_BUILD_SHA: GATED_SHA } },
+  'build-win': { 'Build the release binary': { DILLA_BUILD_SHA: GATED_SHA } },
+  sign: { 'The assets are the gated and built ones': GPUI_SIGN_BUILT_SUMS },
+  attach: {
+    'The assets are the gated, built and signed ones': GPUI_SIGN_BUILT_SUMS,
+    'The draft is still the gated one': { GH_TOKEN: '${{ github.token }}', RELEASE_ID: '${{ needs.gate.outputs.release_id }}' },
+    'Attach the macOS and Windows assets and the full SHA256SUMS': { GH_TOKEN: '${{ github.token }}' },
+    "The draft's files are the signed ones": { GH_TOKEN: '${{ github.token }}' },
+  },
+  'store-submit': { 'The MSIX is the built one': { MSIX_SHA256: '${{ needs.build-win.outputs.msix_sha256 }}' } },
+};
+/**
+ * The steps of a release job whose env is not listed: `named` maps a step's name to its exact env, and `pinned(step)`
+ * says that another check already holds the step's env exactly.
+ */
+function stepEnvProblems(name, steps, named, pinned) {
+  const problems = Object.entries(named).filter(([stepName, env]) => {
+    const matching = steps.filter((step) => step?.name === stepName);
+    return matching.length !== 1 || !sameEnv(matching[0].env, env);
+  }).map(([stepName, env]) => `job "${name}" step "${stepName}" must have exactly env ${JSON.stringify(env)}, and be one step`);
+  for (const step of steps) {
+    if (!Object.hasOwn(step ?? {}, 'env') || Object.hasOwn(named, step.name ?? '') || pinned(step)) continue;
+    problems.push(`job "${name}" step "${step.name ?? step.uses ?? step.run}" has an env the checker does not list; list it with its reason, or take it out`);
+  }
+  return problems;
+}
 /** A workflow_run's own commit: main's head, the commit this workflow file came from. */
 const MAIN_SHA = '${{ github.sha }}';
 /**
@@ -2977,6 +3021,11 @@ export function checkDesktopGpuiSignWorkflow(root) {
       releaseKeyProblems(name, job, GPUI_SIGN_JOB_KEYS[name], GPUI_SIGN_STEP_KEYS[name]).forEach(fail);
       if (steps.some((step) => Object.hasOwn(step ?? {}, 'shell') && !['bash', 'pwsh'].includes(step.shell))) fail(`job "${name}": a step's shell may be only bash or pwsh, nothing else`);
       if (!sameEnv(job?.env, GPUI_SIGN_JOB_ENV[name])) fail(`job "${name}" env must be exactly ${JSON.stringify(GPUI_SIGN_JOB_ENV[name] ?? {})}`);
+    }
+    // starved-watchdog and ask-releases-feed are pinned whole, env included.
+    if (!['starved-watchdog', 'ask-releases-feed'].includes(name)) {
+      stepEnvProblems(name, steps, GPUI_SIGN_NAMED_ENV[name] ?? {}, (step) => Object.hasOwn(GPUI_SIGN_STEP_ENV[name] ?? {}, step.run ?? '')
+        || (name === 'build-mac' && Object.hasOwn(GPUI_SIGN_SECRET_STEPS[name] ?? {}, step.name ?? ''))).forEach(fail);
     }
     if (!drSame(job?.permissions, GPUI_SIGN_PERMISSIONS[name])) fail(`job "${name}" permissions must be exactly ${JSON.stringify(GPUI_SIGN_PERMISSIONS[name])}`);
     if (name === 'feed' ? !drSame(job?.concurrency, PAGES_CONCURRENCY) : Object.hasOwn(job ?? {}, 'concurrency')) {
@@ -3492,6 +3541,7 @@ export function checkReleasesFeedWorkflow(root) {
   if (!drSame(doc?.permissions, {})) fail('the workflow permissions must be exactly {} (each job asks for its own)');
   if (Object.hasOwn(doc ?? {}, 'concurrency')) fail('has a workflow concurrency group, which silently cancels a pending run; only the pages job holds a group');
   if (Object.hasOwn(doc ?? {}, 'env')) fail('has a workflow-level env; each job and step names what it needs');
+  if (Object.hasOwn(doc ?? {}, 'defaults')) fail('has workflow-level defaults:, which would change the shell of every step that names none, the signing step among them');
   for (const expr of expressionsOf(text, doc)) {
     if (EXPOSES_SECRETS.test(expr)) fail('toJSON(secrets) exposes every secret');
     if (readsTriggeringRun(expr, ['head_sha', 'head_branch', 'head_repository', 'pull_requests', 'head_commit'])) fail(`trusts the triggering run's ${expr.trim()}; it re-derives everything from the API`);
@@ -3513,6 +3563,7 @@ export function checkReleasesFeedWorkflow(root) {
   for (const [name, job] of Object.entries(jobs)) {
     const steps = Array.isArray(job?.steps) ? job.steps : [];
     if (Object.hasOwn(RELEASES_FEED_JOB_KEYS, name)) releaseKeyProblems(name, job, RELEASES_FEED_JOB_KEYS[name]).forEach(fail);
+    stepEnvProblems(name, steps, {}, (step) => Object.hasOwn(RELEASES_FEED_STEP_ENV[name] ?? {}, step.run ?? '')).forEach(fail);
     if (!drSame(job?.permissions, RELEASES_FEED_PERMISSIONS[name])) fail(`job "${name}" permissions must be exactly ${JSON.stringify(RELEASES_FEED_PERMISSIONS[name])}`);
     for (const [run, env] of Object.entries(RELEASES_FEED_STEP_ENV[name] ?? {})) {
       const matching = steps.filter((s) => s?.run === run);

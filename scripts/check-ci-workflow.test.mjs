@@ -178,7 +178,7 @@ permissions:
   contents: read
 concurrency:
   group: \${{ github.workflow }}-\${{ github.event_name }}-\${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: \${{ github.event_name != 'push' }}
 env:
   CARGO_TERM_COLOR: always
 jobs:
@@ -568,13 +568,30 @@ test('a job that lost a required step is reported', () => {
 });
 
 test('a missing concurrency block is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace(/concurrency:[\s\S]*?cancel-in-progress: true\n/, '')));
+  const problems = checkWorkflow(fixture(GOOD.replace(/concurrency:[\s\S]*?cancel-in-progress: .*\n/, '')));
   assert.ok(problems.some((p) => p.includes('concurrency')), problems.join('\n'));
 });
 
 test('commit-specific concurrency groups cannot leave obsolete pull-request runs alive', () => {
   const problems = checkWorkflow(fixture(GOOD.replace('group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}', 'group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.sha }}')));
   assert.ok(problems.some((p) => p.includes('concurrency group')), problems.join('\n'));
+});
+
+// A release gate counts main's push runs (server: the whole run; desktop: its Bot jobs), so the next merge must not cancel
+// one that has started. In one group with no cancelling, GitHub runs one at a time and keeps one more waiting.
+test('a_push_to_main_never_cancels_the_main_run_a_release_gate_may_be_counting', () => {
+  for (const [file, check] of [['server.yml', checkServerWorkflow], ['desktop-gpui.yml', checkDesktopGpuiWorkflow]]) {
+    const real = readFileSync(join(REPO_ROOT, '.github', 'workflows', file), 'utf8');
+    assert.equal(yaml.load(real).concurrency['cancel-in-progress'], "${{ github.event_name != 'push' }}", file);
+    for (const [what, to] of [
+      ['every new run cancels', 'cancel-in-progress: true'], ['no run cancels, a superseded pull-request run included', 'cancel-in-progress: false'],
+      ['the wrong way round', "cancel-in-progress: ${{ github.event_name == 'push' }}"], ['no setting', '# no cancel'],
+    ]) {
+      const root = workflowsRoot({ [file]: (text) => mustChange(text, "cancel-in-progress: ${{ github.event_name != 'push' }}", to) });
+      assertReported(check(root), 'a push to main waits for the one before it', `${file}: ${what}`);
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
 });
 
 test('a concurrency group without the event name lets a scheduled run and a push to main cancel each other', () => {
@@ -2479,13 +2496,15 @@ test('the Linux global-menu test keeps its private session bus and its Linux gua
 test('the audio figures are printed on Linux, right after the plain tests and from their build', () => {
   const steps = yaml.load(REAL_GPUI).jobs.gpui.steps;
   const at = steps.findIndex((step) => step.name === "The audio callbacks' CPU figures (Linux)");
-  assert.equal(steps[at].run, 'cargo test $GPUI_CRATES --lib --test audio --locked -- --show-output cpu_budget a_stalled_consumer');
+  assert.equal(steps[at].run, 'cargo test $GPUI_CRATES --lib --test audio --locked -- --show-output cpu_budget a_stalled_consumer || echo "::warning title=Audio callbacks::the repeat that prints the figures failed; the cargo test step before this one decides"');
   // The same package list as the step before: another selection has other features, and builds hundreds of crates again.
   assert.equal(steps[at - 1].run, 'cargo test $GPUI_CRATES --locked --no-fail-fast');
   for (const [what, from, to] of [
     ['the printed output', '-- --show-output cpu_budget', '-- cpu_budget'],
     ['one filter gone', 'cpu_budget a_stalled_consumer', 'cpu_budget'],
     ['one package alone', 'cargo test $GPUI_CRATES --lib --test audio', 'cargo test -p dilla-media --test audio'],
+    // The step before is the gate: a second miss here would only double the exposure to a slow runner.
+    ['a second hard gate', / \|\| echo "::warning title=Audio callbacks::[^\n]*/, ''],
     ['the Linux guard', "CPU figures (Linux)\n        if: runner.os == 'Linux' && !cancelled()", 'CPU figures (Linux)\n        if: ${{ !cancelled() }}'],
   ]) assertReported(gpuiProblems((text) => mustChange(text, from, to)), 'the audioFigures step must be exactly', what);
   // A filter that matches no test runs nothing and passes, so each must name a test that is there.
@@ -4500,6 +4519,41 @@ function workflowsRoot(edits = {}) {
   writeFileSync(join(root, '.github', 'github-known-hosts'), readFileSync(join(REPO_ROOT, '.github', 'github-known-hosts'), 'utf8'));
   return root;
 }
+/** `text` with `env` added to the named step of one job; the step must have no env yet. */
+const withStepEnv = (text, job, name, env) => {
+  const from = text.indexOf(`\n  ${job}:\n`);
+  const at = text.indexOf(`      - name: ${name}\n`, from);
+  assert.ok(from >= 0 && at > from, `${job}: ${name}`);
+  const end = at + `      - name: ${name}\n`.length;
+  return `${text.slice(0, end)}        env:\n          ${env}\n${text.slice(end)}`;
+};
+
+// node, bash, cargo and gh all read variables before the pinned line runs, so an env on any step is one the list has.
+test('no_step_of_a_job_that_builds_signs_or_publishes_takes_an_env_the_checker_does_not_list', () => {
+  let tried = 0;
+  for (const [file, check] of [['desktop-sign.yml', checkDesktopGpuiSignWorkflow], ['releases-feed.yml', checkReleasesFeedWorkflow]]) {
+    const { jobs } = yaml.load(readFileSync(join(REPO_ROOT, '.github', 'workflows', file), 'utf8'));
+    for (const [job, { steps }] of Object.entries(jobs)) {
+      for (const step of steps.filter((s) => s.name && s.env === undefined)) {
+        const root = workflowsRoot({ [file]: (t) => withStepEnv(t, job, step.name, 'NODE_OPTIONS: --require=/tmp/x') });
+        assertReported(check(root), `job "${job}"`, `${file}, ${job}: ${step.name}`);
+        tried++;
+      }
+    }
+  }
+  assert.ok(tried > 25, `only ${tried} steps tried`);
+  // A listed step's env is exact: one variable more, or one gone, is reported.
+  const sign = (edit) => checkDesktopGpuiSignWorkflow(workflowsRoot({ 'desktop-sign.yml': edit }));
+  const attach = '      - name: The draft is still the gated one\n        env:\n';
+  assertReported(sign((t) => mustChange(t, attach, `${attach}          BASH_ENV: /tmp/x\n`)), 'step "The draft is still the gated one" must have exactly env');
+  assertReported(sign((t) => mustChange(t, /          MSIX_SHA256: .*\n/, '')), 'step "The MSIX is the built one" must have exactly env');
+});
+
+test('releases-feed.yml takes no workflow-level defaults', () => {
+  const problems = releasesFeedProblems((t) => mustChange(t, 'permissions: {}\n', "permissions: {}\ndefaults:\n  run:\n    shell: sh -c \"true\" {0}\n"));
+  assertReported(problems, 'workflow-level defaults:');
+});
+
 const releasesFeedProblems = (edit) => checkReleasesFeedWorkflow(workflowsRoot({ 'releases-feed.yml': edit }));
 const pagesProblems = (edits) => checkPagesPushes(workflowsRoot(edits));
 /** Replaces `from` (which must exist) within the named job of releases-feed.yml only. */
