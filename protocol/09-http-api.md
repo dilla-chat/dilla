@@ -2191,9 +2191,12 @@ status are instance-admin only (§ Flags), `403 E_FORBIDDEN` for anyone else.
 - **Who may file.** A caller who can view the reported message's channel, or one of whose devices
   holds a leaf in the reported group, files any report. Anyone else files only a report whose
   `verification_result` is `verified`: it takes the message's own `envelope` and `k_f`, so it proves
-  that they received the message, and someone who was kicked can still report it. Every other report
+  that they received the message, and someone who was kicked can still report it, while the instance
+  holds the franking key the message records. Every other report
   of theirs is `404 E_NOT_FOUND` with the body an unknown message gets, whether or not the message
-  exists, and nothing is stored, so the route tells an outsider nothing about a channel's messages.
+  exists, and nothing is stored, so the answer tells an outsider nothing about a channel's messages.
+  The instance computes `C` from the submitted bytes before it looks the message up, for every
+  caller, so that the time of the answer does not depend on the message by more than a row read.
 - **Verification.** The instance recomputes `04`'s `C` from the submitted `envelope` and `k_f` and
   compares it with the `C` it stored at upload, then recomputes `T` from its own stored `(group_id,
   epoch, seq, uploader_device, recv_ts)` and that `C` under the franking key the message records
