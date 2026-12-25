@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use livekit::webrtc::stats::{QualityLimitationReason, RtcStats};
 
 use crate::ShareKind;
-use crate::room::{LinkPath, link_path_of, rtt_ms_of};
+use crate::room::{LinkPath, path_in_use, rtt_ms_of};
 
 /// The local track ids of what this device sends, to tell the microphone's stream from a share's.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -83,7 +83,7 @@ impl ConnRead {
                 })
                 .collect(),
             videos: video_sends_of(publisher, sources),
-            path: link_path_of(publisher).or_else(|| link_path_of(subscriber)),
+            path: path_in_use(publisher, subscriber),
         }
     }
 }

@@ -715,6 +715,14 @@ pub fn link_path_of(report: &[livekit::webrtc::stats::RtcStats]) -> Option<LinkP
     })
 }
 
+/// The [`LinkPath`] a call's media goes by: the publisher's connection's, else the subscriber's.
+pub fn path_in_use(
+    publisher: &[livekit::webrtc::stats::RtcStats],
+    subscriber: &[livekit::webrtc::stats::RtcStats],
+) -> Option<LinkPath> {
+    link_path_of(publisher).or_else(|| link_path_of(subscriber))
+}
+
 /// The log line of a connection's path: `call link: pc=<publisher|subscriber> candidate=<type> proto=<p> relay=<p|->`.
 fn link_line(pc: &'static str, path: &LinkPath) -> String {
     format!("call link: pc={pc} {path}")
@@ -964,11 +972,13 @@ struct LocalAppAudio {
     _capture: crate::app_audio::AppCapture,
 }
 
-/// One read of the link (stats.ts `countersOf` over both peer connections): the ping, and the byte counter of each RTP
-/// stream sent and received, by stream id.
+/// One read of the link (stats.ts `countersOf` over both peer connections): the ping, the path, and the byte counter of
+/// each RTP stream sent and received, by stream id.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LinkRead {
     pub rtt_ms: Option<u32>,
+    /// `None` while no candidate pair is in use.
+    pub path: Option<LinkPath>,
     pub sent: HashMap<String, u64>,
     pub received: HashMap<String, u64>,
     /// The packets received and lost (cumulative) of each inbound RTP stream, by stream id.
@@ -986,6 +996,7 @@ impl LinkRead {
         use livekit::webrtc::stats::RtcStats;
         let mut read = LinkRead {
             rtt_ms: rtt_ms_of(publisher).or_else(|| rtt_ms_of(subscriber)),
+            path: path_in_use(publisher, subscriber),
             ..LinkRead::default()
         };
         for s in publisher.iter().chain(subscriber) {
@@ -2136,9 +2147,8 @@ impl Call {
             .take()
     }
 
-    /// The link's ping now (session.ts `readLink`: the publisher's connection, else the subscriber's), in ms; `None`
-    /// while no round trip is measured or the stats cannot be read. It never goes to the server.
-    /// One read of the link ([`LinkRead`]): the ping and the RTP byte counters, `None` when the stats could not be read.
+    /// One read of the link ([`LinkRead`], session.ts `readLink`): the ping, the path and the RTP counters, `None` when
+    /// the stats could not be read. The app's coarse call statistics are made from it.
     /// Each read also logs a peer connection's [`LinkPath`] once it changes (type and protocol only, no address).
     pub async fn link(&self) -> Option<LinkRead> {
         let stats = self.room().get_stats().await.ok()?;
@@ -4529,6 +4539,28 @@ mod link_path_tests {
         let mut no_local = report(Type::Host, "udp", None);
         no_local.remove(0);
         assert_eq!(link_path_of(&no_local), None);
+    }
+
+    /// The link read names the path it goes by, for the call statistics report: the publisher's connection, else the
+    /// subscriber's, as its ping and as the statistics panel's; none while neither has a pair in use.
+    #[test]
+    fn the_link_read_names_the_path_in_use() {
+        let relayed = report(Type::Relay, "udp", Some(Relay::Tcp));
+        let direct = report(Type::Srflx, "udp", None);
+        let path = LinkRead::of(&relayed, &direct).path.unwrap();
+        assert_eq!(path.candidate, Type::Relay);
+        assert_eq!(path.relay, Some(Relay::Tcp));
+        // The subscriber's path only while the publisher's connection has none.
+        let path = LinkRead::of(&[], &direct).path.unwrap();
+        assert_eq!(path.candidate, Type::Srflx);
+        assert_eq!(path.relay, None);
+        assert_eq!(LinkRead::of(&[], &[]).path, None);
+        // The statistics panel's read says the same of the same reports.
+        let sources = crate::LocalSources::default();
+        assert_eq!(
+            LinkRead::of(&relayed, &direct).path,
+            crate::ConnRead::of(&relayed, &direct, &sources).path
+        );
     }
 
     /// The line is logged only when a connection's path changes, not on every 2 s link read.
