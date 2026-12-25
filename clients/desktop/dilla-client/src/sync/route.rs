@@ -125,7 +125,6 @@ mod tests {
             }
         }
         assert_eq!(specs, numbers.len(), "every opcode has one spec");
-        assert!(specs > 40, "only {specs} opcodes were read");
         ops
     }
 
@@ -182,12 +181,52 @@ mod tests {
         problems
     }
 
+    /// A repository file's text with LF line ends: a Windows checkout has CRLF, and [`with_op`] matches whole lines.
+    fn lf(text: &str) -> String {
+        text.replace("\r\n", "\n")
+    }
+
+    /// `frame_go` (from [`lf`]) with one more opcode, `OpNew`, declared and given `spec`.
+    fn with_op(frame_go: &str, spec: &str) -> String {
+        let mut text = frame_go.to_owned();
+        for (after, new) in [
+            ("const (\n", "\tOpNew Op = 200\n".to_owned()),
+            (
+                "var opSpecs = map[Op]opSpec{\n",
+                format!("\tOpNew: {spec},\n"),
+            ),
+        ] {
+            assert!(text.contains(after), "nothing to insert after: {after:?}");
+            text = text.replacen(after, &format!("{after}{new}"), 1);
+        }
+        text
+    }
+
+    /// A Windows checkout has CRLF line ends: the opcode table reads the same, and an op is inserted into it.
+    #[test]
+    fn the_opcode_table_reads_the_same_with_crlf() {
+        let unix = "package gateway\n\nconst (\n\tOpHello    Op = 0 // first\n\tOpIdentify Op = 1\n)\n\n\
+                    var opSpecs = map[Op]opSpec{\n\tOpHello:    {elements: 9},\n\t// a note\n\
+                    \tOpIdentify: {elements: 5, fromClient: true},\n}\n";
+        let windows = unix.replace('\n', "\r\n");
+        for text in [unix, &windows] {
+            let text = lf(text);
+            assert_eq!(server_to_client_ops(&text), [("OpHello".to_owned(), 0)]);
+            assert_eq!(
+                server_to_client_ops(&with_op(&text, "{elements: 1}")),
+                [("OpNew".to_owned(), 200), ("OpHello".to_owned(), 0)]
+            );
+        }
+    }
+
     /// Every op the instance sends is consumed by the sync engine, routed to an area, or listed with the reason it is
     /// neither; and no op at all is both consumed and routed.
     #[test]
     fn route_table_covers_the_servers_ops() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../internal/gateway/frame.go");
-        let frame_go = std::fs::read_to_string(path).expect("the gateway's opcode table");
+        let frame_go = lf(&std::fs::read_to_string(path).expect("the gateway's opcode table"));
+        let sent = server_to_client_ops(&frame_go).len();
+        assert!(sent > 25, "only {sent} opcodes were read");
         assert_eq!(op_problems(&frame_go), Vec::<String>::new());
         for op in 0..=u8::MAX {
             assert!(
@@ -198,20 +237,11 @@ mod tests {
         }
 
         // A new op the instance sends has no owner here; one a client sends needs none.
-        let with_op = |spec: &str| {
-            frame_go
-                .replacen("const (\n", "const (\n\tOpNew Op = 200\n", 1)
-                .replacen(
-                    "var opSpecs = map[Op]opSpec{\n",
-                    &format!("var opSpecs = map[Op]opSpec{{\n\tOpNew: {spec},\n"),
-                    1,
-                )
-        };
         assert_eq!(
-            op_problems(&with_op("{elements: 1}")),
+            op_problems(&with_op(&frame_go, "{elements: 1}")),
             ["OpNew (200): owned false, not routed false"]
         );
-        assert!(op_problems(&with_op("{elements: 1, fromClient: true}")).is_empty());
+        assert!(op_problems(&with_op(&frame_go, "{elements: 1, fromClient: true}")).is_empty());
     }
 
     /// The transport ops (hello .. response) never reach an area: the gateway and the socket requests own them.

@@ -71,6 +71,17 @@ const SENT_WITHOUT_THE_TABLE: &[(&str, &str)] = &[
     ),
 ];
 
+/// The routes that are in the table and that this app also sends as a request frame built by hand: (route, where). The
+/// table's row does not check those callers' paths.
+const SENT_BY_HAND_TOO: &[(&str, &str)] = &[
+    (
+        "GET /v1/communities/{community}/bot/command-status",
+        "features/bot/io.rs",
+    ),
+    ("GET /v1/dms", "features/dms.rs"),
+    ("POST /v1/dms", "features/dms.rs"),
+];
+
 /// The routes the instance serves and this app does not call: (route, why). A new route of the instance is in neither
 /// this list nor the table, so it fails the test until someone decides which.
 const NOT_CALLED: &[(&str, &str)] = &[
@@ -353,13 +364,23 @@ fn manifest_problems(
                 "{key}: in the table {in_table}, sent without it {by_hand}, not called {not_called}; exactly one must hold"
             ));
         }
-        if by_hand && transport != Transport::Socket {
+        let by_hand_too = listed(SENT_BY_HAND_TOO, key);
+        if by_hand_too && !in_table {
+            problems.push(format!(
+                "{key} is sent by hand only, and listed as in the table too"
+            ));
+        }
+        if (by_hand || by_hand_too) && transport != Transport::Socket {
             problems.push(format!(
                 "{key} is sent as a request frame, but it is not a socket route"
             ));
         }
     }
-    for (key, _) in SENT_WITHOUT_THE_TABLE.iter().chain(NOT_CALLED) {
+    for (key, _) in SENT_WITHOUT_THE_TABLE
+        .iter()
+        .chain(SENT_BY_HAND_TOO)
+        .chain(NOT_CALLED)
+    {
         if !served.contains_key(*key) {
             problems.push(format!(
                 "{key} is listed here, but the instance does not serve it"
@@ -421,10 +442,14 @@ fn a_route_the_table_and_the_server_disagree_on_is_reported() {
     };
 
     // A table route the instance no longer serves.
-    let gone = without("socket", "GET", "/v1/dms");
-    one(&table, &gone, "GET /v1/dms: the instance does not serve it");
+    let gone = without("socket", "GET", "/v1/devices");
+    one(
+        &table,
+        &gone,
+        "GET /v1/devices: the instance does not serve it",
+    );
     // A table route on the other transport, both ways.
-    let moved = with(gone, "httpOnly", "GET", "/v1/dms");
+    let moved = with(gone, "httpOnly", "GET", "/v1/devices");
     one(&table, &moved, "serves it on Http, the table says Socket");
     let moved = with(
         without("httpOnly", "GET", "/v1/backups"),
@@ -438,8 +463,8 @@ fn a_route_the_table_and_the_server_disagree_on_is_reported() {
     one(&table, &new, "GET /v1/polls/{id}: in the table false");
     // A route taken out of the table.
     let mut fewer = table.clone();
-    fewer.retain(|(m, p, _)| (*m, *p) != ("GET", "/v1/dms"));
-    one(&fewer, &manifest, "GET /v1/dms: in the table false");
+    fewer.retain(|(m, p, _)| (*m, *p) != ("GET", "/v1/devices"));
+    one(&fewer, &manifest, "GET /v1/devices: in the table false");
 
     // A parameter's name does not matter; its place, its form and every literal do.
     assert_eq!(shared_literals("/v1/a/{id}", "/v1/a/{a_id}?x={x}"), Some(3));
@@ -484,10 +509,14 @@ fn every_path_slot_is_checked() {
         match name {
             "blob_id" | "avatar_id" => assert_eq!(check, "digest", "{name}"),
             // Numbers and Giphy's ids, not dilla's.
-            "welcome_id" => assert_eq!(check, "count", "{name}"),
+            "welcome_id" | "seq" | "message_seq" => assert_eq!(check, "count", "{name}"),
+            // Backup kinds 4 to 7, which `slot_check` calls a count.
+            "section" => assert_eq!(check, "count", "{name}"),
+            "kind" => assert_eq!(check, "kind", "{name}"),
             "gif_id" => assert_eq!(check, "gif", "{name}"),
             n if n.ends_with("_id") => assert_eq!(check, "id", "{name}"),
-            _ => {}
+            "code" => {}
+            other => panic!("the slot {other} is not named here: say what it holds"),
         }
     }
 }
