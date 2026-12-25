@@ -3726,6 +3726,11 @@ pub(crate) fn open_removals(inner: &Inner) {
     g.read(generation, (started, HashMap::new()));
 }
 
+/// A ready's read of every removal feed starts (a reconnect): every group waits until [`open_removals`].
+pub(crate) fn await_removals(inner: &Inner) {
+    gate(&inner.removals).start();
+}
+
 /// The snapshots `inner` reads.
 pub(crate) fn state_of(inner: &Inner) -> watch::Receiver<Arc<AppState>> {
     inner.state.clone()
@@ -3957,6 +3962,39 @@ async fn mentions_reload_only_on_a_real_release() {
     updates.send(Update::RemovalsCleared(g, true)).unwrap();
     settle().await;
     assert_eq!(reloads(&mut published), 1, "its owed mark was taken off");
+}
+
+/// Final review (I1): a release of the gate is a change for the newest search, whose hits were kept back or left the list
+/// while a group could not be read; a clearing that releases nothing is none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_search_is_read_again_when_the_gate_releases() {
+    let (mut p, rx, _state_rx, _core, _engine) = offline_publisher();
+    let (inner, _published, _dir) = offline_inner(
+        Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap())),
+        seeded_state(),
+    );
+    p.removals = inner.removals.clone();
+    let _ = p.inner.set(Arc::downgrade(&inner));
+    let updates = p.updates.clone();
+    tokio::spawn(p.run(rx));
+    let g = [0x31u8; 16];
+    let cleared = || async {
+        updates.send(Update::RemovalsCleared(g, false)).unwrap();
+        // The batch after it is applied once it has ended.
+        for _ in 0..2 {
+            let (tx, rx) = oneshot::channel();
+            updates
+                .send(Update::ApplyPublished(Box::new(|_| {}), tx))
+                .unwrap();
+            let _ = rx.await;
+        }
+    };
+    let before = inner.searches().changes();
+    cleared().await;
+    assert_eq!(inner.searches().changes(), before, "nothing was released");
+    hold_removals(&inner, g);
+    cleared().await;
+    assert_eq!(inner.searches().changes(), before + 1);
 }
 
 /// Whether `s` shows nothing of `channel`'s stored messages ([`show_stored`], [`open_thread_of`] with `root`).

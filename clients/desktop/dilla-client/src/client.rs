@@ -2763,6 +2763,11 @@ impl StoredCheck {
         stored_access(row, &gate(&self.gate), &state)
     }
 
+    /// In a publish closure: [`stored_access`] against the live state `s` and the gate now.
+    pub(crate) fn access_in(&self, row: &GroupRow, s: &AppState) -> StoredAccess {
+        stored_access(row, &gate(&self.gate), s)
+    }
+
     /// In a publish closure: the groups of `rows` whose stored messages may be shown, against the live state `s` (its
     /// server and channel listing) and the gate now. A row read gone is not shown.
     fn readable_groups(&self, rows: &[GroupRow], s: &AppState) -> HashSet<[u8; 16]> {
@@ -3210,12 +3215,13 @@ impl Publisher {
                 self.load_structure();
             }
             // The gate may have released a group: the mentions inbox, which skips a held or waiting group's rows, is
-            // read again (the threads area's loop sees the move in its signature).
+            // read again (the threads area's loop sees the move in its signature), and so are a search's hits.
             if gate(&self.removals).released != released
                 && let Some(inner) = self.inner.get().and_then(Weak::upgrade)
             {
                 crate::features::history::share::on_released(&inner);
                 crate::features::messages::on_released(&inner);
+                crate::features::search::stored_changed(&inner, &self.state);
                 tokio::spawn(async move {
                     let _ = crate::features::mentions::reload(&inner).await;
                 });

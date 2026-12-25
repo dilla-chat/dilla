@@ -74,7 +74,8 @@ pub(crate) struct Newest {
 }
 
 /// How many publishes in a row a reported change may put off. The one after lands, and is read again after it: changes
-/// that never stop do not keep a search from ending.
+/// that never stop do not keep a search from ending. What a reading no longer finds leaves the list with that reading's
+/// publish, put off or not; only what it would add or change waits, for at most this many readings more.
 const MAX_PUT_OFF: u64 = 3;
 
 /// What a request has found so far, each hit with its message's group. No `Debug`: it holds messages' text.
@@ -87,6 +88,11 @@ struct Found {
 }
 
 impl Newest {
+    #[cfg(test)]
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes.load(Ordering::SeqCst)
+    }
+
     fn claim(&self, request: u64) {
         self.request.fetch_max(request, Ordering::SeqCst);
     }
@@ -95,14 +101,16 @@ impl Newest {
         self.request.load(Ordering::SeqCst) == request
     }
 
-    /// Starts the list of `request`, for `query`, and forgets the one before. An overtaken request changes nothing.
+    /// Starts the list of `request`, for `query`, and forgets the one before. It goes on until [`Self::add`] says that it
+    /// ended, unless there is nothing to search for. An overtaken request changes nothing.
     async fn begin(&self, request: u64, query: &str) {
         let mut found = self.found.lock().await;
         if self.is(request) {
             *found = Found {
                 request,
                 query: query.to_owned(),
-                ..Found::default()
+                hits: Vec::new(),
+                going_on: !query.is_empty(),
             };
         }
     }
@@ -302,7 +310,7 @@ fn settle(search: &mut SearchState, request: u64, hits: Vec<SearchHit>, going_on
 }
 
 /// Publishes what request `request` has found so far: the hits whose messages are still hits now ([`still_hits`]), of the
-/// groups that may be shown now ([`readable_hits`], [`publish_hits`]). A superseded request's are dropped.
+/// groups that may be shown now ([`publish_hits`]). A superseded request's are dropped.
 async fn publish_found(inner: &Arc<Inner>, request: u64) {
     let newest = inner.searches();
     let mut found = newest.found.lock().await;
@@ -312,7 +320,7 @@ async fn publish_found(inner: &Arc<Inner>, request: u64) {
     let changes = newest.changes.load(Ordering::SeqCst);
     still_hits(inner, &mut found).await;
     let hits = found.hits.iter().map(|(_, h)| h.clone()).collect();
-    let (hits, rows) = readable_hits(inner, hits).await;
+    let rows = inner.engine().groups().await;
     publish_hits(inner, request, hits, rows, found.going_on, changes);
 }
 
@@ -347,12 +355,12 @@ async fn still_hits(inner: &Inner, found: &mut Found) {
     });
 }
 
-/// Stored messages of a group, or the block list, changed: whatever the newest search lists is asked for again. Called on
-/// the publisher's loop with every group reported changed, which is where a timeline learns of a removal, a deletion, an
-/// edit, a block or a purge too.
+/// Stored messages of a group, or the block list, changed, or a group may be shown again: what the newest search found is
+/// asked for again, listed now or not. Called on the publisher's loop with every group reported changed, which is where a
+/// timeline learns of a removal, a deletion, an edit, a block or a purge too, and with every release of the removal gate.
 pub(crate) fn stored_changed(inner: &Arc<Inner>, state: &AppState) {
     inner.searches().changes.fetch_add(1, Ordering::SeqCst);
-    if !state.search.hits.is_empty() {
+    if !state.search.query.is_empty() {
         publish_again(inner);
     }
 }
@@ -374,28 +382,11 @@ fn publish_again(inner: &Arc<Inner>) {
     }));
 }
 
-/// `hits` without those whose channel's group may not be shown now, and the group rows read for it: checked again
-/// after the core's search, as a group may be held after the search read it ([`Inner::stored_access`]); the publish
-/// checks once more ([`Inner::publish_checked`]).
-async fn readable_hits(
-    inner: &Inner,
-    hits: Vec<SearchHit>,
-) -> (Vec<SearchHit>, Vec<crate::sync::GroupRow>) {
-    let rows = inner.engine().groups().await;
-    let hits = hits
-        .into_iter()
-        .filter(|h| {
-            crate::state::channels::channel_group(h.channel, &rows)
-                .is_some_and(|g| inner.stored_access(g) == StoredAccess::Read)
-        })
-        .collect();
-    (hits, rows)
-}
-
-/// Publishes request `request`'s `hits` ([`settle`]), checked once more on the publisher's loop: a hold that landed
-/// after [`readable_hits`] drops its hits ([`Inner::publish_checked`]). They were read when `changes` changes had been
-/// reported; if one was since, they may be a removed message's, and are read again instead of shown, at most
-/// [`MAX_PUT_OFF`] times in a row. Until some land, the search stays loading.
+/// Publishes request `request`'s `hits` ([`settle`]), each checked on the publisher's loop, after any hold queued before:
+/// a hit is shown while its channel's group may be read ([`StoredAccess`]), and while the group waits for its removal feed
+/// it stays if it is listed as it is now, but is not added. They were read when `changes` changes had been reported; if one
+/// was since, they may be a removed message's, and are read again instead of shown, at most [`MAX_PUT_OFF`] times in a
+/// row; what they no longer have leaves the list all the same. Until some land, the search stays loading.
 fn publish_hits(
     inner: &Arc<Inner>,
     request: u64,
@@ -405,16 +396,21 @@ fn publish_hits(
     changes: u64,
 ) {
     let weak = Arc::downgrade(inner);
-    inner.publish_checked(rows.clone(), move |s, readable| {
+    let check = inner.stored_check();
+    inner.publish(move |s| {
         let Some(inner) = weak.upgrade() else {
             return;
         };
+        if s.search.request != request {
+            return;
+        }
         let newest = inner.searches();
         if newest.changes.load(Ordering::SeqCst) == changes {
             newest.put_off.store(0, Ordering::SeqCst);
         } else {
             publish_again(&inner);
             if newest.put_off.fetch_add(1, Ordering::SeqCst) < MAX_PUT_OFF {
+                s.search.hits.retain(|listed| hits.contains(listed));
                 return;
             }
             newest.put_off.store(0, Ordering::SeqCst);
@@ -422,8 +418,12 @@ fn publish_hits(
         let hits = hits
             .into_iter()
             .filter(|h| {
-                crate::state::channels::channel_group(h.channel, &rows)
-                    .is_some_and(|g| readable(&g.group_id))
+                let row = crate::state::channels::channel_group(h.channel, &rows);
+                match row.map(|g| check.access_in(g, s)) {
+                    Some(StoredAccess::Read) => true,
+                    Some(StoredAccess::Wait) => s.search.hits.contains(h),
+                    Some(StoredAccess::Held) | None => false,
+                }
             })
             .collect();
         settle(&mut s.search, request, hits, going_on);
@@ -785,13 +785,10 @@ mod tests {
             find(&inner, None, "root message").await.unwrap().is_empty(),
             "held: no hit"
         );
-        // A hit read before the hold is dropped before it is published.
-        assert!(readable_hits(&inner, found.clone()).await.0.is_empty());
         clear_removals(&inner, SEED_GROUP);
         let again = find(&inner, None, "root message").await.unwrap();
         assert_eq!(again.len(), 1);
         assert_eq!(again[0].channel, ChannelId(SEED_CHANNEL));
-        assert_eq!(readable_hits(&inner, found).await.0.len(), 1);
     }
 
     /// Task 1c: a hold that lands between a search's last check and its publish drops the hit on the publisher's loop.
@@ -803,12 +800,12 @@ mod tests {
         let (store, _) = seeded_community_store();
         let (inner, mut published, _dir) = offline_inner(store, seeded_state());
         let found = find(&inner, None, "root message").await.unwrap();
-        let (hits, rows) = readable_hits(&inner, found).await;
-        assert_eq!(hits.len(), 1, "passed the check");
+        assert_eq!(found.len(), 1);
+        let rows = inner.engine().groups().await;
         hold_removals(&inner, SEED_GROUP);
         let mut state = seeded_state();
         state.search.loading = true;
-        publish_hits(&inner, state.search.request, hits, rows, false, 0);
+        publish_hits(&inner, state.search.request, found, rows, false, 0);
         published.apply(&mut state);
         assert!(!state.search.loading, "the request settled");
         assert!(
@@ -1167,6 +1164,122 @@ mod tests {
         changed(&inner, &mut published, &mut state).await;
         assert!(state.search.hits.is_empty(), "blocked");
         assert!(!state.search.loading);
+    }
+
+    /// What the publisher does with a change it is told of, and every publish that follows; none may show a state
+    /// `never` refuses.
+    async fn after_change(
+        inner: &Arc<Inner>,
+        published: &mut crate::client::tests::Published,
+        state: &mut AppState,
+        never: impl Fn(&AppState) -> bool,
+    ) {
+        stored_changed(inner, state);
+        for _ in 0..200 {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            published.apply_each(state, |s| assert!(!never(s)));
+        }
+    }
+
+    /// Final review (I1): a reconnect reads every removal feed again, and reports each channel read as changed while the
+    /// others are not. What is listed stays meanwhile, without a message removed then, and nothing new is listed.
+    #[tokio::test]
+    async fn listed_hits_stay_while_the_removal_feeds_are_read_again() {
+        use crate::client::tests::{
+            SEED_GROUP, await_removals, offline_inner, open_removals, seeded_state,
+        };
+        let store = sparse_store();
+        let (inner, mut published, _dir) = offline_inner(store.clone(), seeded_state());
+        let search = Search {
+            inner: inner.clone(),
+        };
+        search.query("lantern").await.unwrap().unwrap();
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        let before = state.search.hits.clone();
+        assert_eq!(before.len(), 11);
+
+        await_removals(&inner);
+        let gone = |s: &AppState| s.search.hits.len() < 9;
+        after_change(&inner, &mut published, &mut state, gone).await;
+        assert_eq!(state.search.hits, before, "they stay");
+        // One is removed by the feed, another now has a text that was not shown before the wait.
+        let removed = try_core(inner.engine().core(), |c| {
+            c.message_deleted(&SEED_GROUP, NEWEST)
+        });
+        removed.await.unwrap().unwrap();
+        let sql =
+            "UPDATE app_search_rows SET body='a new lantern',terms=' a new lantern' WHERE seq=?1";
+        let edited = NEWEST as i64 - 1;
+        store.lock().unwrap().execute(sql, [edited]).unwrap();
+        after_change(&inner, &mut published, &mut state, gone).await;
+        assert_eq!(state.search.hits, before[2..]);
+        open_removals(&inner);
+        after_change(&inner, &mut published, &mut state, gone).await;
+        assert_eq!(state.search.hits[0].snippet, "a new lantern");
+        assert_eq!(state.search.hits[1..], before[2..]);
+    }
+
+    /// Final review (I1): the only hits of a list leave it while their channel is held, and return once it is not.
+    #[tokio::test]
+    async fn hits_return_when_their_channel_is_no_longer_held() {
+        use crate::client::tests::{
+            SEED_GROUP, clear_removals, hold_removals, offline_inner, seeded_community_store,
+            seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, mut published, _dir) = offline_inner(store, seeded_state());
+        let search = Search {
+            inner: inner.clone(),
+        };
+        search.query("root message").await.unwrap().unwrap();
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        let before = state.search.hits.clone();
+        assert_eq!(before.len(), 1);
+        hold_removals(&inner, SEED_GROUP);
+        after_change(&inner, &mut published, &mut state, |_| false).await;
+        assert!(state.search.hits.is_empty() && !state.search.loading);
+        clear_removals(&inner, SEED_GROUP);
+        after_change(&inner, &mut published, &mut state, |_| false).await;
+        assert_eq!(state.search.hits, before);
+    }
+
+    /// A change reported while a search has read nothing yet does not end it: "nothing matches" would be untrue.
+    #[tokio::test]
+    async fn a_change_does_not_end_a_search_that_has_found_nothing_yet() {
+        use crate::client::tests::{offline_inner, seeded_state};
+        let (inner, mut published, _dir) = offline_inner(sparse_store(), seeded_state());
+        let request = NEXT_REQUEST.fetch_add(1, Ordering::SeqCst);
+        inner.searches().claim(request);
+        inner.searches().begin(request, "lantern").await;
+        let mut state = seeded_state();
+        state.search = running(request, "lantern");
+        after_change(&inner, &mut published, &mut state, |s| !s.search.loading).await;
+        assert!(state.search.loading);
+    }
+
+    /// Final review (M1): while changes keep a reading's publish off, what it no longer found leaves the list at once.
+    #[tokio::test]
+    async fn a_reading_put_off_still_takes_what_is_gone_out_of_the_list() {
+        use crate::client::tests::{SEED_GROUP, offline_inner, seeded_state};
+        let (inner, mut published, _dir) = offline_inner(sparse_store(), seeded_state());
+        let search = Search {
+            inner: inner.clone(),
+        };
+        search.query("lantern").await.unwrap().unwrap();
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        let before = state.search.hits.clone();
+        let removed = try_core(inner.engine().core(), |c| {
+            c.message_deleted(&SEED_GROUP, NEWEST)
+        });
+        removed.await.unwrap().unwrap();
+        // The first reading after it, and one more change before the publisher comes to it.
+        publish_found(&inner, state.search.request).await;
+        inner.searches().changes.fetch_add(1, Ordering::SeqCst);
+        published.apply_each(&mut state, |_| ());
+        assert_eq!(state.search.hits, before[1..]);
     }
 
     /// Security review (stale hits): hits read before a change was reported and published after it are read again first.

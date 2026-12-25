@@ -339,6 +339,52 @@ async fn listed_hits_follow_their_messages() {
     .await;
 }
 
+/// The connection drops and returns with results open: while the removal feeds are read again the list stays, and it is
+/// there after, whole. Every channel's feed that is read reports its messages changed before the last one is read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn listed_hits_stay_through_a_reconnect() {
+    let more: &[ChannelSpec] = &[(0, "one", None), (0, "two", None), (0, "three", None)];
+    let (_host, pa, pb, c) = two_people_with("search-reconnect", more).await;
+    let alice = start(&pa).await;
+    let bob = start(&pb).await;
+    for name in ["general", "one", "two", "three"] {
+        let open = channel(&alice, c, name).await;
+        channel(&bob, c, name).await;
+        alice.open_channel(open).await.unwrap().unwrap();
+        bob.open_channel(open).await.unwrap().unwrap();
+        send_to(&bob, &alice, open, &format!("comet in {name}")).await;
+    }
+    alice.search().query("comet").await.unwrap().unwrap();
+    let wait = Duration::from_secs(30);
+    let s = wait_for(&alice, wait, "four hits", |s| {
+        s.search.hits.len() == 4 && !s.search.loading
+    })
+    .await;
+    let hits = s.search.hits.clone();
+    let mut snapshots = alice.snapshots();
+    // The feeds of a local instance are read within milliseconds, so the wait for them is met in some rounds only.
+    let last = channel(&alice, c, "three").await;
+    for round in 0..10 {
+        let readies = alice.state().borrow().connection.readies;
+        alice.disconnect();
+        alice.reconnect();
+        wait_for(&alice, wait, "a new ready", |s| {
+            s.connection.readies > readies
+        })
+        .await;
+        // Its channels are read again: a message sent now is shown.
+        send_to(&bob, &alice, last, &format!("a lantern {round}")).await;
+        let s = wait_for(&alice, wait, "the hits again", |s| s.search.hits == hits).await;
+        assert!(!s.search.loading, "round {round}");
+    }
+    while let Ok(s) = snapshots.try_recv() {
+        assert_eq!(s.search.hits, hits, "the list stayed as it was throughout");
+    }
+    alice.stop();
+    bob.stop();
+}
+
 /// A channel with 60 matches and the open one with 2 newer ones: the page of 50 holds both of the open channel's, first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
