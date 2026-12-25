@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
@@ -1043,6 +1043,7 @@ function runCli(root, cwd) {
   return spawnSync(process.execPath, [SCRIPT_PATH, root], { cwd, encoding: 'utf8' });
 }
 
+const AUDIO_TESTS = 'clients/desktop/dilla-media/tests/audio.rs';
 const APP_SUITES = 'clients/desktop/dilla-desktop/tests';
 /** Writes dilla-desktop's test targets into a fixture root, empty: <name>.rs and <name>/main.rs, beside a helper directory that is none. */
 function writeAppSuites(root) {
@@ -1058,6 +1059,8 @@ test('the CLI honours a root argument passed from a different cwd', () => {
   // The real workflows: the CLI also checks server-release.yml, whose actions must be theirs at the same versions.
   const root = fixture(REAL_CI);
   writeAppSuites(root);
+  mkdirSync(join(root, dirname(AUDIO_TESTS)), { recursive: true });
+  writeFileSync(join(root, AUDIO_TESTS), readFileSync(join(REPO_ROOT, AUDIO_TESTS)));
   const cwd = mkdtempSync(join(TEST_ROOT, 'dilla-ci-cwd-'));
   const result = runCli(root, cwd);
   assert.equal(result.status, 0, `stdout: ${result.stdout}\nstderr: ${result.stderr}`);
@@ -2302,6 +2305,31 @@ test('the Linux global-menu test keeps its private session bus and its Linux gua
     const problems = gpuiProblems((text) => { assert.ok(text.includes(from), what); return text.replace(from, to); });
     assert.ok(problems.some((p) => p.includes('the linuxGlobalMenu step')), `${what}: ${problems.join('|')}`);
   }
+});
+
+// `cargo test` drops a passing test's output, so the audio callbacks' measured times were in no log.
+test('the audio figures are printed on Linux, right after the plain tests and from their build', () => {
+  const steps = yaml.load(REAL_GPUI).jobs.gpui.steps;
+  const at = steps.findIndex((step) => step.name === "The audio callbacks' CPU figures (Linux)");
+  assert.equal(steps[at].run, 'cargo test $GPUI_CRATES --lib --test audio --locked -- --show-output cpu_budget a_stalled_consumer');
+  // The same package list as the step before: another selection has other features, and builds hundreds of crates again.
+  assert.equal(steps[at - 1].run, 'cargo test $GPUI_CRATES --locked --no-fail-fast');
+  for (const [what, from, to] of [
+    ['the printed output', '-- --show-output cpu_budget', '-- cpu_budget'],
+    ['one filter gone', 'cpu_budget a_stalled_consumer', 'cpu_budget'],
+    ['one package alone', 'cargo test $GPUI_CRATES --lib --test audio', 'cargo test -p dilla-media --test audio'],
+    ['the Linux guard', "CPU figures (Linux)\n        if: runner.os == 'Linux' && !cancelled()", 'CPU figures (Linux)\n        if: ${{ !cancelled() }}'],
+  ]) assertReported(gpuiProblems((text) => mustChange(text, from, to)), 'the audioFigures step must be exactly', what);
+  // A filter that matches no test runs nothing and passes, so each must name a test that is there.
+  assert.deepEqual(audioFigureProblems(REPO_ROOT), []);
+  const root = mkdtempSync(join(TEST_ROOT, 'dilla-audio-'));
+  assertReported(audioFigureProblems(root), 'cannot read');
+  mkdirSync(join(root, dirname(AUDIO_TESTS)), { recursive: true });
+  const source = readFileSync(join(REPO_ROOT, AUDIO_TESTS), 'utf8');
+  writeFileSync(join(root, AUDIO_TESTS), source.replaceAll('cpu_budget', 'time_budget'));
+  assertReported(audioFigureProblems(root), 'names "cpu_budget"');
+  writeFileSync(join(root, AUDIO_TESTS), mustChange(source, '#[test]\nfn a_stalled_consumer', 'fn a_stalled_consumer'));
+  assertReported(audioFigureProblems(root), 'names "a_stalled_consumer"');
 });
 
 // The deb and rpm are first built for real at a release tag, which cannot move: a pull request proves their format.

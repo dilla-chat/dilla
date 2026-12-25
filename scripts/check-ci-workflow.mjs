@@ -1153,6 +1153,18 @@ export const GPUI_SHARE_FPS_COMMENT = [
   '# It is measured first, as in those runs. A miss in the nightly tier is recorded, the lines below still run, and the last line of the step fails it.',
 ];
 
+/** The name filters of the audio figures step: each names at least one test of GPUI_AUDIO_TESTS. */
+export const GPUI_AUDIO_FIGURES = ['cpu_budget', 'a_stalled_consumer'];
+const GPUI_AUDIO_TESTS = 'clients/desktop/dilla-media/tests/audio.rs';
+/** The filters of the audio figures step that match no test, so a renamed test cannot leave the step printing nothing. */
+export function audioFigureProblems(root) {
+  let source;
+  try { source = readFileSync(join(root, GPUI_AUDIO_TESTS), 'utf8'); } catch { return [`desktop-gpui.yml: cannot read ${GPUI_AUDIO_TESTS}, whose tests the audio figures step names`]; }
+  const tests = [...source.matchAll(/^#\[test\]\n(?:(?:#\[|\/\/).*\n)*fn (\w+)/gm)].map((m) => m[1]);
+  return GPUI_AUDIO_FIGURES.filter((name) => !tests.some((test) => test.includes(name)))
+    .map((name) => `desktop-gpui.yml: the audio figures step names "${name}", but ${GPUI_AUDIO_TESTS} has no such test: it would run nothing and pass`);
+}
+
 /**
  * desktop-gpui.yml (the GPUI desktop client, on three OSes) is pinned where a silent edit would hide a gap: the token
  * freshness test, the step that builds the Go test host and the WASI core and exports them to every later step, and the
@@ -1394,6 +1406,13 @@ export const GPUI_PINNED_STEPS = {
     '  run: dbus-run-session -- env DILLA_PRIVATE_BUS=1 cargo test -p gpui-pre-linux --locked system_notifications',
   ].join('\n'),
   // The desktop's global-menu bus test claims the AppMenu registrar name and exports a menu: a private session bus only.
+  // The audio callbacks' budget figures, printed (`cargo test` drops a passing test's output). audioFigureProblems holds
+  // each name to a test: a filter that matches none runs nothing and passes.
+  audioFigures: [
+    "- name: The audio callbacks' CPU figures (Linux)",
+    "  if: runner.os == 'Linux' && !cancelled()",
+    `  run: cargo test $GPUI_CRATES --lib --test audio --locked -- --show-output ${GPUI_AUDIO_FIGURES.join(' ')}`,
+  ].join('\n'),
   linuxGlobalMenu: [
     '- name: Linux global menu over D-Bus (private session bus)',
     "  if: runner.os == 'Linux' && !cancelled()",
@@ -1412,7 +1431,7 @@ export const GPUI_PINNED_STEPS = {
 };
 
 /** The job(s) each GPUI_PINNED_STEPS entry must be in; an entry not named here belongs to the gpui-linux job. */
-const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], npm: ['gpui'], build: ['gpui'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], linuxGlobalMenu: ['gpui'], linuxPackageFormat: ['gpui'] };
+const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], npm: ['gpui'], build: ['gpui'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], audioFigures: ['gpui'], linuxGlobalMenu: ['gpui'], linuxPackageFormat: ['gpui'] };
 
 /** The GPUI crates' integration-test directories (relative to the repository root) and the `cargo test -p` crate each one's `--ignored` run names. */
 const GPUI_IGNORED_TEST_DIRS = [['clients/desktop/dilla-client/tests', 'dilla-client'], ['clients/desktop/dilla-desktop/tests', 'dilla-desktop'], ['clients/desktop/dilla-media/tests', 'dilla-media'], ['clients/desktop/dilla-desktop-ui/tests', 'dilla-desktop-ui'], ['clients/desktop/parity/tests', 'dilla-parity']];
@@ -3690,7 +3709,7 @@ export function checkSccache(root) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const root = process.argv[2] ?? process.cwd();
-  const problems = [...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...desktopAutomationSuiteProblems(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root)];
+  const problems = [...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...desktopAutomationSuiteProblems(root), ...audioFigureProblems(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root)];
   for (const p of problems) console.error(p);
   process.exit(problems.length === 0 ? 0 : 1);
 }
