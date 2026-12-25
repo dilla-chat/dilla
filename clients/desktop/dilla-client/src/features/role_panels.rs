@@ -4,15 +4,19 @@
 //! action (controller.ts `onPosted` → `applyRolePanelReaction`); the instance grants or revokes only for a registered
 //! panel. A reaction on any other message is never sent outside its MLS group (w2-bot-review I-B2, "Bot messages only").
 //!
-//! The action is durable, as the web's: written to the store's settings (`rolePanel.pending.<event msg id>`) before it
-//! is sent, deleted once the instance answers it definitively, retried with a backoff while the answer may still
-//! change, and sent again at every gateway ready (controller.ts `retryPendingRolePanelActions`). Only this account's
-//! and this device's own actions are ever sent.
+//! The action is durable: written to the store's settings (`rolePanel.pending.<group>.<panel seq>.<emoji>`) before it is
+//! sent, deleted once the instance answers it definitively, retried with a backoff while the answer may still change,
+//! and sent again at every gateway ready (controller.ts `retryPendingRolePanelActions`). Only this account's and this
+//! device's own actions are ever sent, and in the order the member made them ([`PerClient`]), which the web did not
+//! keep: the instance has no order of its own, so an older reaction sent last would give a dropped role back.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
+use dilla_core::client::ClientCore;
 use serde::{Deserialize, Serialize};
 
 use crate::client::{Client, Inner};
@@ -206,12 +210,137 @@ pub fn on_refusal(e: &ApiError) -> Option<bool> {
 
 // ---- the running client ----
 
+/// The stored settings, as one call on the core sees them: what a call reads and writes, no other call comes between.
+trait Rows {
+    /// `ClientCore::settings`, or `None` when they cannot be read.
+    fn read(&self) -> Option<Vec<u8>>;
+    fn put(&mut self, key: &str, value: &str) -> bool;
+    fn remove(&mut self, key: &str) -> bool;
+}
+
+impl Rows for ClientCore {
+    fn read(&self) -> Option<Vec<u8>> {
+        self.settings().ok()
+    }
+    fn put(&mut self, key: &str, value: &str) -> bool {
+        self.setting_put(key, value).is_ok()
+    }
+    fn remove(&mut self, key: &str) -> bool {
+        self.setting_delete(key).is_ok()
+    }
+}
+
+/// What the queue needs of the client: [`Inner`], or a fake in the tests.
+trait Host: Send + Sync + 'static {
+    /// This account and this device.
+    fn own(&self) -> Option<([u8; 16], [u8; 16])>;
+    fn online(&self) -> bool;
+    /// Runs `f` on the stored settings; `None` when the core did not run it.
+    fn rows<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut dyn Rows) -> T + Send + 'static,
+    ) -> impl Future<Output = Option<T>> + Send;
+    fn send(&self, action: &PendingAction) -> impl Future<Output = Result<(), ApiError>> + Send;
+    /// The instance applied an action in `community`.
+    fn applied(self: &Arc<Self>, community: CommunityId) -> impl Future<Output = ()> + Send;
+}
+
+impl Host for Inner {
+    fn own(&self) -> Option<([u8; 16], [u8; 16])> {
+        let s = self.snapshot();
+        Some((s.account.user_id?.0, s.account.device_id?.0))
+    }
+    fn online(&self) -> bool {
+        self.snapshot().connection.status == ConnectionStatus::Online
+    }
+    async fn rows<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut dyn Rows) -> T + Send + 'static,
+    ) -> Option<T> {
+        let core = self.engine().core().clone();
+        try_core(&core, move |c| f(c)).await.ok()
+    }
+    async fn send(&self, action: &PendingAction) -> Result<(), ApiError> {
+        apply(self, action).await
+    }
+    /// The grant is an authenticated state change: the member roles are read back now, so this device shows it even
+    /// when its community_changed frame is late or lost.
+    async fn applied(self: &Arc<Self>, community: CommunityId) {
+        let _ = reload_members(self, community).await;
+    }
+}
+
+/// What a pending action is about: one emoji of one panel message. The newest action of an entry says what the member
+/// wants, so a newer one takes the place of an older one.
+///
+/// The group is part of it because an `event_seq` is the instance's count in one group: two actions of one entry are
+/// always comparable, two actions of different groups never are.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Entry {
+    group: String,
+    message_seq: u64,
+    emoji: String,
+}
+
+impl PendingAction {
+    /// The entry and the `event_seq`; `None` for a seq that is not one ([`PendingAction::valid_for`] refuses it too).
+    fn place(&self) -> Option<(Entry, u64)> {
+        let entry = Entry {
+            group: self.group_id.clone(),
+            message_seq: seq_of(&self.message_seq)?,
+            emoji: self.emoji.clone(),
+        };
+        Some((entry, seq_of(&self.event_seq)?))
+    }
+}
+
+impl Entry {
+    /// The setting an entry's action is stored under: one per entry, at most 103 bytes (the core takes 128). The
+    /// released app keyed by the reaction's own message id, one per event. Those rows are read like any other: the
+    /// entry comes from the action in the value, never from the key.
+    fn key(&self) -> String {
+        format!(
+            "{PENDING_PREFIX}{}.{}.{}",
+            self.group, self.message_seq, self.emoji
+        )
+    }
+}
+
+/// An action that was sent and is still stored: it waits, for its retry or for the next ready.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Turn {
+    event_seq: u64,
+    /// How many times it was sent.
+    attempt: u32,
+    /// Its retry's time has come.
+    due: bool,
+}
+
+#[derive(Default)]
+struct Turns {
+    /// The newest `event_seq` this run has seen of each entry. It outlives the stored row, so an older action that
+    /// comes late is dropped also when the newer one was already answered and deleted.
+    newest: HashMap<Entry, u64>,
+    waiting: HashMap<Entry, Turn>,
+    /// How many readies there were: an answer or a retry from before the last one arms nothing.
+    readies: u64,
+}
+
+/// The queue of one client's actions. The instance keeps no order, so the last action it applies wins, and these two
+/// rules make that the member's last one:
+///
+/// 1. One stored action per [`Entry`]: a newer one replaces it, an older one that comes late is dropped.
+/// 2. One send at a time, in each group by ascending `event_seq`. An action that waits for its retry (or, after the
+///    last one, for the next ready) holds back nothing but its own entry, and there a newer action replaces it. So an
+///    action the instance keeps refusing for now never stops the others.
+///
+/// A send holds the queue until it is answered or given up; the request layer bounds that.
 #[derive(Default)]
 struct PerClient {
-    /// Actions being sent now (one send per key at a time).
-    jobs: Mutex<HashSet<String>>,
-    /// Each key's armed retry.
-    retries: Mutex<HashMap<String, tokio::task::AbortHandle>>,
+    /// Held by the one task that sends.
+    sending: tokio::sync::Mutex<()>,
+    /// Locked inside a core call or on its own, and never held while the core is taken.
+    turns: Mutex<Turns>,
 }
 
 type Clients = Vec<(Weak<Inner>, Arc<PerClient>)>;
@@ -233,11 +362,11 @@ fn per_client(inner: &Arc<Inner>) -> Arc<PerClient> {
     s
 }
 
-/// The sync engine stored an own outbox row `msg` of `group` (kind, the message it folds onto, its body) at `event_seq`.
+/// The sync engine stored an own outbox row of `group` (kind, the message it folds onto, its body) at `event_seq`.
 pub(crate) fn on_posted(
     inner: &Arc<Inner>,
     group: [u8; 16],
-    msg: [u8; 16],
+    _msg: [u8; 16],
     kind: u8,
     target: Option<[u8; 16]>,
     body: String,
@@ -273,112 +402,238 @@ pub(crate) fn on_posted(
         ) else {
             return Ok(());
         };
-        // Keyed by the reaction's own message id, as the web keys it: one action per reaction event.
-        let key = format!("{PENDING_PREFIX}{}", hex(&msg));
-        let json = serde_json::to_string(&action).unwrap_or_default();
-        let core = inner.engine().core().clone();
-        let stored = {
-            let (k, v) = (key.clone(), json);
-            try_core(&core, move |c| c.setting_put(&k, &v)).await
-        };
-        if matches!(stored, Ok(Ok(()))) {
-            submit(&inner, key, action, 0).await;
-        }
+        arrived(&inner, &per_client(&inner), action).await;
         Ok(())
     }));
 }
 
-/// Every gateway ready: the armed retries are dropped and every stored action of this device is sent again; one of
+/// A confirmed action: stored in the place of its entry's older one, or dropped when a newer one was seen; then the
+/// queue runs. Checked and written in one core call, so two that arrive together cannot pass each other.
+async fn arrived<H: Host>(host: &Arc<H>, pc: &Arc<PerClient>, action: PendingAction) {
+    let (Some((entry, seq)), Some((user, device))) = (action.place(), host.own()) else {
+        return;
+    };
+    let json = serde_json::to_string(&action).unwrap_or_default();
+    let queue = pc.clone();
+    host.rows(move |rows| {
+        let mut turns = lock(&queue.turns);
+        if turns.newest.get(&entry).is_some_and(|n| *n >= seq) {
+            return;
+        }
+        let stored: Vec<(String, u64)> = pending_of(&rows.read().unwrap_or_default())
+            .into_iter()
+            .filter_map(|(key, a)| {
+                let (e, s) = a.filter(|a| a.valid_for(user, device))?.place()?;
+                (e == entry).then_some((key, s))
+            })
+            .collect();
+        if stored.iter().any(|(_, s)| *s > seq) {
+            return;
+        }
+        let key = entry.key();
+        turns.waiting.remove(&entry);
+        // Also when the write fails: the older action must not be sent after this one was made.
+        turns.newest.insert(entry, seq);
+        if rows.put(&key, &json) {
+            for (old, _) in stored.iter().filter(|(k, _)| *k != key) {
+                rows.remove(old);
+            }
+        }
+    })
+    .await;
+    drain(host, pc).await;
+}
+
+/// Every gateway ready: no action waits any more, and every stored one of this device is sent again, in order; one of
 /// another account or device, or a malformed one, is deleted.
 pub(crate) fn on_ready(inner: &Arc<Inner>) {
     let pc = per_client(inner);
-    for (_, h) in lock(&pc.retries).drain() {
-        h.abort();
-    }
+    ready(&pc);
     let weak = Arc::downgrade(inner);
     drop(inner.spawn(async move {
-        let Some(inner) = weak.upgrade() else {
-            return Ok(());
-        };
-        let s = inner.snapshot();
-        let (Some(user), Some(device)) = (s.account.user_id, s.account.device_id) else {
-            return Ok(());
-        };
-        let core = inner.engine().core().clone();
-        let Ok(Ok(settings)) = try_core(&core, |c| c.settings()).await else {
-            return Ok(());
-        };
-        for (key, action) in pending_of(&settings) {
-            match action.filter(|a| a.valid_for(user.0, device.0)) {
-                Some(a) => submit(&inner, key, a, 0).await,
-                None => {
-                    let _ = try_core(&core, move |c| c.setting_delete(&key)).await;
-                }
-            }
+        if let Some(inner) = weak.upgrade() {
+            drain(&inner, &pc).await;
         }
         Ok(())
     }));
 }
 
-/// controller.ts `submitPendingRolePanelAction`.
-async fn submit(inner: &Arc<Inner>, key: String, action: PendingAction, attempt: u32) {
-    let pc = per_client(inner);
-    if !lock(&pc.jobs).insert(key.clone()) {
-        return;
-    }
-    let answer = apply(inner, &action).await;
-    let core = inner.engine().core().clone();
-    match answer {
-        Ok(()) => {
-            let k = key.clone();
-            let _ = try_core(&core, move |c| c.setting_delete(&k)).await;
-            // The grant is an authenticated state change: read the member roles back now, so this device shows it
-            // even when its community_changed frame is late or lost.
-            if let Some(c) = unhex(&action.community_id) {
-                let _ = reload_members(inner, CommunityId(c)).await;
-            }
-        }
-        Err(e) => match on_refusal(&e) {
-            Some(true) => schedule(inner, &pc, key.clone(), action, attempt + 1),
-            Some(false) => {
-                let k = key.clone();
-                let _ = try_core(&core, move |c| c.setting_delete(&k)).await;
-            }
-            None => {}
-        },
-    }
-    lock(&pc.jobs).remove(&key);
+fn ready(pc: &PerClient) {
+    let mut turns = lock(&pc.turns);
+    turns.readies += 1;
+    turns.waiting.clear();
 }
 
-fn schedule(
-    inner: &Arc<Inner>,
-    pc: &Arc<PerClient>,
-    key: String,
+/// Sends the stored actions until none is left that may be sent now.
+async fn drain<H: Host>(host: &Arc<H>, pc: &Arc<PerClient>) {
+    let _one_at_a_time = pc.sending.lock().await;
+    while let Some(sending) = next(host, pc).await {
+        let answer = host.send(&sending.action).await;
+        settle(host, pc, sending, answer).await;
+    }
+}
+
+/// An action on its way to the instance.
+struct Sending {
     action: PendingAction,
+    entry: Entry,
+    event_seq: u64,
+    /// How many times it was sent before.
     attempt: u32,
+    /// [`Turns::readies`] when it was sent.
+    readies: u64,
+}
+
+/// The next action to send, read from the store each time. The rows that are never sent (malformed, another device's,
+/// or superseded by a newer action of their entry) are deleted here, and nothing is said about them.
+async fn next<H: Host>(host: &Arc<H>, pc: &Arc<PerClient>) -> Option<Sending> {
+    let (user, device) = host.own()?;
+    let queue = pc.clone();
+    host.rows(move |rows| {
+        let stored = pending_of(&rows.read()?);
+        let mut turns = lock(&queue.turns);
+        let mut newest: HashMap<Entry, (u64, String, PendingAction)> = HashMap::new();
+        let mut never = Vec::new();
+        for (key, action) in stored {
+            let placed = action
+                .filter(|a| a.valid_for(user, device))
+                .and_then(|a| a.place().map(|(entry, seq)| (entry, seq, a)));
+            let Some((entry, seq, action)) = placed else {
+                never.push(key);
+                continue;
+            };
+            let superseded = turns.newest.get(&entry).is_some_and(|n| *n > seq)
+                || newest.get(&entry).is_some_and(|(s, ..)| *s >= seq);
+            if superseded {
+                never.push(key);
+            } else if let Some((_, older, _)) = newest.insert(entry, (seq, key, action)) {
+                never.push(older);
+            }
+        }
+        for key in never {
+            rows.remove(&key);
+        }
+        // By group, then by the group's own count. The order of the groups themselves means nothing.
+        let (entry, (event_seq, _, action)) = newest
+            .into_iter()
+            .filter(|(entry, (seq, ..))| {
+                turns
+                    .waiting
+                    .get(entry)
+                    .is_none_or(|t| t.due || t.event_seq != *seq)
+            })
+            .min_by(|(a, (s, ..)), (b, (t, ..))| (&a.group, s).cmp(&(&b.group, t)))?;
+        turns.newest.insert(entry.clone(), event_seq);
+        let attempt = turns
+            .waiting
+            .get(&entry)
+            .filter(|t| t.event_seq == event_seq)
+            .map_or(0, |t| t.attempt);
+        Some(Sending {
+            action,
+            entry,
+            event_seq,
+            attempt,
+            readies: turns.readies,
+        })
+    })
+    .await
+    .flatten()
+}
+
+/// What an answer does to the action it is for ([`on_refusal`]). A newer action of the entry, stored while this one was
+/// in flight, is left alone; this one is then neither kept nor retried.
+async fn settle<H: Host>(
+    host: &Arc<H>,
+    pc: &Arc<PerClient>,
+    sent: Sending,
+    answer: Result<(), ApiError>,
 ) {
-    let Some(delay) = retry_delay(attempt) else {
-        return;
+    let retry = match &answer {
+        Ok(()) => Some(false),
+        Err(e) => on_refusal(e),
     };
-    if inner.snapshot().connection.status != ConnectionStatus::Online
-        || lock(&pc.retries).contains_key(&key)
-    {
+    let turn = Turn {
+        event_seq: sent.event_seq,
+        attempt: sent.attempt + 1,
+        due: false,
+    };
+    if retry == Some(false) {
+        let (queue, entry) = (pc.clone(), sent.entry);
+        host.rows(move |rows| {
+            let mut turns = lock(&queue.turns);
+            let mut deleted = true;
+            for (key, action) in pending_of(&rows.read().unwrap_or_default()) {
+                let answered = action
+                    .and_then(|a| a.place())
+                    .is_some_and(|(e, s)| e == entry && s <= turn.event_seq);
+                deleted &= !answered || rows.remove(&key);
+            }
+            if deleted {
+                turns.waiting.remove(&entry);
+            } else {
+                // Still stored: it waits for the next ready, or it would be sent again at once and for ever.
+                turns.waiting.insert(entry, turn);
+            }
+        })
+        .await;
+        if answer.is_ok()
+            && let Some(c) = unhex(&sent.action.community_id)
+        {
+            host.applied(CommunityId(c)).await;
+        }
         return;
     }
-    let weak = Arc::downgrade(inner);
-    let k = key.clone();
-    let task = tokio::spawn(async move {
-        tokio::time::sleep(delay).await;
-        let Some(inner) = weak.upgrade() else {
-            return;
-        };
-        lock(&per_client(&inner).retries).remove(&k);
-        if inner.snapshot().connection.status != ConnectionStatus::Online {
+    let online = host.online();
+    {
+        let mut turns = lock(&pc.turns);
+        // A newer action is stored, or a ready came meanwhile and sends every stored action again.
+        if turns.readies != sent.readies
+            || turns
+                .newest
+                .get(&sent.entry)
+                .is_some_and(|n| *n > sent.event_seq)
+        {
             return;
         }
-        Box::pin(submit(&inner, k, action, attempt)).await;
+        turns.waiting.insert(sent.entry.clone(), turn);
+    }
+    if retry == Some(true)
+        && online
+        && let Some(delay) = retry_delay(turn.attempt)
+    {
+        retry_after(host, pc, sent.entry, turn, sent.readies, delay);
+    }
+}
+
+/// Lets `turn` be sent again after `delay`, unless it was replaced or a ready came by then.
+fn retry_after<H: Host>(
+    host: &Arc<H>,
+    pc: &Arc<PerClient>,
+    entry: Entry,
+    turn: Turn,
+    readies: u64,
+    delay: Duration,
+) {
+    let (weak, pc) = (Arc::downgrade(host), pc.clone());
+    let task: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
+        tokio::time::sleep(delay).await;
+        let Some(host) = weak.upgrade().filter(|h| h.online()) else {
+            return;
+        };
+        {
+            let mut turns = lock(&pc.turns);
+            if turns.readies != readies {
+                return;
+            }
+            match turns.waiting.get_mut(&entry) {
+                Some(t) if *t == turn => t.due = true,
+                _ => return,
+            }
+        }
+        drain(&host, &pc).await;
     });
-    lock(&pc.retries).insert(key, task.abort_handle());
+    tokio::spawn(task);
 }
 
 /// routes.ts `applyRolePanelReaction`: `POST …/role-panels/{channel}/{message_seq}/reaction [group, event_seq, emoji,
@@ -650,6 +905,10 @@ pub fn status_code(status: u8) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use tokio::sync::Semaphore;
+
     use super::*;
     use crate::state::{
         Channel, ChannelGroupState, DeviceId, MessageId, Timeline, TimelineItem, UserId,
@@ -937,5 +1196,415 @@ mod tests {
         assert_eq!(accepted_seq(&accepted, ChannelId([1; 16])), None);
         let zero = Value::Array(vec![Value::Bytes(GENERAL.0.to_vec()), Value::Uint(0)]).encode();
         assert_eq!(accepted_seq(&zero, GENERAL), None);
+    }
+
+    // ---- the order of a member's actions ----
+
+    /// The stored settings, in an order a test chooses, with writes that can fail.
+    #[derive(Default)]
+    struct Store {
+        rows: Vec<(String, String)>,
+        put_fails: bool,
+        remove_fails: bool,
+    }
+
+    impl Rows for Store {
+        fn read(&self) -> Option<Vec<u8>> {
+            let row = |(k, v): &(String, String)| {
+                Value::Array(vec![Value::Text(k.clone()), Value::Text(v.clone())])
+            };
+            Some(Value::Array(self.rows.iter().map(row).collect()).encode())
+        }
+        fn put(&mut self, key: &str, value: &str) -> bool {
+            if self.put_fails {
+                return false;
+            }
+            self.rows.retain(|(k, _)| k != key);
+            self.rows.push((key.to_owned(), value.to_owned()));
+            true
+        }
+        fn remove(&mut self, key: &str) -> bool {
+            if !self.remove_fails {
+                self.rows.retain(|(k, _)| k != key);
+            }
+            !self.remove_fails
+        }
+    }
+
+    /// The client, its store and the instance: every action that reaches the instance is written down.
+    #[derive(Default)]
+    struct Fake {
+        store: Mutex<Store>,
+        offline: AtomicBool,
+        /// The published snapshot still says offline while the socket already works.
+        snapshot_behind: AtomicBool,
+        /// `(first byte of the group, event_seq)` of each action sent, in order.
+        sent: Mutex<Vec<(u8, u64)>>,
+        /// The answers to the action of an `event_seq`: the next one each time, and 204 when there is none left.
+        answers: Mutex<HashMap<u64, Vec<u16>>>,
+        /// The instance answers the action of this `event_seq` only once the gate opens.
+        gates: Mutex<HashMap<u64, Arc<Semaphore>>>,
+        applied: AtomicUsize,
+    }
+
+    impl Host for Fake {
+        fn own(&self) -> Option<([u8; 16], [u8; 16])> {
+            Some((ME.0, DEVICE.0))
+        }
+        fn online(&self) -> bool {
+            !self.offline.load(Ordering::SeqCst) && !self.snapshot_behind.load(Ordering::SeqCst)
+        }
+        async fn rows<T: Send + 'static>(
+            &self,
+            f: impl FnOnce(&mut dyn Rows) -> T + Send + 'static,
+        ) -> Option<T> {
+            tokio::task::yield_now().await;
+            Some(f(&mut *lock(&self.store)))
+        }
+        async fn send(&self, action: &PendingAction) -> Result<(), ApiError> {
+            if self.offline.load(Ordering::SeqCst) {
+                return Err(ApiError::local(0, "E_NETWORK", ""));
+            }
+            let seq = seq_of(&action.event_seq).unwrap();
+            lock(&self.sent).push((unhex(&action.group_id).unwrap()[0], seq));
+            let gate = lock(&self.gates).get(&seq).cloned();
+            if let Some(gate) = gate {
+                gate.acquire().await.unwrap().forget();
+            }
+            let answer = lock(&self.answers)
+                .get_mut(&seq)
+                .and_then(|a| (!a.is_empty()).then(|| a.remove(0)));
+            answer.map_or(Ok(()), |status| Err(ApiError::local(status, "E", "")))
+        }
+        async fn applied(self: &Arc<Self>, _: CommunityId) {
+            self.applied.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    impl Fake {
+        fn answers(&self, seq: u64, statuses: &[u16]) {
+            lock(&self.answers).insert(seq, statuses.to_vec());
+        }
+        fn gate(&self, seq: u64) -> Arc<Semaphore> {
+            let gate = Arc::new(Semaphore::new(0));
+            lock(&self.gates).insert(seq, gate.clone());
+            gate
+        }
+        fn set_online(&self, online: bool) {
+            self.offline.store(!online, Ordering::SeqCst);
+        }
+        /// The event seqs sent so far.
+        fn sent(&self) -> Vec<u64> {
+            lock(&self.sent).iter().map(|(_, seq)| *seq).collect()
+        }
+        /// The event seqs stored now, in order.
+        fn stored(&self) -> Vec<u64> {
+            let mut seqs: Vec<u64> = pending_of(&lock(&self.store).read().unwrap())
+                .iter()
+                .map(|(_, a)| seq_of(&a.as_ref().unwrap().event_seq).unwrap())
+                .collect();
+            seqs.sort_unstable();
+            seqs
+        }
+        /// A row as the released app wrote it: keyed by the reaction's own message id.
+        fn old_row(&self, msg: u8, action: &PendingAction) {
+            let json = serde_json::to_string(action).unwrap();
+            let key = format!("{PENDING_PREFIX}{}", hex(&[msg; 16]));
+            lock(&self.store).rows.push((key, json));
+        }
+    }
+
+    /// A reaction (`on`) or its removal with `emoji` on the panel, at `seq` of `group`.
+    fn at(group: u8, emoji: &str, seq: u64, on: bool) -> PendingAction {
+        PendingAction {
+            community_id: COMMUNITY.hex(),
+            channel_id: hex(&[group; 16]),
+            message_seq: "7".into(),
+            group_id: hex(&[group; 16]),
+            event_seq: seq.to_string(),
+            emoji: emoji.into(),
+            enabled: on,
+            user_id: ME.hex(),
+            device_id: DEVICE.hex(),
+        }
+    }
+
+    fn world_of() -> (Arc<Fake>, Arc<PerClient>) {
+        (Arc::default(), Arc::default())
+    }
+
+    /// Lets every task that can run do so, without the clock moving.
+    async fn settle() {
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// The engine confirmed the reaction behind `action`.
+    async fn post(host: &Arc<Fake>, pc: &Arc<PerClient>, action: PendingAction) {
+        let (host, pc) = (host.clone(), pc.clone());
+        tokio::spawn(async move { arrived(&host, &pc, action).await });
+        settle().await;
+    }
+
+    /// The gateway is ready again.
+    async fn reconnect(host: &Arc<Fake>, pc: &Arc<PerClient>) {
+        host.set_online(true);
+        let (host, pc) = (host.clone(), pc.clone());
+        ready(&pc);
+        tokio::spawn(async move { drain(&host, &pc).await });
+        settle().await;
+    }
+
+    /// Longer than every retry of one action takes.
+    async fn all_retries() {
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            settle().await;
+        }
+    }
+
+    /// A member who took the reaction back while offline ends without the role: the older reaction is never sent.
+    #[tokio::test(start_paused = true)]
+    async fn a_react_taken_back_offline_sends_only_the_removal() {
+        let (host, pc) = world_of();
+        host.set_online(false);
+        post(&host, &pc, at(1, "👍", 5, true)).await;
+        post(&host, &pc, at(1, "👍", 6, false)).await;
+        assert_eq!(host.stored(), [6], "one action per entry is stored");
+        reconnect(&host, &pc).await;
+        all_retries().await;
+        assert_eq!(host.sent(), [6]);
+        assert_eq!(host.stored(), [0u64; 0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn of_react_unreact_react_only_the_last_is_sent() {
+        let (host, pc) = world_of();
+        host.set_online(false);
+        for (seq, on) in [(5, true), (6, false), (7, true)] {
+            post(&host, &pc, at(1, "👍", seq, on)).await;
+        }
+        reconnect(&host, &pc).await;
+        all_retries().await;
+        assert_eq!(host.sent(), [7]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn actions_on_two_emoji_are_both_sent_in_the_order_they_were_made() {
+        let (host, pc) = world_of();
+        host.set_online(false);
+        post(&host, &pc, at(1, "🎉", 5, true)).await;
+        post(&host, &pc, at(1, "👍", 6, true)).await;
+        // Ten is after nine: the seqs are compared as numbers.
+        post(&host, &pc, at(1, "🐟", 9, true)).await;
+        post(&host, &pc, at(1, "🐙", 10, true)).await;
+        // As the core lists them: by key.
+        lock(&host.store).rows.sort();
+        reconnect(&host, &pc).await;
+        assert_eq!(host.sent(), [5, 6, 9, 10]);
+        assert_eq!(
+            host.applied.load(Ordering::SeqCst),
+            4,
+            "the roles read back"
+        );
+    }
+
+    /// The newer action waits for the answer to the older one, and that answer arms no retry.
+    #[tokio::test(start_paused = true)]
+    async fn a_newer_action_waits_for_the_one_in_flight_and_ends_its_retries() {
+        let (host, pc) = world_of();
+        host.answers(5, &[503]);
+        let gate = host.gate(5);
+        post(&host, &pc, at(1, "👍", 5, true)).await;
+        post(&host, &pc, at(1, "👍", 6, false)).await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        settle().await;
+        assert_eq!(host.sent(), [5], "the older one has no answer yet");
+        gate.add_permits(1);
+        settle().await;
+        assert_eq!(host.sent(), [5, 6]);
+        all_retries().await;
+        assert_eq!(host.sent(), [5, 6], "the older one is not sent again");
+        assert_eq!(host.stored(), [0u64; 0]);
+    }
+
+    /// The older action was refused for now and waits for its retry when the newer one comes.
+    #[tokio::test(start_paused = true)]
+    async fn a_newer_action_replaces_one_that_waits_for_its_retry() {
+        let (host, pc) = world_of();
+        host.answers(5, &[429]);
+        post(&host, &pc, at(1, "👍", 5, true)).await;
+        post(&host, &pc, at(1, "👍", 6, false)).await;
+        assert_eq!(host.sent(), [5, 6]);
+        all_retries().await;
+        assert_eq!(host.sent(), [5, 6]);
+    }
+
+    /// The order the store lists the rows in has no part in the order they are sent in. The rows are the released app's,
+    /// keyed by the event, with several for one entry: they are read, put in order and sent after an upgrade.
+    #[tokio::test(start_paused = true)]
+    async fn rows_of_the_released_app_are_sent_in_order_whatever_order_they_are_listed_in() {
+        let rows = [
+            at(1, "👍", 5, true),
+            at(1, "🎉", 6, true),
+            at(1, "👍", 8, false),
+            at(1, "🐟", 10, true),
+        ];
+        for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1], [1, 3, 0, 2]] {
+            let (host, pc) = world_of();
+            for i in order {
+                host.old_row(i as u8, &rows[i]);
+            }
+            reconnect(&host, &pc).await;
+            assert_eq!(host.sent(), [6, 8, 10], "listed {order:?}");
+            assert_eq!(host.stored(), [0u64; 0], "listed {order:?}");
+        }
+    }
+
+    /// A newer action takes the place of the released app's rows for its entry, and of no other entry's.
+    #[tokio::test(start_paused = true)]
+    async fn a_newer_action_replaces_the_rows_of_the_released_app_for_its_entry() {
+        let (host, pc) = world_of();
+        host.set_online(false);
+        host.old_row(1, &at(1, "👍", 3, true));
+        host.old_row(2, &at(1, "👍", 4, false));
+        host.old_row(3, &at(1, "🎉", 5, true));
+        post(&host, &pc, at(1, "👍", 6, true)).await;
+        assert_eq!(host.stored(), [5, 6]);
+        reconnect(&host, &pc).await;
+        assert_eq!(host.sent(), [5, 6]);
+    }
+
+    /// Two confirmations race through their own tasks: the older one coming last is dropped, while the newer one is
+    /// stored and also once it was sent and deleted.
+    #[tokio::test(start_paused = true)]
+    async fn an_older_action_that_comes_late_is_dropped() {
+        let (host, pc) = world_of();
+        host.set_online(false);
+        post(&host, &pc, at(1, "👍", 6, false)).await;
+        post(&host, &pc, at(1, "👍", 5, true)).await;
+        assert_eq!(host.stored(), [6]);
+        reconnect(&host, &pc).await;
+        assert_eq!(host.sent(), [6]);
+        assert_eq!(host.stored(), [0u64; 0]);
+        post(&host, &pc, at(1, "👍", 4, true)).await;
+        all_retries().await;
+        reconnect(&host, &pc).await;
+        assert_eq!(host.sent(), [6], "the newer one was already applied");
+    }
+
+    /// An answer that ends an action, applied or refused, deletes that action and not the newer one stored meanwhile.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_deletes_only_the_action_it_is_for() {
+        for refused in [&[403][..], &[]] {
+            let (host, pc) = world_of();
+            host.answers(5, refused);
+            let (older, newer) = (host.gate(5), host.gate(6));
+            post(&host, &pc, at(1, "👍", 5, true)).await;
+            post(&host, &pc, at(1, "👍", 6, false)).await;
+            older.add_permits(1);
+            settle().await;
+            assert_eq!(host.sent(), [5, 6]);
+            assert_eq!(host.stored(), [6], "stored until its own answer");
+            newer.add_permits(1);
+            settle().await;
+            assert_eq!(host.stored(), [0u64; 0]);
+        }
+    }
+
+    /// The seqs of two groups are two counts: each group's actions keep their own order, and the same emoji on the same
+    /// message seq of another group is another entry, which a higher seq elsewhere does not replace.
+    #[tokio::test(start_paused = true)]
+    async fn each_groups_actions_keep_that_groups_order() {
+        let (host, pc) = world_of();
+        host.set_online(false);
+        post(&host, &pc, at(2, "👍", 20, true)).await;
+        post(&host, &pc, at(1, "👍", 30, true)).await;
+        post(&host, &pc, at(2, "🎉", 40, true)).await;
+        post(&host, &pc, at(1, "🎉", 10, true)).await;
+        reconnect(&host, &pc).await;
+        let sent = lock(&host.sent).clone();
+        assert_eq!(sent.len(), 4, "{sent:?}");
+        for (group, order) in [(1, [10, 30]), (2, [20, 40])] {
+            let of: Vec<u64> = sent.iter().filter(|s| s.0 == group).map(|s| s.1).collect();
+            assert_eq!(of, order, "group {group}");
+        }
+    }
+
+    /// An action the instance keeps refusing for now holds back its own entry only, ends after its retries, stays
+    /// stored, and is sent again at the next ready.
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_action_holds_back_no_other_entry() {
+        for status in [429, 503] {
+            let (host, pc) = world_of();
+            host.answers(5, &[status; 6]);
+            post(&host, &pc, at(1, "👍", 5, true)).await;
+            post(&host, &pc, at(1, "🎉", 6, true)).await;
+            assert_eq!(host.sent(), [5, 6], "{status}");
+            all_retries().await;
+            assert_eq!(host.sent(), [5, 6, 5, 5, 5, 5, 5], "{status}");
+            assert_eq!(host.stored(), [5], "{status}");
+            post(&host, &pc, at(1, "🐟", 7, true)).await;
+            assert_eq!(host.sent()[7..], [7], "{status}: only the new one");
+            reconnect(&host, &pc).await;
+            assert_eq!(host.sent()[8..], [5], "{status}");
+            assert_eq!(host.stored(), [0u64; 0], "{status}");
+        }
+    }
+
+    /// The core itself takes the longest key there can be, and lists what was stored.
+    #[test]
+    fn the_core_stores_an_action_under_its_entry() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let mut core = ClientCore::open(Arc::new(Mutex::new(conn))).unwrap();
+        let mut action = at(1, &"x".repeat(EMOJI_MAX), SEQ_MAX, true);
+        action.message_seq = SEQ_MAX.to_string();
+        let key = action.place().unwrap().0.key();
+        assert_eq!(key.len(), 103);
+        let rows: &mut dyn Rows = &mut core;
+        assert!(rows.put(&key, &serde_json::to_string(&action).unwrap()));
+        assert_eq!(
+            pending_of(&rows.read().unwrap()),
+            [(key.clone(), Some(action))]
+        );
+        assert!(rows.remove(&key));
+        assert_eq!(pending_of(&rows.read().unwrap()), []);
+    }
+
+    /// A ready while an action is in flight, and its answer lost before the snapshot shows the new connection: the
+    /// ready has passed, so the action is sent again at once instead of waiting for another one.
+    #[tokio::test(start_paused = true)]
+    async fn an_action_lost_around_a_ready_does_not_wait_for_the_next_one() {
+        let (host, pc) = world_of();
+        host.answers(5, &[0]);
+        let gate = host.gate(5);
+        post(&host, &pc, at(1, "👍", 5, true)).await;
+        reconnect(&host, &pc).await;
+        assert_eq!(host.sent(), [5], "never twice at once");
+        host.snapshot_behind.store(true, Ordering::SeqCst);
+        gate.add_permits(2);
+        settle().await;
+        assert_eq!(host.sent(), [5, 5]);
+        assert_eq!(host.stored(), [0u64; 0]);
+    }
+
+    /// A store that takes no writes: an answered action is not sent in a loop, and an action the newer one could not
+    /// replace is not sent.
+    #[tokio::test(start_paused = true)]
+    async fn a_store_that_refuses_writes_neither_loops_nor_sends_a_superseded_action() {
+        let (host, pc) = world_of();
+        lock(&host.store).remove_fails = true;
+        post(&host, &pc, at(1, "👍", 5, true)).await;
+        all_retries().await;
+        assert_eq!(host.sent(), [5]);
+
+        let (host, pc) = world_of();
+        host.set_online(false);
+        post(&host, &pc, at(1, "👍", 5, true)).await;
+        lock(&host.store).put_fails = true;
+        post(&host, &pc, at(1, "👍", 6, false)).await;
+        reconnect(&host, &pc).await;
+        assert_eq!(host.sent(), [0u64; 0]);
     }
 }

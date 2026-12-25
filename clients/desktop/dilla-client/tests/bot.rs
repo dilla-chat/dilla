@@ -10,11 +10,14 @@ use std::time::{Duration, SystemTime};
 use dilla_client::Client;
 use dilla_client::features::bot::run::{Text, Texts, Zone};
 use dilla_client::features::bot::{RunOutcome, not_a_command};
+use dilla_client::features::role_panels::{PENDING_PREFIX, PendingAction};
 use dilla_client::state::bot::{
     Conversation, PRIVATE_RESULT_TTL_MS, PrivateResult, ReminderStatus, ResultProvider,
     ResultStatus,
 };
 use dilla_client::state::{AppState, ChannelId, CommunityId};
+use dilla_client::store::open_store;
+use dilla_client::sync::GroupRow;
 use dilla_client::testing::host::bot::{HostLine, cap, enable_bot};
 use dilla_client::testing::host::{
     Host, Person, clear_session, community, sign_up, start, start_bot_host, start_host, wait_for,
@@ -1194,6 +1197,115 @@ async fn a_bot_authored_role_panel_reaction_grant_keeps_its_own_source() {
         !holds(s, community, bjorn, readers)
     })
     .await;
+
+    // He reacts and takes it back. The two are the last messages of the group.
+    for on in [true, false] {
+        b.reactions()
+            .react(channel, panel_msg, "👍", on)
+            .await
+            .unwrap()
+            .expect("bjorn reacts, or takes it back");
+        wait_for(&b, Duration::from_secs(60), "the reaction applied", |s| {
+            let mine = s.timelines[&channel]
+                .items
+                .iter()
+                .find(|i| i.msg_id == Some(panel_msg))
+                .is_some_and(|i| i.reactions.iter().any(|r| r.mine));
+            mine == on && holds(s, community, bjorn, readers) == on
+        })
+        .await;
+    }
+    let me = b.state().borrow().account.clone();
+    let panel_seq = panel.seq.unwrap();
+    stop_and_close(b).await;
+
+    // The instance keeps no order: the older reaction, stored alone and sent again, grants the role once more. That
+    // proves the rows below are ones it accepts.
+    let last = tokio::task::spawn_blocking({
+        let pb = (pb.cfg.clone(), pb.kc.clone());
+        move || {
+            let core = open_store(&pb.0, pb.1.as_ref()).unwrap();
+            let rows = GroupRow::decode_all(&core.groups().unwrap()).unwrap();
+            let row = rows
+                .iter()
+                .find(|r| r.kind == 0 && r.target_id == channel.0)
+                .unwrap();
+            (row.group_id, row.next_seq - 1)
+        }
+    })
+    .await
+    .unwrap();
+    let action = |event_seq: u64, enabled: bool| PendingAction {
+        community_id: community.hex(),
+        channel_id: channel.hex(),
+        message_seq: panel_seq.to_string(),
+        group_id: ChannelId(last.0).hex(),
+        event_seq: event_seq.to_string(),
+        emoji: "👍".into(),
+        enabled,
+        user_id: me.user_id.unwrap().hex(),
+        device_id: me.device_id.unwrap().hex(),
+    };
+    // As the released app keyed them, by a message id: here the removal is listed before the older reaction.
+    let removal = ("00", action(last.1, false));
+    let reaction = ("ff", action(last.1 - 1, true));
+    store_actions(&pb, &[&reaction]).await;
+    let b = start(&pb).await;
+    wait_for(&b, Duration::from_secs(60), "the replayed grant", |s| {
+        holds(s, community, bjorn, readers)
+    })
+    .await;
+    stop_and_close(b).await;
+
+    // With the removal stored too, the reconnect sends only that: the role is off, and stays off.
+    store_actions(&pb, &[&removal, &reaction]).await;
+    let b = start(&pb).await;
+    wait_for(&b, Duration::from_secs(60), "the members", |s| {
+        s.members.contains_key(&community) && !holds(s, community, bjorn, readers)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    b.members()
+        .reload(community)
+        .await
+        .expect("bjorn reads the members");
+    assert!(
+        !holds(&b.state().borrow(), community, bjorn, readers),
+        "the older reaction was not sent after its removal"
+    );
     a.stop();
     b.stop();
+}
+
+/// Stops `client` and waits until its store is closed.
+async fn stop_and_close(client: Client) {
+    let probe = client.store_probe();
+    client.stop();
+    for _ in 0..200 {
+        if probe.is_closed() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the store did not close");
+}
+
+/// Stores `actions` as pending role panel actions of `person`, whose client is stopped, each under its key's end.
+async fn store_actions(person: &Person, actions: &[&(&str, PendingAction)]) {
+    let rows: Vec<(String, String)> = actions
+        .iter()
+        .map(|(key, a)| {
+            let json = serde_json::to_string(a).unwrap();
+            (format!("{PENDING_PREFIX}{}", key.repeat(16)), json)
+        })
+        .collect();
+    let (cfg, kc) = (person.cfg.clone(), person.kc.clone());
+    tokio::task::spawn_blocking(move || {
+        let mut core = open_store(&cfg, kc.as_ref()).unwrap();
+        for (key, json) in rows {
+            core.setting_put(&key, &json).unwrap();
+        }
+    })
+    .await
+    .unwrap();
 }
