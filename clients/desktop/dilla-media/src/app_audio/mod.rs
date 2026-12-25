@@ -412,11 +412,11 @@ mod tests {
 }
 
 #[cfg(test)]
-mod kind_tests {
+mod code_tests {
     use super::AppAudioError;
 
     #[test]
-    fn app_audio_error_kind_names_the_variant() {
+    fn app_audio_error_code_names_the_variant() {
         assert_eq!(AppAudioError::Unsupported.code(), "unsupported");
         assert_eq!(
             AppAudioError::Server("node Firefox".into()).code(),

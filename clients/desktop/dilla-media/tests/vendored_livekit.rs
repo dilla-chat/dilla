@@ -12,7 +12,8 @@
 //! gives libwebrtc the start bitrate once, in bits per second, with no minimum and no maximum, and the offer that
 //! becomes the local description is the one that came in, byte for byte.
 //!
-//! And nothing in the vendored file calls that rewrite, inside the block or outside it ([`calls_the_rewrite`]).
+//! And no line of the vendored file calls that rewrite as `Self::munge_x_google_start_bitrate(`, inside the block or
+//! outside it ([`calls_the_rewrite`]).
 //!
 //! The pin fails when a piece is not found, when the pieces do not compile, when a test fails, and when the tests that
 //! passed are not exactly the expected ones. The `_fails_the_pin` tests below show it failing: each changes the
@@ -506,7 +507,9 @@ fn changed(source: &str, from: &str, to: &str) -> String {
 }
 
 /// Whether the SDK's own code in `source` rewrites an offer for the start bitrate, anywhere: the block that [`pin`] runs
-/// is only a part of the file. Upstream's tests of the rewrite write `PeerTransport::` and do not count.
+/// is only a part of the file. Only the spelling `Self::` is searched, which is the one livekit 0.11.0 uses: upstream's
+/// tests of the rewrite write `PeerTransport::` and do not count, and a call of the SDK's own in that spelling would be
+/// missed.
 fn calls_the_rewrite(source: &str) -> bool {
     source.contains("Self::munge_x_google_start_bitrate(")
 }

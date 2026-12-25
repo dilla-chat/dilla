@@ -1,5 +1,6 @@
 //! What this device's coarse call statistics report says (op 58, protocol/09 § Voice, "Call stats"): the kind of path
-//! the call goes by, its ping and loss, and the frames encrypted and refused since the report before. Pure: the call's
+//! the call goes by, its ping and loss, and since the report before the frames it encrypted and
+//! those of the others it could not decrypt. Pure: the call's
 //! loop (`session.rs`) counts, reads the link and sends. A report holds no address, port or id, and nothing here logs.
 
 use std::collections::HashMap;

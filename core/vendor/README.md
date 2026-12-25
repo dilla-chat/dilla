@@ -391,7 +391,7 @@ What it costs:
 - Upstream's rewrite stays in the file as dead code, and the SDK's log line still says "Applying
   x-google-start-bitrate".
 
-The first form of this change (2026-12-24, commit `fa0ab28e1`) kept the rewrite and limited it to video sections that
+The first form of this change (2026-12-24) kept the rewrite and limited it to video sections that
 send. The same payload type then had a different fmtp in the sending section, so libwebrtc logged "A BUNDLE group
 contains a codec collision" at error level, twice for every later local offer, with the hint's value in the line. The
 desktop's default log filter lets libwebrtc's errors into the person's log file, and a screen share's hint follows its
@@ -399,9 +399,10 @@ resolution and frame rate. That is why the rewrite went.
 
 libwebrtc still logs the same collision line for payload type 111, and not from this change: twice for each answer once
 a microphone is published, because the SFU returns `usedtx=1` in the published section only. It names opus parameters
-and nothing of a share. The desktop's logger drops that line, and only that one (`is_opus_collision` in
-`clients/desktop/dilla-desktop/src/logging.rs`): a collision for a video payload type still reaches the log, because it
-is the sign that this patch was lost. libwebrtc accepts those answers; the field trial
+and nothing of a share. The desktop's logger drops that line (`is_opus_collision` in
+`clients/desktop/dilla-desktop/src/logging.rs`), and with it any other collision of two opus codecs on payload type 111,
+whichever parameter differs: a future one of another kind would be hidden too. A collision for a video payload type
+still reaches the log, because it is the sign that this patch was lost. libwebrtc accepts those answers; the field trial
 `WebRTC-SdpBundlePayloadTypeCollisionCheck` would make it refuse them, and the dropped line would be the reason. Check
 that when the prebuilt libwebrtc changes.
 
@@ -414,7 +415,8 @@ Pinned by:
   libwebrtc's types, compiles that with `rustc --test` and runs it: six tests of its own and upstream's five of
   `compute_start_bitrate_kbps`. They hold that the first video offer gives libwebrtc the start once, in bits per
   second, with no minimum or maximum, and that the offer which becomes the local description is the one that came in,
-  byte for byte. They also hold that nothing else in the file calls the rewrite. The same file shows the pin failing on
+  byte for byte. They also hold that nothing else in the file calls the rewrite as
+  `Self::munge_x_google_start_bitrate(`, the one spelling they search for. The same file shows the pin failing on
   upstream's rewrite, inside the block and before it, on a start in kilobits, on a maximum beside the start, and on a
   file without the patch.
 - dilla-media's `starting_a_camera_does_not_rebuild_the_videos_being_watched` (tests/live.rs, in CI's media call

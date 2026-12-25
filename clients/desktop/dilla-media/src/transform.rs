@@ -77,6 +77,18 @@ fn stalls_decoder(e: &SframeError) -> bool {
     )
 }
 
+/// Refusals by rule of a frame whose key this device holds: a second copy, a person the newest epoch removed (the SFU
+/// may pass on their last frames), a frame of this device's own, one of another slot. None is a sign of missing keys.
+fn refused_by_rule(e: &SframeError) -> bool {
+    matches!(
+        e,
+        SframeError::Replay
+            | SframeError::SenderMismatch
+            | SframeError::OwnKid
+            | SframeError::SlotMismatch
+    )
+}
+
 /// What one call counted, in the browser's vocabulary where one exists.
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct Stats {
@@ -90,8 +102,8 @@ pub struct Stats {
     /// `kindMismatch`, `emptyVideo`, `holdExpired`, `noSender`, `noCall`, `sif`, `passRefused`).
     pub failed: BTreeMap<String, u64>,
     /// Frames of a bound person that this device could not decrypt: refused by the key ring, or held until the hold
-    /// ended with no key for them. Not the rest of `failed`: what this device could not encrypt, the SFU's injected
-    /// frames, and a stream no person was bound to yet say nothing about keys.
+    /// ended with no key for them. Not the rest of `failed`: what the key ring refuses by rule, what this device could
+    /// not encrypt, the SFU's injected frames, and a stream no person was bound to yet say nothing about keys.
     pub undecrypted: u64,
     /// Zero-byte audio frames passed through, on each side.
     pub empty_send: u64,
@@ -522,7 +534,9 @@ impl CallMedia {
                 if info.video && stalls_decoder(&e) {
                     Self::want_key_frame(&mut s, info.handle);
                 }
-                s.stats.undecrypted += 1;
+                if !refused_by_rule(&e) {
+                    s.stats.undecrypted += 1;
+                }
                 Self::fail(&mut s, e.code())
             }
         }
@@ -803,7 +817,8 @@ mod layer_tests {
 #[cfg(test)]
 mod undecrypted_tests {
     //! `undecrypted` is what the app shows as "Frames that could not be decrypted" and reports to the instance, whose
-    //! admin is warned of key trouble by any of it: only a bound person's frame that did not open counts.
+    //! admin is warned of key trouble by any of it: only a bound person's frame that did not open counts,
+    //! and not one refused by rule.
     use super::*;
 
     const EPOCH: u64 = 4;
@@ -904,6 +919,41 @@ mod undecrypted_tests {
         let frame = sealed(&[9; NK], EPOCH);
         assert!(matches!(receive(&media, &frame), Verdict::Drop));
         assert_eq!(media.undecrypted(), 1);
+    }
+
+    /// Someone removed while talking goes on sending until the SFU puts them out: their frames, sealed in the epoch
+    /// before, are refused though the key for them is still held.
+    #[test]
+    fn a_removed_person_s_frame_is_refused_and_not_undecrypted() {
+        let media = hearing_peer();
+        media
+            .install_epoch(EPOCH + 1, &[9; NK], &[(0, ME)], 0)
+            .unwrap();
+        let verdict = receive(&media, &sealed(&BASE, EPOCH));
+        assert!(matches!(verdict, Verdict::Drop), "never played");
+        let refused = media.stats().failed;
+        assert_eq!(refused.get("E_SFRAME_SENDER_MISMATCH"), Some(&1));
+        assert_eq!(media.undecrypted(), 0);
+    }
+
+    #[test]
+    fn a_frame_that_comes_twice_is_refused_and_not_undecrypted() {
+        let media = hearing_peer();
+        let frame = sealed(&BASE, EPOCH);
+        assert!(matches!(receive(&media, &frame), Verdict::Replace));
+        assert!(matches!(receive(&media, &frame), Verdict::Drop));
+        assert_eq!(media.stats().failed.get("E_SFRAME_REPLAY"), Some(&1));
+        assert_eq!(media.undecrypted(), 0);
+    }
+
+    #[test]
+    fn a_frame_of_another_slot_is_refused_and_not_undecrypted() {
+        let media = media();
+        media.bind_remote(MIC, PEER, Slot::ScreenAudio).unwrap();
+        let verdict = receive(&media, &sealed(&BASE, EPOCH));
+        assert!(matches!(verdict, Verdict::Drop));
+        assert_eq!(media.stats().failed.get("E_SFRAME_SLOT_MISMATCH"), Some(&1));
+        assert_eq!(media.undecrypted(), 0);
     }
 
     #[test]

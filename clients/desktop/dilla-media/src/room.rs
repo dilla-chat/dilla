@@ -715,12 +715,17 @@ pub fn link_path_of(report: &[livekit::webrtc::stats::RtcStats]) -> Option<LinkP
     })
 }
 
-/// The [`LinkPath`] a call's media goes by: the publisher's connection's, else the subscriber's.
-pub fn path_in_use(
+/// The ping and the [`LinkPath`] of the connection a call's media goes by: the publisher's when it has a path, else the
+/// subscriber's. Both are of one connection, so a path whose round trip is not measured yet has no ping. With no path at
+/// all, the ping is the first one measured.
+pub fn link_in_use(
     publisher: &[livekit::webrtc::stats::RtcStats],
     subscriber: &[livekit::webrtc::stats::RtcStats],
-) -> Option<LinkPath> {
-    link_path_of(publisher).or_else(|| link_path_of(subscriber))
+) -> (Option<u32>, Option<LinkPath>) {
+    [publisher, subscriber]
+        .into_iter()
+        .find_map(|report| Some((rtt_ms_of(report), Some(link_path_of(report)?))))
+        .unwrap_or_else(|| (rtt_ms_of(publisher).or_else(|| rtt_ms_of(subscriber)), None))
 }
 
 /// The log line of a connection's path: `call link: pc=<publisher|subscriber> candidate=<type> proto=<p> relay=<p|->`.
@@ -994,9 +999,10 @@ impl LinkRead {
         subscriber: &[livekit::webrtc::stats::RtcStats],
     ) -> LinkRead {
         use livekit::webrtc::stats::RtcStats;
+        let (rtt_ms, path) = link_in_use(publisher, subscriber);
         let mut read = LinkRead {
-            rtt_ms: rtt_ms_of(publisher).or_else(|| rtt_ms_of(subscriber)),
-            path: path_in_use(publisher, subscriber),
+            rtt_ms,
+            path,
             ..LinkRead::default()
         };
         for s in publisher.iter().chain(subscriber) {
@@ -2251,7 +2257,8 @@ impl Call {
 
     /// The video this device receives now: the inbound statistics of each remote camera or screen it is subscribed to.
     /// The check that an event rebuilt no watched video: libwebrtc starts a rebuilt receive stream without a key frame,
-    /// so it asks for one, and with its counts at zero. Logs nothing.
+    /// so it asks for one, and with its counts at zero. For the live tests' peer only (`examples/call-peer.rs`); the
+    /// app does not call it. Logs nothing.
     pub async fn received_video(&self) -> Vec<(StreamKey, ReceivedVideo)> {
         use livekit::webrtc::stats::RtcStats;
         let Ok(stats) = self.room().get_stats().await else {
@@ -4561,6 +4568,37 @@ mod link_path_tests {
             LinkRead::of(&relayed, &direct).path,
             crate::ConnRead::of(&relayed, &direct, &sources).path
         );
+    }
+
+    /// The ping is that of the connection the path is of: a publisher's path without a measured round trip yet says no
+    /// ping, not the subscriber's.
+    #[test]
+    fn the_ping_and_the_path_are_of_one_connection() {
+        let answered = |mut report: Vec<RtcStats>, rtt: f64| {
+            for s in &mut report {
+                if let RtcStats::CandidatePair(p) = s {
+                    p.candidate_pair.current_round_trip_time = rtt;
+                    p.candidate_pair.responses_received = u64::from(rtt > 0.0);
+                }
+            }
+            report
+        };
+        let relayed = answered(report(Type::Relay, "udp", Some(Relay::Tcp)), 0.0);
+        let direct = answered(report(Type::Srflx, "udp", None), 0.03);
+        let sources = crate::LocalSources::default();
+        let read = |publisher: &[RtcStats], subscriber: &[RtcStats]| {
+            let link = LinkRead::of(publisher, subscriber);
+            let conn = crate::ConnRead::of(publisher, subscriber, &sources);
+            assert_eq!((link.rtt_ms, link.path), (conn.rtt_ms, conn.path));
+            (link.rtt_ms, link.path.map(|p| p.candidate))
+        };
+        assert_eq!(read(&relayed, &direct), (None, Some(Type::Relay)));
+        assert_eq!(read(&direct, &relayed), (Some(30), Some(Type::Srflx)));
+        assert_eq!(read(&[], &direct), (Some(30), Some(Type::Srflx)));
+        // With no path at all, a ping is still a ping.
+        let mut no_local = direct;
+        no_local.remove(0);
+        assert_eq!(read(&[], &no_local), (Some(30), None));
     }
 
     /// The line is logged only when a connection's path changes, not on every 2 s link read.
