@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::{Host, repo_root};
+use crate::features::utilities::time::days_from_civil;
 
 /// How long a Bot start may take to log "bot service healthy" (the web specs' `WAIT_MS` on CI).
 pub const BOT_START: Duration = Duration::from_secs(90);
@@ -202,13 +203,7 @@ fn rfc3339(text: &str) -> Option<SystemTime> {
         }
         _ => return None,
     };
-    // The days from 1970-01-01 to the civil date (proleptic Gregorian), counted in years that begin in March.
-    let years = if month <= 2 { year - 1 } else { year };
-    let (era, year_of_era) = (years.div_euclid(400), years.rem_euclid(400));
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let days = era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100
-        + day_of_year
-        - 719_468;
+    let days = days_from_civil(year, month, day);
     let unix = days * 86_400 + hour * 3600 + minute * 60 + second - east;
     Some(SystemTime::UNIX_EPOCH + Duration::new(u64::try_from(unix).ok()?, nanos))
 }

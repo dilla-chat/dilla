@@ -434,7 +434,7 @@ fn g2_warning() -> &'static str {
 
 /// How long tasks on this machine have waited since it started, in µs: the `some` totals of Linux's /proc/pressure/io
 /// and /proc/pressure/cpu, which count every process. `None` where there are none (another system, a kernel built
-/// without them).
+/// without them): a missed measurement says so ([`g2_explain`]).
 #[derive(Clone, Copy)]
 struct Pressure {
     io: u64,
@@ -475,73 +475,6 @@ struct Waited {
     cpu_ms: f64,
 }
 
-/// When this process's gateway sockets wrote and read a frame, taken from the websocket library's own trace lines:
-/// tungstenite logs one as it writes a frame and one as it has read one. Only the time is kept, and which of the two it
-/// was, told by the line's fixed first words: the frame in the line is never formatted. Other log lines are ignored.
-///
-/// It is the process's logger, at trace level, so it sees every client of the process: G2 runs alone (its own cargo
-/// call in the workflow), and then the frames are its one client's. A library that words these lines differently leaves
-/// this empty; the G2 test says so in the run's log the first time it measures.
-struct SocketTap {
-    /// Each frame's time, and whether it was read (not written).
-    frames: std::sync::Mutex<Vec<(std::time::Instant, bool)>>,
-}
-
-/// The most frames [`SocketTap`] holds between two [`SocketTap::take`]s.
-const SOCKET_TAP_HOLDS: usize = 65_536;
-
-static SOCKET_TAP: SocketTap = SocketTap {
-    frames: std::sync::Mutex::new(Vec::new()),
-};
-
-impl SocketTap {
-    /// Starts the tap, unless this process already has a logger.
-    fn start() {
-        if log::set_logger(&SOCKET_TAP).is_ok() {
-            log::set_max_level(log::LevelFilter::Trace);
-        }
-    }
-
-    /// The frames since the last call, oldest first.
-    fn take(&self) -> Vec<(std::time::Instant, bool)> {
-        std::mem::take(&mut *self.frames.lock().unwrap())
-    }
-}
-
-impl log::Log for SocketTap {
-    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
-        m.target() == "tungstenite::protocol::frame"
-    }
-
-    fn log(&self, r: &log::Record<'_>) {
-        /// Takes the line's first fixed words and stops the formatting there, before the frame.
-        struct FirstWords(Option<bool>);
-        impl std::fmt::Write for FirstWords {
-            fn write_str(&mut self, words: &str) -> std::fmt::Result {
-                self.0 = match words {
-                    w if w.starts_with("writing frame") => Some(false),
-                    w if w.starts_with("received frame") => Some(true),
-                    _ => None,
-                };
-                Err(std::fmt::Error)
-            }
-        }
-        if !self.enabled(r.metadata()) {
-            return;
-        }
-        let mut first = FirstWords(None);
-        let _ = std::fmt::write(&mut first, *r.args());
-        if let Some(read) = first.0 {
-            let mut frames = self.frames.lock().unwrap();
-            if frames.len() < SOCKET_TAP_HOLDS {
-                frames.push((std::time::Instant::now(), read));
-            }
-        }
-    }
-
-    fn flush(&self) {}
-}
-
 /// One timed command of a G2 measurement.
 struct G2Command {
     /// When it was sent, from the measurement's start.
@@ -550,11 +483,6 @@ struct G2Command {
     ms: f64,
     /// What this machine's tasks waited for in that time.
     waited: Option<Waited>,
-    /// When the client's socket wrote a frame in that time, in ms from the send ([`SocketTap`]). One of them is the
-    /// command.
-    wrote: Vec<f64>,
-    /// When it read one. The instance's 202 is the one right after the command, and the answer is the last.
-    read: Vec<f64>,
 }
 
 /// One G2 measurement ([`g2_measure`]).
@@ -575,8 +503,7 @@ struct G2Measurement {
 /// (the web's `pingMs`), so it is the median of ten socket reads of the installation on the same connection. Then
 /// [`G2_RUNS`] `/remind` runs, one after the other and numbered from `first`, each timed from the send (the picker's Enter
 /// calls `run_command`) to the moment its private row first shows the Bot's answer (no longer the pending copy). The
-/// machine's waits are read before a send and after its answer, outside the timed stretch, and the socket's frames are
-/// sorted into the commands afterwards.
+/// machine's waits are read before a send and after its answer, outside the timed stretch.
 async fn g2_measure(
     client: &Client,
     here: Conversation,
@@ -604,15 +531,11 @@ async fn g2_measure(
         Pressure::now(),
     );
     let mut commands = Vec::with_capacity(G2_RUNS);
-    let mut starts = Vec::with_capacity(G2_RUNS);
-    // The frames from before the measurement are not its own.
-    SOCKET_TAP.take();
     for run in first..first + G2_RUNS {
         let mut rx = client.state();
         rx.borrow_and_update();
         let before = Pressure::now();
         let start = std::time::Instant::now();
-        starts.push(start);
         let row = run_bot(
             client,
             here,
@@ -636,28 +559,10 @@ async fn g2_measure(
             sent: start.duration_since(began_at),
             ms: first_answer.as_secs_f64() * 1000.0,
             waited: before.zip(Pressure::now()).map(|(b, a)| a.since(b)),
-            wrote: Vec::new(),
-            read: Vec::new(),
         });
         let r = settled(client, here, row, Duration::from_secs(90)).await;
         // A refusal here can be the Bot's reminder quota, should it drop under what this test leaves ([`G2_MEASUREMENTS`]).
         assert_eq!(r.status, ResultStatus::Success, "{r:?}");
-    }
-    for (at, read) in SOCKET_TAP.take() {
-        // The command that was running at `at`, if one was: the last one sent by then, until its first answer.
-        let Some(i) = starts.iter().rposition(|start| *start <= at) else {
-            continue;
-        };
-        let after = at.duration_since(starts[i]).as_secs_f64() * 1000.0;
-        if after <= commands[i].ms {
-            let command = &mut commands[i];
-            if read {
-                &mut command.read
-            } else {
-                &mut command.wrote
-            }
-            .push(after);
-        }
     }
     let last = commands.last().expect("G2_RUNS commands");
     G2Measurement {
@@ -671,37 +576,29 @@ async fn g2_measure(
 
 /// The most of the host's lines [`g2_explain`] repeats.
 const G2_LINES_SHOWN: usize = 60;
-/// The most frame times it gives for one command, written or read.
-const G2_FRAMES_SHOWN: usize = 24;
 
 /// What measurement `number`, which missed `budget`, says of itself for the run's log: each command over the budget with
-/// when it ran, the frames on the client's socket and what the machine waited for meanwhile, then each line the instance
-/// and its Bot logged during the measurement (`said`), placed by the line's own time. Durations and the fixed names of
-/// stages only ([`HostLine`], [`SocketTap`]): never an id, a name or content.
+/// when it ran and what the machine waited for meanwhile, then each line the instance and its Bot logged during the
+/// measurement (`said`), placed by the line's own time. Durations and the fixed names of stages only ([`HostLine`]):
+/// never an id, a name or content.
 ///
-/// What the test host can time of a command is what its own process sees: Enter, the frames on the client's socket and
-/// the row. The command is one of the frames written (the client seals it first), the instance's 202 is the frame read
-/// right after it (sent once the Bot's connection has the command), and the answer is the last frame read. The frames do
-/// not say which they are: the Bot's hint and the client's reads of the catalog after it (at most four a second) are
-/// among them, so the commands with one frame written are given to compare with. That splits the client's share and the
-/// instance's accept from the rest. The rest is one leg: the instance and the Bot log a command only when it waits or
-/// fails, so nothing says when the Bot got the command or when it answered. That leg is read by what stands beside it:
+/// The test host times a command as one leg, Enter to its first answer: the instance and the Bot log a command only when
+/// it waits or fails, so nothing says when either got the command or when the Bot answered. The leg is read by what
+/// stands beside it:
 /// - a helper wait or a rate-limit wait logged during the command is time in the Bot (`interactive`: the command waited
 ///   behind other work; `background`: other work waited that long behind a helper call, this command's if no other ran);
 /// - a wait for I/O as long as the overrun is a stalled disk: for a `/remind` the Bot's helper commits to disk twice. The
 ///   waits count every process on the machine, so they say that a disk stalled, not whose write it held;
-/// - a wait for a CPU as long as the overrun is a starved machine, on any leg;
+/// - a wait for a CPU as long as the overrun is a starved machine;
 /// - none of these leaves a wait in the path itself, which is what a regression looks like.
 fn g2_explain(number: usize, m: &G2Measurement, budget: f64, said: &[HostLine]) -> Vec<String> {
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
-    let waits = |w: Option<Waited>| {
-        w.map(|w| {
-            format!(
-                "; in that time some process on this machine waited {:.0} ms for I/O and {:.0} ms for a CPU",
-                w.io_ms, w.cpu_ms
-            )
-        })
-        .unwrap_or_default()
+    let waits = |w: Option<Waited>| match w {
+        Some(w) => format!(
+            "; in that time some process on this machine waited {:.0} ms for I/O and {:.0} ms for a CPU",
+            w.io_ms, w.cpu_ms
+        ),
+        None => "; no I/O or CPU wait figures on this system (/proc/pressure)".to_owned(),
     };
     let slow: Vec<(usize, &G2Command)> = m
         .commands
@@ -709,65 +606,18 @@ fn g2_explain(number: usize, m: &G2Measurement, budget: f64, said: &[HostLine]) 
         .enumerate()
         .filter(|(_, c)| c.ms > budget)
         .collect();
-    let frames = |verb: &str, at: &[f64]| {
-        let mut shown: Vec<String> = at
-            .iter()
-            .take(G2_FRAMES_SHOWN)
-            .map(|t| format!("{t:.0}"))
-            .collect();
-        if at.len() > G2_FRAMES_SHOWN {
-            shown.push(format!("{} more", at.len() - G2_FRAMES_SHOWN));
-        }
-        match shown.split_last() {
-            None => format!("none {verb}"),
-            Some((only, [])) => format!("{verb} at {only}"),
-            Some((last, rest)) => format!("{verb} at {} and {last}", rest.join(", ")),
-        }
-    };
     let mut out = Vec::new();
     for (i, c) in &slow {
         out.push(format!(
             "G2 measurement {number}: command {} of {G2_RUNS} took {:.0} ms from Enter to its first answer, from {:.0} to \
-             {:.0} ms of the measurement; frames on the client's socket, in ms from Enter: {}, {}{}",
+             {:.0} ms of the measurement{}",
             i + 1,
             c.ms,
             ms(c.sent),
             ms(c.sent) + c.ms,
-            frames("written", &c.wrote),
-            frames("read", &c.read),
             waits(c.waited)
         ));
     }
-    // The commands whose one frame written can only be the command itself.
-    let median = |mut of: Vec<f64>| {
-        of.sort_by(f64::total_cmp);
-        of.get(of.len() / 2).copied()
-    };
-    let alone: Vec<&G2Command> = m.commands.iter().filter(|c| c.wrote.len() == 1).collect();
-    let written = median(alone.iter().map(|c| c.wrote[0]).collect());
-    let accepted = median(
-        alone
-            .iter()
-            .filter_map(|c| {
-                c.read
-                    .iter()
-                    .find(|r| **r >= c.wrote[0])
-                    .map(|r| r - c.wrote[0])
-            })
-            .collect(),
-    );
-    out.push(match (written, accepted) {
-        (Some(written), Some(accepted)) => format!(
-            "G2 measurement {number}: to compare, the {} commands with one frame written wrote it {written:.0} ms after \
-             Enter and read the next frame {accepted:.1} ms later (medians)",
-            alone.len()
-        ),
-        _ if m.commands.iter().all(|c| c.wrote.is_empty() && c.read.is_empty()) => format!(
-            "G2 measurement {number}: no frame of the client's socket was seen: the websocket library's trace lines did \
-             not reach this test's SocketTap"
-        ),
-        _ => format!("G2 measurement {number}: no command has one frame written to compare with"),
-    });
     out.push(format!(
         "G2 measurement {number}: its {G2_RUNS} commands took {:.0} ms in all{}",
         ms(m.took),
@@ -814,10 +664,10 @@ fn g2_explain(number: usize, m: &G2Measurement, budget: f64, said: &[HostLine]) 
         ));
     }
     out.push(format!(
-        "G2 measurement {number}: of the frames, the command is one of those written, the instance's 202 is read right \
-         after it and the answer is the last one read; the others are the Bot's hint and the client's reads of the catalog \
-         after it. From the 202 to the answer is one leg: nothing the test host reads says when the Bot got a command or \
-         when it answered"
+        "G2 measurement {number}: how to read this: a wait the Bot logged during a slow command is time in the Bot; a wait \
+         for I/O or for a CPU as long as the overrun is a stalled disk or a starved machine; with none of these the wait is \
+         in the path itself. Nothing the test host reads says when the instance or the Bot got a command or when the Bot \
+         answered"
     ));
     out
 }
@@ -836,7 +686,6 @@ fn g2_explain(number: usize, m: &G2Measurement, budget: f64, said: &[HostLine]) 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
 async fn enter_to_first_answer_is_within_rtt_plus_100ms_at_p95() {
-    SocketTap::start();
     let (host, pa, _pb, c) = two_people_with_bot("t28-g2").await;
     let a = start(&pa).await;
     let channel = general(&a, c).await;
@@ -872,15 +721,6 @@ async fn enter_to_first_answer_is_within_rtt_plus_100ms_at_p95() {
             shown.join(" ")
         );
         let verdict = g2_verdict(missed.len(), &figures, budget);
-        if number == 1 && m.commands.iter().all(|c| c.wrote.is_empty()) {
-            // Not a failure: the budget is measured without them. Said in every run until it is mended, because the
-            // next miss would explain itself without its frames.
-            past_capture(&[format!(
-                "{}G2: no frame of the client's socket was seen in {G2_RUNS} commands: tests/bot.rs SocketTap reads the \
-                 websocket library's trace lines, which may be worded differently now",
-                g2_warning()
-            )]);
-        }
         if verdict == G2Verdict::Met {
             eprintln!("G2 {line}");
             break;
@@ -946,50 +786,10 @@ fn a_g2_measurement_is_taken_again_only_after_a_narrow_miss() {
     );
 }
 
-/// The socket tap keeps a time for each frame the websocket library says it wrote or read, and never formats the frame.
-#[test]
-fn the_socket_tap_times_a_frame_and_never_formats_it() {
-    struct Frame;
-    impl std::fmt::Display for Frame {
-        fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            panic!("the frame was formatted");
-        }
-    }
-    let tap = SocketTap {
-        frames: std::sync::Mutex::new(Vec::new()),
-    };
-    let say = |target: &str, args: std::fmt::Arguments<'_>| {
-        let record = log::Record::builder()
-            .target(target)
-            .level(log::Level::Trace)
-            .args(args)
-            .build();
-        log::Log::log(&tap, &record);
-    };
-    say(
-        "tungstenite::protocol::frame",
-        format_args!("writing frame {Frame}"),
-    );
-    say(
-        "tungstenite::protocol::frame",
-        format_args!("received frame {Frame}"),
-    );
-    say(
-        "tungstenite::protocol::frame",
-        format_args!("no frame received"),
-    );
-    // Another module's line is not looked at, whatever it says.
-    say(
-        "tungstenite::protocol",
-        format_args!("received frame {Frame}"),
-    );
-    let read: Vec<bool> = tap.take().into_iter().map(|(_, read)| read).collect();
-    assert_eq!(read, [false, true]);
-}
-
-/// Flakes review I3.2: a missed measurement says when each slow command ran, its legs, and what the instance and its Bot
-/// logged meanwhile, in durations and fixed stage names. Nothing else of a host line is repeated: not an id, a name, an address
-/// or a message the test host does not list.
+/// Flakes review I3.2: a missed measurement says when each slow command ran, what the machine waited for and what the
+/// instance and its Bot logged meanwhile, in durations and fixed stage names, and says so where the machine gives no wait
+/// figures. Nothing else of a host line is repeated: not an id, a name, an address or a message the test host does not
+/// list.
 #[test]
 fn a_missed_g2_measurement_explains_itself_without_repeating_a_host_line() {
     // 2027-01-15T08:00:00Z.
@@ -1001,24 +801,20 @@ fn a_missed_g2_measurement_explains_itself_without_repeating_a_host_line() {
             io_ms: 180.4,
             cpu_ms: 2.0,
         }),
-        // The command and its 202, then the answer.
-        wrote: vec![24.6],
-        read: vec![25.1, ms - 1.0],
     };
     let m = G2Measurement {
         rtt: 0.5,
         began,
         commands: vec![
             command(0, 30.0),
-            // The Bot's hint and two reads of the catalog fell into the slow one.
+            command(40, 277.0),
+            // As on a system without /proc/pressure.
             G2Command {
-                wrote: vec![24.2, 169.0, 169.4],
-                read: vec![25.0, 168.8, 169.3, 170.1, 276.0],
-                ..command(40, 277.0)
+                waited: None,
+                ..command(400, 131.0)
             },
-            command(330, 31.0),
         ],
-        took: Duration::from_millis(361),
+        took: Duration::from_millis(531),
         waited: None,
     };
     let said: Vec<HostLine> = [
@@ -1034,12 +830,11 @@ fn a_missed_g2_measurement_explains_itself_without_repeating_a_host_line() {
     .collect();
     let text = g2_explain(1, &m, 100.5, &said).join("\n") + "\n";
     for expected in [
-        "command 2 of 48 took 277 ms from Enter to its first answer, from 40 to 317 ms of the measurement; frames on the \
-         client's socket, in ms from Enter: written at 24, 169 and 169, read at 25, 169, 169, 170 and 276; in that time \
+        "command 2 of 48 took 277 ms from Enter to its first answer, from 40 to 317 ms of the measurement; in that time \
          some process on this machine waited 180 ms for I/O and 2 ms for a CPU\n",
-        "to compare, the 2 commands with one frame written wrote it 25 ms after Enter and read the next frame 0.5 ms later \
-         (medians)\n",
-        "its 48 commands took 361 ms in all\n",
+        "command 3 of 48 took 131 ms from Enter to its first answer, from 400 to 531 ms of the measurement; no I/O or CPU \
+         wait figures on this system (/proc/pressure)\n",
+        "its 48 commands took 531 ms in all; no I/O or CPU wait figures on this system (/proc/pressure)\n",
         "logged 5 lines in that time:\n",
         "at 250 ms: INFO bot helper gate wait, priority background, 66 ms, during command 2\n",
         "at 300 ms: INFO bot rate limiter wait, priority interactive, 125 ms, during command 2\n",
@@ -1051,7 +846,6 @@ fn a_missed_g2_measurement_explains_itself_without_repeating_a_host_line() {
     }
     for kept_out in [
         "command 1 of",
-        "command 3 of",
         "7d2a22",
         "installation",
         "ada",
