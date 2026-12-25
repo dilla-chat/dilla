@@ -69,16 +69,19 @@ export function draftIsComplete(jobs) {
  */
 export const SIGN_WATCHDOG_JOB = 'starved-watchdog';
 export const SIGN_STARVED_MARKER = 'A build job never got a runner';
+export const SIGN_CANCEL_STEP = 'Cancel this run';
 export const SIGN_BUILD_JOBS = ['build-mac', 'build-win'];
 
 /**
  * Whether a cancelled sign run was ended by its watchdog and nothing in it really failed. A run a person cancelled has
- * no succeeded marker step, and is never dispatched afresh: cancelling a release must stop it. Jobs cancelled after they
+ * no succeeded marker step, and is never dispatched afresh: cancelling a release must stop it. When GitHub refused the
+ * watchdog's cancel (its step failed), the run went on and a later cancel was not the watchdog's either. Jobs cancelled after they
  * started are the watchdog's doing here, so they do not count as failures, but one with a failed step does.
  */
 export function signStarvedAndStopped(jobs) {
   const ended = (item, ...conclusions) => item?.status === 'completed' && conclusions.includes(item.conclusion);
-  const marked = jobs.some((job) => job?.name === SIGN_WATCHDOG_JOB && job.steps?.some((step) => step?.name === SIGN_STARVED_MARKER && ended(step, 'success')));
+  const watchdogStep = (name, conclusion) => jobs.some((job) => job?.name === SIGN_WATCHDOG_JOB && job.steps?.some((step) => step?.name === name && ended(step, conclusion)));
+  const marked = watchdogStep(SIGN_STARVED_MARKER, 'success') && !watchdogStep(SIGN_CANCEL_STEP, 'failure');
   const failed = jobs.some((job) => job?.name !== SIGN_WATCHDOG_JOB && [job, ...(job?.steps ?? [])].some((item) => ended(item, 'failure', 'timed_out')));
   return marked && !failed && jobs.some((job) => SIGN_BUILD_JOBS.includes(job?.name) && neverStarted(job));
 }
@@ -125,10 +128,10 @@ async function call({ token, fetchImpl, sleep, path, method = 'GET', body }) {
 }
 
 /**
- * Whether another "desktop sign" run for the tag, created after run `runId`, is still queued, in progress or waiting: a
- * person dispatched one meanwhile, and a second would race it. GitHub's run ids grow with creation, so a later run has a
- * larger id. One page, newest first, is plenty. A list that cannot be read throws: a wrong second sign run is worse than
- * a late one, so nothing is dispatched and the failed job makes a person look.
+ * Whether another "desktop sign" run for the tag than `runId` is still queued, in progress or waiting: a person
+ * dispatched one meanwhile, or an older one still builds or is held. The gate would refuse a fresh run beside it. One
+ * page, newest first, is plenty. A list that cannot be read throws: a wrong second sign run is worse than a late one,
+ * so nothing is dispatched and the failed job makes a person look.
  */
 export async function signRunInFlight({ api, repository, tag, runId }) {
   const body = await call({ ...api, path: `/repos/${repository}/actions/workflows/desktop-sign.yml/runs?per_page=${PAGE_SIZE}` });
@@ -136,7 +139,7 @@ export async function signRunInFlight({ api, repository, tag, runId }) {
   if (!Array.isArray(runs) || !runs.every((r) => Number.isSafeInteger(r?.id) && typeof r.status === 'string')) {
     throw new Error(`run ${runId}: the list of desktop sign runs is malformed; nothing dispatched (RELEASING.md)`);
   }
-  return runs.some((r) => r.id > Number(runId) && r.status !== 'completed' && SIGN_TITLE.exec(r.display_title ?? '')?.[1] === tag);
+  return runs.some((r) => r.id !== Number(runId) && r.status !== 'completed' && SIGN_TITLE.exec(r.display_title ?? '')?.[1] === tag);
 }
 
 export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), log = (line) => console.log(line) } = {}) {

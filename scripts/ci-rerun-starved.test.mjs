@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AGGREGATE_JOBS, draftIsComplete, run, shouldRerun, SIGN_ATTACH_JOB, SIGN_PATH, SIGN_STARVED_MARKER, SIGN_TITLE, SIGN_WATCHDOG_JOB, signRedispatchTag, signRunInFlight, signStarvedAndStopped, starvedJobs } from './ci-rerun-starved.mjs';
+import { AGGREGATE_JOBS, draftIsComplete, run, shouldRerun, SIGN_ATTACH_JOB, SIGN_CANCEL_STEP, SIGN_PATH, SIGN_STARVED_MARKER, SIGN_TITLE, SIGN_WATCHDOG_JOB, signRedispatchTag, signRunInFlight, signStarvedAndStopped, starvedJobs } from './ci-rerun-starved.mjs';
 
 // Same shape as job() in ci-watchdog.test.py.
 function job(name, { status = 'completed', conclusion = 'success', steps = [], runner_name = 'runner-1' } = {}) {
@@ -322,8 +322,10 @@ test('a_sign_run_whose_draft_is_complete_is_not_dispatched_again', async () => {
 // 51756321181's (a run cancelled by its own job: the watcher's job is cancelled, its steps keep their success).
 const step = (name, conclusion = 'success') => ({ name, status: 'completed', conclusion });
 const watchdogJob = (over = {}, marker = step(SIGN_STARVED_MARKER)) => job(SIGN_WATCHDOG_JOB, {
-  conclusion: 'cancelled', steps: [step('Set up job'), step('Watch'), ...(marker ? [marker] : []), step('End this run')], ...over,
+  conclusion: 'cancelled', steps: [step('Set up job'), step('Watch'), ...(marker ? [marker] : []), step('Cancel this run')], ...over,
 });
+/** GitHub refused the watchdog's cancel, so the run went on. */
+const refusedCancel = () => watchdogJob({ conclusion: 'failure', steps: [step('Set up job'), step(SIGN_STARVED_MARKER), step(SIGN_CANCEL_STEP, 'failure')] });
 const stoppedWin = () => job('build-win', { conclusion: 'cancelled', steps: [step('Set up job'), step('Build the release binary', 'cancelled'), step('Digests', 'skipped')] });
 const stoppedJobs = ({ watchdog = watchdogJob(), win = stoppedWin(), mac = starved('build-mac') } = {}) => [
   job('gate'), mac, win, ...(watchdog ? [watchdog] : []), ...['sign', 'attach', 'publish', 'store-submit', 'feed'].map(skipped),
@@ -361,6 +363,7 @@ test('a_sign_run_a_person_cancelled_is_never_dispatched_afresh', async () => {
     'the watchdog never reached the marker': stoppedJobs({ watchdog: watchdogJob({}, null) }),
     'the marker was skipped': stoppedJobs({ watchdog: watchdogJob({}, step(SIGN_STARVED_MARKER, 'skipped')) }),
     'the marker was cancelled': stoppedJobs({ watchdog: watchdogJob({}, step(SIGN_STARVED_MARKER, 'cancelled')) }),
+    "the watchdog's cancel had been refused, and a person cancelled later": stoppedJobs({ watchdog: refusedCancel() }),
     'the marker had not ended': stoppedJobs({ watchdog: watchdogJob({}, { name: SIGN_STARVED_MARKER, status: 'in_progress', conclusion: null }) }),
     'a step of that name in another job': [...stoppedJobs({ watchdog: null }), job('other', { steps: [step(SIGN_STARVED_MARKER)] })],
     'the marker, but every build had a runner': stoppedJobs({ mac: job('build-mac', { conclusion: 'cancelled' }) }),
@@ -399,7 +402,7 @@ test('a_cancelled_sign_run_keeps_the_other_rules', async () => {
 
 test('the_watchdog_itself_never_decides_a_failed_sign_run', async () => {
   // It broke, or never got a runner: the starved build is still dispatched afresh when the run ends by itself.
-  for (const watchdog of [job(SIGN_WATCHDOG_JOB, { conclusion: 'failure' }), job(SIGN_WATCHDOG_JOB, { conclusion: 'cancelled' }), starved(SIGN_WATCHDOG_JOB), watchdogJob({ conclusion: 'success' })]) {
+  for (const watchdog of [job(SIGN_WATCHDOG_JOB, { conclusion: 'failure' }), job(SIGN_WATCHDOG_JOB, { conclusion: 'cancelled' }), starved(SIGN_WATCHDOG_JOB), watchdogJob({ conclusion: 'success' }), refusedCancel()]) {
     const w = signWorld({ jobs: [...signJobs(), watchdog] });
     assert.equal(await run(envFor({}), { fetchImpl: w.fetchImpl, log: () => {} }), true, watchdog.conclusion);
     assert.equal(posts(w).length, 1);
@@ -428,9 +431,12 @@ test('no_second_sign_run_is_dispatched_while_one_for_the_tag_is_in_flight', asyn
       assert.equal(lines.length, 1);
       assert.match(lines[0], /another desktop sign run for desktop-v0\.2\.0-alpha\.33 is queued or in progress; nothing dispatched/);
     }
+    // An older one counts too: the fresh run's gate would refuse beside it, and it may still publish the draft.
+    const older = signWorld({ jobs, signRuns: [signRun({ status: 'completed' }), other({ id: 41 })] });
+    assert.equal(await run(envFor({ RUN_CONCLUSION: conclusion }), { fetchImpl: older.fetchImpl, log: () => {} }), false, 'an older run of the tag');
+    assert.deepEqual(posts(older), []);
     for (const [what, signRuns] of Object.entries({
       'a completed run of the tag': [other({ status: 'completed' })],
-      'an earlier run of the tag': [other({ id: 41 })],
       'the starved run itself, not yet shown as completed': [signRun({ status: 'in_progress' })],
       'a run of another tag': [other({ display_title: 'desktop sign desktop-v0.2.0-alpha.330' })],
       'no run at all': [],

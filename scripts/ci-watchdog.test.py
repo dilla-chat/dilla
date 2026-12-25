@@ -661,10 +661,11 @@ class SignWatchdogTests(unittest.TestCase):
         self.assertEqual([(r.get_method(), r.full_url) for r, _ in transport.requests],
                          [("POST", "https://api.github.com/repos/owner/repo/actions/runs/123/cancel")])
 
-    def test_a_refused_cancel_never_fails_the_job(self):
+    def test_a_refused_cancel_fails_its_step_so_the_marker_no_longer_counts(self):
+        # The run goes on, so the marker must not speak for a later cancel, a person's. The job may fail (continue-on-error).
         error = HTTPError("https://api.github.com", 403, "test-token", {}, io.BytesIO(b"test-token"))
         result, _, _, _, text = self.main("sign-cancel", [error])
-        self.assertEqual(result, 0)
+        self.assertEqual(result, 1)
         self.assertIn("::warning::", text)
         self.assertNotIn("test-token", text)
 
@@ -675,7 +676,8 @@ class SignWatchdogTests(unittest.TestCase):
             for mode in ["sign-watch", "sign-cancel"]:
                 with self.subTest(changes=changes, mode=mode):
                     result, output, transport, _, _ = self.main(mode, [], changes)
-                    self.assertEqual((result, output, transport.requests), (0, "", []))
+                    # The watch gives up green; a cancel that was never asked for is a refused one.
+                    self.assertEqual((result, output, transport.requests), (0 if mode == "sign-watch" else 1, "", []))
 
     def test_an_unknown_mode_does_nothing(self):
         result, output, transport, _, text = self.main("sign-everything", [])

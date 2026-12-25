@@ -5,7 +5,9 @@ If the watchdog itself breaks it stops watching and exits 0: losing the watcher 
 
 Two more modes serve desktop-sign.yml's starved-watchdog job, which ends a release's sign run only when GitHub never
 gave its Mac or Windows build a runner: `sign-watch` watches the two builds and writes `starved=true` to GITHUB_OUTPUT,
-and `sign-cancel` cancels the run. The marker step between them tells ci-rerun-starved.mjs who cancelled."""
+and `sign-cancel` cancels the run. The marker step between them tells ci-rerun-starved.mjs who cancelled. A cancel that
+GitHub refused exits 1: the run goes on, so the failed step takes the marker back, and a person's later cancel of that
+run is not taken for this one. That job may fail without failing its run."""
 from http.client import HTTPException
 import json
 import os
@@ -295,8 +297,9 @@ def run_mode(argv):
 
 
 def main(argv=()):
+    argv = list(argv)
     try:
-        run_mode(list(argv))
+        run_mode(argv)
     except Exception as error:
         # Requests sanitize network failures; unexpected exceptions reveal only
         # their type. Never dump headers, API bodies or the bearer token.
@@ -305,6 +308,7 @@ def main(argv=()):
         if token:
             detail = detail.replace(token, "***")
         print(f"::warning::CI watchdog stopped watching: {detail}", file=sys.stderr)
+        return 1 if argv == ["sign-cancel"] else 0
     return 0
 
 
