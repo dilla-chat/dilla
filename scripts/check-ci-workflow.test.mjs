@@ -3076,6 +3076,39 @@ test('the GPUI release tag gate, permissions and triggers are enforced', () => {
   assertReported(gpuiReleaseProblems((t) => t.replace('          persist-credentials: false\n      - name: The checkout is the tagged commit', '          persist-credentials: false\n          ref: main\n      - name: The checkout is the tagged commit')), 'checks out ref main');
 });
 
+// The bridge pin (backlog R5): a wrong pin fails minutes after the tag push, not in build-win beside a Mac job.
+test('the_release_tag_job_checks_the_bridge_pin_before_anything_is_built', () => {
+  const { steps } = yaml.load(REAL_GPUI_RELEASE).jobs.tag;
+  const name = 'The Windows bridge pin is a published setup';
+  const at = steps.findIndex((s) => s.name === name);
+  assert.deepEqual(steps[at], { name, env: { GH_TOKEN: '${{ github.token }}' }, run: 'node scripts/desktop-gpui-win-bridge.mjs check --pin clients/desktop/packaging/windows/bridge.json' });
+  const from = REAL_GPUI_RELEASE.indexOf(`      - name: ${name}\n`);
+  const body = REAL_GPUI_RELEASE.slice(from, REAL_GPUI_RELEASE.indexOf('      - name: ', from + 1));
+  const moved = (before) => (t) => { const cut = t.replace(body, ''); assert.ok(cut.includes(before), before); return cut.replace(before, `${body}${before}`); };
+  const pinned = 'the bridge pin check';
+  // Gone, or only in another job, before its build or after it.
+  assertReported(gpuiReleaseProblems((t) => t.replace(body, '')), pinned);
+  assertReported(gpuiReleaseProblems(moved('      - name: Build the release binary\n')), pinned);
+  assertReported(gpuiReleaseProblems(moved('      - name: The binary says the release\'s version and commit\n')), pinned);
+  // After the gate, which may start a full desktop-gpui run and wait for it; before the tag is checked; twice.
+  assertReported(gpuiReleaseProblems(moved("      - name: dilla-desktop's Cargo version is the tag's\n")), pinned);
+  assertReported(gpuiReleaseProblems(moved('      - name: The release tag is the ref the workflow runs on, on a commit of main\n')), pinned);
+  assertReported(gpuiReleaseProblems((t) => t.replace(body, `${body}${body}`)), pinned);
+  // After a build step of the tag job's own.
+  assertReported(gpuiReleaseProblems((t) => t.replace(body, `      - run: cargo build --release --locked -p dilla-desktop\n${body}`)), pinned);
+  // Not the check: another command, a swallowed failure, a condition, another shell, folder or token.
+  const run = 'run: node scripts/desktop-gpui-win-bridge.mjs check --pin clients/desktop/packaging/windows/bridge.json\n';
+  for (const [what, to] of [
+    ['mode', run.replace(' check ', ' mode ')], ['a swallowed failure', run.replace('\n', ' || true\n')],
+    ['another pin', run.replace('windows/bridge.json', 'windows/other.json')], ['an if', `if: github.event_name == 'push'\n        ${run}`],
+    ['a shell', `shell: bash\n        ${run}`], ['a folder', `working-directory: clients\n        ${run}`],
+    ['continue-on-error', `continue-on-error: true\n        ${run}`],
+  ]) assertReported(gpuiReleaseProblems((t) => t.replace(body, body.replace(run, to))), pinned, what);
+  for (const [what, to] of [
+    ['no token', ''], ['another variable', '          GH_TOKEN: ${{ github.token }}\n          GITHUB_REPOSITORY: o/r\n'], ['a secret', '          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}\n'],
+  ]) assertReported(gpuiReleaseProblems((t) => t.replace(body, body.replace('          GH_TOKEN: ${{ github.token }}\n', to))), pinned, what);
+});
+
 test('the GPUI release leaves its release a draft for desktop-sign.yml (Task 14a)', () => {
   const publishStep = '      - name: Publish the release\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: gh release edit "$TAG" --draft=false\n';
   assertReported(gpuiReleaseProblems((t) => `${t}${publishStep}`), 'takes the release out of draft');

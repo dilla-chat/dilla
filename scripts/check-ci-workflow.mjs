@@ -2180,7 +2180,7 @@ function gpuiWinMsixProblems(steps, fail) {
 /**
  * desktop-release.yml (GPUI release plan, Milestone 1; renamed by the release split): a desktop-v* or desktop-gpui-v*
  * tag run, so the tag's own workflow file.
- * Pinned: the tag gate (tag shape, ref, main ancestry, a green nightly or release desktop-gpui run on its tree, Cargo version, no release yet), a
+ * Pinned: the tag gate (tag shape, ref, main ancestry, the Windows bridge pin's check, a green nightly or release desktop-gpui run on its tree, Cargo version, no release yet), a
  * clean build (no cache action or setup cache, `--locked`, default features only, pinned libwebrtc), the glibc and
  * release-binary guards, the pinned packaging tools, attestations over exactly the five assets, the smoke job before
  * publishing, and a draft release it never publishes (desktop-sign.yml completes and publishes it). No secret and
@@ -2198,6 +2198,7 @@ export const GPUI_RELEASE_STEPS = {
     'echo "tag=$tag" >> "$GITHUB_OUTPUT"',
     'test "$GITHUB_REF" = "refs/tags/$tag"',
     'git merge-base --is-ancestor "$GITHUB_SHA" origin/main',
+    'run: node scripts/desktop-gpui-win-bridge.mjs check --pin clients/desktop/packaging/windows/bridge.json',
     'run: node scripts/server-release-gate.mjs --workflow=desktop-gpui "$TAG_SHA"',
     'cargo metadata --no-deps --format-version 1 --locked',
     'test "$cargo_version" = "$VERSION"',
@@ -2237,6 +2238,17 @@ const GPUI_RELEASE_PERMISSIONS = {
   tag: { contents: 'read', actions: 'write', issues: 'read' },
   'build-linux': { contents: 'read', 'id-token': 'write', attestations: 'write' },
   publish: { contents: 'write' },
+};
+
+/**
+ * The tag job's check of the Windows bridge pin (backlog R5), whole: its keys, its env (the run's own token, which that
+ * job may only read contents with) and its command. It is the job's third step, right after the tag is checked: before
+ * the gate, which may start a full desktop-gpui run and wait for it, and before any build.
+ */
+export const GPUI_RELEASE_BRIDGE_STEP = {
+  name: 'The Windows bridge pin is a published setup',
+  env: { GH_TOKEN: '${{ github.token }}' },
+  run: 'node scripts/desktop-gpui-win-bridge.mjs check --pin clients/desktop/packaging/windows/bridge.json',
 };
 
 /** The tag job's tag, which the build's AUR recipe and the smoke test's recipe check download from. */
@@ -2292,6 +2304,12 @@ export function checkDesktopGpuiReleaseWorkflow(root) {
     for (const pin of GPUI_RELEASE_STEPS[name] ?? []) {
       if (!steps.includes(pin.replace(/^run: /, '')) || (pin.startsWith('run: ') && !(job?.steps ?? []).some((s) => s?.run === pin.slice(5)))) fail(`job "${name}" lost its pinned step: ${pin}`);
     }
+  }
+  // The bridge pin is checked once, right after the tag and before anything is built.
+  const tagSteps = jobs.tag?.steps ?? [];
+  const bridgeChecks = tagSteps.filter((s) => typeof s?.run === 'string' && s.run.includes('desktop-gpui-win-bridge.mjs')).length;
+  if (!(isCheckout(tagSteps[0]) && tagSteps[1]?.id === 'tag' && drSame(tagSteps[2], GPUI_RELEASE_BRIDGE_STEP) && bridgeChecks === 1)) {
+    fail(`job "tag" runs the bridge pin check once, as its third step (after the checkout and the tag's check), exactly: ${JSON.stringify(GPUI_RELEASE_BRIDGE_STEP)}`);
   }
   // The gate step dispatches its release-tier run on the validated tag (CI speed, Task 5).
   const gateStep = (jobs.tag?.steps ?? []).find((s) => s?.run === 'node scripts/server-release-gate.mjs --workflow=desktop-gpui "$TAG_SHA"');
