@@ -19,6 +19,17 @@ test('flags a positional to_string and a bare error argument', () => {
   assert.equal(leaks('log::warn!("x: {}", &why);').length, 1);
 });
 
+test('flags an error behind a field path or a compound name', () => {
+  for (const src of [
+    'log::warn!("x {}", self.err);', 'log::warn!("x {:?}", &self.last_error);', 'log::warn!("x {}", last_err);',
+    'log::warn!("x {}", state.call.error.to_string());', 'log::warn!("x {last_error}");', 'tracing::warn!(error = %self.last_error, "x");',
+  ]) assert.equal(leaks(src).length, 1, src);
+  for (const src of [
+    'log::warn!("x {}", self.err.code());', 'log::warn!("x {}", self.errors);', 'log::warn!("x {}", terror);',
+    'log::warn!("x {}", self.error_count);', 'log::warn!("x {}", self.value);', 'log::warn!("x {last_error}", last_error = self.last_error.code());',
+  ]) assert.equal(leaks(src).length, 0, src);
+});
+
 test('flags a size', () => {
   assert.equal(leaks('log::info!("a {w}x{h} frame");').length, 1);
   assert.equal(leaks('log::info!("a frame {}", frame.width);').length, 1);

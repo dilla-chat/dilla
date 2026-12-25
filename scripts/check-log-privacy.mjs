@@ -9,10 +9,11 @@ import { fileURLToPath } from 'node:url';
 // bare (`use tracing::warn; warn!(…)`) are out of scope; the tree uses the qualified form throughout.
 
 const MACRO = /\b(?:log|tracing)::(?:warn|error|info|debug|trace)!\s*\(/g;
-const ERR_IDENT = '(?:e|err|error|why)';
+// A field or variable that ends in _err or _error is an error too (`last_error`).
+const ERR_IDENT = '(?:e|err|error|why|\\w+_err(?:or)?)';
 const NAMED_ERR = new RegExp(`\\{${ERR_IDENT}(?::[#?]*)?\\}`);
 const SIZE = /\{\w+\}x\{\w+\}/;
-const BARE_ERR_ARG = new RegExp(`^[&%?]*${ERR_IDENT}(?:\\.to_string\\(\\))?$`);
+const BARE_ERR_ARG = new RegExp(`^[&%?*]*(?:\\w+\\.)*${ERR_IDENT}(?:\\.to_string\\(\\))?$`);
 const FORBIDDEN_ARG = /(?:^|_|\b)(?:width|height|fps|title)(?:_|\b)|\.name\b|_name\b/;
 // A path, a URL, an identity or an id names a file, a host, a person or a room: `p.display()`, `{path}`, `{url}`,
 // `{id:?}`, `room_id`, `.identity()`. Matched on a whole identifier (or its last field), so `valid`, `paid` or
