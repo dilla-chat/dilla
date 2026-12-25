@@ -274,6 +274,9 @@ struct Loaded {
     /// The channels each community's `@everyone` overwrite hides, for a community whose roles and overwrites were read
     /// (a refused or failed read leaves the community out: its channels keep what the list showed).
     private: HashMap<CommunityId, HashSet<ChannelId>>,
+    /// The communities whose roles or overwrites read failed for now (no answer, a 429, a 5xx): owed again, with a retry,
+    /// although the rest of the read lands. A refused one (a 4xx) is not here: it waits for the next ready or op 54.
+    unread: HashSet<CommunityId>,
     /// The communities this read was asked to read privacy for (`None`: every one), so a read that does not land can
     /// give them back ([`Publisher::privacy_unread`]).
     due: Option<HashSet<CommunityId>>,
@@ -2077,7 +2080,7 @@ struct StructureRetry {
     failed_seq: u64,
     /// A wait is running: no second one is started.
     pending: bool,
-    /// The wait before the last retry (0: none since a read landed or a ready came).
+    /// The wait before the last retry (0: none since a read landed with all the privacy it read, or a ready came).
     delay_ms: u64,
     /// Which wait may still end the failure: a ready starts a new count, and the waits before it end unheard.
     generation: u64,
@@ -2102,11 +2105,24 @@ async fn load_structure(
     let mut channels = Vec::new();
     let mut members = HashMap::new();
     let mut private = HashMap::new();
+    let mut unread = HashSet::new();
+    let mut failure = None;
     for c in &communities {
-        if privacy.is_none_or(|due| due.contains(&c.id))
-            && let Some(hidden) = crate::features::roles::read_private(api, &c.id.0).await
-        {
-            private.insert(c.id, hidden);
+        if privacy.is_none_or(|due| due.contains(&c.id)) {
+            match crate::features::roles::read_private(api, &c.id.0).await {
+                Ok(hidden) => {
+                    private.insert(c.id, hidden);
+                }
+                Err(e) => {
+                    let owed = e.may_pass();
+                    if owed {
+                        unread.insert(c.id);
+                    }
+                    if owed || failure.is_none() {
+                        failure = Some(e);
+                    }
+                }
+            }
         }
         let raw = api.list_channels(&c.id.0).await.map_err(net)?;
         let mut list = decode_channels(c.id, &raw).map_err(|e| decode(&e))?;
@@ -2118,11 +2134,20 @@ async fn load_structure(
         }
         members.insert(c.id, all);
     }
+    // One line a read, however many communities failed: of a failure that is read again, if there is one.
+    if let Some(failure) = failure {
+        log::warn!(
+            "client: a channel privacy read failed: status class {} code {}",
+            failure.status / 100,
+            failure.code
+        );
+    }
     Ok(Loaded {
         communities,
         channels,
         members,
         private,
+        unread,
         due: privacy.cloned(),
     })
 }
@@ -3598,6 +3623,11 @@ impl Publisher {
             self.structure_retry.failed = true;
             self.structure_retry.failed_seq = self.structure_retry.failed_seq.max(seq);
         }
+        self.wait_to_retry();
+    }
+
+    /// Starts the wait before the structure is read again (1 s doubling to 30 s, with jitter), unless one is running.
+    fn wait_to_retry(&mut self) {
         if self.structure_retry.pending {
             return;
         }
@@ -3641,15 +3671,24 @@ impl Publisher {
         self.privacy_owed()
     }
 
-    /// A structure read ended: it lands unless a newer one has. Answers whether the structure is to be read again (a
-    /// read that did not land owes its privacy).
+    /// A structure read ended: it lands unless a newer one has. Answers whether the structure is to be read again at once
+    /// (a read that did not land owes its privacy). One that landed without some community's privacy
+    /// ([`Loaded::unread`]) owes that, and it is read after the retry's wait; the back-off then goes on, since starting it
+    /// again on every such read would read the structure every second.
     async fn on_structure_read(&mut self, seq: u64, loaded: Loaded) -> bool {
         if self.structure.lands(seq) {
+            let unread = loaded.unread.clone();
             if seq >= self.structure_retry.failed_seq {
                 self.structure_retry.failed = false;
-                self.structure_retry.delay_ms = 0;
+                if unread.is_empty() {
+                    self.structure_retry.delay_ms = 0;
+                }
             }
             self.on_loaded(loaded).await;
+            if !unread.is_empty() {
+                self.privacy_unread(Some(unread));
+                self.wait_to_retry();
+            }
             false
         } else {
             self.privacy_unread(loaded.due)
