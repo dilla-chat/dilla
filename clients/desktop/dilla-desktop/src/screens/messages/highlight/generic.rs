@@ -15,7 +15,7 @@ mod langs;
 #[cfg(test)]
 mod tests;
 
-use langs::LANGS;
+use langs::{LANGS, PSEUDO_CLASSES};
 
 /// A line's token count is bounded, since each one is drawn as an element of its own (the ported engine stops after 400
 /// matches for the same reason): the rest of a longer line, a minified file say, is one run of plain text.
@@ -879,6 +879,8 @@ impl Lexer<'_> {
         let mut i = self.resume(s, out);
         // The next thing in the tag is an attribute's value.
         let mut value = false;
+        // Where the last `/` that is not part of a value ends.
+        let mut slash = 0;
         while i < s.len() {
             bump(1);
             let c = s[i];
@@ -925,7 +927,7 @@ impl Lexer<'_> {
                 self.text_until = None;
             } else if c == '>' {
                 self.tag = false;
-                if i > 0 && s[i - 1] == '/' {
+                if i > 0 && slash == i {
                     // `<style/>` holds nothing.
                     self.text_until = None;
                 }
@@ -944,6 +946,9 @@ impl Lexer<'_> {
             } else {
                 value = c == '=';
                 i += 1;
+                if c == '/' {
+                    slash = i;
+                }
                 out.push(
                     if matches!(c, '=' | '/' | '?') {
                         Punct
@@ -1026,7 +1031,8 @@ fn css_property(s: &[char], at: usize) -> Option<usize> {
     if end == from || s.get(colon) != Some(&':') || s.get(colon + 1) == Some(&':') {
         return None;
     }
-    let pseudo = s.get(colon + 1).is_some_and(|c| c.is_alphabetic());
+    let after = run(s, colon + 1, |c| word_char(c) || c == '-');
+    let pseudo = listed(&s[colon + 1..after], PSEUDO_CLASSES, true);
     let stop = (colon..s.len()).find(|i| match s[*i] {
         // `#{…}` is an SCSS interpolation.
         '{' => s[*i - 1] != '#',

@@ -1,4 +1,5 @@
 use super::super::{Token, TokenKind, WORK, highlight};
+use super::langs::PSEUDO_CLASSES;
 use TokenKind::{Add, Bool, Com, Del, Key, Kw, Num, Punct, Str, Text};
 
 /// One name of each language of this file.
@@ -76,7 +77,7 @@ fn every_word_list_is_sorted_and_reachable() {
             super::KeyRule::Docker(list) => list,
             _ => &[],
         };
-        for list in [lang.keywords, lang.literals, instructions] {
+        for list in [lang.keywords, lang.literals, instructions, PSEUDO_CLASSES] {
             assert!(list.is_sorted(), "{:?}", lang.names);
             for word in list {
                 assert!(super::WORDS.contains(&word.len()), "{word}");
@@ -1108,6 +1109,47 @@ fn a_long_raw_string_closer_is_searched_in_linear_time() {
         assert_eq!(last.len(), 1);
         assert_eq!(last[0].1.len(), n, "the closer closes");
     }
+}
+
+/// A property's list of values goes on in the next line, with or without a space after the colon.
+#[test]
+fn a_css_value_list_is_no_selector_list() {
+    check(
+        "css",
+        &[
+            (
+                "font-family:Arial,",
+                &[(Key, "font-family"), (Punct, ":"), (Punct, ",")],
+            ),
+            ("  serif;", &[(Punct, ";")]),
+            (
+                "li:nth-child(2),",
+                &[(Punct, ":"), (Punct, "("), (Num, "2"), (Punct, "),")],
+            ),
+        ],
+    );
+}
+
+/// The `/` that ends an unquoted value is the value's own.
+#[test]
+fn a_script_whose_unquoted_source_ends_in_a_slash_is_not_closed() {
+    check(
+        "html",
+        &[(
+            "<script src=a/b/>i<n</script>",
+            &[
+                (Punct, "<"),
+                (Key, "script"),
+                (Key, "src"),
+                (Punct, "="),
+                (Str, "a/b/"),
+                (Punct, ">"),
+                (Punct, "</"),
+                (Key, "script"),
+                (Punct, ">"),
+            ],
+        )],
+    );
 }
 
 #[test]

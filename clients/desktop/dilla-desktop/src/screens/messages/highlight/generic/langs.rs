@@ -46,6 +46,16 @@ const AT_RULES: &[&str] = &[
     "@while",
 ];
 
+/// Selectors Level 4, the pseudo-classes: `a:hover,` is a selector, `font-family:Arial,` a declaration.
+#[rustfmt::skip]
+pub(super) const PSEUDO_CLASSES: &[&str] = &[
+    "active", "after", "any-link", "before", "checked", "default", "disabled", "empty", "enabled", "first-child",
+    "first-of-type", "focus", "focus-visible", "focus-within", "has", "hover", "indeterminate", "invalid", "is",
+    "lang", "last-child", "last-of-type", "link", "not", "nth-child", "nth-last-child", "nth-last-of-type",
+    "nth-of-type", "only-child", "only-of-type", "placeholder-shown", "read-only", "read-write", "required", "root",
+    "target", "valid", "visited", "where",
+];
+
 /// The Rust Reference, "Keywords": the strict ones.
 #[rustfmt::skip]
 const RUST: &[&str] = &[
