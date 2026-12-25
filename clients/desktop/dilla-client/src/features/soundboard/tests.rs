@@ -599,23 +599,45 @@ fn a_catalog_read_ending_after_a_newer_one_does_not_land() {
     let (theirs, ours) = (rt.start_read(other).seq, rt.start_read(C).seq);
     assert!(rt.end_read(C, ours, |_| {}));
     assert!(rt.end_read(other, theirs, |_| {}));
-    // A read in flight when its community is forgotten does not land after that; the next read of it does. The
-    // catalog's removal is queued under the order lock, so that next read's catalog is queued behind it.
+    // A read in flight when its community is forgotten does not land after that; the next read of it does.
     let late = rt.start_read(C).seq;
-    let removed = AtomicUsize::new(0);
-    let _ = rt.forget_community(C, &[], || {
-        assert!(
-            rt.order.try_lock().is_err(),
-            "the removal is queued outside the order lock"
-        );
-        removed.fetch_add(1, Ordering::SeqCst);
-    });
-    assert_eq!(removed.load(Ordering::SeqCst), 1);
+    let _ = rt.forget_community(C, &[], || {});
     assert!(!rt.end_read(C, late, |_| panic!(
         "a forgotten community's catalog is not published"
     )));
     let next = rt.start_read(C).seq;
     assert!(rt.end_read(C, next, |_| {}));
+}
+
+/// Review M8: a community forgotten and joined again at once shows the catalog read after the join. That read runs
+/// beside the forgetting, and its catalog queues behind the removal of the old one: in the other order the removal
+/// would take the new catalog away, and the picker would stay empty until the next read.
+#[test]
+fn a_catalog_read_beside_a_forget_is_shown_after_the_removal() {
+    let rt = Arc::new(Runtime::new(ClipStore::memory()));
+    // What is published, in order: the catalog a person sees is the last.
+    let published = Arc::new(Mutex::new(Vec::new()));
+    let mut read = None;
+    let remove = || {
+        // The next read starts while the removal is being queued, and gets time to publish before it if it can.
+        let (done, ended) = std::sync::mpsc::channel();
+        let (rt, log) = (rt.clone(), published.clone());
+        read = Some(std::thread::spawn(move || {
+            let seq = rt.start_read(C).seq;
+            let landed = rt.end_read(C, seq, |_| lock(&log).push("the new catalog"));
+            let _ = done.send(());
+            landed
+        }));
+        let _ = ended.recv_timeout(Duration::from_millis(200));
+        lock(&published).push("no catalog");
+    };
+    let _ = rt.forget_community(C, &[], remove);
+    let landed = read.expect("a read ran").join().expect("the read ends");
+    assert!(
+        landed,
+        "a read started after the community was forgotten lands"
+    );
+    assert_eq!(*lock(&published), ["no catalog", "the new catalog"]);
 }
 
 /// A favourite written to the prefs makes the catalog reads in flight older, as a download's write does: one that
@@ -822,6 +844,49 @@ async fn catalog_published(
         assert!(Instant::now() < deadline, "{what}");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+/// Review M1: a batch of favourites another device set publishes the stars once, not once per key. Every publish is
+/// counted in the read order ([`Runtime::favourites_written`]), so the count is the numbers it used up. The batches
+/// go through the sync area's worker, which applies them one at a time: once the last batch's star shows, every publish
+/// of the batch before it has been made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_of_synced_favourites_is_published_once() {
+    const SETTINGS_SECTION: u8 = 4;
+    let last = AssetId([9; 16]);
+    let (inner, mut published, mut state, _dir) = offline_listing(C, last);
+    let rt = inner.soundboard();
+    let first = rt.start_read(C).seq;
+    assert!(rt.end_read(C, first, |_| {}), "no read is in flight");
+    let batch = [1u8, 2, 3].map(|i| favourite_key(C, AssetId([i; 16])));
+    for keys in [&batch[..], &[favourite_key(C, last)][..]] {
+        {
+            let mut core = lock(inner.engine().core());
+            for key in keys {
+                core.sync_setting_record(key, Some("1"), now_ms())
+                    .expect("the account's record holds the favourite");
+            }
+        }
+        let rows = keys
+            .iter()
+            .map(|k| Value::Array(vec![Value::Text(k.clone()), Value::Text("1".into())]))
+            .collect();
+        crate::features::sync::on_applied(&inner, SETTINGS_SECTION, Value::Array(rows).encode());
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        published.apply(&mut state);
+        if state.soundboard.catalogs[&C].entries[0].favourite {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the last star never showed");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    for key in &batch {
+        assert_eq!(inner.prefs().get::<String>(key).as_deref(), Some("1"));
+    }
+    let publishes = rt.start_read(C).seq - first - 1;
+    assert_eq!(publishes, 2, "one publish for each of the two batches");
 }
 
 /// Review M5: a favourite written while a catalog read is in flight has that community's catalog read again
