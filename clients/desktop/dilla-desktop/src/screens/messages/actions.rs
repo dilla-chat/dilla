@@ -2,7 +2,8 @@
 //! remove for everyone. Edit and delete are the own message's; pin is offered to a reader whose channel bits (the one
 //! resolver, `roles::viewer_channel_bits`) hold `pin_messages`, or while the bits are not known yet (MessageItem.tsx:
 //! `p.bits == null || bits & PERM.pinMessages`); remove for everyone is another person's message, for a reader whose known
-//! bits hold `manage_messages` (`moderation::may_remove_for_everyone`).
+//! bits over it (`moderation::bits_over_message`: the channel's, and a rank above the author) hold `manage_messages`
+//! (`moderation::may_remove_for_everyone`).
 
 use std::rc::Rc;
 
@@ -55,11 +56,14 @@ pub fn report_when_done<T: 'static, E: 'static>(
 }
 
 /// What a failed command says: the unreachable-server copy for `E_NETWORK` (the request could not be sent, or the
-/// network failed), else the command error with the refusal's `code`. One text for the toast and for a dialog's inline
-/// refusal.
+/// network failed), "try again in a moment" for `E_UNAVAILABLE` (the instance could not do it now and changed nothing, as
+/// a server mute or a move while the call's room cannot be listed; the socket has already sent it again a few times), else
+/// the command error with the refusal's `code`. One text for the toast and for a dialog's inline refusal.
 pub fn failure_text(code: &str) -> String {
     if code == "E_NETWORK" {
         t("shell.banner.unreachable").to_owned()
+    } else if code == "E_UNAVAILABLE" {
+        t("shell.banner.unavailable").to_owned()
     } else {
         tf("shell.banner.commandError", &[("code", code)])
     }
@@ -99,9 +103,9 @@ pub const MARK_UNREAD: &str = "mark-unread";
 /// The `pin_messages` bit of a channel's permission bits (internal/server/permissions.go, `roles::perm::PIN_MESSAGES`).
 const PIN_MESSAGES: u64 = dilla_client::features::roles::perm::PIN_MESSAGES as u64;
 
-/// The actions of `item` for a reader with the channel's permission `bits` (`None`: not resolved yet). `copyable` is the
-/// caller's fact that the row has text to copy (not a collapsed row, the gap marker or an empty body): then **Copy text**
-/// is the first entry.
+/// The actions of `item` for a reader with the permission `bits` over it (`moderation::bits_over_message`; `None`: not
+/// resolved yet). `copyable` is the caller's fact that the row has text to copy (not a collapsed row, the gap marker or an
+/// empty body): then **Copy text** is the first entry.
 pub fn message_actions(
     item: &TimelineItem,
     bits: Option<u64>,
@@ -289,6 +293,10 @@ mod tests {
             "Couldn’t reach the server. Try again."
         );
         assert_eq!(
+            failure_text("E_UNAVAILABLE"),
+            "The server can’t do this right now. Try again in a moment."
+        );
+        assert_eq!(
             failure_text("E_FORBIDDEN"),
             tf("shell.banner.commandError", &[("code", "E_FORBIDDEN")])
         );
@@ -447,6 +455,102 @@ mod tests {
             ["pin", MARK_UNREAD]
         );
         assert_eq!(pick(false, None), ["pin", MARK_UNREAD]);
+    }
+
+    /// Honest labels Task 9, review M6: the log's row asks for the rank over the author, not for the permission alone. A
+    /// moderator is offered "remove for everyone" on a message of someone without a role, and not on a peer's.
+    #[test]
+    fn the_log_offers_remove_for_everyone_only_above_the_author() {
+        use dilla_client::features::roles::{perm, rank};
+        use dilla_client::state::channels::{Channel, ChannelGroupState, Community};
+        use dilla_client::state::roles::{CommunityAccess, RoleSummary};
+        use dilla_client::state::{AppState, ChannelId, CommunityId, Member};
+        let (community, channel) = (CommunityId([1; 16]), ChannelId([2; 16]));
+        let (me, author) = (UserId([3; 16]), UserId([1; 16]));
+        let (everyone, mods) = ([10; 16], [11; 16]);
+        let allow = perm::VIEW_CHANNEL | perm::MANAGE_MESSAGES;
+        let role = |id, position, allow| RoleSummary {
+            id,
+            name: String::new(),
+            color: 0,
+            position,
+            hoist: false,
+            mentionable: false,
+            allow,
+            deny: 0,
+            members: 0,
+        };
+        let person = |user_id, role_ids| Member {
+            user_id,
+            username: String::new(),
+            display: String::new(),
+            kind: 0,
+            role_ids,
+            status_msg: String::new(),
+            bio: String::new(),
+        };
+        let offered = |theirs: Vec<[u8; 16]>| {
+            let mut s = AppState::default();
+            s.account.user_id = Some(me);
+            s.communities.push(Community {
+                id: community,
+                name: String::new(),
+                owner: UserId([4; 16]),
+                policy_version: 0,
+            });
+            s.channels.push(Channel {
+                id: channel,
+                community_id: community,
+                kind: 0,
+                mode: 0,
+                name: String::new(),
+                topic: String::new(),
+                parent_id: None,
+                position: 0,
+                slowmode: 0,
+                text_group_id: None,
+                group: ChannelGroupState::Active,
+                private: false,
+            });
+            s.roles.roles.insert(
+                community,
+                vec![role(everyone, 0, perm::VIEW_CHANNEL), role(mods, 5, allow)],
+            );
+            s.roles.access.insert(
+                community,
+                CommunityAccess {
+                    everyone_id: Some(everyone),
+                    ..rank::access_of(u64::from(allow), 5, false)
+                },
+            );
+            s.roles.overwrites.entry(community).or_default();
+            s.members.insert(
+                community,
+                vec![person(me, vec![mods]), person(author, theirs)],
+            );
+            let ctx = crate::slots::SlotCx {
+                state: std::sync::Arc::new(s),
+                channel: Some(channel),
+                ..Default::default()
+            };
+            crate::slots::message_actions(&item(false, false, TimelineItemState::Ok), &ctx)
+                .iter()
+                .any(|a| a.id == MODERATE_REMOVE)
+        };
+        assert!(offered(Vec::new()), "above the author");
+        assert!(!offered(vec![mods]), "an equal rank");
+    }
+
+    /// The thread pane's rows read the same bits (its `pane_actions` is private to the threads area, so its source is
+    /// pinned): never the channel's bits alone, which say nothing about the author.
+    #[test]
+    fn the_thread_pane_reads_the_bits_over_the_message() {
+        let source = include_str!("../threads/view.rs");
+        let from = source.find("fn pane_actions(").expect("the pane's rule");
+        let body = &source[from..];
+        let body = &body[..body.find("\n}\n").expect("its end")];
+        assert!(body.contains("bits_over_message("));
+        assert!(!source.contains("viewer_channel_bits"));
     }
 
     /// Task 28 wave 2 (lane A), MessageItem.tsx: "remove for everyone" is another person's stored message, offered to a

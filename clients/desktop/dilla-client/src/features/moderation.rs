@@ -28,12 +28,14 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::client::{Client, Inner};
 use crate::features::bot_admin::{BotArg, BotOperations, BotRequest, OpError, default_transport};
 use crate::features::members::reload_members;
-use crate::features::roles::{call, load_access, perm, refusal, request_id, viewer_channel_bits};
+use crate::features::roles::{
+    call, load_access, perm, rank, refusal, request_id, viewer_channel_bits,
+};
 use crate::gateway::frames::Value;
 use crate::http::routes as r;
 use crate::state::members::BanSummary;
 use crate::state::messages::decode_timeline;
-use crate::state::{ChannelId, CommunityId, MessageId, UserId, hex};
+use crate::state::{AppState, ChannelId, CommunityId, MessageId, UserId, hex};
 use crate::sync::GroupRow;
 use crate::sync::api::{ApiError, try_core};
 use crate::sync::value::{DecodeError, Rows, at_least, bin16, text, u53, uint};
@@ -596,10 +598,66 @@ const PROOF_LIFETIME_S: u64 = 25;
 /// The v1 operation of moderation evidence (sealed as 161).
 const EVIDENCE_OPERATION: u64 = 61;
 
-/// MessageItem.tsx: "remove for everyone" is offered on another person's stored message to a reader whose channel bits
-/// (the one resolver, `roles::viewer_channel_bits`) are known and hold `manage_messages`. Unknown bits offer nothing.
+/// MessageItem.tsx: "remove for everyone" is offered on another person's stored message to a reader whose bits over
+/// that message ([`bits_over_message`]: the channel's resolved bits, with `manage_messages` only where the reader also
+/// ranks above the author) are known and hold `manage_messages`. Unknown bits offer nothing.
 pub fn may_remove_for_everyone(own: bool, stored: bool, bits: Option<u64>) -> bool {
     !own && stored && bits.is_some_and(|b| b & u64::from(perm::MANAGE_MESSAGES) != 0)
+}
+
+/// Whether the viewer ranks above the author of a message in `community`, as the instance decides it for a removal
+/// (internal/api/moderation_removal.go `authorizeMessageRemoval`): the owner is above everyone and nobody is above the
+/// owner; anyone else, an administrator included, needs a highest role strictly above the author's, so someone who holds
+/// no role is above nobody. An author the member list does not hold is not a member (they left or were removed) and ranks
+/// 0, as on the instance: the list is every page of one read, never a part of it. `false` while something that decides is
+/// not read: the community, the author, and for anyone but the owner the access, the roles or the member list. An
+/// author's role with no row here ranks just under the owner ([`rank::top_of`]).
+pub fn outranks_author(state: &AppState, community: CommunityId, author: Option<UserId>) -> bool {
+    let (Some(me), Some(author)) = (state.account.user_id, author) else {
+        return false;
+    };
+    let Some(owner) = state
+        .communities
+        .iter()
+        .find(|c| c.id == community)
+        .map(|c| c.owner)
+    else {
+        return false;
+    };
+    if me == owner {
+        return author != me;
+    }
+    let (Some(access), Some(roles), Some(members)) = (
+        state.roles.access.get(&community).filter(|a| a.loaded),
+        state.roles.roles.get(&community),
+        state.members.get(&community),
+    ) else {
+        return false;
+    };
+    let theirs = members
+        .iter()
+        .find(|m| m.user_id == author)
+        .map_or(0, |m| rank::top_of(&m.role_ids, roles));
+    rank::can_moderate(me.0, author.0, owner.0, access.top, theirs)
+}
+
+/// The viewer's resolved bits in `channel` ([`viewer_channel_bits`]) as they apply to a message `author` sent: the
+/// channel's bits, without `manage_messages` unless the viewer also ranks above the author ([`outranks_author`]). The
+/// instance refuses a removal by someone who holds the permission in the channel and does not rank above the author, so
+/// the app does not offer one ([`may_remove_for_everyone`]). No other bit depends on the author. `None` while the
+/// channel's bits are not read.
+pub fn bits_over_message(
+    state: &AppState,
+    channel: ChannelId,
+    author: Option<UserId>,
+) -> Option<u64> {
+    let bits = viewer_channel_bits(state, channel)?;
+    let community = state.channel(channel)?.community_id;
+    Some(if outranks_author(state, community, author) {
+        bits
+    } else {
+        bits & !u64::from(perm::MANAGE_MESSAGES)
+    })
 }
 
 /// Conversation.tsx: the dialog's Remove acts only on a reason that is not blank and fits 1024 bytes.
@@ -773,9 +831,12 @@ async fn upload_evidence(
 /// What a definite refusal of a proof's post does to the core's row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OnRefusal {
-    /// The page's retry: the refusal is the instance's verdict, and the row is retired. A post that was never written
-    /// leaves the row as it is (the attempt before it may have landed).
+    /// The page's retry of a proof that was never submitted: the refusal is the instance's verdict, and the row is
+    /// retired. A post that was never written leaves the row as it is.
     Retire,
+    /// The page's retry of a proof that was submitted before, whose first post may have landed: only a refusal the
+    /// instance gives after it looked for that post's receipt and found none retires the row ([`refused_without_receipt`]).
+    Reposted,
     /// The removal's own first post: as [`OnRefusal::Retire`], and a post that was never written retires the row too.
     RetireUnsent,
     /// The resume after a ready (controller.ts `resumeManualRemovalEvidence`, `catch { continue; }`): the row stays as
@@ -783,9 +844,30 @@ enum OnRefusal {
     Keep,
 }
 
+/// What a refusal of the page's retry does to a row in `state` (1: submitted before, so that post may have landed).
+fn on_retry(state: u8) -> OnRefusal {
+    if state == 0 {
+        OnRefusal::Retire
+    } else {
+        OnRefusal::Reposted
+    }
+}
+
+/// Whether `e` says that the instance holds no receipt for the proof, so that no earlier post of it landed
+/// (internal/api/moderation_removal.go `accept`): the expired proof, the permission and the rank are answered after the
+/// receipt was looked for. Every other refusal can come before that: a 404 for an actor who lost the view of the channel
+/// or for a closed group, a rate limit, a session or an account that is refused on every route.
+fn refused_without_receipt(e: &ApiError) -> bool {
+    e.is(400, "E_REMOVAL_PROOF_EXPIRED") || e.is(403, "E_FORBIDDEN")
+}
+
 /// Whether the refusal `e` of a proof's post retires its row.
 fn retires(e: &ApiError, on: OnRefusal) -> bool {
-    matches!(on, OnRefusal::Retire | OnRefusal::RetireUnsent) && definite_refusal(e)
+    match on {
+        OnRefusal::Retire | OnRefusal::RetireUnsent => definite_refusal(e),
+        OnRefusal::Reposted => refused_without_receipt(e),
+        OnRefusal::Keep => false,
+    }
 }
 
 /// Why a proof's post did not end accepted: the outcome to answer, and, when the post never reached the instance, why.
@@ -1031,6 +1113,7 @@ impl Moderation {
         if row.state < 2 {
             let now = now_s();
             let (group, evidence_request) = (row.group_id, row.evidence_request_id);
+            let on = on_retry(row.state);
             if row.expires <= now {
                 let removal = if row.state == 0 {
                     let _ = on_core(&self.inner, move |c| {
@@ -1054,7 +1137,7 @@ impl Moderation {
             wipe(&mut row);
             // A retry that was never written says nothing of the attempt before it, which may have landed: the row stays.
             if let Err(PostFailure { removal, .. }) =
-                post_proof(&self.inner, group, proof, signed, OnRefusal::Retire).await
+                post_proof(&self.inner, group, proof, signed, on).await
             {
                 let (evidence_request_id, evidence) = match removal {
                     Removal::Rejected => (None, Evidence::Rejected),
@@ -1245,6 +1328,35 @@ mod removal_tests {
         }
     }
 
+    /// Honest labels Task 9, review M7. The instance answers an actor who lost the view of the channel as it answers an
+    /// unknown group, before it looks for the receipt, and so do a closed group, a rate limit and a refused session. On the
+    /// retry of a proof that was submitted before, such a refusal says nothing about the first post, which may have landed:
+    /// the row stays an explicit unknown, and the page says the outcome could not be confirmed instead of going back to the
+    /// reason as if nothing had been removed. An expired proof, the permission and the rank are answered after no receipt
+    /// was found. A proof's first write is decided by any definite refusal.
+    #[test]
+    fn a_refusal_before_the_receipt_is_no_verdict_on_a_submitted_proof() {
+        let e = |status, code| ApiError::local(status, code, "");
+        assert_eq!(on_retry(1), OnRefusal::Reposted);
+        assert_eq!(on_retry(0), OnRefusal::Retire);
+        let early = [
+            (404, "E_NOT_FOUND"),
+            (429, "E_RATE_LIMITED"),
+            (401, "E_UNAUTHENTICATED"),
+            (403, "E_FACTOR_REQUIRED"),
+            (426, "E_UPGRADE_REQUIRED"),
+        ];
+        for (status, code) in early {
+            assert!(!retires(&e(status, code), OnRefusal::Reposted), "{code}");
+            assert!(retires(&e(status, code), OnRefusal::Retire), "{code}");
+            assert!(retires(&e(status, code), OnRefusal::RetireUnsent), "{code}");
+        }
+        for (status, code) in [(400, "E_REMOVAL_PROOF_EXPIRED"), (403, "E_FORBIDDEN")] {
+            assert!(retires(&e(status, code), OnRefusal::Reposted), "{code}");
+        }
+        assert!(!retires(&e(503, "E_UNAVAILABLE"), OnRefusal::Reposted));
+    }
+
     /// controller.ts `definiteManualRemovalRefusal`.
     #[test]
     fn only_a_4xx_other_than_408_is_a_definite_refusal() {
@@ -1256,6 +1368,284 @@ mod removal_tests {
         for status in [408, 500, 503, 0] {
             assert!(!definite_refusal(&e(status)), "{status}");
         }
+    }
+}
+
+/// Honest labels Task 9, review M6: "remove for everyone" is offered where the instance would accept the removal, which
+/// asks for `manage_messages` in the channel and for a rank above the author's (internal/api/moderation_removal.go
+/// `authorizeMessageRemoval`).
+#[cfg(test)]
+mod removal_rank_tests {
+    use super::*;
+    use crate::state::Member;
+    use crate::state::channels::{Channel, ChannelGroupState, Community};
+    use crate::state::roles::{CommunityAccess, OverwriteSummary, RoleSummary};
+
+    const COMMUNITY: CommunityId = CommunityId([1; 16]);
+    const CHANNEL: ChannelId = ChannelId([2; 16]);
+    const ME: UserId = UserId([3; 16]);
+    const OWNER: UserId = UserId([4; 16]);
+    const AUTHOR: UserId = UserId([5; 16]);
+    const EVERYONE: [u8; 16] = [10; 16];
+    /// Position 3, no permission of its own.
+    const HELPERS: [u8; 16] = [11; 16];
+    /// Position 5, `manage_messages`.
+    const MODS: [u8; 16] = [12; 16];
+    /// Position 5 as well, no permission of its own.
+    const PEERS: [u8; 16] = [13; 16];
+    /// Position 7, no permission of its own.
+    const SENIORS: [u8; 16] = [14; 16];
+    /// Position 2, `administrator`.
+    const JUNIOR_ADMINS: [u8; 16] = [15; 16];
+    /// Position 9, `administrator`.
+    const ADMINS: [u8; 16] = [16; 16];
+    const MANAGE: u32 = perm::MANAGE_MESSAGES;
+    const OPEN: u32 = perm::VIEW_CHANNEL | 1 << 1;
+
+    fn role(id: [u8; 16], position: u32, allow: u32) -> RoleSummary {
+        RoleSummary {
+            id,
+            name: String::new(),
+            color: 0,
+            position,
+            hoist: false,
+            mentionable: false,
+            allow,
+            deny: 0,
+            members: 0,
+        }
+    }
+
+    fn person(user: UserId, role_ids: &[[u8; 16]]) -> Member {
+        Member {
+            user_id: user,
+            username: String::new(),
+            display: String::new(),
+            kind: 0,
+            role_ids: role_ids.to_vec(),
+            status_msg: String::new(),
+            bio: String::new(),
+        }
+    }
+
+    /// A server whose @everyone may read and send, with one text channel, as the viewer (`ME`) holds it once everything
+    /// is read: the viewer holds `mine` and the author `theirs`.
+    fn world(mine: &[[u8; 16]], theirs: &[[u8; 16]]) -> AppState {
+        let roles = vec![
+            role(EVERYONE, 0, OPEN),
+            role(HELPERS, 3, 0),
+            role(MODS, 5, MANAGE),
+            role(PEERS, 5, 0),
+            role(SENIORS, 7, 0),
+            role(JUNIOR_ADMINS, 2, perm::ADMINISTRATOR),
+            role(ADMINS, 9, perm::ADMINISTRATOR),
+        ];
+        // What `GET …/permissions` answers the viewer: the roles' bits and the highest position held.
+        let wide = roles
+            .iter()
+            .filter(|r| r.id == EVERYONE || mine.contains(&r.id))
+            .fold(0, |bits, r| bits | u64::from(r.allow));
+        let top = rank::top_of(mine, &roles);
+        let mut s = AppState::default();
+        s.account.user_id = Some(ME);
+        s.communities.push(Community {
+            id: COMMUNITY,
+            name: String::new(),
+            owner: OWNER,
+            policy_version: 0,
+        });
+        s.channels.push(Channel {
+            id: CHANNEL,
+            community_id: COMMUNITY,
+            kind: 0,
+            mode: 0,
+            name: String::new(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            slowmode: 0,
+            text_group_id: None,
+            group: ChannelGroupState::Active,
+            private: false,
+        });
+        s.roles.roles.insert(COMMUNITY, roles);
+        s.roles.access.insert(
+            COMMUNITY,
+            CommunityAccess {
+                everyone_id: Some(EVERYONE),
+                ..rank::access_of(wide, top, false)
+            },
+        );
+        s.roles.overwrites.entry(COMMUNITY).or_default();
+        s.members.insert(
+            COMMUNITY,
+            vec![person(OWNER, &[]), person(ME, mine), person(AUTHOR, theirs)],
+        );
+        s
+    }
+
+    /// The channel allows `target` (a role, kind 0, or a member, kind 1) `manage_messages`.
+    fn allow_in_channel(s: &mut AppState, kind: u8, target: [u8; 16]) {
+        s.roles
+            .overwrites
+            .entry(COMMUNITY)
+            .or_default()
+            .entry(CHANNEL)
+            .or_default()
+            .push(OverwriteSummary {
+                kind,
+                target_id: target,
+                allow: MANAGE,
+                deny: 0,
+            });
+    }
+
+    /// Whether the viewer holds `manage_messages` in the channel at all, whoever the author is.
+    fn holds(s: &AppState) -> bool {
+        viewer_channel_bits(s, CHANNEL).is_some_and(|b| b & u64::from(MANAGE) != 0)
+    }
+
+    /// Whether "remove for everyone" is offered on a stored message of `author`.
+    fn offered_on(s: &AppState, author: UserId) -> bool {
+        may_remove_for_everyone(
+            author == ME,
+            true,
+            bits_over_message(s, CHANNEL, Some(author)),
+        )
+    }
+
+    fn offered(s: &AppState) -> bool {
+        offered_on(s, AUTHOR)
+    }
+
+    #[test]
+    fn a_moderator_above_the_author_is_offered_the_removal() {
+        assert!(offered(&world(&[MODS], &[HELPERS])));
+        assert!(offered(&world(&[MODS], &[])));
+        // The highest role held counts, on both sides.
+        assert!(offered(&world(&[HELPERS, MODS], &[HELPERS])));
+        assert!(offered(&world(&[MODS, SENIORS], &[MODS, HELPERS])));
+    }
+
+    #[test]
+    fn a_moderator_of_equal_rank_or_below_the_author_is_not_offered_it() {
+        for theirs in [&[MODS][..], &[PEERS], &[SENIORS], &[HELPERS, SENIORS]] {
+            let s = world(&[MODS], theirs);
+            assert!(holds(&s), "the permission is held; the rank refuses");
+            assert!(!offered(&s), "{theirs:?}");
+        }
+    }
+
+    /// The instance's rank for someone who holds no role is 0, and nobody is below it: a channel's allow of the member,
+    /// or of @everyone, gives the permission there and still no removal.
+    #[test]
+    fn a_member_with_a_channel_allow_and_no_role_is_not_offered_it() {
+        for (kind, target) in [(1, ME.0), (0, EVERYONE)] {
+            let mut s = world(&[], &[]);
+            assert!(!holds(&s));
+            allow_in_channel(&mut s, kind, target);
+            assert!(holds(&s), "the channel's allow gives the permission there");
+            assert!(!offered(&s), "kind {kind}");
+        }
+        // With a role above the author's, the same allow is a removal.
+        let mut s = world(&[HELPERS], &[]);
+        assert!(!offered(&s));
+        allow_in_channel(&mut s, 0, HELPERS);
+        assert!(offered(&s));
+        // And not on a peer's message.
+        let mut s = world(&[HELPERS], &[HELPERS]);
+        allow_in_channel(&mut s, 0, HELPERS);
+        assert!(holds(&s) && !offered(&s));
+    }
+
+    /// The owner is above every role, and needs nobody's roles to be read.
+    #[test]
+    fn the_owner_is_offered_it_on_every_message_but_their_own() {
+        let mut s = world(&[], &[SENIORS, ADMINS]);
+        s.communities[0].owner = ME;
+        assert!(offered(&s));
+        // An author who is no longer a member.
+        assert!(offered_on(&s, UserId([99; 16])));
+        assert!(!offered_on(&s, ME));
+        // Before anything but the server list is read, too.
+        s.roles = Default::default();
+        s.members.clear();
+        assert!(offered(&s));
+    }
+
+    /// Nobody removes the owner's message, an administrator included.
+    #[test]
+    fn nobody_is_offered_it_on_the_owners_message() {
+        for mine in [&[MODS][..], &[ADMINS], &[SENIORS, MODS]] {
+            let s = world(mine, &[]);
+            assert!(holds(&s));
+            assert!(!offered_on(&s, OWNER), "{mine:?}");
+        }
+    }
+
+    /// An administrator holds the permission in every channel and is ranked by their roles like anyone else, as on the
+    /// instance.
+    #[test]
+    fn an_administrator_is_ranked_by_their_roles() {
+        assert!(offered(&world(&[ADMINS], &[SENIORS])));
+        assert!(!offered(&world(&[ADMINS], &[ADMINS])));
+        let s = world(&[JUNIOR_ADMINS], &[HELPERS]);
+        assert!(holds(&s) && !offered(&s));
+        assert!(offered(&world(&[JUNIOR_ADMINS], &[])));
+    }
+
+    /// The instance ranks an author who is not a member 0, so a moderator with a role can remove what someone who left or
+    /// was banned wrote, and one without a role cannot.
+    #[test]
+    fn an_author_who_left_is_below_every_role() {
+        let gone = UserId([99; 16]);
+        assert!(offered_on(&world(&[MODS], &[]), gone));
+        let mut s = world(&[], &[]);
+        allow_in_channel(&mut s, 1, ME.0);
+        assert!(holds(&s) && !offered_on(&s, gone));
+    }
+
+    /// Without what decides the rank there is no offer: an author this client cannot name, an author's role with no row
+    /// here, and a member list or access that is not read.
+    #[test]
+    fn it_is_not_offered_while_the_rank_cannot_be_decided() {
+        let s = world(&[MODS], &[]);
+        assert!(offered(&s));
+        assert!(
+            !may_remove_for_everyone(false, true, bits_over_message(&s, CHANNEL, None)),
+            "no author"
+        );
+        assert!(
+            !offered(&world(&[MODS], &[[77; 16]])),
+            "a role with no row ranks just under the owner"
+        );
+        let mut unread = world(&[MODS], &[]);
+        unread.members.remove(&COMMUNITY);
+        assert!(!offered(&unread), "the member list is not read");
+        let mut unread = world(&[MODS], &[]);
+        unread.roles.access.remove(&COMMUNITY);
+        assert!(!offered(&unread), "the access is not read");
+    }
+
+    /// Only `manage_messages` depends on the author: every other bit of the channel stays as the resolver gave it.
+    #[test]
+    fn the_rank_takes_nothing_but_manage_messages_from_the_bits() {
+        let s = world(&[MODS], &[MODS]);
+        let bits = viewer_channel_bits(&s, CHANNEL).unwrap();
+        assert_eq!(
+            bits_over_message(&s, CHANNEL, Some(AUTHOR)),
+            Some(bits & !u64::from(MANAGE))
+        );
+        let s = world(&[MODS], &[]);
+        assert_eq!(
+            bits_over_message(&s, CHANNEL, Some(AUTHOR)),
+            viewer_channel_bits(&s, CHANNEL)
+        );
+        // A channel that is not listed has no bits at all.
+        assert_eq!(
+            bits_over_message(&s, ChannelId([9; 16]), Some(AUTHOR)),
+            None
+        );
     }
 }
 

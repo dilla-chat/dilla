@@ -329,6 +329,7 @@ export const en = {
   'shell.banner.instanceTooOld': 'This server needs an update before this app can connect. Ask its admin.',
   'shell.banner.commandError': 'That did not work ({code}). Try again, or reload the page.',
   'shell.banner.unreachable': 'Couldn’t reach the server. Try again.',
+  'shell.banner.unavailable': 'The server can’t do this right now. Try again in a moment.',
   'update.required': 'Update dilla to continue',
   'update.requiredAction': 'Update',
   'update.requiredFailed': 'The update did not install. Try again.',

@@ -1181,9 +1181,9 @@ pub(super) fn pane_actions(
     ctx: &crate::slots::SlotCx,
     thread: Option<MessageId>,
 ) -> Vec<&'static str> {
-    let bits = ctx
-        .channel
-        .and_then(|c| dilla_client::features::roles::viewer_channel_bits(&ctx.state, c));
+    let bits = ctx.channel.and_then(|c| {
+        dilla_client::features::moderation::bits_over_message(&ctx.state, c, item.sender_user)
+    });
     let mut actions = row_actions(item, bits);
     if thread.is_some() && item.msg_id == thread {
         actions.retain(|a| *a != crate::screens::messages::actions::MARK_UNREAD);

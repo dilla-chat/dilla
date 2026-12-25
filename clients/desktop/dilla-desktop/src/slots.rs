@@ -191,9 +191,9 @@ pub fn stack_after(
 /// The message toolbar's and context menu's entries: the message's own (9), then reply and thread (11), then react
 /// (10).
 pub fn message_actions(item: &TimelineItem, ctx: &SlotCx) -> Vec<MessageAction> {
-    let bits = ctx
-        .channel
-        .and_then(|c| dilla_client::features::roles::viewer_channel_bits(&ctx.state, c));
+    let bits = ctx.channel.and_then(|c| {
+        dilla_client::features::moderation::bits_over_message(&ctx.state, c, item.sender_user)
+    });
     // Copy text needs text: not the history gap's marker, not a body with nothing in it (the log's collapsed rows draw no
     // toolbar and open no menu).
     let copyable = !item.is_history_gap() && !item.body.trim().is_empty();
