@@ -23,6 +23,16 @@ object Words {
     fun s41ThisIsTakingLongerThan(): String =
         stringResource(R.string.s4_1_this_is_taking_longer_than)
 
+    /** collapsed */
+    @Composable
+    fun s413CategoryCollapsed(): String =
+        stringResource(R.string.s4_13_category_collapsed)
+
+    /** expanded */
+    @Composable
+    fun s413CategoryExpanded(): String =
+        stringResource(R.string.s4_13_category_expanded)
+
     /** Channel actions */
     @Composable
     fun s413ChannelActions(): String =
@@ -1548,6 +1558,11 @@ object Words {
     fun e3SendASmallerVersionAbout(size: String): String =
         stringResource(R.string.e3_send_a_smaller_version_about, size)
 
+    /** Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again. */
+    @Composable
+    fun enrolExpired(): String =
+        stringResource(R.string.enrol_expired)
+
     /** Back */
     @Composable
     fun factorBack(): String =
@@ -1632,6 +1647,21 @@ object Words {
     @Composable
     fun factorSigninOidcSubmit(): String =
         stringResource(R.string.factorSignin_oidc_submit)
+
+    /** Finish signing in in your browser… */
+    @Composable
+    fun factorSigninOidcWorking(): String =
+        stringResource(R.string.factorSignin_oidc_working)
+
+    /** That passkey belongs to another account. */
+    @Composable
+    fun factorSigninPasskeyOtherAccount(): String =
+        stringResource(R.string.factorSignin_passkey_otherAccount)
+
+    /** {instance} does not know this passkey. It may belong to another account or another server. */
+    @Composable
+    fun factorSigninPasskeyUnknown(instance: String): String =
+        stringResource(R.string.factorSignin_passkey_unknown, instance)
 
     /** Use a backup code */
     @Composable
@@ -3023,6 +3053,16 @@ object Words {
     fun removedNotice(server: String): String =
         stringResource(R.string.removed_notice, server)
 
+    /** Your history is restored. */
+    @Composable
+    fun restoreDone(): String =
+        stringResource(R.string.restore_done)
+
+    /** Some of your history couldn’t be restored. */
+    @Composable
+    fun restoreGaps(): String =
+        stringResource(R.string.restore_gaps)
+
     /** Restoring your history */
     @Composable
     fun restoreTitle(): String =
@@ -3277,6 +3317,11 @@ object Words {
     @Composable
     fun shellBannerInstanceTooOld(): String =
         stringResource(R.string.shell_banner_instanceTooOld)
+
+    /** Couldn’t reach the server. Try again. */
+    @Composable
+    fun shellBannerUnreachable(): String =
+        stringResource(R.string.shell_banner_unreachable)
 
     /** Mark as read */
     @Composable
@@ -3533,6 +3578,11 @@ object Words {
     fun shellTrayUploading(): String =
         stringResource(R.string.shell_tray_uploading)
 
+    /** That looks like a backup code, not the recovery key. This step needs the 52-character recovery key you saved when you created the account. */
+    @Composable
+    fun signInKeyIsBackupCode(): String =
+        stringResource(R.string.signIn_key_isBackupCode)
+
     /** Search */
     @Composable
     fun signalSettingsKeyboardSearch(): String =
@@ -3563,6 +3613,16 @@ object Words {
     fun signinDoneBody(): String =
         stringResource(R.string.signin_done_body)
 
+    /** This account already has as many devices as {instance} allows. Remove one in Settings on another device first. */
+    @Composable
+    fun signinErrorDeviceCap(instance: String): String =
+        stringResource(R.string.signin_error_deviceCap, instance)
+
+    /** A recovery key has 52 characters. */
+    @Composable
+    fun signinErrorKeyLength(): String =
+        stringResource(R.string.signin_error_keyLength)
+
     /** That username and password did not work. */
     @Composable
     fun signinErrorLoginFailed(): String =
@@ -3582,6 +3642,11 @@ object Words {
     @Composable
     fun signinErrorTooMany(seconds: Int): String =
         stringResource(R.string.signin_error_tooMany, seconds)
+
+    /** That code did not work. Sign in again with a fresh code. */
+    @Composable
+    fun signinErrorTotpFailed(): String =
+        stringResource(R.string.signin_error_totpFailed)
 
     /** This is not the recovery key of this account. Check every character. */
     @Composable

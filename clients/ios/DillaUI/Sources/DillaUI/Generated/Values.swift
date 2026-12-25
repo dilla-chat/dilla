@@ -685,6 +685,20 @@ public enum Sizes {
   public static let headerCall: CGFloat = 56
   /// Read from Channel.
   public static let headerChannel: CGFloat = 48
+  /// Read from Start.
+  public static let brandTile: CGFloat = 24
+  /// Read from Start.
+  public static let startTitleTop: CGFloat = 28
+  /// Read from Start.
+  public static let startCaretWidth: CGFloat = 16
+  /// Read from Start.
+  public static let startCaretHeight: CGFloat = 32
+  /// Read from Added.
+  public static let cardPadding: CGFloat = 16
+  /// Read from States-A-3.
+  public static let choiceCardPadding: CGFloat = 14
+  /// Read from States-C-1.
+  public static let skeletonRow: CGFloat = 56
 }
 
 /// The text styles at the normal text size, and the largest each grows to.

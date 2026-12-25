@@ -236,6 +236,13 @@
     "largest-settings-row-padding": { "ios": 14, "android": 14, "from": "States-410-2" },
     "back-swipe-edge": { "ios": 24, "android": 24, "from": "T-AN" },
     "header-call": { "ios": 56, "android": 56, "from": "Call" },
-    "header-channel": { "ios": 48, "android": 48, "from": "Channel" }
+    "header-channel": { "ios": 48, "android": 48, "from": "Channel" },
+    "brand-tile": { "ios": 24, "android": 24, "from": "Start" },
+    "start-title-top": { "ios": 28, "android": 28, "from": "Start" },
+    "start-caret-width": { "ios": 16, "android": 16, "from": "Start" },
+    "start-caret-height": { "ios": 32, "android": 32, "from": "Start" },
+    "card-padding": { "ios": 16, "android": 16, "from": "Added" },
+    "choice-card-padding": { "ios": 14, "android": 14, "from": "States-A-3" },
+    "skeleton-row": { "ios": 56, "android": 56, "from": "States-C-1" }
   }
 }

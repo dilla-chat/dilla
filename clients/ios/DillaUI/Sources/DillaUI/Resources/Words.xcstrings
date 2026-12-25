@@ -34,6 +34,28 @@
         }
       }
     },
+    "4_13.category_collapsed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "collapsed"
+          }
+        }
+      }
+    },
+    "4_13.category_expanded": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "expanded"
+          }
+        }
+      }
+    },
     "4_13.channel_actions": {
       "extractionState": "manual",
       "localizations": {
@@ -3444,6 +3466,17 @@
         }
       }
     },
+    "enrol.expired": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again."
+          }
+        }
+      }
+    },
     "factor.back": {
       "extractionState": "manual",
       "localizations": {
@@ -3627,6 +3660,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sign in with your identity provider"
+          }
+        }
+      }
+    },
+    "factorSignin.oidc.working": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finish signing in in your browser…"
+          }
+        }
+      }
+    },
+    "factorSignin.passkey.otherAccount": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That passkey belongs to another account."
+          }
+        }
+      }
+    },
+    "factorSignin.passkey.unknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ does not know this passkey. It may belong to another account or another server."
           }
         }
       }
@@ -6810,6 +6876,28 @@
         }
       }
     },
+    "restore.done": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your history is restored."
+          }
+        }
+      }
+    },
+    "restore.gaps": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some of your history couldn’t be restored."
+          }
+        }
+      }
+    },
     "restore.title": {
       "extractionState": "manual",
       "localizations": {
@@ -7389,6 +7477,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "This server needs an update before this app can connect. Ask its admin."
+          }
+        }
+      }
+    },
+    "shell.banner.unreachable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t reach the server. Try again."
           }
         }
       }
@@ -7976,6 +8075,17 @@
         }
       }
     },
+    "signIn.key.isBackupCode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That looks like a backup code, not the recovery key. This step needs the 52-character recovery key you saved when you created the account."
+          }
+        }
+      }
+    },
     "signalSettings.keyboard.search": {
       "extractionState": "manual",
       "localizations": {
@@ -8042,6 +8152,28 @@
         }
       }
     },
+    "signin.error.deviceCap": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This account already has as many devices as %1$@ allows. Remove one in Settings on another device first."
+          }
+        }
+      }
+    },
+    "signin.error.keyLength": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A recovery key has 52 characters."
+          }
+        }
+      }
+    },
     "signin.error.loginFailed": {
       "extractionState": "manual",
       "localizations": {
@@ -8082,6 +8214,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Too many sign-in attempts. Try again in %1$lld s."
+          }
+        }
+      }
+    },
+    "signin.error.totpFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That code did not work. Sign in again with a fresh code."
           }
         }
       }
