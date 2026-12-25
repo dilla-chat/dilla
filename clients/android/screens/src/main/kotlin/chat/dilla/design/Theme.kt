@@ -41,11 +41,9 @@ interface PictureSource {
     fun Picture(picture: PictureRef, modifier: Modifier)
 }
 
-/** A view was drawn without [DillaTheme] around it. */
-class NoDillaTheme : IllegalStateException()
-private val LocalLook = staticCompositionLocalOf<LookSettings> { throw NoDillaTheme() }
-private val LocalPalette = staticCompositionLocalOf<Palette> { throw NoDillaTheme() }
-private val LocalPictures = staticCompositionLocalOf<PictureSource> { throw NoDillaTheme() }
+private val LocalLook = staticCompositionLocalOf<LookSettings> { error("no DillaTheme around this view") }
+private val LocalPalette = staticCompositionLocalOf<Palette> { error("no DillaTheme around this view") }
+private val LocalPictures = staticCompositionLocalOf<PictureSource> { error("no DillaTheme around this view") }
 
 /** What the theme gives the views inside it. */
 object Dilla {

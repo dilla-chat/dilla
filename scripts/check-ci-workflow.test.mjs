@@ -2425,7 +2425,7 @@ const UNFOLLOWED = {
   'scripts/gen-gpui-tokens.mjs': { calls: 2, starts: ['clients/desktop/design/tokens.ts', 'clients/desktop/design/icons.ts'] },
   // The phones' scripts, each run by its own test as a command.
   'scripts/gen-phone-design.test.mjs': { calls: 1, starts: ['scripts/gen-phone-design.mjs'] },
-  'scripts/check-phone-sources.test.mjs': { calls: 2, starts: ['scripts/check-phone-sources.mjs'] },
+  'scripts/check-phone-sources.test.mjs': { calls: 3, starts: ['scripts/check-phone-sources.mjs'] },
   'scripts/phone-shots-list.test.mjs': { calls: 1, starts: ['scripts/phone-shots-list.mjs'] },
 };
 

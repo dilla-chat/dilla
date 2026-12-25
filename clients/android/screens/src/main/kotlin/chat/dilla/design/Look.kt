@@ -69,29 +69,33 @@ private fun onMotion(context: Context, changed: () -> Unit): () -> Unit {
 private const val ENOUGH_CONTRAST = 0.5f
 
 /**
- * The colours that change when the phone asks for more contrast (T-414), by the names they have in [Colors]. A view takes these
- * from here and never from [Colors], and every other colour from [Colors].
+ * The colours that change when the phone asks for more contrast (T-414), by what they are for: the iPhone's palette has the same
+ * names. A view takes these from here and never from [Colors], and every other colour from [Colors].
  */
 class Palette(contrast: Boolean) {
+    /** Hints, times, counts, placeholders. */
+    val textQuiet: Color = if (contrast) Colors.icTextQuiet else Colors.text2
+    /** Message text. */
     val textBody: Color = if (contrast) Colors.icTextBody else Colors.textBody
-    val text2: Color = if (contrast) Colors.icTextQuiet else Colors.text2
-    /** Of a decoration that means something: a chevron, an idle ring. */
-    val text3: Color = if (contrast) Colors.text2 else Colors.text3
-    val text4: Color = if (contrast) Colors.text2 else Colors.text4
-    /** On a button that cannot be tapped: it stays, and the button gets its dashed border and the reason beside it. */
-    val textDisabled: Color = Colors.text4
-    val controlEdgePhone: Color = if (contrast) Colors.icControlEdge else Colors.controlEdgePhone
-    val controlEdgePhoneRaised: Color = if (contrast) Colors.icControlEdge else Colors.controlEdgePhoneRaised
-    /** The border of cards and sheets. */
-    val hairline2: Color = if (contrast) Colors.icControlEdge else Colors.hairline2
+    /** The border of a button, a field or a chip. */
+    val controlEdge: Color = if (contrast) Colors.icControlEdge else Colors.controlEdgePhone
+    /** The same on raised ground: a filled control, a toast. */
+    val controlEdgeRaised: Color = if (contrast) Colors.icControlEdge else Colors.controlEdgePhoneRaised
+    /** The border of a card or a sheet. */
+    val cardEdge: Color = if (contrast) Colors.icControlEdge else Colors.hairline2
+    /** Lines between rows and bars. */
     val hairline: Color = if (contrast) Colors.icHairline else Colors.hairline
-    /** Of links, icons and the back arrow. */
-    val accent: Color = if (contrast) Colors.icAccent else Colors.accent
-    /** Of a ground and of the edge of what is selected: 414-1.2 draws that edge as it is without contrast. */
-    val accentFill: Color = Colors.accent
+    /** The accent on links, icons and the back arrow. What is filled with the accent, and the edge of what is selected, keep Colors.accent. */
+    val accentSign: Color = if (contrast) Colors.icAccent else Colors.accent
+    /** Behind a sheet. */
     val scrim: Color = if (contrast) Colors.icScrim else Colors.scrim
-    /** Under a text over a picture: solid with contrast. */
-    val chipOnPicture: Color = if (contrast) Colors.chipOnPicture.copy(alpha = 1f) else Colors.chipOnPicture
+    /** The ground of words that lie on a picture, and the line around it. */
+    val chipOnPicture: Color = if (contrast) Colors.icChipOnPicture else Colors.chipOnPicture
+    val chipOnPictureEdge: Color = if (contrast) Colors.icChipOnPictureOutline else Color.Transparent
+    /** A decoration that says something, such as a chevron. One that says nothing, and a disabled button, keep Colors.text3 and text4. */
+    val decoration: Color = if (contrast) Colors.text2 else Colors.text3
+    /** The same where the design draws it in Text 4, such as an idle ring. */
+    val decorationFaint: Color = if (contrast) Colors.text2 else Colors.text4
 }
 
 /** In milliseconds. */

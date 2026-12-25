@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -77,34 +78,24 @@ class FoundationTest {
     }
 
     @Test fun contrastSwapsTheSixValues() {
-        // The fill of what is selected and the text of a disabled button stay: 414-1.2 and T-414.
-        for (contrast in listOf(false, true)) Palette(contrast).run { assertEquals(listOf(Colors.accent, Colors.text4), listOf(accentFill, textDisabled)) }
-        val usual = colorsOf(Palette(contrast = false)) - STEADY
-        assertEquals("without it, each colour is the one of its name", usual.mapValues { (name, _) -> colorsOf(Colors)[name] }, usual)
-        val wanted = usual + mapOf(
-            "text2" to Colors.icTextQuiet,
-            "textBody" to Colors.icTextBody,
-            "controlEdgePhone" to Colors.icControlEdge,
-            "controlEdgePhoneRaised" to Colors.icControlEdge,
-            "hairline2" to Colors.icControlEdge, // The border of cards and sheets.
-            "hairline" to Colors.icHairline,
-            "text3" to Colors.text2,
-            "text4" to Colors.text2,
-            "chipOnPicture" to Color(0xFF030406),
-            "accent" to Colors.icAccent,
-            "scrim" to Colors.icScrim,
+        val wanted = mapOf(
+            "textQuiet" to (Colors.text2 to Colors.icTextQuiet),
+            "textBody" to (Colors.textBody to Colors.icTextBody),
+            "controlEdge" to (Colors.controlEdgePhone to Colors.icControlEdge),
+            "controlEdgeRaised" to (Colors.controlEdgePhoneRaised to Colors.icControlEdge),
+            "cardEdge" to (Colors.hairline2 to Colors.icControlEdge),
+            "hairline" to (Colors.hairline to Colors.icHairline),
+            "accentSign" to (Colors.accent to Colors.icAccent),
+            "scrim" to (Colors.scrim to Colors.icScrim),
+            // T-414 names these beside the six: a chip on a picture, solid and with a white line, and decoration that says something.
+            "chipOnPicture" to (Colors.chipOnPicture to Colors.icChipOnPicture),
+            "chipOnPictureEdge" to (Color.Transparent to Colors.icChipOnPictureOutline),
+            "decoration" to (Colors.text3 to Colors.text2),
+            "decorationFaint" to (Colors.text4 to Colors.text2),
         )
-        assertEquals(wanted, colorsOf(Palette(contrast = true)) - STEADY)
-        assertEquals("a colour of the palette stays as it is", emptySet<String>(), usual.filter { (name, color) -> wanted[name] == color }.keys)
-    }
-
-    /** `Colors.text2` in a view would stay weak when the phone asks for contrast. */
-    @Test fun noViewTakesAColourThatContrastReplaces() {
-        val replaced = (colorsOf(Palette(contrast = false)).keys - STEADY).joinToString("|")
-        val views = File("../screens/src/main/kotlin/chat/dilla").walk().filter { it.extension == "kt" && it.parentFile?.name != "design" }.toList()
-        assertTrue("no source found", views.isNotEmpty())
-        val found = views.flatMap { file -> Regex("""\bColors\.($replaced)\b""").findAll(file.readText()).map { "${file.name}: ${it.value}, but Dilla.colors has it" } }
-        assertEquals(emptyList<String>(), found)
+        assertEquals(wanted.mapValues { it.value.first }, colorsOf(Palette(contrast = false)))
+        assertEquals(wanted.mapValues { it.value.second }, colorsOf(Palette(contrast = true)))
+        assertEquals("a colour of the palette stays as it is", emptySet<String>(), wanted.filterValues { it.first == it.second }.keys)
     }
 
     @Test fun reducedMotionUsesTheReducedTime() {
@@ -232,7 +223,7 @@ class FoundationTest {
 
     @Test fun whatWasDoneOnAScreenStays() {
         val fixtures = listOf(
-            fixture("Start", start = 1, next = { state, action: Int -> state + action }) { state, send -> DillaText("count $state", Type.row, Modifier.clickable { send(1) }) },
+            fixture("Start", start = 1, next = { state, action: Int -> state + action }) { state, send -> DillaText("count $state", Type.row, Modifier.clickable(role = Role.Button) { send(1) }) },
             Fixture("SignIn") { DillaText("other", Type.row) },
         )
         val models = Models()
@@ -256,9 +247,6 @@ class FoundationTest {
         val numbers = Family.entries.flatMap { it.built.walks }.map { it.number }
         assertEquals(numbers.distinct(), numbers)
     }
-
-    /** Colours of the palette that contrast leaves as they are. */
-    private val STEADY = setOf("accentFill", "textDisabled")
 
     private data class Size(val width: Int, val height: Int)
     private fun sizeOf(tag: String): Size {

@@ -3,7 +3,6 @@ package chat.dilla.gallery
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
-import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -41,6 +40,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -78,7 +79,8 @@ class GalleryActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
+        val bars = SystemBarStyle.dark(Color.Transparent.toArgb())
+        enableEdgeToEdge(bars, bars)
         asked = Request(intent)
         setContent { asked?.let { key(it) { Gallery(it, filesDir, models) } } }
     }
@@ -178,9 +180,9 @@ private fun List(open: (String) -> Unit) = LazyColumn(Modifier.fillMaxSize(), co
         }
         items(entries, key = { it.id }) { entry ->
             Column(Modifier.fillMaxWidth().heightIn(min = Sizes.touchTarget).clickable(role = Role.Button) { open(entry.id) }.padding(horizontal = Sizes.marginRow, vertical = Sizes.rowPaddingVertical)) {
-                DillaText(entry.id, Type.row, color = Dilla.colors.accent)
-                DillaText(entry.title, Type.extraSmall, color = Dilla.colors.text2)
-                if (entry.id !in built) DillaText("not built yet", Type.extraSmall, color = Dilla.colors.text2)
+                DillaText(entry.id, Type.row, color = Dilla.colors.accentSign)
+                DillaText(entry.title, Type.extraSmall, color = Dilla.colors.textQuiet)
+                if (entry.id !in built) DillaText("not built yet", Type.extraSmall, color = Dilla.colors.textQuiet)
             }
         }
     }

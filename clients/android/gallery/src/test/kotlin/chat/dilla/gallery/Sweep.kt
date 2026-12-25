@@ -93,6 +93,8 @@ class Sweep {
                     }
                 }
             }
+        } catch (changed: ComposeChanged) {
+            throw changed
         } catch (crash: Throwable) {
             val broken = current ?: throw crash
             add("${broken.name}: it crashes: ${crash.message ?: crash}")
@@ -248,14 +250,27 @@ private enum class Met(val question: String) { Finger("hitTest-"), Reader("hitTe
  * The parts at a point of the screen, from the root to the innermost, as Compose finds them: with what covers and cuts them, and with
  * the room it adds around what is small. Its own answer is internal, hence by name.
  */
-private fun SemanticsNode.met(who: Met, at: Offset): List<LayoutInfo> {
+private fun SemanticsNode.met(who: Met, at: Offset): List<LayoutInfo> = insideCompose("where a tap lands", "LayoutNode.hitTest, HitTestResult and Modifier.Node.coordinator") {
     val root = top().layoutInfo
-    val found = hitTestResult.getConstructor().newInstance() as List<*>
+    val found = Class.forName("androidx.compose.ui.node.HitTestResult").getConstructor().newInstance() as List<*>
     root.javaClass.methods.single { it.name.startsWith(who.question) && "default" !in it.name }.invoke(root, at.packedValue, found, PointerType.Touch.hashCode(), true)
-    return found.map { part -> coordinator.invoke(part).let { it.javaClass.getMethod("getLayoutNode").invoke(it) as LayoutInfo } }
+    found.map { part -> coordinator.invoke(part).let { it.javaClass.getMethod("getLayoutNode").invoke(it) as LayoutInfo } }
 }
-private val hitTestResult = Class.forName("androidx.compose.ui.node.HitTestResult")
-private val coordinator = Modifier.Node::class.java.methods.single { it.name.startsWith("getCoordinator") }
+private val coordinator by lazy { Modifier.Node::class.java.methods.single { it.name.startsWith("getCoordinator") } }
+
+/** Compose has changed under the sweep. Not a finding about a screen: the whole sweep stops. */
+class ComposeChanged(what: String, names: String, cause: Throwable? = null) : AssertionError(
+    "Compose no longer tells the sweep $what. No screen is wrong: the sweep asks for $names inside the library, and an update has " +
+        "most likely renamed or moved them. Find their new names in the sources of the new androidx.compose.ui and change them in Sweep.kt, " +
+        "or go back to the Compose version before. Do not drop the check: nothing public tells this.",
+    cause,
+)
+/** Runs [ask], which reaches by name into what Compose keeps to itself. */
+fun <T> insideCompose(what: String, names: String, ask: () -> T): T = try {
+    ask()
+} catch (gone: Exception) {
+    throw ComposeChanged(what, names, gone)
+}
 private fun LayoutInfo.isIn(ids: Set<Int>): Int? = generateSequence(this) { it.parentInfo }.firstOrNull { it.semanticsId in ids }?.semanticsId
 
 /** The middle, then points all over it, none at the edge. */
@@ -325,7 +340,10 @@ private fun Shown.readAloud(): List<Pair<Int, String>> = stops.groupBy { it.top(
     val byId = stops.associateBy { it.id }
     val provider = (stops.first().root as ViewRootForTest).view.accessibilityNodeProvider
     // One stop alone has no neighbour.
-    val first = parts.firstOrNull { provider.neighbour(it.id, PREVIOUS) == null && provider.neighbour(it.id, NEXT) != null } ?: stops.firstOrNull { it.speech().isNotEmpty() }
+    // What is scrolled out of sight has no place in the order.
+    val speaking = stops.filter { it.speech().isNotEmpty() && !it.boundsInRoot.isEmpty }
+    val first = parts.firstOrNull { provider.neighbour(it.id, PREVIOUS) == null && provider.neighbour(it.id, NEXT) != null }
+        ?: if (speaking.size > 1) throw ComposeChanged("in which order a screen is read", "the extras $PREVIOUS and $NEXT") else speaking.firstOrNull()
     generateSequence(first?.id) { provider.neighbour(it, NEXT) }
         .mapNotNull { id -> byId[id]?.speech()?.takeIf { it.isNotEmpty() }?.let { id to it.joinToString() } }.toList()
 }

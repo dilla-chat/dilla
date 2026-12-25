@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildsPalette, check } from './check-phone-sources.mjs';
+import { buildsPalette, check, rulesOf } from './check-phone-sources.mjs';
 
 const refused = (language, what, sources) => {
   for (const source of sources) {
@@ -52,6 +52,37 @@ test('a text in a view is refused', () => {
     rmSync(folder, { recursive: true });
   }
   assert.equal(spawnSync(process.execPath, [fileURLToPath(new URL('./check-phone-sources.mjs', import.meta.url))], { encoding: 'utf8' }).status, 0);
+});
+
+test('every phone source is read, by the rules of its place, and a new folder by all of them', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const all = ['clients/android', 'clients/ios'].flatMap((folder) => readdirSync(join(root, folder), { recursive: true }))
+    .filter((path) => /\.(kt|swift)$/.test(path) && !/(?:^|[\\/])(?:\.|build[\\/])/.test(path));
+  const { stdout } = spawnSync(process.execPath, [fileURLToPath(new URL('./check-phone-sources.mjs', import.meta.url))], { encoding: 'utf8' });
+  assert.equal(stdout, `checked ${all.length - 8} phone sources, 0 findings\n`, 'all but the four files that the generator writes for the views of each phone');
+
+  const android = 'clients/android/gallery/src/', ios = 'clients/ios/';
+  for (const path of [`${android}main/kotlin/chat/dilla/gallery/families/Call.kt`, `${ios}Gallery/App/Probe.swift`, `${ios}ScreenModels/Sources/ScreenFixtures/Families/Call.swift`]) assert.equal(rulesOf(path), 'gallery', path);
+  for (const path of [`${android}test/kotlin/chat/dilla/gallery/Sweep.kt`, `${ios}Gallery/SweepUITests/Page.swift`, `${ios}ScreenModels/Sources/ScreenModels/Shared.swift`]) assert.equal(rulesOf(path), 'code', path);
+  for (const path of ['clients/android/app/src/main/kotlin/Main.kt', `${ios}App/Main.swift`, `${ios}DillaUI/Sources/DillaUI/Home/Home.swift`]) assert.equal(rulesOf(path), 'views', path);
+});
+
+test('the gallery may invent texts and lengths, and nothing else', () => {
+  assert.deepEqual(check('Text("Save", Modifier.padding(8.dp))', 'kt', { rules: 'gallery' }), []);
+  assert.deepEqual(check('Text("Save").padding(8)', 'swift', { rules: 'gallery' }), []);
+  for (const source of ['val a = Color.White', 'val a = Colors.text2', 'Modifier.clickable { open() }', 'println(name)', 'import java.net.URL']) assert.equal(check(source, 'kt', { rules: 'gallery' }).length, 1, source);
+  for (const source of ['Text(name).font(.body)', 'let a = Colors.scrim', 'Row().onTapGesture { open() }', 'print(name)']) assert.equal(check(source, 'swift', { rules: 'gallery' }).length, 1, source);
+});
+
+test('both phones change the same colours for more contrast, under the same names', () => {
+  const read = (path) => readFileSync(new URL(`../clients/${path}`, import.meta.url), 'utf8');
+  const palette = (path, line) => Object.fromEntries([...read(path).matchAll(line)].map(([, name, more, usual]) => [name, `${more} else ${usual.replace(/^(?:Color)?\.(?:Transparent|clear)$/, 'nothing')}`]));
+  const android = palette('android/screens/src/main/kotlin/chat/dilla/design/Look.kt', /val (\w+): Color = if \(contrast\) ([\w.]+) else ([\w.]+)/g);
+  const ios = palette('ios/DillaUI/Sources/DillaUI/Design/Look.swift', /(\w+) = contrast \? ([\w.]+) : ([\w.]+)/g);
+  assert.ok(Object.keys(ios).length >= 10, JSON.stringify(ios));
+  for (const [name, value] of Object.entries(ios)) assert.equal(android[name], value, name);
+  // What has no place in the iPhone's palette yet. Empty when it has caught up.
+  assert.deepEqual(Object.keys(android).filter((name) => !(name in ios)), ['decoration', 'decorationFaint']);
 });
 
 test('a resource taken by hand is refused', () => {
@@ -145,8 +176,8 @@ test('a log call is refused', () => {
   allowed('kt', ['Dialog.show()', 'blueprint(name)', 'val login = Login.start(name)', 'Words.printStatus()']);
   allowed('swift', ['fingerprint(of: a)', 'Catalog.first', 'model.print']);
   // Where only this rule and the next hold, a text is no matter.
-  assert.deepEqual(check('enum A: String { case a = "one" }', 'swift', { views: false }), []);
-  assert.equal(check('print("one")', 'swift', { views: false }).length, 1);
+  assert.deepEqual(check('enum A: String { case a = "one" }', 'swift', { rules: 'code' }), []);
+  assert.equal(check('print("one")', 'swift', { rules: 'code' }).length, 1);
 });
 
 test('a network import is refused', () => {

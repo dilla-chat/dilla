@@ -139,6 +139,9 @@ class SweepCheckTest {
         assertEquals(emptyList<String>(), problems("Back", "loot, channel · 1 mention", "Harbour"))
         assertTrue(problems("loot, channel · 1 mention", "Back").first().endsWith("\"Back\" is read too early"))
         assertTrue(problems("Back", "loot, channel · 2 mentions").first().endsWith("\"loot, channel, 2 mentions\" is not read"))
+        // One stop alone on the screen has no neighbour, and is still read.
+        val alone = Fixture("alone") { Column(Modifier.verticalScroll(rememberScrollState())) { for (name in listOf("one", "two", "three")) Say(name, Modifier.height(2000.dp)) } }
+        assertEquals(emptyList<String>(), Sweep().readingProblems(alone, listOf("one", "two", "three")))
         // The order is the one Compose gives Android, not the one in the source.
         val moved = Fixture("bad") { Column(Modifier.semantics { isTraversalGroup = true }) { Say("second"); Say("first", Modifier.semantics { traversalIndex = -1f }) } }
         assertEquals(emptyList<String>(), Sweep().readingProblems(moved, listOf("first", "second")))
@@ -207,6 +210,16 @@ class SweepCheckTest {
             found,
         )
         assertEquals(setOf("first", "last"), drawn)
+    }
+
+    @Test fun anUpdateOfComposeThatBreaksTheSweepSaysSo() {
+        for (gone in listOf<() -> Any?>({ Class.forName("androidx.compose.ui.node.NoSuchThing") }, { Modifier.Node::class.java.methods.single { it.name == "noSuchThing" } }, { Modifier.Node::class.java.getMethod("noSuchThing") })) {
+            val said = assertThrows(ComposeChanged::class.java) { insideCompose("where a tap lands", "HitTestResult", gone) }.message.orEmpty()
+            for (part in listOf("where a tap lands", "HitTestResult", "No screen is wrong", "change them in Sweep.kt")) assertTrue(said, part in said)
+        }
+        // It is no crash of one id: the sweep stops with that sentence.
+        val screens = listOf(Fixture("one") { Say("one") }, Fixture("two") { Say("two") })
+        assertThrows(ComposeChanged::class.java) { Sweep().run(screens) { throw ComposeChanged("where a tap lands", "HitTestResult") } }
     }
 
     @Test fun aFamilyThatDoesNotExistFails() {
