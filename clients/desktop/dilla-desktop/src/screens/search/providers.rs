@@ -68,6 +68,8 @@ pub struct Inputs<'a> {
     pub clock: Clock,
     /// The newest message search's hits, for the query being answered (empty while it runs).
     pub hits: &'a [SearchHit],
+    /// The query is a search of one channel's messages (`in:#channel`): no other group is listed.
+    pub scoped: bool,
     pub people: &'a [Person],
     /// Channels that are a server's AFK destination: never listed.
     pub afk: &'a HashSet<ChannelId>,
@@ -80,6 +82,10 @@ pub struct Inputs<'a> {
 /// `paletteGroups`: the groups of the providers for `query` (trimmed, lower case), the empty ones left out.
 pub fn groups(inputs: &Inputs<'_>, query: &str) -> Vec<Group> {
     let q = query.trim().to_lowercase();
+    if inputs.scoped {
+        let found = messages(inputs, &q).filter(|g| !g.items.is_empty());
+        return found.into_iter().collect();
+    }
     [
         channels(inputs, &q),
         people(inputs, &q),
@@ -512,6 +518,7 @@ mod tests {
                 current: Some(ChannelId([1; 16])),
                 clock: Clock::Fixed { now: 0, utc: true },
                 hits: &self.hits,
+                scoped: false,
                 people: &self.people,
                 afk: &self.afk,
                 muted: false,
@@ -734,6 +741,7 @@ mod tests {
             current: None,
             clock: Clock::Local,
             hits: &[],
+            scoped: false,
             people: &[],
             afk: &f.afk,
             muted: true,

@@ -16,6 +16,7 @@
 
 pub mod keys;
 mod providers;
+mod scope;
 pub mod settings_index;
 
 pub use providers::settings_access;
@@ -166,16 +167,39 @@ struct OpenRequest(bool);
 /// Asks for the palette to open in the window that has the keyboard (the key binding's action, and any button that opens
 /// search), never in another window.
 pub fn request_open(cx: &mut App) {
-    // Without an active window (a headless or test platform), the one window that hosts a palette, if only one does.
-    let target = cx.active_window().map(|w| w.window_id()).or_else(|| {
-        let mut hosts = Vec::new();
-        crate::per_window::each_mut::<SearchEnv>(cx, |w, _| hosts.push(w));
-        (hosts.len() == 1).then(|| hosts[0])
-    });
-    if let Some(window) = target {
+    if let Some(window) = target_window(cx) {
         crate::per_window::get_mut::<OpenRequest>(window, cx).0 = true;
     }
     cx.refresh_windows();
+}
+
+/// The window a key's request is for: the active one. Without one (a headless or test platform), the one window that
+/// hosts a palette, if only one does.
+fn target_window(cx: &mut App) -> Option<WindowId> {
+    cx.active_window().map(|w| w.window_id()).or_else(|| {
+        let mut hosts = Vec::new();
+        crate::per_window::each_mut::<SearchEnv>(cx, |w, _| hosts.push(w));
+        (hosts.len() == 1).then(|| hosts[0])
+    })
+}
+
+/// [`request_open`] for a search of the open channel (Ctrl+F): the palette opens with the channel's `in:#name` typed.
+/// Empty where no token names what is open (a direct message, a voice channel); an open palette ignores it.
+pub fn request_open_channel(cx: &mut App) {
+    let Some(window) = target_window(cx) else {
+        return;
+    };
+    if crate::per_window::get::<PaletteOf>(window, cx).is_some_and(|p| p.0.read(cx).open) {
+        return;
+    }
+    let token = env_of(window, cx).and_then(|e| {
+        let open = e.ctx.channel?;
+        scope::token_of(&e.ctx.state, e.ctx.community, open)
+    });
+    match token {
+        Some(token) => request_open_with(window, token, cx),
+        None => request_open_in(window, cx),
+    }
 }
 
 /// Asks for `window`'s palette to open (a button in that window).
@@ -286,17 +310,29 @@ impl Palette {
     }
 }
 
+/// The channel the text typed in `window`'s palette names, and what to search for.
+fn scope_of(window: WindowId, input: &str, cx: &App) -> (Option<ChannelId>, String) {
+    let Some(env) = env_of(window, cx) else {
+        return (None, input.trim().to_owned());
+    };
+    let channels = scope::channels(&env.ctx.state, env.ctx.community, env.ctx.channel);
+    scope::parse_scope(input, &channels)
+}
+
 /// Starts the message search for `query` on a live client (two or more characters: the palette's own gate).
 fn search_messages(window: WindowId, query: &str, cx: &mut App) {
     let Some(client) = env_of(window, cx).and_then(|e| e.ctx.client.clone()) else {
         return;
     };
-    let query = query.trim();
+    let (scope, query) = scope_of(window, query, cx);
     if query.encode_utf16().count() < 2 {
         client.search().clear();
         return;
     }
-    let answer = client.search().query(query);
+    let answer = match scope {
+        Some(channel) => client.search().query_in(channel, &query),
+        None => client.search().query(&query),
+    };
     cx.background_spawn(async move {
         let _ = answer.await;
     })
@@ -418,6 +454,8 @@ pub struct Inspect {
     pub active: Option<String>,
     /// The status line.
     pub status: String,
+    /// The text in the textbox.
+    pub typed: String,
     pub input: FocusHandle,
     pub close: FocusHandle,
     pub results: FocusHandle,
@@ -441,6 +479,7 @@ pub fn inspect(window: &Window, cx: &App) -> Option<Inspect> {
             .or_else(|| p.rows.first().map(|r| r.id.clone()))
             .map(|a| a.to_string()),
         status: p.status.clone(),
+        typed: p.input.read(cx).value().to_string(),
         input: p.input.read(cx).focus_handle(cx),
         close: p.esc.clone(),
         results: p.results.clone(),
@@ -453,6 +492,10 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let env = env_of(wid, cx)?;
     let memory = palette_of(window, cx);
     let query = crate::per_window::get_mut::<OpenQuery>(wid, cx).0.take();
+    if let Some(query) = query.clone() {
+        // Text the field is given is no change of the person's, which is what starts the search for typed text.
+        window.defer(cx, move |_, cx| search_messages(wid, &query, cx));
+    }
     if (std::mem::take(&mut crate::per_window::get_mut::<OpenRequest>(wid, cx).0)
         && !memory.read(cx).open)
         || query.is_some()
@@ -487,17 +530,19 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let state = env.ctx.state.clone();
     let value = input.read(cx).value().to_string();
     let trimmed = value.trim().to_owned();
+    // What is searched for: all of it, or the rest of it in the channel it names.
+    let (scope, wanted) = scope_of(wid, &value, cx);
     // The hits for what is typed now: the client's newest search when it is for this query, else (no client) the state's own.
     let (hits, loading) = if env.ctx.client.is_some() {
         let s = &state.search;
-        if s.query == trimmed {
+        if s.query == wanted && s.scope == scope {
             (s.hits.clone(), s.loading)
         } else {
             (Vec::new(), true)
         }
     } else {
         (
-            dilla_client::features::search::local_hits(&state, &trimmed),
+            dilla_client::features::search::local_hits(&state, scope, &wanted),
             false,
         )
     };
@@ -516,12 +561,13 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             current: env.ctx.channel,
             clock: env.ctx.clock,
             hits: &hits,
+            scoped: scope.is_some(),
             people: &[],
             afk: &afk,
             muted: false,
             shake: crate::screens::effects::can_shake(wid, cx),
         },
-        &value,
+        &wanted,
     );
     let items: Vec<&Item> = groups.iter().flat_map(|g| g.items.iter()).collect();
     let ids: Vec<SharedString> = items
@@ -557,11 +603,12 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         }
     }
 
+    let long_enough = wanted.encode_utf16().count() >= 2;
     let status_text: String = if memory.read(cx).unavailable {
         t("search.unavailable").to_owned()
-    } else if !items.is_empty() || trimmed.is_empty() {
+    } else if !items.is_empty() || wanted.is_empty() || (scope.is_some() && !long_enough) {
         String::new()
-    } else if loading && trimmed.encode_utf16().count() >= 2 {
+    } else if loading && long_enough {
         t("search.loading").to_owned()
     } else {
         tf("search.empty", &[("query", &trimmed)])
@@ -763,7 +810,12 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         .child(ui::foot(
             t("layout.search.hint.move"),
             t("layout.search.hint.open"),
-            t("search.note"),
+            // The tip while nothing is typed; from the first character, what the search reads.
+            if value.is_empty() {
+                t("search.scopeTip")
+            } else {
+                t("search.note")
+            },
         ))
         // Seasonal effects: the panel is a box (and a ledge) over the page, and the scrim covers what is under it.
         .child(dilla_desktop_ui::ledge::ledge(

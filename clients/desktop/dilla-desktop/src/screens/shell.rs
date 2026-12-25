@@ -1010,6 +1010,14 @@ impl ShellView {
         cx.notify();
     }
 
+    /// Stops a search chord where the palette may not open ([`palette_refused`]).
+    fn refuse_palette(&self, window: &Window, cx: &mut Context<Self>) {
+        let open = self.overlay_open || self.server_menu_open;
+        if palette_refused(open, &window.context_stack()) {
+            cx.stop_propagation();
+        }
+    }
+
     /// Alt+Up and Alt+Down: the previous or next listed channel.
     pub fn step_channel(&mut self, delta: i32, cx: &mut Context<Self>) {
         let Some(community) = self.community.filter(|_| !self.dm_view) else {
@@ -2661,13 +2669,15 @@ impl Render for ShellView {
             .id("shell")
             .key_context(keys::CONTEXT)
             .track_focus(&self.focus)
-            // Ctrl+K (23) does not open the palette over the channel menu or another overlay (the web's guard).
+            // Ctrl+K (23) and Ctrl+F do not open the palette over the channel menu or another overlay (the web's guard).
             .capture_action(
                 cx.listener(|this, _: &search::keys::OpenSearch, window, cx| {
-                    let open = this.overlay_open || this.server_menu_open;
-                    if palette_refused(open, &window.context_stack()) {
-                        cx.stop_propagation();
-                    }
+                    this.refuse_palette(window, cx);
+                }),
+            )
+            .capture_action(
+                cx.listener(|this, _: &search::keys::OpenChannelSearch, window, cx| {
+                    this.refuse_palette(window, cx);
                 }),
             )
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
@@ -3906,6 +3916,61 @@ mod tests {
         assert!(palette_refused(false, &[plain.clone(), dialog]));
         assert!(palette_refused(true, std::slice::from_ref(&plain)));
         assert!(!palette_refused(false, &[plain]));
+    }
+
+    /// Ctrl+F (Cmd+F on macOS) from the composer opens the palette on the open channel: the text field's own binding of the
+    /// chord passes it on. It is refused where Ctrl+K is.
+    #[gpui::test]
+    fn the_channel_search_chord_works_from_the_composer_and_not_under_a_modal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::install);
+        let state = world();
+        let (shell, vcx) = cx.add_window_view(move |window, cx| {
+            ShellView::new(
+                state,
+                None,
+                None,
+                Clock::Fixed { now: 0, utc: true },
+                window,
+                cx,
+            )
+        });
+        let chord = if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-f"
+        };
+        let press = |vcx: &mut gpui::VisualTestContext| {
+            vcx.simulate_keystrokes(chord);
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                search::inspect(window, cx)
+                    .filter(|p| p.open)
+                    .map(|p| p.typed)
+            })
+        };
+        shell.update(vcx, |s, cx| s.select(ChannelId([2; 16]), cx));
+        vcx.run_until_parked();
+        let focus = shell.update(vcx, |s, _| s.focus.clone());
+        shell.update(vcx, |s, cx| {
+            s.open_menu(ChannelId([2; 16]), Point::default(), cx)
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| focus.focus(window, cx));
+        assert_eq!(press(vcx), None, "no palette over the channel menu");
+        shell.update(vcx, |s, cx| {
+            s.menu = None;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let field = shell.read_with(vcx, |s, cx| {
+            gpui::Focusable::focus_handle(s.composer.read(cx), cx)
+        });
+        vcx.update(|window, cx| field.focus(window, cx));
+        vcx.run_until_parked();
+        assert!(vcx.update(|window, _| field.is_focused(window)));
+        assert_eq!(press(vcx).as_deref(), Some("in:#general "));
     }
 
     /// A folded category and a muted channel are kept per device, in the layout preferences.

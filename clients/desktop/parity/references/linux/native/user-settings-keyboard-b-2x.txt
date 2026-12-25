@@ -46,11 +46,14 @@ Ctrl
 /
 SUPPORT
 About & updates
+Search this channel
+Ctrl
+F
+Diagnostics
+Dilla 0.2.0-alpha.47
 Open settings
 Ctrl
 ,
-Diagnostics
-Dilla 0.2.0-alpha.47
 Close a window
 Esc
 Jump to present
@@ -60,6 +63,3 @@ Call the open direct message
 Ctrl
 ⇧
 Enter
-Jump to the first unread message
-Shift
-Page Up

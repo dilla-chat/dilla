@@ -51,7 +51,7 @@ const fn fixed(action: &'static str, chord: &'static str, keystroke: &'static st
 }
 
 /// The shortcuts, in the order Settings -> Keyboard lists them: the voice keys, then the fixed ones.
-pub const SHORTCUTS: [Shortcut; 9] = [
+pub const SHORTCUTS: [Shortcut; 10] = [
     Shortcut {
         action: "signalSettings.keyboard.mute",
         label: "signalSettings.keyboard.mute",
@@ -80,6 +80,12 @@ pub const SHORTCUTS: [Shortcut; 9] = [
         keystroke: "ctrl-/",
         voice: None,
     },
+    // One chord per system too (`search::keys::channel_bindings`).
+    fixed(
+        "keyboard.searchChannelAction",
+        "keyboard.searchChannel",
+        "ctrl-f",
+    ),
     // The shell binds Cmd+, on macOS and Ctrl+, elsewhere (`shell::keys::settings_bindings`); the table prints the platform's.
     fixed(
         "settingsRedesign.keyboard.openSettings",
