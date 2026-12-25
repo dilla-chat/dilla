@@ -178,7 +178,7 @@ pub(super) fn ingest(
     group_id: &[u8; 16],
     entries: &[RemovalFeedEntry],
 ) -> Result<u64, ClientError> {
-    core.own()?;
+    let own = core.own()?;
     if group_id == &[0; 16] {
         return Err(malformed("group id must be nonzero"));
     }
@@ -236,6 +236,7 @@ pub(super) fn ingest(
                     let _ = existing;
                 } else {
                     c.execute("INSERT INTO app_removal_tombstones(group_id,seq,revision) VALUES(?1,?2,?3)", params![group_id.as_slice(), target, rev])?;
+                    fold::record_own_purge(c, group_id, seq, &own.user_id)?;
                     let stored: Option<StoredTarget> = c.query_row(
                         "SELECT type,msg_id,reply_to FROM app_messages WHERE group_id=?1 AND seq=?2",
                         params![group_id.as_slice(), target],

@@ -773,7 +773,7 @@ impl ClientCore {
     }
 
     pub fn message_deleted(&mut self, id: &[u8; 16], seq: u64) -> Result<Vec<u8>, ClientError> {
-        self.own()?;
+        let own = self.own()?;
         let seq_i = checked("seq", seq)?;
         let row = self.read(|c| group_row(c, id))?.ok_or_else(absent)?;
         if row.state == STATE_GONE {
@@ -781,6 +781,8 @@ impl ClientCore {
         }
         let (changed, proposals): (usize, i64) = self.write(|_, u| Ok(u.with_conn(|c| {
             let stored = stored_kind(c, id, seq)?;
+            // The blanking below drops the blob ids, and the removal feed is read only after it.
+            fold::record_own_purge(c, id, seq, &own.user_id)?;
             let changed = c.execute("UPDATE app_messages SET status=2,body='',envelope=NULL,reason='',archived=0 WHERE group_id=?1 AND seq=?2 AND status<>2", params![id.as_slice(), seq_i])?;
             if changed > 0 {
                 super::bot_events::suppress_source(c, id, seq_i)?;

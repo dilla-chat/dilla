@@ -90,6 +90,61 @@ fn stored_blob_ids(envelope: &[u8]) -> Vec<[u8; 32]> {
     .unwrap_or_default()
 }
 
+/// Records the purge of the message at `seq`: the blob ids come from its stored envelope, so this runs before the
+/// envelope is blanked, in the same unit. A row already recorded stays as it is.
+fn record_purge(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<(), StorageError> {
+    let g = group_id.as_slice();
+    let channel_id: Vec<u8> = c
+        .query_row(
+            "SELECT target_id FROM app_groups WHERE group_id = ?1",
+            [g],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| StorageError::Sqlite("app_groups row missing".into()))?;
+    let envelope: Option<Vec<u8>> = c.query_row(
+        "SELECT envelope FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+        params![g, seq as i64],
+        |r| r.get(0),
+    )?;
+    let ids = envelope.as_deref().map(stored_blob_ids).unwrap_or_default();
+    c.execute(
+        "INSERT OR IGNORE INTO app_purges (group_id, seq, channel_id, blob_ids) VALUES (?1, ?2, ?3, ?4)",
+        params![g, seq as i64, channel_id, wire::encode_blob_ids(&ids)],
+    )?;
+    Ok(())
+}
+
+/// The purge record of a deletion that came from the instance (a moderator's removal, or its `message.deleted`): kept
+/// when the row at `seq` is `user`'s own shown message, by any of their devices, since only the uploading user may
+/// delete the files. Called before the row is blanked; a row already deleted records nothing, so a purge that is done
+/// never comes back. A shared copy (provenance 2) records nothing: who wrote it and which files it names are the
+/// sharer's word, and must not choose what this user's device deletes.
+pub(super) fn record_own_purge(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+    user: &[u8; 16],
+) -> Result<(), StorageError> {
+    let own = c
+        .query_row(
+            "SELECT 1 FROM app_messages WHERE group_id = ?1 AND seq = ?2 AND type = 0 AND status = 0 \
+             AND sender_user = ?3 AND provenance <> 2",
+            params![group_id.as_slice(), seq as i64, user.as_slice()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if own {
+        record_purge(c, group_id, seq)?;
+    }
+    Ok(())
+}
+
 /// The provenance of the row at `seq` (0 live, 1 restored, 2 shared); 0 when none is held.
 fn row_rank(c: &rusqlite::Connection, group_id: &[u8; 16], seq: u64) -> Result<i64, StorageError> {
     Ok(c.query_row(
@@ -299,24 +354,7 @@ pub(super) fn refold(
             && t.sender_user == Some(own.user_id)
             && t.status == 0
         {
-            let channel_id: Vec<u8> = c
-                .query_row(
-                    "SELECT target_id FROM app_groups WHERE group_id = ?1",
-                    [g],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .ok_or_else(|| StorageError::Sqlite("app_groups row missing".into()))?;
-            let envelope: Option<Vec<u8>> = c.query_row(
-                "SELECT envelope FROM app_messages WHERE group_id = ?1 AND seq = ?2",
-                params![g, t.seq as i64],
-                |r| r.get(0),
-            )?;
-            let ids = envelope.as_deref().map(stored_blob_ids).unwrap_or_default();
-            c.execute(
-                "INSERT OR IGNORE INTO app_purges (group_id, seq, channel_id, blob_ids) VALUES (?1, ?2, ?3, ?4)",
-                params![g, t.seq as i64, channel_id, wire::encode_blob_ids(&ids)],
-            )?;
+            record_purge(c, group_id, t.seq)?;
         }
         c.execute("UPDATE app_messages SET status = 2, body = '', envelope = NULL, reason = '', edit_body = NULL, edit_seq = 0 WHERE group_id = ?1 AND seq = ?2", params![g, t.seq as i64])?;
         super::bot_events::suppress_source(c, group_id, t.seq as i64)?;

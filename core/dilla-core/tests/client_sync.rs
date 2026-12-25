@@ -199,6 +199,115 @@ fn moderator_removal_feed_is_contiguous_replay_safe_persistent_and_applies_befor
     assert!(shown.body.is_empty());
 }
 
+/// Alice's message with two files, stored on both devices: its seq and the purge a deletion of it leaves on hers.
+fn a_message_of_alice_with_files(
+    relay: &mut Relay,
+    a: &mut Core,
+    b: &mut Core,
+) -> (u64, Vec<PurgeRow>) {
+    let files = [attachment(0x41), attachment(0x42)];
+    let (_, seq) = a.send_request(
+        relay,
+        &GROUP,
+        &request(0, None, "two files", &files),
+        NOW + 1,
+    );
+    b.sync(relay);
+    let purge = PurgeRow {
+        group_id: GROUP,
+        seq,
+        channel_id: CHANNEL,
+        blob_ids: vec![[0x41; 32], [0x42; 32]],
+    };
+    (seq, vec![purge])
+}
+
+/// The author was away when the message was removed: the signed feed is the first this device hears of it.
+#[test]
+fn a_removal_of_my_own_message_records_a_purge_with_its_blob_ids() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (seq, want) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    let entry = signed_removal(&mut b, &GROUP, 1, seq);
+    a.core
+        .ingest_removals(&GROUP, std::slice::from_ref(&entry))
+        .expect("the removal");
+    assert_eq!(a.row_at(&GROUP, seq).status, 2);
+    assert_eq!(a.purges(), want);
+
+    a.core.purge_done(&GROUP, seq).expect("purge_done");
+    a.core
+        .ingest_removals(&GROUP, &[entry])
+        .expect("the replayed entry");
+    a.core
+        .message_deleted(&GROUP, seq)
+        .expect("the late message.deleted");
+    assert!(a.purges().is_empty(), "a done purge never comes back");
+}
+
+/// The author was online: `message.deleted` comes before the feed is read and blanks the envelope, so the blob ids
+/// are recorded there. A timed-out author's delete through the instance arrives as this same frame, with no feed entry.
+#[test]
+fn a_server_deletion_of_my_own_message_records_a_purge_once() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (seq, want) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    let entry = signed_removal(&mut b, &GROUP, 1, seq);
+    a.core.message_deleted(&GROUP, seq).expect("the frame");
+    assert_eq!(a.row_at(&GROUP, seq).status, 2);
+    assert_eq!(a.purges(), want);
+    a.core
+        .message_deleted(&GROUP, seq)
+        .expect("the frame again");
+    a.core
+        .ingest_removals(&GROUP, std::slice::from_ref(&entry))
+        .expect("the feed entry behind the frame");
+    assert_eq!(a.purges(), want, "one deletion, one purge");
+
+    a.core.purge_done(&GROUP, seq).expect("purge_done");
+    a.core.message_deleted(&GROUP, seq).expect("the frame late");
+    a.core
+        .ingest_removals(&GROUP, &[entry])
+        .expect("the replayed entry");
+    assert!(a.purges().is_empty(), "a done purge never comes back");
+}
+
+#[test]
+fn a_removal_of_someone_elses_message_records_none() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (seq, _) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    let own_list = b.core.device_list_body().expect("own signed list");
+    let (user, device) = (b.user, b.device);
+    ingest_list_body(&mut b, &relay, user, device, &own_list);
+    let entry = signed_removal(&mut b, &GROUP, 1, seq);
+    b.core
+        .ingest_removals(&GROUP, &[entry])
+        .expect("the removal");
+    assert_eq!(b.row_at(&GROUP, seq).status, 2);
+    assert!(b.purges().is_empty());
+
+    let (second, _) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    b.core.message_deleted(&GROUP, second).expect("the frame");
+    assert_eq!(b.row_at(&GROUP, second).status, 2);
+    assert!(b.purges().is_empty());
+}
+
+/// A copy another member shared (provenance 2) only claims this user wrote it: its blob ids are that member's word, so
+/// a deletion of it queues nothing for the instance to delete.
+#[test]
+fn a_removal_of_a_shared_copy_records_none() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (seq, _) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    a.probe
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_messages SET provenance=2 WHERE group_id=?1 AND seq=?2",
+            rusqlite::params![GROUP.as_slice(), sql_seq(seq)],
+        )
+        .expect("mark the row shared");
+    a.core.message_deleted(&GROUP, seq).expect("the frame");
+    assert!(a.purges().is_empty());
+}
+
 #[test]
 fn moderator_removal_of_an_existing_message_blanks_it_and_removes_its_search_entry() {
     let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
