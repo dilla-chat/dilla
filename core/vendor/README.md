@@ -442,6 +442,36 @@ Then run `starting_a_camera_does_not_rebuild_the_videos_being_watched`. Each pee
 Drop this change when upstream gives libwebrtc the start bitrate without rewriting a receive-only section. Remove this
 copy when both changes are gone.
 
+## cpal 0.18.2
+
+Upstream: <https://github.com/RustAudio/cpal> (`.cargo_vcs_info.json` has the commit). Apache-2.0. The copy is the
+published crate (its `.crate` has the checksum the lock held, `6f02e8d0327b42d3e2e4ab2119af397344eb9fc54a34bf0ddeaa1277af8681f1`)
+minus `.cargo-ok` and `Cargo.lock`. Every platform builds this copy; the change is in the Linux PulseAudio host only.
+
+One change (2026-12-25), marked `DILLA PATCH`: in `src/host/pulseaudio/mod.rs`, `make_record_buffer_attr` no longer sends
+a fixed buffer's length as the record stream's `max_length`, only as its `fragment_size`. `max_length` keeps the protocol's
+"server decides" value (`u32::MAX`, `BufferAttr`'s default). It is upstream's own fix, commit
+d558e572de0912e8d7058f992bce73e3bd5dfab7 ("fix(pulseaudio): don't cap record max_length at one fragment", 2026-09-26, on
+master as `src/host/pulseaudio.rs`), without its changelog line; that commit leaves the playback attributes alone, and so
+does this copy.
+
+Why: dilla asks for 10 ms (`with_buffer` in `clients/desktop/dilla-media/src/devices.rs`). pipewire-pulse raises a capped
+maximum to four fragments (40 ms) and no further, so a graph cycle longer than that (2048 samples, 42.7 ms, on a headset in
+the Pro Audio profile) never fitted, and the server skipped all but its newest 10 ms: a robotic, choppy microphone.
+Measured on a private PipeWire 1.6.12, share of the audio that arrived before and after: 23.4 % and 99.7 % at quantum 2048,
+10.2 % and 100.6 % at 4096, 100.1 % both at 1024 and 256. The callbacks stay 480 samples and the reported latency stays
+the same (median 34 ms at 1024, 13 ms at 256). PulseAudio itself was not run; by its protocol the open maximum is 4 MiB and
+the fragment still sets the delivery. Tests: `a_quantum_over_40_ms_loses_no_audio` and
+`an_open_maxlength_keeps_the_10_ms_fragments_and_loses_nothing` in `clients/desktop/dilla-media/tests/mic_bursts.rs`, run by
+hand with `scripts/private-pipewire-burst.sh` (CI has no PipeWire).
+
+What it changes besides: audio captured while this process stalls is now kept by the server and delivered afterwards (a 1 s
+stall at quantum 1024: 88.4 % arrived before, 100.1 % after), so it can stay as delay in a call; `with_buffer`'s comment has
+the bound.
+
+Drop this copy (the directory, the `[patch.crates-io]` line and the `cpal` entry in `.github/dependabot.yml`) when a cpal
+release after 0.18.2 leaves a record stream's `max_length` open.
+
 ## gpui-pre-wgpu 0.3.12
 
 Upstream: <https://crates.io/crates/gpui-pre-wgpu> (Zed's GPUI, wgpu renderer and cosmic-text system). Apache-2.0. The

@@ -30,6 +30,7 @@ updates:
       - dependency-name: "libwebrtc"
       - dependency-name: "livekit"
       - dependency-name: "livekit-net"
+      - dependency-name: "cpal"
       - dependency-name: "gpui-pre*"
       - dependency-name: "gpui-component"
       - dependency-name: "openmls*"

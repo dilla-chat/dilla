@@ -72,3 +72,8 @@ gpui-pre-linux = { path = "core/vendor/gpui-pre-linux" }
 # "gpui-pre-windows 0.3.12".
 gpui-pre-apple = { path = "core/vendor/gpui-pre-apple" }
 gpui-pre-windows = { path = "core/vendor/gpui-pre-windows" }
+# cpal 0.18.2 with a PulseAudio record stream's `max_length` left to the server, as its unreleased master has it: capped at
+# one 10 ms fragment, pipewire-pulse threw away all but 10 ms of every graph cycle over 40 ms (a Pro Audio headset's 2048
+# samples), and the microphone was robotic and choppy. Drop when a cpal release after 0.18.2 leaves a record stream's
+# max_length open. core/vendor/README.md, "cpal 0.18.2".
+cpal = { path = "core/vendor/cpal" }
