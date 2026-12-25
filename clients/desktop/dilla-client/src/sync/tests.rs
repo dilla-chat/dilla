@@ -1689,7 +1689,7 @@ impl SyncHooks for GateEvents {
     fn removals_read(&self, _: [u8; 16], _: bool) {
         self.push("read");
     }
-    fn removals_unread(&self, _: [u8; 16]) {
+    fn removals_unread(&self, _: [u8; 16], _: super::removals::FeedFailure) {
         self.push("unread");
     }
 }

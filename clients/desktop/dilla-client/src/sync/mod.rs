@@ -280,8 +280,9 @@ pub trait SyncHooks: Send + Sync {
     /// whether the read took the group's owed mark off ([`RemovalsOwed`]): it was held by it until now.
     fn removals_read(&self, _group: Gid, _mark: bool) {}
     /// A community group's removal feed could not be read on an apply (its rows are stored): its timeline stays hidden
-    /// until a later read of the feed succeeds ([`SyncHooks::removals_read`]), which the client retries.
-    fn removals_unread(&self, _group: Gid) {}
+    /// until a later read of the feed succeeds ([`SyncHooks::removals_read`]), which the client retries unless `why` is
+    /// final.
+    fn removals_unread(&self, _group: Gid, _why: removals::FeedFailure) {}
     /// engine.ts `onUnexpectedWelcome`: a Welcome for a group this device does not expect was kept (a DM another person
     /// just opened). Once per group until the expected set changes; the client reads its DM list again.
     fn unexpected_welcome(&self, _group: Gid) {}
@@ -1642,7 +1643,7 @@ impl Engine {
                             e.api().map_or(0, |a| a.status),
                             e.code()
                         );
-                        self.hooks.removals_unread(g);
+                        self.hooks.removals_unread(g, removals::classify(&e));
                         false
                     }
                 };
@@ -2087,7 +2088,7 @@ impl Engine {
                 .await
                 .is_some_and(|r| r.kind == 0 && r.community_id.is_some())
             {
-                self.hooks.removals_unread(g);
+                self.hooks.removals_unread(g, removals::not_read_yet());
             }
             self.hooks.group_changed(g);
             let frames = self.st().held.remove(&g).unwrap_or_default();
@@ -2135,8 +2136,8 @@ impl Engine {
         let this = Arc::clone(self);
         self.lane_coalesce(&key(&g), "removal-read", async move {
             // A read that failed holds the group (the publisher retries it), never only dropped.
-            if this.clone().feed_read(g).await.is_err() {
-                this.hooks.removals_unread(g);
+            if let Err(why) = this.clone().feed_read(g).await {
+                this.hooks.removals_unread(g, why);
             }
         });
     }
@@ -2351,7 +2352,7 @@ impl Engine {
         })
         .await;
         for g in turned {
-            self.hooks.removals_unread(g);
+            self.hooks.removals_unread(g, removals::not_read_yet());
         }
         let Ok(Ok(outcomes)) =
             applied.map(|raw| Rows::of(&raw).map(|rows| rows.iter().cloned().collect::<Vec<_>>()))
@@ -2720,7 +2721,7 @@ impl Engine {
                     })
                     .await;
                     for t in turned {
-                        this.hooks.removals_unread(t);
+                        this.hooks.removals_unread(t, removals::not_read_yet());
                     }
                     registered?;
                     this.clone().activate(g).await;
@@ -3668,7 +3669,7 @@ impl JoinPort for Arc<Engine> {
         })
         .await;
         for t in turned {
-            self.hooks.removals_unread(t);
+            self.hooks.removals_unread(t, removals::not_read_yet());
         }
         staged
     }
@@ -3692,7 +3693,7 @@ impl JoinPort for Arc<Engine> {
         })
         .await;
         for t in turned {
-            self.hooks.removals_unread(t);
+            self.hooks.removals_unread(t, removals::not_read_yet());
         }
         joined?;
         *self.st().recovery_generation.entry(g).or_default() += 1;

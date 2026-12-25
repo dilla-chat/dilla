@@ -1475,7 +1475,7 @@ fn a_clearing_after_a_read_started_wins_over_its_answer() {
 fn an_apply_unread_feed_holds_the_group_until_a_read() {
     let g = [5u8; 16];
     let mut gate = RemovalGate::default();
-    gate.unread(g);
+    gate.unread(g, crate::sync::removals::not_read_yet());
     assert!(!gate.readable(&g), "held back");
     let (_, _, groups) = gate.next_retry().expect("a retry is armed");
     assert_eq!(groups, [g]);
@@ -1489,11 +1489,11 @@ fn an_apply_unread_feed_holds_the_group_until_a_read() {
 fn a_retry_that_started_before_an_apply_unread_does_not_release_it() {
     let (g, h) = ([6u8; 16], [7u8; 16]);
     let mut gate = RemovalGate::default();
-    gate.unread(g);
-    gate.unread(h);
+    gate.unread(g, crate::sync::removals::not_read_yet());
+    gate.unread(h, crate::sync::removals::not_read_yet());
     let (_, started, groups) = gate.next_retry().expect("a retry is armed");
     gate.cleared(&g);
-    gate.unread(g);
+    gate.unread(g, crate::sync::removals::not_read_yet());
     gate.retried(&groups, (started, HashMap::new()));
     assert!(
         !gate.readable(&g),
@@ -3586,7 +3586,7 @@ pub(crate) fn seeded_state() -> AppState {
 
 /// The publisher's gate holds `group` (a feed read failed: [`Update::RemovalsUnread`]).
 pub(crate) fn hold_removals(inner: &Inner, group: [u8; 16]) {
-    gate(&inner.removals).unread(group);
+    gate(&inner.removals).unread(group, crate::sync::removals::not_read_yet());
 }
 
 /// `group`'s feed was read ([`Update::RemovalsCleared`]).
@@ -4255,7 +4255,7 @@ async fn a_group_held_during_the_refresh_reads_is_taken_down_before_the_publish(
     p.take_down_held(&channels, &rows);
     assert!(p.state.timelines.contains_key(&channel), "readable: kept");
     // A hold lands while the reads wait (a feed read failed, or the engine marked the group owed).
-    gate(&p.removals).unread(SEED_GROUP);
+    gate(&p.removals).unread(SEED_GROUP, crate::sync::removals::not_read_yet());
     p.take_down_held(&channels, &rows);
     assert!(nothing_shown_of(&p.state, channel, root));
 }

@@ -332,6 +332,31 @@ async fn a_removal_from_before_its_device_was_added_hides_only_its_message() {
     b.search().query("removal").await.unwrap().unwrap();
     assert!(b.state().borrow().search.hits.is_empty(), "nor found");
     stop(b).await;
+
+    // A restart changes nothing: the row is hidden, and its text is kept aside.
+    let (b, mut snapshots) = start_observed(&bob).await;
+    let (s, _) = every_snapshot_until(
+        &mut snapshots,
+        Duration::from_secs(30),
+        "bob's timeline after a restart",
+        |s| s.timelines.contains_key(&channel),
+    )
+    .await;
+    let items = &s.timelines[&channel].items;
+    let row = items.iter().find(|i| i.seq == Some(seq)).unwrap();
+    assert!(row.is_unverified_removal());
+    stop(b).await;
+    let conn = dilla_client::store::open_connection(&bob.cfg, bob.kc.as_ref()).unwrap();
+    let kept: String = conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT body FROM app_removal_held WHERE seq=?1",
+            [i64::try_from(seq).unwrap()],
+            |r| r.get(0),
+        )
+        .expect("what the entry set aside");
+    assert_eq!(kept, BODY);
 }
 
 /// Bob's group for `channel`, read from his store (his client stopped).
@@ -387,6 +412,59 @@ async fn a_refused_feed_is_the_channels_state_and_is_not_retried() {
         "no retry of a refused feed"
     );
     drop(_b);
+}
+
+/// A message that arrives in a channel whose feed does not hold together reads that feed again, and it is as broken as
+/// before: every snapshot keeps the reason, so the channel never says that it is loading.
+#[cfg(feature = "testing")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_message_leaves_the_reason_of_a_broken_feed_in_place() {
+    use dilla_client::state::messages::TimelineUnavailable;
+    use dilla_client::sync::removals::faults;
+    let (_host, alice, bob, channel, _seq) = bob_is_away("rm-broken").await;
+    let group = bob_group(&bob, channel);
+    faults::break_feed_of(bob.device_id, group, "E_REMOVAL_FEED");
+    let a = start(&alice).await;
+    a.open_channel(channel).await.unwrap().unwrap();
+    let (b, mut snapshots) = start_observed(&bob).await;
+    let broken = |s: &AppState| {
+        matches!(
+            s.messages.unavailable.get(&channel),
+            Some(TimelineUnavailable::FeedInvalid { code }) if code == "E_REMOVAL_FEED"
+        )
+    };
+    let shown = tokio::time::timeout(Duration::from_secs(30), async {
+        while !broken(&snapshots.recv().await.expect("the client publishes")) {}
+    });
+    shown.await.expect("the channel's reason");
+    // The ready's own catch-up reads the feed too.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    while snapshots.try_recv().is_ok() {}
+    // How far his device read the channel, from its store.
+    let conn = dilla_client::store::open_connection(&bob.cfg, bob.kc.as_ref()).unwrap();
+    let next_seq = || -> i64 {
+        let sql = "SELECT next_seq FROM app_groups WHERE group_id=?1";
+        let conn = conn.lock().unwrap();
+        conn.query_row(sql, [group.as_slice()], |r| r.get(0))
+            .unwrap()
+    };
+    let next = next_seq();
+    a.send_text(channel, "one more".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while next_seq() == next {
+        assert!(std::time::Instant::now() < deadline, "no message came");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    while let Ok(s) = snapshots.try_recv() {
+        assert!(broken(&s), "the reason is gone");
+        assert!(!s.timelines.contains_key(&channel));
+    }
+    stop(b).await;
 }
 
 /// Review fix (round 2): the feed answers the 404 of a lost leaf on an active group. As engine.ts `openChannel` does,

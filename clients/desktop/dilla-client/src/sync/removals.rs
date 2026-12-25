@@ -89,6 +89,11 @@ pub const TERMINAL_LOCAL: &[&str] = &[
     "E_CORE_STATE",
 ];
 
+/// Why the feed of a group that just turned active is unread: nothing read it yet.
+pub(crate) fn not_read_yet() -> FeedFailure {
+    FeedFailure::Transient("E_GROUP_NOT_ACTIVE".into())
+}
+
 /// Whether an error of the transport or of the instance is one the same request may not meet later.
 pub(super) fn transient(e: &ApiError) -> bool {
     match e.status {
@@ -205,9 +210,14 @@ fn actors_of(page: &RemovalPage) -> Result<Vec<ActorEntries>, SyncError> {
     Ok(out)
 }
 
-async fn read_page(api: &Api, group: &[u8; 16], after: u64) -> Result<RemovalPage, SyncError> {
+async fn read_page(
+    #[cfg_attr(not(feature = "testing"), allow(unused_variables))] core: &CoreHandle,
+    api: &Api,
+    group: &[u8; 16],
+    after: u64,
+) -> Result<RemovalPage, SyncError> {
     #[cfg(feature = "testing")]
-    if let Some((status, code)) = faults::take(group) {
+    if let Some((status, code)) = faults::take(core, group).await {
         return Err(SyncError::Api(ApiError::local(
             status,
             code,
@@ -318,7 +328,7 @@ pub(crate) async fn recover_group(
     let mut cursor = with_core(core, move |c| c.ingest_removals(&group, &[])).await?;
     let mut ingested = 0u64;
     for _ in 0..PAGE_BUDGET {
-        let page = read_page(api, &group, cursor).await?;
+        let page = read_page(core, api, &group, cursor).await?;
         check_page(&page, cursor)?;
         if page.rows.is_empty() {
             return Ok(ingested);
@@ -407,6 +417,8 @@ pub mod faults {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
+    use super::super::api::{CoreHandle, Identity, with_core};
+
     /// Per group: how many reads still fail, with what status and code, and how many were failed so far.
     type Faults = HashMap<[u8; 16], (u32, u16, &'static str, u32)>;
     static FAIL: Mutex<Option<Faults>> = Mutex::new(None);
@@ -436,7 +448,34 @@ pub mod faults {
             .map_or(0, |f| f.3)
     }
 
-    pub(super) fn take(group: &[u8; 16]) -> Option<(u16, &'static str)> {
+    /// The device whose reads of a group's feed fail for good, and with what code.
+    static BROKEN: Mutex<Vec<([u8; 16], [u8; 16], &'static str)>> = Mutex::new(Vec::new());
+
+    /// Every read of `group`'s removal feed by `device` alone fails as a local failure `code` from here on.
+    pub fn break_feed_of(device: [u8; 16], group: [u8; 16], code: &'static str) {
+        BROKEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((device, group, code));
+    }
+
+    async fn broken(core: &CoreHandle, group: &[u8; 16]) -> Option<&'static str> {
+        let (device, code) = {
+            let broken = BROKEN
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (device, _, code) = broken.iter().find(|(_, g, _)| g == group)?;
+            (*device, *code)
+        };
+        let raw = with_core(core, |c| c.identity()).await.ok()?;
+        let own = Identity::decode(&raw)?.device_id?;
+        (own == device).then_some(code)
+    }
+
+    pub(super) async fn take(core: &CoreHandle, group: &[u8; 16]) -> Option<(u16, &'static str)> {
+        if let Some(code) = broken(core, group).await {
+            return Some((0, code));
+        }
         let mut fail = faults();
         match fail.as_mut().and_then(|m| m.get_mut(group)) {
             Some((n, status, code, done)) if *n > 0 => {

@@ -211,8 +211,9 @@ enum Update {
     /// A group's removal feed was read to its end ([`SyncHooks::removals_read`]).
     /// With whether the read took the group's owed mark off ([`SyncHooks::removals_read`]).
     RemovalsCleared([u8; 16], bool),
-    /// A group's removal feed could not be read on an apply ([`SyncHooks::removals_unread`]): held back and retried.
-    RemovalsUnread([u8; 16]),
+    /// A group's removal feed could not be read on an apply, and why ([`SyncHooks::removals_unread`]): held back, and
+    /// retried unless it failed for good.
+    RemovalsUnread([u8; 16], FeedFailure),
     /// A retry of `groups`' feeds ended; the answers are those still unread.
     RemovalsRetried {
         groups: Vec<[u8; 16]>,
@@ -520,8 +521,8 @@ impl SyncHooks for Hooks {
     fn removals_read(&self, group: [u8; 16], mark: bool) {
         let _ = self.tx.send(Update::RemovalsCleared(group, mark));
     }
-    fn removals_unread(&self, group: [u8; 16]) {
-        let _ = self.tx.send(Update::RemovalsUnread(group));
+    fn removals_unread(&self, group: [u8; 16], why: FeedFailure) {
+        let _ = self.tx.send(Update::RemovalsUnread(group, why));
     }
     /// controller.ts `onUnexpectedWelcome`: the DM list is read again, so a DM another person opened is listed and its
     /// group joined at once rather than on the list's next poll.
@@ -2886,14 +2887,7 @@ impl RemovalGate {
             if self.cleared_at.get(&g).is_some_and(|at| *at > started) {
                 continue;
             }
-            match why {
-                FeedFailure::Transient(_) => self.hold(g),
-                FeedFailure::Terminal(why) => {
-                    self.unread.remove(&g);
-                    self.unread_at.remove(&g);
-                    self.failed.insert(g, why);
-                }
-            }
+            self.unread(g, why);
         }
         if self.unread.is_empty() {
             self.delay_ms = 0;
@@ -2941,9 +2935,17 @@ impl RemovalGate {
         self.unread.insert(group);
     }
 
-    /// An apply's read of `group`'s feed failed: held back as a transient failure, so the retry reads it.
-    fn unread(&mut self, group: [u8; 16]) {
-        self.hold(group);
+    /// A read of `group`'s feed failed: held back, so the retry reads it, or shown as the channel's state when it failed
+    /// for good.
+    fn unread(&mut self, group: [u8; 16], why: FeedFailure) {
+        match why {
+            FeedFailure::Transient(_) => self.hold(group),
+            FeedFailure::Terminal(why) => {
+                self.unread.remove(&group);
+                self.unread_at.remove(&group);
+                self.failed.insert(group, why);
+            }
+        }
     }
 
     /// `group`'s feed was read, its mark untouched ([`RemovalGate::cleared_by_read`]).
@@ -3201,8 +3203,8 @@ impl Publisher {
                         gate(&self.removals).cleared_by_read(&g, mark);
                         groups.insert(g);
                     }
-                    Update::RemovalsUnread(g) => {
-                        gate(&self.removals).unread(g);
+                    Update::RemovalsUnread(g, why) => {
+                        gate(&self.removals).unread(g, why);
                         groups.insert(g);
                         self.retry_removals();
                     }
