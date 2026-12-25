@@ -3751,6 +3751,18 @@ fn call_world(tag: &'static str) -> CallWorld {
 
 /// [`call_world`] on a host whose rooms are `wss://` (`call_world::start_host_wss`) when `wss`.
 fn call_world_on(tag: &'static str, wss: bool) -> CallWorld {
+    call_world_from(
+        tag,
+        if wss {
+            call_world::start_host_wss
+        } else {
+            call_world::start_host_reachable
+        },
+    )
+}
+
+/// [`call_world`] on the host `start` starts.
+fn call_world_from(tag: &'static str, start: fn(&str) -> call_world::Host) -> CallWorld {
     let media = media_slot();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -3758,15 +3770,9 @@ fn call_world_on(tag: &'static str, wss: bool) -> CallWorld {
         .build()
         .unwrap();
     let (host, alice, bob, voice) = rt.block_on(async {
-        let host = tokio::task::spawn_blocking(move || {
-            if wss {
-                call_world::start_host_wss(tag)
-            } else {
-                call_world::start_host_reachable(tag)
-            }
-        })
-        .await
-        .unwrap();
+        let host = tokio::task::spawn_blocking(move || start(tag))
+            .await
+            .unwrap();
         let invite = host.invites.last().unwrap().clone();
         let alice = call_world::sign_up(&host, &invite, "alice", tag).await;
         let bob = call_world::sign_up(&host, &invite, "bob", tag).await;
@@ -3935,45 +3941,99 @@ fn the_app_joins_a_wss_room(cx: &mut TestAppContext) {
     );
 }
 
-/// The call statistics the app's own media loop sends (`screens/voice/stats_report.rs`): two reports about ten seconds
-/// apart are both accepted by the instance, each with a ping observed and none by a relay, which a loopback room never
-/// goes by. What a report's numbers are is pinned by that module's own tests: the instance's series hold no frame count.
+/// What the instance's diagnostics say of the calls: how many reports it took, and the frames encrypted in all of them.
+fn calls_check(admin: &mut dilla_testkit::HttpDs) -> (u64, u64) {
+    let checks = admin.admin_diagnostics().expect("the diagnostics");
+    let (_, _, detail) = checks
+        .iter()
+        .find(|(name, ..)| name == "calls")
+        .expect("the calls check");
+    // The number before `what`.
+    let before = |what: &str| {
+        detail.split_once(what).map_or(0, |(head, _)| {
+            head.split_whitespace()
+                .next_back()
+                .and_then(|n| n.parse().ok())
+                .expect("a number")
+        })
+    };
+    (before(" reports in"), before(" frames encrypted"))
+}
+
+/// The call statistics the app's own media loop sends (`screens/voice/stats_report.rs`), as the instance's admin reads
+/// them: the frames of three reports add up to what the call encrypted (running totals would add up to more), and the
+/// next call's first report has that call's frames only (counted from the first call's totals it would have none).
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
-fn a_live_call_s_statistics_reports_are_accepted(cx: &mut TestAppContext) {
+fn the_instance_adds_a_call_s_reports_up_to_what_it_encrypted(cx: &mut TestAppContext) {
     warnings_to_stderr();
-    let w = call_world("t-call-stats");
+    let tag = "t-call-stats";
+    let w = call_world_from(tag, call_world::start_host_admin);
+    let root = w.rt.block_on(call_world::sign_up(
+        &w._host,
+        &w._host.invites[0],
+        "root",
+        tag,
+    ));
+    let mut admin = call_world::ds_of(&w._host, &root);
+    let router = dilla_media::transform::Router::get().expect("the dilla frame hook installs");
+    let encrypted = || {
+        router
+            .live_stats()
+            .map_or(0, |s| s.encrypted.values().sum::<u64>())
+    };
+    // Waits for the instance's report `n`: the frames in its reports, and those the call had encrypted by then.
+    let mut taken = |n: u64| {
+        let deadline = std::time::Instant::now() + CALL_WAIT;
+        loop {
+            let (reports, frames) = calls_check(&mut admin);
+            if reports >= n {
+                assert_eq!(reports, n);
+                // The instance's clock is the test's: the five seconds it wants between two reports pass here.
+                call_world::advance_clock(&w._host.control, 10, false);
+                return (frames, encrypted());
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "report {n} was never taken"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
     cx.update(dilla_desktop::install);
     let a = window_for(cx, &w.alice);
     let wa = a.window_id();
     cx.update(|cx| voice::join(w.voice, wa, cx));
-    // No other call: the handover starts the join in its first turn.
-    cx.run_until_parked();
-    w.rt.block_on(until(
-        &w.alice,
-        "alice's media is up (its ping is read)",
-        |s| s.voice.call.phase == CallPhase::In && s.voice.call.ping_ms.is_some(),
-    ));
-    let accepted = |n: f64| {
-        let deadline = std::time::Instant::now() + CALL_WAIT;
-        while call_world::metric(&w._host, "dilla_call_stats_reports_total") < n {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "report {n} was never accepted"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-    };
-    accepted(1.0);
-    // The instance's clock is the test's: the five seconds it wants between two reports pass here.
-    call_world::advance_clock(&w._host.control, 10, false);
-    accepted(2.0);
-    let metric = |name| call_world::metric(&w._host, name);
-    assert_eq!(
-        metric("dilla_call_rtt_seconds_count"),
-        metric("dilla_call_stats_reports_total")
+    pump(cx, &w.rt, &w.alice, "alice is in the call", |s| {
+        s.voice.call.phase == CallPhase::In
+    });
+    taken(1);
+    let (_, by_second) = taken(2);
+    let (first_call, by_third) = taken(3);
+    assert!(by_second > 0, "the call encrypts");
+    assert!(
+        (by_second..=by_third).contains(&first_call),
+        "{first_call} reported, {by_second} to {by_third} encrypted"
     );
-    assert_eq!(metric("dilla_call_relay_reports_total"), 0.0);
+
+    let _ = w.rt.block_on(w.alice.voice().leave());
+    pump(cx, &w.rt, &w.alice, "alice left", |s| {
+        s.voice.call.phase == CallPhase::Idle
+    });
+    let s = w.alice.state().borrow().clone();
+    cx.update(|cx| {
+        voice::sync(wa, s, Some(&w.alice), cx);
+        voice::join(w.voice, wa, cx);
+    });
+    pump(cx, &w.rt, &w.alice, "alice is in the next call", |s| {
+        s.voice.call.phase == CallPhase::In
+    });
+    let (both, encrypted) = taken(4);
+    assert!(
+        (1..=encrypted).contains(&(both - first_call)),
+        "{} reported, {encrypted} encrypted",
+        both - first_call
+    );
 }
 
 /// Prints this process's `warn` and `error` log records to stderr (the test shows them when it fails): the app's media

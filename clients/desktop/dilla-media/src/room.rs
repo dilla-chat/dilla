@@ -2089,11 +2089,6 @@ impl Call {
         self.media.stats()
     }
 
-    /// The frames this call's transform dropped, over every reason ([`CallMedia::failed_total`]): no copy of the stats.
-    pub fn failed_total(&self) -> u64 {
-        self.media.failed_total()
-    }
-
     /// The frames of the others that this device could not decrypt ([`CallMedia::undecrypted`]): no copy of the stats.
     pub fn undecrypted(&self) -> u64 {
         self.media.undecrypted()

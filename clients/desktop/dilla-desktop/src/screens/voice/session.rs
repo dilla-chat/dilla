@@ -2088,7 +2088,6 @@ async fn in_call(
     let mut own_sending = false;
     // The remote devices with a verified audio track, and those with a video stream: the media peers the stage's tiles are.
     let mut peers = PeerSets::default();
-    let mut stats = tokio::time::interval(super::stats_report::REPORT_EVERY);
     // What this call's reports have said so far: the call's counters start at zero, and so does this.
     let mut reported = super::stats_report::Reported::default();
     let mut link_read = tokio::time::interval(LINK_EVERY);
@@ -2418,7 +2417,13 @@ async fn in_call(
                             ctx.voice
                                 .set_loss(link.call_id, Some(read.loss_since(before)));
                         }
-                        reported.link_read(&read);
+                        let st = call.stats();
+                        let totals = super::stats_report::Totals {
+                            encrypted: st.encrypted.values().sum(),
+                            undecrypted: st.undecrypted,
+                        };
+                        // Offered with every read; the client's throttle lets one through about every 10 s.
+                        reported.offer(totals, &read, |r| ctx.voice.send_stats(link.call_id, r));
                         last_link = Some((now, read));
                     }
                     // session.ts `publishRtt`: the others see this device's ping through the instance.
@@ -2436,26 +2441,11 @@ async fn in_call(
                 read = conn_read.answer() => {
                     // A read in flight when the statistics closed fills nothing.
                     if conn_ticks.is_open() {
-                        let failed = call.failed_total();
+                        let undecrypted = call.undecrypted();
                         let health = ctx.health.lock().unwrap_or_else(|p| p.into_inner());
-                        let snap = sampler.sample(read, Instant::now(), peers.audio.len(), &health, failed);
+                        let snap = sampler.sample(read, Instant::now(), peers.audio.len(), &health, undecrypted);
                         drop(health);
                         *ctx.conn.lock().unwrap_or_else(|p| p.into_inner()) = Some(snap);
-                    }
-                }
-                _ = stats.tick() => {
-                    let st = call.stats();
-                    let totals = super::stats_report::Totals {
-                        encrypted: st.encrypted.values().sum(),
-                        failed: st.total_failed(),
-                    };
-                    let read = super::stats_report::current(last_link.as_ref(), Instant::now());
-                    // A report held back (no path known, throttled, offline) is counted in the next one.
-                    if let Some(read) = read
-                        && let Some(report) = reported.report(totals, read)
-                        && ctx.voice.send_stats(report)
-                    {
-                        reported.sent(&report, totals, read);
                     }
                 }
             }

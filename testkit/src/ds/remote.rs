@@ -2249,6 +2249,20 @@ impl HttpDs {
         })
     }
 
+    /// `GET /v1/admin/diagnostics`, for an instance admin: `(name, status, detail)` of each check.
+    pub fn admin_diagnostics(&mut self) -> Result<Vec<(String, u64, String)>, DsError> {
+        self.socket_get_decoded("/v1/admin/diagnostics", |d| {
+            (0..d.array_len()?)
+                .map(|_| {
+                    d.array(4)?;
+                    let check = (d.text()?.to_owned(), d.uint()?, d.text()?.to_owned());
+                    d.skip()?;
+                    Ok(check)
+                })
+                .collect()
+        })
+    }
+
     /// POST /v1/communities [name, policy bstr "{}", 0, 0].
     pub fn create_community(&mut self, name: &str) -> Result<[u8; 16], DsError> {
         self.socket_post_decoded(

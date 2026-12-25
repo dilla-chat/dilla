@@ -331,12 +331,6 @@ impl CallMedia {
         self.lock().stats.clone()
     }
 
-    /// The frames dropped so far, over every reason: [`Stats::total_failed`] without cloning the stats under the lock the
-    /// SFrame path takes.
-    pub fn failed_total(&self) -> u64 {
-        self.lock().stats.total_failed()
-    }
-
     /// [`Stats::undecrypted`] so far, without cloning the stats under the lock the SFrame path takes.
     pub fn undecrypted(&self) -> u64 {
         self.lock().stats.undecrypted

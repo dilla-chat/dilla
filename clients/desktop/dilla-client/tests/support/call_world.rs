@@ -93,20 +93,25 @@ impl Drop for Host {
 
 /// dilla-testhost with production's ACL and its in-process LiveKit.
 pub fn start_host(tag: &str) -> Host {
-    start_host_with(tag, false, false, None)
+    start_host_with(tag, false, false, None, false)
 }
 
 /// [`start_host`] whose in-process LiveKit closes an empty room `secs` after its last participant leaves
 /// (`-sfu-departure-timeout`; the instance default is 20 s): a test that needs a call to outlast an empty room says so
 /// by keeping someone in it, and this host makes a test that forgets fail at once rather than on a slow runner.
 pub fn start_host_departing(tag: &str, secs: u32) -> Host {
-    start_host_with(tag, false, false, Some(secs))
+    start_host_with(tag, false, false, Some(secs), false)
 }
 
 /// [`start_host`] whose call starts name its own listener as the LiveKit URL (`ws://127.0.0.1:<port>`, dilla-testhost's
 /// `-web-root` rule), so a client's own media layer (the desktop's media session) reaches the SFU unchanged.
 pub fn start_host_reachable(tag: &str) -> Host {
-    start_host_with(tag, true, false, None)
+    start_host_with(tag, true, false, None, false)
+}
+
+/// [`start_host_reachable`] whose first invite makes an instance admin, who may read its diagnostics.
+pub fn start_host_admin(tag: &str) -> Host {
+    start_host_with(tag, true, false, None, true)
 }
 
 /// [`start_host_reachable`] whose call starts name a TLS listener of the host as the LiveKit URL
@@ -116,7 +121,7 @@ pub fn start_host_reachable(tag: &str) -> Host {
 /// CA `ca.der`, which this process and its children trust through `SSL_CERT_FILE` ([`trust_test_ca`]).
 pub fn start_host_wss(tag: &str) -> Host {
     trust_test_ca();
-    start_host_with(tag, true, true, None)
+    start_host_with(tag, true, true, None, false)
 }
 
 /// `tests/fixtures/tls/<name>` (DER) as PEM `label`.
@@ -168,7 +173,13 @@ pub fn trust_test_ca() {
     });
 }
 
-fn start_host_with(tag: &str, reachable: bool, wss: bool, departure: Option<u32>) -> Host {
+fn start_host_with(
+    tag: &str,
+    reachable: bool,
+    wss: bool,
+    departure: Option<u32>,
+    admin: bool,
+) -> Host {
     let root = repo_root();
     let bin = std::env::var_os("DILLA_TESTHOST")
         .map_or_else(|| root.join("target/dilla-testhost"), PathBuf::from);
@@ -220,11 +231,13 @@ fn start_host_with(tag: &str, reachable: bool, wss: bool, departure: Option<u32>
             .arg("-rtc-tls-key")
             .arg(&key);
     }
+    if admin {
+        cmd.arg("-admin-invite");
+    }
     if let Some(secs) = departure {
         cmd.args(["-sfu-departure-timeout", &secs.to_string()]);
     }
     let mut child = cmd
-        .env("DILLA_METRICS_TOKEN", METRICS_TOKEN)
         .args(["-listen", listen, "-control", "127.0.0.1:0"])
         .args(["-log-level", "warn", "-production-acl", "-sfu"])
         .arg("-sfu-any-port")
@@ -285,31 +298,6 @@ impl Host {
             .trim_end_matches('/');
         format!("ws://{authority}{path}")
     }
-}
-
-/// The bearer token a test host's `/metrics` answers to.
-const METRICS_TOKEN: &str = "test-scrape";
-
-/// The value of the host's label-free series `name` (`GET /metrics`), 0 while it was never written.
-pub fn metric(host: &Host, name: &str) -> f64 {
-    let addr = host
-        .public
-        .split_once("://")
-        .map_or(host.public.as_str(), |(_, r)| r)
-        .trim_end_matches('/');
-    let mut s = TcpStream::connect(addr).unwrap();
-    write!(
-        s,
-        "GET /metrics HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {METRICS_TOKEN}\r\nConnection: close\r\n\r\n"
-    )
-    .unwrap();
-    let mut answer = String::new();
-    s.read_to_string(&mut answer).unwrap();
-    assert!(answer.starts_with("HTTP/1.1 200"), "the scrape is answered");
-    answer
-        .lines()
-        .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))
-        .map_or(0.0, |v| v.trim().parse().expect("a number"))
 }
 
 /// `GET <control>/debug/clock`'s `now`: the host's fake clock, for the authenticator code.

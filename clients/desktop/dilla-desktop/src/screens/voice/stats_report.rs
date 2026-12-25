@@ -2,15 +2,12 @@
 //! the call goes by, its ping and loss, and the frames encrypted and refused since the report before. Pure: the call's
 //! loop (`session.rs`) counts, reads the link and sends. A report holds no address, port or id, and nothing here logs.
 
-use std::time::{Duration, Instant};
+use std::collections::HashMap;
 
-use dilla_client::features::voice::{CallStatsReport, STATS_EVERY};
+use dilla_client::features::voice::CallStatsReport;
 use dilla_media::LinkRead;
 use dilla_media::room::{IceCandidateType, IceServerTransportProtocol, LinkPath};
 
-/// How often the call's loop makes a report: a little over [`STATS_EVERY`], the least time the client leaves between
-/// two, so a tick that runs a moment early is not held back until the next one.
-pub(super) const REPORT_EVERY: Duration = STATS_EVERY.saturating_add(Duration::from_millis(250));
 /// The most a report's counter may say: the instance refuses the whole report above it.
 const COUNTER_MAX: u64 = 1 << 20;
 /// The longest ping a report may say, in ms.
@@ -19,8 +16,10 @@ const RTT_MAX_MS: u32 = 60_000;
 /// What a call counted since its media started.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Totals {
+    /// The frames this device encrypted.
     pub encrypted: u64,
-    pub failed: u64,
+    /// The others' frames it could not decrypt.
+    pub undecrypted: u64,
 }
 
 /// What one call has reported so far. A call starts with a new one.
@@ -28,37 +27,55 @@ pub(super) struct Totals {
 pub(super) struct Reported {
     /// The part of the call's totals that the sent reports hold.
     totals: Totals,
-    /// The link as the last sent report read it (before the first, the call's first read): loss is counted from it.
-    link: Option<LinkRead>,
+    /// Each inbound stream's packets received and lost when the last report was sent.
+    inbound: HashMap<String, (u64, i64)>,
 }
 
 impl Reported {
-    /// The link was read: the call's first read is where the first report's loss counts from.
-    pub fn link_read(&mut self, link: &LinkRead) {
-        if self.link.is_none() {
-            self.link = Some(link.clone());
+    /// Offers `send` the report of `totals` and `link`. The next report counts from here only if `send` answers that it
+    /// went out; one held back (throttled, offline) is counted in the next.
+    pub fn offer(
+        &mut self,
+        totals: Totals,
+        link: &LinkRead,
+        send: impl FnOnce(CallStatsReport) -> bool,
+    ) {
+        if let Some(report) = self.report(totals, link)
+            && send(report)
+        {
+            self.sent(&report, totals, link);
         }
     }
 
-    /// The report to send now, or `None` while the path or its ping is not known: a report has no way to say
-    /// "unknown", and what was counted meanwhile goes with the next one.
-    pub fn report(&self, totals: Totals, link: &LinkRead) -> Option<CallStatsReport> {
+    /// `None` while the path or its ping is not known: a report has no way to say "unknown", and what was counted
+    /// meanwhile goes with the next one.
+    fn report(&self, totals: Totals, link: &LinkRead) -> Option<CallStatsReport> {
         let (candidate_type, relay_protocol) = path_codes(&link.path?);
         let rtt_ms = u64::from(link.rtt_ms?.min(RTT_MAX_MS));
-        let loss_pct = self.link.as_ref().map_or(0.0, |was| link.loss_since(was));
         Some(CallStatsReport {
             candidate_type,
             relay_protocol,
             rtt_ms,
-            fraction_lost_permille: (loss_pct * 10.0).round().clamp(0.0, 1000.0) as u64,
-            decrypt_failures: since(totals.failed, self.totals.failed),
+            fraction_lost_permille: self.loss_permille(link),
+            decrypt_failures: since(totals.undecrypted, self.totals.undecrypted),
             frames_encrypted: since(totals.encrypted, self.totals.encrypted),
         })
     }
 
-    /// `report`, made of `totals` and `link`, went out: the next one counts from here. Never called for a report that
-    /// was held back, so its counts are in the next one.
-    pub fn sent(&mut self, report: &CallStatsReport, totals: Totals, link: &LinkRead) {
+    /// The loss since the last report ([`LinkRead::loss_since`]). A stream that began after it counts from its start. The
+    /// far end's own figure covers its latest interval only, which may be shorter.
+    fn loss_permille(&self, link: &LinkRead) -> u64 {
+        let mut before = LinkRead {
+            inbound_packets: self.inbound.clone(),
+            ..LinkRead::default()
+        };
+        for id in link.inbound_packets.keys() {
+            before.inbound_packets.entry(id.clone()).or_default();
+        }
+        (link.loss_since(&before) * 10.0).round().clamp(0.0, 1000.0) as u64
+    }
+
+    fn sent(&mut self, report: &CallStatsReport, totals: Totals, link: &LinkRead) {
         // What a full counter left out stays to be reported; a total that went down is counted from where it is now.
         let reach = |was: u64, reported: u64, now: u64| was.saturating_add(reported).min(now);
         self.totals = Totals {
@@ -67,22 +84,19 @@ impl Reported {
                 report.frames_encrypted,
                 totals.encrypted,
             ),
-            failed: reach(self.totals.failed, report.decrypt_failures, totals.failed),
+            undecrypted: reach(
+                self.totals.undecrypted,
+                report.decrypt_failures,
+                totals.undecrypted,
+            ),
         };
-        self.link = Some(link.clone());
+        self.inbound = link.inbound_packets.clone();
     }
 }
 
 /// A counter's growth, at most what a report may say; 0 when it went down.
 fn since(now: u64, was: u64) -> u64 {
     now.saturating_sub(was).min(COUNTER_MAX)
-}
-
-/// The last link read, unless it is older than a report's period: the reads since then failed, so it says nothing of
-/// the link now.
-pub(super) fn current(last: Option<&(Instant, LinkRead)>, now: Instant) -> Option<&LinkRead> {
-    last.filter(|(at, _)| now.saturating_duration_since(*at) < STATS_EVERY)
-        .map(|(_, link)| link)
 }
 
 /// A path as the report's candidate type and, for a relay only (the instance refuses it otherwise), its relay protocol.
@@ -131,20 +145,29 @@ mod tests {
         }
     }
 
-    fn totals(encrypted: u64, failed: u64) -> Totals {
-        Totals { encrypted, failed }
+    fn totals(encrypted: u64, undecrypted: u64) -> Totals {
+        Totals {
+            encrypted,
+            undecrypted,
+        }
     }
 
     fn counters(r: &CallStatsReport) -> (u64, u64) {
         (r.frames_encrypted, r.decrypt_failures)
     }
 
-    /// Makes the report of `now` and has it sent.
+    /// Offers the report of `now` to a client that takes it (`sends`) or holds it back: the report it was offered.
+    fn offered(reported: &mut Reported, now: Totals, sends: bool) -> CallStatsReport {
+        let mut seen = None;
+        reported.offer(now, &direct(), |report| {
+            seen = Some(report);
+            sends
+        });
+        seen.expect("a report is offered")
+    }
+
     fn send(reported: &mut Reported, now: Totals) -> CallStatsReport {
-        let link = direct();
-        let report = reported.report(now, &link).expect("a path is known");
-        reported.sent(&report, now, &link);
-        report
+        offered(reported, now, true)
     }
 
     #[test]
@@ -155,22 +178,22 @@ mod tests {
         assert_eq!(counters(&send(&mut reported, totals(1_010, 4))), (0, 0));
     }
 
+    /// The client takes one report about every 10 s and is offered one every 2 s: those it holds back move nothing, and
+    /// the next one it takes has all that was counted since the last it took.
     #[test]
-    fn a_report_held_back_goes_with_the_next_one() {
+    fn a_refused_offer_goes_with_the_next_report() {
         let mut reported = Reported::default();
         send(&mut reported, totals(500, 3));
-        // Made, but the client held it back (its throttle, or offline): `sent` is not called.
-        let held = reported.report(totals(1_000, 5), &direct()).unwrap();
-        assert_eq!(counters(&held), (500, 2));
-        assert_eq!(counters(&send(&mut reported, totals(1_500, 6))), (1_000, 3));
-    }
-
-    #[test]
-    fn a_new_call_counts_from_zero() {
-        let mut reported = Reported::default();
-        send(&mut reported, totals(90_000, 40));
-        let mut next = Reported::default();
-        assert_eq!(counters(&send(&mut next, totals(20, 1))), (20, 1));
+        assert_eq!(
+            counters(&offered(&mut reported, totals(600, 4), false)),
+            (100, 1)
+        );
+        assert_eq!(
+            counters(&offered(&mut reported, totals(700, 5), false)),
+            (200, 2)
+        );
+        assert_eq!(counters(&send(&mut reported, totals(1_000, 6))), (500, 3));
+        assert_eq!(counters(&send(&mut reported, totals(1_100, 6))), (100, 0));
     }
 
     #[test]
@@ -247,18 +270,17 @@ mod tests {
                 .unwrap()
                 .fraction_lost_permille
         };
-        // The first report counts from the call's first read, and a later read does not move that.
-        reported.link_read(&packets(100, 0));
-        reported.link_read(&packets(150, 40));
-        let first = packets(195, 5);
+        // A stream the last report did not know counts from its start.
+        let first = packets(95, 5);
         assert_eq!(loss(&reported, &first), 50, "5 of 100");
-        let report = reported.report(Totals::default(), &first).unwrap();
-        reported.sent(&report, Totals::default(), &first);
-        assert_eq!(loss(&reported, &packets(1_194, 6)), 1, "1 of 1000");
+        reported.offer(Totals::default(), &first, |_| false);
+        assert_eq!(loss(&reported, &first), 50, "a refused offer moves nothing");
+        reported.offer(Totals::default(), &first, |_| true);
+        assert_eq!(loss(&reported, &packets(1_094, 6)), 1, "1 of 1000");
         // The far end's own figure, when it is the worse one, never above the bound.
         let remote = LinkRead {
             remote_fraction_lost: Some(1.5),
-            ..packets(1_194, 6)
+            ..packets(1_094, 6)
         };
         assert_eq!(loss(&reported, &remote), 1_000);
     }
@@ -294,15 +316,5 @@ mod tests {
         assert_eq!(counters(&send(&mut reported, now)), (BOUND, 5));
         assert_eq!(counters(&send(&mut reported, now)), (BOUND, 0));
         assert_eq!(counters(&send(&mut reported, now)), (7, 0));
-    }
-
-    #[test]
-    fn a_link_read_older_than_a_report_s_period_is_not_reported() {
-        let read_at = Instant::now();
-        let last = (read_at, direct());
-        assert_eq!(current(None, read_at), None, "no read yet");
-        let soon = read_at + Duration::from_secs(4);
-        assert_eq!(current(Some(&last), soon), Some(&last.1));
-        assert_eq!(current(Some(&last), read_at + STATS_EVERY), None);
     }
 }

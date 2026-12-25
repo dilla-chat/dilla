@@ -610,10 +610,17 @@ async fn coarse_reports_go_over_the_socket_in_a_live_call() {
         ..CallStatsReport::default()
     };
     assert!(
-        a.voice().send_stats(report),
+        !a.voice().send_stats([0xee; 16], report),
+        "a report of another call"
+    );
+    assert!(
+        a.voice().send_stats(call, report),
         "a report goes on the open socket"
     );
-    assert!(!a.voice().send_stats(report), "at most one report per 10 s");
+    assert!(
+        !a.voice().send_stats(call, report),
+        "at most one report per 10 s"
+    );
     tokio::time::sleep(Duration::from_secs(2)).await;
     let s = a.state().borrow().clone();
     assert_eq!(
@@ -623,7 +630,7 @@ async fn coarse_reports_go_over_the_socket_in_a_live_call() {
     );
     assert_eq!(s.voice.call.phase, CallPhase::In, "the call stays");
     let _ = a.voice().leave().await;
-    assert!(!a.voice().send_stats(report), "no call, no report");
+    assert!(!a.voice().send_stats(call, report), "no call, no report");
     drop(b);
 }
 
