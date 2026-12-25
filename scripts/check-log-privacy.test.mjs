@@ -26,7 +26,7 @@ test('flags an error behind a field path or a compound name', () => {
   ]) assert.equal(leaks(src).length, 1, src);
   for (const src of [
     'log::warn!("x {}", self.err.code());', 'log::warn!("x {}", self.errors);', 'log::warn!("x {}", terror);',
-    'log::warn!("x {}", self.error_count);', 'log::warn!("x {}", self.value);', 'log::warn!("x {last_error}", last_error = self.last_error.code());',
+    'log::warn!("x {}", self.error_count);', 'log::warn!("x {}", self.value);', 'log::warn!("x {is_error} {}", self.has_err);', 'log::warn!("x {last_error}", last_error = self.last_error.code());',
   ]) assert.equal(leaks(src).length, 0, src);
 });
 

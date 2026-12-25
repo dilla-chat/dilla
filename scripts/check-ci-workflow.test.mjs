@@ -594,6 +594,21 @@ test('a_push_to_main_never_cancels_the_main_run_a_release_gate_may_be_counting',
   }
 });
 
+// The workflow-level rule is worth nothing if one job cancels by itself, or if a second key changes how runs wait.
+test('no_job_of_the_two_ci_workflows_has_a_concurrency_group_of_its_own', () => {
+  const block = "    concurrency: { group: 'x-${{ github.ref }}', cancel-in-progress: true }\n";
+  for (const [file, check, jobs] of [
+    ['server.yml', checkServerWorkflow, ['rust-native', 'go', 'server-ok']], ['desktop-gpui.yml', checkDesktopGpuiWorkflow, ['gpui-linux', 'gpui', 'desktop-gpui-ok']],
+  ]) {
+    for (const job of jobs) {
+      const root = workflowsRoot({ [file]: (text) => mustChange(text, `\n  ${job}:\n`, `\n  ${job}:\n${block}`) });
+      assertReported(check(root), `job "${job}" has a concurrency block`, file);
+    }
+    const queued = workflowsRoot({ [file]: (text) => mustChange(text, '\nconcurrency:\n', '\nconcurrency:\n  queue: max\n') });
+    assertReported(check(queued), 'the workflow-level concurrency block may hold only group and cancel-in-progress', file);
+  }
+});
+
 test('a concurrency group without the event name lets a scheduled run and a push to main cancel each other', () => {
   const group = 'group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}';
   const bare = 'group: ${{ github.workflow }}-${{ github.ref }}';

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -208,6 +208,26 @@ test('carry_never_downloads_again_after_a_refused_file', POSIX, async () => {
     assert.equal(count(), 1, what);
     assert.deepEqual([waits, readdirSync(out)], [[], []], what);
   });
+});
+
+// On Windows a virus scanner can hold the partial file. Here a folder that cannot be emptied stands in for it.
+test('a_download_directory_that_cannot_be_emptied_is_named_without_its_path', { skip: process.platform === 'win32' || process.getuid() === 0 }, async () => {
+  const temp = tempDir();
+  const { TMPDIR } = process.env;
+  process.env.TMPDIR = temp;
+  try {
+    await withGh('mkdir "$dir/held"; echo x > "$dir/held/x"; chmod 500 "$dir/held"; exit 1', async ({ wait, count }) => {
+      await assert.rejects(carry({ pin: PIN, version: VERSION, out: tempDir(), wait }), { message: 'a file of the failed bridge download could not be removed' });
+      assert.equal(count(), 1);
+    });
+    // After a good download the leftover does not matter: the setup is checked and copied.
+    const out = tempDir();
+    await withGh(`${PUT('a-win-x64-setup.exe', BYTES.toString())}; chmod 500 "$dir"`, ({ wait }) => carry({ pin: PIN, version: VERSION, out, wait }));
+    assert.deepEqual(readdirSync(out), [`dilla-${VERSION}-win-x64-setup.exe`]);
+  } finally {
+    if (TMPDIR === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = TMPDIR;
+    for (const name of readdirSync(temp)) for (const p of [join(temp, name), join(temp, name, 'held')]) if (existsSync(p)) chmodSync(p, 0o700);
+  }
 });
 
 test('check_reads_again_after_a_gh_failure_and_never_after_an_answer', POSIX, async () => {

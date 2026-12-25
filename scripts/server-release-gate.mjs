@@ -14,7 +14,8 @@ import { shouldRerun, starvedJobs } from './ci-rerun-starved.mjs';
  * ignored: they neither count, nor are waited for, nor refuse. While there is none but such a run
  * is queued or in progress, it polls every 30 s for up to 150 min. It refuses at once when the tree has no run at all,
  * or one concluded anything but success; and when the bound expires. A push to main never cancels a run that has started,
- * but one that still waits its turn is replaced by a later push and ends cancelled: the refusal then says what to do.
+ * but one that still waits its turn is replaced by a later push and ends cancelled. So does one its
+ * ci-watchdog stopped after a failed job, or a person: the refusal names all three.
  *
  * desktop-release.yml (`--workflow=desktop-gpui`):
  *   1. it refuses while an open issue labelled `ci-nightly` (the red nightly's, `nightly desktop-gpui red`) exists;
@@ -226,7 +227,7 @@ export async function run(env, sha, { fetchImpl = fetch, sleep = (ms) => delay(m
         return green;
       }
       const red = runs.find((r) => r.status === 'completed' && r.conclusion !== 'success');
-      if (red) throw refuse(`: ${label} run ${red.id} (#${red.run_number}) concluded ${String(red.conclusion)}${red.conclusion === 'cancelled' ? " (a later push to main replaces a run that is still waiting): re-run it, then re-run this release's failed jobs" : ''}`);
+      if (red) throw refuse(`: ${label} run ${red.id} (#${red.run_number}) concluded ${String(red.conclusion)}${red.conclusion === 'cancelled' ? ' (a later push to main replaced it while it waited, its ci-watchdog stopped it after a failed job, or a person cancelled it): see which, then docs/dev/testing.md, "When the gate refuses"' : ''}`);
       const pending = runs.find((r) => r.status !== 'completed');
       if (!pending) throw refuse('');
       await waitOr(pending);

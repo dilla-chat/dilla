@@ -265,11 +265,16 @@ test('an in-flight server run that later fails is refused at once when it comple
   assert.deepEqual(clock.sleeps, [30000]);
 });
 
-// A merge right after the tag can replace main's push run while it still waits its turn; the refusal says how to go on.
+// Three things end main's run as cancelled: a later push while it waits its turn, its ci-watchdog after a failed job (run
+// 51756321181 ended so), and a person. The refusal names all three and leaves the way on to the document.
 test('a_cancelled_server_run_is_refused_with_the_way_on', async () => {
   const refused = (conclusion) => run(envFor({}), SHA, clocked(fakeGithub({ runs: [serverRun({ conclusion })] })).options);
-  await assert.rejects(refused('cancelled'), /run \d+ \(#\d+\) concluded cancelled \(a later push to main replaces a run that is still waiting\): re-run it, then re-run this release's failed jobs/);
-  await assert.rejects(refused('failure'), (error) => !/re-run/.test(error.message));
+  await assert.rejects(refused('cancelled'), (error) => {
+    assert.match(error.message, /run \d+ \(#\d+\) concluded cancelled \(a later push to main replaced it while it waited, its ci-watchdog stopped it after a failed job, or a person cancelled it\): see which, then docs\/dev\/testing\.md, "When the gate refuses"/);
+    assert.doesNotMatch(error.message, /re-?run|move|delete/i);
+    return true;
+  });
+  await assert.rejects(refused('failure'), (error) => !/watchdog/.test(error.message));
 });
 
 test('a completed non-green server run on the tree is refused at once, even beside an in-flight one', async () => {

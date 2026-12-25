@@ -91,6 +91,11 @@ export function bridgeMode({ listed, pin = { tag: null, sha256: null } }) {
   return checked.tag === null ? 'build-bridge' : 'carry';
 }
 
+/** Removes a file or folder, waiting a little for whoever holds it (a virus scanner on Windows); the error names no path. */
+function remove(path) {
+  try { rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { throw new Error('a file of the failed bridge download could not be removed'); }
+}
+
 /** The waits before gh's second and third call. */
 const GH_WAITS_MS = [5_000, 15_000];
 
@@ -136,7 +141,7 @@ async function ghDownload(tag, dir, wait) {
   const repo = process.env.GITHUB_REPOSITORY ? ['--repo', process.env.GITHUB_REPOSITORY] : [];
   await gh(['release', 'download', tag, '-p', '*-win-x64-setup.exe', '--dir', dir, ...repo], { stdio: ['ignore', 'ignore', 'inherit'] }, {
     wait,
-    before: () => { for (const name of readdirSync(dir)) rmSync(join(dir, name), { recursive: true, force: true }); },
+    before: () => { for (const name of readdirSync(dir)) remove(join(dir, name)); },
     failed: (times, exit) => `gh release download of the pinned bridge failed ${times} times (${exit})`,
   });
 }
@@ -162,7 +167,8 @@ export async function carry({ pin, version, out, wait = delay, download = (tag, 
     copyFileSync(file, target, 1 /* COPYFILE_EXCL: never over an existing file */);
     return target;
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    // Best effort: a leftover in the temporary folder changes neither a checked setup nor the error on its way out.
+    try { remove(dir); } catch { process.stderr.write('desktop-gpui-win-bridge: the temporary download folder could not be removed\n'); }
   }
 }
 

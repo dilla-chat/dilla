@@ -110,6 +110,16 @@ function okStepProblems(job, name, file, extra = []) {
 export const CANCEL_IN_PROGRESS = "${{ github.event_name != 'push' }}";
 const CANCEL_RULE = `the workflow-level concurrency block must have cancel-in-progress: ${CANCEL_IN_PROGRESS}: a newer commit cancels a pull request's run, and a push to main waits for the one before it (a release gate may be counting that run)`;
 
+/** What else could bring the cancelling back in a CI workflow: another key on the block, or a job with a block of its own. */
+function otherConcurrencyProblems(doc, file) {
+  const others = Object.keys(doc?.concurrency ?? {}).filter((key) => !['group', 'cancel-in-progress'].includes(key));
+  return [
+    ...(others.length ? [`${file}: the workflow-level concurrency block may hold only group and cancel-in-progress (found ${others.join(', ')})`] : []),
+    ...Object.entries(doc?.jobs ?? {}).filter(([, job]) => Object.hasOwn(job ?? {}, 'concurrency'))
+      .map(([name]) => `${file}: job "${name}" has a concurrency block; only the workflow has one, so a push to main cannot cancel a job a release gate is counting`),
+  ];
+}
+
 /** The nightly run (02:17 UTC) on main of the workflows WORKFLOWS marks `nightly` (desktop). */
 export const NIGHTLY_CRON = '17 2 * * *';
 
@@ -681,6 +691,7 @@ function checkCiWorkflow(root, workflow) {
     if (/-X[\s=]*['"]?main\.Version/.test(line)) problems.push(`${file}:${i + 1}: stamps main.Version; ci builds keep 0.0.0-dev (server-release.yml stamps the tag)`);
   });
 
+  problems.push(...otherConcurrencyProblems(doc, file));
   if (doc !== null && !drSame(doc?.concurrency?.['cancel-in-progress'], CANCEL_IN_PROGRESS)) problems.push(`${file}: ${CANCEL_RULE}`);
   if (doc !== null && doc?.concurrency?.group !== '${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}') {
     problems.push(`${file}: concurrency group must be workflow/event/ref so newer commits cancel obsolete runs for the same pull request, and a scheduled run and a push to main never cancel each other`);
@@ -1809,6 +1820,7 @@ function gpuiTierProblems(text, file) {
   if (doc?.['run-name'] !== `desktop-gpui [\${{ ${GPUI_TIER_EXPR} }}]`) problems.push(`${file}: run-name must be exactly 'desktop-gpui [<tier>]' (the release gate reads the tier from it)`);
   if (doc?.env?.TIER !== `\${{ ${GPUI_TIER_EXPR} }}`) problems.push(`${file}: env.TIER must be the one tier expression (${GPUI_TIER_EXPR}), set at workflow level for every job`);
   if (doc?.concurrency?.group !== `desktop-gpui-\${{ ${GPUI_TIER_EXPR} }}-\${{ github.ref }}`) problems.push(`${file}: the concurrency group must carry the tier, so a nightly or release run never cancels or is cancelled by a pull-request run`);
+  problems.push(...otherConcurrencyProblems(doc, file));
   if (doc?.concurrency?.['cancel-in-progress'] !== CANCEL_IN_PROGRESS) problems.push(`${file}: ${CANCEL_RULE}`);
   if (doc?.jobs?.['gpui-linux']?.strategy?.matrix?.shard !== GPUI_SHARDS) problems.push(`${file}: the gpui-linux matrix must be the changes job's shards, or the two Bot shards alone on a main push same-tree skips (${GPUI_SHARDS})`);
   if (doc?.jobs?.['gpui-linux']?.if !== GPUI_LINUX_IF) problems.push(`${file}: job "gpui-linux" must run with \`if: ${GPUI_LINUX_IF}\` (the Bot shard runs on a main push same-tree skips)`);

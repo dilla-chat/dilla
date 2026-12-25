@@ -9,8 +9,8 @@ import { fileURLToPath } from 'node:url';
 // bare (`use tracing::warn; warn!(…)`) are out of scope; the tree uses the qualified form throughout.
 
 const MACRO = /\b(?:log|tracing)::(?:warn|error|info|debug|trace)!\s*\(/g;
-// A field or variable that ends in _err or _error is an error too (`last_error`).
-const ERR_IDENT = '(?:e|err|error|why|\\w+_err(?:or)?)';
+// A field or variable that ends in _err or _error is an error too (`last_error`), but not a flag (`is_error`).
+const ERR_IDENT = '(?:e|err|error|why|(?!(?:is|has)_)\\w+_err(?:or)?)';
 const NAMED_ERR = new RegExp(`\\{${ERR_IDENT}(?::[#?]*)?\\}`);
 const SIZE = /\{\w+\}x\{\w+\}/;
 const BARE_ERR_ARG = new RegExp(`^[&%?*]*(?:\\w+\\.)*${ERR_IDENT}(?:\\.to_string\\(\\))?$`);

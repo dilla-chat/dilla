@@ -69,8 +69,9 @@ export const EXTRA_JOBS = {
     languages: ['actions', 'go', 'javascript-typescript', 'rust'],
     install: 'CodeQL CLI not installed: download codeql-bundle-linux64.tar.gz from https://github.com/github/codeql-action/releases, unpack it and put its codeql directory on PATH (or `gh extension install github/gh-codeql && gh codeql set-version latest`).',
   },
-  // The GPUI desktop crates: .github/workflows/desktop-gpui.yml runs the same commands on three OSes, locally Linux only
-  // (ci-local.test.mjs holds the --ignored suites to the workflow's).
+  // The GPUI desktop crates: .github/workflows/desktop-gpui.yml runs the same suites on three OSes, locally Linux only
+  // (ci-local.test.mjs holds the --ignored suites to the workflow's). The flags differ: CI runs the timing and frame-rate
+  // budgets one at a time and only warns about a missed 60 fps, while here they run with their suites and a miss fails.
   'desktop-gpui': {
     weight: 3,
     // Runs only when one of these areas is on for the diff (a server-only change does not run it).
