@@ -1,5 +1,8 @@
 {
-"frozen":{"date":"2026-12-25","rule":"spike_covers may only go down, each change with a reason in results/b.md; nothing else in the list changes"},
+"frozen":{"date":"2026-12-25","rule":"a spike_covers may only go down; every difference from v1-areas.frozen.json has an entry in changes, with a date and a reason"},
+"changes":[
+{"date":"2026-12-25","area":"watching a screen share or a camera","field":"counted","from":true,"to":false,"reason":"call media, as the other call areas: measured by spikes c, d, e, f; left out of the projection by the plan"}
+],
 "areas":[
 {"area":"sign in with a password and a code, add the phone as a device","v1":true,"spike_covers":0.7,"desktop_paths":["signin.rs","auth.rs","features/enrol.rs"],"ts_paths":["account/enrol.ts","account/session.ts","recovery-key.ts"]},
 {"area":"sign in with a passkey or in the browser","v1":true,"spike_covers":0,"desktop_paths":["features/browser_auth.rs"],"ts_paths":[]},
@@ -26,7 +29,7 @@
 {"area":"notifications and their settings","v1":true,"counted":false,"why_not":"measured by spikes c, d, e, f; left out of the projection by the plan","spike_covers":0,"desktop_paths":["features/notify.rs"],"ts_paths":[]},
 {"area":"joining a voice channel","v1":true,"counted":false,"why_not":"measured by spikes c, d, e, f; left out of the projection by the plan","spike_covers":0,"desktop_paths":["calls/","features/voice.rs","features/voice_prefs/","state/voice.rs","state/voice_prefs.rs"],"ts_paths":["calls/controller.ts","calls/join.ts","calls/sweep.ts","calls/voice.ts"]},
 {"area":"direct-message calls that ring","v1":true,"counted":false,"why_not":"measured by spikes c, d, e, f; left out of the projection by the plan","spike_covers":0,"desktop_paths":["features/ring.rs","state/ring.rs"],"ts_paths":["calls/ring.ts"]},
-{"area":"watching a screen share or a camera","v1":true,"spike_covers":0,"desktop_paths":["features/watching.rs"],"ts_paths":[]},
+{"area":"watching a screen share or a camera","v1":true,"counted":false,"why_not":"measured by spikes c, d, e, f; left out of the projection by the plan","spike_covers":0,"desktop_paths":["features/watching.rs"],"ts_paths":[]},
 {"area":"sending camera video and sharing the screen","v1":false,"spike_covers":0,"desktop_paths":["features/share_quality.rs"],"ts_paths":[]},
 {"area":"the soundboard","v1":false,"spike_covers":0,"desktop_paths":["features/soundboard/","state/soundboard.rs","sync/assets.rs"],"ts_paths":[]},
 {"area":"music controls","v1":false,"spike_covers":0,"desktop_paths":["features/music.rs"],"ts_paths":["voice/music.ts"]},

@@ -46,7 +46,7 @@ only under a heading "Not the verdict".
 | `check-results.mjs <results/<spike>.md>` | checks a result file against `criteria.json` |
 | `check-b.mjs --client <name>` | spike (b)'s hand-run check, six steps; the contract of a client under test stands at its top. Exit 0 six of six, 1 a step failed, 2 usage, 3 not the check (offline for under 600 s), 4 the host, the peer or the check itself failed, which gives no number and says nothing about the client. After 1, 3 and 4 the run's folders stay under `$M0_OUT/state`, with the test accounts' secrets: delete them when read |
 | `check-b.cheat.mjs` | the wrong clients `check-b.test.mjs` runs it with, one for each way of cheating |
-| `count-lines.mjs [swift\|kotlin]` | the yardsticks by area (`v1-areas.json`, frozen), and the projection for one language as a range; the verdict takes the high end |
+| `count-lines.mjs [swift\|kotlin]` | the yardsticks by area (`v1-areas.json`), and the projection for one language as a range; the verdict takes the high end, the worst single share. The list is frozen in `v1-areas.frozen.json`: a difference needs an entry in its `changes`, and a share never goes up |
 | `check-lock.mjs` | fails when `Cargo.lock` has a shared crate at another version than the root lock |
 | `prune.sh` | the end of every task: deletes what a build makes again, and checks the disk limits |
 

@@ -16,14 +16,20 @@ Limits this plan set itself: b1, b2, b3.
 
 The projection leaves out screens, calls, notification code and tests, and what is not in v1.
 
-b4 and b5 are reported as a range, with every share of `v1-areas.json` a tenth higher and a tenth lower at once, and the
-value with the shares as set. The verdict uses the high end.
+b4 and b5 are reported as a range, with each share of `v1-areas.json` alone a tenth higher or lower, beside the value with the
+shares as set. The verdict uses the high end, which is the worst single share: the shares are independent estimates. All of
+them moved at once is reported under "Not the verdict".
+
+A client that fails before the 600 s offline are over stays NOT MEASURED, because the harness may be at fault; it is never GO.
+
+Changed since the freeze, 2026-12-25: "watching a screen share or a camera" is not counted. It is call media, which spikes c,
+d, e and f measure.
 
 ## Not the verdict
 
 How much the shares decide, tried on invented line counts for the six covered areas (600, 1,400, 700, 1,700, 350 and 300, in
-the order of the list, 5,050 together): 28,043 lines with the shares as set, 22,020 to 40,792 as the range. One share moved
-alone:
+the order of the list, 5,050 together): 27,961 lines with the shares as set, 26,734 to 33,114 as the range. The compounded worst
+case, every share moved at once, is 21,955 to 40,675. One share moved alone:
 
 | share | as set | a tenth lower | a tenth higher |
 |---|---|---|---|

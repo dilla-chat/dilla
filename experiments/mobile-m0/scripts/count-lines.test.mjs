@@ -1,7 +1,9 @@
 // Run: node --test count-lines.test.mjs
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { areaLines, project, range, thaws, withoutTests } from './count-lines.mjs';
+import { areaLines, digest, freeze, project, ranges, summary, thawed, withoutTests } from './count-lines.mjs';
+import { record } from './record.mjs';
 
 const area = (name, v1, covers) => ({ area: name, v1, spike_covers: covers });
 const areas = [area('sync', true, 0.5), area('gateway', true, 1), area('search', true, 0), area('music', false, 0)];
@@ -32,26 +34,69 @@ test('an_area_measured_elsewhere_adds_nothing', () => {
   assert.equal(share.desktop, 600 / 1300);
 });
 
-test('the_range_moves_every_share_by_a_tenth', () => {
+test('the_range_moves_one_share_at_a_time', () => {
   const lines = { desktop: { sync: 1000, gateway: 100, search: 0, music: 0 } };
   // sync 300/0.4 to 300/0.6, gateway 100/0.9 to 100/1: a share is never over 1.
-  const { low, point, high } = range(areas, lines, spike);
-  assert.deepEqual([low, point, high], [600, 700, 861]);
+  const { single, together } = ranges(areas, lines, spike);
+  assert.deepEqual(single, { low: 600, point: 700, high: 850, worst: 'sync' });
+  assert.deepEqual(together, { low: 600, high: 861 });
 });
+
+const app = { device: 'linux', model: 'm', system: 's', simulator: false, build: 'release', app_build: 'a' };
+const two = [area('sync', true, 0.5), area('gateway', true, 0.5)];
+const twoLines = { desktop: { sync: 30_000, gateway: 30_000 } };
+
+test('over_the_limit_only_with_all_shares_at_once_is_go', () => {
+  // As set 30,000. One share down: 7,500/0.4 + 15,000 = 33,750. Both: 37,500.
+  const { text, measurement } = summary('swift', two, twoLines, { sync: 7500, gateway: 7500 });
+  assert.match(record({ ...app, ...measurement }).row, /^\| b4 .* 33750 lines \| 1 \| GO \|$/);
+  assert.match(text, /33750/);
+  assert.match(text, /compounded worst case.*37500/);
+});
+
+test('over_the_limit_with_the_worst_single_share_is_no_go', () => {
+  // As set 32,000. One share down: 8,000/0.4 + 16,000 = 36,000.
+  const { measurement } = summary('kotlin', two, twoLines, { sync: 8000, gateway: 8000 });
+  assert.match(record({ ...app, ...measurement }).row, /^\| b5 .* 36000 lines \| 1 \| NO-GO \|$/);
+});
+
+const frozen = { areas, sha256: digest(areas) };
+const edit = (name, change) => areas.map(a => (a.area === name ? { ...a, ...change } : a));
+const entry = change => ({ date: '2026-12-25', area: 'sync', reason: 'why', ...change });
 
 test('a_share_that_went_up_is_refused', () => {
-  const list = covers => areas.map(a => (a.area === 'sync' ? { ...a, spike_covers: covers } : a));
-  assert.deepEqual(thaws(areas, areas), []);
-  assert.deepEqual(thaws(areas, list(0.4)), [{ area: 'sync', from: 0.5, to: 0.4 }]);
-  assert.throws(() => thaws(areas, list(0.6)), /went up/);
+  assert.throws(() => thawed(frozen, { areas: edit('sync', { spike_covers: 0.6 }), changes: [] }), /no entry/);
+  const up = entry({ field: 'spike_covers', from: 0.5, to: 0.6 });
+  assert.throws(() => thawed(frozen, { areas: edit('sync', { spike_covers: 0.6 }), changes: [up] }), /went up/);
 });
 
-test('nothing_but_a_share_may_change_in_the_frozen_list', () => {
-  assert.throws(() => thaws(areas, areas.slice(1)), /frozen/);
-  assert.throws(() => thaws(areas, [...areas, area('new', true, 0)]), /frozen/);
-  assert.throws(() => thaws(areas, areas.map(a => ({ ...a, v1: false }))), /frozen/);
-  assert.throws(() => thaws(areas, areas.map(a => ({ ...a, counted: false }))), /frozen/);
-  assert.throws(() => thaws(areas, areas.map(a => ({ ...a, desktop_paths: ['x.rs'] }))), /frozen/);
+test('a_change_needs_an_entry_with_a_date_and_a_reason', () => {
+  const down = entry({ field: 'spike_covers', from: 0.5, to: 0.4 });
+  const now = edit('sync', { spike_covers: 0.4 });
+  assert.doesNotThrow(() => thawed(frozen, { areas, changes: [] }));
+  assert.doesNotThrow(() => thawed(frozen, { areas: now, changes: [down] }));
+  assert.doesNotThrow(() => thawed(frozen, { areas: edit('sync', { counted: false }), changes: [entry({ field: 'counted', from: true, to: false })] }));
+  assert.throws(() => thawed(frozen, { areas: now, changes: [] }), /no entry/);
+  assert.throws(() => thawed(frozen, { areas: now, changes: [{ ...down, reason: '' }] }), /reason/);
+  assert.throws(() => thawed(frozen, { areas: now, changes: [{ ...down, date: undefined }] }), /date/);
+  assert.throws(() => thawed(frozen, { areas: now, changes: [{ ...down, from: 0.6 }] }), /does not fit/);
+  assert.throws(() => thawed(frozen, { areas, changes: [down] }), /no entry/);
+  for (const change of [{ v1: false }, { counted: false }, { desktop_paths: ['x.rs'] }]) {
+    assert.throws(() => thawed(frozen, { areas: edit('sync', change), changes: [] }), /no entry/);
+  }
+  assert.throws(() => thawed(frozen, { areas: areas.slice(1), changes: [] }), /no entry/);
+  assert.throws(() => thawed(frozen, { areas: [...areas, area('new', true, 0)], changes: [] }), /no entry/);
+});
+
+test('an_edited_frozen_copy_is_refused', () => {
+  const raised = edit('sync', { spike_covers: 0.9 });
+  assert.throws(() => thawed({ ...frozen, areas: raised }, { areas: raised, changes: [] }), /SHA-256/);
+});
+
+test('the_list_in_the_tree_fits_its_freeze', () => {
+  const now = JSON.parse(readFileSync(new URL('../v1-areas.json', import.meta.url), 'utf8'));
+  assert.doesNotThrow(() => thawed(freeze(), now));
+  for (const a of now.areas) if (a.counted === false) assert.ok(a.why_not, a.area);
 });
 
 test('a_marker_holds_until_the_next_and_none_is_counted_apart', () => {

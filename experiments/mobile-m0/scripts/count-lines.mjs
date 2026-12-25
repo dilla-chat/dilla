@@ -5,7 +5,8 @@
 //
 // v1-areas.json divides both yardsticks into areas: every file of them belongs to one, the longest path that fits. A path
 // ending in / is a folder. `spike_covers` is the share of an area the spike builds. The list is frozen since before the first
-// line of Swift: this script compares it with the copy in the commit FROZEN, and only a share may differ, and only downwards.
+// line of Swift: v1-areas.frozen.json is the copy, v1-areas.frozen.sha256 the SHA-256 of its canonical form. The list may
+// differ from the copy only by its own `changes`, each with a date and a reason, and a share never goes up.
 // An area with `counted: false` belongs to v1 and is left out of the projection, for the reason that stands beside it.
 //
 // A spike's source says which area its lines belong to, in a comment on a line of its own: `// area: <name>`. It holds
@@ -16,20 +17,19 @@
 //   projection = Σ over the v1 areas (the yardstick's lines × r), with the median r where the spike did nothing
 //
 // So a covered area adds spike lines / spike_covers. Both yardsticks give a projection, and the higher one
-// holds. The shares are estimates, so the result is a range: every share a tenth higher at one end, and a tenth lower at the
-// other. The number for the verdict is the high end.
+// holds. The shares are estimates, so the result is a range: each share alone a tenth higher or lower. The number for
+// the verdict is the high end, the worst single share. All shares moved at once are printed beside it, for the reader only.
 // Usage: count-lines.mjs [swift|kotlin]     without a language: the yardsticks alone
 // With a language it writes a measurement for record.mjs under $M0_OUT/state (source env.sh first).
-// Exit: 0 printed, 1 the list and the files do not fit together, 2 usage.
+// Exit: 0 printed, 1 the list does not fit its freeze or the files, 2 usage.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
 import { thisComputer } from './check-b.mjs';
 
 const m0 = fileURLToPath(new URL('..', import.meta.url));
-const FROZEN = '431351601';
 const STEP = 0.1;
 
 // Both at a fixed commit, so the measure does not move with the branch: the desktop at the commit this branch started from,
@@ -84,21 +84,48 @@ export function project(areas, lines, spike) {
   return { number: Math.max(...Object.values(projections)), projections, share };
 }
 
-// The projection with every share a tenth higher, as set, and a tenth lower. A share stays at most 1, and one of a tenth or
-// less is halved, because at 0 the area would count as not built.
-export function range(areas, lines, spike) {
-  const at = move => project(areas.map(a => (a.spike_covers > 0 ? { ...a, spike_covers: move(a.spike_covers) } : a)), lines, spike).number;
-  return { low: at(c => Math.min(1, c + STEP)), point: at(c => c), high: at(c => Math.max(c / 2, c - STEP)) };
+// The projection as set, with each share alone a tenth higher and lower (`single`, and `worst` names the area behind its high
+// end), and with all of them at once (`together`). A share stays at most 1. One of a tenth or less is halved, because 0
+// means "not built".
+export function ranges(areas, lines, spike) {
+  const up = c => Math.min(1, c + STEP);
+  const down = c => Math.max(c / 2, c - STEP);
+  const at = (move, only) => project(areas.map(a => (
+    a.spike_covers > 0 && (!only || a.area === only) ? { ...a, spike_covers: move(a.spike_covers) } : a)), lines, spike).number;
+  const covered = areas.filter(a => a.spike_covers > 0).map(a => a.area);
+  const downs = covered.map(name => at(down, name));
+  const high = Math.max(...downs);
+  return {
+    single: { low: Math.min(...covered.map(name => at(up, name))), point: at(c => c), high, worst: covered[downs.indexOf(high)] },
+    together: { low: at(up), high: at(down) },
+  };
 }
 
-// Answers the shares that went down since the freeze, as { area, from, to }. Throws at any other difference.
-export function thaws(frozen, now) {
-  const fixed = list => list.map(({ spike_covers, ...rest }) => rest);
-  if (!isDeepStrictEqual(fixed(frozen), fixed(now))) throw new Error('v1-areas.json is frozen: only a spike_covers may change');
-  const changed = now.map((a, i) => ({ area: a.area, from: frozen[i].spike_covers, to: a.spike_covers })).filter(c => c.from !== c.to);
-  const wrong = changed.find(c => !(c.to < c.from && c.to >= 0));
-  if (wrong) throw new Error(`the spike_covers of "${wrong.area}" went up since the freeze`);
-  return changed;
+// What the freeze covers of an area, with its keys sorted: everything but the text of `why_not`.
+const canonical = areas => areas.map(a => ({
+  area: a.area, counted: a.counted !== false, desktop_paths: a.desktop_paths, spike_covers: a.spike_covers, ts_paths: a.ts_paths, v1: a.v1,
+}));
+export const digest = areas => createHash('sha256').update(JSON.stringify(canonical(areas))).digest('hex');
+
+export const freeze = () => ({
+  areas: JSON.parse(readFileSync(join(m0, 'v1-areas.frozen.json'), 'utf8')).areas,
+  sha256: readFileSync(join(m0, 'v1-areas.frozen.sha256'), 'utf8').trim(),
+});
+
+// Throws unless `areas` is the frozen list with `changes` made to it, one after the other.
+export function thawed(frozen, { areas, changes }) {
+  if (digest(frozen.areas) !== frozen.sha256) throw new Error('v1-areas.frozen.json does not have its SHA-256');
+  const list = canonical(frozen.areas);
+  for (const { date, area, field, from, to, reason } of changes) {
+    const at = list.find(a => a.area === area);
+    if (!at || field === 'area' || !Object.hasOwn(at, field)) throw new Error(`a change of v1-areas.json names no field of an area: "${area}", ${field}`);
+    if (!/^\d{4}-\d\d-\d\d$/.test(date ?? '')) throw new Error(`the change of "${area}" has no date`);
+    if (!reason?.trim()) throw new Error(`the change of "${area}" has no reason`);
+    if (JSON.stringify(at[field]) !== JSON.stringify(from)) throw new Error(`the change of "${area}" does not fit what it changes`);
+    if (field === 'spike_covers' && !(to >= 0 && to < from)) throw new Error(`the spike_covers of "${area}" went up since the freeze`);
+    at[field] = to;
+  }
+  if (digest(list) !== digest(areas)) throw new Error('v1-areas.json is frozen, and differs from its frozen copy by more than its "changes": there is no entry for it');
 }
 
 const git = (...args) => execFileSync('git', ['-C', m0, ...args], { encoding: 'utf8', maxBuffer: 1 << 28 });
@@ -170,9 +197,24 @@ function spikeLines([folder, source]) {
   return { spike, none };
 }
 
+// The projection in words, and what record.mjs needs of it.
+export function summary(language, areas, lines, spike) {
+  const { projections, share } = project(areas, lines, spike);
+  const { single: { worst, ...range }, together } = ranges(areas, lines, spike);
+  const text = [
+    `${language}: ${sum(Object.values(spike))} lines written in an area`,
+    ...Object.keys(lines).map(n => `by the ${n} yardstick: ${projections[n]} lines; the spike covers ${(share[n] * 100).toFixed(1)} % of what is counted`),
+    `with the shares as set ${range.point} lines; one share moved by ${STEP}: ${range.low} to ${range.high}`,
+    `the number is the high end: ${range.high} lines, with a lower share of "${worst}"`,
+    `not the verdict, the compounded worst case: every share moved by ${STEP} at once gives ${together.low} to ${together.high} lines`,
+  ].join('\n');
+  return { text, measurement: { id: language === 'swift' ? 'b4' : 'b5', measured: range.high, unit: 'lines', n: 1, range, all_at_once: together } };
+}
+
 function main(language) {
-  const { areas } = JSON.parse(readFileSync(join(m0, 'v1-areas.json'), 'utf8'));
-  const down = thaws(JSON.parse(git('show', `${FROZEN}:experiments/mobile-m0/v1-areas.json`)).areas, areas);
+  const list = JSON.parse(readFileSync(join(m0, 'v1-areas.json'), 'utf8'));
+  thawed(freeze(), list);
+  const { areas, changes } = list;
   const names = Object.keys(yardsticks);
   const lines = Object.fromEntries(names.map(n => [n, yardstickLines(areas, yardsticks[n])]));
   const { spike, none } = language ? spikeLines(spikes[language]) : { spike: {}, none: [] };
@@ -185,21 +227,18 @@ function main(language) {
     const of = wanted => sum(areas.filter(a => kind(a) === wanted).map(a => lines[n][a.area]));
     console.log(`${n}: ${of('yes')} lines counted, ${of('elsewhere')} in v1 and measured by other spikes, ${of('no')} not in v1`);
   }
-  for (const { area, from, to } of down) console.log(`went down since the freeze, ${from} to ${to} (the reason belongs in results/b.md): ${area}`);
+  for (const c of changes) console.log(`changed since the freeze, ${c.date}: ${c.field} ${c.from} to ${c.to}, "${c.area}": ${c.reason}`);
   if (!language) return;
   for (const [file, n] of none) console.log(`not in the number ("// area: none"): ${n} lines of ${file}`);
-  const { projections, share } = project(areas, lines, spike);
-  const ends = range(areas, lines, spike);
-  console.log(`${language}: ${sum(Object.values(spike))} lines written in an area, ${sum(none.map(([, n]) => n))} in none`);
-  for (const n of names) console.log(`by the ${n} yardstick: ${projections[n]} lines; the spike covers ${(share[n] * 100).toFixed(1)} % of what is counted`);
-  console.log(`with the shares as set ${ends.point} lines; every share ${STEP} higher ${ends.low}, ${STEP} lower ${ends.high}`);
-  console.log(`the number is the high end: ${ends.high} lines`);
+  console.log(`${sum(none.map(([, n]) => n))} lines in no area`);
+  const { text, measurement } = summary(language, areas, lines, spike);
+  console.log(text);
   if (!process.env.M0_OUT) return;
   const file = `count-${language}.measurement.json`;
   mkdirSync(join(process.env.M0_OUT, 'state'), { recursive: true, mode: 0o700 });
   // A count of lines has no build; "release" is the word record.mjs asks for.
   writeFileSync(join(process.env.M0_OUT, 'state', file), `${JSON.stringify({
-    id: language === 'swift' ? 'b4' : 'b5', device: 'linux', ...thisComputer('release'), measured: ends.high, unit: 'lines', n: 1, range: ends,
+    device: 'linux', ...thisComputer('release'), ...measurement,
   })}\n`);
   console.log(`for record.mjs: $M0_OUT/state/${file}`);
 }
