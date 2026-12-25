@@ -1912,7 +1912,7 @@ fn signed_removal(actor: &mut Core, revision: u64, target: u64) -> RemovalFeedEn
     }
 }
 
-/// Ruling R54: a removal always wins. A removed seq is never restored: the archive's copy leaves a deleted row without text.
+/// Ruling R54: a removal always wins. A removed seq is never restored.
 #[test]
 fn a_removed_message_is_not_restored() {
     let (_instance, mut relay, mut alice, mut bob) = alice_and_bob_trusted();
@@ -1932,16 +1932,7 @@ fn a_removed_message_is_not_restored() {
         (0, 1, 0, None),
         "skipped"
     );
-    assert_blanked(&alice, seq, "removed comet");
-    let texts =
-        "SELECT COUNT(*) FROM app_messages WHERE body LIKE '%comet%' OR envelope IS NOT NULL";
-    let left: i64 = alice
-        .probe
-        .lock()
-        .expect("lock")
-        .query_row(texts, [], |r| r.get(0))
-        .expect("count");
-    assert_eq!(left, 0);
+    assert_eq!(held_row(&alice, &MLS_GROUP, seq), None);
 }
 
 /// Ruling R54: the removal feed blanks a restored copy it finds.

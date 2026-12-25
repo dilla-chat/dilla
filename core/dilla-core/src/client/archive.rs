@@ -20,7 +20,7 @@ use super::identity::{
 use super::messages::{STATUS_DELETED, STATUS_OK, StoredMessage, insert_message, refold_insert};
 use super::{ClientCore, ClientError, schema};
 use crate::cbor::{CborError, Decoder, Encoder, decode_strict};
-use crate::envelope::{Envelope, EnvelopeType};
+use crate::envelope::Envelope;
 use crate::identity::{DeviceList, sha256};
 use crate::ids::{DeviceId, MsgId};
 use crate::mls::{DillaProvider, StorageError, UnitScope};
@@ -654,6 +654,7 @@ fn import_outcome(counts: [u64; 3], gap: Option<(&[u8; 16], u64)>) -> Vec<u8> {
 /// the restored rows of senders a signed list refuses. Answers `[imported, skipped, unheld]`.
 fn restore_entries(
     c: &rusqlite::Connection,
+    rec: &IdentityRecord,
     own_list: &DeviceList,
     entries: &[Entry<'_>],
 ) -> Result<[u64; 3], StorageError> {
@@ -663,7 +664,7 @@ fn restore_entries(
     let mut refused: std::collections::BTreeMap<Sender, &'static str> =
         std::collections::BTreeMap::new();
     for entry in entries {
-        match restore_entry(c, entry, own_list)? {
+        match restore_entry(c, entry)? {
             Fate::Imported => {}
             Fate::Skipped | Fate::Awaiting => {
                 skipped += 1;
@@ -679,7 +680,14 @@ fn restore_entries(
         let (Some(_), Some(user)) = (entry.envelope, entry.sender_user) else {
             continue;
         };
-        if let Some(code) = sender_refusal(c, own_list, &user, &entry.sender_device)? {
+        // The sender is judged by its user's own signed word on the device: no MLS leaf
+        // authenticated a restored row (protocol/06 § Restore).
+        let verdict = if user == rec.user_id {
+            super::trust::list_refusal(own_list, &entry.sender_device)
+        } else {
+            super::trust::restored_sender_verdict(c, &user, &entry.sender_device)?
+        };
+        if let Some(code) = verdict {
             refused.insert((entry.group_id, user, entry.sender_device), code);
         }
     }
@@ -690,20 +698,6 @@ fn restore_entries(
         super::trust::retract_restored(c, &group, &user, &device, code)?;
     }
     Ok([imported, skipped, unheld])
-}
-
-/// What the signed list of a restored row's sender says against its device: no MLS leaf authenticated the row, so the
-/// sender is judged by its user's own signed word on the device (protocol/06 § Restore).
-fn sender_refusal(
-    c: &rusqlite::Connection,
-    own_list: &DeviceList,
-    user: &[u8; 16],
-    device: &[u8; 16],
-) -> Result<Option<&'static str>, StorageError> {
-    if user == own_list.unsigned.user_id.as_bytes() {
-        return Ok(super::trust::list_refusal(own_list, device));
-    }
-    super::trust::restored_sender_verdict(c, user, device)
 }
 
 /// Restores the archive entries that waited for their sender's kind (`Fate::Awaiting`), in the
@@ -722,7 +716,7 @@ pub(super) fn release_restored(u: &UnitScope<'_>, stored: &[Vec<u8>]) -> Result<
             entries.push(entry);
         }
     }
-    u.with_conn(|c| restore_entries(c, &own_list, &entries))?;
+    u.with_conn(|c| restore_entries(c, &rec, &own_list, &entries))?;
     Ok(())
 }
 
@@ -742,11 +736,10 @@ pub(super) enum Fate {
     Unheld,
 }
 
-/// One entry under the rank rule (`Fate`), restored for the account whose signed list is `own_list`.
+/// One entry under the rank rule (`Fate`).
 pub(super) fn restore_entry(
     c: &rusqlite::Connection,
     entry: &Entry<'_>,
-    own_list: &DeviceList,
 ) -> Result<Fate, StorageError> {
     use rusqlite::{OptionalExtension, params};
     let target: Option<Vec<u8>> = c
@@ -772,14 +765,8 @@ pub(super) fn restore_entry(
     let Ok(env) = Envelope::decode(envelope) else {
         return Ok(Fate::Skipped);
     };
-    // A removal always wins (ruling R54): a removed message is never restored, nor is one that is deleted here.
-    let deleted: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM app_messages WHERE group_id = ?1 AND seq = ?2 AND status = 2)",
-        params![entry.group_id.as_slice(), entry.seq as i64],
-        |r| r.get(0),
-    )?;
-    if deleted || super::removals::keeps_out(c, &entry.group_id, entry.seq, env.kind)? {
-        name_deleted(c, entry, &env, sender_user, own_list)?;
+    // A removal always wins (ruling R54): a removed message is never restored.
+    if super::removals::keeps_out(c, &entry.group_id, entry.seq, env.kind)? {
         return Ok(Fate::Skipped);
     }
     // protocol/04 § Envelope limits: an entry carries no credential, so a type-0 body over 4 000
@@ -923,106 +910,6 @@ pub(super) fn restore_entry(
     Ok(Fate::Imported)
 }
 
-/// The archive's copy of a message that was removed or deleted here. Nothing of its content is stored, but the deleted
-/// row learns which message it is, if the instance never served that: edits name their message by its id, so without it
-/// the text of an edit would outlive the message. The deletion then takes the sender's own edits.
-///
-/// An id decides what a deletion takes, so only an entry that this account's own device read live gives one. What another
-/// member shared (provenance 2) is their claim. The entry must not disagree with what is held: the sender's signed list
-/// does not refuse the device, a held row is of the same device and epoch and names no other sender, and no other row is
-/// the message with this id. Otherwise the row stays without an id, and at worst the text of an edit stays, unseen.
-fn name_deleted(
-    c: &rusqlite::Connection,
-    entry: &Entry<'_>,
-    env: &Envelope,
-    sender_user: &[u8; 16],
-    own_list: &DeviceList,
-) -> Result<(), StorageError> {
-    use super::removals::{self, Edits};
-    use rusqlite::{OptionalExtension, params};
-    let (group, seq) = (&entry.group_id, entry.seq);
-    let msg_id = env.msg_id.as_bytes();
-    if entry.provenance == 2
-        || env.kind != EnvelopeType::Message
-        || sender_refusal(c, own_list, sender_user, &entry.sender_device)?.is_some()
-        || super::fold::resolve(c, group, msg_id)?.is_some()
-    {
-        return Ok(());
-    }
-    let thread_id = env.thread_id.as_ref().map(MsgId::as_bytes);
-    let reply_to = env.reply_to.as_ref().map(MsgId::as_bytes);
-    let unverified = removals::is_unverified(c, group, seq)?;
-    let held = c
-        .query_row(
-            "SELECT 1 FROM app_messages WHERE group_id = ?1 AND seq = ?2",
-            params![group.as_slice(), seq as i64],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some();
-    if held {
-        // The deletion keeps the rank of its row.
-        let named = c.execute(
-            "UPDATE app_messages SET sender_user = ?5, msg_id = ?6, type = 0, reply_to = ?7, thread_id = ?8 \
-             WHERE group_id = ?1 AND seq = ?2 AND sender_device = ?3 AND epoch = ?4 AND status = 2 \
-             AND msg_id IS NULL AND (sender_user IS NULL OR sender_user = ?5)",
-            params![
-                group.as_slice(),
-                seq as i64,
-                entry.sender_device.as_slice(),
-                entry.epoch as i64,
-                sender_user.as_slice(),
-                msg_id.as_slice(),
-                reply_to.map(<[u8; 16]>::as_slice),
-                thread_id.map(<[u8; 16]>::as_slice)
-            ],
-        )?;
-        if named == 0 {
-            return Ok(());
-        }
-    } else {
-        insert_message(
-            c,
-            &StoredMessage {
-                group_id: group,
-                seq,
-                epoch: entry.epoch,
-                recv_ts: entry.recv_ts,
-                // An unverified removal hides this empty row, as it would the message.
-                status: if unverified {
-                    STATUS_OK
-                } else {
-                    STATUS_DELETED
-                },
-                reason: "",
-                sender_user: Some(sender_user),
-                sender_device: &entry.sender_device,
-                sender_leaf: None,
-                sender_sig_key: None,
-                sender_kind: None,
-                sender_tier: None,
-                msg_id: Some(msg_id),
-                ty: Some(env.kind.as_u8()),
-                reply_to,
-                thread_id,
-                body: "",
-                envelope: None,
-                franking_tag: &[0; 32],
-                mention: false,
-            },
-        )?;
-        c.execute(
-            "UPDATE app_messages SET provenance = 1, archived = 1 WHERE group_id = ?1 AND seq = ?2",
-            params![group.as_slice(), seq as i64],
-        )?;
-    }
-    let own_user = own_list.unsigned.user_id.as_bytes();
-    if unverified {
-        return removals::arrived(c, group, seq, own_user);
-    }
-    removals::delete_checked(c, group, seq, own_user, Edits::Authors).map(|_| ())
-}
-
 /// A deletion entry (ruling R55): the writer's device saw the row deleted or removed. It blanks a
 /// held restored or shared copy and folds again (`Imported`), or stores a deleted marker at an
 /// unheld seq as provenance 1, archived, so older content for that seq meets an equal rank and is
@@ -1142,7 +1029,7 @@ impl ClientCore {
             }
             let own_list =
                 DeviceList::decode(&rec.device_list).map_err(|_| malformed(schema::IDENTITY))?;
-            let counts = u.with_conn(|c| restore_entries(c, &own_list, &entries))?;
+            let counts = u.with_conn(|c| restore_entries(c, &rec, &own_list, &entries))?;
             Ok(import_outcome(counts, None))
         })
     }

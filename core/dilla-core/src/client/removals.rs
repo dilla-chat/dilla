@@ -576,7 +576,7 @@ pub(super) fn set_row_aside(
     row: i64,
     target: u64,
 ) -> Result<(), StorageError> {
-    // What the row holds now replaces what was set aside of it before: a live message, of its archived copy.
+    // What the row holds now replaces what was set aside of it before: the message, of a row that waited for its list.
     c.execute(
             "INSERT OR REPLACE INTO app_removal_held(group_id,seq,target,status,reason,body,edit_body,edit_seq,envelope,archived) \
              SELECT m.group_id,m.seq,?3,m.status,m.reason,m.body,m.edit_body,m.edit_seq,m.envelope,m.archived \
@@ -854,7 +854,7 @@ mod tests {
                         provenance: 0,
                         shared_by: None,
                     };
-                    return restore_entry(c, &entry, &own_list()).map(|_| ());
+                    return restore_entry(c, &entry).map(|_| ());
                 }
                 let removed = is_removed(c, &G, seq)?;
                 insert_message(
@@ -964,20 +964,6 @@ mod tests {
         }
     }
 
-    /// The signed list of the account that restores: it names no device.
-    fn own_list() -> DeviceList {
-        DeviceList {
-            unsigned: crate::identity::DeviceListUnsigned {
-                v: 1,
-                user_id: UserId::from_bytes(ME),
-                version: 1,
-                prev_hash: [0; 32],
-                entries: Vec::new(),
-            },
-            sig_ssk: [0; 64],
-        }
-    }
-
     /// The row of a message the instance serves nothing of.
     fn nothing_of(seq: u64) -> StoredMessage<'static> {
         StoredMessage {
@@ -1024,11 +1010,15 @@ mod tests {
     /// names the message, the edit or the author's delete; by each of the four deletions, and with the message and the
     /// rows that name it live or restored. No text is left, and nothing shows the message again.
     ///
-    /// Two kinds of order are excepted, each because the device cannot know:
+    /// Two kinds of order are excepted, each because the device does not know:
     /// - `unheard`: `message.deleted` names a message that is not held, which leaves no trace. A copy the archive brings
     ///   later is then a message like any other, until a removal in the feed or the author's own delete names it.
-    /// - `nameless`: the instance deleted the message before the device had it, and serves no content of a deleted message.
-    ///   Its id never arrives, so nothing says whose edit the edit is: its text stays in the store. Nothing shows it.
+    /// - `nameless`: the message's id is not stored, so nothing says whose edit the edit is, and the edit's text stays in the
+    ///   store. Nothing shows it. Either the instance deleted the message before the device had it, and serves no
+    ///   content of a deleted message; or the message was removed or deleted here before the archive brought its copy,
+    ///   which is then skipped whole. That copy does have the id, but it may be a repeat of a message that is not
+    ///   restored yet, and to act on its id would take that message's edits
+    ///   (`an_archive_entry_for_a_deleted_row_changes_no_other_message`).
     #[test]
     fn a_checked_deletion_leaves_no_text_in_any_order() {
         let (mut runs, mut without_id, mut without_id_unmixed) = (0, 0, 0);
@@ -1046,8 +1036,14 @@ mod tests {
                     let at = |e| order.iter().position(|x| *x == e).unwrap();
                     let deleted_first = at(deletion) < at(Message);
                     let unheard = restored.0 && deletion == Frame && deleted_first;
-                    let nameless =
-                        !restored.0 && matches!(deletion, Frame | DeletedRow) && deleted_first;
+                    let hidden_first = named == T && at(Unverified(T)) < at(Message);
+                    let nameless = match deletion {
+                        // It names the message by its id itself.
+                        AuthorsDelete => false,
+                        // Of the message that comes live after a removal, the id is stored.
+                        Verified => restored.0 && (deleted_first || hidden_first),
+                        _ => deleted_first || restored.0 && hidden_first,
+                    };
                     let mut store = Store::from(restored);
                     let mut gone = false;
                     for event in &order {
@@ -1073,124 +1069,86 @@ mod tests {
                 }
             }
         }
-        assert_eq!((runs, without_id, without_id_unmixed), (744, 96, 24));
+        assert_eq!((runs, without_id, without_id_unmixed), (744, 216, 60));
     }
 
-    /// The archive holds an entry for a row that is deleted here and has no id, and the entry gives it the id of another
-    /// message, which is live. It may come from another member, who shared it; or name a sender, a device or an epoch that
-    /// is not the row's; or be somebody else's message that repeats the id. The live message and its edit stay as they
-    /// are in every order, and the deleted row gets no id. (An edit of a message that only such an entry could name
-    /// keeps its text in the store, shown nowhere. That is the lesser harm.)
+    /// The archive holds an entry for a row that is deleted here, and the entry has the id of another message: the author's
+    /// own repeat of it, another member's, or one that somebody shared. Wherever the repeat lies and whenever it comes,
+    /// also before the message itself, the message and its edit stay as they are and the deleted row gets no id.
     #[test]
-    fn an_archive_entry_with_the_id_of_a_live_message_changes_nothing() {
-        const S: u64 = 5;
+    fn an_archive_entry_for_a_deleted_row_changes_no_other_message() {
+        const LATE_EDIT: u64 = 25;
         const OTHER: [u8; 16] = [0x77; 16];
-        #[derive(Clone, Copy, Debug, PartialEq)]
-        enum Claim {
-            Shared,
-            Epoch,
-            Device,
-            KnownSender,
-            OwnUnlistedDevice,
-            Repeat,
-        }
         let env = Envelope {
             msg_id: MsgId::from_bytes(ID),
             reply_to: None,
             v: 1,
             kind: EnvelopeType::Message,
             thread_id: None,
-            body: "claimed".to_owned(),
+            body: TEXT.to_owned(),
             attachments: Vec::new(),
             previews: Vec::new(),
             k_f: [6; 32],
         };
         let bytes = env.encode().expect("envelope");
         let mut changed = Vec::new();
-        for claim in [
-            Claim::Shared,
-            Claim::Epoch,
-            Claim::Device,
-            Claim::KnownSender,
-            Claim::OwnUnlistedDevice,
-            Claim::Repeat,
-        ] {
+        for (seq, user, provenance) in [5, 20]
+            .into_iter()
+            .flat_map(|s| [(s, AUTHOR, 0), (s, OTHER, 0), (s, AUTHOR, 2), (s, OTHER, 2)])
+        {
             // The deleted row the instance served, or a removal in the feed of a message this device never held.
-            for deletion in [DeletedRow, Verified, Unverified(S)] {
-                // Without a row there is no epoch, device or sender to differ from.
-                let needs_row = matches!(claim, Claim::Epoch | Claim::Device | Claim::KnownSender);
-                if needs_row && deletion != DeletedRow {
-                    continue;
-                }
+            for deletion in [DeletedRow, Verified, Unverified(seq)] {
                 for restored in [false, true] {
-                    // `Frame` stands for the claim here.
+                    // `Frame` stands for the archive's entry here.
                     for order in orders(&[Message, Edit, Frame]) {
-                        let at = |e| order.iter().position(|x| *x == e).unwrap();
-                        // A sender may give a message any id. Whoever used one first has it, so a repeat comes later.
-                        if claim == Claim::Repeat && at(Frame) < at(Message) {
-                            continue;
-                        }
                         let mut store = Store::new(restored);
                         write(&mut store.core, |c| match deletion {
-                            DeletedRow => {
-                                let known = (claim == Claim::KnownSender).then_some(&OTHER);
-                                let row = StoredMessage {
-                                    sender_user: known,
-                                    ..nothing_of(S)
-                                };
-                                insert_message(c, &row).map(|_| ())
-                            }
-                            _ => apply_removal(c, &G, S, 1, deletion == Verified, &ME),
+                            DeletedRow => insert_message(c, &nothing_of(seq)).map(|_| ()),
+                            _ => apply_removal(c, &G, seq, 1, deletion == Verified, &ME),
                         });
                         for event in &order {
-                            if *event != Frame {
-                                store.run(*event);
-                                continue;
+                            match event {
+                                Message => store.run(Message),
+                                Edit => store.arrive(LATE_EDIT, EnvelopeType::Edit, EDITED),
+                                _ => {
+                                    let entry = Entry {
+                                        group_id: G,
+                                        channel_id: CHANNEL,
+                                        epoch: 1,
+                                        seq,
+                                        sender_user: Some(user),
+                                        sender_device: DEVICE,
+                                        recv_ts: 1,
+                                        envelope: Some(&bytes),
+                                        provenance,
+                                        shared_by: (provenance == 2).then_some(OTHER),
+                                    };
+                                    write(&mut store.core, |c| {
+                                        restore_entry(c, &entry).map(|_| ())
+                                    });
+                                }
                             }
-                            let entry = Entry {
-                                group_id: G,
-                                channel_id: CHANNEL,
-                                epoch: if claim == Claim::Epoch { 9 } else { 1 },
-                                seq: S,
-                                sender_user: Some(match claim {
-                                    Claim::OwnUnlistedDevice => ME,
-                                    Claim::Repeat => OTHER,
-                                    _ => AUTHOR,
-                                }),
-                                sender_device: if claim == Claim::Device {
-                                    OTHER
-                                } else {
-                                    DEVICE
-                                },
-                                recv_ts: 1,
-                                envelope: Some(&bytes),
-                                provenance: if claim == Claim::Shared { 2 } else { 0 },
-                                shared_by: (claim == Claim::Shared).then_some(OTHER),
-                            };
-                            write(&mut store.core, |c| {
-                                restore_entry(c, &entry, &own_list()).map(|_| ())
-                            });
                         }
-                        let live = store.count(
-                            "SELECT COUNT(*) FROM app_messages WHERE seq=10 AND status=0 AND edit_body='zebra finch'",
+                        let state = (
+                            store.count("SELECT COUNT(*) FROM app_messages WHERE seq=10 AND status=0 AND edit_body='zebra finch'"),
+                            store.count("SELECT COUNT(*) FROM app_messages WHERE seq=25 AND status=0 AND body='zebra finch'"),
+                            store.count("SELECT COUNT(*) FROM app_messages WHERE seq IN (5,20) AND msg_id IS NOT NULL"),
                         );
-                        let edit = store.count(
-                            "SELECT COUNT(*) FROM app_messages WHERE seq=11 AND status=0 AND body='zebra finch'",
-                        );
-                        let named = store.count(
-                            "SELECT COUNT(*) FROM app_messages WHERE seq=5 AND msg_id IS NOT NULL",
-                        );
-                        if (live, edit, named) != (1, 1, 0) {
+                        if state != (1, 1, 0) {
+                            let whose = if user == AUTHOR {
+                                "the author's"
+                            } else {
+                                "another's"
+                            };
                             changed.push(format!(
-                                "{claim:?} after {deletion:?}, {order:?} restored {restored}: {:?}",
-                                (live, edit, named)
+                                "{whose} at {seq}, provenance {provenance}, after {deletion:?}, {order:?} restored {restored}: {state:?}"
                             ));
                         }
                     }
                 }
             }
         }
-        assert!(changed.is_empty(), "{changed:#?}");
+        assert!(changed.is_empty(), "{}: {changed:#?}", changed.len());
     }
 
     /// Another member's edit of a message never counts. Hidden with the message, it does not come back into the rows when
@@ -1240,21 +1198,6 @@ mod tests {
         assert_eq!(store.count(deleted), 1, "it goes with the last of the rows");
     }
 
-    /// The archive names a hidden message first and the message then comes live: its text is set aside, not lost.
-    #[test]
-    fn a_hidden_message_that_comes_live_after_the_archives_copy_is_kept() {
-        let mut store = Store::new(true);
-        store.run(Unverified(T));
-        store.run(Message);
-        assert_eq!((store.message(), store.texts("app_removal_held")), (2, 0));
-        store.restored = (false, false);
-        store.run(Message);
-        assert_eq!((store.message(), store.texts("app_removal_held")), (2, 1));
-        store.run(Verified);
-        let left = store.texts("app_messages") + store.texts("app_removal_held");
-        assert_eq!((store.message(), left), (2, 0));
-    }
-
     /// A repeat of a message, hidden, leaves the original and its edit as they are.
     #[test]
     fn a_hidden_repeat_leaves_the_originals_edit_alone() {
@@ -1301,7 +1244,7 @@ mod tests {
                     provenance: 0,
                     shared_by: None,
                 };
-                restore_entry(c, &entry, &own_list()).map(|_| ())
+                restore_entry(c, &entry).map(|_| ())
             });
             assert_eq!(store.count("SELECT COUNT(*) FROM app_removal_held"), 0);
             assert_eq!(store.message(), 2);
@@ -1405,11 +1348,14 @@ mod tests {
                 let what = format!("{order:?} restored {restored}");
                 let late = order.iter().position(|e| *e == Message)
                     > order.iter().position(|e| *e == Unverified(T));
+                if restored && late {
+                    // The archive brings back no removed message; it still has the text.
+                    assert_eq!(store.message(), -1, "{what}");
+                    continue;
+                }
                 assert_eq!(store.message(), 2, "{what}");
                 assert_eq!(store.texts("app_messages"), 0, "{what}");
-                // The archive brings back no text of a removed message; the archive still has it.
-                let text = if restored && late { "" } else { TEXT };
-                for (seq, text) in [(T, text), (E, EDITED)] {
+                for (seq, text) in [(T, TEXT), (E, EDITED)] {
                     let kept = format!(
                         "SELECT COUNT(*) FROM app_removal_held WHERE seq={seq} AND body='{text}'"
                     );
