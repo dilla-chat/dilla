@@ -1,7 +1,7 @@
 //! The composer's rules, apart from its drawing (packages/web `conversation/ComposerArea.tsx` and packages/ui
 //! `Composer`): what a send carries, the `</>` fence, the per-channel draft, who may post where, and slow mode's wait.
 
-use dilla_client::state::{AppState, Channel, ChannelId, TimelineItem, TimelineItemState};
+use dilla_client::state::{AppState, Channel, ChannelId, TimelineItem, TimelineItemState, UserId};
 
 use super::slow;
 
@@ -128,10 +128,10 @@ pub fn may_send(state: &AppState, channel: &Channel) -> Result<(), Blocked> {
     }
 }
 
-/// The newest own post that the instance holds (what Up edits): readable, stored, with its id.
-pub fn edit_target(items: &[TimelineItem]) -> Option<&TimelineItem> {
+/// The newest post of `viewer`, from any of their devices, that the instance holds (what Up edits): readable, stored, with its id.
+pub fn edit_target(items: &[TimelineItem], viewer: Option<UserId>) -> Option<&TimelineItem> {
     items.iter().rev().find(|i| {
-        i.own && i.state == TimelineItemState::Ok && i.msg_id.is_some() && i.seq.is_some()
+        i.mine(viewer) && i.state == TimelineItemState::Ok && i.msg_id.is_some() && i.seq.is_some()
     })
 }
 
@@ -362,8 +362,11 @@ mod tests {
             item(true, TimelineItemState::Pending, 3),
             item(true, TimelineItemState::Deleted, 4),
         ];
-        assert_eq!(edit_target(&items).map(|i| i.ts), Some(1));
-        assert!(edit_target(&items[1..]).is_none());
+        assert_eq!(edit_target(&items, None).map(|i| i.ts), Some(1));
+        assert!(edit_target(&items[1..], None).is_none());
+        // The one at 2 was sent from another of the viewer's devices.
+        let viewer = Some(UserId([9; 16]));
+        assert_eq!(edit_target(&items, viewer).map(|i| i.ts), Some(2));
     }
 
     #[test]

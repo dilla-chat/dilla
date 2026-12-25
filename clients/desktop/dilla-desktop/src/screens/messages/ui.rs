@@ -39,8 +39,8 @@ pub struct Editing {
     pub key: String,
     pub channel: ChannelId,
     pub msg: MessageId,
-    /// Set from the item when the editor opened; only an own message gets one.
-    pub own: bool,
+    /// Set from the item when the editor opened; only the viewer's own message, from any of their devices, gets one.
+    pub mine: bool,
     pub input: Entity<TextareaState>,
     /// `None` while a fixture is drawn: saving then only closes the editor.
     client: Option<Rc<Client>>,
@@ -813,8 +813,9 @@ impl MessageUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Only the own message can be edited (the instance refuses another's fold, and a foreign row must never show an editor).
-        if !item.own {
+        // Only the viewer's own message, from any of their devices, can be edited (the instance refuses another's fold, and a foreign row must never show an editor).
+        let mine = item.mine(ctx.state.account.user_id);
+        if !mine {
             return;
         }
         let (Some(channel), Some(msg)) = (ctx.channel, item.msg_id) else {
@@ -871,7 +872,7 @@ impl MessageUi {
             key: item.key.clone(),
             channel,
             msg,
-            own: item.own,
+            mine,
             input,
             client,
             window: window.window_handle().window_id(),
@@ -938,7 +939,7 @@ impl MessageUi {
     /// Saves the edit: the fold is queued and the editor closes (the row changes when the core folds it).
     pub fn save_edit(&mut self, cx: &mut Context<Self>) {
         // Own messages only (begin_edit refuses the rest; checked again here against the timeline the editor was opened on).
-        if !self.can_save(cx) || !self.editing.as_ref().is_some_and(|e| e.own) {
+        if !self.can_save(cx) || !self.editing.as_ref().is_some_and(|e| e.mine) {
             return;
         }
         let Some(e) = self.editing.take() else { return };
@@ -1366,7 +1367,7 @@ pub fn look_for_unread(state: &dilla_client::state::AppState, channel: ChannelId
     else {
         return Look::Nothing;
     };
-    match unread_at(timeline, *marker) {
+    match unread_at(timeline, state.account.user_id, *marker) {
         UnreadAt::Row(i) => Look::Found(timeline.items[i].key.clone()),
         UnreadAt::Earlier => Look::Earlier,
         UnreadAt::None => Look::Nothing,
@@ -1660,6 +1661,16 @@ mod trust_tests {
                 ui.ctx = Some(open.clone());
                 ui.save_edit(cx);
                 assert!(ui.editing.is_none(), "the open DM saves");
+                // Sent from another of the viewer's devices: edited and saved the same. Another person's opens nothing.
+                let mut from_phone = item.clone();
+                from_phone.own = false;
+                ui.begin_edit(&open, &from_phone, window, cx);
+                assert!(ui.editing.is_some(), "the message from the phone edits");
+                ui.save_edit(cx);
+                assert!(ui.editing.is_none(), "and saves");
+                from_phone.sender_user = Some(UserId([0xee; 16]));
+                ui.begin_edit(&open, &from_phone, window, cx);
+                assert!(ui.editing.is_none(), "another person's does not");
             });
         });
     }

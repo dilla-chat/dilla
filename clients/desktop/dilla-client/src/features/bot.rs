@@ -1186,7 +1186,7 @@ fn message_plan(
             ),
             None => failed("That message is not available in this conversation."),
         },
-        "edit" => match found.filter(|(i, ..)| i.own) {
+        "edit" => match found.filter(|(i, ..)| i.mine(state.account.user_id)) {
             Some((_, msg, _)) => run(
                 Builtin::Edit {
                     msg,
@@ -1201,9 +1201,7 @@ fn message_plan(
                 return failed("That message is not available in this conversation.");
             };
             let title = "Delete this message?".to_owned();
-            // `own` is this device's; the author may delete from any of their devices (protocol/04 § Semantics, "Delete wins").
-            let mine = item.sender_user.is_some() && item.sender_user == state.account.user_id;
-            if item.own || mine {
+            if item.mine(state.account.user_id) {
                 return run(
                     Builtin::DeleteOwn { msg },
                     Some(Ask {
@@ -2317,6 +2315,21 @@ mod tests {
 
         // Fix round 1, n1: the author's own message, sent from another of their devices, is their own to delete: no
         // permission, rank or reason is asked for, of the owner either.
+        let edits = |change: &dyn Fn(&mut AppState)| {
+            let (mut s, c, ch) = message_world(0);
+            change(&mut s);
+            let draft = format!("/edit message:{} text:x", MessageId([0xb; 16]).hex());
+            matches!(
+                plan_in(&s, Some(c), Some(ch), &draft),
+                Plan::Builtin {
+                    run: Builtin::Edit { .. },
+                    ..
+                }
+            )
+        };
+        assert!(edits(&own_other_device), "and to edit");
+        assert!(!edits(&same), "another person's is not");
+        assert!(!edits(&by_bot), "nor a Bot's");
         let own = |p: &Plan| {
             matches!(
                 p,

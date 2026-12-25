@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use dilla_client::Area;
 use dilla_client::features::moderation::may_remove_for_everyone;
-use dilla_client::state::{TimelineItem, TimelineItemState};
+use dilla_client::state::{TimelineItem, TimelineItemState, UserId};
 use gpui::SharedString;
 use zeroize::Zeroizing;
 
@@ -105,10 +105,11 @@ pub const MARK_UNREAD: &str = "mark-unread";
 const PIN_MESSAGES: u64 = dilla_client::features::roles::perm::PIN_MESSAGES as u64;
 
 /// The actions of `item` for a reader with the permission `bits` over it (`moderation::bits_over_message`; `None`: not
-/// resolved yet). `copyable` is the caller's fact that the row has text to copy (not a collapsed row, the gap marker or an
+/// resolved yet). The author, `viewer` from any of their devices, edits and deletes it. `copyable` is the caller's fact that the row has text to copy (not a collapsed row, the gap marker or an
 /// empty body): then **Copy text** is the first entry.
 pub fn message_actions(
     item: &TimelineItem,
+    viewer: Option<UserId>,
     bits: Option<u64>,
     copyable: bool,
 ) -> Vec<MessageAction> {
@@ -118,6 +119,7 @@ pub fn message_actions(
     if item.state != TimelineItemState::Ok {
         return Vec::new();
     }
+    let mine = item.mine(viewer);
     let mut out = Vec::new();
     if copyable {
         let item = item.clone();
@@ -129,7 +131,7 @@ pub fn message_actions(
             run: Rc::new(move |ctx, window, cx| copy_text(ctx, &item, window, cx)),
         });
     }
-    if item.own {
+    if mine {
         let item = item.clone();
         out.push(MessageAction {
             id: SharedString::from("edit"),
@@ -165,7 +167,7 @@ pub fn message_actions(
             }),
         });
     }
-    if item.own {
+    if mine {
         out.push(MessageAction {
             id: SharedString::from("delete"),
             label: "shell.message.delete",
@@ -180,7 +182,7 @@ pub fn message_actions(
     }
     // Task 28 wave 2 (lane A): another person's message is removed for everyone by a reader whose channel bits are known
     // and hold manage_messages (MessageItem.tsx), with a reason, a signed proof and its evidence (`moderation`).
-    if may_remove_for_everyone(item.own, item.seq.is_some(), bits) {
+    if may_remove_for_everyone(mine, item.seq.is_some(), bits) {
         let item = item.clone();
         out.push(MessageAction {
             id: SharedString::from(MODERATE_REMOVE),
@@ -235,7 +237,7 @@ pub const MODERATE_REMOVE: &str = "moderateRemove";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dilla_client::state::{DeviceId, MessageId, UserId};
+    use dilla_client::state::{DeviceId, MessageId};
 
     fn item(own: bool, pinned: bool, state: TimelineItemState) -> TimelineItem {
         TimelineItem {
@@ -351,13 +353,14 @@ mod tests {
 
     /// The entries of a row the caller did not mark copyable (the older tests' view).
     fn message_actions(item: &TimelineItem, bits: Option<u64>) -> Vec<MessageAction> {
-        super::message_actions(item, bits, false)
+        super::message_actions(item, None, bits, false)
     }
 
     #[test]
     fn copy_text_is_the_first_action_of_a_readable_message() {
         for own in [false, true] {
-            let a = super::message_actions(&item(own, false, TimelineItemState::Ok), None, true);
+            let a =
+                super::message_actions(&item(own, false, TimelineItemState::Ok), None, None, true);
             assert_eq!(a[0].id, COPY_TEXT);
             assert_eq!(a[0].label, "messages.menu.copyText");
             assert_eq!(a[0].icon, IconName::Copy);
@@ -372,7 +375,7 @@ mod tests {
         assert!(a.iter().all(|a| a.id != COPY_TEXT));
         // An unreadable or unstored message offers nothing at all, copyable or not.
         let pending = item(false, false, TimelineItemState::Pending);
-        assert!(super::message_actions(&pending, None, true).is_empty());
+        assert!(super::message_actions(&pending, None, None, true).is_empty());
         // The caller's own rule: an empty body is not copyable.
         let mut empty = item(false, false, TimelineItemState::Ok);
         empty.body.clear();
@@ -393,6 +396,65 @@ mod tests {
             ids(&item(true, false, TimelineItemState::Ok)),
             ["edit", "pin", "delete", MARK_UNREAD]
         );
+    }
+
+    /// Moderation Task 5: the author's message sent from another of their devices is edited and deleted from this one, in
+    /// the log and in the thread pane, and never removed "for everyone" as someone else's. Another person's and a Bot's
+    /// are neither.
+    #[test]
+    fn my_message_from_another_device_can_be_edited_and_deleted() {
+        use dilla_client::state::{
+            AppState, Channel, ChannelGroupState, ChannelId, Community, CommunityId,
+        };
+        let me = UserId([1; 16]);
+        let community = CommunityId([5; 16]);
+        let mut s = AppState::default();
+        s.account.user_id = Some(me);
+        // The owner: every bit is held, so "remove for everyone" is only withheld because the message is theirs.
+        s.communities.push(Community {
+            id: community,
+            name: String::new(),
+            owner: me,
+            policy_version: 0,
+        });
+        s.channels.push(Channel {
+            id: ChannelId([6; 16]),
+            community_id: community,
+            kind: 0,
+            mode: 0,
+            name: String::new(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            slowmode: 0,
+            text_group_id: None,
+            group: ChannelGroupState::Active,
+            private: false,
+        });
+        let ctx = crate::slots::SlotCx {
+            state: std::sync::Arc::new(s),
+            channel: Some(ChannelId([6; 16])),
+            ..Default::default()
+        };
+        let offered = |item: &TimelineItem| {
+            let log: Vec<String> = crate::slots::message_actions(item, &ctx)
+                .iter()
+                .map(|a| a.id.to_string())
+                .collect();
+            let pane: Vec<String> = crate::screens::threads::pane_entries(item, &ctx, None)
+                .iter()
+                .map(|e| e.id.to_string())
+                .collect();
+            [log, pane]
+                .map(|ids| ["edit", "delete", MODERATE_REMOVE].map(|a| ids.iter().any(|i| i == a)))
+        };
+        let from_phone = item(false, false, TimelineItemState::Ok);
+        assert_eq!(offered(&from_phone), [[true, true, false]; 2]);
+        let mut theirs = from_phone.clone();
+        theirs.sender_user = Some(UserId([2; 16]));
+        assert_eq!(offered(&theirs), [[false, false, true]; 2]);
+        theirs.bot = true;
+        assert_eq!(offered(&theirs), [[false, false, true]; 2], "a Bot's");
     }
 
     #[test]

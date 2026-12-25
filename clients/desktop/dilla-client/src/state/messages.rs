@@ -107,6 +107,7 @@ pub struct TimelineItem {
     pub reason: String,
     pub sender_user: Option<UserId>,
     pub sender_device: Option<DeviceId>,
+    /// Sent from this device, so its key is the outbox's. What the author may do goes by [`TimelineItem::mine`].
     pub own: bool,
     /// The sender credential claims a Bot (types.ts `bot`).
     pub bot: bool,
@@ -133,6 +134,12 @@ pub struct TimelineItem {
 }
 
 impl TimelineItem {
+    /// Whether `viewer`, the signed-in user, sent this message, from any of their devices. An author's edit and delete go
+    /// by the user (protocol/04 § Semantics); [`TimelineItem::own`] is this device only.
+    pub fn mine(&self, viewer: Option<UserId>) -> bool {
+        self.own || (self.sender_user.is_some() && self.sender_user == viewer)
+    }
+
     /// A history gap row: earlier messages the instance fingerprinted that the shared bundle did not carry.
     pub fn is_history_gap(&self) -> bool {
         self.state == TimelineItemState::CannotRead && self.reason == HISTORY_GAP
@@ -1108,6 +1115,35 @@ mod tests {
         );
         assert_eq!(t.bodies(), ["after"]);
         assert!(decode_outbox(&Value::Array(vec![row(1, 10, "x")]).encode()).is_err());
+    }
+
+    /// A message from another of the viewer's devices is theirs, and is not this device's: its key stays the store's.
+    #[test]
+    fn a_message_from_the_viewers_other_device_is_mine_and_not_own() {
+        let (me, phone, desktop) = ([1; 16], [2; 16], [3; 16]);
+        let mut from_phone = stored(1, 2, Some(5), "from my phone");
+        from_phone.sender_user = Some(me);
+        assert_eq!(from_phone.sender_device, phone);
+        let mut nobody = stored(3, 5, Some(8), "unknown sender");
+        nobody.sender_user = None;
+        let t = build_timeline(
+            ChannelId([9; 16]),
+            ChannelGroupState::Active,
+            &[from_phone, stored(2, 4, Some(6), "someone else's"), nobody],
+            &[queued(7, "from this device")],
+            me,
+            desktop,
+            100,
+        );
+        let viewer = Some(UserId(me));
+        let facts: Vec<_> = t.items.iter().map(|i| (i.own, i.mine(viewer))).collect();
+        assert_eq!(
+            facts,
+            [(false, true), (false, false), (false, false), (true, true)]
+        );
+        assert_eq!(t.items[0].key, "s1");
+        // Nobody signed in: an unknown sender is not them.
+        assert!(!t.items[2].mine(None));
     }
 
     #[test]

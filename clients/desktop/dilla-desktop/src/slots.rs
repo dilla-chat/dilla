@@ -197,7 +197,7 @@ pub fn message_actions(item: &TimelineItem, ctx: &SlotCx) -> Vec<MessageAction> 
     // Copy text needs text: not the history gap's marker, not a body with nothing in it (the log's collapsed rows draw no
     // toolbar and open no menu).
     let copyable = !item.is_history_gap() && !item.body.trim().is_empty();
-    let mut out = messages::message_actions(item, bits, copyable);
+    let mut out = messages::message_actions(item, ctx.state.account.user_id, bits, copyable);
     out.extend(threads::message_actions(item, ctx));
     out.extend(reactions::message_actions(item));
     out

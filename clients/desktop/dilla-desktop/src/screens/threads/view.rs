@@ -7,7 +7,9 @@ use std::rc::Rc;
 
 use dilla_client::state::bot::Conversation;
 use dilla_client::state::threads::{OpenThread, ThreadData};
-use dilla_client::state::{AppState, DividerKey, MessageId, TimelineItem, TimelineItemState};
+use dilla_client::state::{
+    AppState, DividerKey, MessageId, TimelineItem, TimelineItemState, UserId,
+};
 use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::button::{Button, ButtonVariant};
@@ -120,15 +122,19 @@ pub fn earlier_shown(data: Option<&ThreadData>, loading: bool) -> Option<bool> {
     data.filter(|d| d.has_earlier).map(|_| !loading)
 }
 
-/// Task 28 item 12 (ThreadView.tsx's MessageItem rows): what a thread message offers: Edit and Delete for the own message
-/// once it is stored (an id and a seq, read as sent); and (review A M4) Remove for everyone on another person's stored
+/// Task 28 item 12 (ThreadView.tsx's MessageItem rows): what a thread message offers: Edit and Delete for the message of `viewer`
+/// (from any of their devices) once it is stored (an id and a seq, read as sent); and (review A M4) Remove for everyone on another person's stored
 /// message, for a reader whose channel `bits` are known and hold manage_messages (`may_remove_for_everyone`).
-pub fn row_actions(item: &TimelineItem, bits: Option<u64>) -> Vec<&'static str> {
+pub fn row_actions(
+    item: &TimelineItem,
+    viewer: Option<UserId>,
+    bits: Option<u64>,
+) -> Vec<&'static str> {
     let stored = item.state == TimelineItemState::Ok && item.msg_id.is_some() && item.seq.is_some();
     if !stored {
         return Vec::new();
     }
-    let mut out = if item.own {
+    let mut out = if item.mine(viewer) {
         vec!["edit", "delete"]
     } else if dilla_client::features::moderation::may_remove_for_everyone(false, true, bits) {
         vec![crate::screens::messages::actions::MODERATE_REMOVE]
@@ -154,7 +160,7 @@ pub fn unread_of(state: &AppState, open: OpenThread) -> UnreadAt {
         state.threads.threads.get(&open.root),
     ) {
         (Some(marker), Some(d)) if d.channel == open.channel => {
-            unread_among(&d.replies, d.has_earlier, *marker)
+            unread_among(&d.replies, state.account.user_id, d.has_earlier, *marker)
         }
         _ => UnreadAt::None,
     }
@@ -1184,7 +1190,7 @@ pub(super) fn pane_actions(
     let bits = ctx.channel.and_then(|c| {
         dilla_client::features::moderation::bits_over_message(&ctx.state, c, item.sender_user)
     });
-    let mut actions = row_actions(item, bits);
+    let mut actions = row_actions(item, ctx.state.account.user_id, bits);
     if thread.is_some() && item.msg_id == thread {
         actions.retain(|a| *a != crate::screens::messages::actions::MARK_UNREAD);
     }

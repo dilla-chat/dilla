@@ -183,11 +183,15 @@ pub fn centred_offset(top: f32, height: f32, viewport: f32, inner: f32) -> f32 {
     (top + height / 2.0 - viewport / 2.0).clamp(0.0, (inner - viewport).max(0.0))
 }
 
-/// The first item of the log the reader has not read: `state Ok`, not their own, and stored after `last_read` (the read
+/// The first item of the log the reader (`viewer`) has not read: `state Ok`, not theirs from any device, and stored after `last_read` (the read
 /// marker the view opened with). The "new messages" divider sits above it.
-pub fn divider_before(items: &[TimelineItem], last_read: u64) -> Option<usize> {
+pub fn divider_before(
+    items: &[TimelineItem],
+    viewer: Option<UserId>,
+    last_read: u64,
+) -> Option<usize> {
     items.iter().position(|i| {
-        i.state == TimelineItemState::Ok && !i.own && i.seq.is_some_and(|s| s > last_read)
+        i.state == TimelineItemState::Ok && !i.mine(viewer) && i.seq.is_some_and(|s| s > last_read)
     })
 }
 
@@ -205,8 +209,13 @@ pub enum UnreadAt {
 /// [`divider_before`] for loaded rows (`has_earlier`: the history holds more before them). The divider is only certain once
 /// the rows hold the read boundary: one at or before the marker, or the history's true start; until then the first unread
 /// may be in the rows not loaded.
-pub fn unread_among(items: &[TimelineItem], has_earlier: bool, last_read: u64) -> UnreadAt {
-    let Some(i) = divider_before(items, last_read) else {
+pub fn unread_among(
+    items: &[TimelineItem],
+    viewer: Option<UserId>,
+    has_earlier: bool,
+    last_read: u64,
+) -> UnreadAt {
+    let Some(i) = divider_before(items, viewer, last_read) else {
         return UnreadAt::None;
     };
     let boundary = !has_earlier || items.iter().any(|i| i.seq.is_some_and(|s| s <= last_read));
@@ -218,8 +227,8 @@ pub fn unread_among(items: &[TimelineItem], has_earlier: bool, last_read: u64) -
 }
 
 /// [`unread_among`] for a loaded timeline.
-pub fn unread_at(timeline: &Timeline, last_read: u64) -> UnreadAt {
-    unread_among(&timeline.items, timeline.has_earlier, last_read)
+pub fn unread_at(timeline: &Timeline, viewer: Option<UserId>, last_read: u64) -> UnreadAt {
+    unread_among(&timeline.items, viewer, timeline.has_earlier, last_read)
 }
 
 /// The log's "new messages" divider for `channel`: the marker its view opened with ([`dilla_client::state::DividerKey`]).
@@ -229,7 +238,7 @@ fn unread_in(state: &AppState, channel: ChannelId) -> UnreadAt {
         thread: None,
     };
     match (state.dividers.get(&key), state.timelines.get(&channel)) {
-        (Some(marker), Some(t)) => unread_at(t, *marker),
+        (Some(marker), Some(t)) => unread_at(t, state.account.user_id, *marker),
         _ => UnreadAt::None,
     }
 }
@@ -4944,37 +4953,46 @@ mod tests {
     #[test]
     fn divider_sits_above_the_first_unread_from_someone_else() {
         let items = six();
-        assert_eq!(divider_before(&items, 3), Some(4));
+        assert_eq!(divider_before(&items, None, 3), Some(4));
         assert_eq!(items[4].seq, Some(5));
         // A message that does not read (a removed one) does not open it either.
         let mut odd = six();
         odd[4].state = TimelineItemState::Deleted;
-        assert_eq!(divider_before(&odd, 3), Some(5));
+        assert_eq!(divider_before(&odd, None, 3), Some(5));
+    }
+
+    /// Moderation Task 5: what the reader sent from another device is not new to them (the core counts it unread nowhere).
+    #[test]
+    fn my_message_from_another_device_does_not_open_the_divider() {
+        let mut items = six();
+        items[4].sender_user = Some(UserId([8; 16]));
+        assert!(!items[4].own);
+        assert_eq!(divider_before(&items, Some(UserId([8; 16])), 3), Some(5));
     }
 
     #[test]
     fn no_divider_when_nothing_is_unread() {
         let items = six();
         assert_eq!(
-            divider_before(&items, 3),
+            divider_before(&items, None, 3),
             Some(4),
             "with the marker before it, there is one"
         );
-        assert_eq!(divider_before(&items, 6), None);
+        assert_eq!(divider_before(&items, None, 6), None);
         // Only the reader's own message is after the marker.
-        assert_eq!(divider_before(&items[..4], 3), None);
-        assert_eq!(divider_before(&[], 0), None);
+        assert_eq!(divider_before(&items[..4], None, 3), None);
+        assert_eq!(divider_before(&[], None, 0), None);
     }
 
     /// The marker the view opened with does not move as messages arrive, so neither does the divider's place.
     #[test]
     fn the_divider_stays_put_as_messages_arrive() {
         let mut items = six();
-        let before = divider_before(&items, 3);
+        let before = divider_before(&items, None, 3);
         assert_eq!(before, Some(4));
         items.push(item(2, 7));
         items.push(item(3, 8));
-        assert_eq!(divider_before(&items, 3), before);
+        assert_eq!(divider_before(&items, None, 3), before);
     }
 
     /// Until the rows hold the read boundary the first unread may be further back: the divider is not drawn at the first
@@ -4982,10 +5000,10 @@ mod tests {
     #[test]
     fn the_divider_waits_for_the_read_boundary() {
         let held: Vec<TimelineItem> = (4..=6).map(|n| item(2, n)).collect();
-        assert_eq!(unread_among(&held, true, 2), UnreadAt::Earlier);
-        assert_eq!(unread_among(&held, false, 2), UnreadAt::Row(0));
-        assert_eq!(unread_among(&six(), true, 3), UnreadAt::Row(4));
-        assert_eq!(unread_among(&six(), true, 6), UnreadAt::None);
+        assert_eq!(unread_among(&held, None, true, 2), UnreadAt::Earlier);
+        assert_eq!(unread_among(&held, None, false, 2), UnreadAt::Row(0));
+        assert_eq!(unread_among(&six(), None, true, 3), UnreadAt::Row(4));
+        assert_eq!(unread_among(&six(), None, true, 6), UnreadAt::None);
     }
 
     /// The divider takes a line of its own above its row, under the row's day divider.

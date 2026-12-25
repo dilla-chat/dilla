@@ -1733,18 +1733,18 @@ mod tests {
         let mut own = item(TimelineItemState::Ok, "mine");
         own.own = true;
         assert_eq!(
-            view::row_actions(&own, None),
+            view::row_actions(&own, None, None),
             ["edit", "delete", "mark-unread", "react"]
         );
         // Mark unread is on every stored message, another's included.
         assert_eq!(
-            view::row_actions(&item(TimelineItemState::Ok, "theirs"), None),
+            view::row_actions(&item(TimelineItemState::Ok, "theirs"), None, None),
             ["mark-unread", "react"]
         );
         let mut pending = own.clone();
         pending.state = TimelineItemState::Pending;
         pending.seq = None;
-        assert!(view::row_actions(&pending, None).is_empty());
+        assert!(view::row_actions(&pending, None, None).is_empty());
     }
 
     /// Review A M4 (ThreadView.tsx offers MessageItem's `moderateRemove`): another person's stored thread message offers
@@ -1755,22 +1755,22 @@ mod tests {
         let manage = u64::from(dilla_client::features::roles::perm::MANAGE_MESSAGES);
         let theirs = item(TimelineItemState::Ok, "theirs");
         assert_eq!(
-            view::row_actions(&theirs, Some(manage)),
+            view::row_actions(&theirs, None, Some(manage)),
             ["moderateRemove", "mark-unread", "react"]
         );
         assert_eq!(
-            view::row_actions(&theirs, None),
+            view::row_actions(&theirs, None, None),
             ["mark-unread", "react"],
             "unknown bits"
         );
         assert_eq!(
-            view::row_actions(&theirs, Some(0)),
+            view::row_actions(&theirs, None, Some(0)),
             ["mark-unread", "react"]
         );
         let mut own = theirs.clone();
         own.own = true;
         assert_eq!(
-            view::row_actions(&own, Some(manage)),
+            view::row_actions(&own, None, Some(manage)),
             ["edit", "delete", "mark-unread", "react"]
         );
     }
@@ -2211,10 +2211,10 @@ mod tests {
     #[test]
     fn react_is_offered_on_a_stored_reply_only() {
         let stored = item(TimelineItemState::Ok, "hi");
-        assert!(view::row_actions(&stored, None).contains(&"react"));
+        assert!(view::row_actions(&stored, None, None).contains(&"react"));
         let mut pending = stored.clone();
         pending.state = TimelineItemState::Pending;
         pending.seq = None;
-        assert!(!view::row_actions(&pending, None).contains(&"react"));
+        assert!(!view::row_actions(&pending, None, None).contains(&"react"));
     }
 }

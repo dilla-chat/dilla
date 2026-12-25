@@ -1031,7 +1031,9 @@ impl Composer {
                 .slots
                 .channel
                 .and_then(|c| self.slots.state.timelines.get(&c))
-                .and_then(|tl| composing::edit_target(&tl.items).cloned());
+                .and_then(|tl| {
+                    composing::edit_target(&tl.items, self.slots.state.account.user_id).cloned()
+                });
             if let (Some(item), Some(h)) = (target, ui::handle(window, cx)) {
                 let slots = self.slots.clone();
                 h.update(cx, |ui, cx| ui.begin_edit(&slots, &item, window, cx));

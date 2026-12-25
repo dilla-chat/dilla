@@ -542,6 +542,35 @@ async fn enrol_by_password_and_recovery_key() {
         from_second.is_some_and(|d| d.0 != alice.device_id),
         "sent by the new device"
     );
+
+    // Moderation Task 5: the second device edits, then deletes, a message the first one sent; the peer sees both.
+    send(&a, general_a, "first wording").await;
+    let me = UserId(alice.user_id);
+    reads(&b, general_b, me, "first wording").await;
+    reads(&a2, general_a2, me, "first wording").await;
+    let s = a2.state().borrow().clone();
+    let items = &s.timelines[&general_a2].items;
+    let sent = items.iter().find(|i| i.body == "first wording").unwrap();
+    assert!(!sent.own && sent.mine(Some(me)));
+    let msg = sent.msg_id.unwrap();
+    let edited = a2.messages().edit(general_a2, msg, "second wording".into());
+    edited.await.unwrap().expect("the edit is queued");
+    for (client, channel) in [(&a, general_a), (&b, general_b), (&a2, general_a2)] {
+        reads(client, channel, me, "second wording").await;
+    }
+    let deleted = a2.messages().delete(general_a2, msg);
+    deleted.await.unwrap().expect("the delete is queued");
+    for (client, channel) in [(&a, general_a), (&b, general_b), (&a2, general_a2)] {
+        host::wait_for(client, WAIT, "the message deleted", |s| {
+            let items = &s.timelines[&channel].items;
+            let state = items
+                .iter()
+                .find(|i| i.msg_id == Some(msg))
+                .map(|i| i.state);
+            state == Some(TimelineItemState::Deleted)
+        })
+        .await;
+    }
     stop(a2).await;
     stop(a).await;
     stop(b).await;
