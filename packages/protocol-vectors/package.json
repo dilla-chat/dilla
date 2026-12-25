@@ -6,7 +6,7 @@
   "type": "module",
   "engines": { "node": ">=24" },
   "scripts": {
-    "test": "node --test \"src/**/*.test.ts\"",
+    "test": "node src/run-tests.ts",
     "vectors": "node --experimental-strip-types src/generate.ts"
   },
   "devDependencies": {
