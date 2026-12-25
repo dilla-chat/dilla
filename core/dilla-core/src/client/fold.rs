@@ -122,8 +122,9 @@ fn record_purge(
 /// The purge record of a deletion that came from the instance (a moderator's removal, or its `message.deleted`): kept
 /// when the row at `seq` is `user`'s own shown message, by any of their devices, since only the uploading user may
 /// delete the files. Called before the row is blanked; a row already deleted records nothing, so a purge that is done
-/// never comes back. A shared copy (provenance 2) records nothing: who wrote it and which files it names are the
-/// sharer's word, and must not choose what this user's device deletes.
+/// never comes back. A copy another member shared counts like any other: `history_import` stored it only because its
+/// commitment, which covers the attachments, and its uploader equal the instance's own record, so a sharer alone
+/// chooses neither the author nor the files.
 pub(super) fn record_own_purge(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
@@ -133,7 +134,7 @@ pub(super) fn record_own_purge(
     let own = c
         .query_row(
             "SELECT 1 FROM app_messages WHERE group_id = ?1 AND seq = ?2 AND type = 0 AND status = 0 \
-             AND sender_user = ?3 AND provenance <> 2",
+             AND sender_user = ?3",
             params![group_id.as_slice(), seq as i64, user.as_slice()],
             |_| Ok(()),
         )

@@ -230,6 +230,7 @@ fn apply_message(
 ) -> Result<(bool, bool), StorageError> {
     if row.deleted {
         let stored = stored_kind(c, id, row.seq)?;
+        fold::record_own_purge(c, id, row.seq, &own.user_id)?;
         // A sender's deletion wins over any provenance, as `message_deleted` (op 21) does
         // (protocol/04, "Delete wins").
         let changed = c.execute(

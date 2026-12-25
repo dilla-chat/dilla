@@ -290,22 +290,48 @@ fn a_removal_of_someone_elses_message_records_none() {
     assert!(b.purges().is_empty());
 }
 
-/// A copy another member shared (provenance 2) only claims this user wrote it: its blob ids are that member's word, so
-/// a deletion of it queues nothing for the instance to delete.
+/// The author's message held only as a copy another member shared (provenance 2: this device joined later) records its
+/// purge like any other: the import let it in only because its commitment, which covers the attachments, and its uploader
+/// are the instance's own.
 #[test]
-fn a_removal_of_a_shared_copy_records_none() {
+fn a_removal_of_a_shared_copy_records_a_purge() {
     let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
-    let (seq, _) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    let (seq, want) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    hold_as(&a, seq, 2);
+    a.core.message_deleted(&GROUP, seq).expect("the frame");
+    assert_eq!(a.purges(), want);
+}
+
+/// A catch-up may serve a row this device holds from its archive (provenance 1) as deleted: the third way a deletion
+/// arrives.
+#[test]
+fn a_row_served_again_as_deleted_records_a_purge() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (seq, want) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    hold_as(&a, seq, 1);
     a.probe
         .lock()
         .unwrap()
         .execute(
-            "UPDATE app_messages SET provenance=2 WHERE group_id=?1 AND seq=?2",
+            "UPDATE app_groups SET next_seq=?2 WHERE group_id=?1",
             rusqlite::params![GROUP.as_slice(), sql_seq(seq)],
         )
-        .expect("mark the row shared");
-    a.core.message_deleted(&GROUP, seq).expect("the frame");
-    assert!(a.purges().is_empty());
+        .expect("the group read from before the row");
+    relay.delete_message(seq);
+    a.sync(&relay);
+    assert_eq!(a.row_at(&GROUP, seq).status, 2);
+    assert_eq!(a.purges(), want);
+}
+
+fn hold_as(core: &Core, seq: u64, provenance: i64) {
+    core.probe
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_messages SET provenance=?3 WHERE group_id=?1 AND seq=?2",
+            rusqlite::params![GROUP.as_slice(), sql_seq(seq), provenance],
+        )
+        .expect("the row's provenance");
 }
 
 #[test]
