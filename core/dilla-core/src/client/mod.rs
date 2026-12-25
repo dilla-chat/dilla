@@ -94,7 +94,17 @@ impl ClientCore {
         group_id: &[u8; 16],
         entries: &[RemovalFeedEntry],
     ) -> Result<u64, ClientError> {
-        removals::ingest(self, group_id, entries)
+        removals::ingest(self, group_id, entries, true)
+    }
+
+    /// Ingest the next entry of the feed as one whose signer cannot be checked, whatever the lists this device has say: the
+    /// caller could not learn whether a newer one still vouches for the signer. Only hides the message.
+    pub fn ingest_unchecked_removal(
+        &mut self,
+        group_id: &[u8; 16],
+        entry: &RemovalFeedEntry,
+    ) -> Result<u64, ClientError> {
+        removals::ingest(self, group_id, std::slice::from_ref(entry), false)
     }
 
     /// Whether this device can check who made the removal of `entry`, a row of `group_id`'s feed, with what it trusts now.

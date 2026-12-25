@@ -561,6 +561,29 @@ fn removal_actor_history_refresh_accepts_a_pinned_former_member_without_a_live_l
     );
 }
 
+/// An entry whose moderator's newest list could not be learned hides its message only, though the list at hand vouches.
+#[test]
+fn an_unchecked_removal_only_hides_whatever_the_list_at_hand_says() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (_, seq) = b.send(&mut relay, &GROUP, "kept aside", NOW + 1);
+    a.sync(&relay);
+    let entry = signed_removal(&mut b, &GROUP, 1, seq);
+    assert_eq!(a.core.removal_verifies(&GROUP, &entry), Ok(true));
+    assert_eq!(a.core.ingest_unchecked_removal(&GROUP, &entry), Ok(1));
+    let aside = |a: &Core| -> i64 {
+        let sql = "SELECT count(*) FROM app_removal_held WHERE body='kept aside'";
+        a.probe
+            .lock()
+            .unwrap()
+            .query_row(sql, [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(aside(&a), 1);
+    // The same entry again, now judged, changes nothing.
+    assert_eq!(a.core.ingest_removals(&GROUP, &[entry]), Ok(1));
+    assert_eq!(aside(&a), 1);
+}
+
 /// The newest list judges an entry, also when it speaks against it: Bob's device made the removal, and a list published
 /// later says it was revoked before that. The refresh keeps that list, so the one from before does not vouch.
 #[test]

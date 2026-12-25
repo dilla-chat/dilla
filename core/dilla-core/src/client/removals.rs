@@ -219,11 +219,12 @@ pub(super) fn verifies(
 
 /// Applies `entries` in feed order (protocol/10). The feed's own shape fails closed: an entry that does not decode, a
 /// revision that is not the next one or a value out of range stores nothing of the page. An entry whose signer this
-/// device cannot check only hides its target ([`hide`]), and the cursor passes it.
+/// device cannot check only hides its target ([`hide`]), and the cursor passes it. Without `judge` no signer is checked.
 pub(super) fn ingest(
     core: &mut ClientCore,
     group_id: &[u8; 16],
     entries: &[RemovalFeedEntry],
+    judge: bool,
 ) -> Result<u64, ClientError> {
     let own = core.own()?;
     if group_id == &[0; 16] {
@@ -234,7 +235,7 @@ pub(super) fn ingest(
     let mut judged = Vec::with_capacity(entries.len());
     for entry in entries {
         let proof = shape(entry)?;
-        let verified = verdict(core, group_id, &community, entry, &proof)?;
+        let verified = judge && verdict(core, group_id, &community, entry, &proof)?;
         judged.push((entry, proof, verified));
     }
     core.write(|_, u| {

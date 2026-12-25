@@ -122,7 +122,7 @@ fn no_removal_is_signed_from_before_the_device_was_added() {
             .map(|_| core.core.manual_removal_evidence().unwrap().len())
             .map_err(|e| (e.code, core.core.manual_removal_evidence().unwrap().len()))
     };
-    // The caller's clock is the instance's to a second either way: up to the margin nothing is signed or kept.
+    // The instance may be up to the margin behind the caller's clock: until then nothing is signed or kept.
     for at in [ADDED - 3600, ADDED - 60, ADDED, ADDED + 4] {
         assert_eq!(prepare(at), Err(("E_REMOVAL_CLOCK", 0)), "at {at}");
     }
