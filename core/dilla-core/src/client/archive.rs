@@ -776,6 +776,11 @@ pub(super) fn restore_entry(
         StoredBody::Allowed => {}
         StoredBody::Refused => return Ok(Fate::Skipped),
         StoredBody::Unknown => {
+            // What waits is the whole entry. A held row would keep it out later too, and a deleted one must not have
+            // its text in the store again.
+            if super::history::seq_held(c, &entry.group_id, entry.seq, env.kind)? {
+                return Ok(Fate::Skipped);
+            }
             let encoded = encode_entry(&EntryFields {
                 group_id: &entry.group_id,
                 channel_id: &entry.channel_id,

@@ -2528,6 +2528,39 @@ fn awaiting(core: &Core) -> i64 {
         .expect("count")
 }
 
+/// A long post whose seq this device holds as deleted does not wait for the attestation: its text would be in the store
+/// again, for as long as no attestation comes. One whose seq is not held still waits.
+#[test]
+fn a_long_post_that_is_deleted_here_does_not_wait() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    let long = "a".repeat(16_000);
+    for seq in [1, 2] {
+        let post = env(seq as u8, EnvelopeType::Message, None, &long);
+        put_message(&a, &GROUP, seq, sender, &post, 0, None);
+    }
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    let post = env(1, EnvelopeType::Message, None, "short");
+    put_message(&b, &GROUP, 1, sender, &post, 0, None);
+    b.core.message_deleted(&GROUP, 1).expect("op 21");
+    let deleted = held_row(&b, &GROUP, 1);
+    assert_eq!(deleted.as_ref().expect("the row").status, 2);
+
+    assert_eq!(import(&mut b, &stored, &blob), (0, 2, 0, None));
+    let waiting: Vec<i64> = b
+        .probe
+        .lock()
+        .expect("lock")
+        .prepare("SELECT seq FROM app_awaiting_kind")
+        .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+        .expect("waiting");
+    assert_eq!(waiting, [2], "only the post that is not held waits");
+    assert_eq!(held_row(&b, &GROUP, 1), deleted);
+}
+
 #[test]
 fn a_restored_bot_post_waits_for_the_attestation_then_shows() {
     let long = "a".repeat(16_000);

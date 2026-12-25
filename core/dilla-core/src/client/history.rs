@@ -1318,7 +1318,7 @@ fn import_entry(
 }
 
 /// Whether `seq` of `group` is held for an entry of `kind`: a row of any rank, or a removal (ruling R54) that keeps it out.
-fn seq_held(
+pub(super) fn seq_held(
     c: &rusqlite::Connection,
     group: &[u8; 16],
     seq: u64,
