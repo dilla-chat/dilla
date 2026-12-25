@@ -238,8 +238,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci
+      # No npm ci: the generator imports no package (test:ci-check walks its imports).
       - run: npm run vectors
       - run: git diff --exit-code -- protocol/vectors
       - run: test -z "$(git status --porcelain -- protocol/vectors)"

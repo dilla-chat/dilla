@@ -2411,7 +2411,7 @@ test('no job without an npm install runs a script that imports a package: it wou
   for (const [job, file] of [
     ['desktop-gpui.yml gpui', 'scripts/check-log-privacy.mjs'], ['desktop-gpui.yml gpui', 'clients/desktop/strings/roles.ts'],
     ['desktop-gpui.yml gpui', 'scripts/desktop-gpui-aur.mjs'], ['desktop-gpui.yml gpui-win-package', 'scripts/store-identity.mjs'],
-    ['desktop-sign.yml build-mac', 'scripts/desktop-third-party.mjs'],
+    ['desktop-sign.yml build-mac', 'scripts/desktop-third-party.mjs'], ['server.yml vectors', 'packages/protocol-vectors/src/cbor.ts'],
   ]) assert.ok(ran[job]?.includes(file), `${job} reaches ${file}`);
 });
 
