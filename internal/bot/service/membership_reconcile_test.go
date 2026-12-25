@@ -339,8 +339,8 @@ func TestMembershipDuplicateWelcomeIsAppliedIdempotentlyAndAcked(t *testing.T) {
 		t.Fatal("idempotent duplicate was not acknowledged")
 	}
 }
-func TestMembershipRejectsWrongCommunityAndRemovedChannelWithoutAck(t *testing.T) {
-	r, n, s, community, _, group := membershipFixture(t)
+func TestMembershipRejectsWrongCommunityWithoutAck(t *testing.T) {
+	r, n, s, _, _, group := membershipFixture(t)
 	s.welcomes = []client.Welcome{{ID: 7, GroupID: group, Blob: []byte{1}, Tree: []byte{2}, TreeHash: make([]byte, 32)}}
 	s.community.ID = membershipID(99)
 	if _, err := r.reconcileOnce(context.Background(), s); err == nil {
@@ -349,13 +349,24 @@ func TestMembershipRejectsWrongCommunityAndRemovedChannelWithoutAck(t *testing.T
 	if len(s.acked) != 0 || n.applyCalls != 0 {
 		t.Fatal("wrong community mutated or acknowledged")
 	}
-	s.community = client.Community{ID: community, Name: "own", OwnerID: membershipID(8)}
+}
+
+// A Welcome to the group of a channel the Bot can no longer see proves no membership. It is never applied. Since Task
+// 14's fix round 1 it is acknowledged, so that it stops ending every pass (review I-3,
+// TestAWelcomeThatProvesNoMembershipIsAcknowledgedAndNeverApplied). Before, it was left on the server.
+func TestMembershipNeverAppliesAWelcomeToARemovedChannelsGroup(t *testing.T) {
+	r, n, s, _, _, group := membershipFixture(t)
+	s.welcomes = []client.Welcome{{ID: 7, GroupID: group, Blob: []byte{1}, Tree: []byte{2}, TreeHash: make([]byte, 32)}}
 	s.channels = nil
-	if _, err := r.reconcileOnce(context.Background(), s); err == nil {
-		t.Fatal("inaccessible channel accepted")
+	res, err := r.reconcileOnce(context.Background(), s)
+	if err != nil {
+		t.Fatalf("pass: %v", err)
 	}
-	if len(s.acked) != 0 || n.applyCalls != 0 {
-		t.Fatal("inaccessible channel mutated or acknowledged")
+	if n.applyCalls != 0 || len(n.forgotten) != 0 || len(n.groups) != 0 {
+		t.Fatalf("applies %d, forgotten %v, groups %v; want the Welcome never applied and nothing held", n.applyCalls, n.forgotten, n.groups)
+	}
+	if len(s.acked) != 1 || s.acked[0] != 7 || res.Acknowledged != 1 || res.Applied != 0 {
+		t.Fatalf("acked %v, result %+v; want the Welcome acknowledged, not applied", s.acked, res)
 	}
 }
 func TestMembershipAckFailureRetriesDurableWelcomeAndCursor(t *testing.T) {

@@ -93,6 +93,8 @@ type membershipNative interface {
 	StateTransaction(context.Context, id.ID, []native.StateChange) ([]uint64, error)
 	// GroupForget drops a text group's local MLS state (helper op 27, Bot v2 Task 23).
 	GroupForget(context.Context, id.ID) error
+	// CallGroupForget drops a call group's local MLS state (helper op 20).
+	CallGroupForget(context.Context, id.ID) error
 	// The own-leaf resync of a pruned text group (text_resync.go): stage, resolve or discard one external commit.
 	ExternalJoin(ctx context.Context, operation, group, channel id.ID, kind, policy uint64, groupInfo, tree []byte) (native.GroupExternalJoinResult, error)
 	GroupJoined(ctx context.Context, operation, group id.ID, sequence uint64) error
@@ -366,25 +368,44 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 	if uint64(len(welcomes)) > r.pageLimit {
 		return out, client.ErrProtocol
 	}
-	// Welcomes to a channel that is not a Bot channel are acknowledged without being applied (Bot v2 Task 16).
+	// Each Welcome is sorted by what its group proves, before any is applied:
+	//   - refused: its group is the text group of a channel that is not a Bot channel. It is acknowledged without being
+	//     applied (Bot v2 Task 16);
+	//   - unproven: its group is neither a channel's text group nor a call the Bot is in. It is acknowledged without
+	//     being applied too (Task 14 fix round 1, dismissUnprovenWelcomes);
+	//   - kept: the helper judges it, for the channel and the kind its group proves (targets).
+	type welcomeTarget struct {
+		channel id.ID
+		kind    uint64
+	}
 	all := welcomes
-	var refused []client.Welcome
-	if linked {
-		kept := make([]client.Welcome, 0, len(welcomes))
-		for _, w := range welcomes {
-			if c, ok := textGroup[w.GroupID]; ok && !participates(c) {
-				if w.ID <= cursor || w.ID > math.MaxInt64 {
-					return out, client.ErrProtocol
-				}
+	var refused, unproven []client.Welcome
+	kept := make([]client.Welcome, 0, len(welcomes))
+	targets := make(map[id.ID]welcomeTarget, len(welcomes))
+	for _, w := range welcomes {
+		if w.ID <= cursor || w.ID > math.MaxInt64 || w.GroupID.IsZero() {
+			return out, client.ErrProtocol
+		}
+		if ch, ok := textGroup[w.GroupID]; ok {
+			if !participates(ch) {
 				refused = append(refused, w)
 				continue
 			}
-			kept = append(kept, w)
+			targets[w.GroupID] = welcomeTarget{channel: ch.ID, kind: 0}
+		} else if g, ok := activeCall[w.GroupID]; ok {
+			targets[w.GroupID] = welcomeTarget{channel: g.Target, kind: 1}
+		} else {
+			unproven = append(unproven, w)
+			continue
 		}
-		welcomes = kept
+		if len(w.TreeHash) != 32 || len(w.Blob) == 0 || len(w.Tree) == 0 {
+			return out, client.ErrProtocol
+		}
+		kept = append(kept, w)
 	}
+	welcomes = kept
 	applied := map[id.ID]bool{}
-	// dropped is the text groups forgotten on this pass because the helper refused their Welcome for good.
+	// dropped is the groups forgotten on this pass because the helper refused their Welcome for good.
 	dropped := map[id.ID]bool{}
 	if len(welcomes) > 0 {
 		apply := make([]native.GroupWelcome, 0, len(welcomes))
@@ -393,31 +414,12 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		channelByGroup := make(map[id.ID]id.ID, len(welcomes))
 		kindByGroup := make(map[id.ID]uint64, len(welcomes))
 		for _, w := range welcomes {
-			if w.ID <= cursor || w.ID > math.MaxInt64 || w.GroupID.IsZero() || len(w.TreeHash) != 32 || len(w.Blob) == 0 || len(w.Tree) == 0 {
-				return out, client.ErrProtocol
-			}
-			var ch client.Channel
-			var kind uint64
-			if c, ok := textGroup[w.GroupID]; ok {
-				ch = c
-				kind = 0
-			} else if g, ok := activeCall[w.GroupID]; ok {
-				ch = channelByID[g.Target]
-				kind = 1
-			} else {
-				return out, ErrMembershipUnproven
-			}
-			if ch.CommunityID != r.binding.Community || ch.ID.IsZero() {
-				return out, ErrMembershipUnproven
-			}
+			target := targets[w.GroupID]
 			apply = append(apply, native.GroupWelcome{ID: w.ID, Group: w.GroupID, Epoch: w.Epoch, CommitSequence: w.CommitSequence, Welcome: w.Blob, RatchetTree: w.Tree, TreeHash: bytes32(w.TreeHash)})
-			if prior, ok := channelByGroup[w.GroupID]; ok && prior != ch.ID {
-				return out, ErrMembershipUnproven
-			}
-			channelByGroup[w.GroupID] = ch.ID
-			kindByGroup[w.GroupID] = kind
+			channelByGroup[w.GroupID] = target.channel
+			kindByGroup[w.GroupID] = target.kind
 			if _, known := expectedByGroup[w.GroupID]; !known {
-				want := native.GroupExpected{Group: w.GroupID, Community: r.binding.Community, Channel: ch.ID, Kind: kind, Policy: own.PolicyVersion}
+				want := native.GroupExpected{Group: w.GroupID, Community: r.binding.Community, Channel: target.channel, Kind: target.kind, Policy: own.PolicyVersion}
 				expected = append(expected, want)
 				expectedByGroup[w.GroupID] = want
 			}
@@ -474,7 +476,7 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 				o = again[0]
 			}
 			answered := o.ID == welcomes[i].ID && o.Group == group
-			refusedForGood := answered && o.Outcome == 2 && text && welcomeRefusedForGood(o.Reason, row, held)
+			refusedForGood := answered && o.Outcome == 2 && welcomeRefusedForGood(o.Reason, row, held)
 			if !answered || o.Outcome > 1 && !refusedForGood {
 				// Not applied, and not for a reason known to last: the Welcome is served again on the next pass.
 				if text {
@@ -485,11 +487,13 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 			if refusedForGood {
 				// Refused for good (review O-1): no later pass can apply this Welcome, so it is acknowledged, and the
 				// rest of the pass runs. The Bot holds nothing for its group from here on: whatever it held is forgotten
-				// first, so acknowledging the Welcome never leaves the Bot with keys, and the channel is reported for a
-				// re-add on this pass. The one exception is a later Welcome of the same page that the helper accepted
-				// after this one: what the Bot holds is then that Welcome's join, and it stays.
+				// first, so acknowledging the Welcome never leaves the Bot with keys. A text group's channel is then
+				// reported for a re-add on this pass. A call group has no re-add: the Bot joins a call again by its own
+				// external commit when music needs it (fix round 1, review I-3). The one exception is a later Welcome of
+				// the same page that the helper accepted after this one: what the Bot holds is then that Welcome's join,
+				// and it stays.
 				if !acceptedLater(i) {
-					if _, err = r.forgetTextGroup(ctx, group, 0); err != nil {
+					if err = r.holdNothingFor(ctx, group, !text); err != nil {
 						return out, membershipPhaseError(MembershipPhaseWelcomeApply, fmt.Errorf("forget the group of a refused welcome: %w", err))
 					}
 					dropped[group] = true
@@ -539,6 +543,11 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		out.Acknowledged++
 		log.Info("bot welcome to a non-Bot channel group refused", "channel_id", ch.ID.String())
 	}
+	dismissed, err := r.dismissUnprovenWelcomes(ctx, session, unproven, rowByGroup, dropped, log)
+	out.Acknowledged += dismissed
+	if err != nil {
+		return out, err
+	}
 	if len(all) > 0 {
 		last := all[len(all)-1].ID
 		_, err = r.saveMembershipCursor(ctx, revision, last)
@@ -548,7 +557,7 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		out.More = uint64(len(all)) == r.pageLimit
 	}
 	if len(dropped) > 0 {
-		// A group forgotten for its refused Welcome reads back gone: what follows must not take it for held.
+		// A group forgotten for its Welcome reads back gone: what follows must not take it for held.
 		if groups, err = r.heldGroups(ctx); err != nil {
 			return out, err
 		}
@@ -741,7 +750,7 @@ func (r *MembershipReconciler) heldGroups(ctx context.Context) ([]native.GroupIn
 // with the same word.
 const welcomeHeldRow = "E_BINDING"
 
-// welcomeRefusedForGood reports whether the helper's refusal of a text group's Welcome (outcome 2, with reason) can
+// welcomeRefusedForGood reports whether the helper's refusal of a Welcome (outcome 2, with reason) can
 // never become an acceptance, however often the same Welcome is applied. row is the helper's row of the group at the
 // start of the pass, when it held one.
 //
@@ -751,8 +760,9 @@ const welcomeHeldRow = "E_BINDING"
 //     served label, or it would rejoin at or below an epoch the Bot has held (the floor only rises). For good;
 //   - outcome 2 with E_CORE_MLS: OpenMLS refuses the Welcome (no KeyPackage of this Bot's, a bad signature or tree).
 //     The bytes and the Bot's keys do not change. For good;
-//   - outcome 2 with E_CORE_STATE: the row is bound to another channel, or another group holds the channel. Nothing in
-//     the Bot releases either. For good;
+//   - outcome 2 with E_CORE_STATE: the row is bound to another channel, or another group holds the channel. For
+//     good: a text group its channel no longer names was forgotten before the Welcome was applied
+//     (forgetStaleTextGroups), and a call group's Welcome is not needed (the Bot joins a call by external commit);
 //   - outcome 2 with E_BINDING: the Welcome's own binding or group id is wrong (for good), or the helper refused it
 //     for the row it holds. For an ACTIVE row that is for good too: the Welcome is not ahead of what the row holds,
 //     and the row's highest epoch only rises. A JOINING row makes way first (makeWayForWelcome) and the Welcome is
@@ -1037,6 +1047,68 @@ func (r *MembershipReconciler) forgetStaleTextGroups(ctx context.Context, groups
 	}
 	current, err = r.heldGroups(ctx)
 	return current, left, err
+}
+
+// holdNothingFor drops what the helper holds for group: a text group of the Bot's community, or a call group.
+func (r *MembershipReconciler) holdNothingFor(ctx context.Context, group id.ID, call bool) error {
+	if call {
+		return r.native.CallGroupForget(ctx, group)
+	}
+	_, err := r.forgetTextGroup(ctx, group, 0)
+	return err
+}
+
+// dismissUnprovenWelcomes acknowledges the Welcomes that prove no membership (review I-3): each is to a group that is
+// neither a channel's text group nor a call the Bot is in. Such a Welcome is never applied, and the server served it
+// on every pass for 30 days, each of which ended at it. Acknowledged, it stops coming back, and the pass runs on.
+//
+// The Bot holds nothing for such a group once its Welcome is acknowledged: a row it still has (rows, as the Welcome
+// stage found them) is forgotten first, and recorded in forgotten. A text group of its community goes the way every
+// text group does, and a call group goes as one does when music leaves it; the Bot joins a call again by its own
+// external commit when music needs it.
+//
+// Three things are not for good. They end the pass with that Welcome not acknowledged, so it is served again:
+//   - the channel list, read again, names the group as a text group. The pass read its list before the Welcomes, so a
+//     channel made, or given this group, in between was not in it. The next pass sorts the Welcome with a fresh list;
+//   - a forget or an acknowledgement that fails;
+//   - a row the Bot has no way to forget (not a text group of its community, and not a call group), which the helper
+//     never makes for a Bot. The Bot will not acknowledge a Welcome and keep what it holds for its group.
+func (r *MembershipReconciler) dismissUnprovenWelcomes(ctx context.Context, session membershipSession, unproven []client.Welcome,
+	rows map[id.ID]native.GroupInfo, forgotten map[id.ID]bool, log *slog.Logger,
+) (acknowledged uint64, err error) {
+	if len(unproven) == 0 {
+		return 0, nil
+	}
+	channels, err := session.Channels(ctx, r.binding.Community)
+	if err != nil {
+		return 0, membershipPhaseError(MembershipPhaseWelcomeRevalidation, err)
+	}
+	named := map[id.ID]bool{}
+	for _, ch := range channels {
+		if ch.Kind == 0 && ch.TextGroupID != nil {
+			named[*ch.TextGroupID] = true
+		}
+	}
+	for _, w := range unproven {
+		if named[w.GroupID] {
+			return acknowledged, membershipPhaseError(MembershipPhaseWelcomeRevalidation, ErrMembershipUnproven)
+		}
+		if row, held := rows[w.GroupID]; held && row.State != 4 && !forgotten[w.GroupID] {
+			if !r.ownTextRow(row) && row.Kind != 1 {
+				return acknowledged, membershipPhaseError(MembershipPhaseWelcomeRevalidation, ErrMembershipUnproven)
+			}
+			if err = r.holdNothingFor(ctx, w.GroupID, row.Kind == 1); err != nil {
+				return acknowledged, membershipPhaseError(MembershipPhaseWelcomeApply, fmt.Errorf("forget the group of an unproven welcome: %w", err))
+			}
+			forgotten[w.GroupID] = true
+		}
+		if err = session.AcknowledgeWelcome(ctx, w.ID); err != nil {
+			return acknowledged, membershipPhaseError(MembershipPhaseWelcomeAcknowledge, err)
+		}
+		acknowledged++
+		log.Warn("bot welcome proves no membership: acknowledged, not applied", "code", failureClass(ErrMembershipUnproven))
+	}
+	return acknowledged, nil
 }
 
 // leaveNonBotChannelsOnce is the Bot's first start under v2 (Bot v2 Task 16): every channel group it holds that is not
