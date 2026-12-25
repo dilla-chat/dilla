@@ -1401,6 +1401,170 @@ fn a_confirm_dialog_unlocks_the_same_way(cx: &mut TestAppContext) {
     m.bea.stop();
 }
 
+const TOO_MANY: &str = "Too many of your removals still wait for the server’s answer, so this one was not sent. \
+    Dilla checks them each time it connects. Try again after that.";
+
+/// Ada's device holds 32 removals and 32 warnings that the server never answered. Another removal is refused, in the
+/// dialog and in `/delete`, with the words that say what helps, and Bea's message stays; `/warn` and the warning dialog
+/// both go through. `/unban`, which keeps nothing on the device, answers as ever.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_full_outbox_stops_removals_and_never_warnings(cx: &mut TestAppContext) {
+    use dilla_client::features::bot::Builtin;
+    use dilla_client::state::UserId;
+    use dilla_client::state::bot::{Conversation, ResultProvider, ResultStatus};
+    use dilla_desktop::screens::commands::{self, builtins};
+    use dilla_desktop::screens::members;
+    use dilla_desktop::screens::messages::{actions::MODERATE_REMOVE, ui::ModPhase};
+    use dilla_desktop_ui::components::toast;
+
+    let m = moderation_world("full-outbox");
+    let (community, bea) = (CommunityId(m.w.community), UserId(m.w.bjorn.user_id));
+    let (app, vcx) = window_on(cx, &m.w.ada, &m.ada);
+    until(vcx, "the shell", |vcx| {
+        app.read_with(vcx, |a, _| a.shell().is_some())
+    });
+    go_to(&app, vcx, m.w.community, m.general);
+    let item = until_item(vcx, &m.ada, m.general, m.theirs, "Ada holds it", |i| {
+        i.seq.is_some()
+    });
+    until(vcx, "Ada holds the member list", |_| {
+        let state = m.ada.state().borrow().clone();
+        let list = state.members.get(&community);
+        list.is_some_and(|l| l.iter().any(|x| x.user_id == bea))
+    });
+    m.w.rt
+        .block_on(m.ada.moderation().leave_unanswered(m.general, bea))
+        .expect("the outboxes are full");
+    let id = vcx.update(|window, _| {
+        window.activate_window();
+        window.window_handle().window_id()
+    });
+
+    // The removal dialog.
+    run_action(&app, vcx, &item, MODERATE_REMOVE);
+    vcx.update(|window, cx| {
+        let ui = dilla_desktop::screens::messages::ui::handle(window, cx).expect("the log drew");
+        let reason = ui.read(cx).moderating.as_ref().unwrap().reason.clone();
+        reason.update(cx, |s, cx| s.set_value("spam", window, cx));
+    });
+    pump(vcx);
+    let remove = vcx
+        .debug_bounds("message-moderate-confirm")
+        .expect("the dialog's Remove is drawn");
+    vcx.simulate_click(remove.center(), gpui::Modifiers::none());
+    until(vcx, "the dialog's toast", |vcx| {
+        vcx.update(|_, cx| toast::current_in(id, cx)).is_some()
+    });
+    let said = vcx.update(|_, cx| toast::current_in(id, cx));
+    assert_eq!(said.as_deref(), Some(TOO_MANY));
+    assert!(message_ui(vcx, |ui| {
+        let asks = ui.moderating.as_ref();
+        asks.is_some_and(|m| m.phase == ModPhase::Confirm)
+    }));
+    vcx.simulate_keystrokes("escape");
+    pump(vcx);
+    assert!(message_ui(vcx, |ui| ui.moderating.is_none()), "it closed");
+
+    // The commands, as their confirmation runs them.
+    let at = Conversation {
+        channel: m.general,
+        thread: None,
+    };
+    let run = |builtin: Builtin, draft: &str, vcx: &mut VisualTestContext| {
+        let ctx = dilla_desktop::slots::SlotCx {
+            state: m.ada.state().borrow().clone(),
+            client: Some(m.ada.clone()),
+            community: Some(community),
+            channel: Some(m.general),
+            ..Default::default()
+        };
+        let row = m.ada.bot().add_result(
+            at,
+            ResultStatus::Pending,
+            draft.to_owned(),
+            ResultProvider::Builtin,
+        );
+        let attempt = commands::attempt_of(&ctx, at, draft);
+        vcx.update(|_, cx| {
+            builtins::run(builtin, row, attempt, at, &ctx, id, cx);
+        });
+        let mut settled = None;
+        until(vcx, draft, |_| {
+            let state = m.ada.state().borrow().clone();
+            let last = state.bot.results(&at).last().cloned();
+            settled = last
+                .filter(|r| r.status != ResultStatus::Pending)
+                .map(|r| (r.status, r.text.clone()));
+            settled.is_some()
+        });
+        settled.unwrap()
+    };
+    let name = "Bea".to_owned();
+    let removal = Builtin::RemoveOther {
+        msg: m.theirs,
+        seq: item.seq.unwrap(),
+        reason: "spam".to_owned(),
+        excerpt: String::new(),
+    };
+    let draft = format!("/delete message:{} reason:spam", m.theirs.hex());
+    assert_eq!(
+        run(removal, &draft, vcx),
+        (ResultStatus::Failed, TOO_MANY.to_owned())
+    );
+    let warn = Builtin::Warn {
+        community,
+        user: bea,
+        name: name.clone(),
+        reason: "spam".to_owned(),
+    };
+    let draft = format!("/warn user:{} reason:spam", bea.hex());
+    // This server has no Bot, so nothing says that the case was sent.
+    let recorded = (
+        ResultStatus::Success,
+        "Warning recorded for Bea.".to_owned(),
+    );
+    assert_eq!(run(warn, &draft, vcx), recorded);
+    let unban = |name: &str| Builtin::Unban {
+        community,
+        user: bea,
+        name: name.to_owned(),
+    };
+    let draft = format!("/unban user:{}", bea.hex());
+    let not_banned = "That member is no longer banned.".to_owned();
+    assert_eq!(
+        run(unban(&name), &draft, vcx),
+        (ResultStatus::Failed, not_banned)
+    );
+
+    // The warning dialog closes once it was sent. The warnings are filled up again first (the removals still are full).
+    let moderation = m.ada.moderation();
+    let filled = m.w.rt.block_on(moderation.leave_unanswered(m.general, bea));
+    let full = filled.unwrap_err();
+    assert_eq!(full.code, "E_CORE_LIMIT");
+    vcx.update(|window, cx| members::choose(id, community, bea, "warn", window, cx));
+    pump(vcx);
+    vcx.simulate_keystrokes("shift-tab");
+    vcx.simulate_input("spam");
+    pump(vcx);
+    vcx.update(|_, cx| members::confirm(id, cx));
+    until(vcx, "the warning dialog closed", |vcx| {
+        let dialog = vcx.update(|_, cx| members::moderation_dialog(id, cx));
+        assert!(
+            dialog.as_ref().is_none_or(|(_, e)| e.is_none()),
+            "{dialog:?}"
+        );
+        dialog.is_none()
+    });
+
+    for client in [&*m.ada, &m.bea] {
+        let theirs = by_id(client, m.general, m.theirs).expect("the message is held");
+        assert_eq!(theirs.state, TimelineItemState::Ok, "nothing was removed");
+    }
+    drop(app);
+    m.bea.stop();
+}
+
 // ---- two devices of one account, and restarts ----
 
 /// A new device of Ada's on the data root `root`: the sign-in's login, authenticator code and recovery key (the app's

@@ -1169,7 +1169,7 @@ pub static STRINGS: [(&str, &str); 2847] = [
     ("mod.ban.title", "Ban {name} from {server}?"),
     ("mod.cancel", "Cancel"),
     ("mod.error.other", "That did not work ({code}). Try again."),
-    ("mod.error.waiting", "Too many of your earlier actions still wait for the server’s answer. Restart Dilla, then try again."),
+    ("mod.error.waiting", "Too many of your removals still wait for the server’s answer, so this one was not sent. Dilla checks them each time it connects. Try again after that."),
     ("mod.kick.body", "{name} leaves every channel and call of {server} at once. They can join again with an invite. Messages they already received stay on their devices."),
     ("mod.kick.busy", "Kicking…"),
     ("mod.kick.confirm", "Kick"),

@@ -125,7 +125,7 @@ Every key below is one string of `packages/web/src/strings/en.ts`, byte for byte
 - `mod.ban.error.reasonControl='A reason cannot hold control characters other than line breaks and tabs.'`
 - `mod.ban.error.clock='The ban length was refused. Check this device’s clock and try again.'`
 - `mod.error.other='That did not work ({code}). Try again.'`
-- `mod.error.waiting='Too many of your earlier actions still wait for the server’s answer. Restart Dilla, then try again.'`
+- `mod.error.waiting='Too many of your removals still wait for the server’s answer, so this one was not sent. Dilla checks them each time it connects. Try again after that.'`
 - `removed.notice='You are no longer in {server}.'`
 
 *Admin overview:*

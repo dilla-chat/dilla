@@ -70,6 +70,12 @@ pub fn failure_text(code: &str) -> String {
     }
 }
 
+/// What a moderator is told when the core takes no further removal (`E_CORE_LIMIT`: 32 have no answer yet), so that nothing
+/// was sent: the removal dialog and `/delete`. The core refuses no warning for that.
+pub(crate) fn too_many_removals(code: &str) -> Option<&'static str> {
+    (code == "E_CORE_LIMIT").then(|| t("mod.error.waiting"))
+}
+
 /// A failed command (`failure_code` said `Some`) is its `failure_text` toast in `window`; `None` shows nothing.
 pub fn report_failure(window: gpui::WindowId, code: Option<String>, cx: &mut gpui::App) {
     if let Some(code) = code {

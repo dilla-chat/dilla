@@ -343,7 +343,7 @@ pub fn run(
                     finish(match job.await {
                         Ok(true) => Outcome::Success(format!("{name} was unbanned.")),
                         Ok(false) => failed("That member is no longer banned."),
-                        Err(e) => unsent(&e).unwrap_or_else(|| bot::mutation_outcome(&e)),
+                        Err(e) => bot::mutation_outcome(&e),
                     });
                 })
                 .detach();
@@ -829,11 +829,6 @@ fn still_target(client: &Rc<Client>, community: CommunityId, user: UserId) -> bo
     .is_some_and(|t| t.user == user)
 }
 
-/// The failure of a removal or warning the core did not take, so that nothing was sent.
-fn unsent(e: &ApiError) -> Option<Outcome> {
-    crate::screens::members::waiting_text(&e.code).map(failed)
-}
-
 /// Waits for a moderation `job` and answers what `ok` makes of its result, or the refusal (builtin.ts `mutationError`: a
 /// definitive one fails, any other is uncertain). A client that stopped refuses the job (E_STOPPED): the row still ends.
 fn moderated<T: 'static>(
@@ -993,6 +988,12 @@ fn remove_other(
         .detach();
 }
 
+/// The outcome of a removal that ended in `e`: one the core did not take sent nothing.
+fn not_removed(e: &ApiError) -> Outcome {
+    crate::screens::messages::actions::too_many_removals(&e.code)
+        .map_or_else(|| bot::removal_outcome(e), failed)
+}
+
 /// The removal's sequence: one `remove_message`, then each [`RemovalStep`] at most once.
 async fn removal(
     mo: &Moderation,
@@ -1005,7 +1006,7 @@ async fn removal(
 ) -> Outcome {
     let mut o = match mo.remove_message(channel, msg, seq, reason, excerpt).await {
         Ok(o) => o,
-        Err(e) => return unsent(&e).unwrap_or_else(|| bot::removal_outcome(&e)),
+        Err(e) => return not_removed(&e),
     };
     let (mut resolved, mut evidence_sent) = (false, false);
     loop {
@@ -1063,13 +1064,14 @@ pub(super) mod tests {
         ChannelGroupState, Timeline, TimelineItem, TimelineItemState, UserId,
     };
 
-    /// A 33rd warning or removal without an answer to any of the 32 before it is a failure, not an uncertain result.
+    /// A 33rd removal without an answer to any of the 32 before it is a failure, not an uncertain result.
     #[test]
-    fn an_action_the_core_did_not_take_failed() {
+    fn a_removal_the_core_did_not_take_failed() {
         let full = ApiError::local(0, "E_CORE_LIMIT", "");
         let said = crate::strings::t("mod.error.waiting").to_owned();
-        assert_eq!(unsent(&full), Some(Outcome::Failure(said)));
-        assert_eq!(unsent(&ApiError::local(0, "E_NETWORK", "")), None);
+        assert_eq!(not_removed(&full), Outcome::Failure(said));
+        let lost = ApiError::local(0, "E_NETWORK", "");
+        assert_eq!(not_removed(&lost), bot::removal_outcome(&lost));
     }
 
     /// Review M5: Remove timeout's confirm names its verb, as Delete, Timeout and Remove do; its tone stays the accent.

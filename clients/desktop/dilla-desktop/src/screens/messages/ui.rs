@@ -1099,7 +1099,7 @@ impl MessageUi {
                     Ok(outcome) => m.take(outcome),
                     Err(e) => {
                         m.phase = ModPhase::Confirm;
-                        let text = crate::screens::members::waiting_text(&e.code)
+                        let text = super::actions::too_many_removals(&e.code)
                             .map_or_else(|| super::actions::failure_text(&e.code), str::to_owned);
                         dilla_desktop_ui::components::toast::show_error_toast_in(
                             shown_in, text, cx,
