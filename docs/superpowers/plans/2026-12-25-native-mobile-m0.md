@@ -798,6 +798,7 @@ class DillaClient(server: String, data: File, keys: KeyStore, socket: suspend (S
   - `m0cargo build -p m0-peer --release`
 
   **Run** `node $M0/scripts/check-b.mjs --client peer --offline-seconds 5`. Expected: 6 of 6, `NOT THE CHECK`, exit 3. Read the state of the Mac's own firewall with `/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate`. If it is on, macOS may ask once whether `dilla-testhost` may accept connections: that answer is **[owner]**. Change nothing.
+- [ ] **Step 1b [Mac]:** Run the client's own tests on macOS: `HttpTests` first, then all but the checks. The two marked as known issues on Linux (the endless redirect) must pass here: Apple's Foundation is another implementation, and the size limit is proven only by this run. The test server's macOS code is compiled here for the first time.
 - [ ] **Step 2 [Mac]:** The spike's `Info.plist` allows plain HTTP on the local network and has a local-network text. `ClientView` has six buttons: sign in, servers, send, offline, online, ledger. Build Release for the device with `CODE_SIGNING_ALLOWED=NO`. Expected: exit 0.
 - [ ] **Step 3 [Mac]:** On a simulator: sign in and one message each way against the local host. Save `xcrun simctl io booted screenshot $M0_OUT/shots/task-9/first-sign-in.png` and `first-messages.png`. Preparation, not a verdict. **Commit** the files above without `results/b.md`: `mobile m0: the swift client in an ios app`.
 
