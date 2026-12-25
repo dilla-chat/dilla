@@ -380,7 +380,7 @@ impl Lexer<'_> {
         let s: Vec<char> = self.lines[self.no].chars().collect();
         let mut out = Out { runs: Vec::new() };
         match self.lang.shape {
-            Shape::Diff => out.push(diff_line(&s), s.len()),
+            Shape::Diff => out.push(self.diff(&s), s.len()),
             Shape::Markup => self.markup(&s, &mut out),
             Shape::Code => self.code(&s, &mut out),
         }
@@ -835,6 +835,28 @@ impl Lexer<'_> {
         (close - end == from - at && last && !number && !list).then_some((from, end))
     }
 
+    /// A diff's line is of one kind.
+    fn diff(&self, s: &[char]) -> TokenKind {
+        // The two lines that name a file come as a pair. Alone, `--- x` is a removed SQL comment and `+++ x` an added `++ x`.
+        let other = |no: Option<usize>, mark: &str| {
+            no.and_then(|n| self.lines.get(n))
+                .is_some_and(|l| l.starts_with(mark))
+        };
+        let file = starts(s, 0, "--- ") && other(Some(self.no + 1), "+++ ")
+            || starts(s, 0, "+++ ") && other(self.no.checked_sub(1), "--- ");
+        if file || starts(s, 0, "diff ") || starts(s, 0, "index ") {
+            Key
+        } else if starts(s, 0, "@@") {
+            Kw
+        } else if starts(s, 0, "+") {
+            Add
+        } else if starts(s, 0, "-") {
+            Del
+        } else {
+            Text
+        }
+    }
+
     /// Markup: tags, their attributes and comments; everything between tags is text.
     fn markup(&mut self, s: &[char], out: &mut Out) {
         let mut i = self.resume(s, out);
@@ -902,22 +924,6 @@ impl Lexer<'_> {
 
 fn attribute_char(c: char) -> bool {
     !space(c) && !quote(c) && !matches!(c, '<' | '>' | '=' | '/' | '?')
-}
-
-fn diff_line(s: &[char]) -> TokenKind {
-    // `--- a/file` is a header, a removed `--i;` (`---i;`) is not.
-    let header = |mark: &str| starts(s, 0, mark) && s.get(3).is_none_or(|c| space(*c));
-    if header("+++") || header("---") || starts(s, 0, "diff ") || starts(s, 0, "index ") {
-        Key
-    } else if starts(s, 0, "@@") {
-        Kw
-    } else if starts(s, 0, "+") {
-        Add
-    } else if starts(s, 0, "-") {
-        Del
-    } else {
-        Text
-    }
 }
 
 /// Rust's `'`: a character (`'a'`, `'\n'`) or a lifetime or label (`'a`), which is text.

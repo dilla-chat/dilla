@@ -1141,6 +1141,23 @@ fn a_diff_marks_added_removed_and_header_lines() {
     );
 }
 
+/// A removed SQL comment (`-- x`) looks like the header of the old file, but no `+++ ` line follows it.
+#[test]
+fn a_removed_or_added_line_is_no_file_header() {
+    check(
+        "diff",
+        &[
+            ("--- a/x.sql", &[(Key, "--- a/x.sql")]),
+            ("+++ b/x.sql", &[(Key, "+++ b/x.sql")]),
+            ("@@ -1,2 +1,2 @@", &[(Kw, "@@ -1,2 +1,2 @@")]),
+            ("--- drop old rows", &[(Del, "--- drop old rows")]),
+            ("-DELETE", &[(Del, "-DELETE")]),
+            ("+++ x", &[(Add, "+++ x")]),
+            ("--- last", &[(Del, "--- last")]),
+        ],
+    );
+}
+
 #[test]
 fn the_ported_sets_gain_only_names() {
     let js = "const a = load(1); // b\nlet s = `x`;";
