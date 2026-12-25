@@ -7,12 +7,16 @@
 //! `signup_begin` and `signup_complete`, which no phone needs in this wave.
 
 mod records;
+#[cfg(feature = "selftest")]
+mod selftest;
 mod store;
 
 pub use records::{
     ActivityRow, AttachmentSummary, GroupRow, IdentityState, Preview, PushedList, Reaction,
     RemovalEntry, Reply, SessionState, SessionToken, ThreadSummary, TimelineRow,
 };
+#[cfg(feature = "selftest")]
+pub use selftest::{SelfTest, selftest_group_round};
 pub use store::{HeaderMode, LockMode, SALT_LEN, open_connection};
 
 use dilla_core::client::{ClientCore, ClientError};
