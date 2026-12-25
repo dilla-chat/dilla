@@ -367,11 +367,19 @@ bitrate the encoder of the published video starts at):
 With the patch no receive stream was rebuilt, and libwebrtc logged no "not connected to a VideoSink" and no codec
 collision for a video payload type.
 
+The table is one run per row over loopback. Not measured: a camera and a share in one offer (one start, from whichever
+set its target last); a second video published later (no new start: the latch is one-shot); a slow or lossy link, and a
+connection that was slow to set up (its start is lower); a reconnect, an ICE restart or a network route change; two
+PeerConnections.
+
 What it costs:
 
 - libwebrtc gets the start when the offer is made. The fmtp parameter took effect when the answer was applied, one
-  signalling round trip later (6 to 7 ms in the runs above). In between, the estimate can only move on feedback for
-  what the connection already sends.
+  signalling round trip later (6 to 7 ms in the runs above). So the start is given one round trip before there is
+  video to use it. In between, the estimate moves on feedback for what the connection already sends, a microphone for
+  instance. Congestion in that window can lower it, and the start is then lost, because it is given once: the video
+  starts at the lower estimate. That follows from the code and has not been seen: the runs above are over loopback,
+  where the window is a few milliseconds. Not measured over a long round trip.
 - The start is given before the offer becomes the local description. If libwebrtc then refuses the offer, the latch
   stays unset and the next offer gives the start once more.
 - libwebrtc clamps a start given through the API between the connection's minimum and maximum of that moment. In
@@ -389,10 +397,13 @@ contains a codec collision" at error level, twice for every later local offer, w
 desktop's default log filter lets libwebrtc's errors into the person's log file, and a screen share's hint follows its
 resolution and frame rate. That is why the rewrite went.
 
-Still logged, and not from this change: the same collision line for payload type 111, twice for each answer once a
-microphone is published, because the SFU returns `usedtx=1` in the published section only. It names opus parameters
-and nothing of a share. libwebrtc accepts those answers; the field trial `WebRTC-SdpBundlePayloadTypeCollisionCheck`
-would make it refuse them. Check that when the prebuilt libwebrtc changes.
+libwebrtc still logs the same collision line for payload type 111, and not from this change: twice for each answer once
+a microphone is published, because the SFU returns `usedtx=1` in the published section only. It names opus parameters
+and nothing of a share. The desktop's logger drops that line, and only that one (`is_opus_collision` in
+`clients/desktop/dilla-desktop/src/logging.rs`): a collision for a video payload type still reaches the log, because it
+is the sign that this patch was lost. libwebrtc accepts those answers; the field trial
+`WebRTC-SdpBundlePayloadTypeCollisionCheck` would make it refuse them, and the dropped line would be the reason. Check
+that when the prebuilt libwebrtc changes.
 
 Pinned by:
 
@@ -403,16 +414,28 @@ Pinned by:
   libwebrtc's types, compiles that with `rustc --test` and runs it: six tests of its own and upstream's five of
   `compute_start_bitrate_kbps`. They hold that the first video offer gives libwebrtc the start once, in bits per
   second, with no minimum or maximum, and that the offer which becomes the local description is the one that came in,
-  byte for byte. The same file shows the pin failing on upstream's rewrite, on a start in kilobits, on a maximum
-  beside the start, and on a file without the patch.
+  byte for byte. They also hold that nothing else in the file calls the rewrite. The same file shows the pin failing on
+  upstream's rewrite, inside the block and before it, on a start in kilobits, on a maximum beside the start, and on a
+  file without the patch.
 - dilla-media's `starting_a_camera_does_not_rebuild_the_videos_being_watched` (tests/live.rs, in CI's media call
-  tests): Bob watches Alice's camera and starts his own, and his receive stream for hers asks for no key frame across
-  that (`Call::received_video`, the inbound PLI count). On upstream's SDK it asked for one, because a recreated stream
-  starts without a key frame.
+  tests): Bob watches Alice's camera and starts his own. Across that, his receive stream for hers asks for no key frame,
+  and it decoded as many frames as he was shown (`Call::received_video`, the inbound PLI count and decoded frames). On
+  upstream's SDK it asked for one, because a recreated stream starts without a key frame; a recreated stream also
+  counts its decoded frames from zero.
 
-Not pinned by a test: that libwebrtc's `SetBitrate` still moves the estimate. When the prebuilt libwebrtc or the SDK
-changes, run a call-peer with a logger at debug level and publish a first camera. libwebrtc must log
-`BWE Setting start bitrate to: 1000 kbps` at the offer and `SetStartBitrate 1000000` at the answer.
+Not pinned by a test: that libwebrtc's `SetBitrate` still moves the estimate. Check it by hand when the prebuilt
+libwebrtc or the SDK changes. It needs a logger, and the committed `call-peer` installs none, so make two temporary
+edits and commit neither:
+
+1. In `clients/desktop/dilla-media/examples/call-peer.rs`, at the start of `main`: a `log::Log` that writes every record
+   to stderr, installed with `log::set_boxed_logger`, and `log::set_max_level(log::LevelFilter::Debug)`. libwebrtc's own
+   lines arrive with the target `libwebrtc`.
+2. In `clients/desktop/dilla-media/tests/support/live.rs`, `Peer::start_with`: the peer's stderr to a file, where it is
+   `Stdio::null()`.
+
+Then run `starting_a_camera_does_not_rebuild_the_videos_being_watched`. Each peer's log must hold
+`BWE Setting start bitrate to: 1000 kbps` (at the offer, after a `300 kbps` line from the join) and
+`SetStartBitrate 1000000` (at the answer). `SetStartBitrate 300000` means the start no longer takes effect.
 
 Drop this change when upstream gives libwebrtc the start bitrate without rewriting a receive-only section. Remove this
 copy when both changes are gone.
