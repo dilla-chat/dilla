@@ -36,7 +36,9 @@ LINK_PRINTED=0
 POST_INIT=0
 WORK=""
 BACKUP=""         # this upgrade's database archive, once it is verified
-BACKUP_PARTIAL="" # the same while it is being written
+BACKUP_DISCARD="" # the same while nothing is replaced yet: any exit removes it, finished or .partial
+BACKUP_RUNNING=0  # 1 while a dillad works on it in the background
+BACKUP_SCRATCH=0  # 1 while that dillad may leave its snapshot in the data directory
 
 log() { printf 'install: %s\n' "$*" >&2; }
 die() {
@@ -48,12 +50,55 @@ die() {
 	exit 1
 }
 
+# discard_backup ends a backup that is still running, and removes this run's snapshot and archive. Until the first file
+# is replaced they undo nothing, and an archive that pairs with no dillad.prev would push out the one that does.
+# shellcheck disable=SC2317,SC2329 # invoked by the traps
+discard_backup() {
+	[ -n "$BACKUP_DISCARD" ] || return 0
+	if [ "$BACKUP_RUNNING" -eq 1 ] && [ -n "${!:-}" ]; then
+		kill -s TERM "$!" 2>/dev/null || :
+		wait "$!" 2>/dev/null || :
+	fi
+	BACKUP_RUNNING=0
+	if [ "$BACKUP_SCRATCH" -eq 1 ]; then
+		BACKUP_SCRATCH=0
+		for db_dir in "$bs_data"/.backup-*; do
+			case " $BACKUP_SCRATCH_OLD " in *" ${db_dir##*/} "*) continue ;; esac
+			if ! is_snapshot_dir "$db_dir" || snapshot_in_use "$db_dir"; then continue; fi
+			# As the service user: root removes nothing in a directory that user controls.
+			runuser -u dillad -- rm -rf "$db_dir" || log "warning: could not remove the unfinished snapshot $db_dir"
+			# dillad marks a backup's start in the database before it makes this directory, and clears the mark when it ends.
+			log "attachments that nothing uses any more are not cleaned up until a later backup finishes; the next upgrade makes one" || :
+		done
+	fi
+	rm -f "$BACKUP_DISCARD" "$BACKUP_DISCARD.partial" || :
+	BACKUP_DISCARD=""
+}
+
+# is_snapshot_dir PATH: PATH is a snapshot directory `dillad backup` made (.backup-<digits>).
+is_snapshot_dir() {
+	case "${1##*/.backup-}" in '' | *[!0-9]*) return 1 ;; esac
+	[ -d "$1" ] && [ ! -L "$1" ]
+}
+# snapshot_in_use PATH: a process has a file in it open. Another backup may be running beside this one.
+snapshot_in_use() { [ -n "$(find /proc/[0-9]*/fd -lname "$1/*" 2>/dev/null | head -n 1)" ]; }
+
+# backup_interrupted STATUS: HUP, INT or TERM before the first replaced file. dash runs no EXIT trap for a signal that
+# nothing traps, so the signal is trapped, and exits.
+# shellcheck disable=SC2317,SC2329 # invoked by the traps backup_before_upgrade sets
+backup_interrupted() {
+	trap '' HUP INT TERM
+	discard_backup
+	log "error: interrupted before the upgrade began. Nothing was replaced, and this run's backup was removed" || :
+	exit "$1"
+}
+
 # On any exit after init, the link is printed once: init consumed it, and the
 # database holds only its hash.
 # shellcheck disable=SC2317,SC2329 # invoked by the EXIT trap below (SC2317 on older shellcheck)
 on_exit() {
 	[ -z "$WORK" ] || rm -rf "$WORK"
-	[ -z "$BACKUP_PARTIAL" ] || rm -f "$BACKUP_PARTIAL"
+	discard_backup
 	if [ -n "$LINK" ] && [ "$LINK_PRINTED" -eq 0 ]; then
 		LINK_PRINTED=1
 		printf '%s\n' "$LINK"
@@ -687,8 +732,8 @@ rollback_stuck() {
 	rs_next=3
 	if [ -n "$BACKUP" ]; then
 		rs_next=4
-		log "  3. or go back to the database as it was before this upgrade. It loses everything written since, ends every call,"
-		log "     and makes every client sync again; attachments stay in place."
+		log "  3. or, in a root shell, go back to the database as it was before this upgrade. It loses everything written since,"
+		log "     ends every call and makes every client sync again; attachments stay in place. It needs room for one more copy of the database."
 		log "       systemctl stop dilla"
 		if [ "${LIVEKIT_MODE_BEFORE:-}" = in_process ]; then
 			log "       systemctl disable --now dilla-media; cp -p $CONF.prev $CONF"
@@ -884,7 +929,13 @@ backup_die() {
 
 # free_kib DIR sets DF_FREE to the KiB free on DIR's file system, and DF_SOURCE to what it is mounted from.
 free_kib() {
-	DF_LINE="$(df -Pk "$1" | awk 'NR == 2 { print $4, $1 }')" || DF_LINE=""
+	# Counted from the capacity column ("12%"), because the source's name may hold spaces.
+	DF_LINE="$(df -Pk "$1" | awk 'NR == 2 {
+		for (i = 5; i <= NF; i++) if ($i ~ /^[0-9]+%$/) break
+		src = $1
+		for (j = 2; j < i - 3; j++) src = src " " $j
+		print $(i - 1), src
+	}')" || DF_LINE=""
 	DF_FREE="${DF_LINE%% *}"
 	DF_SOURCE="${DF_LINE#* }"
 	case "$DF_FREE" in '' | *[!0-9]*) backup_die "could not read how much space is free in $1 (df -Pk)" ;; esac
@@ -898,6 +949,16 @@ free_kib() {
 backup_space() {
 	bs_data="$(toml_value instance data_dir)"
 	[ -n "$bs_data" ] || bs_data=/var/lib/dilla # dillad's default
+	# What killed backups left. It may take the very room this one needs, but it is not provably ours to remove.
+	BACKUP_SCRATCH_OLD=""
+	for bs_dir in "$bs_data"/.backup-*; do
+		is_snapshot_dir "$bs_dir" || continue
+		BACKUP_SCRATCH_OLD="$BACKUP_SCRATCH_OLD ${bs_dir##*/}"
+		if snapshot_in_use "$bs_dir"; then continue; fi
+		bs_kib="$(du -sk "$bs_dir" 2>/dev/null | cut -f1)"
+		log "warning: an interrupted backup seems to have left $bs_dir ($((${bs_kib:-0} / 1024)) MiB)"
+		log "         if no \`dillad backup\` is running, remove it: runuser -u dillad -- rm -rf $bs_dir"
+	done
 	free_kib "$bs_data"
 	bs_data_free="$DF_FREE"
 	bs_data_source="$DF_SOURCE"
@@ -918,11 +979,13 @@ backup_space() {
 	bs_db="$(toml_value db path)"
 	[ -n "$bs_db" ] || bs_db=/var/lib/dilla/dilla.db # dillad's default
 	bs_bytes="$(stat -L -c %s "$bs_db" 2>/dev/null)" ||
-		backup_die "could not find the database at $bs_db (db.path in $CONF), so the space the backup needs is not known"
+		backup_die "could not find the database at $bs_db (db.path in $CONF), so the space the backup needs is not known; the installer reads db.driver and db.path only as lines of their own under [db]"
 	bs_wal="$(stat -L -c %s "$bs_db-wal" 2>/dev/null)" || bs_wal=0
 	bs_need=$(((bs_bytes + bs_wal) * 11 / 10240 + 65536))
-	# One file system for both, also when they are subvolumes or datasets that share one pool's free space.
-	if [ "$DF_SOURCE" = "$bs_data_source" ] || [ "$DF_FREE" -eq "$bs_data_free" ]; then
+	# One file system for both, also when they are subvolumes or datasets that share one pool's free space: that shows as
+	# nearly the same figure twice (within 64 MiB, since the server writes between the two reads).
+	bs_apart=$((DF_FREE - bs_data_free))
+	if [ "$DF_SOURCE" = "$bs_data_source" ] || [ "${bs_apart#-}" -le 65536 ]; then
 		[ "$bs_data_free" -ge $((bs_need * 2)) ] ||
 			backup_die "too little disk space for the backup: it needs $(((bs_need * 2 + 1023) / 1024)) MiB free on the file system that holds $bs_data and $BACKUP_DIR, which has $((bs_data_free / 1024)) MiB"
 		return 0
@@ -964,16 +1027,18 @@ prune_upgrade_backups() {
 	done
 }
 
-# backup_run COMMAND...: runs the installed dillad as the service user, with every file it writes held to BACKUP_LIMIT
-# KiB when that is set (ulimit counts blocks of 512 bytes).
+# backup_run COMMAND...: becomes the installed dillad, run as the service user, with every file it writes held to
+# BACKUP_LIMIT KiB when that is set (ulimit counts blocks of 512 bytes). Only for the background: a shell answers a
+# signal at once while it waits for a background command, but only after a foreground one has ended.
 backup_run() {
-	(
-		[ -z "$BACKUP_LIMIT" ] || ulimit -f $((BACKUP_LIMIT * 2))
-		exec runuser -u dillad -- "$BIN_DIR/dillad" "$@"
-	)
+	[ -z "$BACKUP_LIMIT" ] || ulimit -f $((BACKUP_LIMIT * 2))
+	exec runuser -u dillad -- "$BIN_DIR/dillad" "$@"
 }
 
 backup_before_upgrade() {
+	trap 'backup_interrupted 129' HUP
+	trap 'backup_interrupted 130' INT
+	trap 'backup_interrupted 143' TERM
 	install -d -m 0700 -o root -g root "$BACKUP_DIR" || backup_die "could not create $BACKUP_DIR"
 	# A run killed in the middle of a backup leaves a partial archive, which holds the keys and is of no use.
 	for bb_file in "$BACKUP_DIR"/pre-upgrade-*.tar.gz.partial; do
@@ -986,17 +1051,25 @@ backup_before_upgrade() {
 		sleep 1
 	done
 	(umask 077 && set -C && : >"$bb_dest.partial") || backup_die "could not write in $BACKUP_DIR"
-	BACKUP_PARTIAL="$bb_dest.partial"
+	BACKUP_DISCARD="$bb_dest"
 	log "backing up the database with the installed dillad; dilla keeps running, and a large database takes a while"
 	bb_rc=0
-	backup_run backup --config="$CONF" --include-blobs=false --out=- >>"$BACKUP_PARTIAL" 2>"$WORK/backup.err" || bb_rc=$?
+	BACKUP_SCRATCH=1
+	BACKUP_RUNNING=1
+	backup_run backup --config="$CONF" --include-blobs=false --out=- >>"$bb_dest.partial" 2>"$WORK/backup.err" &
+	wait "$!" || bb_rc=$?
+	BACKUP_RUNNING=0
 	if [ "$bb_rc" -ne 0 ]; then
 		sed 's/^/  /' "$WORK/backup.err" >&2
 		if [ -n "$BACKUP_LIMIT" ] && grep -q 'file too large' "$WORK/backup.err"; then
 			backup_die "too little disk space for the backup: the database needs more than the $((BACKUP_LIMIT / 1024)) MiB each of its two files may take, a third of what is free; the files go to $bs_data and $BACKUP_DIR"
 		fi
+		# A usage error exits 2, and so does a Go panic: only dillad's own words say that it does not know the command.
+		if [ "$bb_rc" -eq 2 ] && grep -qE '^dillad: unknown verb|^flag provided but not defined|^dillad backup: unknown sub-verb' "$WORK/backup.err"; then
+			bb_rc=old
+		fi
 		case "$bb_rc" in
-		2) backup_die "the installed dillad cannot make this backup: \`dillad backup --include-blobs\` and \`dillad backup verify\` came with release v0.1.0-web3" ;;
+		old) backup_die "the installed dillad cannot make this backup: \`dillad backup --include-blobs\` and \`dillad backup verify\` came with release v0.1.0-web3" ;;
 		69) backup_die "the backup failed: dillad could not read the database" ;;
 		73 | 74) backup_die "the backup failed: dillad could not read or write a file (a full disk, or a permission)" ;;
 		75) backup_die "the backup failed: the data directory is in use by a restore, or the instance changed during the backup" ;;
@@ -1004,16 +1077,19 @@ backup_before_upgrade() {
 		*) backup_die "the backup failed: dillad backup exited $bb_rc" ;;
 		esac
 	fi
-	if ! backup_run backup verify --from=- <"$BACKUP_PARTIAL" >"$WORK/backup.err" 2>&1; then
+	BACKUP_SCRATCH=0
+	BACKUP_RUNNING=1
+	backup_run backup verify --from=- <"$bb_dest.partial" >"$WORK/backup.err" 2>&1 &
+	wait "$!" || bb_rc=$?
+	BACKUP_RUNNING=0
+	if [ "$bb_rc" -ne 0 ]; then
 		sed 's/^/  /' "$WORK/backup.err" >&2
 		backup_die "the backup did not pass \`dillad backup verify\`"
 	fi
-	sync "$BACKUP_PARTIAL" 2>/dev/null || sync
-	mv "$BACKUP_PARTIAL" "$bb_dest" || backup_die "could not name the backup $bb_dest"
-	BACKUP_PARTIAL=""
+	sync "$bb_dest.partial" 2>/dev/null || sync
+	mv "$bb_dest.partial" "$bb_dest" || backup_die "could not name the backup $bb_dest"
 	BACKUP="$bb_dest"
 	log "the database as it is now is backed up and verified: $BACKUP (it holds the instance keys: keep it private)"
-	prune_upgrade_backups
 }
 
 # ---------------------------------------------------------------- upgrade ----
@@ -1039,9 +1115,14 @@ if [ "$UPGRADE" -eq 1 ]; then
 		# The backup can take minutes, and a call may have started meanwhile. Last check before anything is
 		# replaced or stopped.
 		if [ "$ASSUME_YES" -eq 0 ]; then
-			log "checking for live calls again, now that the backup is made (it is kept either way)"
+			log "checking for live calls again, now that the backup is made; if one has started, this backup is removed again"
 			live_calls_preflight
 		fi
+		# From here on this archive is the one that pairs with dillad.prev. Pruned only now: a refused upgrade must not
+		# push out the archive of the last one that went through.
+		prune_upgrade_backups
+		BACKUP_DISCARD=""
+		trap - HUP INT TERM
 	fi
 	# The previous pair stays beside the new one, for the rollback below and by hand.
 	cp -p "$BIN_DIR/dillad" "$BIN_DIR/dillad.prev"

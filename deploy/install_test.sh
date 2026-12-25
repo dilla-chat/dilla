@@ -90,6 +90,7 @@ if [ "$1 $2 $3" = "enable --now dilla" ] && [ -z "${STUB_SYSTEMCTL_FAIL:-}" ]; t
 	fi
 fi
 if [ "$1" = is-active ] && [ -n "${STUB_MEDIA_INACTIVE:-}" ]; then exit 3; fi; if [ "${STUB_SYSTEMCTL_FAIL:-}" = 1 ] || { [ "${STUB_SYSTEMCTL_FAIL:-}" = restart ] && [ "$1" = restart ] && [ "$2" = dilla ]; }; then exit 1; fi
+if [ -n "${STUB_RESTART_HANG:-}" ] && [ "$1 $2" = "restart dilla" ]; then : >"$STUB_RESTART_HANG"; sleep 3; fi
 # With FAKE_SCHEMA (a file holding the database schema version), a restart models dillad serve:
 # the new release (fake v2) migrates to STUB_RESTART_MIGRATES_TO at start and then fails when
 # STUB_FAIL_V2 is set; the old one (v1, highest migration 16) refuses a newer schema. With
@@ -107,7 +108,7 @@ fi
 exit 0'
 # df -Pk DIR: STUB_DF_FREE KiB free (10 GB when unset). STUB_DF_BACKUPS puts /var/backups on a file system of its own.
 stub df 'for d in "$@"; do :; done
-dev=/dev/stub1; free="${STUB_DF_FREE:-10000000}"
+dev="${STUB_DF_SOURCE:-/dev/stub1}"; free="${STUB_DF_FREE:-10000000}"
 case "$d" in */var/backups/*) [ -z "${STUB_DF_BACKUPS:-}" ] || { dev=/dev/stub2; free="$STUB_DF_BACKUPS"; } ;; esac
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 echo "$dev 99999999 1 $free 1% /stub"'
@@ -268,8 +269,17 @@ backup)
 		echo "archive mode while written: $(stat -L -c %a "/proc/$$/fd/1")" >>"$FAKE_LOG"
 		echo "file size limit: $(ulimit -f)" >>"$FAKE_LOG"
 		echo "fake archive"
+		# A backup still running: its snapshot directory exists, the marker says so, and only a signal ends it.
+		if [ -n "${FAKE_BACKUP_HANG:-}" ]; then
+			mkdir "$DILLA_INSTALL_ROOT/var/lib/dillad/.backup-777"
+			echo snapshot >"$DILLA_INSTALL_ROOT/var/lib/dillad/.backup-777/dilla.sqlite"
+			: >"$FAKE_BACKUP_HANG"
+			exec sleep 30
+		fi
 		# A call that starts while the backup runs.
 		[ -z "${FAKE_CALL_STARTS:-}" ] || cp "$FAKE_CALL_STARTS" "$FAKE_ROOMS"
+		# A crash leaves the snapshot directory; a failure dillad handles does not.
+		case "${FAKE_BACKUP_SAYS:-}" in panic*) mkdir "$DILLA_INSTALL_ROOT/var/lib/dillad/.backup-778" ;; esac
 		[ -z "${FAKE_BACKUP_FAIL:-}" ] || { echo "${FAKE_BACKUP_SAYS:-backup: injected failure}" >&2; exit "$FAKE_BACKUP_FAIL"; }
 		;;
 	*) echo "dillad backup: unexpected arguments $*" >&2; exit 2 ;;
@@ -1251,6 +1261,7 @@ A="$(find "$ROOT/var/backups/dilla" -name 'pre-upgrade-*.tar.gz' 2>/dev/null || 
 	problems="$problems|stderr does not give the restore command for the pre-upgrade archive"
 # The order an operator types: stop, the previous pair, the restore (the archive before the pre-migration copy), start.
 order="$(printf '%s\n' "$ERR" | sed -n '/  3\. /,$p' | awk '/systemctl stop dilla/ { printf "stop " } /cp -p .*dillad.prev/ { printf "pair " } / restore --config=/ { printf "restore " } /systemctl start dilla/ { printf "start " } /pre-migration-/ { printf "copy " }')"
+has "$ERR" "in a root shell" && has "$ERR" "one more copy of the database" || problems="$problems|the root shell or the room a restore needs is not named"
 [ "$order" = "stop pair restore start copy " ] || problems="$problems|the archive's rollback steps are ordered: $order"
 has "$ERR" "dillad.prev" || problems="$problems|stderr does not say where the previous binary is"
 if [ -z "$problems" ]; then pass "a failed down migration never starts the previous binary on the newer schema"; else
@@ -1336,7 +1347,6 @@ for rc in 2 65 69 74 75 78; do
 	FAKE_BACKUP_FAIL=$rc KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
 	problems="$(nothing_replaced)"
 	case $rc in
-	2) want="v0.1.0-web3" ;;
 	69) want="could not read the database" ;;
 	74) want="could not read or write a file" ;;
 	75) want="data directory is in use" ;;
@@ -1345,7 +1355,26 @@ for rc in 2 65 69 74 75 78; do
 	esac
 	has "$ERR" "$want" || problems="$problems|the message does not say \"$want\""
 	has "$ERR" "injected failure" || problems="$problems|dillad's own message is not shown"
+	has "$ERR" "v0.1.0-web3" && problems="$problems|the installed binary is called too old"
 	report "a backup that fails with exit $rc stops the upgrade with nothing replaced"
+done
+
+# Exit 2 is a usage error, and also what a Go panic exits with: only dillad's own words tell a binary that is too old.
+for says in 'panic: runtime error: index out of range' 'flag provided but not defined: -include-blobs'; do
+	fresh_v1
+	FAKE_BACKUP_FAIL=2 FAKE_BACKUP_SAYS="$says" KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
+	problems="$(nothing_replaced)"
+	has "$ERR" "$says" || problems="$problems|dillad's own message is not shown"
+	case "$says" in
+	panic*)
+		has "$ERR" "exited 2" || problems="$problems|the exit status is not named"
+		has "$ERR" "v0.1.0-web3" && problems="$problems|a crash is called an old binary"
+		[ ! -e "$ROOT/var/lib/dillad/.backup-778" ] || problems="$problems|the crash's snapshot was left"
+		has "$ERR" "not cleaned up until a later backup finishes" || problems="$problems|the held attachment clean-up is not named"
+		;;
+	*) has "$ERR" "v0.1.0-web3" || problems="$problems|the first release with the command is not named" ;;
+	esac
+	report "a backup that exits 2 with \"${says%%:*}\" stops the upgrade with the right reason"
 done
 
 fresh_v1
@@ -1355,7 +1384,102 @@ problems=""
 [ "$RC" -ne 0 ] || problems="$problems|exit status 0, want a refusal"
 [ "$(cd "$ROOT" && sha256sum usr/local/bin/* etc/dilla/* etc/systemd/system/*)" = "$V1_SUM" ] || problems="$problems|an installed file changed"
 has "$ERR" "room-a: 2 participants" || problems="$problems|the room is not listed"
-report "a call that starts during the backup stops the upgrade with nothing replaced"
+[ "$(archives)" -eq 0 ] || problems="$problems|the archive of a refused upgrade was kept"
+report "a call that starts during the backup stops the upgrade with nothing replaced, and its archive goes"
+
+# One good upgrade, then three refused by the second live-call check: the only archive that pairs with dillad.prev stays,
+# alone, and is the newest. An upgrade that fails after the replacement keeps its archive: the rollback needs it.
+fresh_v1
+KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
+problems=""
+good="$(find "$ROOT/var/backups/dilla" -name 'pre-upgrade-*' 2>/dev/null || :)"
+[ "$RC" -eq 0 ] && [ -n "$good" ] || problems="$problems|the good upgrade failed or made no archive"
+for n in 1 2 3; do
+	echo "no live rooms" >"$TMP/rooms.now"
+	FAKE_ROOMS="$TMP/rooms.now" FAKE_CALL_STARTS="$TMP/rooms.live" KEEP_ROOT=1 run --upgrade --release-url "file://$REL"
+	[ "$RC" -ne 0 ] || problems="$problems|refusal $n exited 0"
+done
+left="$(find "$ROOT/var/backups/dilla" -name 'pre-upgrade-*' | LC_ALL=C sort | tr '\n' ' ')"
+[ "$left" = "$good " ] || problems="$problems|after three refusals: $left; want only $good"
+cmp -s "$ROOT/usr/local/bin/dillad.prev" "$FAKE" || problems="$problems|dillad.prev is not the release the archive pairs with"
+report "refused upgrades leave exactly the archive that pairs with dillad.prev"
+
+fresh_v1
+STUB_SYSTEMCTL_FAIL=restart KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
+problems=""
+[ "$RC" -ne 0 ] || problems="$problems|exit status 0, want a failed upgrade"
+[ "$(archives)" -eq 1 ] || problems="$problems|$(archives) archives, want the one this upgrade made"
+report "an upgrade that fails after the replacement keeps its archive"
+
+# A signal during the backup: to the installer alone (a service manager, a timeout) and to the whole process group
+# (Ctrl-C, a closed terminal). dash, Debian's sh, runs no EXIT trap for a signal nothing traps.
+# interrupt SHELL SIGNAL alone|group MARKER ENV...: starts an upgrade, waits for MARKER, signals it; sets RC and ERR.
+interrupt() {
+	i_shell="$1" i_sig="$2" i_to="$3" i_marker="$4"
+	shift 4
+	rm -f "$i_marker"
+	: >"$LOG"
+	# Job control gives the run a process group of its own, and INT its default action (a plain & would ignore it).
+	set -m
+	env PATH="$STUBS:$PATH" DILLA_INSTALL_ROOT="$ROOT" FAKE_LOG="$LOG" "$@" \
+		"$i_shell" "$INSTALL" --upgrade --release-url "file://$NEW" >"$TMP/out" 2>"$TMP/err" </dev/null &
+	i_pid=$!
+	set +m
+	i_n=0
+	while [ ! -e "$i_marker" ] && [ "$i_n" -lt 100 ]; do sleep 0.1; i_n=$((i_n + 1)); done
+	[ -z "${WHILE_RUNNING:-}" ] || "$WHILE_RUNNING"
+	i_from=$(date +%s)
+	if [ "$i_to" = group ]; then kill -s "$i_sig" -- "-$i_pid"; else kill -s "$i_sig" "$i_pid"; fi
+	RC=0
+	wait "$i_pid" 2>/dev/null || RC=$?
+	TOOK=$(($(date +%s) - i_from))
+	ERR="$(cat "$TMP/err")"
+}
+# Another backup, started while the installer's runs, and still writing: a sleep holds its snapshot open.
+other_backup() {
+	mkdir "$ROOT/var/lib/dillad/.backup-888"
+	sleep 20 >"$ROOT/var/lib/dillad/.backup-888/dilla.sqlite" &
+	OTHER=$!
+}
+SHELLS=sh
+if command -v dash >/dev/null 2>&1; then SHELLS="sh dash"; fi
+for shell in $SHELLS; do
+	for sig in HUP INT TERM; do
+		for to in alone group; do
+			fresh_v1
+			mkdir "$ROOT/var/lib/dillad/.backup-111" # left by an earlier run
+			WHILE_RUNNING=other_backup interrupt $shell $sig $to "$TMP/hang" FAKE_BACKUP_HANG="$TMP/hang"
+			kill "$OTHER" 2>/dev/null || :
+			problems=""
+			case $sig in HUP) want=129 ;; INT) want=130 ;; TERM) want=143 ;; esac
+			[ "$RC" -eq $want ] || problems="$problems|exit status $RC, want $want"
+			[ "$TOOK" -lt 10 ] || problems="$problems|the installer waited $TOOK s for the backup to end"
+			[ "$(cd "$ROOT" && sha256sum usr/local/bin/* etc/dilla/* etc/systemd/system/*)" = "$V1_SUM" ] || problems="$problems|an installed file changed"
+			[ "$(archives)" -eq 0 ] || problems="$problems|an archive was left: $(ls "$ROOT/var/backups/dilla")"
+			[ ! -e "$ROOT/var/lib/dillad/.backup-777" ] || problems="$problems|this run's snapshot was left"
+			grep -q "^runuser -u dillad -- rm -rf .*/.backup-777$" "$LOG" || problems="$problems|the snapshot was not removed as the service user"
+			[ -d "$ROOT/var/lib/dillad/.backup-111" ] || problems="$problems|an older snapshot was removed"
+			[ -d "$ROOT/var/lib/dillad/.backup-888" ] || problems="$problems|another backup's snapshot was removed while it ran"
+			has "$ERR" "$ROOT/var/lib/dillad/.backup-111" || problems="$problems|the older snapshot is not named"
+			has "$ERR" "Nothing was replaced" || problems="$problems|the message does not say nothing was replaced"
+			has "$ERR" "not cleaned up until a later backup finishes" || problems="$problems|the held attachment clean-up is not named"
+			report "$sig to the installer ($to, $shell) during the backup leaves nothing behind"
+		done
+	done
+done
+
+# After the replacement started a signal is not caught, as before this backup existed: the shell dies of it, nothing is
+# rolled back, and the archive and dillad.prev are there for the way back.
+for shell in $SHELLS; do
+	fresh_v1
+	interrupt $shell TERM alone "$TMP/hang" STUB_RESTART_HANG="$TMP/hang"
+	problems=""
+	[ "$RC" -eq 143 ] || problems="$problems|exit status $RC, want 143"
+	[ "$(archives)" -eq 1 ] || problems="$problems|$(archives) archives, want 1"
+	cmp -s "$ROOT/usr/local/bin/dillad" "$TMP/fake-v2" || problems="$problems|the new binary is not in place"
+	cmp -s "$ROOT/usr/local/bin/dillad.prev" "$FAKE" || problems="$problems|dillad.prev is not the previous binary"
+	report "TERM during the restart ($shell) keeps the archive and dillad.prev"
+done
 
 fresh_v1
 FAKE_VERIFY_FAIL=1 KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
@@ -1387,28 +1511,50 @@ STUB_DF_FREE=$((392 * 1024)) KEEP_ROOT=1 run --upgrade --release-url "file://$NE
 [ "$RC" -eq 0 ] || problems="$problems|exactly enough space was refused"
 report "too little disk for both files on one file system stops the upgrade and says how much is needed"
 
+# Snapshots that killed backups left take the room: they are named with their size and the command that removes them.
+fresh_v1
+big_db
+mkdir "$ROOT/var/lib/dillad/.backup-42" "$ROOT/var/lib/dillad/.backup-notes"
+head -c 3145728 /dev/zero >"$ROOT/var/lib/dillad/.backup-42/dilla.sqlite"
+STUB_DF_FREE=1000 KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
+problems="$(nothing_replaced)"
+has "$ERR" "$ROOT/var/lib/dillad/.backup-42 (3 MiB)" && has "$ERR" "runuser -u dillad -- rm -rf $ROOT/var/lib/dillad/.backup-42" ||
+	problems="$problems|the leftover, its size or the command to remove it is not named"
+has "$ERR" ".backup-notes" && problems="$problems|a directory dillad did not name is called a leftover"
+[ -d "$ROOT/var/lib/dillad/.backup-42" ] || problems="$problems|the leftover was removed"
+report "too little disk names the snapshots killed backups left"
+
 fresh_v1
 big_db
 STUB_DF_FREE=$((196 * 1024 - 1)) STUB_DF_BACKUPS=900000 KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
 problems="$(nothing_replaced)"
 has "$ERR" "196 MiB free in $ROOT/var/lib/dillad" || problems="$problems|the data directory's need is not named"
-STUB_DF_FREE=$((196 * 1024)) STUB_DF_BACKUPS=$((196 * 1024 - 1)) KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
+STUB_DF_FREE=$((400 * 1024)) STUB_DF_BACKUPS=$((196 * 1024 - 1)) KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
 problems="$problems$(nothing_replaced)"
 has "$ERR" "196 MiB free in $ROOT/var/backups/dilla" || problems="$problems|the backup directory's need is not named"
-# The same free space to the KiB is one pool under two names (btrfs subvolumes, ZFS datasets): both files must fit in it.
-STUB_DF_FREE=$((196 * 1024)) STUB_DF_BACKUPS=$((196 * 1024)) KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
+# Nearly the same free space is one pool under two names (btrfs subvolumes, ZFS datasets; the server writes between the
+# two reads): both files must fit in it.
+STUB_DF_FREE=$((196 * 1024)) STUB_DF_BACKUPS=$((196 * 1024 + 5000)) KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
 problems="$problems$(nothing_replaced)"
 has "$ERR" "392 MiB" || problems="$problems|a shared pool was counted twice"
-STUB_DF_FREE=$((196 * 1024)) STUB_DF_BACKUPS=$((196 * 1024 + 1)) KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
+STUB_DF_FREE=$((196 * 1024)) STUB_DF_BACKUPS=$((400 * 1024)) KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
 [ "$RC" -eq 0 ] || problems="$problems|enough space on both was refused"
 report "two file systems are checked one by one"
+
+# A df source with a space in it does not shift the columns; two tmpfs of one name are not one file system.
+fresh_v1
+big_db
+STUB_DF_SOURCE="//nas/my share" STUB_DF_FREE=3000 KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
+problems="$(nothing_replaced)"
+has "$ERR" "which has 2 MiB" || problems="$problems|the free space was read from another column"
+report "a file system whose name holds a space is read right"
 
 fresh_v1
 sed -i "s|^  path = .*|  path = '/nowhere/dilla.db'|" "$ROOT/etc/dilla/dilla.toml"
 V1_SUM="$(cd "$ROOT" && sha256sum usr/local/bin/* etc/dilla/* etc/systemd/system/*)"
 KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
 problems="$(nothing_replaced)"
-has "$ERR" "/nowhere/dilla.db" || problems="$problems|the path that was looked at is not named"
+has "$ERR" "[db]" && has "$ERR" "/nowhere/dilla.db" || problems="$problems|the path that was looked at is not named"
 report "a database the installer cannot find stops the upgrade rather than skipping the space check"
 
 fresh_v1
