@@ -49,6 +49,8 @@ fn a_panic_becomes_an_error_and_poisons_the_handle() {
     let s = open();
     assert_eq!(code(s.core.panic_now()), "E_PANICKED");
     assert_eq!(code(s.core.groups()), "E_CORE_POISONED");
+    assert_eq!(code(s.core.shut()), "ok");
+    assert_eq!(code(s.core.shut()), "ok");
 }
 
 #[cfg(feature = "panic-test")]
@@ -118,9 +120,15 @@ fn an_id_of_the_wrong_length_is_refused() {
 fn exported() -> Vec<(String, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = Vec::new();
+    // Only this form is read below, so no other may be used.
+    let plain = "\n#[uniffi::export]\n";
     for entry in std::fs::read_dir(src).unwrap() {
         let source = std::fs::read_to_string(entry.unwrap().path()).unwrap();
-        for item in source.split("\n#[uniffi::export]\n").skip(1) {
+        assert_eq!(
+            source.matches("[uniffi::export").count(),
+            source.matches(plain).count()
+        );
+        for item in source.split(plain).skip(1) {
             // An item at the margin ends at the first closing brace at the margin.
             let item = item.split("\n}").next().unwrap();
             for function in item.split("pub fn ").skip(1) {
@@ -144,13 +152,57 @@ fn every_exported_function_can_fail() {
         // Kotlin's generated class has a close() of its own.
         assert_ne!(name, "close");
     }
-    // The reader above sees the whole surface (the 55 of the plan and `panic_now`), and what must stay in Rust is not on it.
+    // The reader above sees the whole surface (the 55 of the plan, `reveal` and `panic_now`), and what must stay in Rust is not on it.
     let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
     for present in ["open", "shut", "timeline", "outbox", "convert_store"] {
         assert!(names.contains(&present), "{present} was not read");
     }
-    assert_eq!(names.len(), 56);
+    assert_eq!(names.len(), 57);
     for inside in ["call_media_epoch", "signup_begin", "signup_complete"] {
         assert!(!names.contains(&inside), "{inside} is exported");
     }
+}
+
+#[test]
+fn a_store_that_is_shut_answers_that_and_shuts_again() {
+    let s = open();
+    assert_eq!(code(s.core.shut()), "ok");
+    assert_eq!(code(s.core.groups()), "E_CORE_SHUT");
+    assert_eq!(code(s.core.shut()), "ok");
+}
+
+#[test]
+fn a_session_is_decoded_and_its_token_is_asked_for() {
+    let s = open();
+    assert!(s.core.session().unwrap().is_none());
+    // A session belongs to a device that has at least begun to enrol.
+    s.core.enrol_begin(vec![7; 16]).unwrap();
+    s.core.session_store("a-token".to_owned(), 20, 10).unwrap();
+    let session = s.core.session().unwrap().unwrap();
+    assert_eq!((session.expires, session.idle_expires), (20, 10));
+    assert!(session.token.reveal().unwrap() == "a-token");
+    s.core.session_clear().unwrap();
+    assert!(s.core.session().unwrap().is_none());
+}
+
+/// Kotlin's `toString()` and Swift's `print` of a record show every field.
+#[test]
+fn no_record_has_a_secret_in_a_field() {
+    let source = include_str!("../src/records.rs");
+    let mut fields = 0;
+    for record in source.split("uniffi::Record)]\n").skip(1) {
+        for line in record.split("\n}").next().unwrap().lines() {
+            let Some(field) = line.trim().strip_prefix("pub ") else {
+                continue;
+            };
+            fields += 1;
+            for secret in ["token", "key", "secret", "password", "nonce"] {
+                assert!(
+                    !field.contains(secret) || field == "token: Arc<SessionToken>,",
+                    "{field}"
+                );
+            }
+        }
+    }
+    assert!(fields > 50, "only {fields} fields were read");
 }

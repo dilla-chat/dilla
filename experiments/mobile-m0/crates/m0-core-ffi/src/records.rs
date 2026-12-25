@@ -1,12 +1,15 @@
 //! The rows the screens read, decoded from the core's CBOR: one field for each element, in the wire's order.
 //!
-//! None of them derives `Debug`: they hold messages, ids and the session's token.
+//! **Never log a record.** Kotlin's `toString()` and Swift's `print` of one show every field, and they hold messages and
+//! ids. None derives `Debug`, which stops only Rust. No secret is a field: the session's token is behind an object.
 
-use crate::M0Error;
+use crate::store::wipe;
+use crate::{M0Error, guard};
 use dilla_core::cbor::{CborError, Decoder, decode_strict};
 use dilla_core::client::{PushedList as CorePushed, RemovalFeedEntry};
+use std::sync::Arc;
 
-/// One row of `ClientCore::timeline`.
+/// One row of `ClientCore::timeline`. Never log a row: printing it shows the message.
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TimelineRow {
     pub seq: u64,
@@ -115,10 +118,27 @@ pub struct IdentityState {
     pub list_published: bool,
 }
 
+/// The session's token. Printing the object shows nothing of it; only `reveal` answers it.
+#[derive(uniffi::Object)]
+pub struct SessionToken(String);
+
+#[uniffi::export]
+impl SessionToken {
+    pub fn reveal(&self) -> Result<String, M0Error> {
+        guard(|| Ok(self.0.clone()))
+    }
+}
+
+impl Drop for SessionToken {
+    fn drop(&mut self) {
+        wipe(&mut std::mem::take(&mut self.0).into_bytes());
+    }
+}
+
 /// `ClientCore::session`.
-#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct SessionState {
-    pub token: String,
+    pub token: Arc<SessionToken>,
     pub expires: u64,
     pub idle_expires: u64,
 }
@@ -319,7 +339,7 @@ pub(crate) fn session(d: &mut Decoder<'_>) -> Result<Option<SessionState>, CborE
     optional(d, |d| {
         d.array(3)?;
         Ok(SessionState {
-            token: text(d)?,
+            token: Arc::new(SessionToken(text(d)?)),
             expires: d.uint()?,
             idle_expires: d.uint()?,
         })

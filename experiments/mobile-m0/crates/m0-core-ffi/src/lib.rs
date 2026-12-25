@@ -11,13 +11,14 @@ mod store;
 
 pub use records::{
     ActivityRow, AttachmentSummary, GroupRow, IdentityState, Preview, PushedList, Reaction,
-    RemovalEntry, Reply, SessionState, ThreadSummary, TimelineRow,
+    RemovalEntry, Reply, SessionState, SessionToken, ThreadSummary, TimelineRow,
 };
 pub use store::{HeaderMode, LockMode, SALT_LEN, open_connection};
 
 use dilla_core::client::{ClientCore, ClientError};
 use dilla_core::mls::ConnHandle;
 use sha2::{Digest, Sha256};
+use std::io::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 use store::{Key, Lock, sql_error};
@@ -56,7 +57,12 @@ impl From<ClientError> for M0Error {
 /// would print it is replaced for the whole process at the first call.
 fn guard<T>(body: impl FnOnce() -> Result<T, M0Error>) -> Result<T, M0Error> {
     static HOOK: Once = Once::new();
-    HOOK.call_once(|| std::panic::set_hook(Box::new(|_| eprintln!("E_PANICKED"))));
+    // `eprintln!` would panic in turn, and so abort, where nothing can be written.
+    HOOK.call_once(|| {
+        std::panic::set_hook(Box::new(|_| {
+            let _ = writeln!(std::io::stderr(), "E_PANICKED");
+        }))
+    });
     // A half-changed handle is not used again: the panic poisons its mutex.
     catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|_| Err(M0Error::new("E_PANICKED")))
 }
@@ -90,6 +96,7 @@ pub struct M0Core(Mutex<Option<Open>>);
 
 impl M0Core {
     /// Runs `f` on the open client. After a panic every call answers `E_CORE_POISONED`, after `shut` `E_CORE_SHUT`.
+    /// The store is locked for the whole of `f`: a call from inside it to this handle would wait for itself.
     pub fn with_client<T>(
         &self,
         f: impl FnOnce(&mut ClientCore) -> Result<T, ClientError>,
@@ -104,8 +111,9 @@ impl M0Core {
 
 #[uniffi::export]
 impl M0Core {
-    /// Opens the store, or makes an empty one. `E_STORE_LOCKED` while another process holds the lock, `E_STORE_KEY` when
-    /// the key does not decrypt the file.
+    /// Opens the store, or makes an empty one. `E_STORE_LOCKED` while another open store holds the lock, in this
+    /// process or another; `E_STORE_KEY` when the key does not decrypt the file, or an encrypted header is opened as a
+    /// readable one; `E_STORE_SQL` when a readable header is opened as an encrypted one.
     #[uniffi::constructor]
     pub fn open(
         path: String,
@@ -119,7 +127,7 @@ impl M0Core {
             let salt = store::salt(salt)?;
             let lock = match lock {
                 LockMode::None => None,
-                LockMode::Held => Some(Lock::take(&path)?),
+                LockMode::Held => Some(Lock::take(&store::located(&path)?)?),
             };
             let conn = open_connection(&path, &key.0, salt.as_ref(), header)?;
             let core = ClientCore::open(Arc::clone(&conn))?;
@@ -572,7 +580,8 @@ impl M0Core {
 }
 
 /// Copies a store with the desktop's header into a new file with a readable one. `E_STORE_EXISTS` when `to` is there
-/// already; `from` is left as it is.
+/// (or its log or journal), `E_STORE_LOCKED` when either store is open with the lock. `from` keeps its rows; a log left
+/// beside it is written into it. Any other failure leaves no `to`.
 #[uniffi::export]
 pub fn convert_store(
     from: String,
@@ -582,8 +591,9 @@ pub fn convert_store(
     salt: Vec<u8>,
 ) -> Result<(), M0Error> {
     guard(|| {
-        let (from_key, key) = (Key::take(from_key)?, Key::take(key)?);
-        store::convert(&from, &from_key, &to, &key, exact(&salt)?)
+        // Both are taken, and so wiped, before either is refused.
+        let (from_key, key) = (Key::take(from_key), Key::take(key));
+        store::convert(&from, &from_key?, &to, &key?, exact(&salt)?)
     })
 }
 

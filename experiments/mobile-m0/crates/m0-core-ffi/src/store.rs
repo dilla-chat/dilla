@@ -6,9 +6,14 @@ use dilla_core::native_store::{self, KEY_LEN, KeyError};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
-use std::fs::{File, OpenOptions};
+#[cfg(not(target_os = "android"))]
+use std::ffi::{CStr, CString, c_char, c_int, c_uint};
+use std::fs::{File, OpenOptions, Permissions};
+use std::io::ErrorKind;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
+#[cfg(not(target_os = "android"))]
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,6 +21,8 @@ use std::time::Duration;
 pub const SALT_LEN: usize = 16;
 /// How much of page 1 a readable store leaves plain: SQLite's magic, page size and format, the counters.
 const PLAIN_HEADER: usize = 32;
+/// Read and write for this user only.
+const PRIVATE: u32 = 0o600;
 /// The desktop's (`dilla-client/src/store.rs`).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -41,7 +48,8 @@ pub enum LockMode {
 pub(crate) struct Key(pub [u8; KEY_LEN]);
 
 impl Key {
-    /// Takes the bytes that came over the boundary and wipes them, whatever their length.
+    /// Takes the bytes that came over the boundary and wipes them, whatever their length. UniFFI's buffer they were
+    /// copied from, and the caller's own copy, are not wiped: a finding for the product.
     pub fn take(mut bytes: Vec<u8>) -> Result<Self, M0Error> {
         let key = <[u8; KEY_LEN]>::try_from(bytes.as_slice()).map(Self);
         wipe(&mut bytes);
@@ -56,7 +64,7 @@ impl Drop for Key {
 }
 
 /// Best effort: `black_box` keeps the write from being optimised away in practice. The product uses `zeroize`.
-fn wipe(bytes: &mut [u8]) {
+pub(crate) fn wipe(bytes: &mut [u8]) {
     bytes.fill(0);
     std::hint::black_box(bytes);
 }
@@ -68,39 +76,61 @@ pub(crate) fn salt(bytes: Option<Vec<u8>>) -> Result<Option<[u8; SALT_LEN]>, M0E
 }
 
 /// Opens the store, or makes an empty one, proves the key with a read and puts it in WAL mode.
-/// `Readable` needs a salt and `Encrypted` takes none (`E_INPUT`).
+/// `Readable` needs a salt and `Encrypted` takes none (`E_INPUT`, and no file is made).
+///
+/// SQLite makes the file itself. Code beside it must never open the database file: closing any descriptor of a file
+/// drops all of the process's POSIX locks on it, those of another open connection too.
 pub fn open_connection(
     path: &str,
     key: &[u8; KEY_LEN],
     salt: Option<&[u8; SALT_LEN]>,
     header: HeaderMode,
 ) -> Result<ConnHandle, M0Error> {
-    let path = Path::new(path);
-    private_file().create(true).open(path).map_err(not_opened)?;
-    let conn = connect(path, key, salt, header)?;
+    let conn = connect(&located(path)?, key, salt, header, true)?;
     native_store::use_wal(&conn).map_err(key_error)?;
     conn.execute_batch("PRAGMA synchronous = FULL")
         .map_err(|e| sql_error(&e))?;
     Ok(Arc::new(Mutex::new(conn)))
 }
 
-/// Opens and keys an existing file, and leaves its journal mode alone.
+/// The path with every link in its folder followed, so that one store has one name, and one lock.
+pub(crate) fn located(path: &str) -> Result<PathBuf, M0Error> {
+    let path = Path::new(path);
+    let name = path.file_name().ok_or_else(|| M0Error::new("E_INPUT"))?;
+    let folder = match path.parent() {
+        Some(folder) if folder != Path::new("") => folder,
+        _ => Path::new("."),
+    };
+    // M0: an app's own folder may be behind a link (/var on iOS, /data/user/0 on Android). Tasks 3 and 4 confirm on a
+    // phone that the folder can be resolved and the store then opens under SQLITE_OPEN_NOFOLLOW.
+    Ok(folder.canonicalize().map_err(not_opened)?.join(name))
+}
+
+/// Opens and keys a file, makes it first if `create`, and leaves its journal mode alone.
 fn connect(
     path: &Path,
     key: &[u8; KEY_LEN],
     salt: Option<&[u8; SALT_LEN]>,
     header: HeaderMode,
+    create: bool,
 ) -> Result<Connection, M0Error> {
-    // M0: without the desktop's SQLITE_OPEN_NOFOLLOW, with which SQLite refuses a link anywhere in the path. Question
-    // for Tasks 3 and 4, on a phone: is the app's folder behind a link (/var on iOS, /data/user/0 on Android)?
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_FULL_MUTEX;
+    // NOFOLLOW refuses a link anywhere in the path: `located` has followed those of the folder.
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_NOFOLLOW
+        | OpenFlags::SQLITE_OPEN_FULL_MUTEX;
+    flags.set(OpenFlags::SQLITE_OPEN_CREATE, create);
+    let prepare = |conn: &Connection| {
+        // For this user only, as the desktop makes its store. By name, not through a descriptor, and before anything is
+        // written; SQLite gives the files beside it the same mode.
+        std::fs::set_permissions(path, Permissions::from_mode(PRIVATE))
+            .map_err(|_| rusqlite::Error::InvalidPath(PathBuf::new()))?;
+        conn.busy_timeout(BUSY_TIMEOUT)
+    };
     match (header, salt) {
-        (HeaderMode::Encrypted, None) => {
-            native_store::open_keyed(path, flags, key, |c| c.busy_timeout(BUSY_TIMEOUT))
-                .map(|keyed| keyed.conn)
-                .map_err(key_error)
-        }
-        (HeaderMode::Readable, Some(salt)) => connect_readable(path, flags, key, salt),
+        (HeaderMode::Encrypted, None) => native_store::open_keyed(path, flags, key, prepare)
+            .map(|keyed| keyed.conn)
+            .map_err(key_error),
+        (HeaderMode::Readable, Some(salt)) => connect_readable(path, flags, key, salt, prepare),
         _ => Err(M0Error::new("E_INPUT")),
     }
 }
@@ -112,12 +142,13 @@ fn connect_readable(
     flags: OpenFlags,
     key: &[u8; KEY_LEN],
     salt: &[u8; SALT_LEN],
+    prepare: impl Fn(&Connection) -> rusqlite::Result<()>,
 ) -> Result<Connection, M0Error> {
     if key.iter().all(|b| *b == 0) {
         return Err(M0Error::new("E_STORE_KEY"));
     }
     let conn = Connection::open_with_flags(path, flags).map_err(not_opened)?;
-    conn.busy_timeout(BUSY_TIMEOUT).map_err(not_opened)?;
+    prepare(&conn).map_err(not_opened)?;
     // Until the key is proven, closing must not copy a WAL into the file.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
         .map_err(|e| sql_error(&e))?;
@@ -159,26 +190,30 @@ fn key_statement(key: &[u8; KEY_LEN], salt: &[u8; SALT_LEN]) -> String {
     s
 }
 
-/// The lock file, held by this process until it is dropped. The file stays: deleting it while another process waits
+/// The lock file, held by this open of the store until it is dropped: another one is refused, in this process too. The file stays: deleting it while another process waits
 /// would let two hold different files.
 pub(crate) struct Lock(#[allow(dead_code)] File);
 
 impl Lock {
-    pub fn take(path: &str) -> Result<Self, M0Error> {
+    /// `path` as [`located`] gives it.
+    pub fn take(path: &Path) -> Result<Self, M0Error> {
         // LOCK_EX | LOCK_NB, the same numbers on Linux, Android and Apple's systems. Declared here because std may not
         // offer file locks on Android, and libc is not among this crate's dependencies.
         const EXCLUSIVE_NOW: i32 = 2 | 4;
         unsafe extern "C" {
             safe fn flock(fd: i32, operation: i32) -> i32;
         }
-        let file = private_file()
+        let file = OpenOptions::new()
+            .write(true)
             .create(true)
-            .open(beside(Path::new(path), ".lock"))
+            .truncate(false)
+            .mode(PRIVATE)
+            .open(beside(path, ".lock"))
             .map_err(not_opened)?;
         if flock(file.as_raw_fd(), EXCLUSIVE_NOW) == 0 {
             return Ok(Self(file));
         }
-        let held = std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock;
+        let held = std::io::Error::last_os_error().kind() == ErrorKind::WouldBlock;
         Err(M0Error::new(if held {
             "E_STORE_LOCKED"
         } else {
@@ -196,21 +231,105 @@ pub(crate) fn convert(
     key: &Key,
     salt: &[u8; SALT_LEN],
 ) -> Result<(), M0Error> {
-    let to = Path::new(to);
-    if to.try_exists().map_err(not_opened)? {
-        return Err(M0Error::new("E_STORE_EXISTS"));
-    }
-    // What the open app would still write would not be in the copy.
-    let _lock = Lock::take(from)?;
-    let stage = beside(to, ".part");
-    let copied = copy(Path::new(from), from_key, &stage, key, salt)
-        .and_then(|()| std::fs::rename(&stage, to).map_err(not_opened));
-    if copied.is_err() {
-        for suffix in ["", "-journal", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(beside(&stage, suffix));
+    let (from, to) = (located(from)?, located(to)?);
+    // What the open app would still write would not be in the copy, and a store that is open is not replaced.
+    let _from_lock = Lock::take(&from)?;
+    let _to_lock = Lock::take(&to)?;
+    // SQLite would play a leftover log or journal into the new store.
+    for suffix in ["", "-wal", "-journal"] {
+        if exists(&beside(&to, suffix))? {
+            return Err(M0Error::new("E_STORE_EXISTS"));
         }
     }
-    copied
+    let stage = beside(&to, ".part");
+    remove(&stage);
+    let copied = copy(&from, from_key, &stage, key, salt).and_then(|()| rename_to_new(&stage, &to));
+    if copied.is_err() {
+        remove(&stage);
+        return copied;
+    }
+    // The caller may delete the source next, so the new name must be on the disk.
+    let synced = to.parent().map_or(Ok(()), |folder| {
+        File::open(folder).and_then(|f| f.sync_all())
+    });
+    synced.map_err(|e| {
+        remove(&to);
+        not_opened(e)
+    })
+}
+
+/// Without following a link: one that points nowhere is there too.
+fn exists(path: &Path) -> Result<bool, M0Error> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(not_opened(e)),
+    }
+}
+
+/// Removes a copy of this process that is not in use, with what SQLite leaves beside it.
+fn remove(path: &Path) {
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(beside(path, suffix));
+    }
+}
+
+/// Renames, and answers `E_STORE_EXISTS` instead of replacing a file.
+#[cfg(not(target_os = "android"))]
+fn rename_to_new(from: &Path, to: &Path) -> Result<(), M0Error> {
+    let c_text = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(not_opened);
+    if rename_exclusive(&c_text(from)?, &c_text(to)?) == 0 {
+        return Ok(());
+    }
+    Err(match std::io::Error::last_os_error().kind() {
+        ErrorKind::AlreadyExists => M0Error::new("E_STORE_EXISTS"),
+        _ => not_opened(()),
+    })
+}
+
+#[cfg(target_vendor = "apple")]
+fn rename_exclusive(from: &CStr, to: &CStr) -> c_int {
+    const RENAME_EXCL: c_uint = 4;
+    unsafe extern "C" {
+        fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
+    }
+    // SAFETY: both strings end in NUL and outlive the call, which keeps neither.
+    unsafe { renamex_np(from.as_ptr(), to.as_ptr(), RENAME_EXCL) }
+}
+
+#[cfg(target_os = "linux")]
+fn rename_exclusive(from: &CStr, to: &CStr) -> c_int {
+    const AT_FDCWD: c_int = -100;
+    const RENAME_NOREPLACE: c_uint = 1;
+    unsafe extern "C" {
+        fn renameat2(
+            from_dir: c_int,
+            from: *const c_char,
+            to_dir: c_int,
+            to: *const c_char,
+            flags: c_uint,
+        ) -> c_int;
+    }
+    // SAFETY: both strings end in NUL and outlive the call, which keeps neither.
+    unsafe {
+        renameat2(
+            AT_FDCWD,
+            from.as_ptr(),
+            AT_FDCWD,
+            to.as_ptr(),
+            RENAME_NOREPLACE,
+        )
+    }
+}
+
+/// M0: Android's C library has `renameat2` from API 30 only, and the app starts at 28. So here only the lock on `to`
+/// keeps a file from being replaced; a store opened with `LockMode::None` between these two lines is not safe.
+#[cfg(target_os = "android")]
+fn rename_to_new(from: &Path, to: &Path) -> Result<(), M0Error> {
+    if exists(to)? {
+        return Err(M0Error::new("E_STORE_EXISTS"));
+    }
+    std::fs::rename(from, to).map_err(not_opened)
 }
 
 fn copy(
@@ -220,13 +339,8 @@ fn copy(
     key: &Key,
     salt: &[u8; SALT_LEN],
 ) -> Result<(), M0Error> {
-    let source = connect(from, &from_key.0, None, HeaderMode::Encrypted)?;
-    let file = private_file()
-        .create(true)
-        .truncate(true)
-        .open(stage)
-        .map_err(not_opened)?;
-    let mut target = connect(stage, &key.0, Some(salt), HeaderMode::Readable)?;
+    let source = connect(from, &from_key.0, None, HeaderMode::Encrypted, false)?;
+    let mut target = connect(stage, &key.0, Some(salt), HeaderMode::Readable, true)?;
     let step = Backup::new(&source, &mut target)
         .and_then(|backup| backup.step(-1))
         .map_err(|e| sql_error(&e))?;
@@ -234,18 +348,17 @@ fn copy(
         return Err(M0Error::new("E_STORE_BUSY"));
     }
     // One whole file, without a WAL beside it, before it is renamed.
-    target
-        .query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))
+    let mode: String = target
+        .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
         .map_err(|e| sql_error(&e))?;
+    if mode != "delete" {
+        return Err(M0Error::new("E_STORE_SQL"));
+    }
     target.close().map_err(|(_, e)| sql_error(&e))?;
-    file.sync_all().map_err(not_opened)
-}
-
-/// Read and write for this user only, as the desktop makes its store.
-fn private_file() -> OpenOptions {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).mode(0o600);
-    options
+    // No connection is left on the copy, so opening it here drops no lock.
+    File::open(stage)
+        .and_then(|f| f.sync_all())
+        .map_err(not_opened)
 }
 
 fn beside(path: &Path, suffix: &str) -> PathBuf {
@@ -280,4 +393,27 @@ fn code_error(code: Option<ErrorCode>) -> M0Error {
         Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => "E_STORE_BUSY",
         _ => "E_STORE_SQL",
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rename_replaces_nothing() {
+        let dir = std::env::temp_dir().join(format!("m0-rename-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        std::fs::write(&from, "new").unwrap();
+        std::fs::write(&to, "old").unwrap();
+        assert_eq!(
+            rename_to_new(&from, &to),
+            Err(M0Error::new("E_STORE_EXISTS"))
+        );
+        assert_eq!(std::fs::read(&to).unwrap(), b"old");
+        std::fs::remove_file(&to).unwrap();
+        assert_eq!(rename_to_new(&from, &to), Ok(()));
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
