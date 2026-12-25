@@ -1,0 +1,33 @@
+# The spike's app for the iPhone, as XcodeGen reads it. The project it makes is never committed.
+#   $M0/scripts/build-ios.sh <device|simulator>, then in this folder: $M0_OUT/tools/xcodegen/bin/xcodegen generate
+# No team is named here. Who signs picks it in Xcode, in the generated project only.
+name: M0
+options:
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  binding:
+    path: ../target/ios/binding # $M0_OUT on a Mac
+targets:
+  M0:
+    type: application
+    platform: iOS
+    sources:
+      - App
+    dependencies:
+      - package: binding
+        product: m0_core_ffi
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.dilla.m0 # never chat.dilla.app
+        INFOPLIST_FILE: App/Info.plist
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        M0_COMMIT: unknown # xcodebuild … M0_COMMIT="$(git -C "$ROOT" rev-parse --short HEAD)"
+schemes:
+  M0:
+    build:
+      targets:
+        M0: all
+    run:
+      config: Release # A debug build's numbers do not count.

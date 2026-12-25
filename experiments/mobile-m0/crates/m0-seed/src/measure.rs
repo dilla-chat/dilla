@@ -8,7 +8,6 @@ use crate::{Plan, Store, sync};
 use m0_core_ffi::LockMode;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::os::fd::AsRawFd as _;
 use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
@@ -102,6 +101,10 @@ fn pages(store: &Store, big_messages: u64) -> Result<Vec<f64>, &'static str> {
 pub fn measure(dir: &Path, json: &Path) -> Result<(), &'static str> {
     refuse_debug(cfg!(debug_assertions))?;
     let (store, counts) = Store::read(dir)?;
+    // The method needs a file that is not in memory, and /proc.
+    if !cfg!(target_os = "linux") {
+        return Err("E_NOT_LINUX");
+    }
     let full = Plan::FULL.shape();
     if counts["messages"] != full.messages || counts["big_messages"] != full.big_messages {
         return Err("E_NOT_THE_FULL_STORE");
@@ -180,13 +183,21 @@ fn ms_since(start: Instant) -> f64 {
 }
 
 /// Makes the next open read the file from the disk. Like `sync`, only while this process has no connection to it.
+#[cfg(target_os = "linux")]
 fn drop_from_page_cache(path: &Path) {
+    use std::os::fd::AsRawFd as _;
     // The kernel drops only pages that are written.
     sync(path);
     let file = std::fs::File::open(path).expect("the store's file");
     // SAFETY: the descriptor is open for the length of the call, which reads and writes no memory of ours.
     let refused = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
     assert_eq!(refused, 0, "posix_fadvise");
+}
+
+/// macOS has no such call. The seeder builds there for its stores, and `measure` refuses.
+#[cfg(not(target_os = "linux"))]
+fn drop_from_page_cache(path: &Path) {
+    sync(path);
 }
 
 fn first_line(path: &str) -> String {
