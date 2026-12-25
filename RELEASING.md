@@ -88,11 +88,15 @@ What the GitHub release shows:
    gate then refuses the tag. See whether it has started:
 
    ```sh
-   gh run list --workflow server.yml --branch main --event push --commit <merge sha>
+   gh run list --workflow server.yml --branch main --event push --commit <merge sha> \
+     --json databaseId,status,conclusion --jq '.[] | "run \(.databaseId): \(.status) \(.conclusion)"'
    ```
 
-   `pending` means it still waits for the run before it. `in_progress` or a green result is safe: a later merge does
-   not cancel a run that has started.
+   It prints one line, such as `run 51786016212: in_progress`. **`in_progress` means started**, and `completed success`
+   means done: a later merge cancels neither. `completed` with
+   any other word means the gate will refuse the tag: `docs/dev/testing.md`, "When the gate refuses". With `pending`,
+   any other status or no line at all, wait and ask again. Without `--json`, a terminal shows
+   the same `*` for a waiting run and a started one.
 
 3. Watch "server release". The `tag` job checks that the tag is the ref the run is on, that the commit is on `main`
    and that the tree has a green `server` run on `main` (never a pull request run; the gate waits up to 150 minutes for
@@ -303,9 +307,11 @@ stays unreleased, and the next alpha takes its place.
   release.
 - **If `build-win` in "desktop sign" fails at "Build the Windows setup"**, read its message. Never re-run that sign
   run: `build-win` runs on the first attempt only.
-  - "gh release download of the pinned bridge failed 3 times": GitHub did not deliver the file. The draft still holds
-    only the five Linux files. When the run has ended, dispatch a fresh "desktop sign", with the command and the rules
-    in [When a desktop run fails](#when-a-desktop-run-fails). It is a full run, with a new Mac job.
+  - "gh release download of the pinned bridge failed 3 times": read `gh`'s own line above it. If it says
+    that the release was not found or that no asset matches, a fresh run fails the same way: go on as in the next point.
+    Otherwise GitHub did not deliver the file. The draft still holds only the five Linux files. When the run has ended,
+    dispatch a fresh "desktop sign", with the command and the rules in
+    [When a desktop run fails](#when-a-desktop-run-fails). It is a full run, with a new Mac job.
   - "SHA-256 does not match the pin", or "must hold exactly one": a fresh run fails the same way. Do as for a digest
     that does not match, above. This tag stays unreleased and the next alpha takes its place.
 
