@@ -1,8 +1,10 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/dilla-chat/dilla/internal/id"
@@ -119,30 +121,79 @@ func TestAModerationRemovalOfAPrunedMessageNeedsItsFingerprint(t *testing.T) {
 	}
 }
 
+// FindMessage answers the same origin before and after the prune, the class included, and says which row it read.
+func TestFindMessageAnswersFromEitherRow(t *testing.T) {
+	ctx := context.Background()
+	for engine, repo := range engines(t) {
+		t.Run(engine, func(t *testing.T) {
+			f := newPrunedMessages(ctx, t, repo)
+			if _, err := store.FindMessage(ctx, repo, f.group, f.noFingerprint); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("a pruned message with no fingerprint = %v, want ErrNotFound", err)
+			}
+			if got, err := store.FindMessage(ctx, repo, f.group, f.tombstone); err != nil || got.Pruned || got.DeletedAt == nil {
+				t.Fatalf("a tombstone = %+v, %v; want its delete, from the message row", got, err)
+			}
+			reaction := uint8(1)
+			for i, class := range []*uint8{nil, &reaction} {
+				seq := f.tombstone + 1 + uint64(i)
+				row := fingerprintOf(f.group, f.channel, seq, 105)
+				row.UploaderDevice, row.UploaderUser, row.Class = f.device.ID, f.device.UserID, class
+				if err := repo.PutAppMessage(ctx, store.AppMessageRow{GroupID: f.group, Seq: seq, Epoch: row.Epoch, UploaderDevice: row.UploaderDevice,
+					Blob: []byte("ciphertext"), CommitmentC: row.CommitmentC, FrankingTag: row.FrankingTag, Created: row.RecvTS, FrankingKeyID: row.FrankingKeyID, Class: class}); err != nil {
+					t.Fatal(err)
+				}
+				if err := repo.PutFingerprint(ctx, row); err != nil {
+					t.Fatal(err)
+				}
+				var origins []store.MessageOrigin
+				for _, pruned := range []bool{false, true} {
+					if pruned {
+						if _, err := repo.PruneAppMessages(ctx, f.group, seq, 0, 0); err != nil {
+							t.Fatal(err)
+						}
+					}
+					got, err := store.FindMessage(ctx, repo, f.group, seq)
+					if err != nil || got.Pruned != pruned || !reflect.DeepEqual(got.Class, class) || got.DeletedAt != nil {
+						t.Fatalf("message %d, pruned %v = %+v, %v", seq, pruned, got, err)
+					}
+					if author, err := got.Author(ctx, repo); err != nil || author != f.device.UserID {
+						t.Fatalf("message %d, pruned %v: author %v, %v; want %v", seq, pruned, author, err, f.device.UserID)
+					}
+					origins = append(origins, got)
+				}
+				a, b := origins[0], origins[1]
+				if a.GroupID != b.GroupID || a.Seq != b.Seq || a.Epoch != b.Epoch || a.UploaderDevice != b.UploaderDevice || a.RecvTS != b.RecvTS ||
+					a.FrankingKeyID != b.FrankingKeyID || !bytes.Equal(a.CommitmentC, b.CommitmentC) || !bytes.Equal(a.FrankingTag, b.FrankingTag) {
+					t.Fatalf("message %d differs once pruned: %+v, then %+v", seq, a, b)
+				}
+			}
+		})
+	}
+}
+
 // prunedMessages is a text group whose first two messages were pruned: one stored without a fingerprint row, one with.
 // The third is a tombstone the prune has not reached, with its fingerprint row.
 type prunedMessages struct {
-	community, group                 id.ID
+	community, channel, group        id.ID
 	device                           store.DeviceRow
 	noFingerprint, pruned, tombstone uint64
 }
 
 func newPrunedMessages(ctx context.Context, t *testing.T, repo store.Repository) prunedMessages {
 	t.Helper()
-	f := prunedMessages{community: seedCommunity(ctx, t, repo), group: id.New(), noFingerprint: 1, pruned: 2, tombstone: 3}
+	f := prunedMessages{community: seedCommunity(ctx, t, repo), channel: id.New(), group: id.New(), noFingerprint: 1, pruned: 2, tombstone: 3}
 	f.device = store.DeviceRow{ID: id.New(), UserID: seedUser(ctx, t, repo).ID, DSKPub: make([]byte, 32), CredentialBlob: []byte{1}, Created: 100, LastSeen: 100}
-	channel := id.New()
 	for _, err := range []error{
 		repo.CreateDevice(ctx, f.device),
-		repo.CreateChannel(ctx, store.ChannelRow{ID: channel, CommunityID: &f.community, Name: "general", SettingsJSON: []byte(`{}`), HostPolicyVersion: 1, Created: 100}),
-		repo.CreateGroup(ctx, store.GroupRow{GroupID: f.group, Binding: []byte{0x80}, Kind: 0, CommunityID: &f.community, TargetID: channel, Ciphersuite: 1, Epoch: 1, ExternalSenderKeyID: id.New(), E2EEVersion: 1, MediaVersion: 1, PolicyVersion: 1, Created: 100}),
+		repo.CreateChannel(ctx, store.ChannelRow{ID: f.channel, CommunityID: &f.community, Name: "general", SettingsJSON: []byte(`{}`), HostPolicyVersion: 1, Created: 100}),
+		repo.CreateGroup(ctx, store.GroupRow{GroupID: f.group, Binding: []byte{0x80}, Kind: 0, CommunityID: &f.community, TargetID: f.channel, Ciphersuite: 1, Epoch: 1, ExternalSenderKeyID: id.New(), E2EEVersion: 1, MediaVersion: 1, PolicyVersion: 1, Created: 100}),
 	} {
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	for seq := f.noFingerprint; seq <= f.tombstone; seq++ {
-		row := fingerprintOf(f.group, channel, seq, 101)
+		row := fingerprintOf(f.group, f.channel, seq, 101)
 		row.UploaderDevice = f.device.ID
 		if err := repo.PutAppMessage(ctx, store.AppMessageRow{GroupID: f.group, Seq: seq, Epoch: row.Epoch, UploaderDevice: row.UploaderDevice, Blob: []byte("ciphertext"), CommitmentC: row.CommitmentC, FrankingTag: row.FrankingTag, Created: row.RecvTS, FrankingKeyID: row.FrankingKeyID}); err != nil {
 			t.Fatal(err)

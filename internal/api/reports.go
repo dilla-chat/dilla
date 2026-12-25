@@ -81,6 +81,8 @@ type Reports struct {
 	// maxCiphertext is the instance's max_ciphertext_bytes; zero means the default. A report
 	// carries a whole envelope, so a legal message is never unreportable for its size.
 	maxCiphertext int64
+	// commitment is Commitment; a test counts its calls.
+	commitment func(envelope, kf []byte) ([]byte, error)
 }
 
 // reportWrapperBytes is the headroom a report body has over the readable cap: the request wraps the
@@ -98,7 +100,7 @@ func (h *Reports) WithMaxCiphertextBytes(n int64) *Reports {
 // current key and every retained one, which is what lets a report verify
 // after a rotation.
 func NewReports(repo store.Repository, keys FrankingKeys, clk clock.Clock, log *slog.Logger) *Reports {
-	return &Reports{repo: repo, keys: keys, clk: clk, log: log}
+	return &Reports{repo: repo, keys: keys, clk: clk, log: log, commitment: Commitment}
 }
 
 func (h *Reports) Register(mux *server.Mux) {
@@ -121,12 +123,15 @@ type frankedTuple struct {
 }
 
 // verify runs both equations and returns one of the stable result strings.
-// C is recomputed from the submitted envelope and k_f and compared with the C
-// the instance stored at upload; T is recomputed from the instance's OWN
-// stored tuple, over that recomputed C, under the key the message names.
-func (h *Reports) verify(msg frankedTuple, envelope, kf []byte) string {
-	c, err := Commitment(envelope, kf)
-	if err != nil {
+// c is the C recomputed from the submitted envelope and k_f, nil when the bytes
+// are no envelope, and is compared with the C the instance stored at upload; T
+// is recomputed from the instance's OWN stored tuple, over that recomputed C,
+// under the key the message names. verify takes c and not the envelope because
+// it runs only for a message that exists: work on bytes the caller chose would
+// tell them so by its time. The key is looked up only once C matched, so only
+// for somebody who holds the real envelope and k_f.
+func (h *Reports) verify(msg frankedTuple, c []byte) string {
+	if c == nil {
 		return ReportEnvelopeMalformed
 	}
 	if msg.CommitmentC == nil {
@@ -287,10 +292,13 @@ type reportCreated struct {
 // inside the reported channel (inside) files whatever the verification says.
 // Anyone else files only a report that verifies: it proves that they received
 // the message, so a member who was kicked can still report it. Every other
-// report of theirs is the unknown message's 404 and is not stored, so the route
-// tells an outsider nothing about which messages there are. The stored revealed_envelope is exactly the
-// submitted bytes, whatever the verification says, and franking_key_id is the
-// message's own, not the current key.
+// report of theirs is the unknown message's 404 and is not stored, so the
+// answer tells an outsider nothing about which messages there are. Nor does its
+// time beyond a store read or two: the envelope is decoded and hashed first, for
+// every caller and every sequence. The write rate class and the body cap bound
+// that work. The stored revealed_envelope is exactly the submitted bytes,
+// whatever the verification says, and franking_key_id is the message's own, not
+// the current key.
 func (h *Reports) create(w http.ResponseWriter, r *http.Request) {
 	s, err := enrolledSession(r)
 	if err != nil {
@@ -302,6 +310,10 @@ func (h *Reports) create(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, "file report", err)
 		return
 	}
+	commitment, err := h.commitment(req.Envelope, req.KF)
+	if err != nil {
+		commitment = nil // not an envelope: verify says so, if there is such a message
+	}
 	inside, err := h.inside(r.Context(), s.UserID, req.GroupID)
 	if err != nil {
 		h.fail(w, r, "file report", err)
@@ -312,7 +324,7 @@ func (h *Reports) create(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, "file report", err)
 		return
 	}
-	verdict := h.verify(msg, req.Envelope, req.KF)
+	verdict := h.verify(msg, commitment)
 	if !inside && verdict != ReportVerified {
 		h.fail(w, r, "file report", errNoSuchMessage())
 		return

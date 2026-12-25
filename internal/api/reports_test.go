@@ -23,8 +23,9 @@ import (
 // shrink: the current key first, then the retained ones, as StaticFrankingKeys
 // orders them.
 type rotatingKeys struct {
-	mu   sync.Mutex
-	keys []api.FrankingKey
+	mu     sync.Mutex
+	keys   []api.FrankingKey
+	lookup func() // when set, called for each ByID and All
 }
 
 func newRotatingKeys() *rotatingKeys {
@@ -40,6 +41,7 @@ func (k *rotatingKeys) Current() (id.ID, []byte) {
 }
 
 func (k *rotatingKeys) ByID(keyID id.ID) ([]byte, bool) {
+	k.looked()
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	for _, key := range k.keys {
@@ -51,9 +53,16 @@ func (k *rotatingKeys) ByID(keyID id.ID) ([]byte, bool) {
 }
 
 func (k *rotatingKeys) All() []api.FrankingKey {
+	k.looked()
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return slices.Clone(k.keys)
+}
+
+func (k *rotatingKeys) looked() {
+	if k.lookup != nil {
+		k.lookup()
+	}
 }
 
 // Rotate makes a fresh key current and keeps every earlier one.

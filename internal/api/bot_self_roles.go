@@ -129,13 +129,26 @@ func (h *Roles) rolePanelReaction(w http.ResponseWriter, r *http.Request) {
 		// Retention can prune the event before this action arrives, and then its fingerprint row answers. That row has
 		// no trace of the author's own delete, so an event that was deleted and then pruned counts. It grants nothing
 		// that a new reaction would not (protocol/10 § Role delegation and human moderation API).
+		// Only a row that is missing or does not fit is a refusal: the client drops its stored action on one, so a store
+		// fault must answer 500, which it retries.
+		notItsEvent := server.Errorf(server.CodeForbidden, "reaction event is not an accepted message from this device")
 		event, err := store.FindMessage(r.Context(), tx, req.GroupID, req.EventSeq)
-		if err != nil || event.UploaderDevice != actor.DeviceID || event.DeletedAt != nil || event.Class == nil || *event.Class != 1 {
-			return server.Errorf(server.CodeForbidden, "reaction event is not an accepted message from this device")
+		if errors.Is(err, store.ErrNotFound) {
+			return notItsEvent
+		}
+		if err != nil {
+			return err
+		}
+		if event.UploaderDevice != actor.DeviceID || event.DeletedAt != nil || event.Class == nil || *event.Class != 1 {
+			return notItsEvent
 		}
 		if event.Pruned {
-			if author, err := event.Author(r.Context(), tx); err != nil || author != actor.UserID {
-				return server.Errorf(server.CodeForbidden, "reaction event is not an accepted message from this device")
+			author, err := event.Author(r.Context(), tx)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			if err != nil || author != actor.UserID {
+				return notItsEvent
 			}
 		}
 		panel, err := tx.GetRolePanel(r.Context(), channelID, seq)

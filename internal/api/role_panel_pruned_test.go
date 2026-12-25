@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -257,6 +258,69 @@ func TestAPanelActionOfADeletedReactionEvent(t *testing.T) {
 		f.prune(t, f.group, deleted)
 		f.refused(t, "a removed reaction event, pruned", f.group, removed, panelEmoji, detailNotThisDevices)
 		f.accepted(t, "a reaction event its author deleted, pruned", deleted, 1)
+	})
+}
+
+// faultyStore fails one named read of the reaction event, inside transactions too, while fault names it.
+type faultyStore struct {
+	store.Repository
+	fault *string
+}
+
+var errStoreFault = errors.New("the store is away")
+
+func (s faultyStore) Tx(ctx context.Context, fn func(store.Repository) error) error {
+	return s.Repository.Tx(ctx, func(tx store.Repository) error { return fn(faultyStore{tx, s.fault}) })
+}
+
+func (s faultyStore) GetAppMessage(ctx context.Context, group id.ID, seq uint64) (store.AppMessageRow, error) {
+	if *s.fault == "message row" {
+		return store.AppMessageRow{}, errStoreFault
+	}
+	return s.Repository.GetAppMessage(ctx, group, seq)
+}
+
+func (s faultyStore) ListFingerprints(ctx context.Context, group id.ID, from uint64, since int64, limit int32) ([]store.FingerprintRow, error) {
+	if *s.fault == "fingerprint row" {
+		return nil, errStoreFault
+	}
+	return s.Repository.ListFingerprints(ctx, group, from, since, limit)
+}
+
+func (s faultyStore) GetModerationRemovalOfMessage(ctx context.Context, group id.ID, seq uint64) (store.ModerationRemovalRow, error) {
+	if *s.fault == "removal" {
+		return store.ModerationRemovalRow{}, errStoreFault
+	}
+	return s.Repository.GetModerationRemovalOfMessage(ctx, group, seq)
+}
+
+func (s faultyStore) GetDevice(ctx context.Context, device id.ID) (store.DeviceRow, error) {
+	if *s.fault == "device" {
+		return store.DeviceRow{}, errStoreFault
+	}
+	return s.Repository.GetDevice(ctx, device)
+}
+
+// The device drops its stored action on a 403 and sends it again on a 500, so a store that fails for a moment must
+// not answer 403: the role change would be lost.
+func TestAPanelActionIsNotRefusedForAStoreFault(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		fault := ""
+		f := newPanelFixture(t, faultyStore{repo, &fault})
+		seq := f.event(t, f.group, f.channel, f.device, id.ID{}, classOf(1)) // names no user, so the device is read too
+		f.prune(t, f.group, seq)
+		for _, read := range []string{"message row", "fingerprint row", "removal", "device"} {
+			fault = read
+			status, body := f.act(t, f.group, seq, panelEmoji, 1)
+			fault = ""
+			if status != http.StatusInternalServerError {
+				t.Errorf("an action while the store cannot read the %s = %d (%x), want 500", read, status, body)
+			}
+			if f.holds(t) {
+				t.Errorf("an action while the store cannot read the %s granted the role", read)
+			}
+		}
+		f.accepted(t, "the same action once the store is back", seq, 1)
 	})
 }
 

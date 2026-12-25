@@ -40,6 +40,7 @@ type prunedFixture struct {
 	ds             *ds.DS
 	gw             *gateway.Gateway
 	keys           *rotatingKeys
+	reports        *api.Reports
 	author, mod    removalActor
 	channel, group id.ID
 }
@@ -61,8 +62,8 @@ func newPrunedFixture(t *testing.T, repo store.Repository) *prunedFixture {
 	t.Cleanup(func() { _ = delivery.Shutdown(context.Background()) })
 	f.ds = delivery
 	mux := muxOf(t, f.h)
-	api.NewReports(repo, f.keys, f.deps.Clock, slog.New(slog.DiscardHandler)).
-		Register(mux.Wrapped(api.SessionRoute(f.deps.Sessions, f.deps.Limiter)))
+	f.reports = api.NewReports(repo, f.keys, f.deps.Clock, slog.New(slog.DiscardHandler))
+	f.reports.Register(mux.Wrapped(api.SessionRoute(f.deps.Sessions, f.deps.Limiter)))
 	(&api.Messages{DS: delivery, MaxCiphertextBytes: 131072, MaxBody: 1 << 16}).Register(mux, f.deps.Sessions)
 
 	f.author = f.account(t)
@@ -295,6 +296,151 @@ func TestAReportByAnOutsiderSaysNothingUnlessItVerifies(t *testing.T) {
 		}
 		if n := filed() - before; n != 4 {
 			t.Fatalf("the reports from inside filed %d rows, want 4", n)
+		}
+	})
+}
+
+// Every verdict but verified is the outsider's 404, also when the envelope they hold is the message's own and the
+// instance cannot check it: it has no commitment, a tag that does not match, or no longer the franking key.
+func TestAnOutsidersReportNeedsAVerdictOfVerified(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		f := newPrunedFixture(t, repo)
+		outsider := f.account(t)
+		kf := make([]byte, 32)
+		envelope := frankedEnvelope(t, "a message", kf)
+		c, err := api.Commitment(envelope, kf)
+		if err != nil {
+			t.Fatalf("Commitment: %v", err)
+		}
+		for i, m := range []struct {
+			verdict    string
+			commitment []byte
+			key        id.ID
+		}{
+			{api.ReportNoCommitmentStored, nil, f.keys.CurrentID()},
+			{api.ReportTagMismatch, c, f.keys.CurrentID()},
+			{api.ReportFrankingKeyUnavailable, c, id.New()},
+			{api.ReportFrankingKeyUnknown, c, id.ID{}},
+		} {
+			seq := uint64(i + 10)
+			if err := repo.PutAppMessage(t.Context(), store.AppMessageRow{GroupID: f.group, Seq: seq, UploaderDevice: f.author.dev.ID,
+				Blob: []byte{1}, CommitmentC: m.commitment, FrankingTag: make([]byte, 32), Created: f.deps.Clock.Now().Unix(), FrankingKeyID: m.key}); err != nil {
+				t.Fatalf("PutAppMessage: %v", err)
+			}
+			answers(t, "an outsider's report that is "+m.verdict, f.report(t, outsider, seq, envelope, kf),
+				http.StatusNotFound, codeNotFound, detailNoSuchMessage)
+			if rows, err := repo.ListReports(t.Context(), 100); err != nil || len(rows) != i {
+				t.Fatalf("after the outsider's report %d reports are filed, %v; want %d", len(rows), err, i)
+			}
+			if got := verdictOf(t, f.report(t, f.mod, seq, envelope, kf)); got != m.verdict {
+				t.Fatalf("a member's report = %q, want %q", got, m.verdict)
+			}
+		}
+	})
+}
+
+// tracedStore records the reads and the write of a report, by name, while trace is set.
+type tracedStore struct {
+	store.Repository
+	trace *[]string
+}
+
+func (s *tracedStore) saw(call string) {
+	if s.trace != nil {
+		*s.trace = append(*s.trace, call)
+	}
+}
+
+func (s *tracedStore) GetGroup(ctx context.Context, group id.ID) (store.GroupRow, error) {
+	s.saw("group")
+	return s.Repository.GetGroup(ctx, group)
+}
+
+func (s *tracedStore) ListMembers(ctx context.Context, group id.ID) ([]store.MemberRow, error) {
+	s.saw("leaves")
+	return s.Repository.ListMembers(ctx, group)
+}
+
+func (s *tracedStore) GetChannel(ctx context.Context, channel id.ID) (store.ChannelRow, error) {
+	s.saw("channel")
+	return s.Repository.GetChannel(ctx, channel)
+}
+
+func (s *tracedStore) GetAppMessage(ctx context.Context, group id.ID, seq uint64) (store.AppMessageRow, error) {
+	s.saw("message")
+	return s.Repository.GetAppMessage(ctx, group, seq)
+}
+
+func (s *tracedStore) ListFingerprints(ctx context.Context, group id.ID, from uint64, since int64, limit int32) ([]store.FingerprintRow, error) {
+	s.saw("fingerprint")
+	return s.Repository.ListFingerprints(ctx, group, from, since, limit)
+}
+
+func (s *tracedStore) GetModerationRemovalOfMessage(ctx context.Context, group id.ID, seq uint64) (store.ModerationRemovalRow, error) {
+	s.saw("removal")
+	return s.Repository.GetModerationRemovalOfMessage(ctx, group, seq)
+}
+
+func (s *tracedStore) PutReport(ctx context.Context, row store.ReportRow) error {
+	s.saw("file")
+	return s.Repository.PutReport(ctx, row)
+}
+
+// The caller chooses the envelope's size, so the work on it must not depend on whether the message exists: an
+// outsider could time the difference. The one decode and hash comes first, for everyone, and once. After it an
+// outsider's report costs the same reads up to the message row, and then only what a pruned or unknown one adds.
+func TestAReportDoesTheSameWorkWhetherOrNotTheMessageExists(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		traced := &tracedStore{Repository: repo}
+		f := newPrunedFixture(t, traced)
+		const pruned, kept, removed, never = uint64(2), uint64(3), uint64(4), uint64(99)
+		f.sent(t, pruned, f.author.dev.ID, f.author.user.ID)
+		f.prune(t, pruned)
+		f.sent(t, kept, f.author.dev.ID, f.author.user.ID)
+		f.sent(t, removed, f.author.dev.ID, f.author.user.ID)
+		if rec := f.remove(t, f.mod, f.group, removed); rec.Code != http.StatusOK {
+			t.Fatalf("the removal = %d %x, want 200", rec.Code, rec.Body.Bytes())
+		}
+		f.reports.SetCommitmentHookForTest(func() { traced.saw("commitment") })
+		f.keys.lookup = func() { traced.saw("key") }
+		outsider := []string{"commitment", "group", "leaves", "channel", "group", "message"}
+		member := []string{"commitment", "group", "leaves", "group", "message"}
+		messages := []struct {
+			what  string
+			seq   uint64
+			after []string // the reads after the message row's
+			known bool
+		}{
+			{"a message that never was", never, []string{"fingerprint"}, false},
+			{"a pruned message", pruned, []string{"fingerprint", "removal"}, true},
+			{"a kept message", kept, nil, true},
+			{"a removed message", removed, nil, true},
+		}
+		for _, caller := range []struct {
+			what  string
+			a     removalActor
+			steps []string
+			files bool
+		}{{"an outsider", f.account(t), outsider, false}, {"a member", f.mod, member, true}} {
+			for _, junk := range []struct {
+				what     string
+				envelope []byte
+			}{{"no envelope", []byte{0x00}}, {"a guess", frankedEnvelope(t, "a guess", make([]byte, 32))}} {
+				for _, m := range messages {
+					var trace []string
+					traced.trace = &trace
+					rec := f.report(t, caller.a, m.seq, junk.envelope, make([]byte, 32))
+					traced.trace = nil
+					want := slices.Concat(caller.steps, m.after)
+					status := http.StatusNotFound
+					if caller.files && m.known {
+						want, status = append(want, "file"), http.StatusCreated
+					}
+					if rec.Code != status || !slices.Equal(trace, want) {
+						t.Errorf("%s reports %s with %s: %d after %v, want %d after %v", caller.what, m.what, junk.what, rec.Code, trace, status, want)
+					}
+				}
+			}
 		}
 	})
 }
