@@ -177,9 +177,10 @@ They use catalog entries of `handler_kind` 1, which the picker never shows:
   cancel, `183` dismiss.
 - the admin settings pages: Welcome settings `101` read `[5]` and `102` save `[revision, 5, document]`
   (feature Welcome, `manage_community`, which the handler checks again), and moderation evidence `161`
-  `[0, receipt_id, reason, excerpt]` (any moderation feature). Evidence is admitted, as v1 admitted it, only from a
-  member holding `view_audit_log` or `manage_messages` in the Bot's feed state (the dispatcher's check: a
-  `permission_bit` says "all of"), and its handler binds it to that member's own accepted removal or warning. The app's
+  `[0, receipt_id, reason, excerpt]` (any moderation feature). The Bot admits evidence from any current member, whatever
+  permissions they hold, because the instance already decided the action the evidence is about. It stores the evidence
+  only when the instance's receipt for `receipt_id` (an accepted removal or warning) names this community and exactly the
+  sending user and device as the actor. A request with no such receipt is refused with the same answer whoever sends it. The app's
   device sends it itself when it resumes evidence after a reload, under the request id its protected outbox reserved;
 - the Bot page's status, the sealed read `94` `[]` (`manage_community`, offered whatever the features), answered by
   the Bot from its own state: `[null, [1, needs_re_add, starts]]`, `needs_re_add` the Bot channels whose group the Bot
@@ -1780,7 +1781,7 @@ must be able to view that channel, with its overwrites applied (`09` § Permissi
 the owner and an administrator view every channel). A group whose channel the
 caller cannot view, a group whose channel is gone and a caller who is not a member
 of the community all answer `404 E_NOT_FOUND` with the body an unknown group gets,
-before the proof, the signature or a receipt is looked at, so the route does not
+before the proof is checked against the group or the session, so the route does not
 reveal a private channel's group. The caller then needs `manage_messages` in that
 channel, resolved with the channel's overwrites (`403 E_FORBIDDEN` otherwise): a
 channel's deny removes it there and its allow grants it there. The rank rule is

@@ -998,9 +998,9 @@ and are out of scope. Every route below is `E`; a caller who is not a member of 
   room lists, as for a move) that the caller can view and whose permissions, resolved with that
   channel's overwrites as § Permissions does, leave the caller no `mute_members`. A channel the
   caller cannot view is never consulted and its room is never listed, so the answer does not depend
-  on whether the member is in one. The SFU is asked only about a channel that denies the caller; a
-  room it cannot list then is an error and changes nothing. This is read once, before the
-  transaction.
+  on whether the member is in one. The SFU is asked only about a channel that denies the caller; while
+  it cannot list that room, the answer is `503 E_UNAVAILABLE` with `retry_after_ms` and nothing
+  changes. This is read once, before the transaction.
 - **Persistence.** The flags belong to the member's place in the community, not to a call or a
   membership: they survive leaving and rejoining any voice channel, and leaving and rejoining the
   community, until a moderator lifts them. A deleted community takes them with it.
@@ -1040,7 +1040,8 @@ and are out of scope. Every route below is `E`; a caller who is not a member of 
   the sweep marks one (§ Voice), and a client whose `moved_to` is the snapshot's `channel_id` joins
   nothing and shows the user in AFK. The managed Bot can be disconnected and muted like any member,
   but its runtime does not follow a move, so a move of it is refused `409 E_BOT_NOT_MOVABLE` before
-  anything is cut. When no removal goes through the
+  anything is cut. While the SFU cannot list `{id}`'s room, the answer to a move or a disconnect is
+  `503 E_UNAVAILABLE` with `retry_after_ms`, and nothing is cut. When no removal goes through the
   answer is `500 E_INTERNAL` and nothing is recorded; when some but not all do, the action is
   recorded and the answer is still `500 E_INTERNAL`.
 - **Records.** Each flag that changes writes, in the same transaction, one audit row naming the
@@ -2293,7 +2294,7 @@ are stored in a signed 64-bit integer on Postgres. A stored bit outside this tab
 | 8 | `speak` | channel |
 | 9 | `video` | channel |
 | 10 | `screen_share` | channel |
-| 11 | `create_invite` | channel |
+| 11 | `create_invite` | channel (the invite routes read it community-wide, and a channel's overwrites change nothing: § Invites) |
 | 12 | `kick_members` | community |
 | 13 | `ban_members` | community |
 | 14 | `manage_channels` | channel |

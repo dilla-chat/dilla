@@ -560,7 +560,8 @@ the permission acts on.
 - **move members**: the voice channel the person is in, and for a move also the channel they go to.
 
 For these two, **deny** takes the permission away in that channel from someone whose roles give it, and **allow**
-gives it in that channel to someone whose roles do not. Nobody uses them in a channel they cannot see: there the
+gives it in that channel to someone whose roles do not, but they can use it only if they hold a role above that of
+the message's author or the person they move. Nobody uses them in a channel they cannot see: there the
 server answers as if the channel did not exist.
 
 **mute members** is different, because a server mute or deafen follows the person into every channel of the server.
@@ -1413,9 +1414,9 @@ channel, from a role or from the channel's own settings
 ([Moderation permissions in a channel](#moderation-permissions-in-a-channel)), can remove someone else's message:
 **remove for everyone**, among the message's actions, asks "Remove this message for everyone?" and for a reason. "The
 message is removed from this community channel for everyone. Copies someone already saved stay with them. This cannot
-be undone." The app offers it by the permission alone. The server checks the permission in that channel and that the
-author's highest role is below the remover's, so it can refuse a removal the app offered. The reason goes to the
-moderation log when the server has the Bot.
+be undone." The app offers it only on messages whose author's highest role is below the remover's, and the server
+checks both the permission in that channel and the roles again. The reason goes to the moderation log when the server
+has the Bot.
 
 ### Replies
 
