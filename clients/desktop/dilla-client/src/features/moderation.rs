@@ -173,8 +173,8 @@ pub struct WarnReceipt {
     pub refused: Option<&'static str>,
 }
 
-/// Unix seconds by this device's clock: `/timeout`'s expiry is `now_s() + seconds` (builtin.ts:238).
-pub fn now_s() -> u64 {
+/// Unix seconds by this device's clock.
+fn now_s() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -360,7 +360,7 @@ impl Moderation {
             return Err(refusal("E_BAD_INPUT", "reason is too long"));
         }
         self.listed(community)?;
-        let expires = seconds.map(|s| now_s() + s);
+        let expires = seconds.map(|s| self.ends_in(s));
         let body = Value::Array(vec![
             Value::Text(reason.to_owned()),
             expires.map_or(Value::Null, Value::Uint),
@@ -456,6 +456,12 @@ impl Moderation {
             .await;
     }
 
+    /// The Unix time `seconds` from now by the instance's clock, which decides when a ban or a timeout ends. By this
+    /// device's own, an hour fast, ten minutes would be seventy.
+    pub fn ends_in(&self, seconds: u64) -> u64 {
+        self.inner.api().server_now_s() + seconds
+    }
+
     /// worker `setMemberTimeout` / `clearMemberTimeout`: `length` from now, or lifted with [`TimeoutLength::Clear`].
     /// The request id is stable across the retries of this one request.
     pub async fn timeout(
@@ -468,7 +474,7 @@ impl Moderation {
             community,
             user,
             request_id(),
-            length.seconds().map(|s| now_s() + s),
+            length.seconds().map(|s| self.ends_in(s)),
         )
         .await
     }
@@ -629,6 +635,17 @@ async fn text_group(
 
 #[cfg(feature = "testing")]
 impl Moderation {
+    /// Feature `testing`: this client takes the instance's clock for `ahead` seconds ahead of its own from here on.
+    pub fn pin_server_ahead_s(&self, ahead: i64) {
+        self.inner.api().pin_server_ahead_s(ahead);
+    }
+
+    /// Feature `testing`: as [`Self::pin_server_ahead_s`], until the next HTTP answer says the instance's time: a
+    /// device whose clock was set while it was connected.
+    pub fn set_server_ahead_s(&self, ahead: i64) {
+        self.inner.api().set_server_ahead_s(ahead);
+    }
+
     /// Feature `testing`: leaves both outboxes full of actions that were sent and never answered: 32 warnings of
     /// `user`, then 32 removals of messages nobody wrote in `channel`.
     pub async fn leave_unanswered(&self, channel: ChannelId, user: UserId) -> Result<(), ApiError> {
@@ -784,7 +801,7 @@ pub enum Removal {
     Rejected(Refusal),
 }
 
-/// Why the instance refused a removal, as far as a person can act on it. It carries none of the server's text and no
+/// Why a removal was refused, as far as a person can act on it. It carries none of the server's text and no
 /// id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -792,6 +809,9 @@ pub enum Refusal {
     NotAllowed,
     /// 404: the message is already removed, or the channel is closed or hidden from this person.
     Gone,
+    /// This device's own refusal (the core's `E_REMOVAL_CLOCK`): its clock was ahead when it signed in, and until the
+    /// instance's clock is past that time every member would refuse its removal and lose the channel over it.
+    Clock,
     /// Every other definite refusal (an expired proof, a conflict).
     Other,
 }
@@ -810,6 +830,7 @@ impl Refusal {
         match self {
             Self::NotAllowed => "shell.moderation.refusedNotAllowed",
             Self::Gone => "shell.moderation.refusedGone",
+            Self::Clock => "shell.moderation.refusedClock",
             Self::Other => "shell.moderation.refusedOther",
         }
     }
@@ -1307,6 +1328,11 @@ async fn post_proof(
             let why = Refusal::of(&e);
             inner.settled_removals().note(refused(proof, why), None);
             let _ = settle(inner, Case::Removal(proof), Case::refused).await;
+            if on == OnRefusal::RetireUnsent && e.is(400, "E_REMOVAL_PROOF_EXPIRED") {
+                // A proof signed just now: this device's clock was set since the instance last told it the time. "Try
+                // again" signs by the right one.
+                inner.api().read_server_clock().await;
+            }
             Err(Removal::Rejected(why).into())
         }
         Err(e) if on == OnRefusal::RetireUnsent && e.status == 0 && e.code == "E_NETWORK" => {
@@ -1435,7 +1461,11 @@ impl Moderation {
                 .map(Zeroizing::new)
                 .map_err(core_err)
             })
-            .await?
+            .await
+        };
+        let signed = match signed {
+            Err(e) if e.code == "E_REMOVAL_CLOCK" => return Ok(refused_here(Refusal::Clock)),
+            signed => signed?,
         };
         if let Err(failed) =
             post_proof(&self.inner, group, proof, signed, OnRefusal::RetireUnsent).await
@@ -1575,6 +1605,16 @@ impl Moderation {
         reason: &str,
         excerpt: &str,
     ) -> ([u8; 16], Evidence) {
+        // The resume after a ready may have filed it while the dialog still said pending. The core's row is gone then,
+        // and the dialog's own reason could be another than the filed one, which the Bot refuses for good.
+        if let Some(RemovalOutcome {
+            evidence: Evidence::Accepted,
+            evidence_request_id: Some(request),
+            ..
+        }) = self.inner.settled_removals().of(proof)
+        {
+            return (request, Evidence::Accepted);
+        }
         let request = crate::features::bot_admin::new_request_id();
         let held = removal_row(&self.inner, move |r| r.proof_request_id == proof).await;
         let (reason, excerpt) = match held {
@@ -1811,8 +1851,8 @@ mod removal_tests {
 mod removal_refusal_tests {
     use super::*;
     use crate::client::tests::{
-        SEED_CHANNEL, SEED_COMMUNITY, SEED_GROUP, offline_inner, seeded_community_store,
-        seeded_state,
+        SEED_ADDED, SEED_CHANNEL, SEED_COMMUNITY, SEED_GROUP, offline_inner,
+        seeded_community_store, seeded_state,
     };
     use crate::sync::requests::script::{Script, refusal as body, response};
 
@@ -2056,6 +2096,63 @@ mod removal_refusal_tests {
             let refused = response(id, 403, &body("E_FORBIDDEN", None));
             inner.api().socket().on_response(&refused);
             removing.await.unwrap().unwrap();
+        }
+    }
+
+    /// Final re-review RC-C1: until the instance's clock is past the time this device's signed list gives it, every
+    /// member would refuse its removal and lose the channel over it. Nothing is signed, kept or sent, and the person is
+    /// told why; past that time the proof is posted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_added_after_the_instances_time_removes_nothing_yet() {
+        for (past_added, posted) in [(-3600, false), (0, false), (5, true)] {
+            let (script, inner, root, _keep) = scripted(seeded_state());
+            let ahead = SEED_ADDED + past_added - i64::try_from(now_s()).unwrap();
+            inner.api().set_server_ahead_s(ahead);
+            let moderation = Moderation::of(&inner);
+            let removing = tokio::spawn(async move {
+                moderation
+                    .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam", "")
+                    .await
+            });
+            if posted {
+                script.request(0).await;
+                removing.abort();
+                continue;
+            }
+            let outcome = removing.await.unwrap().unwrap();
+            assert_eq!(outcome.removal, Removal::Rejected(Refusal::Clock));
+            assert_eq!(outcome.proof_request_id, [0; 16], "no proof was signed");
+            assert_eq!(script.written(), 0, "nothing is sent");
+            assert!(removal_ids(&inner).await.unwrap().is_empty());
+        }
+    }
+
+    /// Final re-review RC-M3: the instance ends a timeout and a ban by its own clock, so their ends are counted from it.
+    /// On a device an hour fast ten minutes were seventy, and on one an hour slow they were refused as over already.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_timeout_and_a_ban_end_by_the_instances_clock() {
+        let (c, u) = (CommunityId(SEED_COMMUNITY), UserId([9; 16]));
+        for ahead in [-3600, 0, 3600] {
+            let (script, inner, _, _keep) = scripted(seeded_state());
+            inner.api().set_server_ahead_s(ahead);
+            let ends_in = |body: Vec<u8>| {
+                let body = Value::decode(&body).unwrap();
+                let ends = body.as_array().unwrap()[1].as_uint().unwrap();
+                ends.saturating_sub(now_s().saturating_add_signed(ahead))
+            };
+            let moderation = Moderation::of(&inner);
+            let timing =
+                tokio::spawn(
+                    async move { moderation.timeout(c, u, TimeoutLength::TenMinutes).await },
+                );
+            script.request(0).await;
+            assert!((598..=600).contains(&ends_in(script.body(0))), "{ahead}");
+            timing.abort();
+            let moderation = Moderation::of(&inner);
+            let banning = tokio::spawn(async move { moderation.ban(c, u, "", Some(3600)).await });
+            script.request(1).await;
+            assert!((3598..=3600).contains(&ends_in(script.body(1))), "{ahead}");
+            banning.abort();
         }
     }
 

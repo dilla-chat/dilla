@@ -3394,6 +3394,9 @@ pub(crate) const SEED_COMMUNITY: [u8; 16] = [8; 16];
 pub(crate) const SEED_CHANNEL: [u8; 16] = [7; 16];
 pub(crate) const SEED_GROUP: [u8; 16] = [10; 16];
 
+/// When the seeded store's device was added, by its signed list.
+pub(crate) const SEED_ADDED: i64 = 1_700_000_000;
+
 /// A store whose core holds the active community group [`SEED_GROUP`] of [`SEED_CHANNEL`], with two own confirmed
 /// messages: a root "the root message" and a thread reply to it, "a reply in the thread". Answers the store and the
 /// root's id.
@@ -3402,7 +3405,7 @@ pub(crate) fn seeded_community_store() -> (Arc<Mutex<rusqlite::Connection>>, [u8
     let mut core = dilla_core::client::ClientCore::open(store.clone()).unwrap();
     let signer = seed_signer();
     core.signup_begin(&[1; 16]).unwrap();
-    core.signup_complete(&[2; 16], "dag", 1_800_000_000, &signer)
+    core.signup_complete(&[2; 16], "dag", SEED_ADDED as u64, &signer)
         .unwrap();
     core.group_create(
         &SEED_GROUP,

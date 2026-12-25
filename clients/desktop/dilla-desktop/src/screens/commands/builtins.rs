@@ -535,7 +535,7 @@ fn timeout(
             .detach();
         return;
     }
-    let expires = moderation::now_s() + seconds;
+    let expires = client.moderation().ends_in(seconds);
     let begun = lock(&memory).timeouts.begin(
         request,
         TimeoutAttempt {

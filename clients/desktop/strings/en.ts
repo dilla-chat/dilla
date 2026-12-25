@@ -518,6 +518,7 @@ export const en = {
   'shell.moderation.retryRemoval': 'Check or retry removal',
   'shell.moderation.refusedNotAllowed': 'You can’t remove this message. Your role must be above the author’s, and you need Manage messages in this channel.',
   'shell.moderation.refusedGone': 'This message is already gone, or you can no longer see the channel. Nothing was removed.',
+  'shell.moderation.refusedClock': 'This device’s clock was ahead when you signed in, so it can’t remove messages yet. Nothing was removed. If the clock was an hour ahead, try again an hour after you signed in.',
   'shell.moderation.refusedOther': 'The server refused this. Nothing was removed. Try again.',
   'shell.moderation.done': 'Done',
   'shell.edit.label': 'edit your message',

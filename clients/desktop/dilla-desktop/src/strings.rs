@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2817] = [
+pub static STRINGS: [(&str, &str); 2818] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -2322,6 +2322,7 @@ pub static STRINGS: [(&str, &str); 2817] = [
     ("shell.moderation.evidenceUnknown", "Message removed. The evidence upload could not be confirmed; retry to check or resubmit it."),
     ("shell.moderation.excerptLabel", "Message excerpt:"),
     ("shell.moderation.reason", "Reason (required)"),
+    ("shell.moderation.refusedClock", "This device’s clock was ahead when you signed in, so it can’t remove messages yet. Nothing was removed. If the clock was an hour ahead, try again an hour after you signed in."),
     ("shell.moderation.refusedGone", "This message is already gone, or you can no longer see the channel. Nothing was removed."),
     ("shell.moderation.refusedNotAllowed", "You can’t remove this message. Your role must be above the author’s, and you need Manage messages in this channel."),
     ("shell.moderation.refusedOther", "The server refused this. Nothing was removed. Try again."),

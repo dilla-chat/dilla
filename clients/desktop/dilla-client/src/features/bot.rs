@@ -2748,7 +2748,12 @@ mod tests {
             )
         );
         for resolved in [false, true] {
-            for why in [Refusal::NotAllowed, Refusal::Gone, Refusal::Other] {
+            for why in [
+                Refusal::NotAllowed,
+                Refusal::Gone,
+                Refusal::Clock,
+                Refusal::Other,
+            ] {
                 assert_eq!(
                     removal_step(
                         &outcome(Removal::Rejected(why), P, Evidence::Pending),

@@ -429,8 +429,9 @@ async fn a_warning_before_the_catalog_is_read_reads_it() {
     }
 }
 
-/// Final review CLIENT-MOD-M2: a held catalog that says "no Bot" may be an old one, as a Bot was installed since and the
-/// read its notice asked for failed. A fresh warning reads it again, and gives the case up only on a read that worked.
+/// Final review CLIENT-MOD-M2: a held catalog that says "no Bot" may be an old one, as a Bot was installed since and
+/// the read its notice asked for failed. A fresh warning reads it again, and gives the case up only on a read that
+/// worked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_warning_does_not_trust_an_old_no_bot() {
     let w = world(catalog(4, None), Says::Stored).await;
@@ -544,8 +545,8 @@ async fn a_locked_out_device_warns_again_after_a_ready() {
     assert_eq!(receipt.evidence, Evidence::Accepted);
 }
 
-/// Final review CLIENT-MOD-M3: the Bot keys a removal's evidence by its proof and refuses the same proof with another
-/// reason for good. "Retry evidence" therefore sends what the core holds for it, not what the dialog holds, and the core
+/// Final review CLIENT-MOD-M3: the Bot keys a removal's evidence by its proof and refuses the same proof with
+/// another reason for good. "Retry evidence" therefore sends what the core holds for it, not what the dialog holds, and the core
 /// lets the row go once it is stored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_retry_of_a_removals_evidence_sends_the_reason_it_was_filed_with() {
@@ -574,21 +575,23 @@ async fn a_retry_of_a_removals_evidence_sends_the_reason_it_was_filed_with() {
     .await
     .unwrap();
     let moderation = Moderation::of(&w.inner);
-    // The second time the core holds no row any more: what the dialog holds is sent.
-    for (reason, excerpt) in [("spam", "buy now"), ("rude", "other")] {
+    // Asked again once it is stored (the resume may have filed it behind the dialog), it is stored, and nothing is sent:
+    // the core holds no row any more, and the Bot refuses the dialog's own reason.
+    for _ in 0..2 {
         let (_, evidence) = moderation
             .send_removal_evidence(COMMUNITY, proof, "rude", "other")
             .await;
         assert_eq!(evidence, Evidence::Accepted);
-        let sent = w.cases().pop().unwrap().2;
-        assert_eq!(
-            sent[1..],
-            [
-                Value::Bytes(proof.to_vec()),
-                Value::Text(reason.into()),
-                Value::Text(excerpt.into()),
-            ]
-        );
         assert!(removal_ids(&w.inner).await.unwrap().is_empty());
     }
+    let sent: Vec<_> = w.cases().into_iter().map(|case| case.2).collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0][1..],
+        [
+            Value::Bytes(proof.to_vec()),
+            Value::Text("spam".into()),
+            Value::Text("buy now".into()),
+        ]
+    );
 }

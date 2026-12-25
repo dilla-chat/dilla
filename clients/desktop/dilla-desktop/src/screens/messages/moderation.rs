@@ -302,6 +302,7 @@ mod refusal_tests {
     const NOT_ALLOWED: &str = "You can\u{2019}t remove this message. Your role must be above the author\u{2019}s, and you need Manage messages in this channel.";
     const GONE: &str =
         "This message is already gone, or you can no longer see the channel. Nothing was removed.";
+    const CLOCK: &str = "This device’s clock was ahead when you signed in, so it can’t remove messages yet. Nothing was removed. If the clock was an hour ahead, try again an hour after you signed in.";
     const OTHER: &str = "The server refused this. Nothing was removed. Try again.";
 
     /// A shell on one channel, and the messages area's state.
@@ -449,6 +450,7 @@ mod refusal_tests {
         for (why, said) in [
             (Refusal::NotAllowed, NOT_ALLOWED),
             (Refusal::Gone, GONE),
+            (Refusal::Clock, CLOCK),
             (Refusal::Other, OTHER),
         ] {
             answer(&ui, Removal::Rejected(why), vcx);

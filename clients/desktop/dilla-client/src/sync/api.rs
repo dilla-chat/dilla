@@ -330,10 +330,23 @@ impl Api {
         self.http.server_ahead_s()
     }
 
+    /// Asks the instance for its time once more: any HTTP answer says it. For a device whose clock was set while it was
+    /// connected, as the socket's answers say no time. Best effort, and at most five seconds.
+    pub async fn read_server_clock(&self) {
+        let read = self.http.call::<r::GetLimits>(&[], NoBody);
+        let _ = tokio::time::timeout(Duration::from_secs(5), read).await;
+    }
+
     /// Puts the instance's clock `ahead` seconds ahead of this device's.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn set_server_ahead_s(&self, ahead: i64) {
         self.http.set_server_ahead_s(ahead);
+    }
+
+    /// Feature `testing`: [`ReqwestHttp::pin_server_ahead_s`].
+    #[cfg(feature = "testing")]
+    pub(crate) fn pin_server_ahead_s(&self, ahead: i64) {
+        self.http.pin_server_ahead_s(ahead);
     }
 
     // ---- the transports ----

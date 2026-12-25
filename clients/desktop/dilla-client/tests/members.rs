@@ -2322,7 +2322,8 @@ mod removal {
     };
     use dilla_client::testing::host::bot::{cap, enable_bot, wait_for_catalog};
     use dilla_client::testing::host::{
-        Host, Person, clear_session, community, sign_up, start, start_bot_host, wait_for,
+        Host, Person, advance_clock, clear_session, community, second_device, sign_up,
+        sign_up_ahead, start, start_bot_host, start_host, wait_for,
     };
 
     const BODY: &str = "late-history removal target";
@@ -2506,6 +2507,196 @@ mod removal {
             assert!(Instant::now() < deadline, "the evidence is owed: {o:?}");
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
+    }
+
+    /// Ada (whose device's clock was `ahead` seconds ahead of the instance's when it signed up) owns "Removal Lab" with
+    /// Bea in it. No Bot; the instance's clock runs with the wall clock.
+    async fn pair(tag: &str, ahead: u64) -> (Host, Person, Person, CommunityId) {
+        let host = tokio::task::spawn_blocking({
+            let tag = tag.to_owned();
+            move || {
+                let host = start_host(&tag, "127.0.0.1:0", None);
+                host.follow_wall_clock();
+                host
+            }
+        })
+        .await
+        .unwrap();
+        let invite = host.invites.last().unwrap().clone();
+        let ada = sign_up_ahead(&host, &invite, "ada", "Ada", tag, ahead).await;
+        let bea = sign_up(&host, &invite, "bea", "Bea", tag).await;
+        tokio::task::spawn_blocking(move || {
+            let c = community(&host, &ada, "Removal Lab", &[&bea]);
+            clear_session(&ada);
+            clear_session(&bea);
+            (host, ada, bea, CommunityId(c))
+        })
+        .await
+        .unwrap()
+    }
+
+    /// What `client` has of `ch` after a request of its own on the channel was refused with `code`.
+    async fn closed(client: &Client, ch: ChannelId, code: String) -> String {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let s = client.state().borrow().clone();
+        let shown = s.timelines.get(&ch).map(|t| t.items.len());
+        let why = s.messages.unavailable.get(&ch);
+        format!("the channel is closed: {code}, {why:?}, messages shown: {shown:?}")
+    }
+
+    /// `client` can still send to `ch`, and shows it with what it sent.
+    async fn still_reads(client: &Client, ch: ChannelId, said: &str) {
+        if let Err(e) = client.send_text(ch, said.into()).await.unwrap() {
+            panic!("{}", closed(client, ch, format!("{e:?}")).await);
+        }
+        let s = wait_for(client, Duration::from_secs(30), "an answer", |s| {
+            s.messages.unavailable.contains_key(&ch)
+                || s.timelines
+                    .get(&ch)
+                    .is_some_and(|t| t.items.iter().any(|i| i.body == said && i.seq.is_some()))
+        })
+        .await;
+        let why = s.messages.unavailable.get(&ch);
+        assert!(why.is_none(), "the channel is closed: {why:?}");
+    }
+
+    /// Ada's device signed up with its clock a minute ahead. Every member refuses a removal the instance accepted before
+    /// the time her signed device list gives the device, and shows the channel no more: so none may be sent until then.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+    async fn a_device_that_signed_in_ahead_never_closes_the_channel() {
+        let (_host, ada, bea, c) = pair("r2-ahead", 60).await;
+        let (a, b) = (start(&ada).await, start(&bea).await);
+        let ch = general(&a, c).await;
+        general(&b, c).await;
+        for client in [&a, &b] {
+            client.open_channel(ch).await.unwrap().unwrap();
+        }
+        b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+        let (msg, seq) = stored(&b, ch).await;
+        stored(&a, ch).await;
+        bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
+        let mut removed = a
+            .moderation()
+            .remove_message(ch, msg, seq, REASON, BODY)
+            .await
+            .expect("an answer");
+        still_reads(&b, ch, "after the first try").await;
+        assert!(
+            removed.removal == Removal::Rejected(Refusal::Clock),
+            "{removed:?}"
+        );
+        // Once the instance's clock has passed that time it lands, and both still read the channel.
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while matches!(removed.removal, Removal::Rejected(_)) {
+            assert!(Instant::now() < deadline, "it never landed: {removed:?}");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            removed = a
+                .moderation()
+                .remove_message(ch, msg, seq, REASON, BODY)
+                .await
+                .expect("an answer");
+        }
+        assert_eq!(removed.removal, Removal::Accepted, "{removed:?}");
+        removed_for(&b, ch, seq, "bea").await;
+        still_reads(&b, ch, "after the removal").await;
+        still_reads(&a, ch, "after it too").await;
+    }
+
+    /// Ada's clock is set while she is connected, so what she knows of the instance's time is an hour off. The first try
+    /// is refused as expired; it also asks for the time, and the next one lands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+    async fn a_clock_set_while_connected_costs_one_try() {
+        let (_host, ada, bea, c) = pair("r2-stepped", 0).await;
+        let (a, b) = (start(&ada).await, start(&bea).await);
+        let ch = general(&a, c).await;
+        general(&b, c).await;
+        for client in [&a, &b] {
+            client.open_channel(ch).await.unwrap().unwrap();
+        }
+        b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+        let (msg, seq) = stored(&a, ch).await;
+        bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
+        // Past the seconds in which a device just added removes nothing.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let mo = a.moderation();
+        mo.set_server_ahead_s(3600);
+        for expected in [Removal::Rejected(Refusal::Other), Removal::Accepted] {
+            let outcome = mo.remove_message(ch, msg, seq, REASON, BODY).await;
+            assert_eq!(outcome.expect("an answer").removal, expected);
+        }
+        removed_for(&b, ch, seq, "bea").await;
+    }
+
+    /// Ada's second device removes a message; half an hour later her first, whose clock is an hour slow, takes the second
+    /// out of her account. Bea was away for both: the removal was made while the device was Ada's, and she reads the
+    /// channel.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+    async fn a_removal_outlives_the_later_revocation_of_its_device() {
+        const HALF: u64 = 1800;
+        let (host, mut ada, bea, c) = pair("r2-revoked", 0).await;
+        let host = std::sync::Arc::new(host);
+        let ahead = async || {
+            let host = host.clone();
+            tokio::task::spawn_blocking(move || advance_clock(&host, HALF))
+                .await
+                .unwrap();
+        };
+        let (a, b) = (start(&ada).await, start(&bea).await);
+        let ch = general(&a, c).await;
+        general(&b, c).await;
+        for client in [&a, &b] {
+            client.open_channel(ch).await.unwrap().unwrap();
+        }
+        let (second, root) = second_device(&host, &mut ada, "r2-revoked").await;
+        general(&second, c).await;
+        second.open_channel(ch).await.unwrap().unwrap();
+        let s = wait_for(
+            &second,
+            Duration::from_secs(60),
+            "the channel joined",
+            |s| {
+                s.timelines
+                    .get(&ch)
+                    .is_some_and(|t| t.group == dilla_client::state::ChannelGroupState::Active)
+            },
+        )
+        .await;
+        let device = s.account.device_id.expect("a device id");
+        b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+        stored(&b, ch).await;
+        let (msg, seq) = stored(&second, ch).await;
+        bits_until(&second, c, ch, |b| b & MANAGE != 0).await;
+        b.stop();
+
+        ahead().await;
+        second.moderation().pin_server_ahead_s(HALF as i64);
+        let removed = second
+            .moderation()
+            .remove_message(ch, msg, seq, REASON, BODY)
+            .await
+            .expect("an answer");
+        assert_eq!(removed.removal, Removal::Accepted, "{removed:?}");
+        ahead().await;
+        a.moderation().pin_server_ahead_s(2 * HALF as i64);
+        let key = Some(zeroize::Zeroizing::new(ada.recovery_key.clone()));
+        a.devices()
+            .revoke(device, key)
+            .await
+            .unwrap()
+            .expect("the revocation");
+
+        let b = start(&bea).await;
+        general(&b, c).await;
+        if let Err(e) = b.open_channel(ch).await.unwrap() {
+            panic!("{}", closed(&b, ch, format!("{e:?}")).await);
+        }
+        still_reads(&b, ch, "after the revocation").await;
+        removed_for(&b, ch, seq, "bea").await;
+        second.stop();
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// e2e/web/moderation-removal-recovery.spec.ts with e2e/web/moderation-evidence.spec.ts's read-back: Cato's message is

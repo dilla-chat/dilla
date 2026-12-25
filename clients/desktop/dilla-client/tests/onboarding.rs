@@ -473,6 +473,70 @@ async fn advance(host: &Host, seconds: u64) {
     .unwrap();
 }
 
+/// When `cfg`'s own device was added, by its account's signed list.
+fn added_at(cfg: &InstanceConfig, kc: &MemoryKeychain) -> i64 {
+    let core = open_store(cfg, kc).expect("store");
+    let me = dilla_client::sync::api::Identity::decode(&core.identity().unwrap())
+        .and_then(|i| i.device_id)
+        .expect("a device id");
+    let list = core.own_device_list().unwrap();
+    let added = decode_strict(&list, |d| {
+        d.array(3)?;
+        d.skip()?;
+        d.skip()?;
+        let mut added = None;
+        for _ in 0..d.array_len()? {
+            d.array(5)?;
+            let id = d.bytes_exact::<16>()?;
+            d.skip()?;
+            d.skip()?;
+            let at = d.uint()?;
+            d.skip()?;
+            if id == me {
+                added = Some(at);
+            }
+        }
+        Ok(added)
+    });
+    i64::try_from(added.unwrap().expect("listed")).unwrap()
+}
+
+/// Final re-review RC-C1: the other members hold the time a device was added against the instance's times, so the signed
+/// list says it by the instance's clock, at sign-up and at sign-in, on a device whose own is an hour fast.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad"]
+async fn a_device_is_added_by_the_instances_clock() {
+    let host = tokio::task::spawn_blocking(|| host::start_host("r2-added", "127.0.0.1:0", None))
+        .await
+        .unwrap();
+    let by_instance = |added: i64| {
+        let wall = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let off = added - (i64::try_from(wall).unwrap() - 3600);
+        assert!((-60..=1).contains(&off), "{off} s off the instance's clock");
+    };
+    let invite = host.invites.last().unwrap().clone();
+    let (cfg, kc, _root) = new_device(&host, "added-up");
+    let mut signup = Signup::new(cfg.clone(), kc.clone()).unwrap();
+    signup.pin_server_ahead_s(-3600);
+    signup.begin().await.expect("keys");
+    let made = signup.submit(&invite, "newbie", Some(PASSWORD)).await;
+    made.expect("account");
+    drop(signup);
+    by_instance(added_at(&cfg, &kc));
+
+    let mut alice = host::sign_up(&host, &invite, "alice", "Alice", "r2-added").await;
+    let (cfg, kc, _root) = new_device(&host, "added-in");
+    let mut sign_in = dilla_client::signin::SignIn::new(cfg.clone(), kc.clone()).unwrap();
+    sign_in.pin_server_ahead_s(-3600);
+    assert_eq!(sign_in.login("alice", PASSWORD).await, Ok(Owed::Code));
+    let code = alice.next_code(&host);
+    sign_in.code(&code).await.expect("code");
+    let key = alice.recovery_key.clone();
+    sign_in.add_device(&key).await.expect("enrolled");
+    drop(sign_in);
+    by_instance(added_at(&cfg, &kc));
+}
+
 /// `e2e/web/enrol.spec.ts` "a second browser joins the account by password and recovery key, and the first can remove
 /// it" (its joining half; the removal is Settings → Devices, Task 16): the key as written down (13 groups, spaces), both
 /// devices read a peer, and the peer and the first device read the second.

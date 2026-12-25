@@ -2536,7 +2536,6 @@ fn an_uncertain_timeout_or_warn_resend_reconciles_under_its_request(cx: &mut gpu
 
     use dilla_client::features::bot::memory::TimeoutAttempt;
     use dilla_client::features::bot::{self, Outcome, Plan};
-    use dilla_client::features::moderation;
     use dilla_client::state::bot::{Conversation, ResultProvider, ResultStatus};
     use dilla_client::state::{CommunityId, UserId};
     use dilla_desktop::screens::commands::{self, SendDecision, builtins, confirm};
@@ -2606,7 +2605,7 @@ fn an_uncertain_timeout_or_warn_resend_reconciles_under_its_request(cx: &mut gpu
     // /timeout: the first send went out and its answer was lost (uncertain): the attempt and the draft are remembered.
     let timeout = format!("/timeout user:{} duration:10m", bea_id.hex());
     let request = [0x30; 16];
-    let expires = moderation::now_s() + 600;
+    let expires = client.moderation().ends_in(600);
     rt.block_on(
         client
             .moderation()

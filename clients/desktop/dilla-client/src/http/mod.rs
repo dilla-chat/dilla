@@ -66,6 +66,9 @@ const MAX_OFFSET_S: i64 = 86_400;
 pub struct ServerClock {
     /// Instance seconds minus local seconds; `i64::MIN` while no answer carried a date.
     offset: std::sync::atomic::AtomicI64,
+    /// A test said what the offset is: no answer changes it.
+    #[cfg(feature = "testing")]
+    pinned: std::sync::atomic::AtomicBool,
 }
 
 fn local_now_s() -> i64 {
@@ -78,11 +81,17 @@ impl ServerClock {
     fn new() -> Self {
         Self {
             offset: std::sync::atomic::AtomicI64::new(i64::MIN),
+            #[cfg(feature = "testing")]
+            pinned: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
     /// Records an answer's `Date` header.
     pub fn observe(&self, date: &str) {
+        #[cfg(feature = "testing")]
+        if self.pinned.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         // A date more than a day off this device's clock is no clock reading (a proxy's cache, a broken header).
         if let Some(at) = parse_http_date(date)
             && (at - local_now_s()).abs() <= MAX_OFFSET_S
@@ -146,11 +155,20 @@ impl ReqwestHttp {
     }
 
     /// The instance's clock is `ahead` seconds ahead of this device's (negative: behind), as if an answer had said so.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn set_server_ahead_s(&self, ahead: i64) {
         self.clock
             .offset
             .store(ahead, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Feature `testing`: [`ServerClock::ahead_s`] is `ahead` from here on, whatever the answers say. The test host's
+    /// `Date` is the wall clock's, not that of the clock its control moves.
+    #[cfg(feature = "testing")]
+    pub(crate) fn pin_server_ahead_s(&self, ahead: i64) {
+        let order = std::sync::atomic::Ordering::Relaxed;
+        self.clock.pinned.store(true, order);
+        self.clock.offset.store(ahead, order);
     }
 
     /// A transport for the instance at `base`. It fails only when the TLS backend cannot start.

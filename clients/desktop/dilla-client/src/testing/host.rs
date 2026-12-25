@@ -428,7 +428,36 @@ pub async fn sign_up_at(
     username: &str,
     display: &str,
 ) -> Person {
-    sign_up_with(public, control, root, invite, username, display, true).await
+    sign_up_with(public, control, root, invite, username, display, true, 0).await
+}
+
+/// [`sign_up`] on a device whose clock is `ahead` seconds ahead of the instance's, as its signed device list then says.
+pub async fn sign_up_ahead(
+    host: &Host,
+    invite: &str,
+    username: &str,
+    display: &str,
+    tag: &str,
+    ahead: u64,
+) -> Person {
+    let root = repo_root().join(format!(
+        "target/testing-client-{tag}-{username}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut person = sign_up_with(
+        &host.public,
+        &host.control,
+        &root,
+        invite,
+        username,
+        display,
+        true,
+        ahead,
+    )
+    .await;
+    person.cleanup = Some(root);
+    person
 }
 
 /// [`sign_up`], except that the store is never told its device list was published: the PUT landed on the instance but
@@ -453,12 +482,14 @@ pub async fn sign_up_answer_lost(
         username,
         display,
         false,
+        0,
     )
     .await;
     person.cleanup = Some(root);
     person
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sign_up_with(
     public: &str,
     control: &str,
@@ -467,6 +498,7 @@ async fn sign_up_with(
     username: &str,
     display: &str,
     list_answered: bool,
+    clock_ahead: u64,
 ) -> Person {
     let mut instances = Instances::load(root).unwrap();
     let base = url::Url::parse(public).unwrap();
@@ -519,7 +551,8 @@ async fn sign_up_with(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_secs();
+        .as_secs()
+        + clock_ahead;
     core.signup_complete(&user_id, username, now, &signer)
         .expect("signup complete");
 
