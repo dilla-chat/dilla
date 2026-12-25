@@ -236,11 +236,12 @@ who may view the audit log can read it for 90 days. The member is not told. The 
 whom, so write it in the reason if it matters.
 
 If the Bot cannot take the reason at that moment, the app says "Warning accepted for {name}; case delivery is pending and
-will retry." and sends it again the next time it connects, for up to 90 days. If the Bot refuses it, the app says so and
-does not try again.
+will retry." and sends it again the next time it connects, for up to 90 days. It holds the reasons of at most 32 warnings
+this way; after that the oldest gives way to the next. That also happens when the Bot's **Warnings and timeouts** switch is
+off while another moderation switch is on: the Bot takes no reasons then, and the app cannot tell.
 
-A server without the Bot has no moderation log, and the question says so: the warning is recorded for the instance's
-administrators, and the reason is not kept.
+A server without the Bot, or whose Bot has none of its moderation switches on, keeps no moderation log for warnings, and
+the question says so: the warning is recorded for the instance's administrators, and the reason is not kept.
 
 **Bans** lists who is banned from the server, with "banned by {name} on {date}", when it ends ("ends {date}" or
 "until lifted"), and the reason or "no reason given". A ban that has run out says "ended {date}; can join again". A
