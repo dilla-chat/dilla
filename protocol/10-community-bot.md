@@ -417,8 +417,8 @@ Three refusals are not failures of the pass: a sync's `404 E_NOT_FOUND`, on whic
 its leaf was removed; a call group's `403 E_FORBIDDEN`; and a final refusal of a resync, which forgets the group
 (above).
 
-A pass that ran to its end counts as completed even when groups failed alone, so the installation becomes ready and
-stays ready. A pass that ended early does not.
+A pass that ran to its end counts as completed even when groups failed alone: such a group does not keep the
+installation from becoming ready. A pass that ended early does.
 
 **Groups in trouble.** A group is in trouble when the instance failed its last sync, or when its last resync try got
 no verdict. A failure of the instance's that puts a group in trouble still ends its pass. From then on:
