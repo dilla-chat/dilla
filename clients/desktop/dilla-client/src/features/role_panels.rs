@@ -6,8 +6,8 @@
 //!
 //! The action is durable: written to the store's settings (`rolePanel.pending.<group>.<panel seq>.<emoji>`) before it is
 //! sent, deleted once the instance answers it definitively, retried with a backoff while the answer may still change
-//! ([`Fate`]), and sent again at every gateway ready (controller.ts `retryPendingRolePanelActions`). Only this account's and this
-//! device's own actions are ever sent, and in the order the member made them ([`PerClient`]), which the web did not
+//! ([`Fate`]), then slowly ([`SLOW_RETRY`]), and sent again at every gateway ready (controller.ts
+//! `retryPendingRolePanelActions`). Only this account's and this device's own actions are ever sent, and in the order the member made them ([`PerClient`]), which the web did not
 //! keep: the instance has no order of its own, so an older reaction sent last would give a dropped role back.
 
 use std::collections::{HashMap, HashSet};
@@ -31,6 +31,7 @@ use crate::state::roles::RoleId;
 use crate::state::{ChannelId, CommunityId, hex};
 use crate::sync::GroupRow;
 use crate::sync::api::{ApiError, try_core};
+use crate::sync::requests::FIRST_UNAVAILABLE;
 
 /// controller.ts / settings.ts `PENDING_ROLE_PANEL_ACTION_PREFIX`.
 pub const PENDING_PREFIX: &str = "rolePanel.pending.";
@@ -38,10 +39,15 @@ pub const PENDING_PREFIX: &str = "rolePanel.pending.";
 pub const RETRY_BASE: Duration = Duration::from_millis(500);
 pub const RETRY_MAX: Duration = Duration::from_secs(8);
 pub const RETRY_LIMIT: u32 = 5;
+/// The wait between two sends of an action whose back-offs are spent, or that was refused for the connection or the
+/// account, while the socket stays up: a stable connection may bring no ready before [`MAX_AGE_S`] ends the action.
+pub const SLOW_RETRY: Duration = Duration::from_secs(15 * 60);
 /// How many `E_FORBIDDEN` answers, each at its own ready, end an action ([`Fate::Ask`]).
 pub const ASK_LIMIT: u8 = 3;
 /// How long an action is kept: 24 hours from its confirmation. A longer kept one could undo what happened since: a
-/// newer choice made on the member's other device, or a moderator taking the role away.
+/// newer choice made on the member's other device, or a moderator taking the role away. Both times are this device's
+/// clock, so one that jumps by more than a day in between drops a fresh action. The instance's clock would not help: a
+/// `Date` header more than a day off this device's clock is not taken as a reading.
 pub const MAX_AGE_S: u64 = 24 * 60 * 60;
 /// The outbox kinds of a reaction added (3) and removed (4).
 const REACT_ON: u8 = 3;
@@ -234,10 +240,11 @@ const LOCAL_REFUSAL: &str = "E_ROUTE_INPUT";
 /// What an answer does to the stored action it is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fate {
-    /// Sent again after a back-off, and after the last one at the next ready.
+    /// Sent again after a back-off, after the last one every [`SLOW_RETRY`], and at the next ready.
     Retry,
-    /// Sent again at the next ready: the answer is about the session, the account or this app's version, not about the
-    /// action, and every other action would get it too ([`drain`] stops). Nothing counts these; [`MAX_AGE_S`] ends it.
+    /// Sent again every [`SLOW_RETRY`] and at the next ready: the answer is about the session, the account or this
+    /// app's version, not about the action, and every other action would get it too ([`drain`] stops). Nothing counts
+    /// these; [`MAX_AGE_S`] ends it.
     Keep,
     /// Sent again at the next ready, [`ASK_LIMIT`] times in all, then deleted.
     ///
@@ -307,9 +314,9 @@ impl Host for Inner {
         let s = self.snapshot();
         Some((s.account.user_id?.0, s.account.device_id?.0))
     }
-    /// The socket's own word: the snapshot can still say offline when the first answers after a ready are in.
+    /// The word of the socket the actions go over: the snapshot can still say offline when the first answers after a ready are in.
     fn online(&self) -> bool {
-        self.socket_requests().up()
+        self.api().socket().up()
     }
     fn now(&self) -> u64 {
         now_s()
@@ -377,14 +384,26 @@ impl Entry {
     }
 }
 
-/// An action that was sent and is still stored: it waits, for its retry or for the next ready.
+/// What an action that was sent and is still stored waits for. A ready ends every wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum When {
+    /// Nothing but the next ready.
+    Ready,
+    /// The end of its back-off ([`retry_after`]).
+    Backoff,
+    /// The next slow retry ([`slow_retries`]).
+    Slow,
+    /// Its time has come.
+    Now,
+}
+
+/// An action that was sent and is still stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Turn {
     event_seq: u64,
     /// How many times it was sent.
     attempt: u32,
-    /// Its retry's time has come.
-    due: bool,
+    when: When,
 }
 
 #[derive(Default)]
@@ -395,6 +414,8 @@ struct Turns {
     waiting: HashMap<Entry, Turn>,
     /// How many readies there were: an answer or a retry from before the last one arms nothing.
     readies: u64,
+    /// Whether [`slow_retries`] runs since the last ready.
+    slow: bool,
     /// The communities whose members are being read back ([`read_back`]), and whether an action was applied since.
     reading: HashMap<CommunityId, bool>,
 }
@@ -403,11 +424,12 @@ struct Turns {
 /// rules make that the member's last one:
 ///
 /// 1. One stored action per [`Entry`]: a newer one replaces it, an older one that comes late is dropped.
-/// 2. One send at a time, in each group by ascending `event_seq`. An action that waits for its retry (or, after the
-///    last one, for the next ready) holds back nothing but its own entry, and there a newer action replaces it. So an
+/// 2. One send at a time, in each group by ascending `event_seq`. An action that waits for its retry (or for
+///    the next ready) holds back nothing but its own entry, and there a newer action replaces it. So an
 ///    action the instance keeps refusing for now never stops the others.
 ///
-/// A send holds the queue until it is answered or given up; the request layer bounds that.
+/// A send holds the queue until it is answered or given up; the request layer bounds that, and hands the first
+/// `503 E_UNAVAILABLE` back at once ([`FIRST_UNAVAILABLE`]), so waiting for a Bot holds up nobody else's action.
 #[derive(Default)]
 struct PerClient {
     /// Held by the one task that sends.
@@ -551,6 +573,7 @@ pub(crate) fn on_ready(inner: &Arc<Inner>) {
 fn ready(pc: &PerClient) {
     let mut turns = lock(&pc.turns);
     turns.readies += 1;
+    turns.slow = false;
     turns.waiting.clear();
 }
 
@@ -679,7 +702,7 @@ async fn next<H: Host>(host: &Arc<H>, pc: &Arc<PerClient>) -> Option<Step> {
         }
         newest.retain(|entry, (seq, ..)| {
             let waiting = turns.waiting.get(entry);
-            waiting.is_none_or(|t| t.due || t.event_seq != *seq)
+            waiting.is_none_or(|t| t.when == When::Now || t.event_seq != *seq)
         });
         let open = newest
             .values()
@@ -729,10 +752,19 @@ async fn settle<H: Host>(
             fate => fate,
         },
     };
+    let attempt = sent.attempt + 1;
+    // The instance's own delay when it is longer than the back-off.
+    let hint = answer.as_ref().err().and_then(|e| e.retry_after_ms);
+    let hint = Duration::from_millis(hint.unwrap_or(0)).min(SLOW_RETRY);
+    let delay = retry_delay(attempt).map(|d| d.max(hint));
     let turn = Turn {
         event_seq: sent.event_seq,
-        attempt: sent.attempt + 1,
-        due: false,
+        attempt,
+        when: match fate {
+            Fate::Retry if delay.is_some() => When::Backoff,
+            Fate::Retry | Fate::Keep => When::Slow,
+            Fate::Ask | Fate::Delete => When::Ready,
+        },
     };
     if fate == Fate::Delete {
         let (queue, entry) = (pc.clone(), sent.entry);
@@ -769,8 +801,9 @@ async fn settle<H: Host>(
         })
         .await;
     }
+    // With the socket down nothing is armed: the ready that ends that sends every stored action.
     let online = host.online();
-    {
+    let start_slow = {
         let mut turns = lock(&pc.turns);
         // A newer action is stored, or a ready came meanwhile and sends every stored action again.
         if turns.readies != sent.readies
@@ -782,13 +815,52 @@ async fn settle<H: Host>(
             return;
         }
         turns.waiting.insert(sent.entry.clone(), turn);
+        online && turn.when == When::Slow && !std::mem::replace(&mut turns.slow, true)
+    };
+    if start_slow {
+        slow_retries(host, pc, sent.readies);
     }
-    if fate == Fate::Retry
-        && online
-        && let Some(delay) = retry_delay(turn.attempt)
+    if online
+        && turn.when == When::Backoff
+        && let Some(delay) = delay
     {
         retry_after(host, pc, sent.entry, turn, sent.readies, delay);
     }
+}
+
+/// Every [`SLOW_RETRY`], lets the actions that wait for it be sent again, until none does, the socket is down or a ready
+/// came. One task per client: [`Turns::slow`]. An answer about the connection ends that round with one request
+/// ([`drain`]), and the action it was for waits for the next.
+fn slow_retries<H: Host>(host: &Arc<H>, pc: &Arc<PerClient>, readies: u64) {
+    let (weak, pc) = (Arc::downgrade(host), pc.clone());
+    let task: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
+        loop {
+            tokio::time::sleep(SLOW_RETRY).await;
+            let Some(host) = weak.upgrade() else {
+                return;
+            };
+            let online = host.online();
+            {
+                let mut turns = lock(&pc.turns);
+                if turns.readies != readies {
+                    return;
+                }
+                let mut any = false;
+                for turn in turns.waiting.values_mut().filter(|_| online) {
+                    if turn.when == When::Slow {
+                        turn.when = When::Now;
+                    }
+                    any |= turn.when == When::Now;
+                }
+                if !any {
+                    turns.slow = false;
+                    return;
+                }
+            }
+            drain(&host, &pc).await;
+        }
+    });
+    tokio::spawn(task);
 }
 
 /// Lets `turn` be sent again after `delay`, unless it was replaced or a ready came by then.
@@ -812,7 +884,7 @@ fn retry_after<H: Host>(
                 return;
             }
             match turns.waiting.get_mut(&entry) {
-                Some(t) if *t == turn => t.due = true,
+                Some(t) if *t == turn => t.when = When::Now,
                 _ => return,
             }
         }
@@ -822,7 +894,7 @@ fn retry_after<H: Host>(
 }
 
 /// routes.ts `applyRolePanelReaction`: `POST …/role-panels/{channel}/{message_seq}/reaction [group, event_seq, emoji,
-/// enabled]`, no 429 wait.
+/// enabled]`, no 429 wait, and no 503 wait either: this queue has its own.
 async fn apply(inner: &Inner, a: &PendingAction) -> Result<(), ApiError> {
     let (Some(group), Some(event_seq)) = (unhex(&a.group_id), seq_of(&a.event_seq)) else {
         return Err(refusal("E_ROUTE_INPUT", "invalid role panel reaction"));
@@ -837,14 +909,9 @@ async fn apply(inner: &Inner, a: &PendingAction) -> Result<(), ApiError> {
         Value::Uint(a.enabled.into()),
     ])
     .encode();
-    call_once::<r::ApplyRolePanelReaction>(
-        inner,
-        &[&a.community_id, &a.channel_id, &a.message_seq],
-        Some(body),
-        None,
-    )
-    .await
-    .map(|_| ())
+    let args = [&*a.community_id, &a.channel_id, &a.message_seq];
+    let call = call_once::<r::ApplyRolePanelReaction>(inner, &args, Some(body), None);
+    FIRST_UNAVAILABLE.scope((), call).await.map(|_| ())
 }
 
 // ---- publishing a panel ----
@@ -1408,6 +1475,8 @@ mod tests {
         sent: Mutex<Vec<(u8, u64)>>,
         /// The answers to the action of an `event_seq`: the next one each time, and 204 when there is none left.
         answers: Mutex<HashMap<u64, Vec<(u16, &'static str)>>>,
+        /// The `retry_after_ms` of every refusal; 0 for none.
+        hint: AtomicU64,
         /// The instance answers the action of this `event_seq` only once the gate opens.
         gates: Mutex<HashMap<u64, Arc<Semaphore>>>,
         /// The read-backs begun, and the gate each waits at when there is one.
@@ -1446,7 +1515,11 @@ mod tests {
                 .get_mut(&seq)
                 .and_then(|a| (!a.is_empty()).then(|| a.remove(0)));
             answer.map_or(Ok(()), |(status, code)| {
-                Err(ApiError::local(status, code, ""))
+                let hint = Some(self.hint.load(Ordering::SeqCst)).filter(|ms| *ms > 0);
+                Err(ApiError {
+                    retry_after_ms: hint,
+                    ..ApiError::local(status, code, "")
+                })
             })
         }
         async fn applied(self: &Arc<Self>, _: CommunityId) {
@@ -1961,5 +2034,275 @@ mod tests {
         post(&host, &pc, at(1, "👍", 6, false)).await;
         reconnect(&host, &pc).await;
         assert_eq!(host.sent(), [0u64; 0]);
+    }
+
+    /// Just past the next slow retry.
+    async fn a_slow_retry() {
+        tokio::time::sleep(SLOW_RETRY + Duration::from_secs(1)).await;
+        settle().await;
+    }
+
+    /// A connection that stays up brings no ready. An action whose back-offs are spent is still sent again, until it is
+    /// answered.
+    #[tokio::test(start_paused = true)]
+    async fn an_action_whose_retries_are_spent_is_sent_again_slowly_without_a_ready() {
+        let (host, pc) = world_of();
+        host.answers(5, &[503; 8]);
+        post(&host, &pc, at(1, "👍", 5, true)).await;
+        all_retries().await;
+        assert_eq!(host.sent(), [5; 6], "the back-offs");
+        for (sent, stored) in [(7, vec![5]), (8, vec![5]), (9, vec![])] {
+            a_slow_retry().await;
+            assert_eq!(host.sent().len(), sent);
+            assert_eq!(host.stored(), stored);
+        }
+        a_slow_retry().await;
+        a_slow_retry().await;
+        assert_eq!(host.sent(), [5; 9], "answered");
+        assert!(!lock(&pc.turns).slow, "the timer ended");
+    }
+
+    /// Refused for the connection, the actions cost one request at each slow retry, however many are stored. The first
+    /// one accepted lets the others follow.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_retry_after_an_answer_about_the_connection_is_one_request() {
+        for (status, code) in [
+            (401, "E_UNAUTHENTICATED"),
+            (426, "E_UPGRADE_REQUIRED"),
+            (403, "E_FACTOR_REQUIRED"),
+            (403, "E_PROVISIONAL_OUTSIDE_PAIRING"),
+        ] {
+            let (host, pc) = world_of();
+            for (seq, emoji) in [(5, "👍"), (6, "🎉"), (7, "🐟")] {
+                host.refuses(seq, status, code, if seq == 5 { 5 } else { 1 });
+                post(&host, &pc, at(1, emoji, seq, false)).await;
+            }
+            // Each was sent as it was made: three wait for one timer.
+            assert_eq!(host.sent(), [5, 6, 7], "{code}");
+            for round in 1..=4 {
+                a_slow_retry().await;
+                assert_eq!(host.sent().len(), 3 + round, "{code}: one a round");
+                assert_eq!(host.sent().last(), Some(&5), "{code}");
+            }
+            assert_eq!(host.stored(), [5, 6, 7], "{code}");
+            a_slow_retry().await;
+            assert_eq!(host.sent()[7..], [5, 6, 7], "{code}");
+            assert_eq!(host.stored(), [0u64; 0], "{code}");
+        }
+    }
+
+    /// While the socket is down there is no slow retry. The ready sends the action, and the timer from before it sends
+    /// nothing.
+    #[tokio::test(start_paused = true)]
+    async fn no_slow_retry_runs_while_the_socket_is_down_or_after_a_ready() {
+        let (host, pc) = world_of();
+        host.refuses(5, 401, "E_UNAUTHENTICATED", 3);
+        post(&host, &pc, at(1, "👍", 5, true)).await;
+        host.down_again.store(true, Ordering::SeqCst);
+        a_slow_retry().await;
+        a_slow_retry().await;
+        assert_eq!(host.sent(), [5]);
+        assert!(!lock(&pc.turns).slow);
+
+        host.down_again.store(false, Ordering::SeqCst);
+        reconnect(&host, &pc).await;
+        assert_eq!(host.sent(), [5; 2]);
+        tokio::time::sleep(SLOW_RETRY / 2).await;
+        reconnect(&host, &pc).await;
+        assert_eq!(host.sent(), [5; 3]);
+        tokio::time::sleep(SLOW_RETRY * 3 / 4).await;
+        settle().await;
+        assert_eq!(host.sent(), [5; 3], "the first ready's timer is over");
+        a_slow_retry().await;
+        assert_eq!(host.sent(), [5; 4]);
+    }
+
+    /// The slow retries end with the action's day, and no ready is needed to delete it.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_retry_deletes_an_action_whose_day_is_over() {
+        let (host, pc) = world_of();
+        host.refuses(5, 401, "E_UNAUTHENTICATED", 9);
+        post(&host, &pc, at(1, "👍", 5, true)).await;
+        host.clock.store(MAX_AGE_S + 1, Ordering::SeqCst);
+        a_slow_retry().await;
+        assert_eq!((host.sent(), host.stored()), (vec![5], vec![]));
+    }
+
+    /// The wait is the larger of the back-off and the instance's own delay.
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_waits_as_long_as_the_instance_asks() {
+        let (host, pc) = world_of();
+        host.hint.store(5_000, Ordering::SeqCst);
+        host.answers(5, &[503; 5]);
+        post(&host, &pc, at(1, "👍", 5, true)).await;
+        for (n, wait) in [5_000, 5_000, 5_000, 5_000, 8_000].into_iter().enumerate() {
+            tokio::time::sleep(Duration::from_millis(wait - 100)).await;
+            settle().await;
+            assert_eq!(host.sent().len(), n + 1, "too early");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            settle().await;
+            assert_eq!(host.sent().len(), n + 2);
+        }
+    }
+
+    /// The count of `E_FORBIDDEN` answers is the action's own: a newer action of the entry starts at none.
+    #[tokio::test(start_paused = true)]
+    async fn a_newer_action_is_asked_three_times_of_its_own() {
+        let (host, pc) = world_of();
+        host.refuses(5, 403, "E_FORBIDDEN", 9);
+        host.refuses(6, 403, "E_FORBIDDEN", 9);
+        post(&host, &pc, at(1, "👍", 5, true)).await;
+        reconnect(&host, &pc).await;
+        assert_eq!(host.sent(), [5; 2]);
+        post(&host, &pc, at(1, "👍", 6, false)).await;
+        reconnect(&host, &pc).await;
+        assert_eq!((host.sent().len(), host.stored()), (4, vec![6]), "two");
+        reconnect(&host, &pc).await;
+        assert_eq!((host.sent().len(), host.stored()), (5, vec![]), "three");
+    }
+
+    /// A row of the released app beside one of today's for the same entry, listed either way round: the newer is sent
+    /// and the older deleted, whichever form each has.
+    #[tokio::test(start_paused = true)]
+    async fn of_an_old_and_a_new_row_of_one_entry_the_newer_is_sent() {
+        for old_is_newer in [false, true] {
+            for old_first in [false, true] {
+                let (host, pc) = world_of();
+                let (old, new) = if old_is_newer { (6, 5) } else { (5, 6) };
+                let new = at(1, "👍", new, false);
+                if old_first {
+                    host.old_row(1, &at(1, "👍", old, true));
+                }
+                let key = new.place().unwrap().0.key();
+                assert!(lock(&host.store).put(&key, &serde_json::to_string(&new).unwrap()));
+                if !old_first {
+                    host.old_row(1, &at(1, "👍", old, true));
+                }
+                reconnect(&host, &pc).await;
+                all_retries().await;
+                assert_eq!(host.sent(), [6], "{old_is_newer} {old_first}");
+                assert_eq!(host.stored(), [0u64; 0], "{old_is_newer} {old_first}");
+            }
+        }
+    }
+
+    // ---- over the client itself ----
+
+    use crate::client::tests::{
+        Published, SEED_COMMUNITY, SEED_GROUP, offline_inner, seeded_community_store, seeded_state,
+    };
+    use crate::sync::requests::script::{Script, refusal as body, response};
+
+    /// The row the core itself stored, read the way [`on_posted`] reads it: an own message, so no panel.
+    #[test]
+    fn a_target_is_read_from_a_row_of_the_core() {
+        let (store, root) = seeded_community_store();
+        let core = ClientCore::open(store).unwrap();
+        let read = |id: [u8; 16]| {
+            Target::of_thread(&core.thread_timeline(&SEED_GROUP, &id, 0, 1).unwrap())
+        };
+        let own = Target {
+            seq: 1,
+            readable: true,
+            sender: Some([2; 16]),
+            bot: false,
+        };
+        assert_eq!(read(root), Some(own));
+        assert_eq!(read([0x99; 16]), None, "not held");
+    }
+
+    /// An offline client whose scripted socket is up while its snapshot still says offline, with `actions` stored.
+    async fn scripted(
+        actions: Vec<PendingAction>,
+    ) -> (Arc<Script>, Arc<Inner>, (Published, tempfile::TempDir)) {
+        let (inner, published, dir) = offline_inner(seeded_community_store().0, seeded_state());
+        let script = Arc::new(Script::default());
+        let socket = inner.api().socket();
+        socket.attach_sink(Some(script.clone()));
+        socket.on_ready("incarnation".into());
+        let stored = inner
+            .rows(move |rows| {
+                actions.iter().all(|a| {
+                    let json = serde_json::to_string(a).unwrap();
+                    rows.put(&a.place().unwrap().0.key(), &json)
+                })
+            })
+            .await;
+        assert_eq!(stored, Some(true));
+        (script, inner, (published, dir))
+    }
+
+    /// [`seeded_state`]'s member's action in `community`.
+    fn seeded(community: [u8; 16], group: u8, seq: u64) -> PendingAction {
+        PendingAction {
+            community_id: hex(&community),
+            user_id: hex(&[2; 16]),
+            device_id: hex(&[1; 16]),
+            ..at(group, "👍", seq, true)
+        }
+    }
+
+    /// The first panel action of `community` written at or after request `from`, within a second: its place and its id.
+    async fn action_within_a_second(
+        script: &Script,
+        community: [u8; 16],
+        mut from: usize,
+    ) -> (usize, u64) {
+        let find = async {
+            loop {
+                let (id, _) = script.request(from).await;
+                let route = script.route(from);
+                if route.ends_with("/reaction") && route.contains(&hex(&community)) {
+                    return (from, id);
+                }
+                from += 1;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(1), find)
+            .await
+            .expect("an action is sent")
+    }
+
+    /// The socket's own word decides whether a retry is armed: after a ready the snapshot can still say offline.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_retry_is_armed_while_the_snapshot_still_says_offline() {
+        let (script, inner, _keep) = scripted(vec![seeded(SEED_COMMUNITY, 1, 5)]).await;
+        assert!(inner.snapshot().connection.status != crate::state::ConnectionStatus::Online);
+        let (queue, host) = (per_client(&inner), inner.clone());
+        tokio::spawn(async move { drain(&host, &queue).await });
+        let (n, id) = action_within_a_second(&script, SEED_COMMUNITY, 0).await;
+        let answer = response(id, 500, &body("E_INTERNAL", None));
+        inner.api().socket().on_response(&answer);
+        let (again, _) = action_within_a_second(&script, SEED_COMMUNITY, n + 1).await;
+        assert_eq!(script.route(again), script.route(n));
+    }
+
+    /// The Bot of one community is not ready: its action waits as long as the instance said, and the other community's
+    /// is applied meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_action_that_waits_for_its_bot_holds_back_no_other_community() {
+        const OTHER: [u8; 16] = [9; 16];
+        let actions = vec![seeded(SEED_COMMUNITY, 1, 5), seeded(OTHER, 2, 3)];
+        let (script, inner, _keep) = scripted(actions).await;
+        let socket = inner.api().socket().clone();
+        let (queue, host) = (per_client(&inner), inner.clone());
+        tokio::spawn(async move { drain(&host, &queue).await });
+        let (n, id) = action_within_a_second(&script, SEED_COMMUNITY, 0).await;
+        let refused = tokio::time::Instant::now();
+        socket.on_response(&response(id, 503, &body("E_UNAVAILABLE", Some(1_500))));
+        let (_, other) = action_within_a_second(&script, OTHER, n + 1).await;
+        socket.on_response(&response(other, 204, b""));
+
+        tokio::time::sleep_until(refused + Duration::from_millis(1_000)).await;
+        let left = inner.rows(|rows| pending_of(&rows.read().unwrap())).await;
+        let left: Vec<String> = left
+            .unwrap()
+            .into_iter()
+            .map(|(_, a)| a.unwrap().community_id)
+            .collect();
+        assert_eq!(left, [hex(&SEED_COMMUNITY)], "the other is applied");
+        let (again, _) = action_within_a_second(&script, SEED_COMMUNITY, n + 1).await;
+        assert!(again > n);
+        assert!(refused.elapsed() >= Duration::from_millis(1_500));
     }
 }
