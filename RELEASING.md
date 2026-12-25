@@ -83,6 +83,17 @@ What the GitHub release shows:
    git push origin server-v0.2.0
    ```
 
+   **Until the tagged commit's own `server` run on `main` has started, merge nothing to `main`.** Pushes to `main` run
+   one at a time and only the newest one waits, so another merge would replace a run that is still waiting, and the
+   gate then refuses the tag. See whether it has started:
+
+   ```sh
+   gh run list --workflow server.yml --branch main --event push --commit <merge sha>
+   ```
+
+   `pending` means it still waits for the run before it. `in_progress` or a green result is safe: a later merge does
+   not cancel a run that has started.
+
 3. Watch "server release". The `tag` job checks that the tag is the ref the run is on, that the commit is on `main`
    and that the tree has a green `server` run on `main` (never a pull request run; the gate waits up to 150 minutes for
    one that is still running: `scripts/server-release-gate.mjs`). The build jobs make `dillad` and `dillabot` for
@@ -118,8 +129,8 @@ git push origin :refs/tags/v0.0.0-dryrun.1
 - A tag on the wrong commit, or a fix needed after tagging: the "release tags" ruleset refuses to delete or move a
   release tag, published or not. Delete its draft if there is one, land the fix, and release the next version (bump
   the version in the notes file name) from the fixed commit. The old tag stays, unreleased.
-- A refused gate: an open `ci-nightly` issue, no green `server` run on the tree, or a tag on a `main` commit whose
-  `server` run was cancelled. `docs/dev/testing.md` has the recovery for each.
+- A refused gate: no green `server` run on the tree, or a tag on a `main` commit whose `server` run was cancelled.
+  `docs/dev/testing.md` has the recovery for each.
 
 ## Desktop
 
@@ -142,9 +153,16 @@ the tag's, and it is the only workflow that touches the Apple and update-signing
    `[nightly]` or `[release]` run on the tagged commit's tree and no open `ci-nightly` issue; a `[pr]` run never
    counts. With no such run it starts a `[release]` run on the tag and waits up to 150 minutes for it
    (`scripts/server-release-gate.mjs --workflow=desktop-gpui`). That run leaves out the two Bot shards when main's push
-   run on the tree has both Bot jobs green or running, and the gate counts the push jobs instead. The tiers, and what to do
-   when the gate refuses, are in `docs/dev/testing.md`.
-3. Tag the merge commit and push the tag, once:
+   run on the tree has both Bot jobs green or running, and the gate counts the push jobs instead. You may merge to
+   `main` while the gate waits: a merge does not cancel a push run that has started, and the gate does not count on one
+   that has not. The tiers, and what to do when the gate refuses, are in `docs/dev/testing.md`.
+3. First check the pinned Windows bridge, on the merge commit. A wrong pin cannot be fixed after the tag:
+
+   ```sh
+   node scripts/desktop-gpui-win-bridge.mjs check --pin clients/desktop/packaging/windows/bridge.json
+   ```
+
+   Then tag the merge commit and push the tag, once:
 
    ```sh
    git tag desktop-v0.2.0-alpha.N <merge sha>
@@ -157,14 +175,20 @@ the tag's, and it is the only workflow that touches the Apple and update-signing
    have both ... jobs green") on every run, a fresh one too. For the same reason the pull request with the split may
    merge only when 0.2.0-alpha.48, the last release from an older tree, is **public**, not merely gated; it has been
    since 2026-12-25. The same holds for any later change of those two names. If a draft is stranded this way, put the
-   old one-job rule (`BOT_JOBS` in `scripts/server-release-gate.mjs`, with its test) back on `main`, dispatch a fresh
-   "desktop sign", and restore the new rule afterwards. Nobody has had to do that yet. A
-   server tag is not affected: its gate reads only the `server` workflow's runs.
+   old one-job rule back on `main`. Changing `BOT_JOBS` alone fails the gate's tests, so take both files whole from
+   the last tag that had the rule:
 
-4. Watch "desktop release": `tag` checks the tag, the [Windows bridge pin](#microsoft-store) and the notes file, `build-linux` builds and packages, `smoke`
-   installs every asset in clean Ubuntu, Debian, Fedora and Arch containers (and over beta.5's deb and rpm) and
-   launches the AppImage, and `publish` creates the **draft** prerelease with every Linux file and checks it against
-   `SHA256SUMS`.
+   ```sh
+   git checkout desktop-v0.2.0-alpha.48 -- scripts/server-release-gate.mjs scripts/server-release-gate.test.mjs
+   ```
+
+   Merge that, dispatch a fresh "desktop sign", and restore the new files afterwards. This is untried: nobody has had to
+   do it yet. A server tag is not affected: its gate reads only the `server` workflow's runs.
+
+4. Watch "desktop release": `tag` checks the tag, the [Windows bridge pin](#microsoft-store) and the notes file,
+   `build-linux` builds and packages, `smoke` installs every asset in clean Ubuntu, Debian, Fedora and Arch containers
+   (and over beta.5's deb and rpm) and launches the AppImage, and `publish` creates the **draft** prerelease with every
+   Linux file and checks it against `SHA256SUMS`.
 5. "desktop sign" then runs on its own:
    - `gate` re-derives everything from the API: the tag and its commit, that the triggering run is the release run for
      that tag, that the commit is on `main`, that the Cargo version is the tag's, that the tree still has a green
@@ -272,11 +296,18 @@ stays unreleased, and the next alpha takes its place.
   `the_committed_pin_is_a_published_bridge` with the file each time.
 - **Never delete the pinned release.** If it is gone, `check` fails with "the pinned release could not be read". Pin
   another published release from alpha.43 on, or ship one release with nothing pinned, as above. The same message
-  comes from a GitHub outage: then re-run the failed job.
+  comes from a GitHub outage (`check` has then tried three times): re-run the failed job.
 - **If the digest no longer matches the pin**, do not copy the new digest into `bridge.json`. A published release is
   immutable, so its setup cannot change by itself. Either the pin was edited (compare it with the release's
   `SHA256SUMS` and with this file's history), or the release was replaced: then find out by whom, and pin another
   release.
+- **If `build-win` in "desktop sign" fails at "Build the Windows setup"**, read its message. Never re-run that sign
+  run: `build-win` runs on the first attempt only.
+  - "gh release download of the pinned bridge failed 3 times": GitHub did not deliver the file. The draft still holds
+    only the five Linux files. When the run has ended, dispatch a fresh "desktop sign", with the command and the rules
+    in [When a desktop run fails](#when-a-desktop-run-fails). It is a full run, with a new Mac job.
+  - "SHA-256 does not match the pin", or "must hold exactly one": a fresh run fails the same way. Do as for a digest
+    that does not match, above. This tag stays unreleased and the next alpha takes its place.
 
 **Store checklist for the switch release (alpha.43).**
 1. `store-identity.json` says `"listed": true`, and the README and the desktop guide no longer say the listing is not
