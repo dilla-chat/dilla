@@ -21,13 +21,14 @@ which the push address lies until the computer has taken it.
 - The computer that sends stays awake, and so does its network.
 
 The method: `scripts/run-e.mjs --register`, then `--plan 100x3h --show 5` for e1 and e2, then `--plan 1x1m --call` for e3, then
-`--read`, which reports each run by itself. The schedule is the same every time.
+`--read`, which reports each run by itself and writes the measurements that `record.mjs` turns into rows. The schedule is the same every time.
 
 - A push the service accepted and the phone never logged is late in e1, and endlessly late in e2. If the median of the last
   20 never came, e2 is NO-GO; if that of the first 20 never came, there is nothing to compare with and e2 stays NOT MEASURED.
 - A push the service never accepted (429, a fault of the service, no answer) is tried again until the next one is due. If it is
-  not accepted by then, it says nothing about the phone: e1 and e2 are taken over the accepted ones, and the output says over how many. With
-  more than 5 of 100 such pushes the run gives neither. An address that is gone (404, 410) stops the run.
+  not accepted by then, it says nothing about the phone. e1 wants exactly 100 accepted pushes, so a single such push leaves e1
+  NOT MEASURED. e2 stands while all of the first and the last 20 were accepted. With more than 5 of 100 such pushes the
+  run gives neither. An address that is gone (404, 410) stops the run.
 - A run that sent less than it planned gives neither e1 nor e2.
 - The clocks of the phone and the computer are compared before and after a run, and the times are corrected by the mean of the two
   differences. A run without both comparisons, or with more than a second between them, gives neither e1 nor e2.

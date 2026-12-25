@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { record } from './record.mjs';
 import * as runE from './run-e.mjs';
 
 const { judge, schedule } = runE;
@@ -85,6 +86,7 @@ how=$1; shift
 cmd=$(printf '%s' "$*" | sed "s#/sdcard/Android/data/m0.spike.push/files#$FAKE_PHONE#g")
 case "$cmd" in
   "am start"*) cp "$FAKE_PHONE/given.json" "$FAKE_PHONE/address.json"; printf '%s' "$cmd" >"$FAKE_PHONE/started"; exit ;;
+  *getprop*) cat "$FAKE_PHONE/facts"; exit ;;
   "dumpsys package"*) cat "$FAKE_PHONE/package"; exit ;;
   "dumpsys notification"*) cat "$FAKE_PHONE/notification"; exit ;;
 esac
@@ -112,6 +114,7 @@ function bench(t, { address, sends = { registration: 7, runs: [], pushes: [], cl
   writeFileSync(join(root, 'fetch.mjs'), FAKE_FETCH);
   writeFileSync(join(root, 'phone/package'), allowed);
   writeFileSync(join(root, 'phone/notification'), `  AppSettings: m0.spike.push (10211) importance=${notifications} userSet=false\n`);
+  writeFileSync(join(root, 'phone/facts'), 'Maker\nPhone 1\n15\n35\narm64-v8a\n\n0123456789abcdef\n0\n');
   writeFileSync(join(root, 'phone/given.json'), JSON.stringify(given));
   if (address) writeFileSync(join(root, 'state/e-address.json'), JSON.stringify(address));
   writeFileSync(join(root, 'state/e-sends.json'), JSON.stringify(sends));
@@ -219,27 +222,55 @@ test('an_address_gone_from_push_50_on_gives_no_verdict', t => {
   sends.pushes = sends.pushes.slice(0, 51);
   sends.runs = sends.runs.slice(0, 1);
   const [{ e1, e2, why }] = JSON.parse(bench(t, { sends, log }).command('--read').out);
-  assert.deepEqual([e1, e2], [null, null]);
+  assert.deepEqual([e1, e2], ['no verdict, 50 of 100 accepted; the criterion wants 100', null]);
   assert.match(why, /stopped after 51 of 100/);
 });
 
 test('ten_pushes_our_side_could_not_send_give_no_verdict', t => {
   const { sends, log } = twoRuns(p => { if (p.i >= 45 && p.i < 55) { p.status = null; return null; } return undefined; });
   const [one] = JSON.parse(bench(t, { sends, log }).command('--read', '--run', '1').out);
-  assert.deepEqual([one.e1, one.e2, one.not_accepted], [null, null, 10]);
+  assert.deepEqual([one.e1, one.e2, one.not_accepted], ['no verdict, 90 of 100 accepted; the criterion wants 100', null, 10]);
   assert.match(one.why, /the sender could not send/);
 });
 
-test('three_unaccepted_pushes_leave_a_verdict_over_97', t => {
-  const { sends, log } = twoRuns(p => { if ([2, 50, 98].includes(p.i)) { p.status = 503; return null; } return undefined; });
-  const [one] = JSON.parse(bench(t, { sends, log }).command('--read', '--run', '1').out);
-  assert.deepEqual([one.e1, one.e2, one.accepted, one.not_accepted], [97, 1, 97, 3]);
-  assert.match(one.why, /over the 97 accepted/);
-  // The first and last twenty are those of the accepted ones, and five are still few enough.
-  const all = run(i => (i >= 80 ? 15_000 : 6_000));
-  const five = judge(all.map(p => (p.i >= 95 ? { ...p, accepted: false, arrivedAt: null } : p)), readAt, 100);
-  assert.deepEqual([five.e1, five.last], [95, 15_000]);
-  assert.equal(judge(all.map(p => (p.i >= 94 ? { ...p, accepted: false, arrivedAt: null } : p)), readAt, 100).e1, null);
+// A run of 100 whose pushes at these indexes the service never took, as `--read` reports it, and the rows record.mjs makes.
+function unaccepted(t, ...indexes) {
+  const { sends, log } = twoRuns(p => { if (p.run === 1 && indexes.includes(p.i)) { p.status = 503; return null; } return undefined; });
+  const b = bench(t, { sends, log });
+  const { out, err } = b.command('--read', '--run', '1');
+  const [one] = JSON.parse(out || assert.fail(err));
+  const written = id => JSON.parse(b.file(`state/e-run1.${id}.json`));
+  return { one, written, row: id => record(written(id)).row };
+}
+
+test('an_unaccepted_push_in_the_middle_leaves_no_e1_and_an_e2', t => {
+  const { one, written, row } = unaccepted(t, 20, 50, 79);
+  assert.equal(one.e1, 'no verdict, 97 of 100 accepted; the criterion wants 100');
+  assert.deepEqual([one.e2, one.accepted, one.not_accepted], [1, 97, 3]);
+  assert.deepEqual([written('e1').measured, written('e1').n], [null, 97]);
+  assert.equal(row('e1'), '| e1 | – | – | – count | 0 | NOT MEASURED |');
+  assert.equal(row('e2'), '| e2 | android-phone | release | 1 ratio | 97 | GO |');
+  // Five in the middle are still few enough, six are not.
+  const missing = n => judge(run(() => 200).map(p => (p.i >= 40 && p.i < 40 + n ? { ...p, accepted: false, arrivedAt: null } : p)), readAt);
+  assert.deepEqual([missing(5).e2, missing(6).e2], [1, null]);
+});
+
+test('one_unaccepted_push_among_the_first_or_last_twenty_leaves_no_e2', t => {
+  for (const i of [19, 80]) {
+    const { one, row } = unaccepted(t, i);
+    assert.equal(one.e1, 'no verdict, 99 of 100 accepted; the criterion wants 100');
+    assert.equal(one.e2, null);
+    assert.match(one.why, /first and last 20/);
+    assert.equal(row('e2'), '| e2 | – | – | – ratio | 0 | NOT MEASURED |');
+  }
+});
+
+test('a_whole_run_is_written_down_as_it_was_measured', t => {
+  const { one, written, row } = unaccepted(t);
+  assert.deepEqual([one.e1, one.e2], [100, 1]);
+  assert.equal(row('e1'), '| e1 | android-phone | release | 100 count | 100 | GO |');
+  const { model, system, app_build, simulator } = written('e1');
+  assert.deepEqual([model, system, app_build, simulator], ['Maker Phone 1', 'Android 15 (API 35), arm64-v8a', 'apk 0123456789ab', false]);
 });
 
 test('a_push_that_was_not_accepted_is_tried_again_until_the_next_one', async () => {
@@ -268,7 +299,7 @@ test('an_arrival_before_its_sending_is_skipped_and_counted', t => {
   // One of them came again, at a time that can be: that one counts.
   const again = `7,3,${sends.pushes[3].sentAt + 300},true,10,push\n`;
   const [one] = JSON.parse(bench(t, { sends, log: log + again }).command('--read', '--run', '1').out);
-  assert.deepEqual([one.arrived, one.e1, one.lines_before_their_sending], [97, 97, 4]);
+  assert.deepEqual([one.arrived, one.e1, one.lines_before_their_sending], [97, 97, 4]); // accepted all, so they count as late
 });
 
 test('a_push_of_an_earlier_registration_is_not_counted', t => {

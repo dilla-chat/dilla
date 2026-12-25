@@ -7,7 +7,8 @@
 //   run-e.mjs --plan 100x3h --show 5         run 1: e1 and e2. The phone may be unplugged; this computer must stay awake
 //   run-e.mjs --plan 1x1m --call             run 2, from the same sleep: e3, one push of kind "call"
 //   run-e.mjs --plan 100x3h --show 5 --urgency normal    another evening, only when e1 or e2 is NO-GO: the second try
-//   run-e.mjs --read [--run <n>]             with the phone plugged in again: every run since --register, or one, as JSON
+//   run-e.mjs --read [--run <n>]             with the phone plugged in again: every run since --register, or one, as JSON.
+//                                            Writes state/e-run<n>.e1.json and .e2.json, which record.mjs makes the rows of
 // Options:
 //   --plan <count>x<hours>h|<minutes>m, sent on a fixed schedule
 //   --show <n>          so many pushes post a notification, none of them among the first ten of a longer plan
@@ -37,6 +38,7 @@ const CLOCK_MS = 1_000; // more than this between the clocks' two comparisons, o
 const UNSENT = 0.05; // of a run's pushes; above it the run says more about the sender than about the phone
 const RETRY_MS = 10_000;
 const E2_LIMIT = criteria.find(c => c.id === 'e2').limit;
+const E1_COUNT = criteria.find(c => c.id === 'e1').min_n;
 
 // The same plan every time (mulberry32). One push in each equal part of the time, somewhere in it, so that the gaps differ.
 export function schedule(plan, show = 0, call = false, urgency = 'high') {
@@ -69,19 +71,20 @@ export function median(values) {
 
 // What the criteria ask of a run: pushes { i, sentAt, arrivedAt }, all in ms of this computer's clock, arrivedAt null for one
 // that never came. That one is late, and endlessly so in a median. A run shorter than its plan answers null for both.
-// A push with `accepted: false` never reached the push service and says nothing about the phone: it is left out, and when more
-// than 5 of 100 are such, both are null.
-// e2 is null when there is nothing to compare: the median of the first twenty never came, or they and the last twenty would
+// A push with `accepted: false` never reached the push service and says nothing about the phone. With one such there is no e1,
+// which the criterion wants of exactly 100; e2 stands while none of the first and last twenty is one; with more than 5 of 100
+// such, both are null.
+// e2 is also null when there is nothing to compare: the median of the first twenty never came, or they and the last twenty would
 // overlap. It is Infinity, and NO-GO, when only that of the last never came. A result row needs a number then: e2AtLeast
 // counts the lost ones as if they came when the log was read, and is null while that is too soon to be over the limit.
 export function judge(pushes, readAt, planned = pushes.length) {
   const nothing = { e1: null, first: null, last: null, e2: null, e2AtLeast: null };
-  const accepted = pushes.filter(p => p.accepted !== false);
-  if (!accepted.length || pushes.length < planned || tooFew(pushes.length, accepted.length)) return nothing;
-  const sent = accepted.sort((a, b) => a.sentAt - b.sentAt || a.i - b.i);
+  const taken = pushes.filter(p => p.accepted !== false).length;
+  if (!taken || pushes.length < planned || tooFew(pushes.length, taken)) return nothing;
+  const sent = [...pushes].sort((a, b) => a.sentAt - b.sentAt || a.i - b.i);
   const took = sent.map(p => (p.arrivedAt === null ? Infinity : p.arrivedAt - p.sentAt));
-  const e1 = took.filter(ms => ms <= LATE_MS).length;
-  if (sent.length < 2 * ENDS) return { ...nothing, e1 };
+  const e1 = taken === sent.length ? took.filter(ms => ms <= LATE_MS).length : null;
+  if (sent.length < 2 * ENDS || !wholeEnds(sent)) return { ...nothing, e1 };
   const first = median(took.slice(0, ENDS));
   const last = median(took.slice(-ENDS));
   if (first === Infinity) return { ...nothing, e1, first, last };
@@ -92,6 +95,7 @@ export function judge(pushes, readAt, planned = pushes.length) {
   return { e1, first, last, e2: first < QUICK_MS && last < QUICK_MS ? 1 : last / first, e2AtLeast: null };
 }
 
+const wholeEnds = sent => [...sent.slice(0, ENDS), ...sent.slice(-ENDS)].every(p => p.accepted !== false);
 const tooFew = (sent, accepted) => sent - accepted > sent * UNSENT;
 
 const state = name => {
@@ -135,6 +139,22 @@ function device(serial) {
         ...(!/RECORD_AUDIO: granted=true/.test(leave) ? ['the microphone is not allowed']
           : /RECORD_AUDIO: .*ONE_TIME/.test(leave) ? ['the microphone is allowed for this one time only'] : []),
       ];
+    },
+    // What record.mjs wants to know of the device. The build is named by the installed APK's own digest, because the app says
+    // nothing of ours to the push service, not even a commit.
+    facts() {
+      const props = ['ro.product.manufacturer', 'ro.product.model', 'ro.build.version.release', 'ro.build.version.sdk', 'ro.product.cpu.abi', 'ro.boot.qemu'];
+      const said = adb('shell', [
+        ...props.map(name => `echo "$(getprop ${name})"`),
+        `sha256sum $(pm path ${APP} | sed s/package://) | cut -c1-64`,
+        `dumpsys package ${APP} | grep -c 'Flags=.*DEBUGGABLE' || true`,
+      ].join('; '));
+      const [maker, name, release, api, abi, qemu, digest, debuggable] = said.split('\n').map(line => line.trim());
+      return {
+        device: qemu === '1' ? 'android-emulator' : 'android-phone', model: `${maker} ${name}`, simulator: qemu === '1',
+        system: `Android ${release} (API ${api}), ${abi}`, build: debuggable === '0' ? 'release' : 'debug',
+        app_build: `apk ${digest.slice(0, 12)}`,
+      };
     },
     remove(name) { adb('shell', `rm -f ${FILES}/${name}`); },
   };
@@ -275,14 +295,16 @@ function report({ run, plan, planned, urgency }, sends, lines, readAt) {
     clock_offsets_ms: [before, after],
     took_ms: came.length ? { fastest: Math.min(...took), median: median(took), slowest: Math.max(...took) } : null,
     what_android_said: mine.filter(l => /^(call|microphone)-/.test(l.what) && own.some(p => p.i === l.i)).map(l => l.what),
-    e1, median_first_20_ms: words(first), median_last_20_ms: words(last),
+    e1: taken < planned ? `no verdict, ${taken} of ${planned} accepted; the criterion wants ${E1_COUNT}` : e1,
+    median_first_20_ms: words(first), median_last_20_ms: words(last),
     e2: e2 === Infinity ? 'NO-GO: the median of the last 20 never came' : e2,
+    measured: { e1: e1 ?? null, e2: (e2 === Infinity ? e2AtLeast : e2) ?? null },
     ...(e2 === Infinity && { e2_at_least: e2AtLeast ?? 'read the log again later' }),
     why: !compared ? 'no verdict: the clocks were not compared before and after the run'
       : !steady ? 'no verdict: a clock moved by more than a second during the run'
       : own.length < planned ? `no verdict: the run stopped after ${own.length} of ${planned}`
       : tooFew(own.length, taken) ? `no verdict: the sender could not send ${own.length - taken} of ${own.length}`
-      : taken < own.length ? `over the ${taken} accepted pushes: the service never took the other ${own.length - taken}` : undefined,
+      : !wholeEnds(pushes) ? 'no verdict for e2: the service did not take all of the first and last 20' : undefined,
   };
 }
 
@@ -300,7 +322,16 @@ function read(phone, wanted) {
   const said = phone.read('registration.txt').trim();
   if (phone.read('address.json').trim()) console.error('the phone was given a new push address since the last step');
   if (said) console.error(`the app was told since the registration: ${said}`);
-  console.log(JSON.stringify(runs.map(r => report(r, sends, lines, readAt)), null, 2));
+  const facts = phone.facts();
+  const reports = runs.map(r => report(r, sends, lines, readAt)).map(({ measured, ...shown }) => {
+    for (const [id, number] of Object.entries(measured ?? { e1: null, e2: null })) {
+      const { unit } = criteria.find(c => c.id === id);
+      const one = { id, unit, ...facts, measured: number, n: shown.accepted ?? 0 };
+      writeFileSync(state(`e-run${shown.run}.${id}.json`), `${JSON.stringify(one, null, 2)}\n`, { mode: 0o600 });
+    }
+    return shown;
+  });
+  console.log(JSON.stringify(reports, null, 2));
 }
 
 // A system error's own text holds the full path of the file.
