@@ -585,7 +585,9 @@ fn a_marked_result_that_leaves_hands_the_mark_to_the_first(cx: &mut TestAppConte
     host.update(cx, |h, cx| {
         let state = Arc::make_mut(&mut h.env.ctx.state);
         let timeline = state.timelines.get_mut(&ChannelId(id(2))).unwrap();
-        timeline.items.retain(|i| i.body != "bring a rope this time");
+        timeline
+            .items
+            .retain(|i| i.body != "bring a rope this time");
         cx.notify();
     });
     cx.run_until_parked();
