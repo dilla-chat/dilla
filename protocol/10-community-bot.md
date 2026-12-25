@@ -1954,8 +1954,11 @@ user when that is the all-zero id. A target with no fingerprint row, or whose au
 is not known by either, is `404 E_NOT_FOUND`: a removal is never accepted without
 the rank rule. A second removal of a message is `404 E_NOT_FOUND`, pruned or not
 (an exact replay returns its receipt). The instance keeps no record that an author
-deleted a message once that message is pruned, so it accepts a removal of one;
-clients already show it as deleted.
+deleted a message once that message is pruned, so it accepts a removal of one.
+A client that received the delete already shows the message as deleted. One that
+missed it still shows the message (an author's `DELETE` of a message is announced by
+the replayable `message.deleted` frame only), and learns of the removal from the
+recovery feed.
 
 ## Native helper call-join operations
 
