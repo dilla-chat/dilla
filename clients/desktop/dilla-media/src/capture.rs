@@ -219,6 +219,9 @@ impl Worker {
         if let Some(stream) = &self.stream {
             self.config.apm.set_capture_latency_ms(stream.latency_ms());
         }
+        if self.ring.out_of_range() {
+            log::warn!("dilla-media: capture_latency_out_of_range");
+        }
         let mut chunk = [0i16; FRAME_SAMPLES];
         let mut left = self.ring.samples().len();
         let excess = self.backlog.excess(left);

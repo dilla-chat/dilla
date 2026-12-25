@@ -298,7 +298,7 @@ fn silent_after(block: usize, unmuted: usize, said: impl Fn(usize) -> u32) -> us
     never.set(false, desk.now());
     let mute = Mute::new(true);
     let (mut given, mut got, mut silent) = (0usize, 0usize, 0usize);
-    for n in 0..unmuted + 60 {
+    for n in 0..unmuted + 150 {
         if n == unmuted {
             mute.set(false, desk.now());
         }
@@ -336,23 +336,27 @@ fn steady_speech_is_sent_whole_and_soon_after_an_unmute() {
     }
 }
 
-/// A latency read far too high (a second after a stall, the machine's uptime from a driver without a clock) costs an unmute
-/// at most the 200 ms that a host which does not say is taken to be late, and only while it is read.
+/// A latency read far too high costs an unmute only while it is read: one of a second in full, one of hours (a driver
+/// without a clock) the 200 ms that a host which does not say is taken to be late.
 #[test]
 fn a_latency_read_too_high_is_not_remembered() {
     let usual = silent_after(480, 100, |_| 13);
     let mut wrong = Vec::new();
-    for high in [1_000, 3 * 3_600_000] {
-        let once = |n| if n == 99 { high } else { 13 };
+    for (high, always) in [(1_000, usual + 99), (3 * 3_600_000, usual + 20)] {
+        let at = |delivery| move |n| if n == delivery { high } else { 13 };
         for (place, silent, most) in [
             (
                 "once, just before the unmute",
-                silent_after(480, 100, once),
-                usual + 20,
+                silent_after(480, 100, at(99)),
+                usual,
             ),
-            // The stages hold its two frames that long.
-            ("once, 40 ms before it", silent_after(480, 103, once), usual),
-            ("always", silent_after(480, 100, |_| high), usual + 20),
+            // That delivery's frame, and the two the stages hold it for.
+            (
+                "once, 100 ms after it",
+                silent_after(480, 100, at(110)),
+                usual + 3,
+            ),
+            ("always", silent_after(480, 100, |_| high), always),
         ] {
             let said = format!("{high} ms {place}: {silent} frames silent, usually {usual}");
             println!("{said}");
@@ -723,7 +727,7 @@ fn a_changing_latency_makes_no_sample_newer() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A backlog that is as old as it says, too old to be believed: the prompt deliveries before the stall date it.
+/// A backlog that is as old as it says, too old to be remembered: the prompt deliveries before the stall date it, and what it says.
 #[test]
 fn a_true_latency_of_a_second_makes_no_sample_newer() {
     let mut wrong = Vec::new();
@@ -756,6 +760,24 @@ fn a_true_latency_of_a_second_makes_no_sample_newer() {
             s.desk.latency.store(10, Ordering::SeqCst);
         },
     ));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A device that is always that late, so no delivery is ever prompt: only what each says of itself dates it.
+#[test]
+fn a_device_that_is_always_very_late_sends_nothing_said_while_muted() {
+    let mut wrong = Vec::new();
+    for late in [800, 1_900] {
+        wrong.extend(never_sends_the_muted_part(
+            &format!("always {late} ms late"),
+            late,
+            |s, _, _| {
+                s.say(LOUD, 400);
+                s.set(false);
+                s.say(LOUD, late as usize);
+            },
+        ));
+    }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 

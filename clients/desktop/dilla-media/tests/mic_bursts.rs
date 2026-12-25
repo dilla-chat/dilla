@@ -15,7 +15,7 @@ use dilla_media::MediaError;
 use dilla_media::apm::{Apm, ApmFlags};
 use dilla_media::capture::{CaptureConfig, Mic};
 use dilla_media::devices::{
-    AudioHost, DeviceId, DeviceList, InputSink, OnLost, OutputSource, Running,
+    AudioHost, DeviceId, DeviceList, InputSink, OnLost, OutputSource, Running, TimedInputSink,
 };
 use dilla_media::gate::{InputConfig, InputStage};
 use dilla_media::noise::{FRAME_SAMPLES, NoiseMode};
@@ -368,6 +368,84 @@ fn a_stalls_backlog_is_dropped_to_its_newest_20_ms() {
         );
         at += FRAME_SAMPLES;
     }
+}
+
+/// A latency that can be none (over 2 s) is logged once per stream, by a fixed code.
+#[test]
+fn a_latency_out_of_range_is_logged_once_per_stream() {
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    struct Lines;
+    impl log::Log for Lines {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            let line = record.args().to_string();
+            if line.contains("capture_latency") {
+                LINES.lock().unwrap().push(line);
+            }
+        }
+        fn flush(&self) {}
+    }
+    struct Late(Mutex<Option<TimedInputSink>>);
+    struct Open;
+    impl Running for Open {}
+    impl AudioHost for Late {
+        fn list(&self) -> DeviceList {
+            DeviceList::default()
+        }
+        fn open_input(
+            &self,
+            _: Option<&DeviceId>,
+            _: InputSink,
+            _: OnLost,
+        ) -> Result<Box<dyn Running>, MediaError> {
+            unreachable!("the capture worker asks for the samples' age")
+        }
+        fn open_input_timed(
+            &self,
+            _: Option<&DeviceId>,
+            sink: TimedInputSink,
+            _: OnLost,
+        ) -> Result<Box<dyn Running>, MediaError> {
+            *self.0.lock().unwrap() = Some(sink);
+            Ok(Box::new(Open))
+        }
+        fn open_output(
+            &self,
+            _: Option<&DeviceId>,
+            _: OutputSource,
+            _: OnLost,
+        ) -> Result<Box<dyn Running>, MediaError> {
+            unreachable!("only a microphone is opened")
+        }
+    }
+    log::set_logger(&Lines).expect("no other test here has a logger");
+    log::set_max_level(log::LevelFilter::Trace);
+    let host = Arc::new(Late(Mutex::default()));
+    let config = CaptureConfig {
+        host: host.clone(),
+        ..CaptureConfig::default()
+    };
+    let mut mic = Mic::open_with(config, None, NoiseMode::Off).expect("the fake opens");
+    let mut frames = mic.take_frames().unwrap();
+    let mut deliver = |ms: u64| {
+        for _ in 0..50 {
+            let late = Some(Duration::from_millis(ms));
+            (host.0.lock().unwrap().as_mut().unwrap())(&[0; FRAME_SAMPLES], late);
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while frames.try_recv().is_err() {
+                assert!(Instant::now() < deadline, "no frame came");
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        }
+        LINES.lock().unwrap().clone()
+    };
+    let line = "dilla-media: capture_latency_out_of_range";
+    assert!(deliver(2_000).is_empty(), "2 s can be");
+    assert_eq!(deliver(3 * 3_600_000), [line], "50 deliveries");
+    mic.switch(None, NoiseMode::Off).unwrap();
+    assert_eq!(deliver(3 * 3_600_000), [line; 2], "a second stream");
 }
 
 fn energy(x: &[i16]) -> f64 {

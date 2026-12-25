@@ -5,7 +5,7 @@
 //! - [`StampedRing`] is the ring from the device's callback to the worker, with the latest moment each sample can have
 //!   been captured. A mute is judged by it (room.rs `Mute`): what was said while muted is not sent, however late it comes.
 
-use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::noise::RATE;
@@ -56,24 +56,29 @@ const LONGEST_GAP: i64 = 100_000_000;
 const OPENING: i64 = nanos(LATE_SAMPLES as u64);
 /// What a sample counts as late by when the host does not say, or says more than [`LONGEST_LATENCY`].
 const UNKNOWN_LATENCY: i64 = OPENING;
-/// A longer latency than this is not believed: a reading from before a stall's backlog was handed over, or a driver whose
-/// clock position is no good (it then says the machine's uptime).
-const LONGEST_LATENCY: Duration = Duration::from_millis(500);
+/// A longer latency than this counts in full for its own delivery, but does not date the others: it may be a reading from
+/// before a stall's backlog was handed over, and each unmute in the next 10 s would lose that much speech.
+const REMEMBERED_LATENCY: i64 = 500_000_000;
+/// More than this is no latency but a driver whose clock position is no good (it then says the machine's uptime).
+///
+/// The limit of that: a device whose true latency is constantly over 2 s is dated too new by what exceeds 200 ms; the dating
+/// by earlier prompt deliveries does not help there because no delivery is ever prompt.
+const LONGEST_LATENCY: Duration = Duration::from_secs(2);
 
 /// The latest moment the samples of a stream can have been captured, from when the deliveries came and how late each says
 /// it is. Samples are captured at the rate's pace and none arrives before that, so the promptest delivery bounds all the
 /// others: a backlog handed over at once after a stall is so known to be old. Every error makes a sample older than it is:
 /// a latency read too high, samples the device lost, a stream too new to have been prompt yet.
 ///
-/// A latency that is not believed ([`LONGEST_LATENCY`]) is remembered only for want of any other, or each unmute in the next
-/// 10 s would lose that much speech. A backlog that truly is that old is dated by the prompt deliveries before it.
+/// A delivery whose latency is over [`REMEMBERED_LATENCY`] or unknown dates others only for want of any better one. A backlog
+/// that truly is that old is dated by the prompt deliveries before it, and by what it says itself.
 struct Arrivals {
     /// Samples delivered, those the ring had no room for included.
     delivered: u64,
     /// The least (capture of a delivery's last sample, less the samples' own time) of this span and of the one before.
     least: [i64; 2],
-    /// The same of the deliveries whose latency is unknown.
-    unknown: [i64; 2],
+    /// The same of the deliveries whose latency is over [`REMEMBERED_LATENCY`] or unknown.
+    doubted: [i64; 2],
     last: Option<i64>,
     /// How long deliveries have come in this span, and since the stream opened.
     span: i64,
@@ -85,7 +90,7 @@ impl Arrivals {
         Self {
             delivered: 0,
             least: [i64::MAX; 2],
-            unknown: [i64::MAX; 2],
+            doubted: [i64::MAX; 2],
             last: None,
             span: 0,
             open: 0,
@@ -93,53 +98,62 @@ impl Arrivals {
     }
 
     /// `len` samples arrived at `now` (nanoseconds), the last of them captured `latency` before (`None`: unknown).
-    /// Answers the latest moment the stream's first sample was captured; the others follow it at the rate's pace.
-    fn arrived(&mut self, now: i64, latency: Option<i64>, len: usize) -> i64 {
+    /// Answers the latest moment the stream's first sample was captured (the others follow it at the rate's pace), by what
+    /// is remembered of all deliveries and by this one alone, which counts for its own samples only.
+    fn arrived(&mut self, now: i64, latency: Option<i64>, len: usize) -> (i64, i64) {
         self.delivered += len as u64;
         let gap = (now - self.last.replace(now).unwrap_or(now)).clamp(0, LONGEST_GAP);
         self.span += gap;
         self.open = self.open.saturating_add(gap);
         if self.span >= SPAN {
             self.least = [i64::MAX, self.least[0]];
-            self.unknown = [i64::MAX, self.unknown[0]];
+            self.doubted = [i64::MAX, self.doubted[0]];
             self.span = 0;
         }
         let this = now - latency.unwrap_or(UNKNOWN_LATENCY) - nanos(self.delivered);
-        let of = if latency.is_some() {
-            &mut self.least
-        } else {
-            &mut self.unknown
+        let of = match latency {
+            Some(latency) if latency <= REMEMBERED_LATENCY => &mut self.least,
+            _ => &mut self.doubted,
         };
         of[0] = of[0].min(this);
-        let known = self.least[0].min(self.least[1]);
-        let first = if known == i64::MAX {
-            self.unknown[0].min(self.unknown[1])
-        } else {
-            known.min(this)
-        };
+        let mut first = self.least[0].min(self.least[1]);
+        if first == i64::MAX {
+            first = self.doubted[0].min(self.doubted[1]);
+        }
         if self.open < OPENING {
             // Nor later than on a stream that was prompt from its opening: a first backlog of over 200 ms that is taken in
             // parts is not thrown away.
-            first.min(0) - OPENING
-        } else {
-            first
+            first = first.min(0) - OPENING;
         }
+        (first, this)
     }
 }
 
 /// Deliveries that fit in a [`StampedRing`] beside its samples: 16 samples each fill a 1 s ring.
 const STAMPS: usize = 4_096;
 
+/// One delivery in a [`StampedRing`].
+#[derive(Default)]
+struct Stamp {
+    /// The position behind its last sample.
+    end: AtomicU64,
+    /// How long (nanoseconds) after the stream's first sample that one was captured. It parts from the position when the ring
+    /// drops samples.
+    own: AtomicI64,
+    /// The latest moment the stream's first sample was captured by this delivery's latency alone.
+    said: AtomicI64,
+}
+
 /// A [`Ring`] whose samples keep the moment they were captured. One producer, one consumer; neither side allocates or
 /// takes a lock.
 pub(crate) struct StampedRing {
     samples: Ring,
-    /// The latest moment (nanoseconds) the stream's first sample was captured, by all deliveries so far. The consumer reads
+    /// The latest moment (nanoseconds) the stream's first sample was captured, by what is remembered of all deliveries so far. The consumer reads
     /// it when it takes samples, so a burst is judged by all of it that has come.
     first: AtomicI64,
-    /// Per delivery the position behind its last sample, and how long after the stream's first sample that one was
-    /// captured (they part when the ring drops samples).
-    stamps: Box<[(AtomicU64, AtomicI64)]>,
+    stamps: Box<[Stamp]>,
+    /// A latency over [`LONGEST_LATENCY`] came, and nobody was told yet ([`StampedRing::out_of_range`]).
+    out_of_range: AtomicBool,
     head: AtomicUsize,
     tail: AtomicUsize,
 }
@@ -149,6 +163,8 @@ pub(crate) struct Producer {
     arrivals: Arrivals,
     /// The position behind the last sample written.
     written: u64,
+    /// The ring was told of a latency out of range: once per stream.
+    told: bool,
 }
 
 impl Producer {
@@ -156,6 +172,7 @@ impl Producer {
         Self {
             arrivals: Arrivals::new(),
             written: 0,
+            told: false,
         }
     }
 }
@@ -165,7 +182,8 @@ impl StampedRing {
         Self {
             samples: Ring::new(capacity),
             first: AtomicI64::new(i64::MIN),
-            stamps: (0..STAMPS).map(|_| Default::default()).collect(),
+            stamps: (0..STAMPS).map(|_| Stamp::default()).collect(),
+            out_of_range: AtomicBool::new(false),
             head: AtomicUsize::new(0),
             tail: AtomicUsize::new(0),
         }
@@ -180,9 +198,12 @@ impl StampedRing {
         now: i64,
         latency: Option<Duration>,
     ) {
+        if latency.is_some_and(|l| l > LONGEST_LATENCY) && !std::mem::replace(&mut by.told, true) {
+            self.out_of_range.store(true, Ordering::Relaxed);
+        }
         let latency = latency.filter(|l| *l <= LONGEST_LATENCY);
         let latency = latency.map(|l| l.as_nanos() as i64);
-        let first = by.arrivals.arrived(now, latency, samples.len());
+        let (first, said) = by.arrivals.arrived(now, latency, samples.len());
         self.first.store(first, Ordering::Relaxed);
         let own = nanos(by.arrivals.delivered);
         let n = samples.len().min(self.samples.free());
@@ -192,9 +213,11 @@ impl StampedRing {
         }
         by.written += n as u64;
         // The stamp first: a sample the consumer sees always has its own.
-        let (position, at) = &self.stamps[head % STAMPS];
-        position.store(by.written, Ordering::Relaxed);
-        at.store(own - nanos((samples.len() - n) as u64), Ordering::Relaxed);
+        let stamp = &self.stamps[head % STAMPS];
+        stamp.end.store(by.written, Ordering::Relaxed);
+        let own = own - nanos((samples.len() - n) as u64);
+        stamp.own.store(own, Ordering::Relaxed);
+        stamp.said.store(said, Ordering::Relaxed);
         self.head.store(head.wrapping_add(1), Ordering::Release);
         self.samples.push(&samples[..n]);
     }
@@ -208,14 +231,21 @@ impl StampedRing {
             if tail == self.head.load(Ordering::Acquire) {
                 return i64::MIN;
             }
-            let (end, at) = &self.stamps[tail % STAMPS];
-            let end = end.load(Ordering::Relaxed);
+            let stamp = &self.stamps[tail % STAMPS];
+            let end = stamp.end.load(Ordering::Relaxed);
             if end > position {
-                let own = at.load(Ordering::Relaxed) - nanos(end - position);
-                return self.first.load(Ordering::Relaxed).saturating_add(own);
+                let own = stamp.own.load(Ordering::Relaxed) - nanos(end - position);
+                let said = stamp.said.load(Ordering::Relaxed);
+                return self.first.load(Ordering::Relaxed).min(said) + own;
             }
             self.tail.store(tail.wrapping_add(1), Ordering::Release);
         }
+    }
+
+    /// Consumer only: whether a latency over 2 s came. Answers `true` once per stream.
+    pub(crate) fn out_of_range(&self) -> bool {
+        self.out_of_range.load(Ordering::Relaxed)
+            && self.out_of_range.swap(false, Ordering::Relaxed)
     }
 
     pub(crate) fn samples(&self) -> &Ring {
@@ -271,7 +301,7 @@ mod tests {
 
     /// Deliveries of 10 ms, `latency` late: the moment each one's last sample counts as captured.
     fn arrive(a: &mut Arrivals, now: i64, latency: i64) -> i64 {
-        a.arrived(now, Some(latency), 480) + nanos(a.delivered)
+        a.arrived(now, Some(latency), 480).0 + nanos(a.delivered)
     }
 
     #[test]
@@ -360,8 +390,9 @@ mod tests {
         // A later delivery that was prompter says these are older too.
         ring.push(&mut by, &[4; 480], 45 * MS, none);
         is(1_024, 25 * MS - opening);
+        // One that does not say counts as late for itself, not for them.
         ring.push(&mut by, &[4; 16], 46 * MS, None);
-        assert!(ring.captured(1_024) < -opening, "a host that does not say");
+        is(1_024, 25 * MS - opening);
         assert_eq!(ring.captured(4_000), i64::MIN, "none yet");
     }
 
