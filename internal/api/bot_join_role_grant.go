@@ -58,15 +58,17 @@ func (d Deps) GrantBotJoinRole(w http.ResponseWriter, r *http.Request) {
 			return notFound(err)
 		}
 		installation, err := tx.GetActiveBotInstallationByCommunity(r.Context(), cid)
-		if err != nil || installation.ID != s.Bot.InstallationID || installation.State != store.BotInstallationReady ||
-			installation.UserID == nil || *installation.UserID != s.UserID || installation.DeviceID == nil || *installation.DeviceID != s.DeviceID {
-			return server.Errorf(server.CodeForbidden, "ready bot installation required")
+		misfit := installation.ID != s.Bot.InstallationID || installation.State != store.BotInstallationReady ||
+			installation.UserID == nil || *installation.UserID != s.UserID || installation.DeviceID == nil || *installation.DeviceID != s.DeviceID
+		if err := refuseRow(err, misfit, server.Errorf(server.CodeForbidden, "ready bot installation required")); err != nil {
+			return err
 		}
 		if installation.Capabilities&uint16(botCapRoles) == 0 || s.Bot.Capabilities&uint16(botCapRoles) == 0 {
 			return server.Errorf(server.CodeForbidden, "roles capability required")
 		}
-		if _, err := tx.GetMember(r.Context(), cid, s.UserID); err != nil {
-			return server.Errorf(server.CodeForbidden, "installed bot must be a current community member")
+		_, err = tx.GetMember(r.Context(), cid, s.UserID)
+		if err := refuseRow(err, false, server.Errorf(server.CodeForbidden, "installed bot must be a current community member")); err != nil {
+			return err
 		}
 
 		// The store returns an immutable receipt before checking mutable membership
@@ -77,7 +79,11 @@ func (d Deps) GrantBotJoinRole(w http.ResponseWriter, r *http.Request) {
 			RequestID: req.RequestID, InstallationID: installation.ID, CommunityID: cid, UserID: req.MemberID, EpisodeID: req.EpisodeID,
 		})
 		if errors.Is(err, store.ErrNotFound) {
+			// Which row is missing decides the answer, so a read that fails here is the error.
 			member, memberErr := tx.GetMember(r.Context(), cid, req.MemberID)
+			if memberErr != nil && !errors.Is(memberErr, store.ErrNotFound) {
+				return memberErr
+			}
 			if memberErr == nil && member.EpisodeID == req.EpisodeID {
 				policyRepo, ok := tx.(store.BotJoinRolePolicy)
 				if !ok {
@@ -88,33 +94,39 @@ func (d Deps) GrantBotJoinRole(w http.ResponseWriter, r *http.Request) {
 					noPolicy = true
 					return nil
 				}
+				if policyErr != nil {
+					return policyErr
+				}
 			}
 		}
 		if err != nil || !created {
 			return err
 		}
 		member, err := tx.GetMember(r.Context(), cid, req.MemberID)
-		if err != nil || member.EpisodeID != req.EpisodeID {
-			return server.Errorf(server.CodeNotFound, "current member episode not found")
+		if err := refuseRow(err, member.EpisodeID != req.EpisodeID, server.Errorf(server.CodeNotFound, "current member episode not found")); err != nil {
+			return err
 		}
 		policyRepo, ok := tx.(store.BotJoinRolePolicy)
 		if !ok {
 			return errors.New("store does not support bot join role policy")
 		}
 		policy, err := policyRepo.GetBotJoinRolePolicy(r.Context(), installation.ID)
-		if err != nil || policy.CommunityID != cid || policy.RoleID != receipt.RoleID {
-			return server.Errorf(server.CodeForbidden, "approved join role unavailable")
+		misfit = policy.CommunityID != cid || policy.RoleID != receipt.RoleID
+		if err := refuseRow(err, misfit, server.Errorf(server.CodeForbidden, "approved join role unavailable")); err != nil {
+			return err
 		}
 		approver, err := tx.GetUser(r.Context(), policy.ApprovedBy)
-		if err != nil || approver.Kind != kindHuman {
-			return server.Errorf(server.CodeForbidden, "join role approval is no longer valid")
+		noApproval := server.Errorf(server.CodeForbidden, "join role approval is no longer valid")
+		if err := refuseRow(err, approver.Kind != kindHuman, noApproval); err != nil {
+			return err
 		}
-		if _, err := tx.GetMember(r.Context(), cid, policy.ApprovedBy); err != nil {
-			return server.Errorf(server.CodeForbidden, "join role approver is no longer a member")
+		_, err = tx.GetMember(r.Context(), cid, policy.ApprovedBy)
+		if err := refuseRow(err, false, server.Errorf(server.CodeForbidden, "join role approver is no longer a member")); err != nil {
+			return err
 		}
 		snap, err := LoadSnapshot(r.Context(), tx, cid, policy.ApprovedBy, nil)
-		if err != nil {
-			return server.Errorf(server.CodeForbidden, "join role approval is no longer valid")
+		if err := refuseRow(err, false, noApproval); err != nil {
+			return err
 		}
 		bits := snap.Resolve(policy.ApprovedBy)
 		if !bits.Has(PermManageRoles) {
@@ -122,7 +134,7 @@ func (d Deps) GrantBotJoinRole(w http.ResponseWriter, r *http.Request) {
 		}
 		roles := NewRoles(d.Repo, d.Clock, d.Domain, d.Log)
 		if err := roles.selfRoleCandidate(r, tx, cid, policy.ApprovedBy, receipt.RoleID, bits, snap); err != nil {
-			return server.Errorf(server.CodeForbidden, "join role approval is no longer valid")
+			return refuseUnfit(err, noApproval)
 		}
 		return nil
 	})
@@ -179,12 +191,14 @@ func (d Deps) GetBotMemberEpisode(w http.ResponseWriter, r *http.Request) {
 			return notFound(err)
 		}
 		installation, err := tx.GetActiveBotInstallationByCommunity(r.Context(), cid)
-		if err != nil || installation.ID != s.Bot.InstallationID || installation.State != store.BotInstallationReady ||
-			installation.UserID == nil || *installation.UserID != s.UserID || installation.DeviceID == nil || *installation.DeviceID != s.DeviceID {
-			return server.Errorf(server.CodeForbidden, "ready bot installation required")
+		misfit := installation.ID != s.Bot.InstallationID || installation.State != store.BotInstallationReady ||
+			installation.UserID == nil || *installation.UserID != s.UserID || installation.DeviceID == nil || *installation.DeviceID != s.DeviceID
+		if err := refuseRow(err, misfit, server.Errorf(server.CodeForbidden, "ready bot installation required")); err != nil {
+			return err
 		}
-		if _, err := tx.GetMember(r.Context(), cid, s.UserID); err != nil {
-			return server.Errorf(server.CodeForbidden, "installed bot must be a current community member")
+		_, err = tx.GetMember(r.Context(), cid, s.UserID)
+		if err := refuseRow(err, false, server.Errorf(server.CodeForbidden, "installed bot must be a current community member")); err != nil {
+			return err
 		}
 		member, err := tx.GetMember(r.Context(), cid, memberID)
 		if err != nil {

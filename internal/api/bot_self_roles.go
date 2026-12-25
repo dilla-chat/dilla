@@ -76,6 +76,25 @@ func refuseRow(err error, misfit bool, refusal error) error {
 	return nil
 }
 
+// refuseUnfit is the answer of a route whose check of a role failed with err: refusal, whatever made the role unfit, or
+// the store's fault as it is.
+func refuseUnfit(err, refusal error) error {
+	var refused *server.Error
+	if errors.As(err, &refused) {
+		return refusal
+	}
+	return err
+}
+
+// unlessUnfit is nil when err says that a panel is not one now, by a refusal or a row that is gone, and err when the
+// store failed.
+func unlessUnfit(err error) error {
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	return refuseUnfit(err, nil)
+}
+
 // rolePanelReaction records the authenticated member's explicit selection for
 // a registered panel after the encrypted reaction message has been accepted by
 // the delivery service. The server cannot inspect the MLS plaintext; the API
@@ -233,11 +252,7 @@ func (h *Roles) rolePanelReaction(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := h.selfRoleCandidate(r, tx, cid, approvedBy, roleID, approverBits, approverSnap); err != nil {
-			var refused *server.Error
-			if errors.As(err, &refused) {
-				return noApproval // whatever makes the role unfit now, the approval does not cover it
-			}
-			return err
+			return refuseUnfit(err, noApproval)
 		}
 		err = tx.AddReactionRoleGrant(r.Context(), source)
 		changed = err == nil
@@ -248,7 +263,7 @@ func (h *Roles) rolePanelReaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if changed {
-		h.reactionRoleChanged(r.Context(), cid, actor.UserID)
+		h.reactionRoleChanged(afterCommit(r), cid, actor.UserID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -298,22 +313,26 @@ func (h *Roles) registerRolePanel(w http.ResponseWriter, r *http.Request) {
 			return server.Errorf(server.CodeForbidden, "manage_roles required")
 		}
 		channel, err := tx.GetChannel(r.Context(), req.ChannelID)
-		if err != nil || channel.CommunityID == nil || *channel.CommunityID != cid || channel.Kind != ChannelText || channel.DeletedAt != nil {
-			return server.Errorf(server.CodeNotFound, "channel not found")
+		misfit := channel.CommunityID == nil || *channel.CommunityID != cid || channel.Kind != ChannelText || channel.DeletedAt != nil
+		if err := refuseRow(err, misfit, server.Errorf(server.CodeNotFound, "channel not found")); err != nil {
+			return err
 		}
 		installation, err := tx.GetActiveBotInstallationByCommunity(r.Context(), cid)
-		if err != nil || installation.State != store.BotInstallationReady || installation.UserID == nil || installation.DeviceID == nil {
-			return server.Errorf(server.CodeForbidden, "ready community bot required")
+		noBot := server.Errorf(server.CodeForbidden, "ready community bot required")
+		misfit = installation.State != store.BotInstallationReady || installation.UserID == nil || installation.DeviceID == nil
+		if err := refuseRow(err, misfit, noBot); err != nil {
+			return err
 		}
 		if installation.Capabilities&uint16(botCapRoles) == 0 {
 			return server.Errorf(server.CodeForbidden, "roles capability required")
 		}
 		botUser, err := tx.GetUser(r.Context(), *installation.UserID)
-		if err != nil || botUser.Kind != 1 {
-			return server.Errorf(server.CodeForbidden, "ready community bot required")
+		if err := refuseRow(err, botUser.Kind != 1, noBot); err != nil {
+			return err
 		}
-		if _, err := tx.GetMember(r.Context(), cid, botUser.ID); err != nil {
-			return server.Errorf(server.CodeForbidden, "bot must be a community member")
+		_, err = tx.GetMember(r.Context(), cid, botUser.ID)
+		if err := refuseRow(err, false, server.Errorf(server.CodeForbidden, "bot must be a community member")); err != nil {
+			return err
 		}
 		if err := verifyRolePanelBotSend(r.Context(), tx, installation, botUser.ID, channel, req); err != nil {
 			return err
@@ -344,12 +363,16 @@ func (h *Roles) registerRolePanel(w http.ResponseWriter, r *http.Request) {
 				return server.Errorf(server.CodeForbidden, "panel role is not approved for self-service")
 			}
 			approverSnap, err := LoadSnapshot(r.Context(), tx, cid, row.ApprovedBy, nil)
-			if err != nil {
-				return server.Errorf(server.CodeForbidden, "self-service approval is no longer valid")
+			if err := refuseRow(err, false, server.Errorf(server.CodeForbidden, "self-service approval is no longer valid")); err != nil {
+				return err
 			}
+			outsidePolicy := server.Errorf(server.CodeForbidden, "panel role is no longer within the approved policy")
 			approverBits := approverSnap.Resolve(row.ApprovedBy)
-			if !approverBits.Has(PermManageRoles) || h.selfRoleCandidate(r, tx, cid, row.ApprovedBy, option.Role, approverBits, approverSnap) != nil {
-				return server.Errorf(server.CodeForbidden, "panel role is no longer within the approved policy")
+			if !approverBits.Has(PermManageRoles) {
+				return outsidePolicy
+			}
+			if err := h.selfRoleCandidate(r, tx, cid, row.ApprovedBy, option.Role, approverBits, approverSnap); err != nil {
+				return refuseUnfit(err, outsidePolicy)
 			}
 		}
 		panel = store.RolePanelRow{CommunityID: cid, ChannelID: req.ChannelID, MessageSeq: req.MessageSeq, AuthorID: botUser.ID, InstallationID: installation.ID, SendOperationID: req.RequestID}
@@ -364,7 +387,7 @@ func (h *Roles) registerRolePanel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, user := range affected {
-		h.reactionRoleChanged(r.Context(), cid, user)
+		h.reactionRoleChanged(afterCommit(r), cid, user)
 	}
 	_ = server.WriteCBOR(w, http.StatusOK, []any{req.RequestID, uint64(len(options))})
 }
@@ -502,7 +525,9 @@ func (h *Roles) selfRoleCandidate(ctx *http.Request, repo store.Repository, cid,
 // applyRolePanelReaction adds or removes the authenticated reactor's own
 // provenance only when reply_to names an exact, live, bot-authored panel in
 // this channel. Unknown messages and non-panel reactions remain ordinary
-// readable-channel reactions.
+// readable-channel reactions. A store fault is returned and undoes the whole
+// post, so the client sends it again: a reaction is never posted without the
+// role change that belongs to it.
 func (h *Roles) applyRolePanelReaction(r *http.Request, tx store.Repository, ch store.ChannelRow, actor auth.Session, env Envelope) (bool, error) {
 	if (env.Type != EnvReactionAdd && env.Type != EnvReactionRemove) || ch.CommunityID == nil || env.ReplyTo == nil {
 		return false, nil
@@ -536,14 +561,14 @@ func (h *Roles) applyRolePanelReaction(r *http.Request, tx store.Repository, ch 
 	}
 	installation, err := tx.GetBotInstallation(r.Context(), panel.InstallationID)
 	if err != nil {
-		return false, err
+		return false, unlessUnfit(err)
 	}
 	if installation.CommunityID != *ch.CommunityID || installation.State != store.BotInstallationReady || installation.RemovedAt != nil || installation.UserID == nil || installation.DeviceID == nil || *installation.UserID != panel.AuthorID {
 		return false, nil
 	}
 	bot, err := tx.GetUser(r.Context(), panel.AuthorID)
 	if err != nil {
-		return false, err
+		return false, unlessUnfit(err)
 	}
 	if bot.Kind != 1 {
 		return false, nil
@@ -565,7 +590,7 @@ func (h *Roles) applyRolePanelReaction(r *http.Request, tx store.Repository, ch 
 	} else if err := verifyRolePanelBotSend(r.Context(), tx, installation, panel.AuthorID, ch, rolePanelRegistrationRequest{
 		RequestID: panel.SendOperationID, ChannelID: ch.ID, MessageSeq: seq,
 	}); err != nil {
-		return false, nil //nolint:nilerr // Invalid panel provenance makes this reaction ordinary.
+		return false, unlessUnfit(err) // invalid panel provenance
 	}
 	if _, err := tx.GetMember(r.Context(), *ch.CommunityID, panel.AuthorID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -611,14 +636,14 @@ func (h *Roles) applyRolePanelReaction(r *http.Request, tx store.Repository, ch 
 	}
 	approverSnap, err := LoadSnapshot(r.Context(), tx, *ch.CommunityID, approval.ApprovedBy, nil)
 	if err != nil {
-		return false, nil //nolint:nilerr // A stale approval cannot grant a role.
+		return false, unlessUnfit(err) // a stale approval cannot grant a role
 	}
 	approverBits := approverSnap.Resolve(approval.ApprovedBy)
 	if !approverBits.Has(PermManageRoles) {
 		return false, nil
 	}
 	if err := h.selfRoleCandidate(r, tx, *ch.CommunityID, approval.ApprovedBy, roleID, approverBits, approverSnap); err != nil {
-		return false, nil //nolint:nilerr // A role that no longer meets approval constraints stays ungranted.
+		return false, unlessUnfit(err) // the role no longer meets the approval's constraints
 	}
 	if err := tx.AddReactionRoleGrant(r.Context(), source); err != nil {
 		return false, err
@@ -628,7 +653,7 @@ func (h *Roles) applyRolePanelReaction(r *http.Request, tx store.Repository, ch 
 
 func (h *Roles) reactionRoleChanged(ctx context.Context, communityID, userID id.ID) {
 	if err := syncChannelEligibility(ctx, h.repo, h.dsvc, communityID, userID, h.clk.Now().Unix()); err != nil {
-		h.log.ErrorContext(ctx, "sync channel eligibility after reaction role", "community", communityID, "user", userID, "err", err)
+		h.log.ErrorContext(ctx, "sync channel eligibility after reaction role", "err", err)
 	}
 	h.syncCallGrants(ctx, communityID, &userID, nil)
 	if h.notify != nil {
@@ -650,8 +675,12 @@ func (h *Roles) listSelfRoles(w http.ResponseWriter, r *http.Request) {
 	rows := make([][]any, 0, len(policy))
 	for _, p := range policy {
 		role, e := h.repo.GetRole(r.Context(), p.RoleID)
-		if e != nil {
+		if errors.Is(e, store.ErrNotFound) {
 			continue
+		}
+		if e != nil {
+			h.fail(w, r, "list self roles", e)
+			return
 		}
 		enabled, e := h.repo.HasMemberRoleGrant(r.Context(), cid, s.UserID, p.RoleID, store.RoleGrantSelf)
 		if e != nil {
@@ -736,7 +765,7 @@ func (h *Roles) configureSelfRoles(w http.ResponseWriter, r *http.Request) {
 	}
 	for user := range revoked {
 		if err := syncChannelEligibility(afterCommit(r), h.repo, h.dsvc, cid, user, now); err != nil {
-			h.log.ErrorContext(r.Context(), "sync channel eligibility after self role policy", "community", cid, "user", user, "err", err)
+			h.log.ErrorContext(r.Context(), "sync channel eligibility after self role policy", "err", err)
 		}
 		h.syncCallGrants(afterCommit(r), cid, &user, nil)
 	}
@@ -789,15 +818,12 @@ func (h *Roles) selectSelfRole(w http.ResponseWriter, r *http.Request) {
 			return server.Errorf(server.CodeForbidden, "role is not currently approved for self-service")
 		}
 		approverSnap, err := LoadSnapshot(r.Context(), tx, cid, approval.ApprovedBy, nil)
-		if err != nil {
-			return server.Errorf(server.CodeForbidden, "self-service approval is no longer valid")
-		}
 		approverBits := approverSnap.Resolve(approval.ApprovedBy)
-		if !approverBits.Has(PermManageRoles) {
-			return server.Errorf(server.CodeForbidden, "self-service approval is no longer valid")
+		if err := refuseRow(err, !approverBits.Has(PermManageRoles), server.Errorf(server.CodeForbidden, "self-service approval is no longer valid")); err != nil {
+			return err
 		}
 		if err := h.selfRoleCandidate(r, tx, cid, approval.ApprovedBy, rid, approverBits, approverSnap); err != nil {
-			return server.Errorf(server.CodeForbidden, "role is no longer within the approved policy")
+			return refuseUnfit(err, server.Errorf(server.CodeForbidden, "role is no longer within the approved policy"))
 		}
 		hasSelf, err := tx.HasMemberRoleGrant(r.Context(), cid, s.UserID, rid, store.RoleGrantSelf)
 		if err != nil {
@@ -819,7 +845,7 @@ func (h *Roles) selectSelfRole(w http.ResponseWriter, r *http.Request) {
 	}
 	if changed {
 		if err := syncChannelEligibility(afterCommit(r), h.repo, h.dsvc, cid, s.UserID, h.clk.Now().Unix()); err != nil {
-			h.log.ErrorContext(r.Context(), "sync channel eligibility after self role", "community", cid, "user", s.UserID, "err", err)
+			h.log.ErrorContext(r.Context(), "sync channel eligibility after self role", "err", err)
 		}
 		h.syncCallGrants(afterCommit(r), cid, &s.UserID, nil)
 		h.notify.Changed(afterCommit(r), cid)

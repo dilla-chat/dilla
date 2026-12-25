@@ -1,7 +1,6 @@
 package api_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/dilla-chat/dilla/internal/api"
+	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/store"
 )
@@ -38,25 +38,41 @@ type panelFixture struct {
 	actorTok            string
 	device, otherDevice id.ID
 	seq                 uint64
+	bot, installation   id.ID
+	send                id.ID // the Bot's send operation that the panel is
 }
 
 func newPanelFixture(t *testing.T, repo store.Repository) *panelFixture {
 	t.Helper()
+	return newPanelFixtureIn(t, repo, api.ModeE2EE, slog.New(slog.DiscardHandler))
+}
+
+// newPanelFixtureIn is newPanelFixture with the channel's mode and the routes' log. A server-readable channel has slow
+// mode and the readable routes.
+func newPanelFixtureIn(t *testing.T, repo store.Repository, mode uint8, log *slog.Logger) *panelFixture {
+	t.Helper()
 	e := newEnvOn(t, repo)
-	log := slog.New(slog.DiscardHandler)
 	api.NewCommunities(e.Repo, e.DS, e.Clk, log).Register(e.Mux)
 	api.NewChannels(e.Repo, e.DS, e.Clk, 10, log).Register(e.Mux)
-	api.NewRoles(e.Repo, e.Clk, "dilla.example", log).Register(e.Mux)
+	roles := api.NewRoles(e.Repo, e.Clk, "dilla.example", log)
+	roles.Register(e.Mux)
+	keys := api.NewStaticFrankingKeys(api.FrankingKey{ID: id.New(), Key: make([]byte, 32)})
+	api.NewReadable(e.Repo, api.NewResolver(e.Repo), &recordingFanout{}, keys, e.Clk, log).WithRoles(roles).Register(e.Mux)
 	owner, ownerTok := e.NewUser("panel-owner")
 	f := &panelFixture{e: e, ownerTok: ownerTok, cid: createCommunity(t, e, ownerTok), seq: 100}
 	f.role = createRole(t, e, f.cid, ownerTok, "pickable", 2, api.PermViewChannel)
 	f.approve(t, f.role)
-	f.channel, f.group = f.textChannel(t, "panel")
+	f.channel, f.group = f.textChannelIn(t, "panel", mode)
 	var otherTok string
 	f.actor, f.actorTok = e.NewUser("panel-actor")
 	f.other, otherTok = e.NewUser("panel-other")
 	joinCommunity(t, e, f.cid, f.actorTok)
 	joinCommunity(t, e, f.cid, otherTok)
+	for _, tok := range []string{ownerTok, f.actorTok} { // a community with a Bot needs the current wire
+		session := e.sess[tok]
+		session.WireVersion, session.E2EEVersion, session.MediaVersion = auth.WireVersion, 1, 1
+		e.sess[tok] = session
+	}
 	f.device, f.otherDevice = e.sess[f.actorTok].DeviceID, e.sess[otherTok].DeviceID
 	f.seat(t, f.group)
 
@@ -70,13 +86,21 @@ func newPanelFixture(t *testing.T, repo store.Repository) *panelFixture {
 	f.must(t, repo.CreateBotInstallation(t.Context(), store.BotInstallationRow{ID: installationID, CommunityID: f.cid, UserID: &botID,
 		DeviceID: &botDevice, State: store.BotInstallationReady, Revision: 1, Capabilities: 1 << 2, ApprovedBy: owner, ApprovedAt: now,
 		CredentialVerifiedAt: &now, Created: now, Updated: now}))
+	f.bot, f.installation = botID, installationID
 	requestID := id.New()
+	f.send = requestID
 	seedAcceptedRolePanelBotSend(t, e, installationID, botID, botDevice, f.cid, f.group, requestID, id.New(), panelSeq)
-	if status, body := e.Do(http.MethodPut, "/v1/communities/"+f.cid.String()+"/role-panels", ownerTok,
-		[]any{requestID, f.channel, panelSeq, []any{[]any{panelEmoji, f.role}}}); status != http.StatusOK {
+	if status, body := f.register(t, f.role); status != http.StatusOK {
 		t.Fatalf("register the panel = %d (%x), want 200", status, body)
 	}
 	return f
+}
+
+// register registers the panel, again after the first time, with panelEmoji for role.
+func (f *panelFixture) register(t *testing.T, role id.ID) (int, []byte) {
+	t.Helper()
+	return f.e.Do(http.MethodPut, "/v1/communities/"+f.cid.String()+"/role-panels", f.ownerTok,
+		[]any{f.send, f.channel, panelSeq, []any{[]any{panelEmoji, role}}})
 }
 
 func (f *panelFixture) must(t *testing.T, err error) {
@@ -97,9 +121,18 @@ func (f *panelFixture) approve(t *testing.T, roles ...any) {
 
 func (f *panelFixture) textChannel(t *testing.T, name string) (channel, group id.ID) {
 	t.Helper()
+	return f.textChannelIn(t, name, api.ModeE2EE)
+}
+
+func (f *panelFixture) textChannelIn(t *testing.T, name string, mode uint8) (channel, group id.ID) {
+	t.Helper()
 	channel = id.New()
+	visibility, slowmode := api.VisPrivate, uint64(0)
+	if mode == api.ModeReadable {
+		visibility, slowmode = api.VisDiscoverable, 30
+	}
 	f.must(t, f.e.Repo.CreateChannel(t.Context(), store.ChannelRow{ID: channel, CommunityID: &f.cid, Kind: api.ChannelText,
-		Mode: api.ModeE2EE, Visibility: api.VisPrivate, SettingsJSON: []byte(`{}`), HostPolicyVersion: 1, Name: name,
+		Mode: mode, Visibility: visibility, SlowmodeSeconds: slowmode, SettingsJSON: []byte(`{}`), HostPolicyVersion: 1, Name: name,
 		Created: f.e.Clk.Now().Unix()}))
 	return channel, seedTextGroup(t, f.e, channel, f.cid)
 }
@@ -258,99 +291,6 @@ func TestAPanelActionOfADeletedReactionEvent(t *testing.T) {
 		f.prune(t, f.group, deleted)
 		f.refused(t, "a removed reaction event, pruned", f.group, removed, panelEmoji, detailNotThisDevices)
 		f.accepted(t, "a reaction event its author deleted, pruned", deleted, 1)
-	})
-}
-
-// storeFault names one read that fails: the read, the object it is of (zero for any) and how many such reads pass first.
-type storeFault struct {
-	read string
-	of   id.ID
-	skip int
-}
-
-// faultyStore fails the read its fault names, inside transactions too. The zero fault fails nothing.
-type faultyStore struct {
-	store.Repository
-	fault *storeFault
-}
-
-var errStoreFault = errors.New("the store is away")
-
-// faulty answers next's row, or the fault when this is the read it names.
-func faulty[T any](s faultyStore, read string, of id.ID, next func() (T, error)) (T, error) {
-	if s.fault.read == read && (s.fault.of.IsZero() || s.fault.of == of) {
-		if s.fault.skip == 0 {
-			var none T
-			return none, errStoreFault
-		}
-		s.fault.skip--
-	}
-	return next()
-}
-
-func (s faultyStore) Tx(ctx context.Context, fn func(store.Repository) error) error {
-	return s.Repository.Tx(ctx, func(tx store.Repository) error { return fn(faultyStore{tx, s.fault}) })
-}
-
-func (s faultyStore) GetAppMessage(ctx context.Context, group id.ID, seq uint64) (store.AppMessageRow, error) {
-	return faulty(s, "message row", group, func() (store.AppMessageRow, error) { return s.Repository.GetAppMessage(ctx, group, seq) })
-}
-
-func (s faultyStore) ListFingerprints(ctx context.Context, group id.ID, from uint64, since int64, limit int32) ([]store.FingerprintRow, error) {
-	return faulty(s, "fingerprint row", group, func() ([]store.FingerprintRow, error) {
-		return s.Repository.ListFingerprints(ctx, group, from, since, limit)
-	})
-}
-
-func (s faultyStore) GetModerationRemovalOfMessage(ctx context.Context, group id.ID, seq uint64) (store.ModerationRemovalRow, error) {
-	return faulty(s, "removal", group, func() (store.ModerationRemovalRow, error) {
-		return s.Repository.GetModerationRemovalOfMessage(ctx, group, seq)
-	})
-}
-
-func (s faultyStore) GetDevice(ctx context.Context, device id.ID) (store.DeviceRow, error) {
-	return faulty(s, "device", device, func() (store.DeviceRow, error) { return s.Repository.GetDevice(ctx, device) })
-}
-
-func (s faultyStore) GetChannel(ctx context.Context, channel id.ID) (store.ChannelRow, error) {
-	return faulty(s, "channel", channel, func() (store.ChannelRow, error) { return s.Repository.GetChannel(ctx, channel) })
-}
-
-func (s faultyStore) GetGroup(ctx context.Context, group id.ID) (store.GroupRow, error) {
-	return faulty(s, "group", group, func() (store.GroupRow, error) { return s.Repository.GetGroup(ctx, group) })
-}
-
-func (s faultyStore) GetUser(ctx context.Context, user id.ID) (store.UserRow, error) {
-	return faulty(s, "user", user, func() (store.UserRow, error) { return s.Repository.GetUser(ctx, user) })
-}
-
-func (s faultyStore) GetRole(ctx context.Context, role id.ID) (store.RoleRow, error) {
-	return faulty(s, "role", role, func() (store.RoleRow, error) { return s.Repository.GetRole(ctx, role) })
-}
-
-func (s faultyStore) ListMemberRoles(ctx context.Context, cid, user id.ID) ([]id.ID, error) {
-	return faulty(s, "roles held", user, func() ([]id.ID, error) { return s.Repository.ListMemberRoles(ctx, cid, user) })
-}
-
-func (s faultyStore) GetBotInstallation(ctx context.Context, installation id.ID) (store.BotInstallationRow, error) {
-	return faulty(s, "installation", installation, func() (store.BotInstallationRow, error) { return s.Repository.GetBotInstallation(ctx, installation) })
-}
-
-func (s faultyStore) GetActiveBotInstallationByCommunity(ctx context.Context, cid id.ID) (store.BotInstallationRow, error) {
-	return faulty(s, "active installation", cid, func() (store.BotInstallationRow, error) {
-		return s.Repository.GetActiveBotInstallationByCommunity(ctx, cid)
-	})
-}
-
-func (s faultyStore) LockBotSendOperation(ctx context.Context, installation, operation id.ID) (store.BotSendOperationRow, error) {
-	return faulty(s, "send operation", installation, func() (store.BotSendOperationRow, error) {
-		return s.Repository.LockBotSendOperation(ctx, installation, operation)
-	})
-}
-
-func (s faultyStore) GetBotSendAttempt(ctx context.Context, installation, operation, attempt id.ID) (store.BotSendAttemptRow, error) {
-	return faulty(s, "send attempt", installation, func() (store.BotSendAttemptRow, error) {
-		return s.Repository.GetBotSendAttempt(ctx, installation, operation, attempt)
 	})
 }
 

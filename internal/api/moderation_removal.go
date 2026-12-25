@@ -75,7 +75,7 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 	}
 	group, err := h.deps.Repo.GetGroup(r.Context(), groupID)
 	if err != nil {
-		server.WriteError(w, notFound(err))
+		server.WriteError(w, h.deps.storeError(r, notFound(err)))
 		return
 	}
 	if group.ClosedAt != nil || group.Kind != GroupText || group.CommunityID == nil {
@@ -311,7 +311,7 @@ func (h *moderationRemovalAPI) list(w http.ResponseWriter, r *http.Request) {
 	}
 	group, err := h.deps.Repo.GetGroup(r.Context(), groupID)
 	if err != nil {
-		server.WriteError(w, notFound(err))
+		server.WriteError(w, h.deps.storeError(r, notFound(err)))
 		return
 	}
 	if group.Kind != GroupText || group.CommunityID == nil {
