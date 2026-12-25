@@ -240,7 +240,9 @@ func removalChannel(ctx context.Context, repo store.Repository, g store.GroupRow
 // user whose message it is. The actor must still see the group's channel (removalChannel: 404 otherwise, for someone
 // who is not a member too) and hold manage_messages in that channel, as ResolveChannel resolves it: a channel's deny
 // removes the right there, its allow grants it there, and the owner and an administrator hold it everywhere (403
-// otherwise). The rank rule is the community's: the uploader's highest role is below the actor's.
+// otherwise). The rank rule is the community's: the uploader's highest role is below the actor's. A message that
+// retention has pruned is decided the same way, from what its fingerprint row says of it (store.FindMessage); a message
+// whose uploader is not known any more is 404, never accepted without the rank rule.
 func authorizeMessageRemoval(r *http.Request, repo store.Repository, communityID id.ID, group store.GroupRow, actorID id.ID, targetSeq uint64) (id.ID, error) {
 	ch, err := removalChannel(r.Context(), repo, group, actorID)
 	if err != nil {
@@ -256,32 +258,32 @@ func authorizeMessageRemoval(r *http.Request, repo store.Repository, communityID
 	if !actor.ResolveChannel(actorID).Has(PermManageMessages) {
 		return id.ID{}, server.Errorf(server.CodeForbidden, "manage messages permission required")
 	}
-	message, err := repo.GetAppMessage(r.Context(), group.GroupID, targetSeq)
+	message, err := store.FindMessage(r.Context(), repo, group.GroupID, targetSeq)
 	if err != nil {
 		return id.ID{}, notFound(err)
 	}
 	if message.DeletedAt != nil {
 		return id.ID{}, notFound(store.ErrNotFound)
 	}
-	uploader, err := repo.GetDevice(r.Context(), message.UploaderDevice)
+	author, err := message.Author(r.Context(), repo)
 	if err != nil {
-		return id.ID{}, err
+		return id.ID{}, notFound(err)
 	}
 	actorTop, _ := actor.Highest(actorID)
 	targetTop := uint64(0)
-	if _, memberErr := repo.GetMember(r.Context(), communityID, uploader.UserID); memberErr == nil {
-		target, err := LoadSnapshot(r.Context(), repo, communityID, uploader.UserID, nil)
+	if _, memberErr := repo.GetMember(r.Context(), communityID, author); memberErr == nil {
+		target, err := LoadSnapshot(r.Context(), repo, communityID, author, nil)
 		if err != nil {
 			return id.ID{}, err
 		}
-		targetTop, _ = target.Highest(uploader.UserID)
+		targetTop, _ = target.Highest(author)
 	} else if !errors.Is(memberErr, store.ErrNotFound) {
 		return id.ID{}, memberErr
 	}
 	if actorTop <= targetTop {
 		return id.ID{}, server.Errorf(server.CodeForbidden, "target is not below the moderator in the community hierarchy")
 	}
-	return uploader.UserID, nil
+	return author, nil
 }
 
 func botRemovalRefused() error {

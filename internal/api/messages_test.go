@@ -413,7 +413,22 @@ func (apiListenStore) GetCursor(_ context.Context, _, _ id.ID) (store.CursorRow,
 // waits for the next op 19 (message.ct) frame and hands back its payload's elements.
 func (h *groupsAPI) listen(t *testing.T, token string) func() []cbor.RawMessage {
 	t.Helper()
-	srv := httptest.NewServer(h.gw.Handler())
+	read := listenGateway(t, h.gw, token)
+	return func() []cbor.RawMessage {
+		t.Helper()
+		for {
+			if op, payload := read(); op == gateway.OpMessageCT {
+				return payload
+			}
+		}
+	}
+}
+
+// listenGateway puts the device behind token online on gw and returns, once it is ready, a function that waits for the
+// next frame and hands back its opcode and its payload's elements.
+func listenGateway(t *testing.T, gw *gateway.Gateway, token string) func() (gateway.Op, []cbor.RawMessage) {
+	t.Helper()
+	srv := httptest.NewServer(gw.Handler())
 	t.Cleanup(srv.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
@@ -461,14 +476,7 @@ func (h *groupsAPI) listen(t *testing.T, token string) func() []cbor.RawMessage 
 			break
 		}
 	}
-	return func() []cbor.RawMessage {
-		t.Helper()
-		for {
-			if op, payload := read(); op == gateway.OpMessageCT {
-				return payload
-			}
-		}
-	}
+	return read
 }
 
 func (h *groupsAPI) post(t *testing.T, token string, body []any) *httptest.ResponseRecorder {

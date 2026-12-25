@@ -307,6 +307,10 @@ func (d *DS) Messages(ctx context.Context, groupID id.ID, session Session, from 
 // later card (R29). A caller whose device is not a current member of the group is E_NOT_FOUND
 // before anything else is read (L-HTTP-80, requireMember's reasoning), so the route says nothing
 // about a group to a device outside it.
+//
+// A message that retention has pruned is decided from its fingerprint row (store.FindMessage). There
+// is no row left to tombstone, so all its delete does is send the notice. The delete is not recorded:
+// a repeat sends the notice again, which a repeat for an unpruned message does too.
 func (d *DS) DeleteMessage(ctx context.Context, s Session, groupID id.ID, seq uint64) error {
 	if err := d.requireMemberOnly(ctx, groupID, s); err != nil {
 		return err
@@ -316,18 +320,21 @@ func (d *DS) DeleteMessage(ctx context.Context, s Session, groupID id.ID, seq ui
 	if seq > math.MaxInt64 {
 		return errNotFound("message")
 	}
-	row, err := d.opts.Store.GetAppMessage(ctx, groupID, seq)
+	message, err := store.FindMessage(ctx, d.opts.Store, groupID, seq)
 	if errors.Is(err, store.ErrNotFound) {
 		return errNotFound("message")
 	}
 	if err != nil {
 		return err
 	}
-	uploader, err := d.opts.Store.GetDevice(ctx, row.UploaderDevice)
+	author, err := message.Author(ctx, d.opts.Store)
+	if message.Pruned && errors.Is(err, store.ErrNotFound) {
+		return errNotFound("message")
+	}
 	if err != nil {
 		return err
 	}
-	if uploader.UserID != s.UserID {
+	if author != s.UserID {
 		return errNotUploader()
 	}
 	group, err := d.opts.Store.GetGroup(ctx, groupID)

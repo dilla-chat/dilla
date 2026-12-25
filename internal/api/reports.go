@@ -160,7 +160,8 @@ func (h *Reports) verify(msg frankedTuple, envelope, kf []byte) string {
 // taken as a server-readable channel's id and reads readable_messages, whose
 // tuple has channel_id in the group_id slot and epoch 0 (protocol/09 §
 // Readable channels). A tombstoned or deleted message still resolves: the
-// tuple outlives the content, which is the point of storing it.
+// tuple outlives the content, which is the point of storing it. So does one
+// that retention has pruned, from its fingerprint row (store.FindMessage).
 func (h *Reports) target(ctx context.Context, groupID id.ID, seq uint64) (frankedTuple, error) {
 	if seq > math.MaxInt64 {
 		return frankedTuple{}, server.Errorf(server.CodeNotFound, "no such message")
@@ -168,13 +169,13 @@ func (h *Reports) target(ctx context.Context, groupID id.ID, seq uint64) (franke
 	_, err := h.repo.GetGroup(ctx, groupID)
 	switch {
 	case err == nil:
-		msg, err := h.repo.GetAppMessage(ctx, groupID, seq)
+		msg, err := store.FindMessage(ctx, h.repo, groupID, seq)
 		if err != nil {
 			return frankedTuple{}, notFound(err)
 		}
 		return frankedTuple{
 			GroupID: groupID, Epoch: msg.Epoch, Seq: msg.Seq, Uploader: msg.UploaderDevice,
-			CommitmentC: msg.CommitmentC, Tag: msg.FrankingTag, KeyID: msg.FrankingKeyID, RecvTS: msg.Created,
+			CommitmentC: msg.CommitmentC, Tag: msg.FrankingTag, KeyID: msg.FrankingKeyID, RecvTS: msg.RecvTS,
 		}, nil
 	case !errors.Is(err, store.ErrNotFound):
 		return frankedTuple{}, err
