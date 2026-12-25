@@ -1162,8 +1162,8 @@ mod tests {
         }
     }
 
-    /// A batch of soundboard favourites another device set: each key is written to the prefs, and the stars are
-    /// published once the last one is (one publish for the batch, not one per key).
+    /// A batch of soundboard favourites another device set: each key is written to the prefs and every star shows
+    /// (`a_batch_of_synced_favourites_is_published_once` counts the publishes).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_batch_of_synced_favourites_shows_every_star() {
         use crate::features::soundboard::{AssetId, favourite_key};

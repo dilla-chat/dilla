@@ -849,7 +849,8 @@ async fn catalog_published(
 /// Review M1: a batch of favourites another device set publishes the stars once, not once per key. Every publish is
 /// counted in the read order ([`Runtime::favourites_written`]), so the count is the numbers it used up. The batches
 /// go through the sync area's worker, which applies them one at a time: once the last batch's star shows, every publish
-/// of the batch before it has been made.
+/// of the batch before it has been made. The star may show before the last batch's own publish is counted (a queued
+/// publish reads the prefs when it is applied), so the test waits for that count too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batch_of_synced_favourites_is_published_once() {
     const SETTINGS_SECTION: u8 = 4;
@@ -876,10 +877,15 @@ async fn a_batch_of_synced_favourites_is_published_once() {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         published.apply(&mut state);
-        if state.soundboard.catalogs[&C].entries[0].favourite {
+        let starred = state.soundboard.catalogs[&C].entries[0].favourite;
+        // A write counts every number up to its own as shown.
+        if starred && lock(&rt.order)[&C].superseded(first + 2) {
             break;
         }
-        assert!(Instant::now() < deadline, "the last star never showed");
+        assert!(
+            Instant::now() < deadline,
+            "the last star shows: {starred}; the second publish is not counted"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     for key in &batch {
