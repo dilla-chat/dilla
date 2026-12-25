@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -140,10 +141,17 @@ func (n *resyncNative) GroupForget(ctx context.Context, group id.ID) error {
 	return n.membershipFakeNative.GroupForget(ctx, group)
 }
 
-// ApplyWelcomes answers as the core does for a Bot's text row (welcomes_apply_kind): a row it holds as REGISTERING or
+// CallGroupForget is recorded like GroupForget.
+func (n *resyncNative) CallGroupForget(ctx context.Context, group id.ID) error {
+	*n.calls = append(*n.calls, "CallGroupForget")
+	return n.membershipFakeNative.CallGroupForget(ctx, group)
+}
+
+// ApplyWelcomes answers as the core does for a Bot's row (welcomes_apply_kind): a row it holds as REGISTERING or
 // JOINING refuses the Welcome (outcome 2), and so does an ACTIVE row unless the Welcome is a re-admission (at least
-// two epochs on); a NEEDS_RESYNC or gone row joins at the Welcome's epoch.
-func (n *resyncNative) ApplyWelcomes(_ context.Context, ws []native.GroupWelcome, _ []native.GroupExpected) ([]native.GroupWelcomeOutcome, error) {
+// two epochs on); a NEEDS_RESYNC or gone row joins at the Welcome's epoch. A Welcome the row lets through is refused
+// while another row of its kind that is not gone holds its channel (holder: E_CORE_STATE), before the helper reads it.
+func (n *resyncNative) ApplyWelcomes(_ context.Context, ws []native.GroupWelcome, expected []native.GroupExpected) ([]native.GroupWelcomeOutcome, error) {
 	*n.calls = append(*n.calls, "ApplyWelcomes")
 	if len(n.applyErrs) > 0 {
 		err := n.applyErrs[0]
@@ -152,19 +160,33 @@ func (n *resyncNative) ApplyWelcomes(_ context.Context, ws []native.GroupWelcome
 			return nil, err
 		}
 	}
+	want := map[id.ID]native.GroupExpected{}
+	for _, e := range expected {
+		want[e.Group] = e
+	}
+	held := func(group id.ID) bool {
+		for _, other := range n.groups {
+			if other.ID != group && other.State != 4 && other.Kind == want[group].Kind && other.Target == want[group].Channel {
+				return true
+			}
+		}
+		return false
+	}
 	out := make([]native.GroupWelcomeOutcome, 0, len(ws))
 	for _, w := range ws {
 		row := n.row(w.Group)
 		outcome, reason := uint64(2), "E_BINDING" // refused for the row the helper holds
 		joinable := row == nil || row.State > 2 || row.State == 2 && w.Epoch > row.Epoch+1
-		if answer, set := n.welcomeAnswers[w.ID]; set && joinable {
+		if joinable && held(w.Group) {
+			outcome, reason, joinable = 2, "E_CORE_STATE", false
+		} else if answer, set := n.welcomeAnswers[w.ID]; set && joinable {
 			// The helper reads the Welcome itself only once the row lets it.
 			outcome, reason, joinable = answer.Outcome, answer.Reason, answer.Outcome == 0
 		}
 		if joinable {
 			outcome, reason = 0, ""
 			if row == nil {
-				n.groups = append(n.groups, native.GroupInfo{ID: w.Group, Kind: 0, Community: &n.binding.Community, Target: n.welcomeTargets[w.Group]})
+				n.groups = append(n.groups, native.GroupInfo{ID: w.Group, Kind: want[w.Group].Kind, Community: &n.binding.Community, Target: n.welcomeTargets[w.Group]})
 				row = n.row(w.Group)
 			}
 			row.State, row.Epoch, row.NextSequence = 2, w.Epoch, max(row.NextSequence, w.CommitSequence+1)
@@ -203,6 +225,48 @@ type resyncSession struct {
 	posted                                           [][]byte
 	postedTo                                         []id.ID
 	treeReads                                        []id.ID // the group of each GroupTree read: a try that got as far as staging
+	// welcomesErr fails every Welcome read. beforeChannels, when set, runs before each read of the channel list, with
+	// the number of that read (from 1).
+	welcomesErr    error
+	channelReads   int
+	beforeChannels func(read int)
+	// channelsErr fails the reads of the channel list with those numbers.
+	channelsErr map[int]error
+}
+
+// Channels serves the channel list as it stands at this read.
+func (s *resyncSession) Channels(ctx context.Context, community id.ID) ([]client.Channel, error) {
+	s.channelReads++
+	if s.beforeChannels != nil {
+		s.beforeChannels(s.channelReads)
+	}
+	if err := s.channelsErr[s.channelReads]; err != nil {
+		return nil, err
+	}
+	return s.membershipFakeSession.Channels(ctx, community)
+}
+
+// Welcomes serves the Welcomes after the cursor that are not acknowledged, as the server does (only an undelivered
+// Welcome is served).
+func (s *resyncSession) Welcomes(ctx context.Context, after, limit uint64) ([]client.Welcome, error) {
+	if s.welcomesErr != nil {
+		return nil, s.welcomesErr
+	}
+	all := s.welcomes
+	var waiting []client.Welcome
+	for _, w := range all {
+		if !slices.Contains(s.acked, w.ID) {
+			waiting = append(waiting, w)
+		}
+	}
+	s.welcomes = waiting
+	defer func() { s.welcomes = all }()
+	return s.membershipFakeSession.Welcomes(ctx, after, limit)
+}
+
+func (s *resyncSession) AcknowledgeWelcome(ctx context.Context, welcome uint64) error {
+	*s.calls = append(*s.calls, "AcknowledgeWelcome")
+	return s.membershipFakeSession.AcknowledgeWelcome(ctx, welcome)
 }
 
 func (s *resyncSession) GroupInfo(_ context.Context, group id.ID) (client.GroupInfo, error) {

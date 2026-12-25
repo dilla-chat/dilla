@@ -175,6 +175,8 @@ const botChannelMigrationKey = "dilla.bot.membership.v2.bot-channels-only"
 //     is forgotten (Task 23, R1 d), so nothing of it is read, applied or answered. Marking the channel proposes the Bot
 //     in again: the fresh Add's Welcome is applied and the group synced;
 //   - a text group whose source the server no longer serves the Bot (404: it was removed) is forgotten too;
+//   - a text group its channel no longer names is forgotten before Welcomes are applied, so its successor's Welcome
+//     can join (Task 14 fix round 1, forgetStaleTextGroups). This one does not need the feed link;
 //   - a Bot channel's text group pruned past the Bot's cursor (410 E_PRUNED), or one the helper holds as NEEDS_RESYNC,
 //     is resynced: the Bot replaces its own leaf at the current epoch (Task 11, text_resync.go). A refused resync
 //     forgets the group, so the channel is reported for a re-add;
@@ -327,7 +329,14 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 	if err != nil {
 		return out, err
 	}
-	// rowByGroup is the helper's row of each group as this pass first read it.
+	// Before the Welcome stage, the Bot forgets the text groups it may no longer hold. No Welcome that ends the pass
+	// can then keep one held (review I-3), and a group its channel no longer names has made way for its successor's
+	// Welcome (review I-2). left is the groups forgotten because their channel is not a Bot channel.
+	groups, left, err := r.forgetStaleTextGroups(ctx, groups, channelByID, participates, !linked || known, known, log)
+	if err != nil {
+		return out, err
+	}
+	// rowByGroup is the helper's row of each group as the Welcome stage finds it.
 	rowByGroup := make(map[id.ID]native.GroupInfo, len(groups))
 	activeCall := map[id.ID]native.GroupInfo{}
 	for _, g := range groups {
@@ -545,13 +554,7 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		}
 	}
 	if known {
-		if err = r.leaveNonBotChannelsOnce(ctx, groups, channelByID, participates, log); err != nil {
-			return out, err
-		}
-		if err = r.forgetNonBotChannelGroups(ctx, groups, channelByID, participates, log); err != nil {
-			return out, err
-		}
-		joined, joinErr := r.reconcileBotChannels(ctx, session, own, groups, applied, textGroup, channelByID, participates, log)
+		joined, joinErr := r.reconcileBotChannels(ctx, groups, applied, left, channelByID, participates, log)
 		if joinErr != nil {
 			return out, joinErr
 		}
@@ -576,10 +579,10 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 	}
 	// One group's failed sync or resync does not stop the groups after it (review I-2), and a failure of the server,
 	// the transport or the helper ends the pass at that group: failures.Failed decides which it is, by the part of the
-	// pass the group is in. A pass that ran to
-	// its end returns every class of failure it met (GroupFailures), so the health and the logs see each of them. A Bot
-	// channel group answered E_PRUNED, or held as NEEDS_RESYNC, resyncs the Bot's own leaf instead (Task 11,
-	// text_resync.go); a refused resync forgets the group, and the next pass reports the channel for a re-add.
+	// pass the group is in. A pass that ran to its end returns every class of failure it met (GroupFailures), so the
+	// health and the logs see each of them. A Bot channel group answered E_PRUNED, or held as NEEDS_RESYNC, resyncs
+	// the Bot's own leaf instead (Task 11, text_resync.go); a refused resync forgets the group, and the next pass
+	// reports the channel for a re-add.
 	var failures GroupFailures
 	// groups go through one session for the whole loop: it marks a call that got no answer and counts the resync posts.
 	syncSession := &groupSession{membershipSession: session}
@@ -919,13 +922,13 @@ func (r *MembershipReconciler) dropDeferredWelcome(ctx context.Context, group id
 }
 
 // reconcileBotChannels drops every Welcome an earlier version kept (Task 23: none is applied), and reports the left
-// groups and the Bot channels that need the Bot re-added (fix round 1, I-1 and M-5). It answers how many groups it
-// joined, which is now always 0.
-func (r *MembershipReconciler) reconcileBotChannels(ctx context.Context, session membershipSession, own client.Community, groups []native.GroupInfo,
-	applied map[id.ID]bool, textGroup map[id.ID]client.Channel, channelByID map[id.ID]client.Channel, participates func(client.Channel) bool, log *slog.Logger,
+// groups and the Bot channels that need the Bot re-added (fix round 1, I-1 and M-5). left is the groups this pass
+// forgot because their channel is not a Bot channel (forgetStaleTextGroups). It answers how many groups it joined,
+// which is now always 0.
+func (r *MembershipReconciler) reconcileBotChannels(ctx context.Context, groups []native.GroupInfo, applied, left map[id.ID]bool,
+	channelByID map[id.ID]client.Channel, participates func(client.Channel) bool, log *slog.Logger,
 ) (uint64, error) {
 	held := map[id.ID]bool{}
-	left := map[id.ID]bool{}
 	for _, g := range groups {
 		if g.State != 2 {
 			// A text group the Bot is rejoining on its own is held (Task 11, text_resync.go).
@@ -939,12 +942,6 @@ func (r *MembershipReconciler) reconcileBotChannels(ctx context.Context, session
 			continue
 		}
 		held[g.ID] = true
-		if g.Kind != 0 || g.Community == nil || *g.Community != r.binding.Community {
-			continue
-		}
-		if ch, ok := channelByID[g.Target]; !ok || !participates(ch) {
-			left[g.ID] = true
-		}
 	}
 	for g := range applied {
 		held[g] = true
@@ -987,26 +984,59 @@ func (r *MembershipReconciler) reconcileBotChannels(ctx context.Context, session
 	return joined, nil
 }
 
-// forgetNonBotChannelGroups forgets the local MLS state of every text group of the Bot's community it still holds whose
-// channel is not a Bot channel, or is gone (Task 23, R1 d): a commit in flight across an unmark can carry the Bot in, and
-// the Bot keeps no keys for a channel it may not read. Each forget is logged once: a forgotten group reads back gone.
-func (r *MembershipReconciler) forgetNonBotChannelGroups(ctx context.Context, groups []native.GroupInfo, channelByID map[id.ID]client.Channel, participates func(client.Channel) bool, log *slog.Logger) error {
-	for _, g := range groups {
-		if g.State == 4 || g.Kind != 0 || g.Community == nil || *g.Community != r.binding.Community {
-			continue
-		}
-		if ch, ok := channelByID[g.Target]; ok && participates(ch) {
-			continue
-		}
-		forgotten, err := r.forgetTextGroup(ctx, g.ID, 0)
-		if forgotten {
-			log.Info("bot forgot non-Bot channel group", "channel_id", g.Target.String())
-		}
-		if err != nil {
-			return fmt.Errorf("forget non-Bot channel group: %w", err)
+// forgetStaleTextGroups runs before the Welcome stage. It forgets the local MLS state of every text group of the Bot's
+// community that the Bot still holds and may no longer hold:
+//   - its channel is not a Bot channel, or is gone (Task 23, R1 d): a commit in flight across an unmark can carry the
+//     Bot in, and the Bot keeps no keys for a channel it may not read. Only with the Bot channels known. These are
+//     the left groups. It ran after the Welcome stage until Task 14's fix round 1, so a Welcome that ended every pass
+//     kept such a group held for as long as the server served the Welcome (review I-3);
+//   - its channel now names another text group (review I-2): the server closed the group and gave the channel a
+//     successor. The Bot is no longer in its channel's group. The helper refuses a Welcome while another row holds
+//     its channel (E_CORE_STATE), so the old row would block its successor's Welcome for good, on every re-add. Only
+//     on a pass that reads Welcomes (readsWelcomes).
+//
+// A row that is still its Bot channel's group is never touched, and neither is one whose channel names no text group.
+// Each forget is logged once: a forgotten group reads back gone. It answers the helper's groups, read again when one
+// was forgotten, so that what follows does not take a forgotten group for held.
+func (r *MembershipReconciler) forgetStaleTextGroups(ctx context.Context, groups []native.GroupInfo, channelByID map[id.ID]client.Channel,
+	participates func(client.Channel) bool, readsWelcomes, known bool, log *slog.Logger,
+) (current []native.GroupInfo, left map[id.ID]bool, err error) {
+	left = map[id.ID]bool{}
+	if known {
+		if err = r.leaveNonBotChannelsOnce(ctx, groups, channelByID, participates, log); err != nil {
+			return nil, nil, err
 		}
 	}
-	return nil
+	forgot := false
+	for _, g := range groups {
+		if g.State == 4 || !r.ownTextRow(g) {
+			continue
+		}
+		ch, ok := channelByID[g.Target]
+		notBotChannel := known && (!ok || !participates(ch))
+		replaced := readsWelcomes && ok && ch.Kind == 0 && ch.TextGroupID != nil && !ch.TextGroupID.IsZero() && *ch.TextGroupID != g.ID
+		if !notBotChannel && !replaced {
+			continue
+		}
+		forgotten, forgetErr := r.forgetTextGroup(ctx, g.ID, 0)
+		if forgotten {
+			forgot = true
+			if notBotChannel {
+				left[g.ID] = true
+				log.Info("bot forgot non-Bot channel group", "channel_id", g.Target.String())
+			} else {
+				log.Info("bot forgot a text group its channel no longer names", "code", "group_replaced")
+			}
+		}
+		if forgetErr != nil {
+			return nil, nil, fmt.Errorf("forget stale text group: %w", forgetErr)
+		}
+	}
+	if !forgot {
+		return groups, left, nil
+	}
+	current, err = r.heldGroups(ctx)
+	return current, left, err
 }
 
 // leaveNonBotChannelsOnce is the Bot's first start under v2 (Bot v2 Task 16): every channel group it holds that is not

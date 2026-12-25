@@ -27,12 +27,26 @@ type membershipFakeNative struct {
 	changeGroupOnInspect bool
 	other                map[string]native.StateValue // state keys other than the welcome cursor
 	forgotten            []id.ID                      // GroupForget calls (Task 23, R1 d)
+	callsForgotten       []id.ID                      // CallGroupForget calls
+	forgetErrFor         map[id.ID]error              // fails the forget of one group, a text group's or a call group's
 }
 
 func (n *membershipFakeNative) Binding() native.Binding { return n.binding }
 
-// GroupForget drops the group's local MLS state: a forgotten group reads back as gone (state 4).
+// errForgetRefused is the helper refusing to forget a group through the wrong call (E_CORE_INPUT, E_CORE_NOT_FOUND).
+var errForgetRefused = errors.New("the helper does not forget that group through this call")
+
+// GroupForget drops the group's local MLS state: a forgotten group reads back as gone (state 4). As the core does
+// (bot_group_forget), it forgets only a text group of the Bot's community; a group it does not know is a no-op.
 func (n *membershipFakeNative) GroupForget(_ context.Context, group id.ID) error {
+	if err := n.forgetErrFor[group]; err != nil {
+		return err
+	}
+	for i := range n.groups {
+		if g := n.groups[i]; g.ID == group && (g.Kind != 0 || g.Community == nil || *g.Community != n.binding.Community) {
+			return errForgetRefused
+		}
+	}
 	n.forgotten = append(n.forgotten, group)
 	for i := range n.groups {
 		if n.groups[i].ID == group {
@@ -40,6 +54,22 @@ func (n *membershipFakeNative) GroupForget(_ context.Context, group id.ID) error
 		}
 	}
 	return nil
+}
+
+// CallGroupForget drops a call group's local MLS state and leaves its row gone. As the core does (call_group_forget),
+// it knows only a call group's row.
+func (n *membershipFakeNative) CallGroupForget(_ context.Context, group id.ID) error {
+	if err := n.forgetErrFor[group]; err != nil {
+		return err
+	}
+	for i := range n.groups {
+		if n.groups[i].ID == group && n.groups[i].Kind == 1 {
+			n.callsForgotten = append(n.callsForgotten, group)
+			n.groups[i].State = 4
+			return nil
+		}
+	}
+	return errForgetRefused
 }
 func (n *membershipFakeNative) ExternalJoin(context.Context, id.ID, id.ID, id.ID, uint64, uint64, []byte, []byte) (native.GroupExternalJoinResult, error) {
 	return native.GroupExternalJoinResult{}, errors.New("unexpected external join")
