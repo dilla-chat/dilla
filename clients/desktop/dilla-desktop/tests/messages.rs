@@ -812,9 +812,25 @@ mod driven {
                 app.wait_for("composer", Duration::from_secs(30));
                 app.click("composer");
                 app.wait_idle();
-                app.type_focused("read this https://valheim.example/patch-notes");
+                app.type_focused("read this https://valheim.example.com/patch-notes");
                 app.advance(700);
                 app.wait_idle();
+                // The card itself, so a re-recorded picture cannot lose it unnoticed: the sent card draws the title
+                // once, the draft card a second time (a card has no automation probe to wait for by id).
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while app
+                    .text_lines()
+                    .iter()
+                    .filter(|l| l.text == "Ashlands patch notes")
+                    .count()
+                    != 2
+                {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the draft card did not appear within 5s"
+                    );
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             },
         )
         .unwrap_or_else(|e| {

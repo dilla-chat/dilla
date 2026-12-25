@@ -75,10 +75,10 @@
         "channel": "midgard/general",
         "sender": "mira",
         "ts": 1794481730,
-        "body": "patch is out https://valheim.example/patch-notes",
+        "body": "patch is out https://valheim.example.com/patch-notes",
         "previews": [
           {
-            "url": "https://valheim.example/patch-notes",
+            "url": "https://valheim.example.com/patch-notes",
             "title": "Ashlands patch notes",
             "description": "New biome, new boss, a fishing rework and a long list of fixes for dedicated servers.",
             "image": "sunset"
