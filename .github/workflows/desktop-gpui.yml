@@ -51,7 +51,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: 0
   CARGO_INCREMENTAL: 0
 # No job here installs npm packages: every node command imports only Node's own modules and files of this repository
-# (check:ci refuses an npm install, and a test walks the imports).
+# (check:ci refuses an npm install, and a test walks the imports of every workflow's jobs that have none).
 jobs:
   # CI speed plan, Task 6: a push to main whose tree a green pull_request run of this workflow already proved skips its
   # work. scripts/ci-same-tree.mjs decides, and anything it cannot prove (an API error included) is "run in full"; every

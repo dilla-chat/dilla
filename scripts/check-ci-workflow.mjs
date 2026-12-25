@@ -2043,7 +2043,7 @@ function gpuiNoNpmProblems(text, file) {
   const problems = [];
   for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
     for (const step of job?.steps ?? []) {
-      if (/\bnpm\s+(?:ci|i|install)\b/.test(String(step?.run ?? '')) || step?.with?.cache !== undefined) problems.push(`${file}: job "${name}" must not install npm packages or cache them: no node command of this workflow imports one`);
+      if (/\bnpm\s+(?:ci|i|install|exec)\b|\bnpx\b/.test(String(step?.run ?? '')) || step?.with?.cache !== undefined) problems.push(`${file}: job "${name}" must not install npm packages or cache them: no node command of this workflow imports one`);
     }
   }
   return problems;

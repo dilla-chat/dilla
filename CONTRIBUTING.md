@@ -56,7 +56,7 @@ in `docs/dev/testing.md`, "Keeping target/ small".
 ## JavaScript and TypeScript
 
 The product has no JavaScript but one page: the server and the Bot are Go, the core and the desktop app are Rust. The
-JavaScript and TypeScript in the repository is tooling, and Node 24 (`.nvmrc`) runs all of it as it is. There is no
+JavaScript and TypeScript in the repository is otherwise tooling, and Node 24 (`.nvmrc`) runs it as it is. There is no
 compiler: Node strips the types from a `.ts` file when it runs it. Only the sign-in page is built. Tests use `node:test`.
 
 | Where | What it is | Why it exists |
@@ -66,11 +66,13 @@ compiler: Node strips the types from a `.ts` file when it runs it. Only the sign
 | `clients/desktop/strings`, `clients/desktop/design` | the desktop app's strings and design tokens, as `.ts` data with tests | `scripts/gen-gpui-strings.mjs` and `scripts/gen-gpui-tokens.mjs` write the app's Rust tables from them |
 | `internal/desktopauth/browser` | the page the system's browser shows for a passkey or identity-provider sign-in | WebAuthn needs a page of the instance's own origin. `scripts/build-desktop-auth.mjs` bundles it into `browser.js`, which `dillad` embeds; `npm run check:desktop-auth` holds the two together and `npm run test:desktop-auth` tests the page |
 | `internal/releasefeed/testdata/gen.mjs` | writes the signed feeds a Go test reads | run by hand, when the feed format changes |
+| `docs/design` | the browser scripts of the design prototypes | reference only: the prototypes are opened in a browser by hand, and Node runs none of it |
 | `experiments/gpui-pixel-proof` | the reference renderer of an old experiment, with its own `package.json` | the one place that still uses Playwright. Only `gpui-proofs.yml` runs it, and only when started by hand |
 
 The root `package.json` has two dependencies: `esbuild`, which bundles the sign-in page, and `js-yaml`, with which the
 workflow checker and some script tests read YAML. `packages/protocol-vectors` has none. The jobs of `desktop-gpui.yml`
-install no npm package, and `npm run check:ci` keeps it so.
+install no npm package, and `npm run check:ci` keeps it so. The release jobs install none either: `npm run test:ci-check`
+walks the imports of every script that a job without an `npm ci` runs, and fails when one imports a package.
 
 Nothing checks the types: neither `typescript` nor `@types/node` is installed, so an editor may report Node's own
 modules as unknown; run the tests to know whether a `.ts` file is right.

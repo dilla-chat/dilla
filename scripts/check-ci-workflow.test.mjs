@@ -1,11 +1,11 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // Every fixture lives under one per-process root that is removed on exit, so test runs never pile up in the temp dir.
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
@@ -2314,34 +2314,124 @@ test('the client shard fails when a test it names no longer runs', () => {
   assert.notEqual(go(result(1), result(1), 101).status, 0, "cargo's own failure is kept");
 });
 
-test('desktop-gpui.yml installs no npm package, and none of its node commands imports one', () => {
+test('desktop-gpui.yml installs no npm package', () => {
   for (const [what, from, to] of [
     ['an npm ci', '      - run: rustup show active-toolchain\n', '      - run: npm ci\n      - run: rustup show active-toolchain\n'],
+    ['npx', '      - run: rustup show active-toolchain\n', '      - run: npx esbuild\n      - run: rustup show active-toolchain\n'],
     ['the npm cache', '          node-version-file: .nvmrc\n', '          node-version-file: .nvmrc\n          cache: npm\n'],
   ]) assert.ok(gpuiProblems((text) => mustChange(text, from, to)).some((p) => p.includes('must not install npm packages')), what);
-  // Every script and test file the workflow names, those its packaging scripts run, and all they import.
-  const bare = (t) => t.replace(/^\s*#.*$/gm, '');
-  const text = Object.values(yaml.load(readFileSync(join(REPO_ROOT, GPUI), 'utf8')).jobs).flatMap((job) => job.steps.map((s) => bare(s.run ?? ''))).join('\n');
-  // package-format runs the packaging script itself, not through the workflow's text.
-  const shell = [...(text + readFileSync(join(REPO_ROOT, 'scripts/desktop-gpui-package-format.mjs'), 'utf8')).matchAll(/scripts\/[\w.-]+\.(?:sh|ps1)/g)].map((m) => bare(readFileSync(join(REPO_ROOT, m[0]), 'utf8')));
-  const npm = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')).scripts;
-  const npmRuns = [...text.matchAll(/\bnpm run ([\w:-]+)/g)].map((m) => npm[m[1]]);
-  const tests = ['clients/desktop/strings', 'clients/desktop/design'].flatMap((dir) => readdirSync(join(REPO_ROOT, dir)).filter((f) => f.endsWith('.ts')).map((f) => `${dir}/${f}`));
-  const queue = [...new Set([...[text, ...shell, ...npmRuns].flatMap((t) => [...t.matchAll(/scripts\/[\w.-]+\.mjs/g)].map((m) => m[0])), ...tests])];
-  // The scan still sees an npm script's file and a file only a packaging script runs.
-  assert.ok(queue.includes('scripts/check-log-privacy.mjs') && queue.includes('scripts/desktop-gpui-aur.mjs') && queue.length > 20, queue.join(' '));
-  const packages = [];
-  const seen = new Set(queue);
-  for (const file of queue) {
-    const source = readFileSync(join(REPO_ROOT, file), 'utf8');
-    for (const m of source.matchAll(/(?:^(?:import|export)\b[^;'"()]*?\bfrom\s+|^import\s+|\bimport\(\s*|\brequire\w*\(\s*|\bcreateRequire\([^)]*\)\(\s*)['"]([^'"\n]+)['"]/gm)) {
-      if (m[1].startsWith('node:')) continue;
-      if (!m[1].startsWith('.')) { packages.push(`${file}: ${m[1]}`); continue; }
-      const next = join(dirname(file), m[1]);
-      if (!seen.has(next)) { seen.add(next); queue.push(next); }
+});
+
+/**
+ * The calls nodeImports cannot follow, by file: a program or a module named at run time. `calls` is how many of them the file
+ * has, `starts` the files of this repository they reach, which are walked too. A new one fails the test below, so a person
+ * looks at what it starts and writes it here.
+ */
+const UNFOLLOWED = {
+  // The command it retries is in the workflow's own text, which is walked.
+  'scripts/retry-on.mjs': { calls: 1, starts: [] },
+  // `go test` and test binaries.
+  'scripts/go-shard.mjs': { calls: 1, starts: [] },
+  // git and gh.
+  'scripts/desktop-gpui-gate.mjs': { calls: 1, starts: [] },
+  'scripts/desktop-gpui-package-format.mjs': { calls: 1, starts: ['scripts/desktop-gpui-package-linux.sh'] },
+  'scripts/gen-gpui-strings.mjs': { calls: 5, starts: ['clients/desktop/strings/en.ts', 'clients/desktop/strings/settingsEditing.ts', 'clients/desktop/strings/desktopOverrides.ts'] },
+  'scripts/gen-gpui-tokens.mjs': { calls: 2, starts: ['clients/desktop/design/tokens.ts', 'clients/desktop/design/icons.ts'] },
+};
+
+/**
+ * What the jobs without an npm install run, over every workflow: `ran` (workflow and job to the files reached), `packages`
+ * (each import of an npm package) and `unfollowed` (file to its calls for UNFOLLOWED). From a job's run steps it follows npm
+ * scripts, the files they name, the shell scripts' own files, and the static imports of each. `edits` replaces files' texts.
+ */
+function nodeImports(edits = {}) {
+  const read = (file) => edits[file] ?? readFileSync(join(REPO_ROOT, file), 'utf8');
+  const isFile = (file) => existsSync(join(REPO_ROOT, file)) && statSync(join(REPO_ROOT, file)).isFile();
+  const uncommented = (text) => text.replace(/^\s*#.*$/gm, '');
+  const VECTORS = 'packages/protocol-vectors';
+  const scriptsOf = (dir) => JSON.parse(read(join(dir, 'package.json'))).scripts;
+  const ran = {};
+  const packages = new Set();
+  const unfollowed = {};
+  for (const workflow of readdirSync(join(REPO_ROOT, '.github/workflows'))) {
+    for (const [name, job] of Object.entries(yaml.load(read(`.github/workflows/${workflow}`)).jobs)) {
+      const steps = (job.steps ?? []).map((step) => uncommented(String(step.run ?? ''))).join('\n');
+      if (/\bnpm\s+(?:ci|i|install)\b/.test(steps)) continue;
+      const files = new Set();
+      const add = (file) => { if (isFile(file)) files.add(file); };
+      const npmSeen = new Set();
+      const walkText = (text, dir = '') => {
+        for (const [path] of text.matchAll(/(?:scripts|clients|internal|packages|deploy|src)\/[\w.*/-]+\.(?:[cm]?js|ts|sh|ps1)\b/g)) {
+          const file = join(dir, path);
+          if (!file.includes('*')) { add(file); continue; }
+          const glob = new RegExp(`^${basename(file).replaceAll('.', '\\.').replaceAll('*', '.*')}$`);
+          for (const f of readdirSync(join(REPO_ROOT, dirname(file)))) if (glob.test(f)) add(join(dirname(file), f));
+        }
+        for (const [call, script] of text.matchAll(/\bnpm\s+(?:run\s+(?:-\S+\s+)*)?([\w:-]+)[^\n;&|]*/g)) {
+          const from = /\s(?:-w|--workspaces?)\b/.test(call) ? VECTORS : '';
+          const command = scriptsOf(from)[script];
+          if (command === undefined || npmSeen.has(`${from}:${script}`)) continue;
+          npmSeen.add(`${from}:${script}`);
+          walkText(command, from);
+        }
+      };
+      walkText(steps);
+      for (const file of files) { // a Set's loop also visits what is added on the way
+        const source = read(file);
+        if (/\.(?:sh|ps1)$/.test(file)) {
+          walkText(uncommented(source));
+          for (const [, sibling] of uncommented(source).matchAll(/[/\\]([\w-]+\.(?:sh|ps1|mjs))\b/g)) add(join(dirname(file), sibling));
+          continue;
+        }
+        let calls = 0;
+        for (const [, , spec] of source.matchAll(/(?:^(?:import|export)\b[^;'"()]*?\bfrom\s+|^import\s+|\bimport\(\s*|\brequire\w*\(\s*|\bcreateRequire\([^)]*\)\(\s*)(['"`])([^'"`\n]+)\1/gm)) {
+          if (spec.startsWith('node:')) continue;
+          if (!/^[./$]/.test(spec)) packages.add(`${file}: ${spec}`);
+          else if (isFile(join(dirname(file), spec))) add(join(dirname(file), spec));
+          else calls++; // built at run time, or not a file
+        }
+        calls += [...source.matchAll(/\bimport\(\s*(?!['"`])/g)].length;
+        for (const [, args] of source.matchAll(/(?<!\.)\b(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\(([^\n]*)/g)) {
+          if (/^(?!['"`])|execPath|\.(?:[cm]?js|ts|sh|ps1)\b|['"`](?:node|bash|sh|pwsh|npm|npx)\b/.test(args)) calls++;
+        }
+        if (calls > 0) unfollowed[file] = calls;
+        for (const start of UNFOLLOWED[file]?.starts ?? []) add(start);
+      }
+      if (files.size > 0) ran[`${workflow} ${name}`] = [...files];
     }
   }
-  assert.deepEqual(packages, []);
+  return { ran, packages: [...packages], unfollowed };
+}
+
+test('no job without an npm install runs a script that imports a package: it would fail first on the runner, or at a release', () => {
+  const { ran, packages, unfollowed } = nodeImports();
+  assert.deepEqual(packages, [], 'add an npm ci to the job, or do without the package');
+  assert.deepEqual(unfollowed, Object.fromEntries(Object.entries(UNFOLLOWED).map(([file, { calls }]) => [file, calls])), 'a call this test cannot follow: check what it starts and update UNFOLLOWED');
+  // The walk still reaches an npm script's file, one only a packaging script runs, and a TypeScript import.
+  for (const [job, file] of [
+    ['desktop-gpui.yml gpui', 'scripts/check-log-privacy.mjs'], ['desktop-gpui.yml gpui', 'clients/desktop/strings/roles.ts'],
+    ['desktop-gpui.yml gpui', 'scripts/desktop-gpui-aur.mjs'], ['desktop-gpui.yml gpui-win-package', 'scripts/store-identity.mjs'],
+    ['desktop-sign.yml build-mac', 'scripts/desktop-third-party.mjs'],
+  ]) assert.ok(ran[job]?.includes(file), `${job} reaches ${file}`);
+});
+
+test('a package import added to any script a job runs without an npm install is reported', () => {
+  for (const file of [
+    'scripts/go-shard.mjs', 'scripts/desktop-gpui-gate.mjs', 'scripts/desktop-gpui-release-notes.mjs', 'scripts/desktop-gpui-pages.mjs',
+    'scripts/pages-branch.mjs', 'scripts/releases-feed.mjs', 'scripts/msstore-submit.mjs', 'scripts/server-release-notes.mjs',
+    'scripts/check-release-notes.mjs', 'scripts/desktop-gpui-win-bridge.mjs', 'scripts/desktop-gpui-linux-deps.mjs', 'scripts/retry-on.mjs',
+  ]) {
+    const source = readFileSync(join(REPO_ROOT, file), 'utf8');
+    assert.deepEqual(nodeImports({ [file]: `${source}\nimport yaml from 'js-yaml';\n` }).packages, [`${file}: js-yaml`], file);
+  }
+  const file = 'scripts/retry-on.mjs';
+  const source = readFileSync(join(REPO_ROOT, file), 'utf8');
+  for (const line of ["import 'js-yaml';", "const y = await import('js-yaml');", 'const y = await import(`js-yaml`);', "const y = createRequire(import.meta.url)('js-yaml');"]) {
+    assert.deepEqual(nodeImports({ [file]: `${source}\n${line}\n` }).packages, [`${file}: js-yaml`], line);
+  }
+  for (const line of ['await import(name);', 'await import(`./${name}.mjs`);', "spawnSync(process.execPath, ['scripts/child.mjs']);", "spawnSync('node', [", 'fork(child);']) {
+    assert.equal(nodeImports({ [file]: `${source}\n${line}\n` }).unfollowed[file], UNFOLLOWED[file].calls + 1, line);
+  }
 });
 
 test('the Linux notification test keeps its private session bus and its Linux guard', () => {
