@@ -1838,8 +1838,10 @@ servers have a channel of that name, the one you have open is searched, then the
 name is not one of the text channels in your list, nothing is searched and search says "No channel named #…". In a direct message or a voice channel, Control+F opens search empty; a
 search cannot be limited to a direct message yet.
 
-"Searching your messages" shows while it searches, "Nothing in this device matches …" when nothing matched, and "That
-message is no longer available" when the message was deleted or its conversation is gone. The "Search or jump
+"Searching your messages" shows while it searches; when this device holds a great many messages, the ones found so far
+are listed above it until the search ends. "Nothing in this device matches …" shows when nothing matched, and "That
+message is no longer available" when the message was deleted or its conversation is gone. The text of people you have
+[blocked](#blocking) is not found, in channels or in direct messages, until you unblock them. The "Search or jump
 to…" field in the top bar opens it too.
 
 ### Sync
