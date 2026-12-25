@@ -8,9 +8,19 @@ enum World {
   }
 
   static func all() throws -> [String: Any] {
-    guard let file = ProcessInfo.processInfo.environment["M0_SECRETS"] else { throw Missing() }
-    let json = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: file)))
+    let json = try JSONSerialization.jsonObject(with: Data(contentsOf: file()))
     return json as? [String: Any] ?? [:]
+  }
+
+  /// A place for a store of the test's, not made yet. swift-world.mjs deletes it with its own folder at the end: on a Mac
+  /// nobody empties the system's folder for temporary files soon.
+  static func newFolder() throws -> URL {
+    try file().deletingLastPathComponent().appendingPathComponent("store-\(UUID().uuidString)")
+  }
+
+  private static func file() throws -> URL {
+    guard let path = ProcessInfo.processInfo.environment["M0_SECRETS"] else { throw Missing() }
+    return URL(fileURLWithPath: path)
   }
 
   /// There is no world: run the tests through scripts/swift.sh.
