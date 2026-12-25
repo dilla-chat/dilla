@@ -140,9 +140,11 @@ function claim(dir) {
 // Ends the host when this process is gone, however it went: the pipe to this small shell closes with it. The shell has a
 // session of its own, so what ends the runner's does not end it. `temporary` is a folder to remove afterwards, or ''.
 function guard(pid, temporary) {
-  const script = `read -r _; kill -TERM "$1"; i=0
-    while kill -0 "$1" && [ $i -lt ${STOP_MS / 1000} ]; do sleep 1; i=$((i + 1)); done
-    kill -KILL "$1"; [ -z "$2" ] || rm -rf -- "$2"`;
+  // The command line names the host's own data folder, so it tells the host from a process that got its number later.
+  const script = `is=$(ps -o args= -p "$1"); same() { [ -n "$is" ] && [ "$(ps -o args= -p "$1")" = "$is" ]; }
+    read -r _; same "$1" && kill -TERM "$1"; i=0
+    while same "$1" && [ $i -lt ${STOP_MS / 1000} ]; do sleep 1; i=$((i + 1)); done
+    same "$1" && kill -KILL "$1"; [ -z "$2" ] || rm -rf -- "$2"`;
   const shell = spawn('/bin/sh', ['-c', script, 'm0-guard', String(pid), temporary], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
   shell.on('error', () => {});
   shell.stdin.on('error', () => {});

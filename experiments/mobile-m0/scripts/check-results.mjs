@@ -2,7 +2,7 @@
 // Checks a spike's result file against criteria.json: every criterion has one row, every written verdict is the one
 // computed here, and the file names the criteria whose reading the plan chose itself.
 // Row: | <id> | <device> | <build> | <measured> <unit> | <n> | GO / NO-GO / NOT MEASURED |, with – for what is missing.
-// Two rules stand in criteria.json: "n_exact" (k of exactly min_n tries, so more tries are refused) and "needs" (a GO only
+// Two rules stand in criteria.json: "n_exact" (k of exactly min_n tries, so more tries, and more passes than tries, are refused) and "needs" (a GO only
 // beside a GO of the named criterion: a call that stopped early proves nothing by being clean).
 // A table under a heading "Not the verdict" is not read, and a number that is no measurement stands only there.
 // Usage: check-results.mjs <results/<spike>.md>
@@ -22,12 +22,13 @@ const compare = {
 
 // 'GO', 'NO-GO', or 'NOT MEASURED' when the number does not count: another device, a debug build where release is
 // needed, too few runs, or no number. Throws when the row is another criterion's or in another unit, when the number is
-// negative (nothing measured here can be), and when a "k of exactly n" has more tries.
+// negative (nothing measured here can be), and when a "k of exactly n" has more tries or more passes than tries.
 export function verdict(criterion, row) {
   if (row.id !== criterion.id) throw new Error(`${row.id}: not a row of ${criterion.id}`);
   if (row.unit !== criterion.unit) throw new Error(`${criterion.id}: the unit is ${criterion.unit}, not ${row.unit}`);
   if (row.measured < 0) throw new Error(`${criterion.id}: a negative number is no measurement`);
   if (!Number.isFinite(row.measured)) return 'NOT MEASURED';
+  if (criterion.n_exact && row.measured > row.n) throw new Error(`${criterion.id}: ${row.measured} of ${row.n} tries cannot be`);
   if (row.device !== criterion.device) return 'NOT MEASURED';
   if (criterion.build !== 'any' && row.build !== criterion.build) return 'NOT MEASURED';
   if (!(row.n >= criterion.min_n)) return 'NOT MEASURED';
@@ -37,11 +38,30 @@ export function verdict(criterion, row) {
   return compare[criterion.op](row.measured, criterion.limit) ? 'GO' : 'NO-GO';
 }
 
-// The text without HTML comments and its "Not the verdict" sections: each runs to the next heading of the same or a higher level.
+// In this order: a code fence, an escaped character, a code span within its paragraph, a comment, a comment left open.
+const FENCE = / {0,3}(`{3,}|~{3,})/;
+const MARKUP = new RegExp([
+  `^${FENCE.source}[^]*?(?:^ {0,3}\\1|$(?![^]))`,
+  '\\\\[^\\n]',
+  '(?<!`)(`+)(?!`)(?:(?!\\n\\s*\\n|\\n {0,3}(?:<!--|\\|))[^])*?(?<!`)\\2(?!`)',
+  '<!--[^]*?-->',
+  '<!--',
+].join('|'), 'gm');
+
+// The text without HTML comments and its "Not the verdict" sections: each runs to the next heading of the same or a higher
+// level. What stands in code is text a reader sees: it opens no comment and is no heading.
 function verdictPart(text) {
+  const shown = text.replace(/\r\n/g, '\n').replace(MARKUP, part => {
+    if (part === '<!--') throw new Error('a comment <!-- is not closed');
+    return part.startsWith('<!--') ? '' : part;
+  });
   let hidden = 0;
-  return text.replace(/<!--[^]*?(?:-->|$)/g, '').split(/\r?\n/).filter(line => {
-    const heading = /^(#+)\s+(.*?)\s*$/.exec(line);
+  let fence = null;
+  return shown.split('\n').filter(line => {
+    const mark = new RegExp(`^${FENCE.source}`).exec(line)?.[1];
+    if (mark && !fence) fence = mark;
+    else if (mark?.startsWith(fence)) fence = null;
+    const heading = fence ? null : /^(#+)\s+(.*?)\s*$/.exec(line);
     if (heading && (!hidden || heading[1].length <= hidden)) {
       hidden = /^not the verdict\b/i.test(heading[2]) ? heading[1].length : 0;
     }
@@ -51,13 +71,15 @@ function verdictPart(text) {
 
 const orNull = cell => (cell === '–' ? null : cell);
 
-// The row a table line holds, or null when the line gives no verdict and names no criterion. Throws on a line that does
-// either and is not a row as written above, so that no verdict a reader sees goes unchecked.
+// The row a table line holds, or null when no cell of the line gives a verdict and the first names no criterion. Throws on
+// a line that does either, decorated or not, and is not a row as written above: no verdict a reader sees goes unchecked.
 function parseRow(line) {
   if (!line.includes('|')) return null;
   const id = /^\s*\|\s*([a-z]\d+)\s*\|/.exec(line)?.[1];
   const cells = line.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
-  if (!id && !/^\W*(GO|NO-GO|NOT MEASURED)\W*$/i.test(cells.at(-1))) return null;
+  const bare = cells[0].replace(/<[^>]*>/g, '').replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+  const says = cells.some(c => /(?<![A-Za-z])(GO|NOT MEASURED)(?![A-Za-z])/.test(c)) || /^\W*(go|no-go|not measured)\W*$/i.test(cells.at(-1));
+  if (!id && !says && !criteria.some(c => c.id === bare)) return null;
   const value = /^(–|\d+(?:\.\d+)?) (\S+)$/.exec(cells[3] ?? '');
   if (!id || cells.length !== 6 || !value || !/^\d+$/.test(cells[4])) throw new Error(`${id ?? 'a verdict'}: not a result row: ${line.trim()}`);
   return {

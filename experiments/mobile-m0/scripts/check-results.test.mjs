@@ -51,7 +51,7 @@ test('k of exactly n is refused with more tries', () => {
     const c = criteria.find(x => x.id === id);
     const tries = n => ({ id, device: c.device, build: 'release', measured, unit: 'count', n });
     assert.equal(verdict(c, tries(c.min_n)), 'GO');
-    assert.equal(verdict(c, tries(c.min_n - 1)), 'NOT MEASURED');
+    assert.equal(verdict(c, { ...tries(c.min_n - 1), measured: measured - 1 }), 'NOT MEASURED');
     assert.throws(() => verdict(c, tries(c.min_n + 1)), /exactly/);
   }
 });
@@ -77,6 +77,27 @@ test('a verdict in a line that is no result row is refused', () => {
   }
   assert.throws(() => checkFile('a', fileOf('a', { a1: good('a1', 5).replace('GO', '**GO**') })), /a1: the verdict is GO/);
   assert.throws(() => checkFile('a', `<!--\n${fileOf('a')}\n-->`), /a1: no row/);
+});
+test('a decorated row, or one with a note after it, is refused', () => {
+  const c7 = '| c7 | iphone | release | 900 MB | 1 | GO |';
+  const lines = [
+    ...['_GO_', '__GO__', '<b>GO</b>', 'GO (once)'].map(v => c7.replace('c7', '**c7**').replace('GO', v)),
+    c7.replace('c7', 'C7') + ' seen |', c7 + ' seen |', c7.replace('c7', '`c7`').replace('GO', 'fine'), c7.replace('c7', 'memory'),
+  ];
+  for (const line of lines) assert.throws(() => checkFile('c', `${fileOf('c')}\n\n${line}`), /not a result row/, line);
+  assert.doesNotThrow(() => checkFile('c', `${fileOf('c')}\n\n| Tool | Version |\n|---|---|\n| Go | Go 1.26 |\n| H264 | on |`));
+});
+test('only a comment a reader does not see hides a row', () => {
+  const row = '| **c7** | iphone | release | 900 MB | 1 | GO |';
+  const shown = [`The marker \`<!--\`.\n\n${row}\n\n\`-->\``, `\`\`\`html\n<!--\n\`\`\`\n\n${row}\n\n-->`, `A \`\` <!-- \` \`\`\n${row}\n-->`,
+    `\`\`\`sh\n# Not the verdict\n\`\`\`\n${row}`];
+  for (const text of shown) assert.throws(() => checkFile('c', `${fileOf('c')}\n\n${text}`), /not a result row/, text);
+  assert.throws(() => checkFile('c', `${fileOf('c')}\n\n<!-- open\n${row}`), /comment/);
+  assert.doesNotThrow(() => checkFile('c', `${fileOf('c')}\n\nA \`word\`. <!-- ${row}\n${row} -->\n`));
+});
+test('more passes than tries are refused', () => {
+  assert.throws(() => checkFile('f', fileOf('f', { f1: good('f1', 21) })), /f1: 21 of 20/);
+  assert.throws(() => checkFile('e', fileOf('e', { e1: good('e1', 150) })), /e1: 150 of 100/);
 });
 test('a number that is no measurement stands only under "Not the verdict"', () => {
   const emulator = '| a1 | android-emulator | release | 90 ms | 20 | NOT MEASURED |';

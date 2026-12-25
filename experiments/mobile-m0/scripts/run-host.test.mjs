@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { followWallClock, startHost } from './run-host.mjs';
@@ -46,13 +46,19 @@ for (const signal of ['SIGTERM', 'SIGHUP', 'SIGKILL']) {
   });
 }
 test('a signal while the host starts ends both at once', async () => {
-  const child = spawn(process.execPath, [fileURLToPath(new URL('./run-host.mjs', import.meta.url)), '--port', '0'], { stdio: 'ignore' });
-  const exit = once(child, 'exit');
-  await wait(250);
-  const at = Date.now();
-  child.kill('SIGTERM');
-  await exit;
-  assert.ok(Date.now() - at < 5000);
+  const data = mkdtempSync(join(process.env.M0_OUT, 'state', 'test-'));
+  try {
+    const child = spawn(process.execPath, [fileURLToPath(new URL('./run-host.mjs', import.meta.url)), '--port', '0', '--sfu', '--data', data],
+      { stdio: ['ignore', 'pipe', 'inherit'] });
+    let printed = '';
+    child.stdout.on('data', part => { printed += part; });
+    const closed = once(child, 'close');
+    while (!existsSync(join(data, 'web', 'dilla-manifest.json'))) await wait(10); // written just before the host is started
+    child.kill('SIGTERM');
+    assert.equal((await closed)[0], 0);
+    assert.equal(printed, '', 'the runner waited until the host was up');
+    assert.ok(!existsSync(join(data, 'host.pid')), 'the host was not seen to end');
+  } finally { rmSync(data, { recursive: true, force: true }); }
 });
 test('a taken port is refused by name', async () => {
   const host = await startHost({ port: 0 });
