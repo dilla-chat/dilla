@@ -51,8 +51,12 @@ package service
 // that has waited longest goes first (the membership pass's sync loop). So one group in trouble cannot take every
 // pass's try from the others, however far apart the passes are. In those turns a failure of the server's is the
 // group's own when a group synced on the pass (GroupFailures.Failed), so the retries the daemon schedules do not fail
-// the installation's pass. The back-off holds the resync, never the plain sync: a group the server serves again is
-// synced on the next pass, whatever its back-off has grown to.
+// the installation's pass.
+//
+// The back-off holds the resync, never the plain sync: a group in trouble is synced in its turn, whatever its
+// back-off has grown to, and one served sync ends its trouble. A group whose turn was not reached, because a
+// failure of the server's ended the turns before it, waits for a later pass. It asks for one at once when its
+// back-off has ended, and otherwise for the moment it ends; a pass that runs sooner for another reason takes it.
 //
 // While a group waits, for the cap, for its own back-off or for the pass's one try, the pass still reports the
 // group's failure, which the daemon logs with its class, so the group is never held and silent. The installation's
