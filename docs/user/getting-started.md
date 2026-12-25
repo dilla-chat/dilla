@@ -230,6 +230,18 @@ again. Make a new one to share." Copy a link when you make it; if it is lost, re
 each row has **Warn**, **Kick** and **Ban**, as far as your permissions allow. Kick and ban work as in
 [Members](#members) above.
 
+**Warn** (here, in the menu on a person, or as **/warn**) asks for a reason. A warning is a note for the moderators: the
+server records that you warned the member and when, and the reason goes to the **Moderation log**, encrypted, where members
+who may view the audit log can read it for 90 days. The member is not told. The log does not show who was warned or by
+whom, so write it in the reason if it matters.
+
+If the Bot cannot take the reason at that moment, the app says "Warning accepted for {name}; case delivery is pending and
+will retry." and sends it again the next time it connects, for up to 90 days. If the Bot refuses it, the app says so and
+does not try again.
+
+A server without the Bot has no moderation log, and the question says so: the warning is recorded for the instance's
+administrators, and the reason is not kept.
+
 **Bans** lists who is banned from the server, with "banned by {name} on {date}", when it ends ("ends {date}" or
 "until lifted"), and the reason or "no reason given". A ban that has run out says "ended {date}; can join again". A
 moderator who has since left the server shows as "a former member", and an account the instance no longer names as
@@ -438,7 +450,8 @@ Moderation:
 - **manage messages**: remove a message sent by a member whose highest role is below theirs, for everyone and with a
   reason ([Delete for everyone](#delete-for-everyone)), and close anyone's poll. It is decided for the channel the
   message is in ([Moderation permissions in a channel](#moderation-permissions-in-a-channel)).
-- **warn and time out members**: warn members, or block their messages and reactions for a while.
+- **warn and time out members**: warn members ([Server settings](#server-settings)), or block their messages and reactions
+  for a while.
 - **manage nicknames**: nothing yet. It is in the editor so that a later version can use it, and it is the only
   permission marked "No effect yet": no route changes another member's nickname.
 - **bypass slow mode**: send without waiting in channels with slow mode. The host checks it: in a channel with slow

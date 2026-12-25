@@ -106,6 +106,10 @@ built-in](screenshots/threads-command-list.png)
 ![A private result in #general: "No self-assignable roles are available." with Done, "Only you can see this" and
 Dismiss](screenshots/commands-private-result.png)
 
+**/warn** asks you to confirm, records the warning and sends its reason to the
+moderation log; the result says where it went, also when the server has no Bot to
+keep it. See [Server settings](getting-started.md#server-settings).
+
 **/kick** and **/ban** ask you to confirm, with the person’s avatar and a Logged row.
 Ban also shows Duration and Reason; Kick has neither. **Cancel** adds a private
 **Not confirmed** row only for Kick and Ban. Closing another command’s dialog

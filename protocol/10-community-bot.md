@@ -771,7 +771,7 @@ Operation, arguments, channel requirement, mutation:
 - 51 announcements.put: [schedule_id|null, document bstr(1..2200)], no channel, mutation; request revision is the expected scheduler document revision, while the document carries its own per-schedule revision
 - 52 announcements.delete: [schedule_id, expected_schedule_revision], no channel, mutation; request revision is the expected scheduler document revision and the argument's positive revision must match the stored schedule
 - 60 moderation.cases: [cursor bstr(1..256)|null], no channel, read; null requests the first page
-- 61 moderation.evidence: legacy removal `[action_request_id, reason tstr(1..1024 UTF8 bytes), excerpt tstr(0..512 UTF8 bytes)]`, or manual warning `[action_request_id, "warn", reason tstr(1..1024 UTF8 bytes), ""]`; no channel, mutation. The warning form is accepted only after authoritative lookup of the matching human warning receipt.
+- 61 moderation.evidence: `[action_request_id, reason tstr(1..1024 UTF8 bytes), excerpt tstr(0..512 UTF8 bytes)]`, for a removal and for a manual warning (whose excerpt is empty); no channel, mutation. The tuple names no action: the one accepted human receipt with that request ID, a removal's or a warning's, says which it is, and without exactly one the write is refused.
 - 62, 63: retired (AutoModeration, § Retired v1 surfaces)
 - 64 moderation.evidence.list: [cursor bstr(1..256)|null], no channel, read; null requests the first page
 - 3: retired (the capabilities report, § Retired v1 surfaces)
@@ -827,7 +827,7 @@ prefix. Leases expire when their read context is forgotten. A stale or mismatche
 lease is rejected. Reads keep their normal live authorization checks; a cached
 response is not new evidence of current permissions or provider state.
 
-Operation 61 uses revision `0` and the standard mutation expiry (at most 30 seconds). Its legacy removal form resolves `action_request_id` against an accepted, signed human message-removal receipt, checks its community and authenticated actor/device, and stores the reason and excerpt in the Bot's encrypted state. The warning form resolves the request against the persisted human warning receipt and checks its community, target user, and authenticated actor/device before saving a manual warning case. A missing or conflicting receipt refuses the write. Both forms use the immutable action request ID as the evidence key; the revision is checked by this handler rather than against a shared settings revision. Evidence is encrypted in Bot state and retained for 90 days.
+Operation 61 uses revision `0` and the standard mutation expiry (at most 30 seconds). For a removal it resolves `action_request_id` against an accepted, signed human message-removal receipt, checks its community and authenticated actor/device, and stores the reason and excerpt in the Bot's encrypted state. For a warning (an empty excerpt) it resolves the request against the persisted human warning receipt and checks its community, target user, and authenticated actor/device before saving a manual warning case. A missing or conflicting receipt refuses the write. Both use the immutable action request ID as the evidence key; the revision is checked by this handler rather than against a shared settings revision. Evidence is encrypted in Bot state and retained for 90 days.
 
 Operation 64 returns `[version=1, rows, cursor|null]`, where each row is
 `[evidence_id, action, reason, excerpt, accepted_at_unix]`. The server checks
@@ -1961,7 +1961,7 @@ current policy. The bot never receives unrestricted manage_roles.
 Action uses the structural-event moderation enum. Normal current permissions,
 hierarchy and step-up apply; manual UI requests use the initiating human session.
 The human warning endpoint above accepts no reason and stores none in plaintext;
-the encrypted manual warning-case submission flow is not yet defined.
+the client seals the reason to the Bot afterwards, with operation 61.
 Timeout defaults ten minutes for automation, maximum28 days per request. Expiry
 is evaluated at request time without a cleanup dependency. Timeout blocks text,
 reactions, edits and pins before encrypted class-1 shortcuts and on readable
