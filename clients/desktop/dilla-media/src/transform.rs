@@ -77,8 +77,11 @@ fn stalls_decoder(e: &SframeError) -> bool {
     )
 }
 
-/// Refusals by rule of a frame whose key this device holds: a second copy, a person the newest epoch removed (the SFU
-/// may pass on their last frames), a frame of this device's own, one of another slot. None is a sign of missing keys.
+/// Refusals by rule of a frame whose key this device holds, so none is a sign of missing keys: a second copy, a frame of
+/// this device's own, one of another slot, or a `SenderMismatch`. That is one of three: the newest epoch removed the
+/// person (the SFU may pass on their last frames), the frame's leaf is another device's than the track's, or the track's
+/// device does not hold exactly one leaf. In the last two the person is not heard while `undecrypted` stays 0, so a 0
+/// there does not say that everyone is heard; [`Stats::failed`] counts them by code.
 fn refused_by_rule(e: &SframeError) -> bool {
     matches!(
         e,
