@@ -319,15 +319,19 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
   exists, draft or published, is refused.
 - `gate`, `build-mac`, `build-win`, `sign` and `attach` run on the first attempt only: a partial re-run would reuse
   the gate's outputs without checking them, and these are the jobs that hold a key or write the draft. For them a
-  fresh dispatch is the retry (below). The three jobs after `attach` (`publish`, `store-submit` and `feed`) may be
-  re-run: [Re-run the jobs after attach](#re-run-the-jobs-after-attach).
+  fresh dispatch is the retry (below). The jobs after `attach` (`publish`, `store-submit`, `feed` and
+  `ask-releases-feed`) may be re-run: [Re-run the jobs after attach](#re-run-the-jobs-after-attach).
 - A sign job that never got a runner (GitHub cancels a hosted job it cannot place within about 15 minutes, with
   "The job was not acquired by Runner of type hosted"): ci-rerun-starved dispatches one fresh "desktop sign" on
   `main` for the same tag and release run, by itself. The draft stays; do not delete it.
   - When the job was `build-mac` or `build-win`, the run does not wait for the other build: its `starved-watchdog` job
-    cancels it within about a minute, so it ends **Cancelled**. That is safe, since nothing touches the draft before
+    asks GitHub to cancel it, so it usually ends **Cancelled** within a minute or two. That is safe, since nothing touches the draft before
     both builds are done. The step "A build job never got a runner" in that job says it was the watchdog.
   - A sign run that **you** cancel has no such step and is never dispatched afresh: cancelling stops the release.
+    To go on, wait until it has ended and dispatch as below (while the draft holds only the five Linux files).
+  - The fresh run asks for the releases feed itself, in its last job, `ask-releases-feed`: GitHub starts no
+    `workflow_run` workflow when a run that the automation dispatched ends. For the same reason nothing follows that
+    run when it starves.
   - Never dispatch by hand while a sign run for the tag is queued or running. The automation refuses to add a second
     one, but a hand dispatch does not: the extra run fails at its gate while the first is unfinished, and while it
     runs the automation sends no fresh one.
@@ -336,6 +340,9 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
     refuses it if the draft holds anything but the five Linux files.
   - If "ci-rerun-starved" itself failed, it dispatched nothing (it could not read the list of sign runs, for example).
     Check that no sign run for the tag is unfinished, then dispatch as above.
+- The release is public, but the run is red because only `starved-watchdog` was cancelled (it never got a runner
+  itself): "releases feed" then does not sign. Run "releases feed" by hand on `main`
+  (`gh workflow run releases-feed.yml --ref main`). Nothing else is missing.
 - A gate that refused with "names a server release ... must wait for the owner's go": the notes have a `Server:`
   line, and `desktop-publish` has no required reviewer, does not let `main` deploy (`main` is not in its branch
   list), or could not be read. The message says which. Nothing was built and the draft is untouched. Switch the hold
@@ -349,7 +356,7 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
 - Once `attach` has uploaded anything, the draft holds more than the Linux files, and the gate refuses a fresh
   dispatch. So after a failure inside `attach`, at or after that upload, only the second way is left: delete the
   draft and run "desktop release" by hand from the tag. That builds, notarizes and signs again, on a new Mac job.
-- A failure after `attach`, in `publish`, `store-submit` or `feed`, costs no Mac job:
+- A failure after `attach`, in `publish`, `store-submit`, `feed` or `ask-releases-feed`, costs no Mac job:
   [re-run those jobs](#re-run-the-jobs-after-attach). ci-rerun-starved does not do that for you. Once `attach` has
   succeeded it dispatches nothing and re-runs nothing, even when a later job never got a runner.
 - A run whose `publish` job shows **Waiting** has not failed: the release is held
@@ -381,7 +388,8 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
 `publish`, `store-submit` and `feed` may run again, on a later attempt of the same run. None of them builds or signs,
 and each checks what it acts on: `publish` the release against the signed feed and the `SHA256SUMS` that `attach`
 uploaded, `feed` that the release is public, `store-submit` the MSIX against the digest `build-win` recorded. So when
-one of them failed and `attach` had succeeded, nothing is signed again and no Mac job runs:
+one of them failed and `attach` had succeeded, nothing is signed again and no Mac job runs. The same holds for
+`ask-releases-feed`, which only starts "releases feed":
 
 ```sh
 gh run rerun <desktop sign run id> --failed
@@ -407,6 +415,8 @@ or **Re-run failed jobs** on the run's page. Only the failed job and the jobs th
   (`["main"]`), then re-run. The draft is complete and nothing is signed again.
 - **`feed` failed** after the release went public: re-run. It commits the same signed files, and a folder that did
   not change commits nothing.
+- **`ask-releases-feed` failed:** the release and its update feed are public, but `releases.json` does not list it.
+  Re-run, or run "releases feed" by hand on `main`. Doing both is harmless.
 - **`store-submit` failed:** that job may fail without failing the run, and `--failed` may then find nothing to
   re-run. Re-run that one job. It comes after `publish`, so this spends nothing:
 
@@ -795,7 +805,10 @@ the old feed expires; ship a desktop release, and it is re-signed.
 
 "releases feed" (`releases-feed.yml`) signs `releases/releases.json`: dilla's newest 20 server and desktop releases
 and their notes. It runs by itself when "server release" or "desktop sign" completes, or by hand: **Actions, "releases
-feed", Run workflow, on `main`**. A hand run re-signs the list from the API and changes nothing else.
+feed", Run workflow, on `main`**. A hand run re-signs the list from the API and changes nothing else. One case differs:
+GitHub fires no `workflow_run` for the end of a run that a workflow's own token dispatched. A "desktop sign" run that
+ci-rerun-starved dispatched therefore starts "releases feed" from its job `ask-releases-feed`, once its `feed` job is
+done. A "desktop sign" that you dispatch by hand is followed as usual.
 
 - **What is listed.** A keyless step lists only vetted releases and skips any other with a warning that names its
   tag. A release is vetted when `github-actions[bot]` made it, its tag's commit is on `main`, and its release
