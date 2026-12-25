@@ -123,6 +123,19 @@ object Colors {
     val icAccent: Color = Color(0xFF8CC4F0)
     /** Behind sheets */
     val icScrim: Color = Color(0xBF030406)
+    /** Read from K-2-rows. */
+    val avatarInitials: Color = Color(0xFFFFFFFF)
+    /** Read from K-2-rows. */
+    val knob: Color = Color(0xFFF2F4F7)
+    val avatarGround0: Color = Color(0xFF3B699B)
+    val avatarGround1: Color = Color(0xFF983B9B)
+    val avatarGround2: Color = Color(0xFFA64830)
+    val avatarGround3: Color = Color(0xFF7E6E30)
+    val avatarGround4: Color = Color(0xFF996333)
+    val avatarGround5: Color = Color(0xFF3B459B)
+    val avatarGround6: Color = Color(0xFF347962)
+    /** Behind the initials of a person or a bot without a picture. The name chooses: see avatars.json. */
+    val avatarGrounds: List<Color> = listOf(avatarGround0, avatarGround1, avatarGround2, avatarGround3, avatarGround4, avatarGround5, avatarGround6)
 }
 
 /** Lengths, and plain numbers where the design counts lines, rows, characters or per cent. */
@@ -232,7 +245,7 @@ object Sizes {
     val serverSwitchIcon: Dp = 14.dp
     /** Read from K-1-navigation. */
     val serverSwitchGap: Dp = 10.dp
-    /** Read from K-1-navigation. */
+    /** Read from K-1-navigation. As drawn; on Android the view gives it a touch area of 48. */
     val searchButton: Dp = 46.dp
     /** Read from K-1-navigation. */
     val searchIcon: Dp = 20.dp
@@ -251,7 +264,7 @@ object Sizes {
     /** Read from K-1-navigation. */
     val serverTileRingGap: Dp = 2.dp
     /** Read from K-1-navigation. */
-    val serverTileRing: Dp = 4.dp
+    val serverTileRing: Dp = 2.dp
     /** Read from K-1-navigation. */
     val activeEdge: Dp = 2.dp
     /** Read from K-1-navigation. */
@@ -266,7 +279,7 @@ object Sizes {
     val callBarPaddingEnd: Dp = 10.dp
     /** Read from K-1-navigation. */
     val callBarGap: Dp = 8.dp
-    /** Read from K-1-navigation. */
+    /** Read from K-1-navigation. As drawn; on Android the view gives it a touch area of 48. */
     val callBarDisc: Dp = 44.dp
     /** Read from K-1-navigation. */
     val callBarIcon: Dp = 20.dp
@@ -325,7 +338,7 @@ object Sizes {
     /** Read from K-2-rows. */
     val speakingRingGap: Dp = 2.dp
     /** Read from K-2-rows. */
-    val speakingRing: Dp = 4.dp
+    val speakingRing: Dp = 2.dp
     /** Read from K-2-rows. */
     val liveTagPaddingHorizontal: Dp = 5.dp
     /** Read from K-2-rows. */
@@ -536,7 +549,7 @@ object Sizes {
     val stageChipGap: Dp = 6.dp
     /** Read from K-5-calls. */
     val stageInset: Dp = 10.dp
-    /** Read from K-5-calls. */
+    /** Read from K-5-calls. As drawn; on Android the view gives it a touch area of 48. */
     val stageButton: Dp = 44.dp
     /** Read from K-5-calls. */
     val outputRow: Dp = 56.dp

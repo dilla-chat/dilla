@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, matchesGlob, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { ANDROID_RES, FONTS, IOS_RESOURCES, buildCatalogue, buildIcons, buildValues, buildWords, camel, generate, readSources, shapePath, wordsXml } from './gen-phone-design.mjs';
+import { ANDROID_RES, FONTS, IOS_RESOURCES, buildCatalogue, buildIcons, buildValues, buildWords, camel, generate, palette, readSources, shapePath, wordsCatalogue, wordsXml } from './gen-phone-design.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const CANVAS = join(ROOT, 'docs', 'design', 'mobile-handoff', 'return-2026-12-25', 'canvas');
@@ -61,7 +62,9 @@ test('a name that is a word of the language is quoted there', () => {
   assert.match(KT.values, /val `interface`: TypeToken/);
   assert.match(SWIFT.values, /static let interface: TypeToken/);
   // `where` is a parameter's name, and a word of Swift.
-  assert.match(SWIFT.words, /static func gCallingNameLeavesWhere\(name: String, where: String\) -> String \{ text\("g\.calling_name_leaves_where", name, `where`\) \}/);
+  assert.match(SWIFT.words, /static func gCallingNameLeavesWhere\(name: String, where: String\) -> String \{ Self\.text\("g\.calling_name_leaves_where", name, `where`\) \}/);
+  // A value may have the name of the function that looks the word up.
+  assert.match(SWIFT.words, /static func s413ReplyToNameText\(name: String, text: String\) -> String \{ Self\.text\("4_13\.reply_to_name_text", name, text\) \}/);
 });
 
 test('a token without a unit in px is not a length', () => {
@@ -79,18 +82,26 @@ test('a token without a unit in px is not a length', () => {
   // Our own values keep the same rule: how strong a shadow is comes in per cent.
   assert.match(KT.values, /val shadowSheetOpacity: Int = 55\n/);
   assert.match(KT.values, /val shadowSheetY: Dp = \(-20\)\.dp\n/);
-  assert.throws(() => buildValues({ ...sources.tokens, sizes: [{ token: 'a', iphone: 1, android: 1, unit: 'em' }] }, {}), /a: .*unit em/);
+  assert.throws(() => buildValues({ ...sources.tokens, sizes: [{ token: 'a', iphone: 1, android: 1, unit: 'em' }] }), /a: .*unit em/);
 });
 
 test('our own values say where they were read', () => {
-  for (const [token, { from }] of Object.entries(sources.values)) assert.ok(existsSync(join(CANVAS, `${from}.dc.html`)), `${token}: ${from}`);
+  for (const [token, { from }] of [sources.values.sizes, sources.values.colors].flatMap(Object.entries)) assert.ok(existsSync(join(CANVAS, `${from}.dc.html`)), `${token}: ${from}`);
   // Whole screens drawn with another header: the comparison is with the artboards.
   for (const [name, height] of Object.entries({ header: 52, headerCall: 56, headerChannel: 48 })) {
     assert.match(KT.values, new RegExp(`val ${name}: Dp = ${height}\\.dp\n`));
     assert.match(SWIFT.values, new RegExp(`static let ${name}: CGFloat = ${height}\n`));
   }
-  assert.throws(() => buildValues(sources.tokens, { tabs: { ios: 1, android: 1, from: 'V-2-space' } }), /two tokens make the name tabs/);
-  assert.throws(() => buildValues(sources.tokens, { 'some-gap': { ios: 1, android: 1 } }), /some-gap: .*from/);
+  assert.throws(() => buildValues(sources.tokens, { sizes: { tabs: { ios: 1, android: 1, from: 'V-2-space' } } }), /two tokens make the name tabs/);
+  assert.throws(() => buildValues(sources.tokens, { sizes: { 'some-gap': { ios: 1, android: 1 } } }), /some-gap: .*from/);
+  assert.throws(() => buildValues(sources.tokens, { colors: { 'some-ink': { value: '#FFFFFF' } } }), /some-ink: .*from/);
+  // The colours the component boards draw and the return's tokens leave out.
+  assert.match(KT.values, /val avatarInitials: Color = Color\(0xFFFFFFFF\)/);
+  assert.match(KT.values, /val knob: Color = Color\(0xFFF2F4F7\)/);
+  assert.match(SWIFT.values, /static let knob: Color = Color\(\.sRGB, red: 242 \/ 255, green: 244 \/ 255, blue: 247 \/ 255, opacity: 1\)/);
+  // A ring is as thick as it is drawn, not as far as its shadow reaches; and a small drawing has a large touch area.
+  for (const ring of ['speakingRing', 'serverTileRing']) assert.match(KT.values, new RegExp(`val ${ring}: Dp = 2\\.dp\n`));
+  for (const small of ['searchButton', 'callBarDisc', 'stageButton']) assert.match(KT.values, new RegExp(`touch area[^\n]*\\*/\n    val ${small}: Dp = 4[46]\\.dp`));
 });
 
 test('two keys that make one name are refused', () => {
@@ -127,7 +138,7 @@ test('a change may split, drop, reword, or leave out a platform', () => {
 test('a word of our own is in both languages, and takes the place of no other', () => {
   assert.match(KT.xml, /<string name="a1_start_your_people">Your people\.<\/string>/);
   assert.match(KT.words, /fun a1StartYourPeople\(\): String =\n? *stringResource\(R\.string\.a1_start_your_people\)/);
-  assert.match(SWIFT.words, /static func a1StartYourPeople\(\) -> String \{ text\("a1_start\.your_people"\) \}/);
+  assert.match(SWIFT.words, /static func a1StartYourPeople\(\) -> String \{ Self\.text\("a1_start\.your_people"\) \}/);
   assert.equal(SWIFT.strings['a1_start.your_people'].localizations.en.stringUnit.value, 'Your people.');
   for (const [key, { where }] of Object.entries(sources.overlay.own)) assert.ok(existsSync(join(CANVAS, `${where}.dc.html`)), `${key}: ${where}`);
 
@@ -192,6 +203,75 @@ test("Android's file survives quotes, percent signs and ampersands", () => {
     ['a_a', "don\\'t"], ['a_b', '100 %'], ['a_c', 'A &amp; B &lt;c&gt;'], ['a_d', '\\@name'], ['a_e', '\\? what'], ['a_f', '\\"so\\"'],
     ['a_g', '100 %% of %1$s'], ['a_h', 'a\\\\b'], ['a_i', '\\u0020two \\u0020gaps\\u0020'],
   ]);
+});
+
+test("Apple's catalogue survives percent signs", () => {
+  const { strings } = JSON.parse(wordsCatalogue(words({ 'a.a': '100 %', 'a.b': '100 % of {name}', 'a.c': '{n} files at 100 %', 'a.d': '50 % · {n} files' }, {
+    change: { 'a.c': { one: '{n} file at 100 %', why: 'x' }, 'a.d': { one: '50 % · {n} file of 5 %', why: 'x' } },
+  })));
+  const en = (key) => strings[key].localizations.en;
+  assert.equal(en('a.a').stringUnit.value, '100 %');
+  assert.equal(en('a.b').stringUnit.value, '100 %% of %1$@');
+  assert.equal(en('a.c').stringUnit.value, '%#@n@ at 100 %%');
+  assert.equal(en('a.d').stringUnit.value, '50 %% · %#@n@');
+  assert.equal(en('a.d').substitutions.n.variations.plural.one.stringUnit.value, '%arg file of 5 %%');
+});
+
+test('a text cannot end the comment it stands in, or begin another', async () => {
+  const own = { 'a.odd': { text: 'one /* two */ three\nfour', where: 'Start' } };
+  const odd = await generate({ ...sources, overlay: { ...sources.overlay, own: { ...sources.overlay.own, ...own } } });
+  for (const [end, line] of [['design/Words.kt', /^ {4}\/\*\* one \/ \* two \* \/ three four \*\/$/m], ['Generated/Words.swift', /^ {2}\/\/\/ one \/ \* two \* \/ three four$/m]]) {
+    assert.match([...odd].find(([path]) => path.endsWith(end))[1], line);
+  }
+});
+
+test("a person's ground and initials follow the desktop's rule", () => {
+  const vectors = JSON.parse(readFileSync(join(ROOT, 'clients', 'phone-core', 'design', 'avatars.json'), 'utf8'));
+  // The desktop's rule, written once more: FNV-1a over the code points of `avatar58:<name>`.
+  const ground = (name) => [...`avatar58:${name}`].reduce((h, c) => Math.imul(h ^ c.codePointAt(0), 0x01000193) >>> 0, 0x811c9dc5) % 7;
+  const initials = (name) => {
+    const parts = name.split(/\s+/u).filter(Boolean);
+    return (parts.length > 1 ? [...parts[0]][0] + [...parts[1]][0] : [...name.trim()].slice(0, 2).join('')).toUpperCase();
+  };
+  for (const vector of vectors) assert.deepEqual(vector, { name: vector.name, ground: ground(vector.name), initials: initials(vector.name) });
+  assert.deepEqual([...new Set(vectors.map((vector) => vector.ground))].sort(), [0, 1, 2, 3, 4, 5, 6]);
+  assert.ok(vectors.some(({ name }) => /[\u{10000}-\u{10FFFF}]/u.test(name)), 'a name outside the basic plane');
+  assert.ok(vectors.some(({ name }) => /[^\x00-\x7F]/.test(name) && !/[\u{10000}-\u{10FFFF}]/u.test(name)), 'a name outside ASCII');
+  for (const { name } of Object.values(sources.cast.people)) assert.ok(vectors.some((vector) => vector.name === name), name);
+
+  // What the desktop's own tests expect.
+  const rust = readFileSync(join(ROOT, 'clients/desktop/dilla-desktop-ui/src/components/avatar.rs'), 'utf8');
+  const expected = [...rust.matchAll(/\("([^"]+)", \((\d+), (\d+), (\d+)\)\)/g)];
+  assert.ok(expected.length >= 7);
+  for (const [, name, ...hsl] of expected) assert.deepEqual(sources.palette[ground(name)], hsl.map(Number), name);
+
+  // The seven colours are the desktop's, in its order, one by one and as a list.
+  assert.match(KT.values, /val avatarGround0: Color = Color\(0xFF3B699B\)/);
+  assert.match(KT.values, /val avatarGrounds: List<Color> = listOf\(avatarGround0, avatarGround1, avatarGround2, avatarGround3, avatarGround4, avatarGround5, avatarGround6\)/);
+  assert.match(SWIFT.values, /static let avatarGrounds: \[Color\] = \[avatarGround0, avatarGround1, avatarGround2, avatarGround3, avatarGround4, avatarGround5, avatarGround6\]/);
+  assert.throws(() => palette('pub const COLOURS: [(u16, u8, u8); 1] = [(1, 2, 3)];'), /avatar\.rs: .*PALETTE/);
+  assert.throws(() => palette('pub const PALETTE: [(u16, u8, u8); 2] = [(1, 2, 3)];'), /avatar\.rs: .*2/);
+});
+
+test('an icon and a font have a name in the code', () => {
+  const kt = file('design/Icons.kt'), sw = file('Generated/Icons.swift');
+  assert.match(kt, /^ {4}val bell: Int = R\.drawable\.ic_bell$/m);
+  assert.match(sw, /^ {2}public static var bell: Image \{ Image\(decorative: "ic_bell", bundle: \.module\) \}$/m);
+  const all = Object.keys(sources.icons).map(camel);
+  assert.deepEqual([...kt.matchAll(/^ {4}val `?(\w+)`?: Int/gm)].map((m) => m[1]), all);
+  assert.deepEqual([...sw.matchAll(/^ {2}public static var `?(\w+)`?: Image/gm)].map((m) => m[1]), all);
+
+  const fonts = { kt: file('design/Fonts.kt'), sw: file('Generated/Fonts.swift') };
+  // Every weight a style asks for has a font of its family.
+  for (const { token, family, weight } of sources.tokens.type) {
+    const serif = family.startsWith('serif');
+    assert.ok(FONTS.some((font) => font.weight === weight && font.family === (serif ? 'SerifItalic' : 'Mono')), token);
+  }
+  for (const { name, file: from, weight, android } of FONTS.filter((font) => font.weight)) {
+    assert.ok(readFileSync(join(ROOT, 'clients/desktop/dilla-desktop-ui/assets/fonts', from)).includes(Buffer.from(name, 'utf16le').swap16()), `${from} is not called ${name}`);
+    assert.ok(fonts.kt.includes(`Font(R.${android.replace('/', '.').replace('.ttf', '')}, FontWeight(${weight})`), name);
+    assert.ok(fonts.sw.includes(`FontFile(name: "${name}", `), name);
+  }
 });
 
 /** The words that hold a name of the design's cast, as a sentence each. */
@@ -327,8 +407,45 @@ test("the fonts are the desktop's, with their licences", () => {
 });
 
 test('the committed files are current', () => {
-  const run = spawnSync(process.execPath, [join(ROOT, 'scripts', 'gen-phone-design.mjs'), '--check'], { encoding: 'utf8' });
-  assert.equal(run.status, 0, run.stderr);
+  const run = (...args) => spawnSync(process.execPath, [join(ROOT, 'scripts', 'gen-phone-design.mjs'), ...args], { encoding: 'utf8' });
+  assert.equal(run('--check').status, 0, run('--check').stderr);
+
+  // A changed, a missing and an extra file are each found, and named.
+  const root = mkdtempSync(join(tmpdir(), 'phone-design-'));
+  const put = (path, held) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), held); };
+  const stale = () => {
+    const { status, stderr } = run('--check', root);
+    return [status, stderr.split('\n').filter((line) => line.startsWith('  ')).map((line) => line.trim().replace(' (no source makes it)', '')).sort()];
+  };
+  try {
+    for (const [path, held] of files) put(path, held);
+    assert.deepEqual(stale(), [0, []]);
+    const changed = `${ANDROID_RES}/values/words.xml`, missing = `${IOS_RESOURCES}/Words.xcstrings`;
+    put(changed, `${files.get(changed)}\n`);
+    rmSync(join(root, missing));
+    assert.deepEqual(stale(), [1, [changed, missing].sort()]);
+    put(changed, files.get(changed));
+    put(missing, files.get(missing));
+    const extra = [
+      `${ANDROID_RES}/values/strings.xml`, `${ANDROID_RES}/values-sv/words.xml`, `${ANDROID_RES}/raw/ofl_old.txt`, `${ANDROID_RES}/font/old.ttf`, `${ANDROID_RES}/drawable/ic_old.xml`, `${IOS_RESOURCES}/Fonts/Old.ttf`,
+      `${IOS_RESOURCES}/Icons.xcassets/ic_old.imageset/ic_old.svg`, 'clients/ios/DillaUI/Sources/DillaUI/Generated/Own.swift', 'clients/ios/ScreenModels/Sources/ScreenFixtures/Generated/Own.swift',
+    ];
+    for (const path of extra) put(path, 'x');
+    put(`${ANDROID_RES}/drawable/photo.xml`, 'x'); // a picture of the app's own is no icon
+    assert.deepEqual(stale(), [1, extra.sort()]);
+    // Writing takes the leftovers away, but what stands beside the words may be somebody's work: that is only named.
+    const kept = extra.filter((path) => /\/res\/(values|raw)/.test(path)).sort();
+    assert.equal(run(root).status, 1);
+    assert.deepEqual(stale(), [1, kept]);
+  } finally {
+    rmSync(root, { recursive: true });
+  }
+});
+
+test('the generated files keep their line endings on Windows', () => {
+  const lf = readFileSync(join(ROOT, '.gitattributes'), 'utf8').split('\n').filter((line) => / text eol=lf$/.test(line)).map((line) => line.split(' ')[0]);
+  // The licences are copies of the desktop's, and both are checked out alike.
+  for (const path of files.keys()) if (!/\.(ttf|txt)$/.test(path)) assert.ok(lf.some((pattern) => matchesGlob(path, pattern)), path);
 });
 
 // ---- Every text of the artboards has a source. A plain parser reads the files; nothing in them is run.

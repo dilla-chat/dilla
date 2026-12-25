@@ -77,7 +77,8 @@ export const DOC_RULES = [
   { areas: ['desktop'], patterns: ['docs/deploy/releases/v0.1.0-gpui14.md'] },
   // The Bot's helper crate is under core/, so the same holds for it: a file beside its sources may be compiled in.
   { areas: [BOT_AREA], patterns: ['core/dilla-bot-core/**'] },
-  // The phone design's data files: the phones' words and values are generated from them. Its artboards are only looked at.
+  // The phone design's data files: the phones' words and values are generated from them. Its artboards
+  // set no area: gen-phone-design.test.mjs reads them too, but the return is never edited, and a new one comes with new data.
   { areas: ['mobile'], patterns: ['docs/design/mobile-handoff/return-2026-12-25/data/**'] },
 ];
 export const PATH_RULES = [
@@ -121,8 +122,9 @@ export const PATH_RULES = [
   { areas: ['lock'], patterns: ['Cargo.lock'] },
   { areas: ['shared'], patterns: ['core/**', 'testkit/**', 'protocol/**', 'Cargo.*', 'rust-toolchain.toml', 'deny.toml', '.cargo/**', 'package.json', 'package-lock.json', '.nvmrc', 'packages/protocol-vectors/**'] },
   { areas: ['desktop'], patterns: ['clients/desktop/**', 'experiments/**'] },
-  // The phones take words from the desktop's strings, and ship copies of its fonts (gen-phone-design.test.mjs compares them).
-  { areas: ['mobile'], patterns: ['clients/ios/**', 'clients/android/**', 'clients/phone-core/**', 'clients/desktop/strings/**', 'clients/desktop/dilla-desktop-ui/assets/fonts/**'] },
+  // The phones take words from the desktop's strings and the grounds of people's initials from its avatar, and ship copies of
+  // its fonts (gen-phone-design.test.mjs compares them). Their job runs npm scripts on the Node of .nvmrc.
+  { areas: ['mobile'], patterns: ['clients/ios/**', 'clients/android/**', 'clients/phone-core/**', 'clients/desktop/strings/**', 'clients/desktop/dilla-desktop-ui/assets/fonts/**', 'clients/desktop/dilla-desktop-ui/src/components/avatar.rs', 'package.json', '.nvmrc'] },
   // What cmd/dilla-testhost builds from, which dilla-client's real-server suites run against. `go list -deps
   // ./cmd/dilla-testhost` reaches far beyond the wire-facing packages (internal/store, internal/web, internal/bot/...,
   // internal/ops, internal/obs and more) and no other cmd/ package, so every Go package under internal/ counts (fix

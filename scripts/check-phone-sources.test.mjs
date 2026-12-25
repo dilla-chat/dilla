@@ -21,23 +21,26 @@ const allowed = (language, sources) => {
 test('a text in a view is refused', () => {
   refused('kt', /text/, [
     'Text("Save")', 'Text(text = "Save $name")', 'Text("${count(1)} files")', 'Text("""Save""")', 'Label("1080p60")', 'Text("👍")', 'Text("$a ${b("Save")}")',
-    'Modifier.semantics { contentDescription = "Send" }', 'val a = "say \\"hi\\""', 'Text("// Save")',
+    'Modifier.semantics { contentDescription = "Send" }', 'val a = "say \\"hi\\""', 'Text("// Save")', 'Text("\\u0053")', 'TextField(label = "Save")',
   ]);
   refused('swift', /text/, [
-    'Text("Save")', 'Text("Save \\(name)")', 'Text("""\nSave\n""")', 'Text(#"Save"#)', 'Button("Send") { act() }', '.accessibilityLabel("Send")', 'Text("\\(name(of: "Save"))")', 'Text(verbatim: "a")',
+    'Text("Save")', 'Text("Save \\(name)")', 'Text("""\nSave\n""")', 'Text(#"Save"#)', 'Button("Send") { act() }', '.accessibilityLabel("Send")', 'Text("\\(name(of: "Save"))")', 'Text(verbatim: "a")', 'Text("\\u{53}")', 'Image("ic_bell", bundle: .module)',
   ]);
   // Values between signs are no text, nor are signs alone: the design draws ‹ → · + # as they are. Nor is a comment.
-  allowed('kt', ['Text(Words.a5Continue())', 'Text("$a · ${b.name}")', 'Text("‹")', 'Text("")', '// Text("Save")\n/* "Save" /* nested "x" */ "y" */ Text(name)', "val c = '\"'; Text(name) // \"Save\""]);
-  allowed('swift', ['Text(Words.a5Continue())', 'Text("\\(a) · \\(b.name)")', 'Text("›")', '/// Says "Save".\nText(name)', 'Font.custom("JetBrainsMono-Regular", size: size)']);
+  allowed('kt', ['Text(Words.a5Continue())', 'Text("$a · ${b.name}")', 'Text("‹")', 'Text("")', '// Text("Save")\n/* "Save" /* nested "x" */ "y" */ Text(name)', "val c = '\"'; Text(name) // \"Save\"", 'Text("\\u00A0\\u2022")']);
+  allowed('swift', ['Text(Words.a5Continue())', 'Text("\\(a) · \\(b.name)")', 'Text("›")', '/// Says "Save".\nText(name)', 'Font.custom("JetBrainsMono-Regular", size: size)', 'Text("\\u{2022}\\u{00A0}")']);
 
   // The command names the file and the line, and leaves out what the generator wrote.
   const folder = mkdtempSync(join(tmpdir(), 'phone-sources-'));
   try {
     const run = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('./check-phone-sources.mjs', import.meta.url)), ...args], { encoding: 'utf8' });
-    mkdirSync(join(folder, 'Generated'));
-    writeFileSync(join(folder, 'Generated', 'Words.swift'), 'let a = "Save"\n');
     writeFileSync(join(folder, 'Good.swift'), 'Text(name)\n');
     assert.equal(run(folder).status, 0, run(folder).stderr);
+    // Only the generator's own files are left out, not whatever stands in a folder of that name.
+    mkdirSync(join(folder, 'Generated'));
+    writeFileSync(join(folder, 'Generated', 'Words.swift'), 'let a = "Save"\n');
+    assert.match(run(folder).stderr, /Words\.swift:1: a text/);
+    rmSync(join(folder, 'Generated'), { recursive: true });
     writeFileSync(join(folder, 'Bad.kt'), 'val a = 1\n\nText("Save")\n');
     assert.equal(run(folder).status, 1);
     assert.match(run(folder).stderr, /Bad\.kt:3: a text/);
@@ -51,24 +54,54 @@ test('a text in a view is refused', () => {
   assert.equal(spawnSync(process.execPath, [fileURLToPath(new URL('./check-phone-sources.mjs', import.meta.url))], { encoding: 'utf8' }).status, 0);
 });
 
+test('a resource taken by hand is refused', () => {
+  refused('kt', /resource/, [
+    'Text(stringResource(id))', 'pluralStringResource(id, n)', 'colorResource(id)', 'dimensionResource(id)', 'val a = R.string.a5_continue', 'context.getString(R.plurals.n_files)', 'val c = R.color.ground', 'val d = chat.dilla.screens.R.dimen.gap',
+  ]);
+  allowed('kt', ['Icon(painterResource(Icons.bell), null)', 'val a = R.drawable.photo', 'val b = VoiceR.stringOf(a)', '// R.string.a']);
+  // A preview gets none either.
+  assert.equal(check('@Preview\n@Composable\nfun P() = Row(stringResource(R.string.a))\n', 'kt').length, 1);
+});
+
+test('a name for the code is no text', () => {
+  allowed('kt', [
+    'val a by animateFloatAsState(b, label = "x")', 'AnimatedContent(targetState = a, label = "tab") { b() }', 'val t = rememberInfiniteTransition(label = "ring")', 'item(key = "last") { a() }', 'item(contentType = "row") { a() }',
+    'Modifier.layoutId("send")', 'Modifier.testTag(tag = "send")', 'items(list, key = { it.id }, contentType = { "row" }) { a() }',
+  ]);
+  allowed('swift', ['.matchedGeometryEffect(id: "bar", in: space)', '.coordinateSpace(name: "list")', '.coordinateSpace(.named("list"))', '.id("end")']);
+  // The names do not open the door for a text beside them.
+  assert.equal(check('item(key = "last") { Text("Save") }', 'kt').length, 1);
+  assert.equal(check('Text("Save").id("end")', 'swift').length, 1);
+});
+
 test('a colour in a view is refused', () => {
   refused('kt', /colour/, ['Box(Modifier.background(Color(0xFF08090B)))', 'val c = 0x99030406', 'Color(red = 1, green = 0, blue = 0)', 'val c = Color.White', 'Color.hsl(1f, 0f, 1f)']);
-  refused('swift', /colour/, ['Color(red: 0, green: 0, blue: 1)', 'Color(.sRGB, white: 0)', '.foregroundStyle(Color.white)', '.fill(.red)', 'UIColor(white: 0, alpha: 1)']);
+  refused('swift', /colour/, ['Color(red: 0, green: 0, blue: 1)', 'Color(.sRGB, white: 0)', '.foregroundStyle(Color.white)', '.fill(.red)', 'UIColor(white: 0, alpha: 1)',
+    '.foregroundStyle(.secondary)', '.foregroundStyle(on ? .primary : Colors.text)', '.tint(.accentColor)', 'let c: Color = .red', 'let c: Color = .primary', 'Gradient(colors: [.black, .clear])', 'var c: Color { .red }', 'return .red']);
   allowed('kt', ['Modifier.background(Colors.ground)', 'Color.Transparent', 'val a: Color = Colors.text', 'Color.Unspecified', 'Colors.scrim.copy(alpha = 0.5f)', 'val mask = 0xFF']);
-  allowed('swift', ['.background(Colors.ground)', 'Color.clear', 'let a: Color', '.foregroundStyle(Colors.accent.opacity(0.5))']);
+  allowed('swift', ['.background(Colors.ground)', 'Color.clear', 'let a: Color', '.foregroundStyle(Colors.accent.opacity(0.5))', 'Button(kind: .primary)', '.buttonStyle(.secondary)', '.fill(paint.secondary)', 'if state == .red { a() }']);
 });
 
 test('a length other than 0 and 1 is refused', () => {
-  refused('kt', /length/, ['Modifier.padding(8.dp)', 'fontSize = 14.sp', 'val a = 2.5.dp', 'Dp(8f)', '(-20).dp', 'letterSpacing = 0.1.em', 'val a = 8f.dp', 'height(if (big) 1.dp else 12.dp)']);
+  refused('kt', /length/, ['Modifier.padding(8.dp)', 'fontSize = 14.sp', 'val a = 2.5.dp', 'Dp(8f)', '(-20).dp', 'letterSpacing = 0.1.em', 'val a = 8f.dp', 'height(if (big) 1.dp else 12.dp)',
+    'Dp(value = 8f)', '(8 * n).dp', '(n * 8).dp', '(n + 8).sp', '8.toDp()', '(8 * n).toDp()', '14f.toSp()', 'Stroke(width = 4f)', 'Stroke(4f)', 'CornerRadius(12f)', 'CornerRadius(x = 12f)', 'RoundedCornerShape(12f)', 'RoundedCornerShape(topStart = 12f)']);
   refused('swift', /length/, [
     '.padding(8)', '.padding(.horizontal, 8)', '.frame(width: 44)', 'VStack(spacing: 2.5) {', '.font(.system(size: 14))', '.frame(minHeight: big ? 64 : 0)', 'let gap: CGFloat = 8', 'CGFloat(8)',
     'RoundedRectangle(cornerRadius: 6)', '.offset(x: -3)', 'EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 1)', '.stroke(edge, lineWidth: 2)', 'Spacer(minLength: 12)', 'CGSize(width: 0, height: 8)', 'let gap = 8 as CGFloat',
+    '.presentationDetents([.height(236)])', '.padding(.init(top: 8, leading: 16, bottom: 8, trailing: 16))', 'UnevenRoundedRectangle(topLeadingRadius: 16)', 'RectangleCornerRadii(topLeading: 16)', 'GridItem(.fixed(44))', 'GridItem(.adaptive(minimum: 80))', '.safeAreaPadding(8)',
+    'var height: CGFloat { 44 }', 'func gap() -> CGFloat { 44 }', '.frame(height: min(236, h))', '.frame(height: max(h, big ? 64 : 0))',
   ]);
-  allowed('kt', ['Modifier.padding(Sizes.marginRow)', '0.dp', '1.dp', 'maxLines = 2', 'Sizes.fieldGap * 2', 'weight(2f)', 'val a = list[3].dp']);
+  allowed('kt', ['Modifier.padding(Sizes.marginRow)', '0.dp', '1.dp', 'maxLines = 2', 'Sizes.fieldGap * 2', 'weight(2f)', 'val a = list[3].dp', '(Sizes.gap.value * n).dp', 'rows.take(3).size.toDp()', 'Stroke(width = Sizes.ring.toPx())', 'Stroke(width = a, miter = 4f)', 'RoundedCornerShape(percent = 50)', 'RoundedCornerShape(Sizes.radiusRow)']);
   allowed('swift', [
     '.padding(Sizes.marginRow)', '.frame(width: 0, height: 1)', '.lineLimit(2)', '.frame(width: Sizes.stageWidth / 2)', '.frame(height: Sizes.tabs * 1.5)', '.opacity(0.5)', 'VStack(spacing: 0) {',
     '.frame(width: rows.prefix(3).count > 2 ? Sizes.tabs : 0)', 'let n: Int = 8', '.padding(insets[2])',
+    '.presentationDetents([.height(Sizes.stage)])', 'var height: CGFloat { rows.count > 2 ? Sizes.tabs : 0 }', '.frame(height: min(Sizes.stage, h))', 'var n: Int { 44 }', '.font(style.font)',
   ]);
+});
+
+test("a text style of the system's is refused", () => {
+  refused('swift', /style/, ['.font(.body)', '.font(.title3)', '.font(.system(.body))', 'let f = Font.headline']);
+  allowed('swift', ['.font(Type.body.font)', '.font(.custom(name, size: size))', 'Font.custom(name, size: size)']);
 });
 
 test('a log call is refused', () => {
@@ -99,6 +132,8 @@ test('a preview and a test tag are allowed', () => {
   assert.deepEqual(after.map(({ line }) => line), [9]);
   assert.deepEqual(check('#Preview {\n  Text("Save")\n}\nText("Send")\n', 'swift').map(({ line }) => line), [4]);
   assert.deepEqual(check('@Preview\n@Composable\nfun P() = Row("Save")\n\nfun q() = Text("Send")\n', 'kt').map(({ line }) => line), [5]);
+  // A preview's value for a parameter makes no preview.
+  assert.deepEqual(check('@Composable\nfun Row(@PreviewParameter(P::class) a: A) = Box(a)\n\nfun q() = Text("Send")\n', 'kt').map(({ line }) => line), [4]);
   // A tag does not hide the text beside it, and a preview may not log.
   assert.equal(check('Text("Save", Modifier.testTag("send"))', 'kt').length, 1);
   assert.equal(check('#Preview { print(a) }', 'swift').length, 1);

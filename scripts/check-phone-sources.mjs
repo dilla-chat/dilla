@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
  * The phones' views hold no word and no value of their own: those come from the design's data (gen-phone-design.mjs).
- * Refuses in .kt and .swift files a text, a colour, a length other than 0 and 1, a log call, and the network.
+ * Refuses in .kt and .swift files a text, a colour, a length other than 0 and 1, a text style of the system's, a resource
+ * taken by hand (R.string, stringResource), a log call, and the network.
  *   - Signs without a letter or a digit (‹ · +) are no text: the design draws them, and its data has no word for them.
- *   - A preview may hold texts and values, a test tag its name, an annotation its arguments, Font.custom a font's name.
- *   - What the generator wrote is left out. View-models (ScreenModels) hold no view: there only the last two rules apply.
+ *   - A preview may hold texts and values, an annotation its arguments; and a name for the code is no text: a test tag, an
+ *     id, a key, a content type, an animation's label, Font.custom's font.
+ *   - What the generator wrote is left out, file by file. View-models (ScreenModels) hold no view: there only the last two rules apply.
  * It reads the code as text, so it finds what is written plainly, not a value that hides behind a calculation.
  * `node scripts/check-phone-sources.mjs [folder…]`; without a folder, the sources of components and screens. Exit 1 on a finding.
  */
@@ -15,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCES = ['clients/android/screens/src/main/kotlin', 'clients/ios/DillaUI/Sources/DillaUI'];
 const MODELS = ['clients/ios/ScreenModels/Sources/ScreenModels'];
-const GENERATED = /(^|\/)(Generated\/[^/]+\.swift|chat\/dilla\/design\/(Values|Words)\.kt)$/;
+const GENERATED = new Set(['Values', 'Words', 'Icons', 'Fonts'].flatMap((name) => [`${SOURCES[0]}/chat/dilla/design/${name}.kt`, `${SOURCES[1]}/Generated/${name}.swift`]));
 
 /** The code with every comment and every string's text blanked at the same place, and the strings: { at, text } without what they interpolate. */
 function read(source, language) {
@@ -96,7 +98,7 @@ function previews(code, language) {
     }
     return found;
   }
-  for (const m of code.matchAll(/@\w*Preview\w*\b(?:\([^]*?\))?(?:\s*@\w+(?:\([^)]*\))?)*\s*(?:(?:private|internal|public)\s+)?fun\s+\w+\s*(?=\()/g)) {
+  for (const m of code.matchAll(/@(?!PreviewParameter\b)\w*Preview\w*\b(?:\([^]*?\))?(?:\s*@\w+(?:\([^)]*\))?)*\s*(?:(?:private|internal|public)\s+)?fun\s+\w+\s*(?=\()/g)) {
     const from = closing(code, m.index + m[0].length);
     const body = /[{=]/.exec(code.slice(from));
     if (body === null) continue;
@@ -114,19 +116,49 @@ function previews(code, language) {
 const NUMBER = /(?<![\w.])(?:\d[\d_]*(?:\.\d+)?|\.\d+)/g;
 const isLength = (number) => ![0, 1].includes(Number(number.replaceAll('_', '')));
 
-/** The lengths typed in Kotlin: `8.dp`, `(-20).dp`, `Dp(8f)`. */
+/** The arguments of the call whose bracket opens at `at`: { label, from, to }, without the label. */
+function* argumentsOf(code, at) {
+  const end = closing(code, at) - 1;
+  for (let from = at + 1, i = from; i <= end; i += 1) {
+    if (i < end && '([{'.includes(code[i])) i = closing(code, i) - 1;
+    else if (i === end || code[i] === ',') {
+      const label = /^\s*(\w+)\s*(?::|=(?!=))/.exec(code.slice(from, i));
+      yield { label: label?.[1], from: from + (label?.[0].length ?? 0), to: i };
+      from = i + 1;
+    }
+  }
+}
+/** The code of an expression with what stands in the brackets of a call or an index blanked: those numbers count something else. */
+function outer(code, from, to) {
+  for (let i = from; i < to; i += 1) {
+    if ((code[i] === '(' && /[\w)]/.test(code[i - 1] ?? '') && !/\b(?:min|max)$/.test(code.slice(from, i))) || code[i] === '[') code = code.slice(0, i) + ' '.repeat(closing(code, i) - i) + code.slice(closing(code, i));
+  }
+  return code;
+}
+
+// Compose's shapes take a bare number as pixels.
+const PIXEL_CALLS = /\b(?:Stroke|CornerRadius|RoundedCornerShape|CutCornerShape)(?=\()/g;
+const NO_PIXELS = new Set(['percent', 'miter']);
+/** The lengths typed in Kotlin: `8.dp`, `(-20).dp`, `(8 * n).dp`, `Dp(8f)`, `8.toDp()`, `Stroke(4f)`. */
 function* kotlinLengths(code) {
-  for (const m of code.matchAll(/(?<![\w.])(\d[\d_]*(?:\.\d+)?|\.\d+)f?\s*\)*\s*\.(?:dp|sp|em)\b/g)) if (isLength(m[1])) yield m.index;
-  for (const m of code.matchAll(/\b(?:Dp|TextUnit)\(\s*-?(\d[\d_]*(?:\.\d+)?|\.\d+)/g)) if (isLength(m[1])) yield m.index;
+  const unit = String.raw`\s*\.(?:(?:dp|sp|em)\b|to(?:Dp|Sp)\()`;
+  for (const m of code.matchAll(new RegExp(String.raw`(?<![\w.])(\d[\d_]*(?:\.\d+)?|\.\d+)f?\s*\)*${unit}`, 'g'))) if (isLength(m[1])) yield m.index;
+  for (const m of code.matchAll(/(?<![\w)])\(/g)) {
+    const end = closing(code, m.index);
+    if (!new RegExp(`^${unit}`).test(code.slice(end))) continue;
+    for (const n of outer(code, m.index + 1, end - 1).slice(m.index, end).matchAll(NUMBER)) if (isLength(n[0])) yield m.index + n.index;
+  }
+  for (const m of code.matchAll(/\b(?:Dp|TextUnit)\(\s*(?:value\s*=\s*)?-?(\d[\d_]*(?:\.\d+)?|\.\d+)/g)) if (isLength(m[1])) yield m.index;
+  for (const m of code.matchAll(PIXEL_CALLS)) for (const { label, from, to } of argumentsOf(code, m.index + m[0].length)) if (!NO_PIXELS.has(label)) yield* lengthsIn(code, from, to);
 }
 
 // SwiftUI has no unit for a length, so it is known by its place: a call whose numbers are lengths, or a label.
-const LENGTH_CALLS = new Set(['padding', 'frame', 'offset', 'cornerRadius', 'lineSpacing', 'kerning', 'tracking', 'baselineOffset', 'contentMargins', 'listRowSpacing', 'inset', 'blur', 'CGFloat', 'EdgeInsets', 'CGSize', 'CGRect', 'CGPoint']);
-const LENGTH_LABELS = new Set(['spacing', 'horizontalSpacing', 'verticalSpacing', 'width', 'height', 'minWidth', 'maxWidth', 'minHeight', 'maxHeight', 'size', 'cornerRadius', 'cornerSize', 'lineWidth', 'minLength', 'radius', 'x', 'y', 'fixed', 'minimumDistance']);
+const LENGTH_CALLS = new Set(['padding', 'frame', 'offset', 'cornerRadius', 'lineSpacing', 'kerning', 'tracking', 'baselineOffset', 'contentMargins', 'listRowSpacing', 'safeAreaPadding', 'inset', 'blur', 'height', 'fixed', 'adaptive', 'flexible', 'CGFloat', 'EdgeInsets', 'CGSize', 'CGRect', 'CGPoint']);
+const LENGTH_LABELS = new Set(['spacing', 'horizontalSpacing', 'verticalSpacing', 'width', 'height', 'minWidth', 'idealWidth', 'maxWidth', 'minHeight', 'idealHeight', 'maxHeight', 'top', 'leading', 'bottom', 'trailing', 'topLeading', 'topTrailing', 'bottomLeading', 'bottomTrailing', 'topLeadingRadius', 'topTrailingRadius', 'bottomLeadingRadius', 'bottomTrailingRadius', 'size', 'cornerRadius', 'cornerSize', 'lineWidth', 'minLength', 'radius', 'x', 'y', 'fixed', 'minimumDistance']);
 const RATIO_CALLS = new Set(['UnitPoint', 'scaleEffect', 'rotation3DEffect']);
 /** Where the numbers of an expression are that stand for a length: not a factor, a comparison, an index, or an argument of another call. */
 function* lengthsIn(code, from, to) {
-  for (let i = from; i < to; i += 1) if ((code[i] === '(' && /[\w)]/.test(code[i - 1] ?? '')) || code[i] === '[') code = code.slice(0, i) + ' '.repeat(closing(code, i) - i) + code.slice(closing(code, i));
+  code = outer(code, from, to);
   for (const m of code.slice(from, to).matchAll(NUMBER)) {
     const at = from + m.index;
     if (isLength(m[0]) && !/[*/%<>=]\s*-?$/.test(code.slice(from, at)) && !/^\s*(?:[*/%<>]|[=!]=|\.\.)/.test(code.slice(at + m[0].length, to))) yield at;
@@ -135,24 +167,32 @@ function* lengthsIn(code, from, to) {
 function* swiftLengths(code) {
   for (const m of code.matchAll(/(\w+)\(/g)) {
     if (RATIO_CALLS.has(m[1])) continue;
-    const end = closing(code, m.index + m[0].length - 1) - 1;
-    for (let from = m.index + m[0].length, i = from; i <= end; i += 1) {
-      if ('([{'.includes(code[i])) i = closing(code, i) - 1;
-      else if (i === end || code[i] === ',') {
-        const label = /^\s*(\w+)\s*:/.exec(code.slice(from, i));
-        if (LENGTH_CALLS.has(m[1]) || LENGTH_LABELS.has(label?.[1])) yield* lengthsIn(code, from + (label?.[0].length ?? 0), i);
-        from = i + 1;
-      }
-    }
+    for (const { label, from, to } of argumentsOf(code, m.index + m[0].length - 1)) if (LENGTH_CALLS.has(m[1]) || LENGTH_LABELS.has(label)) yield* lengthsIn(code, from, to);
   }
+  // A property or a function that gives a length.
+  for (const m of code.matchAll(/(?::|->)\s*CGFloat\??\s*\{/g)) yield* lengthsIn(code, m.index + m[0].length, closing(code, m.index + m[0].length - 1) - 1);
   for (const m of code.matchAll(/:\s*CGFloat\??\s*=\s*([^,)\n]+)/g)) yield* lengthsIn(code, m.index + m[0].length - m[1].length, m.index + m[0].length);
   for (const m of code.matchAll(/(?<![\w.])(\d[\d_]*(?:\.\d+)?)\s+as\s+CGFloat\b/g)) if (isLength(m[1])) yield m.index;
 }
 
 const COLOURS = {
   kt: /\b0x[0-9A-Fa-f_]{6,}|\bColor\s*\(|\bColor\.(?!Transparent\b|Unspecified\b)\w+/g,
-  swift: /\b0x[0-9A-Fa-f_]{6,}|\b(?:UI|CG)?Color\s*\(|\b(?:UI|CG)?Color\.(?!clear\b)\w+|[(,:?]\s*\.(?:red|orange|yellow|green|mint|teal|cyan|blue|indigo|purple|pink|brown|white|gray|black)\b/g,
+  swift: /\b0x[0-9A-Fa-f_]{6,}|\b(?:UI|CG)?Color\s*\(|\b(?:UI|CG)?Color\.(?!clear\b)\w+|(?:[(,:?[{]|(?<![=!<>])=|\breturn)\s*\.(?:red|orange|yellow|green|mint|teal|cyan|blue|indigo|purple|pink|brown|white|gray|black)\b/g,
 };
+// SwiftUI's own shades of a style. Elsewhere `.primary` is a name like any other, such as a button's kind.
+const STYLE_CALLS = /\.(?:foregroundStyle|foregroundColor|tint|fill|stroke|strokeBorder|border|background|backgroundStyle|listItemTint)(?=\()|:\s*Color\??\s*=(?=\s*\.)/g;
+const SHADES = /(?<![\w)\]])\.(?:primary|secondary|tertiary|quaternary|quinary|accentColor)\b/g;
+function* colours(code, language) {
+  for (const m of code.matchAll(COLOURS[language])) yield m.index;
+  if (language !== 'swift') return;
+  for (const m of code.matchAll(STYLE_CALLS)) {
+    const from = m.index + m[0].length;
+    const to = code[from] === '(' ? closing(code, from) : from + /^[^\n]*/.exec(code.slice(from))[0].length;
+    for (const n of code.slice(from, to).matchAll(SHADES)) yield from + n.index;
+  }
+}
+const SYSTEM_STYLES = /(?:\.font\(\s*(?:\.system\(\s*)?|\bFont)\.(?:largeTitle|title[23]?|headline|subheadline|body|callout|footnote|caption2?)\b/g;
+const RESOURCES = /(?<!\w)R\.(?:string|plurals|color|dimen)\b|\b(?:string|pluralString|color|dimension)Resource\s*\(/g;
 const LOGS = {
   kt: /(?<![\w.])(?:Log\.|print(?:ln)?\s*\()|\bandroid\.util\.Log\b|\bLogger\b|\bTimber\b|\bprintStackTrace\b|\bSystem\.(?:out|err)\b/g,
   swift: /(?<![\w.])(?:print|debugPrint|dump|NSLog)\s*\(|\bSwift\.print\b|\bos_log\b|\bOSLog\b|\bLogger\b/g,
@@ -162,7 +202,19 @@ const NETWORK = {
   swift: /\bimport\s+(?:Network|WebKit|CFNetwork)\b|\bURLSession\w*|\bURLRequest\b|\bNWConnection\b|\bAsyncImage\b/g,
 };
 /** Before a string that is a name for the code, not a text. */
-const NAMES = /(?:\btestTag|\.accessibilityIdentifier|\bFont\.custom|\bUIFont)\(\s*(?:name:\s*)?$/;
+const NAMES = /(?:\b(?:testTag|layoutId)\(\s*(?:\w+\s*=\s*)?|\b(?:key|contentType|layoutId)\s*=\s*(?:\{\s*)?|\.(?:accessibilityIdentifier|id|named)\(\s*|\.(?:matchedGeometryEffect\(\s*id|coordinateSpace\(\s*name):\s*|\b(?:Font\.custom|UIFont)\(\s*(?:name:\s*)?)$/;
+const ANIMATIONS = /^(?:animate\w*|Animated\w*|Crossfade|\w*Transition)$/;
+/** Whether the string at `at` names something for the code. A `label` does so only in an animation; a field's label is a text. */
+function isName(code, at) {
+  const before = code.slice(0, at);
+  if (NAMES.test(before)) return true;
+  if (!/\blabel\s*=\s*$/.test(before)) return false;
+  let open = at - 1;
+  for (let depth = 0; open >= 0 && !(code[open] === '(' && depth === 0); open -= 1) depth += ')}]'.includes(code[open]) ? 1 : '({['.includes(code[open]) ? -1 : 0;
+  return ANIMATIONS.test(/(\w*)$/.exec(code.slice(0, Math.max(open, 0)))[1]);
+}
+/** A string's text with its escapes read: `\u00A0` is a sign, not four digits. */
+const unescaped = (text) => text.replace(/\\u\{?([0-9A-Fa-f]{1,8})\}?/g, (whole, code) => (parseInt(code, 16) <= 0x10FFFF ? String.fromCodePoint(parseInt(code, 16)) : whole)).replace(/\\[nrt]/g, '');
 
 /** What a source holds that it may not: [{ line, what }]. */
 export function check(source, language, { views = true } = {}) {
@@ -174,8 +226,10 @@ export function check(source, language, { views = true } = {}) {
     const free = previews(code, language);
     for (const m of code.matchAll(/@\w+(?:[.:]\w+)*\(/g)) free.push([m.index, closing(code, m.index + m[0].length - 1)]);
     const inView = (at) => !free.some(([from, to]) => at >= from && at < to);
-    for (const { at, text } of texts) if (/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(text.replace(/\\[nrt]/g, '')) && inView(at) && !NAMES.test(code.slice(0, at))) add(at, 'a text: words come from Words');
-    for (const m of code.matchAll(COLOURS[language])) if (inView(m.index)) add(m.index, 'a colour: colours come from Colors');
+    for (const { at, text } of texts) if (/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(unescaped(text)) && inView(at) && !isName(code, at)) add(at, 'a text: words come from Words, icons from Icons, fonts from Fonts');
+    for (const at of colours(code, language)) if (inView(at)) add(at, 'a colour: colours come from Colors');
+    if (language === 'swift') for (const m of code.matchAll(SYSTEM_STYLES)) if (inView(m.index)) add(m.index, "a text style of the system's: styles come from Type");
+    if (language === 'kt') for (const m of code.matchAll(RESOURCES)) add(m.index, 'a resource taken by hand: Words and the values have them all');
     for (const at of language === 'kt' ? kotlinLengths(code) : swiftLengths(code)) if (inView(at)) add(at, 'a length: lengths come from Sizes and Type');
   }
   for (const m of code.matchAll(LOGS[language])) add(m.index, 'a log call: the shell logs nothing');
@@ -197,7 +251,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       console.error(`no Kotlin or Swift source in ${relative(ROOT, folder) || folder}`);
       if (given.length > 0) process.exit(2);
     }
-    for (const path of paths.filter((each) => !GENERATED.test(each.replaceAll('\\', '/')))) {
+    for (const path of paths.filter((each) => !GENERATED.has(relative(ROOT, each).replaceAll('\\', '/')))) {
       files += 1;
       for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { views })) {
         wrong += 1;

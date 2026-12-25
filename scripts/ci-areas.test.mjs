@@ -101,6 +101,12 @@ test('a desktop font runs desktop and mobile', () => {
   for (const file of fonts) assert.deepEqual(areaNames([file]), ['desktop', 'mobile'], file);
 });
 
+test("what the phones' generator reads and runs on starts the mobile job", () => {
+  assert.deepEqual(areaNames(['clients/desktop/dilla-desktop-ui/src/components/avatar.rs']), ['desktop', 'mobile']);
+  assert.deepEqual(areaNames(['clients/desktop/dilla-desktop-ui/src/components/badge.rs']), ['desktop']);
+  for (const file of ['.nvmrc', 'package.json']) assert.ok(areaNames([file]).includes('mobile'), file);
+});
+
 test('a desktop-only PR runs no server job', () => {
   const outputs = areasFor(['clients/desktop/dilla-desktop/src/app.rs']);
   assert.deepEqual(outputs, out(['desktop']));

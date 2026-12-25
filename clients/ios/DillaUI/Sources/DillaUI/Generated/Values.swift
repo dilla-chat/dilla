@@ -127,6 +127,19 @@ public enum Colors {
   public static let icAccent: Color = Color(.sRGB, red: 140 / 255, green: 196 / 255, blue: 240 / 255, opacity: 1)
   /// Behind sheets
   public static let icScrim: Color = Color(.sRGB, red: 3 / 255, green: 4 / 255, blue: 6 / 255, opacity: 0.75)
+  /// Read from K-2-rows.
+  public static let avatarInitials: Color = Color(.sRGB, red: 255 / 255, green: 255 / 255, blue: 255 / 255, opacity: 1)
+  /// Read from K-2-rows.
+  public static let knob: Color = Color(.sRGB, red: 242 / 255, green: 244 / 255, blue: 247 / 255, opacity: 1)
+  public static let avatarGround0: Color = Color(.sRGB, red: 59 / 255, green: 105 / 255, blue: 155 / 255, opacity: 1)
+  public static let avatarGround1: Color = Color(.sRGB, red: 152 / 255, green: 59 / 255, blue: 155 / 255, opacity: 1)
+  public static let avatarGround2: Color = Color(.sRGB, red: 166 / 255, green: 72 / 255, blue: 48 / 255, opacity: 1)
+  public static let avatarGround3: Color = Color(.sRGB, red: 126 / 255, green: 110 / 255, blue: 48 / 255, opacity: 1)
+  public static let avatarGround4: Color = Color(.sRGB, red: 153 / 255, green: 99 / 255, blue: 51 / 255, opacity: 1)
+  public static let avatarGround5: Color = Color(.sRGB, red: 59 / 255, green: 69 / 255, blue: 155 / 255, opacity: 1)
+  public static let avatarGround6: Color = Color(.sRGB, red: 52 / 255, green: 121 / 255, blue: 98 / 255, opacity: 1)
+  /// Behind the initials of a person or a bot without a picture. The name chooses: see avatars.json.
+  public static let avatarGrounds: [Color] = [avatarGround0, avatarGround1, avatarGround2, avatarGround3, avatarGround4, avatarGround5, avatarGround6]
 }
 
 /// Lengths, and plain numbers where the design counts lines, rows, characters or per cent.
@@ -236,7 +249,7 @@ public enum Sizes {
   public static let serverSwitchIcon: CGFloat = 14
   /// Read from K-1-navigation.
   public static let serverSwitchGap: CGFloat = 10
-  /// Read from K-1-navigation.
+  /// Read from K-1-navigation. As drawn; on Android the view gives it a touch area of 48.
   public static let searchButton: CGFloat = 46
   /// Read from K-1-navigation.
   public static let searchIcon: CGFloat = 20
@@ -255,7 +268,7 @@ public enum Sizes {
   /// Read from K-1-navigation.
   public static let serverTileRingGap: CGFloat = 2
   /// Read from K-1-navigation.
-  public static let serverTileRing: CGFloat = 4
+  public static let serverTileRing: CGFloat = 2
   /// Read from K-1-navigation.
   public static let activeEdge: CGFloat = 2
   /// Read from K-1-navigation.
@@ -270,7 +283,7 @@ public enum Sizes {
   public static let callBarPaddingEnd: CGFloat = 10
   /// Read from K-1-navigation.
   public static let callBarGap: CGFloat = 8
-  /// Read from K-1-navigation.
+  /// Read from K-1-navigation. As drawn; on Android the view gives it a touch area of 48.
   public static let callBarDisc: CGFloat = 44
   /// Read from K-1-navigation.
   public static let callBarIcon: CGFloat = 20
@@ -329,7 +342,7 @@ public enum Sizes {
   /// Read from K-2-rows.
   public static let speakingRingGap: CGFloat = 2
   /// Read from K-2-rows.
-  public static let speakingRing: CGFloat = 4
+  public static let speakingRing: CGFloat = 2
   /// Read from K-2-rows.
   public static let liveTagPaddingHorizontal: CGFloat = 5
   /// Read from K-2-rows.
@@ -540,7 +553,7 @@ public enum Sizes {
   public static let stageChipGap: CGFloat = 6
   /// Read from K-5-calls.
   public static let stageInset: CGFloat = 10
-  /// Read from K-5-calls.
+  /// Read from K-5-calls. As drawn; on Android the view gives it a touch area of 48.
   public static let stageButton: CGFloat = 44
   /// Read from K-5-calls.
   public static let outputRow: CGFloat = 56

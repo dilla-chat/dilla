@@ -12,2480 +12,2480 @@ public enum Words {
   }
 
   /// checking with the server…
-  public static func s41CheckingWithTheServer() -> String { text("4_1.checking_with_the_server") }
+  public static func s41CheckingWithTheServer() -> String { Self.text("4_1.checking_with_the_server") }
 
   /// {handle} · last seen online {time}
-  public static func s41HandleLastSeenOnlineTime(handle: String, time: String) -> String { text("4_1.handle_last_seen_online_time", handle, time) }
+  public static func s41HandleLastSeenOnlineTime(handle: String, time: String) -> String { Self.text("4_1.handle_last_seen_online_time", handle, time) }
 
   /// This is taking longer than usual. Nothing is wrong with your messages.
-  public static func s41ThisIsTakingLongerThan() -> String { text("4_1.this_is_taking_longer_than") }
+  public static func s41ThisIsTakingLongerThan() -> String { Self.text("4_1.this_is_taking_longer_than") }
 
   /// Channel actions
-  public static func s413ChannelActions() -> String { text("4_13.channel_actions") }
+  public static func s413ChannelActions() -> String { Self.text("4_13.channel_actions") }
 
   /// Connected.
-  public static func s413Connected() -> String { text("4_13.connected") }
+  public static func s413Connected() -> String { Self.text("4_13.connected") }
 
   /// Fit
-  public static func s413Fit() -> String { text("4_13.fit") }
+  public static func s413Fit() -> String { Self.text("4_13.fit") }
 
   /// Full screen
-  public static func s413FullScreen() -> String { text("4_13.full_screen") }
+  public static func s413FullScreen() -> String { Self.text("4_13.full_screen") }
 
   /// Message actions
-  public static func s413MessageActions() -> String { text("4_13.message_actions") }
+  public static func s413MessageActions() -> String { Self.text("4_13.message_actions") }
 
   /// Microphone on.
-  public static func s413MicrophoneOn() -> String { text("4_13.microphone_on") }
+  public static func s413MicrophoneOn() -> String { Self.text("4_13.microphone_on") }
 
   /// {name}, channel
-  public static func s413NameChannel(name: String) -> String { text("4_13.name_channel", name) }
+  public static func s413NameChannel(name: String) -> String { Self.text("4_13.name_channel", name) }
 
   /// {name} joined.
-  public static func s413NameJoined(name: String) -> String { text("4_13.name_joined", name) }
+  public static func s413NameJoined(name: String) -> String { Self.text("4_13.name_joined", name) }
 
   /// {name} left.
-  public static func s413NameLeft(name: String) -> String { text("4_13.name_left", name) }
+  public static func s413NameLeft(name: String) -> String { Self.text("4_13.name_left", name) }
 
   /// {name}’s screen, live
-  public static func s413NameSScreenLive(name: String) -> String { text("4_13.name_s_screen_live", name) }
+  public static func s413NameSScreenLive(name: String) -> String { Self.text("4_13.name_s_screen_live", name) }
 
   /// {name} started sharing a screen.
-  public static func s413NameStartedSharingAScreen(name: String) -> String { text("4_13.name_started_sharing_a_screen", name) }
+  public static func s413NameStartedSharingAScreen(name: String) -> String { Self.text("4_13.name_started_sharing_a_screen", name) }
 
   /// {name}, voice channel, {n} in voice
-  public static func s413NameVoiceChannelNIn(name: String, n: Int) -> String { text("4_13.name_voice_channel_n_in", name, n) }
+  public static func s413NameVoiceChannelNIn(name: String, n: Int) -> String { Self.text("4_13.name_voice_channel_n_in", name, n) }
 
   /// Next
-  public static func s413Next() -> String { text("4_13.next") }
+  public static func s413Next() -> String { Self.text("4_13.next") }
 
   /// picture, {n} of {total}
-  public static func s413PictureNOfTotal(n: Int, total: Int) -> String { text("4_13.picture_n_of_total", n, total) }
+  public static func s413PictureNOfTotal(n: Int, total: Int) -> String { Self.text("4_13.picture_n_of_total", n, total) }
 
   /// Previous
-  public static func s413Previous() -> String { text("4_13.previous") }
+  public static func s413Previous() -> String { Self.text("4_13.previous") }
 
   /// Read the recovery key aloud
-  public static func s413ReadTheRecoveryKeyAloud() -> String { text("4_13.read_the_recovery_key_aloud") }
+  public static func s413ReadTheRecoveryKeyAloud() -> String { Self.text("4_13.read_the_recovery_key_aloud") }
 
   /// reply to {name}: {text}
-  public static func s413ReplyToNameText(name: String, text: String) -> String { text("4_13.reply_to_name_text", name, text) }
+  public static func s413ReplyToNameText(name: String, text: String) -> String { Self.text("4_13.reply_to_name_text", name, text) }
 
   /// The call ended.
-  public static func s413TheCallEnded() -> String { text("4_13.the_call_ended") }
+  public static func s413TheCallEnded() -> String { Self.text("4_13.the_call_ended") }
 
   /// Who is here
-  public static func s413WhoIsHere() -> String { text("4_13.who_is_here") }
+  public static func s413WhoIsHere() -> String { Self.text("4_13.who_is_here") }
 
   /// Zoom in
-  public static func s413ZoomIn() -> String { text("4_13.zoom_in") }
+  public static func s413ZoomIn() -> String { Self.text("4_13.zoom_in") }
 
   /// Zoom out
-  public static func s413ZoomOut() -> String { text("4_13.zoom_out") }
+  public static func s413ZoomOut() -> String { Self.text("4_13.zoom_out") }
 
   /// Catching up…
-  public static func s42CatchingUp() -> String { text("4_2.catching_up") }
+  public static func s42CatchingUp() -> String { Self.text("4_2.catching_up") }
 
   /// Messages before {date} are not on this phone
-  public static func s42MessagesBeforeDateAreNot(date: String) -> String { text("4_2.messages_before_date_are_not", date) }
+  public static func s42MessagesBeforeDateAreNot(date: String) -> String { Self.text("4_2.messages_before_date_are_not", date) }
 
   /// Nobody has to add it again. Messages from the time between may be missing.
-  public static func s42NobodyHasToAddIt() -> String { text("4_2.nobody_has_to_add_it") }
+  public static func s42NobodyHasToAddIt() -> String { Self.text("4_2.nobody_has_to_add_it") }
 
   /// They come only from your own history backup. Turn it on in Devices & sync on a device that still has them.
-  public static func s42TheyComeOnlyFromYour() -> String { text("4_2.they_come_only_from_your") }
+  public static func s42TheyComeOnlyFromYour() -> String { Self.text("4_2.they_come_only_from_your") }
 
   /// This phone was away for more than 90 days. It has rejoined your conversations by itself.
-  public static func s42ThisPhoneWasAwayFor() -> String { text("4_2.this_phone_was_away_for") }
+  public static func s42ThisPhoneWasAwayFor() -> String { Self.text("4_2.this_phone_was_away_for") }
 
   /// Details
-  public static func s43Details() -> String { text("4_3.details") }
+  public static func s43Details() -> String { Self.text("4_3.details") }
 
   /// Messages show once {instance} is updated and Dilla has checked them with it.
-  public static func s43MessagesShowOnceInstanceIs(instance: String) -> String { text("4_3.messages_show_once_instance_is", instance) }
+  public static func s43MessagesShowOnceInstanceIs(instance: String) -> String { Self.text("4_3.messages_show_once_instance_is", instance) }
 
   /// Open another instance
-  public static func s43OpenAnotherInstance() -> String { text("4_3.open_another_instance") }
+  public static func s43OpenAnotherInstance() -> String { Self.text("4_3.open_another_instance") }
 
   /// This server needs an update
-  public static func s43ThisServerNeedsAnUpdate() -> String { text("4_3.this_server_needs_an_update") }
+  public static func s43ThisServerNeedsAnUpdate() -> String { Self.text("4_3.this_server_needs_an_update") }
 
   /// waiting for an update…
-  public static func s43WaitingForAnUpdate() -> String { text("4_3.waiting_for_an_update") }
+  public static func s43WaitingForAnUpdate() -> String { Self.text("4_3.waiting_for_an_update") }
 
   /// You can write here again after the update.
-  public static func s43YouCanWriteHereAgain() -> String { text("4_3.you_can_write_here_again") }
+  public static func s43YouCanWriteHereAgain() -> String { Self.text("4_3.you_can_write_here_again") }
 
   /// Your direct messages stay readable. Channels of this instance wait for the update.
-  public static func s43YourDirectMessagesStayReadable() -> String { text("4_3.your_direct_messages_stay_readable") }
+  public static func s43YourDirectMessagesStayReadable() -> String { Self.text("4_3.your_direct_messages_stay_readable") }
 
   /// Forgetting clears what Dilla saved for {instance} on this phone. Your other instances stay.
-  public static func s44ForgettingClearsWhatDillaSaved(instance: String) -> String { text("4_4.forgetting_clears_what_dilla_saved", instance) }
+  public static func s44ForgettingClearsWhatDillaSaved(instance: String) -> String { Self.text("4_4.forgetting_clears_what_dilla_saved", instance) }
 
   /// Dilla may not reach your home network
-  public static func s45DillaMayNotReachYour() -> String { text("4_5.dilla_may_not_reach_your") }
+  public static func s45DillaMayNotReachYour() -> String { Self.text("4_5.dilla_may_not_reach_your") }
 
   /// {instance} is on the network you are on. The phone asks once whether Dilla may find devices there. Dilla uses it only to reach your instance. Instances on the internet work without it.
-  public static func s45InstanceIsOnTheNetwork(instance: String) -> String { text("4_5.instance_is_on_the_network", instance) }
+  public static func s45InstanceIsOnTheNetwork(instance: String) -> String { Self.text("4_5.instance_is_on_the_network", instance) }
 
   /// Reach an instance at home
-  public static func s45ReachAnInstanceAtHome() -> String { text("4_5.reach_an_instance_at_home") }
+  public static func s45ReachAnInstanceAtHome() -> String { Self.text("4_5.reach_an_instance_at_home") }
 
   /// This address is on the network you are on. Allow “Local Network” for Dilla in the system settings. Instances on the internet work without it.
-  public static func s45ThisAddressIsOnThe() -> String { text("4_5.this_address_is_on_the") }
+  public static func s45ThisAddressIsOnThe() -> String { Self.text("4_5.this_address_is_on_the") }
 
   /// Use another address
-  public static func s45UseAnotherAddress() -> String { text("4_5.use_another_address") }
+  public static func s45UseAnotherAddress() -> String { Self.text("4_5.use_another_address") }
 
   /// {name} sees the same 12 blocks on their screen. Compare them side by side, or read them to each other on a call you trust. If one block differs, do not mark it.
-  public static func s46MiraSeesTheSame12(name: String) -> String { text("4_6.mira_sees_the_same_12", name) }
+  public static func s46MiraSeesTheSame12(name: String) -> String { Self.text("4_6.mira_sees_the_same_12", name) }
 
   /// Safety number
-  public static func s46SafetyNumber() -> String { text("4_6.safety_number") }
+  public static func s46SafetyNumber() -> String { Self.text("4_6.safety_number") }
 
   /// Sending is paused here. There is nothing for you to do yet.
-  public static func s46SendingIsPausedHereThere() -> String { text("4_6.sending_is_paused_here_there") }
+  public static func s46SendingIsPausedHereThere() -> String { Self.text("4_6.sending_is_paused_here_there") }
 
   /// Sending is paused until you compare safety numbers with {name}. Reading still works.
-  public static func s46SendingIsPausedUntilYou(name: String) -> String { text("4_6.sending_is_paused_until_you", name) }
+  public static func s46SendingIsPausedUntilYou(name: String) -> String { Self.text("4_6.sending_is_paused_until_you", name) }
 
   /// This is rare. It can mean a device was set up afresh. Compare in person or in another way you trust.
-  public static func s46ThisIsRareItCan() -> String { text("4_6.this_is_rare_it_can") }
+  public static func s46ThisIsRareItCan() -> String { Self.text("4_6.this_is_rare_it_can") }
 
   /// The recovery data stored for this account is damaged, so no recovery key can work. Your key is not the problem. Open Dilla on a device that is still signed in: it repairs this by itself. If you have none, only the host can help.
-  public static func s46B1TheRecoveryDataStoredFor() -> String { text("4_6_b1.the_recovery_data_stored_for") }
+  public static func s46B1TheRecoveryDataStoredFor() -> String { Self.text("4_6_b1.the_recovery_data_stored_for") }
 
   /// Dilla could not save this.
-  public static func s47DillaCouldNotSaveThis() -> String { text("4_7.dilla_could_not_save_this") }
+  public static func s47DillaCouldNotSaveThis() -> String { Self.text("4_7.dilla_could_not_save_this") }
 
   /// not saved · tap to load again
-  public static func s47NotSavedTapToLoad() -> String { text("4_7.not_saved_tap_to_load") }
+  public static func s47NotSavedTapToLoad() -> String { Self.text("4_7.not_saved_tap_to_load") }
 
   /// This phone is almost full. New messages are kept only while the app is open.
-  public static func s47ThisPhoneIsAlmostFull() -> String { text("4_7.this_phone_is_almost_full") }
+  public static func s47ThisPhoneIsAlmostFull() -> String { Self.text("4_7.this_phone_is_almost_full") }
 
   /// failed
-  public static func s48Failed() -> String { text("4_8.failed") }
+  public static func s48Failed() -> String { Self.text("4_8.failed") }
 
   /// {n} failed
-  public static func s48NFailed(n: Int) -> String { text("4_8.n_failed", n) }
+  public static func s48NFailed(n: Int) -> String { Self.text("4_8.n_failed", n) }
 
   /// {n} files · for one: {n} file
-  public static func s48NFiles(n: Int) -> String { text("4_8.n_files", n) }
+  public static func s48NFiles(n: Int) -> String { Self.text("4_8.n_files", n) }
 
   /// sending
-  public static func s48Sending() -> String { text("4_8.sending") }
+  public static func s48Sending() -> String { Self.text("4_8.sending") }
 
   /// Dilla adds this picture to your photos. It cannot see the others.
-  public static func aDillaAddsThisPictureTo() -> String { text("a.dilla_adds_this_picture_to") }
+  public static func aDillaAddsThisPictureTo() -> String { Self.text("a.dilla_adds_this_picture_to") }
 
   /// Dilla uses the camera only while you take a photo or video here. Choosing from your photos needs no permission.
-  public static func aDillaUsesTheCameraOnly() -> String { text("a.dilla_uses_the_camera_only") }
+  public static func aDillaUsesTheCameraOnly() -> String { Self.text("a.dilla_uses_the_camera_only") }
 
   /// Open Settings
-  public static func aOpenSettings() -> String { text("a.open_settings") }
+  public static func aOpenSettings() -> String { Self.text("a.open_settings") }
 
   /// Passkeys can’t be used with this instance on an iPhone. Username, password and code work.
-  public static func aPasskeysCantBeUsedWith() -> String { text("a.passkeys_cant_be_used_with") }
+  public static func aPasskeysCantBeUsedWith() -> String { Self.text("a.passkeys_cant_be_used_with") }
 
   /// Save to your photos
-  public static func aSaveToYourPhotos() -> String { text("a.save_to_your_photos") }
+  public static func aSaveToYourPhotos() -> String { Self.text("a.save_to_your_photos") }
 
   /// Saving to photos is blocked. Allow it in the system settings, or share the picture to another app.
-  public static func aSavingToPhotosIsBlocked() -> String { text("a.saving_to_photos_is_blocked") }
+  public static func aSavingToPhotosIsBlocked() -> String { Self.text("a.saving_to_photos_is_blocked") }
 
   /// Take a photo to send
-  public static func aTakeAPhotoToSend() -> String { text("a.take_a_photo_to_send") }
+  public static func aTakeAPhotoToSend() -> String { Self.text("a.take_a_photo_to_send") }
 
   /// The camera is blocked. Allow Dilla to use the camera in the system settings, or choose from your photos.
-  public static func aTheCameraIsBlockedAllow() -> String { text("a.the_camera_is_blocked_allow") }
+  public static func aTheCameraIsBlockedAllow() -> String { Self.text("a.the_camera_is_blocked_allow") }
 
   /// Checking {host}…
-  public static func a1CheckingHost(host: String) -> String { text("a1.checking_host", host) }
+  public static func a1CheckingHost(host: String) -> String { Self.text("a1.checking_host", host) }
 
   /// Could not connect. Enter a complete HTTPS instance address, then try again.
-  public static func a1CouldNotConnectEnterA() -> String { text("a1.could_not_connect_enter_a") }
+  public static func a1CouldNotConnectEnterA() -> String { Self.text("a1.could_not_connect_enter_a") }
 
   /// Could not join. Paste a complete invite link, such as https://chat.example.com/i/code, then try again.
-  public static func a1CouldNotJoinPasteA() -> String { text("a1.could_not_join_paste_a") }
+  public static func a1CouldNotJoinPasteA() -> String { Self.text("a1.could_not_join_paste_a") }
 
   /// An instance you connect to will appear here.
-  public static func a1StartAnInstanceYouConnectTo() -> String { text("a1_start.an_instance_you_connect_to") }
+  public static func a1StartAnInstanceYouConnectTo() -> String { Self.text("a1_start.an_instance_you_connect_to") }
 
   /// Connect to the Dilla address your community uses. Your account and conversations stay with that instance.
-  public static func a1StartConnectToTheDillaAddress() -> String { text("a1_start.connect_to_the_dilla_address") }
+  public static func a1StartConnectToTheDillaAddress() -> String { Self.text("a1_start.connect_to_the_dilla_address") }
 
   /// https://…
-  public static func a1StartHttps() -> String { text("a1_start.https") }
+  public static func a1StartHttps() -> String { Self.text("a1_start.https") }
 
   /// Instance address
-  public static func a1StartInstanceAddress() -> String { text("a1_start.instance_address") }
+  public static func a1StartInstanceAddress() -> String { Self.text("a1_start.instance_address") }
 
   /// Paste
-  public static func a1StartPaste() -> String { text("a1_start.paste") }
+  public static func a1StartPaste() -> String { Self.text("a1_start.paste") }
 
   /// The quickest way in. Tap the link someone sent you, or paste it here.
-  public static func a1StartTheQuickestWayInTap() -> String { text("a1_start.the_quickest_way_in_tap") }
+  public static func a1StartTheQuickestWayInTap() -> String { Self.text("a1_start.the_quickest_way_in_tap") }
 
   /// Your instance.
-  public static func a1StartYourInstance() -> String { text("a1_start.your_instance") }
+  public static func a1StartYourInstance() -> String { Self.text("a1_start.your_instance") }
 
   /// Your instances
-  public static func a1StartYourInstances() -> String { text("a1_start.your_instances") }
+  public static func a1StartYourInstances() -> String { Self.text("a1_start.your_instances") }
 
   /// Your people.
-  public static func a1StartYourPeople() -> String { text("a1_start.your_people") }
+  public static func a1StartYourPeople() -> String { Self.text("a1_start.your_people") }
 
   /// Back to instances
-  public static func a2BackToInstances() -> String { text("a2.back_to_instances") }
+  public static func a2BackToInstances() -> String { Self.text("a2.back_to_instances") }
 
   /// Continue → in {seconds} s
-  public static func a2ContinueInSecondsS(seconds: Int) -> String { text("a2.continue_in_seconds_s", seconds) }
+  public static func a2ContinueInSecondsS(seconds: Int) -> String { Self.text("a2.continue_in_seconds_s", seconds) }
 
   /// Going back to Dilla…
-  public static func a2GoingBackToDilla() -> String { text("a2.going_back_to_dilla") }
+  public static func a2GoingBackToDilla() -> String { Self.text("a2.going_back_to_dilla") }
 
   /// {handle} on {instance}
-  public static func a2HandleOnInstance(handle: String, instance: String) -> String { text("a2.handle_on_instance", handle, instance) }
+  public static func a2HandleOnInstance(handle: String, instance: String) -> String { Self.text("a2.handle_on_instance", handle, instance) }
 
   /// Nothing on this phone can fix it. Open Dilla on the device where this account was made, then sign in here again.
-  public static func a2NothingOnThisPhoneCan() -> String { text("a2.nothing_on_this_phone_can") }
+  public static func a2NothingOnThisPhoneCan() -> String { Self.text("a2.nothing_on_this_phone_can") }
 
   /// Open the sign-in page again
-  public static func a2OpenTheSignInPage() -> String { text("a2.open_the_sign_in_page") }
+  public static func a2OpenTheSignInPage() -> String { Self.text("a2.open_the_sign_in_page") }
 
   /// Sign in with another account
-  public static func a2SignInWithAnotherAccount() -> String { text("a2.sign_in_with_another_account") }
+  public static func a2SignInWithAnotherAccount() -> String { Self.text("a2.sign_in_with_another_account") }
 
   /// Tap the button if nothing happens.
-  public static func a2TapTheButtonIfNothing() -> String { text("a2.tap_the_button_if_nothing") }
+  public static func a2TapTheButtonIfNothing() -> String { Self.text("a2.tap_the_button_if_nothing") }
 
   /// The sign-in page of {instance} is open in a sheet. Finish there; this screen then goes on by itself.
-  public static func a2TheSignInPageOf(instance: String) -> String { text("a2.the_sign_in_page_of", instance) }
+  public static func a2TheSignInPageOf(instance: String) -> String { Self.text("a2.the_sign_in_page_of", instance) }
 
   /// This account can’t be added here yet
-  public static func a2ThisAccountCantBeAdded() -> String { text("a2.this_account_cant_be_added") }
+  public static func a2ThisAccountCantBeAdded() -> String { Self.text("a2.this_account_cant_be_added") }
 
   /// Use username and password
-  public static func a2UseUsernameAndPassword() -> String { text("a2.use_username_and_password") }
+  public static func a2UseUsernameAndPassword() -> String { Self.text("a2.use_username_and_password") }
 
   /// With a passkey.
-  public static func a2WithAPasskey() -> String { text("a2.with_a_passkey") }
+  public static func a2WithAPasskey() -> String { Self.text("a2.with_a_passkey") }
 
   /// You closed the sign-in page. Nothing was changed.
-  public static func a2YouClosedTheSignIn() -> String { text("a2.you_closed_the_sign_in") }
+  public static func a2YouClosedTheSignIn() -> String { Self.text("a2.you_closed_the_sign_in") }
 
   /// You’re signed in
-  public static func a2YoureSignedIn() -> String { text("a2.youre_signed_in") }
+  public static func a2YoureSignedIn() -> String { Self.text("a2.youre_signed_in") }
 
   /// Both open {instance} in a sign-in sheet, then bring you back here.
-  public static func a2Step1BothOpenInstanceInA(instance: String) -> String { text("a2_step_1.both_open_instance_in_a", instance) }
+  public static func a2Step1BothOpenInstanceInA(instance: String) -> String { Self.text("a2_step_1.both_open_instance_in_a", instance) }
 
   /// Have an invite? Create an account
-  public static func a2Step1HaveAnInviteCreateAn() -> String { text("a2_step_1.have_an_invite_create_an") }
+  public static func a2Step1HaveAnInviteCreateAn() -> String { Self.text("a2_step_1.have_an_invite_create_an") }
 
   /// Instances
-  public static func a2Step1Instances() -> String { text("a2_step_1.instances") }
+  public static func a2Step1Instances() -> String { Self.text("a2_step_1.instances") }
 
   /// OTHER WAYS
-  public static func a2Step1OtherWays() -> String { text("a2_step_1.other_ways") }
+  public static func a2Step1OtherWays() -> String { Self.text("a2_step_1.other_ways") }
 
   /// SIGN IN · STEP {n} OF 4
-  public static func a2Step1SignInStepNOf(n: Int) -> String { text("a2_step_1.sign_in_step_n_of", n) }
+  public static func a2Step1SignInStepNOf(n: Int) -> String { Self.text("a2_step_1.sign_in_step_n_of", n) }
 
   /// Digit
-  public static func a2Step2Digit() -> String { text("a2_step_2.digit") }
+  public static func a2Step2Digit() -> String { Self.text("a2_step_2.digit") }
 
   /// Six-digit code
-  public static func a2Step2SixDigitCode() -> String { text("a2_step_2.six_digit_code") }
+  public static func a2Step2SixDigitCode() -> String { Self.text("a2_step_2.six_digit_code") }
 
   /// Your phone can fill the code in. If the authenticator is another app on this phone, go and fetch it: this step waits for you.
-  public static func a2Step2YourPhoneCanFillThe() -> String { text("a2_step_2.your_phone_can_fill_the") }
+  public static func a2Step2YourPhoneCanFillThe() -> String { Self.text("a2_step_2.your_phone_can_fill_the") }
 
   /// Ask the person who invited you, or the host.
-  public static func a3AskThePersonWhoInvited() -> String { text("a3.ask_the_person_who_invited") }
+  public static func a3AskThePersonWhoInvited() -> String { Self.text("a3.ask_the_person_who_invited") }
 
   /// Nothing is lost. Your name, password and recovery key are kept for this sign-up.
-  public static func a3NothingIsLostYourName() -> String { text("a3.nothing_is_lost_your_name") }
+  public static func a3NothingIsLostYourName() -> String { Self.text("a3.nothing_is_lost_your_name") }
 
   /// Use another instance
-  public static func a3UseAnotherInstance() -> String { text("a3.use_another_instance") }
+  public static func a3UseAnotherInstance() -> String { Self.text("a3.use_another_instance") }
 
   /// Already have an account? Sign in
-  public static func a3Step1AlreadyHaveAnAccountSign() -> String { text("a3_step_1.already_have_an_account_sign") }
+  public static func a3Step1AlreadyHaveAnAccountSign() -> String { Self.text("a3_step_1.already_have_an_account_sign") }
 
   /// Connect to {instance}?
-  public static func a3Step1ConnectToInstance(instance: String) -> String { text("a3_step_1.connect_to_instance", instance) }
+  public static func a3Step1ConnectToInstance(instance: String) -> String { Self.text("a3_step_1.connect_to_instance", instance) }
 
   /// NEW INSTANCE
-  public static func a3Step1NewInstance() -> String { text("a3_step_1.new_instance") }
+  public static func a3Step1NewInstance() -> String { Self.text("a3_step_1.new_instance") }
 
   /// Only continue if you recognize this address. Your account and conversations stay with that instance.
-  public static func a3Step1OnlyContinueIfYouRecognize() -> String { text("a3_step_1.only_continue_if_you_recognize") }
+  public static func a3Step1OnlyContinueIfYouRecognize() -> String { Self.text("a3_step_1.only_continue_if_you_recognize") }
 
   /// You opened an invite. Check the address before you go on.
-  public static func a3Step1YouOpenedAnInviteCheck() -> String { text("a3_step_1.you_opened_an_invite_check") }
+  public static func a3Step1YouOpenedAnInviteCheck() -> String { Self.text("a3_step_1.you_opened_an_invite_check") }
 
   /// At least 12 characters. Your phone can suggest and save one.
-  public static func a3Step2AtLeast12CharactersYour() -> String { text("a3_step_2.at_least_12_characters_your") }
+  public static func a3Step2AtLeast12CharactersYour() -> String { Self.text("a3_step_2.at_least_12_characters_your") }
 
   /// Pick a username and a password. Your username is how people mention you.
-  public static func a3Step2PickAUsernameAndA() -> String { text("a3_step_2.pick_a_username_and_a") }
+  public static func a3Step2PickAUsernameAndA() -> String { Self.text("a3_step_2.pick_a_username_and_a") }
 
   /// Dilla never keeps this key and cannot show it again. A password manager or a sheet of paper is a good place for it.
-  public static func a3Step3DillaNeverKeepsThisKey() -> String { text("a3_step_3.dilla_never_keeps_this_key") }
+  public static func a3Step3DillaNeverKeepsThisKey() -> String { Self.text("a3_step_3.dilla_never_keeps_this_key") }
 
   /// I saved it
-  public static func a3Step3ISavedIt() -> String { text("a3_step_3.i_saved_it") }
+  public static func a3Step3ISavedIt() -> String { Self.text("a3_step_3.i_saved_it") }
 
   /// Recovery key, 13 groups of four characters
-  public static func a3Step3RecoveryKey13GroupsOf() -> String { text("a3_step_3.recovery_key_13_groups_of") }
+  public static func a3Step3RecoveryKey13GroupsOf() -> String { Self.text("a3_step_3.recovery_key_13_groups_of") }
 
   /// Save to Files
-  public static func a3Step3SaveToFiles() -> String { text("a3_step_3.save_to_files") }
+  public static func a3Step3SaveToFiles() -> String { Self.text("a3_step_3.save_to_files") }
 
   /// A six-digit code that changes every 30 seconds.
-  public static func a3Step4ASixDigitCodeThat() -> String { text("a3_step_4.a_six_digit_code_that") }
+  public static func a3Step4ASixDigitCodeThat() -> String { Self.text("a3_step_4.a_six_digit_code_that") }
 
   /// Face ID, Touch ID or a security key. Opens {instance} in a sign-in sheet, then brings you back here.
-  public static func a3Step4FaceIdTouchIdOr(instance: String) -> String { text("a3_step_4.face_id_touch_id_or", instance) }
+  public static func a3Step4FaceIdTouchIdOr(instance: String) -> String { Self.text("a3_step_4.face_id_touch_id_or", instance) }
 
   /// Required for signing in on a new device.
-  public static func a3Step4RequiredForSigningInOn() -> String { text("a3_step_4.required_for_signing_in_on") }
+  public static func a3Step4RequiredForSigningInOn() -> String { Self.text("a3_step_4.required_for_signing_in_on") }
 
   /// Add Dilla to your authenticator app, then come back and type the six digits it shows.
-  public static func a3Step5AddDillaToYourAuthenticator() -> String { text("a3_step_5.add_dilla_to_your_authenticator") }
+  public static func a3Step5AddDillaToYourAuthenticator() -> String { Self.text("a3_step_5.add_dilla_to_your_authenticator") }
 
   /// Open authenticator app
-  public static func a3Step5OpenAuthenticatorApp() -> String { text("a3_step_5.open_authenticator_app") }
+  public static func a3Step5OpenAuthenticatorApp() -> String { Self.text("a3_step_5.open_authenticator_app") }
 
   /// Or add it by hand. Setup key
-  public static func a3Step5OrAddItByHand() -> String { text("a3_step_5.or_add_it_by_hand") }
+  public static func a3Step5OrAddItByHand() -> String { Self.text("a3_step_5.or_add_it_by_hand") }
 
   /// Six digits. The app shows a new one every 30 seconds.
-  public static func a3Step5SixDigitsTheAppShows() -> String { text("a3_step_5.six_digits_the_app_shows") }
+  public static func a3Step5SixDigitsTheAppShows() -> String { Self.text("a3_step_5.six_digits_the_app_shows") }
 
   /// This step waits for you. Leaving to fetch the code loses nothing.
-  public static func a3Step5ThisStepWaitsForYou() -> String { text("a3_step_5.this_step_waits_for_you") }
+  public static func a3Step5ThisStepWaitsForYou() -> String { Self.text("a3_step_5.this_step_waits_for_you") }
 
   /// Each backup code signs you in once if you lose your second factor. Keep them with your recovery key.
-  public static func a3Step6EachBackupCodeSignsYou() -> String { text("a3_step_6.each_backup_code_signs_you") }
+  public static func a3Step6EachBackupCodeSignsYou() -> String { Self.text("a3_step_6.each_backup_code_signs_you") }
 
   /// Open Dilla →
-  public static func a3Step6OpenDilla() -> String { text("a3_step_6.open_dilla") }
+  public static func a3Step6OpenDilla() -> String { Self.text("a3_step_6.open_dilla") }
 
   /// Dilla’s terms
-  public static func a3TermsDillasTerms() -> String { text("a3_terms.dillas_terms") }
+  public static func a3TermsDillasTerms() -> String { Self.text("a3_terms.dillas_terms") }
 
   /// for the app
-  public static func a3TermsForTheApp() -> String { text("a3_terms.for_the_app") }
+  public static func a3TermsForTheApp() -> String { Self.text("a3_terms.for_the_app") }
 
   /// I agree to both
-  public static func a3TermsIAgreeToBoth() -> String { text("a3_terms.i_agree_to_both") }
+  public static func a3TermsIAgreeToBoth() -> String { Self.text("a3_terms.i_agree_to_both") }
 
   /// Read
-  public static func a3TermsRead() -> String { text("a3_terms.read") }
+  public static func a3TermsRead() -> String { Self.text("a3_terms.read") }
 
   /// Rules of {instance}
-  public static func a3TermsRulesOfInstance(instance: String) -> String { text("a3_terms.rules_of_instance", instance) }
+  public static func a3TermsRulesOfInstance(instance: String) -> String { Self.text("a3_terms.rules_of_instance", instance) }
 
   /// set by the people who run it
-  public static func a3TermsSetByThePeopleWho() -> String { text("a3_terms.set_by_the_people_who") }
+  public static func a3TermsSetByThePeopleWho() -> String { Self.text("a3_terms.set_by_the_people_who") }
 
   /// You agree to them once, before you can post.
-  public static func a3TermsYouAgreeToThemOnce() -> String { text("a3_terms.you_agree_to_them_once") }
+  public static func a3TermsYouAgreeToThemOnce() -> String { Self.text("a3_terms.you_agree_to_them_once") }
 
   /// Agree to the terms
-  public static func a3TermsStoreAgreeToTheTerms() -> String { text("a3_terms_store.agree_to_the_terms") }
+  public static func a3TermsStoreAgreeToTheTerms() -> String { Self.text("a3_terms_store.agree_to_the_terms") }
 
   /// {instance} · @{name}
-  public static func a4InstanceName(instance: String, name: String) -> String { text("a4.instance_name", instance, name) }
+  public static func a4InstanceName(instance: String, name: String) -> String { Self.text("a4.instance_name", instance, name) }
 
   /// Join one with an invite someone sent you.
-  public static func a4JoinOneWithAnInvite() -> String { text("a4.join_one_with_an_invite") }
+  public static func a4JoinOneWithAnInvite() -> String { Self.text("a4.join_one_with_an_invite") }
 
   /// Continue
-  public static func a5Continue() -> String { text("a5.continue") }
+  public static func a5Continue() -> String { Self.text("a5.continue") }
 
   /// Not now
-  public static func a5NotNow() -> String { text("a5.not_now") }
+  public static func a5NotNow() -> String { Self.text("a5.not_now") }
 
   /// Dilla uses the microphone only while you are in a voice channel or a call, and never while you are muted. You can join and listen without it.
-  public static func a5MicrophoneDillaUsesTheMicrophoneOnly() -> String { text("a5_microphone.dilla_uses_the_microphone_only") }
+  public static func a5MicrophoneDillaUsesTheMicrophoneOnly() -> String { Self.text("a5_microphone.dilla_uses_the_microphone_only") }
 
   /// Join and listen only
-  public static func a5MicrophoneJoinAndListenOnly() -> String { text("a5_microphone.join_and_listen_only") }
+  public static func a5MicrophoneJoinAndListenOnly() -> String { Self.text("a5_microphone.join_and_listen_only") }
 
   /// Talk in {room}
-  public static func a5MicrophoneTalkInLounge(room: String) -> String { text("a5_microphone.talk_in_lounge", room) }
+  public static func a5MicrophoneTalkInLounge(room: String) -> String { Self.text("a5_microphone.talk_in_lounge", room) }
 
   /// Dilla can tell you when someone writes to you directly or calls you. A notification says who and where, never what was written. Everything works without them too.
-  public static func a5NotificationsDillaCanTellYouWhen() -> String { text("a5_notifications.dilla_can_tell_you_when") }
+  public static func a5NotificationsDillaCanTellYouWhen() -> String { Self.text("a5_notifications.dilla_can_tell_you_when") }
 
   /// Hear about messages and calls
-  public static func a5NotificationsHearAboutMessagesAndCalls() -> String { text("a5_notifications.hear_about_messages_and_calls") }
+  public static func a5NotificationsHearAboutMessagesAndCalls() -> String { Self.text("a5_notifications.hear_about_messages_and_calls") }
 
   /// Nothing new
-  public static func activityEmptyTitle() -> String { text("activity.emptyTitle") }
+  public static func activityEmptyTitle() -> String { Self.text("activity.emptyTitle") }
 
   /// Activity
-  public static func activityTitle() -> String { text("activity.title") }
+  public static func activityTitle() -> String { Self.text("activity.title") }
 
   /// unread
-  public static func activityUnread() -> String { text("activity.unread") }
+  public static func activityUnread() -> String { Self.text("activity.unread") }
 
   /// Cancel
-  public static func adminCancel() -> String { text("admin.cancel") }
+  public static func adminCancel() -> String { Self.text("admin.cancel") }
 
   /// You leave every channel and call of {server}. To come back you need an invite.
-  public static func adminLeaveBody(server: String) -> String { text("admin.leave.body", server) }
+  public static func adminLeaveBody(server: String) -> String { Self.text("admin.leave.body", server) }
 
   /// You own {server}, so you cannot leave it. Hand it to another member or delete it.
-  public static func adminLeaveOwner(server: String) -> String { text("admin.leave.owner", server) }
+  public static func adminLeaveOwner(server: String) -> String { Self.text("admin.leave.owner", server) }
 
   /// Leave {server}?
-  public static func adminLeaveTitle(server: String) -> String { text("admin.leave.title", server) }
+  public static func adminLeaveTitle(server: String) -> String { Self.text("admin.leave.title", server) }
 
   /// Voice moved to your other device.
-  public static func afkTakenOver() -> String { text("afk.takenOver") }
+  public static func afkTakenOver() -> String { Self.text("afk.takenOver") }
 
   /// Call back
-  public static func androidCallBack() -> String { text("android.call_back") }
+  public static func androidCallBack() -> String { Self.text("android.call_back") }
 
   /// Leave
-  public static func androidLeave() -> String { text("android.leave") }
+  public static func androidLeave() -> String { Self.text("android.leave") }
 
   /// Mute
-  public static func androidMute() -> String { text("android.mute") }
+  public static func androidMute() -> String { Self.text("android.mute") }
 
   /// Only some people can post in #{name}.
-  public static func announceReadOnly(name: String) -> String { text("announce.readOnly", name) }
+  public static func announceReadOnly(name: String) -> String { Self.text("announce.readOnly", name) }
 
   /// Sign in again
-  public static func bSignInAgain() -> String { text("b.sign_in_again") }
+  public static func bSignInAgain() -> String { Self.text("b.sign_in_again") }
 
   /// Add device →
-  public static func b1AddDevice() -> String { text("b1.add_device") }
+  public static func b1AddDevice() -> String { Self.text("b1.add_device") }
 
   /// History restored
-  public static func b1HistoryRestored() -> String { text("b1.history_restored") }
+  public static func b1HistoryRestored() -> String { Self.text("b1.history_restored") }
 
   /// It is the 52 characters you saved when you created the account. Dilla never keeps it.
-  public static func b1ItIsThe52Characters() -> String { text("b1.it_is_the_52_characters") }
+  public static func b1ItIsThe52Characters() -> String { Self.text("b1.it_is_the_52_characters") }
 
   /// Look at group {group}.
-  public static func b1LookAtGroup(group: String) -> String { text("b1.look_at_group", group) }
+  public static func b1LookAtGroup(group: String) -> String { Self.text("b1.look_at_group", group) }
 
   /// Look at groups {groups}.
-  public static func b1LookAtGroups(groups: String) -> String { text("b1.look_at_groups", groups) }
+  public static func b1LookAtGroups(groups: String) -> String { Self.text("b1.look_at_groups", groups) }
 
   /// Passwords
-  public static func b1Passwords() -> String { text("b1.passwords") }
+  public static func b1Passwords() -> String { Self.text("b1.passwords") }
 
   /// Scan text
-  public static func b1ScanText() -> String { text("b1.scan_text") }
+  public static func b1ScanText() -> String { Self.text("b1.scan_text") }
 
   /// The key in 13 groups of four
-  public static func b1TheKeyIn13Groups() -> String { text("b1.the_key_in_13_groups") }
+  public static func b1TheKeyIn13Groups() -> String { Self.text("b1.the_key_in_13_groups") }
 
   /// This phone is new. Enter your recovery key to read your conversations here.
-  public static func b1ThisPhoneIsNewEnter() -> String { text("b1.this_phone_is_new_enter") }
+  public static func b1ThisPhoneIsNewEnter() -> String { Self.text("b1.this_phone_is_new_enter") }
 
   /// Add this phone with a code
-  public static func b2LaterAddThisPhoneWithA() -> String { text("b2_later.add_this_phone_with_a") }
+  public static func b2LaterAddThisPhoneWithA() -> String { Self.text("b2_later.add_this_phone_with_a") }
 
   /// Scan this with a device that is already signed in. Then compare the digits on both.
-  public static func b2LaterScanThisWithADevice() -> String { text("b2_later.scan_this_with_a_device") }
+  public static func b2LaterScanThisWithADevice() -> String { Self.text("b2_later.scan_this_with_a_device") }
 
   /// Type the recovery key instead
-  public static func b2LaterTypeTheRecoveryKeyInstead() -> String { text("b2_later.type_the_recovery_key_instead") }
+  public static func b2LaterTypeTheRecoveryKeyInstead() -> String { Self.text("b2_later.type_the_recovery_key_instead") }
 
   /// Rename it later in Devices & sync.
-  public static func b3RenameItLaterInDevices() -> String { text("b3.rename_it_later_in_devices") }
+  public static func b3RenameItLaterInDevices() -> String { Self.text("b3.rename_it_later_in_devices") }
 
   /// You can start now. Older messages keep arriving while you use the app, also on mobile data.
-  public static func b3YouCanStartNowOlder() -> String { text("b3.you_can_start_now_older") }
+  public static func b3YouCanStartNowOlder() -> String { Self.text("b3.you_can_start_now_older") }
 
   /// Block
-  public static func blockBlock() -> String { text("block.block") }
+  public static func blockBlock() -> String { Self.text("block.block") }
 
   /// {name} is blocked.
-  public static func blockBlocked(name: String) -> String { text("block.blocked", name) }
+  public static func blockBlocked(name: String) -> String { Self.text("block.blocked", name) }
 
   /// Reload
-  public static func bootErrorAction() -> String { text("boot.error.action") }
+  public static func bootErrorAction() -> String { Self.text("boot.error.action") }
 
   /// Dilla could not start
-  public static func bootErrorStatus() -> String { text("boot.error.status") }
+  public static func bootErrorStatus() -> String { Self.text("boot.error.status") }
 
   /// Starting Dilla
-  public static func bootLoadingStatus() -> String { text("boot.loading.status") }
+  public static func bootLoadingStatus() -> String { Self.text("boot.loading.status") }
 
   /// Forget this device
-  public static func bootRevokedAction() -> String { text("boot.revoked.action") }
+  public static func bootRevokedAction() -> String { Self.text("boot.revoked.action") }
 
   /// Your account no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device.
-  public static func bootRevokedDetail() -> String { text("boot.revoked.detail") }
+  public static func bootRevokedDetail() -> String { Self.text("boot.revoked.detail") }
 
   /// This device was signed out
-  public static func bootRevokedStatus() -> String { text("boot.revoked.status") }
+  public static func bootRevokedStatus() -> String { Self.text("boot.revoked.status") }
 
   /// Reset this device
-  public static func bootStoreLostAction() -> String { text("boot.storeLost.action") }
+  public static func bootStoreLostAction() -> String { Self.text("boot.storeLost.action") }
 
   /// This device can no longer open its saved data
-  public static func bootStoreLostStatus() -> String { text("boot.storeLost.status") }
+  public static func bootStoreLostStatus() -> String { Self.text("boot.storeLost.status") }
 
   /// as @{name}
-  public static func cAsName(name: String) -> String { text("c.as_name", name) }
+  public static func cAsName(name: String) -> String { Self.text("c.as_name", name) }
 
   /// Leaving…
-  public static func cLeaving() -> String { text("c.leaving") }
+  public static func cLeaving() -> String { Self.text("c.leaving") }
 
   /// muted
-  public static func cMuted() -> String { text("c.muted") }
+  public static func cMuted() -> String { Self.text("c.muted") }
 
   /// Sign in to {instance} to use this invite.
-  public static func cSignInToInstanceTo(instance: String) -> String { text("c.sign_in_to_instance_to", instance) }
+  public static func cSignInToInstanceTo(instance: String) -> String { Self.text("c.sign_in_to_instance_to", instance) }
 
   /// Unmute
-  public static func cUnmute() -> String { text("c.unmute") }
+  public static func cUnmute() -> String { Self.text("c.unmute") }
 
   /// You can no longer see #{channel}.
-  public static func cYouCanNoLongerSee(channel: String) -> String { text("c.you_can_no_longer_see", channel) }
+  public static func cYouCanNoLongerSee(channel: String) -> String { Self.text("c.you_can_no_longer_see", channel) }
 
   /// Loading channels…
-  public static func c1LoadingChannels() -> String { text("c1.loading_channels") }
+  public static func c1LoadingChannels() -> String { Self.text("c1.loading_channels") }
 
   /// {name} · {shown} of {total} shown
-  public static func c1NameShownOfTotalShown(name: String, shown: Int, total: Int) -> String { text("c1.name_shown_of_total_shown", name, shown, total) }
+  public static func c1NameShownOfTotalShown(name: String, shown: Int, total: Int) -> String { Self.text("c1.name_shown_of_total_shown", name, shown, total) }
 
   /// slow
-  public static func c1Slow() -> String { text("c1.slow") }
+  public static func c1Slow() -> String { Self.text("c1.slow") }
 
   /// A new server is made in the desktop app. This phone joins by invite.
-  public static func c1C3ServerANewServerIsMade() -> String { text("c1_c3_server.a_new_server_is_made") }
+  public static func c1C3ServerANewServerIsMade() -> String { Self.text("c1_c3_server.a_new_server_is_made") }
 
   /// Add an instance
-  public static func c1C3ServerAddAnInstance() -> String { text("c1_c3_server.add_an_instance") }
+  public static func c1C3ServerAddAnInstance() -> String { Self.text("c1_c3_server.add_an_instance") }
 
   /// by invite
-  public static func c1C3ServerByInvite() -> String { text("c1_c3_server.by_invite") }
+  public static func c1C3ServerByInvite() -> String { Self.text("c1_c3_server.by_invite") }
 
   /// {n} mentions · for one: {n} mention
-  public static func c1C3ServerNMentions(n: Int) -> String { text("c1_c3_server.n_mentions", n) }
+  public static func c1C3ServerNMentions(n: Int) -> String { Self.text("c1_c3_server.n_mentions", n) }
 
   /// Open now
-  public static func c1C3ServerOpenNow() -> String { text("c1_c3_server.open_now") }
+  public static func c1C3ServerOpenNow() -> String { Self.text("c1_c3_server.open_now") }
 
   /// {server}. Close the server list
-  public static func c1C3ServerServerCloseTheServerList(server: String) -> String { text("c1_c3_server.server_close_the_server_list", server) }
+  public static func c1C3ServerServerCloseTheServerList(server: String) -> String { Self.text("c1_c3_server.server_close_the_server_list", server) }
 
   /// sign in
-  public static func c1C3ServerSignIn() -> String { text("c1_c3_server.sign_in") }
+  public static func c1C3ServerSignIn() -> String { Self.text("c1_c3_server.sign_in") }
 
   /// Your servers
-  public static func c1C3ServerYourServers() -> String { text("c1_c3_server.your_servers") }
+  public static func c1C3ServerYourServers() -> String { Self.text("c1_c3_server.your_servers") }
 
   /// Microphone off
-  public static func c1HomeMicrophoneOff() -> String { text("c1_home.microphone_off") }
+  public static func c1HomeMicrophoneOff() -> String { Self.text("c1_home.microphone_off") }
 
   /// {server}. Switch server
-  public static func c1HomeServerSwitchServer(server: String) -> String { text("c1_home.server_switch_server", server) }
+  public static func c1HomeServerSwitchServer(server: String) -> String { Self.text("c1_home.server_switch_server", server) }
 
   /// {server}. Switch server. {n} mentions in other servers · for one: {server}. Switch server. {n} mention in other servers
-  public static func c1HomeServerSwitchServerNMentions(server: String, n: Int) -> String { text("c1_home.server_switch_server_n_mentions", server, n) }
+  public static func c1HomeServerSwitchServerNMentions(server: String, n: Int) -> String { Self.text("c1_home.server_switch_server_n_mentions", server, n) }
 
   /// Both are done in the desktop app.
-  public static func c2BothAreDoneInThe() -> String { text("c2.both_are_done_in_the") }
+  public static func c2BothAreDoneInThe() -> String { Self.text("c2.both_are_done_in_the") }
 
   /// {server} is set to mentions only
-  public static func c2MidgardCrewIsSetTo(server: String) -> String { text("c2.midgard_crew_is_set_to", server) }
+  public static func c2MidgardCrewIsSetTo(server: String) -> String { Self.text("c2.midgard_crew_is_set_to", server) }
 
   /// Notify
-  public static func c2Notify() -> String { text("c2.notify") }
+  public static func c2Notify() -> String { Self.text("c2.notify") }
 
   /// On this iPhone, channels notify only while Dilla is open.
-  public static func c2OnThisIphoneChannelsNotify() -> String { text("c2.on_this_iphone_channels_notify") }
+  public static func c2OnThisIphoneChannelsNotify() -> String { Self.text("c2.on_this_iphone_channels_notify") }
 
   /// {server} is set to all messages
-  public static func c2ServerIsSetToAll(server: String) -> String { text("c2.server_is_set_to_all", server) }
+  public static func c2ServerIsSetToAll(server: String) -> String { Self.text("c2.server_is_set_to_all", server) }
 
   /// {server} is set to nothing
-  public static func c2ServerIsSetToNothing(server: String) -> String { text("c2.server_is_set_to_nothing", server) }
+  public static func c2ServerIsSetToNothing(server: String) -> String { Self.text("c2.server_is_set_to_nothing", server) }
 
   /// Can’t be reached right now. Last connected {time}.
-  public static func c3CantBeReachedRightNow(time: String) -> String { text("c3.cant_be_reached_right_now", time) }
+  public static func c3CantBeReachedRightNow(time: String) -> String { Self.text("c3.cant_be_reached_right_now", time) }
 
   /// direct messages stay readable
-  public static func c3DirectMessagesStayReadable() -> String { text("c3.direct_messages_stay_readable") }
+  public static func c3DirectMessagesStayReadable() -> String { Self.text("c3.direct_messages_stay_readable") }
 
   /// Remove
-  public static func c3Remove() -> String { text("c3.remove") }
+  public static func c3Remove() -> String { Self.text("c3.remove") }
 
   /// Remove this instance?
-  public static func c3RemoveThisInstance() -> String { text("c3.remove_this_instance") }
+  public static func c3RemoveThisInstance() -> String { Self.text("c3.remove_this_instance") }
 
   /// This phone signs out of {instance}. Your account there stays, and so do your other devices.
-  public static func c3ThisPhoneSignsOutOf(instance: String) -> String { text("c3.this_phone_signs_out_of", instance) }
+  public static func c3ThisPhoneSignsOutOf(instance: String) -> String { Self.text("c3.this_phone_signs_out_of", instance) }
 
   /// You join as @{name} on {instance}.
-  public static func c4YouJoinAsNameOn(name: String, instance: String) -> String { text("c4.you_join_as_name_on", name, instance) }
+  public static func c4YouJoinAsNameOn(name: String, instance: String) -> String { Self.text("c4.you_join_as_name_on", name, instance) }
 
   /// {name} declined.
-  public static func callOutgoingDeclined(name: String) -> String { text("call.outgoing.declined", name) }
+  public static func callOutgoingDeclined(name: String) -> String { Self.text("call.outgoing.declined", name) }
 
   /// No answer.
-  public static func callOutgoingNoAnswer() -> String { text("call.outgoing.noAnswer") }
+  public static func callOutgoingNoAnswer() -> String { Self.text("call.outgoing.noAnswer") }
 
   /// {names} not rung: called too recently.
-  public static func callOutgoingNotRung(names: String) -> String { text("call.outgoing.notRung", names) }
+  public static func callOutgoingNotRung(names: String) -> String { Self.text("call.outgoing.notRung", names) }
 
   /// ringing {names}
-  public static func callOutgoingRinging(names: String) -> String { text("call.outgoing.ringing", names) }
+  public static func callOutgoingRinging(names: String) -> String { Self.text("call.outgoing.ringing", names) }
 
   /// Answer
-  public static func callRingAnswer() -> String { text("call.ring.answer") }
+  public static func callRingAnswer() -> String { Self.text("call.ring.answer") }
 
   /// {name} is calling. Answering leaves {where}.
-  public static func callRingBusy(name: String, where: String) -> String { text("call.ring.busy", name, `where`) }
+  public static func callRingBusy(name: String, where: String) -> String { Self.text("call.ring.busy", name, `where`) }
 
   /// Decline
-  public static func callRingDecline() -> String { text("call.ring.decline") }
+  public static func callRingDecline() -> String { Self.text("call.ring.decline") }
 
   /// Call
-  public static func callStart() -> String { text("call.start") }
+  public static func callStart() -> String { Self.text("call.start") }
 
   /// Camera
-  public static func callStageBarCamera() -> String { text("callStage.bar.camera") }
+  public static func callStageBarCamera() -> String { Self.text("callStage.bar.camera") }
 
   /// Deafen
-  public static func callStageBarDeafen() -> String { text("callStage.bar.deafen") }
+  public static func callStageBarDeafen() -> String { Self.text("callStage.bar.deafen") }
 
   /// Mute for me
-  public static func callStageMenuMuteForMe() -> String { text("callStage.menu.muteForMe") }
+  public static func callStageMenuMuteForMe() -> String { Self.text("callStage.menu.muteForMe") }
 
   /// Stream volume
-  public static func callStageMenuStreamVolume() -> String { text("callStage.menu.streamVolume") }
+  public static func callStageMenuStreamVolume() -> String { Self.text("callStage.menu.streamVolume") }
 
   /// User volume
-  public static func callStageMenuVolume() -> String { text("callStage.menu.volume") }
+  public static func callStageMenuVolume() -> String { Self.text("callStage.menu.volume") }
 
   /// Join voice
-  public static func callStagePreviewJoin() -> String { text("callStage.preview.join") }
+  public static func callStagePreviewJoin() -> String { Self.text("callStage.preview.join") }
 
   /// {names} are here
-  public static func callStagePreviewMany(names: String) -> String { text("callStage.preview.many", names) }
+  public static func callStagePreviewMany(names: String) -> String { Self.text("callStage.preview.many", names) }
 
   /// Nobody is here yet
-  public static func callStagePreviewNobody() -> String { text("callStage.preview.nobody") }
+  public static func callStagePreviewNobody() -> String { Self.text("callStage.preview.nobody") }
 
   /// {name} is here
-  public static func callStagePreviewOne(name: String) -> String { text("callStage.preview.one", name) }
+  public static func callStagePreviewOne(name: String) -> String { Self.text("callStage.preview.one", name) }
 
   /// {name} · screen
-  public static func callStageScreenOf(name: String) -> String { text("callStage.screenOf", name) }
+  public static func callStageScreenOf(name: String) -> String { Self.text("callStage.screenOf", name) }
 
   /// {count} watching
-  public static func callStageWatchingSpoken(count: Int) -> String { text("callStage.watching.spoken", count) }
+  public static func callStageWatchingSpoken(count: Int) -> String { Self.text("callStage.watching.spoken", count) }
 
   /// End the call
-  public static func callsystemEndTheCall() -> String { text("callsystem.end_the_call") }
+  public static func callsystemEndTheCall() -> String { Self.text("callsystem.end_the_call") }
 
   /// Open Dilla. The phone unlocks first
-  public static func callsystemOpenDillaThePhoneUnlocks() -> String { text("callsystem.open_dilla_the_phone_unlocks") }
+  public static func callsystemOpenDillaThePhoneUnlocks() -> String { Self.text("callsystem.open_dilla_the_phone_unlocks") }
 
   /// You cannot send messages in #{name}.
-  public static func chpermCannotSend(name: String) -> String { text("chperm.cannotSend", name) }
+  public static func chpermCannotSend(name: String) -> String { Self.text("chperm.cannotSend", name) }
 
   /// Private channel
-  public static func chpermCreatePrivate() -> String { text("chperm.create.private") }
+  public static func chpermCreatePrivate() -> String { Self.text("chperm.create.private") }
 
   /// private
-  public static func chpermPrivateTag() -> String { text("chperm.privateTag") }
+  public static func chpermPrivateTag() -> String { Self.text("chperm.privateTag") }
 
   /// Discard
-  public static func dDiscard() -> String { text("d.discard") }
+  public static func dDiscard() -> String { Self.text("d.discard") }
 
   /// Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later.
-  public static func d1MessagesShowAsSoonAs() -> String { text("d1.messages_show_as_soon_as") }
+  public static func d1MessagesShowAsSoonAs() -> String { Self.text("d1.messages_show_as_soon_as") }
 
   /// This is where the channel begins.
-  public static func d1ThisIsWhereTheChannel() -> String { text("d1.this_is_where_the_channel") }
+  public static func d1ThisIsWhereTheChannel() -> String { Self.text("d1.this_is_where_the_channel") }
 
   /// Blocked message
-  public static func d2BlockedMessage() -> String { text("d2.blocked_message") }
+  public static func d2BlockedMessage() -> String { Self.text("d2.blocked_message") }
 
   /// Hidden text. Tap to show
-  public static func d2HiddenTextTapToShow() -> String { text("d2.hidden_text_tap_to_show") }
+  public static func d2HiddenTextTapToShow() -> String { Self.text("d2.hidden_text_tap_to_show") }
 
   /// Waiting to send · no connection
-  public static func d2WaitingToSendNoConnection() -> String { text("d2.waiting_to_send_no_connection") }
+  public static func d2WaitingToSendNoConnection() -> String { Self.text("d2.waiting_to_send_no_connection") }
 
   /// +{n}
-  public static func d4N(n: Int) -> String { text("d4.n", n) }
+  public static func d4N(n: Int) -> String { Self.text("d4.n", n) }
 
   /// Who reacted
-  public static func d4WhoReacted() -> String { text("d4.who_reacted") }
+  public static func d4WhoReacted() -> String { Self.text("d4.who_reacted") }
 
   /// {n} of {total}
-  public static func d5NOfTotal(n: Int, total: Int) -> String { text("d5.n_of_total", n, total) }
+  public static func d5NOfTotal(n: Int, total: Int) -> String { Self.text("d5.n_of_total", n, total) }
 
   /// Picture {n} of {total}, from {name}
-  public static func d5PictureNOfTotalFrom(n: Int, total: Int, name: String) -> String { text("d5.picture_n_of_total_from", n, total, name) }
+  public static func d5PictureNOfTotalFrom(n: Int, total: Int, name: String) -> String { Self.text("d5.picture_n_of_total_from", n, total, name) }
 
   /// Report
-  public static func d5Report() -> String { text("d5.report") }
+  public static func d5Report() -> String { Self.text("d5.report") }
 
   /// Share
-  public static func d5Share() -> String { text("d5.share") }
+  public static func d5Share() -> String { Self.text("d5.share") }
 
   /// {size} · tap to load
-  public static func d5SizeTapToLoad(size: String) -> String { text("d5.size_tap_to_load", size) }
+  public static func d5SizeTapToLoad(size: String) -> String { Self.text("d5.size_tap_to_load", size) }
 
   /// Getting a preview…
-  public static func d6GettingAPreview() -> String { text("d6.getting_a_preview") }
+  public static func d6GettingAPreview() -> String { Self.text("d6.getting_a_preview") }
 
   /// Attach a photo or file
-  public static func dAChannelAttachAPhotoOrFile() -> String { text("d_a_channel.attach_a_photo_or_file") }
+  public static func dAChannelAttachAPhotoOrFile() -> String { Self.text("d_a_channel.attach_a_photo_or_file") }
 
   /// Back to {server}
-  public static func dAChannelBackToServer(server: String) -> String { text("d_a_channel.back_to_server", server) }
+  public static func dAChannelBackToServer(server: String) -> String { Self.text("d_a_channel.back_to_server", server) }
 
   /// Channel info
-  public static func dAChannelChannelInfo() -> String { text("d_a_channel.channel_info") }
+  public static func dAChannelChannelInfo() -> String { Self.text("d_a_channel.channel_info") }
 
   /// Channel info and members
-  public static func dAChannelChannelInfoAndMembers() -> String { text("d_a_channel.channel_info_and_members") }
+  public static func dAChannelChannelInfoAndMembers() -> String { Self.text("d_a_channel.channel_info_and_members") }
 
   /// {emoji}, {n} reactions · for one: {emoji}, {n} reaction
-  public static func dAChannelEmojiNReactions(emoji: String, n: Int) -> String { text("d_a_channel.emoji_n_reactions", emoji, n) }
+  public static func dAChannelEmojiNReactions(emoji: String, n: Int) -> String { Self.text("d_a_channel.emoji_n_reactions", emoji, n) }
 
   /// {emoji}, {n} reactions, including yours · for one: {emoji}, {n} reaction, including yours
-  public static func dAChannelEmojiNReactionsIncludingYours(emoji: String, n: Int) -> String { text("d_a_channel.emoji_n_reactions_including_yours", emoji, n) }
+  public static func dAChannelEmojiNReactionsIncludingYours(emoji: String, n: Int) -> String { Self.text("d_a_channel.emoji_n_reactions_including_yours", emoji, n) }
 
   /// Message from {name}. Open actions
-  public static func dAChannelMessageFromNameOpenActions(name: String) -> String { text("d_a_channel.message_from_name_open_actions", name) }
+  public static func dAChannelMessageFromNameOpenActions(name: String) -> String { Self.text("d_a_channel.message_from_name_open_actions", name) }
 
   /// Any file on this phone or in the cloud
-  public static func dEAAnyFileOnThisPhone() -> String { text("d_e_a.any_file_on_this_phone") }
+  public static func dEAAnyFileOnThisPhone() -> String { Self.text("d_e_a.any_file_on_this_phone") }
 
   /// Attach
-  public static func dEAAttach() -> String { text("d_e_a.attach") }
+  public static func dEAAttach() -> String { Self.text("d_e_a.attach") }
 
   /// ATTACH · UP TO 10, 25 MB EACH
-  public static func dEAAttachUpTo1025() -> String { text("d_e_a.attach_up_to_10_25") }
+  public static func dEAAttachUpTo1025() -> String { Self.text("d_e_a.attach_up_to_10_25") }
 
   /// Back to messages
-  public static func dEABackToMessages() -> String { text("d_e_a.back_to_messages") }
+  public static func dEABackToMessages() -> String { Self.text("d_e_a.back_to_messages") }
 
   /// Block {name}
-  public static func dEABlockName(name: String) -> String { text("d_e_a.block_name", name) }
+  public static func dEABlockName(name: String) -> String { Self.text("d_e_a.block_name", name) }
 
   /// Call {name}
-  public static func dEACallName(name: String) -> String { text("d_e_a.call_name", name) }
+  public static func dEACallName(name: String) -> String { Self.text("d_e_a.call_name", name) }
 
   /// Conversation info
-  public static func dEAConversationInfo() -> String { text("d_e_a.conversation_info") }
+  public static func dEAConversationInfo() -> String { Self.text("d_e_a.conversation_info") }
 
   /// Files
-  public static func dEAFiles() -> String { text("d_e_a.files") }
+  public static func dEAFiles() -> String { Self.text("d_e_a.files") }
 
   /// Messages from {name}. Open actions
-  public static func dEAMessagesFromNameOpenActions(name: String) -> String { text("d_e_a.messages_from_name_open_actions", name) }
+  public static func dEAMessagesFromNameOpenActions(name: String) -> String { Self.text("d_e_a.messages_from_name_open_actions", name) }
 
   /// More emoji
-  public static func dEAMoreEmoji() -> String { text("d_e_a.more_emoji") }
+  public static func dEAMoreEmoji() -> String { Self.text("d_e_a.more_emoji") }
 
   /// Photos
-  public static func dEAPhotos() -> String { text("d_e_a.photos") }
+  public static func dEAPhotos() -> String { Self.text("d_e_a.photos") }
 
   /// Pick from your library. Dilla sees only what you pick.
-  public static func dEAPickFromYourLibraryDilla() -> String { text("d_e_a.pick_from_your_library_dilla") }
+  public static func dEAPickFromYourLibraryDilla() -> String { Self.text("d_e_a.pick_from_your_library_dilla") }
 
   /// Picture: {file}
-  public static func dEAPictureFile(file: String) -> String { text("d_e_a.picture_file", file) }
+  public static func dEAPictureFile(file: String) -> String { Self.text("d_e_a.picture_file", file) }
 
   /// React with {emoji}
-  public static func dEAReactWithEmoji(emoji: String) -> String { text("d_e_a.react_with_emoji", emoji) }
+  public static func dEAReactWithEmoji(emoji: String) -> String { Self.text("d_e_a.react_with_emoji", emoji) }
 
   /// Report this message
-  public static func dEAReportThisMessage() -> String { text("d_e_a.report_this_message") }
+  public static func dEAReportThisMessage() -> String { Self.text("d_e_a.report_this_message") }
 
   /// {size} · ready to send
-  public static func dEASizeReadyToSend(size: String) -> String { text("d_e_a.size_ready_to_send", size) }
+  public static func dEASizeReadyToSend(size: String) -> String { Self.text("d_e_a.size_ready_to_send", size) }
 
   /// Take a photo now
-  public static func dEATakeAPhotoNow() -> String { text("d_e_a.take_a_photo_now") }
+  public static func dEATakeAPhotoNow() -> String { Self.text("d_e_a.take_a_photo_now") }
 
   /// The place it was taken and other hidden details are removed.
-  public static func dEAThePlaceItWasTaken() -> String { text("d_e_a.the_place_it_was_taken") }
+  public static func dEAThePlaceItWasTaken() -> String { Self.text("d_e_a.the_place_it_was_taken") }
 
   /// This is the iPhone’s own picker. Dilla gets only the photos you choose.
-  public static func dEAThisIsTheIphonesOwn() -> String { text("d_e_a.this_is_the_iphones_own") }
+  public static func dEAThisIsTheIphonesOwn() -> String { Self.text("d_e_a.this_is_the_iphones_own") }
 
   /// {n} devices · for one: One device
-  public static func devicesCapOther(n: Int) -> String { text("devices.cap.other", n) }
+  public static func devicesCapOther(n: Int) -> String { Self.text("devices.cap.other", n) }
 
   /// Rename
-  public static func devicesRename() -> String { text("devices.rename") }
+  public static func devicesRename() -> String { Self.text("devices.rename") }
 
   /// This device is removed from your account and its data here is cleared. You can sign in again later with your password and recovery key. Enter the key to confirm.
-  public static func devicesSignOutBody() -> String { text("devices.signOutBody") }
+  public static func devicesSignOutBody() -> String { Self.text("devices.signOutBody") }
 
   /// Instance
-  public static func diagnosticsInstance() -> String { text("diagnostics.instance") }
+  public static func diagnosticsInstance() -> String { Self.text("diagnostics.instance") }
 
   /// Back to the conversation
-  public static func dmCallBackToTheConversation() -> String { text("dm_call.back_to_the_conversation") }
+  public static func dmCallBackToTheConversation() -> String { Self.text("dm_call.back_to_the_conversation") }
 
   /// Call ended · {time}
-  public static func dmCallCallEndedTime(time: String) -> String { text("dm_call.call_ended_time", time) }
+  public static func dmCallCallEndedTime(time: String) -> String { Self.text("dm_call.call_ended_time", time) }
 
   /// Conversation
-  public static func dmCallConversation() -> String { text("dm_call.conversation") }
+  public static func dmCallConversation() -> String { Self.text("dm_call.conversation") }
 
   /// Earpiece
-  public static func dmCallEarpiece() -> String { text("dm_call.earpiece") }
+  public static func dmCallEarpiece() -> String { Self.text("dm_call.earpiece") }
 
   /// End
-  public static func dmCallEnd() -> String { text("dm_call.end") }
+  public static func dmCallEnd() -> String { Self.text("dm_call.end") }
 
   /// Message
-  public static func dmCallMessage() -> String { text("dm_call.message") }
+  public static func dmCallMessage() -> String { Self.text("dm_call.message") }
 
   /// The call goes on while you read the conversation or lock the phone.
-  public static func dmCallTheCallGoesOnWhile() -> String { text("dm_call.the_call_goes_on_while") }
+  public static func dmCallTheCallGoesOnWhile() -> String { Self.text("dm_call.the_call_goes_on_while") }
 
   /// To the conversation with {name}. The call goes on
-  public static func dmCallToTheConversationWithName(name: String) -> String { text("dm_call.to_the_conversation_with_name", name) }
+  public static func dmCallToTheConversationWithName(name: String) -> String { Self.text("dm_call.to_the_conversation_with_name", name) }
 
   /// You hear no ringing tone. {name}’s devices are ringing.
-  public static func dmCallYouHearNoRingingTone(name: String) -> String { text("dm_call.you_hear_no_ringing_tone", name) }
+  public static func dmCallYouHearNoRingingTone(name: String) -> String { Self.text("dm_call.you_hear_no_ringing_tone", name) }
 
   /// blocked · open Settings
-  public static func eBlockedOpenSettings() -> String { text("e.blocked_open_settings") }
+  public static func eBlockedOpenSettings() -> String { Self.text("e.blocked_open_settings") }
 
   /// paused
-  public static func ePaused() -> String { text("e.paused") }
+  public static func ePaused() -> String { Self.text("e.paused") }
 
   /// waiting for the connection
-  public static func eWaitingForTheConnection() -> String { text("e.waiting_for_the_connection") }
+  public static func eWaitingForTheConnection() -> String { Self.text("e.waiting_for_the_connection") }
 
   /// Editing your message
-  public static func e1EditingYourMessage() -> String { text("e1.editing_your_message") }
+  public static func e1EditingYourMessage() -> String { Self.text("e1.editing_your_message") }
 
   /// {n} characters left · for one: {n} character left
-  public static func e1NCharactersLeft(n: Int) -> String { text("e1.n_characters_left", n) }
+  public static func e1NCharactersLeft(n: Int) -> String { Self.text("e1.n_characters_left", n) }
 
   /// {n} characters too many · for one: {n} character too many
-  public static func e1NCharactersTooMany(n: Int) -> String { text("e1.n_characters_too_many", n) }
+  public static func e1NCharactersTooMany(n: Int) -> String { Self.text("e1.n_characters_too_many", n) }
 
   /// All
-  public static func e2All() -> String { text("e2.all") }
+  public static func e2All() -> String { Self.text("e2.all") }
 
   /// Recent
-  public static func e2Recent() -> String { text("e2.recent") }
+  public static func e2Recent() -> String { Self.text("e2.recent") }
 
   /// Search emoji
-  public static func e2SearchEmoji() -> String { text("e2.search_emoji") }
+  public static func e2SearchEmoji() -> String { Self.text("e2.search_emoji") }
 
   /// A smaller version looks less sharp.
-  public static func e3ASmallerVersionLooksLess() -> String { text("e3.a_smaller_version_looks_less") }
+  public static func e3ASmallerVersionLooksLess() -> String { Self.text("e3.a_smaller_version_looks_less") }
 
   /// Don’t send it
-  public static func e3DontSendIt() -> String { text("e3.dont_send_it") }
+  public static func e3DontSendIt() -> String { Self.text("e3.dont_send_it") }
 
   /// {name} is {size}
-  public static func e3NameIsSize(name: String, size: String) -> String { text("e3.name_is_size", name, size) }
+  public static func e3NameIsSize(name: String, size: String) -> String { Self.text("e3.name_is_size", name, size) }
 
   /// Send a smaller version · about {size}
-  public static func e3SendASmallerVersionAbout(size: String) -> String { text("e3.send_a_smaller_version_about", size) }
+  public static func e3SendASmallerVersionAbout(size: String) -> String { Self.text("e3.send_a_smaller_version_about", size) }
 
   /// Back
-  public static func factorBack() -> String { text("factor.back") }
+  public static func factorBack() -> String { Self.text("factor.back") }
 
   /// Authenticator app
-  public static func factorChooseApp() -> String { text("factor.choose.app") }
+  public static func factorChooseApp() -> String { Self.text("factor.choose.app") }
 
   /// Second factor
-  public static func factorChooseLabel() -> String { text("factor.choose.label") }
+  public static func factorChooseLabel() -> String { Self.text("factor.choose.label") }
 
   /// Passkey
-  public static func factorChoosePasskey() -> String { text("factor.choose.passkey") }
+  public static func factorChoosePasskey() -> String { Self.text("factor.choose.passkey") }
 
   /// Your account needs a second factor before you can continue. {instance} asks every account for one.
-  public static func factorChooseRequired(instance: String) -> String { text("factor.choose.required", instance) }
+  public static func factorChooseRequired(instance: String) -> String { Self.text("factor.choose.required", instance) }
 
   /// Add a second factor
-  public static func factorChooseTitle() -> String { text("factor.choose.title") }
+  public static func factorChooseTitle() -> String { Self.text("factor.choose.title") }
 
   /// Copy
-  public static func factorCodesCopy() -> String { text("factor.codes.copy") }
+  public static func factorCodesCopy() -> String { Self.text("factor.codes.copy") }
 
   /// That did not work ({code}). Try again.
-  public static func factorErrorOther(code: String) -> String { text("factor.error.other", code) }
+  public static func factorErrorOther(code: String) -> String { Self.text("factor.error.other", code) }
 
   /// Waiting for your passkey…
-  public static func factorPasskeyWorking() -> String { text("factor.passkey.working") }
+  public static func factorPasskeyWorking() -> String { Self.text("factor.passkey.working") }
 
   /// Backup codes
-  public static func factorSettingsCodes() -> String { text("factorSettings.codes") }
+  public static func factorSettingsCodes() -> String { Self.text("factorSettings.codes") }
 
   /// {count} of 10 left
-  public static func factorSettingsCodesOther(count: Int) -> String { text("factorSettings.codes.other", count) }
+  public static func factorSettingsCodesOther(count: Int) -> String { Self.text("factorSettings.codes.other", count) }
 
   /// Add passkey
-  public static func factorSettingsPasskeysAdd() -> String { text("factorSettings.passkeys.add") }
+  public static func factorSettingsPasskeysAdd() -> String { Self.text("factorSettings.passkeys.add") }
 
   /// Type your password to change how you sign in.
-  public static func factorSettingsStepUpBody() -> String { text("factorSettings.stepUp.body") }
+  public static func factorSettingsStepUpBody() -> String { Self.text("factorSettings.stepUp.body") }
 
   /// Confirm it is you
-  public static func factorSettingsStepUpTitle() -> String { text("factorSettings.stepUp.title") }
+  public static func factorSettingsStepUpTitle() -> String { Self.text("factorSettings.stepUp.title") }
 
   /// Sign-in
-  public static func factorSettingsTitle() -> String { text("factorSettings.title") }
+  public static func factorSettingsTitle() -> String { Self.text("factorSettings.title") }
 
   /// Add authenticator app
-  public static func factorSettingsTotpAdd() -> String { text("factorSettings.totp.add") }
+  public static func factorSettingsTotpAdd() -> String { Self.text("factorSettings.totp.add") }
 
   /// Sign in with your identity provider
-  public static func factorSigninOidcSubmit() -> String { text("factorSignin.oidc.submit") }
+  public static func factorSigninOidcSubmit() -> String { Self.text("factorSignin.oidc.submit") }
 
   /// Use a backup code
-  public static func factorSigninUseBackup() -> String { text("factorSignin.useBackup") }
+  public static func factorSigninUseBackup() -> String { Self.text("factorSignin.useBackup") }
 
   /// Sign in with a passkey
-  public static func factorSigninUsePasskey() -> String { text("factorSignin.usePasskey") }
+  public static func factorSigninUsePasskey() -> String { Self.text("factorSignin.usePasskey") }
 
   /// Calling {name} leaves {where}.
-  public static func gCallingNameLeavesWhere(name: String, where: String) -> String { text("g.calling_name_leaves_where", name, `where`) }
+  public static func gCallingNameLeavesWhere(name: String, where: String) -> String { Self.text("g.calling_name_leaves_where", name, `where`) }
 
   /// In this conversation
-  public static func gInThisConversation() -> String { text("g.in_this_conversation") }
+  public static func gInThisConversation() -> String { Self.text("g.in_this_conversation") }
 
   /// Message
-  public static func gMessage() -> String { text("g.message") }
+  public static func gMessage() -> String { Self.text("g.message") }
 
   /// On for everyone here.
-  public static func gOnForEveryoneHere() -> String { text("g.on_for_everyone_here") }
+  public static func gOnForEveryoneHere() -> String { Self.text("g.on_for_everyone_here") }
 
   /// in a call · {time}
-  public static func g1InACallTime(time: String) -> String { text("g1.in_a_call_time", time) }
+  public static func g1InACallTime(time: String) -> String { Self.text("g1.in_a_call_time", time) }
 
   /// No messages yet
-  public static func g1NoMessagesYet() -> String { text("g1.no_messages_yet") }
+  public static func g1NoMessagesYet() -> String { Self.text("g1.no_messages_yet") }
 
   /// {online} online · {conversations} conversations · for one: {online} online · {conversations} conversation
-  public static func g1MessagesNOnlineNConversations(online: Int, conversations: Int) -> String { text("g1_messages.n_online_n_conversations", online, conversations) }
+  public static func g1MessagesNOnlineNConversations(online: Int, conversations: Int) -> String { Self.text("g1_messages.n_online_n_conversations", online, conversations) }
 
   /// {n} unread
-  public static func g1MessagesNUnread(n: Int) -> String { text("g1_messages.n_unread", n) }
+  public static func g1MessagesNUnread(n: Int) -> String { Self.text("g1_messages.n_unread", n) }
 
   /// Search members
-  public static func g2SearchMembers() -> String { text("g2.search_members") }
+  public static func g2SearchMembers() -> String { Self.text("g2.search_members") }
 
   /// HISTORY
-  public static func g3History() -> String { text("g3.history") }
+  public static func g3History() -> String { Self.text("g3.history") }
 
   /// On for you. Not yet for {name}.
-  public static func g3OnForYouNotYet(name: String) -> String { text("g3.on_for_you_not_yet", name) }
+  public static func g3OnForYouNotYet(name: String) -> String { Self.text("g3.on_for_you_not_yet", name) }
 
   /// SAFETY
-  public static func g3Safety() -> String { text("g3.safety") }
+  public static func g3Safety() -> String { Self.text("g3.safety") }
 
   /// To report something, press and hold the message.
-  public static func g3ToReportSomethingPressAnd() -> String { text("g3.to_report_something_press_and") }
+  public static func g3ToReportSomethingPressAnd() -> String { Self.text("g3.to_report_something_press_and") }
 
   /// Mentions, direct messages and missed calls show up here.
-  public static func g4MentionsDirectMessagesAndMissed() -> String { text("g4.mentions_direct_messages_and_missed") }
+  public static func g4MentionsDirectMessagesAndMissed() -> String { Self.text("g4.mentions_direct_messages_and_missed") }
 
   /// EARLIER
-  public static func g4ActivityEarlier() -> String { text("g4_activity.earlier") }
+  public static func g4ActivityEarlier() -> String { Self.text("g4_activity.earlier") }
 
   /// mentioned you:
-  public static func g4ActivityMentionedYou() -> String { text("g4_activity.mentioned_you") }
+  public static func g4ActivityMentionedYou() -> String { Self.text("g4_activity.mentioned_you") }
 
   /// Mentions, unread direct messages and missed calls.
-  public static func g4ActivityMentionsUnreadDirectMessagesAnd() -> String { text("g4_activity.mentions_unread_direct_messages_and") }
+  public static func g4ActivityMentionsUnreadDirectMessagesAnd() -> String { Self.text("g4_activity.mentions_unread_direct_messages_and") }
 
   /// Missed call
-  public static func g4ActivityMissedCall() -> String { text("g4_activity.missed_call") }
+  public static func g4ActivityMissedCall() -> String { Self.text("g4_activity.missed_call") }
 
   /// NEW · {n}
-  public static func g4ActivityNewN(n: Int) -> String { text("g4_activity.new_n", n) }
+  public static func g4ActivityNewN(n: Int) -> String { Self.text("g4_activity.new_n", n) }
 
   /// Show older
-  public static func g4ActivityShowOlder() -> String { text("g4_activity.show_older") }
+  public static func g4ActivityShowOlder() -> String { Self.text("g4_activity.show_older") }
 
   /// Direct messages
-  public static func g5DirectMessages() -> String { text("g5.direct_messages") }
+  public static func g5DirectMessages() -> String { Self.text("g5.direct_messages") }
 
   /// Everywhere
-  public static func g5Everywhere() -> String { text("g5.everywhere") }
+  public static func g5Everywhere() -> String { Self.text("g5.everywhere") }
 
   /// In #{channel}
-  public static func g5InChannel(channel: String) -> String { text("g5.in_channel", channel) }
+  public static func g5InChannel(channel: String) -> String { Self.text("g5.in_channel", channel) }
 
   /// This phone holds messages since {date}. Older ones may be on your other devices.
-  public static func g5ThisPhoneHoldsMessagesSince(date: String) -> String { text("g5.this_phone_holds_messages_since", date) }
+  public static func g5ThisPhoneHoldsMessagesSince(date: String) -> String { Self.text("g5.this_phone_holds_messages_since", date) }
 
   /// no longer in {server}
-  public static func hNoLongerInServer(server: String) -> String { text("h.no_longer_in_server", server) }
+  public static func hNoLongerInServer(server: String) -> String { Self.text("h.no_longer_in_server", server) }
 
   /// Unblock
-  public static func hUnblock() -> String { text("h.unblock") }
+  public static func hUnblock() -> String { Self.text("h.unblock") }
 
   /// No notification reaches this phone and no call rings. A missed call leaves a quiet line in the conversation. It applies to all your devices.
-  public static func h1NoNotificationReachesThisPhone() -> String { text("h1.no_notification_reaches_this_phone") }
+  public static func h1NoNotificationReachesThisPhone() -> String { Self.text("h1.no_notification_reaches_this_phone") }
 
   /// Report a message…
-  public static func h1ReportAMessage() -> String { text("h1.report_a_message") }
+  public static func h1ReportAMessage() -> String { Self.text("h1.report_a_message") }
 
   /// You choose one of {name}’s messages.
-  public static func h1YouChooseOneOfName(name: String) -> String { text("h1.you_choose_one_of_name", name) }
+  public static func h1YouChooseOneOfName(name: String) -> String { Self.text("h1.you_choose_one_of_name", name) }
 
   /// You look offline to others.
-  public static func h1YouLookOfflineToOthers() -> String { text("h1.you_look_offline_to_others") }
+  public static func h1YouLookOfflineToOthers() -> String { Self.text("h1.you_look_offline_to_others") }
 
   /// Your status
-  public static func h1YourStatus() -> String { text("h1.your_status") }
+  public static func h1YourStatus() -> String { Self.text("h1.your_status") }
 
   /// Also block {name}
-  public static func h2H3ReportAlsoBlockName(name: String) -> String { text("h2_h3_report.also_block_name", name) }
+  public static func h2H3ReportAlsoBlockName(name: String) -> String { Self.text("h2_h3_report.also_block_name", name) }
 
   /// Blocked message — show
-  public static func h2H3ReportBlockedMessageShow() -> String { text("h2_h3_report.blocked_message_show") }
+  public static func h2H3ReportBlockedMessageShow() -> String { Self.text("h2_h3_report.blocked_message_show") }
 
   /// In a voice channel you still hear {name} until you mute {name} for yourself.
-  public static func h2H3ReportInAVoiceChannelYou(name: String) -> String { text("h2_h3_report.in_a_voice_channel_you", name) }
+  public static func h2H3ReportInAVoiceChannelYou(name: String) -> String { Self.text("h2_h3_report.in_a_voice_channel_you", name) }
 
   /// {instance} refused it ({code}).
-  public static func h2H3ReportInstanceRefusedItCode(instance: String, code: String) -> String { text("h2_h3_report.instance_refused_it_code", instance, code) }
+  public static func h2H3ReportInstanceRefusedItCode(instance: String, code: String) -> String { Self.text("h2_h3_report.instance_refused_it_code", instance, code) }
 
   /// {instance} refused it ({code}). Try again, or tell the host another way.
-  public static func h2H3ReportInstanceRefusedItCodeTry(instance: String, code: String) -> String { text("h2_h3_report.instance_refused_it_code_try", instance, code) }
+  public static func h2H3ReportInstanceRefusedItCodeTry(instance: String, code: String) -> String { Self.text("h2_h3_report.instance_refused_it_code_try", instance, code) }
 
   /// It was deleted while you were reporting it, so there is nothing left to send.
-  public static func h2H3ReportItWasDeletedWhileYou() -> String { text("h2_h3_report.it_was_deleted_while_you") }
+  public static func h2H3ReportItWasDeletedWhileYou() -> String { Self.text("h2_h3_report.it_was_deleted_while_you") }
 
   /// {name}’s messages fold away and {name} can’t ring you. {name} is not told.
-  public static func h2H3ReportNameSMessagesFoldAway(name: String) -> String { text("h2_h3_report.name_s_messages_fold_away", name) }
+  public static func h2H3ReportNameSMessagesFoldAway(name: String) -> String { Self.text("h2_h3_report.name_s_messages_fold_away", name) }
 
   /// Not sent: no connection
-  public static func h2H3ReportNotSentNoConnection() -> String { text("h2_h3_report.not_sent_no_connection") }
+  public static func h2H3ReportNotSentNoConnection() -> String { Self.text("h2_h3_report.not_sent_no_connection") }
 
   /// Report sent
-  public static func h2H3ReportReportSent() -> String { text("h2_h3_report.report_sent") }
+  public static func h2H3ReportReportSent() -> String { Self.text("h2_h3_report.report_sent") }
 
   /// Send report
-  public static func h2H3ReportSendReport() -> String { text("h2_h3_report.send_report") }
+  public static func h2H3ReportSendReport() -> String { Self.text("h2_h3_report.send_report") }
 
   /// Send report and block {name}
-  public static func h2H3ReportSendReportAndBlockName(name: String) -> String { text("h2_h3_report.send_report_and_block_name", name) }
+  public static func h2H3ReportSendReportAndBlockName(name: String) -> String { Self.text("h2_h3_report.send_report_and_block_name", name) }
 
   /// Sending…
-  public static func h2H3ReportSending() -> String { text("h2_h3_report.sending") }
+  public static func h2H3ReportSending() -> String { Self.text("h2_h3_report.sending") }
 
   /// Sending opens this one message to them. That is your choice.
-  public static func h2H3ReportSendingOpensThisOneMessage() -> String { text("h2_h3_report.sending_opens_this_one_message") }
+  public static func h2H3ReportSendingOpensThisOneMessage() -> String { Self.text("h2_h3_report.sending_opens_this_one_message") }
 
   /// The people who run {instance} can now read that message. There is no answer in the app.
-  public static func h2H3ReportThePeopleWhoRunCan(instance: String) -> String { text("h2_h3_report.the_people_who_run_can", instance) }
+  public static func h2H3ReportThePeopleWhoRunCan(instance: String) -> String { Self.text("h2_h3_report.the_people_who_run_can", instance) }
 
   /// The people who run {instance}. Not the moderators of {server}. {name} is not told, but would see it if {name} helps run this instance.
-  public static func h2H3ReportThePeopleWhoRunInstance(instance: String, server: String, name: String) -> String { text("h2_h3_report.the_people_who_run_instance", instance, server, name) }
+  public static func h2H3ReportThePeopleWhoRunInstance(instance: String, server: String, name: String) -> String { Self.text("h2_h3_report.the_people_who_run_instance", instance, server, name) }
 
   /// The report was not accepted
-  public static func h2H3ReportTheReportWasNotAccepted() -> String { text("h2_h3_report.the_report_was_not_accepted") }
+  public static func h2H3ReportTheReportWasNotAccepted() -> String { Self.text("h2_h3_report.the_report_was_not_accepted") }
 
   /// The report was not sent and is not kept. Send it again when you are connected.
-  public static func h2H3ReportTheReportWasNotSent() -> String { text("h2_h3_report.the_report_was_not_sent") }
+  public static func h2H3ReportTheReportWasNotSent() -> String { Self.text("h2_h3_report.the_report_was_not_sent") }
 
   /// This message was deleted
-  public static func h2H3ReportThisMessageWasDeleted() -> String { text("h2_h3_report.this_message_was_deleted") }
+  public static func h2H3ReportThisMessageWasDeleted() -> String { Self.text("h2_h3_report.this_message_was_deleted") }
 
   /// This one message as {name} sent it, with your name and the time. No reason, no note, and nothing else from #{channel}.
-  public static func h2H3ReportThisOneMessageAsTor(name: String, channel: String) -> String { text("h2_h3_report.this_one_message_as_tor", name, channel) }
+  public static func h2H3ReportThisOneMessageAsTor(name: String, channel: String) -> String { Self.text("h2_h3_report.this_one_message_as_tor", name, channel) }
 
   /// WHAT IS SENT
-  public static func h2H3ReportWhatIsSent() -> String { text("h2_h3_report.what_is_sent") }
+  public static func h2H3ReportWhatIsSent() -> String { Self.text("h2_h3_report.what_is_sent") }
 
   /// WHO READS IT
-  public static func h2H3ReportWhoReadsIt() -> String { text("h2_h3_report.who_reads_it") }
+  public static func h2H3ReportWhoReadsIt() -> String { Self.text("h2_h3_report.who_reads_it") }
 
   /// You reported this message
-  public static func h2H3ReportYouReportedThisMessage() -> String { text("h2_h3_report.you_reported_this_message") }
+  public static func h2H3ReportYouReportedThisMessage() -> String { Self.text("h2_h3_report.you_reported_this_message") }
 
   /// Blocked people can’t ring you, and their messages don’t count as unread. They are not told. For now this iPhone may still show “New message”, without a name, when a blocked person writes.
-  public static func h2TooLateBlockedPeopleCantRingYou() -> String { text("h2_too_late.blocked_people_cant_ring_you") }
+  public static func h2TooLateBlockedPeopleCantRingYou() -> String { Self.text("h2_too_late.blocked_people_cant_ring_you") }
 
   /// {instance} no longer holds it, so there is nothing to send. In direct messages the host keeps a message only until everyone’s devices have it, and 30 days at most.
-  public static func h2TooLateInstanceNoLongerHoldsIt(instance: String) -> String { text("h2_too_late.instance_no_longer_holds_it", instance) }
+  public static func h2TooLateInstanceNoLongerHoldsIt(instance: String) -> String { Self.text("h2_too_late.instance_no_longer_holds_it", instance) }
 
   /// This message can no longer be reported
-  public static func h2TooLateThisMessageCanNoLonger() -> String { text("h2_too_late.this_message_can_no_longer") }
+  public static func h2TooLateThisMessageCanNoLonger() -> String { Self.text("h2_too_late.this_message_can_no_longer") }
 
   /// You can still block {name}.
-  public static func h2TooLateYouCanStillBlockName(name: String) -> String { text("h2_too_late.you_can_still_block_name", name) }
+  public static func h2TooLateYouCanStillBlockName(name: String) -> String { Self.text("h2_too_late.you_can_still_block_name", name) }
 
   /// This file is no longer available.
-  public static func historyAttachmentExpired() -> String { text("history.attachmentExpired") }
+  public static func historyAttachmentExpired() -> String { Self.text("history.attachmentExpired") }
 
   /// Share this conversation’s history with people added later
-  public static func historyDmOptIn() -> String { text("history.dmOptIn") }
+  public static func historyDmOptIn() -> String { Self.text("history.dmOptIn") }
 
   /// History is shared only if everyone here turns this on.
-  public static func historyDmOptInHint() -> String { text("history.dmOptIn.hint") }
+  public static func historyDmOptInHint() -> String { Self.text("history.dmOptIn.hint") }
 
   /// Some earlier messages weren’t shared
-  public static func historyGap() -> String { text("history.gap") }
+  public static func historyGap() -> String { Self.text("history.gap") }
 
   /// Getting earlier messages…
-  public static func historyLoading() -> String { text("history.loading") }
+  public static func historyLoading() -> String { Self.text("history.loading") }
 
   /// Shared by {name}
-  public static func historySharedBy(name: String) -> String { text("history.sharedBy", name) }
+  public static func historySharedBy(name: String) -> String { Self.text("history.sharedBy", name) }
 
   /// Direct messages stay between you and the people in them.
-  public static func homeEmptyBody() -> String { text("home.empty.body") }
+  public static func homeEmptyBody() -> String { Self.text("home.empty.body") }
 
   /// Home
-  public static func homeTab() -> String { text("home.tab") }
+  public static func homeTab() -> String { Self.text("home.tab") }
 
   /// mentioned you · #{channel} · {server}
-  public static func iMentionedYouChannelServer(channel: String, server: String) -> String { text("i.mentioned_you_channel_server", channel, server) }
+  public static func iMentionedYouChannelServer(channel: String, server: String) -> String { Self.text("i.mentioned_you_channel_server", channel, server) }
 
   /// Open Dilla to read it
-  public static func iOpenDillaToReadIt() -> String { text("i.open_dilla_to_read_it") }
+  public static func iOpenDillaToReadIt() -> String { Self.text("i.open_dilla_to_read_it") }
 
   /// Mentions may not reach this iPhone
-  public static func i1MentionsMayNotReachThis() -> String { text("i1.mentions_may_not_reach_this") }
+  public static func i1MentionsMayNotReachThis() -> String { Self.text("i1.mentions_may_not_reach_this") }
 
   /// {n} new messages · for one: {n} new message
-  public static func i1NNewMessages(n: Int) -> String { text("i1.n_new_messages", n) }
+  public static func i1NNewMessages(n: Int) -> String { Self.text("i1.n_new_messages", n) }
 
   /// {name} · {instance}
-  public static func i1NameInstance(name: String, instance: String) -> String { text("i1.name_instance", name, instance) }
+  public static func i1NameInstance(name: String, instance: String) -> String { Self.text("i1.name_instance", name, instance) }
 
   /// New activity
-  public static func i1NewActivity() -> String { text("i1.new_activity") }
+  public static func i1NewActivity() -> String { Self.text("i1.new_activity") }
 
   /// New message
-  public static func i1NewMessage() -> String { text("i1.new_message") }
+  public static func i1NewMessage() -> String { Self.text("i1.new_message") }
 
   /// Notification settings
-  public static func i1NotificationSettings() -> String { text("i1.notification_settings") }
+  public static func i1NotificationSettings() -> String { Self.text("i1.notification_settings") }
 
   /// OK
-  public static func i1Ok() -> String { text("i1.ok") }
+  public static func i1Ok() -> String { Self.text("i1.ok") }
 
   /// While Dilla is closed, this iPhone is told about direct messages and calls. A mention in a channel may not reach it. You see it when you open Dilla.
-  public static func i1WhileDillaIsClosedThis() -> String { text("i1.while_dilla_is_closed_this") }
+  public static func i1WhileDillaIsClosedThis() -> String { Self.text("i1.while_dilla_is_closed_this") }
 
   /// #{channel} · {server}
-  public static func i1AndroidChannelServer(channel: String, server: String) -> String { text("i1_android.channel_server", channel, server) }
+  public static func i1AndroidChannelServer(channel: String, server: String) -> String { Self.text("i1_android.channel_server", channel, server) }
 
   /// A mention in a channel may not reach this iPhone while Dilla is closed. Direct messages and calls do.
-  public static func i2AMentionInAChannel() -> String { text("i2.a_mention_in_a_channel") }
+  public static func i2AMentionInAChannel() -> String { Self.text("i2.a_mention_in_a_channel") }
 
   /// Dilla works without them: you see what is new when you open it. Your choices below are kept and apply once notifications are allowed.
-  public static func i2DillaWorksWithoutThemYou() -> String { text("i2.dilla_works_without_them_you") }
+  public static func i2DillaWorksWithoutThemYou() -> String { Self.text("i2.dilla_works_without_them_you") }
 
   /// Do not disturb is on
-  public static func i2DoNotDisturbIsOn() -> String { text("i2.do_not_disturb_is_on") }
+  public static func i2DoNotDisturbIsOn() -> String { Self.text("i2.do_not_disturb_is_on") }
 
   /// Nothing notifies and no call rings, on any of your devices.
-  public static func i2NothingNotifiesAndNoCall() -> String { text("i2.nothing_notifies_and_no_call") }
+  public static func i2NothingNotifiesAndNoCall() -> String { Self.text("i2.nothing_notifies_and_no_call") }
 
   /// ON THIS IPHONE
-  public static func i2OnThisIphone() -> String { text("i2.on_this_iphone") }
+  public static func i2OnThisIphone() -> String { Self.text("i2.on_this_iphone") }
 
   /// Sounds, badges and banners
-  public static func i2SoundsBadgesAndBanners() -> String { text("i2.sounds_badges_and_banners") }
+  public static func i2SoundsBadgesAndBanners() -> String { Self.text("i2.sounds_badges_and_banners") }
 
   /// System settings
-  public static func i2SystemSettings() -> String { text("i2.system_settings") }
+  public static func i2SystemSettings() -> String { Self.text("i2.system_settings") }
 
   /// Turn off
-  public static func i2TurnOff() -> String { text("i2.turn_off") }
+  public static func i2TurnOff() -> String { Self.text("i2.turn_off") }
 
   /// Direct message
-  public static func i3DirectMessage() -> String { text("i3.direct_message") }
+  public static func i3DirectMessage() -> String { Self.text("i3.direct_message") }
 
   /// It was deleted. This is where it was.
-  public static func i3ItWasDeletedThisIs() -> String { text("i3.it_was_deleted_this_is") }
+  public static func i3ItWasDeletedThisIs() -> String { Self.text("i3.it_was_deleted_this_is") }
 
   /// Deafened
-  public static func jDeafened() -> String { text("j.deafened") }
+  public static func jDeafened() -> String { Self.text("j.deafened") }
 
   /// Join {room}?
-  public static func jJoinRoom(room: String) -> String { text("j.join_room", room) }
+  public static func jJoinRoom(room: String) -> String { Self.text("j.join_room", room) }
 
   /// Join voice · leaves {where}
-  public static func jJoinVoiceLeavesWhere(where: String) -> String { text("j.join_voice_leaves_where", `where`) }
+  public static func jJoinVoiceLeavesWhere(where: String) -> String { Self.text("j.join_voice_leaves_where", `where`) }
 
   /// The connection was lost
-  public static func jTheConnectionWasLost() -> String { text("j.the_connection_was_lost") }
+  public static func jTheConnectionWasLost() -> String { Self.text("j.the_connection_was_lost") }
 
   /// Calls can’t get through on this network
-  public static func j1CallsCantGetThroughOn() -> String { text("j1.calls_cant_get_through_on") }
+  public static func j1CallsCantGetThroughOn() -> String { Self.text("j1.calls_cant_get_through_on") }
 
   /// Contact the host
-  public static func j1ContactTheHost() -> String { text("j1.contact_the_host") }
+  public static func j1ContactTheHost() -> String { Self.text("j1.contact_the_host") }
 
   /// {n} of {max} are here. A place opens when someone leaves. · for one: {n} of {max} is here. A place opens when someone leaves.
-  public static func j1NOfMaxAreHere(n: Int, max: Int) -> String { text("j1.n_of_max_are_here", n, max) }
+  public static func j1NOfMaxAreHere(n: Int, max: Int) -> String { Self.text("j1.n_of_max_are_here", n, max) }
 
   /// Some mobile networks block calls. Whether one gets through depends on how {instance} is set up. Wi-Fi usually works.
-  public static func j1SomeMobileNetworksBlockCalls(instance: String) -> String { text("j1.some_mobile_networks_block_calls", instance) }
+  public static func j1SomeMobileNetworksBlockCalls(instance: String) -> String { Self.text("j1.some_mobile_networks_block_calls", instance) }
 
   /// Try again
-  public static func j1TryAgain() -> String { text("j1.try_again") }
+  public static func j1TryAgain() -> String { Self.text("j1.try_again") }
 
   /// Opening this channel sends nothing. Your microphone turns on when you join.
-  public static func j1BeforeJoiningOpeningThisChannelSendsNothing() -> String { text("j1_before_joining.opening_this_channel_sends_nothing") }
+  public static func j1BeforeJoiningOpeningThisChannelSendsNothing() -> String { Self.text("j1_before_joining.opening_this_channel_sends_nothing") }
 
   /// sharing a screen
-  public static func j1BeforeJoiningSharingAScreen() -> String { text("j1_before_joining.sharing_a_screen") }
+  public static func j1BeforeJoiningSharingAScreen() -> String { Self.text("j1_before_joining.sharing_a_screen") }
 
   /// voice channel · {server}
-  public static func j1BeforeJoiningVoiceChannelServer(server: String) -> String { text("j1_before_joining.voice_channel_server", server) }
+  public static func j1BeforeJoiningVoiceChannelServer(server: String) -> String { Self.text("j1_before_joining.voice_channel_server", server) }
 
   /// {name} speaking
-  public static func j3MiraSpeaking(name: String) -> String { text("j3.mira_speaking", name) }
+  public static func j3MiraSpeaking(name: String) -> String { Self.text("j3.mira_speaking", name) }
 
   /// pause mutes you
-  public static func j3PauseMutesYou() -> String { text("j3.pause_mutes_you") }
+  public static func j3PauseMutesYou() -> String { Self.text("j3.pause_mutes_you") }
 
   /// Pause: mutes your microphone
-  public static func j3PauseMutesYourMicrophone() -> String { text("j3.pause_mutes_your_microphone") }
+  public static func j3PauseMutesYourMicrophone() -> String { Self.text("j3.pause_mutes_your_microphone") }
 
   /// Rejoin
-  public static func j3Rejoin() -> String { text("j3.rejoin") }
+  public static func j3Rejoin() -> String { Self.text("j3.rejoin") }
 
   /// Rejoining {room}…
-  public static func j3RejoiningRoom(room: String) -> String { text("j3.rejoining_room", room) }
+  public static func j3RejoiningRoom(room: String) -> String { Self.text("j3.rejoining_room", room) }
 
   /// {room} · {server}
-  public static func j3RoomServer(room: String, server: String) -> String { text("j3.room_server", room, server) }
+  public static func j3RoomServer(room: String, server: String) -> String { Self.text("j3.room_server", room, server) }
 
   /// This can take up to 30 seconds
-  public static func j3ThisCanTakeUpTo() -> String { text("j3.this_can_take_up_to") }
+  public static func j3ThisCanTakeUpTo() -> String { Self.text("j3.this_can_take_up_to") }
 
   /// Voice connected · microphone on
-  public static func j3VoiceConnectedMicrophoneOn() -> String { text("j3.voice_connected_microphone_on") }
+  public static func j3VoiceConnectedMicrophoneOn() -> String { Self.text("j3.voice_connected_microphone_on") }
 
   /// You are no longer in {room}: the connection was lost.
-  public static func j3YouAreNoLongerIn(room: String) -> String { text("j3.you_are_no_longer_in", room) }
+  public static func j3YouAreNoLongerIn(room: String) -> String { Self.text("j3.you_are_no_longer_in", room) }
 
   /// Leave voice
-  public static func j3HomeDuringLeaveVoice() -> String { text("j3_home_during.leave_voice") }
+  public static func j3HomeDuringLeaveVoice() -> String { Self.text("j3_home_during.leave_voice") }
 
   /// {n} in voice · you
-  public static func j3HomeDuringNInVoiceYou(n: Int) -> String { text("j3_home_during.n_in_voice_you", n) }
+  public static func j3HomeDuringNInVoiceYou(n: Int) -> String { Self.text("j3_home_during.n_in_voice_you", n) }
 
   /// {name}’s screen, live. Back to Dilla
-  public static func j3HomeDuringNameSScreenLiveDilla(name: String) -> String { text("j3_home_during.name_s_screen_live_dilla", name) }
+  public static func j3HomeDuringNameSScreenLiveDilla(name: String) -> String { Self.text("j3_home_during.name_s_screen_live_dilla", name) }
 
   /// {name}’s screen, live. Back to the room
-  public static func j3HomeDuringNameSScreenLiveRoom(name: String) -> String { text("j3_home_during.name_s_screen_live_room", name) }
+  public static func j3HomeDuringNameSScreenLiveRoom(name: String) -> String { Self.text("j3_home_during.name_s_screen_live_room", name) }
 
   /// Voice connected in {room}. Return to the call
-  public static func j3HomeDuringVoiceConnectedInRoomReturn(room: String) -> String { text("j3_home_during.voice_connected_in_room_return", room) }
+  public static func j3HomeDuringVoiceConnectedInRoomReturn(room: String) -> String { Self.text("j3_home_during.voice_connected_in_room_return", room) }
 
   /// This invite is expired, used up or unknown.
-  public static func joinErrorInvalid() -> String { text("join.error.invalid") }
+  public static func joinErrorInvalid() -> String { Self.text("join.error.invalid") }
 
   /// A server invite, as a code or a link.
-  public static func joinInviteHint() -> String { text("join.inviteHint") }
+  public static func joinInviteHint() -> String { Self.text("join.inviteHint") }
 
   /// Join
-  public static func joinSubmit() -> String { text("join.submit") }
+  public static func joinSubmit() -> String { Self.text("join.submit") }
 
   /// Join a server
-  public static func joinTitle() -> String { text("join.title") }
+  public static func joinTitle() -> String { Self.text("join.title") }
 
   /// Call again
-  public static func kCallAgain() -> String { text("k.call_again") }
+  public static func kCallAgain() -> String { Self.text("k.call_again") }
 
   /// Call cancelled.
-  public static func kCallCancelled() -> String { text("k.call_cancelled") }
+  public static func kCallCancelled() -> String { Self.text("k.call_cancelled") }
 
   /// Missed call · safety number changed
-  public static func kMissedCallSafetyNumberChanged() -> String { text("k.missed_call_safety_number_changed") }
+  public static func kMissedCallSafetyNumberChanged() -> String { Self.text("k.missed_call_safety_number_changed") }
 
   /// {name}’s devices are offline. Nothing rang.
-  public static func kNameSDevicesAreOffline(name: String) -> String { text("k.name_s_devices_are_offline", name) }
+  public static func kNameSDevicesAreOffline(name: String) -> String { Self.text("k.name_s_devices_are_offline", name) }
 
   /// Rings for up to 30 seconds
-  public static func kRingsForUpTo30() -> String { text("k.rings_for_up_to_30") }
+  public static func kRingsForUpTo30() -> String { Self.text("k.rings_for_up_to_30") }
 
   /// {caller} · {group}
-  public static func k1CallerGroup(caller: String, group: String) -> String { text("k1.caller_group", caller, group) }
+  public static func k1CallerGroup(caller: String, group: String) -> String { Self.text("k1.caller_group", caller, group) }
 
   /// hears nothing from you
-  public static func k1HearsNothingFromYou() -> String { text("k1.hears_nothing_from_you") }
+  public static func k1HearsNothingFromYou() -> String { Self.text("k1.hears_nothing_from_you") }
 
   /// Incoming call
-  public static func k1IncomingCall() -> String { text("k1.incoming_call") }
+  public static func k1IncomingCall() -> String { Self.text("k1.incoming_call") }
 
   /// Dilla Audio
-  public static func k1TheSystemDillaAudio() -> String { text("k1_the_system.dilla_audio") }
+  public static func k1TheSystemDillaAudio() -> String { Self.text("k1_the_system.dilla_audio") }
 
   /// Back to messages. The call goes on
-  public static func k3DmDuringBackToMessagesTheCall() -> String { text("k3_dm_during.back_to_messages_the_call") }
+  public static func k3DmDuringBackToMessagesTheCall() -> String { Self.text("k3_dm_during.back_to_messages_the_call") }
 
   /// Call with {name} · {time}
-  public static func k3DmDuringCallWithNameTime(name: String, time: String) -> String { text("k3_dm_during.call_with_name_time", name, time) }
+  public static func k3DmDuringCallWithNameTime(name: String, time: String) -> String { Self.text("k3_dm_during.call_with_name_time", name, time) }
 
   /// in a call with you
-  public static func k3DmDuringInACallWithYou() -> String { text("k3_dm_during.in_a_call_with_you") }
+  public static func k3DmDuringInACallWithYou() -> String { Self.text("k3_dm_during.in_a_call_with_you") }
 
   /// Voice connected, call with {name}. Return to the call
-  public static func k3DmDuringVoiceConnectedCallWithName(name: String) -> String { text("k3_dm_during.voice_connected_call_with_name", name) }
+  public static func k3DmDuringVoiceConnectedCallWithName(name: String) -> String { Self.text("k3_dm_during.voice_connected_call_with_name", name) }
 
   /// Missed call · {time}
-  public static func k4MissedCallTime(time: String) -> String { text("k4.missed_call_time", time) }
+  public static func k4MissedCallTime(time: String) -> String { Self.text("k4.missed_call_time", time) }
 
   /// or
-  public static func keyboardOr() -> String { text("keyboard.or") }
+  public static func keyboardOr() -> String { Self.text("keyboard.or") }
 
   /// Members
-  public static func layoutHeaderMembers() -> String { text("layout.header.members") }
+  public static func layoutHeaderMembers() -> String { Self.text("layout.header.members") }
 
   /// Threads
-  public static func layoutHeaderThreads() -> String { text("layout.header.threads") }
+  public static func layoutHeaderThreads() -> String { Self.text("layout.header.threads") }
 
   /// jump to present
-  public static func layoutLogJump() -> String { text("layout.log.jump") }
+  public static func layoutLogJump() -> String { Self.text("layout.log.jump") }
 
   /// viewing older messages
-  public static func layoutLogOlder() -> String { text("layout.log.older") }
+  public static func layoutLogOlder() -> String { Self.text("layout.log.older") }
 
   /// today
-  public static func layoutLogToday() -> String { text("layout.log.today") }
+  public static func layoutLogToday() -> String { Self.text("layout.log.today") }
 
   /// yesterday
-  public static func layoutLogYesterday() -> String { text("layout.log.yesterday") }
+  public static func layoutLogYesterday() -> String { Self.text("layout.log.yesterday") }
 
   /// bots
-  public static func layoutMembersBots() -> String { text("layout.members.bots") }
+  public static func layoutMembersBots() -> String { Self.text("layout.members.bots") }
 
   /// bot
-  public static func layoutProfileBot() -> String { text("layout.profile.bot") }
+  public static func layoutProfileBot() -> String { Self.text("layout.profile.bot") }
 
   /// owner
-  public static func layoutProfileOwner() -> String { text("layout.profile.owner") }
+  public static func layoutProfileOwner() -> String { Self.text("layout.profile.owner") }
 
   /// {n} new
-  public static func layoutRowNew(n: Int) -> String { text("layout.row.new", n) }
+  public static func layoutRowNew(n: Int) -> String { Self.text("layout.row.new", n) }
 
   /// {n} in voice
-  public static func layoutSidebarInVoice(n: Int) -> String { text("layout.sidebar.inVoice", n) }
+  public static func layoutSidebarInVoice(n: Int) -> String { Self.text("layout.sidebar.inVoice", n) }
 
   /// {n} online
-  public static func layoutSidebarOnline(n: Int) -> String { text("layout.sidebar.online", n) }
+  public static func layoutSidebarOnline(n: Int) -> String { Self.text("layout.sidebar.online", n) }
 
   /// connected
-  public static func mAboutConnected() -> String { text("m_about.connected") }
+  public static func mAboutConnected() -> String { Self.text("m_about.connected") }
 
   /// Licences
-  public static func mAboutLicences() -> String { text("m_about.licences") }
+  public static func mAboutLicences() -> String { Self.text("m_about.licences") }
 
   /// Updates come through the App Store.
-  public static func mAboutUpdatesComeThroughTheApp() -> String { text("m_about.updates_come_through_the_app") }
+  public static func mAboutUpdatesComeThroughTheApp() -> String { Self.text("m_about.updates_come_through_the_app") }
 
   /// Connect to another instance
-  public static func mAfterDeletingConnectToAnotherInstance() -> String { text("m_after_deleting.connect_to_another_instance") }
+  public static func mAfterDeletingConnectToAnotherInstance() -> String { Self.text("m_after_deleting.connect_to_another_instance") }
 
   /// {handle} on {instance} and its devices are removed. This phone is signed out of it.
-  public static func mAfterDeletingHandleOnInstanceAndIts(handle: String, instance: String) -> String { text("m_after_deleting.handle_on_instance_and_its", handle, instance) }
+  public static func mAfterDeletingHandleOnInstanceAndIts(handle: String, instance: String) -> String { Self.text("m_after_deleting.handle_on_instance_and_its", handle, instance) }
 
   /// Open
-  public static func mAfterDeletingOpen() -> String { text("m_after_deleting.open") }
+  public static func mAfterDeletingOpen() -> String { Self.text("m_after_deleting.open") }
 
   /// STILL ON THIS PHONE
-  public static func mAfterDeletingStillOnThisPhone() -> String { text("m_after_deleting.still_on_this_phone") }
+  public static func mAfterDeletingStillOnThisPhone() -> String { Self.text("m_after_deleting.still_on_this_phone") }
 
   /// This account is deleted
-  public static func mAfterDeletingThisAccountIsDeleted() -> String { text("m_after_deleting.this_account_is_deleted") }
+  public static func mAfterDeletingThisAccountIsDeleted() -> String { Self.text("m_after_deleting.this_account_is_deleted") }
 
   /// Text size and contrast follow the phone’s settings. Dilla is dark only in this version.
-  public static func mAppearanceTextSizeAndContrastFollow() -> String { text("m_appearance.text_size_and_contrast_follow") }
+  public static func mAppearanceTextSizeAndContrastFollow() -> String { Self.text("m_appearance.text_size_and_contrast_follow") }
 
   /// Use a code or a passkey
-  public static func mConfirmUseACodeOrA() -> String { text("m_confirm.use_a_code_or_a") }
+  public static func mConfirmUseACodeOrA() -> String { Self.text("m_confirm.use_a_code_or_a") }
 
   /// Back to Dilla
-  public static func mDeleteBackToDilla() -> String { text("m_delete.back_to_dilla") }
+  public static func mDeleteBackToDilla() -> String { Self.text("m_delete.back_to_dilla") }
 
   /// Back to You
-  public static func mDeleteBackToYou() -> String { text("m_delete.back_to_you") }
+  public static func mDeleteBackToYou() -> String { Self.text("m_delete.back_to_you") }
 
   /// Check again
-  public static func mDeleteCheckAgain() -> String { text("m_delete.check_again") }
+  public static func mDeleteCheckAgain() -> String { Self.text("m_delete.check_again") }
 
   /// Continue on {instance}
-  public static func mDeleteContinueOnInstance(instance: String) -> String { text("m_delete.continue_on_instance", instance) }
+  public static func mDeleteContinueOnInstance(instance: String) -> String { Self.text("m_delete.continue_on_instance", instance) }
 
   /// Delete account for good
-  public static func mDeleteDeleteAccountForGood() -> String { text("m_delete.delete_account_for_good") }
+  public static func mDeleteDeleteAccountForGood() -> String { Self.text("m_delete.delete_account_for_good") }
 
   /// Delete account · step {n} of {total}
-  public static func mDeleteDeleteAccountStepNOf(n: Int, total: Int) -> String { text("m_delete.delete_account_step_n_of", n, total) }
+  public static func mDeleteDeleteAccountStepNOf(n: Int, total: Int) -> String { Self.text("m_delete.delete_account_step_n_of", n, total) }
 
   /// Delete {handle}?
-  public static func mDeleteDeleteHandle(handle: String) -> String { text("m_delete.delete_handle", handle) }
+  public static func mDeleteDeleteHandle(handle: String) -> String { Self.text("m_delete.delete_handle", handle) }
 
   /// Delete {handle} for good?
-  public static func mDeleteDeleteHandleForGood(handle: String) -> String { text("m_delete.delete_handle_for_good", handle) }
+  public static func mDeleteDeleteHandleForGood(handle: String) -> String { Self.text("m_delete.delete_handle_for_good", handle) }
 
   /// Delete your account
-  public static func mDeleteDeleteYourAccount() -> String { text("m_delete.delete_your_account") }
+  public static func mDeleteDeleteYourAccount() -> String { Self.text("m_delete.delete_your_account") }
 
   /// Hand over {server} first
-  public static func mDeleteHandOverServerFirst(server: String) -> String { text("m_delete.hand_over_server_first", server) }
+  public static func mDeleteHandOverServerFirst(server: String) -> String { Self.text("m_delete.hand_over_server_first", server) }
 
   /// I understand that this cannot be undone
-  public static func mDeleteIUnderstandThatThisCannot() -> String { text("m_delete.i_understand_that_this_cannot") }
+  public static func mDeleteIUnderstandThatThisCannot() -> String { Self.text("m_delete.i_understand_that_this_cannot") }
 
   /// It is done on the instance’s own page. You sign in there once more. It cannot be undone.
-  public static func mDeleteItIsDoneOnThe() -> String { text("m_delete.it_is_done_on_the") }
+  public static func mDeleteItIsDoneOnThe() -> String { Self.text("m_delete.it_is_done_on_the") }
 
   /// Its devices are removed, this phone included.
-  public static func mDeleteItsDevicesAreRemovedThis() -> String { text("m_delete.its_devices_are_removed_this") }
+  public static func mDeleteItsDevicesAreRemovedThis() -> String { Self.text("m_delete.its_devices_are_removed_this") }
 
   /// {n} members · you are the owner · for one: {n} member · you are the owner
-  public static func mDeleteNMembersYouAreThe(n: Int) -> String { text("m_delete.n_members_you_are_the", n) }
+  public static func mDeleteNMembersYouAreThe(n: Int) -> String { Self.text("m_delete.n_members_you_are_the", n) }
 
   /// on {instance}
-  public static func mDeleteOnInstance(instance: String) -> String { text("m_delete.on_instance", instance) }
+  public static func mDeleteOnInstance(instance: String) -> String { Self.text("m_delete.on_instance", instance) }
 
   /// Ownership is handed over in the desktop app. Come back here when it is done.
-  public static func mDeleteOwnershipIsHandedOverIn() -> String { text("m_delete.ownership_is_handed_over_in") }
+  public static func mDeleteOwnershipIsHandedOverIn() -> String { Self.text("m_delete.ownership_is_handed_over_in") }
 
   /// Sign in once more, so that nobody else can do this.
-  public static func mDeleteSignInOnceMoreSo() -> String { text("m_delete.sign_in_once_more_so") }
+  public static func mDeleteSignInOnceMoreSo() -> String { Self.text("m_delete.sign_in_once_more_so") }
 
   /// The name {handle} stays taken.
-  public static func mDeleteTheNameHandleStaysTaken(handle: String) -> String { text("m_delete.the_name_handle_stays_taken", handle) }
+  public static func mDeleteTheNameHandleStaysTaken(handle: String) -> String { Self.text("m_delete.the_name_handle_stays_taken", handle) }
 
   /// Type your password to delete this account.
-  public static func mDeleteTypeYourPasswordToDelete() -> String { text("m_delete.type_your_password_to_delete") }
+  public static func mDeleteTypeYourPasswordToDelete() -> String { Self.text("m_delete.type_your_password_to_delete") }
 
   /// Use a passkey instead
-  public static func mDeleteUseAPasskeyInstead() -> String { text("m_delete.use_a_passkey_instead") }
+  public static func mDeleteUseAPasskeyInstead() -> String { Self.text("m_delete.use_a_passkey_instead") }
 
   /// What goes
-  public static func mDeleteWhatGoes() -> String { text("m_delete.what_goes") }
+  public static func mDeleteWhatGoes() -> String { Self.text("m_delete.what_goes") }
 
   /// WHAT STAYS
-  public static func mDeleteWhatStays() -> String { text("m_delete.what_stays") }
+  public static func mDeleteWhatStays() -> String { Self.text("m_delete.what_stays") }
 
   /// You can close this page. Dilla on this phone signs out by itself.
-  public static func mDeleteYouCanCloseThisPage() -> String { text("m_delete.you_can_close_this_page") }
+  public static func mDeleteYouCanCloseThisPage() -> String { Self.text("m_delete.you_can_close_this_page") }
 
   /// You own this server. An account that owns a server can’t be deleted, because the server would be left without an owner.
-  public static func mDeleteYouOwnThisServerAn() -> String { text("m_delete.you_own_this_server_an") }
+  public static func mDeleteYouOwnThisServerAn() -> String { Self.text("m_delete.you_own_this_server_an") }
 
   /// Your account and its devices are removed. The name {handle} stays taken.
-  public static func mDeleteYourAccountAndItsDevices(handle: String) -> String { text("m_delete.your_account_and_its_devices", handle) }
+  public static func mDeleteYourAccountAndItsDevices(handle: String) -> String { Self.text("m_delete.your_account_and_its_devices", handle) }
 
   /// Your account {handle} is removed.
-  public static func mDeleteYourAccountHandleIsRemoved(handle: String) -> String { text("m_delete.your_account_handle_is_removed", handle) }
+  public static func mDeleteYourAccountHandleIsRemoved(handle: String) -> String { Self.text("m_delete.your_account_handle_is_removed", handle) }
 
   /// Your account is deleted
-  public static func mDeleteYourAccountIsDeleted() -> String { text("m_delete.your_account_is_deleted") }
+  public static func mDeleteYourAccountIsDeleted() -> String { Self.text("m_delete.your_account_is_deleted") }
 
   /// active now
-  public static func mDevicesActiveNow() -> String { text("m_devices.active_now") }
+  public static func mDevicesActiveNow() -> String { Self.text("m_devices.active_now") }
 
   /// added today
-  public static func mDevicesAddedToday() -> String { text("m_devices.added_today") }
+  public static func mDevicesAddedToday() -> String { Self.text("m_devices.added_today") }
 
   /// not used for 90 days · rejoins by itself when opened
-  public static func mDevicesNotUsedFor90Days() -> String { text("m_devices.not_used_for_90_days") }
+  public static func mDevicesNotUsedFor90Days() -> String { Self.text("m_devices.not_used_for_90_days") }
 
   /// Read marks, blocks and settings follow you to your other devices.
-  public static func mDevicesReadMarksBlocksAndSettings() -> String { text("m_devices.read_marks_blocks_and_settings") }
+  public static func mDevicesReadMarksBlocksAndSettings() -> String { Self.text("m_devices.read_marks_blocks_and_settings") }
 
   /// Copy for the host
-  public static func mDiagnosticsCopyForTheHost() -> String { text("m_diagnostics.copy_for_the_host") }
+  public static func mDiagnosticsCopyForTheHost() -> String { Self.text("m_diagnostics.copy_for_the_host") }
 
   /// Last errors
-  public static func mDiagnosticsLastErrors() -> String { text("m_diagnostics.last_errors") }
+  public static func mDiagnosticsLastErrors() -> String { Self.text("m_diagnostics.last_errors") }
 
   /// Node
-  public static func mDiagnosticsNode() -> String { text("m_diagnostics.node") }
+  public static func mDiagnosticsNode() -> String { Self.text("m_diagnostics.node") }
 
   /// State
-  public static func mDiagnosticsState() -> String { text("m_diagnostics.state") }
+  public static func mDiagnosticsState() -> String { Self.text("m_diagnostics.state") }
 
   /// Blocked people can’t ring you, and their messages don’t count as unread. They are not told. For now this iPhone may still show “New message”, without a name, when a blocked person writes. Blocks follow you to your other devices when sync is on.
-  public static func mH3PrivacyBlockedPeopleCantRingYou() -> String { text("m_h3_privacy.blocked_people_cant_ring_you") }
+  public static func mH3PrivacyBlockedPeopleCantRingYou() -> String { Self.text("m_h3_privacy.blocked_people_cant_ring_you") }
 
   /// The host has given no contact.
-  public static func mH4AboutTheHostHasGivenNo() -> String { text("m_h4_about.the_host_has_given_no") }
+  public static func mH4AboutTheHostHasGivenNo() -> String { Self.text("m_h4_about.the_host_has_given_no") }
 
   /// Links
-  public static func mPrivacyLinks() -> String { text("m_privacy.links") }
+  public static func mPrivacyLinks() -> String { Self.text("m_privacy.links") }
 
   /// Preview links I write
-  public static func mPrivacyPreviewLinksIWrite() -> String { text("m_privacy.preview_links_i_write") }
+  public static func mPrivacyPreviewLinksIWrite() -> String { Self.text("m_privacy.preview_links_i_write") }
 
   /// Change picture
-  public static func mProfileChangePicture() -> String { text("m_profile.change_picture") }
+  public static func mProfileChangePicture() -> String { Self.text("m_profile.change_picture") }
 
   /// Compare a number with the person, face to face or in another way you trust.
-  public static func mSafetyNumbersCompareANumberWithThe() -> String { text("m_safety_numbers.compare_a_number_with_the") }
+  public static func mSafetyNumbersCompareANumberWithThe() -> String { Self.text("m_safety_numbers.compare_a_number_with_the") }
 
   /// Any change here first asks you to confirm it is you.
-  public static func mSignInAnyChangeHereFirstAsks() -> String { text("m_sign_in.any_change_here_first_asks") }
+  public static func mSignInAnyChangeHereFirstAsks() -> String { Self.text("m_sign_in.any_change_here_first_asks") }
 
   /// Change
-  public static func mSignInChange() -> String { text("m_sign_in.change") }
+  public static func mSignInChange() -> String { Self.text("m_sign_in.change") }
 
   /// BY INSTANCE
-  public static func mStorageByInstance() -> String { text("m_storage.by_instance") }
+  public static func mStorageByInstance() -> String { Self.text("m_storage.by_instance") }
 
   /// CAN BE FREED
-  public static func mStorageCanBeFreed() -> String { text("m_storage.can_be_freed") }
+  public static func mStorageCanBeFreed() -> String { Self.text("m_storage.can_be_freed") }
 
   /// Free
-  public static func mStorageFree() -> String { text("m_storage.free") }
+  public static func mStorageFree() -> String { Self.text("m_storage.free") }
 
   /// Messages older than 30 days
-  public static func mStorageMessagesOlderThan30Days() -> String { text("m_storage.messages_older_than_30_days") }
+  public static func mStorageMessagesOlderThan30Days() -> String { Self.text("m_storage.messages_older_than_30_days") }
 
   /// ON THE INSTANCE
-  public static func mStorageOnTheInstance() -> String { text("m_storage.on_the_instance") }
+  public static func mStorageOnTheInstance() -> String { Self.text("m_storage.on_the_instance") }
 
   /// Pictures and files
-  public static func mStoragePicturesAndFiles() -> String { text("m_storage.pictures_and_files") }
+  public static func mStoragePicturesAndFiles() -> String { Self.text("m_storage.pictures_and_files") }
 
   /// They are fetched again when you open them.
-  public static func mStorageTheyAreFetchedAgainWhen() -> String { text("m_storage.they_are_fetched_again_when") }
+  public static func mStorageTheyAreFetchedAgainWhen() -> String { Self.text("m_storage.they_are_fetched_again_when") }
 
   /// They may not come back: only your own backup holds them.
-  public static func mStorageTheyMayNotComeBack() -> String { text("m_storage.they_may_not_come_back") }
+  public static func mStorageTheyMayNotComeBack() -> String { Self.text("m_storage.they_may_not_come_back") }
 
   /// used by Dilla on this phone
-  public static func mStorageUsedByDillaOnThis() -> String { text("m_storage.used_by_dilla_on_this") }
+  public static func mStorageUsedByDillaOnThis() -> String { Self.text("m_storage.used_by_dilla_on_this") }
 
   /// A sound when someone joins or leaves.
-  public static func mVoiceASoundWhenSomeoneJoins() -> String { text("m_voice.a_sound_when_someone_joins") }
+  public static func mVoiceASoundWhenSomeoneJoins() -> String { Self.text("m_voice.a_sound_when_someone_joins") }
 
   /// In a call
-  public static func mVoiceInACall() -> String { text("m_voice.in_a_call") }
+  public static func mVoiceInACall() -> String { Self.text("m_voice.in_a_call") }
 
   /// The phone picks the microphone. Where the sound comes out is chosen in the call: speaker, earpiece or a headset.
-  public static func mVoiceThePhonePicksTheMicrophone() -> String { text("m_voice.the_phone_picks_the_microphone") }
+  public static func mVoiceThePhonePicksTheMicrophone() -> String { Self.text("m_voice.the_phone_picks_the_microphone") }
 
   /// About, host and diagnostics
-  public static func mYouAboutHostAndDiagnostics() -> String { text("m_you.about_host_and_diagnostics") }
+  public static func mYouAboutHostAndDiagnostics() -> String { Self.text("m_you.about_host_and_diagnostics") }
 
   /// Delete account
-  public static func mYouDeleteAccount() -> String { text("m_you.delete_account") }
+  public static func mYouDeleteAccount() -> String { Self.text("m_you.delete_account") }
 
   /// Direct messages, calls
-  public static func mYouDirectMessagesCalls() -> String { text("m_you.direct_messages_calls") }
+  public static func mYouDirectMessagesCalls() -> String { Self.text("m_you.direct_messages_calls") }
 
   /// {n} blocked
-  public static func mYouNBlocked(n: Int) -> String { text("m_you.n_blocked", n) }
+  public static func mYouNBlocked(n: Int) -> String { Self.text("m_you.n_blocked", n) }
 
   /// {n} of {total} codes left
-  public static func mYouNOfTotalCodesLeft(n: Int, total: Int) -> String { text("m_you.n_of_total_codes_left", n, total) }
+  public static func mYouNOfTotalCodesLeft(n: Int, total: Int) -> String { Self.text("m_you.n_of_total_codes_left", n, total) }
 
   /// Status: {status}. Change status
-  public static func mYouStatusStatusChangeStatus(status: String) -> String { text("m_you.status_status_change_status", status) }
+  public static func mYouStatusStatusChangeStatus(status: String) -> String { Self.text("m_you.status_status_change_status", status) }
 
   /// Storage
-  public static func mYouStorage() -> String { text("m_you.storage") }
+  public static func mYouStorage() -> String { Self.text("m_you.storage") }
 
   /// Dilla cannot play this file.
-  public static func mediaError() -> String { text("media.error") }
+  public static func mediaError() -> String { Self.text("media.error") }
 
   /// Copy link
-  public static func messagesLinkCopy() -> String { text("messages.link.copy") }
+  public static func messagesLinkCopy() -> String { Self.text("messages.link.copy") }
 
   /// Copy text
-  public static func messagesMenuCopyText() -> String { text("messages.menu.copyText") }
+  public static func messagesMenuCopyText() -> String { Self.text("messages.menu.copyText") }
 
   /// New messages
-  public static func messagesNewDivider() -> String { text("messages.newDivider") }
+  public static func messagesNewDivider() -> String { Self.text("messages.newDivider") }
 
   /// Nothing was lost. Reloading usually helps.
-  public static func nNothingWasLostReloadingUsually() -> String { text("n.nothing_was_lost_reloading_usually") }
+  public static func nNothingWasLostReloadingUsually() -> String { Self.text("n.nothing_was_lost_reloading_usually") }
 
   /// This can happen after moving to a new phone from a backup. Resetting clears what Dilla saved here. Your account stays; you add this phone again with your recovery key.
-  public static func nThisCanHappenAfterMoving() -> String { text("n.this_can_happen_after_moving") }
+  public static func nThisCanHappenAfterMoving() -> String { Self.text("n.this_can_happen_after_moving") }
 
   /// Update Dilla to open it.
-  public static func nUpdateDillaToOpenIt() -> String { text("n.update_dilla_to_open_it") }
+  public static func nUpdateDillaToOpenIt() -> String { Self.text("n.update_dilla_to_open_it") }
 
   /// Connecting to {node}…
-  public static func navLinkConnecting(node: String) -> String { text("nav.link.connecting", node) }
+  public static func navLinkConnecting(node: String) -> String { Self.text("nav.link.connecting", node) }
 
   /// Offline. Reconnecting…
-  public static func navLinkOffline() -> String { text("nav.link.offline") }
+  public static func navLinkOffline() -> String { Self.text("nav.link.offline") }
 
   /// default
-  public static func notifyChannelDefault() -> String { text("notify.channel.default") }
+  public static func notifyChannelDefault() -> String { Self.text("notify.channel.default") }
 
   /// @everyone and @here
-  public static func notifyEveryoneLabel() -> String { text("notify.everyone.label") }
+  public static func notifyEveryoneLabel() -> String { Self.text("notify.everyone.label") }
 
   /// Nothing
-  public static func notifyModeNothing() -> String { text("notify.mode.nothing") }
+  public static func notifyModeNothing() -> String { Self.text("notify.mode.nothing") }
 
   /// Blocked by the system. Allow notifications for Dilla in the system settings.
-  public static func notifyPermissionDenied() -> String { text("notify.permission.denied") }
+  public static func notifyPermissionDenied() -> String { Self.text("notify.permission.denied") }
 
   /// Notify me for
-  public static func notifyServerHint() -> String { text("notify.server.hint") }
+  public static func notifyServerHint() -> String { Self.text("notify.server.hint") }
 
   /// Notifications
-  public static func notifyTitle() -> String { text("notify.title") }
+  public static func notifyTitle() -> String { Self.text("notify.title") }
 
   /// {instance} is not taking new accounts
-  public static func onboardingClosedTitle(instance: String) -> String { text("onboarding.closed.title", instance) }
+  public static func onboardingClosedTitle(instance: String) -> String { Self.text("onboarding.closed.title", instance) }
 
   /// Paste the link someone sent you.
-  public static func onboardingConnectBody() -> String { text("onboarding.connect.body") }
+  public static func onboardingConnectBody() -> String { Self.text("onboarding.connect.body") }
 
   /// Invite link
-  public static func onboardingConnectInvite() -> String { text("onboarding.connect.invite") }
+  public static func onboardingConnectInvite() -> String { Self.text("onboarding.connect.invite") }
 
   /// Join with an invite
-  public static func onboardingConnectTitle() -> String { text("onboarding.connect.title") }
+  public static func onboardingConnectTitle() -> String { Self.text("onboarding.connect.title") }
 
   /// Your account is ready.
-  public static func onboardingDoneBody() -> String { text("onboarding.done.body") }
+  public static func onboardingDoneBody() -> String { Self.text("onboarding.done.body") }
 
   /// I saved my backup codes somewhere safe
-  public static func onboardingDoneCodesAck() -> String { text("onboarding.done.codesAck") }
+  public static func onboardingDoneCodesAck() -> String { Self.text("onboarding.done.codesAck") }
 
   /// {count} backup codes
-  public static func onboardingDoneCodesCount(count: Int) -> String { text("onboarding.done.codesCount", count) }
+  public static func onboardingDoneCodesCount(count: Int) -> String { Self.text("onboarding.done.codesCount", count) }
 
   /// Open Dilla
-  public static func onboardingDoneNext() -> String { text("onboarding.done.next") }
+  public static func onboardingDoneNext() -> String { Self.text("onboarding.done.next") }
 
   /// You’re in
-  public static func onboardingDoneTitle() -> String { text("onboarding.done.title") }
+  public static func onboardingDoneTitle() -> String { Self.text("onboarding.done.title") }
 
   /// This invite is expired, used up or unknown. Ask for a new one.
-  public static func onboardingErrorInviteInvalid() -> String { text("onboarding.error.inviteInvalid") }
+  public static func onboardingErrorInviteInvalid() -> String { Self.text("onboarding.error.inviteInvalid") }
 
   /// Use at least 12 characters.
-  public static func onboardingErrorPasswordShort() -> String { text("onboarding.error.passwordShort") }
+  public static func onboardingErrorPasswordShort() -> String { Self.text("onboarding.error.passwordShort") }
 
   /// That username is taken. Try another.
-  public static func onboardingErrorUsernameTaken() -> String { text("onboarding.error.usernameTaken") }
+  public static func onboardingErrorUsernameTaken() -> String { Self.text("onboarding.error.usernameTaken") }
 
   /// Password
-  public static func onboardingIdentityPassword() -> String { text("onboarding.identity.password") }
+  public static func onboardingIdentityPassword() -> String { Self.text("onboarding.identity.password") }
 
   /// Create account
-  public static func onboardingIdentitySubmit() -> String { text("onboarding.identity.submit") }
+  public static func onboardingIdentitySubmit() -> String { Self.text("onboarding.identity.submit") }
 
   /// Create your account
-  public static func onboardingIdentityTitle() -> String { text("onboarding.identity.title") }
+  public static func onboardingIdentityTitle() -> String { Self.text("onboarding.identity.title") }
 
   /// Username
-  public static func onboardingIdentityUsername() -> String { text("onboarding.identity.username") }
+  public static func onboardingIdentityUsername() -> String { Self.text("onboarding.identity.username") }
 
   /// I saved my recovery key somewhere safe
-  public static func onboardingKeysAcknowledge() -> String { text("onboarding.keys.acknowledge") }
+  public static func onboardingKeysAcknowledge() -> String { Self.text("onboarding.keys.acknowledge") }
 
   /// Shown once. You need it to add another device.
-  public static func onboardingKeysBody() -> String { text("onboarding.keys.body") }
+  public static func onboardingKeysBody() -> String { Self.text("onboarding.keys.body") }
 
   /// Recovery key
-  public static func onboardingKeysLabel() -> String { text("onboarding.keys.label") }
+  public static func onboardingKeysLabel() -> String { Self.text("onboarding.keys.label") }
 
   /// Print
-  public static func onboardingKeysPrint() -> String { text("onboarding.keys.print") }
+  public static func onboardingKeysPrint() -> String { Self.text("onboarding.keys.print") }
 
   /// Save your recovery key
-  public static func onboardingKeysTitle() -> String { text("onboarding.keys.title") }
+  public static func onboardingKeysTitle() -> String { Self.text("onboarding.keys.title") }
 
   /// New account · step {n} of {total}
-  public static func onboardingStep(n: Int, total: Int) -> String { text("onboarding.step", n, total) }
+  public static func onboardingStep(n: Int, total: Int) -> String { Self.text("onboarding.step", n, total) }
 
   /// Allow
-  public static func permAllow() -> String { text("perm.allow") }
+  public static func permAllow() -> String { Self.text("perm.allow") }
 
   /// Connect
-  public static func permConnect() -> String { text("perm.connect") }
+  public static func permConnect() -> String { Self.text("perm.connect") }
 
   /// do not disturb
-  public static func presenceDnd() -> String { text("presence.dnd") }
+  public static func presenceDnd() -> String { Self.text("presence.dnd") }
 
   /// idle
-  public static func presenceIdle() -> String { text("presence.idle") }
+  public static func presenceIdle() -> String { Self.text("presence.idle") }
 
   /// invisible
-  public static func presenceInvisible() -> String { text("presence.invisible") }
+  public static func presenceInvisible() -> String { Self.text("presence.invisible") }
 
   /// offline
-  public static func presenceOffline() -> String { text("presence.offline") }
+  public static func presenceOffline() -> String { Self.text("presence.offline") }
 
   /// online
-  public static func presenceOnline() -> String { text("presence.online") }
+  public static func presenceOnline() -> String { Self.text("presence.online") }
 
   /// Remove preview
-  public static func previewsDismiss() -> String { text("previews.dismiss") }
+  public static func previewsDismiss() -> String { Self.text("previews.dismiss") }
 
   /// Show a preview of links you write. Dilla opens the page from this device, so the site sees your IP address. Nobody else fetches it.
-  public static func previewsSettingHelp() -> String { text("previews.settingHelp") }
+  public static func previewsSettingHelp() -> String { Self.text("previews.settingHelp") }
 
   /// {name}’s safety number changed. Compare before sending.
-  public static func privacyChangedAlert(name: String) -> String { text("privacy.changedAlert", name) }
+  public static func privacyChangedAlert(name: String) -> String { Self.text("privacy.changedAlert", name) }
 
   /// This contact’s safety number changed, but no device list shows the new key, so there is nothing to compare yet. Sending is paused where their changed device is a member until it’s removed.
-  public static func privacyChangedNoKey() -> String { text("privacy.changedNoKey") }
+  public static func privacyChangedNoKey() -> String { Self.text("privacy.changedNoKey") }
 
   /// Yes, all 12 blocks match
-  public static func privacyConfirm() -> String { text("privacy.confirm") }
+  public static func privacyConfirm() -> String { Self.text("privacy.confirm") }
 
   /// Copy number
-  public static func privacyCopy() -> String { text("privacy.copy") }
+  public static func privacyCopy() -> String { Self.text("privacy.copy") }
 
   /// First seen here — not verified
-  public static func privacyFirstSeenLabel() -> String { text("privacy.firstSeenLabel") }
+  public static func privacyFirstSeenLabel() -> String { Self.text("privacy.firstSeenLabel") }
 
   /// Open devices
-  public static func privacyOwnAction() -> String { text("privacy.ownAction") }
+  public static func privacyOwnAction() -> String { Self.text("privacy.ownAction") }
 
   /// A device using your account under a different identity is in some of your conversations. Sending is paused there. Open Devices and remove any device you don’t recognise.
-  public static func privacyOwnChanged() -> String { text("privacy.ownChanged") }
+  public static func privacyOwnChanged() -> String { Self.text("privacy.ownChanged") }
 
   /// A device that is not on your device list is using your account in some conversations. Sending is paused there. Remove it in Devices.
-  public static func privacyOwnUnlisted() -> String { text("privacy.ownUnlisted") }
+  public static func privacyOwnUnlisted() -> String { Self.text("privacy.ownUnlisted") }
 
   /// Safety number changed
-  public static func privacyStateChanged() -> String { text("privacy.state.changed") }
+  public static func privacyStateChanged() -> String { Self.text("privacy.state.changed") }
 
   /// Not compared yet
-  public static func privacyStateNotCompared() -> String { text("privacy.state.notCompared") }
+  public static func privacyStateNotCompared() -> String { Self.text("privacy.state.notCompared") }
 
   /// Verified
-  public static func privacyStateVerified() -> String { text("privacy.state.verified") }
+  public static func privacyStateVerified() -> String { Self.text("privacy.state.verified") }
 
   /// Mark as verified
-  public static func privacyVerify() -> String { text("privacy.verify") }
+  public static func privacyVerify() -> String { Self.text("privacy.verify") }
 
   /// Bio
-  public static func profileBioLabel() -> String { text("profile.bio.label") }
+  public static func profileBioLabel() -> String { Self.text("profile.bio.label") }
 
   /// Display name
-  public static func profileDisplayLabel() -> String { text("profile.display.label") }
+  public static func profileDisplayLabel() -> String { Self.text("profile.display.label") }
 
   /// Name, status and bio are stored readable by the host, unlike messages.
-  public static func profileFootnote() -> String { text("profile.footnote") }
+  public static func profileFootnote() -> String { Self.text("profile.footnote") }
 
   /// Status message
-  public static func profileStatusLabel() -> String { text("profile.status.label") }
+  public static func profileStatusLabel() -> String { Self.text("profile.status.label") }
 
   /// Profile
-  public static func profileTitle() -> String { text("profile.title") }
+  public static func profileTitle() -> String { Self.text("profile.title") }
 
   /// You are no longer in {server}.
-  public static func removedNotice(server: String) -> String { text("removed.notice", server) }
+  public static func removedNotice(server: String) -> String { Self.text("removed.notice", server) }
 
   /// Restoring your history
-  public static func restoreTitle() -> String { text("restore.title") }
+  public static func restoreTitle() -> String { Self.text("restore.title") }
 
   /// {n} here
-  public static func roomNHere(n: Int) -> String { text("room.n_here", n) }
+  public static func roomNHere(n: Int) -> String { Self.text("room.n_here", n) }
 
   /// Nobody else is here yet.
-  public static func roomNobodyElseIsHereYet() -> String { text("room.nobody_else_is_here_yet") }
+  public static func roomNobodyElseIsHereYet() -> String { Self.text("room.nobody_else_is_here_yet") }
 
   /// Chat of {room}
-  public static func roomChatAfterChatOfRoom(room: String) -> String { text("room_chat_after.chat_of_room", room) }
+  public static func roomChatAfterChatOfRoom(room: String) -> String { Self.text("room_chat_after.chat_of_room", room) }
 
   /// Chat of {room}, {n} new
-  public static func roomChatAfterChatOfRoomNNew(room: String, n: Int) -> String { text("room_chat_after.chat_of_room_n_new", room, n) }
+  public static func roomChatAfterChatOfRoomNNew(room: String, n: Int) -> String { Self.text("room_chat_after.chat_of_room_n_new", room, n) }
 
   /// Chat · {room}
-  public static func roomChatAfterChatRoom(room: String) -> String { text("room_chat_after.chat_room", room) }
+  public static func roomChatAfterChatRoom(room: String) -> String { Self.text("room_chat_after.chat_room", room) }
 
   /// Close the chat
-  public static func roomChatAfterCloseTheChat() -> String { text("room_chat_after.close_the_chat") }
+  public static func roomChatAfterCloseTheChat() -> String { Self.text("room_chat_after.close_the_chat") }
 
   /// Message {room}
-  public static func roomChatAfterMessageRoom(room: String) -> String { text("room_chat_after.message_room", room) }
+  public static func roomChatAfterMessageRoom(room: String) -> String { Self.text("room_chat_after.message_room", room) }
 
   /// Open the chat of {room}
-  public static func roomChatAfterOpenTheChatOfRoom(room: String) -> String { text("room_chat_after.open_the_chat_of_room", room) }
+  public static func roomChatAfterOpenTheChatOfRoom(room: String) -> String { Self.text("room_chat_after.open_the_chat_of_room", room) }
 
   /// Open settings
-  public static func searchActionSettings() -> String { text("search.action.settings") }
+  public static func searchActionSettings() -> String { Self.text("search.action.settings") }
 
   /// Nothing on this device matches “{query}”.
-  public static func searchEmpty(query: String) -> String { text("search.empty", query) }
+  public static func searchEmpty(query: String) -> String { Self.text("search.empty", query) }
 
   /// Messages
-  public static func searchGroup() -> String { text("search.group") }
+  public static func searchGroup() -> String { Self.text("search.group") }
 
   /// Channels
-  public static func searchGroupChannels() -> String { text("search.group.channels") }
+  public static func searchGroupChannels() -> String { Self.text("search.group.channels") }
 
   /// People
-  public static func searchGroupPeople() -> String { text("search.group.people") }
+  public static func searchGroupPeople() -> String { Self.text("search.group.people") }
 
   /// Searches messages held on this device
-  public static func searchNote() -> String { text("search.note") }
+  public static func searchNote() -> String { Self.text("search.note") }
 
   /// That message is no longer available
-  public static func searchUnavailable() -> String { text("search.unavailable") }
+  public static func searchUnavailable() -> String { Self.text("search.unavailable") }
 
   /// Save
-  public static func settingsEditingSave() -> String { text("settings.editing.save") }
+  public static func settingsEditingSave() -> String { Self.text("settings.editing.save") }
 
   /// Appearance
-  public static func settingsNavAppearance() -> String { text("settings.nav.appearance") }
+  public static func settingsNavAppearance() -> String { Self.text("settings.nav.appearance") }
 
   /// Diagnostics
-  public static func settingsNavDiagnostics() -> String { text("settings.nav.diagnostics") }
+  public static func settingsNavDiagnostics() -> String { Self.text("settings.nav.diagnostics") }
 
   /// Privacy
-  public static func settingsNavPrivacy() -> String { text("settings.nav.privacy") }
+  public static func settingsNavPrivacy() -> String { Self.text("settings.nav.privacy") }
 
   /// Voice
-  public static func settingsNavVoice() -> String { text("settings.nav.voice") }
+  public static func settingsNavVoice() -> String { Self.text("settings.nav.voice") }
 
   /// Ring for calls
-  public static func settingsSoundRing() -> String { text("settings.sound.ring") }
+  public static func settingsSoundRing() -> String { Self.text("settings.sound.ring") }
 
   /// Call sounds
-  public static func settingsSoundVoice() -> String { text("settings.sound.voice") }
+  public static func settingsSoundVoice() -> String { Self.text("settings.sound.voice") }
 
   /// Settings
-  public static func settingsTitle() -> String { text("settings.title") }
+  public static func settingsTitle() -> String { Self.text("settings.title") }
 
   /// Noise suppression
-  public static func settingsVoiceNoise() -> String { text("settings.voice.noise") }
+  public static func settingsVoiceNoise() -> String { Self.text("settings.voice.noise") }
 
   /// Dilla
-  public static func settingsRedesignAboutGroupDilla() -> String { text("settingsRedesign.about.group.dilla") }
+  public static func settingsRedesignAboutGroupDilla() -> String { Self.text("settingsRedesign.about.group.dilla") }
 
   /// Version
-  public static func settingsRedesignAboutVersion() -> String { text("settingsRedesign.about.version") }
+  public static func settingsRedesignAboutVersion() -> String { Self.text("settingsRedesign.about.version") }
 
   /// Animations
-  public static func settingsRedesignAppearanceAnimations() -> String { text("settingsRedesign.appearance.animations") }
+  public static func settingsRedesignAppearanceAnimations() -> String { Self.text("settingsRedesign.appearance.animations") }
 
   /// Full
-  public static func settingsRedesignAppearanceAnimationsFull() -> String { text("settingsRedesign.appearance.animations.full") }
+  public static func settingsRedesignAppearanceAnimationsFull() -> String { Self.text("settingsRedesign.appearance.animations.full") }
 
   /// Reduce
-  public static func settingsRedesignAppearanceAnimationsReduce() -> String { text("settingsRedesign.appearance.animations.reduce") }
+  public static func settingsRedesignAppearanceAnimationsReduce() -> String { Self.text("settingsRedesign.appearance.animations.reduce") }
 
   /// Match system
-  public static func settingsRedesignAppearanceAnimationsSystem() -> String { text("settingsRedesign.appearance.animations.system") }
+  public static func settingsRedesignAppearanceAnimationsSystem() -> String { Self.text("settingsRedesign.appearance.animations.system") }
 
   /// Other devices
-  public static func settingsRedesignDevicesGroupOther() -> String { text("settingsRedesign.devices.group.other") }
+  public static func settingsRedesignDevicesGroupOther() -> String { Self.text("settingsRedesign.devices.group.other") }
 
   /// This device
-  public static func settingsRedesignDevicesGroupThis() -> String { text("settingsRedesign.devices.group.this") }
+  public static func settingsRedesignDevicesGroupThis() -> String { Self.text("settingsRedesign.devices.group.this") }
 
   /// Removing a device signs it out everywhere and needs your recovery key.
-  public static func settingsRedesignDevicesOtherNote() -> String { text("settingsRedesign.devices.other.note") }
+  public static func settingsRedesignDevicesOtherNote() -> String { Self.text("settingsRedesign.devices.other.note") }
 
   /// Connection
-  public static func settingsRedesignDiagGroupConnection() -> String { text("settingsRedesign.diag.group.connection") }
+  public static func settingsRedesignDiagGroupConnection() -> String { Self.text("settingsRedesign.diag.group.connection") }
 
   /// {n} members · for one: {n} member
-  public static func settingsRedesignMembersCountOther(n: Int) -> String { text("settingsRedesign.members.count.other", n) }
+  public static func settingsRedesignMembersCountOther(n: Int) -> String { Self.text("settingsRedesign.members.count.other", n) }
 
   /// Devices & sync
-  public static func settingsRedesignNavDevicesSync() -> String { text("settingsRedesign.nav.devicesSync") }
+  public static func settingsRedesignNavDevicesSync() -> String { Self.text("settingsRedesign.nav.devicesSync") }
 
   /// Account
-  public static func settingsRedesignNavGroupAccount() -> String { text("settingsRedesign.nav.group.account") }
+  public static func settingsRedesignNavGroupAccount() -> String { Self.text("settingsRedesign.nav.group.account") }
 
   /// App
-  public static func settingsRedesignNavGroupApp() -> String { text("settingsRedesign.nav.group.app") }
+  public static func settingsRedesignNavGroupApp() -> String { Self.text("settingsRedesign.nav.group.app") }
 
   /// Privacy & safety
-  public static func settingsRedesignNavGroupPrivacy() -> String { text("settingsRedesign.nav.group.privacy") }
+  public static func settingsRedesignNavGroupPrivacy() -> String { Self.text("settingsRedesign.nav.group.privacy") }
 
   /// Support
-  public static func settingsRedesignNavGroupSupport() -> String { text("settingsRedesign.nav.group.support") }
+  public static func settingsRedesignNavGroupSupport() -> String { Self.text("settingsRedesign.nav.group.support") }
 
   /// Safety numbers
-  public static func settingsRedesignNavSafetyNumbers() -> String { text("settingsRedesign.nav.safetyNumbers") }
+  public static func settingsRedesignNavSafetyNumbers() -> String { Self.text("settingsRedesign.nav.safetyNumbers") }
 
   /// Voice & audio
-  public static func settingsRedesignNavVoiceAudio() -> String { text("settingsRedesign.nav.voiceAudio") }
+  public static func settingsRedesignNavVoiceAudio() -> String { Self.text("settingsRedesign.nav.voiceAudio") }
 
   /// Blocked people
-  public static func settingsRedesignPrivacyGroupBlocked() -> String { text("settingsRedesign.privacy.group.blocked") }
+  public static func settingsRedesignPrivacyGroupBlocked() -> String { Self.text("settingsRedesign.privacy.group.blocked") }
 
   /// Compare
-  public static func settingsRedesignSafetyCompare() -> String { text("settingsRedesign.safety.compare") }
+  public static func settingsRedesignSafetyCompare() -> String { Self.text("settingsRedesign.safety.compare") }
 
   /// Second factors
-  public static func settingsRedesignSigninGroupFactors() -> String { text("settingsRedesign.signin.group.factors") }
+  public static func settingsRedesignSigninGroupFactors() -> String { Self.text("settingsRedesign.signin.group.factors") }
 
   /// Sync
-  public static func settingsRedesignSyncLabel() -> String { text("settingsRedesign.sync.label") }
+  public static func settingsRedesignSyncLabel() -> String { Self.text("settingsRedesign.sync.label") }
 
   /// too large to open here
-  public static func shellAttachmentTooLarge() -> String { text("shell.attachment.tooLarge") }
+  public static func shellAttachmentTooLarge() -> String { Self.text("shell.attachment.tooLarge") }
 
   /// This server needs a newer client. Update the app.
-  public static func shellBannerClientTooOld() -> String { text("shell.banner.clientTooOld") }
+  public static func shellBannerClientTooOld() -> String { Self.text("shell.banner.clientTooOld") }
 
   /// Dismiss
-  public static func shellBannerDismiss() -> String { text("shell.banner.dismiss") }
+  public static func shellBannerDismiss() -> String { Self.text("shell.banner.dismiss") }
 
   /// This server needs an update before this app can connect. Ask its admin.
-  public static func shellBannerInstanceTooOld() -> String { text("shell.banner.instanceTooOld") }
+  public static func shellBannerInstanceTooOld() -> String { Self.text("shell.banner.instanceTooOld") }
 
   /// Mark as read
-  public static func shellChannelsMarkRead() -> String { text("shell.channels.markRead") }
+  public static func shellChannelsMarkRead() -> String { Self.text("shell.channels.markRead") }
 
   /// Emoji
-  public static func shellComposerEmoji() -> String { text("shell.composer.emoji") }
+  public static func shellComposerEmoji() -> String { Self.text("shell.composer.emoji") }
 
   /// Message #{channel}
-  public static func shellComposerLabel(channel: String) -> String { text("shell.composer.label", channel) }
+  public static func shellComposerLabel(channel: String) -> String { Self.text("shell.composer.label", channel) }
 
   /// everyone in this channel
-  public static func shellComposerMentionEveryone() -> String { text("shell.composer.mentionEveryone") }
+  public static func shellComposerMentionEveryone() -> String { Self.text("shell.composer.mentionEveryone") }
 
   /// Cancel reply
-  public static func shellComposerReplyCancel() -> String { text("shell.composer.replyCancel") }
+  public static func shellComposerReplyCancel() -> String { Self.text("shell.composer.replyCancel") }
 
   /// Replying to {name}
-  public static func shellComposerReplying(name: String) -> String { text("shell.composer.replying", name) }
+  public static func shellComposerReplying(name: String) -> String { Self.text("shell.composer.replying", name) }
 
   /// Send
-  public static func shellComposerSend() -> String { text("shell.composer.send") }
+  public static func shellComposerSend() -> String { Self.text("shell.composer.send") }
 
   /// You cannot post messages in this community until {time}.
-  public static func shellComposerTimedOut(time: String) -> String { text("shell.composer.timedOut", time) }
+  public static func shellComposerTimedOut(time: String) -> String { Self.text("shell.composer.timedOut", time) }
 
   /// It is removed for everyone in this conversation, with its reactions and files. Copies someone already saved stay with them. This cannot be undone.
-  public static func shellDeleteBody() -> String { text("shell.delete.body") }
+  public static func shellDeleteBody() -> String { Self.text("shell.delete.body") }
 
   /// Delete
-  public static func shellDeleteConfirm() -> String { text("shell.delete.confirm") }
+  public static func shellDeleteConfirm() -> String { Self.text("shell.delete.confirm") }
 
   /// Delete this message?
-  public static func shellDeleteTitle() -> String { text("shell.delete.title") }
+  public static func shellDeleteTitle() -> String { Self.text("shell.delete.title") }
 
   /// Message {name}
-  public static func shellDmPlaceholder(name: String) -> String { text("shell.dm.placeholder", name) }
+  public static func shellDmPlaceholder(name: String) -> String { Self.text("shell.dm.placeholder", name) }
 
   /// {n} conversations · for one: {n} conversation
-  public static func shellDmsCount(n: Int) -> String { text("shell.dms.count", n) }
+  public static func shellDmsCount(n: Int) -> String { Self.text("shell.dms.count", n) }
 
   /// No direct messages yet
-  public static func shellDmsEmpty() -> String { text("shell.dms.empty") }
+  public static func shellDmsEmpty() -> String { Self.text("shell.dms.empty") }
 
   /// A group holds up to {max} people, you included.
-  public static func shellDmsGroupLimit(max: Int) -> String { text("shell.dms.groupLimit", max) }
+  public static func shellDmsGroupLimit(max: Int) -> String { Self.text("shell.dms.groupLimit", max) }
 
   /// Message someone
-  public static func shellDmsNew() -> String { text("shell.dms.new") }
+  public static func shellDmsNew() -> String { Self.text("shell.dms.new") }
 
   /// Pick a member of this server.
-  public static func shellDmsNewBody() -> String { text("shell.dms.newBody") }
+  public static func shellDmsNewBody() -> String { Self.text("shell.dms.newBody") }
 
   /// Start group
-  public static func shellDmsStartGroup() -> String { text("shell.dms.startGroup") }
+  public static func shellDmsStartGroup() -> String { Self.text("shell.dms.startGroup") }
 
   /// Close
-  public static func shellLightboxClose() -> String { text("shell.lightbox.close") }
+  public static func shellLightboxClose() -> String { Self.text("shell.lightbox.close") }
 
   /// nothing here yet. Messages sent before this device joined are not shown.
-  public static func shellLogEmpty() -> String { text("shell.log.empty") }
+  public static func shellLogEmpty() -> String { Self.text("shell.log.empty") }
 
   /// nothing here yet.
-  public static func shellLogEmptyMade() -> String { text("shell.log.emptyMade") }
+  public static func shellLogEmptyMade() -> String { Self.text("shell.log.emptyMade") }
 
   /// loading messages…
-  public static func shellLogLoading() -> String { text("shell.log.loading") }
+  public static func shellLogLoading() -> String { Self.text("shell.log.loading") }
 
   /// waiting for the connection…
-  public static func shellLogWaiting() -> String { text("shell.log.waiting") }
+  public static func shellLogWaiting() -> String { Self.text("shell.log.waiting") }
 
   /// Welcome to #{channel}
-  public static func shellLogWelcome(channel: String) -> String { text("shell.log.welcome", channel) }
+  public static func shellLogWelcome(channel: String) -> String { Self.text("shell.log.welcome", channel) }
 
   /// This message could not be read on this device.
-  public static func shellMessageCannotRead() -> String { text("shell.message.cannotRead") }
+  public static func shellMessageCannotRead() -> String { Self.text("shell.message.cannotRead") }
 
   /// message deleted
-  public static func shellMessageDeleted() -> String { text("shell.message.deleted") }
+  public static func shellMessageDeleted() -> String { Self.text("shell.message.deleted") }
 
   /// discard
-  public static func shellMessageDiscard() -> String { text("shell.message.discard") }
+  public static func shellMessageDiscard() -> String { Self.text("shell.message.discard") }
 
   /// Edit
-  public static func shellMessageEdit() -> String { text("shell.message.edit") }
+  public static func shellMessageEdit() -> String { Self.text("shell.message.edit") }
 
   /// edited
-  public static func shellMessageEdited() -> String { text("shell.message.edited") }
+  public static func shellMessageEdited() -> String { Self.text("shell.message.edited") }
 
   /// not sent
-  public static func shellMessageFailed() -> String { text("shell.message.failed") }
+  public static func shellMessageFailed() -> String { Self.text("shell.message.failed") }
 
   /// Mark unread
-  public static func shellMessageMarkUnread() -> String { text("shell.message.markUnread") }
+  public static func shellMessageMarkUnread() -> String { Self.text("shell.message.markUnread") }
 
   /// sending…
-  public static func shellMessagePending() -> String { text("shell.message.pending") }
+  public static func shellMessagePending() -> String { Self.text("shell.message.pending") }
 
   /// Pin
-  public static func shellMessagePin() -> String { text("shell.message.pin") }
+  public static func shellMessagePin() -> String { Self.text("shell.message.pin") }
 
   /// pinned
-  public static func shellMessagePinned() -> String { text("shell.message.pinned") }
+  public static func shellMessagePinned() -> String { Self.text("shell.message.pinned") }
 
   /// React
-  public static func shellMessageReact() -> String { text("shell.message.react") }
+  public static func shellMessageReact() -> String { Self.text("shell.message.react") }
 
   /// {who} reacted with {emoji}
-  public static func shellMessageReactedWith(who: String, emoji: String) -> String { text("shell.message.reactedWith", who, emoji) }
+  public static func shellMessageReactedWith(who: String, emoji: String) -> String { Self.text("shell.message.reactedWith", who, emoji) }
 
   /// Reply
-  public static func shellMessageReply() -> String { text("shell.message.reply") }
+  public static func shellMessageReply() -> String { Self.text("shell.message.reply") }
 
   /// the original message was deleted
-  public static func shellMessageReplyDeleted() -> String { text("shell.message.replyDeleted") }
+  public static func shellMessageReplyDeleted() -> String { Self.text("shell.message.replyDeleted") }
 
   /// retry
-  public static func shellMessageRetry() -> String { text("shell.message.retry") }
+  public static func shellMessageRetry() -> String { Self.text("shell.message.retry") }
 
   /// Done
-  public static func shellModerationDone() -> String { text("shell.moderation.done") }
+  public static func shellModerationDone() -> String { Self.text("shell.moderation.done") }
 
   /// You are not in a server yet
-  public static func shellNoServerTitle() -> String { text("shell.noServer.title") }
+  public static func shellNoServerTitle() -> String { Self.text("shell.noServer.title") }
 
   /// Go to message
-  public static func shellPinsJump() -> String { text("shell.pins.jump") }
+  public static func shellPinsJump() -> String { Self.text("shell.pins.jump") }
 
   /// Pinned messages
-  public static func shellPinsOpen() -> String { text("shell.pins.open") }
+  public static func shellPinsOpen() -> String { Self.text("shell.pins.open") }
 
   /// Pinned in #{channel}
-  public static func shellPinsTitle(channel: String) -> String { text("shell.pins.title", channel) }
+  public static func shellPinsTitle(channel: String) -> String { Self.text("shell.pins.title", channel) }
 
   /// failed ({code})
-  public static func shellTrayFailed(code: String) -> String { text("shell.tray.failed", code) }
+  public static func shellTrayFailed(code: String) -> String { Self.text("shell.tray.failed", code) }
 
   /// Waiting for uploads to finish
-  public static func shellTrayNotReady() -> String { text("shell.tray.notReady") }
+  public static func shellTrayNotReady() -> String { Self.text("shell.tray.notReady") }
 
   /// Over 25 MB
-  public static func shellTrayOverLimit() -> String { text("shell.tray.overLimit") }
+  public static func shellTrayOverLimit() -> String { Self.text("shell.tray.overLimit") }
 
   /// Files over 25 MB can’t be sent
-  public static func shellTrayOverLimitToast() -> String { text("shell.tray.overLimitToast") }
+  public static func shellTrayOverLimitToast() -> String { Self.text("shell.tray.overLimitToast") }
 
   /// ready
-  public static func shellTrayReady() -> String { text("shell.tray.ready") }
+  public static func shellTrayReady() -> String { Self.text("shell.tray.ready") }
 
   /// Remove {name}
-  public static func shellTrayRemove(name: String) -> String { text("shell.tray.remove", name) }
+  public static func shellTrayRemove(name: String) -> String { Self.text("shell.tray.remove", name) }
 
   /// uploading
-  public static func shellTrayUploading() -> String { text("shell.tray.uploading") }
+  public static func shellTrayUploading() -> String { Self.text("shell.tray.uploading") }
 
   /// Search
-  public static func signalSettingsKeyboardSearch() -> String { text("signalSettings.keyboard.search") }
+  public static func signalSettingsKeyboardSearch() -> String { Self.text("signalSettings.keyboard.search") }
 
   /// Notify: all messages
-  public static func signalSettingsMenuNotifyAll() -> String { text("signalSettings.menu.notifyAll") }
+  public static func signalSettingsMenuNotifyAll() -> String { Self.text("signalSettings.menu.notifyAll") }
 
   /// Notify: default
-  public static func signalSettingsMenuNotifyDefault() -> String { text("signalSettings.menu.notifyDefault") }
+  public static func signalSettingsMenuNotifyDefault() -> String { Self.text("signalSettings.menu.notifyDefault") }
 
   /// Notify: mentions only
-  public static func signalSettingsMenuNotifyMentions() -> String { text("signalSettings.menu.notifyMentions") }
+  public static func signalSettingsMenuNotifyMentions() -> String { Self.text("signalSettings.menu.notifyMentions") }
 
   /// Notify: nothing
-  public static func signalSettingsMenuNotifyNothing() -> String { text("signalSettings.menu.notifyNothing") }
+  public static func signalSettingsMenuNotifyNothing() -> String { Self.text("signalSettings.menu.notifyNothing") }
 
   /// This device is now one of your devices.
-  public static func signinDoneBody() -> String { text("signin.done.body") }
+  public static func signinDoneBody() -> String { Self.text("signin.done.body") }
 
   /// That username and password did not work.
-  public static func signinErrorLoginFailed() -> String { text("signin.error.loginFailed") }
+  public static func signinErrorLoginFailed() -> String { Self.text("signin.error.loginFailed") }
 
   /// The connection dropped. Check it and try again.
-  public static func signinErrorNetwork() -> String { text("signin.error.network") }
+  public static func signinErrorNetwork() -> String { Self.text("signin.error.network") }
 
   /// This account has no recovery data on {instance}. It was created before recovery existed, and its first device has not been online since. Open it there first.
-  public static func signinErrorNoBackup(instance: String) -> String { text("signin.error.noBackup", instance) }
+  public static func signinErrorNoBackup(instance: String) -> String { Self.text("signin.error.noBackup", instance) }
 
   /// Too many sign-in attempts. Try again in {seconds} s.
-  public static func signinErrorTooMany(seconds: Int) -> String { text("signin.error.tooMany", seconds) }
+  public static func signinErrorTooMany(seconds: Int) -> String { Self.text("signin.error.tooMany", seconds) }
 
   /// This is not the recovery key of this account. Check every character.
-  public static func signinErrorWrongKey() -> String { text("signin.error.wrongKey") }
+  public static func signinErrorWrongKey() -> String { Self.text("signin.error.wrongKey") }
 
   /// {n} of 52 characters
-  public static func signinKeyHint(n: Int) -> String { text("signin.key.hint", n) }
+  public static func signinKeyHint(n: Int) -> String { Self.text("signin.key.hint", n) }
 
   /// Add device
-  public static func signinKeySubmit() -> String { text("signin.key.submit") }
+  public static func signinKeySubmit() -> String { Self.text("signin.key.submit") }
 
   /// Add this device
-  public static func signinKeyTitle() -> String { text("signin.key.title") }
+  public static func signinKeyTitle() -> String { Self.text("signin.key.title") }
 
   /// Adding this device to your account…
-  public static func signinKeyWorking() -> String { text("signin.key.working") }
+  public static func signinKeyWorking() -> String { Self.text("signin.key.working") }
 
   /// Use your Dilla username and password.
-  public static func signinLoginBody() -> String { text("signin.login.body") }
+  public static func signinLoginBody() -> String { Self.text("signin.login.body") }
 
   /// Sign in to {instance}
-  public static func signinLoginTitle(instance: String) -> String { text("signin.login.title", instance) }
+  public static func signinLoginTitle(instance: String) -> String { Self.text("signin.login.title", instance) }
 
   /// Six digits from your authenticator app.
-  public static func signinTotpBody() -> String { text("signin.totp.body") }
+  public static func signinTotpBody() -> String { Self.text("signin.totp.body") }
 
   /// Verify
-  public static func signinTotpSubmit() -> String { text("signin.totp.submit") }
+  public static func signinTotpSubmit() -> String { Self.text("signin.totp.submit") }
 
   /// Enter your code
-  public static func signinTotpTitle() -> String { text("signin.totp.title") }
+  public static func signinTotpTitle() -> String { Self.text("signin.totp.title") }
 
   /// slow mode
-  public static func slowBadge() -> String { text("slow.badge") }
+  public static func slowBadge() -> String { Self.text("slow.badge") }
 
   /// Slow mode is on. You can send again in {time}.
-  public static func slowWait(time: String) -> String { text("slow.wait", time) }
+  public static func slowWait(time: String) -> String { Self.text("slow.wait", time) }
 
   /// History backup
-  public static func syncArchive() -> String { text("sync.archive") }
+  public static func syncArchive() -> String { Self.text("sync.archive") }
 
   /// {used} of {quota} used
-  public static func syncArchiveUsage(used: String, quota: String) -> String { text("sync.archiveUsage", used, quota) }
+  public static func syncArchiveUsage(used: String, quota: String) -> String { Self.text("sync.archiveUsage", used, quota) }
 
   /// Reply in thread
-  public static func threadComposer() -> String { text("thread.composer") }
+  public static func threadComposer() -> String { Self.text("thread.composer") }
 
   /// No threads yet
-  public static func threadListEmpty() -> String { text("thread.list.empty") }
+  public static func threadListEmpty() -> String { Self.text("thread.list.empty") }
 
   /// Reply to a message in a thread and it shows up here.
-  public static func threadListEmptyHint() -> String { text("thread.list.emptyHint") }
+  public static func threadListEmptyHint() -> String { Self.text("thread.list.emptyHint") }
 
   /// last {time}
-  public static func threadSummaryLast(time: String) -> String { text("thread.summary.last", time) }
+  public static func threadSummaryLast(time: String) -> String { Self.text("thread.summary.last", time) }
 
   /// {count} replies · for one: {count} reply
-  public static func threadSummaryOther(count: Int) -> String { text("thread.summary.other", count) }
+  public static func threadSummaryOther(count: Int) -> String { Self.text("thread.summary.other", count) }
 
   /// Thread
-  public static func threadTitle() -> String { text("thread.title") }
+  public static func threadTitle() -> String { Self.text("thread.title") }
 
   /// Several people are typing…
-  public static func typingMany() -> String { text("typing.many") }
+  public static func typingMany() -> String { Self.text("typing.many") }
 
   /// {name} is typing…
-  public static func typingOne(name: String) -> String { text("typing.one", name) }
+  public static func typingOne(name: String) -> String { Self.text("typing.one", name) }
 
   /// Update Dilla to continue
-  public static func updateRequired() -> String { text("update.required") }
+  public static func updateRequired() -> String { Self.text("update.required") }
 
   /// Update
-  public static func updateRequiredAction() -> String { text("update.requiredAction") }
+  public static func updateRequiredAction() -> String { Self.text("update.requiredAction") }
 
   /// No update is ready for this app yet. Try again later.
-  public static func updateRequiredUnavailable() -> String { text("update.requiredUnavailable") }
+  public static func updateRequiredUnavailable() -> String { Self.text("update.requiredUnavailable") }
 
   /// Connecting to {where}.
-  public static func voiceAnnounceConnecting(where: String) -> String { text("voice.announce.connecting", `where`) }
+  public static func voiceAnnounceConnecting(where: String) -> String { Self.text("voice.announce.connecting", `where`) }
 
   /// Sound off.
-  public static func voiceAnnounceDeafened() -> String { text("voice.announce.deafened") }
+  public static func voiceAnnounceDeafened() -> String { Self.text("voice.announce.deafened") }
 
   /// You left {where}.
-  public static func voiceAnnounceLeft(where: String) -> String { text("voice.announce.left", `where`) }
+  public static func voiceAnnounceLeft(where: String) -> String { Self.text("voice.announce.left", `where`) }
 
   /// Microphone muted.
-  public static func voiceAnnounceMuted() -> String { text("voice.announce.muted") }
+  public static func voiceAnnounceMuted() -> String { Self.text("voice.announce.muted") }
 
   /// Rejoining {where}. This can take up to 30 seconds.
-  public static func voiceAnnounceRejoining(where: String) -> String { text("voice.announce.rejoining", `where`) }
+  public static func voiceAnnounceRejoining(where: String) -> String { Self.text("voice.announce.rejoining", `where`) }
 
   /// {name}’s safety number changed. Compare safety numbers in Privacy before joining.
-  public static func voiceBlockedChanged(name: String) -> String { text("voice.blockedChanged", name) }
+  public static func voiceBlockedChanged(name: String) -> String { Self.text("voice.blockedChanged", name) }
 
   /// Voice connected
-  public static func voiceDockConnected() -> String { text("voice.dock.connected") }
+  public static func voiceDockConnected() -> String { Self.text("voice.dock.connected") }
 
   /// Connecting…
-  public static func voiceDockConnecting() -> String { text("voice.dock.connecting") }
+  public static func voiceDockConnecting() -> String { Self.text("voice.dock.connecting") }
 
   /// Call paused
-  public static func voiceDockPausedLabel() -> String { text("voice.dock.pausedLabel") }
+  public static func voiceDockPausedLabel() -> String { Self.text("voice.dock.pausedLabel") }
 
   /// Weak connection
-  public static func voiceDockWeak() -> String { text("voice.dock.weak") }
+  public static func voiceDockWeak() -> String { Self.text("voice.dock.weak") }
 
   /// This voice is full.
-  public static func voiceFull() -> String { text("voice.full") }
+  public static func voiceFull() -> String { Self.text("voice.full") }
 
   /// A device in this call could not be checked yet, so this call is paused for you: nothing you say is sent and nothing is played. It continues once the check is done.
-  public static func voiceHeld() -> String { text("voice.held") }
+  public static func voiceHeld() -> String { Self.text("voice.held") }
 
   /// The microphone is blocked. You can listen; allow Dilla to use the microphone in the system settings to talk.
-  public static func voiceMicDenied() -> String { text("voice.micDenied") }
+  public static func voiceMicDenied() -> String { Self.text("voice.micDenied") }
 
   /// No microphone found. You can listen.
-  public static func voiceMicMissing() -> String { text("voice.micMissing") }
+  public static func voiceMicMissing() -> String { Self.text("voice.micMissing") }
 
   /// {name}’s safety number changed, so this call is paused for you: nothing you say is sent and nothing is played. Compare safety numbers in Privacy to continue, or wait until {name} leaves.
-  public static func voicePaused(name: String) -> String { text("voice.paused", name) }
+  public static func voicePaused(name: String) -> String { Self.text("voice.paused", name) }
 
   /// Muted
-  public static func voiceStateMuted() -> String { text("voice.state.muted") }
+  public static func voiceStateMuted() -> String { Self.text("voice.state.muted") }
 
   /// camera on
-  public static func voiceStateVideo() -> String { text("voice.state.video") }
+  public static func voiceStateVideo() -> String { Self.text("voice.state.video") }
 
   /// A moderator disconnected you.
-  public static func voiceModDisconnected() -> String { text("voiceMod.disconnected") }
+  public static func voiceModDisconnected() -> String { Self.text("voiceMod.disconnected") }
 
   /// A moderator moved you to {room}.
-  public static func voiceModMoved(room: String) -> String { text("voiceMod.moved", room) }
+  public static func voiceModMoved(room: String) -> String { Self.text("voiceMod.moved", room) }
 
   /// Muted by a moderator
-  public static func voiceModMutedMarker() -> String { text("voiceMod.mutedMarker") }
+  public static func voiceModMutedMarker() -> String { Self.text("voiceMod.mutedMarker") }
 
   /// A camera has no sound of its own.
-  public static func voiceRoomACameraHasNoSound() -> String { text("voice_room.a_camera_has_no_sound") }
+  public static func voiceRoomACameraHasNoSound() -> String { Self.text("voice_room.a_camera_has_no_sound") }
 
   /// Back to {room}
-  public static func voiceRoomBackToRoom(room: String) -> String { text("voice_room.back_to_room", room) }
+  public static func voiceRoomBackToRoom(room: String) -> String { Self.text("voice_room.back_to_room", room) }
 
   /// Back to {server}. The call goes on
-  public static func voiceRoomBackToServerTheCall(server: String) -> String { text("voice_room.back_to_server_the_call", server) }
+  public static func voiceRoomBackToServerTheCall(server: String) -> String { Self.text("voice_room.back_to_server_the_call", server) }
 
   /// Back to {server}. The call goes on and the share stays, small
-  public static func voiceRoomBackToServerTheCallShare(server: String) -> String { text("voice_room.back_to_server_the_call_share", server) }
+  public static func voiceRoomBackToServerTheCallShare(server: String) -> String { Self.text("voice_room.back_to_server_the_call_share", server) }
 
   /// Back to the room, upright
-  public static func voiceRoomBackToTheRoomUpright() -> String { text("voice_room.back_to_the_room_upright") }
+  public static func voiceRoomBackToTheRoomUpright() -> String { Self.text("voice_room.back_to_the_room_upright") }
 
   /// Bluetooth
-  public static func voiceRoomBluetooth() -> String { text("voice_room.bluetooth") }
+  public static func voiceRoomBluetooth() -> String { Self.text("voice_room.bluetooth") }
 
   /// CAM
-  public static func voiceRoomCam() -> String { text("voice_room.cam") }
+  public static func voiceRoomCam() -> String { Self.text("voice_room.cam") }
 
   /// Chat
-  public static func voiceRoomChat() -> String { text("voice_room.chat") }
+  public static func voiceRoomChat() -> String { Self.text("voice_room.chat") }
 
   /// deafened
-  public static func voiceRoomDeafened() -> String { text("voice_room.deafened") }
+  public static func voiceRoomDeafened() -> String { Self.text("voice_room.deafened") }
 
   /// Earbuds
-  public static func voiceRoomEarbuds() -> String { text("voice_room.earbuds") }
+  public static func voiceRoomEarbuds() -> String { Self.text("voice_room.earbuds") }
 
   /// Earpiece
-  public static func voiceRoomEarpiece() -> String { text("voice_room.earpiece") }
+  public static func voiceRoomEarpiece() -> String { Self.text("voice_room.earpiece") }
 
   /// Everyone in {room} hears it.
-  public static func voiceRoomEveryoneInRoomHearsIt(room: String) -> String { text("voice_room.everyone_in_room_hears_it", room) }
+  public static func voiceRoomEveryoneInRoomHearsIt(room: String) -> String { Self.text("voice_room.everyone_in_room_hears_it", room) }
 
   /// Headset
-  public static func voiceRoomHeadset() -> String { text("voice_room.headset") }
+  public static func voiceRoomHeadset() -> String { Self.text("voice_room.headset") }
 
   /// Held to the ear
-  public static func voiceRoomHeldToTheEar() -> String { text("voice_room.held_to_the_ear") }
+  public static func voiceRoomHeldToTheEar() -> String { Self.text("voice_room.held_to_the_ear") }
 
   /// idle
-  public static func voiceRoomIdle() -> String { text("voice_room.idle") }
+  public static func voiceRoomIdle() -> String { Self.text("voice_room.idle") }
 
   /// ✓ in use
-  public static func voiceRoomInUse() -> String { text("voice_room.in_use") }
+  public static func voiceRoomInUse() -> String { Self.text("voice_room.in_use") }
 
   /// LIVE
-  public static func voiceRoomLive() -> String { text("voice_room.live") }
+  public static func voiceRoomLive() -> String { Self.text("voice_room.live") }
 
   /// Make it small and keep watching
-  public static func voiceRoomMakeItSmallAndKeep() -> String { text("voice_room.make_it_small_and_keep") }
+  public static func voiceRoomMakeItSmallAndKeep() -> String { Self.text("voice_room.make_it_small_and_keep") }
 
   /// Mic off
-  public static func voiceRoomMicOff() -> String { text("voice_room.mic_off") }
+  public static func voiceRoomMicOff() -> String { Self.text("voice_room.mic_off") }
 
   /// Move it back to this phone
-  public static func voiceRoomMoveItBackToThis() -> String { text("voice_room.move_it_back_to_this") }
+  public static func voiceRoomMoveItBackToThis() -> String { Self.text("voice_room.move_it_back_to_this") }
 
   /// muted
-  public static func voiceRoomMuted() -> String { text("voice_room.muted") }
+  public static func voiceRoomMuted() -> String { Self.text("voice_room.muted") }
 
   /// muted by a moderator
-  public static func voiceRoomMutedByAModerator() -> String { text("voice_room.muted_by_a_moderator") }
+  public static func voiceRoomMutedByAModerator() -> String { Self.text("voice_room.muted_by_a_moderator") }
 
   /// {name} · camera
-  public static func voiceRoomNameCamera(name: String) -> String { text("voice_room.name_camera", name) }
+  public static func voiceRoomNameCamera(name: String) -> String { Self.text("voice_room.name_camera", name) }
 
   /// {name} is sharing a screen
-  public static func voiceRoomNameIsSharingAScreen(name: String) -> String { text("voice_room.name_is_sharing_a_screen", name) }
+  public static func voiceRoomNameIsSharingAScreen(name: String) -> String { Self.text("voice_room.name_is_sharing_a_screen", name) }
 
   /// {name} left {room}, so the share has ended.
-  public static func voiceRoomNameLeftRoomSoThe(name: String, room: String) -> String { text("voice_room.name_left_room_so_the", name, room) }
+  public static func voiceRoomNameLeftRoomSoThe(name: String, room: String) -> String { Self.text("voice_room.name_left_room_so_the", name, room) }
 
   /// {name} started sharing a screen
-  public static func voiceRoomNameStartedSharingAScreen(name: String) -> String { text("voice_room.name_started_sharing_a_screen", name) }
+  public static func voiceRoomNameStartedSharingAScreen(name: String) -> String { Self.text("voice_room.name_started_sharing_a_screen", name) }
 
   /// {name} stopped sharing.
-  public static func voiceRoomNameStoppedSharing(name: String) -> String { text("voice_room.name_stopped_sharing", name) }
+  public static func voiceRoomNameStoppedSharing(name: String) -> String { Self.text("voice_room.name_stopped_sharing", name) }
 
   /// Not connected
-  public static func voiceRoomNotConnected() -> String { text("voice_room.not_connected") }
+  public static func voiceRoomNotConnected() -> String { Self.text("voice_room.not_connected") }
 
   /// Nothing you say is sent and nothing is played here until it ends.
-  public static func voiceRoomNothingYouSayIsSent() -> String { text("voice_room.nothing_you_say_is_sent") }
+  public static func voiceRoomNothingYouSayIsSent() -> String { Self.text("voice_room.nothing_you_say_is_sent") }
 
   /// Off
-  public static func voiceRoomOff() -> String { text("voice_room.off") }
+  public static func voiceRoomOff() -> String { Self.text("voice_room.off") }
 
   /// On
-  public static func voiceRoomOn() -> String { text("voice_room.on") }
+  public static func voiceRoomOn() -> String { Self.text("voice_room.on") }
 
   /// On hold during your phone call
-  public static func voiceRoomOnHoldDuringYourPhone() -> String { text("voice_room.on_hold_during_your_phone") }
+  public static func voiceRoomOnHoldDuringYourPhone() -> String { Self.text("voice_room.on_hold_during_your_phone") }
 
   /// on the stage
-  public static func voiceRoomOnTheStage() -> String { text("voice_room.on_the_stage") }
+  public static func voiceRoomOnTheStage() -> String { Self.text("voice_room.on_the_stage") }
 
   /// Picture paused
-  public static func voiceRoomPicturePaused() -> String { text("voice_room.picture_paused") }
+  public static func voiceRoomPicturePaused() -> String { Self.text("voice_room.picture_paused") }
 
   /// Plugged in
-  public static func voiceRoomPluggedIn() -> String { text("voice_room.plugged_in") }
+  public static func voiceRoomPluggedIn() -> String { Self.text("voice_room.plugged_in") }
 
   /// {quality} · lower quality
-  public static func voiceRoomQualityLowerQuality(quality: String) -> String { text("voice_room.quality_lower_quality", quality) }
+  public static func voiceRoomQualityLowerQuality(quality: String) -> String { Self.text("voice_room.quality_lower_quality", quality) }
 
   /// {quality} · {n} watching
-  public static func voiceRoomQualityNWatching(quality: String, n: Int) -> String { text("voice_room.quality_n_watching", quality, n) }
+  public static func voiceRoomQualityNWatching(quality: String, n: Int) -> String { Self.text("voice_room.quality_n_watching", quality, n) }
 
   /// Rejoin {room}
-  public static func voiceRoomRejoinRoom(room: String) -> String { text("voice_room.rejoin_room", room) }
+  public static func voiceRoomRejoinRoom(room: String) -> String { Self.text("voice_room.rejoin_room", room) }
 
   /// {room} was closed for everyone.
-  public static func voiceRoomRoomWasClosedForEveryone(room: String) -> String { text("voice_room.room_was_closed_for_everyone", room) }
+  public static func voiceRoomRoomWasClosedForEveryone(room: String) -> String { Self.text("voice_room.room_was_closed_for_everyone", room) }
 
   /// Show or hide the controls on the picture
-  public static func voiceRoomShowOrHideTheControls() -> String { text("voice_room.show_or_hide_the_controls") }
+  public static func voiceRoomShowOrHideTheControls() -> String { Self.text("voice_room.show_or_hide_the_controls") }
 
   /// Sound output
-  public static func voiceRoomSoundOutput() -> String { text("voice_room.sound_output") }
+  public static func voiceRoomSoundOutput() -> String { Self.text("voice_room.sound_output") }
 
   /// Sound output: {route}. Change
-  public static func voiceRoomSoundOutputRouteChange(route: String) -> String { text("voice_room.sound_output_route_change", route) }
+  public static func voiceRoomSoundOutputRouteChange(route: String) -> String { Self.text("voice_room.sound_output_route_change", route) }
 
   /// Soundboard
-  public static func voiceRoomSoundboard() -> String { text("voice_room.soundboard") }
+  public static func voiceRoomSoundboard() -> String { Self.text("voice_room.soundboard") }
 
   /// Sounds
-  public static func voiceRoomSounds() -> String { text("voice_room.sounds") }
+  public static func voiceRoomSounds() -> String { Self.text("voice_room.sounds") }
 
   /// Speaker
-  public static func voiceRoomSpeaker() -> String { text("voice_room.speaker") }
+  public static func voiceRoomSpeaker() -> String { Self.text("voice_room.speaker") }
 
   /// speaking
-  public static func voiceRoomSpeaking() -> String { text("voice_room.speaking") }
+  public static func voiceRoomSpeaking() -> String { Self.text("voice_room.speaking") }
 
   /// Starting…
-  public static func voiceRoomStarting() -> String { text("voice_room.starting") }
+  public static func voiceRoomStarting() -> String { Self.text("voice_room.starting") }
 
   /// Stop watching
-  public static func voiceRoomStopWatching() -> String { text("voice_room.stop_watching") }
+  public static func voiceRoomStopWatching() -> String { Self.text("voice_room.stop_watching") }
 
   /// Stop watching. The call goes on
-  public static func voiceRoomStopWatchingTheCallGoes() -> String { text("voice_room.stop_watching_the_call_goes") }
+  public static func voiceRoomStopWatchingTheCallGoes() -> String { Self.text("voice_room.stop_watching_the_call_goes") }
 
   /// Switch between the front and the back camera
-  public static func voiceRoomSwitchBetweenTheFrontAnd() -> String { text("voice_room.switch_between_the_front_and") }
+  public static func voiceRoomSwitchBetweenTheFrontAnd() -> String { Self.text("voice_room.switch_between_the_front_and") }
 
   /// tap to watch
-  public static func voiceRoomTapToWatch() -> String { text("voice_room.tap_to_watch") }
+  public static func voiceRoomTapToWatch() -> String { Self.text("voice_room.tap_to_watch") }
 
   /// The call ended for you with it.
-  public static func voiceRoomTheCallEndedForYou() -> String { text("voice_room.the_call_ended_for_you") }
+  public static func voiceRoomTheCallEndedForYou() -> String { Self.text("voice_room.the_call_ended_for_you") }
 
   /// This call has ended
-  public static func voiceRoomThisCallHasEnded() -> String { text("voice_room.this_call_has_ended") }
+  public static func voiceRoomThisCallHasEnded() -> String { Self.text("voice_room.this_call_has_ended") }
 
   /// This iPhone
-  public static func voiceRoomThisIphone() -> String { text("voice_room.this_iphone") }
+  public static func voiceRoomThisIphone() -> String { Self.text("voice_room.this_iphone") }
 
   /// This phone is no longer in {room} and sends nothing. The others may still be there.
-  public static func voiceRoomThisPhoneIsNoLonger(room: String) -> String { text("voice_room.this_phone_is_no_longer", room) }
+  public static func voiceRoomThisPhoneIsNoLonger(room: String) -> String { Self.text("voice_room.this_phone_is_no_longer", room) }
 
   /// This phone left {room}. You are still in the call on {device}.
-  public static func voiceRoomThisPhoneLeftRoomYou(room: String, device: String) -> String { text("voice_room.this_phone_left_room_you", room, device) }
+  public static func voiceRoomThisPhoneLeftRoomYou(room: String, device: String) -> String { Self.text("voice_room.this_phone_left_room_you", room, device) }
 
   /// This share has no sound.
-  public static func voiceRoomThisShareHasNoSound() -> String { text("voice_room.this_share_has_no_sound") }
+  public static func voiceRoomThisShareHasNoSound() -> String { Self.text("voice_room.this_share_has_no_sound") }
 
   /// Undeafen
-  public static func voiceRoomUndeafen() -> String { text("voice_room.undeafen") }
+  public static func voiceRoomUndeafen() -> String { Self.text("voice_room.undeafen") }
 
   /// Unmute
-  public static func voiceRoomUnmute() -> String { text("voice_room.unmute") }
+  public static func voiceRoomUnmute() -> String { Self.text("voice_room.unmute") }
 
   /// Voice comes first. The picture is shown in lower quality.
-  public static func voiceRoomVoiceComesFirstThePicture() -> String { text("voice_room.voice_comes_first_the_picture") }
+  public static func voiceRoomVoiceComesFirstThePicture() -> String { Self.text("voice_room.voice_comes_first_the_picture") }
 
   /// Watch
-  public static func voiceRoomWatch() -> String { text("voice_room.watch") }
+  public static func voiceRoomWatch() -> String { Self.text("voice_room.watch") }
 
   /// Watching uses mobile data
-  public static func voiceRoomWatchingUsesMobileData() -> String { text("voice_room.watching_uses_mobile_data") }
+  public static func voiceRoomWatchingUsesMobileData() -> String { Self.text("voice_room.watching_uses_mobile_data") }
 
   /// Wired headset
-  public static func voiceRoomWiredHeadset() -> String { text("voice_room.wired_headset") }
+  public static func voiceRoomWiredHeadset() -> String { Self.text("voice_room.wired_headset") }
 
   /// you
-  public static func voiceRoomYou() -> String { text("voice_room.you") }
+  public static func voiceRoomYou() -> String { Self.text("voice_room.you") }
 
   /// You can listen. Only a moderator can unmute you.
-  public static func voiceRoomYouCanListenOnlyA() -> String { text("voice_room.you_can_listen_only_a") }
+  public static func voiceRoomYouCanListenOnlyA() -> String { Self.text("voice_room.you_can_listen_only_a") }
 
   /// you · deafened
-  public static func voiceRoomYouDeafened() -> String { text("voice_room.you_deafened") }
+  public static func voiceRoomYouDeafened() -> String { Self.text("voice_room.you_deafened") }
 
   /// you · muted
-  public static func voiceRoomYouMuted() -> String { text("voice_room.you_muted") }
+  public static func voiceRoomYouMuted() -> String { Self.text("voice_room.you_muted") }
 
   /// Your microphone is muted
-  public static func voiceRoomYourMicrophoneIsMuted() -> String { text("voice_room.your_microphone_is_muted") }
+  public static func voiceRoomYourMicrophoneIsMuted() -> String { Self.text("voice_room.your_microphone_is_muted") }
 
   /// 1×
-  public static func voiceRoomZoom1() -> String { text("voice_room.zoom_1") }
+  public static func voiceRoomZoom1() -> String { Self.text("voice_room.zoom_1") }
 
   /// 2×
-  public static func voiceRoomZoom2() -> String { text("voice_room.zoom_2") }
+  public static func voiceRoomZoom2() -> String { Self.text("voice_room.zoom_2") }
 
   /// 2× · whole picture
-  public static func voiceRoomZoom2WholePicture() -> String { text("voice_room.zoom_2_whole_picture") }
+  public static func voiceRoomZoom2WholePicture() -> String { Self.text("voice_room.zoom_2_whole_picture") }
 
   /// Zoomed in two times. Back to the whole picture
-  public static func voiceRoomZoomedInTwoTimesBack() -> String { text("voice_room.zoomed_in_two_times_back") }
+  public static func voiceRoomZoomedInTwoTimesBack() -> String { Self.text("voice_room.zoomed_in_two_times_back") }
 
   /// You
-  public static func workspaceGroupYou() -> String { text("workspace.group.you") }
+  public static func workspaceGroupYou() -> String { Self.text("workspace.group.you") }
 
   /// Sign out
-  public static func workspaceSignOut() -> String { text("workspace.signOut") }
+  public static func workspaceSignOut() -> String { Self.text("workspace.signOut") }
 }
