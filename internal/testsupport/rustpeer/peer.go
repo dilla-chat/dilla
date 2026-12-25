@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -54,14 +56,20 @@ func start(cmd *exec.Cmd, dir string) (*Peer, error) {
 	}
 	go func() {
 		defer close(p.done)
+		// The group goes with its leader. It is signalled between the leader's exit and its reaping: until it is reaped,
+		// no other process can get its number.
+		pid := cmd.Process.Pid
+		for errors.Is(unix.Waitid(unix.P_PID, pid, nil, unix.WEXITED|unix.WNOWAIT, nil), unix.EINTR) {
+		}
+		_ = unix.Kill(-pid, unix.SIGKILL)
 		_ = cmd.Wait()
 	}()
 	return p, nil
 }
 
-// stop kills the peer's whole process group and reaps the peer.
+// stop kills the peer, whose process group then goes with it (start), and waits until it is reaped.
 func (p *Peer) stop() {
-	_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+	_ = p.cmd.Process.Kill()
 	<-p.done
 }
 
@@ -141,18 +149,25 @@ func (p *Peer) await(path string, timeout time.Duration) ([]byte, error) {
 	}
 }
 
-var panicLine = regexp.MustCompile(`panicked at ([\w./-]+\.rs:\d+:\d+):\n(?:[^\n]*: ([A-Z][A-Za-z]*))?`)
+var (
+	panicPlace = regexp.MustCompile(`panicked at ([\w./-]+\.rs:\d+:\d+):\n([^\n]*)`)
+	// panicKind is the message Rust's expect and unwrap give for an error whose kind the peer can meet: dilla-core's
+	// CborError and MlsError, and std's io::Error (Os). A new kind reads "unrecognised" until it is added here.
+	panicKind = regexp.MustCompile(`^[^:]*: (NonMinimalInt|IndefiniteOrReserved|MapForbidden|TagForbidden|FloatForbidden|` +
+		`NegativeForbidden|SimpleForbidden|TrailingBytes|Truncated|InvalidUtf8|WrongArrayLen|WrongByteLen|TypeMismatch|` +
+		`IntegerOverflow|TooDeep|Protocol|Storage|Tx|OpenMls|NeedsReload|NotFound|WelcomeLabel|Os)(?:$|\(| \{)`)
+)
 
 // failure names where the peer panicked and the kind of the error, and nothing else of its output: the peer holds MLS
-// keys, and a panic message can carry the Debug form of whatever it failed on.
+// keys, and a panic message can carry whatever it failed on. Only a kind on panicKind's list is printed.
 func failure(out []byte) string {
-	m := panicLine.FindSubmatch(out)
-	if m == nil {
+	place := panicPlace.FindSubmatch(out)
+	if place == nil {
 		return fmt.Sprintf("no panic in its output (%d bytes withheld)", len(out))
 	}
-	s := "panicked at " + string(m[1])
-	if len(m[2]) > 0 {
-		s += ": " + string(m[2])
+	kind := "unrecognised"
+	if m := panicKind.FindSubmatch(place[2]); m != nil {
+		kind = string(m[1])
 	}
-	return s
+	return "panicked at " + string(place[1]) + ": " + kind
 }

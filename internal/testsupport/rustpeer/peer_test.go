@@ -78,20 +78,58 @@ func TestAnAnswerIsReadFromAPeerThatHasExited(t *testing.T) {
 	}
 }
 
+// The child ignores SIGTERM and holds the fifo open before it reports ready. It ends by itself after a minute, so that
+// not even an interrupted run leaves it behind.
 func TestStopKillsThePeersProcessGroup(t *testing.T) {
-	p := startScript(t, `sh -c 'trap "" TERM; mkfifo "$1/fifo"; touch "$1/ready.cbor"; exec 3<>"$1/fifo"; read x <&3' child "$1" & wait`)
-	p.Ready(t)
-	// Only the child holds the pipe's far end open: a non-blocking open for writing succeeds while it lives.
-	fifo := filepath.Join(p.dir, "fifo")
-	p.stop()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		f, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+	p := startScript(t, `sh -c 'trap "" TERM; mkfifo "$1/fifo"; exec 3<>"$1/fifo"; touch "$1/ready.cbor"
+exec timeout --foreground -s KILL 60 cat <&3' child "$1" & wait`)
+	// A non-blocking open for writing succeeds only while the child has the fifo open.
+	childAlive := func() bool {
+		f, err := os.OpenFile(filepath.Join(p.dir, "fifo"), os.O_WRONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
-			return // ENXIO: no reader is left
+			return false
 		}
 		_ = f.Close()
+		return true
+	}
+	t.Cleanup(func() {
+		if childAlive() { // then its group exists too, so the number is still the peer's
+			_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+		}
+	})
+	p.Ready(t)
+	if !childAlive() {
+		t.Fatal("the child does not hold the fifo")
+	}
+	p.stop()
+	deadline := time.Now().Add(10 * time.Second)
+	for childAlive() {
+		if time.Now().After(deadline) {
+			t.Fatal("a child of the peer survived stop")
+		}
 		time.Sleep(pollInterval)
 	}
-	t.Fatal("a child of the peer survived stop")
+}
+
+func TestAPanicIsReportedByPlaceAndKnownKindOnly(t *testing.T) {
+	const at = "thread 'bridge' (7) panicked at core/tests/peer.rs:88:10:\n"
+	for message, want := range map[string]string{
+		"fixture request [op, cbor]: Truncated":                "Truncated",
+		"fixture request: WrongArrayLen { expected: 2 }":       "WrongArrayLen",
+		"open: Storage(Sqlite(secret))":                        "Storage",
+		"message: Attack at dawn":                              "unrecognised",
+		"key: QmFzZTY0c2VjcmV0":                                "unrecognised",
+		"key: QmFzZTY0c2VjcmV0(":                               "unrecognised",
+		"message: Truncated at dawn":                           "unrecognised",
+		"message: x: Truncated":                                "unrecognised",
+		"expected a KeyPackage, got Welcome(Welcome { a: 1 })": "unrecognised",
+		"": "unrecognised",
+	} {
+		if got := failure([]byte(at + message + "\nnote: Truncated\n")); got != "panicked at core/tests/peer.rs:88:10: "+want {
+			t.Errorf("failure(%q) = %q, want the kind %s", message, got, want)
+		}
+	}
+	if got := failure([]byte("SECRET")); got != "no panic in its output (6 bytes withheld)" {
+		t.Errorf("failure of an output with no panic = %q", got)
+	}
 }
