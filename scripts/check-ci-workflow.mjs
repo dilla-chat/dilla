@@ -251,6 +251,8 @@ const REQUIRED_STEPS = {
     'go test -tags dilla_testhost ./cmd/dilla-testhost/...',
     NON_RACE_STEP,
     "CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' ./cmd/dillad",
+    // Without the variable the harness skips its real-dillad cases and still passes.
+    'DILLA_TEST_DILLAD="$PWD/dillad" bash deploy/install_test.sh',
   ],
   // The one package the go job leaves out, with the wasi core it needs and a budget of its own.
   'go-ds': [

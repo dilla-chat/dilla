@@ -347,6 +347,10 @@ jobs:
         run: go test -p 1 -timeout 5m ./cmd/dilla-loadrig ./cmd/dilla-mediabot ./internal/media ./internal/sfu ./internal/api -run 'TestSocketRequestCostsNoMoreThanHTTP|TestALoopbackCellDecryptsEverything|TestTwoBotsDecryptEachOtherThroughTheSFU|TestGoPublisherToGoSubscriberDecryptsThroughTheSFU|TestTheSFUOfferCarriesOnlyTheDillaCodecs|TestPromotionAddsTheVideoSourcesAndDemotionRemovesThem'
       - name: Static release build
         run: CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' ./cmd/dillad
+      # The installer's cases that need a real dillad (init, an upgrade's backup, its restore), with the one just built;
+      # server-scripts runs the same harness without Go, against a stand-in.
+      - name: Installer tests with the real dillad
+        run: DILLA_TEST_DILLAD="$PWD/dillad" bash deploy/install_test.sh
 
   go-native:
     needs: [changes, rust-wasi, rust-native]

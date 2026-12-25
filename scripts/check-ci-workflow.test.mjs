@@ -276,6 +276,7 @@ ${goShardMatrix('go')}    steps:
       - run: go test -tags dilla_testhost ./cmd/dilla-testhost/...
       - run: ${NON_RACE_STEP}
       - run: CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' ./cmd/dillad
+      - run: DILLA_TEST_DILLAD="$PWD/dillad" bash deploy/install_test.sh
 
   go-native:
     runs-on: ubuntu-latest
@@ -981,6 +982,7 @@ for (const [job, needle] of [
   ['go-harness', 'name: dilla-testkit'],
   ['go-lint', 'roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && golangci-lint run $roots'],
   ['go-checks', 'roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && go vet $roots'],
+  ['go-checks', 'DILLA_TEST_DILLAD="$PWD/dillad" bash deploy/install_test.sh'],
   ['go-vuln', 'roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 $roots'],
   ['go-vuln', '-scan package -tags dillapins ./internal/deps'],
   ['go-sqlc', 'sqlc diff'],
