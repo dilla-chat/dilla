@@ -1,0 +1,49 @@
+# Spike (e): Web Push to an Android phone
+
+Our own sender reaches an app on Android straight through Google's push service, with standard Web Push (RFC 8291, RFC 8292),
+no library of Google's messaging in the app and no gateway. That is shown on the emulator only; no phone has been asked yet.
+
+| id | device | build | measured | n | verdict |
+|---|---|---|---|---|---|
+| e1 | – | – | – count | 0 | NOT MEASURED |
+| e2 | – | – | – ratio | 0 | NOT MEASURED |
+| e3 | – | – | – count | 0 | NOT MEASURED |
+
+Limits this plan set itself: e2.
+
+The method: `scripts/run-e.mjs --register`, then `--plan 100x3h --show 5`, then `--read`. The schedule is the same every time.
+A push the service accepted and the phone never logged is late in e1, and counts in e2 with the time it had been missing for when
+the log was read. The clocks of the phone and the computer are compared before and after a run, and the times are
+corrected by the mean of the two differences.
+
+## Not the verdict
+
+### The emulator, 2026-12-25
+
+Google sdk_gphone64_x86_64, Android 15 (API 35), x86_64, a release build. The app's id is `m0.spike.push`, and the token the sender
+signs names the contact `push@example.invalid`. Google's service took both.
+
+| | sent | accepted (201) | arrived | in deep sleep | fastest, ms | median, ms | slowest, ms |
+|---|---|---|---|---|---|---|---|
+| awake, over 1 min | 10 | 10 | 10 | 0 | 83 | 112.5 | 346 |
+| screen off, `deviceidle force-idle`, over 2 min | 10 | 10 | 10 | 10 | 118.5 | 146.5 | 284.5 |
+
+**These are not delivery times of a sleeping phone.** `force-idle` sets Android's own state and no more: the processor,
+the network and the connection to Google stay awake, as they do not on a phone in a pocket. The time is from just before the
+request to the app's receiver, on a computer's fast network. The app had been opened a minute before and was in the best standby
+bucket (10, active) all the time; after hours without use it would be in a worse one.
+
+What it does show:
+
+- registration without a gateway, and an address at `fcm.googleapis.com`;
+- decryption in the app: all 20 bodies were read, and each had the index that was sent;
+- one push in each run was marked to show and posted its notification; the other pushes posted none;
+- the tenth push of the second run was of kind "call". `CallStartService` was in the foreground as type `phoneCall`, with its
+  notification, 2 ms after the push had arrived. Android allowed the start from the background for the reason
+  `PUSH_MESSAGING`. e3 asks the same of a phone.
+
+The connector reads the pushes with Tink, Google's open encryption library, which brings Gson and Protobuf. They are
+ordinary code inside the app and talk to nobody. The Google Play services on the phone do the receiving: a phone without
+them gets no push this way.
+
+The app is 7,901,256 bytes, not shrunk. Tink with its Protobuf is most of its classes.

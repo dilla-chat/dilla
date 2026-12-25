@@ -18,6 +18,14 @@ The numbers are those of Task 0 in the plan. A later task adds its own rows.
 | L8 | `com.squareup.okhttp3:okhttp` | 4.12.0 | `sha256:b1050081b14bb7a3a7e55a4d3ef01b5dcfabc453b4573a4fc019767191d5f4e0` | 789,531 bytes |
 | L8 | `com.squareup.okio:okio-jvm` | 3.6.0 | `sha256:67543f0736fc422ae927ed0e504b98bc5e269fda0d3500579337cb713da28412` | 359,580 bytes |
 | L8 | `kotlin-stdlib-jdk7` and `kotlin-stdlib-jdk8`, empty jars that okhttp asks for | 1.9.10 | `sha256:ac6361bf9ad1ed382c2103d9712c47cdec166232b4903ed596e8876b0681c9b7`, `sha256:a4c74d94d64ce1abe53760fe0389dd941f6fc558d0dab35e47c085a11ec80f28` | 959 and 965 bytes |
+| L9 | `org.unifiedpush.android:connector`, aar | 3.3.6 | `sha256:37bbdeb4516714b88d6109856dc9a17c70968457d861e8d28573addd25ab29ee` | 169,537 bytes |
+| L9 | `org.unifiedpush.android:embedded-fcm-distributor`, aar | 3.1.0 | `sha256:a2e730e33c54a5d59141ac6657b6969375c91e27f64ae9299fab2275e4707291` | 64,069 bytes |
+| L9 | `com.google.crypto.tink:tink` | 1.24.0 | `sha256:463bb0cddc8131379c4f87d8185a0314f651286c28e52a8dea5df206d8a3e175` | 2,976,935 bytes |
+| L9 | `org.jetbrains.kotlin:kotlin-stdlib` | 2.3.0 | `sha256:887587c91713250ad52fe14ad9166d042c33835049890e9437f355ffc5a195b1` | 1,796,996 bytes |
+| L9 | `org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm`, which the distributor asks for | 1.10.2 | `sha256:5ca175b38df331fd64155b35cd8cae1251fa9ee369709b36d42e0a288ccce3fd` | 1,479,317 bytes |
+| L9 | `com.google.protobuf:protobuf-java`, which Tink asks for | 4.33.6 | `sha256:c24b2464ecfe9ac1d44e3a8fe281fca09e6ad2ca73dbd689dd7d6d719df987b5` | 1,886,534 bytes |
+| L9 | `com.google.code.gson:gson`, which Tink asks for | 2.13.2 | `sha256:dd0ce1b55a3ed2080cb70f9c655850cda86c206862310009dcb5e5c95265a5e0` | 289,901 bytes |
+| L9 | `com.google.errorprone:error_prone_annotations`, which Gson asks for | 2.41.0 | `sha256:a56e782b5b50811ac204073a355a21d915a2107fce13ec711331ad036f660fcc` | 20,389 bytes |
 | L10 | `org.jetbrains.kotlin:kotlin-reflect`, all that the Android plugin 8.13.0 and Kotlin 2.0.21 still missed | 2.0.21 | `sha256:3ad2fcad0c09ddc0922debab4444d612144b7b465b75a8bb7587e20ddfafd799` | 3,064,567 bytes |
 | L11 | LiveKit's WebRTC library for Linux x64 | tag `webrtc-a545de4` | none checked: copied, unpacked by the release build | nothing downloaded, 692 MB unpacked |
 
@@ -33,6 +41,10 @@ store, most of it from other projects, is 149 GiB by `du`; `podman system df` sa
 **L8, L10.** Fetched by Gradle on 2026-12-25 from Maven Central, into Gradle's folder, with the small
 `.pom` and `.module` files beside them. The digests are of the files as they arrived: they were noted then, and compared
 with nothing.
+
+**L9.** Fetched by Gradle on 2026-12-25 from Maven Central for the push app of spike e: 22 files with the small `.pom` and `.module`
+files, 8,805,291 bytes. The digests here and in `verification-metadata.xml` are of the files as they arrived, and were
+compared with nothing. The plan named four of the eight libraries; the others are what those ask for.
 
 **Every file Gradle resolves** has its SHA-256 in `android/gradle/verification-metadata.xml` since the same day, and a build
 stops at one that differs. Those too are of the files as they arrived. To write the file, Gradle resolved whatever the
