@@ -875,6 +875,16 @@ impl CpalHost {
 /// Builds a stream with a 10 ms buffer (a hundredth of the node's rate, in device frames) on the sound server, whose own default buffers far
 /// more, and once more with the server's default when it refuses that. Other hosts keep their default. No device is
 /// named in the log.
+///
+/// For a microphone the 10 ms are the fragment: how much the server hands over at a time. How much it may keep for us is
+/// left to the server by the vendored cpal (core/vendor/README.md, "cpal 0.18.2"). Published cpal capped that at the
+/// fragment too, pipewire-pulse made it 40 ms, and of every graph cycle longer than that all but the newest 10 ms were
+/// thrown away.
+///
+/// The other side of it: when this process stalls, the server keeps the microphone's audio (4 MiB at most) and hands it
+/// over at once afterwards, where the 40 ms cap skipped it. What bounds the delay is ours: the capture worker's ring takes
+/// about 1 s and its frame channel 1 s (`capture.rs`, `RING_SAMPLES` and `OUTPUT_FRAMES`), and both drop what does not
+/// fit. A call sends at the pace of the clock, so up to about 1 s of a stall's length stays as delay in that call.
 fn with_buffer<S>(
     pulse: bool,
     mut config: cpal::StreamConfig,

@@ -93,7 +93,7 @@ export const PATH_RULES = [
   // reads (internal/releasefeed), published by desktop-sign.yml and releases-feed.yml.
   { areas: ['ci'], patterns: ['scripts/desktop-gpui-feed*', 'scripts/desktop-gpui-pages*', 'scripts/pages-*', 'scripts/releases-feed*'] },
   // Local tools for both products, run by no workflow: the cargo wrapper, the target/ cap, the toolchain doctor.
-  { areas: ['ci'], patterns: ['scripts/cargo.*', 'scripts/target-cap.mjs', 'scripts/doctor-rust.sh'] },
+  { areas: ['ci'], patterns: ['scripts/cargo.*', 'scripts/target-cap.mjs', 'scripts/doctor-rust.sh', 'scripts/private-pipewire-burst.sh'] },
   // desktop-gpui.yml's gpui job: the token and string generators' tests, the behaviour gates, the strings tests that
   // import check-ui-copy's FORBIDDEN, the log-privacy guard (check-log-privacy, its test and allowlist), the macOS audio-device probe; the emoji table generator (dilla-emoji).
   { areas: ['desktop'], patterns: ['scripts/gen-gpui-*', 'scripts/behaviour-gates*', 'scripts/check-ui-copy*', 'scripts/check-log-privacy*', 'scripts/gen-emoji-data.mjs', 'scripts/mac-*.swift'] },
