@@ -34,7 +34,7 @@ dilla is a self-hosted, end-to-end encrypted, Discord-like chat app. The desktop
 
 * Evidence, the code, where a stored file is deleted: "at v1 only the uploading user may delete, from any of their devices. There is NO moderator fallback — a channel's manage-messages holder is refused here like anyone else." (`internal/api/blobs.go:813-815`).
 * What a moderator can do today: remove the whole message (2.2). The text goes with the file, and the row reads "message deleted" (2.3).
-* What it costs: a message with a fair question and one picture that must go can only be removed whole. And the removal is weaker than it looks: it hides the message on every device, but it does not delete the file from the host. Only the uploader's own devices may do that (`blobs.go:835-837`), and nothing was found in the app that asks for it after a removal: the app deletes a stored file only when it is taken out of the composer or its message is never sent (`client/features/attachments.rs:1340`, `:1358`; `client/features/messages.rs:392-401`). The file stays, sealed, until the host's own rules or a host admin remove it. The same search found nothing for the author's own delete either, although that dialog says the files go too.
+* What it costs: a message with a fair question and one picture that must go can only be removed whole. And the removal is weaker than it looks: it hides the message on every device at once, but the file leaves the host later. Only the uploader's own devices may delete it (`blobs.go:835-837`), so the author's app asks for it the next time it connects, if the author can still see the channel (`client/features/purge.rs`). If the author has left, was removed or signed that device out first, the file stays, sealed, until the host's own rules or a host admin remove it. The author's own delete works the same way.
 * What to draw: where the action sits on an attachment, what the removed file leaves behind in the log for everyone, and how that differs from a removed message.
 * **As built, two more facts.** An attachment has no menu of its own to hang an action on (2.5). And nobody, the sender included, can remove one file from a sent message: the app's only tools are deleting or removing the whole message.
 
@@ -333,7 +333,7 @@ Facts that follow from part 2 and bear on more than one problem. They are observ
 13. **"This choice does nothing here" will be needed again.** Add reactions and, on the roles page, Manage nicknames already carry "Has no effect…" hints (2.9). What you draw should work for a whole row, for one option of a row, and for the roles page's switches (`shots/role-permission-rows.png`).
 14. **The settings frame already has a place called Moderation.** Server settings lists Bans and Moderation log under a MODERATION heading, and the frame's top switches between **You** and **Server** (`shots/role-permission-rows.png`, the left column). There is no third side for the host.
 15. **Both moderation tools have a clock nobody sees.** The host drops a message once every active device has it, and then neither a report nor a moderator's removal can reach it (2.2, 2.4). The app does not know when that happens until it asks. Design the "too late" answer for both, in words that do not blame the person for being slow.
-16. **Removing is not the same as erasing the file.** As built a removed message's files stay sealed on the host (P2). A file removal that says "removed for everyone" needs the host to delete the file as well; count it among the new work.
+16. **Removing is not the same as erasing the file.** As built a removed message's files stay sealed on the host until the author's app connects and asks for their delete, and for good if it cannot (P2, 4.3). A file removal that says "removed for everyone" needs the file to leave the host as well; count it among the new work.
 
 ## 4. Options, not decisions
 
@@ -369,7 +369,7 @@ What it leaves:
 
 For each, show the message whose only content was that file.
 
-**Open, and Jonas's to decide: whether a moderator deletes files directly.** It is the only certain way, and it tells the host which files went with a removed message, which rulings R29 and R34 chose not to do. Until then a removal hides the message at once and the files leave when the author's app connects, if the author can still see the channel. (This is newer than what P2 and item 16 of section 3 say about a removed message's files staying on the host.)
+**Open, and Jonas's to decide: whether a moderator deletes files directly.** It is the only certain way, and it tells the host which files went with a removed message, which rulings R29 and R34 chose not to do. Until then a removal hides the message at once and the files leave when the author's app connects, if the author can still see the channel.
 
 ### 4.4 P3, the marker
 
