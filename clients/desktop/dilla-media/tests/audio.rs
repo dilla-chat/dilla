@@ -689,8 +689,11 @@ fn enhanced_lowers_noise_10db_on_device_path() {
 /// spins nothing now: `the_playout_callback_never_waits_for_a_pusher` in src/playout.rs.
 static CPU_HEAVY: Mutex<()> = Mutex::new(());
 
-/// Half a second of audio: well inside the capture's 1 s device ring, so the fake device never overflows it.
-const MAX_AHEAD: usize = 50;
+/// A tenth of a second of audio: half of what the capture lets wait. More than 200 ms waiting in its device ring is a
+/// stall's backlog to it, and all but the newest 20 ms of that is thrown away (`backlog.rs`, right for a live call).
+/// At 50 frames a capture thread slower than the pushes fell 200 ms behind and lost frames (PR #313, run 51840860783,
+/// `gpui-win-x64`: fewer frames out than in; reproduced under a 25 % CPU quota).
+const MAX_AHEAD: usize = 10;
 
 fn run_frames(mode: NoiseMode, input: &[Vec<i16>]) -> Vec<Vec<i16>> {
     let _cpu = CPU_HEAVY
