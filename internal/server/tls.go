@@ -15,6 +15,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/dilla-chat/dilla/internal/config"
+	"github.com/dilla-chat/dilla/internal/obs"
 )
 
 // TLSMode is config.TLSMode: dilla.toml's one mode switch. The four spellings
@@ -279,7 +280,13 @@ func (t *TLS) Close() {
 // advertise RFC 8441 extended CONNECT unless GODEBUG=http2xconnect=1, which
 // dillad must never set: /gateway needs http.Hijacker, which an HTTP/2 stream
 // cannot give, so browsers open a separate HTTP/1.1 connection for it.
-func NewHTTPServer(h http.Handler, c *config.Config) *http.Server {
+//
+// log takes net/http's own lines (ErrorLog): they name the client's address, and without it net/http writes them to stderr
+// past the redactor. A nil log discards them.
+func NewHTTPServer(h http.Handler, c *config.Config, log *slog.Logger) *http.Server {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	rht := c.Server.ReadHeaderTimeout.Value()
 	if rht <= 0 {
 		rht = 10 * time.Second
@@ -296,10 +303,11 @@ func NewHTTPServer(h http.Handler, c *config.Config) *http.Server {
 		p.SetHTTP2(true)
 	}
 	return &http.Server{
-		Handler:           withBodyReadDeadline(h, budget),
+		Handler:           withBodyReadDeadline(h, budget, log),
 		ReadHeaderTimeout: rht,
 		IdleTimeout:       c.Server.IdleTimeout.Value(),
 		Protocols:         p,
+		ErrorLog:          obs.StdLogger(log),
 	}
 }
 
@@ -307,12 +315,12 @@ func NewHTTPServer(h http.Handler, c *config.Config) *http.Server {
 // it outside the router covers authentication and peeks too; commit and blob
 // handlers can replace it with their larger route budget before reading.
 // GET upgrades have no body and retain the gateway's own connection deadlines.
-func withBodyReadDeadline(next http.Handler, budget time.Duration) http.Handler {
+func withBodyReadDeadline(next http.Handler, budget time.Duration, log *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil && r.Body != http.NoBody {
 			controller := http.NewResponseController(w)
 			if err := controller.SetReadDeadline(time.Now().Add(budget)); err != nil {
-				slog.Error("request body deadline unavailable", "err", err)
+				log.Error("request body deadline unavailable", "err", err)
 				w.Header().Set("Connection", "close")
 				WriteError(w, Errorf(CodeUnavailable, "request body deadline unavailable"))
 				return

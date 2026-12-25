@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -8,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -469,7 +471,11 @@ func TestAnOIDCCallbackWhoseStateDoesNotMatchTheCookieIsRefused(t *testing.T) {
 func TestAnOIDCLoginWithNoMappedAccountIsForbidden(t *testing.T) {
 	for _, autoCreate := range []bool{false, true} {
 		t.Run(fmt.Sprintf("auto_create=%v", autoCreate), func(t *testing.T) {
-			h, _, idp := newOIDCAPI(t, autoCreate)
+			_, d, idp := newOIDCAPI(t, autoCreate)
+			var logs bytes.Buffer
+			d.Log = slog.New(slog.NewJSONHandler(&logs, nil)) // no redactor: what the route passes on is what is checked
+			h := server.NewMux()
+			api.Register(h, d)
 			idp.setSubject("sub-nobody")
 			cookie, state, nonce := startOIDC(t, h).parts()
 			idp.setNonce(nonce)
@@ -483,7 +489,34 @@ func TestAnOIDCLoginWithNoMappedAccountIsForbidden(t *testing.T) {
 			if n := idp.exchanges(); n != 1 {
 				t.Fatalf("the callback made %d exchanges, want 1", n)
 			}
+			// auto_create logs that the login needs an account and why, and nothing of who it was.
+			if got := strings.Contains(logs.String(), `"err_code":"no_mapped_account"`); got != autoCreate {
+				t.Errorf("the refusal is logged = %v, want %v: %s", got, autoCreate, logs.String())
+			}
+			for _, leak := range []string{"sub-nobody", idp.URL, "jonas@example"} {
+				if strings.Contains(logs.String(), leak) {
+					t.Errorf("%q reached the log: %s", leak, logs.String())
+				}
+			}
 		})
+	}
+}
+
+// The callback's error parameter is whatever the browser sent: a code the specifications define is logged, anything else
+// is "other".
+func TestAnOIDCCallbackErrorIsLoggedByItsCode(t *testing.T) {
+	_, d, _ := newOIDCAPI(t, false)
+	var logs bytes.Buffer
+	d.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+	h := server.NewMux()
+	api.Register(h, d)
+	for _, e := range []string{"access_denied", "somebody@example.test"} {
+		if res := getWithCookies(h, "/v1/auth/oidc/callback?error="+url.QueryEscape(e)); res.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", res.Code)
+		}
+	}
+	if out := logs.String(); !strings.Contains(out, `"error":"access_denied"`) || !strings.Contains(out, `"error":"other"`) || strings.Contains(out, "somebody") {
+		t.Errorf("log: %s", out)
 	}
 }
 

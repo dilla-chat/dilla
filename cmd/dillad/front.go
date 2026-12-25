@@ -163,9 +163,9 @@ func openDirectTLS(ctx, runCtx context.Context, d frontDeps, f *front) error {
 		// certmagic keeps serving the last certificate; this is the alert.
 		d.metrics.CertRenewalFailures.Inc()
 		d.log.Error("ACME issuance or renewal failed; the existing certificate, if any, is still served",
-			"name", domain, "err", msg)
+			obs.OwnAddr("name", domain), "err", msg)
 	}, func() {
-		d.log.Info("certificate obtained", "name", domain)
+		d.log.Info("certificate obtained", obs.OwnAddr("name", domain))
 	})
 
 	raw, err := listen(ctx, d, "server.listen", d.cfg.Server.Listen)
@@ -209,7 +209,7 @@ func manageCertificate(ctx context.Context, tl *server.TLS, domains []string, ga
 			return
 		}
 		gate.Set(false, "no certificate for "+domains[0]+" yet: "+err.Error())
-		log.Error("obtaining a certificate failed; retrying", "name", domains[0], "err", err, "retry_in", backoff)
+		log.Error("obtaining a certificate failed; retrying", obs.OwnAddr("name", domains[0]), "err", err, "retry_in", backoff)
 		t := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
@@ -380,10 +380,10 @@ func turnPeers(cfg *config.Config, interfaces func() ([]hostInterface, error), l
 	case !lk.AdvertiseInternalIP:
 		add(node)
 		log.Warn("livekit.node_ip is not an address of this host and the SFU's only candidate: relayed media hairpins out through it and back",
-			"node_ip", node.String())
+			obs.OwnAddr("node_ip", node.String()))
 	default:
 		log.Warn("livekit.node_ip is not an address of this host, so the relay does not admit it; relayed media pairs with the host addresses LiveKit also offers",
-			"node_ip", node.String())
+			obs.OwnAddr("node_ip", node.String()))
 	}
 	if lk.AdvertiseInternalIP {
 		for _, ip := range listen {
@@ -592,7 +592,7 @@ func serveWebhook(d frontDeps, ln net.Listener, sink func(context.Context, *live
 	h := sfu.NewWebhookHandler(d.cfg.LiveKit.APIKey, strings.TrimSpace(string(body)), sink, d.log)
 	mux := http.NewServeMux()
 	mux.Handle("POST "+sfu.WebhookPath, h)
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: handshakeTimeout}
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: handshakeTimeout, ErrorLog: obs.StdLogger(d.log)}
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			d.log.Error("the LiveKit webhook listener stopped", "err", err)

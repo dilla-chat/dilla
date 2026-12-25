@@ -176,6 +176,34 @@ func FailureClass(err error) string {
 	return "unknown"
 }
 
+// Diagnostic is what a log may say of a failed music command: its kind, from the fixed lists above and in
+// music.FailureClass, and the failed process's exit status, 0 when no process failed. It never carries err's text or the
+// process's stderr.
+func Diagnostic(err error) (kind string, exitStatus int) {
+	if err == nil {
+		return "", 0
+	}
+	var process *ProcessError
+	var exit *exec.ExitError
+	if errors.As(err, &process) {
+		exitStatus = process.ExitCode
+	} else if errors.As(err, &exit) {
+		exitStatus = exit.ExitCode()
+	}
+	var stage *music.StartError
+	if errors.As(err, &stage) {
+		return music.FailureClass(err), exitStatus
+	}
+	if kind = FailureClass(err); kind == "unknown" {
+		// music's answer for an error it does not know is "invalid", which would name a fault nobody found.
+		if class := music.FailureClass(err); class != "invalid" {
+			kind = class
+		}
+	}
+	return kind, exitStatus
+}
+
+// FailureStderr is for dillabot doctor, which prints its own probe's failure to the operator. A log takes Diagnostic.
 func FailureStderr(err error) string {
 	var process *ProcessError
 	if errors.As(err, &process) {

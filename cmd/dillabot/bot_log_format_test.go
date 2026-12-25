@@ -82,9 +82,12 @@ func TestTheBotLogsInOneFormat(t *testing.T) {
 		log.SetFlags(flags)
 	})
 
+	bot := id.New()
 	// The fallbacks: the log package, slog's package functions, a playback logger nobody set.
 	log.Print("a stdlib line")
 	slog.WarnContext(t.Context(), "a package-level slog line")
+	// dillad's redactor, in the same format: ids are eight characters whatever their key or type, addresses are masked.
+	logger.Info("a redacted line", "installation_id", bot.String(), "user", bot, "error", "dial tcp 192.0.2.7:443: refused")
 	music.PlaybackLogger(context.Background()).Info("a playback line without a logger")
 
 	channel, community, group := id.New(), id.New(), id.New()
@@ -114,7 +117,7 @@ func TestTheBotLogsInOneFormat(t *testing.T) {
 		if len(rows) != 1 {
 			t.Fatalf("%s: call_group_join lines = %d, want 1: %v", name, len(rows), rows)
 		}
-		if rows[0]["group_id"] != group.String() || rows[0]["class"] != "ok" {
+		if rows[0]["group_id"] != group.String()[:8] || rows[0]["class"] != "ok" {
 			t.Fatalf("%s: call_group_join = %v, want the call's group %s", name, rows[0], group)
 		}
 	}
@@ -139,6 +142,10 @@ func TestTheBotLogsInOneFormat(t *testing.T) {
 		if !found {
 			t.Fatalf("%q did not reach the Bot's JSON log: %s", msg, logs.String())
 		}
+	}
+	if out := logs.String(); !strings.Contains(out, `"msg":"a redacted line","installation_id":"`+bot.String()[:8]+`","user":"`+
+		bot.String()[:8]+`","error":"dial tcp [addr]: refused"}`) {
+		t.Fatalf("the Bot's log is not redacted as dillad's is: %s", out)
 	}
 	if strings.Contains(logs.String(), "secret-token") {
 		t.Fatalf("the call token reached the log: %s", logs.String())

@@ -28,7 +28,7 @@ func bodyServer(t *testing.T, h http.Handler, tls bool) *httptest.Server {
 	cfg := config.Default()
 	cfg.Server.ReadBodyTimeout = "80ms"
 	ts := httptest.NewUnstartedServer(h)
-	ts.Config = server.NewHTTPServer(h, cfg)
+	ts.Config = server.NewHTTPServer(h, cfg, nil)
 	if tls {
 		ts.EnableHTTP2 = true
 		ts.StartTLS()
@@ -182,7 +182,7 @@ func TestBodyDeadlineHTTP2StreamIsolation(t *testing.T) {
 
 func TestBodyDeadlineUnsupportedTransportFailsClosed(t *testing.T) {
 	called := false
-	srv := server.NewHTTPServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }), config.Default())
+	srv := server.NewHTTPServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }), config.Default(), nil)
 	w := httptest.NewRecorder()
 	srv.Handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), "POST", "/", strings.NewReader("x")))
 	if called || w.Code != 503 {
@@ -191,7 +191,7 @@ func TestBodyDeadlineUnsupportedTransportFailsClosed(t *testing.T) {
 }
 
 func TestBodyDeadlineLeavesUpgradeAlone(t *testing.T) {
-	srv := server.NewHTTPServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(101) }), config.Default())
+	srv := server.NewHTTPServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(101) }), config.Default(), nil)
 	req := httptest.NewRequestWithContext(t.Context(), "GET", "/gateway", nil)
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", "websocket")
@@ -237,7 +237,7 @@ func TestBodyDeadlineDefaultAndZeroStayBounded(t *testing.T) {
 		t.Run(string(value), func(t *testing.T) {
 			cfg := config.Default()
 			cfg.Server.ReadBodyTimeout = value
-			srv := server.NewHTTPServer(http.HandlerFunc(bodyReader), cfg)
+			srv := server.NewHTTPServer(http.HandlerFunc(bodyReader), cfg, nil)
 			w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
 			start := time.Now()
 			srv.Handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), "POST", "/", strings.NewReader("x")))

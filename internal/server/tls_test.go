@@ -87,7 +87,7 @@ func TestBehindProxyBindsOnlyThePlainListenerAndLeavesTURNOff(t *testing.T) {
 }
 
 func TestTheGatewayIsHTTP11Only(t *testing.T) {
-	srv := server.NewHTTPServer(nil, config.Default())
+	srv := server.NewHTTPServer(nil, config.Default(), nil)
 	if srv.Protocols == nil {
 		t.Fatal("Protocols is unset")
 	}
@@ -110,7 +110,7 @@ func TestTheGatewayIsHTTP11Only(t *testing.T) {
 func TestBehindProxyServesUnencryptedHTTP2(t *testing.T) {
 	c := config.Default()
 	c.TLS.Mode = config.TLSModeBehindProxy
-	srv := server.NewHTTPServer(nil, c)
+	srv := server.NewHTTPServer(nil, c, nil)
 	if !srv.Protocols.UnencryptedHTTP2() || !srv.Protocols.HTTP1() {
 		t.Fatal("behind_proxy must serve HTTP/1.1 and unencrypted HTTP/2")
 	}

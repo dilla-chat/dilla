@@ -955,8 +955,8 @@ func (g *Gateway) readLoop(ctx context.Context, c *conn, s sink) {
 		typ, b, err := s.read(ctx)
 		if err != nil {
 			if g.opts.Log != nil {
-				// No device id, not even a prefix: dillad logs no ids (privacy rule).
-				g.opts.Log.Warn("gateway: read loop ended", "err", err.Error())
+				// No device id, and the error's kind instead of its text: a socket error names both addresses.
+				g.opts.Log.Warn("gateway: read loop ended", "err", socketErrorKind(err))
 			}
 			return
 		}

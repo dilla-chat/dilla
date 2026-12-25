@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"sort"
 
+	"github.com/dilla-chat/dilla/internal/config"
 	"github.com/dilla-chat/dilla/internal/exit"
+	"github.com/dilla-chat/dilla/internal/obs"
 )
 
 // Version is the release's tag without its leading v or server-v (releasefeed.ServerTag
@@ -88,6 +91,9 @@ func dispatch(args []string, stdout, stderr io.Writer) error {
 }
 
 func main() {
+	// Every verb logs through obs.NewLogger. What falls back to slog's default or to the log package goes through the same
+	// redactor instead of past it.
+	slog.SetDefault(obs.NewLogger(config.Log{Level: "info", Format: "json"}, os.Stderr))
 	err := dispatch(os.Args[1:], os.Stdout, os.Stderr)
 	var code exit.Code
 	if err != nil && !errors.As(err, &code) {

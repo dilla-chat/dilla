@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/clock"
 	"github.com/dilla-chat/dilla/internal/config"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/obs"
 )
 
 // TURNMetrics is the relay's metric surface; *obs.Metrics is one. QuotaRefused counts one 486 at
@@ -148,7 +150,7 @@ func StartTURN(c config.TURN, ln net.Listener, anchor netip.Addr, peers TURNPeer
 		return nil, fmt.Errorf("turn: failed to create network: %w", err)
 	}
 	if c.RelayIP == config.RelayIPAuto {
-		log.Info("turn.relay_ip auto resolved", "relay_ip", relayIP.String())
+		log.Info("turn.relay_ip auto resolved", obs.OwnAddr("relay_ip", relayIP.String()))
 	}
 	perDevice := c.AllocationsPerDevice
 	if perDevice <= 0 {
@@ -857,7 +859,9 @@ func (q *AllocationQuota) Release(dev string) {
 
 // slogFactory routes pion's leveled logging into dillad's slog logger. Trace
 // is dropped, and Debug goes to slog's Debug, which the default info level
-// hides: pion logs every STUN transaction at those levels.
+// hides: pion logs every STUN transaction at those levels. pion builds its lines
+// from the client's and the peer's addresses, so every message is masked here,
+// whatever logger the relay was given.
 type slogFactory struct{ log *slog.Logger }
 
 func (f slogFactory) NewLogger(scope string) logging.LeveledLogger {
@@ -872,19 +876,19 @@ type slogLeveled struct{ l *slog.Logger }
 
 func (s slogLeveled) Trace(string)          {}
 func (s slogLeveled) Tracef(string, ...any) {}
-func (s slogLeveled) Debug(msg string)      { s.l.Debug(msg) }
+func (s slogLeveled) Debug(msg string)      { s.l.Debug(obs.MaskAddrs(msg)) }
 func (s slogLeveled) Debugf(format string, args ...any) {
 	s.logf(slog.LevelDebug, format, args...)
 }
-func (s slogLeveled) Info(msg string) { s.l.Info(msg) }
+func (s slogLeveled) Info(msg string) { s.l.Info(obs.MaskAddrs(msg)) }
 func (s slogLeveled) Infof(format string, args ...any) {
 	s.logf(slog.LevelInfo, format, args...)
 }
-func (s slogLeveled) Warn(msg string) { s.l.Warn(msg) }
+func (s slogLeveled) Warn(msg string) { s.l.Warn(obs.MaskAddrs(msg)) }
 func (s slogLeveled) Warnf(format string, args ...any) {
 	s.logf(slog.LevelWarn, format, args...)
 }
-func (s slogLeveled) Error(msg string) { s.l.Error(msg) }
+func (s slogLeveled) Error(msg string) { s.l.Error(obs.MaskAddrs(msg)) }
 func (s slogLeveled) Errorf(format string, args ...any) {
 	s.logf(slog.LevelError, format, args...)
 }
@@ -893,5 +897,13 @@ func (s slogLeveled) logf(level slog.Level, format string, args ...any) {
 	if !s.l.Enabled(context.Background(), level) {
 		return
 	}
-	s.l.Log(context.Background(), level, fmt.Sprintf(format, args...))
+	// An address is replaced before it is formatted: pion writes one peer as %x, which no pattern finds.
+	args = slices.Clone(args)
+	for i, a := range args {
+		switch a.(type) {
+		case net.Addr, netip.Addr, netip.AddrPort, net.IP:
+			args[i] = "[addr]"
+		}
+	}
+	s.l.Log(context.Background(), level, obs.MaskAddrs(fmt.Sprintf(format, args...)))
 }

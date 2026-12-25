@@ -32,8 +32,10 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/native"
 	"github.com/dilla-chat/dilla/internal/bot/service"
 	"github.com/dilla-chat/dilla/internal/clock"
+	dillaconfig "github.com/dilla-chat/dilla/internal/config"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
+	"github.com/dilla-chat/dilla/internal/obs"
 )
 
 const maxConfigBytes = 64 << 10
@@ -375,9 +377,10 @@ func main() {
 
 // installBotLogger is the Bot's one log format (live bugs 2026-12-04): slog JSON to w, installed as slog's default so
 // every line that falls back to slog.Default, slog's package functions or the log package is JSON with its level and
-// fields, not Go's text format.
+// fields, not Go's text format. It is dillad's logger, so ids are cut to eight characters, addresses are masked and secret
+// keys are redacted the same way in both journals.
 func installBotLogger(w io.Writer) *slog.Logger {
-	logger := slog.New(slog.NewJSONHandler(w, nil))
+	logger := obs.NewLogger(dillaconfig.Log{Level: "info", Format: "json"}, w)
 	slog.SetDefault(logger)
 	return logger
 }

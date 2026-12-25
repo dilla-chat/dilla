@@ -84,6 +84,9 @@ func (*errMusicCallJoinUnusable) Error() string {
 }
 func (*errMusicCallJoinUnusable) Retryable() bool { return false }
 
+// FailureClass names the fault in the log, which carries no error text (youtube.Diagnostic).
+func (*errMusicCallJoinUnusable) FailureClass() string { return "unusable_pending" }
+
 var errMusicCallJoinDiscarded = errors.New("music call-group non-resumable join discarded")
 
 // musicJoinTrust is installation's membership trust as its music call join sees it: the trust of the installation's

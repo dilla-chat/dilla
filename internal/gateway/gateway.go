@@ -600,7 +600,7 @@ func (g *Gateway) suspend(c *conn) {
 	// WARN, not INFO: a suspended connection stops receiving fan-out, so when a device later
 	// reports "nothing arrived" this line is the one that says the instance stopped sending.
 	if g.opts.Log != nil {
-		// No device id, not even a prefix: dillad logs no ids (privacy rule).
+		// No device id: the line needs none, and dillad logs one only where an operator acts on it.
 		g.opts.Log.Warn("gateway: connection suspended", "resumable", resumable)
 	}
 }

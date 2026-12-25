@@ -761,13 +761,20 @@ func (s runtimeMusicAuthorityStore) readInstallation(ctx context.Context, commun
 	return store.BotInstallationRow{ID: found.ID, CommunityID: found.CommunityID, State: uint8(found.State), Capabilities: uint16(found.Capabilities)}, nil
 }
 
+// logAutomaticPlaybackFailure says that a queue's next track did not start, by the failure's kind and exit status: its
+// text and yt-dlp's stderr derive from end-to-end encrypted command arguments.
+func logAutomaticPlaybackFailure(ctx context.Context, channel id.ID, err error) {
+	kind, exit := youtube.Diagnostic(err)
+	slog.WarnContext(ctx, "bot automatic music playback failed", "channel_id", channel.String(), "class", music.FailureClass(err), "error", kind, "exit_status", exit)
+}
+
 // newMusicSupervisor is the per-channel persistence integration point.
 func newMusicSupervisor(ctx context.Context, channel id.ID, store *persistence.Store, starter session.QueueStarter) (*music.Supervisor, error) {
 	if ctx == nil || store == nil || starter.OptionsFor == nil {
 		return nil, errors.New("music runtime dependencies unavailable")
 	}
 	options := []music.SupervisorOption{music.WithSkippedTrack(starter.OnSkipped), music.WithPlaybackLog(starter.Logger), music.WithRemoveFailed(starter.OnRemoveFailed), music.WithAutomaticPlaybackFailure(func(ctx context.Context, err error) {
-		slog.WarnContext(ctx, "bot automatic music playback failed", "channel_id", channel.String(), "class", music.FailureClass(err), "stderr", youtube.FailureStderr(err))
+		logAutomaticPlaybackFailure(ctx, channel, err)
 	})}
 	if starter.IdleLeaveAfter != nil {
 		options = append(options, music.WithIdleLeave(starter.IdleLeaveAfter, nil))
