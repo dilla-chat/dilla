@@ -1,4 +1,5 @@
-//! `Banner` (packages/ui/src/Banner): a one-line notice. Tone is never colour alone: a glyph carries it too.
+//! `Banner` (packages/ui/src/Banner): a one-line notice, or with [`Banner::wrapped`] one that takes the lines its text
+//! needs. Tone is never colour alone: a glyph carries it too.
 
 use gpui::{
     App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
@@ -9,7 +10,7 @@ use super::button::{Button, ClickHandler};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
 use crate::metrics::Density;
-use crate::text::{line, line_height};
+use crate::text::{flow_paragraph, line, line_height};
 use crate::tokens::{color, text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +50,7 @@ pub struct Banner {
     id: ElementId,
     tone: BannerTone,
     text: SharedString,
+    wrapped: bool,
     action: Option<(SharedString, ClickHandler)>,
     /// A second action before the first (a prompt's "Not now"), drawn as a ghost button.
     secondary: Option<(SharedString, ClickHandler)>,
@@ -62,10 +64,18 @@ impl Banner {
             id: id.into(),
             tone,
             text: text.into(),
+            wrapped: false,
             action: None,
             secondary: None,
             density: None,
         }
+    }
+
+    /// The text wraps at the banner's width (as `TrustAlert`'s does) instead of running past its edge: for a text longer
+    /// than one line of a narrow column.
+    pub fn wrapped(mut self) -> Self {
+        self.wrapped = true;
+        self
     }
 
     pub fn action(
@@ -104,6 +114,7 @@ impl RenderOnce for Banner {
             None => div().child(line("›", text::SM, lh, accent)),
         };
         let id = self.id.clone();
+        let name = id.to_string();
         let mut root = div()
             .id(self.id)
             .flex()
@@ -119,9 +130,17 @@ impl RenderOnce for Banner {
             .child(glyph.flex_none())
             .child(
                 div()
+                    .debug_selector({
+                        let name = name.clone();
+                        move || format!("{name}-text")
+                    })
                     .flex_1()
                     .min_w_0()
-                    .child(line(self.text, text::SM, lh, color::FG)),
+                    .child(if self.wrapped {
+                        flow_paragraph(self.text, text::SM, lh, color::FG).into_any_element()
+                    } else {
+                        line(self.text, text::SM, lh, color::FG).into_any_element()
+                    }),
             );
         // The 3px left edge takes the tone while the bottom edge stays a hairline: GPUI has one border colour per box, so the
         // left edge is a bar over the padding that makes room for it.
@@ -134,8 +153,7 @@ impl RenderOnce for Banner {
                 .w(px(3.0))
                 .bg(accent),
         );
-        // Tests find each action as `<id>-secondary` and `<id>-action`.
-        let name = id.to_string();
+        // Tests find the text as `<id>-text`, and each action as `<id>-secondary` and `<id>-action`.
         if let Some((label, handler)) = self.secondary {
             let selector = format!("{name}-secondary");
             root = root.child(

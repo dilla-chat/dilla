@@ -23,7 +23,7 @@ use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::dialog::{Dialog, DialogKind, InitialFocus};
 use dilla_desktop_ui::components::settings::frame::FIELD_AIR;
 use dilla_desktop_ui::components::settings::frame::{Section, section_head};
-use dilla_desktop_ui::components::settings::group::SettingsGroup;
+use dilla_desktop_ui::components::settings::group::{self, SettingsGroup};
 use dilla_desktop_ui::components::settings::states::{CouldNotLoad, Skeleton};
 use dilla_desktop_ui::components::text_field::{Frame, TextField};
 use dilla_desktop_ui::components::toast::show_toast_in;
@@ -33,7 +33,7 @@ use dilla_desktop_ui::tokens::{color, text};
 use super::device_row::DeviceRow;
 use super::devices::{
     KeyEntry, RowAction, action_of, can_rename, client_gone_line, meta_of, ordered, refusal_line,
-    rename_label, rename_start, short_id, title_of,
+    rename_label, rename_start, root_mismatch_line, short_id, title_of,
 };
 use super::draft::{Fields, ProfileDraft};
 use crate::router::UserSection;
@@ -595,6 +595,15 @@ impl UserSettings {
         );
     }
 
+    /// A removal with the recovery key was refused with `code`. A key that did not open the stored root says so, unless
+    /// that root is known not to be this account's: then no key opens it, and the dialog says that instead.
+    fn key_refused(&mut self, code: &str) {
+        match root_mismatch_line(&self.ctx.state) {
+            Some(line) if code == "E_RECOVERY_KEY" => self.key_entry.refused_for_root(line),
+            _ => self.key_entry.refused(code),
+        }
+    }
+
     fn confirm_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.dialog.clone() else {
             return;
@@ -649,7 +658,7 @@ impl UserSettings {
                         }
                         this.close_dialog(window, cx);
                     }
-                    Ok(Err(e)) => this.key_entry.refused(&code_of(&e)),
+                    Ok(Err(e)) => this.key_refused(&code_of(&e)),
                     Err(_) => this.key_entry.refused("E_NETWORK"),
                 }
                 cx.notify();
@@ -899,11 +908,19 @@ impl UserSettings {
             self.sync_group(cx),
         ));
 
-        let section = Section::new(section_head(
+        let mut section = Section::new(section_head(
             t("settingsRedesign.nav.group.account"),
             t("settingsRedesign.nav.devicesSync"),
             t("settingsRedesign.devices.intro"),
         ));
+        // Flow 03: first under the head, for as long as the state reports it.
+        if let Some(line) = root_mismatch_line(&self.ctx.state) {
+            section = section.block(group::Banner::new(
+                "devices-root-mismatch",
+                group::BannerTone::Danger,
+                line,
+            ));
+        }
         section.block(groups).into_div().into_any_element()
     }
 
@@ -1100,7 +1117,8 @@ impl UserSettings {
             color::FG_2,
         ));
         if let Some(banner) = &self.key_entry.banner {
-            fields = fields.child(Banner::new(banner_id, BannerTone::Danger, banner.clone()));
+            fields =
+                fields.child(Banner::new(banner_id, BannerTone::Danger, banner.clone()).wrapped());
         }
         // 12px of air over the label, and one length helper: the field's own count ("n of 52"), not a second line.
         fields = fields.child(div().mt(gpui::px(FIELD_AIR)).child(key_field));
@@ -1174,6 +1192,38 @@ impl Render for UserSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// While the instance stores recovery data that is not this account's, the right key is refused as a wrong one: the
+    /// dialog says what is wrong instead of blaming the key. Any other refusal, and a wrong key while the roots match,
+    /// read as before.
+    #[gpui::test]
+    fn a_refused_key_blames_the_recovery_data_when_it_is_not_this_accounts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::install);
+        let (view, vcx) = cx.add_window_view(UserSettings::new);
+        view.update(vcx, |v, _| {
+            v.key_refused("E_RECOVERY_KEY");
+            assert_eq!(v.key_entry.field_error, Some("devices.error.wrongKey"));
+            assert_eq!(v.key_entry.banner, None);
+
+            v.key_entry = KeyEntry::default();
+            v.key_entry.busy = true;
+            let mut state = dilla_client::state::AppState::default();
+            state.profile.root_mismatch = true;
+            state.diagnostics.instance_name = Some("home".into());
+            v.ctx.state = std::sync::Arc::new(state);
+            v.key_refused("E_RECOVERY_KEY");
+            assert_eq!(v.key_entry.field_error, None, "the key is not blamed");
+            assert_eq!(
+                v.key_entry.banner,
+                Some(tf("devices.rootMismatch", &[("instance", "home")]))
+            );
+            assert!(!v.key_entry.busy);
+            v.key_refused("E_NETWORK");
+            assert_eq!(v.key_entry.banner, Some(refusal_line("E_NETWORK")));
+        });
+    }
 
     /// A Profile (or Appearance) read the instance refused is the section's `load_error`, shown in its banner, as the
     /// Devices list has always done; a read that went well leaves it clear.

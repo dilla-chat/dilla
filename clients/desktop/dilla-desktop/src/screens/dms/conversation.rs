@@ -1,20 +1,26 @@
 //! A conversation's trust surfaces (Shell.tsx, Flow 05 "changed", W-01): over the log, the own-account banner when a
-//! device of this account is under another identity or unlisted, the removed note when a validated Remove of a changed
-//! contact's device restored sending here, and one alert per changed member of the conversation (no dismiss, until the
-//! key is verified or a validated Remove); and the composer's pause with its reason.
+//! device of this account is under another identity or unlisted, the banner that the instance's recovery data is not this
+//! account's (Flow 03, BACKUPS-RECOVERY-04), the removed note when a validated Remove of a changed contact's device
+//! restored sending here, and one alert per changed member of the conversation (no dismiss, until the key is verified or
+//! a validated Remove); and the composer's pause with its reason.
 //!
 //! A DM conversation's log and composer are Task 9's views, as a channel's; this file only adds what trust puts around
 //! them. Every decision is `AppState::trust`'s (the core's verdicts).
 
 use dilla_client::state::trust::TrustState;
 use dilla_client::state::{AppState, ChannelId, UserId};
-use gpui::{AnyElement, App, IntoElement, Window};
+use gpui::{
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Window, div,
+};
 
+use dilla_desktop_ui::a11y::{Accessible as _, Live, Role};
 use dilla_desktop_ui::components::banner::{Banner, BannerTone};
 use dilla_desktop_ui::components::dms::{TrustAlert, removed_note};
 
+use crate::screens::user_settings::devices::root_mismatch_line;
 use crate::slots::SlotCx;
 use crate::strings::{t, tf};
+use crate::tracked_box;
 
 use super::{Nav, navigate};
 
@@ -61,6 +67,25 @@ pub fn banners(ctx: &SlotCx, _window: &mut Window, _cx: &mut App) -> Vec<AnyElem
                 })
                 .into_any_element(),
         );
+    }
+    // Flow 03: no dismiss, for as long as the state reports it.
+    if let Some(line) = root_mismatch_line(state) {
+        let banner = Banner::new(
+            "banner-root-mismatch-line",
+            BannerTone::Danger,
+            line.clone(),
+        )
+        .wrapped()
+        .action(t("privacy.ownAction"), |_, window, cx| {
+            navigate(Nav::Devices, window, cx);
+        });
+        // The shared banner has no role of its own: the alert is said at once, as Devices & sync's is.
+        let alert = div()
+            .id("banner-root-mismatch-alert")
+            .a11y(Role::Alert, line)
+            .live(Live::Assertive)
+            .child(banner);
+        out.push(tracked_box("banner-root-mismatch", alert).into_any_element());
     }
     let Some(channel) = ctx.channel else {
         return out;

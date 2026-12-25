@@ -18,11 +18,13 @@ use dilla_desktop::screens::user_settings::UserSettings;
 use dilla_desktop::screens::user_settings::devices::meta_of;
 use dilla_desktop::screens::user_settings::section::{ProfileCall, TestProfile, set_test_profile};
 use dilla_desktop::screens::user_settings::sync::tag_of;
-use dilla_desktop::strings::t;
+use dilla_desktop::strings::{t, tf};
 use dilla_desktop_ui::components::tag::TagTone;
 use gpui::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext};
 
-use crate::frame_app::{focused, lone_user_host, press, redraw, screen, shell_app, user_host};
+use crate::frame_app::{
+    focused, lone_user_host, press, redraw, screen, shell_app, shell_app_with, user_host,
+};
 use crate::support::{centre_of, click_node, says, tree_now, user_view};
 
 // ---- helpers ----
@@ -693,4 +695,76 @@ fn devices_a11y_lint_clean(cx: &mut TestAppContext) {
     let kiosk = node_bounds(vcx, "Button", "Rename Unnamed device");
     click_beside(vcx, t("devices.revoke"), kiosk);
     assert_eq!(tree_now(vcx).lint(), Vec::new(), "the unlisted confirm");
+}
+
+// ---- the recovery data on the instance is not this account's (BACKUPS-RECOVERY-04) ----
+
+/// `state` once a ready found a root object this account did not seal, on the instance "home".
+fn mismatched(mut state: AppState) -> AppState {
+    state.profile.root_mismatch = true;
+    state.diagnostics.instance_name = Some("home".into());
+    state
+}
+
+fn mismatch_line() -> String {
+    tf("devices.rootMismatch", &[("instance", "home")])
+}
+
+/// Devices & sync says it first, under its head and over the devices, naming the instance; and says nothing once the
+/// roots match again.
+#[gpui::test]
+fn devices_says_first_that_the_recovery_data_is_not_this_accounts(cx: &mut TestAppContext) {
+    let (view, vcx, _test) = open(cx, mismatched(ada(synced())));
+    let tree = tree_now(vcx);
+    assert!(
+        tree.find("Alert", &mismatch_line()).is_some(),
+        "an alert with the instance's name"
+    );
+    let notice = bounds(vcx, "settings-banner-devices-root-mismatch");
+    assert!(notice.bottom() <= bounds(vcx, "devices-group-this").top());
+
+    view.update(vcx, |v, cx| {
+        let ctx = dilla_desktop::slots::SlotCx {
+            state: std::sync::Arc::new(ada(synced())),
+            ..dilla_desktop::slots::SlotCx::default()
+        };
+        v.show(UserSection::Devices, ctx, cx);
+    });
+    redraw(vcx);
+    assert!(!says(&tree_now(vcx), &mismatch_line()));
+    assert!(
+        vcx.debug_bounds("settings-banner-devices-root-mismatch")
+            .is_none()
+    );
+}
+
+/// Over the conversation the shell says the same, whole (in a narrow window it wraps, never cut at the edge), with no way to
+/// dismiss it; its action opens Devices & sync.
+#[gpui::test]
+fn the_shell_says_that_the_recovery_data_is_not_this_accounts(cx: &mut TestAppContext) {
+    let (_app, vcx) = shell_app_with(cx, mismatched);
+    vcx.simulate_resize(gpui::size(gpui::px(900.0), gpui::px(800.0)));
+    redraw(vcx);
+    let banner = bounds(vcx, "banner-root-mismatch");
+    let text = bounds(vcx, "banner-root-mismatch-line-text");
+    assert!(
+        text.right() <= banner.right() && text.size.height > gpui::px(24.0),
+        "{text:?} wraps inside {banner:?}"
+    );
+    let tree = tree_now(vcx);
+    assert!(
+        tree.find("Alert", &mismatch_line()).is_some(),
+        "a screen reader hears it"
+    );
+    assert!(tree.find("Button", t("shell.banner.dismiss")).is_none());
+    click_node(vcx, "Button", t("privacy.ownAction"));
+    redraw(vcx);
+    assert!(says(&tree_now(vcx), &mismatch_line()), "Devices & sync");
+}
+
+/// Nothing over the conversation while the roots match.
+#[gpui::test]
+fn the_shell_says_nothing_while_the_roots_match(cx: &mut TestAppContext) {
+    let (_app, vcx) = shell_app_with(cx, |s| s);
+    assert!(vcx.debug_bounds("banner-root-mismatch").is_none());
 }

@@ -142,3 +142,53 @@ async fn repair_backup_state_after_list_refresh() {
         "a listed device stays signed in"
     );
 }
+
+/// BACKUPS-RECOVERY-04: a root this account did not seal, already stored when the device first connects (a stolen session
+/// uploaded it), is published for the screens, and so is its end: the operator deletes the row (protocol/06, the one
+/// repair there is), and the next ready stores this device's own root.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_root_this_account_did_not_seal_is_published_until_it_is_repaired() {
+    let (host, alice, _bob, _c) = two_people("bk-mismatch").await;
+    let root = sealed(&alice).root.unwrap();
+    // Well formed (the instance refuses any other shape), and not this account's.
+    let mut junk = root.clone();
+    *junk.last_mut().unwrap() ^= 1;
+    authed(&host, &alice)
+        .call::<r::PutBackup>(
+            &["0"],
+            Raw(cbor(|e| {
+                e.array(1).bytes(&junk);
+            })),
+        )
+        .await
+        .expect("junk stored");
+    let a = start(&alice).await;
+    wait_for(&a, Duration::from_secs(20), "the mismatch published", |s| {
+        s.profile.root_mismatch
+    })
+    .await;
+    assert!(a.backup_root_mismatch());
+    // What the operator does.
+    let db = repo_root().join(format!(
+        "target/t2-test-host-bk-mismatch-{}/dilla.db",
+        std::process::id()
+    ));
+    let deleted = tokio::task::spawn_blocking(move || {
+        let db = rusqlite::Connection::open(db).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        db.execute("DELETE FROM backups WHERE kind = 0", [])
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(deleted, 1, "the junk root's row");
+    a.disconnect();
+    a.reconnect();
+    wait_for(&a, Duration::from_secs(20), "the mismatch over", |s| {
+        !s.profile.root_mismatch
+    })
+    .await;
+    assert_eq!(stored(&host, &alice, 0).await.unwrap(), root);
+    stop(a).await;
+}

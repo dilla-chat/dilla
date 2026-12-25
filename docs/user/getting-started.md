@@ -1319,8 +1319,11 @@ Tab to the row's actions and press Enter.
 out](screenshots/user-settings-devices-sign-out-named.png)
 
 **If the recovery data is not yours.** If the instance holds recovery data that this account did not make, your
-recovery key does not work: adding a device fails, and so does removing a device with the key. The app shows no warning
-about this. Keep using the devices you have, and ask whoever runs the instance to reset the account's recovery data.
+recovery key does not work: adding a device fails, and so does removing a device with the key. A red warning then stays
+above the conversation and at the top of **Devices & sync**: "The recovery data stored for this account on {instance}
+is not this account’s. The recovery key will not work until the operator resets it." It cannot be dismissed; **Open
+devices** goes to this list. Keep using the devices you have, and ask whoever runs the instance to reset the account's
+recovery data. On each device the warning ends the next time it connects after that.
 
 **If a device you don't know uses your account.** Your own devices are checked like a contact's. If a device in
 one of your conversations uses your account but is not on your device list, a red warning stays above the

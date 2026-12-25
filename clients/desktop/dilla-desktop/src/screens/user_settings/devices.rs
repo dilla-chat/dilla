@@ -6,6 +6,7 @@
 //! change): "Active now · d3f9a1" for this device (its "This device" tag says which), "Active 2 days ago · 8b20ce" for another.
 
 use dilla_client::features::devices::{DEVICE_NAME_MAX, device_label, order_devices};
+use dilla_client::state::AppState;
 use dilla_client::state::profile::DeviceEntry;
 
 use crate::strings::{t, tf};
@@ -203,9 +204,29 @@ impl KeyEntry {
         }
     }
 
+    /// The key was refused while the instance stores recovery data that is not this account's: `line`
+    /// ([`root_mismatch_line`]) is the reason, not the key.
+    pub fn refused_for_root(&mut self, line: String) {
+        self.busy = false;
+        self.banner = Some(line);
+    }
+
     pub fn hint(&self) -> String {
         tf("signin.key.hint", &[("n", &self.counted.to_string())])
     }
+}
+
+/// What the shell's banner, Devices & sync and a refused recovery key say while the instance stores a recovery root this
+/// account did not seal (BACKUPS-RECOVERY-04); `None` while the roots match.
+pub fn root_mismatch_line(state: &AppState) -> Option<String> {
+    state.profile.root_mismatch.then(|| {
+        let instance = state
+            .diagnostics
+            .instance_name
+            .as_deref()
+            .unwrap_or_else(|| t("shell.status.unknown"));
+        tf("devices.rootMismatch", &[("instance", instance)])
+    })
 }
 
 /// A refusal's line: the unreachable-server copy for `E_NETWORK`, else `settings.error.other` with the code.
