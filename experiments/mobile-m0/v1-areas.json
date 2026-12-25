@@ -1,4 +1,6 @@
-[
+{
+"frozen":{"date":"2026-12-25","rule":"spike_covers may only go down, each change with a reason in results/b.md; nothing else in the list changes"},
+"areas":[
 {"area":"sign in with a password and a code, add the phone as a device","v1":true,"spike_covers":0.7,"desktop_paths":["signin.rs","auth.rs","features/enrol.rs"],"ts_paths":["account/enrol.ts","account/session.ts","recovery-key.ts"]},
 {"area":"sign in with a passkey or in the browser","v1":true,"spike_covers":0,"desktop_paths":["features/browser_auth.rs"],"ts_paths":[]},
 {"area":"the account's devices","v1":true,"spike_covers":0,"desktop_paths":["features/devices.rs"],"ts_paths":[]},
@@ -6,7 +8,7 @@
 {"area":"several servers in one app","v1":true,"spike_covers":0,"desktop_paths":["instances.rs"],"ts_paths":["worker/instance-url.ts"]},
 {"area":"the gateway and HTTP","v1":true,"spike_covers":0.5,"desktop_paths":["gateway/","http/","sync/api.rs","sync/requests.rs","sync/value.rs"],"ts_paths":["gateway/","http/","cbor/","hex.ts"]},
 {"area":"the running client: the store and its key, the state the screens read","v1":true,"spike_covers":0.2,"desktop_paths":["client.rs","lib.rs","seams.rs","store.rs","keychain.rs","prefs.rs","features/mod.rs","state/mod.rs","state/account.rs"],"ts_paths":["bridge.ts","core-port.ts","core-wasm-conformance.ts","index.ts","account/boot.ts","account/kek.ts","state/store.ts","state/types.ts","state/bounded.ts","state/settings.ts","worker/barrier.ts","worker/controller.ts","worker/entry.ts","worker/leader.ts","worker/protocol.ts","worker/runtime-readiness.ts","worker/runtime.ts","worker/storage-key.ts"]},
-{"area":"catching up, joining, repair and sending text","v1":true,"spike_covers":0.6,"desktop_paths":["sync/mod.rs","sync/lanes.rs","sync/route.rs","sync/removals.rs","sync/timeline.rs","read_order.rs"],"ts_paths":["sync/"]},
+{"area":"catching up, joining, repair and sending text","v1":true,"spike_covers":0.5,"desktop_paths":["sync/mod.rs","sync/lanes.rs","sync/route.rs","sync/removals.rs","sync/timeline.rs","read_order.rs"],"ts_paths":["sync/"]},
 {"area":"trust: device lists and blocked sends","v1":true,"spike_covers":0.3,"desktop_paths":["sync/trust.rs","features/trust.rs","state/trust.rs"],"ts_paths":["state/trust.ts"]},
 {"area":"servers, channels and the timeline","v1":true,"spike_covers":0.3,"desktop_paths":["state/channels.rs","state/messages.rs","state/removed.rs"],"ts_paths":["state/derive.ts"]},
 {"area":"replies, reactions, edits, deletes, pins and typing","v1":true,"spike_covers":0,"desktop_paths":["features/messages.rs","features/reactions.rs"],"ts_paths":[]},
@@ -21,9 +23,9 @@
 {"area":"what a person may do in a channel","v1":true,"spike_covers":0,"desktop_paths":[],"ts_paths":["admin/perm.ts","admin/authority.ts"]},
 {"area":"upkeep of the account: key packages, sealed backups, synced settings, history","v1":true,"spike_covers":0,"desktop_paths":["account/","features/history/","features/sync.rs","state/restore.rs"],"ts_paths":["account/keypackages.ts"]},
 {"area":"block and report","v1":true,"spike_covers":0,"desktop_paths":["features/blocks.rs"],"ts_paths":[]},
-{"area":"notifications and their settings","v1":true,"spike_covers":0,"desktop_paths":["features/notify.rs"],"ts_paths":[]},
-{"area":"joining a voice channel","v1":true,"spike_covers":0,"desktop_paths":["calls/","features/voice.rs","features/voice_prefs/","state/voice.rs","state/voice_prefs.rs"],"ts_paths":["calls/controller.ts","calls/join.ts","calls/sweep.ts","calls/voice.ts"]},
-{"area":"direct-message calls that ring","v1":true,"spike_covers":0,"desktop_paths":["features/ring.rs","state/ring.rs"],"ts_paths":["calls/ring.ts"]},
+{"area":"notifications and their settings","v1":true,"counted":false,"why_not":"measured by spikes c, d, e, f; left out of the projection by the plan","spike_covers":0,"desktop_paths":["features/notify.rs"],"ts_paths":[]},
+{"area":"joining a voice channel","v1":true,"counted":false,"why_not":"measured by spikes c, d, e, f; left out of the projection by the plan","spike_covers":0,"desktop_paths":["calls/","features/voice.rs","features/voice_prefs/","state/voice.rs","state/voice_prefs.rs"],"ts_paths":["calls/controller.ts","calls/join.ts","calls/sweep.ts","calls/voice.ts"]},
+{"area":"direct-message calls that ring","v1":true,"counted":false,"why_not":"measured by spikes c, d, e, f; left out of the projection by the plan","spike_covers":0,"desktop_paths":["features/ring.rs","state/ring.rs"],"ts_paths":["calls/ring.ts"]},
 {"area":"watching a screen share or a camera","v1":true,"spike_covers":0,"desktop_paths":["features/watching.rs"],"ts_paths":[]},
 {"area":"sending camera video and sharing the screen","v1":false,"spike_covers":0,"desktop_paths":["features/share_quality.rs"],"ts_paths":[]},
 {"area":"the soundboard","v1":false,"spike_covers":0,"desktop_paths":["features/soundboard/","state/soundboard.rs","sync/assets.rs"],"ts_paths":[]},
@@ -39,3 +41,4 @@
 {"area":"seasonal effects","v1":false,"spike_covers":0,"desktop_paths":[],"ts_paths":[]},
 {"area":"deleting the account in the app","v1":false,"spike_covers":0,"desktop_paths":[],"ts_paths":[]}
 ]
+}
