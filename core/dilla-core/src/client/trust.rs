@@ -2331,7 +2331,8 @@ impl ClientCore {
 
     /// Refresh a previously trusted removal actor's signed list without requiring the actor to
     /// remain in the MLS tree. The history must include the exact cached anchor and every next
-    /// list, all signed by the already UMK-anchored SSK. Never-seen actors cannot use this path.
+    /// list, all signed by the already UMK-anchored SSK. Never-seen actors cannot use this path. The newest list is kept
+    /// whatever it says of `entry`: the ingest judges by it, never by an older one that still vouches for the signer.
     pub fn refresh_removal_actor_history(
         &mut self,
         group_id: &[u8; 16],
@@ -2402,7 +2403,6 @@ impl ClientCore {
         {
             return Err(failure(E_DEVICE_LIST_STALE));
         }
-        super::removals::verify_entry_with_list(group_id, &community, entry, &head)?;
         let credential = trusted.credential.encode();
         self.write(|_, u| {
             u.with_conn(|c| {

@@ -561,6 +561,67 @@ fn removal_actor_history_refresh_accepts_a_pinned_former_member_without_a_live_l
     );
 }
 
+/// The newest list judges an entry, also when it speaks against it: Bob's device made the removal, and a list published
+/// later says it was revoked before that. The refresh keeps that list, so the one from before does not vouch.
+#[test]
+fn a_newer_list_that_disowns_an_entry_is_kept_and_judges_it() {
+    let instance = Instance::generate();
+    let mut relay = Relay::new(GROUP);
+    let mut a = ready_core(0xa1, "alice");
+    a.create_and_register(&mut relay, &instance);
+    let mut b = RawPeer::new(0xb2, 0xb3);
+    b.join_external(&mut relay);
+    a.sync(&relay);
+    ingest_list_body(&mut a, &relay, b.user, b.device, &b.device_list_body());
+    let old = list_of(&b.device_list_body());
+    let dsk = ed25519_dalek::SigningKey::from_bytes(&[0xc7; 32]);
+    let mut device = DeviceEntry {
+        device_id: DeviceId::from_bytes([0xb7; 16]),
+        dsk_pub: dsk.verifying_key().to_bytes(),
+        tier: Tier::Native,
+        added_at: NOW,
+        revoked_at: None,
+    };
+    let with = |prev: &dilla_core::identity::DeviceList, device: &DeviceEntry| {
+        let mut entries = old.unsigned.entries.clone();
+        entries.push(device.clone());
+        sec_next(prev, entries, b.user[0].wrapping_add(0x40))
+    };
+    let added = with(&old, &device);
+    device.revoked_at = Some(NOW + 5);
+    let revoked = with(&added, &device);
+    let proof = RemovalProof {
+        request_id: MsgId::from_bytes([0xd7; 16]),
+        actor_user: UserId::from_bytes(b.user),
+        actor_device: device.device_id,
+        community_id: CommunityId::from_bytes(COMMUNITY),
+        group_id: MsgId::from_bytes(GROUP),
+        target_seq: 1,
+        expires: NOW + 30,
+    };
+    let entry = RemovalFeedEntry {
+        revision: 1,
+        proof: proof.encode().expect("proof"),
+        signature: dsk
+            .sign(&proof.signature_preimage().expect("preimage"))
+            .to_bytes(),
+        accepted_at: NOW + 10,
+    };
+    for (history, head, vouches) in [
+        (sec_history(&[&old, &added]), &added, true),
+        (sec_history(&[&added, &revoked]), &revoked, false),
+    ] {
+        let _ = a
+            .core
+            .refresh_removal_actor_history(&GROUP, &entry, &history, &head.encode());
+        assert_eq!(
+            a.core.removal_actor_history_version(&GROUP, &entry),
+            Ok(head.unsigned.version)
+        );
+        assert_eq!(a.core.removal_verifies(&GROUP, &entry), Ok(vouches));
+    }
+}
+
 #[test]
 fn removal_actor_history_never_trusts_an_actor_without_a_cached_anchor() {
     let (_, _, a, _) = alice_and_bob_trusted();

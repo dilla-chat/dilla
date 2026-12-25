@@ -1200,9 +1200,9 @@ Op18 requires an active text group in the installation's community and an
 existing pinned, signed device-list cache for the proof actor. With both history
 and head null, it returns the cached version as a fetch hint without accepting
 the proof. With both byte strings present, it validates the complete forward
-history chain from that anchor under the pinned signing key, then checks the
-proof signature and device validity at server acceptance time before updating
-the cache. Mixed null/bytes arguments fail. Combined history and head bytes are
+history chain from that anchor under the pinned signing key and updates the
+cache, also when the newest list speaks against the proof: Op17 judges the entry,
+by that list. Mixed null/bytes arguments fail. Combined history and head bytes are
 bounded below the 1 MiB helper frame. An unknown actor cannot be bootstrapped by
 this operation and must fail closed.
 
@@ -1931,6 +1931,13 @@ have two answers:
   signature or the acceptance window does not check, or the proof names another group
   or community. The client applies the entry as an **unverified removal** and moves its
   cursor on.
+
+Before a client judges the entries of a page, it reads the signed history of each
+signer it has a trusted list of, from that list up to the newest one the instance
+serves. It judges by the newest list that continues the trusted one, also when only
+the older one would vouch for the signer. A request for that history that fails ends
+the read before the entries, to be tried again; a history that does not continue the
+trusted list changes nothing, and the client judges by the list it has.
 
 An unverified removal only hides its target. The message is not shown, found, pinned,
 quoted, shared or delivered, whether it arrived before the entry or arrives after it.
