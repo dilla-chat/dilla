@@ -171,9 +171,12 @@ import Testing
     #expect(sent < 16 << 20)
   }
 
-  /// Nothing over the ceiling need arrive for the declared length to be refused.
+  /// Nothing over the ceiling need arrive for the declared length to be refused. The answer has a type, as every one of the
+  /// instance's: without one, or with `text/plain`, Apple's Foundation shows an answer only at its 512th byte or its end, to
+  /// guess the type from. A server that stops before that is let go at the deadline.
   @Test func aDeclaredLengthIsEnough() async throws {
-    let server = try Listener(head: "HTTP/1.1 200 OK\r\nContent-Length: 1099511627776", body: 1, thenHolds: true)
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: application/cbor\r\nContent-Length: 1099511627776"
+    let server = try Listener(head: head, body: 1, thenHolds: true)
     await #expect(throws: DillaError(code: "E_TOO_LARGE")) { try await server.http(seconds: 5).call("GET", "/v1/x") }
   }
 

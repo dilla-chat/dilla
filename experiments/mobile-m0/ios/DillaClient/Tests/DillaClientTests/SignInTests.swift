@@ -256,7 +256,7 @@ import m0_core_ffi
   @Test func aServerWithoutTlsIsNeverAsked() async throws {
     let wire = Wire()
     wire.hostile.withLock { $0 = (500, "E_INTERNAL") }
-    let data = FileManager.default.temporaryDirectory.appendingPathComponent("m0-\(UUID().uuidString)")
+    let data = try World.newFolder()
     for loopback in [false, true] {
       let client = DillaClient(
         server: try #require(URL(string: "http://example.invalid")), data: data, keys: MemoryKeys(), allowLoopback: loopback,
@@ -327,7 +327,7 @@ private func fullwidth(_ text: String) -> String {
 
 private let putList = "PUT /v1/users/"
 
-/// A phone with an empty store, in a folder of its own inside the container.
+/// A phone with an empty store, in a folder of its own.
 private struct Phone {
   let server: URL
   let keys = MemoryKeys()
@@ -339,7 +339,7 @@ private struct Phone {
 
   init() throws {
     server = try #require(URL(string: World.secret("server")))
-    let data = FileManager.default.temporaryDirectory.appendingPathComponent("m0-\(UUID().uuidString)")
+    let data = try World.newFolder()
     store = data.appendingPathComponent("store.db").path
     http = Http(server: server, allowLoopback: true)
     client = DillaClient(server: server, data: data, keys: keys, allowLoopback: true, exchange: wire.exchange) { _ in
