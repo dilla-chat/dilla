@@ -538,10 +538,10 @@ object Words {
     fun a3Step4RequiredForSigningInOn(): String =
         stringResource(R.string.a3_step_4_required_for_signing_in_on)
 
-    /** Your screen lock or a security key. The system’s passkey sheet opens over this screen. */
+    /** Your fingerprint, your face or a security key. Opens {instance} in a sign-in sheet, then brings you back here. */
     @Composable
-    fun a3Step4YourScreenLockOrA(): String =
-        stringResource(R.string.a3_step_4_your_screen_lock_or_a)
+    fun a3Step4YourFingerprintYourFaceOr(instance: String): String =
+        stringResource(R.string.a3_step_4_your_fingerprint_your_face_or, instance)
 
     /** Add Dilla to your authenticator app, then come back and type the six digits it shows. */
     @Composable

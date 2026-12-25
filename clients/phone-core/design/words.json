@@ -316,7 +316,7 @@
     "a2_step_2.digit": { "text": "Digit", "where": "SignInCode" },
     "a3_step_1.connect_to_instance": { "text": "Connect to {instance}?", "where": "Join" },
     "a3_step_4.face_id_touch_id_or": { "text": "Face ID, Touch ID or a security key. Opens {instance} in a sign-in sheet, then brings you back here.", "where": "SecondFactor", "platforms": ["ios"] },
-    "a3_step_4.your_screen_lock_or_a": { "text": "Your screen lock or a security key. The system’s passkey sheet opens over this screen.", "where": "SecondFactor", "platforms": ["android"] },
+    "a3_step_4.your_fingerprint_your_face_or": { "text": "Your fingerprint, your face or a security key. Opens {instance} in a sign-in sheet, then brings you back here.", "where": "SecondFactor", "platforms": ["android"] },
     "a3_terms.read": { "text": "Read", "where": "States-A-5" },
     "b1.scan_text": { "text": "Scan text", "where": "AddDevice" },
     "b1.history_restored": { "text": "History restored", "where": "Added" },

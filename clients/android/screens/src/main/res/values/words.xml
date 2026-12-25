@@ -110,7 +110,7 @@
     <string name="a3_step_3_save_to_files">Save to Files</string>
     <string name="a3_step_4_a_six_digit_code_that">A six-digit code that changes every 30 seconds.</string>
     <string name="a3_step_4_required_for_signing_in_on">Required for signing in on a new device.</string>
-    <string name="a3_step_4_your_screen_lock_or_a">Your screen lock or a security key. The system’s passkey sheet opens over this screen.</string>
+    <string name="a3_step_4_your_fingerprint_your_face_or">Your fingerprint, your face or a security key. Opens %1$s in a sign-in sheet, then brings you back here.</string>
     <string name="a3_step_5_add_dilla_to_your_authenticator">Add Dilla to your authenticator app, then come back and type the six digits it shows.</string>
     <string name="a3_step_5_open_authenticator_app">Open authenticator app</string>
     <string name="a3_step_5_or_add_it_by_hand">Or add it by hand. Setup key</string>
