@@ -1931,10 +1931,24 @@ accepted, so that an old choice does not undo a newer one.
 Two conditions of a panel action pass by themselves and answer `503 E_UNAVAILABLE` with
 `retry_after_ms`: the panel's Bot is installed but not ready (pending, enrolling, joining
 or in error), and the session's device has no leaf in the channel's group although its user
-can view the channel and the device is not quarantined, so it is joining the group again.
-The client keeps the action and sends it later, as after a `500`. Every `403 E_FORBIDDEN`
-is a refusal of the action as it stands, including for a Bot that was disabled or removed
-and for a member who can no longer view the channel.
+can view the channel and the device is not quarantined, so it may join the group again.
+Every `403 E_FORBIDDEN` is a refusal of the action as it stands, including for a Bot that was
+disabled or removed and for a member who can no longer view the channel.
+
+What a client does with a pending action after each answer:
+
+- `204`, `404` and any other 4xx not named below: final. It drops the action.
+- `403 E_FORBIDDEN`: final from this instance. A released instance also gives it for the two
+  passing conditions above, and a client does not read the detail (`02` § Errors), so it may
+  ask again after a reconnect and drops the action at the third such answer.
+- `408`, `425`, `429`, `500`, `503` and any other 5xx, or no answer: it keeps the action and
+  sends it again after a back-off of its own or `retry_after_ms`, whichever is longer. Once its
+  back-offs are spent it sends it again slowly, and after a reconnect.
+- `401`, `426`, `403 E_FACTOR_REQUIRED` and `403 E_PROVISIONAL_OUTSIDE_PAIRING`: about the session
+  or the client, not the action. It keeps the action, sends no other one now, and tries again
+  slowly and after a reconnect.
+
+In every case the 24 hours above end the action.
 
 Reaction grants use the authenticated session user, never the panel
 author. Tracking independent sources preserves a manual grant when a panel
