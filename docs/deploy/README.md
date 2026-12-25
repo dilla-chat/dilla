@@ -572,7 +572,8 @@ SQLite and Postgres. The archive is `/var/backups/dilla/pre-upgrade-<UTC time>.t
 - **Disk space.** `dillad` first writes a snapshot under the data directory, then the archive. The installer asks for
   the size of the database plus a tenth plus 64 MiB for each of the two: twice that when the data directory and
   `/var/backups` share a file system. It cannot measure a Postgres database, so there it asks for at least 192 MiB free
-  and lets each of the two files take at most a third of the free space. While the backup runs, SQLite's write-ahead
+  and lets each of the two files take at most a third of the free space, or two thirds when the two directories are on
+  file systems of their own. While the backup runs, SQLite's write-ahead
   log grows by what is written meanwhile. A 400 MiB database took about a second on a fast SSD;
   larger ones and slower disks have not been measured.
 - **When it cannot be made.** With too little space, or if the backup or its check fails, the upgrade stops: nothing is
@@ -631,7 +632,10 @@ systemctl start dilla
   `<data_dir>/.old-<hex>`; delete that directory once the instance runs well. The attachments are safe when you do.
 - If the blob directory is a mount of its own inside the data directory, the restore cannot move it: it stops with
   `device or resource busy` and leaves everything as it was. Run `umount /var/lib/dillad/blobs` before the `restore`
-  line and `mount /var/lib/dillad/blobs` after it, before the start.
+  line and `mount /var/lib/dillad/blobs` after it, before the start. That `mount` needs the directory's line in
+  `/etc/fstab`; without one, mount it as you did at first. A mount that the host gives an LXC container is not the
+  container's to remove: stop the container, take it out of the container's configuration on the host, and put it back
+  after the restore.
 - On Postgres, a restore refuses a database at a newer schema than the archive's. Unless step 3 worked, create an empty
   database and set `db.dsn` in `/etc/dilla/dilla.toml` to it before the `restore` line.
 - If the upgrade also moved `livekit.mode` from `in_process` to `sidecar`, run

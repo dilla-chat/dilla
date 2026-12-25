@@ -109,11 +109,20 @@ exit 0'
 # df -Pk DIR: STUB_DF_FREE KiB free (10 GB when unset). STUB_DF_BACKUPS puts /var/backups on a file system of its own.
 stub df 'for d in "$@"; do :; done
 dev="${STUB_DF_SOURCE:-/dev/stub1}"; free="${STUB_DF_FREE:-10000000}"
-case "$d" in */var/backups/*) [ -z "${STUB_DF_BACKUPS:-}" ] || { dev=/dev/stub2; free="$STUB_DF_BACKUPS"; } ;; esac
+case "$d" in */var/backups/*) [ -z "${STUB_DF_BACKUPS:-}" ] || { dev="${STUB_DF_BACKUPS_SOURCE:-/dev/stub2}"; free="$STUB_DF_BACKUPS"; } ;; esac
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 echo "$dev 99999999 1 $free 1% /stub"'
-# cp: STUB_CP_FAIL=NAME fills the disk while a copy to NAME is written, which leaves a short file and exit 1.
+# stat -c %d: the device of what df calls a file system of its own is another one.
+stub stat 'for d in "$@"; do :; done
+case "$* " in *"-c %d "*) case "$d" in */var/backups/*) [ -z "${STUB_DF_BACKUPS:-}" ] || { echo 4242; exit 0; } ;; esac ;; esac
+exec /usr/bin/stat "$@"'
+# mv: STUB_MV_FAIL=NAME cannot rename a file to NAME.
+stub mv 'for d in "$@"; do :; done
+if [ -n "${STUB_MV_FAIL:-}" ] && [ "${d##*/}" = "$STUB_MV_FAIL" ]; then echo "mv: cannot move to $d: Input/output error" >&2; exit 1; fi
+exec /usr/bin/mv "$@"'
+# cp: STUB_CP_HANG=FILE takes a while over the previous core, and says in FILE that it has begun. STUB_CP_FAIL=NAME fills the disk while a copy to NAME is written, which leaves a short file and exit 1.
 stub cp 'for d in "$@"; do :; done
+if [ -n "${STUB_CP_HANG:-}" ]; then case "$d" in *.wasm.prev.new) : >"$STUB_CP_HANG"; sleep 2 ;; esac; fi
 if [ -n "${STUB_CP_FAIL:-}" ]; then
 	case "${d##*/}" in "$STUB_CP_FAIL"*) echo short >"$d"; echo "cp: error writing $d: No space left on device" >&2; exit 1 ;; esac
 fi
@@ -1437,6 +1446,25 @@ for flag in "" --no-backup; do
 	done
 done
 
+# A rename that fails after the copies is reported, with what it leaves: the first leaves the earlier set, the other two a
+# set of two releases.
+for name in dillad.prev dilla_core_wasi.wasm.prev dilla.toml.prev; do
+	fresh_v1
+	KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
+	before="$(cd "$ROOT" && sha256sum usr/local/bin/dillad usr/local/bin/dilla_core_wasi.wasm etc/dilla/dilla.toml)"
+	STUB_MV_FAIL="$name" KEEP_ROOT=1 run --upgrade --release-url "file://$REL"
+	problems=""
+	[ "$RC" -ne 0 ] || problems="$problems|exit status 0, want a failure"
+	[ "$(cd "$ROOT" && sha256sum usr/local/bin/dillad usr/local/bin/dilla_core_wasi.wasm etc/dilla/dilla.toml)" = "$before" ] || problems="$problems|an installed file changed"
+	[ -z "$(find "$ROOT" -name '*.prev.new')" ] || problems="$problems|a staged copy was left"
+	has "$ERR" "could not write" && has "$ERR" "/$name" && has "$ERR" "Nothing was replaced" || problems="$problems|the message does not name the file, or does not say nothing was replaced"
+	case "$name" in
+	dillad.prev) has "$ERR" "two releases" && problems="$problems|a whole set is called mixed" ;;
+	*) has "$ERR" "two releases" || problems="$problems|the message does not say that the set is mixed" ;;
+	esac
+	report "a $name that cannot be renamed stops the upgrade and says what it leaves"
+done
+
 # A signal during the backup: to the installer alone (a service manager, a timeout) and to the whole process group
 # (Ctrl-C, a closed terminal). dash, Debian's sh, runs no EXIT trap for a signal nothing traps.
 # interrupt SHELL SIGNAL alone|group MARKER ENV...: starts an upgrade, waits for MARKER, signals it; sets RC and ERR.
@@ -1448,7 +1476,7 @@ interrupt() {
 	# Job control gives the run a process group of its own, and INT its default action (a plain & would ignore it).
 	set -m
 	env PATH="$STUBS:$PATH" DILLA_INSTALL_ROOT="$ROOT" FAKE_LOG="$LOG" "$@" \
-		"$i_shell" "$INSTALL" --upgrade --release-url "file://$NEW" >"$TMP/out" 2>"$TMP/err" </dev/null &
+		"$i_shell" "$INSTALL" --upgrade ${INTERRUPT_FLAG:-} --release-url "file://$NEW" >"$TMP/out" 2>"$TMP/err" </dev/null &
 	i_pid=$!
 	set +m
 	i_n=0
@@ -1492,6 +1520,18 @@ for shell in $SHELLS; do
 			report "$sig to the installer ($to, $shell) during the backup leaves nothing behind"
 		done
 	done
+done
+
+# The same while the previous release is set aside without a backup: the staged copies go.
+for shell in $SHELLS; do
+	fresh_v1
+	INTERRUPT_FLAG=--no-backup interrupt $shell TERM alone "$TMP/hang" STUB_CP_HANG="$TMP/hang"
+	problems=""
+	[ "$RC" -eq 143 ] || problems="$problems|exit status $RC, want 143"
+	[ "$(cd "$ROOT" && sha256sum usr/local/bin/* etc/dilla/* etc/systemd/system/*)" = "$V1_SUM" ] || problems="$problems|files changed: $(find "$ROOT" -name '*.prev*')"
+	has "$ERR" "Nothing was replaced" || problems="$problems|the message does not say nothing was replaced"
+	has "$ERR" "backup was removed" && problems="$problems|a backup is named although none was made"
+	report "TERM while the previous release is copied ($shell, --no-backup) leaves nothing behind"
 done
 
 # After the replacement started a signal is not caught, as before this backup existed: the shell dies of it, nothing is
@@ -1567,7 +1607,16 @@ STUB_DF_FREE=$((196 * 1024)) STUB_DF_BACKUPS=$((400 * 1024)) KEEP_ROOT=1 run --u
 [ "$RC" -eq 0 ] || problems="$problems|enough space on both was refused"
 report "two file systems are checked one by one"
 
-# A df source with a space in it does not shift the columns; two tmpfs of one name are not one file system.
+# Two file systems of one name (tmpfs, overlay) are two: 300 MiB free in the one and 900 MiB in the other is enough.
+fresh_v1
+big_db
+STUB_DF_SOURCE=tmpfs STUB_DF_BACKUPS_SOURCE=tmpfs STUB_DF_FREE=$((300 * 1024)) STUB_DF_BACKUPS=$((900 * 1024)) \
+	KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
+problems=""
+[ "$RC" -eq 0 ] || problems="$problems|exit status $RC"
+report "two file systems of one name are not taken for one"
+
+# A df source with a space in it does not shift the columns.
 fresh_v1
 big_db
 STUB_DF_SOURCE="//nas/my share" STUB_DF_FREE=3000 KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
@@ -1641,6 +1690,17 @@ problems=""
 has "$(cat "$LOG")" "file size limit: 1000000" || has "$(cat "$LOG")" "file size limit: 2000000" || problems="$problems|the backup ran without the limit: $(grep 'file size' "$LOG" || :)"
 has "$ERR" "SECRETDSN" && problems="$problems|the DSN was printed"
 report "a Postgres instance gets an archive too, held to a third of the free space"
+
+# On two file systems each holds one file: two thirds of the smaller one's free space.
+fresh_v1
+pg_conf
+STUB_DF_FREE=3000000 STUB_DF_BACKUPS=1500000 KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
+problems=""
+[ "$RC" -eq 0 ] || problems="$problems|exit status $RC"
+STUB_DF_FREE=3000000 STUB_DF_BACKUPS=1500000 FAKE_BACKUP_FAIL=69 FAKE_BACKUP_SAYS="backup: write dilla.dump: file too large" \
+	KEEP_ROOT=1 run --upgrade --release-url "file://$REL"
+has "$ERR" "976 MiB" && has "$ERR" "two thirds" || problems="$problems|the limit and its share are not named"
+report "a Postgres dump on two file systems may take two thirds of the smaller one"
 
 fresh_v1
 pg_conf

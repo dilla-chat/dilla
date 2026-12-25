@@ -86,11 +86,13 @@ snapshot_in_use() { [ -n "$(find /proc/[0-9]*/fd -lname "$1/*" 2>/dev/null | hea
 
 # backup_interrupted STATUS: HUP, INT or TERM before the first replaced file. dash runs no EXIT trap for a signal that
 # nothing traps, so the signal is trapped, and exits.
-# shellcheck disable=SC2317,SC2329 # invoked by the traps backup_before_upgrade sets
+# shellcheck disable=SC2317,SC2329 # invoked by the traps the upgrade sets
 backup_interrupted() {
 	trap '' HUP INT TERM
+	bi_backup=""
+	[ -z "$BACKUP_DISCARD" ] || bi_backup=", and this run's backup was removed"
 	discard_backup
-	log "error: interrupted before the upgrade began. Nothing was replaced, and this run's backup was removed" || :
+	log "error: interrupted before the upgrade began. Nothing was replaced$bi_backup" || :
 	exit "$1"
 }
 
@@ -607,8 +609,9 @@ keep_previous() {
 	trap '' HUP INT TERM # the three renames belong together
 	mv -f "$BIN_DIR/dillad.prev.new" "$BIN_DIR/dillad.prev" || die "could not write $BIN_DIR/dillad.prev. Nothing was replaced"
 	BACKUP_DISCARD=""
-	mv -f "$BIN_DIR/$CORE_NAME.prev.new" "$BIN_DIR/$CORE_NAME.prev"
-	mv -f "$CONF.prev.new" "$CONF.prev"
+	kp_mixed="Nothing was replaced, but the *.prev files are of two releases now. Fix it and run the upgrade again, which writes all three"
+	mv -f "$BIN_DIR/$CORE_NAME.prev.new" "$BIN_DIR/$CORE_NAME.prev" || die "could not write $BIN_DIR/$CORE_NAME.prev. $kp_mixed"
+	mv -f "$CONF.prev.new" "$CONF.prev" || die "could not write $CONF.prev. $kp_mixed"
 	PREV_STAGED=0
 	trap - HUP INT TERM
 }
@@ -947,17 +950,15 @@ backup_die() {
 	die "$*. Nothing was replaced. Fix it and run the upgrade again, or pass --no-backup to upgrade without a backup"
 }
 
-# free_kib DIR sets DF_FREE to the KiB free on DIR's file system, and DF_SOURCE to what it is mounted from.
+# free_kib DIR sets DF_FREE to the KiB free on DIR's file system, and DF_DEV to its device number. What it is mounted from
+# does not tell two apart: every tmpfs and every overlay has the same name.
 free_kib() {
 	# Counted from the capacity column ("12%"), because the source's name may hold spaces.
-	DF_LINE="$(df -Pk "$1" | awk 'NR == 2 {
+	DF_FREE="$(df -Pk "$1" | awk 'NR == 2 {
 		for (i = 5; i <= NF; i++) if ($i ~ /^[0-9]+%$/) break
-		src = $1
-		for (j = 2; j < i - 3; j++) src = src " " $j
-		print $(i - 1), src
-	}')" || DF_LINE=""
-	DF_FREE="${DF_LINE%% *}"
-	DF_SOURCE="${DF_LINE#* }"
+		print $(i - 1)
+	}')" || DF_FREE=""
+	DF_DEV="$(stat -L -c %d "$1")" || backup_die "could not read which file system holds $1"
 	case "$DF_FREE" in '' | *[!0-9]*) backup_die "could not read how much space is free in $1 (df -Pk)" ;; esac
 }
 
@@ -965,7 +966,8 @@ free_kib() {
 # database under the data directory, then the archive goes to BACKUP_DIR. Each is counted as the whole database (the
 # archive is compressed, but by how much is not known), a tenth on top and 64 MiB to spare for the running service.
 # A Postgres database cannot be measured from here, so there the size of each file is limited instead: BACKUP_LIMIT KiB,
-# a third of the free space, so that both together still leave a third.
+# a third of the free space, or two thirds of the smaller one's when each file has a file system of its own. So a third
+# always stays free.
 backup_space() {
 	bs_data="$(toml_value instance data_dir)"
 	[ -n "$bs_data" ] || bs_data=/var/lib/dilla # dillad's default
@@ -981,8 +983,13 @@ backup_space() {
 	done
 	free_kib "$bs_data"
 	bs_data_free="$DF_FREE"
-	bs_data_source="$DF_SOURCE"
+	bs_data_dev="$DF_DEV"
 	free_kib "$BACKUP_DIR"
+	# One file system for both, also when they are subvolumes or datasets that share one pool's free space: that shows as
+	# nearly the same figure twice (within 64 MiB, since the server writes between the two reads).
+	bs_apart=$((DF_FREE - bs_data_free))
+	bs_shared=0
+	if [ "$DF_DEV" = "$bs_data_dev" ] || [ "${bs_apart#-}" -le 65536 ]; then bs_shared=1; fi
 	BACKUP_LIMIT=""
 	if [ "$(toml_value db driver)" = postgres ]; then
 		bs_free="$bs_data_free"
@@ -994,6 +1001,11 @@ backup_space() {
 		[ "$bs_free" -ge 196608 ] ||
 			backup_die "too little disk space for the backup: it needs at least 192 MiB free in $bs_where, which has $((bs_free / 1024)) MiB"
 		BACKUP_LIMIT=$((bs_free / 3))
+		BACKUP_SHARE="a third"
+		if [ "$bs_shared" -eq 0 ]; then
+			BACKUP_LIMIT=$((bs_free * 2 / 3))
+			BACKUP_SHARE="two thirds"
+		fi
 		return 0
 	fi
 	bs_db="$(toml_value db path)"
@@ -1002,10 +1014,7 @@ backup_space() {
 		backup_die "could not find the database at $bs_db (db.path in $CONF), so the space the backup needs is not known; the installer reads db.driver and db.path only as lines of their own under [db]"
 	bs_wal="$(stat -L -c %s "$bs_db-wal" 2>/dev/null)" || bs_wal=0
 	bs_need=$(((bs_bytes + bs_wal) * 11 / 10240 + 65536))
-	# One file system for both, also when they are subvolumes or datasets that share one pool's free space: that shows as
-	# nearly the same figure twice (within 64 MiB, since the server writes between the two reads).
-	bs_apart=$((DF_FREE - bs_data_free))
-	if [ "$DF_SOURCE" = "$bs_data_source" ] || [ "${bs_apart#-}" -le 65536 ]; then
+	if [ "$bs_shared" -eq 1 ]; then
 		[ "$bs_data_free" -ge $((bs_need * 2)) ] ||
 			backup_die "too little disk space for the backup: it needs $(((bs_need * 2 + 1023) / 1024)) MiB free on the file system that holds $bs_data and $BACKUP_DIR, which has $((bs_data_free / 1024)) MiB"
 		return 0
@@ -1056,9 +1065,6 @@ backup_run() {
 }
 
 backup_before_upgrade() {
-	trap 'backup_interrupted 129' HUP
-	trap 'backup_interrupted 130' INT
-	trap 'backup_interrupted 143' TERM
 	install -d -m 0700 -o root -g root "$BACKUP_DIR" || backup_die "could not create $BACKUP_DIR"
 	# A run killed in the middle of a backup leaves a partial archive, which holds the keys and is of no use.
 	for bb_file in "$BACKUP_DIR"/pre-upgrade-*.tar.gz.partial; do
@@ -1082,7 +1088,7 @@ backup_before_upgrade() {
 	if [ "$bb_rc" -ne 0 ]; then
 		sed 's/^/  /' "$WORK/backup.err" >&2
 		if [ -n "$BACKUP_LIMIT" ] && grep -q 'file too large' "$WORK/backup.err"; then
-			backup_die "too little disk space for the backup: the database needs more than the $((BACKUP_LIMIT / 1024)) MiB each of its two files may take, a third of what is free; the files go to $bs_data and $BACKUP_DIR"
+			backup_die "too little disk space for the backup: the database needs more than the $((BACKUP_LIMIT / 1024)) MiB each of its two files may take, $BACKUP_SHARE of what is free; the files go to $bs_data and $BACKUP_DIR"
 		fi
 		# A usage error exits 2, and so does a Go panic: only dillad's own words say that it does not know the command.
 		if [ "$bb_rc" -eq 2 ] && grep -qE '^dillad: unknown verb|^flag provided but not defined|^dillad backup: unknown sub-verb' "$WORK/backup.err"; then
@@ -1128,6 +1134,10 @@ if [ "$UPGRADE" -eq 1 ]; then
 		die "could not read the database's schema version with the installed binary (runuser -u dillad -- $BIN_DIR/dillad migrate status --config=$CONF); nothing was changed"
 	# Asked before the backup, so that a refusal comes at once.
 	live_calls_preflight
+	# Until keep_previous has renamed its copies, which it makes without a backup too.
+	trap 'backup_interrupted 129' HUP
+	trap 'backup_interrupted 130' INT
+	trap 'backup_interrupted 143' TERM
 	if [ "$NO_BACKUP" -eq 1 ]; then
 		log "warning: --no-backup: upgrading without a backup of the database"
 	else
