@@ -55,6 +55,49 @@ pub fn report_when_done<T: 'static, E: 'static>(
     .detach();
 }
 
+/// [`report_when_done`] for a message sent to `channel`. A channel whose messages cannot be shown refuses the send with the
+/// same code: then it says that nothing was sent and that sending again does not help.
+pub fn report_send<T: 'static, E: 'static>(
+    window: gpui::WindowId,
+    client: &std::rc::Rc<dilla_client::Client>,
+    channel: dilla_client::state::ChannelId,
+    answered: impl std::future::Future<Output = Result<Result<T, dilla_client::ClientError>, E>>
+    + 'static,
+    cx: &mut gpui::App,
+) {
+    let client = std::rc::Rc::downgrade(client);
+    cx.spawn(async move |cx| {
+        let Some(code) = failure_code(&answered.await) else {
+            return;
+        };
+        let why = client.upgrade().and_then(|c| {
+            c.state()
+                .borrow()
+                .messages
+                .unavailable
+                .get(&channel)
+                .cloned()
+        });
+        let text = send_failure_text(&code, why.as_ref());
+        cx.update(|cx| {
+            dilla_desktop_ui::components::toast::show_error_toast_in(Some(window), text, cx)
+        });
+    })
+    .detach();
+}
+
+/// What a refused send says, `why` being the reason its channel cannot be shown, if it cannot.
+fn send_failure_text(
+    code: &str,
+    why: Option<&dilla_client::state::messages::TimelineUnavailable>,
+) -> String {
+    if why.is_some_and(|w| w.code() == code) {
+        t("shell.banner.channelUnavailable").to_owned()
+    } else {
+        failure_text(code)
+    }
+}
+
 /// What a failed command says: the unreachable-server copy for `E_NETWORK` (the request could not be sent, or the
 /// network failed), "try again in a moment" for `E_UNAVAILABLE` (the instance could not do it now, as a server mute or a
 /// move while the call's room cannot be listed; the socket has already sent it again a few times. The words claim nothing
@@ -309,6 +352,33 @@ mod tests {
             failure_text("E_FORBIDDEN"),
             tf("shell.banner.commandError", &[("code", "E_FORBIDDEN")])
         );
+    }
+
+    #[test]
+    fn a_send_to_a_channel_that_cannot_be_shown_says_so() {
+        use dilla_client::state::messages::TimelineUnavailable;
+        let said = t("shell.banner.channelUnavailable");
+        for why in [
+            TimelineUnavailable::FeedRefused {
+                status: 403,
+                code: "E_FORBIDDEN".into(),
+            },
+            TimelineUnavailable::FeedInvalid {
+                code: "E_CORE_INPUT".into(),
+            },
+        ] {
+            assert_eq!(send_failure_text(why.code(), Some(&why)), said);
+            // The network failed instead, and trying again may help.
+            assert_eq!(
+                send_failure_text("E_NETWORK", Some(&why)),
+                t("shell.banner.unreachable")
+            );
+            assert_eq!(
+                send_failure_text(why.code(), None),
+                failure_text(why.code())
+            );
+        }
+        assert!(!said.contains("Try again"));
     }
 
     #[gpui::test]

@@ -301,6 +301,10 @@ export const en = {
   'shell.noServer.action': 'Join a server',
   'shell.log.label': 'messages in #{channel}',
   'shell.log.loading': 'loading messages…',
+  'shell.log.feedRefused':
+    'The server did not let this device check which messages were removed from this channel, so no messages are shown. Ask the server’s admin for help.',
+  'shell.log.feedInvalid':
+    'The server’s list of removed messages for this channel has an error, so no messages are shown. Tell the server’s admin, and use another channel until it is fixed.',
   'shell.log.waiting': 'waiting for the connection…',
   'shell.log.empty': 'nothing here yet. Messages sent before this browser joined are not shown.',
   // Task 7 (README §5.5): the start of a conversation, over its first message.
@@ -315,6 +319,7 @@ export const en = {
   'send.tooLarge': 'This message is too large to send. Send fewer files or remove a link preview.',
   'shell.message.cannotRead': 'This message could not be read on this device.',
   'shell.message.deleted': 'message deleted',
+  'shell.message.deletedUnverified': 'message removed. This device could not check who removed it.',
   'shell.message.retry': 'retry',
   'shell.message.discard': 'discard',
   'shell.composer.label': 'message #{channel}',
@@ -325,6 +330,8 @@ export const en = {
   // Final review M5 (new copy, for Jonas's approval): the server speaks only an older protocol than this app.
   'shell.banner.instanceTooOld': 'This server needs an update before this app can connect. Ask its admin.',
   'shell.banner.commandError': 'That did not work ({code}). Try again, or reload the page.',
+  'shell.banner.channelUnavailable':
+    'Your message was not sent, because this device cannot show this channel’s messages. Sending it again will not help.',
   'shell.banner.unreachable': 'Couldn’t reach the server. Try again.',
   'shell.banner.unavailable': 'The server can’t do this right now. Try again in a moment.',
   'update.required': 'Update dilla to continue',

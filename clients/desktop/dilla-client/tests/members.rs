@@ -2526,7 +2526,10 @@ mod removal {
         .await
         .unwrap();
         let invite = host.invites.last().unwrap().clone();
-        let ada = sign_up_ahead(&host, &invite, "ada", "Ada", tag, ahead).await;
+        let ada = match ahead {
+            0 => sign_up(&host, &invite, "ada", "Ada", tag).await,
+            _ => sign_up_ahead(&host, &invite, "ada", "Ada", tag, ahead).await,
+        };
         let bea = sign_up(&host, &invite, "bea", "Bea", tag).await;
         tokio::task::spawn_blocking(move || {
             let c = community(&host, &ada, "Removal Lab", &[&bea]);
@@ -2621,8 +2624,6 @@ mod removal {
         b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
         let (msg, seq) = stored(&a, ch).await;
         bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
-        // Past the seconds in which a device just added removes nothing.
-        tokio::time::sleep(Duration::from_secs(4)).await;
         let mo = a.moderation();
         mo.set_server_ahead_s(3600);
         for expected in [Removal::Rejected(Refusal::Other), Removal::Accepted] {
@@ -2632,14 +2633,12 @@ mod removal {
         removed_for(&b, ch, seq, "bea").await;
     }
 
-    /// Ada's second device removes a message; half an hour later her first, whose clock is an hour slow, takes the second
-    /// out of her account. Bea was away for both: the removal was made while the device was Ada's, and she reads the
-    /// channel.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
-    async fn a_removal_outlives_the_later_revocation_of_its_device() {
+    /// Half an hour into the life of Ada's second device it removes a message of Bea's, who is away; half an hour later
+    /// Ada takes that device out of her account, with a list that says so at `stamped` seconds from now. Bea comes back,
+    /// reads the channel, and neither sees nor finds the message. Answers whether her device could not check the removal.
+    async fn removed_then_revoked(tag: &str, stamped: i64) -> bool {
         const HALF: u64 = 1800;
-        let (host, mut ada, bea, c) = pair("r2-revoked", 0).await;
+        let (host, mut ada, bea, c) = pair(tag, 0).await;
         let host = std::sync::Arc::new(host);
         let ahead = async || {
             let host = host.clone();
@@ -2653,7 +2652,7 @@ mod removal {
         for client in [&a, &b] {
             client.open_channel(ch).await.unwrap().unwrap();
         }
-        let (second, root) = second_device(&host, &mut ada, "r2-revoked").await;
+        let (second, root) = second_device(&host, &mut ada, tag).await;
         general(&second, c).await;
         second.open_channel(ch).await.unwrap().unwrap();
         let s = wait_for(
@@ -2683,7 +2682,7 @@ mod removal {
             .expect("an answer");
         assert_eq!(removed.removal, Removal::Accepted, "{removed:?}");
         ahead().await;
-        a.moderation().pin_server_ahead_s(2 * HALF as i64);
+        a.moderation().pin_server_ahead_s(stamped);
         let key = Some(zeroize::Zeroizing::new(ada.recovery_key.clone()));
         a.devices()
             .revoke(device, key)
@@ -2698,8 +2697,40 @@ mod removal {
         }
         still_reads(&b, ch, "after the revocation").await;
         removed_for(&b, ch, seq, "bea").await;
+        found_nowhere(&b).await;
+        let s = b.state().borrow().clone();
+        let row = s.timelines[&ch].items.iter().find(|i| i.seq == Some(seq));
+        let unverified = row.expect("the removed row").is_unverified_removal();
         second.stop();
         let _ = std::fs::remove_dir_all(root);
+        unverified
+    }
+
+    /// The removal was made while the device was Ada's, and the list says so.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+    async fn a_removal_outlives_the_later_revocation_of_its_device() {
+        assert!(!removed_then_revoked("r2-revoked", 3600).await);
+    }
+
+    /// The list says that the device was revoked before the removal the instance accepted, as a slow clock stamps it: a
+    /// list published later disowns an entry of the feed. The removal hides its message, and closes nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+    async fn a_removal_a_later_list_disowns_hides_only_its_message() {
+        assert!(removed_then_revoked("r3-disowned", 1200).await);
+    }
+
+    /// `client` finds the removed message by none of its words.
+    async fn found_nowhere(client: &Client) {
+        for word in ["removal", BODY] {
+            client.search().query(word).await.unwrap().unwrap();
+            let s = wait_for(client, Duration::from_secs(10), "a search", |s| {
+                s.search.query == word && !s.search.loading
+            })
+            .await;
+            assert!(s.search.hits.is_empty(), "the removed message is found");
+        }
     }
 
     /// e2e/web/moderation-removal-recovery.spec.ts with e2e/web/moderation-evidence.spec.ts's read-back: Cato's message is
@@ -2995,10 +3026,8 @@ mod removal {
     /// A removal whose moderator is no longer in the server, read by a device that comes afterwards. Such a device has
     /// no cursor, so it reads the channel's removals from the first one, and it never saw a leaf of the moderator's.
     ///
-    /// CORE-C1, an open fault: that device gets no channel. The tests that show it say what a correct app does (the
-    /// device reads the channel and sends to it), and expect to fail: CI runs the ignored tests, so they
-    /// pass while the fault is there and fail once it is gone. Whoever fixes it takes the `should_panic` and the reason
-    /// in `ignore` away.
+    /// CORE-C1: that device cannot check the removal, which once closed the channel to it for good. It hides its message
+    /// only: the device reads the channel, sends to it, and neither sees nor finds what was removed.
     mod departed {
         use std::path::PathBuf;
         use std::sync::Arc;
@@ -3165,8 +3194,6 @@ mod removal {
             b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
             let (msg, seq) = stored(&m, ch).await;
             bits_until(&m, c, ch, |b| b & MANAGE != 0).await;
-            // Past the seconds in which a device just added removes nothing.
-            tokio::time::sleep(Duration::from_secs(4)).await;
             let moderation = m.moderation();
             let removed = moderation.remove_message(ch, msg, seq, REASON, BODY).await;
             let removed = removed.expect("an answer");
@@ -3249,6 +3276,10 @@ mod removal {
             general(&n, c).await;
             tokio::time::sleep(Duration::from_secs(5)).await;
             wrong.extend(talks(&n, &a, ch, "after a restart").await.err());
+            // The removed message is nowhere, checked or not.
+            let s = n.state().borrow().clone();
+            body_nowhere(&s, "the later device");
+            found_nowhere(&n).await;
             stop(n).await;
             if let Some(root) = root {
                 let _ = std::fs::remove_dir_all(root);
@@ -3285,16 +3316,14 @@ mod removal {
 
         /// The moderator left the server.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        #[ignore = "CORE-C1: a removal by a departed moderator closes the channel for later devices; open decision"]
-        #[should_panic(expected = "the later device's channel is closed")]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
         async fn a_new_member_reads_past_a_moderator_who_left() {
             a_later_device_reads("c1-left", Then::Leaves, Later::Member).await;
         }
 
         /// The owner kicked the moderator.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        #[ignore = "CORE-C1: a removal by a departed moderator closes the channel for later devices; open decision"]
-        #[should_panic(expected = "the later device's channel is closed")]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
         async fn a_new_member_reads_past_a_moderator_who_was_kicked() {
             a_later_device_reads("c1-kicked", Then::Kicked, Later::Member).await;
         }
@@ -3308,8 +3337,7 @@ mod removal {
 
         /// The moderator left; the later device is a member's second one.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-        #[ignore = "CORE-C1: a removal by a departed moderator closes the channel for later devices; open decision"]
-        #[should_panic(expected = "the later device's channel is closed")]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
         async fn a_members_new_device_reads_past_a_moderator_who_left() {
             a_later_device_reads("c1-second", Then::Leaves, Later::SecondDevice).await;
         }

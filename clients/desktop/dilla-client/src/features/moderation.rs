@@ -810,7 +810,8 @@ pub enum Refusal {
     /// 404: the message is already removed, or the channel is closed or hidden from this person.
     Gone,
     /// This device's own refusal (the core's `E_REMOVAL_CLOCK`): its clock was ahead when it signed in, and until the
-    /// instance's clock is past that time every member would refuse its removal and lose the channel over it.
+    /// instance's clock is past that time no member could verify its removal, and one on an older client would lose the
+    /// channel over it.
     Clock,
     /// Every other definite refusal (an expired proof, a conflict).
     Other,

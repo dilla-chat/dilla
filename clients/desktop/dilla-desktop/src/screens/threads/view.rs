@@ -1168,7 +1168,7 @@ pub(super) fn row_text_spoilers(
         ),
         TimelineItemState::Deleted => (
             ThreadRowKind::Note,
-            t("shell.message.deleted").to_owned(),
+            t(crate::screens::timeline::deleted_key(item)).to_owned(),
             Vec::new(),
             Vec::new(),
         ),

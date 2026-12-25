@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2819] = [
+pub static STRINGS: [(&str, &str); 2823] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -2193,6 +2193,7 @@ pub static STRINGS: [(&str, &str); 2819] = [
     ("shell.attachment.save", "save {name}"),
     ("shell.attachment.tooLarge", "too large to open here"),
     ("shell.attachment.unnamed", "file"),
+    ("shell.banner.channelUnavailable", "Your message was not sent, because this device cannot show this channel’s messages. Sending it again will not help."),
     ("shell.banner.clientTooOld", "This server needs a newer client. Update the app."),
     ("shell.banner.commandError", "That did not work ({code}). Try again."),
     ("shell.banner.dismiss", "Dismiss"),
@@ -2263,6 +2264,8 @@ pub static STRINGS: [(&str, &str); 2819] = [
     ("shell.log.earlier", "Load earlier"),
     ("shell.log.empty", "nothing here yet. Messages sent before this device joined are not shown."),
     ("shell.log.emptyMade", "nothing here yet."),
+    ("shell.log.feedInvalid", "The server’s list of removed messages for this channel has an error, so no messages are shown. Tell the server’s admin, and use another channel until it is fixed."),
+    ("shell.log.feedRefused", "The server did not let this device check which messages were removed from this channel, so no messages are shown. Ask the server’s admin for help."),
     ("shell.log.label", "messages in #{channel}"),
     ("shell.log.loading", "loading messages…"),
     ("shell.log.waiting", "waiting for the connection…"),
@@ -2274,6 +2277,7 @@ pub static STRINGS: [(&str, &str); 2819] = [
     ("shell.message.cell", "{header}: {text}"),
     ("shell.message.delete", "delete"),
     ("shell.message.deleted", "message deleted"),
+    ("shell.message.deletedUnverified", "message removed. This device could not check who removed it."),
     ("shell.message.discard", "discard"),
     ("shell.message.edit", "edit"),
     ("shell.message.edited", "edited"),

@@ -1715,10 +1715,11 @@ impl Engine {
 
     /// [`removals::recover_group`] for `g`. The core verifies a removal only against a moderator whose user key this
     /// device pinned (a trust refresh of the moderator's leaf). A moderator this device has not judged yet (no message
-    /// from them read, a refresh that has not run since the ready) is refused `E_CORE_INPUT`: the pending leaves are
-    /// read once (the leaf refresh controller.ts runs on every ready) and the feed is read again. That refresh reports
-    /// no group changed: a group whose feed has not been read yet must not have its timeline published by it (the
-    /// caller reports `g` once its feed is in).
+    /// from them read, a refresh that has not run since the ready) is reported `E_CORE_INPUT`: the pending leaves are
+    /// read (the leaf refresh controller.ts runs on every ready) and the feed is read on. What still cannot be checked
+    /// then, whatever the reason (the moderator left, a device's times disagree), hides its own message only. That
+    /// refresh reports no group changed: a group whose feed has not been read yet must not have its timeline published
+    /// by it (the caller reports `g` once its feed is in).
     ///
     /// The read leaves are forgotten at most once per group per ready (the annotations kept). A success is reported
     /// ([`SyncHooks::removals_read`]).
@@ -1728,18 +1729,21 @@ impl Engine {
 
     /// [`Engine::recover_removals`], its one trust retry per ready counted for `retry`'s caller.
     async fn recover_removals_with(&self, g: Gid, retry: TrustRetry) -> Result<u64, SyncError> {
+        use removals::Unchecked;
         let first_try = |st: &mut St| match retry {
             TrustRetry::Read => st.removal_trust_tried.insert(g),
             TrustRetry::Apply => st.apply_trust_tried.insert(g),
         };
         let started = self.removals_owed.read_started();
-        let read = match removals::recover_group(&self.core, &self.api, g).await {
-            Err(SyncError::Core(e))
-                if e.code == "E_CORE_INPUT" && !self.stopped() && first_try(&mut self.st()) =>
-            {
-                self.forget_before_removal_retry().await;
+        let read = match removals::recover_group(&self.core, &self.api, g, Unchecked::Report).await
+        {
+            Err(SyncError::Core(e)) if e.code == "E_CORE_INPUT" && !self.stopped() => {
+                let forget = first_try(&mut self.st());
+                if forget {
+                    self.forget_before_removal_retry().await;
+                }
                 self.refresh_trust().await;
-                removals::recover_group(&self.core, &self.api, g).await
+                removals::recover_group(&self.core, &self.api, g, Unchecked::Hide).await
             }
             other => other,
         };

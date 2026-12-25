@@ -23,6 +23,7 @@ use std::sync::Arc;
 use dilla_client::features::utilities::polls;
 use dilla_client::state::bot::PollCheck;
 use dilla_client::state::bot_admin::{MusicMarker, music_marker};
+use dilla_client::state::messages::TimelineUnavailable;
 use dilla_client::state::{
     AppState, Channel, ChannelId, CommunityId, ConnectionStatus, Member, Timeline, TimelineItem,
     TimelineItemState, UserId,
@@ -939,6 +940,15 @@ fn plain_body(
     (parts, named.get())
 }
 
+/// What a deleted message's row says: also that this device could not check who removed it, when it could not.
+pub(super) fn deleted_key(item: &TimelineItem) -> &'static str {
+    if item.is_unverified_removal() {
+        "shell.message.deletedUnverified"
+    } else {
+        "shell.message.deleted"
+    }
+}
+
 /// A row's body when it is not the plain markdown of its text ([`plain_body`]): a state's note, a poll post, the music
 /// announcement or a webhook post. These read other state than the row's, so they are made on every draw.
 fn special_body(
@@ -952,7 +962,7 @@ fn special_body(
 ) -> Option<Vec<Body>> {
     Some(match item.state {
         TimelineItemState::CannotRead => vec![Body::Text(t("shell.message.cannotRead").to_owned())],
-        TimelineItemState::Deleted => vec![Body::Text(t("shell.message.deleted").to_owned())],
+        TimelineItemState::Deleted => vec![Body::Text(t(deleted_key(item)).to_owned())],
         _ => {
             // A poll post is read before anything else: its marker excludes a music announcement and a webhook.
             let poll = poll_body(item, state, Some(community), live, zone);
@@ -1278,9 +1288,15 @@ fn head_text(channel: &str, dm: bool) -> (String, String) {
     welcome_text(channel, dm)
 }
 
-/// The line a log shows while its timeline is not read: loading when the gateway is up, else waiting for it.
-fn loading_key(link: ConnectionStatus) -> &'static str {
-    if link == ConnectionStatus::Online {
+/// The line a log shows while its timeline is not read: why it cannot be shown, when it cannot (`unavailable`); else
+/// loading when the gateway is up, or waiting for it.
+fn loading_key(link: ConnectionStatus, unavailable: Option<&TimelineUnavailable>) -> &'static str {
+    if let Some(why) = unavailable {
+        match why {
+            TimelineUnavailable::FeedRefused { .. } => "shell.log.feedRefused",
+            TimelineUnavailable::FeedInvalid { .. } => "shell.log.feedInvalid",
+        }
+    } else if link == ConnectionStatus::Online {
         "shell.log.loading"
     } else {
         "shell.log.waiting"
@@ -2565,7 +2581,10 @@ pub fn render(
             shown.len() + privates.len(),
             state.timelines.contains_key(&channel.id),
         ),
-        LogHead::Loading => Some(loading_key(state.connection.status)),
+        LogHead::Loading => Some(loading_key(
+            state.connection.status,
+            state.messages.unavailable.get(&channel.id),
+        )),
         LogHead::Earlier => None,
     }
     .map(|key| (key, empty_note_lines(key, width)));
@@ -4574,24 +4593,59 @@ mod tests {
         let welcome = head_text("general", false);
         assert_eq!(welcome.0, "Welcome to #general");
         assert_eq!(
-            t(loading_key(ConnectionStatus::Online)),
+            t(loading_key(ConnectionStatus::Online, None)),
             t("shell.log.loading")
         );
         for link in [ConnectionStatus::Offline, ConnectionStatus::Connecting] {
-            assert_eq!(loading_key(link), "shell.log.waiting");
+            assert_eq!(loading_key(link, None), "shell.log.waiting");
         }
         for text in [
-            t(loading_key(ConnectionStatus::Online)),
+            t(loading_key(ConnectionStatus::Online, None)),
             t("shell.log.waiting"),
         ] {
             assert!(!text.contains("Welcome") && !text.contains("start of"));
         }
         // The log draws that line as one muted note (the empty note's style), never as the welcome block.
-        assert_eq!(loading_key(ConnectionStatus::Online), "shell.log.loading");
-        assert_eq!(loading_key(ConnectionStatus::Offline), "shell.log.waiting");
-        let (lines, height) = empty_note_lines(loading_key(ConnectionStatus::Online), 600.0);
+        assert_eq!(
+            loading_key(ConnectionStatus::Online, None),
+            "shell.log.loading"
+        );
+        assert_eq!(
+            loading_key(ConnectionStatus::Offline, None),
+            "shell.log.waiting"
+        );
+        let (lines, height) = empty_note_lines(loading_key(ConnectionStatus::Online, None), 600.0);
         assert_eq!(lines.len(), 1);
         assert!(height < welcome_height(1, 0, Density::Regular));
+    }
+
+    /// A channel that cannot be shown says why, connected or not, for as long as it cannot.
+    #[test]
+    fn a_channel_that_cannot_be_shown_says_why() {
+        let refused = TimelineUnavailable::FeedRefused {
+            status: 403,
+            code: "E_FORBIDDEN".into(),
+        };
+        let invalid = TimelineUnavailable::FeedInvalid {
+            code: "E_REMOVAL_FEED".into(),
+        };
+        let ch = ChannelId([1; 16]);
+        let mut s = AppState::default();
+        for (why, key) in [
+            (refused, "shell.log.feedRefused"),
+            (invalid, "shell.log.feedInvalid"),
+        ] {
+            s.messages.unavailable.insert(ch, why.clone());
+            for link in [ConnectionStatus::Online, ConnectionStatus::Offline] {
+                assert_eq!(loading_key(link, s.messages.unavailable.get(&ch)), key);
+            }
+            assert!(!t(key).contains(why.code()), "no code in the text");
+        }
+        s.messages.unavailable.remove(&ch);
+        assert_eq!(
+            loading_key(ConnectionStatus::Online, s.messages.unavailable.get(&ch)),
+            "shell.log.loading"
+        );
     }
 
     /// Conversation.tsx:394-395: the note under the welcome, `emptyMade` for a channel this client made, none in a DM, with

@@ -156,7 +156,7 @@ pub async fn read_device_list_history(
 /// Why a device-list read failed: the served rows did not hold together, or the instance refused or never answered a
 /// request (its code and any `retry_after_ms` kept, so the trust pass can wait a rate limit out).
 #[derive(Debug, Clone)]
-enum ReadFailure {
+pub(super) enum ReadFailure {
     Stale,
     Api(super::api::ApiError),
 }
@@ -185,7 +185,7 @@ impl ReadFailure {
 }
 
 /// [`read_device_list_history`], keeping why a read failed.
-async fn read_history(
+pub(super) async fn read_history(
     api: &Api,
     user: &[u8; 16],
     cached_version: u64,

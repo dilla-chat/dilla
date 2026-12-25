@@ -84,6 +84,8 @@ pub enum Provenance {
 /// The reason the core gives a history gap row (protocol/06 § History bundle): fingerprinted rows of the instance that
 /// the shared bundle did not carry, shown as one row at the gap's newest seq.
 pub const HISTORY_GAP: &str = "E_HISTORY_GAP";
+/// The reason of a deleted row whose removal this device could not check: it is hidden, and nothing of it was wiped.
+pub const REMOVAL_UNVERIFIED: &str = "E_REMOVAL_UNVERIFIED";
 
 /// Part C wave 4, Task 26: a newcomer's import of the history a member shared with it, per channel
 /// ([`crate::features::history::receive`]). Codes and counts only: what the UI renders (Task 29 owns the labels).
@@ -103,7 +105,7 @@ pub struct TimelineItem {
     /// `o<msg id hex>` for an outbox row and an own stored row with a known message id; `s<seq>` otherwise.
     pub key: String,
     pub state: TimelineItemState,
-    /// The raw code for `CannotRead` and `Failed`, else empty.
+    /// The raw code for `CannotRead` and `Failed`, [`REMOVAL_UNVERIFIED`] or empty for `Deleted`, else empty.
     pub reason: String,
     pub sender_user: Option<UserId>,
     pub sender_device: Option<DeviceId>,
@@ -143,6 +145,11 @@ impl TimelineItem {
     /// A history gap row: earlier messages the instance fingerprinted that the shared bundle did not carry.
     pub fn is_history_gap(&self) -> bool {
         self.state == TimelineItemState::CannotRead && self.reason == HISTORY_GAP
+    }
+
+    /// A message removed by someone this device could not check.
+    pub fn is_unverified_removal(&self) -> bool {
+        self.state == TimelineItemState::Deleted && self.reason == REMOVAL_UNVERIFIED
     }
 
     /// The member who shared this row (ruling R79: the type 7's authenticated sender); `None` for any other row.
@@ -577,10 +584,10 @@ pub(crate) fn build_rows(
                 1 => TimelineItemState::CannotRead,
                 _ => TimelineItemState::Deleted,
             },
-            reason: if row.status == 1 {
-                row.reason.clone()
-            } else {
+            reason: if row.status == 0 {
                 String::new()
+            } else {
+                row.reason.clone()
             },
             sender_user: row.sender_user.map(UserId),
             sender_device: Some(DeviceId(row.sender_device)),
@@ -854,6 +861,32 @@ mod tests {
         assert_eq!(t.items[1].shared_by(), None);
         assert_eq!(t.items[1].key, "s5");
         assert!(t.items[1].body.is_empty());
+    }
+
+    /// A deleted row says so when this device could not check who removed it; its body is empty either way.
+    #[test]
+    fn a_removal_that_could_not_be_checked_says_so() {
+        let deleted = |seq, reason: &str| {
+            let Value::Array(mut row) =
+                wire_row(seq, vec![Value::Null, Value::Uint(0), Value::Null])
+            else {
+                unreachable!()
+            };
+            row[3] = Value::Uint(2);
+            row[4] = Value::Text(reason.into());
+            row[11] = Value::Text(String::new());
+            Value::Array(row)
+        };
+        let rows = Value::Array(vec![deleted(3, ""), deleted(5, REMOVAL_UNVERIFIED)]);
+        let rows = decode_timeline(&rows.encode()).expect("decodes");
+        let (at, group) = (ChannelId([9; 16]), ChannelGroupState::Active);
+        let t = build_timeline(at, group, &rows, &[], [1; 16], [1; 16], 100);
+        let of = |n: usize| {
+            let i: &TimelineItem = &t.items[n];
+            (i.state, i.is_unverified_removal(), i.body.is_empty())
+        };
+        assert_eq!(of(0), (TimelineItemState::Deleted, false, true));
+        assert_eq!(of(1), (TimelineItemState::Deleted, true, true));
     }
 
     fn queued(msg: u8, body: &str) -> OutboxRow {
@@ -1259,11 +1292,18 @@ pub enum TimelineUnavailable {
     /// The instance refused the removal feed (its status and code: 403 `E_FORBIDDEN`, 404 `E_NOT_FOUND` after the
     /// resync a lost leaf gets, ...).
     FeedRefused { status: u16, code: String },
-    /// The feed does not hold together (`E_REMOVAL_FEED`: a revision gap, a proof for another group, a bad page).
+    /// The feed does not hold together (`E_REMOVAL_FEED`: a revision gap, a proof that does not decode, a bad page), or
+    /// this device could not take it in (the core's code).
     FeedInvalid { code: String },
-    /// A removal could not be verified (the core's code: a moderator this device cannot pin, a proof that does not
-    /// check).
-    RemovalUnverified { code: String },
+}
+
+impl TimelineUnavailable {
+    /// The refusal's code, as an open or a send of the channel answers it.
+    pub fn code(&self) -> &str {
+        match self {
+            Self::FeedRefused { code, .. } | Self::FeedInvalid { code } => code,
+        }
+    }
 }
 
 /// `pins` rows: `[target_seq, msg_id, pinned_seq, by_user, author|null, excerpt, target_ts, thread_root?]`.

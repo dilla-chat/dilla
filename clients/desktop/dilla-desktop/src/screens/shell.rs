@@ -1073,7 +1073,7 @@ impl ShellView {
         self.pinned = true;
         // An error before the outbox took the post (too many files, a blob confirm refused, no group) is the command error
         // toast; once queued, a failure is the row's Failed state with Retry.
-        crate::screens::messages::actions::report_when_done(self.window_id, queued, cx);
+        crate::screens::messages::actions::report_send(self.window_id, client, channel, queued, cx);
     }
 
     // ---- panes ------------------------------------------------------------------------------------------------
