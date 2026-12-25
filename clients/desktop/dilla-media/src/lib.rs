@@ -22,6 +22,7 @@
 
 pub mod apm;
 pub mod app_audio;
+mod backlog;
 pub mod capture;
 pub mod capture_source;
 mod conn_stats;

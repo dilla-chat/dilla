@@ -17,6 +17,8 @@
 //!
 //! Never logged: a probability is a property of the audio.
 
+use std::time::Instant;
+
 use nnnoiseless::DenoiseState;
 
 use crate::noise::FRAME_SAMPLES;
@@ -60,6 +62,11 @@ pub struct MicFrame {
     /// ([`crate::apm::Apm::process_capture`]): what the level gate decides on. `None`: the samples are as they came
     /// (a PCM microphone), and the feeder measures them before its own processor.
     pub level_db: Option<f32>,
+    /// No sample of the frame was captured later than this: what a mute is judged by, however late the frame comes.
+    /// `None`: not known (a PCM microphone, whose application gives its frames as it captures them).
+    pub captured: Option<Instant>,
+    /// Older samples were thrown away before this frame (a stall's backlog): what still waits ahead of it is late too.
+    pub skipped: bool,
 }
 
 /// Samples alone carry no probability and no level.
@@ -69,6 +76,8 @@ impl From<Vec<i16>> for MicFrame {
             samples,
             voice: Voice::Unknown,
             level_db: None,
+            captured: None,
+            skipped: false,
         }
     }
 }

@@ -882,9 +882,9 @@ impl CpalHost {
 /// thrown away.
 ///
 /// The other side of it: when this process stalls, the server keeps the microphone's audio (4 MiB at most) and hands it
-/// over at once afterwards, where the 40 ms cap skipped it. What bounds the delay is ours: the capture worker's ring takes
-/// about 1 s and its frame channel 1 s (`capture.rs`, `RING_SAMPLES` and `OUTPUT_FRAMES`), and both drop what does not
-/// fit. A call sends at the pace of the clock, so up to about 1 s of a stall's length stays as delay in that call.
+/// over at once afterwards, where the 40 ms cap skipped it. That never stays as delay: the capture worker and a call's
+/// feeder each throw a queue of more than 200 ms away but for its newest 20 ms (`backlog.rs`), and the feeder then empties
+/// the audio source too. Nor does it get past a mute: a frame is judged by when it was captured (`room.rs`, `Mute`).
 fn with_buffer<S>(
     pulse: bool,
     mut config: cpal::StreamConfig,

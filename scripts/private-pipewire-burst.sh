@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs a command against a PRIVATE PipeWire (its own runtime directory, no ALSA or Bluetooth, no session bus) whose graph
-# is forced to one quantum, with a 440 Hz source: the hand-run `server` tests of
-# clients/desktop/dilla-media/tests/mic_bursts.rs. The desktop's own sound server is never reached or changed, and
+# is forced to one quantum, with a 440 Hz source and a rising sweep: the hand-run `server` tests of
+# clients/desktop/dilla-media/tests/mic_bursts.rs and `a_stall_leaves_no_delay_in_the_call` in the crate's own tests
+# (src/room/late_tests.rs; build it with --lib, run it with that name instead of server::). The desktop's own sound server is never reached or changed, and
 # everything started here is stopped on exit. Needs pipewire, wireplumber, pipewire-pulse, pactl and python3.
 #
 # Usage: scripts/private-pipewire-burst.sh <quantum> <command...>
@@ -29,13 +30,19 @@ sleep 2
 pw-metadata -n settings 0 clock.force-quantum "$quantum" >/dev/null || { echo "the private PipeWire did not start" >&2; exit 3; }
 pactl load-module module-null-sink sink_name=tone rate=48000 channels=1 channel_map=mono >/dev/null || exit 3
 pactl load-module module-remap-source source_name=burstmic master=tone.monitor channels=1 channel_map=mono >/dev/null || exit 3
+pactl load-module module-null-sink sink_name=sweep rate=48000 channels=1 channel_map=mono >/dev/null || exit 3
+pactl load-module module-remap-source source_name=sweepmic master=sweep.monitor channels=1 channel_map=mono >/dev/null || exit 3
 python3 -I -c "
 import wave,math,struct,sys
-w=wave.open(sys.argv[1],'wb');w.setnchannels(1);w.setsampwidth(2);w.setframerate(48000)
-w.writeframes(b''.join(struct.pack('<h',int(6000*math.sin(2*math.pi*440*i/48000))) for i in range(48000*60)))" "$dir/tone.wav"
+def write(path,phase):
+    w=wave.open(path,'wb');w.setnchannels(1);w.setsampwidth(2);w.setframerate(48000)
+    w.writeframes(b''.join(struct.pack('<h',int(6000*math.sin(2*math.pi*phase(i/48000)))) for i in range(48000*60)))
+write(sys.argv[1],lambda t:440*t)
+write(sys.argv[2],lambda t:1000*t+25*t*t)" "$dir/tone.wav" "$dir/sweep.wav"
 pw-cat -p --target tone "$dir/tone.wav" & pids+=($!)
+pw-cat -p --target sweep "$dir/sweep.wav" & pids+=($!)
 sleep 1
-export DILLA_TEST_BURST_SOURCE=burstmic
+export DILLA_TEST_BURST_SOURCE=burstmic DILLA_TEST_SWEEP_SOURCE=sweepmic DILLA_TEST_QUANTUM=$quantum
 ( sleep 3; pw-top -b -n 2 | awk '$3>0{print $3"/"$4}' | sort -u | tr '\n' ' ' >"$dir/quanta" ) & top=$!
 "$@"; rc=$?
 wait "$top"

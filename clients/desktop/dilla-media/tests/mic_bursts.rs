@@ -260,10 +260,22 @@ fn the_capture_chain_gives_the_same_in_bursts_as_steadily() {
     for (mode, flags) in [(NoiseMode::Standard, on), (NoiseMode::Off, off)] {
         let steady = captured(&signal, STEADY, mode, flags);
         assert_eq!(steady.len(), signal.len(), "{mode:?}: whole frames in");
-        for (name, cadence) in [("one block", ONE_BLOCK), ("back to back", BACK_TO_BACK)] {
+        let longer = |period, chunk| Cadence {
+            period,
+            kept: period,
+            chunk,
+        };
+        for (name, cadence) in [
+            ("one block", ONE_BLOCK),
+            ("back to back", BACK_TO_BACK),
+            ("4096 in one block", longer(4096, 4096)),
+            ("4096 back to back", longer(4096, 480)),
+            ("PipeWire's longest in one block", longer(8192, 8192)),
+            ("PipeWire's longest back to back", longer(8192, 480)),
+        ] {
             let got = captured(&signal, cadence, mode, flags);
             assert!(
-                steady.len() - got.len() < QUANTUM + FRAME_SAMPLES,
+                steady.len() - got.len() < cadence.period + FRAME_SAMPLES,
                 "{mode:?}, {name}: samples are missing"
             );
             assert!(
@@ -271,6 +283,90 @@ fn the_capture_chain_gives_the_same_in_bursts_as_steadily() {
                 "{mode:?}, {name}: the output differs from the steady one's"
             );
         }
+    }
+}
+
+/// The frames are of now again right after a stall: of 1 s handed over at once only the newest 20 ms go through the
+/// chain, and the steady audio after it follows without a gap. Judged by the samples themselves,
+/// not by counting frames.
+#[test]
+fn a_stalls_backlog_is_dropped_to_its_newest_20_ms() {
+    // A 1 kHz tone that grows by 5 a millisecond, so its level tells when a sample is from.
+    let signal: Vec<i16> = (0..3 * RATE)
+        .map(|i| {
+            let ms = i as f64 / 48.0;
+            ((ms * std::f64::consts::TAU).sin() * (1000.0 + 5.0 * ms)) as i16
+        })
+        .collect();
+    let (give, given) = std::sync::mpsc::channel::<InputSink>();
+    struct Hand(Mutex<std::sync::mpsc::Sender<InputSink>>);
+    struct Open;
+    impl Running for Open {}
+    impl AudioHost for Hand {
+        fn list(&self) -> DeviceList {
+            DeviceList::default()
+        }
+        fn open_input(
+            &self,
+            _: Option<&DeviceId>,
+            sink: InputSink,
+            _: OnLost,
+        ) -> Result<Box<dyn Running>, MediaError> {
+            self.0.lock().unwrap().send(sink).unwrap();
+            Ok(Box::new(Open))
+        }
+        fn open_output(
+            &self,
+            _: Option<&DeviceId>,
+            _: OutputSource,
+            _: OnLost,
+        ) -> Result<Box<dyn Running>, MediaError> {
+            unreachable!("only a microphone is opened")
+        }
+    }
+    let flags = ApmFlags {
+        echo: false,
+        agc: false,
+    };
+    let config = CaptureConfig {
+        host: Arc::new(Hand(Mutex::new(give))),
+        flags,
+        ..CaptureConfig::default()
+    };
+    let mut mic = Mic::open_with(config, None, NoiseMode::Off).expect("the fake opens");
+    let mut frames = mic.take_frames().unwrap();
+    let mut sink = given.recv().unwrap();
+    let mut next = || {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            match frames.try_recv() {
+                Ok(f) => break f,
+                Err(_) => assert!(Instant::now() < deadline, "no frame came"),
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    };
+    // Half a frame waits as the worker's partial one, then a second comes at once.
+    let (partial, burst) = (240, RATE);
+    sink(&signal[..partial]);
+    sink(&signal[partial..partial + burst]);
+    let mut at = partial + burst - 2 * FRAME_SAMPLES;
+    for n in 0..100 {
+        if n >= 2 {
+            sink(&signal[at..at + FRAME_SAMPLES]);
+        }
+        let f = next();
+        assert_eq!(f.skipped, n == 0, "frame {n}");
+        // Its loudest sample dates it, some 5 % low (the audio processing's gain): well inside the 200 ms that a queue may
+        // hold, while the backlog's oldest is 1 s off. Frame 0 starts from the processing's silence and is not judged.
+        let peak = f.samples.iter().max().unwrap();
+        let ms = (f64::from(*peak) - 1000.0) / 5.0;
+        let now = (at + FRAME_SAMPLES) as f64 / 48.0;
+        assert!(
+            n == 0 || (ms - now).abs() < 200.0,
+            "frame {n} is of {ms:.0} ms, not {now:.0} ms"
+        );
+        at += FRAME_SAMPLES;
     }
 }
 

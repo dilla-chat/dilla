@@ -465,9 +465,10 @@ the fragment still sets the delivery. Tests: `a_quantum_over_40_ms_loses_no_audi
 `an_open_maxlength_keeps_the_10_ms_fragments_and_loses_nothing` in `clients/desktop/dilla-media/tests/mic_bursts.rs`, run by
 hand with `scripts/private-pipewire-burst.sh` (CI has no PipeWire).
 
-What it changes besides: audio captured while this process stalls is now kept by the server and delivered afterwards (a 1 s
-stall at quantum 1024: 88.4 % arrived before, 100.1 % after), so it can stay as delay in a call; `with_buffer`'s comment has
-the bound.
+What it changes besides: audio captured while this process stalls is now kept by the server and delivered afterwards.
+dilla-media throws such a backlog away (more than 200 ms waiting: all but the newest 20 ms, `src/backlog.rs`), so a call is
+back in real time at once, and it judges a mute by when a frame was captured, so nothing said while muted is sent late.
+Test: `a_stall_leaves_no_delay_in_the_call` in `clients/desktop/dilla-media/src/room/late_tests.rs`, by hand as above.
 
 Drop this copy (the directory, the `[patch.crates-io]` line and the `cpal` entry in `.github/dependabot.yml`) when a cpal
 release after 0.18.2 leaves a record stream's `max_length` open.

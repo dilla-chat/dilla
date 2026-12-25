@@ -23,7 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dilla_core::sframe::Slot;
 use futures_util::StreamExt;
@@ -49,6 +49,7 @@ use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 use crate::apm::{Apm, ApmFlags};
+use crate::backlog::Backlog;
 use crate::capture::{self, CaptureConfig};
 use crate::capture_source::{CaptureSource, Frame, PixelFormat, ShareKind, ShareOptions};
 use crate::devices::{self, AudioHost, DeviceId};
@@ -1419,7 +1420,7 @@ pub struct Call {
     remotes: watch::Receiver<Vec<String>>,
     tails: Tails,
     screen_sound: ScreenSound,
-    muted: Arc<AtomicBool>,
+    muted: Arc<Mute>,
     videos: watch::Receiver<RemoteVideos>,
     /// What this device sends, for its own tile ([`Call::local_videos`]).
     local_videos: watch::Sender<LocalVideos>,
@@ -1648,7 +1649,7 @@ impl Call {
         let (app_audio_ended, app_audio_ended_rx) = mpsc::unbounded_channel();
         let tails: Tails = Arc::default();
         let screen_sound: ScreenSound = Arc::default();
-        let muted = Arc::new(AtomicBool::new(options.muted));
+        let muted = Arc::new(Mute::new(options.muted));
         let (ended_tx, ended) = watch::channel(None);
         let (speaking_tx, speaking) = watch::channel(BTreeSet::new());
         let mut tasks = Vec::new();
@@ -1724,7 +1725,7 @@ impl Call {
         let track_id = track.rtc_track().id();
         self.media.expect_local(&track_id, Slot::Microphone);
         // A muted call: the track is muted (silence: DTX, nothing with content) before it is published.
-        if self.muted.load(Ordering::SeqCst) {
+        if self.muted.is_muted() {
             track.mute();
         }
         if let Err(e) = self
@@ -2004,9 +2005,12 @@ impl Call {
     }
 
     /// Mutes or unmutes the microphone: the track is disabled (libwebrtc encodes silence, which
-    /// DTX sends as no packet) and the SFU is told; a PCM microphone also stops forwarding its samples.
+    /// DTX sends as no packet) and the SFU is told; a PCM microphone also stops forwarding its samples. Push to talk, a
+    /// deafen and a moderator's mute come through here too. What a device microphone captured before an unmute is never
+    /// sent after it, however late it arrives (`Mute`).
     pub fn set_muted(&self, muted: bool) {
-        self.muted.store(muted, Ordering::SeqCst);
+        // Before the track opens: the moment that decides what of the microphone may be sent.
+        self.muted.set(muted, Instant::now());
         if let Some((track, _)) = &*self.local.lock().unwrap_or_else(|p| p.into_inner()) {
             if muted {
                 track.mute();
@@ -2017,7 +2021,7 @@ impl Call {
     }
 
     pub fn is_muted(&self) -> bool {
-        self.muted.load(Ordering::SeqCst)
+        self.muted.is_muted()
     }
 
     /// The identities of the room's remote participants, whether their frames verified or not: the web's SFU remotes,
@@ -2979,6 +2983,71 @@ impl Drop for DarkOnDrop {
     }
 }
 
+/// Whether the microphone is sent, and since when: the one switch behind a mute, a deafen, a moderator's mute and push to
+/// talk's key (the application asks for a mute for each: [`Call::set_muted`]).
+///
+/// A frame is judged by when it was captured, not by when it is sent: on the way from the device it may wait in the
+/// sound server, the worker's ring or its frame queue (after a stall for a second), and what was said while muted must
+/// not be sent because the mute ended meanwhile. The voice gate's opening is no such switch: the onset it sends from
+/// before it opened was captured unmuted, on purpose.
+#[derive(Debug)]
+struct Mute(Mutex<MuteState>);
+
+#[derive(Clone, Copy, Debug)]
+struct MuteState {
+    muted: bool,
+    /// When the last mute ended (`None`: there was none).
+    ended: Option<Instant>,
+}
+
+impl Mute {
+    fn new(muted: bool) -> Self {
+        Self(Mutex::new(MuteState { muted, ended: None }))
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, MuteState> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Mutes or unmutes at `now`. Asking for what already is changes nothing.
+    fn set(&self, muted: bool, now: Instant) {
+        let mut state = self.state();
+        if state.muted && !muted {
+            state.ended = Some(now);
+        }
+        state.muted = muted;
+    }
+
+    fn is_muted(&self) -> bool {
+        self.state().muted
+    }
+
+    /// A frame captured at `captured` is silence: the microphone is muted, or the frame is from before the last mute
+    /// ended. A frame that does not say (a PCM microphone's) goes by the mute alone.
+    fn covers(&self, captured: Option<Instant>) -> bool {
+        let state = *self.state();
+        state.muted || matches!((captured, state.ended), (Some(at), Some(ended)) if at < ended)
+    }
+}
+
+/// The next microphone frame. When a stall left more than 200 ms of a device's frames waiting ([`Backlog`]) the oldest go
+/// and the frame says so. A PCM microphone's frames are its application's to pace.
+async fn next_frame<F: Into<MicFrame>>(
+    frames: &mut mpsc::Receiver<F>,
+    backlog: &mut Backlog,
+) -> Option<MicFrame> {
+    let mut frame: MicFrame = frames.recv().await?.into();
+    if frame.captured.is_some() {
+        let excess = backlog.excess((1 + frames.len()) * FRAME_SAMPLES) / FRAME_SAMPLES;
+        for _ in 0..excess {
+            let Ok(next) = frames.try_recv() else { break };
+            frame = next.into();
+            frame.skipped = true;
+        }
+    }
+    Some(frame)
+}
+
 /// Feeds the microphone's 10 ms frames (a device's [`MicFrame`]s or an application's samples) through the [`Feeder`]
 /// into the published source. The level of each 100 ms sent goes to `level`; the own speaking ring to `speaking`, on
 /// its edges only.
@@ -2986,16 +3055,23 @@ async fn feed_pcm<F: Into<MicFrame>>(
     mut frames: mpsc::Receiver<F>,
     mut feeder: Feeder,
     source: NativeAudioSource,
-    (muted, level, speaking): (Arc<AtomicBool>, watch::Sender<f32>, watch::Sender<bool>),
+    (muted, level, speaking): (Arc<Mute>, watch::Sender<f32>, watch::Sender<bool>),
 ) {
     // However this task ends (frames stop, the capture fails, the call aborts it), the own ring goes dark.
     let speaking = DarkOnDrop(speaking);
-    while let Some(frame) = frames.recv().await {
+    let mut backlog = Backlog::default();
+    while let Some(frame) = next_frame(&mut frames, &mut backlog).await {
         let MicFrame {
             mut samples,
             voice,
             level_db,
-        } = frame.into();
+            captured,
+            skipped,
+        } = frame;
+        if skipped {
+            // The source sends at the clock's pace, so what waits there would stay as delay for the rest of the call.
+            source.clear_buffer();
+        }
         if samples.len() != FRAME_SAMPLES {
             log::warn!(
                 "dilla-media: a microphone frame of {} samples dropped",
@@ -3003,9 +3079,7 @@ async fn feed_pcm<F: Into<MicFrame>>(
             );
             continue;
         }
-        if let Some(rms) =
-            feeder.frame_at(&mut samples, voice, level_db, muted.load(Ordering::SeqCst))
-        {
+        if let Some(rms) = feeder.frame_at(&mut samples, voice, level_db, muted.covers(captured)) {
             level.send_replace(rms);
         }
         let lit = feeder.speaking();
@@ -5300,3 +5374,6 @@ mod gate_tests {
 
 #[cfg(test)]
 mod strict_gate_tests;
+
+#[cfg(test)]
+mod late_tests;
