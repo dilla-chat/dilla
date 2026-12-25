@@ -380,7 +380,6 @@ public enum Catalogue {
     CatalogueEntry(id: "VoiceRoom:sheet=none", title: "J2 Voice channel · sheet: none", family: .voice, looks: [.normal, .large, .small], spoken: []),
     CatalogueEntry(id: "VoiceRoom:sheet=output", title: "J2 Voice channel · sheet: output", family: .voice, looks: [.normal, .large, .small], spoken: []),
     CatalogueEntry(id: "VoiceRoom:sheet=person", title: "J2 Voice channel · sheet: person", family: .voice, looks: [.normal, .large, .small], spoken: []),
-    CatalogueEntry(id: "VoiceRoom:tools=v1", title: "J2 Voice channel · tools: v1", family: .voice, looks: [.normal, .large, .small], spoken: []),
     CatalogueEntry(id: "VoiceRoom:tools=none", title: "J2 Voice channel · tools: none", family: .voice, looks: [.normal, .large, .small], spoken: []),
     CatalogueEntry(id: "VoiceRoom:pic=ok", title: "J2 Voice channel · pic: ok", family: .voice, looks: [.normal, .large, .small], spoken: []),
     CatalogueEntry(id: "VoiceRoom:pic=starting", title: "J2 Voice channel · pic: starting", family: .voice, looks: [.normal, .large, .small], spoken: []),

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { check } from './check-phone-sources.mjs';
+import { buildsPalette, check } from './check-phone-sources.mjs';
 
 const refused = (language, what, sources) => {
   for (const source of sources) {
@@ -21,13 +21,13 @@ const allowed = (language, sources) => {
 test('a text in a view is refused', () => {
   refused('kt', /text/, [
     'Text("Save")', 'Text(text = "Save $name")', 'Text("${count(1)} files")', 'Text("""Save""")', 'Label("1080p60")', 'Text("👍")', 'Text("$a ${b("Save")}")',
-    'Modifier.semantics { contentDescription = "Send" }', 'val a = "say \\"hi\\""', 'Text("// Save")', 'Text("\\u0053")', 'TextField(label = "Save")',
+    'Modifier.semantics { contentDescription = "Send" }', 'val a = "say \\"hi\\""', 'Text("// Save")', 'Text("\\u0053")', 'TextField(label = "Save")', 'Banner.error("Save")',
   ]);
   refused('swift', /text/, [
     'Text("Save")', 'Text("Save \\(name)")', 'Text("""\nSave\n""")', 'Text(#"Save"#)', 'Button("Send") { act() }', '.accessibilityLabel("Send")', 'Text("\\(name(of: "Save"))")', 'Text(verbatim: "a")', 'Text("\\u{53}")', 'Image("ic_bell", bundle: .module)',
   ]);
   // Values between signs are no text, nor are signs alone: the design draws ‹ → · + # as they are. Nor is a comment.
-  allowed('kt', ['Text(Words.a5Continue())', 'Text("$a · ${b.name}")', 'Text("‹")', 'Text("")', '// Text("Save")\n/* "Save" /* nested "x" */ "y" */ Text(name)', "val c = '\"'; Text(name) // \"Save\"", 'Text("\\u00A0\\u2022")']);
+  allowed('kt', ['Text(Words.a5Continue())', 'Text("$a · ${b.name}")', 'Text("‹")', 'Text("")', '// Text("Save")\n/* "Save" /* nested "x" */ "y" */ Text(name)', "val c = '\"'; Text(name) // \"Save\"", 'Text("\\u00A0\\u2022")', 'staticCompositionLocalOf<Look> { error("no theme around this view") }']);
   allowed('swift', ['Text(Words.a5Continue())', 'Text("\\(a) · \\(b.name)")', 'Text("›")', '/// Says "Save".\nText(name)', 'Font.custom("JetBrainsMono-Regular", size: size)', 'Text("\\u{2022}\\u{00A0}")']);
 
   // The command names the file and the line, and leaves out what the generator wrote.
@@ -75,11 +75,26 @@ test('a name for the code is no text', () => {
 });
 
 test('a colour in a view is refused', () => {
-  refused('kt', /colour/, ['Box(Modifier.background(Color(0xFF08090B)))', 'val c = 0x99030406', 'Color(red = 1, green = 0, blue = 0)', 'val c = Color.White', 'Color.hsl(1f, 0f, 1f)']);
+  refused('kt', /colour/, ['Box(Modifier.background(Color(0xFF08090B)))', 'val c = 0x99030406', 'Color(red = 1, green = 0, blue = 0)', 'val c = Color.White', 'Color.hsl(1f, 0f, 1f)', 'val c = MaterialTheme.colorScheme.primary']);
   refused('swift', /colour/, ['Color(red: 0, green: 0, blue: 1)', 'Color(.sRGB, white: 0)', '.foregroundStyle(Color.white)', '.fill(.red)', 'UIColor(white: 0, alpha: 1)',
-    '.foregroundStyle(.secondary)', '.foregroundStyle(on ? .primary : Colors.text)', '.tint(.accentColor)', 'let c: Color = .red', 'let c: Color = .primary', 'Gradient(colors: [.black, .clear])', 'var c: Color { .red }', 'return .red']);
-  allowed('kt', ['Modifier.background(Colors.ground)', 'Color.Transparent', 'val a: Color = Colors.text', 'Color.Unspecified', 'Colors.scrim.copy(alpha = 0.5f)', 'val mask = 0xFF']);
-  allowed('swift', ['.background(Colors.ground)', 'Color.clear', 'let a: Color', '.foregroundStyle(Colors.accent.opacity(0.5))', 'Button(kind: .primary)', '.buttonStyle(.secondary)', '.fill(paint.secondary)', 'if state == .red { a() }']);
+    '.foregroundStyle(.secondary)', '.foregroundStyle(on ? .primary : Colors.text)', '.tint(.accentColor)', 'let c: Color = .red', 'let c: Color = .primary', 'Gradient(colors: [.black, .clear])', 'var c: Color { .red }', 'return .red',
+    '.background(.ultraThinMaterial)', '.background(.thinMaterial)', '.background(.regularMaterial, in: shape)', '.background(.thickMaterial)', '.background(.ultraThickMaterial)', '.background(.bar)', 'let m = Material.regular']);
+  allowed('kt', ['Modifier.background(Colors.ground)', 'Color.Transparent', 'val a: Color = Colors.text', 'Color.Unspecified', 'Colors.accent.copy(alpha = 0.5f)', 'val mask = 0xFF']);
+  allowed('swift', ['.background(Colors.ground)', 'Color.clear', 'let a: Color', '.foregroundStyle(Colors.accent.opacity(0.5))', 'Button(kind: .primary)', '.buttonStyle(.secondary)', '.fill(paint.secondary)', 'tabs.bar', 'Tab(place: .bar)', 'if state == .red { a() }']);
+});
+
+test('a colour that changes with contrast is taken from the look', () => {
+  const changing = ['text2', 'textBody', 'controlEdgePhone', 'controlEdgePhoneRaised', 'hairline2', 'hairline', 'scrim', 'chipOnPicture', 'icChipOnPicture', 'icTextQuiet'];
+  refused('kt', /contrast/, changing.map((name) => `Box(Modifier.background(Colors.${name}))`));
+  refused('swift', /contrast/, changing.map((name) => `.foregroundStyle(Colors.${name})`));
+  allowed('kt', ['Dilla.colors.text2', 'Colors.accent', 'Colors.text', 'Colors.scrimless']);
+  allowed('swift', ['look.colors.textBody', 'Colors.accent', 'Colors.textStrong']);
+  // The palette is built from them. Its files keep every other rule.
+  const palette = ['clients/ios/DillaUI/Sources/DillaUI/Design/Look.swift', 'clients/android/screens/src/main/kotlin/chat/dilla/design/Look.kt', 'clients/android/screens/src/main/kotlin/chat/dilla/design/Theme.kt'];
+  for (const path of palette) assert.ok(buildsPalette(path), path);
+  for (const path of ['clients/ios/DillaUI/Sources/DillaUI/Home/Look.swift', 'clients/android/screens/src/main/kotlin/chat/dilla/home/Theme.kt']) assert.ok(!buildsPalette(path), path);
+  assert.deepEqual(check('val a = Colors.text2', 'kt', { palette: true }), []);
+  assert.equal(check('val a = Color.White', 'kt', { palette: true }).length, 1);
 });
 
 test('a length other than 0 and 1 is refused', () => {
@@ -102,6 +117,26 @@ test('a length other than 0 and 1 is refused', () => {
 test("a text style of the system's is refused", () => {
   refused('swift', /style/, ['.font(.body)', '.font(.title3)', '.font(.system(.body))', 'let f = Font.headline']);
   allowed('swift', ['.font(Type.body.font)', '.font(.custom(name, size: size))', 'Font.custom(name, size: size)']);
+});
+
+test('a tap without a role is refused', () => {
+  refused('kt', /role/, [
+    'Box(Modifier.clickable { open() })', 'Box(Modifier.clickable(enabled = a) { open() })', 'Box(Modifier.clickable(onClick = open))', 'Box(Modifier.combinedClickable(onLongClick = b) { open() })',
+    'Box(Modifier.pointerInput(Unit) { detectTapGestures { open() } })', 'Box(Modifier.pointerInput(Unit) { detectTapGestures(onTap = { open() }) })',
+  ]);
+  refused('swift', /role/, ['.onTapGesture { open() }', '.onTapGesture(count: 1, perform: open)', '.gesture(TapGesture().onEnded { open() })']);
+  allowed('kt', [
+    'import androidx.compose.foundation.clickable\nimport androidx.compose.foundation.gestures.detectTapGestures', 'Box(Modifier.clickable(role = Role.Button) { open() })', 'Box(Modifier.clickable(onClickLabel = Words.open()) { open() })',
+    'Box(Modifier.clickable(a, null, true, null, Role.Button) { open() })', 'Box(Modifier.pointerInput(Unit) { detectDragGestures { a() } })', 'val clickable = true',
+  ]);
+  allowed('swift', ['Button(action: open) { row }', '.gesture(DragGesture().onEnded { close() })']);
+  // With its reason, on the line or on the one above.
+  allowed('kt', ['Box(Modifier.clickable { close() }) // no role: the sheet has its own Close', '// no role: the sheet has its own Close\nBox(Modifier.clickable { close() })']);
+  allowed('swift', ['.onTapGesture { close() } // no role: the sheet has its own Close']);
+  // A comment without the word or without the reason is none.
+  refused('kt', /role/, ['Box(Modifier.clickable { close() }) // the sheet has its own Close', 'Box(Modifier.clickable { close() }) // no role:']);
+  // And the reason covers this rule alone.
+  assert.deepEqual(check('Box(Modifier.clickable { a("Save") }) // no role: the sheet has its own Close', 'kt').map(({ what }) => what.slice(0, 6)), ['a text']);
 });
 
 test('a log call is refused', () => {

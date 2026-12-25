@@ -108,11 +108,6 @@ object Words {
     fun s413Previous(): String =
         stringResource(R.string.s4_13_previous)
 
-    /** Read the recovery key aloud */
-    @Composable
-    fun s413ReadTheRecoveryKeyAloud(): String =
-        stringResource(R.string.s4_13_read_the_recovery_key_aloud)
-
     /** reply to {name}: {text} */
     @Composable
     fun s413ReplyToNameText(name: String, text: String): String =
@@ -3047,6 +3042,11 @@ object Words {
     @Composable
     fun profileTitle(): String =
         stringResource(R.string.profile_title)
+
+    /** Read the recovery key aloud */
+    @Composable
+    fun readAloudRecoveryKey(): String =
+        stringResource(R.string.readAloud_recoveryKey)
 
     /** You are no longer in {server}. */
     @Composable

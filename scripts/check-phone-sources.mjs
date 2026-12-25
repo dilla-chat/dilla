@@ -2,10 +2,12 @@
 /**
  * The phones' views hold no word and no value of their own: those come from the design's data (gen-phone-design.mjs).
  * Refuses in .kt and .swift files a text, a colour, a length other than 0 and 1, a text style of the system's, a resource
- * taken by hand (R.string, stringResource), a log call, and the network.
+ * taken by hand (R.string, stringResource), a tap without a role, a log call, and the network.
  *   - Signs without a letter or a digit (‹ · +) are no text: the design draws them, and its data has no word for them.
+ *   - A colour that changes when the phone asks for more contrast comes from the look's palette, not from Colors.
+ *   - A tap may go without a role where a comment on its line or the line above says why: `// no role: …`.
  *   - A preview may hold texts and values, an annotation its arguments; and a name for the code is no text: a test tag, an
- *     id, a key, a content type, an animation's label, Font.custom's font.
+ *     id, a key, a content type, an animation's label, Font.custom's font, what error() says to a developer.
  *   - What the generator wrote is left out, file by file. View-models (ScreenModels) hold no view: there only the last two rules apply.
  * It reads the code as text, so it finds what is written plainly, not a value that hides behind a calculation.
  * `node scripts/check-phone-sources.mjs [folder…]`; without a folder, the sources of components and screens. Exit 1 on a finding.
@@ -18,6 +20,10 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCES = ['clients/android/screens/src/main/kotlin', 'clients/ios/DillaUI/Sources/DillaUI'];
 const MODELS = ['clients/ios/ScreenModels/Sources/ScreenModels'];
 const GENERATED = new Set(['Values', 'Words', 'Icons', 'Fonts'].flatMap((name) => [`${SOURCES[0]}/chat/dilla/design/${name}.kt`, `${SOURCES[1]}/Generated/${name}.swift`]));
+
+/** The files that build the palette: they alone take the colours that change with contrast from Colors. */
+const PALETTES = new Set([`${SOURCES[0]}/chat/dilla/design/Look.kt`, `${SOURCES[0]}/chat/dilla/design/Theme.kt`, `${SOURCES[1]}/Design/Look.swift`]);
+export const buildsPalette = (path) => PALETTES.has(path);
 
 /** The code with every comment and every string's text blanked at the same place, and the strings: { at, text } without what they interpolate. */
 function read(source, language) {
@@ -176,12 +182,26 @@ function* swiftLengths(code) {
 }
 
 const COLOURS = {
-  kt: /\b0x[0-9A-Fa-f_]{6,}|\bColor\s*\(|\bColor\.(?!Transparent\b|Unspecified\b)\w+/g,
-  swift: /\b0x[0-9A-Fa-f_]{6,}|\b(?:UI|CG)?Color\s*\(|\b(?:UI|CG)?Color\.(?!clear\b)\w+|(?:[(,:?[{]|(?<![=!<>])=|\breturn)\s*\.(?:red|orange|yellow|green|mint|teal|cyan|blue|indigo|purple|pink|brown|white|gray|black)\b/g,
+  kt: /\b0x[0-9A-Fa-f_]{6,}|\bColor\s*\(|\bColor\.(?!Transparent\b|Unspecified\b)\w+|\bMaterialTheme\.colorScheme\b/g,
+  swift: /\b0x[0-9A-Fa-f_]{6,}|(?<![\w)\]])\.(?:ultraThin|thin|regular|thick|ultraThick)Material\b|\bMaterial\.\w+|\b(?:UI|CG)?Color\s*\(|\b(?:UI|CG)?Color\.(?!clear\b)\w+|(?:[(,:?[{]|(?<![=!<>])=|\breturn)\s*\.(?:red|orange|yellow|green|mint|teal|cyan|blue|indigo|purple|pink|brown|white|gray|black)\b/g,
 };
 // SwiftUI's own shades of a style. Elsewhere `.primary` is a name like any other, such as a button's kind.
 const STYLE_CALLS = /\.(?:foregroundStyle|foregroundColor|tint|fill|stroke|strokeBorder|border|background|backgroundStyle|listItemTint)(?=\()|:\s*Color\??\s*=(?=\s*\.)/g;
-const SHADES = /(?<![\w)\]])\.(?:primary|secondary|tertiary|quaternary|quinary|accentColor)\b/g;
+const SHADES = /(?<![\w)\]])\.(?:primary|secondary|tertiary|quaternary|quinary|accentColor|bar)\b/g;
+/** The colours of Colors that have a twin for more contrast (T-414), and the twins. The accent has one too, but only as a sign: as a ground it stays. */
+const CHANGING = /\bColors\.(?:text2|textBody|controlEdgePhone|controlEdgePhoneRaised|hairline2|hairline|scrim|chipOnPicture|ic[A-Z]\w*)\b/g;
+/** The taps that a screen reader hears as no button. */
+function* tapsWithoutRole(code, language) {
+  const plain = language === 'swift' ? /\.onTapGesture\b|\bTapGesture\s*\(/g : /\bdetectTapGestures\s*[({]/g;
+  for (const m of code.matchAll(plain)) yield m.index;
+  if (language !== 'kt') return;
+  for (const m of code.matchAll(/\.(?:clickable|combinedClickable)\s*(?=[({])/g)) {
+    const at = m.index + m[0].length;
+    const given = code[at] === '(' ? [...argumentsOf(code, at)] : [];
+    if (!given.some(({ label, from, to }) => ['role', 'onClickLabel'].includes(label) || /^\s*Role\./.test(code.slice(from, to)))) yield m.index;
+  }
+}
+const NO_ROLE = /\/\/\s*no role:\s*\S/;
 function* colours(code, language) {
   for (const m of code.matchAll(COLOURS[language])) yield m.index;
   if (language !== 'swift') return;
@@ -202,7 +222,7 @@ const NETWORK = {
   swift: /\bimport\s+(?:Network|WebKit|CFNetwork)\b|\bURLSession\w*|\bURLRequest\b|\bNWConnection\b|\bAsyncImage\b/g,
 };
 /** Before a string that is a name for the code, not a text. */
-const NAMES = /(?:\b(?:testTag|layoutId)\(\s*(?:\w+\s*=\s*)?|\b(?:key|contentType|layoutId)\s*=\s*(?:\{\s*)?|\.(?:accessibilityIdentifier|id|named)\(\s*|\.(?:matchedGeometryEffect\(\s*id|coordinateSpace\(\s*name):\s*|\b(?:Font\.custom|UIFont)\(\s*(?:name:\s*)?)$/;
+const NAMES = /(?:\b(?:testTag|layoutId)\(\s*(?:\w+\s*=\s*)?|\b(?:key|contentType|layoutId)\s*=\s*(?:\{\s*)?|\.(?:accessibilityIdentifier|id|named)\(\s*|\.(?:matchedGeometryEffect\(\s*id|coordinateSpace\(\s*name):\s*|\b(?:Font\.custom|UIFont)\(\s*(?:name:\s*)?|(?<![\w.])error\(\s*)$/;
 const ANIMATIONS = /^(?:animate\w*|Animated\w*|Crossfade|\w*Transition)$/;
 /** Whether the string at `at` names something for the code. A `label` does so only in an animation; a field's label is a text. */
 function isName(code, at) {
@@ -217,10 +237,11 @@ function isName(code, at) {
 const unescaped = (text) => text.replace(/\\u\{?([0-9A-Fa-f]{1,8})\}?/g, (whole, code) => (parseInt(code, 16) <= 0x10FFFF ? String.fromCodePoint(parseInt(code, 16)) : whole)).replace(/\\[nrt]/g, '');
 
 /** What a source holds that it may not: [{ line, what }]. */
-export function check(source, language, { views = true } = {}) {
+export function check(source, language, { views = true, palette = false } = {}) {
   const { code, texts } = read(source, language);
   const found = new Map();
   const line = (at) => source.slice(0, at).split('\n').length;
+  const lines = source.split('\n');
   const add = (at, what) => found.set(`${line(at)} ${what}`, { line: line(at), what });
   if (views) {
     const free = previews(code, language);
@@ -228,6 +249,11 @@ export function check(source, language, { views = true } = {}) {
     const inView = (at) => !free.some(([from, to]) => at >= from && at < to);
     for (const { at, text } of texts) if (/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(unescaped(text)) && inView(at) && !isName(code, at)) add(at, 'a text: words come from Words, icons from Icons, fonts from Fonts');
     for (const at of colours(code, language)) if (inView(at)) add(at, 'a colour: colours come from Colors');
+    if (!palette) for (const m of code.matchAll(CHANGING)) if (inView(m.index)) add(m.index, "a colour that changes with contrast: it comes from the look's palette");
+    for (const at of tapsWithoutRole(code, language)) {
+      const reasoned = [line(at) - 1, line(at) - 2].some((i) => NO_ROLE.test(lines[i] ?? ''));
+      if (inView(at) && !reasoned) add(at, 'a tap without a role: make it a button, or say why not in a comment, `// no role: …`');
+    }
     if (language === 'swift') for (const m of code.matchAll(SYSTEM_STYLES)) if (inView(m.index)) add(m.index, "a text style of the system's: styles come from Type");
     if (language === 'kt') for (const m of code.matchAll(RESOURCES)) add(m.index, 'a resource taken by hand: Words and the values have them all');
     for (const at of language === 'kt' ? kotlinLengths(code) : swiftLengths(code)) if (inView(at)) add(at, 'a length: lengths come from Sizes and Type');
@@ -251,9 +277,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       console.error(`no Kotlin or Swift source in ${relative(ROOT, folder) || folder}`);
       if (given.length > 0) process.exit(2);
     }
-    for (const path of paths.filter((each) => !GENERATED.has(relative(ROOT, each).replaceAll('\\', '/')))) {
+    const named = (path) => relative(ROOT, path).replaceAll('\\', '/');
+    for (const path of paths.filter((each) => !GENERATED.has(named(each)))) {
       files += 1;
-      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { views })) {
+      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { views, palette: buildsPalette(named(path)) })) {
         wrong += 1;
         console.error(`${relative(process.cwd(), path)}:${line}: ${what}`);
       }

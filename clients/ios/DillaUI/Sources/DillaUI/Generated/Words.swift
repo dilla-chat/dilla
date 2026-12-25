@@ -71,9 +71,6 @@ public enum Words {
   /// Previous
   public static func s413Previous() -> String { Self.text("4_13.previous") }
 
-  /// Read the recovery key aloud
-  public static func s413ReadTheRecoveryKeyAloud() -> String { Self.text("4_13.read_the_recovery_key_aloud") }
-
   /// reply to {name}: {text}
   public static func s413ReplyToNameText(name: String, text: String) -> String { Self.text("4_13.reply_to_name_text", name, text) }
 
@@ -1810,6 +1807,9 @@ public enum Words {
 
   /// Profile
   public static func profileTitle() -> String { Self.text("profile.title") }
+
+  /// Read the recovery key aloud
+  public static func readAloudRecoveryKey() -> String { Self.text("readAloud.recoveryKey") }
 
   /// You are no longer in {server}.
   public static func removedNotice(server: String) -> String { Self.text("removed.notice", server) }

@@ -385,7 +385,6 @@ object Catalogue {
         CatalogueEntry("VoiceRoom:sheet=none", "J2 Voice channel · sheet: none", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("VoiceRoom:sheet=output", "J2 Voice channel · sheet: output", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("VoiceRoom:sheet=person", "J2 Voice channel · sheet: person", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
-        CatalogueEntry("VoiceRoom:tools=v1", "J2 Voice channel · tools: v1", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("VoiceRoom:tools=none", "J2 Voice channel · tools: none", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("VoiceRoom:pic=ok", "J2 Voice channel · pic: ok", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("VoiceRoom:pic=starting", "J2 Voice channel · pic: starting", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),

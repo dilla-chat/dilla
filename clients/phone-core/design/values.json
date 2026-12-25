@@ -1,7 +1,9 @@
 {
   "colors": {
     "avatar-initials": { "value": "#FFFFFF", "from": "K-2-rows" },
-    "knob": { "value": "#F2F4F7", "from": "K-2-rows" }
+    "knob": { "value": "#F2F4F7", "from": "K-2-rows" },
+    "ic-chip-on-picture": { "value": "#000000", "from": "T-414" },
+    "ic-chip-on-picture-outline": { "value": "#FFFFFF", "from": "T-414" }
   },
   "sizes": {
     "tab-icon": { "ios": 24, "android": 24, "from": "K-1-navigation" },

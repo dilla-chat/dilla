@@ -131,6 +131,10 @@ public enum Colors {
   public static let avatarInitials: Color = Color(.sRGB, red: 255 / 255, green: 255 / 255, blue: 255 / 255, opacity: 1)
   /// Read from K-2-rows.
   public static let knob: Color = Color(.sRGB, red: 242 / 255, green: 244 / 255, blue: 247 / 255, opacity: 1)
+  /// Read from T-414.
+  public static let icChipOnPicture: Color = Color(.sRGB, red: 0 / 255, green: 0 / 255, blue: 0 / 255, opacity: 1)
+  /// Read from T-414.
+  public static let icChipOnPictureOutline: Color = Color(.sRGB, red: 255 / 255, green: 255 / 255, blue: 255 / 255, opacity: 1)
   public static let avatarGround0: Color = Color(.sRGB, red: 59 / 255, green: 105 / 255, blue: 155 / 255, opacity: 1)
   public static let avatarGround1: Color = Color(.sRGB, red: 152 / 255, green: 59 / 255, blue: 155 / 255, opacity: 1)
   public static let avatarGround2: Color = Color(.sRGB, red: 166 / 255, green: 72 / 255, blue: 48 / 255, opacity: 1)

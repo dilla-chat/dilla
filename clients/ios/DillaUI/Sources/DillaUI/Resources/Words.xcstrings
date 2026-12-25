@@ -221,17 +221,6 @@
         }
       }
     },
-    "4_13.read_the_recovery_key_aloud": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Read the recovery key aloud"
-          }
-        }
-      }
-    },
     "4_13.reply_to_name_text": {
       "extractionState": "manual",
       "localizations": {
@@ -6861,6 +6850,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Profile"
+          }
+        }
+      }
+    },
+    "readAloud.recoveryKey": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read the recovery key aloud"
           }
         }
       }

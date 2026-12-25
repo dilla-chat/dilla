@@ -21,7 +21,6 @@
     <string name="s4_13_next">Next</string>
     <string name="s4_13_picture_n_of_total">picture, %1$,d of %2$,d</string>
     <string name="s4_13_previous">Previous</string>
-    <string name="s4_13_read_the_recovery_key_aloud">Read the recovery key aloud</string>
     <string name="s4_13_reply_to_name_text">reply to %1$s: %2$s</string>
     <string name="s4_13_the_call_ended">The call ended.</string>
     <string name="s4_13_who_is_here">Who is here</string>
@@ -645,6 +644,7 @@
     <string name="profile_footnote">Name, status and bio are stored readable by the host, unlike messages.</string>
     <string name="profile_status_label">Status message</string>
     <string name="profile_title">Profile</string>
+    <string name="readAloud_recoveryKey">Read the recovery key aloud</string>
     <string name="removed_notice">You are no longer in %1$s.</string>
     <string name="restore_done">Your history is restored.</string>
     <string name="restore_gaps">Some of your history couldn’t be restored.</string>

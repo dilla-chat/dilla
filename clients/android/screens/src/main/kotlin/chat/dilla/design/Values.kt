@@ -127,6 +127,10 @@ object Colors {
     val avatarInitials: Color = Color(0xFFFFFFFF)
     /** Read from K-2-rows. */
     val knob: Color = Color(0xFFF2F4F7)
+    /** Read from T-414. */
+    val icChipOnPicture: Color = Color(0xFF000000)
+    /** Read from T-414. */
+    val icChipOnPictureOutline: Color = Color(0xFFFFFFFF)
     val avatarGround0: Color = Color(0xFF3B699B)
     val avatarGround1: Color = Color(0xFF983B9B)
     val avatarGround2: Color = Color(0xFFA64830)
