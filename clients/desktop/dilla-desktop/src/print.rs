@@ -1,10 +1,11 @@
-//! Printing, the desktop's `window.print()` (Onboarding.tsx's backup codes, Jonas 2026-11-14: Print, like the web).
+//! Printing, the desktop's `window.print()` (Onboarding.tsx's recovery key and backup codes, Jonas 2026-11-14: Print, like
+//! the web).
 //!
 //! GPUI has no print API. On Linux the app hands the system's print dialog a document through the XDG desktop portal
 //! (`org.freedesktop.portal.Print`, which GNOME, KDE and the other desktops implement with their own dialog): a
 //! `PreparePrint` shows the dialog, and a `Print` with the token it answered passes the document as a file descriptor.
 //!
-//! The document is a small PDF the app writes itself ([`codes_pdf`]: the portal's backends print PDF; plain text is not
+//! The document is a small PDF the app writes itself ([`codes_pdf`], [`key_pdf`]: the portal's backends print PDF; plain text is not
 //! promised). It never touches the disk: it lives in an anonymous memory file (`memfd_create`) sealed against changes,
 //! which the kernel frees when the last descriptor closes (the app's when the print request has answered, the
 //! backend's when it has read the job). Every buffer of it on the app's side is a [`Zeroizing`] one. What the printing
@@ -24,7 +25,14 @@
 
 use std::fmt::Write as _;
 
+use gpui::{AppContext as _, Context, SharedString};
 use zeroize::Zeroizing;
+
+use crate::strings::tf;
+
+/// The refusal a print that could not start shows, with its code (the web's print cannot fail, so it has no copy of
+/// its own: the factor area's generic one).
+const PRINT_FAILED: &str = "factor.error.other";
 
 /// What a print request came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +62,33 @@ impl PrintError {
     }
 }
 
+/// Hands `document` to `printer` ([`system`]; a test's stand-in) off the UI thread. A print that could not start is logged
+/// by its code and `failed` shows the line that says so; a dialog closed without printing says nothing.
+pub fn start<V: 'static, F, Fut>(
+    title: String,
+    document: Zeroizing<Vec<u8>>,
+    printer: F,
+    failed: impl FnOnce(&mut V, SharedString) + 'static,
+    cx: &mut Context<V>,
+) where
+    F: FnOnce(String, Zeroizing<Vec<u8>>) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<Printed, PrintError>> + Send + 'static,
+{
+    cx.spawn(async move |this, cx| {
+        let printed = cx
+            .background_spawn(async move { printer(title, document).await })
+            .await;
+        if let Err(e) = printed {
+            log::warn!("print: {}", e.code());
+            let _ = this.update(cx, |this, cx| {
+                failed(this, tf(PRINT_FAILED, &[("code", e.code())]).into());
+                cx.notify();
+            });
+        }
+    })
+    .detach();
+}
+
 /// A4 in PostScript points, 56pt (about 2 cm) margins.
 const PAGE_W: f32 = 595.0;
 const PAGE_H: f32 = 842.0;
@@ -69,6 +104,23 @@ const WRAP: usize = 80;
 /// A PDF of the backup codes as the web prints them (CodeList.tsx under `@media print`): the title, the copy, the list's
 /// label and the codes, numbered, one per line, in a monospaced face. Every buffer it is built in is zeroized.
 pub fn codes_pdf(title: &str, body: &str, label: &str, codes: &[String]) -> Zeroizing<Vec<u8>> {
+    let numbered: Zeroizing<Vec<String>> = Zeroizing::new(
+        codes
+            .iter()
+            .enumerate()
+            .map(|(i, code)| format!("{:>2}. {}", i + 1, code))
+            .collect(),
+    );
+    sheet(title, body, label, &numbered)
+}
+
+/// A PDF of the recovery key, the same sheet as [`codes_pdf`]'s with the key's `rows` as they are.
+pub fn key_pdf(title: &str, body: &str, label: &str, rows: &[String]) -> Zeroizing<Vec<u8>> {
+    sheet(title, body, label, rows)
+}
+
+/// The one page both are: the title, the copy, the label, then `secrets` one per line in a monospaced face.
+fn sheet(title: &str, body: &str, label: &str, secrets: &[String]) -> Zeroizing<Vec<u8>> {
     let mut text = Zeroizing::new(String::new());
     let mut y = PAGE_H - MARGIN - TITLE_PT;
     let put = |text: &mut String, font: &str, size: f32, y: f32, line: &str| {
@@ -87,9 +139,8 @@ pub fn codes_pdf(title: &str, body: &str, label: &str, codes: &[String]) -> Zero
     y -= BODY_PT * LEAD;
     put(&mut text, "F2", BODY_PT, y, label);
     y -= CODE_PT * LEAD * 1.25;
-    for (i, code) in codes.iter().enumerate() {
-        let numbered = Zeroizing::new(format!("{:>2}. {}", i + 1, code));
-        put(&mut text, "F3", CODE_PT, y, &numbered);
+    for secret in secrets {
+        put(&mut text, "F3", CODE_PT, y, secret);
         y -= CODE_PT * LEAD;
     }
     document(text.as_bytes())
@@ -649,7 +700,7 @@ pub async fn system(_title: String, pdf: Zeroizing<Vec<u8>>) -> Result<Printed, 
     Err(PrintError::Unsupported)
 }
 
-/// One text run of a [`codes_pdf`] document's content stream (`BT /F<n> <size> Tf <x> <y> Td (<text>) Tj ET`): its face
+/// One text run of a [`sheet`] document's content stream (`BT /F<n> <size> Tf <x> <y> Td (<text>) Tj ET`): its face
 /// (1 Helvetica, 2 Helvetica-Bold, 3 Courier), size in points and baseline origin in points from the page's lower left,
 /// and its text decoded from WinAnsi. What a platform that draws the document itself (Windows) draws.
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
@@ -670,7 +721,7 @@ pub(crate) fn utf16(text: &str) -> Zeroizing<Vec<u16>> {
     out
 }
 
-/// The text runs of a [`codes_pdf`] document, in order (only the content stream this module writes is read).
+/// The text runs of a [`sheet`] document, in order (only the content stream this module writes is read).
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
 pub(crate) fn runs(pdf: &[u8]) -> Vec<Run> {
     let mut out = Vec::new();

@@ -13,7 +13,8 @@
 //! instance manager (Task 27), which hands its address in as `server`.
 //!
 //! **Secrets.** The recovery key lives in a zeroizing buffer while step 3 shows; its text is drawn and never written
-//! anywhere by the app ("Save as file" writes it only to the file the person picks). The password is read from its field
+//! anywhere by the app ("Save as file" writes it only to the file the person picks, Print hands it to the system's print
+//! dialog without touching the disk, `crate::print`). The password is read from its field
 //! into a zeroizing buffer for the one submit, and the field is cleared on Back, on sign-in and after the account is
 //! made. Drawing the key makes copies the app cannot zeroize: each frame builds a `SharedString` per group of four, and
 //! GPUI's text system shapes (and may cache) those lines. They live only while step 3 is drawn; nothing else holds them.
@@ -23,6 +24,7 @@
 //! is added to the device or asked anything.
 
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use dilla_client::features::signup::{
@@ -41,6 +43,7 @@ use zeroize::Zeroizing;
 
 use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::components::banner::{Banner, BannerTone};
+use dilla_desktop_ui::components::onboarding::recovery_key::COLUMNS;
 use dilla_desktop_ui::components::onboarding::{
     KeyAck, KeyAction, KeyGroups, NavLink, OnboardingField, OnboardingFrame, PrimaryAction,
     RecoveryKeyLayout, frame,
@@ -107,6 +110,11 @@ struct Handles {
     ack: FocusHandle,
 }
 
+/// [`crate::print::system`], or what stands in for it in a test.
+type Printer = Arc<dyn Fn(String, Zeroizing<Vec<u8>>) -> Printing + Send + Sync>;
+type Printing =
+    Pin<Box<dyn Future<Output = Result<crate::print::Printed, crate::print::PrintError>> + Send>>;
+
 pub struct SignupView {
     root: Option<PathBuf>,
     keychain: Arc<dyn Keychain>,
@@ -122,6 +130,8 @@ pub struct SignupView {
     instance: Option<InstanceInfo>,
     key: Option<RecoveryKey>,
     acknowledged: bool,
+    /// Where Print hands its document: the system's print dialog, or a test's stand-in.
+    printer: Printer,
     /// The invite link step 1 checked, waiting for "Connect" (nothing stored or sent yet).
     confirming: Option<su::InviteLink>,
     handles: Handles,
@@ -282,6 +292,7 @@ impl SignupView {
             instance: None,
             key: None,
             acknowledged: false,
+            printer: Arc::new(|title, document| Box::pin(crate::print::system(title, document))),
             confirming: None,
             handles: Handles {
                 next: cx.focus_handle().tab_stop(true),
@@ -777,6 +788,31 @@ impl SignupView {
         .detach();
     }
 
+    /// Print: the system's print dialog, given the key's document, as the backup codes' step prints its codes. A print that
+    /// could not start says why; after a dropped connection its banner keeps Reload, the only way on.
+    fn print_key(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = &self.key else { return };
+        let document = key_document(key, &self.instance_name());
+        if !self.stalled {
+            self.banner = None;
+            cx.notify();
+        }
+        let printer = self.printer.clone();
+        crate::print::start(
+            t("onboarding.keys.label").to_owned(),
+            document,
+            move |title, document| printer(title, document),
+            |this: &mut Self, line| {
+                this.banner = Some(BannerState {
+                    tone: BannerTone::Danger,
+                    text: line,
+                    reload: this.stalled,
+                });
+            },
+            cx,
+        );
+    }
+
     fn primary_label(&self) -> String {
         match self.step {
             Step::Connect => t("onboarding.next").into(),
@@ -787,6 +823,20 @@ impl SignupView {
             Step::Confirm => CONFIRM_CONNECT.into(),
         }
     }
+}
+
+/// The document Print hands the dialog: what the key is and what it is for, the instance it belongs to, then the key in
+/// the rows of groups the page shows.
+fn key_document(key: &RecoveryKey, instance: &str) -> Zeroizing<Vec<u8>> {
+    let groups: Vec<&str> = key.groups().collect();
+    let rows: Zeroizing<Vec<String>> =
+        Zeroizing::new(groups.chunks(COLUMNS).map(|row| row.join(" ")).collect());
+    crate::print::key_pdf(
+        t("onboarding.keys.label"),
+        t("onboarding.keys.body"),
+        instance,
+        &rows,
+    )
 }
 
 /// Automation: `id` is there while its field shows a refusal (a probe over the field); nothing otherwise.
@@ -1019,8 +1069,7 @@ impl Render for SignupView {
                         t("onboarding.keys.print"),
                     )
                     .focus(&self.handles.print)
-                    // Printing is not offered by the desktop yet: the press does nothing (reported to Jonas).
-                    .on_click(|_, _, _| {}),
+                    .on_click(cx.listener(|this, _, _, cx| this.print_key(cx))),
                 );
                 let save = tracked_focus(
                     "onboarding-save",
@@ -1092,7 +1141,132 @@ impl Render for SignupView {
 
 #[cfg(test)]
 mod tests {
+    use dilla_client::keychain::MemoryKeychain;
+    use gpui::{TestAppContext, VisualTestContext};
+
     use super::*;
+    use crate::print::{PrintError, Printed};
+
+    const KEY: &str = "ABCDEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJKMNPQRSTVWX";
+
+    /// What a stand-in printer was handed: the dialog's title and the document.
+    type Handed = Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
+    struct Host(Entity<SignupView>);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    /// Step 3 on the instance "home" with [`KEY`], its Print answered by `answer` instead of the system's dialog.
+    fn key_step(
+        cx: &mut TestAppContext,
+        answer: fn() -> Result<Printed, PrintError>,
+    ) -> (Entity<SignupView>, &mut VisualTestContext, Handed) {
+        cx.update(crate::install);
+        let handed = Handed::default();
+        let seen = handed.clone();
+        let (host, vcx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut v =
+                    SignupView::new(None, Arc::new(MemoryKeychain::new()), None, window, cx);
+                v.instance = Some(InstanceInfo {
+                    id: [1; 16],
+                    name: "home".into(),
+                    registration_mode: RegistrationMode::Open,
+                    password_signup: true,
+                    totp: true,
+                    passkeys: true,
+                    external_sender: [0; 32],
+                });
+                v.key = RecoveryKey::for_fixture(KEY);
+                v.step = Step::Keys;
+                v.printer = Arc::new(move |title, document| {
+                    seen.lock().unwrap().push((title, document.to_vec()));
+                    Box::pin(std::future::ready(answer()))
+                });
+                v
+            });
+            Host(view)
+        });
+        let view = host.read_with(vcx, |h, _| h.0.clone());
+        vcx.run_until_parked();
+        (view, vcx, handed)
+    }
+
+    fn click(vcx: &mut VisualTestContext, id: &'static str) {
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let at = vcx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+        vcx.simulate_click(at.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
+    }
+
+    /// Print hands the system's dialog one document with the key in the rows the page shows, the instance it is for, and
+    /// nothing in the job's title or on the clipboard.
+    #[gpui::test]
+    fn print_hands_the_dialog_the_recovery_key(cx: &mut TestAppContext) {
+        let (view, vcx, handed) = key_step(cx, || Ok(Printed::Sent));
+        click(vcx, "onboarding-print");
+        let handed = handed.lock().unwrap();
+        assert_eq!(handed.len(), 1, "one print");
+        let (title, document) = &handed[0];
+        assert_eq!(title, t("onboarding.keys.label"));
+        let lines: Vec<String> = crate::print::runs(document)
+            .iter()
+            .map(|r| r.text.to_string())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                t("onboarding.keys.label"),
+                t("onboarding.keys.body"),
+                "home",
+                "ABCD EFGH JKMN PQRS",
+                "TVWX YZ01 2345 6789",
+                "ABCD EFGH JKMN PQRS",
+                "TVWX",
+            ]
+        );
+        assert!(vcx.read_from_clipboard().is_none());
+        view.read_with(vcx, |v, _| assert!(v.banner.is_none()));
+    }
+
+    /// A print that could not start says so with its code (never the key), and keeps the Reload a dropped connection
+    /// left as the only way on; a cancelled dialog says nothing.
+    #[gpui::test]
+    fn a_key_print_that_cannot_start_says_why(cx: &mut TestAppContext) {
+        let (view, vcx, _) = key_step(cx, || Err(PrintError::Unsupported));
+        click(vcx, "onboarding-print");
+        view.read_with(vcx, |v, _| {
+            let banner = v.banner.as_ref().expect("the refusal");
+            assert!(banner.text.contains("E_PRINT_UNSUPPORTED"));
+            assert!(!banner.reload);
+        });
+        view.update(vcx, |v, _| v.stalled = true);
+        click(vcx, "onboarding-print");
+        view.read_with(vcx, |v, _| {
+            assert!(v.banner.as_ref().expect("the refusal").reload);
+        });
+    }
+
+    #[gpui::test]
+    fn a_cancelled_key_print_says_nothing(cx: &mut TestAppContext) {
+        let (view, vcx, handed) = key_step(cx, || Ok(Printed::Cancelled));
+        click(vcx, "onboarding-print");
+        assert_eq!(handed.lock().unwrap().len(), 1);
+        view.read_with(vcx, |v, _| assert!(v.banner.is_none()));
+    }
+
+    /// The key is discarded with its step, so nothing is left to print.
+    #[gpui::test]
+    fn no_key_prints_nothing(cx: &mut TestAppContext) {
+        let (view, vcx, handed) = key_step(cx, || Ok(Printed::Sent));
+        view.update(vcx, |v, _| v.key = None);
+        click(vcx, "onboarding-print");
+        assert!(handed.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn the_invite_link_names_the_instance() {

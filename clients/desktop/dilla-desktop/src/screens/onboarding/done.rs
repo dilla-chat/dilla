@@ -16,9 +16,8 @@ use dilla_client::state::restore::RestoreState;
 use dilla_client::state::{AppState, Channel, CommunityId};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AppContext as _, ClipboardItem, Context, EventEmitter, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, px,
+    ClipboardItem, Context, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use zeroize::Zeroizing;
 
@@ -39,9 +38,6 @@ use crate::screens::{FocusNext, FocusPrevious};
 use crate::strings::{t, tf};
 use crate::{tracked, tracked_box, tracked_focus};
 
-/// The refusal a print that could not start shows, with its code (the web's print cannot fail, so it has no copy of
-/// its own: the factor area's generic one).
-const PRINT_FAILED: &str = "factor.error.other";
 /// app.css `.dw-signup-codes .d-code-list__summary`: 8px between the count and the actions and between the actions,
 /// each 32px high and 4px in.
 const SUMMARY_GAP: f32 = 8.0;
@@ -287,19 +283,13 @@ impl DoneView {
         let title = t("factor.codes.title").to_owned();
         self.problem = None;
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let printed = cx
-                .background_spawn(async move { printer(title, document).await })
-                .await;
-            if let Err(e) = printed {
-                log::warn!("print: {}", e.code());
-                let _ = this.update(cx, |this, cx| {
-                    this.problem = Some(tf(PRINT_FAILED, &[("code", e.code())]).into());
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        crate::print::start(
+            title,
+            document,
+            printer,
+            |this: &mut Self, line| this.problem = Some(line),
+            cx,
+        );
     }
 
     /// The codes' block: the copy, the summary (count, Copy, Print, Show/Hide), the list while shown, the tick.
@@ -515,7 +505,7 @@ impl Render for DoneView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{AppContext as _, TestAppContext};
 
     fn ten() -> BackupCodes {
         BackupCodes(Zeroizing::new(

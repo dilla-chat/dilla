@@ -903,8 +903,9 @@ to tick and I saved it](screenshots/gpui-onboarding-recovery-key.png)
 
 "Shown once. You need it to add another device." The key is 13 groups of 4 characters. **Save as file** asks where to
 save a small text file with the key (it starts in your Downloads folder), and dilla keeps no copy. Move it somewhere
-safe off this computer and delete it here. **Print** does nothing yet in the desktop app: write the key down or save
-it as a file. There is no copy button, on purpose: the clipboard is readable by other programs.
+safe off this computer and delete it here. **Print** opens the system's print dialog with one page: the key and the
+name of the instance it is for. If printing cannot start, the step says "That did not work ({code}). Try again."; save
+the key as a file or write it down instead. There is no copy button, on purpose: the clipboard is readable by other programs.
 
 The key is the only way to get your account back or to add another device. If every device you use loses its data
 and you do not have the key, the account and its history are gone, and the host cannot bring them back.
