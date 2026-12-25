@@ -189,10 +189,13 @@ func text(v slog.Value) string {
 	return v.String()
 }
 
-// masked is s with its addresses masked, in at most n bytes. No more than maxRead of s is looked at.
+// masked is s with its ids, emails and addresses masked, in at most n bytes. The masks come before that cap, which would
+// otherwise leave half of one, and no more than maxRead of s is looked at.
 func masked(s string, n int) string {
-	return capString(obs.MaskAddrs(obs.Cut(s, maxRead)), n)
+	return capString(mask(s), n)
 }
+
+func mask(s string) string { return obs.Mask(obs.Cut(s, maxRead)) }
 
 // capString cuts s to at most n bytes, on a rune boundary, marking the cut.
 func capString(s string, n int) string {
@@ -207,7 +210,7 @@ func capString(s string, n int) string {
 
 // short is the first eight characters of an identifier, as dillad's redactor logs every *_id.
 func short(v slog.Value) string {
-	s := text(v)
+	s := mask(text(v))
 	if len(s) > 8 {
 		return s[:8]
 	}
@@ -219,7 +222,7 @@ func short(v slog.Value) string {
 // "-" is kept, capped. A room already short is unchanged.
 func shortRoom(room string) string {
 	call, rest, found := strings.Cut(room, "-")
-	if len(call) > 8 {
+	if call = mask(call); len(call) > 8 {
 		call = call[:8]
 	}
 	if !found {

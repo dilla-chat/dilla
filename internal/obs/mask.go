@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // addrPattern finds what may be a network address: an IPv6 literal in brackets; one with an embedded IPv4, such as
@@ -33,8 +32,6 @@ const (
 	// maxText is the most of any one text the log takes: a message, a string, an error's text, a value's own text. A
 	// goroutine's stack, the longest thing dillad logs on purpose, keeps its first frames.
 	maxText = 16 << 10
-	// cutBack is how far Cut goes back to a place where no address, email or id can be cut in half.
-	cutBack = 320
 	// longHex is the shortest run of hex characters taken for an identifier or a digest: an id's 32.
 	longHex = 32
 )
@@ -111,26 +108,19 @@ func isEmail(s string, start, end int) bool {
 }
 
 // Cut is s when it has at most n bytes, and otherwise its start with "…[<count> more bytes]". The cut goes back to the
-// last space or delimiter, so that it leaves no first half of an address, an email or an id, which no mask would know;
-// a run without one for 320 bytes is none of those and is cut where it is. What one line costs is bounded by this: a
-// client can choose the text of a library's error, up to megabytes.
+// last space or delimiter, so that it leaves no first half of an address, an email or an id, which no mask would know. A
+// text without one keeps nothing. What one line costs is bounded by this: a client can choose the text of a library's
+// error, up to megabytes.
 func Cut(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	for i := n; i > 0 && i > n-cutBack; i-- {
-		if strings.IndexByte(" \t\r\n\"'`<>(){},;=/|", s[i-1]) >= 0 {
-			n = i
-			break
-		} else if i == 1 {
-			n = 0
-		}
-	}
+	n = strings.LastIndexAny(s[:n], cutPlaces) + 1
 	return s[:n] + "…[" + strconv.Itoa(len(s)-n) + " more bytes]"
 }
+
+// cutPlaces are the characters that stand in no address, email or id.
+const cutPlaces = " \t\r\n\"'`<>(){},;=/|"
 
 // isAddr tells an address from text addrPattern also matches: "[10:22:31]", or the "e::def" of core::default.
 func isAddr(s string, start, end int) bool {
@@ -188,6 +178,10 @@ func suspects(s string) (addr, hex, email bool) {
 	}
 	return addr, hex, email
 }
+
+// Mask is s as the redactor would write it, for code that shortens a text before it logs it: mask first, then shorten. The
+// other way round leaves the first half of an id, an email or an address, which the redactor no longer knows.
+func Mask(s string) string { return scrub(s) }
 
 // scrub is what the redactor does to every string it can read: one over maxText is cut, emails and addresses are masked,
 // and a run of 32 or more hex characters (an id in its written form, a digest) keeps its first eight, as every *_id does.

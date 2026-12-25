@@ -133,12 +133,30 @@ func TestNoSDPAddressOrIdentityLeavesTheBridge(t *testing.T) {
 }
 
 // A member chooses the text of an SDP error (pion quotes the line it could not parse), and the signalling socket takes
-// 2 MiB, so the bridge bounds what it masks: 1 MB of the worst text in every place it reads is one line in milliseconds. It takes
-// 5 ms here and 80 ms under the race detector; before the bound it took seconds for 64 KB, on the goroutine that reads the member's signalling.
+// 2 MiB, so the bridge bounds what it masks. The masking runs on the event goroutine of that member's transport. The text
+// here begins with an address of almost maxRead bytes, which the mask makes seven: were more than maxRead read, what comes
+// after it would show, because the caps are far away.
 func TestTheBridgeCutsALongTextBeforeItMasksIt(t *testing.T) {
+	l, buf, _ := dilladBridged(t)
+	long := strings.Repeat("a", maxRead-20) + "@example.org beyond-the-cut " + strings.Repeat("1:", 1<<19)
+	l.WithValues("room", "x-"+long).Warnw(long, errors.New(long), "reason", long)
+	got := records(t, buf)
+	if len(got) != 1 {
+		t.Fatalf("%d records", len(got))
+	}
+	for _, key := range []string{"msg", "error", "reason", "room"} {
+		s, _ := got[0][key].(string)
+		if s = strings.TrimPrefix(s, "x-"); !strings.HasPrefix(s, "[email] …[") || !strings.HasSuffix(s, " more bytes]") {
+			t.Errorf("%s = %q, want the text cut before it was masked", key, s)
+		}
+	}
+}
+
+// 1 MB of the worst text in every place the bridge reads is one line in milliseconds: a few here, 80 under the race detector.
+func TestALongTextThroughTheBridgeIsOneShortLine(t *testing.T) {
 	for _, unit := range []string{"1:", "[1:1:1:1:1", "::1%a", "1.1.1.1."} {
 		l, buf, _ := dilladBridged(t)
-		long := strings.Repeat(unit, 1<<20/len(unit))
+		long := strings.Repeat(strings.Repeat(unit, (maxRead-64)/len(unit))+" ", 1<<20/maxRead)
 		start := time.Now()
 		l.WithValues("room", "x-"+long).Warnw(long, errors.New("sdp: invalid syntax: "+long), "reason", long, "state", long)
 		if took := time.Since(start); took > time.Second {
@@ -146,6 +164,35 @@ func TestTheBridgeCutsALongTextBeforeItMasksIt(t *testing.T) {
 		}
 		if got := lines(buf); len(got) != 1 || len(got[0]) > maxBridgedLine {
 			t.Errorf("%q: %d lines, %d bytes", unit, len(got), buf.Len())
+		}
+	}
+}
+
+// The caps fall anywhere in a text, so an id, an email or an address may straddle one: what is kept shows no more than
+// the mask leaves of it. The keys that keep eight characters are such a cap too.
+func TestACapShowsNoHalfOfAnIDAnEmailOrAnAddress(t *testing.T) {
+	const device = "0123456789abcdef0123456789abcdef"
+	for value, leaks := range map[string][]string{
+		device:                            {device[:9]},
+		"anna.andersson@mail.example.org": {"anna", "andersson"},
+		"203.0.113.77:51820":              {"203.0", "113."},
+		"2001:db8:1:2:3:4:5:6":            {"2001:", "db8"},
+	} {
+		for before := range maxError + 1 {
+			if before > maxValue && before < maxError-len(value) {
+				continue // no cap falls into the value
+			}
+			for _, fill := range []string{"x ", "x:"} {
+				l, buf, _ := dilladBridged(t)
+				long := strings.Repeat(fill, maxError)[:before] + value + " and more of it " + strings.Repeat("z ", maxError)
+				l.WithValues("room", value+"-"+long, "participant", value).Warnw(long, errors.New(long), "reason", long)
+				got := buf.String()
+				for _, leak := range leaks {
+					if strings.Contains(got, leak) {
+						t.Fatalf("%q after %d bytes of %q: %q reached the log: %s", value, before, fill, leak, got)
+					}
+				}
+			}
 		}
 	}
 }

@@ -44,7 +44,7 @@ func BenchmarkLogLine(b *testing.B) {
 func BenchmarkWorstText(b *testing.B) {
 	log := obs.NewLogger(config.Log{Level: "info", Format: "json"}, io.Discard)
 	for name, unit := range crafted {
-		err := errors.New(strings.Repeat(unit, 1<<20/len(unit)))
+		err := errors.New(worstText(unit))
 		b.Run(name, func(b *testing.B) {
 			for b.Loop() {
 				log.Error("x", "err", err)
