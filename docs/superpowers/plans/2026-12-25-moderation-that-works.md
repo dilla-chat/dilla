@@ -122,3 +122,19 @@
 - [ ] **Step 1:** Add to the backlog's "next release notes must name" list: removal, report and delete work after the server pruned the message (server); a refused removal says why, and a deleted message's files now leave the server, including deletes made before the update (desktop).
 - [ ] **Step 2:** In the handoff's section on a moderator removing a file, state the decision that is the owner's: a moderator deleting files directly is the only certain way, and it tells the server which files went with a removed message, which rulings R29 and R34 chose not to do. Until then a removal hides the message at once and the files leave when the author's app connects.
 - [ ] **Step 3: Commit.**
+
+### Task 5: Your own messages on your other devices
+
+Added 2026-12-25 after Task 2's fix round found it: the message log and the thread pane offer neither Edit nor Delete on a message you sent from another of your devices, and `/edit` refuses it, because `own` in `clients/desktop/dilla-client/src/state/messages.rs` compares the sending device. The user guide says you can edit from any of your devices, and the core's send check, the fold (`protocol/04`: "from any of the author's devices") and the server's `DeleteMessage` all decide by user. `/delete` already does the ordinary delete there (commit `9690a5a4c`).
+
+**Files:**
+- Modify: `clients/desktop/dilla-client/src/state/messages.rs` (how an item knows it is the viewer's), the screens that read it (`clients/desktop/dilla-desktop/src/screens/messages/`, `screens/threads/`), `clients/desktop/dilla-client/src/features/bot.rs` (`/edit`), tests beside each, `docs/user/getting-started.md` only if a sentence is wrong.
+
+**Interfaces:**
+- Produces: on a message item, two facts instead of one: `own: bool` stays "sent from this device" where the code needs exactly that (outbox keys, retry and discard of a pending post, anything that is about this device's outbox), and a new `mine: bool` = "sent by the signed-in user from any device". Edit and Delete, in the log, the thread pane and `/edit`, are offered on `mine`.
+
+- [ ] **Step 1:** list every reader of `own` (`git grep -n "\.own\b"` in the client and desktop crates) and decide for each, in a table in the report, whether it means "this device" or "this user", with the reason. Anything about the outbox, retries, read position or keys stays on the device; affordances to edit, delete, or style the row as yours go to the user.
+- [ ] **Step 2: failing tests.** In the client: a stored message whose sender is the viewer's user on another device has `mine == true` and `own == false`; another user's message has both false. In the desktop: such a message offers Edit and Delete in the log and in the thread pane, and `/edit` targeting it is accepted. A message sent by a Bot or by another user offers neither.
+- [ ] **Step 3:** implement; an edit made from device B of a message sent from device A goes through the core's ordinary edit path (no new wire field). Prove with the existing core or client test style that such an edit folds on a third member's device (find the fold's rule and the test that pins "from any of the author's devices"; if none pins it, add one in the client's test tier that already drives two devices of one user, if such a tier exists; otherwise say what is unproven).
+- [ ] **Step 4:** what must not change: "remove for everyone" on your own message still follows the rank rule (it is not offered on your own message; the ordinary Delete is); the row's look (alignment, colour) if it depends on `own` today: decide by the Signal design (own messages look the same from any device) and say what changed for the eye.
+- [ ] **Step 5:** tests, clippy `-D warnings`, docs checks; commit.
