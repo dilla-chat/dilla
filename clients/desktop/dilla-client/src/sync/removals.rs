@@ -448,15 +448,24 @@ pub mod faults {
             .map_or(0, |f| f.3)
     }
 
-    /// The device whose reads of a group's feed fail for good, and with what code.
-    static BROKEN: Mutex<Vec<([u8; 16], [u8; 16], &'static str)>> = Mutex::new(Vec::new());
+    /// The one device whose reads of a group's feed fail for good, and with what code.
+    struct Broken {
+        device: [u8; 16],
+        group: [u8; 16],
+        code: &'static str,
+    }
+    static BROKEN: Mutex<Vec<Broken>> = Mutex::new(Vec::new());
 
     /// Every read of `group`'s removal feed by `device` alone fails as a local failure `code` from here on.
     pub fn break_feed_of(device: [u8; 16], group: [u8; 16], code: &'static str) {
         BROKEN
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((device, group, code));
+            .push(Broken {
+                device,
+                group,
+                code,
+            });
     }
 
     async fn broken(core: &CoreHandle, group: &[u8; 16]) -> Option<&'static str> {
@@ -464,8 +473,8 @@ pub mod faults {
             let broken = BROKEN
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (device, _, code) = broken.iter().find(|(_, g, _)| g == group)?;
-            (*device, *code)
+            let found = broken.iter().find(|b| b.group == *group)?;
+            (found.device, found.code)
         };
         let raw = with_core(core, |c| c.identity()).await.ok()?;
         let own = Identity::decode(&raw)?.device_id?;
