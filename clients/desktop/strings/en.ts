@@ -304,7 +304,7 @@ export const en = {
   'shell.log.feedRefused':
     'The server did not let this device check which messages were removed from this channel, so no messages are shown. Ask the server’s admin for help.',
   'shell.log.feedInvalid':
-    'The server’s list of removed messages for this channel has an error, so no messages are shown. Tell the server’s admin, and use another channel until it is fixed.',
+    'This device could not read the server’s list of removed messages for this channel, so no messages are shown. Tell the server’s admin, and use another channel until it is fixed.',
   'shell.log.waiting': 'waiting for the connection…',
   'shell.log.empty': 'nothing here yet. Messages sent before this browser joined are not shown.',
   // Task 7 (README §5.5): the start of a conversation, over its first message.

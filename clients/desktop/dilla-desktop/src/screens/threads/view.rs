@@ -2608,6 +2608,25 @@ mod tests {
         assert_eq!(plain, text);
     }
 
+    /// A deleted row says so, and also that this device could not check who removed it when it could not.
+    #[test]
+    fn a_deleted_row_says_when_its_removal_was_not_checked() {
+        let ctx = crate::slots::SlotCx::default();
+        let mut gone = post(1, false, 2, "");
+        gone.state = TimelineItemState::Deleted;
+        for (reason, key) in [
+            ("", "shell.message.deleted"),
+            (
+                dilla_client::state::messages::REMOVAL_UNVERIFIED,
+                "shell.message.deletedUnverified",
+            ),
+        ] {
+            gone.reason = reason.into();
+            let row = row_text(&gone, &ctx, None);
+            assert_eq!(row, (ThreadRowKind::Note, t(key).to_owned()));
+        }
+    }
+
     /// A channel the reader may not see is `#unknown`, with no link and no part of its id.
     #[test]
     fn a_hidden_channel_in_a_thread_row_has_no_link() {

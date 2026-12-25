@@ -1282,6 +1282,12 @@ fn welcome_text(channel: &str, dm: bool) -> (String, String) {
     }
 }
 
+/// Conversation.tsx:397: the log is busy while its timeline or a "load earlier" is being read. A log that cannot be shown
+/// is not: a screen reader may keep a busy log's text, here the reason, to itself.
+fn log_busy(head: LogHead, unavailable: bool, loading_earlier: bool) -> bool {
+    (head == LogHead::Loading && !unavailable) || loading_earlier
+}
+
 /// The head's title and body for the log: the welcome. A timeline not read yet draws [`loading_key`]'s one line instead
 /// (never the welcome of an empty channel).
 fn head_text(channel: &str, dm: bool) -> (String, String) {
@@ -2941,8 +2947,9 @@ pub fn render(
     } else {
         format!("#{}", channel.name)
     };
-    // Conversation.tsx:397: the log is busy while its timeline or a "load earlier" is being read.
-    let busy = head == LogHead::Loading || ui.read(cx).loading_earlier == Some(channel.id);
+    let unavailable = state.messages.unavailable.contains_key(&channel.id);
+    let earlier = ui.read(cx).loading_earlier == Some(channel.id);
+    let busy = log_busy(head, unavailable, earlier);
     let log = div().id("message-log").a11y(
         Role::Log,
         t("shell.log.label").replace("#{channel}", &target),
@@ -3280,6 +3287,7 @@ fn page(scroll: &ScrollHandle, direction: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dilla_client::state::messages::REMOVAL_UNVERIFIED;
     use dilla_client::state::{DeviceId, TimelineItemState, UserId};
 
     /// The focus ring shows only for focus in the row that the keyboard put there (`:focus-visible`).
@@ -4646,6 +4654,33 @@ mod tests {
             loading_key(ConnectionStatus::Online, s.messages.unavailable.get(&ch)),
             "shell.log.loading"
         );
+    }
+
+    /// A log is busy while it is read, not when it says why it cannot be shown.
+    #[test]
+    fn a_log_that_cannot_be_shown_is_not_busy() {
+        assert!(log_busy(LogHead::Loading, false, false));
+        assert!(log_busy(LogHead::Welcome, false, true));
+        assert!(!log_busy(LogHead::Welcome, false, false));
+        assert!(!log_busy(LogHead::Loading, true, false));
+    }
+
+    /// A deleted row says so, and also that this device could not check who removed it when it could not.
+    #[test]
+    fn a_deleted_row_says_when_its_removal_was_not_checked() {
+        let (s, community, _) = poll_world(false);
+        for (reason, key) in [
+            ("", "shell.message.deleted"),
+            (REMOVAL_UNVERIFIED, "shell.message.deletedUnverified"),
+        ] {
+            let mut gone = item(7, 10);
+            gone.state = TimelineItemState::Deleted;
+            gone.reason = reason.into();
+            assert_eq!(
+                body_parts(&s, &[], community, &gone, false, &UTC),
+                [Body::Text(t(key).into())]
+            );
+        }
     }
 
     /// Conversation.tsx:394-395: the note under the welcome, `emptyMade` for a channel this client made, none in a DM, with
