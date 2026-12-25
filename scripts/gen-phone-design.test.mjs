@@ -87,6 +87,11 @@ test('a token without a unit in px is not a length', () => {
 
 test('our own values say where they were read', () => {
   for (const [token, { from }] of [sources.values.sizes, sources.values.colors].flatMap(Object.entries)) assert.ok(existsSync(join(CANVAS, `${from}.dc.html`)), `${token}: ${from}`);
+  // What the sign-in screens measure, as their artboards draw it.
+  for (const [name, length] of Object.entries({ brandTile: 24, startTitleTop: 28, startCaretWidth: 16, startCaretHeight: 32, cardPadding: 16, choiceCardPadding: 14, skeletonRow: 56 })) {
+    assert.match(KT.values, new RegExp(`val ${name}: Dp = ${length}\\.dp\n`));
+    assert.match(SWIFT.values, new RegExp(`static let ${name}: CGFloat = ${length}\n`));
+  }
   // Whole screens drawn with another header: the comparison is with the artboards.
   for (const [name, height] of Object.entries({ header: 52, headerCall: 56, headerChannel: 48 })) {
     assert.match(KT.values, new RegExp(`val ${name}: Dp = ${height}\\.dp\n`));
@@ -157,6 +162,13 @@ test('a word of our own is in both languages, and takes the place of no other', 
   assert.throws(() => words({}, own({ where: '' })), /a\.own: .*where/);
   assert.throws(() => words({}, own({ platforms: ['web'] })), /a\.own: .*platforms/);
   assert.throws(() => words({}, own({ txet: 'x' })), /a\.own: .*txet/);
+});
+
+test('the phones say the desktop\'s text, not the browser\'s', () => {
+  assert.equal(SWIFT.strings['enrol.expired'].localizations.en.stringUnit.value, 'Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again.');
+  // Whether a category is open: the desktop tells the system, and has no words of its own.
+  assert.match(KT.xml, /<string name="s4_13_category_expanded">expanded<\/string>\s*/);
+  assert.match(KT.xml, /<string name="s4_13_category_collapsed">collapsed<\/string>\s*/);
 });
 
 test('placeholders keep their order and their names in both languages', () => {

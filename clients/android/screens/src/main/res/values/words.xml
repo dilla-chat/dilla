@@ -4,6 +4,8 @@
     <string name="s4_1_checking_with_the_server">checking with the server…</string>
     <string name="s4_1_handle_last_seen_online_time">%1$s · last seen online %2$s</string>
     <string name="s4_1_this_is_taking_longer_than">This is taking longer than usual. Nothing is wrong with your messages.</string>
+    <string name="s4_13_category_collapsed">collapsed</string>
+    <string name="s4_13_category_expanded">expanded</string>
     <string name="s4_13_channel_actions">Channel actions</string>
     <string name="s4_13_connected">Connected.</string>
     <string name="s4_13_fit">Fit</string>
@@ -333,6 +335,7 @@
     <string name="e3_dont_send_it">Don’t send it</string>
     <string name="e3_name_is_size">%1$s is %2$s</string>
     <string name="e3_send_a_smaller_version_about">Send a smaller version · about %1$s</string>
+    <string name="enrol_expired">Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again.</string>
     <string name="factor_back">Back</string>
     <string name="factor_choose_app">Authenticator app</string>
     <string name="factor_choose_label">Second factor</string>
@@ -350,6 +353,9 @@
     <string name="factorSettings_title">Sign-in</string>
     <string name="factorSettings_totp_add">Add authenticator app</string>
     <string name="factorSignin_oidc_submit">Sign in with your identity provider</string>
+    <string name="factorSignin_oidc_working">Finish signing in in your browser…</string>
+    <string name="factorSignin_passkey_otherAccount">That passkey belongs to another account.</string>
+    <string name="factorSignin_passkey_unknown">%1$s does not know this passkey. It may belong to another account or another server.</string>
     <string name="factorSignin_useBackup">Use a backup code</string>
     <string name="factorSignin_usePasskey">Sign in with a passkey</string>
     <string name="g_calling_name_leaves_where">Calling %1$s leaves %2$s.</string>
@@ -640,6 +646,8 @@
     <string name="profile_status_label">Status message</string>
     <string name="profile_title">Profile</string>
     <string name="removed_notice">You are no longer in %1$s.</string>
+    <string name="restore_done">Your history is restored.</string>
+    <string name="restore_gaps">Some of your history couldn’t be restored.</string>
     <string name="restore_title">Restoring your history</string>
     <string name="room_n_here">%1$,d here</string>
     <string name="room_nobody_else_is_here_yet">Nobody else is here yet.</string>
@@ -694,6 +702,7 @@
     <string name="shell_banner_clientTooOld">This server needs a newer client. Update the app.</string>
     <string name="shell_banner_dismiss">Dismiss</string>
     <string name="shell_banner_instanceTooOld">This server needs an update before this app can connect. Ask its admin.</string>
+    <string name="shell_banner_unreachable">Couldn’t reach the server. Try again.</string>
     <string name="shell_channels_markRead">Mark as read</string>
     <string name="shell_composer_emoji">Emoji</string>
     <string name="shell_composer_label">Message #%1$s</string>
@@ -748,16 +757,20 @@
     <string name="shell_tray_ready">ready</string>
     <string name="shell_tray_remove">Remove %1$s</string>
     <string name="shell_tray_uploading">uploading</string>
+    <string name="signIn_key_isBackupCode">That looks like a backup code, not the recovery key. This step needs the 52-character recovery key you saved when you created the account.</string>
     <string name="signalSettings_keyboard_search">Search</string>
     <string name="signalSettings_menu_notifyAll">Notify: all messages</string>
     <string name="signalSettings_menu_notifyDefault">Notify: default</string>
     <string name="signalSettings_menu_notifyMentions">Notify: mentions only</string>
     <string name="signalSettings_menu_notifyNothing">Notify: nothing</string>
     <string name="signin_done_body">This device is now one of your devices.</string>
+    <string name="signin_error_deviceCap">This account already has as many devices as %1$s allows. Remove one in Settings on another device first.</string>
+    <string name="signin_error_keyLength">A recovery key has 52 characters.</string>
     <string name="signin_error_loginFailed">That username and password did not work.</string>
     <string name="signin_error_network">The connection dropped. Check it and try again.</string>
     <string name="signin_error_noBackup">This account has no recovery data on %1$s. It was created before recovery existed, and its first device has not been online since. Open it there first.</string>
     <string name="signin_error_tooMany">Too many sign-in attempts. Try again in %1$,d s.</string>
+    <string name="signin_error_totpFailed">That code did not work. Sign in again with a fresh code.</string>
     <string name="signin_error_wrongKey">This is not the recovery key of this account. Check every character.</string>
     <string name="signin_key_hint">%1$,d of 52 characters</string>
     <string name="signin_key_submit">Add device</string>

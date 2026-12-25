@@ -20,6 +20,12 @@ public enum Words {
   /// This is taking longer than usual. Nothing is wrong with your messages.
   public static func s41ThisIsTakingLongerThan() -> String { Self.text("4_1.this_is_taking_longer_than") }
 
+  /// collapsed
+  public static func s413CategoryCollapsed() -> String { Self.text("4_13.category_collapsed") }
+
+  /// expanded
+  public static func s413CategoryExpanded() -> String { Self.text("4_13.category_expanded") }
+
   /// Channel actions
   public static func s413ChannelActions() -> String { Self.text("4_13.channel_actions") }
 
@@ -902,6 +908,9 @@ public enum Words {
   /// Send a smaller version · about {size}
   public static func e3SendASmallerVersionAbout(size: String) -> String { Self.text("e3.send_a_smaller_version_about", size) }
 
+  /// Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again.
+  public static func enrolExpired() -> String { Self.text("enrol.expired") }
+
   /// Back
   public static func factorBack() -> String { Self.text("factor.back") }
 
@@ -952,6 +961,15 @@ public enum Words {
 
   /// Sign in with your identity provider
   public static func factorSigninOidcSubmit() -> String { Self.text("factorSignin.oidc.submit") }
+
+  /// Finish signing in in your browser…
+  public static func factorSigninOidcWorking() -> String { Self.text("factorSignin.oidc.working") }
+
+  /// That passkey belongs to another account.
+  public static func factorSigninPasskeyOtherAccount() -> String { Self.text("factorSignin.passkey.otherAccount") }
+
+  /// {instance} does not know this passkey. It may belong to another account or another server.
+  public static func factorSigninPasskeyUnknown(instance: String) -> String { Self.text("factorSignin.passkey.unknown", instance) }
 
   /// Use a backup code
   public static func factorSigninUseBackup() -> String { Self.text("factorSignin.useBackup") }
@@ -1796,6 +1814,12 @@ public enum Words {
   /// You are no longer in {server}.
   public static func removedNotice(server: String) -> String { Self.text("removed.notice", server) }
 
+  /// Your history is restored.
+  public static func restoreDone() -> String { Self.text("restore.done") }
+
+  /// Some of your history couldn’t be restored.
+  public static func restoreGaps() -> String { Self.text("restore.gaps") }
+
   /// Restoring your history
   public static func restoreTitle() -> String { Self.text("restore.title") }
 
@@ -1948,6 +1972,9 @@ public enum Words {
 
   /// This server needs an update before this app can connect. Ask its admin.
   public static func shellBannerInstanceTooOld() -> String { Self.text("shell.banner.instanceTooOld") }
+
+  /// Couldn’t reach the server. Try again.
+  public static func shellBannerUnreachable() -> String { Self.text("shell.banner.unreachable") }
 
   /// Mark as read
   public static func shellChannelsMarkRead() -> String { Self.text("shell.channels.markRead") }
@@ -2102,6 +2129,9 @@ public enum Words {
   /// uploading
   public static func shellTrayUploading() -> String { Self.text("shell.tray.uploading") }
 
+  /// That looks like a backup code, not the recovery key. This step needs the 52-character recovery key you saved when you created the account.
+  public static func signInKeyIsBackupCode() -> String { Self.text("signIn.key.isBackupCode") }
+
   /// Search
   public static func signalSettingsKeyboardSearch() -> String { Self.text("signalSettings.keyboard.search") }
 
@@ -2120,6 +2150,12 @@ public enum Words {
   /// This device is now one of your devices.
   public static func signinDoneBody() -> String { Self.text("signin.done.body") }
 
+  /// This account already has as many devices as {instance} allows. Remove one in Settings on another device first.
+  public static func signinErrorDeviceCap(instance: String) -> String { Self.text("signin.error.deviceCap", instance) }
+
+  /// A recovery key has 52 characters.
+  public static func signinErrorKeyLength() -> String { Self.text("signin.error.keyLength") }
+
   /// That username and password did not work.
   public static func signinErrorLoginFailed() -> String { Self.text("signin.error.loginFailed") }
 
@@ -2131,6 +2167,9 @@ public enum Words {
 
   /// Too many sign-in attempts. Try again in {seconds} s.
   public static func signinErrorTooMany(seconds: Int) -> String { Self.text("signin.error.tooMany", seconds) }
+
+  /// That code did not work. Sign in again with a fresh code.
+  public static func signinErrorTotpFailed() -> String { Self.text("signin.error.totpFailed") }
 
   /// This is not the recovery key of this account. Check every character.
   public static func signinErrorWrongKey() -> String { Self.text("signin.error.wrongKey") }
