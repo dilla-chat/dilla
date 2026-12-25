@@ -17,6 +17,7 @@ const EXPECTED = [
   'hpke.test.ts',
   'identity.test.ts',
   'sframe.test.ts',
+  'signin-page.test.ts',
 ];
 
 const found = readdirSync(import.meta.dirname, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.test.ts'));
