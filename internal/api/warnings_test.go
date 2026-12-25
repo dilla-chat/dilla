@@ -10,6 +10,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/protocol"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/store"
 )
 
 func TestHumanWarningRequiresModeratorAndReturnsAcceptedAction(t *testing.T) {
@@ -93,36 +94,38 @@ func TestHumanWarningCannotTargetEqualOrHigherRole(t *testing.T) {
 	}
 }
 
-// A retry whose first answer was lost gets the receipt that request made, whatever the moderator lost since: a refusal
-// means that the request recorded nothing, so the client may drop its case. (The permission is looked at first for a
+// A retry whose first answer was lost gets the receipt that request made, whatever permission the moderator lost since: a
+// 403 means that the request recorded nothing, so the client may drop its case. (The permission is looked at first for a
 // request without a receipt of its own, also when the id is another member's.)
 func TestHumanWarningRetryIsAnsweredBeforeThePermission(t *testing.T) {
-	e, cid, ownerTok := channelEnv(t)
-	api.NewMemberWarnings(e.Repo, e.Clk).Register(e.Mux)
-	api.NewRoles(e.Repo, e.Clk, "dilla.example", slog.New(slog.DiscardHandler)).Register(e.Mux)
-	moderator, modTok := e.NewUser("warning-mod")
-	joinCommunity(t, e, cid, modTok)
-	target, targetTok := e.NewUser("warning-target")
-	joinCommunity(t, e, cid, targetTok)
-	role := createRole(t, e, cid, ownerTok, "moderators", 5, api.PermModerateMembers)
-	grant(t, e, cid, ownerTok, moderator, role, http.StatusNoContent)
-	path := "/v1/communities/" + cid.String() + "/members/" + target.String() + "/warning"
-	request := id.New()
-	status, first := e.Do(http.MethodPost, path, modTok, []any{request})
-	if status != http.StatusOK {
-		t.Fatalf("warning POST = %d (%x), want 200", status, first)
-	}
-	rolePath := "/v1/communities/" + cid.String() + "/members/" + moderator.String() + "/roles/" + role.String()
-	if status, body := e.Do(http.MethodDelete, rolePath, ownerTok, nil); status != http.StatusNoContent {
-		t.Fatalf("role DELETE = %d (%x), want 204", status, body)
-	}
-	if status, again := e.Do(http.MethodPost, path, modTok, []any{request}); status != http.StatusOK || !bytes.Equal(again, first) {
-		t.Fatalf("retry without the permission = %d (%x), want the first receipt %x", status, again, first)
-	}
-	if status, _ := e.Do(http.MethodPost, path, modTok, []any{id.New()}); status != http.StatusForbidden {
-		t.Fatalf("new warning without the permission = %d, want forbidden", status)
-	}
-	if status, _ := e.Do(http.MethodPost, path, targetTok, []any{request}); status != http.StatusForbidden {
-		t.Fatalf("another member's request id = %d, want forbidden", status)
-	}
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		e, cid, ownerTok := channelEnvOn(t, repo)
+		api.NewMemberWarnings(e.Repo, e.Clk).Register(e.Mux)
+		api.NewRoles(e.Repo, e.Clk, "dilla.example", slog.New(slog.DiscardHandler)).Register(e.Mux)
+		moderator, modTok := e.NewUser("warning-mod")
+		joinCommunity(t, e, cid, modTok)
+		target, targetTok := e.NewUser("warning-target")
+		joinCommunity(t, e, cid, targetTok)
+		role := createRole(t, e, cid, ownerTok, "moderators", 5, api.PermModerateMembers)
+		grant(t, e, cid, ownerTok, moderator, role, http.StatusNoContent)
+		path := "/v1/communities/" + cid.String() + "/members/" + target.String() + "/warning"
+		request := id.New()
+		status, first := e.Do(http.MethodPost, path, modTok, []any{request})
+		if status != http.StatusOK {
+			t.Fatalf("warning POST = %d (%x), want 200", status, first)
+		}
+		rolePath := "/v1/communities/" + cid.String() + "/members/" + moderator.String() + "/roles/" + role.String()
+		if status, body := e.Do(http.MethodDelete, rolePath, ownerTok, nil); status != http.StatusNoContent {
+			t.Fatalf("role DELETE = %d (%x), want 204", status, body)
+		}
+		if status, again := e.Do(http.MethodPost, path, modTok, []any{request}); status != http.StatusOK || !bytes.Equal(again, first) {
+			t.Fatalf("retry without the permission = %d (%x), want the first receipt %x", status, again, first)
+		}
+		if status, _ := e.Do(http.MethodPost, path, modTok, []any{id.New()}); status != http.StatusForbidden {
+			t.Fatalf("new warning without the permission = %d, want forbidden", status)
+		}
+		if status, _ := e.Do(http.MethodPost, path, targetTok, []any{request}); status != http.StatusForbidden {
+			t.Fatalf("another member's request id = %d, want forbidden", status)
+		}
+	})
 }

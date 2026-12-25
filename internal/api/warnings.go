@@ -35,7 +35,8 @@ type warningPostReq struct {
 
 func (h *MemberWarnings) post(w http.ResponseWriter, r *http.Request) {
 	// The permission is checked below, after the receipt: a retry whose first answer was lost is told what that request
-	// did, whatever the moderator lost since. A refusal therefore means that nothing was recorded for the caller.
+	// did, whatever permission the moderator lost since. A 403 therefore means that nothing was recorded for the caller;
+	// a 404 does not, since someone who is no member any more gets it before the receipt is looked for.
 	m, err := moderate(r, h.repo, 0)
 	if err != nil {
 		server.WriteError(w, err)
