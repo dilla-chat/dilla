@@ -72,7 +72,7 @@
 #              it without --force, then checks the live site serves them (scripts/desktop-gpui-pages.mjs verify). beta/
 #              and releases/ are not this workflow's.
 #   ask-releases-feed  after feed, only in a run ci-rerun-starved dispatched: starts releases-feed.yml on main, because
-#              GitHub fires no workflow_run for the end of such a run
+#              no workflow_run was seen to follow such a run (above that job)
 # No AUR job: the recipe is a release asset only (D4).
 #
 # The release hold (backlog R4, docs/superpowers/specs/2026-12-24-release-hold-design.md): attach and publish were one
@@ -935,10 +935,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop gpui-alpha
 
-  # releases-feed.yml follows this workflow by workflow_run, but GitHub fires none for the end of a run that a workflow's
-  # own token dispatched: after 51766438221 (alpha.48, dispatched by ci-rerun-starved) nothing followed, and
-  # releases.json did not list the release. A workflow_dispatch is the event such a token may send, so that run asks for
-  # the feed itself. Any other run, a person's dispatch among them, is followed as always and would get two.
+  # releases-feed.yml follows this workflow by workflow_run, but none was seen to follow a run that a workflow's own token
+  # dispatched: three runs from 2026-12-16 to 2026-12-25, 51766438221 among them (alpha.48, dispatched by
+  # ci-rerun-starved), after which releases.json did not list the release. GitHub does not document this case; it fits its
+  # rule that events caused by GITHUB_TOKEN start no workflow. A second feed run, if one ever does follow, is harmless.
+  # A workflow_dispatch is the event such a token may send, so that run asks for the feed itself. Any other run, a
+  # person's dispatch among them, is followed as always and would get two.
   # After feed, because releases-feed's pages job fails while the live desktop feed is older than the newest release. A
   # skipped or failed feed skips this too, so it never runs for the dry run. It holds actions: write and nothing else.
   # A failure turns the run red, on purpose: the release is public and complete, and only the list is behind. A re-run is

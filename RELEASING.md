@@ -151,6 +151,16 @@ the tag's, and it is the only workflow that touches the Apple and update-signing
    git push origin desktop-v0.2.0-alpha.N
    ```
 
+   Never put a new desktop tag on a commit from before the Bot's test job was split in two. The gates count the jobs by
+   the names they have now, `gpui-linux-x64-bot` **and** `gpui-linux-x64-bot-app`, and runs on an older tree have only
+   the first. The tag's own copy of the gate may pass it, but "desktop sign" runs main's copy, which refuses ("does not
+   have both ... jobs green") on every run, a fresh one too. For the same reason the pull request with the split may
+   merge only when 0.2.0-alpha.48, the last release from an older tree, is **public**, not merely gated; it has been
+   since 2026-12-25. The same holds for any later change of those two names. If a draft is stranded this way, put the
+   old one-job rule (`BOT_JOBS` in `scripts/server-release-gate.mjs`, with its test) back on `main`, dispatch a fresh
+   "desktop sign", and restore the new rule afterwards. Nobody has had to do that yet. A
+   server tag is not affected: its gate reads only the `server` workflow's runs.
+
 4. Watch "desktop release": `tag` checks the tag and the notes file, `build-linux` builds and packages, `smoke`
    installs every asset in clean Ubuntu, Debian, Fedora and Arch containers (and over beta.5's deb and rpm) and
    launches the AppImage, and `publish` creates the **draft** prerelease with every Linux file and checks it against
@@ -329,9 +339,12 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
     both builds are done. The step "A build job never got a runner" in that job says it was the watchdog.
   - A sign run that **you** cancel has no such step and is never dispatched afresh: cancelling stops the release.
     To go on, wait until it has ended and dispatch as below (while the draft holds only the five Linux files).
-  - The fresh run asks for the releases feed itself, in its last job, `ask-releases-feed`: GitHub starts no
-    `workflow_run` workflow when a run that the automation dispatched ends. For the same reason nothing follows that
-    run when it starves.
+  - The fresh run asks for the releases feed itself, in its last job, `ask-releases-feed`: no
+    `workflow_run` workflow was seen to start when a run that the automation dispatched ended (three runs, 2026-12-16
+    to 2026-12-25). It fits GitHub's rule that events caused by `GITHUB_TOKEN` start no workflow. For the same reason,
+    expect nothing to follow that run when it starves.
+  - If GitHub accepted the watchdog's cancel but its answer was lost, the step "Cancel this run" can fail although the
+    run ends **Cancelled**. No fresh run is dispatched then: dispatch it yourself, as below.
   - Never dispatch by hand while a sign run for the tag is queued or running. The automation refuses to add a second
     one, but a hand dispatch does not: the extra run fails at its gate while the first is unfinished, and while it
     runs the automation sends no fresh one.
@@ -416,7 +429,8 @@ or **Re-run failed jobs** on the run's page. Only the failed job and the jobs th
 - **`feed` failed** after the release went public: re-run. It commits the same signed files, and a folder that did
   not change commits nothing.
 - **`ask-releases-feed` failed:** the release and its update feed are public, but `releases.json` does not list it.
-  Re-run, or run "releases feed" by hand on `main`. Doing both is harmless.
+  Re-run, or run "releases feed" by hand on `main`. Doing both is harmless. Re-run rather than only running "releases
+  feed" by hand if you still need "store submit": it looks for a green sign run.
 - **`store-submit` failed:** that job may fail without failing the run, and `--failed` may then find nothing to
   re-run. Re-run that one job. It comes after `publish`, so this spends nothing:
 
@@ -432,6 +446,17 @@ A re-run does not help when:
 - **`publish` refused the release itself:** "the release is not `<tag>` with nine files", a checksum that does not
   match, or the signed feed disagreeing. The draft was changed after `attach`, and a re-run refuses it again. Delete
   the draft and run "desktop release" by hand from the tag.
+- **`publish` cannot see the release's own draft:** "the release list GitHub answered does not hold `<tag>` itself". One
+  re-run is worth a try. If it refuses again, the job's token most likely cannot read drafts, and the release
+  itself is not what was refused. Check on the releases page that no newer desktop release is public and that this draft has its nine files,
+  and that a held release has the owner's go. Then publish it by hand and re-run the failed jobs: `publish` finds it
+  public, checks every file and does not ask again, and `feed` follows.
+
+  ```sh
+  gh release edit <tag> --draft=false
+  gh run rerun <desktop sign run id> --failed
+  ```
+
 - **the signed feed is gone:** the artifact is kept for 30 days after the `sign` job, and the MSIX as long.
 - **a newer desktop release went public meanwhile:** `publish` refuses ("`<newer tag>` is already public and is
   newer than `<tag>`"). An older desktop release is never published after a newer one: no feed could name it, because
@@ -806,7 +831,8 @@ the old feed expires; ship a desktop release, and it is re-signed.
 "releases feed" (`releases-feed.yml`) signs `releases/releases.json`: dilla's newest 20 server and desktop releases
 and their notes. It runs by itself when "server release" or "desktop sign" completes, or by hand: **Actions, "releases
 feed", Run workflow, on `main`**. A hand run re-signs the list from the API and changes nothing else. One case differs:
-GitHub fires no `workflow_run` for the end of a run that a workflow's own token dispatched. A "desktop sign" run that
+no `workflow_run` was seen to follow a run that a workflow's own token dispatched (three runs, 2026-12-16 to
+2026-12-25; it fits GitHub's rule that events caused by `GITHUB_TOKEN` start no workflow). A "desktop sign" run that
 ci-rerun-starved dispatched therefore starts "releases feed" from its job `ask-releases-feed`, once its `feed` job is
 done. A "desktop sign" that you dispatch by hand is followed as usual.
 

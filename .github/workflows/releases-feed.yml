@@ -7,8 +7,9 @@
 #   - workflow_run of 'server release' (server-release.yml) or 'desktop sign' (desktop-sign.yml), completed. GitHub
 #     always runs main's copy of a workflow_run workflow; sign runs only when the triggering run succeeded.
 #   - workflow_dispatch, for recovery: sign admits only main's file dispatched on main. desktop-sign.yml's
-#     ask-releases-feed job sends it too, from a sign run that ci-rerun-starved dispatched: GitHub fires no workflow_run
-#     for the end of a run that a workflow's own token dispatched.
+#     ask-releases-feed job sends it too, from a sign run that ci-rerun-starved dispatched: no
+#     workflow_run was seen to follow a run that a workflow's own token dispatched (three runs, 2026-12-16 to
+#     2026-12-25), which fits GitHub's rule that events caused by GITHUB_TOKEN start no workflow.
 # A desktop release is three workflow_run levels deep here (desktop release -> desktop sign -> releases feed), GitHub's
 # limit: nothing can chain off this workflow by workflow_run.
 #
