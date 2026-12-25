@@ -1,7 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import {
-  copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync,
+  copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
@@ -11,8 +10,7 @@ import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 
 /**
  * The side-effecting helpers of scripts/ci-local.mjs, each taking its directories as arguments so the tests drive them
- * in a temporary directory: the job environment, the go-release snapshot, the clean tree and the
- * port probe.
+ * in a temporary directory: the job environment, the clean tree and the port probe.
  */
 
 // ---------------------------------------------------------------- the job environment
@@ -44,67 +42,6 @@ export function scrubEnv(env) {
 export function goTmpDir({ env, uid, exists }) {
   if (env.GOTMPDIR) return env.GOTMPDIR;
   return exists('/var/tmp') ? `/var/tmp/dci-${uid}` : null;
-}
-
-// ---------------------------------------------------------------- the go-release snapshot
-
-const marker = (snapDir, p) => join(snapDir, `${p.replaceAll('/', '__')}.pending.json`);
-const copyOf = (snapDir, p) => join(snapDir, p.replaceAll('/', '__'));
-
-/**
- * Copies `<root>/<p>` aside before a job that rewrites it. The pending marker is written only once the copy is complete,
- * so a marker always names a whole snapshot; a marker left by a run that died is restored first (recoverSnapshots).
- */
-export function takeSnapshot(root, snapDir, p) {
-  recoverSnapshots(root, snapDir);
-  mkdirSync(snapDir, { recursive: true });
-  const from = join(root, p);
-  const to = copyOf(snapDir, p);
-  rmSync(to, { recursive: true, force: true });
-  const existed = existsSync(from);
-  if (existed) cpSync(from, to, { recursive: true, verbatimSymlinks: true });
-  const m = marker(snapDir, p);
-  writeFileSync(`${m}.tmp`, JSON.stringify({ path: p, existed }));
-  renameSync(`${m}.tmp`, m);
-}
-
-/**
- * Puts `<root>/<p>` back as the snapshot holds it: copied beside it, then swapped in by rename, so a failed copy leaves
- * the tree as it was and the marker in place for the next run.
- */
-export function restoreSnapshot(root, snapDir, p) {
-  const m = marker(snapDir, p);
-  if (!existsSync(m)) return false;
-  const { existed } = JSON.parse(readFileSync(m, 'utf8'));
-  const target = join(root, p);
-  const tag = `${process.pid}-${randomBytes(4).toString('hex')}`;
-  const incoming = join(dirname(target), `.${basename(target)}.ci-local-restore-${tag}`);
-  const outgoing = join(dirname(target), `.${basename(target)}.ci-local-old-${tag}`);
-  if (existed) cpSync(copyOf(snapDir, p), incoming, { recursive: true, verbatimSymlinks: true });
-  if (existsSync(target)) renameSync(target, outgoing);
-  if (existed) renameSync(incoming, target);
-  rmSync(outgoing, { recursive: true, force: true });
-  rmSync(m, { force: true });
-  rmSync(copyOf(snapDir, p), { recursive: true, force: true });
-  return true;
-}
-
-/** Restores every snapshot a run left pending (it died during go-release) and removes half-done restore copies. */
-export function recoverSnapshots(root, snapDir) {
-  const restored = [];
-  if (!existsSync(snapDir)) return restored;
-  for (const f of readdirSync(snapDir)) {
-    if (!f.endsWith('.pending.json')) continue;
-    const { path } = JSON.parse(readFileSync(join(snapDir, f), 'utf8'));
-    for (const sib of existsSync(dirname(join(root, path))) ? readdirSync(dirname(join(root, path))) : []) {
-      // Half-done restore copies: the snapshot, which the marker vouches for, is restored whole below instead.
-      if (sib.startsWith(`.${basename(path)}.ci-local-restore-`) || sib.startsWith(`.${basename(path)}.ci-local-old-`)) {
-        rmSync(join(dirname(join(root, path)), sib), { recursive: true, force: true });
-      }
-    }
-    if (restoreSnapshot(root, snapDir, path)) restored.push(path);
-  }
-  return restored;
 }
 
 // ---------------------------------------------------------------- the clean tree

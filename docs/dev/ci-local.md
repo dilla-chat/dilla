@@ -36,7 +36,7 @@ Steps that only make sense on GitHub are mapped to local equivalents:
 | `actions/setup-node`, `actions/setup-go` | prerequisite checks against `.nvmrc` and `go.mod` |
 | `actions/upload-artifact` / `download-artifact` | a copy through `target/ci-local/artifacts/<name>/` into the path the later job reads (`internal/mlswasi/testdata`, `artifacts/`, …) |
 | `ci-audio-server.sh` | a check that `pactl info` reaches a running PipeWire-Pulse or PulseAudio server, run inside the loopback-only namespace below |
-| steps that start at the audio server (the old browser-media job; no server.yml job uses this today, the machinery stays) | run inside an unprivileged user + network namespace (`unshare --user --map-root-user --net`, entered with `nsenter --user --net --preserve-credentials`, which an unprivileged nsenter needs to skip `setgroups`). Only loopback and a dummy interface `d0` (10.77.0.2/24, default route via 10.77.0.1 onlink) are up: WebRTC needs a non-loopback host candidate, and the dummy has no physical link and no route to the host: this host's network flaps (Chromium `ERR_NETWORK_CHANGED`) cannot reach the suite. The setup steps before it need the network and run outside. Without unprivileged user namespaces the job fails and names the sysctls; where the namespace cannot be set up (the `dummy` module is not loaded, which a user namespace cannot autoload, or `ip` is missing) it fails and names `modprobe dummy` and iproute2. It never runs unshielded. GitHub CI is unchanged |
+| the steps of a job with `netnsFrom` in `JOB_MAP`, from the one it names (no job uses this today; the machinery is kept for a suite that must not reach the network) | run inside an unprivileged user + network namespace (`unshare --user --map-root-user --net`, entered with `nsenter --user --net --preserve-credentials`, which an unprivileged nsenter needs to skip `setgroups`). Only loopback and a dummy interface `d0` (10.77.0.2/24, default route via 10.77.0.1 onlink) are up: WebRTC needs a non-loopback host candidate, and the dummy has no physical link and no route to the host, so a change of this host's network cannot reach the suite. The setup steps before it need the network and run outside. Without unprivileged user namespaces the job fails and names the sysctls; where the namespace cannot be set up (the `dummy` module is not loaded, which a user namespace cannot autoload, or `ip` is missing) it fails and names `modprobe dummy` and iproute2. It never runs unshielded. GitHub CI is unchanged |
 | `sudo prlimit` (rust-native) | the same `prlimit` without sudo, within the hard limit |
 | the `postgres` service (go-postgres) | a throwaway `podman` (or `docker`) container with the same image, env and initdb args, published on a free local port. `DILLA_TEST_PG` points at that port. The container is removed after the job, on failure, and on Ctrl-C |
 | `changes` | computed in process by `scripts/ci-areas.mjs`: every area for a full run, the diff's areas for `--changed` |
@@ -105,8 +105,7 @@ and locally alike. Tests never key on `CI`, which ci-local sets.
 - The exit status is non-zero when any job failed or was cancelled.
 
 The jobs run on the working tree as it is. go-sqlc and the vectors checks require a clean tree, as CI sees the pushed
-commit, so commit before the run that gates your push. go-release builds the release binaries; they embed no
-browser client, so it needs no `internal/web/dist` and has no snapshot step.
+commit, so commit before the run that gates your push. go-release builds the release binaries, and changes no tracked file.
 
 The run sweeps `target/` and keeps it under a cap of 120 GiB, once before the first job, again whenever a job that ran
 cargo finishes with no other job inside cargo (otherwise at the next finish), and once when the run ends (or is
@@ -141,7 +140,7 @@ The web client is gone from CI and from the repository (`CONTRIBUTING.md`).
 - for the desktop-gpui golden screens: a Vulkan driver, DejaVu Sans, Noto Color Emoji and a font with katakana (the
   gpui-linux job of `desktop-gpui.yml` installs them, but for DejaVu Sans, which its runner image has)
 - a running PipeWire-Pulse or PulseAudio server and `pactl`, for the desktop-gpui audio tests
-- util-linux `unshare` and `nsenter`, iproute2 `ip`, and unprivileged user namespaces (`kernel.unprivileged_userns_clone=1`, `user.max_user_namespaces` above 0, `kernel.apparmor_restrict_unprivileged_userns=0` on Ubuntu 24.04), for browser-media
+- util-linux `unshare` and `nsenter`, iproute2 `ip`, and unprivileged user namespaces (`kernel.unprivileged_userns_clone=1`, `user.max_user_namespaces` above 0, `kernel.apparmor_restrict_unprivileged_userns=0` on Ubuntu 24.04), only for a job with `netnsFrom` (none today)
 - podman or docker, for go-postgres
 - network access to the release hosts that `install-ci-tool.sh` downloads from, to proxy.golang.org (govulncheck), and
   to unicode.org for the profile-text tables

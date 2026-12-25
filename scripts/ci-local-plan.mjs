@@ -20,7 +20,8 @@ import { expressionsAt, parseYaml } from './ci-local-yaml.mjs';
  *   summary is their verdict) or 'steps' (default: the steps run).
  * - group: 'go' and 'e2e' jobs are the ones --stress squeezes.
  * - locks: named locks held for the whole job (jobs that regenerate or check tracked files serialise on 'tracked-tree').
- * - exclusive: nothing else runs beside it; snapshot: paths copied aside before it and put back after it, as it was.
+ * - exclusive: nothing else runs beside it.
+ * - netnsFrom: the run step from which on the job runs in a loopback-only network namespace (no job uses it today).
  * - cleanTree: run steps (exact commands) that run in a copy of the tracked and untracked-unignored files, as on a fresh
  *   checkout: a test that looks at the disk must not see build output the runner never has.
  */
@@ -68,7 +69,8 @@ export const EXTRA_JOBS = {
     languages: ['actions', 'go', 'javascript-typescript', 'rust'],
     install: 'CodeQL CLI not installed: download codeql-bundle-linux64.tar.gz from https://github.com/github/codeql-action/releases, unpack it and put its codeql directory on PATH (or `gh extension install github/gh-codeql && gh codeql set-version latest`).',
   },
-  // The GPUI desktop crates: .github/workflows/desktop-gpui.yml runs the same commands on three OSes, locally Linux only.
+  // The GPUI desktop crates: .github/workflows/desktop-gpui.yml runs the same commands on three OSes, locally Linux only
+  // (ci-local.test.mjs holds the --ignored suites to the workflow's).
   'desktop-gpui': {
     weight: 3,
     // Runs only when one of these areas is on for the diff (a server-only change does not run it).
@@ -104,17 +106,24 @@ export const EXTRA_JOBS = {
       'cargo build -p dilla-testkit --bin dilla-testkit --locked',
       'cargo test -p dilla-client --test dms --locked -- --ignored',
       'cargo test -p dilla-client --test history --locked -- --ignored',
-      'cargo test -p dilla-desktop --test attachments --test diagnostics --test factors --test instances --test messages --test notify --test onboarding --test reactions --test search --test server_settings --test shell --test threads --test user_settings --test voice --test voice_settings --locked -- --ignored --skip parity_',
+      'cargo test -p dilla-desktop --test attachments --test diagnostics --test factors --test hidden_start --test instances --test messages --test notify --test onboarding --test reactions --test ring --test search --test server_settings --test shell --test threads --test user_settings --test voice --test voice_settings --locked -- --ignored --skip parity_',
       'cargo test -p dilla-client --test voice --locked -- --ignored',
       'cargo test -p dilla-client --test ring --locked -- --ignored',
+      'cargo test -p dilla-client --test soundboard --locked -- --ignored',
+      'cargo test -p dilla-client --test avatars --locked -- --ignored',
+      'cargo test -p dilla-client --test structure_retry --locked -- --ignored',
+      'cargo test -p dilla-client --test emoji --locked -- --ignored',
       // The automation build's window, keyboard and fixture tests (review I4: CI built no automation, so the
       // automation-gated suites never ran), and its lint.
       'cargo clippy -p dilla-desktop --all-targets --features automation --locked -- -D warnings',
       'cargo test -p dilla-desktop --features automation --locked',
-      'cargo test -p dilla-desktop --features automation --test bot --test bot_admin --test members --test search --test server_settings --test settings_host --test shell --test sign_in --test user_settings --test voice_settings --locked -- --ignored --skip parity_',
+      'cargo test -p dilla-desktop --features automation --test a11y --test bot --test bot_admin --test members --test search --test server_settings --test settings_host --test shell --test sign_in --test user_settings --test voice_settings --locked -- --ignored --skip parity_',
       'cargo test -p dilla-desktop --features automation --test integration --locked -- --ignored',
+      'cargo test -p dilla-desktop --features testing --test soundboard_e2e --locked -- --ignored',
       'cargo test -p dilla-desktop --test slice --locked -- --ignored',
       'cargo test -p dilla-media --test live --test call --test e2e_call --locked -- --ignored',
+      // Without the camera test, which finds none on CI and would switch this machine's own camera on.
+      'cargo test -p dilla-media --test capture --locked -- --ignored --skip camera_first_frame_within_budget',
       // Live bugs #37: the application-audio tests capture a real pw-play through this machine's own PipeWire session;
       // as in CI (desktop-gpui.yml's PipeWire step), they fail without one instead of passing unmeasured.
       'DILLA_REQUIRE_PIPEWIRE=1 cargo test -p dilla-media --test app_audio --locked -- --ignored',
@@ -561,7 +570,7 @@ export function netnsStepIndexes(job, info) {
 
 /**
  * What the namespace holder runs inside: loopback up, plus a dummy interface with a private address and a default route.
- * Chromium and LiveKit need a non-loopback host candidate for WebRTC; the dummy has no physical link, so nothing in the
+ * WebRTC needs a non-loopback host candidate; the dummy has no physical link, so nothing in the
  * namespace routes to the host and no host interface change reaches it.
  */
 export const NS_SETUP = 'ip link set lo up && ip link add d0 type dummy && ip addr add 10.77.0.2/24 dev d0 && ip link set d0 up && ip route add default via 10.77.0.1 dev d0 onlink';
@@ -586,10 +595,10 @@ export const USERNS_PROBE_ARGS = ['--user', '--map-root-user', '--net', '--', 't
  */
 export function loopbackNamespaceProblem(userns, setup) {
   if (userns.status !== 0) {
-    return `unprivileged user namespaces are unavailable, so the browser-media job cannot run in its loopback-only network namespace (it never runs unshielded): enable them with sysctl kernel.unprivileged_userns_clone=1, raise user.max_user_namespaces above 0, and on Ubuntu 24.04 set kernel.apparmor_restrict_unprivileged_userns=0\n${userns.stderr ?? ''}`.trimEnd();
+    return `unprivileged user namespaces are unavailable, so the job cannot run in its loopback-only network namespace (it never runs unshielded): enable them with sysctl kernel.unprivileged_userns_clone=1, raise user.max_user_namespaces above 0, and on Ubuntu 24.04 set kernel.apparmor_restrict_unprivileged_userns=0\n${userns.stderr ?? ''}`.trimEnd();
   }
   if (setup === undefined || setup.status === 0) return null;
-  return `the browser-media job's loopback-only network namespace could not be set up (it never runs unshielded): it needs iproute2's ip on PATH and the dummy network module, which an unprivileged user namespace cannot load itself: load it with modprobe dummy as root (or list dummy in /etc/modules-load.d/)\n${setup.stderr ?? ''}`.trimEnd();
+  return `the job's loopback-only network namespace could not be set up (it never runs unshielded): it needs iproute2's ip on PATH and the dummy network module, which an unprivileged user namespace cannot load itself: load it with modprobe dummy as root (or list dummy in /etc/modules-load.d/)\n${setup.stderr ?? ''}`.trimEnd();
 }
 
 /** The `INCONCLUSIVE <test>: <evidence>` lines a job's tests appended to its DILLA_INCONCLUSIVE_FILE, in order, without duplicates. */

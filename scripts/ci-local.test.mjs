@@ -15,8 +15,7 @@ import {
 import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking, scriptUsesCargo } from './ci-local.mjs';
 import { checkLocalMirror, DESKTOP_NODE_TESTS } from './check-ci-workflow.mjs';
 import {
-  SCRUBBED_ENV, targetCapBytes, buildCleanTree, busyPorts, capTarget, cargoBusy, goTmpDir, recoverSnapshots, restoreSnapshot, runTargetCap, scrubEnv,
-  takeSnapshot,
+  SCRUBBED_ENV, targetCapBytes, buildCleanTree, busyPorts, capTarget, cargoBusy, goTmpDir, runTargetCap, scrubEnv,
 } from './ci-local-fs.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -194,6 +193,19 @@ test('--changed: a Go file runs the Go jobs and the release build, not the vecto
   // rust-native runs for its artifact; its lint and test steps are shared-gated.
   const fmt = job('rust-native').steps.find((s) => s.run === 'cargo fmt --all --check');
   assert.equal(evalIf(fmt.if, { outputs, steps: {} }), false);
+});
+
+// The local job claims the workflow's commands: a suite CI runs with --ignored must run here too.
+test('the local desktop-gpui job runs every ignored suite the workflow runs', () => {
+  const workflow = readFileSync(join(ROOT, '.github', 'workflows', 'desktop-gpui.yml'), 'utf8');
+  const ignored = (lines) => new Set(lines.filter((line) => /\bcargo test -p \S+ .*-- .*--ignored\b/.test(line)).flatMap((line) => {
+    const suites = [...line.matchAll(/ --test (\S+)/g)].map((m) => m[1]);
+    return (suites.length ? suites : ['(all)']).map((suite) => `${/-p (\S+)/.exec(line)[1]} ${suite}`);
+  }));
+  const inCi = ignored(workflow.split('\n'));
+  assert.ok(inCi.size > 50, `only ${inCi.size} suites read from the workflow`);
+  const here = ignored(EXTRA_JOBS['desktop-gpui'].script);
+  assert.deepEqual([...inCi].filter((suite) => !here.has(suite)), []);
 });
 
 test('a desktop-only diff runs desktop-gpui locally and a server-only diff does not', () => {
@@ -374,65 +386,6 @@ test('F1: every database or credential variable the Go code reads is scrubbed', 
 });
 
 const scratch = () => mkdtempSync(join(tmpdir(), 'ci-local-test-'));
-const tree = (dir) => (existsSync(dir) ? readdirSync(dir).sort().map((f) => `${f}=${readFileSync(join(dir, f), 'utf8')}`) : null);
-
-test('F2/F7: a snapshot is restored whole, and swapped in by rename', () => {
-  const root = scratch();
-  const snaps = join(root, 'snaps');
-  mkdirSync(join(root, 'internal/web/dist'), { recursive: true });
-  writeFileSync(join(root, 'internal/web/dist/index.html'), 'placeholder');
-  writeFileSync(join(root, 'internal/web/dist/dilla-manifest.json'), '{}');
-  takeSnapshot(root, snaps, 'internal/web/dist');
-  rmSync(join(root, 'internal/web/dist'), { recursive: true });
-  mkdirSync(join(root, 'internal/web/dist'));
-  writeFileSync(join(root, 'internal/web/dist/index.html'), 'the real client');
-  writeFileSync(join(root, 'internal/web/dist/app.js'), 'js');
-  assert.equal(restoreSnapshot(root, snaps, 'internal/web/dist'), true);
-  assert.deepEqual(tree(join(root, 'internal/web/dist')), ['dilla-manifest.json={}', 'index.html=placeholder']);
-  assert.deepEqual(readdirSync(join(root, 'internal/web')), ['dist'], 'no restore siblings are left');
-  assert.deepEqual(readdirSync(snaps), [], 'the marker and the copy are gone');
-  assert.equal(restoreSnapshot(root, snaps, 'internal/web/dist'), false, 'nothing pending: nothing restored');
-  rmSync(root, { recursive: true, force: true });
-});
-
-test('F2: a snapshot a killed run left pending is restored at the next start, before a new snapshot is taken', () => {
-  const root = scratch();
-  const snaps = join(root, 'snaps');
-  mkdirSync(join(root, 'd'));
-  writeFileSync(join(root, 'd/index.html'), 'placeholder');
-  takeSnapshot(root, snaps, 'd');
-  // The run dies mid go-release: the real client is in the tree, plus a half-done restore copy beside it.
-  writeFileSync(join(root, 'd/index.html'), 'the real client');
-  mkdirSync(join(root, '.d.ci-local-restore-123-abcd'));
-  // A naive next run would snapshot "the real client" as the original; takeSnapshot recovers first.
-  takeSnapshot(root, snaps, 'd');
-  assert.deepEqual(tree(join(root, 'd')), ['index.html=placeholder']);
-  assert.deepEqual(readdirSync(root).sort(), ['d', 'snaps']);
-  writeFileSync(join(root, 'd/index.html'), 'the real client again');
-  assert.deepEqual(recoverSnapshots(root, snaps), ['d']);
-  assert.deepEqual(tree(join(root, 'd')), ['index.html=placeholder']);
-  assert.deepEqual(recoverSnapshots(root, snaps), []);
-  rmSync(root, { recursive: true, force: true });
-});
-
-test('F2: a snapshot of a path that did not exist restores to no path; a run that died between the renames heals', () => {
-  const root = scratch();
-  const snaps = join(root, 'snaps');
-  takeSnapshot(root, snaps, 'gone');
-  mkdirSync(join(root, 'gone'));
-  assert.deepEqual(recoverSnapshots(root, snaps), ['gone']);
-  assert.equal(existsSync(join(root, 'gone')), false);
-  mkdirSync(join(root, 'd'));
-  writeFileSync(join(root, 'd/x'), 'orig');
-  takeSnapshot(root, snaps, 'd');
-  // Died after moving the target aside and before moving the restored copy in: the target is missing.
-  mkdirSync(join(root, '.d.ci-local-old-1-ff'));
-  rmSync(join(root, 'd'), { recursive: true });
-  assert.deepEqual(recoverSnapshots(root, snaps), ['d']);
-  assert.deepEqual(tree(join(root, 'd')), ['x=orig']);
-  assert.deepEqual(readdirSync(root).sort(), ['d', 'snaps']);
-  rmSync(root, { recursive: true, force: true });
-});
 
 test('F4: the port probe reports a port something already binds, and a free one as free', async () => {
   const srv = createServer();
@@ -590,7 +543,7 @@ test('the_desktop_extra_jobs_keep_bot_host_data_on_disk_too', () => {
 // ---------------------------------------------------------------- the loopback-only namespace
 
 test('a_job_with_netnsFrom_runs_from_that_step_to_its_end_in_the_loopback_namespace', () => {
-  // No server.yml job uses the namespace today (the browser-media suite left with the web client); the machinery stays
+  // No server.yml job uses the namespace today (its last one left with the web client); the machinery stays
   // for the next suite that must not reach the network.
   const j = { name: 'x', steps: [{ run: 'go mod download' }, { run: 'sh scripts/ci-audio-server.sh' }, { run: 'npm test' }] };
   const inside = [...netnsStepIndexes(j, { netnsFrom: 'sh scripts/ci-audio-server.sh' })].map((n) => j.steps[n].run);
