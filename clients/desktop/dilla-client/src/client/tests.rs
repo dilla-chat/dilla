@@ -1,6 +1,7 @@
 //! The client's own decisions: how a refused session is renewed, where `start` may be called, and a poisoned core.
 
-use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -196,11 +197,15 @@ fn offline_parts_on(
 }
 
 /// An instance answering the structure routes of one community (`COMMUNITY`, its channels vault and general, @everyone
-/// `EVERYONE`), whose `vault` has an @everyone overwrite denying viewing.
+/// `EVERYONE`), whose `vault` has an @everyone overwrite denying viewing; or of two ([`Canned::second`]): `OTHER` has
+/// its channel other-vault, private the same way.
 struct Canned {
     socket: Arc<SocketRequests>,
-    /// What the roles and overwrites reads answer: 200 with the rows, else this status with its code.
-    private_status: AtomicU16,
+    /// The communities served, and what the roles and overwrites reads of each answer: 200 with the rows, else this
+    /// status with its code.
+    private_status: Mutex<BTreeMap<[u8; 16], u16>>,
+    /// The communities whose roles were asked for, in order.
+    private_reads: Mutex<Vec<[u8; 16]>>,
     /// When each structure read began (its read of the communities).
     structure_reads: Mutex<Vec<tokio::time::Instant>>,
 }
@@ -209,6 +214,23 @@ const COMMUNITY: [u8; 16] = [1; 16];
 const VAULT: [u8; 16] = [2; 16];
 const GENERAL: [u8; 16] = [3; 16];
 const EVERYONE: [u8; 16] = [4; 16];
+const OTHER: [u8; 16] = [5; 16];
+const OTHER_VAULT: [u8; 16] = [6; 16];
+
+impl Canned {
+    /// The private reads of `community` answer `status` from now on.
+    fn answers(&self, community: [u8; 16], status: u16) {
+        self.private_status
+            .lock()
+            .unwrap()
+            .insert(community, status);
+    }
+
+    /// Serves `OTHER` too, whose private reads answer `status`.
+    fn second(&self, status: u16) {
+        self.answers(OTHER, status);
+    }
+}
 
 impl crate::sync::requests::RequestSink for Canned {
     fn send_now(&self, frame: Vec<u8>) -> Result<(), crate::seams::GatewayError> {
@@ -235,18 +257,25 @@ impl crate::sync::requests::RequestSink for Canned {
             ])
         };
         let private = route.ends_with("/roles") || route.ends_with("/overwrites");
-        let private_status = self.private_status.load(Ordering::Acquire);
+        let served = self.private_status.lock().unwrap().clone();
+        let other = route.contains(&CommunityId(OTHER).hex());
+        let community = if other { OTHER } else { COMMUNITY };
+        let private_status = served[&community];
+        if route.ends_with("/roles") {
+            self.private_reads.lock().unwrap().push(community);
+        }
         let (status, body) = if private && private_status != 200 {
             let code = match private_status {
                 403 => "E_FORBIDDEN",
                 429 => "E_RATE_LIMITED",
+                500 => "E_INTERNAL",
                 _ => "E_UNAVAILABLE",
             };
             let e = Value::Array(vec![text(code), text(""), Value::Null]);
             (private_status.into(), e.encode())
         } else if route.ends_with("/overwrites") {
             let row = Value::Array(vec![
-                bytes(VAULT),
+                bytes(if other { OTHER_VAULT } else { VAULT }),
                 uint(0),
                 bytes(EVERYONE),
                 uint(0),
@@ -266,10 +295,12 @@ impl crate::sync::requests::RequestSink for Canned {
             ]);
             (200, Value::Array(vec![row]).encode())
         } else if route.ends_with("/channels") {
-            (
-                200,
-                Value::Array(vec![channel(VAULT, "vault"), channel(GENERAL, "general")]).encode(),
-            )
+            let rows = if other {
+                vec![channel(OTHER_VAULT, "other-vault")]
+            } else {
+                vec![channel(VAULT, "vault"), channel(GENERAL, "general")]
+            };
+            (200, Value::Array(rows).encode())
         } else if route.ends_with("/members") {
             (200, Value::Array(Vec::new()).encode())
         } else {
@@ -277,13 +308,10 @@ impl crate::sync::requests::RequestSink for Canned {
                 .lock()
                 .unwrap()
                 .push(tokio::time::Instant::now());
-            let row = Value::Array(vec![
-                bytes(COMMUNITY),
-                text("Midgard"),
-                bytes([9; 16]),
-                uint(1),
-            ]);
-            (200, Value::Array(vec![row]).encode())
+            let row = |id: &[u8; 16]| {
+                Value::Array(vec![bytes(*id), text("Midgard"), bytes([9; 16]), uint(1)])
+            };
+            (200, Value::Array(served.keys().map(row).collect()).encode())
         };
         let reply = frames::encode(&frames::Frame {
             op: Op::RESPONSE,
@@ -310,13 +338,13 @@ fn canned_publisher(
     let socket = SocketRequests::new();
     let canned = Arc::new(Canned {
         socket: socket.clone(),
-        private_status: AtomicU16::new(private_status),
+        private_status: Mutex::new(BTreeMap::from([(COMMUNITY, private_status)])),
+        private_reads: Mutex::default(),
         structure_reads: Mutex::default(),
     });
     socket.attach_sink(Some(canned.clone()));
     socket.on_ready("one".into());
-    let (tx, _updates) = mpsc::unbounded_channel();
-    p.api = client_api(http, socket, auth, core, &tx);
+    p.api = client_api(http, socket, auth, core, &p.updates);
     (p, rx, canned)
 }
 
@@ -405,10 +433,10 @@ async fn read_once(p: &mut Publisher) -> bool {
     p.on_structure_read(seq, loaded).await
 }
 
-/// The next retry's update and how long it took to come, or `None` when none comes within 10 minutes.
+/// The next retry's update and how long it took to come, or `None` when none comes within an hour.
 async fn next_retry(rx: &mut mpsc::UnboundedReceiver<Update>) -> Option<(Duration, u64)> {
     let from = tokio::time::Instant::now();
-    tokio::time::timeout(Duration::from_secs(600), async {
+    tokio::time::timeout(Duration::from_secs(3600), async {
         loop {
             match rx.recv().await {
                 Some(Update::StructureRetry(generation)) => return (from.elapsed(), generation),
@@ -453,7 +481,7 @@ async fn a_privacy_read_that_failed_for_now_is_owed_again_and_the_retry_sets_the
         );
         let (_, generation) = next_retry(&mut rx).await.expect("a retry comes");
         assert!(p.retry_due(generation), "and it is due");
-        canned.private_status.store(200, Ordering::Release);
+        canned.answers(COMMUNITY, 200);
         assert!(!read_once(&mut p).await);
         assert!(locked(&p, VAULT), "the retry sets the lock");
         assert!(!locked(&p, GENERAL));
@@ -463,22 +491,118 @@ async fn a_privacy_read_that_failed_for_now_is_owed_again_and_the_retry_sets_the
     }
 }
 
-/// The structure lands each time, but its privacy read keeps failing: a landed read does not start the back-off again.
-#[tokio::test(start_paused = true)]
-async fn privacy_reads_failing_in_a_row_back_off() {
-    let (mut p, mut rx, _canned) = canned_publisher(503);
-    for delay_ms in [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000] {
-        assert!(!read_once(&mut p).await);
-        let (waited, generation) = next_retry(&mut rx).await.expect("a retry comes");
+/// Lands partial reads until the retry gives up: the fifth in a row waits for nothing.
+async fn fail_until_given_up(p: &mut Publisher, rx: &mut mpsc::UnboundedReceiver<Update>) {
+    for delay_ms in [1_000, 2_000, 4_000, 8_000] {
+        assert!(!read_once(p).await);
+        let (waited, generation) = next_retry(rx).await.expect("a retry comes");
         assert_backed_off(waited, delay_ms);
         assert!(p.retry_due(generation));
     }
+    assert!(!read_once(p).await);
+    assert!(next_retry(rx).await.is_none(), "no sixth read for an hour");
 }
 
-/// Two partial reads land before the first one's wait is over (an op 54 between them): one retry comes, not two.
+/// The structure lands each time, but its privacy read keeps failing: a landed read does not start the back-off again,
+/// and after five such reads in a row the timer stops. The community stays owed: the next change reads it.
+#[tokio::test(start_paused = true)]
+async fn privacy_reads_failing_in_a_row_back_off_and_stop_but_stay_owed() {
+    let (mut p, mut rx, canned) = canned_publisher(500);
+    fail_until_given_up(&mut p, &mut rx).await;
+    assert_eq!(
+        p.privacy_due,
+        Some(HashSet::from([CommunityId(COMMUNITY)])),
+        "still owed"
+    );
+    // A change of another community asks again, for the owed one too.
+    canned.answers(COMMUNITY, 200);
+    p.note_structure(Some(CommunityId(OTHER)));
+    assert!(!read_once(&mut p).await);
+    assert!(locked(&p, VAULT), "the lock is set");
+    assert_eq!(p.privacy_due, named(&[]));
+}
+
+/// A read that lands whole, or a ready, starts the count of partial reads and their back-off again.
+#[tokio::test(start_paused = true)]
+async fn a_whole_read_or_a_ready_starts_the_partial_count_again() {
+    let (mut p, mut rx, canned) = canned_publisher(500);
+    for _ in 0..3 {
+        assert!(!read_once(&mut p).await);
+        let (_, generation) = next_retry(&mut rx).await.expect("a retry comes");
+        assert!(p.retry_due(generation));
+    }
+    canned.answers(COMMUNITY, 200);
+    assert!(!read_once(&mut p).await);
+    canned.answers(COMMUNITY, 500);
+    p.note_structure(Some(CommunityId(COMMUNITY)));
+    fail_until_given_up(&mut p, &mut rx).await;
+    assert!(p.on_connection(ConnectionEvent::Ready(Box::new(bare_ready()))));
+    fail_until_given_up(&mut p, &mut rx).await;
+}
+
+/// Failing privacy reads do not slow the retry of a whole read that fails after them: it has its own first wait.
+#[tokio::test(start_paused = true)]
+async fn partial_reads_do_not_slow_the_retry_of_a_failed_whole_read() {
+    let (mut p, mut rx, _canned) = canned_publisher(500);
+    for _ in 0..3 {
+        assert!(!read_once(&mut p).await);
+        let (_, generation) = next_retry(&mut rx).await.expect("a retry comes");
+        assert!(p.retry_due(generation));
+    }
+    let seq = p.structure.start();
+    fail_read(&mut p, seq, named(&[1]));
+    let (waited, _) = next_retry(&mut rx).await.expect("a retry comes");
+    assert_backed_off(waited, 1_000);
+}
+
+/// One community's privacy read fails and the other's succeeds: that one's lock is set, the failed one keeps its old
+/// flag, and only the failed one is owed and asked for again.
+#[tokio::test(start_paused = true)]
+async fn a_failed_privacy_read_leaves_the_other_communitys_alone() {
+    let (mut p, mut rx, canned) = canned_publisher(200);
+    canned.second(200);
+    assert!(!read_once(&mut p).await);
+    assert!(locked(&p, VAULT) && locked(&p, OTHER_VAULT));
+    // The other's lock is wrong here, so that only its own read can set it.
+    for c in &mut p.state.channels {
+        c.private = c.id == ChannelId(VAULT);
+    }
+    canned.answers(COMMUNITY, 500);
+    p.note_structure(None);
+    assert!(!read_once(&mut p).await);
+    assert!(locked(&p, OTHER_VAULT), "read: its lock is set");
+    assert!(locked(&p, VAULT), "failed: the old flag is kept");
+    assert_eq!(p.privacy_due, Some(HashSet::from([CommunityId(COMMUNITY)])));
+    let (_, generation) = next_retry(&mut rx).await.expect("a retry comes");
+    assert!(p.retry_due(generation));
+    canned.private_reads.lock().unwrap().clear();
+    assert!(!read_once(&mut p).await);
+    assert_eq!(
+        *canned.private_reads.lock().unwrap(),
+        [COMMUNITY],
+        "only the failed one is asked again"
+    );
+}
+
+/// However many communities' privacy reads fail in one structure read, the diagnostics (20 entries) get one entry a code.
+#[tokio::test(start_paused = true)]
+async fn a_structure_read_records_a_privacy_failure_once() {
+    let (mut p, mut rx, canned) = canned_publisher(500);
+    canned.second(500);
+    for _ in 0..2 {
+        assert!(!read_once(&mut p).await);
+        let mut recorded = 0;
+        while let Ok(update) = rx.try_recv() {
+            recorded += usize::from(matches!(update, Update::Apply(_)));
+        }
+        assert_eq!(recorded, 1, "one entry a read");
+    }
+}
+
+/// A partial read that lands while a retry is still pending (nobody has taken it yet) starts no second wait.
 #[tokio::test(start_paused = true)]
 async fn a_second_failed_privacy_read_starts_no_second_wait() {
-    let (mut p, mut rx, _canned) = canned_publisher(503);
+    let (mut p, mut rx, _canned) = canned_publisher(500);
     assert!(!read_once(&mut p).await);
     p.note_structure(Some(CommunityId(COMMUNITY)));
     assert!(!read_once(&mut p).await);
@@ -495,28 +619,29 @@ async fn a_refused_privacy_read_is_not_retried() {
     assert!(next_retry(&mut rx).await.is_none(), "no retry comes");
 }
 
-/// The publisher's own loop over 10 minutes: a refused privacy read is one structure read in all; one that keeps failing
-/// for now is read again after 1 s, 2 s, 4 s, 8 s, 16 s and then every 30 s, never sooner.
+/// The publisher's own loop: a refused privacy read is one structure read in an hour; one that keeps failing for now is
+/// five, 1 s, 2 s, 4 s and 8 s apart. A community change after that is one more, not another five.
 #[tokio::test(start_paused = true)]
-async fn the_publishers_loop_reads_again_only_for_a_failure_that_may_pass_and_backs_off() {
-    for status in [403, 503] {
+async fn the_publishers_loop_reads_again_only_for_a_failure_that_may_pass_and_stops() {
+    let hour = Duration::from_secs(3600);
+    for (status, expected) in [(403, 1), (500, 5)] {
         let (p, rx, canned) = canned_publisher(status);
         let updates = p.updates.clone();
         let running = tokio::spawn(p.run(rx));
         updates.send(Update::Structure).unwrap();
-        tokio::time::sleep(Duration::from_secs(600)).await;
-        running.abort();
+        tokio::time::sleep(hour).await;
         let reads = canned.structure_reads.lock().unwrap().clone();
-        if status == 403 {
-            assert_eq!(reads.len(), 1, "a refusal is not read again");
-            continue;
+        assert_eq!(reads.len(), expected, "{status}");
+        for (w, delay_ms) in reads.windows(2).zip([1_000, 2_000, 4_000, 8_000]) {
+            assert_backed_off(w[1] - w[0], delay_ms);
         }
-        let gaps: Vec<Duration> = reads.windows(2).map(|w| w[1] - w[0]).collect();
-        assert!(gaps.len() > 6, "it is read again: {gaps:?}");
-        let least = [1, 2, 4, 8, 16].into_iter().chain(std::iter::repeat(30));
-        for (gap, least) in gaps.iter().zip(least) {
-            assert!(*gap >= Duration::from_secs(least), "{gaps:?}");
-        }
+        updates
+            .send(Update::StructureOf(CommunityId(COMMUNITY)))
+            .unwrap();
+        tokio::time::sleep(hour).await;
+        let reads = canned.structure_reads.lock().unwrap().len();
+        assert_eq!(reads, expected + 1, "{status}: a change reads once more");
+        running.abort();
     }
 }
 

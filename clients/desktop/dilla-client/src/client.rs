@@ -246,9 +246,11 @@ fn client_api(
         auth,
         core,
         Arc::new(move |code: &str| {
-            let _ = refused_errors.send(Update::Apply(Box::new(
-                crate::features::diagnostics::error_update(code),
-            )));
+            if first_in_structure_read(code) {
+                let _ = refused_errors.send(Update::Apply(Box::new(
+                    crate::features::diagnostics::error_update(code),
+                )));
+            }
             refusal_recorded(code);
             if code == "E_FACTOR_REQUIRED" {
                 let _ = refusals.send(Update::FactorRequired);
@@ -2044,8 +2046,6 @@ pub mod read_faults {
     }
 }
 
-/// Reads the structure. `privacy` names the communities whose roles and overwrites are read too (`None`: every one); the
-/// others are left out of `Loaded::private` and carry their flags ([`carry_private`]).
 /// Why a structure read failed: the HTTP status (0: none) and the error code, which are all the log says of it, and
 /// what [`ClientError::Sync`] carries for a caller that reads the structure itself.
 #[derive(Debug)]
@@ -2070,7 +2070,12 @@ fn structure_retry_delay_ms(previous: u64) -> u64 {
     }
 }
 
-/// The retry of a failed structure read: one pending at a time, whose wait grows with each failure in a row.
+/// The partial reads in a row ([`StructureRetry::partial`]) after which no retry follows. Each one reads every channel and
+/// member again for a lock, and a fault of the roles route alone may never pass.
+const MAX_PARTIAL_READS: u32 = 5;
+
+/// The retry of a structure read that failed, or that landed without some community's privacy ([`Loaded::unread`]): one
+/// wait at a time, which grows with each such read in a row (the two are counted apart).
 #[derive(Default)]
 struct StructureRetry {
     /// A read failed and none has landed since: the next retry (or ready) reads again.
@@ -2080,13 +2085,28 @@ struct StructureRetry {
     failed_seq: u64,
     /// A wait is running: no second one is started.
     pending: bool,
-    /// The wait before the last retry (0: none since a read landed with all the privacy it read, or a ready came).
+    /// The wait before the last retry of a failed read (0: none since a read landed or a ready came).
     delay_ms: u64,
+    /// The reads in a row that landed without some community's privacy: at [`MAX_PARTIAL_READS`] the retry gives up. The
+    /// community stays owed, so the next structure read for any reason (an op 54, a ready) asks again. A read that
+    /// lands with all the privacy it was to read, or a ready, starts the count again.
+    partial: u32,
     /// Which wait may still end the failure: a ready starts a new count, and the waits before it end unheard.
     generation: u64,
 }
 
+/// Reads the structure. `privacy` names the communities whose roles and overwrites are read too (`None`: every one); the
+/// others are left out of `Loaded::private` and carry their flags ([`carry_private`]).
 async fn load_structure(
+    api: &Api,
+    privacy: Option<&HashSet<CommunityId>>,
+) -> Result<Loaded, StructureError> {
+    STRUCTURE_REFUSALS
+        .scope(Default::default(), read_structure(api, privacy))
+        .await
+}
+
+async fn read_structure(
     api: &Api,
     privacy: Option<&HashSet<CommunityId>>,
 ) -> Result<Loaded, StructureError> {
@@ -2156,6 +2176,16 @@ tokio::task_local! {
     /// While a command runs under [`guarded`]: the stable code the Api refusal hook last recorded for it, so the
     /// command's failure with that same code is not recorded a second time (integration-1 follow-up 4).
     static REFUSAL_RECORDED: std::cell::RefCell<Option<String>>;
+    /// While a structure read runs ([`load_structure`]): the codes the Api refusal hook recorded for it. One route
+    /// failing for every community is then one entry in the diagnostics' short list, not one a community.
+    static STRUCTURE_REFUSALS: std::cell::RefCell<HashSet<String>>;
+}
+
+/// Whether the Api refusal hook is to record `code`: always, but once in one structure read.
+fn first_in_structure_read(code: &str) -> bool {
+    STRUCTURE_REFUSALS
+        .try_with(|seen| seen.borrow_mut().insert(code.to_owned()))
+        .unwrap_or(true)
 }
 
 /// The Api refusal hook recorded `code`: a command running under [`guarded`] notes it (outside one, nothing to note).
@@ -2587,8 +2617,9 @@ struct Publisher {
     pages: HashMap<ChannelId, OpenPage>,
     not_member: HashSet<GroupId>,
     /// The communities whose roles and overwrites the next structure read fetches (the lock in the channel list): `None`
-    /// is every community (the first read, a ready, a refresh), `Some` the ones an op 54 named since the last read. Every
-    /// other community keeps its flags ([`carry_private`]), so a re-read costs two requests, not two per community.
+    /// is every community (the first read, a ready, a refresh), `Some` the ones an op 54 named since the last read and
+    /// those whose read failed for now or did not land. Every other community keeps its flags ([`carry_private`]), so a
+    /// re-read costs two requests, not two per community.
     privacy_due: Option<HashSet<CommunityId>>,
     resyncing: HashSet<GroupId>,
     /// The communities the last structure load listed, with their names (`None` before the first): one listed again
@@ -3259,6 +3290,7 @@ impl Publisher {
                 self.removals_due = true;
                 // The failures before this ready do not slow the read it starts, and their waits end unheard.
                 self.structure_retry.delay_ms = 0;
+                self.structure_retry.partial = 0;
                 self.structure_retry.generation += 1;
                 self.structure_retry.pending = false;
                 // The first list's window for late refusals ends: this ready's resyncs answer for themselves.
@@ -3623,17 +3655,29 @@ impl Publisher {
             self.structure_retry.failed = true;
             self.structure_retry.failed_seq = self.structure_retry.failed_seq.max(seq);
         }
-        self.wait_to_retry();
-    }
-
-    /// Starts the wait before the structure is read again (1 s doubling to 30 s, with jitter), unless one is running.
-    fn wait_to_retry(&mut self) {
         if self.structure_retry.pending {
             return;
         }
-        self.structure_retry.pending = true;
         let delay = structure_retry_delay_ms(self.structure_retry.delay_ms);
         self.structure_retry.delay_ms = delay;
+        self.wait_to_retry(delay);
+    }
+
+    /// A read landed without some community's privacy (owed again already): it is read again after 1 s, 2 s, 4 s and 8 s,
+    /// then not by itself ([`MAX_PARTIAL_READS`]). These waits have their own count, so they do not slow the retry of a
+    /// read that fails after them; one that fails while such a wait runs shares it (at most 10 s with its jitter).
+    fn privacy_failed(&mut self) {
+        let retry = &mut self.structure_retry;
+        retry.partial = retry.partial.saturating_add(1);
+        if retry.partial < MAX_PARTIAL_READS && !retry.pending {
+            let delay = 1_000 << (retry.partial - 1);
+            self.wait_to_retry(delay);
+        }
+    }
+
+    /// Starts the wait of `delay` ms, with jitter, before the structure is read again. The caller saw that none runs.
+    fn wait_to_retry(&mut self, delay: u64) {
+        self.structure_retry.pending = true;
         let wait = Duration::from_millis(delay + crate::sync::requests::jitter_ms(delay / 4 + 1));
         let updates = self.updates.clone();
         let generation = self.structure_retry.generation;
@@ -3673,21 +3717,22 @@ impl Publisher {
 
     /// A structure read ended: it lands unless a newer one has. Answers whether the structure is to be read again at once
     /// (a read that did not land owes its privacy). One that landed without some community's privacy
-    /// ([`Loaded::unread`]) owes that, and it is read after the retry's wait; the back-off then goes on, since starting it
-    /// again on every such read would read the structure every second.
+    /// ([`Loaded::unread`]) owes that, and it is read after a wait, a few times ([`Self::privacy_failed`]). The count of
+    /// those starts again with a read that got all it asked for, even if an older read still out owes another community:
+    /// that takes an op 54 each time, so it does not repeat by itself.
     async fn on_structure_read(&mut self, seq: u64, loaded: Loaded) -> bool {
         if self.structure.lands(seq) {
             let unread = loaded.unread.clone();
             if seq >= self.structure_retry.failed_seq {
                 self.structure_retry.failed = false;
-                if unread.is_empty() {
-                    self.structure_retry.delay_ms = 0;
-                }
+                self.structure_retry.delay_ms = 0;
             }
             self.on_loaded(loaded).await;
-            if !unread.is_empty() {
+            if unread.is_empty() {
+                self.structure_retry.partial = 0;
+            } else {
                 self.privacy_unread(Some(unread));
-                self.wait_to_retry();
+                self.privacy_failed();
             }
             false
         } else {
