@@ -60,6 +60,8 @@ pub(super) struct Lang {
     line_comments: &'static [&'static str],
     /// Where a line comment may start.
     comment_after: After,
+    /// What looks like a line comment and is none: PHP's attributes (`#[…]`).
+    no_comment: Option<&'static str>,
     block: Option<Block>,
     /// Longest opener first.
     strings: &'static [Form],
@@ -79,6 +81,10 @@ pub(super) struct Lang {
     word_rest: &'static str,
     /// What a word may end with (Ruby's `nil?`).
     word_tail: &'static str,
+    /// `1'000` is one number.
+    digit_quotes: bool,
+    /// `2026-12-25T08:00:00Z` is one number.
+    dates: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -197,6 +203,7 @@ pub(super) fn highlight(lang: &Lang, code: &str) -> Vec<Vec<Token>> {
         last_close: vec![None; lang.strings.len()],
         state: State::Code,
         tag: false,
+        text_until: None,
         continued: false,
     };
     (0..lexer.lines.len())
@@ -253,6 +260,8 @@ struct Lexer<'a> {
     state: State,
     /// Markup: inside a tag.
     tag: bool,
+    /// Markup: the closing tag that ends the text of the `<script>` or `<style>` whose tag is open or was the last one.
+    text_until: Option<&'static str>,
     /// Dockerfile: this line goes on from the one before.
     continued: bool,
 }
@@ -282,6 +291,14 @@ fn starts(s: &[char], at: usize, what: &str) -> bool {
     what.chars().all(|c| {
         i += 1;
         s.get(i - 1) == Some(&c)
+    })
+}
+
+fn starts_any_case(s: &[char], at: usize, what: &str) -> bool {
+    let mut i = at;
+    what.chars().all(|c| {
+        i += 1;
+        s.get(i - 1).is_some_and(|s| s.eq_ignore_ascii_case(&c))
     })
 }
 
@@ -350,8 +367,8 @@ fn number(lang: &Lang, s: &[char], at: usize) -> usize {
                 hex == matches!(s[i - 1], 'p' | 'P')
             }
             // A date and a time.
-            '-' | ':' => lang.key == KeyRule::Toml && next.is_ascii_digit(),
-            '\'' => lang.raw == Raw::Cpp && next.is_ascii_alphanumeric(),
+            '-' | ':' => lang.dates && next.is_ascii_digit(),
+            '\'' => lang.digit_quotes && next.is_ascii_alphanumeric(),
             '%' => lang.key == KeyRule::Css,
             _ => word_char(c),
         };
@@ -592,8 +609,7 @@ impl Lexer<'_> {
                 After::NoWord => !before.is_some_and(word_char),
                 After::NoColon => before != Some(':'),
             }
-            // A PHP attribute.
-            && !(self.lang.key == KeyRule::Variable { scoped: false } && starts(s, at, "#["))
+            && !self.lang.no_comment.is_some_and(|n| starts(s, at, n))
     }
 
     fn code(&mut self, s: &[char], out: &mut Out) {
@@ -865,6 +881,14 @@ impl Lexer<'_> {
         while i < s.len() {
             let c = s[i];
             if !self.tag {
+                if let Some(close) = self.text_until {
+                    if !starts_any_case(s, i, close) {
+                        i += 1;
+                        out.push(Text, i);
+                        continue;
+                    }
+                    self.text_until = None;
+                }
                 if let Some(end) = self.block(s, i, out) {
                     i = end;
                     continue;
@@ -879,6 +903,10 @@ impl Lexer<'_> {
                     i = run(s, name, attribute_char);
                     out.push(Key, i);
                     self.tag = true;
+                    self.text_until = ["</script", "</style"].into_iter().find(|close| {
+                        let tag = &close[2..];
+                        i - name == tag.len() && s[name - 1] == '<' && starts_any_case(s, name, tag)
+                    });
                     value = false;
                 } else {
                     i += 1;
@@ -892,8 +920,13 @@ impl Lexer<'_> {
             } else if c == '<' {
                 // The tag before was never closed.
                 self.tag = false;
+                self.text_until = None;
             } else if c == '>' {
                 self.tag = false;
+                if i > 0 && s[i - 1] == '/' {
+                    // `<style/>` holds nothing.
+                    self.text_until = None;
+                }
                 i += 1;
                 out.push(Punct, i);
             } else if quote(c) {
@@ -991,10 +1024,16 @@ fn css_property(s: &[char], at: usize) -> Option<usize> {
     if end == from || s.get(colon) != Some(&':') || s.get(colon + 1) == Some(&':') {
         return None;
     }
+    let pseudo = s.get(colon + 1).is_some_and(|c| c.is_alphabetic());
     let stop = (colon..s.len()).find(|i| match s[*i] {
         // `#{…}` is an SCSS interpolation.
         '{' => s[*i - 1] != '#',
         c => c == ';' || c == '}',
     });
-    stop.is_none_or(|i| s[i] != '{').then_some(end)
+    let property = match stop {
+        Some(i) => s[i] != '{',
+        // `a:hover,` is part of a selector list.
+        None => !(pseudo && s.iter().rfind(|c| !space(**c)) == Some(&',')),
+    };
+    property.then_some(end)
 }

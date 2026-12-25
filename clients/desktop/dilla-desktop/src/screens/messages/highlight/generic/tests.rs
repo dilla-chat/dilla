@@ -4,7 +4,8 @@ use super::super::{Token, TokenKind, highlight};
 use TokenKind::{Add, Bool, Com, Del, Key, Kw, Num, Punct, Str, Text};
 
 /// One name of each language of this file.
-const EACH: [&str; 21] = [
+const EACH: [&str; 22] = [
+    "mysql",
     "rust",
     "go",
     "python",
@@ -1037,11 +1038,11 @@ fn every_line_joins_back_to_its_source() {
 /// Pieces that open, close and escape things, thrown together: no input panics, and no text is lost.
 #[test]
 fn no_mix_of_openers_and_closers_panics_or_loses_text() {
-    const PIECES: [&str; 48] = [
-        "\"", "'", "`", "\\", "/*", "*/", "//", "#", "--", "[[", "]]", "[=[", "]=]", "<!--", "-->",
-        "<", ">", "</", "<#", "#>", "@\"", "\"@", "@'", "'@", "r#", "R\"x(", ")x\"", "$", "${",
-        "}", "{", ":", "=", ";", ".", "é", "🙂", "ש", "\u{301}", "\r", " ", "\n", "\n", "0x1e+",
-        "1.", "if", "a-b", "\n=begin",
+    const PIECES: [&str; 51] = [
+        "<script>", "<style ", "</script", "\"", "'", "`", "\\", "/*", "*/", "//", "#", "--", "[[",
+        "]]", "[=[", "]=]", "<!--", "-->", "<", ">", "</", "<#", "#>", "@\"", "\"@", "@'", "'@",
+        "r#", "R\"x(", ")x\"", "$", "${", "}", "{", ":", "=", ";", ".", "é", "🙂", "ש", "\u{301}",
+        "\r", " ", "\n", "\n", "0x1e+", "1.", "if", "a-b", "\n=begin",
     ];
     let mut seed = 0x2545_f491_4f6c_dd1d_u64;
     for lang in EACH {
@@ -1119,6 +1120,99 @@ fn sql_keywords_match_in_any_letter_case() {
     }
     // Where the case is part of the word, another case is a name.
     assert!(marked("go", "Return")[0].is_empty());
+}
+
+/// What a script or a style sheet inside HTML holds is text up to its closing tag: `i<n` opens no tag there.
+#[test]
+fn a_script_in_html_is_text() {
+    check(
+        "html",
+        &[
+            (
+                "<script src=a>for(;i<n;){",
+                &[
+                    (Punct, "<"),
+                    (Key, "script"),
+                    (Key, "src"),
+                    (Punct, "="),
+                    (Str, "a"),
+                    (Punct, ">"),
+                ],
+            ),
+            ("x = '<b' <!-- }", &[]),
+            (
+                "</SCRIPT><p>",
+                &[
+                    (Punct, "</"),
+                    (Key, "SCRIPT"),
+                    (Punct, "><"),
+                    (Key, "p"),
+                    (Punct, ">"),
+                ],
+            ),
+        ],
+    );
+    // One that closes itself holds nothing.
+    assert_eq!(marked("svg", "<style/><g>")[0][3], (Key, "g".into()));
+}
+
+#[test]
+fn a_css_selector_list_has_no_properties() {
+    check(
+        "css",
+        &[
+            ("a:hover,", &[(Punct, ":"), (Punct, ",")]),
+            ("a:focus {", &[(Punct, ":"), (Punct, "{")]),
+            (
+                "  font-family: a,",
+                &[(Key, "font-family"), (Punct, ":"), (Punct, ",")],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn c_has_digit_separators() {
+    check(
+        "c",
+        &[(
+            "1'000'000; '1'",
+            &[(Num, "1'000'000"), (Punct, ";"), (Str, "'1'")],
+        )],
+    );
+}
+
+/// MySQL escapes with a backslash, quotes strings with `"` too and has `#` comments; standard SQL has none of that.
+#[test]
+fn mysql_has_its_own_strings_and_comments() {
+    check(
+        "mysql",
+        &[
+            (
+                "SELECT 'it\\'s', 'it''s', \"a\" # b",
+                &[
+                    (Kw, "SELECT"),
+                    (Str, "'it\\'s'"),
+                    (Punct, ","),
+                    (Str, "'it''s'"),
+                    (Punct, ","),
+                    (Str, "\"a\""),
+                    (Com, "# b"),
+                ],
+            ),
+            ("LIMIT 1", &[(Kw, "LIMIT"), (Num, "1")]),
+        ],
+    );
+    check(
+        "sql",
+        &[
+            (
+                "FETCH 'c:\\' ONLY",
+                &[(Kw, "FETCH"), (Str, "'c:\\'"), (Kw, "ONLY")],
+            ),
+            ("a # b", &[]),
+        ],
+    );
 }
 
 #[test]

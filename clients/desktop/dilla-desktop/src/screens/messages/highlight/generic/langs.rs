@@ -175,18 +175,19 @@ const LUA: &[&str] = &[
 /// PostgreSQL's appendix "SQL Key Words", SQLite's "SQLite Keywords" and MySQL's "Keywords and Reserved Words": the
 /// ones statements are made of, without the types.
 #[rustfmt::skip]
-const SQL: &[&str] = &[
-    "add", "all", "alter", "analyze", "and", "any", "as", "asc", "begin", "between", "by", "cascade", "case",
-    "cast", "check", "collate", "column", "commit", "conflict", "constraint", "create", "cross", "current_date",
-    "current_time", "current_timestamp", "database", "default", "deferrable", "delete", "desc", "distinct", "do",
-    "drop", "else", "end", "except", "exists", "explain", "filter", "for", "foreign", "from", "full", "function",
-    "grant", "group", "having", "if", "ilike", "in", "index", "inner", "insert", "instead", "intersect", "into",
-    "is", "isnull", "join", "key", "lateral", "left", "like", "limit", "materialized", "natural", "not", "nothing",
-    "notnull", "nulls", "offset", "on", "or", "order", "outer", "over", "partition", "pragma", "primary",
-    "procedure", "recursive", "references", "rename", "replace", "restrict", "returning", "returns", "revoke",
-    "right", "rollback", "row", "rows", "savepoint", "schema", "select", "set", "similar", "some", "table", "temp",
-    "temporary", "then", "to", "transaction", "trigger", "truncate", "union", "unique", "update", "using", "vacuum",
-    "values", "view", "when", "where", "window", "with", "without",
+const SQL_WORDS: &[&str] = &[
+    "add", "all", "alter", "analyze", "and", "any", "array", "as", "asc", "begin", "between", "by", "cascade",
+    "case", "cast", "check", "collate", "column", "commit", "conflict", "constraint", "create", "cross",
+    "current_date", "current_time", "current_timestamp", "database", "default", "deferrable", "delete", "desc",
+    "distinct", "do", "drop", "else", "end", "except", "exists", "explain", "fetch", "filter", "for", "foreign",
+    "from", "full", "function", "grant", "group", "having", "if", "ilike", "in", "index", "inner", "insert",
+    "instead", "intersect", "into", "is", "isnull", "join", "key", "lateral", "left", "like", "limit",
+    "materialized", "natural", "not", "nothing", "notnull", "nulls", "offset", "on", "only", "or", "order", "outer",
+    "over", "partition", "pragma", "primary", "procedure", "recursive", "references", "rename", "replace",
+    "restrict", "returning", "returns", "revoke", "right", "rollback", "row", "rows", "savepoint", "schema",
+    "select", "set", "similar", "some", "table", "temp", "temporary", "then", "to", "transaction", "trigger",
+    "truncate", "union", "unique", "update", "user", "using", "vacuum", "values", "view", "when", "where", "window",
+    "with", "without",
 ];
 
 /// The Dockerfile reference.
@@ -211,6 +212,7 @@ const BASE: Lang = Lang {
     shape: Shape::Code,
     line_comments: &["//"],
     comment_after: After::Anything,
+    no_comment: None,
     block: Some(C_BLOCK),
     strings: &[DOUBLE, SINGLE],
     raw: Raw::None,
@@ -223,6 +225,8 @@ const BASE: Lang = Lang {
     word_start: "",
     word_rest: "",
     word_tail: "",
+    digit_quotes: false,
+    dates: false,
 };
 
 const CSS: Lang = Lang {
@@ -233,6 +237,26 @@ const CSS: Lang = Lang {
     key: KeyRule::Css,
     word_start: "@!",
     word_rest: "-",
+    ..BASE
+};
+
+const SQL: Lang = Lang {
+    names: &["sql", "postgres", "postgresql", "sqlite"],
+    line_comments: &["--"],
+    strings: &[
+        form("'", "'", Esc::Doubled, Span::IfClosed),
+        // A quoted name.
+        Form {
+            kind: Text,
+            ..form("\"", "\"", Esc::Doubled, Span::Line)
+        },
+        NAME,
+    ],
+    prefixes: &["b", "e", "n", "x"],
+    keywords: SQL_WORDS,
+    literals: &["false", "null", "true"],
+    any_case: true,
+    member: &["."],
     ..BASE
 };
 
@@ -271,6 +295,7 @@ pub(super) static LANGS: &[Lang] = &[
     },
     Lang {
         names: &["c", "h"],
+        digit_quotes: true,
         prefixes: &["l", "u", "u8"],
         keywords: C,
         literals: &["NULL", "false", "nullptr", "true"],
@@ -279,6 +304,7 @@ pub(super) static LANGS: &[Lang] = &[
     Lang {
         names: &["cpp", "c++", "cc", "cxx", "hpp"],
         raw: Raw::Cpp,
+        digit_quotes: true,
         prefixes: &["l", "u", "u8"],
         keywords: CPP,
         literals: &["NULL", "false", "nullptr", "true"],
@@ -343,6 +369,7 @@ pub(super) static LANGS: &[Lang] = &[
     Lang {
         names: &["php"],
         line_comments: &["//", "#"],
+        no_comment: Some("#["),
         keywords: PHP,
         literals: &["false", "null", "true"],
         any_case: true,
@@ -359,24 +386,12 @@ pub(super) static LANGS: &[Lang] = &[
         literals: &["false", "nil", "true"],
         ..BASE
     },
+    SQL,
     Lang {
-        names: &["sql", "postgres", "postgresql", "sqlite", "mysql"],
-        line_comments: &["--"],
-        strings: &[
-            form("'", "'", Esc::Doubled, Span::IfClosed),
-            // A quoted name.
-            Form {
-                kind: Text,
-                ..form("\"", "\"", Esc::Doubled, Span::Line)
-            },
-            NAME,
-        ],
-        prefixes: &["b", "e", "n", "x"],
-        keywords: SQL,
-        literals: &["false", "null", "true"],
-        any_case: true,
-        member: &["."],
-        ..BASE
+        names: &["mysql"],
+        line_comments: &["--", "#"],
+        strings: &[form("'", "'", BACKSLASH, Span::IfClosed), DOUBLE, NAME],
+        ..SQL
     },
     Lang {
         names: &["toml"],
@@ -390,6 +405,7 @@ pub(super) static LANGS: &[Lang] = &[
         ],
         literals: &["false", "true"],
         key: KeyRule::Toml,
+        dates: true,
         ..BASE
     },
     Lang {
