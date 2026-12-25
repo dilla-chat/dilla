@@ -292,6 +292,16 @@ deleted account's list is still served, so its records keep verifying. A receive
 the list refuses the record (fail closed); a "Manage sounds" holder can add the sound again, and
 can remove any sound. `08` § Residual trust states what the instance's `created_ts` lets it do.
 
+**The two times are the instance's.** `added_at` and `revoked_at` are seconds since the epoch, written
+by the device that signs the list; the instance stores them unchecked. Two rules compare them with a
+time the instance stamps: asset records (above, with `created_ts`) and moderation removals (`10`
+§ Signed moderation removal, with `accepted_at`). A client therefore writes both from the instance's
+clock:
+its own clock corrected by the offset of the `Date` header of the instance's HTTP answers, where an
+offset of more than a day is ignored as no clock reading. A list signed from a device's own wrong
+clock stays valid as a list, but a removal or an asset that the device signed can then fail these
+comparisons. Desktop 0.2.0-alpha.48 and older wrote both times from the device's own clock.
+
 A verifier first reads the unpaged signed candidate head, then fetches ascending history after
 its cached signed version (`GET /v1/users/{user_id}/device-list?after=n`, `09`), or from version 1
 on first sight. It validates every consecutive signature and hash link, and requires the final
