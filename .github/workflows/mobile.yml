@@ -1,0 +1,55 @@
+name: mobile
+# The phone apps (clients/ios, clients/android, and what they share in clients/phone-core). No phone job yet: the jobs
+# land with the code they build. A phone job needs `changes`, carries its gate (JOB_GATES.mobile in
+# scripts/ci-areas.mjs) and is listed in mobile-ok's needs.
+# The workflow runs on every pull request and push to main, like server.yml and desktop-gpui.yml, so mobile-ok always
+# reports. A change that touches no phone file skips every phone job, and a skip passes: mobile-ok holds up no other work.
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+# As in server.yml: a newer commit of a pull request cancels the run before it, a push to main waits for the one before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  # Which areas the change touches (scripts/ci-areas.mjs), as in server.yml: one output per area. A push to main, and any
+  # diff that cannot be computed, turn every area on.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      server: ${{ steps.areas.outputs.server }}
+      shared: ${{ steps.areas.outputs.shared }}
+      desktop: ${{ steps.areas.outputs.desktop }}
+      mobile: ${{ steps.areas.outputs.mobile }}
+      server-contract: ${{ steps.areas.outputs.server-contract }}
+      text: ${{ steps.areas.outputs.text }}
+      lock: ${{ steps.areas.outputs.lock }}
+      code: ${{ steps.areas.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - id: areas
+        run: node scripts/ci-areas.mjs
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+
+  # One check for the whole workflow, by the rule of server-ok and desktop-gpui-ok (OK_NEEDS_STEP in
+  # scripts/check-ci-workflow.mjs): every job it needs ended success or skipped, and at least one succeeded. It has no
+  # watcher rule, because this workflow has no ci-watchdog.
+  mobile-ok:
+    needs: [changes]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every needed job ended success or skipped, and at least one succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -es 'length == 1 and (.[0] | type == "object" and all(.[]; .result == "success" or .result == "skipped") and any(.[]; .result == "success"))' <<<"$NEEDS"
+      - run: echo ok

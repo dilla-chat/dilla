@@ -1,5 +1,5 @@
 name: ci-rerun-starved
-# Re-runs once the jobs of a server or desktop-gpui CI run that GitHub never gave a runner (mostly macOS jobs that
+# Re-runs once the jobs of a server, desktop-gpui or mobile CI run that GitHub never gave a runner (mostly macOS jobs that
 # queue until they are cancelled). A "desktop sign" run is never re-run from here. Its gate and the jobs that build,
 # sign and attach refuse a second attempt, so when one of those starves, the script dispatches one fresh desktop sign
 # run on the default branch for the same tag and release run, whose gate re-derives both (alpha.33 Task 2). Once the
@@ -15,7 +15,7 @@ name: ci-rerun-starved
 # in a command.
 on:
   workflow_run:
-    workflows: [server, desktop-gpui, desktop sign]
+    workflows: [server, desktop-gpui, mobile, desktop sign]
     types: [completed]
 permissions:
   actions: write

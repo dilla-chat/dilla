@@ -33,7 +33,7 @@ jobs:
           CI_COMPLETION_JOBS: changes docs server-work-complete
 
   # Decides which parts of the tree the change touches (scripts/ci-areas.mjs holds the path table and its tests) and
-  # writes one output per area: server, shared, desktop, server-contract, text (the profile-text tables), and code for anything but docs. This
+  # writes one output per area: server, shared, desktop, mobile, server-contract, text (the profile-text tables), and code for anything but docs. This
   # workflow runs on every pull request and push to main, so its ok check always
   # reports. A pull request whose changed files all sit under docs/ or are *.md is docs-only: it runs
   # this job, `docs` and workflow infrastructure; test/build jobs are skipped (a skipped job counts as passed for a
@@ -45,6 +45,7 @@ jobs:
       server: ${{ steps.areas.outputs.server }}
       shared: ${{ steps.areas.outputs.shared }}
       desktop: ${{ steps.areas.outputs.desktop }}
+      mobile: ${{ steps.areas.outputs.mobile }}
       server-contract: ${{ steps.areas.outputs.server-contract }}
       text: ${{ steps.areas.outputs.text }}
       lock: ${{ steps.areas.outputs.lock }}

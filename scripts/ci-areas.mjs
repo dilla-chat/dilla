@@ -3,12 +3,12 @@ import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Which parts of the tree a change touches, and so which jobs of the CI workflows (WORKFLOWS: server.yml and
- * desktop-gpui.yml) it runs. The `changes` job runs this file and writes one boolean output per area, and
+ * Which parts of the tree a change touches, and so which jobs of the CI workflows (WORKFLOWS: server.yml,
+ * desktop-gpui.yml and mobile.yml) it runs. The `changes` job runs this file and writes one boolean output per area, and
  * linux_shards (gpuiLinuxShards); every other job is gated on the outputs named for it in JOB_GATES[workflow]
  * (scripts/check-ci-workflow.mjs holds the file to its table). A skipped job counts as passed for a required check, so
  * branch protection keeps working: each workflow runs on every pull request, and its aggregate check (server-ok,
- * desktop-gpui-ok) always reports.
+ * desktop-gpui-ok, mobile-ok) always reports.
  *
  * Areas, one per product plus what they share:
  * - server: the Go server (internal/, cmd/, deploy/), the two desktop files Go tests read, and the scripts server.yml's
@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url';
  * - shared: what both products build from: core/, testkit/, protocol/, the Cargo and npm manifests, the protocol vectors.
  * - desktop: the GPUI desktop client (clients/desktop/) and the scripts
  *   desktop-gpui.yml and the desktop release flows run.
+ * - mobile: the phone apps (clients/ios/, clients/android/, what they share in clients/phone-core/, the data of their
+ *   design) and the scripts mobile.yml runs. The desktop's strings are both clients' (the phones take their shared words from them).
  * Every file under scripts/ is named by a rule (the guard test in ci-areas.test.mjs): a script both products' CI
  * runs, and CI machinery itself (this table, the workflow checker, ci:local, the release gates), is `ci`.
  * - server-contract: everything the test host (cmd/dilla-testhost) builds from: every Go package under internal/ and
@@ -42,7 +44,7 @@ import { fileURLToPath } from 'node:url';
  * the newest main commit with a green desktop-gpui push run (scripts/ci-push-base.mjs, ruling T4-b); server.yml never
  * does, so its main push runs every area.
  */
-export const AREAS = ['server', 'shared', 'desktop', 'server-contract', 'text', 'lock'];
+export const AREAS = ['server', 'shared', 'desktop', 'mobile', 'server-contract', 'text', 'lock'];
 /**
  * The Bot's area, kept apart from AREAS: it gates no job and is no part of "every area". It is on only when a changed
  * file is the Bot's own (its rule in PATH_RULES), and all it does is add the Bot shards to a pull request's Linux shards
@@ -74,6 +76,8 @@ export const DOC_RULES = [
   { areas: ['desktop'], patterns: ['docs/deploy/releases/v0.1.0-gpui14.md'] },
   // The Bot's helper crate is under core/, so the same holds for it: a file beside its sources may be compiled in.
   { areas: [BOT_AREA], patterns: ['core/dilla-bot-core/**'] },
+  // The phone design's data files: the phones' words and values are generated from them. Its artboards are only looked at.
+  { areas: ['mobile'], patterns: ['docs/design/mobile-handoff/return-2026-12-25/data/**'] },
 ];
 export const PATH_RULES = [
   { areas: ['ci'], patterns: ['.github/**', '.editorconfig', '.gitattributes', '.gitignore', '.gitleaks.toml'] },
@@ -97,6 +101,9 @@ export const PATH_RULES = [
   // desktop-gpui.yml's gpui job: the token and string generators' tests, the behaviour gates, the strings tests that
   // import check-ui-copy's FORBIDDEN, the log-privacy guard (check-log-privacy, its test and allowlist), the macOS audio-device probe; the emoji table generator (dilla-emoji).
   { areas: ['desktop'], patterns: ['scripts/gen-gpui-*', 'scripts/behaviour-gates*', 'scripts/check-ui-copy*', 'scripts/check-log-privacy*', 'scripts/gen-emoji-data.mjs', 'scripts/mac-*.swift'] },
+  // The phones' generator and source check, and the tool that shoots their screens. The desktop's string generator is theirs
+  // too: they take the words both clients share through it.
+  { areas: ['mobile'], patterns: ['scripts/gen-phone-*', 'scripts/check-phone-*', 'scripts/phone-shots*', 'scripts/gen-gpui-strings*'] },
   // The desktop packaging, smoke and store steps of desktop-gpui.yml (gpui-linux, gpui-mac-package, gpui-win-package)
   // and of desktop-release.yml, desktop-sign.yml and store-submit.yml; the Linux apt and LLVM installers only desktop jobs run.
   { areas: ['desktop'], patterns: ['scripts/desktop-gpui-*', 'scripts/desktop-third-party*', 'scripts/check-desktop-release-binary*', 'scripts/check-exe-icon*', 'scripts/fetch-libwebrtc*', 'scripts/ci-hdiutil*', 'scripts/ci-apt-*', 'scripts/ci-audio-server.sh', 'scripts/msix-logos*', 'scripts/store-identity*', 'scripts/msstore-*'] },
@@ -113,6 +120,7 @@ export const PATH_RULES = [
   { areas: ['lock'], patterns: ['Cargo.lock'] },
   { areas: ['shared'], patterns: ['core/**', 'testkit/**', 'protocol/**', 'Cargo.*', 'rust-toolchain.toml', 'deny.toml', '.cargo/**', 'package.json', 'package-lock.json', '.nvmrc', 'packages/protocol-vectors/**'] },
   { areas: ['desktop'], patterns: ['clients/desktop/**', 'experiments/**'] },
+  { areas: ['mobile'], patterns: ['clients/ios/**', 'clients/android/**', 'clients/phone-core/**', 'clients/desktop/strings/**'] },
   // What cmd/dilla-testhost builds from, which dilla-client's real-server suites run against. `go list -deps
   // ./cmd/dilla-testhost` reaches far beyond the wire-facing packages (internal/store, internal/web, internal/bot/...,
   // internal/ops, internal/obs and more) and no other cmd/ package, so every Go package under internal/ counts (fix
@@ -153,10 +161,11 @@ export const PATH_RULES = [
  * drags in nothing of the other product. No area drags the Bot's in, `ci` included, and the Bot's drags none.
  */
 export const FORCES = {
-  ci: ['server', 'shared', 'desktop', 'server-contract', 'text', 'lock'],
+  ci: ['server', 'shared', 'desktop', 'mobile', 'server-contract', 'text', 'lock'],
   shared: ['server', 'desktop'],
   server: [],
   desktop: [],
+  mobile: [],
   'server-contract': [],
   text: [],
   lock: [],
@@ -198,11 +207,12 @@ export function gpuiLinuxShards(eventName, outputs, { bot: withBot = true } = {}
  * - sharded: jobs gated through their shard matrix (gpuiLinuxShards), not through JOB_GATES.
  * - after: jobs that run after the ok check and so are outside its verdict (desktop-gpui's nightly-report).
  * - mirrored: `npm run ci:local` mirrors the workflow job by job (JOB_MAP in scripts/ci-local-plan.mjs). desktop-gpui
- *   is not mirrored: ci:local runs the GPUI crates as one extra job (EXTRA_JOBS['desktop-gpui']).
+ *   is not mirrored: ci:local runs the GPUI crates as one extra job (EXTRA_JOBS['desktop-gpui']). mobile has no job to mirror.
  */
 export const WORKFLOWS = {
   server: { file: 'server.yml', name: 'server', ok: 'server-ok', nightly: false, sharded: [], after: [], mirrored: true, always: ['ci-watchdog', 'changes', 'docs', 'server-work-complete', 'server-ok'] },
   'desktop-gpui': { file: 'desktop-gpui.yml', name: 'desktop-gpui', ok: 'desktop-gpui-ok', nightly: false, sharded: ['gpui-linux'], after: ['nightly-report'], mirrored: false, always: ['check-tree', 'same-tree', 'changes', 'desktop-gpui-ok', 'nightly-report'] },
+  mobile: { file: 'mobile.yml', name: 'mobile', ok: 'mobile-ok', nightly: false, sharded: [], after: [], mirrored: false, always: ['changes', 'mobile-ok'] },
 };
 /** The workflows ci:local mirrors job by job (WORKFLOWS[workflow].mirrored). */
 export const MIRRORED_WORKFLOWS = Object.fromEntries(Object.entries(WORKFLOWS).filter(([, { mirrored }]) => mirrored));
@@ -244,6 +254,8 @@ export const JOB_GATES = {
     'gpui-mac-package': ['desktop'],
     'gpui-win-package': ['desktop'],
   },
+  // No phone job yet: mobile.yml holds its infrastructure only.
+  mobile: {},
 };
 
 /**
@@ -445,7 +457,7 @@ export function reachableOutputs(files = null) {
     try {
       list = trackedFiles();
     } catch {
-      list = ['docs/a.md', 'scripts/ci-areas.mjs', 'internal/x.go', 'core/x.rs', 'clients/desktop/x.rs', 'internal/api/x.go', 'internal/bot/x.go', 'cmd/dillabot/x.go', 'no-rule-names-this'];
+      list = ['docs/a.md', 'scripts/ci-areas.mjs', 'internal/x.go', 'core/x.rs', 'clients/desktop/x.rs', 'clients/desktop/strings/x.ts', 'clients/ios/x.swift', 'internal/api/x.go', 'internal/bot/x.go', 'cmd/dillabot/x.go', 'no-rule-names-this'];
     }
   }
   const singles = new Map();

@@ -55,10 +55,12 @@ export const REQUIRED_JOBS = {
   // desktop-gpui.yml (checkDesktopGpuiWorkflow, not checkCiWorkflow): the same-tree check and its named job, the areas,
   // the three OS builds, the Linux shards, the two package jobs, the aggregate check and the nightly issue.
   'desktop-gpui': ['check-tree', 'same-tree', 'changes', 'gpui', 'gpui-linux', 'gpui-mac-package', 'gpui-win-package', 'desktop-gpui-ok', 'nightly-report'],
+  // mobile.yml: the change filter and the ok check, with no watcher and no barrier. The phone jobs join them with their code.
+  mobile: ['changes', 'mobile-ok'],
 };
 
 /**
- * The one rule of both required checks (server-ok, desktop-gpui-ok): a check passes only when every job it needs ended
+ * The one rule of the ok checks (server-ok, desktop-gpui-ok, mobile-ok): a check passes only when every job it needs ended
  * `success` or `skipped` and at least one succeeded. It is conclusionOf's rule (scripts/ci-nightly-issue.mjs) in jq, built
  * from the same PASSING_RESULTS, so the two cannot drift. An allowlist fails closed: `failure`, `cancelled`, an empty
  * value and a word nobody has seen yet are all red, and so is `abandoned`, the result a job that never got a runner
@@ -646,8 +648,8 @@ function checkActionReference(line, file, number, problems) {
 }
 
 /**
- * The CI workflow (server.yml) against its own job list, gates, watchdog barrier and ok
- * check. Each runs on every pull request and push to main, never filtered at the trigger, so a required check always
+ * A CI workflow (server.yml, mobile.yml) against its own job list, gates, watchdog barrier and ok
+ * check; mobile.yml has no watchdog and so no barrier. Each runs on every pull request and push to main, never filtered at the trigger, so a required check always
  * reports.
  */
 function checkCiWorkflow(root, workflow) {
@@ -659,6 +661,8 @@ function checkCiWorkflow(root, workflow) {
   const problems = [];
   const gates = JOB_GATES[workflow];
   const requiredJobs = REQUIRED_JOBS[workflow];
+  // By the table, not by the file: a server.yml that lost its watcher must still fail.
+  const watched = requiredJobs.includes('ci-watchdog');
 
   // The release gates and ci-rerun-starved.yml find this workflow by name; a paths filter would leave its required
   // check unreported on a pull request it skips.
@@ -768,10 +772,10 @@ function checkCiWorkflow(root, workflow) {
         problems.push(`${file}: job "${ok}" must list every other job of its workflow exactly once in its needs:`);
       }
       if (!body.split('\n').includes('    if: always()')) problems.push(`${file}: job "${ok}" must carry the job-level if: always(), or it is skipped when a job fails`);
-      if (!body.includes("      - if: needs.ci-watchdog.result == 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)\n        run: exit 1")) {
+      if (watched && !body.includes("      - if: needs.ci-watchdog.result == 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)\n        run: exit 1")) {
         problems.push(`${file}: job "${ok}" may accept a skipped watcher only for fork pull requests`);
       }
-      if (doc !== null) problems.push(...okStepProblems(doc?.jobs?.[ok], ok, file, [OK_WATCHDOG_STEP]));
+      if (doc !== null) problems.push(...okStepProblems(doc?.jobs?.[ok], ok, file, watched ? [OK_WATCHDOG_STEP] : []));
       for (const other of Object.keys(jobs)) {
         if (other !== ok && !needList.includes(other)) problems.push(`${file}: job "${ok}" must list "${other}" in its needs:`);
       }
@@ -860,6 +864,7 @@ function checkCiWorkflow(root, workflow) {
 }
 
 export const checkServerWorkflow = (root) => checkCiWorkflow(root, 'server');
+export const checkMobileWorkflow = (root) => checkCiWorkflow(root, 'mobile');
 
 /**
  * The server release workflow (install-release, 2026-10-14; server-release.yml since the release split): a server tag
@@ -3968,7 +3973,7 @@ export function checkSccache(root) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const root = process.argv[2] ?? process.cwd();
-  const problems = [...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...desktopAutomationSuiteProblems(root), ...audioFigureProblems(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root)];
+  const problems = [...checkServerWorkflow(root), ...checkMobileWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...desktopAutomationSuiteProblems(root), ...audioFigureProblems(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root)];
   for (const p of problems) console.error(p);
   process.exit(problems.length === 0 ? 0 : 1);
 }

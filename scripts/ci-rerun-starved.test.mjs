@@ -68,7 +68,7 @@ test('a cancelled run with a starved job does not rerun', async () => {
 });
 
 test('a starved job plus a failed aggregate reruns', () => {
-  for (const name of ['server-ok', 'desktop-gpui-ok', 'ci-watchdog']) {
+  for (const name of ['server-ok', 'desktop-gpui-ok', 'mobile-ok', 'ci-watchdog']) {
     assert.equal(shouldRerun({ attempt: 1, conclusion: 'failure', jobs: [starved(), job(name, { conclusion: 'failure' })] }), true, name);
   }
 });
@@ -149,8 +149,8 @@ test('the script runs from a checkout whose path a file:// URL has to percent-en
   }
 });
 
-test('the aggregate jobs are the server and desktop-gpui ok checks and the watchdog', () => {
-  assert.deepEqual(AGGREGATE_JOBS, ['server-ok', 'desktop-gpui-ok', 'ci-watchdog']);
+test('the aggregate jobs are the server, desktop-gpui and mobile ok checks and the watchdog', () => {
+  assert.deepEqual(AGGREGATE_JOBS, ['server-ok', 'desktop-gpui-ok', 'mobile-ok', 'ci-watchdog']);
 });
 
 // A starved "desktop sign" run (alpha.33 Task 2). Its jobs refuse a re-run ("First attempt only"), so instead of

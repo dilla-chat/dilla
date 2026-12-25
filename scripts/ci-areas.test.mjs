@@ -15,9 +15,9 @@ const SCRIPT = fileURLToPath(new URL('./ci-areas.mjs', import.meta.url));
 const REPO_ROOT = join(dirname(SCRIPT), '..');
 
 // `bot` is the Bot's own area (BOT_AREA): no part of "everything", on only for a change to the Bot's paths.
-const out = (on) => ({ server: false, shared: false, desktop: false, 'server-contract': false, text: false, lock: false, code: on.length > 0, bot: false, ...Object.fromEntries(on.map((area) => [area, true])) });
+const out = (on) => ({ server: false, shared: false, desktop: false, mobile: false, 'server-contract': false, text: false, lock: false, code: on.length > 0, bot: false, ...Object.fromEntries(on.map((area) => [area, true])) });
 const NONE = out([]);
-const ALL = out(['server', 'shared', 'desktop', 'server-contract', 'text', 'lock']);
+const ALL = out(['server', 'shared', 'desktop', 'mobile', 'server-contract', 'text', 'lock']);
 const ALL_SHARED = () => out(['server', 'shared', 'desktop', 'lock']);
 const WFS = Object.keys(WORKFLOWS);
 // The gated jobs of one workflow that run for a set of outputs.
@@ -59,6 +59,37 @@ test('Markdown that a test or a build reads is code of the area that reads it', 
   assert.deepEqual(areasFor(['core/vendor/README.md']), out(['server', 'shared', 'desktop']));
   // A flow doc next to docs-only files is still desktop.
   assert.equal(areasFor(['README.md', 'docs/design/flows/07-create.md']).desktop, true);
+});
+
+// The areas a change turns on, by name (`code`, which is no area, left out).
+const areaNames = (files) => Object.entries(areasFor(files)).filter(([name, on]) => on && name !== 'code').map(([name]) => name);
+
+test('a phone file runs the mobile area alone', () => {
+  for (const file of [
+    'clients/ios/x.swift', 'clients/android/x.kt', 'clients/phone-core/design/words.json',
+    'scripts/gen-phone-design.mjs', 'scripts/check-phone-sources.test.mjs', 'scripts/phone-shots.mjs',
+  ]) {
+    assert.deepEqual(areaNames([file]), ['mobile'], file);
+    for (const wf of ['server', 'desktop-gpui']) assert.deepEqual(ranJobs(wf, areasFor([file])), [], `${wf}: ${file}`);
+    assert.deepEqual(gpuiLinuxShards('pull_request', areasFor([file])), [], file);
+  }
+});
+
+test("the design return's data runs mobile, its artboards nothing", () => {
+  const dir = 'docs/design/mobile-handoff/return-2026-12-25';
+  const files = trackedFiles().filter((file) => file.startsWith(`${dir}/`));
+  const data = files.filter((file) => file.startsWith(`${dir}/data/`));
+  const rest = files.filter((file) => !file.startsWith(`${dir}/data/`));
+  assert.ok(data.length > 0 && rest.some((file) => file.startsWith(`${dir}/canvas/`)), 'the return is in the tree');
+  for (const file of data) assert.deepEqual(areaNames([file]), ['mobile'], file);
+  for (const file of rest) assert.deepEqual(areaNames([file]), [], file);
+});
+
+test('a desktop string runs desktop and mobile', () => {
+  // The phones take their shared words from the desktop's strings, through the generator that writes the desktop's.
+  for (const file of ['clients/desktop/strings/home.ts', 'scripts/gen-gpui-strings.mjs']) {
+    assert.deepEqual(areaNames([file]), ['desktop', 'mobile'], file);
+  }
 });
 
 test('a desktop-only PR runs no server job', () => {
@@ -309,7 +340,7 @@ test('every file under scripts/ is named by a PATH_RULE', () => {
 });
 
 test('a desktop-only script runs the desktop jobs and no server job', () => {
-  for (const file of ['scripts/gen-gpui-tokens.test.mjs', 'scripts/gen-gpui-strings.mjs', 'scripts/desktop-gpui-package-win.ps1', 'scripts/check-ui-copy.mjs']) {
+  for (const file of ['scripts/gen-gpui-tokens.test.mjs', 'scripts/desktop-gpui-package-win.ps1', 'scripts/check-ui-copy.mjs']) {
     const outputs = areasFor([file]);
     assert.deepEqual(outputs, out(['desktop']), file);
     assert.deepEqual(ranJobs('server', outputs), [], file);
@@ -396,7 +427,7 @@ test('a gate fails safe: a job whose output is missing or empty runs', () => {
     for (const job of Object.keys(JOB_GATES[wf])) {
       assert.equal(jobRuns(wf, job, {}), true, job);
       assert.equal(jobRuns(wf, job, NONE), false, job);
-      assert.match(gateExpression(wf, job), /^needs\.changes\.outputs\.(server|shared|desktop|server-contract|text|lock|code) != 'false'( \|\| needs\.changes\.outputs\.(server|shared|desktop|server-contract|text|lock|code) != 'false')*$/, job);
+      assert.match(gateExpression(wf, job), /^needs\.changes\.outputs\.(server|shared|desktop|mobile|server-contract|text|lock|code) != 'false'( \|\| needs\.changes\.outputs\.(server|shared|desktop|mobile|server-contract|text|lock|code) != 'false')*$/, job);
     }
   }
 });
@@ -427,7 +458,7 @@ test("a docs-only PR runs every workflow's changes job and reports its ok job", 
     const { schedule, workflow_dispatch: dispatch, ...events } = on;
     assert.deepEqual(events, { push: { branches: ['main'] }, pull_request: null }, wf);
     if (WORKFLOWS[wf].nightly) assert.deepEqual(schedule, [{ cron: '17 2 * * *' }], wf);
-    assert.equal(schedule === undefined && dispatch === undefined, wf === 'server', wf);
+    assert.equal(schedule === undefined && dispatch === undefined, wf !== 'desktop-gpui', wf);
     assert.deepEqual(ranJobs(wf, outputs), [], wf);
     // A sharded job has no shard to run (gpui-linux skips on linux_shards == '[]').
     for (const job of WORKFLOWS[wf].sharded) assert.deepEqual(gpuiLinuxShards('pull_request', outputs), [], `${wf}: ${job}`);

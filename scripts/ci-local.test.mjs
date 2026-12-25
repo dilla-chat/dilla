@@ -29,7 +29,7 @@ const edit = (workflow, from, to) => {
   assert.ok(REAL[workflow].includes(from), `fixture sanity: ${workflow} has ${from}`);
   return { ...REAL, [workflow]: REAL[workflow].replace(from, to) };
 };
-const EVERYTHING = { server: true, shared: true, desktop: true, 'server-contract': true, text: true, lock: true, code: true };
+const EVERYTHING = { server: true, shared: true, desktop: true, mobile: true, 'server-contract': true, text: true, lock: true, code: true };
 const job = (id) => JOBS.find((j) => j.id === id);
 
 // ---------------------------------------------------------------- parsing
@@ -229,7 +229,7 @@ test('--changed fails safe: an unknown path or a ci change turns everything on',
   assert.deepEqual(changedOutputs(undefined, ['internal/x.go']), everything);
   // A Bot change is its own areas plus `bot`, which no local job reads: --changed runs for it what it ran before.
   const bot = changedOutputs('base', ['cmd/dillabot/main.go']);
-  assert.deepEqual(bot, { ...EVERYTHING, shared: false, desktop: false, 'server-contract': false, text: false, lock: false, bot: true });
+  assert.deepEqual(bot, { ...EVERYTHING, shared: false, desktop: false, mobile: false, 'server-contract': false, text: false, lock: false, bot: true });
   assert.deepEqual(selectJobs(JOBS, { only: null, outputs: bot }), selectJobs(JOBS, { only: null, outputs: { ...bot, bot: false } }));
 });
 

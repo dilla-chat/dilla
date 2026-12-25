@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_ASK_FEED, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_ASK_FEED, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkMobileWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { SIGN_BUILD_JOBS, SIGN_CANCEL_STEP, SIGN_STARVED_MARKER, SIGN_WATCHDOG_JOB } from './ci-rerun-starved.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
@@ -396,6 +396,7 @@ const CHANGES_JOB = `  changes:
       server: \${{ steps.areas.outputs.server }}
       shared: \${{ steps.areas.outputs.shared }}
       desktop: \${{ steps.areas.outputs.desktop }}
+      mobile: \${{ steps.areas.outputs.mobile }}
       server-contract: \${{ steps.areas.outputs.server-contract }}
       text: \${{ steps.areas.outputs.text }}
       lock: \${{ steps.areas.outputs.lock }}
@@ -509,7 +510,7 @@ function fixture(body, gated = GATED) {
   writeFileSync(join(dir, '.github', 'workflows', 'server-release.yml'), REAL_RELEASE);
   // ... and the other workflows the CLI checks.
   releaseRoots.push(dir);
-  for (const file of RELEASE_FILES.filter(path => !path.startsWith('.github/') || /ci-rerun-starved\.yml$|store-auth-check\.yml$|store-submit\.yml$|desktop-gpui\.yml$|desktop-(?:release|sign)\.yml$|releases-feed\.yml$|github-known-hosts$/.test(path))) {
+  for (const file of RELEASE_FILES.filter(path => !path.startsWith('.github/') || /ci-rerun-starved\.yml$|store-auth-check\.yml$|store-submit\.yml$|desktop-gpui\.yml$|mobile\.yml$|desktop-(?:release|sign)\.yml$|releases-feed\.yml$|github-known-hosts$/.test(path))) {
     mkdirSync(dirname(join(dir, file)), { recursive: true });
     writeFileSync(join(dir, file), readFileSync(join(REPO_ROOT, file), 'utf8'));
   }
@@ -580,7 +581,7 @@ test('commit-specific concurrency groups cannot leave obsolete pull-request runs
 // A release gate counts main's push runs (server: the whole run; desktop: its Bot jobs), so the next merge must not cancel
 // one that has started. In one group with no cancelling, GitHub runs one at a time and keeps one more waiting.
 test('a_push_to_main_never_cancels_the_main_run_a_release_gate_may_be_counting', () => {
-  for (const [file, check] of [['server.yml', checkServerWorkflow], ['desktop-gpui.yml', checkDesktopGpuiWorkflow]]) {
+  for (const [file, check] of [['server.yml', checkServerWorkflow], ['desktop-gpui.yml', checkDesktopGpuiWorkflow], ['mobile.yml', checkMobileWorkflow]]) {
     const real = readFileSync(join(REPO_ROOT, '.github', 'workflows', file), 'utf8');
     assert.equal(yaml.load(real).concurrency['cancel-in-progress'], "${{ github.event_name != 'push' }}", file);
     for (const [what, to] of [
@@ -595,10 +596,11 @@ test('a_push_to_main_never_cancels_the_main_run_a_release_gate_may_be_counting',
 });
 
 // The workflow-level rule is worth nothing if one job cancels by itself, or if a second key changes how runs wait.
-test('no_job_of_the_two_ci_workflows_has_a_concurrency_group_of_its_own', () => {
+test('no_job_of_the_ci_workflows_has_a_concurrency_group_of_its_own', () => {
   const block = "    concurrency: { group: 'x-${{ github.ref }}', cancel-in-progress: true }\n";
   for (const [file, check, jobs] of [
     ['server.yml', checkServerWorkflow, ['rust-native', 'go', 'server-ok']], ['desktop-gpui.yml', checkDesktopGpuiWorkflow, ['gpui-linux', 'gpui', 'desktop-gpui-ok']],
+    ['mobile.yml', checkMobileWorkflow, ['changes', 'mobile-ok']],
   ]) {
     for (const job of jobs) {
       const root = workflowsRoot({ [file]: (text) => mustChange(text, `\n  ${job}:\n`, `\n  ${job}:\n${block}`) });
@@ -1775,16 +1777,16 @@ test('the re-run-starved workflow as committed has no problems', () => {
   assert.match(cli.stderr, /ci-rerun-starved\.yml/);
 });
 
-test('the CI workflows are server and desktop-gpui only', () => {
-  assert.deepEqual(Object.keys(WORKFLOWS), ['server', 'desktop-gpui']);
+test('the CI workflows are server, desktop-gpui and mobile only', () => {
+  assert.deepEqual(Object.keys(WORKFLOWS), ['server', 'desktop-gpui', 'mobile']);
   assert.equal(existsSync(join(REPO_ROOT, '.github/workflows/desktop-ci.yml')), false);
   assert.deepEqual(checkRerunStarvedWorkflow(REPO_ROOT), []);
-  assert.deepEqual(yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).on.workflow_run.workflows, ['server', 'desktop-gpui', 'desktop sign']);
+  assert.deepEqual(yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).on.workflow_run.workflows, ['server', 'desktop-gpui', 'mobile', 'desktop sign']);
 });
 
 // alpha.33 Task 2: a starved "desktop sign" run is dispatched afresh by the same workflow (its jobs refuse a re-run).
 test('the re-run-starved workflow also watches desktop sign, by its own name, and passes the default branch', () => {
-  assertReported(rerunProblems((t) => t.replace('workflows: [server, desktop-gpui, desktop sign]', 'workflows: [server, desktop-gpui]')), 'must trigger only on workflow_run of "server" and "desktop-gpui" and "desktop sign"');
+  assertReported(rerunProblems((t) => t.replace('workflows: [server, desktop-gpui, mobile, desktop sign]', 'workflows: [server, desktop-gpui, mobile]')), 'must trigger only on workflow_run of "server" and "desktop-gpui" and "mobile" and "desktop sign"');
   assertReported(rerunProblems((t) => t.replace('          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n', '')), 'DEFAULT_BRANCH');
   assertReported(rerunProblems((t) => t.replace('          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n', "          DEFAULT_BRANCH: ${{ github.event.workflow_run.head_branch }}\n")), 'DEFAULT_BRANCH');
   // Renaming the sign workflow cannot silently unhook it.
@@ -1794,7 +1796,7 @@ test('the re-run-starved workflow also watches desktop sign, by its own name, an
 });
 
 test('renaming a CI workflow cannot silently unhook the re-run-starved workflow', () => {
-  for (const [file, from] of [['.github/workflows/server.yml', 'name: server\n'], ['.github/workflows/desktop-gpui.yml', 'name: desktop-gpui\n']]) {
+  for (const [file, from] of [['.github/workflows/server.yml', 'name: server\n'], ['.github/workflows/desktop-gpui.yml', 'name: desktop-gpui\n'], ['.github/workflows/mobile.yml', 'name: mobile\n']]) {
     const root = releaseRoot({ [file]: (text) => text.replace(from, 'name: renamed\n') });
     assert.ok(checkRerunStarvedWorkflow(root).some((problem) => problem.includes('"renamed"')), file);
     rmSync(root, { recursive: true, force: true });
@@ -1939,6 +1941,42 @@ for (const [workflow, text] of [['server', REAL_SERVER]]) {
     assert.equal(okJobPasses(gutted, results({ [need]: 'failure' }), MAIN_PUSH), true);
   });
 }
+
+// mobile.yml (the phone screens plan, Task 1): the phones' own check. It has no watcher and no barrier, and holds no phone
+// job yet; whatever a change touches, mobile-ok reports, and it is green when the phones' area is off.
+const mobileProblems = (change) => checkMobileWorkflow(workflowsRoot({ 'mobile.yml': change }));
+
+test('mobile.yml holds its change filter and its ok check, and the checker is wired to it', () => {
+  assert.deepEqual(REQUIRED_JOBS.mobile, ['changes', 'mobile-ok']);
+  assert.deepEqual(checkMobileWorkflow(REPO_ROOT), []);
+  const cli = spawnSync(process.execPath, [SCRIPT_PATH, workflowsRoot({ 'mobile.yml': (text) => mustChange(text, 'name: mobile\n', 'name: phones\n') })], { encoding: 'utf8' });
+  assert.notEqual(cli.status, 0);
+  assert.match(cli.stderr, /^mobile\.yml: the workflow must be named "mobile"/m);
+});
+
+test('mobile-ok reports on every change, and passes when no phone job had to run', () => {
+  const { jobs } = yaml.load(readFileSync(join(REPO_ROOT, '.github', 'workflows', 'mobile.yml'), 'utf8'));
+  const ok = jobs['mobile-ok'];
+  assert.equal(ok.if, 'always()');
+  assert.deepEqual(ok.needs, ['changes']);
+  for (const github of [SAME_REPO_PR, FORK_PR, MAIN_PUSH]) {
+    assert.equal(okJobPasses(ok, { changes: { result: 'success' } }, github), true);
+    assert.equal(okJobPasses(ok, { changes: { result: 'success' }, android: { result: 'skipped' } }, github), true, 'a phone job skipped by its area');
+    for (const result of ['failure', 'cancelled', 'abandoned']) assert.equal(okJobPasses(ok, { changes: { result } }, github), false, result);
+  }
+  for (const [what, from, to, needle] of [
+    ['a paths filter on pull requests', '  pull_request:\n', "  pull_request:\n    paths: ['clients/ios/**']\n", 'with no paths'],
+    ['no pull request at all', '  pull_request:\n', '', 'with no paths'],
+    ['a schedule', '  pull_request:\n', "  pull_request:\n  schedule:\n    - cron: '17 2 * * *'\n", 'with no paths'],
+    ['an ok job that a failed need skips', '    if: always()\n', '', 'job "mobile-ok" must carry the job-level if: always()'],
+    ['an ok job that needs nothing', '    needs: [changes]\n', '    needs: []\n', 'job "mobile-ok" must list every other job'],
+    ['the needs rule gone', NEW_OK_STEP, '', 'job "mobile-ok" must pass only when every needed job ended success or skipped'],
+    ['an area missing from the filter', '      mobile: ${{ steps.areas.outputs.mobile }}\n', '', 'job "changes" is missing: mobile:'],
+    ['no change filter', '\n  changes:\n', '\n  filter:\n', 'missing job "changes"'],
+    ['a job of another workflow', '\n  mobile-ok:\n', '\n  go-lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n\n  mobile-ok:\n', 'job "go-lint" does not belong to the mobile workflow'],
+    ['a token that can write', '  contents: read\n', '  contents: write\n', 'must be read-only'],
+  ]) assertReported(mobileProblems((text) => mustChange(text, from, to)), needle, what);
+});
 
 const GPUI = '.github/workflows/desktop-gpui.yml';
 const gpuiProblems = (change) => {
