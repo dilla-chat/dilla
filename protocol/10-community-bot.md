@@ -1946,10 +1946,13 @@ entries as unverified. An answer that there is no such user or list is not a fai
 client stops before the entry, shows no messages of the channel, as after any failed read
 of the feed, and tries again.
 
-A request for a signer's list or history that keeps failing has an end. After ten minutes
-of tries at an entry, without the time in which the backlog is unread, the client applies
-that entry as unverified, also when an older list it has would vouch for the signer. It
-then moves on.
+A request for a signer's list or history that keeps failing has an end. Once the client
+has tried for ten minutes for a signer in a group, it applies that signer's entries there
+as unverified, also when an older list it has would vouch for the signer, and goes on to
+do so until a request for the list is answered. Entries applied so stay unverified. So a
+channel stays closed for ten minutes per signer and group, in practice 10 to 15, since
+only a new try ends the wait. Time in which the backlog is unread is not meant to count,
+but up to five minutes of each such gap can, for a signer whose user key is not pinned.
 
 An unverified removal only hides its target. The message is not shown, found, pinned,
 quoted, shared or delivered, whether it arrived before the entry or arrives after it.

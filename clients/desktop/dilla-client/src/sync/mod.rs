@@ -1745,9 +1745,8 @@ impl Engine {
     /// ([`crate::account::keypackages::LIST_WAIT_MAX_MS`]). The caller reports `g` once its feed is in; the refresh may
     /// report every group changed, and the publisher's gate holds those whose feed is not.
     ///
-    /// The read leaves are forgotten once per group per ready, and when a wait for a list ends (the annotations kept). A
-    /// success is reported
-    /// ([`SyncHooks::removals_read`]).
+    /// The read leaves are forgotten once per group per ready (the annotations kept), and a list whose wait ends is asked
+    /// for once more. A success is reported ([`SyncHooks::removals_read`]).
     async fn recover_removals(&self, g: Gid) -> Result<u64, SyncError> {
         self.recover_removals_with(g, TrustRetry::Read).await
     }
@@ -1765,10 +1764,12 @@ impl Engine {
         };
         let read = match recover(self.behind(g), Unchecked::Report).await {
             Err(SyncError::Core(e)) if e.code == "E_CORE_INPUT" && !self.stopped() => {
-                let first = first_try(&mut self.st());
-                let now = Instant::now();
-                if first || self.trust.lock().await.a_list_wait_ends(&g, now) {
+                if first_try(&mut self.st()) {
                     self.forget_before_removal_retry().await;
+                }
+                if !self.behind(g) {
+                    let mut trust = self.trust.lock().await;
+                    trust.ask_again_for_ended_waits(&g, Instant::now());
                 }
                 self.refresh_trust_for(Some(g)).await;
                 let behind = self.behind(g);

@@ -748,7 +748,7 @@ impl Api {
         }
     }
 
-    /// routes.ts `getDeviceList`: `None` on 404.
+    /// routes.ts `getDeviceList`: `None` on the instance's 404. Another's (a proxy's) says nothing about the list.
     pub async fn get_device_list(
         &self,
         user: &[u8; 16],
@@ -761,7 +761,12 @@ impl Api {
             .http_call::<r::GetDeviceList>(&[&hex(user)], NoBody, true)
             .await?;
         if reply.status == 404 {
-            return Ok(None);
+            let refusal = ApiError::from_body(404, &reply.body);
+            return if refusal.is(404, "E_NOT_FOUND") {
+                Ok(None)
+            } else {
+                Err(refusal)
+            };
         }
         let v = value::decode(&reply.body).map_err(ApiError::decode)?;
         let a = at_least(&v, 2).map_err(ApiError::decode)?;
@@ -1449,13 +1454,24 @@ mod tests {
         Arc<SocketRequests>,
         Arc<std::sync::atomic::AtomicUsize>,
     ) {
+        scripted_at(script, "http://127.0.0.1:9")
+    }
+
+    /// [`scripted`], its HTTP requests going to `base`.
+    fn scripted_at(
+        script: &Arc<super::super::requests::script::Script>,
+        base: &str,
+    ) -> (
+        Arc<Api>,
+        Arc<SocketRequests>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         let core = Arc::new(Mutex::new(
             ClientCore::open(Arc::new(Mutex::new(conn))).unwrap(),
         ));
         let auth = AuthToken::new("token");
-        let http =
-            ReqwestHttp::new(url::Url::parse("http://127.0.0.1:9").unwrap(), auth.clone()).unwrap();
+        let http = ReqwestHttp::new(url::Url::parse(base).unwrap(), auth.clone()).unwrap();
         let socket = super::super::requests::script::up(script);
         let refused = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = refused.clone();
@@ -1469,6 +1485,33 @@ mod tests {
             }),
         );
         (Arc::new(api), socket, refused)
+    }
+
+    /// Only the instance's own `E_NOT_FOUND` says that there is no such list: a proxy's 404 says nothing about it.
+    #[tokio::test]
+    async fn only_the_instances_404_says_there_is_no_list() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let mut own = dilla_core::cbor::Encoder::new();
+        own.array(3).text("E_NOT_FOUND").text("").null();
+        let bodies = [b"404 page not found".to_vec(), own.into_vec()];
+        tokio::spawn(async move {
+            for body in bodies {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0; 4096]).await;
+                let head = "HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length:";
+                let head = format!("{head} {}\r\n\r\n", body.len());
+                stream.write_all(head.as_bytes()).await.unwrap();
+                stream.write_all(&body).await.unwrap();
+            }
+        });
+        let script = Arc::new(super::super::requests::script::Script::default());
+        let (api, ..) = scripted_at(&script, &base);
+        let proxys = api.get_device_list(&[1; 16]).await.map(|l| l.is_none());
+        assert_eq!(proxys.map_err(|e| e.status), Err(404));
+        let own = api.get_device_list(&[1; 16]).await.map(|l| l.is_none());
+        assert_eq!(own.map_err(|e| e.status), Ok(true));
     }
 
     const GROUP: &str = "0123456789abcdef0123456789abcdef";

@@ -17,8 +17,8 @@ pub const MAX_PER_PUBLISH: u32 = 32;
 pub const RETRY_MIN_MS: u64 = 5_000;
 /// ... doubling to 5 min (`KEYPACKAGE_RETRY_MAX_MS`).
 pub const RETRY_MAX_MS: u64 = 300_000;
-/// How long a removal feed waits, over all tries, at an entry whose moderator's device list no request gets: the channel
-/// is closed all that time. Only a try ends the wait, so with steps of up to [`RETRY_MAX_MS`] it is 10 to 15 minutes.
+/// How long a removal feed waits, over all tries, for a moderator whose device list no request gets: the channel is closed
+/// all that time. Only a try ends the wait, so with steps of up to [`RETRY_MAX_MS`] it is 10 to 15 minutes.
 pub const LIST_WAIT_MAX_MS: u64 = 600_000;
 
 /// routes.ts `Limits`, the two values the refill reads: `GET /v1/instance/limits` elements 4 and 5.

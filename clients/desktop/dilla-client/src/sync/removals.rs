@@ -253,7 +253,7 @@ pub(crate) enum Unchecked {
 pub(crate) enum KnownLater {
     /// Anyone: the group's members are not all read since the last ready, so the signer may be one of them.
     Anyone,
-    /// These members, whose signed lists could not be read for now, for as long as an entry waits.
+    /// These members, whose signed lists could not be read for now, for as long as the feed waits for them.
     Members(HashSet<[u8; 16]>),
 }
 
@@ -331,9 +331,9 @@ async fn refresh_actor(
 /// the group's lane (it reads and moves the group's cursor). Any error means the timeline is not to be published yet
 /// (the next apply, ready or open tries again).
 ///
-/// An entry waits for its moderator's list only so long ([`TrustMemory::list_wait_over`]): then it is ingested as one
-/// that cannot be checked, and stays so when the list comes later. While `behind`, that time does not count. Judging
-/// stored unverified removals again is in the backlog.
+/// The feed waits for a moderator's list only so long ([`TrustMemory::list_wait_over`]): then their entries are ingested as
+/// ones that cannot be checked, until the list is answered, and those stay so. While `behind`, that time does not count.
+/// Judging stored unverified removals again is in the backlog.
 pub(crate) async fn recover_group(
     core: &CoreHandle,
     api: &Api,
@@ -358,26 +358,27 @@ pub(crate) async fn recover_group(
             let read = refresh_actor(core, api, group, actor, entries).await?;
             refreshed.insert(actor, read);
         }
-        // The entries judged by no list, and those that wait.
-        let (mut unread, mut held, mut waits) = (HashSet::new(), HashSet::new(), false);
+        // The entries judged by no list, those that wait for one, and those that wait unless what is here vouches.
+        let (mut unread, mut waits, mut held) = (HashSet::new(), HashSet::new(), HashSet::new());
         for row in &page.rows {
-            let (actor, entry) = (actor_of(row)?, (group, row.revision));
+            let actor = actor_of(row)?;
             let mut trust = trust.lock().await;
             let now = tokio::time::Instant::now();
             match (refreshed.get(&actor), &unchecked) {
                 (Some(Refreshed::Unanswered), _) => {
-                    if trust.list_wait_over(entry, actor, now, !behind) {
+                    if trust.list_wait_over(group, actor, now, !behind) {
                         unread.insert(row.revision);
                     } else {
-                        waits = true;
+                        waits.insert(row.revision);
                     }
                 }
+                (Some(Refreshed::Answered), _) => trust.list_answered(&actor),
                 (_, Unchecked::Hide { known_later }) => {
                     let later = match known_later {
                         KnownLater::Anyone => true,
                         KnownLater::Members(users) => {
                             users.contains(&actor)
-                                && !trust.list_wait_over(entry, actor, now, !behind)
+                                && !trust.list_wait_over(group, actor, now, !behind)
                         }
                     };
                     if later {
@@ -387,11 +388,11 @@ pub(crate) async fn recover_group(
                 (_, Unchecked::Report) => {}
             }
         }
-        if waits {
-            return Err(stale());
-        }
         for row in &page.rows {
             let (one, revision) = (row.clone(), row.revision);
+            if waits.contains(&revision) {
+                return Err(stale());
+            }
             // The list this device has may be older than what no request gets: it vouches for nothing.
             let uncheckable = unread.contains(&revision);
             let passed_over = match &unchecked {
@@ -420,7 +421,6 @@ pub(crate) async fn recover_group(
             if persisted != revision {
                 return Err(feed_error("core cursor mismatch"));
             }
-            trust.lock().await.list_wait_ended(&(group, revision));
             ingested += 1;
         }
         cursor = page.next_revision;

@@ -325,9 +325,10 @@ pub struct TrustMemory {
     unanswered: HashSet<[u8; 16]>,
     /// The leaves themselves could not be read from the store: who else is unanswered is not known.
     leaves_unread: bool,
-    /// Users answered since [`Self::take_answered_feeds`], and the feed entries that wait for a list.
+    /// Users answered since [`Self::take_answered_feeds`], and the feeds that wait for a moderator's list: by group and
+    /// moderator, so that one who goes on removing messages does not close the channel again and again.
     answered: HashSet<[u8; 16]>,
-    list_waits: HashMap<FeedEntry, ListWait>,
+    list_waits: HashMap<([u8; 16], [u8; 16]), ListWait>,
     unlisted: HashSet<[u8; 16]>,
     history_failed: HashSet<[u8; 16]>,
     pending: HashSet<[u8; 16]>,
@@ -357,13 +358,9 @@ struct Retry {
     code: String,
 }
 
-/// An entry of a removal feed: its group and revision.
-type FeedEntry = ([u8; 16], u64);
-
-/// A removal feed's wait at one entry for its moderator's list. In memory only: a restart waits anew.
+/// A removal feed's wait for one moderator's list. In memory only: a restart waits anew.
 #[derive(Clone, Copy)]
 struct ListWait {
-    user: [u8; 16],
     last_try: tokio::time::Instant,
     waited: std::time::Duration,
 }
@@ -437,17 +434,17 @@ impl TrustMemory {
         (delay_ms, new)
     }
 
-    /// A feed met `entry`, whose moderator's list no request got: whether it has waited long enough
-    /// ([`crate::account::keypackages::LIST_WAIT_MAX_MS`]). Without `counts` the time up to now does not.
+    /// `group`'s feed met an entry of `user`, whose list no request got: whether it has waited for them long enough
+    /// ([`crate::account::keypackages::LIST_WAIT_MAX_MS`]), which stays so until the list is answered. Without `counts`
+    /// the time up to now is not added.
     pub(super) fn list_wait_over(
         &mut self,
-        entry: FeedEntry,
+        group: [u8; 16],
         user: [u8; 16],
         now: tokio::time::Instant,
         counts: bool,
     ) -> bool {
-        let wait = self.list_waits.entry(entry).or_insert(ListWait {
-            user,
+        let wait = self.list_waits.entry((group, user)).or_insert(ListWait {
             last_try: now,
             waited: std::time::Duration::ZERO,
         });
@@ -455,29 +452,43 @@ impl TrustMemory {
             wait.waited = wait.until(now);
         }
         wait.last_try = now;
-        counts && wait.is_over(now)
+        wait.is_over(now)
     }
 
-    /// Whether the next try of `group`'s feed would end a wait: the lists are asked for once more before it does.
-    pub(super) fn a_list_wait_ends(&self, group: &[u8; 16], now: tokio::time::Instant) -> bool {
-        self.list_waits
-            .iter()
-            .any(|((g, _), w)| g == group && w.is_over(now))
+    /// The lists `group`'s feed would no longer wait for at its next try are asked for once more by the next pass,
+    /// whatever their retry says.
+    pub(super) fn ask_again_for_ended_waits(
+        &mut self,
+        group: &[u8; 16],
+        now: tokio::time::Instant,
+    ) {
+        for ((g, user), wait) in &self.list_waits {
+            if g == group && wait.is_over(now) {
+                let user = format!(":{}:", crate::state::hex(user));
+                self.retry.retain(|key, _| !key.contains(&user));
+            }
+        }
     }
 
-    /// `entry` is in, judged or not.
-    pub(super) fn list_wait_ended(&mut self, entry: &FeedEntry) {
-        self.list_waits.remove(entry);
+    /// `user`'s list was answered, whatever it says: no feed waits for it any more.
+    pub(super) fn list_answered(&mut self, user: &[u8; 16]) {
+        self.list_waits.retain(|(_, u), _| u != user);
     }
 
-    /// The groups whose feed waits for a list that was answered since this was last asked.
+    /// Ends the waits for the lists a pass was answered since this was last asked, and names their groups.
     pub(super) fn take_answered_feeds(&mut self) -> HashSet<[u8; 16]> {
         let answered = std::mem::take(&mut self.answered);
-        self.list_waits
-            .iter()
-            .filter(|(_, w)| answered.contains(&w.user) && !self.unanswered.contains(&w.user))
-            .map(|((g, _), _)| *g)
-            .collect()
+        let unanswered = &self.unanswered;
+        let ended = |u: &[u8; 16]| answered.contains(u) && !unanswered.contains(u);
+        let mut feeds = HashSet::new();
+        self.list_waits.retain(|(g, u), _| {
+            let ended = ended(u);
+            if ended {
+                feeds.insert(*g);
+            }
+            !ended
+        });
+        feeds
     }
 
     /// Every wait has lasted `by` longer. Answers whether there is one.
@@ -1382,37 +1393,58 @@ mod tests {
         assert_eq!(m.next_retry(), None);
     }
 
-    /// An entry waits ten minutes of tries for its moderator's list, from the first try that met it. Time the device was
-    /// away counts as one step, and time in which the group's members were not all read does not count.
+    /// A feed waits ten minutes of tries for a moderator's list, from the first try that met them, and then no more until the
+    /// list is answered. Time the device was away counts as one step, and time in which the group's members were not all
+    /// read does not count.
     #[test]
-    fn an_entry_waits_ten_minutes_of_tries_for_a_list() {
-        let (g, user) = ([7; 16], [9; 16]);
+    fn a_feed_waits_ten_minutes_of_tries_for_a_moderators_list() {
+        let (g, h, user) = ([7; 16], [6; 16], [9; 16]);
         let t0 = tokio::time::Instant::now();
         let at = |secs| t0 + std::time::Duration::from_secs(secs);
         let mut m = TrustMemory::default();
         // The feed's own steps: 5 s, doubling to 5 min.
         for secs in [0, 5, 15, 35, 75, 155, 315, 599] {
-            assert!(!m.list_wait_over((g, 1), user, at(secs), true), "{secs} s");
+            assert!(!m.list_wait_over(g, user, at(secs), true), "{secs} s");
         }
-        assert!(!m.a_list_wait_ends(&g, at(599)));
-        assert!(m.a_list_wait_ends(&g, at(600)));
-        assert!(!m.a_list_wait_ends(&[6; 16], at(600)), "another feed");
-        assert!(
-            !m.list_wait_over((g, 2), user, at(600), true),
-            "each its own"
-        );
-        assert!(m.list_wait_over((g, 1), user, at(600), true));
-        m.list_wait_ended(&(g, 1));
-        assert!(!m.a_list_wait_ends(&g, at(600)));
+        assert!(!m.list_wait_over(h, user, at(600), true), "another feed");
+        assert!(!m.list_wait_over(g, [8; 16], at(600), true), "another one");
+        assert!(m.list_wait_over(g, user, at(600), true));
+        assert!(m.list_wait_over(g, user, at(601), false), "over is over");
+        m.list_answered(&user);
+        assert!(!m.list_wait_over(g, user, at(602), true), "a new wait");
         // Away for a day after a first try.
-        assert!(!m.list_wait_over((g, 2), user, at(86_400), true));
+        assert!(!m.list_wait_over(h, user, at(1000), true));
+        assert!(!m.list_wait_over(h, user, at(86_400), true));
         // Behind for as long as that.
         for step in 1..100 {
-            assert!(!m.list_wait_over((g, 2), user, at(86_400 + step * 300), false));
+            assert!(!m.list_wait_over(h, user, at(86_400 + step * 300), false));
         }
         let from = 86_400 + 99 * 300;
-        assert!(!m.list_wait_over((g, 2), user, at(from + 299), true));
-        assert!(m.list_wait_over((g, 2), user, at(from + 300), true));
+        assert!(!m.list_wait_over(h, user, at(from + 299), true));
+        assert!(m.list_wait_over(h, user, at(from + 300), true));
+    }
+
+    /// Before a feed gives up on a list it is asked for once more, though its retry is not due; another one is not.
+    #[test]
+    fn a_list_is_asked_for_again_before_its_wait_ends() {
+        let (g, user, other) = ([7; 16], [9; 16], [8; 16]);
+        let key = |u: &[u8; 16]| {
+            let hex = crate::state::hex;
+            format!("{}:3:{}:0:unknown", hex(&g), hex(u))
+        };
+        let now = tokio::time::Instant::now();
+        let mut m = TrustMemory::default();
+        for u in [&user, &other] {
+            m.failed(key(u), now, Some(900_000), "E_RATE_LIMITED");
+        }
+        m.list_wait_over(g, user, now, true);
+        m.ask_again_for_ended_waits(&g, now);
+        assert!(!m.due(&key(&user), now), "not over yet");
+        m.list_waits.get_mut(&(g, user)).unwrap().waited = std::time::Duration::from_secs(600);
+        m.ask_again_for_ended_waits(&[6; 16], now);
+        assert!(!m.due(&key(&user), now), "another feed's");
+        m.ask_again_for_ended_waits(&g, now);
+        assert!(m.due(&key(&user), now) && !m.due(&key(&other), now));
     }
 
     /// The feeds that wait for a list are named once when it is answered, not while no request gets it.
@@ -1421,12 +1453,13 @@ mod tests {
         let (g, user) = ([7; 16], [9; 16]);
         let now = tokio::time::Instant::now();
         let mut m = TrustMemory::default();
-        m.list_wait_over((g, 1), user, now, true);
-        m.list_wait_over(([6; 16], 1), [8; 16], now, true);
+        m.list_wait_over(g, user, now, true);
+        m.list_wait_over([6; 16], [8; 16], now, true);
         assert!(m.take_answered_feeds().is_empty());
         m.answered.insert(user);
         assert_eq!(m.take_answered_feeds(), HashSet::from([g]));
         assert!(m.take_answered_feeds().is_empty());
+        assert_eq!(m.list_waits.len(), 1, "the other goes on");
     }
 
     /// A leaf verdict's refusal (the list was read and judged) backs off to 30 min; a failed or stale read to 5 min.

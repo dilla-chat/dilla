@@ -3586,6 +3586,85 @@ mod removal {
             }
         }
 
+        /// A moderator whose list never answers removes a message every four minutes: the wait is theirs, not each entry's, so
+        /// the channel opens after the tenth minute and stays open. The list ends that state when it is answered.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn steady_removals_under_an_unread_list_do_not_close_the_channel_again() {
+            use dilla_client::client::read_faults::age_list_waits;
+            let (_host, ada, bea, c) = pair("c1-steady", 0).await;
+            let (a, b) = (start(&ada).await, start(&bea).await);
+            let ch = general(&a, c).await;
+            general(&b, c).await;
+            joined(&a, ch).await;
+            joined(&b, ch).await;
+            bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
+            let mut notes = Vec::new();
+            for n in 0..9 {
+                let body = format!("note {n}");
+                b.send_text(ch, body.clone()).await.unwrap().unwrap();
+                let s = wait_for(&a, Duration::from_secs(30), "the note", |s| {
+                    let t = s.timelines.get(&ch);
+                    t.is_some_and(|t| t.items.iter().any(|i| i.body == body))
+                })
+                .await;
+                let items = &s.timelines[&ch].items;
+                let i = items.iter().find(|i| i.body == body).unwrap();
+                notes.push((i.msg_id.unwrap(), i.seq.unwrap(), body));
+            }
+            let remove = async |n: usize| {
+                b.disconnect();
+                let (msg, seq, body) = &notes[n];
+                let mo = a.moderation();
+                let removed = mo.remove_message(ch, *msg, *seq, REASON, body).await;
+                let removed = removed.expect("an answer");
+                assert_eq!(removed.removal, Removal::Accepted, "{n}");
+            };
+            // Whether each of the first `n` rows is marked unverified, once the last of them is removed here.
+            let rows = async |n: usize| -> Vec<bool> {
+                let last = notes[n - 1].1;
+                let what = format!("{n} removed rows");
+                let gone = |i: &&dilla_client::state::TimelineItem| {
+                    i.seq == Some(last) && i.state == TimelineItemState::Deleted
+                };
+                let s = wait_for(&b, Duration::from_secs(30), &what, |s| {
+                    let t = s.timelines.get(&ch);
+                    t.is_some_and(|t| t.items.iter().any(|i| gone(&i)))
+                })
+                .await;
+                let row = |seq| s.timelines[&ch].items.iter().find(|i| i.seq == Some(seq));
+                let rows = notes[..n].iter().map(|(_, seq, _)| row(*seq).unwrap());
+                rows.map(|i| i.is_unverified_removal()).collect()
+            };
+            let fault = fail_device_list_reads(bea.device_id, ada.user_id);
+            for n in 0..8 {
+                remove(n).await;
+                let waits = age_list_waits(&b, Duration::from_secs(4 * 60)).await;
+                assert_eq!(waits, n > 0);
+                let refused = fault.refused();
+                b.reconnect();
+                if n < 3 {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                    while fault.refused() == refused || !age_list_waits(&b, Duration::ZERO).await {
+                        assert!(std::time::Instant::now() < deadline, "no try");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    let note = &notes[0];
+                    assert_eq!(aside(&bea, note.1), None, "judged after {} min", 4 * n);
+                } else {
+                    assert_eq!(rows(n + 1).await, vec![true; n + 1]);
+                }
+            }
+            fault.lift();
+            remove(8).await;
+            b.reconnect();
+            let mut expected = vec![true; 8];
+            expected.push(false);
+            assert_eq!(rows(9).await, expected);
+            stop(b).await;
+            stop(a).await;
+        }
+
         /// `who` joins `c` by an invite of `owner`'s.
         fn invited(host: &Host, owner: &Person, who: &Person, c: CommunityId) {
             use dilla_core::ids::DeviceId;
