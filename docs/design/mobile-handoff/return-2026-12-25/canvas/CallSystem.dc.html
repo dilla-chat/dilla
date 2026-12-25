@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Answered on a locked iPhone</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0}
+</style>
+</helmet>
+<div style="position: relative; width: 390px; height: 844px; box-sizing: border-box; overflow: hidden; padding: 96px 30px 64px; background: radial-gradient(120% 70% at 50% 0%, #2B3644 0%, #131820 58%, #0A0C0F 100%) #0A0C0F; color: #F2F4F7; font-family: -apple-system, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; display: flex; flex-direction: column; align-items: center">
+<div aria-hidden="true" style="position: absolute; left: 128px; bottom: 8px; width: 134px; height: 5px; border-radius: 3px; background: #F2F4F7; pointer-events: none; z-index: 5"></div>
+<div style="font-size: 18px; color: rgba(242,244,247,.74)">Dilla Audio</div>
+<h1 style="margin: 8px 0 0; font-size: 34px; line-height: 40px; font-weight: 600">Mira</h1>
+<div style="margin-top: 6px; font-size: 19px; color: rgba(242,244,247,.74)">00:07</div>
+<div style="flex: 1"></div>
+<div style="width: 100%; display: grid; grid-template-columns: repeat(3, 1fr); justify-items: center; row-gap: 26px">
+<span style="width: 84px; display: flex; flex-direction: column; align-items: center; gap: 8px; opacity: 1"><span style="width: 76px; height: 76px; border-radius: 50%; background: rgba(255,255,255,.17); display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg></span>Speaker</span>
+<span style="width: 84px; display: flex; flex-direction: column; align-items: center; gap: 8px; opacity: .38"><span style="width: 76px; height: 76px; border-radius: 50%; background: rgba(255,255,255,.17); display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3z"/></svg></span>Video</span>
+<button onClick="{{ toggle }}" aria-pressed="{{ muted }}" style="width: 84px; display: flex; flex-direction: column; align-items: center; gap: 8px"><span style="width: 76px; height: 76px; border-radius: 50%; background: {{ muteBg }}; color: {{ muteColor }}; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5a3 3 0 0 1 6 0v6M5 11a7 7 0 0 0 11 5M12 18v3M4 4l16 16"/></svg></span>Mute</button>
+<a href="Call.dc.html" aria-label="Open Dilla. The phone unlocks first" style="width: 84px; display: flex; flex-direction: column; align-items: center; gap: 8px"><span style="width: 76px; height: 76px; border-radius: 50%; background: rgba(255,255,255,.17); display: flex; align-items: center; justify-content: center"><span aria-hidden="true" style="position: relative; flex: none; width: 44px; height: 44px; border-radius: 11px; background: #0B67B2; color: #fff; font-size: 26px; font-weight: 800; display: flex; align-items: center; justify-content: center; padding-right: 6px; box-sizing: border-box">D<span style="position: absolute; right: 7px; bottom: 12px; width: 8px; height: 3px; border-radius: 1px; background: #8CC4F0"></span></span></span>Dilla</a>
+<a href="Lock.dc.html" aria-label="End the call" style="width: 84px; display: flex; flex-direction: column; align-items: center; gap: 8px"><span style="width: 76px; height: 76px; border-radius: 50%; background: #FF453A; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="34" height="34" viewBox="0 0 24 24" fill="#fff"><path d="M3 13c5-5 13-5 18 0l-2 3-4-2v-3c-2-.7-4-.7-6 0v3l-4 2-2-3z"/></svg></span>End</a>
+<span style="width: 84px; display: flex; flex-direction: column; align-items: center; gap: 8px; opacity: .38"><span style="width: 76px; height: 76px; border-radius: 50%; background: rgba(255,255,255,.17); display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="30" height="30" viewBox="0 0 24 24" fill="currentColor"><circle cx="6" cy="6" r="1.7"/><circle cx="12" cy="6" r="1.7"/><circle cx="18" cy="6" r="1.7"/><circle cx="6" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18" cy="12" r="1.7"/><circle cx="6" cy="18" r="1.7"/><circle cx="12" cy="18" r="1.7"/><circle cx="18" cy="18" r="1.7"/></svg></span>Keypad</span>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() {
+const muted = !!(this.state && this.state.muted);
+return {
+muted,
+toggle: () => this.setState({ muted: !muted }),
+muteBg: muted ? '#F2F4F7' : 'rgba(255,255,255,.17)',
+muteColor: muted ? '#111418' : '#F2F4F7'
+};
+}
+}
+</script>
+</body>
+</html>

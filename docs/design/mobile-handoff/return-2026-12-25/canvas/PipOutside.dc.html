@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The share running small, outside the app</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0}
+</style>
+</helmet>
+<div style="position: relative; width: 390px; height: 844px; overflow: hidden; background: radial-gradient(120% 70% at 30% 10%, #27405C 0%, #131B28 55%, #0A0C0F 100%); font-family: -apple-system, 'SF Pro Text', Inter, system-ui, sans-serif; color: #F2F4F7">
+<div aria-hidden="true" style="position: absolute; left: 0; top: 0; pointer-events: none; z-index: 5"><dc-import name="StatusBar" hint-size="390px,54px"></dc-import></div>
+<span aria-label="The system shows that the microphone is on" style="position: absolute; left: 266px; top: 26px; width: 7px; height: 7px; border-radius: 50%; background: #FF9F0A; z-index: 6"></span>
+<div aria-hidden="true" style="position: absolute; left: 128px; bottom: 8px; width: 134px; height: 5px; border-radius: 3px; background: #F2F4F7; pointer-events: none; z-index: 5"></div>
+<div aria-hidden="true" style="position: absolute; left: 28px; right: 28px; top: 232px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 30px 26px"><span style="aspect-ratio: 1; border-radius: 22%; background: rgba(255,255,255,.10)"></span><span style="aspect-ratio: 1; border-radius: 22%; background: rgba(255,255,255,.16)"></span><span style="aspect-ratio: 1; border-radius: 22%; background: rgba(255,255,255,.16)"></span><span style="aspect-ratio: 1; border-radius: 22%; background: rgba(255,255,255,.10)"></span><span style="aspect-ratio: 1; border-radius: 22%; background: rgba(255,255,255,.16)"></span><span style="aspect-ratio: 1; border-radius: 22%; background: rgba(255,255,255,.16)"></span><span style="aspect-ratio: 1; border-radius: 22%; background: rgba(255,255,255,.10)"></span><span style="aspect-ratio: 1; border-radius: 22%; background: rgba(255,255,255,.16)"></span><span style="aspect-ratio: 1; border-radius: 22%; background: rgba(255,255,255,.16)"></span><span style="aspect-ratio: 1; border-radius: 22%; background: rgba(255,255,255,.10)"></span><span style="aspect-ratio: 1; border-radius: 22%; background: rgba(255,255,255,.16)"></span><span style="aspect-ratio: 1; border-radius: 22%; background: rgba(255,255,255,.16)"></span><span style="aspect-ratio: 1; border-radius: 22%; background: rgba(255,255,255,.10)"></span><span style="aspect-ratio: 1; border-radius: 22%; background: rgba(255,255,255,.16)"></span><span style="aspect-ratio: 1; border-radius: 22%; background: rgba(255,255,255,.16)"></span><span style="aspect-ratio: 1; border-radius: 22%; background: rgba(255,255,255,.10)"></span></div>
+<div aria-hidden="true" style="position: absolute; left: 14px; right: 14px; bottom: 26px; height: 92px; border-radius: 30px; background: rgba(255,255,255,.12); display: flex; align-items: center; justify-content: space-around; padding: 0 10px"><span style="width: 60px; height: 60px; border-radius: 14px; background: rgba(255,255,255,.18)"></span><span style="width: 60px; height: 60px; border-radius: 14px; background: rgba(255,255,255,.18)"></span><span style="width: 60px; height: 60px; border-radius: 14px; background: rgba(255,255,255,.18)"></span><span aria-hidden="true" style="position: relative; flex: none; width: 60px; height: 60px; border-radius: 14px; background: #0B67B2; color: #fff; font-size: 34px; font-weight: 800; display: flex; align-items: center; justify-content: center; padding-right: 9px; box-sizing: border-box">D<span style="position: absolute; right: 10px; bottom: 16px; width: 12px; height: 3px; border-radius: 1px; background: #8CC4F0"></span></span></div>
+<div style="position: absolute; right: 14px; top: 70px; width: 232px; height: 130px; border-radius: 14px; overflow: hidden; box-shadow: 0 14px 40px rgba(0,0,0,.6); background: #000">
+<div aria-hidden="true" style="position: absolute; inset: 0; overflow: hidden; background: linear-gradient(180deg, #17233A 0%, #2A4566 44%, #1C3A30 44.5%, #0E1F1A 100%)"><div style="position: absolute; left: 0; right: 0; top: 18%; height: 27%; background: #121E33; clip-path: polygon(0 100%, 0 55%, 12% 20%, 22% 60%, 36% 5%, 50% 62%, 63% 28%, 76% 66%, 88% 14%, 100% 50%, 100% 100%)"></div><div style="position: absolute; left: 70%; top: 9%; width: 5%; aspect-ratio: 1; border-radius: 50%; background: #E9E2C3; opacity: .85"></div><div style="position: absolute; left: 36%; right: 36%; top: 44.5%; bottom: 0; background: linear-gradient(180deg, #6A5236, #3A2C1E); clip-path: polygon(44% 0, 56% 0, 100% 100%, 0 100%)"></div><div style="position: absolute; left: 47%; bottom: 17%; width: 22%; height: 2.5%; background: rgba(0,0,0,.45); border-radius: 2px"><div style="width: 68%; height: 100%; background: #C85050; border-radius: 2px"></div></div><div style="position: absolute; left: 47%; bottom: 5%; width: 22%; display: flex; gap: 2%"><span style="flex: 1; aspect-ratio: 1; border: 1px solid rgba(255,255,255,.45); background: rgba(0,0,0,.35); border-radius: 3px"></span><span style="flex: 1; aspect-ratio: 1; border: 1px solid rgba(255,255,255,.45); background: rgba(0,0,0,.35); border-radius: 3px"></span><span style="flex: 1; aspect-ratio: 1; border: 1px solid rgba(255,255,255,.45); background: rgba(0,0,0,.35); border-radius: 3px"></span><span style="flex: 1; aspect-ratio: 1; border: 1px solid rgba(255,255,255,.45); background: rgba(0,0,0,.35); border-radius: 3px"></span><span style="flex: 1; aspect-ratio: 1; border: 1px solid rgba(255,255,255,.45); background: rgba(0,0,0,.35); border-radius: 3px"></span></div></div>
+<a href="RoomWatch.dc.html" aria-label="Sam’s screen, live. Back to Dilla" style="position: absolute; inset: 0"></a>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
