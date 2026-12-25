@@ -330,16 +330,7 @@ fn a_purge_leaves_the_files_another_shown_row_of_the_message_names() {
     let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
     let (seq, mut want) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
     let (other, _) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
-    a.probe
-        .lock()
-        .unwrap()
-        .execute(
-            "UPDATE app_messages SET (msg_id, envelope) = \
-             (SELECT msg_id, envelope FROM app_messages WHERE group_id=?1 AND seq=?2) \
-             WHERE group_id=?1 AND seq=?3",
-            rusqlite::params![GROUP.as_slice(), sql_seq(seq), sql_seq(other)],
-        )
-        .expect("the envelope stored twice");
+    store_twice(&a, seq, other);
     a.core.message_deleted(&GROUP, seq).expect("the frame");
     assert_eq!(a.row_at(&GROUP, other).status, 0, "still shown");
     let files = std::mem::take(&mut want[0].blob_ids);
@@ -353,6 +344,39 @@ fn a_purge_leaves_the_files_another_shown_row_of_the_message_names() {
         blob_ids: files,
     });
     assert_eq!(a.purges(), want);
+}
+
+/// The author's own delete names the message id, which is both rows of a message stored twice, and only ever reaches the
+/// first of them: its purge takes the files, since no later delete of the author's would.
+#[test]
+fn an_authors_delete_of_a_message_stored_twice_takes_its_files() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (seq, want) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    let (other, _) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    store_twice(&a, seq, other);
+    let msg_id = a.row_at(&GROUP, seq).msg_id.expect("its message id");
+    a.send_request(
+        &mut relay,
+        &GROUP,
+        &request(2, Some(&msg_id), "", &[]),
+        NOW + 2,
+    );
+    assert_eq!(a.row_at(&GROUP, seq).status, 2);
+    assert_eq!(a.purges(), want);
+}
+
+/// The row at `other` becomes a second copy of the message at `seq`.
+fn store_twice(core: &Core, seq: u64, other: u64) {
+    core.probe
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_messages SET (msg_id, envelope) = \
+             (SELECT msg_id, envelope FROM app_messages WHERE group_id=?1 AND seq=?2) \
+             WHERE group_id=?1 AND seq=?3",
+            rusqlite::params![GROUP.as_slice(), sql_seq(seq), sql_seq(other)],
+        )
+        .expect("the envelope stored twice");
 }
 
 fn hold_as(core: &Core, seq: u64, provenance: i64) {

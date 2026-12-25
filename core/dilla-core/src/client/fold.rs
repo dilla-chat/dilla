@@ -91,14 +91,12 @@ fn stored_blob_ids(envelope: &[u8]) -> Vec<[u8; 32]> {
 }
 
 /// Records the purge of the message at `seq`: the blob ids come from its stored envelope, so this runs before the
-/// envelope is blanked, in the same unit. A row already recorded stays as it is.
-///
-/// Files that another shown row of the same author and message id names are left out: one envelope stored twice is shown
-/// twice, and the files go with the last of the two.
+/// envelope is blanked, in the same unit. A row already recorded stays as it is. `keep` are the files it leaves out.
 fn record_purge(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
     seq: u64,
+    keep: &[[u8; 32]],
 ) -> Result<(), StorageError> {
     let g = group_id.as_slice();
     let channel_id: Vec<u8> = c
@@ -115,24 +113,33 @@ fn record_purge(
         |r| r.get(0),
     )?;
     let mut ids = envelope.as_deref().map(stored_blob_ids).unwrap_or_default();
-    if !ids.is_empty() {
-        let mut others = c.prepare_cached(
-            "SELECT o.envelope FROM app_messages AS m JOIN app_messages AS o INDEXED BY app_messages_by_msg \
-             ON o.group_id = m.group_id AND o.msg_id = m.msg_id AND o.seq <> m.seq AND o.type = 0 \
-             AND o.status = 0 AND o.sender_user = m.sender_user AND o.envelope IS NOT NULL \
-             WHERE m.group_id = ?1 AND m.seq = ?2",
-        )?;
-        let mut rows = others.query(params![g, seq as i64])?;
-        while let Some(row) = rows.next()? {
-            let shown = stored_blob_ids(&row.get::<_, Vec<u8>>(0)?);
-            ids.retain(|id| !shown.contains(id));
-        }
-    }
+    ids.retain(|id| !keep.contains(id));
     c.execute(
         "INSERT OR IGNORE INTO app_purges (group_id, seq, channel_id, blob_ids) VALUES (?1, ?2, ?3, ?4)",
         params![g, seq as i64, channel_id, wire::encode_blob_ids(&ids)],
     )?;
     Ok(())
+}
+
+/// The files that the other shown rows with the author and the message id of the row at `seq` name: one envelope stored
+/// twice is shown twice.
+fn files_of_repeats(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<Vec<[u8; 32]>, StorageError> {
+    let mut others = c.prepare_cached(
+        "SELECT o.envelope FROM app_messages AS m JOIN app_messages AS o INDEXED BY app_messages_by_msg \
+         ON o.group_id = m.group_id AND o.msg_id = m.msg_id AND o.seq <> m.seq AND o.type = 0 \
+         AND o.status = 0 AND o.sender_user = m.sender_user AND o.envelope IS NOT NULL \
+         WHERE m.group_id = ?1 AND m.seq = ?2",
+    )?;
+    let mut rows = others.query(params![group_id.as_slice(), seq as i64])?;
+    let mut files = Vec::new();
+    while let Some(row) = rows.next()? {
+        files.extend(stored_blob_ids(&row.get::<_, Vec<u8>>(0)?));
+    }
+    Ok(files)
 }
 
 /// The purge record of a deletion that came from the instance (a moderator's removal, or its `message.deleted`): kept
@@ -141,6 +148,9 @@ fn record_purge(
 /// never comes back. A copy another member shared counts like any other: `history_import` stored it only because its
 /// commitment, which covers the attachments, and its uploader equal the instance's own record, so a sharer alone
 /// chooses neither the author nor the files.
+///
+/// Such a deletion names one row by its seq, so the files a repeat of the message still shows stay, and go with the last
+/// of the rows. The author's own delete (a type 2) names the message id, which is all of them, and takes every file.
 pub(super) fn record_own_purge(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
@@ -157,7 +167,8 @@ pub(super) fn record_own_purge(
         .optional()?
         .is_some();
     if own {
-        record_purge(c, group_id, seq)?;
+        let keep = files_of_repeats(c, group_id, seq)?;
+        record_purge(c, group_id, seq, &keep)?;
     }
     Ok(())
 }
@@ -371,7 +382,7 @@ pub(super) fn refold(
             && t.sender_user == Some(own.user_id)
             && t.status == 0
         {
-            record_purge(c, group_id, t.seq)?;
+            record_purge(c, group_id, t.seq, &[])?;
         }
         c.execute("UPDATE app_messages SET status = 2, body = '', envelope = NULL, reason = '', edit_body = NULL, edit_seq = 0 WHERE group_id = ?1 AND seq = ?2", params![g, t.seq as i64])?;
         super::bot_events::suppress_source(c, group_id, t.seq as i64)?;
