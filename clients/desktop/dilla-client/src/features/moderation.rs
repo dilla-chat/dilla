@@ -1034,8 +1034,8 @@ async fn catalog_once(inner: &Arc<Inner>, read: &mut HashSet<CommunityId>, commu
     }
 }
 
-/// Files the case of an accepted warning: uploads it, or gives it up when the Bot refuses it or there is no Bot for it.
-/// Anything else leaves it owed.
+/// Files the case of an accepted warning: uploads it, or gives it up when the Bot refuses it or there is no Bot for it
+/// (its catalog says so, read here if it is not held yet). Anything else leaves it owed.
 async fn file_warning(
     inner: &Arc<Inner>,
     community: CommunityId,
@@ -1043,8 +1043,11 @@ async fn file_warning(
     reason: &str,
 ) -> Filed {
     let case = Case::Warning(request);
-    let bot = crate::features::bot::sealed_for(inner).view(community);
-    let filed = if bot.is_none_or(|b| b.takes_cases()) {
+    let sealed = crate::features::bot::sealed_for(inner);
+    if sealed.view(community).is_none() {
+        let _ = sealed.refresh(community).await;
+    }
+    let filed = if sealed.view(community).is_none_or(|b| b.takes_cases()) {
         upload_evidence(inner, community, case, reason, "").await
     } else {
         Evidence::NoBot.into()

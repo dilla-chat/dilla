@@ -59,6 +59,13 @@ fn catalog(state: u64, operation: Option<u64>) -> Vec<u8> {
 
 /// An offline client over the seeded community, its scripted socket up, whose community has the Bot `catalog` describes.
 async fn world(catalog: Vec<u8>, says: Says) -> World {
+    let w = unread(catalog, says).await;
+    w.sealed.refresh(COMMUNITY).await.unwrap();
+    w
+}
+
+/// [`world`], before the client read the catalog.
+async fn unread(catalog: Vec<u8>, says: Says) -> World {
     let (store, _) = seeded_community_store();
     let (inner, published, dir) = offline_inner(store, seeded_state());
     let script = Arc::new(Script::default());
@@ -69,7 +76,6 @@ async fn world(catalog: Vec<u8>, says: Says) -> World {
     *fake.catalog.lock().unwrap() = Some(catalog);
     let sealed = Sealed::new(fake.clone());
     crate::features::bot::seal_with(&inner, sealed.clone());
-    sealed.refresh(COMMUNITY).await.unwrap();
     let says = Arc::new(Mutex::new(says));
     tokio::spawn(answer_cases(fake.clone(), sealed.clone(), says.clone()));
     World {
@@ -375,6 +381,20 @@ async fn without_a_bot_for_it_a_case_is_given_up() {
         w.resume().await;
         assert!(w.owed().await.is_empty());
         assert!(w.cases().is_empty());
+    }
+}
+
+/// A warning made before the client read the catalog (just after the start) reads it, and knows whether there is a Bot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_warning_before_the_catalog_is_read_reads_it() {
+    for (catalog, evidence) in [
+        (catalog(4, None), Evidence::NoBot),
+        (with_bot(), Evidence::Accepted),
+    ] {
+        let w = unread(catalog, Says::Stored).await;
+        let receipt = w.warn(OK, [1; 16], "be kind").await.unwrap();
+        assert_eq!(receipt.evidence, evidence);
+        assert!(w.owed().await.is_empty());
     }
 }
 
