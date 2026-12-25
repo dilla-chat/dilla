@@ -1246,6 +1246,7 @@ async fn a_bot_authored_role_panel_reaction_grant_keeps_its_own_source() {
         user_id: me.user_id.unwrap().hex(),
         device_id: me.device_id.unwrap().hex(),
         refusals: 0,
+        confirmed: None,
     };
     // As the released app keyed them, by a message id: here the removal is listed before the older reaction.
     let removal = ("00", action(last.1, false));
@@ -1257,6 +1258,23 @@ async fn a_bot_authored_role_panel_reaction_grant_keeps_its_own_source() {
     })
     .await;
     stop_and_close(b).await;
+
+    // Ada writes a page of messages while he is away: his reaction and its removal are old by then, and the instance
+    // may have pruned them (it takes the removal all the same: a testhost from before that change refuses it).
+    let lines: Vec<_> = (0..=TIMELINE_PAGE)
+        .map(|n| a.send_text(channel, format!("line {n}")))
+        .collect();
+    for line in lines {
+        line.await.unwrap().expect("ada writes");
+    }
+    wait_for(&a, Duration::from_secs(120), "ada's lines stored", |s| {
+        let lines = s.timelines[&channel].items.iter();
+        lines
+            .filter(|i| i.seq.is_some() && i.body.starts_with("line "))
+            .count()
+            >= 100
+    })
+    .await;
 
     // With the removal stored too, the reconnect sends only that: the role is off, and stays off.
     store_actions(&pb, &[&removal, &reaction]).await;
@@ -1275,19 +1293,16 @@ async fn a_bot_authored_role_panel_reaction_grant_keeps_its_own_source() {
         "the older reaction was not sent after its removal"
     );
 
-    // Ada writes a page of messages, so no timeline holds the panel any more: the confirmed reaction and its removal
-    // still give the role and take it.
-    for n in 0..=TIMELINE_PAGE {
-        a.send_text(channel, format!("line {n}"))
-            .await
-            .unwrap()
-            .expect("ada writes");
-    }
+    // No timeline holds the panel any more: the confirmed reaction and its removal still give the role and take it.
     wait_for(&b, Duration::from_secs(120), "a page of messages", |s| {
         s.timelines
             .get(&channel)
             .is_some_and(|t| t.items.iter().filter(|i| i.seq.is_some()).count() >= 100)
-            && bodies(s, channel).last().map(String::as_str) == Some("line 100")
+            && bodies(s, channel)
+                .iter()
+                .filter(|b| b.starts_with("line "))
+                .count()
+                >= 100
     })
     .await;
     for on in [true, false] {
