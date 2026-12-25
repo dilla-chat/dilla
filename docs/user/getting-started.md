@@ -1421,7 +1421,8 @@ command refuses the others too. The server checks both the permission in that ch
 is hidden for everyone at once; its files leave the server when the author's app next connects, if the author can still
 see the channel. If the author was kicked or banned, left, or signed that device out before then, the encrypted files
 stay on the server. They also stay for a removal that the author's app already knew of before it was updated to a
-version that does this. The reason goes to the moderation log when the server has the Bot. If the server refuses, nothing
+version that does this, and when the message was removed before the author's app had learned that it was sent (the
+connection was lost just then). The reason goes to the moderation log when the server has the Bot. If the server refuses, nothing
 is removed: the question stays open with your reason in it and says why, such as "This message is already gone, or you
 can no longer see the channel."
 
