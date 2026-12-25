@@ -1,0 +1,2438 @@
+[
+ {
+  "key": "a.passkeys_cant_be_used_with",
+  "where": "A · behaviour table",
+  "text": "Passkeys can’t be used with this instance on an iPhone. Username, password and code work.",
+  "longest": "Passkeys can’t be used with this instance on an iPhone. Username, password and code work."
+ },
+ {
+  "key": "a.take_a_photo_to_send",
+  "where": "A · behaviour table",
+  "text": "Take a photo to send",
+  "longest": "Take a photo to send"
+ },
+ {
+  "key": "a.dilla_uses_the_camera_only",
+  "where": "A · behaviour table",
+  "text": "Dilla uses the camera only while you take a photo or video here. Choosing from your photos needs no permission.",
+  "longest": "Dilla uses the camera only while you take a photo or video here. Choosing from your photos needs no permission."
+ },
+ {
+  "key": "a.save_to_your_photos",
+  "where": "A · behaviour table",
+  "text": "Save to your photos",
+  "longest": "Save to your photos"
+ },
+ {
+  "key": "a.dilla_adds_this_picture_to",
+  "where": "A · behaviour table",
+  "text": "Dilla adds this picture to your photos. It cannot see the others.",
+  "longest": "Dilla adds this picture to your photos. It cannot see the others."
+ },
+ {
+  "key": "a.the_camera_is_blocked_allow",
+  "where": "A · behaviour table · also 4.5",
+  "text": "The camera is blocked. Allow Dilla to use the camera in the system settings, or choose from your photos.",
+  "longest": "The camera is blocked. Allow Dilla to use the camera in the system settings, or choose from your photos."
+ },
+ {
+  "key": "a.saving_to_photos_is_blocked",
+  "where": "A · behaviour table · also 4.5",
+  "text": "Saving to photos is blocked. Allow it in the system settings, or share the picture to another app.",
+  "longest": "Saving to photos is blocked. Allow it in the system settings, or share the picture to another app."
+ },
+ {
+  "key": "a.open_settings",
+  "where": "A · behaviour table · also Android",
+  "text": "Open Settings",
+  "longest": "Open Settings"
+ },
+ {
+  "key": "a1_start.paste",
+  "where": "A1 start",
+  "text": "Paste",
+  "longest": "Paste"
+ },
+ {
+  "key": "a1_start.the_quickest_way_in_tap",
+  "where": "A1 start",
+  "text": "The quickest way in. Tap the link someone sent you, or paste it here.",
+  "longest": "The quickest way in. Tap the link someone sent you, or paste it here."
+ },
+ {
+  "key": "a1.checking_host",
+  "where": "A1, button while checking",
+  "text": "Checking {host}…",
+  "longest": "Checking dilla.bridgewatch.example…"
+ },
+ {
+  "key": "a2_step_1.instances",
+  "where": "A2 step 1",
+  "text": "Instances",
+  "longest": "Instances"
+ },
+ {
+  "key": "a2_step_1.sign_in_step_n_of",
+  "where": "A2 step 1",
+  "text": "SIGN IN · STEP {n} OF 4",
+  "longest": "SIGN IN · STEP 99 OF 4"
+ },
+ {
+  "key": "a2_step_1.other_ways",
+  "where": "A2 step 1",
+  "text": "OTHER WAYS",
+  "longest": "OTHER WAYS"
+ },
+ {
+  "key": "a2_step_1.have_an_invite_create_an",
+  "where": "A2 step 1",
+  "text": "Have an invite? Create an account",
+  "longest": "Have an invite? Create an account"
+ },
+ {
+  "key": "a2_step_2.your_phone_can_fill_the",
+  "where": "A2 step 2",
+  "text": "Your phone can fill the code in. If the authenticator is another app on this phone, go and fetch it: this step waits for you.",
+  "longest": "Your phone can fill the code in. If the authenticator is another app on this phone, go and fetch it: this step waits for you."
+ },
+ {
+  "key": "a2.you_closed_the_sign_in",
+  "where": "A2, after the sheet was closed",
+  "text": "You closed the sign-in page. Nothing was changed.",
+  "longest": "You closed the sign-in page. Nothing was changed."
+ },
+ {
+  "key": "a2.continue_in_seconds_s",
+  "where": "A2, button during the wait",
+  "text": "Continue → in {seconds} s",
+  "longest": "Continue → in 300 s"
+ },
+ {
+  "key": "a2.open_the_sign_in_page",
+  "where": "A2, button while waiting",
+  "text": "Open the sign-in page again",
+  "longest": "Open the sign-in page again"
+ },
+ {
+  "key": "a2.this_account_cant_be_added",
+  "where": "A2, dead end, title",
+  "text": "This account can’t be added here yet",
+  "longest": "This account can’t be added here yet"
+ },
+ {
+  "key": "a2.nothing_on_this_phone_can",
+  "where": "A2, dead end, under the message",
+  "text": "Nothing on this phone can fix it. Open Dilla on the device where this account was made, then sign in here again.",
+  "longest": "Nothing on this phone can fix it. Open Dilla on the device where this account was made, then sign in here again."
+ },
+ {
+  "key": "a2.sign_in_with_another_account",
+  "where": "A2, dead end, way out",
+  "text": "Sign in with another account",
+  "longest": "Sign in with another account"
+ },
+ {
+  "key": "a2.back_to_instances",
+  "where": "A2, dead end, way out",
+  "text": "Back to instances",
+  "longest": "Back to instances"
+ },
+ {
+  "key": "a2.use_username_and_password",
+  "where": "A2, other way after closing",
+  "text": "Use username and password",
+  "longest": "Use username and password"
+ },
+ {
+  "key": "a2.youre_signed_in",
+  "where": "A2, the instance’s page, last step",
+  "text": "You’re signed in",
+  "longest": "You’re signed in"
+ },
+ {
+  "key": "a2.going_back_to_dilla",
+  "where": "A2, the instance’s page, last step",
+  "text": "Going back to Dilla…",
+  "longest": "Going back to Dilla…"
+ },
+ {
+  "key": "a2.tap_the_button_if_nothing",
+  "where": "A2, the instance’s page, under the button",
+  "text": "Tap the button if nothing happens.",
+  "longest": "Tap the button if nothing happens."
+ },
+ {
+  "key": "a2.the_sign_in_page_of",
+  "where": "A2, under “Waiting for your passkey…”",
+  "text": "The sign-in page of {instance} is open in a sheet. Finish there; this screen then goes on by itself.",
+  "longest": "The sign-in page of dilla.bridgewatch.example is open in a sheet. Finish there; this screen then goes on by itself."
+ },
+ {
+  "key": "a3_step_1.new_account_step_n_of",
+  "where": "A3 step 1",
+  "text": "NEW ACCOUNT · STEP {n} OF 6",
+  "longest": "NEW ACCOUNT · STEP 99 OF 6"
+ },
+ {
+  "key": "a3_step_1.you_opened_an_invite_check",
+  "where": "A3 step 1",
+  "text": "You opened an invite. Check the address before you go on.",
+  "longest": "You opened an invite. Check the address before you go on."
+ },
+ {
+  "key": "a3_step_1.new_instance",
+  "where": "A3 step 1",
+  "text": "NEW INSTANCE",
+  "longest": "NEW INSTANCE"
+ },
+ {
+  "key": "a3_step_1.only_continue_if_you_recognize",
+  "where": "A3 step 1",
+  "text": "Only continue if you recognize this address. Your account and conversations stay with that instance.",
+  "longest": "Only continue if you recognize this address. Your account and conversations stay with that instance."
+ },
+ {
+  "key": "a3_step_1.already_have_an_account_sign",
+  "where": "A3 step 1",
+  "text": "Already have an account? Sign in",
+  "longest": "Already have an account? Sign in"
+ },
+ {
+  "key": "a3_step_2.pick_a_username_and_a",
+  "where": "A3 step 2",
+  "text": "Pick a username and a password. Your username is how people mention you.",
+  "longest": "Pick a username and a password. Your username is how people mention you."
+ },
+ {
+  "key": "a3_step_2.at_least_12_characters_your",
+  "where": "A3 step 2",
+  "text": "At least 12 characters. Your phone can suggest and save one.",
+  "longest": "At least 12 characters. Your phone can suggest and save one."
+ },
+ {
+  "key": "a3_step_3.save_to_files",
+  "where": "A3 step 3",
+  "text": "Save to Files",
+  "longest": "Save to Files"
+ },
+ {
+  "key": "a3_step_3.dilla_never_keeps_this_key",
+  "where": "A3 step 3",
+  "text": "Dilla never keeps this key and cannot show it again. A password manager or a sheet of paper is a good place for it.",
+  "longest": "Dilla never keeps this key and cannot show it again. A password manager or a sheet of paper is a good place for it."
+ },
+ {
+  "key": "a3_step_3.i_saved_it",
+  "where": "A3 step 3",
+  "text": "I saved it",
+  "longest": "I saved it"
+ },
+ {
+  "key": "a3_step_3.recovery_key_13_groups_of",
+  "where": "A3 step 3",
+  "text": "Recovery key, 13 groups of four characters",
+  "longest": "Recovery key, 13 groups of four characters"
+ },
+ {
+  "key": "a3_step_4.required_for_signing_in_on",
+  "where": "A3 step 4",
+  "text": "Required for signing in on a new device.",
+  "longest": "Required for signing in on a new device."
+ },
+ {
+  "key": "a3_step_4.a_six_digit_code_that",
+  "where": "A3 step 4",
+  "text": "A six-digit code that changes every 30 seconds.",
+  "longest": "A six-digit code that changes every 30 seconds."
+ },
+ {
+  "key": "a3_step_5.add_dilla_to_your_authenticator",
+  "where": "A3 step 5",
+  "text": "Add Dilla to your authenticator app, then come back and type the six digits it shows.",
+  "longest": "Add Dilla to your authenticator app, then come back and type the six digits it shows."
+ },
+ {
+  "key": "a3_step_5.open_authenticator_app",
+  "where": "A3 step 5",
+  "text": "Open authenticator app",
+  "longest": "Open authenticator app"
+ },
+ {
+  "key": "a3_step_5.or_add_it_by_hand",
+  "where": "A3 step 5",
+  "text": "Or add it by hand. Setup key",
+  "longest": "Or add it by hand. Setup key"
+ },
+ {
+  "key": "a3_step_5.six_digits_the_app_shows",
+  "where": "A3 step 5",
+  "text": "Six digits. The app shows a new one every 30 seconds.",
+  "longest": "Six digits. The app shows a new one every 30 seconds."
+ },
+ {
+  "key": "a3_step_5.this_step_waits_for_you",
+  "where": "A3 step 5",
+  "text": "This step waits for you. Leaving to fetch the code loses nothing.",
+  "longest": "This step waits for you. Leaving to fetch the code loses nothing."
+ },
+ {
+  "key": "a3_step_6.each_backup_code_signs_you",
+  "where": "A3 step 6",
+  "text": "Each backup code signs you in once if you lose your second factor. Keep them with your recovery key.",
+  "longest": "Each backup code signs you in once if you lose your second factor. Keep them with your recovery key."
+ },
+ {
+  "key": "a3_step_6.open_dilla",
+  "where": "A3 step 6",
+  "text": "Open Dilla →",
+  "longest": "Open Dilla →"
+ },
+ {
+  "key": "a3_terms_store.agree_to_the_terms",
+  "where": "A3 terms (store version), title",
+  "text": "Agree to the terms",
+  "longest": "Agree to the terms"
+ },
+ {
+  "key": "a3_terms.dillas_terms",
+  "where": "A3 terms, row",
+  "text": "Dilla’s terms",
+  "longest": "Dilla’s terms"
+ },
+ {
+  "key": "a3_terms.rules_of_instance",
+  "where": "A3 terms, row",
+  "text": "Rules of {instance}",
+  "longest": "Rules of dilla.bridgewatch.example"
+ },
+ {
+  "key": "a3_terms.for_the_app",
+  "where": "A3 terms, row hint",
+  "text": "for the app",
+  "longest": "for the app"
+ },
+ {
+  "key": "a3_terms.set_by_the_people_who",
+  "where": "A3 terms, row hint",
+  "text": "set by the people who run it",
+  "longest": "set by the people who run it"
+ },
+ {
+  "key": "a3_terms.you_agree_to_them_once",
+  "where": "A3 terms, text",
+  "text": "You agree to them once, before you can post.",
+  "longest": "You agree to them once, before you can post."
+ },
+ {
+  "key": "a3_terms.i_agree_to_both",
+  "where": "A3 terms, tick box",
+  "text": "I agree to both",
+  "longest": "I agree to both"
+ },
+ {
+  "key": "a3.nothing_is_lost_your_name",
+  "where": "A3, after a dropped connection",
+  "text": "Nothing is lost. Your name, password and recovery key are kept for this sign-up.",
+  "longest": "Nothing is lost. Your name, password and recovery key are kept for this sign-up."
+ },
+ {
+  "key": "a3.ask_the_person_who_invited",
+  "where": "A3, under “is not taking new accounts”",
+  "text": "Ask the person who invited you, or the host.",
+  "longest": "Ask the person who invited you, or the host."
+ },
+ {
+  "key": "a3.use_another_instance",
+  "where": "A3, way out · also N",
+  "text": "Use another instance",
+  "longest": "Use another instance"
+ },
+ {
+  "key": "a4.join_one_with_an_invite",
+  "where": "A4, phone words for the empty Home",
+  "text": "Join one with an invite someone sent you.",
+  "longest": "Join one with an invite someone sent you."
+ },
+ {
+  "key": "a4.instance_name",
+  "where": "A4, under the title when in no server",
+  "text": "{instance} · @{name}",
+  "longest": "dilla.bridgewatch.example · @a-very-long-user-name-of-32-chr"
+ },
+ {
+  "key": "a5_microphone.dilla_uses_the_microphone_only",
+  "where": "A5 microphone, text",
+  "text": "Dilla uses the microphone only while you are in a voice channel or a call, and never while you are muted. You can join and listen without it.",
+  "longest": "Dilla uses the microphone only while you are in a voice channel or a call, and never while you are muted. You can join and listen without it."
+ },
+ {
+  "key": "a5_microphone.join_and_listen_only",
+  "where": "A5 microphone, the other button",
+  "text": "Join and listen only",
+  "longest": "Join and listen only"
+ },
+ {
+  "key": "a5_microphone.talk_in_lounge",
+  "where": "A5 microphone, title",
+  "text": "Talk in Lounge",
+  "longest": "Talk in Lounge"
+ },
+ {
+  "key": "a5_notifications.dilla_can_tell_you_when",
+  "where": "A5 notifications, text",
+  "text": "Dilla can tell you when someone writes to you directly or calls you. A notification says who and where, never what was written. Everything works without them too.",
+  "longest": "Dilla can tell you when someone writes to you directly or calls you. A notification says who and where, never what was written. Everything works without them too."
+ },
+ {
+  "key": "a5_notifications.hear_about_messages_and_calls",
+  "where": "A5 notifications, title",
+  "text": "Hear about messages and calls",
+  "longest": "Hear about messages and calls"
+ },
+ {
+  "key": "a5.continue",
+  "where": "A5, button before the system’s question",
+  "text": "Continue",
+  "longest": "Continue"
+ },
+ {
+  "key": "a5.not_now",
+  "where": "A5, the other button",
+  "text": "Not now",
+  "longest": "Not now"
+ },
+ {
+  "key": "b.sign_in_again",
+  "where": "B · behaviour table",
+  "text": "Sign in again",
+  "longest": "Sign in again"
+ },
+ {
+  "key": "b1.this_phone_is_new_enter",
+  "where": "B1",
+  "text": "This phone is new. Enter your recovery key to read your conversations here.",
+  "longest": "This phone is new. Enter your recovery key to read your conversations here."
+ },
+ {
+  "key": "b1.passwords",
+  "where": "B1",
+  "text": "Passwords",
+  "longest": "Passwords"
+ },
+ {
+  "key": "b1.it_is_the_52_characters",
+  "where": "B1",
+  "text": "It is the 52 characters you saved when you created the account. Dilla never keeps it.",
+  "longest": "It is the 52 characters you saved when you created the account. Dilla never keeps it."
+ },
+ {
+  "key": "b1.add_device",
+  "where": "B1",
+  "text": "Add device →",
+  "longest": "Add device →"
+ },
+ {
+  "key": "b1.the_key_in_13_groups",
+  "where": "B1",
+  "text": "The key in 13 groups of four",
+  "longest": "The key in 13 groups of four"
+ },
+ {
+  "key": "b1.look_at_group_n",
+  "where": "B1, which group is wrong",
+  "text": "Look at group {n}.",
+  "longest": "Look at groups 3, 6 and 11."
+ },
+ {
+  "key": "b2_later.type_the_recovery_key_instead",
+  "where": "B2 (later), other way",
+  "text": "Type the recovery key instead",
+  "longest": "Type the recovery key instead"
+ },
+ {
+  "key": "b2_later.scan_this_with_a_device",
+  "where": "B2 (later), text",
+  "text": "Scan this with a device that is already signed in. Then compare the digits on both.",
+  "longest": "Scan this with a device that is already signed in. Then compare the digits on both."
+ },
+ {
+  "key": "b2_later.add_this_phone_with_a",
+  "where": "B2 (later), title",
+  "text": "Add this phone with a code",
+  "longest": "Add this phone with a code"
+ },
+ {
+  "key": "b3.you_can_start_now_older",
+  "where": "B3",
+  "text": "You can start now. Older messages keep arriving while you use the app, also on mobile data.",
+  "longest": "You can start now. Older messages keep arriving while you use the app, also on mobile data."
+ },
+ {
+  "key": "b3.rename_it_later_in_devices",
+  "where": "B3",
+  "text": "Rename it later in Devices & sync.",
+  "longest": "Rename it later in Devices & sync."
+ },
+ {
+  "key": "c.you_can_no_longer_see",
+  "where": "C · behaviour table",
+  "text": "You can no longer see #{channel}.",
+  "longest": "You can no longer see #screenshots-and-clips-from-saturday."
+ },
+ {
+  "key": "c.leaving",
+  "where": "C · behaviour table",
+  "text": "Leaving…",
+  "longest": "Leaving…"
+ },
+ {
+  "key": "c.as_name",
+  "where": "C · behaviour table",
+  "text": "as @{name}",
+  "longest": "as @Maximilian-Alexander"
+ },
+ {
+  "key": "c.sign_in_to_instance_to",
+  "where": "C · behaviour table",
+  "text": "Sign in to {instance} to use this invite.",
+  "longest": "Sign in to dilla.bridgewatch.example to use this invite."
+ },
+ {
+  "key": "c.muted",
+  "where": "C · behaviour table",
+  "text": "muted",
+  "longest": "muted"
+ },
+ {
+  "key": "c.unmute",
+  "where": "C · behaviour table",
+  "text": "Unmute",
+  "longest": "Unmute"
+ },
+ {
+  "key": "c1_home.server_switch_server_n_mentions",
+  "where": "C1 Home",
+  "text": "{server}. Switch server. {n} mentions in other servers",
+  "longest": "The Midgard Raiding Company. Switch server. 99 mentions in other servers"
+ },
+ {
+  "key": "c1.name_shown_of_total_shown",
+  "where": "C1, a folded category with unread channels",
+  "text": "{name} · {shown} of {total} shown",
+  "longest": "A-VERY-LONG-CATEGORY · 12 of 100 shown"
+ },
+ {
+  "key": "c1.slow",
+  "where": "C1, sign on a slow-mode channel",
+  "text": "slow",
+  "longest": "slow"
+ },
+ {
+  "key": "c1.loading_channels",
+  "where": "C1, under the server name while loading",
+  "text": "Loading channels…",
+  "longest": "Loading channels…"
+ },
+ {
+  "key": "c1_c3_server.by_invite",
+  "where": "C1/C3 server dropdown",
+  "text": "by invite",
+  "longest": "by invite"
+ },
+ {
+  "key": "c1_c3_server.add_an_instance",
+  "where": "C1/C3 server dropdown",
+  "text": "Add an instance",
+  "longest": "Add an instance"
+ },
+ {
+  "key": "c1_c3_server.sign_in",
+  "where": "C1/C3 server dropdown",
+  "text": "sign in",
+  "longest": "sign in"
+ },
+ {
+  "key": "c1_c3_server.a_new_server_is_made",
+  "where": "C1/C3 server dropdown",
+  "text": "A new server is made in the desktop app. This phone joins by invite.",
+  "longest": "A new server is made in the desktop app. This phone joins by invite."
+ },
+ {
+  "key": "c1_c3_server.server_close_the_server_list",
+  "where": "C1/C3 server dropdown",
+  "text": "{server}. Close the server list",
+  "longest": "The Midgard Raiding Company. Close the server list"
+ },
+ {
+  "key": "c1_c3_server.your_servers",
+  "where": "C1/C3 server dropdown",
+  "text": "Your servers",
+  "longest": "Your servers"
+ },
+ {
+  "key": "c1_c3_server.n_mentions",
+  "where": "C1/C3 server dropdown",
+  "text": "{n} mentions",
+  "longest": "99 mentions"
+ },
+ {
+  "key": "c2.on_this_iphone_channels_notify",
+  "where": "C2, the iPhone line in the notify sheet",
+  "text": "On this iPhone, channels notify only while Dilla is open.",
+  "longest": "On this iPhone, channels notify only while Dilla is open."
+ },
+ {
+  "key": "c2.notify",
+  "where": "C2, the notify row on a phone",
+  "text": "Notify",
+  "longest": "Notify"
+ },
+ {
+  "key": "c2.both_are_done_in_the",
+  "where": "C2, the owner’s line on a phone",
+  "text": "Both are done in the desktop app.",
+  "longest": "Both are done in the desktop app."
+ },
+ {
+  "key": "c2.midgard_crew_is_set_to",
+  "where": "C2, under “Notify: default”",
+  "text": "Midgard Crew is set to mentions only",
+  "longest": "Midgard Crew is set to mentions only"
+ },
+ {
+  "key": "c3.direct_messages_stay_readable",
+  "where": "C3, a server of an unreachable instance",
+  "text": "direct messages stay readable",
+  "longest": "direct messages stay readable"
+ },
+ {
+  "key": "c3.cant_be_reached_right_now",
+  "where": "C3, an instance that cannot be reached",
+  "text": "Can’t be reached right now. Last connected {time}.",
+  "longest": "Can’t be reached right now. Last connected 24 December, 19:40."
+ },
+ {
+  "key": "c3.remove",
+  "where": "C3, button in “Remove this instance?” · also M Sign-in",
+  "text": "Remove",
+  "longest": "Remove"
+ },
+ {
+  "key": "c3.this_phone_signs_out_of",
+  "where": "C3, text in “Remove this instance?”",
+  "text": "This phone signs out of {instance}. Your account there stays, and so do your other devices.",
+  "longest": "This phone signs out of dilla.bridgewatch.example. Your account there stays, and so do your other devices."
+ },
+ {
+  "key": "c4.you_join_as_name_on",
+  "where": "C4, which account joins",
+  "text": "You join as @{name} on {instance}.",
+  "longest": "You join as @a-very-long-user-name-of-32-chr on dilla.bridgewatch.example."
+ },
+ {
+  "key": "d_a_channel.channel_info_and_members",
+  "where": "D a channel",
+  "text": "Channel info and members",
+  "longest": "Channel info and members"
+ },
+ {
+  "key": "d_a_channel.emoji_n_reactions_including_yours",
+  "where": "D a channel",
+  "text": "{emoji}, {n} reactions, including yours",
+  "longest": "Party popper, 99 reactions, including yours"
+ },
+ {
+  "key": "d_a_channel.attach_a_photo_or_file",
+  "where": "D a channel",
+  "text": "Attach a photo or file",
+  "longest": "Attach a photo or file"
+ },
+ {
+  "key": "d_a_channel.back_to_server",
+  "where": "D a channel · also C · behaviour table",
+  "text": "Back to {server}",
+  "longest": "Back to The Midgard Raiding Company"
+ },
+ {
+  "key": "d.discard",
+  "where": "D · behaviour table",
+  "text": "Discard",
+  "longest": "Discard"
+ },
+ {
+  "key": "d_e_a.size_ready_to_send",
+  "where": "D/E a DM",
+  "text": "{size} · ready to send",
+  "longest": "24.9 MB · ready to send"
+ },
+ {
+  "key": "d_e_a.the_place_it_was_taken",
+  "where": "D/E a DM",
+  "text": "The place it was taken and other hidden details are removed.",
+  "longest": "The place it was taken and other hidden details are removed."
+ },
+ {
+  "key": "d_e_a.report_this_message",
+  "where": "D/E a DM",
+  "text": "Report this message",
+  "longest": "Report this message"
+ },
+ {
+  "key": "d_e_a.block_name",
+  "where": "D/E a DM",
+  "text": "Block {name}",
+  "longest": "Block Maximilian-Alexander"
+ },
+ {
+  "key": "d_e_a.attach_up_to_10_25",
+  "where": "D/E a DM",
+  "text": "ATTACH · UP TO 10, 25 MB EACH",
+  "longest": "ATTACH · UP TO 10, 25 MB EACH"
+ },
+ {
+  "key": "d_e_a.photos",
+  "where": "D/E a DM",
+  "text": "Photos",
+  "longest": "Photos"
+ },
+ {
+  "key": "d_e_a.pick_from_your_library_dilla",
+  "where": "D/E a DM",
+  "text": "Pick from your library. Dilla sees only what you pick.",
+  "longest": "Pick from your library. Dilla sees only what you pick."
+ },
+ {
+  "key": "d_e_a.take_a_photo_now",
+  "where": "D/E a DM",
+  "text": "Take a photo now",
+  "longest": "Take a photo now"
+ },
+ {
+  "key": "d_e_a.files",
+  "where": "D/E a DM",
+  "text": "Files",
+  "longest": "Files"
+ },
+ {
+  "key": "d_e_a.any_file_on_this_phone",
+  "where": "D/E a DM",
+  "text": "Any file on this phone or in the cloud",
+  "longest": "Any file on this phone or in the cloud"
+ },
+ {
+  "key": "d_e_a.this_is_the_iphones_own",
+  "where": "D/E a DM",
+  "text": "This is the iPhone’s own picker. Dilla gets only the photos you choose.",
+  "longest": "This is the iPhone’s own picker. Dilla gets only the photos you choose."
+ },
+ {
+  "key": "d_e_a.messages_from_name_open_actions",
+  "where": "D/E a DM",
+  "text": "Messages from {name}. Open actions",
+  "longest": "Messages from Maximilian-Alexander. Open actions"
+ },
+ {
+  "key": "d_e_a.react_with_emoji",
+  "where": "D/E a DM",
+  "text": "React with {emoji}",
+  "longest": "React with Party popper"
+ },
+ {
+  "key": "d_e_a.more_emoji",
+  "where": "D/E a DM",
+  "text": "More emoji",
+  "longest": "More emoji"
+ },
+ {
+  "key": "d1.messages_show_as_soon_as",
+  "where": "D1, under “waiting for the connection…”",
+  "text": "Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later.",
+  "longest": "Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later."
+ },
+ {
+  "key": "d1.this_is_where_the_channel",
+  "where": "D1, under “Welcome to #{channel}”",
+  "text": "This is where the channel begins.",
+  "longest": "This is where the channel begins."
+ },
+ {
+  "key": "d2.waiting_to_send_no_connection",
+  "where": "D2, a message that waits for the connection",
+  "text": "Waiting to send · no connection",
+  "longest": "Waiting to send · no connection"
+ },
+ {
+  "key": "d4.n",
+  "where": "D4, more reactions than fit",
+  "text": "+{n}",
+  "longest": "+99"
+ },
+ {
+  "key": "d5.size_tap_to_load",
+  "where": "D5, a large picture on mobile data",
+  "text": "{size} · tap to load",
+  "longest": "9,999 MB · tap to load"
+ },
+ {
+  "key": "d5.share",
+  "where": "D5, viewer",
+  "text": "Share",
+  "longest": "Share"
+ },
+ {
+  "key": "d5.report",
+  "where": "D5, viewer",
+  "text": "Report",
+  "longest": "Report"
+ },
+ {
+  "key": "d5.n_of_total",
+  "where": "D5, viewer, counter",
+  "text": "{n} of {total}",
+  "longest": "10 of 10"
+ },
+ {
+  "key": "d6.getting_a_preview",
+  "where": "D6, while a preview is fetched",
+  "text": "Getting a preview…",
+  "longest": "Getting a preview…"
+ },
+ {
+  "key": "e.paused",
+  "where": "E · behaviour table",
+  "text": "paused",
+  "longest": "paused"
+ },
+ {
+  "key": "e.waiting_for_the_connection",
+  "where": "E · behaviour table",
+  "text": "waiting for the connection",
+  "longest": "waiting for the connection"
+ },
+ {
+  "key": "e.blocked_open_settings",
+  "where": "E · behaviour table · also 4.5",
+  "text": "blocked · open Settings",
+  "longest": "blocked · open Settings"
+ },
+ {
+  "key": "e1.editing_your_message",
+  "where": "E1, above the field while editing",
+  "text": "Editing your message",
+  "longest": "Editing your message"
+ },
+ {
+  "key": "e1.n_characters_left",
+  "where": "E1, near the limit",
+  "text": "{n} characters left",
+  "longest": "4,000 characters left"
+ },
+ {
+  "key": "e1.n_characters_too_many",
+  "where": "E1, over the limit",
+  "text": "{n} characters too many",
+  "longest": "9,999 characters too many"
+ },
+ {
+  "key": "e2.recent",
+  "where": "E2, emoji groups",
+  "text": "Recent",
+  "longest": "Recent"
+ },
+ {
+  "key": "e2.all",
+  "where": "E2, emoji groups",
+  "text": "All",
+  "longest": "All"
+ },
+ {
+  "key": "e2.search_emoji",
+  "where": "E2, emoji search",
+  "text": "Search emoji",
+  "longest": "Search emoji"
+ },
+ {
+  "key": "e3.send_a_smaller_version_about",
+  "where": "E3, over 25 MB, first choice",
+  "text": "Send a smaller version · about {size}",
+  "longest": "Send a smaller version · about 24.9 MB"
+ },
+ {
+  "key": "e3.dont_send_it",
+  "where": "E3, over 25 MB, second choice",
+  "text": "Don’t send it",
+  "longest": "Don’t send it"
+ },
+ {
+  "key": "e3.a_smaller_version_looks_less",
+  "where": "E3, over 25 MB, text",
+  "text": "A smaller version looks less sharp.",
+  "longest": "A smaller version looks less sharp."
+ },
+ {
+  "key": "e3.name_is_size",
+  "where": "E3, over 25 MB, title",
+  "text": "{name} is {size}",
+  "longest": "a-very-long-file-name-from-a-camera-roll.mov is 9,999 MB"
+ },
+ {
+  "key": "g.message",
+  "where": "G · behaviour table",
+  "text": "Message",
+  "longest": "Message"
+ },
+ {
+  "key": "g.on_for_everyone_here",
+  "where": "G · behaviour table",
+  "text": "On for everyone here.",
+  "longest": "On for everyone here."
+ },
+ {
+  "key": "g.calling_name_leaves_where",
+  "where": "G · behaviour table",
+  "text": "Calling {name} leaves {where}.",
+  "longest": "Calling Maximilian-Alexander leaves screenshots-and-clips-from-saturday."
+ },
+ {
+  "key": "g.in_this_conversation",
+  "where": "G · behaviour table",
+  "text": "In this conversation",
+  "longest": "In this conversation"
+ },
+ {
+  "key": "g1_messages.n_online_n_conversations",
+  "where": "G1 Messages",
+  "text": "{n} online · {n} conversations",
+  "longest": "99 online · 99 conversations"
+ },
+ {
+  "key": "g1_messages.n_unread",
+  "where": "G1 Messages",
+  "text": "{n} unread",
+  "longest": "99 unread"
+ },
+ {
+  "key": "g1.in_a_call_time",
+  "where": "G1, a call going on in a DM",
+  "text": "in a call · {time}",
+  "longest": "in a call · 12:34:56"
+ },
+ {
+  "key": "g1.no_messages_yet",
+  "where": "G1, a DM with no message yet",
+  "text": "No messages yet",
+  "longest": "No messages yet"
+ },
+ {
+  "key": "g2.search_members",
+  "where": "G2, search field",
+  "text": "Search members",
+  "longest": "Search members"
+ },
+ {
+  "key": "g3.history",
+  "where": "G3, group label in a DM’s info",
+  "text": "HISTORY",
+  "longest": "HISTORY"
+ },
+ {
+  "key": "g3.safety",
+  "where": "G3, group label in a DM’s info",
+  "text": "SAFETY",
+  "longest": "SAFETY"
+ },
+ {
+  "key": "g3.to_report_something_press_and",
+  "where": "G3, how to report from a DM",
+  "text": "To report something, press and hold the message.",
+  "longest": "To report something, press and hold the message."
+ },
+ {
+  "key": "g3.on_for_you_not_yet",
+  "where": "G3, the history switch, on for you only",
+  "text": "On for you. Not yet for {name}.",
+  "longest": "On for you. Not yet for 9 others."
+ },
+ {
+  "key": "g4_activity.mentions_unread_direct_messages_and",
+  "where": "G4 Activity",
+  "text": "Mentions, unread direct messages and missed calls.",
+  "longest": "Mentions, unread direct messages and missed calls."
+ },
+ {
+  "key": "g4_activity.new_n",
+  "where": "G4 Activity",
+  "text": "NEW · {n}",
+  "longest": "NEW · 99"
+ },
+ {
+  "key": "g4_activity.mentioned_you",
+  "where": "G4 Activity",
+  "text": "mentioned you:",
+  "longest": "mentioned you:"
+ },
+ {
+  "key": "g4_activity.earlier",
+  "where": "G4 Activity",
+  "text": "EARLIER",
+  "longest": "EARLIER"
+ },
+ {
+  "key": "g4_activity.show_older",
+  "where": "G4 Activity",
+  "text": "Show older",
+  "longest": "Show older"
+ },
+ {
+  "key": "g4_activity.missed_call",
+  "where": "G4 Activity · also I1",
+  "text": "Missed call",
+  "longest": "Missed call"
+ },
+ {
+  "key": "g4.mentions_direct_messages_and_missed",
+  "where": "G4, empty, second sentence that fits the list",
+  "text": "Mentions, direct messages and missed calls show up here.",
+  "longest": "Mentions, direct messages and missed calls show up here."
+ },
+ {
+  "key": "g5.this_phone_holds_messages_since",
+  "where": "G5, a phone with little history",
+  "text": "This phone holds messages since {date}. Older ones may be on your other devices.",
+  "longest": "This phone holds messages since 21 September 2026. Older ones may be on your other devices."
+ },
+ {
+  "key": "g5.everywhere",
+  "where": "G5, where to search",
+  "text": "Everywhere",
+  "longest": "Everywhere"
+ },
+ {
+  "key": "g5.in_channel",
+  "where": "G5, where to search",
+  "text": "In #{channel}",
+  "longest": "In #screenshots-and-clips…"
+ },
+ {
+  "key": "g5.direct_messages",
+  "where": "G5, where to search · also Android",
+  "text": "Direct messages",
+  "longest": "Direct messages"
+ },
+ {
+  "key": "h.no_longer_in_server",
+  "where": "H · behaviour table",
+  "text": "no longer in {server}",
+  "longest": "no longer in The Midgard Raiding Company"
+ },
+ {
+  "key": "h.unblock",
+  "where": "H · behaviour table",
+  "text": "Unblock",
+  "longest": "Unblock"
+ },
+ {
+  "key": "h1.report_a_message",
+  "where": "H1, report from a profile",
+  "text": "Report a message…",
+  "longest": "Report a message…"
+ },
+ {
+  "key": "h1.your_status",
+  "where": "H1, the status sheet",
+  "text": "Your status",
+  "longest": "Your status"
+ },
+ {
+  "key": "h1.no_notification_reaches_this_phone",
+  "where": "H1, under “do not disturb”",
+  "text": "No notification reaches this phone and no call rings. A missed call leaves a quiet line in the conversation. It applies to all your devices.",
+  "longest": "No notification reaches this phone and no call rings. A missed call leaves a quiet line in the conversation. It applies to all your devices."
+ },
+ {
+  "key": "h1.you_look_offline_to_others",
+  "where": "H1, under “invisible”",
+  "text": "You look offline to others.",
+  "longest": "You look offline to others."
+ },
+ {
+  "key": "h1.you_choose_one_of_name",
+  "where": "H1, under “Report a message…”",
+  "text": "You choose one of {name}’s messages.",
+  "longest": "You choose one of Maximilian-Alexander’s messages."
+ },
+ {
+  "key": "h2_too_late.this_message_can_no_longer",
+  "where": "H2 too late in a DM",
+  "text": "This message can no longer be reported",
+  "longest": "This message can no longer be reported"
+ },
+ {
+  "key": "h2_too_late.you_can_still_block_name",
+  "where": "H2 too late in a DM",
+  "text": "You can still block {name}.",
+  "longest": "You can still block Maximilian-Alexander."
+ },
+ {
+  "key": "h2_too_late.blocked_people_cant_ring_you",
+  "where": "H2 too late in a DM",
+  "text": "Blocked people can’t ring you, and their messages don’t count as unread. They are not told. For now this iPhone may still show “New message”, without a name, when a blocked person writes.",
+  "longest": "Blocked people can’t ring you, and their messages don’t count as unread. They are not told. For now this iPhone may still show “New message”, without a name, when a blocked person writes."
+ },
+ {
+  "key": "h2_h3_report.blocked_message_show",
+  "where": "H2/H3 report and block",
+  "text": "Blocked message — show",
+  "longest": "Blocked message — show"
+ },
+ {
+  "key": "h2_h3_report.what_is_sent",
+  "where": "H2/H3 report and block",
+  "text": "WHAT IS SENT",
+  "longest": "WHAT IS SENT"
+ },
+ {
+  "key": "h2_h3_report.this_one_message_as_tor",
+  "where": "H2/H3 report and block",
+  "text": "This one message as Tor sent it, with your name and the time. No reason, no note, and nothing else from #general.",
+  "longest": "This one message as Tor sent it, with your name and the time. No reason, no note, and nothing else from #general."
+ },
+ {
+  "key": "h2_h3_report.who_reads_it",
+  "where": "H2/H3 report and block",
+  "text": "WHO READS IT",
+  "longest": "WHO READS IT"
+ },
+ {
+  "key": "h2_h3_report.sending_opens_this_one_message",
+  "where": "H2/H3 report and block",
+  "text": "Sending opens this one message to them. That is your choice.",
+  "longest": "Sending opens this one message to them. That is your choice."
+ },
+ {
+  "key": "h2_h3_report.also_block_name",
+  "where": "H2/H3 report and block",
+  "text": "Also block {name}",
+  "longest": "Also block Maximilian-Alexander"
+ },
+ {
+  "key": "h2_h3_report.name_s_messages_fold_away",
+  "where": "H2/H3 report and block",
+  "text": "{name}’s messages fold away and {name} can’t ring you. {name} is not told.",
+  "longest": "Maximilian-Alexander’s messages fold away and Maximilian-Alexander can’t ring you. Maximilian-Alexander is not told."
+ },
+ {
+  "key": "h2_h3_report.in_a_voice_channel_you",
+  "where": "H2/H3 report and block",
+  "text": "In a voice channel you still hear {name} until you mute {name} for yourself.",
+  "longest": "In a voice channel you still hear Maximilian-Alexander until you mute Maximilian-Alexander for yourself."
+ },
+ {
+  "key": "h2_h3_report.this_message_was_deleted",
+  "where": "H2/H3 report and block",
+  "text": "This message was deleted",
+  "longest": "This message was deleted"
+ },
+ {
+  "key": "h2_h3_report.it_was_deleted_while_you",
+  "where": "H2/H3 report and block",
+  "text": "It was deleted while you were reporting it, so there is nothing left to send.",
+  "longest": "It was deleted while you were reporting it, so there is nothing left to send."
+ },
+ {
+  "key": "h2_h3_report.the_report_was_not_accepted",
+  "where": "H2/H3 report and block",
+  "text": "The report was not accepted",
+  "longest": "The report was not accepted"
+ },
+ {
+  "key": "h2_h3_report.not_sent_no_connection",
+  "where": "H2/H3 report and block",
+  "text": "Not sent: no connection",
+  "longest": "Not sent: no connection"
+ },
+ {
+  "key": "h2_h3_report.the_report_was_not_sent",
+  "where": "H2/H3 report and block",
+  "text": "The report was not sent and is not kept. Send it again when you are connected.",
+  "longest": "The report was not sent and is not kept. Send it again when you are connected."
+ },
+ {
+  "key": "h2_h3_report.report_sent",
+  "where": "H2/H3 report and block",
+  "text": "Report sent",
+  "longest": "Report sent"
+ },
+ {
+  "key": "h2_h3_report.you_reported_this_message",
+  "where": "H2/H3 report and block",
+  "text": "You reported this message",
+  "longest": "You reported this message"
+ },
+ {
+  "key": "h2_h3_report.send_report_and_block_name",
+  "where": "H2/H3 report and block",
+  "text": "Send report and block {name}",
+  "longest": "Send report and block Maximilian-Alexander"
+ },
+ {
+  "key": "h2_h3_report.send_report",
+  "where": "H2/H3 report and block",
+  "text": "Send report",
+  "longest": "Send report"
+ },
+ {
+  "key": "i.open_dilla_to_read_it",
+  "where": "I · behaviour table",
+  "text": "Open Dilla to read it",
+  "longest": "Open Dilla to read it"
+ },
+ {
+  "key": "i.this_phone_has_no_push",
+  "where": "I · behaviour table",
+  "text": "This phone has no push service. To get messages while Dilla is closed, keep a permanent notice or allow Dilla to run in the background.",
+  "longest": "This phone has no push service. To get messages while Dilla is closed, keep a permanent notice or allow Dilla to run in the background."
+ },
+ {
+  "key": "i.mentioned_you_channel_server",
+  "where": "I · behaviour table · also I1 Android",
+  "text": "mentioned you · #{channel} · {server}",
+  "longest": "mentioned you · #screenshots-and-clips-from-saturday · The Midgard Raiding Company"
+ },
+ {
+  "key": "i1_android.channel_server",
+  "where": "I1 Android, a message in a channel",
+  "text": "#{channel} · {server}",
+  "longest": "#screenshots-and-clips-from-saturday · The Midgard Raiding Company"
+ },
+ {
+  "key": "i1.name_instance",
+  "where": "I1, a second instance in the title",
+  "text": "{name} · {instance}",
+  "longest": "Maximilian-Alexander · dilla.bridgewatch.example"
+ },
+ {
+  "key": "i1.new_activity",
+  "where": "I1, before the first unlock",
+  "text": "New activity",
+  "longest": "New activity"
+ },
+ {
+  "key": "i1.n_new_messages",
+  "where": "I1, several from one person",
+  "text": "{n} new messages",
+  "longest": "99 new messages"
+ },
+ {
+  "key": "i1.ok",
+  "where": "I1, the iPhone notice, button · also 4.2",
+  "text": "OK",
+  "longest": "OK"
+ },
+ {
+  "key": "i1.notification_settings",
+  "where": "I1, the iPhone notice, link",
+  "text": "Notification settings",
+  "longest": "Notification settings"
+ },
+ {
+  "key": "i1.while_dilla_is_closed_this",
+  "where": "I1, the iPhone notice, text",
+  "text": "While Dilla is closed, this iPhone is told about direct messages and calls. A mention in a channel may not reach it. You see it when you open Dilla.",
+  "longest": "While Dilla is closed, this iPhone is told about direct messages and calls. A mention in a channel may not reach it. You see it when you open Dilla."
+ },
+ {
+  "key": "i1.mentions_may_not_reach_this",
+  "where": "I1, the iPhone notice, title",
+  "text": "Mentions may not reach this iPhone",
+  "longest": "Mentions may not reach this iPhone"
+ },
+ {
+  "key": "i2.turn_off",
+  "where": "I2, button",
+  "text": "Turn off",
+  "longest": "Turn off"
+ },
+ {
+  "key": "i2.do_not_disturb_is_on",
+  "where": "I2, do not disturb is on",
+  "text": "Do not disturb is on",
+  "longest": "Do not disturb is on"
+ },
+ {
+  "key": "i2.on_this_iphone",
+  "where": "I2, group",
+  "text": "ON THIS IPHONE",
+  "longest": "ON THIS IPHONE"
+ },
+ {
+  "key": "i2.system_settings",
+  "where": "I2, row hint",
+  "text": "System settings",
+  "longest": "System settings"
+ },
+ {
+  "key": "i2.sounds_badges_and_banners",
+  "where": "I2, row to the system",
+  "text": "Sounds, badges and banners",
+  "longest": "Sounds, badges and banners"
+ },
+ {
+  "key": "i2.a_mention_in_a_channel",
+  "where": "I2, the iPhone line",
+  "text": "A mention in a channel may not reach this iPhone while Dilla is closed. Direct messages and calls do.",
+  "longest": "A mention in a channel may not reach this iPhone while Dilla is closed. Direct messages and calls do."
+ },
+ {
+  "key": "i2.dilla_works_without_them_you",
+  "where": "I2, under the blocked banner",
+  "text": "Dilla works without them: you see what is new when you open it. Your choices below are kept and apply once notifications are allowed.",
+  "longest": "Dilla works without them: you see what is new when you open it. Your choices below are kept and apply once notifications are allowed."
+ },
+ {
+  "key": "i2.nothing_notifies_and_no_call",
+  "where": "I2, under “Do not disturb is on”",
+  "text": "Nothing notifies and no call rings, on any of your devices.",
+  "longest": "Nothing notifies and no call rings, on any of your devices."
+ },
+ {
+  "key": "i3.direct_message",
+  "where": "I3, the line for a message elsewhere while Dilla is open",
+  "text": "Direct message",
+  "longest": "Direct message"
+ },
+ {
+  "key": "i3.it_was_deleted_this_is",
+  "where": "I3, under “That message is no longer available”",
+  "text": "It was deleted. This is where it was.",
+  "longest": "It was deleted. This is where it was."
+ },
+ {
+  "key": "j.join_room",
+  "where": "J · behaviour table",
+  "text": "Join {room}?",
+  "longest": "Join screenshots-and-clips-from-saturday?"
+ },
+ {
+  "key": "j.join_voice_leaves_where",
+  "where": "J · behaviour table",
+  "text": "Join voice · leaves {where}",
+  "longest": "Join voice · leaves screenshots-and-clips-from-saturday"
+ },
+ {
+  "key": "j.deafened",
+  "where": "J · behaviour table",
+  "text": "Deafened",
+  "longest": "Deafened"
+ },
+ {
+  "key": "j.the_connection_was_lost",
+  "where": "J · behaviour table",
+  "text": "The connection was lost",
+  "longest": "The connection was lost"
+ },
+ {
+  "key": "j1_before_joining.voice_channel_server",
+  "where": "J1 before joining",
+  "text": "voice channel · {server}",
+  "longest": "voice channel · The Midgard Raiding Company"
+ },
+ {
+  "key": "j1_before_joining.sharing_a_screen",
+  "where": "J1 before joining",
+  "text": "sharing a screen",
+  "longest": "sharing a screen"
+ },
+ {
+  "key": "j1_before_joining.opening_this_channel_sends_nothing",
+  "where": "J1 before joining",
+  "text": "Opening this channel sends nothing. Your microphone turns on when you join.",
+  "longest": "Opening this channel sends nothing. Your microphone turns on when you join."
+ },
+ {
+  "key": "j1.try_again",
+  "where": "J1, a network that blocks calls, button · also 4.3",
+  "text": "Try again",
+  "longest": "Try again"
+ },
+ {
+  "key": "j1.contact_the_host",
+  "where": "J1, a network that blocks calls, link · also M/H4 About · also N",
+  "text": "Contact the host",
+  "longest": "Contact the host"
+ },
+ {
+  "key": "j1.some_mobile_networks_block_calls",
+  "where": "J1, a network that blocks calls, text",
+  "text": "Some mobile networks block calls. Whether one gets through depends on how {instance} is set up. Wi-Fi usually works.",
+  "longest": "Some mobile networks block calls. Whether one gets through depends on how dilla.bridgewatch.example is set up. Wi-Fi usually works."
+ },
+ {
+  "key": "j1.calls_cant_get_through_on",
+  "where": "J1, a network that blocks calls, title",
+  "text": "Calls can’t get through on this network",
+  "longest": "Calls can’t get through on this network"
+ },
+ {
+  "key": "j1.n_of_max_are_here",
+  "where": "J1, under a full room",
+  "text": "{n} of {max} are here. A place opens when someone leaves.",
+  "longest": "99 of 99 are here. A place opens when someone leaves."
+ },
+ {
+  "key": "j3_home_during.n_in_voice_you",
+  "where": "J3 Home during a call",
+  "text": "{n} in voice · you",
+  "longest": "99 in voice · you"
+ },
+ {
+  "key": "j3_home_during.voice_connected_in_room_return",
+  "where": "J3 Home during a call",
+  "text": "Voice connected in {room}. Return to the call",
+  "longest": "Voice connected in screenshots-and-clips-from-saturday. Return to the call"
+ },
+ {
+  "key": "j3_home_during.leave_voice",
+  "where": "J3 Home during a call",
+  "text": "Leave voice",
+  "longest": "Leave voice"
+ },
+ {
+  "key": "j3.pause_mutes_you",
+  "where": "J3, beside the pause button",
+  "text": "pause mutes you",
+  "longest": "pause mutes you"
+ },
+ {
+  "key": "j3.mira_speaking",
+  "where": "J3, beside the pause button",
+  "text": "Mira speaking",
+  "longest": "Mira speaking"
+ },
+ {
+  "key": "j3.rejoin",
+  "where": "J3, button",
+  "text": "Rejoin",
+  "longest": "Rejoin"
+ },
+ {
+  "key": "j3.you_are_no_longer_in",
+  "where": "J3, the call bar’s last word",
+  "text": "You are no longer in {room}: the connection was lost.",
+  "longest": "You are no longer in screenshots-and-clips-from-saturday: the connection was lost."
+ },
+ {
+  "key": "j3.voice_connected_microphone_on",
+  "where": "J3, the lock screen’s playing card, line · also Android",
+  "text": "Voice connected · microphone on",
+  "longest": "Voice connected · microphone on"
+ },
+ {
+  "key": "j3.room_server",
+  "where": "J3, the lock screen’s playing card, title · also Android",
+  "text": "{room} · {server}",
+  "longest": "screenshots-and-clips-from-saturday · Midgard Crew"
+ },
+ {
+  "key": "voice_room.on_off",
+  "where": "Voice room · A person’s menu, switch",
+  "text": "On · Off",
+  "longest": "On · Off"
+ },
+ {
+  "key": "voice_room.unmute_undeafen",
+  "where": "Voice room · Dock",
+  "text": "Unmute · Undeafen",
+  "longest": "Unmute · Undeafen"
+ },
+ {
+  "key": "voice_room.speaker_earpiece_earbuds",
+  "where": "Voice room · Dock, sound output",
+  "text": "Speaker · Earpiece · Earbuds",
+  "longest": "the device’s own name, shortened"
+ },
+ {
+  "key": "voice_room.back_to_room",
+  "where": "Voice room · Moved, button",
+  "text": "Back to {room}",
+  "longest": "Back to screenshots-and-clips"
+ },
+ {
+  "key": "voice_room.speaking_muted_deafened_idle",
+  "where": "Voice room · Person, state word",
+  "text": "speaking · muted · deafened · idle",
+  "longest": "muted by a moderator (spoken only)"
+ },
+ {
+  "key": "voice_room.cam",
+  "where": "Voice room · Person, tag",
+  "text": "CAM",
+  "longest": "CAM"
+ },
+ {
+  "key": "voice_room.you_you_muted_you_deafened",
+  "where": "Voice room · Person, yourself",
+  "text": "you · you · muted · you · deafened",
+  "longest": "you · deafened"
+ },
+ {
+  "key": "voice_room.watch",
+  "where": "Voice room · Share card, button",
+  "text": "Watch",
+  "longest": "Watch"
+ },
+ {
+  "key": "voice_room.name_started_sharing_a_screen",
+  "where": "Voice room · Share card, just started",
+  "text": "{name} started sharing a screen",
+  "longest": "Maximilian-Alexander started sharing a screen"
+ },
+ {
+  "key": "voice_room.watching_uses_mobile_data",
+  "where": "Voice room · Share card, mobile data",
+  "text": "Watching uses mobile data",
+  "longest": "Watching uses mobile data"
+ },
+ {
+  "key": "voice_room.name_is_sharing_a_screen",
+  "where": "Voice room · Share card, running",
+  "text": "{name} is sharing a screen",
+  "longest": "Maximilian-Alexander is sharing a screen"
+ },
+ {
+  "key": "voice_room.quality_n_watching",
+  "where": "Voice room · Share card, second line",
+  "text": "{quality} · {n} watching",
+  "longest": "1080p60 · 99 watching"
+ },
+ {
+  "key": "voice_room.name_stopped_sharing",
+  "where": "Voice room · Share ended",
+  "text": "{name} stopped sharing.",
+  "longest": "Maximilian-Alexander stopped sharing."
+ },
+ {
+  "key": "voice_room.name_left_room_so_the",
+  "where": "Voice room · Sharer left",
+  "text": "{name} left {room}, so the share has ended.",
+  "longest": "Maximilian-Alexander left screenshots-and-clips-from-saturday, so the share has ended."
+ },
+ {
+  "key": "voice_room.stop_watching_the_call_goes",
+  "where": "Voice room · Small picture, spoken",
+  "text": "Stop watching. The call goes on",
+  "longest": "Stop watching. The call goes on"
+ },
+ {
+  "key": "voice_room.sound_output_this_iphone_held",
+  "where": "Voice room · Sound output sheet",
+  "text": "Sound output · This iPhone · Held to the ear · Bluetooth · ✓ in use",
+  "longest": "Sound output · This iPhone · Held to the ear · Bluetooth · ✓ in use"
+ },
+ {
+  "key": "voice_room.soundboard_everyone_in_room_hears",
+  "where": "Voice room · Soundboard (later)",
+  "text": "Soundboard · Everyone in {room} hears it.",
+  "longest": "Soundboard · Everyone in screenshots-and-clips-from-saturday hears it."
+ },
+ {
+  "key": "voice_room.a_camera_has_no_sound",
+  "where": "Voice room · Stage, a camera",
+  "text": "A camera has no sound of its own.",
+  "longest": "A camera has no sound of its own."
+ },
+ {
+  "key": "voice_room.stop_watching",
+  "where": "Voice room · Stage, button",
+  "text": "Stop watching",
+  "longest": "Stop watching"
+ },
+ {
+  "key": "voice_room.name_camera",
+  "where": "Voice room · Stage, label",
+  "text": "{name} · camera",
+  "longest": "Maximilian-Alexander · camera"
+ },
+ {
+  "key": "voice_room.on_the_stage_tap_to",
+  "where": "Voice room · Stage, picture list",
+  "text": "on the stage · tap to watch",
+  "longest": "on the stage · tap to watch"
+ },
+ {
+  "key": "voice_room.quality_lower_quality",
+  "where": "Voice room · Stage, quality when reduced",
+  "text": "{quality} · lower quality",
+  "longest": "720p30 · lower quality"
+ },
+ {
+  "key": "voice_room.picture_paused",
+  "where": "Voice room · Stage, while rejoining",
+  "text": "Picture paused",
+  "longest": "Picture paused"
+ },
+ {
+  "key": "voice_room.chat_sounds",
+  "where": "Voice room · Tools",
+  "text": "Chat · Sounds",
+  "longest": "Chat · Sounds"
+ },
+ {
+  "key": "voice_room.1_2_2_whole_picture",
+  "where": "Voice room · Turned, zoom",
+  "text": "1× · 2× · 2× · whole picture",
+  "longest": "1× · 2× · 2× · whole picture"
+ },
+ {
+  "key": "voice_room.voice_comes_first_the_picture",
+  "where": "Voice room · Weak connection, second line",
+  "text": "Voice comes first. The picture is shown in lower quality.",
+  "longest": "Voice comes first. The picture is shown in lower quality."
+ },
+ {
+  "key": "room_chat_after.chat_room_message_room",
+  "where": "Room chat (after the desktop ships it)",
+  "text": "Chat · {room} · Message {room}",
+  "longest": "Chat · screenshots-and-clips-from-saturday · Message screenshots-and-clips-from-saturday"
+ },
+ {
+  "key": "room.nobody_else_is_here_yet",
+  "where": "Room, alone",
+  "text": "Nobody else is here yet.",
+  "longest": "Nobody else is here yet."
+ },
+ {
+  "key": "room.n_here",
+  "where": "Room, header",
+  "text": "{n} here",
+  "longest": "99 here"
+ },
+ {
+  "key": "k.missed_call_safety_number_changed",
+  "where": "K · behaviour table",
+  "text": "Missed call · safety number changed",
+  "longest": "Missed call · safety number changed"
+ },
+ {
+  "key": "k.name_s_devices_are_offline",
+  "where": "K · behaviour table",
+  "text": "{name}’s devices are offline. Nothing rang.",
+  "longest": "Maximilian-Alexander’s devices are offline. Nothing rang."
+ },
+ {
+  "key": "k.rings_for_up_to_30",
+  "where": "K · behaviour table",
+  "text": "Rings for up to 30 seconds",
+  "longest": "Rings for up to 30 seconds"
+ },
+ {
+  "key": "k.call_again",
+  "where": "K · behaviour table",
+  "text": "Call again",
+  "longest": "Call again"
+ },
+ {
+  "key": "k.call_cancelled",
+  "where": "K · behaviour table",
+  "text": "Call cancelled.",
+  "longest": "Call cancelled."
+ },
+ {
+  "key": "k1_the_system.dilla_audio",
+  "where": "K1 the system’s screen · also DM call",
+  "text": "Dilla Audio",
+  "longest": "Dilla Audio"
+ },
+ {
+  "key": "k1.caller_group",
+  "where": "K1, the name line of a group call",
+  "text": "{caller} · {group}",
+  "longest": "Maximilian-Alexander · Sam, Lin, Björn and 6 more"
+ },
+ {
+  "key": "k1.hears_nothing_from_you",
+  "where": "K1, under the name when you cannot speak",
+  "text": "hears nothing from you",
+  "longest": "hears nothing from you"
+ },
+ {
+  "key": "k3_dm_during.in_a_call_with_you",
+  "where": "K3 DM during a call",
+  "text": "in a call with you",
+  "longest": "in a call with you"
+ },
+ {
+  "key": "k3_dm_during.call_with_name_time",
+  "where": "K3 DM during a call",
+  "text": "Call with {name} · {time}",
+  "longest": "Call with Maximilian-Alexander · 59:59"
+ },
+ {
+  "key": "k3_dm_during.back_to_messages_the_call",
+  "where": "K3 DM during a call",
+  "text": "Back to messages. The call goes on",
+  "longest": "Back to messages. The call goes on"
+ },
+ {
+  "key": "k3_dm_during.voice_connected_call_with_name",
+  "where": "K3 DM during a call",
+  "text": "Voice connected, call with {name}. Return to the call",
+  "longest": "Voice connected, call with Maximilian-Alexander. Return to the call"
+ },
+ {
+  "key": "k4.missed_call_time",
+  "where": "K4, the quiet line a missed call leaves under do not disturb",
+  "text": "Missed call · {time}",
+  "longest": "Missed call · yesterday 23:59"
+ },
+ {
+  "key": "dm_call.call_ended_time_back_to",
+  "where": "DM call, ended",
+  "text": "Call ended · {time} · Back to the conversation",
+  "longest": "Call ended · 1:23:45"
+ },
+ {
+  "key": "dm_call.the_call_goes_on_while",
+  "where": "DM call, note",
+  "text": "The call goes on while you read the conversation or lock the phone.",
+  "longest": "The call goes on while you read the conversation or lock the phone."
+ },
+ {
+  "key": "dm_call.conversation_earpiece_message_end",
+  "where": "DM call, our screen",
+  "text": "Conversation · Earpiece · Message · End",
+  "longest": "Conversation · Earpiece · Message · End"
+ },
+ {
+  "key": "dm_during_a.in_a_call_with_you",
+  "where": "DM during a call",
+  "text": "in a call with you · Call with {name} · {time}",
+  "longest": "in a call with you · Call with Maximilian-Alexander · 59:59"
+ },
+ {
+  "key": "callsystem.open_dilla_the_phone_unlocks",
+  "where": "CallSystem",
+  "text": "Open Dilla. The phone unlocks first",
+  "longest": "Open Dilla. The phone unlocks first"
+ },
+ {
+  "key": "m_about.connected",
+  "where": "M About, hint",
+  "text": "connected",
+  "longest": "connected"
+ },
+ {
+  "key": "m_about.licences",
+  "where": "M About, row",
+  "text": "Licences",
+  "longest": "Licences"
+ },
+ {
+  "key": "m_about.updates_come_through_the_app",
+  "where": "M About, updates",
+  "text": "Updates come through the App Store.",
+  "longest": "Updates come through the App Store."
+ },
+ {
+  "key": "m_after_deleting.this_account_is_deleted",
+  "where": "M after deleting",
+  "text": "This account is deleted",
+  "longest": "This account is deleted"
+ },
+ {
+  "key": "m_after_deleting.still_on_this_phone",
+  "where": "M after deleting",
+  "text": "STILL ON THIS PHONE",
+  "longest": "STILL ON THIS PHONE"
+ },
+ {
+  "key": "m_after_deleting.connect_to_another_instance",
+  "where": "M after deleting",
+  "text": "Connect to another instance",
+  "longest": "Connect to another instance"
+ },
+ {
+  "key": "m_appearance.text_size_and_contrast_follow",
+  "where": "M Appearance, under the list",
+  "text": "Text size and contrast follow the phone’s settings. Dilla is dark only in this version.",
+  "longest": "Text size and contrast follow the phone’s settings. Dilla is dark only in this version."
+ },
+ {
+  "key": "m_confirm.use_a_code_or_a",
+  "where": "M Confirm, other ways",
+  "text": "Use a code or a passkey",
+  "longest": "Use a code or a passkey"
+ },
+ {
+  "key": "m_delete.delete_handle",
+  "where": "M delete, first version",
+  "text": "Delete {handle}?",
+  "longest": "Delete @maximilian_alexander?"
+ },
+ {
+  "key": "m_delete.your_account_handle_is_removed",
+  "where": "M delete, first version",
+  "text": "Your account {handle} is removed.",
+  "longest": "Your account @maximilian_alexander is removed."
+ },
+ {
+  "key": "m_delete.its_devices_are_removed_this",
+  "where": "M delete, first version",
+  "text": "Its devices are removed, this phone included.",
+  "longest": "Its devices are removed, this phone included."
+ },
+ {
+  "key": "m_delete.what_stays",
+  "where": "M delete, first version",
+  "text": "WHAT STAYS",
+  "longest": "WHAT STAYS"
+ },
+ {
+  "key": "m_delete.the_name_handle_stays_taken",
+  "where": "M delete, first version",
+  "text": "The name {handle} stays taken.",
+  "longest": "The name @maximilian_alexander stays taken."
+ },
+ {
+  "key": "m_delete.it_is_done_on_the",
+  "where": "M delete, first version",
+  "text": "It is done on the instance’s own page. You sign in there once more. It cannot be undone.",
+  "longest": "It is done on the instance’s own page. You sign in there once more. It cannot be undone."
+ },
+ {
+  "key": "m_delete.hand_over_server_first",
+  "where": "M delete, owner of a server",
+  "text": "Hand over {server} first",
+  "longest": "Hand over The Midgard Raiding Company first"
+ },
+ {
+  "key": "m_delete.you_own_this_server_an",
+  "where": "M delete, owner of a server",
+  "text": "You own this server. An account that owns a server can’t be deleted, because the server would be left without an owner.",
+  "longest": "You own this server. An account that owns a server can’t be deleted, because the server would be left without an owner."
+ },
+ {
+  "key": "m_delete.n_members_you_are_the",
+  "where": "M delete, owner of a server",
+  "text": "{n} members · you are the owner",
+  "longest": "99 members · you are the owner"
+ },
+ {
+  "key": "m_delete.ownership_is_handed_over_in",
+  "where": "M delete, owner of a server",
+  "text": "Ownership is handed over in the desktop app. Come back here when it is done.",
+  "longest": "Ownership is handed over in the desktop app. Come back here when it is done."
+ },
+ {
+  "key": "m_delete.check_again",
+  "where": "M delete, owner of a server",
+  "text": "Check again",
+  "longest": "Check again"
+ },
+ {
+  "key": "m_delete.type_your_password_to_delete",
+  "where": "M delete, store version",
+  "text": "Type your password to delete this account.",
+  "longest": "Type your password to delete this account."
+ },
+ {
+  "key": "m_delete.use_a_passkey_instead",
+  "where": "M delete, store version",
+  "text": "Use a passkey instead",
+  "longest": "Use a passkey instead"
+ },
+ {
+  "key": "m_delete.delete_account_for_good",
+  "where": "M delete, store version",
+  "text": "Delete account for good",
+  "longest": "Delete account for good"
+ },
+ {
+  "key": "m_delete.delete_your_account",
+  "where": "M delete, the instance’s page",
+  "text": "Delete your account",
+  "longest": "Delete your account"
+ },
+ {
+  "key": "m_delete.sign_in_once_more_so",
+  "where": "M delete, the instance’s page",
+  "text": "Sign in once more, so that nobody else can do this.",
+  "longest": "Sign in once more, so that nobody else can do this."
+ },
+ {
+  "key": "m_delete.delete_handle_for_good",
+  "where": "M delete, the instance’s page",
+  "text": "Delete {handle} for good?",
+  "longest": "Delete @maximilian_alexander for good?"
+ },
+ {
+  "key": "m_delete.your_account_and_its_devices",
+  "where": "M delete, the instance’s page",
+  "text": "Your account and its devices are removed. The name {handle} stays taken.",
+  "longest": "Your account and its devices are removed. The name @maximilian_alexander stays taken."
+ },
+ {
+  "key": "m_delete.i_understand_that_this_cannot",
+  "where": "M delete, the instance’s page",
+  "text": "I understand that this cannot be undone",
+  "longest": "I understand that this cannot be undone"
+ },
+ {
+  "key": "m_delete.your_account_is_deleted",
+  "where": "M delete, the instance’s page",
+  "text": "Your account is deleted",
+  "longest": "Your account is deleted"
+ },
+ {
+  "key": "m_delete.you_can_close_this_page",
+  "where": "M delete, the instance’s page",
+  "text": "You can close this page. Dilla on this phone signs out by itself.",
+  "longest": "You can close this page. Dilla on this phone signs out by itself."
+ },
+ {
+  "key": "m_delete.back_to_dilla",
+  "where": "M delete, the instance’s page · also A2",
+  "text": "Back to Dilla",
+  "longest": "Back to Dilla"
+ },
+ {
+  "key": "m_devices.added_today",
+  "where": "M Devices, added line",
+  "text": "added today",
+  "longest": "added today"
+ },
+ {
+  "key": "m_devices.active_now",
+  "where": "M Devices, last active",
+  "text": "active now",
+  "longest": "active now"
+ },
+ {
+  "key": "m_devices.not_used_for_90_days",
+  "where": "M Devices, long unused",
+  "text": "not used for 90 days · rejoins by itself when opened",
+  "longest": "not used for 90 days · rejoins by itself when opened"
+ },
+ {
+  "key": "m_devices.read_marks_blocks_and_settings",
+  "where": "M Devices, under Sync",
+  "text": "Read marks, blocks and settings follow you to your other devices.",
+  "longest": "Read marks, blocks and settings follow you to your other devices."
+ },
+ {
+  "key": "m_diagnostics.copy_for_the_host",
+  "where": "M Diagnostics, button",
+  "text": "Copy for the host",
+  "longest": "Copy for the host"
+ },
+ {
+  "key": "m_privacy.preview_links_i_write",
+  "where": "M Privacy, the switch for links you write",
+  "text": "Preview links I write",
+  "longest": "Preview links I write"
+ },
+ {
+  "key": "m_profile.change_picture",
+  "where": "M Profile, picture",
+  "text": "Change picture",
+  "longest": "Change picture"
+ },
+ {
+  "key": "m_safety_numbers.compare_a_number_with_the",
+  "where": "M Safety numbers, intro",
+  "text": "Compare a number with the person, face to face or in another way you trust.",
+  "longest": "Compare a number with the person, face to face or in another way you trust."
+ },
+ {
+  "key": "m_sign_in.change",
+  "where": "M Sign-in, row hint",
+  "text": "Change",
+  "longest": "Change"
+ },
+ {
+  "key": "m_sign_in.any_change_here_first_asks",
+  "where": "M Sign-in, under the list",
+  "text": "Any change here first asks you to confirm it is you.",
+  "longest": "Any change here first asks you to confirm it is you."
+ },
+ {
+  "key": "m_storage.free",
+  "where": "M Storage, button",
+  "text": "Free",
+  "longest": "Free"
+ },
+ {
+  "key": "m_storage.by_instance",
+  "where": "M Storage, group",
+  "text": "BY INSTANCE",
+  "longest": "BY INSTANCE"
+ },
+ {
+  "key": "m_storage.can_be_freed",
+  "where": "M Storage, group",
+  "text": "CAN BE FREED",
+  "longest": "CAN BE FREED"
+ },
+ {
+  "key": "m_storage.on_the_instance",
+  "where": "M Storage, group",
+  "text": "ON THE INSTANCE",
+  "longest": "ON THE INSTANCE"
+ },
+ {
+  "key": "m_storage.pictures_and_files",
+  "where": "M Storage, row",
+  "text": "Pictures and files",
+  "longest": "Pictures and files"
+ },
+ {
+  "key": "m_storage.messages_older_than_30_days",
+  "where": "M Storage, row",
+  "text": "Messages older than 30 days",
+  "longest": "Messages older than 30 days"
+ },
+ {
+  "key": "m_storage.they_may_not_come_back",
+  "where": "M Storage, under old messages",
+  "text": "They may not come back: only your own backup holds them.",
+  "longest": "They may not come back: only your own backup holds them."
+ },
+ {
+  "key": "m_storage.they_are_fetched_again_when",
+  "where": "M Storage, under Pictures and files",
+  "text": "They are fetched again when you open them.",
+  "longest": "They are fetched again when you open them."
+ },
+ {
+  "key": "m_storage.used_by_dilla_on_this",
+  "where": "M Storage, under the number",
+  "text": "used by Dilla on this phone",
+  "longest": "used by Dilla on this phone"
+ },
+ {
+  "key": "m_voice.a_sound_when_someone_joins",
+  "where": "M Voice, under Call sounds",
+  "text": "A sound when someone joins or leaves.",
+  "longest": "A sound when someone joins or leaves."
+ },
+ {
+  "key": "m_voice.the_phone_picks_the_microphone",
+  "where": "M Voice, under the list",
+  "text": "The phone picks the microphone. Where the sound comes out is chosen in the call: speaker, earpiece or a headset.",
+  "longest": "The phone picks the microphone. Where the sound comes out is chosen in the call: speaker, earpiece or a headset."
+ },
+ {
+  "key": "m_you.delete_account",
+  "where": "M You",
+  "text": "Delete account",
+  "longest": "Delete account"
+ },
+ {
+  "key": "m_you.direct_messages_calls",
+  "where": "M You",
+  "text": "Direct messages, calls",
+  "longest": "Direct messages, calls"
+ },
+ {
+  "key": "m_you.about_host_and_diagnostics",
+  "where": "M You",
+  "text": "About, host and diagnostics",
+  "longest": "About, host and diagnostics"
+ },
+ {
+  "key": "m_you.status_status_change_status",
+  "where": "M You",
+  "text": "Status: {status}. Change status",
+  "longest": "Status: do not disturb. Change status"
+ },
+ {
+  "key": "m_h3_privacy.blocked_people_cant_ring_you",
+  "where": "M/H3 Privacy, the text for a phone",
+  "text": "Blocked people can’t ring you, and their messages don’t count as unread. They are not told. For now this iPhone may still show “New message”, without a name, when a blocked person writes. Blocks follow you to your other devices when sync is on.",
+  "longest": "Blocked people can’t ring you, and their messages don’t count as unread. They are not told. For now this iPhone may still show “New message”, without a name, when a blocked person writes. Blocks follow you to your other devices when sync is on."
+ },
+ {
+  "key": "m_h4_about.the_host_has_given_no",
+  "where": "M/H4 About, a host without a contact",
+  "text": "The host has given no contact.",
+  "longest": "The host has given no contact."
+ },
+ {
+  "key": "m_h4_about.shown_in_place_of_the",
+  "where": "M/H4 About, shown instead of the address",
+  "text": "(shown in place of the address)",
+  "longest": "(shown in place of the address)"
+ },
+ {
+  "key": "n.update_dilla_to_open_it",
+  "where": "N · behaviour table",
+  "text": "Update Dilla to open it.",
+  "longest": "Update Dilla to open it."
+ },
+ {
+  "key": "n.this_can_happen_after_moving",
+  "where": "N, under “can no longer open its saved data”",
+  "text": "This can happen after moving to a new phone from a backup. Resetting clears what Dilla saved here. Your account stays; you add this phone again with your recovery key.",
+  "longest": "This can happen after moving to a new phone from a backup. Resetting clears what Dilla saved here. Your account stays; you add this phone again with your recovery key."
+ },
+ {
+  "key": "n.nothing_was_lost_reloading_usually",
+  "where": "N, under “Dilla could not start”",
+  "text": "Nothing was lost. Reloading usually helps.",
+  "longest": "Nothing was lost. Reloading usually helps."
+ },
+ {
+  "key": "4_1.this_is_taking_longer_than",
+  "where": "4.1, a channel on a slow connection, text",
+  "text": "This is taking longer than usual. Nothing is wrong with your messages.",
+  "longest": "This is taking longer than usual. Nothing is wrong with your messages."
+ },
+ {
+  "key": "4_1.checking_with_the_server",
+  "where": "4.1, a channel on a slow connection, title",
+  "text": "checking with the server…",
+  "longest": "checking with the server…"
+ },
+ {
+  "key": "4_2.this_phone_was_away_for",
+  "where": "4.2, a phone back after 90 days",
+  "text": "This phone was away for more than 90 days. It has rejoined your conversations by itself.",
+  "longest": "This phone was away for more than 90 days. It has rejoined your conversations by itself."
+ },
+ {
+  "key": "4_2.catching_up",
+  "where": "4.2, the line while the list catches up",
+  "text": "Catching up…",
+  "longest": "Catching up…"
+ },
+ {
+  "key": "4_2.nobody_has_to_add_it",
+  "where": "4.2, under the 90-days line",
+  "text": "Nobody has to add it again. Messages from the time between may be missing.",
+  "longest": "Nobody has to add it again. Messages from the time between may be missing."
+ },
+ {
+  "key": "4_2.they_come_only_from_your",
+  "where": "4.2, where older messages are missing, text",
+  "text": "They come only from your own history backup. Turn it on in Devices & sync on a device that still has them.",
+  "longest": "They come only from your own history backup. Turn it on in Devices & sync on a device that still has them."
+ },
+ {
+  "key": "4_2.messages_before_date_are_not",
+  "where": "4.2, where older messages are missing, title",
+  "text": "Messages before {date} are not on this phone",
+  "longest": "Messages before 25 November are not on this phone"
+ },
+ {
+  "key": "4_3.messages_show_once_instance_is",
+  "where": "4.3, a channel that waits for an update, text",
+  "text": "Messages show once {instance} is updated and Dilla has checked them with it.",
+  "longest": "Messages show once dilla.bridgewatch.example is updated and Dilla has checked them with it."
+ },
+ {
+  "key": "4_3.waiting_for_an_update",
+  "where": "4.3, a channel that waits for an update, title",
+  "text": "waiting for an update…",
+  "longest": "waiting for an update…"
+ },
+ {
+  "key": "4_3.you_can_write_here_again",
+  "where": "4.3, the message field while an update is awaited",
+  "text": "You can write here again after the update.",
+  "longest": "You can write here again after the update."
+ },
+ {
+  "key": "4_3.open_another_instance",
+  "where": "4.3, the way to the other instances",
+  "text": "Open another instance",
+  "longest": "Open another instance"
+ },
+ {
+  "key": "4_3.this_server_needs_an_update",
+  "where": "4.3, title when the instance is too old",
+  "text": "This server needs an update",
+  "longest": "This server needs an update"
+ },
+ {
+  "key": "4_3.your_direct_messages_stay_readable",
+  "where": "4.3, under the version message",
+  "text": "Your direct messages stay readable. Channels of this instance wait for the update.",
+  "longest": "Your direct messages stay readable. Channels of this instance wait for the update."
+ },
+ {
+  "key": "4_4.forgetting_clears_what_dilla_saved",
+  "where": "4.4, what forgetting does",
+  "text": "Forgetting clears what Dilla saved for {instance} on this phone. Your other instances stay.",
+  "longest": "Forgetting clears what Dilla saved for dilla.bridgewatch.example on this phone. Your other instances stay."
+ },
+ {
+  "key": "4_5.this_address_is_on_the",
+  "where": "4.5, the local network is refused, text",
+  "text": "This address is on the network you are on. Allow “Local Network” for Dilla in the system settings. Instances on the internet work without it.",
+  "longest": "This address is on the network you are on. Allow “Local Network” for Dilla in the system settings. Instances on the internet work without it."
+ },
+ {
+  "key": "4_5.dilla_may_not_reach_your",
+  "where": "4.5, the local network is refused, title",
+  "text": "Dilla may not reach your home network",
+  "longest": "Dilla may not reach your home network"
+ },
+ {
+  "key": "4_5.use_another_address",
+  "where": "4.5, the local-network explainer, second button",
+  "text": "Use another address",
+  "longest": "Use another address"
+ },
+ {
+  "key": "4_5.instance_is_on_the_network",
+  "where": "4.5, the local-network explainer, text",
+  "text": "{instance} is on the network you are on. The phone asks once whether Dilla may find devices there. Dilla uses it only to reach your instance. Instances on the internet work without it.",
+  "longest": "dilla.bridgewatch.example is on the network you are on. The phone asks once whether Dilla may find devices there. Dilla uses it only to reach your instance. Instances on the internet work without it."
+ },
+ {
+  "key": "4_5.reach_an_instance_at_home",
+  "where": "4.5, the local-network explainer, title",
+  "text": "Reach an instance at home",
+  "longest": "Reach an instance at home"
+ },
+ {
+  "key": "4_6.mira_sees_the_same_12",
+  "where": "4.6, how to compare, on a phone",
+  "text": "Mira sees the same 12 blocks on her screen. Compare them side by side, or read them to each other on a call you trust. If one block differs, do not mark it.",
+  "longest": "Mira sees the same 12 blocks on her screen. Compare them side by side, or read them to each other on a call you trust. If one block differs, do not mark it."
+ },
+ {
+  "key": "4_6.sending_is_paused_here_there",
+  "where": "4.6, the message field when there is nothing to compare",
+  "text": "Sending is paused here. There is nothing for you to do yet.",
+  "longest": "Sending is paused here. There is nothing for you to do yet."
+ },
+ {
+  "key": "4_6.sending_is_paused_until_you",
+  "where": "4.6, the message field while sending is paused",
+  "text": "Sending is paused until you compare safety numbers with Mira. Reading still works.",
+  "longest": "Sending is paused until you compare safety numbers with Mira. Reading still works."
+ },
+ {
+  "key": "4_6.this_is_rare_it_can",
+  "where": "4.6, under the stop banner, without accusing anyone",
+  "text": "This is rare. It can mean a device was set up afresh. Compare in person or in another way you trust.",
+  "longest": "This is rare. It can mean a device was set up afresh. Compare in person or in another way you trust."
+ },
+ {
+  "key": "4_6_b1.the_recovery_data_stored_for",
+  "where": "4.6/B1, the recovery data stored for the account is damaged",
+  "text": "The recovery data stored for this account is damaged, so no recovery key can work. Your key is not the problem. Open Dilla on a device that is still signed in: it repairs this by itself. If you have none, only the host can help.",
+  "longest": "The recovery data stored for this account is damaged, so no recovery key can work. Your key is not the problem. Open Dilla on a device that is still signed in: it repairs this by itself. If you have none, only the host can help."
+ },
+ {
+  "key": "4_7.not_saved_tap_to_load",
+  "where": "4.7, a picture that could not be kept",
+  "text": "not saved · tap to load again",
+  "longest": "not saved · tap to load again"
+ },
+ {
+  "key": "4_7.dilla_could_not_save_this",
+  "where": "4.7, saving failed",
+  "text": "Dilla could not save this.",
+  "longest": "Dilla could not save this."
+ },
+ {
+  "key": "4_7.this_phone_is_almost_full",
+  "where": "4.7, under “Dilla could not save this.”",
+  "text": "This phone is almost full. New messages are kept only while the app is open.",
+  "longest": "This phone is almost full. New messages are kept only while the app is open."
+ },
+ {
+  "key": "4_13.message_actions",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Message actions",
+  "longest": "Message actions"
+ },
+ {
+  "key": "4_13.channel_actions",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Channel actions",
+  "longest": "Channel actions"
+ },
+ {
+  "key": "4_13.who_is_here",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Who is here",
+  "longest": "Who is here"
+ },
+ {
+  "key": "4_13.connected",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Connected.",
+  "longest": "Connected."
+ },
+ {
+  "key": "4_13.name_joined",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "{name} joined.",
+  "longest": "Maximilian-Alexander joined."
+ },
+ {
+  "key": "4_13.name_left",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "{name} left.",
+  "longest": "Maximilian-Alexander left."
+ },
+ {
+  "key": "4_13.name_started_sharing_a_screen",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "{name} started sharing a screen.",
+  "longest": "Maximilian-Alexander started sharing a screen."
+ },
+ {
+  "key": "4_13.microphone_on",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Microphone on.",
+  "longest": "Microphone on."
+ },
+ {
+  "key": "4_13.the_call_ended",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "The call ended.",
+  "longest": "The call ended."
+ },
+ {
+  "key": "4_13.zoom_in",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Zoom in",
+  "longest": "Zoom in"
+ },
+ {
+  "key": "4_13.zoom_out",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Zoom out",
+  "longest": "Zoom out"
+ },
+ {
+  "key": "4_13.fit",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Fit",
+  "longest": "Fit"
+ },
+ {
+  "key": "4_13.full_screen",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Full screen",
+  "longest": "Full screen"
+ },
+ {
+  "key": "4_13.next",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Next",
+  "longest": "Next"
+ },
+ {
+  "key": "4_13.previous",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Previous",
+  "longest": "Previous"
+ },
+ {
+  "key": "android_r16.calls_ring_as_a_notification",
+  "where": "Android R16, what Notifications says when calls may not show over the lock screen",
+  "text": "Calls ring as a notification. To show them over the lock screen, allow it in the system settings.",
+  "longest": "Calls ring as a notification. To show them over the lock screen, allow it in the system settings."
+ },
+ {
+  "key": "android_without_google.keep_a_permanent_notice",
+  "where": "Android without Google’s services, button",
+  "text": "Keep a permanent notice",
+  "longest": "Keep a permanent notice"
+ },
+ {
+  "key": "android_without_google.allow_running_in_the_background",
+  "where": "Android without Google’s services, button",
+  "text": "Allow running in the background",
+  "longest": "Allow running in the background"
+ },
+ {
+  "key": "android_without_google.this_phone_has_no_push",
+  "where": "Android without Google’s services, title",
+  "text": "This phone has no push service",
+  "longest": "This phone has no push service"
+ },
+ {
+  "key": "android_without_google.both_use_a_little_more",
+  "where": "Android without Google’s services, under the text",
+  "text": "Both use a little more battery. You can change this in Notifications at any time.",
+  "longest": "Both use a little more battery. You can change this in Notifications at any time."
+ },
+ {
+  "key": "android.call_back",
+  "where": "Android, action on a missed call",
+  "text": "Call back",
+  "longest": "Call back"
+ },
+ {
+  "key": "android.to_send_the_call_to",
+  "where": "Android, Bluetooth, text",
+  "text": "To send the call to a Bluetooth headset, Android asks whether Dilla may find nearby devices. Dilla uses it for sound output only.",
+  "longest": "To send the call to a Bluetooth headset, Android asks whether Dilla may find nearby devices. Dilla uses it for sound output only."
+ },
+ {
+  "key": "android.use_your_headset",
+  "where": "Android, Bluetooth, title",
+  "text": "Use your headset",
+  "longest": "Use your headset"
+ },
+ {
+  "key": "android.mute",
+  "where": "Android, call notification action",
+  "text": "Mute",
+  "longest": "Mute"
+ },
+ {
+  "key": "android.leave",
+  "where": "Android, call notification action",
+  "text": "Leave",
+  "longest": "Leave"
+ },
+ {
+  "key": "android.android_lets_dilla_show_a",
+  "where": "Android, full-screen calls, text",
+  "text": "Android lets Dilla show a ringing call over the lock screen only if you allow it. Without it a call still rings, as a notification.",
+  "longest": "Android lets Dilla show a ringing call over the lock screen only if you allow it. Without it a call still rings, as a notification."
+ },
+ {
+  "key": "android.show_calls_on_the_lock",
+  "where": "Android, full-screen calls, title",
+  "text": "Show calls on the lock screen",
+  "longest": "Show calls on the lock screen"
+ },
+ {
+  "key": "android.mentions",
+  "where": "Android, the kinds of notification the person can set in the system",
+  "text": "Mentions",
+  "longest": "Mentions"
+ },
+ {
+  "key": "android.channel_messages",
+  "where": "Android, the kinds of notification the person can set in the system",
+  "text": "Channel messages",
+  "longest": "Channel messages"
+ },
+ {
+  "key": "android.calls",
+  "where": "Android, the kinds of notification the person can set in the system",
+  "text": "Calls",
+  "longest": "Calls"
+ },
+ {
+  "key": "android.call_in_progress",
+  "where": "Android, the kinds of notification the person can set in the system",
+  "text": "Call in progress",
+  "longest": "Call in progress"
+ },
+ {
+  "key": "android.dilla_call",
+  "where": "Android, the label of an incoming call",
+  "text": "Dilla call",
+  "longest": "Dilla call"
+ }
+]

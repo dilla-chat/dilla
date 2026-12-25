@@ -1,0 +1,1786 @@
+[
+ {
+  "id": "Main",
+  "file": "project/Main.dc.html",
+  "name": "C1 Home · channels of one server",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "DMs",
+  "file": "project/DMs.dc.html",
+  "name": "G1 Messages · direct messages",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "Channel",
+  "file": "project/Channel.dc.html",
+  "name": "D1 Conversation",
+  "page": "iPhone · nine paths",
+  "kind": "screen with states",
+  "size": "390 x 844",
+  "states": [
+   "call: none | voice",
+   "messageType: mono | proportional"
+  ]
+ },
+ {
+  "id": "Activity",
+  "file": "project/Activity.dc.html",
+  "name": "G4 Activity",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "You",
+  "file": "project/You.dc.html",
+  "name": "You · profile, status, settings",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "Servers",
+  "file": "project/Servers.dc.html",
+  "name": "C1/C3 Server dropdown · servers and instances",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "Join",
+  "file": "project/Join.dc.html",
+  "name": "A1/A3 Step 1 · opened from an invite",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "Account",
+  "file": "project/Account.dc.html",
+  "name": "A3 Step 2 · name and password",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RecoveryKey",
+  "file": "project/RecoveryKey.dc.html",
+  "name": "A3 Step 3 · recovery key",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "SecondFactor",
+  "file": "project/SecondFactor.dc.html",
+  "name": "A3 Step 4 · second factor",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "Code",
+  "file": "project/Code.dc.html",
+  "name": "A3 Step 5 · authenticator code",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "Done",
+  "file": "project/Done.dc.html",
+  "name": "A3 Step 6 · backup codes",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "Start",
+  "file": "project/Start.dc.html",
+  "name": "A1 First start · which instance?",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "SignIn",
+  "file": "project/SignIn.dc.html",
+  "name": "A2 Sign in · name and password",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "SignInCode",
+  "file": "project/SignInCode.dc.html",
+  "name": "A2 Sign in · code",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "AddDevice",
+  "file": "project/AddDevice.dc.html",
+  "name": "B1 Add this device · recovery key",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "Added",
+  "file": "project/Added.dc.html",
+  "name": "B3 Done · history on its way",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "Lock",
+  "file": "project/Lock.dc.html",
+  "name": "I1 Notifications on a locked iPhone",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "DM",
+  "file": "project/DM.dc.html",
+  "name": "G3 DM · reply, send a photo, call (click through)",
+  "page": "iPhone · nine paths",
+  "kind": "screen with states",
+  "size": "390 x 844",
+  "states": [
+   "start: none | actions | attach | picker | replying | photo"
+  ]
+ },
+ {
+  "id": "VoicePreview",
+  "file": "project/VoicePreview.dc.html",
+  "name": "J1 Voice channel · before joining",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "VoiceRoom",
+  "file": "project/VoiceRoom.dc.html",
+  "name": "J2 Voice channel · joined, a share is running",
+  "page": "iPhone · nine paths",
+  "kind": "screen with states",
+  "size": "390 x 844",
+  "states": [
+   "people: 1 | 2 | 3 | 4 | 5 | 14",
+   "stage: none | share | two | sharecam | cam",
+   "banner: none | sharing | started | data | ended | left | weak | rejoin | moved | modmuted | nomic | micblocked | paused | unchecked | phonecall",
+   "sheet: none | output | person | sounds | chat",
+   "tools: full | v1 | none",
+   "pic: ok | starting | nosound | upright",
+   "selfcam: off | on",
+   "ended: none | lost | closed | takenover | disconnected | removed"
+  ]
+ },
+ {
+  "id": "HomeVoice",
+  "file": "project/HomeVoice.dc.html",
+  "name": "J3 Home while in voice",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "ChannelVoice",
+  "file": "project/ChannelVoice.dc.html",
+  "name": "J3 Reading a channel while in voice · the call bar above the field",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "CallIncoming",
+  "file": "project/CallIncoming.dc.html",
+  "name": "K1 Incoming call · locked iPhone (the system’s screen)",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "CallSystem",
+  "file": "project/CallSystem.dc.html",
+  "name": "K1 Answered, still locked (the system’s screen)",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "Call",
+  "file": "project/Call.dc.html",
+  "name": "K3 DM call · our own screen; End shows the ended state",
+  "page": "iPhone · nine paths",
+  "kind": "screen with states",
+  "size": "390 x 844",
+  "states": [
+   "start: live | ringing | ended | noanswer | declined | notrung | offline"
+  ]
+ },
+ {
+  "id": "DMInCall",
+  "file": "project/DMInCall.dc.html",
+  "name": "K3 The conversation during the call",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "ChannelReport",
+  "file": "project/ChannelReport.dc.html",
+  "name": "H2/H3 Report and block · tap Tor’s message (click through)",
+  "page": "iPhone · nine paths",
+  "kind": "screen with states",
+  "size": "390 x 844",
+  "states": [
+   "start: none | actions | report | reportblock | sending | sent | sentblocked | gone | refused | offline | blocked | toast"
+  ]
+ },
+ {
+  "id": "ReportLate",
+  "file": "project/ReportLate.dc.html",
+  "name": "H2 In a DM · this message can no longer be reported",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "Delete",
+  "file": "project/Delete.dc.html",
+  "name": "M Delete account · first version (each line: to be confirmed by the builders)",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "DeleteWeb",
+  "file": "project/DeleteWeb.dc.html",
+  "name": "M The instance’s own page (click through)",
+  "page": "iPhone · nine paths",
+  "kind": "screen with states",
+  "size": "390 x 844",
+  "states": [
+   "start: 1 | 2 | 3"
+  ]
+ },
+ {
+  "id": "Deleted",
+  "file": "project/Deleted.dc.html",
+  "name": "M Back in the app, signed out",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "DeleteApp",
+  "file": "project/DeleteApp.dc.html",
+  "name": "M Store version · the whole flow in the app (click through)",
+  "page": "iPhone · nine paths",
+  "kind": "screen with states",
+  "size": "390 x 844",
+  "states": [
+   "start: 1 | 2"
+  ]
+ },
+ {
+  "id": "DeleteOwner",
+  "file": "project/DeleteOwner.dc.html",
+  "name": "M Store version · you own a server (rule: builders to say)",
+  "page": "iPhone · nine paths",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "Room1",
+  "file": "project/Room1.dc.html",
+  "name": "J2 Room · only you",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "Room2",
+  "file": "project/Room2.dc.html",
+  "name": "J2 Room · 2 people",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "Room5",
+  "file": "project/Room5.dc.html",
+  "name": "J2 Room · 5 people: speaking, idle, muted, deafened",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "Room14",
+  "file": "project/Room14.dc.html",
+  "name": "J2 Room · 14 people",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomOutput",
+  "file": "project/RoomOutput.dc.html",
+  "name": "J2 Sound output: speaker, earpiece, Bluetooth",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomPerson",
+  "file": "project/RoomPerson.dc.html",
+  "name": "J2 A person’s menu",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomSounds",
+  "file": "project/RoomSounds.dc.html",
+  "name": "J2 Soundboard (later)",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomV1",
+  "file": "project/RoomV1.dc.html",
+  "name": "J2 Room · first version: no chat, camera, sounds or share",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomStarted",
+  "file": "project/RoomStarted.dc.html",
+  "name": "L A share has started · choose to watch",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomData",
+  "file": "project/RoomData.dc.html",
+  "name": "L The same on mobile data",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomWatch",
+  "file": "project/RoomWatch.dc.html",
+  "name": "L Watching upright · share on the stage, people below",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomWide",
+  "file": "project/RoomWide.dc.html",
+  "name": "L Turned · full screen, controls that hide",
+  "page": "iPhone · voice room",
+  "kind": "screen with states",
+  "size": "844 x 390",
+  "states": [
+   "zoom: 1 | 2",
+   "chat: off | on",
+   "controls: on | off",
+   "mic: on | off"
+  ]
+ },
+ {
+  "id": "RoomWideZoom",
+  "file": "project/RoomWideZoom.dc.html",
+  "name": "L Turned · zoomed 2×, controls hidden, you are muted",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "844 x 390",
+  "states": []
+ },
+ {
+  "id": "RoomWideChat",
+  "file": "project/RoomWideChat.dc.html",
+  "name": "L Turned · chat beside the picture (after the desktop ships it)",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "844 x 390",
+  "states": []
+ },
+ {
+  "id": "RoomTwo",
+  "file": "project/RoomTwo.dc.html",
+  "name": "L Two shares · pick and switch",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomShareCam",
+  "file": "project/RoomShareCam.dc.html",
+  "name": "L A share and a camera",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomCam",
+  "file": "project/RoomCam.dc.html",
+  "name": "L A camera, no share",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomChat",
+  "file": "project/RoomChat.dc.html",
+  "name": "J2 Chat · under the people (after the desktop ships it)",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomWatchChat",
+  "file": "project/RoomWatchChat.dc.html",
+  "name": "L Chat · under the share (after the desktop ships it)",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "HomePip",
+  "file": "project/HomePip.dc.html",
+  "name": "Q6 Elsewhere in the app · call bar and the share, small",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "PipOutside",
+  "file": "project/PipOutside.dc.html",
+  "name": "Q6 Outside the app · the share, small (the system’s picture)",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomWeak",
+  "file": "project/RoomWeak.dc.html",
+  "name": "J2 Weak connection · the picture gives way first",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomRejoin",
+  "file": "project/RoomRejoin.dc.html",
+  "name": "J2 Rejoining after a tunnel or a network change",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomEnded",
+  "file": "project/RoomEnded.dc.html",
+  "name": "L The share ended",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomLeft",
+  "file": "project/RoomLeft.dc.html",
+  "name": "L The sharer left the room",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "RoomMoved",
+  "file": "project/RoomMoved.dc.html",
+  "name": "J2 Moved to AFK by a moderator",
+  "page": "iPhone · voice room",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "States-41-1",
+  "file": "project/States-41-1.dc.html",
+  "name": "4.1 · offline in a DM · it stays readable, and you can write / a channel you know, after a start without a …",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "4.1 offline in a DM · it stays readable, and you can write",
+   "4.1 a channel you know, after a start without a connection"
+  ]
+ },
+ {
+  "id": "States-41-2",
+  "file": "project/States-41-2.dc.html",
+  "name": "4.1 · the same on a slow connection / the moment the messages come in · they fade in where they belong, not…",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "4.1 the same on a slow connection",
+   "4.1 the moment the messages come in · they fade in where they belong, nothing jumps"
+  ]
+ },
+ {
+  "id": "States-41-3",
+  "file": "project/States-41-3.dc.html",
+  "name": "4.2 · catching up · the list is usable, and says it is not yet up to date / older messages are missing · sa…",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "4.2 catching up · the list is usable, and says it is not yet up to date",
+   "4.2 older messages are missing · said where they would be"
+  ]
+ },
+ {
+  "id": "States-41-4",
+  "file": "project/States-41-4.dc.html",
+  "name": "4.3 · the app is too old · a button to the store, and the words when the store has nothing yet / the instan…",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "4.3 the app is too old · a button to the store, and the words when the store has nothing yet",
+   "4.3 the instance is too old · nothing to do but wait or tell the host",
+   "4.3 a channel of that instance · it says what it waits for"
+  ]
+ },
+ {
+  "id": "T-41",
+  "file": "project/T-41.dc.html",
+  "name": "4.1 to 4.3 · what else happens here",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "table",
+  "size": "1040 x 1173",
+  "states": []
+ },
+ {
+  "id": "States-44-1",
+  "file": "project/States-44-1.dc.html",
+  "name": "4.4 · signed out from elsewhere",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "states, drawn together",
+  "size": "422 x 940",
+  "states": [
+   "4.4 signed out from elsewhere"
+  ]
+ },
+ {
+  "id": "States-44-2",
+  "file": "project/States-44-2.dc.html",
+  "name": "4.5 · the camera was refused · photos and files still work / saving to photos was refused · sharing still w…",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "4.5 the camera was refused · photos and files still work",
+   "4.5 saving to photos was refused · sharing still works"
+  ]
+ },
+ {
+  "id": "States-44-3",
+  "file": "project/States-44-3.dc.html",
+  "name": "4.5 · an instance at home · our explainer before the iPhone’s own question / an instance at home, and the l…",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "4.5 an instance at home · our explainer before the iPhone’s own question",
+   "4.5 an instance at home, and the local network was refused"
+  ]
+ },
+ {
+  "id": "States-44-4",
+  "file": "project/States-44-4.dc.html",
+  "name": "4.6 · compare · 12 blocks of five digits, by eye in the first version / stop · in a DM, sending is paused u…",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "4.6 compare · 12 blocks of five digits, by eye in the first version",
+   "4.6 stop · in a DM, sending is paused until you compare",
+   "4.6 stop · about your own account: a device that is not on your list"
+  ]
+ },
+ {
+  "id": "States-44-5",
+  "file": "project/States-44-5.dc.html",
+  "name": "4.6, 4.6/B1 · stop · about your own account: a different identity / stop · nothing to compare yet / one scr…",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "4.6 stop · about your own account: a different identity",
+   "4.6 stop · nothing to compare yet",
+   "4.6/B1 one screen for a wrong recovery key and for damaged recovery data · both texts · needs the builders"
+  ]
+ },
+ {
+  "id": "States-44-6",
+  "file": "project/States-44-6.dc.html",
+  "name": "4.7 · saving failed · the phone is full",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "states, drawn together",
+  "size": "422 x 940",
+  "states": [
+   "4.7 saving failed · the phone is full"
+  ]
+ },
+ {
+  "id": "T-44",
+  "file": "project/T-44.dc.html",
+  "name": "4.4 to 4.7 · what else happens here",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "table",
+  "size": "1040 x 1083",
+  "states": []
+ },
+ {
+  "id": "States-48-1",
+  "file": "project/States-48-1.dc.html",
+  "name": "4.8, 4.9, 4.11 · the keyboard is open on the smallest phone, 360 × 640 · a reply, the mention list, three a…",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "states, drawn together",
+  "size": "1674 x 940",
+  "states": [
+   "4.8 the keyboard is open on the smallest phone, 360 × 640 · a reply, the mention list, three attachments",
+   "4.9 a conversation held sideways · it does not break: the lines grow longer, the island and the home bar stay clear",
+   "4.11 dark app, light system sheet · the phone’s own parts follow the phone"
+  ]
+ },
+ {
+  "id": "T-48",
+  "file": "project/T-48.dc.html",
+  "name": "4.8, 4.9 and 4.11 · what else happens here",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "table",
+  "size": "1040 x 736",
+  "states": []
+ },
+ {
+  "id": "States-410-1",
+  "file": "project/States-410-1.dc.html",
+  "name": "4.10 · the largest text · the channel list: rows grow, names wrap, marks move under the name / the largest …",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "4.10 the largest text · the channel list: rows grow, names wrap, marks move under the name",
+   "4.10 the largest text · a conversation: the time moves under the name, the field keeps its word",
+   "4.10 the largest text · the call screen: four buttons in two rows, each with its word"
+  ]
+ },
+ {
+  "id": "States-410-2",
+  "file": "project/States-410-2.dc.html",
+  "name": "4.10 · the largest text · a settings page: the hint moves under its row / the largest text · the voice room…",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "4.10 the largest text · a settings page: the hint moves under its row",
+   "4.10 the largest text · the voice room falls back to a list"
+  ]
+ },
+ {
+  "id": "T-410",
+  "file": "project/T-410.dc.html",
+  "name": "4.10 · the largest text size, in rules",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "table",
+  "size": "1040 x 877",
+  "states": []
+ },
+ {
+  "id": "States-414-1",
+  "file": "project/States-414-1.dc.html",
+  "name": "4.14 · as it is · a conversation with a selected row, a mention and the message field / increased contrast …",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "4.14 as it is · a conversation with a selected row, a mention and the message field",
+   "4.14 increased contrast is on · the same conversation"
+  ]
+ },
+ {
+  "id": "T-414",
+  "file": "project/T-414.dc.html",
+  "name": "4.14 · what changes when the phone asks for more contrast",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "table",
+  "size": "1040 x 948",
+  "states": []
+ },
+ {
+  "id": "T-413",
+  "file": "project/T-413.dc.html",
+  "name": "4.13 · reading order and what is spoken",
+  "page": "iPhone · states, part 4 · sizes · contrast",
+  "kind": "table",
+  "size": "1040 x 1093",
+  "states": []
+ },
+ {
+  "id": "States-A-1",
+  "file": "project/States-A-1.dc.html",
+  "name": "A1 · checking the address / could not connect / a bad invite",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "A1 checking the address",
+   "A1 could not connect",
+   "A1 a bad invite"
+  ]
+ },
+ {
+  "id": "States-A-2",
+  "file": "project/States-A-2.dc.html",
+  "name": "A2 · that username and password did not work / too many attempts / passkey · our screen while the sheet is …",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "A2 that username and password did not work",
+   "A2 too many attempts",
+   "A2 passkey · our screen while the sheet is open"
+  ]
+ },
+ {
+  "id": "States-A-3",
+  "file": "project/States-A-3.dc.html",
+  "name": "A2 · passkey · the instance’s last page, in the system’s sheet / passkey · the person closed the sheet / an…",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "A2 passkey · the instance’s last page, in the system’s sheet",
+   "A2 passkey · the person closed the sheet",
+   "A2 an older account without a second factor"
+  ]
+ },
+ {
+  "id": "States-A-4",
+  "file": "project/States-A-4.dc.html",
+  "name": "A2 · dead end · no recovery data",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "422 x 940",
+  "states": [
+   "A2 dead end · no recovery data"
+  ]
+ },
+ {
+  "id": "States-A-5",
+  "file": "project/States-A-5.dc.html",
+  "name": "A3 · terms · store version only, before the account is made / the invite is expired, used up or unknown / u…",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "A3 terms · store version only, before the account is made",
+   "A3 the invite is expired, used up or unknown",
+   "A3 username taken, password too short"
+  ]
+ },
+ {
+  "id": "States-A-6",
+  "file": "project/States-A-6.dc.html",
+  "name": "A3 · the instance takes no new accounts / the connection drops in the middle",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "A3 the instance takes no new accounts",
+   "A3 the connection drops in the middle"
+  ]
+ },
+ {
+  "id": "States-A-7",
+  "file": "project/States-A-7.dc.html",
+  "name": "A4 · welcome in · not in a server yet / restoring your history · the app stays usable",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "A4 welcome in · not in a server yet",
+   "A4 restoring your history · the app stays usable"
+  ]
+ },
+ {
+  "id": "States-A-8",
+  "file": "project/States-A-8.dc.html",
+  "name": "A5, A5/I1 · notifications · before the system asks, in the first conversation / notifications · the system’…",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "A5 notifications · before the system asks, in the first conversation",
+   "A5 notifications · the system’s own question (drawn for order only)",
+   "A5/I1 the notice for iPhone, once after notifications are allowed"
+  ]
+ },
+ {
+  "id": "States-A-9",
+  "file": "project/States-A-9.dc.html",
+  "name": "A5, A5/J2 · microphone · before the system asks, the first time you join / microphone refused for good · th…",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "A5 microphone · before the system asks, the first time you join",
+   "A5/J2 microphone refused for good · the way to the system’s settings"
+  ]
+ },
+ {
+  "id": "T-A",
+  "file": "project/T-A.dc.html",
+  "name": "A · what else happens here",
+  "page": "iPhone · states A to C",
+  "kind": "table",
+  "size": "1040 x 1207",
+  "states": []
+ },
+ {
+  "id": "States-B-1",
+  "file": "project/States-B-1.dc.html",
+  "name": "B1, B2 · not the recovery key of this account · the wrong group is marked / adding this device to your acco…",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "B1 not the recovery key of this account · the wrong group is marked",
+   "B1 adding this device to your account",
+   "B2 add the phone with a code · later, not decided"
+  ]
+ },
+ {
+  "id": "T-B",
+  "file": "project/T-B.dc.html",
+  "name": "B · what else happens here",
+  "page": "iPhone · states A to C",
+  "kind": "table",
+  "size": "1040 x 676",
+  "states": []
+ },
+ {
+  "id": "States-C-1",
+  "file": "project/States-C-1.dc.html",
+  "name": "C1 · the channel list while it loads / offline with old content",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "C1 the channel list while it loads",
+   "C1 offline with old content"
+  ]
+ },
+ {
+  "id": "States-C-2",
+  "file": "project/States-C-2.dc.html",
+  "name": "C1 · you were removed from a server / a folded category keeps its unread channels · private · slow mode",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "C1 you were removed from a server",
+   "C1 a folded category keeps its unread channels · private · slow mode"
+  ]
+ },
+ {
+  "id": "States-C-3",
+  "file": "project/States-C-3.dc.html",
+  "name": "C2 · actions on a channel · long press / how much to notify · a choice that differs from the server’s",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "C2 actions on a channel · long press",
+   "C2 how much to notify · a choice that differs from the server’s"
+  ]
+ },
+ {
+  "id": "States-C-4",
+  "file": "project/States-C-4.dc.html",
+  "name": "C2 · leaving a server · asked / leaving a server · refused to its owner",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "C2 leaving a server · asked",
+   "C2 leaving a server · refused to its owner"
+  ]
+ },
+ {
+  "id": "States-C-5",
+  "file": "project/States-C-5.dc.html",
+  "name": "C3 · several instances · one cannot be reached, the others work / remove an instance",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "C3 several instances · one cannot be reached, the others work",
+   "C3 remove an instance"
+  ]
+ },
+ {
+  "id": "States-C-6",
+  "file": "project/States-C-6.dc.html",
+  "name": "C4 · an invite link opened while signed in / the invite is expired, used up or unknown",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "C4 an invite link opened while signed in",
+   "C4 the invite is expired, used up or unknown"
+  ]
+ },
+ {
+  "id": "T-C",
+  "file": "project/T-C.dc.html",
+  "name": "C · what else happens here",
+  "page": "iPhone · states A to C",
+  "kind": "table",
+  "size": "1040 x 1281",
+  "states": []
+ },
+ {
+  "id": "States-D-1",
+  "file": "project/States-D-1.dc.html",
+  "name": "D1, D1/4.1 · the start of a channel / a server channel after a start without a connection",
+  "page": "iPhone · states D to G",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "D1 the start of a channel",
+   "D1/4.1 a server channel after a start without a connection"
+  ]
+ },
+ {
+  "id": "States-D-2",
+  "file": "project/States-D-2.dc.html",
+  "name": "D1 · nothing here yet, on a new device / viewing older messages",
+  "page": "iPhone · states D to G",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "D1 nothing here yet, on a new device",
+   "D1 viewing older messages"
+  ]
+ },
+ {
+  "id": "States-D-3",
+  "file": "project/States-D-3.dc.html",
+  "name": "D2 · states of a message · on its way, failed, changed, gone, replies / states of a message · cannot be rea…",
+  "page": "iPhone · states D to G",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "D2 states of a message · on its way, failed, changed, gone, replies",
+   "D2 states of a message · cannot be read, blocked, shared, spoiler"
+  ]
+ },
+ {
+  "id": "States-D-4",
+  "file": "project/States-D-4.dc.html",
+  "name": "D3 · actions on your own message · long press / delete this message · asked / actions on someone else’s mes…",
+  "page": "iPhone · states D to G",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "D3 actions on your own message · long press",
+   "D3 delete this message · asked",
+   "D3 actions on someone else’s message · with report and block"
+  ]
+ },
+ {
+  "id": "States-D-5",
+  "file": "project/States-D-5.dc.html",
+  "name": "D4, D5 · reactions · twenty different, and who reacted / pictures and files in a conversation / the picture…",
+  "page": "iPhone · states D to G",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "D4 reactions · twenty different, and who reacted",
+   "D5 pictures and files in a conversation",
+   "D5 the picture viewer · zoom, swipe, save, share, report"
+  ]
+ },
+ {
+  "id": "States-D-6",
+  "file": "project/States-D-6.dc.html",
+  "name": "D6, D7 · link previews · with and without a picture, and one being fetched / pinned messages",
+  "page": "iPhone · states D to G",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "D6 link previews · with and without a picture, and one being fetched",
+   "D7 pinned messages"
+  ]
+ },
+ {
+  "id": "T-D",
+  "file": "project/T-D.dc.html",
+  "name": "D · what else happens here",
+  "page": "iPhone · states D to G",
+  "kind": "table",
+  "size": "1040 x 1266",
+  "states": []
+ },
+ {
+  "id": "States-E-1",
+  "file": "project/States-E-1.dc.html",
+  "name": "E1, E2 · the message field · every state / replying, in the conversation / the emoji picker · for the serve…",
+  "page": "iPhone · states D to G",
+  "kind": "states, drawn together",
+  "size": "1250 x 1556",
+  "states": [
+   "E1 the message field · every state",
+   "E1 replying, in the conversation",
+   "E2 the emoji picker · for the server’s own emoji"
+  ]
+ },
+ {
+  "id": "States-E-2",
+  "file": "project/States-E-2.dc.html",
+  "name": "E3 · three attachments · uploading, failed, too large / a file over 25 MB · said before a long wait / ways …",
+  "page": "iPhone · states D to G",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "E3 three attachments · uploading, failed, too large",
+   "E3 a file over 25 MB · said before a long wait",
+   "E3 ways in · photos, camera, files"
+  ]
+ },
+ {
+  "id": "States-E-3",
+  "file": "project/States-E-3.dc.html",
+  "name": "E3 · the system’s photo picker / one photo, ready to send",
+  "page": "iPhone · states D to G",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "E3 the system’s photo picker",
+   "E3 one photo, ready to send"
+  ]
+ },
+ {
+  "id": "T-E",
+  "file": "project/T-E.dc.html",
+  "name": "E · what else happens here",
+  "page": "iPhone · states D to G",
+  "kind": "table",
+  "size": "1040 x 856",
+  "states": []
+ },
+ {
+  "id": "States-F-1",
+  "file": "project/States-F-1.dc.html",
+  "name": "F · a thread · a pushed screen / the list of threads · empty",
+  "page": "iPhone · states D to G",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "F a thread · a pushed screen",
+   "F the list of threads · empty"
+  ]
+ },
+ {
+  "id": "T-F",
+  "file": "project/T-F.dc.html",
+  "name": "F · what else happens here",
+  "page": "iPhone · states D to G",
+  "kind": "table",
+  "size": "1040 x 481",
+  "states": []
+ },
+ {
+  "id": "States-G-1",
+  "file": "project/States-G-1.dc.html",
+  "name": "G1, G2 · no direct messages yet / rows · a call going on, a group, muted, a very long name / start a DM or …",
+  "page": "iPhone · states D to G",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "G1 no direct messages yet",
+   "G1 rows · a call going on, a group, muted, a very long name",
+   "G2 start a DM or a group"
+  ]
+ },
+ {
+  "id": "States-G-2",
+  "file": "project/States-G-2.dc.html",
+  "name": "G3, G4 · a DM’s info · call, mute, the history switch / activity while it loads / activity · nothing new",
+  "page": "iPhone · states D to G",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "G3 a DM’s info · call, mute, the history switch",
+   "G4 activity while it loads",
+   "G4 activity · nothing new"
+  ]
+ },
+ {
+  "id": "States-G-3",
+  "file": "project/States-G-3.dc.html",
+  "name": "G5 · search · results, and where to search / search · nothing matches, on a phone with little history",
+  "page": "iPhone · states D to G",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "G5 search · results, and where to search",
+   "G5 search · nothing matches, on a phone with little history"
+  ]
+ },
+ {
+  "id": "T-G",
+  "file": "project/T-G.dc.html",
+  "name": "G · what else happens here",
+  "page": "iPhone · states D to G",
+  "kind": "table",
+  "size": "1040 x 946",
+  "states": []
+ },
+ {
+  "id": "States-H-1",
+  "file": "project/States-H-1.dc.html",
+  "name": "H1 · members · by role, online, offline, bots / a profile · message, call, mute, report, block / your own s…",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "H1 members · by role, online, offline, bots",
+   "H1 a profile · message, call, mute, report, block",
+   "H1 your own status · and what do not disturb does"
+  ]
+ },
+ {
+  "id": "States-H-2",
+  "file": "project/States-H-2.dc.html",
+  "name": "H2 · report · what is sent, who reads it, block beside it / report · sending / report · sent, and the autho…",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "H2 report · what is sent, who reads it, block beside it",
+   "H2 report · sending",
+   "H2 report · sent, and the author blocked"
+  ]
+ },
+ {
+  "id": "States-H-3",
+  "file": "project/States-H-3.dc.html",
+  "name": "H2 · report · the message was deleted in the meantime / report · refused for another reason / report · offline",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "H2 report · the message was deleted in the meantime",
+   "H2 report · refused for another reason",
+   "H2 report · offline"
+  ]
+ },
+ {
+  "id": "States-H-4",
+  "file": "project/States-H-4.dc.html",
+  "name": "H3 · a blocked person’s message / blocked without a question · with the way back",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "H3 a blocked person’s message",
+   "H3 blocked without a question · with the way back"
+  ]
+ },
+ {
+  "id": "T-H",
+  "file": "project/T-H.dc.html",
+  "name": "H · what else happens here",
+  "page": "iPhone · states H to K",
+  "kind": "table",
+  "size": "1040 x 936",
+  "states": []
+ },
+ {
+  "id": "States-I-1",
+  "file": "project/States-I-1.dc.html",
+  "name": "I1 · notifications in the list · grouped, a missed call, two instances / after a restart, before the first …",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "I1 notifications in the list · grouped, a missed call, two instances",
+   "I1 after a restart, before the first unlock"
+  ]
+ },
+ {
+  "id": "States-I-2",
+  "file": "project/States-I-2.dc.html",
+  "name": "I2/M, I2/4.5 · notification settings · do not disturb is on / notifications blocked by the system",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "I2/M notification settings · do not disturb is on",
+   "I2/4.5 notifications blocked by the system"
+  ]
+ },
+ {
+  "id": "States-I-3",
+  "file": "project/States-I-3.dc.html",
+  "name": "I3 · after the tap · the message is gone / a message elsewhere while Dilla is open · a small line under the…",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "I3 after the tap · the message is gone",
+   "I3 a message elsewhere while Dilla is open · a small line under the header"
+  ]
+ },
+ {
+  "id": "T-I",
+  "file": "project/T-I.dc.html",
+  "name": "I · what else happens here",
+  "page": "iPhone · states H to K",
+  "kind": "table",
+  "size": "1040 x 1087",
+  "states": []
+ },
+ {
+  "id": "States-J-1",
+  "file": "project/States-J-1.dc.html",
+  "name": "J1 · nobody is here yet / this voice is full",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "J1 nobody is here yet",
+   "J1 this voice is full"
+  ]
+ },
+ {
+  "id": "States-J-2",
+  "file": "project/States-J-2.dc.html",
+  "name": "J1 · held back · a safety number changed / this network blocks calls",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "J1 held back · a safety number changed",
+   "J1 this network blocks calls"
+  ]
+ },
+ {
+  "id": "States-J-3",
+  "file": "project/States-J-3.dc.html",
+  "name": "J2 · muted by a moderator / no microphone · you can listen / paused · a safety number changed",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "J2 muted by a moderator",
+   "J2 no microphone · you can listen",
+   "J2 paused · a safety number changed"
+  ]
+ },
+ {
+  "id": "States-J-4",
+  "file": "project/States-J-4.dc.html",
+  "name": "J2 · paused · a device could not be checked yet / interrupted by an ordinary phone call / lost for good · d…",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "J2 paused · a device could not be checked yet",
+   "J2 interrupted by an ordinary phone call",
+   "J2 lost for good · designed here, the desktop says nothing"
+  ]
+ },
+ {
+  "id": "States-J-5",
+  "file": "project/States-J-5.dc.html",
+  "name": "J2 · the call was closed · designed here / voice moved to your other device / a moderator disconnected you",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "J2 the call was closed · designed here",
+   "J2 voice moved to your other device",
+   "J2 a moderator disconnected you"
+  ]
+ },
+ {
+  "id": "States-J-6",
+  "file": "project/States-J-6.dc.html",
+  "name": "J3 · a locked iPhone in a voice channel · mute from the lock screen (to be confirmed by the builders) / a c…",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "J3 a locked iPhone in a voice channel · mute from the lock screen (to be confirmed by the builders)",
+   "J3 a call while you type · the bar shrinks into the header",
+   "J3 the call is lost while you read elsewhere"
+  ]
+ },
+ {
+  "id": "T-J",
+  "file": "project/T-J.dc.html",
+  "name": "J · what else happens here",
+  "page": "iPhone · states H to K",
+  "kind": "table",
+  "size": "1040 x 1181",
+  "states": []
+ },
+ {
+  "id": "States-K-1",
+  "file": "project/States-K-1.dc.html",
+  "name": "K1 · a call while the phone is in use · the system’s banner / a call while you are in a voice channel",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "K1 a call while the phone is in use · the system’s banner",
+   "K1 a call while you are in a voice channel"
+  ]
+ },
+ {
+  "id": "States-K-2",
+  "file": "project/States-K-2.dc.html",
+  "name": "K1 · a group call on a locked iPhone · the caller, then the group / answered, but the microphone was never …",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "K1 a group call on a locked iPhone · the caller, then the group",
+   "K1 answered, but the microphone was never allowed"
+  ]
+ },
+ {
+  "id": "States-K-3",
+  "file": "project/States-K-3.dc.html",
+  "name": "K2 · calling · ringing / no answer / not rung: called too recently",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "K2 calling · ringing",
+   "K2 no answer",
+   "K2 not rung: called too recently"
+  ]
+ },
+ {
+  "id": "States-K-4",
+  "file": "project/States-K-4.dc.html",
+  "name": "K3, K4 · the call ended / under do not disturb · no ring, no notification, a quiet line in the conversation…",
+  "page": "iPhone · states H to K",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "K3 the call ended",
+   "K4 under do not disturb · no ring, no notification, a quiet line in the conversation (needs the builders)"
+  ]
+ },
+ {
+  "id": "T-K",
+  "file": "project/T-K.dc.html",
+  "name": "K · what else happens here",
+  "page": "iPhone · states H to K",
+  "kind": "table",
+  "size": "1040 x 1447",
+  "states": []
+ },
+ {
+  "id": "States-L-1",
+  "file": "project/States-L-1.dc.html",
+  "name": "L · a share that is starting / a share without sound",
+  "page": "iPhone · states L to N",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "L a share that is starting",
+   "L a share without sound"
+  ]
+ },
+ {
+  "id": "States-L-2",
+  "file": "project/States-L-2.dc.html",
+  "name": "L · a camera held upright / sending your camera · later: the button, your own picture, switching cameras",
+  "page": "iPhone · states L to N",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "L a camera held upright",
+   "L sending your camera · later: the button, your own picture, switching cameras"
+  ]
+ },
+ {
+  "id": "States-M-1",
+  "file": "project/States-M-1.dc.html",
+  "name": "M · Profile / Sign-in / Devices & sync",
+  "page": "iPhone · states L to N",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "M Profile",
+   "M Sign-in",
+   "M Devices & sync"
+  ]
+ },
+ {
+  "id": "States-M-2",
+  "file": "project/States-M-2.dc.html",
+  "name": "M · Sign out · needs the recovery key, with the same help as adding the phone / Voice & audio · fewer than …",
+  "page": "iPhone · states L to N",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "M Sign out · needs the recovery key, with the same help as adding the phone",
+   "M Voice & audio · fewer than on the desktop",
+   "M Appearance"
+  ]
+ },
+ {
+  "id": "States-M-3",
+  "file": "project/States-M-3.dc.html",
+  "name": "M/H3, M/4.6, M/H4 · Privacy · blocked people, link previews / Safety numbers · the quiet level / About · ve…",
+  "page": "iPhone · states L to N",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "M/H3 Privacy · blocked people, link previews",
+   "M/4.6 Safety numbers · the quiet level",
+   "M/H4 About · version, the instance, the host’s contact"
+  ]
+ },
+ {
+  "id": "States-M-4",
+  "file": "project/States-M-4.dc.html",
+  "name": "M/4.7, M · Storage · what Dilla uses on the phone, and freeing it / Diagnostics · small / confirm it is you…",
+  "page": "iPhone · states L to N",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "M/4.7 Storage · what Dilla uses on the phone, and freeing it",
+   "M Diagnostics · small",
+   "M confirm it is you · before any change to sign-in"
+  ]
+ },
+ {
+  "id": "T-M",
+  "file": "project/T-M.dc.html",
+  "name": "M · what else happens here",
+  "page": "iPhone · states L to N",
+  "kind": "table",
+  "size": "1040 x 1033",
+  "states": []
+ },
+ {
+  "id": "States-N-1",
+  "file": "project/States-N-1.dc.html",
+  "name": "N/Q19, N · starting · what is seen while the app starts / Dilla could not start",
+  "page": "iPhone · states L to N",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "N/Q19 starting · what is seen while the app starts",
+   "N Dilla could not start"
+  ]
+ },
+ {
+  "id": "States-N-2",
+  "file": "project/States-N-2.dc.html",
+  "name": "N · this device can no longer open its saved data / an action failed",
+  "page": "iPhone · states L to N",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "N this device can no longer open its saved data",
+   "N an action failed"
+  ]
+ },
+ {
+  "id": "T-N",
+  "file": "project/T-N.dc.html",
+  "name": "N · what else happens here",
+  "page": "iPhone · states L to N",
+  "kind": "table",
+  "size": "1040 x 391",
+  "states": []
+ },
+ {
+  "id": "States-AN1-1",
+  "file": "project/States-AN1-1.dc.html",
+  "name": "Android · · Home: drawn behind the status bar and the gesture bar, tabs 56 + 24 / · a conversation: the arr…",
+  "page": "Android · where it differs",
+  "kind": "states, drawn together",
+  "size": "1316 x 1011",
+  "states": [
+   "Android · Home: drawn behind the status bar and the gesture bar, tabs 56 + 24",
+   "Android · a conversation: the arrow, and the system’s back from either edge",
+   "Android · back, half-way: the system shows where it leads; a swipe on a message starts 24 from the edge"
+  ]
+ },
+ {
+  "id": "States-AN1-2",
+  "file": "project/States-AN1-2.dc.html",
+  "name": "Android · · a sheet: same shape, targets 48, back closes it",
+  "page": "Android · where it differs",
+  "kind": "states, drawn together",
+  "size": "444 x 1011",
+  "states": [
+   "Android · a sheet: same shape, targets 48, back closes it"
+  ]
+ },
+ {
+  "id": "States-AN3-1",
+  "file": "project/States-AN3-1.dc.html",
+  "name": "Android · · notifications: grouped by conversation, and channels may notify here / · a call in progress has…",
+  "page": "Android · where it differs",
+  "kind": "states, drawn together",
+  "size": "880 x 1011",
+  "states": [
+   "Android · notifications: grouped by conversation, and channels may notify here",
+   "Android · a call in progress has a permanent notification: it is how the microphone stays on"
+  ]
+ },
+ {
+  "id": "States-AN3-2",
+  "file": "project/States-AN3-2.dc.html",
+  "name": "Android · · a DM call on a locked phone: the system’s full-screen call, with our names / · the same call wh…",
+  "page": "Android · where it differs",
+  "kind": "states, drawn together",
+  "size": "880 x 1011",
+  "states": [
+   "Android · a DM call on a locked phone: the system’s full-screen call, with our names",
+   "Android · the same call while the phone is in use: a notification on top"
+  ]
+ },
+ {
+  "id": "States-AN5-1",
+  "file": "project/States-AN5-1.dc.html",
+  "name": "Android · · the system’s question for the microphone (after our explainer, A5) / · the system’s question fo…",
+  "page": "Android · where it differs",
+  "kind": "states, drawn together",
+  "size": "1316 x 1011",
+  "states": [
+   "Android · the system’s question for the microphone (after our explainer, A5)",
+   "Android · the system’s question for notifications (after our explainer, A5)",
+   "Android · the home network, from the build for Android 17 on (R14)"
+  ]
+ },
+ {
+  "id": "States-AN5-2",
+  "file": "project/States-AN5-2.dc.html",
+  "name": "Android · · showing a call over the lock screen needs its own permission on newer phones / R16 · refused: t…",
+  "page": "Android · where it differs",
+  "kind": "states, drawn together",
+  "size": "1316 x 1011",
+  "states": [
+   "Android · showing a call over the lock screen needs its own permission on newer phones",
+   "Android R16 · refused: the call still rings, as a notification on the lock screen",
+   "Android · a headset: asked the first time one is chosen as the sound output"
+  ]
+ },
+ {
+  "id": "States-AN5-3",
+  "file": "project/States-AN5-3.dc.html",
+  "name": "Android · without Google’s services · only outside Google Play (open, 7.3)",
+  "page": "Android · where it differs",
+  "kind": "states, drawn together",
+  "size": "444 x 1011",
+  "states": [
+   "Android without Google’s services · only outside Google Play (open, 7.3)"
+  ]
+ },
+ {
+  "id": "T-AN",
+  "file": "project/T-AN.dc.html",
+  "name": "Android · where it differs from the iPhone, in rules",
+  "page": "Android · where it differs",
+  "kind": "table",
+  "size": "1040 x 1647",
+  "states": []
+ },
+ {
+  "id": "K-1-navigation",
+  "file": "project/K-1-navigation.dc.html",
+  "name": "Components 1 · Navigation and bars",
+  "page": "Components · new values",
+  "kind": "component board",
+  "size": "1322 x 908",
+  "states": []
+ },
+ {
+  "id": "K-2-rows",
+  "file": "project/K-2-rows.dc.html",
+  "name": "Components 2 · Rows and controls",
+  "page": "Components · new values",
+  "kind": "component board",
+  "size": "1322 x 1835",
+  "states": []
+ },
+ {
+  "id": "K-3-messages",
+  "file": "project/K-3-messages.dc.html",
+  "name": "Components 3 · Messages and writing",
+  "page": "Components · new values",
+  "kind": "component board",
+  "size": "1322 x 1405",
+  "states": []
+ },
+ {
+  "id": "K-4-sheets",
+  "file": "project/K-4-sheets.dc.html",
+  "name": "Components 4 · Sheets, questions and short messages",
+  "page": "Components · new values",
+  "kind": "component board",
+  "size": "1589 x 1093",
+  "states": []
+ },
+ {
+  "id": "K-5-calls",
+  "file": "project/K-5-calls.dc.html",
+  "name": "Components 5 · Calls and voice",
+  "page": "Components · new values",
+  "kind": "component board",
+  "size": "1322 x 1194",
+  "states": []
+ },
+ {
+  "id": "K-6-system",
+  "file": "project/K-6-system.dc.html",
+  "name": "Components 6 · Drawn by the system, the icon, the launch screen",
+  "page": "Components · new values",
+  "kind": "component board",
+  "size": "1322 x 725",
+  "states": []
+ },
+ {
+  "id": "V-1-type",
+  "file": "project/V-1-type.dc.html",
+  "name": "New values 1 · The phone’s type scale",
+  "page": "Components · new values",
+  "kind": "table",
+  "size": "1040 x 941",
+  "states": []
+ },
+ {
+  "id": "V-2-space",
+  "file": "project/V-2-space.dc.html",
+  "name": "New values 2 · Sizes, spacing, shape, sheets",
+  "page": "Components · new values",
+  "kind": "table",
+  "size": "1040 x 1932",
+  "states": []
+ },
+ {
+  "id": "V-3-motion",
+  "file": "project/V-3-motion.dc.html",
+  "name": "New values 3 · Motion",
+  "page": "Components · new values",
+  "kind": "table",
+  "size": "1040 x 1222",
+  "states": []
+ },
+ {
+  "id": "Calling",
+  "file": "project/Calling.dc.html",
+  "name": "K2 calling · ringing",
+  "page": "Components · new values",
+  "kind": "screen",
+  "size": "390 x 844",
+  "states": []
+ },
+ {
+  "id": "StatusBar",
+  "file": "project/StatusBar.dc.html",
+  "name": "Component · iPhone status bar (system)",
+  "page": "Components · new values",
+  "kind": "screen",
+  "size": "390 x 54",
+  "states": []
+ },
+ {
+  "id": "Tabs",
+  "file": "project/Tabs.dc.html",
+  "name": "Component · bottom bar",
+  "page": "Components · new values",
+  "kind": "screen with states",
+  "size": "390 x 90",
+  "states": [
+   "active: home | dms | activity | you"
+  ]
+ }
+]

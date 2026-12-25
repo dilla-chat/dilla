@@ -1,0 +1,1087 @@
+{
+ "note": "dilla for iPhone and Android: values. Sizes in px unless a unit is given. status: kept = the desktop token unchanged, changed = a new value on the phone, added = new for the phone.",
+ "colors": [
+  {
+   "token": "ground",
+   "value": "#08090B",
+   "status": "kept",
+   "use": "The conversation, every screen’s ground"
+  },
+  {
+   "token": "ground-2",
+   "value": "#0B0D10",
+   "status": "kept",
+   "use": "Tabs, docks, bars"
+  },
+  {
+   "token": "surface",
+   "value": "#0D1014",
+   "status": "kept",
+   "use": "Cards, fields, the call bar"
+  },
+  {
+   "token": "surface-2",
+   "value": "#0F1216",
+   "status": "kept",
+   "use": "Sheets, the dropdown"
+  },
+  {
+   "token": "surface-high",
+   "value": "#171B22",
+   "status": "kept",
+   "use": "Selected and pressed rows, discs, off buttons"
+  },
+  {
+   "token": "hover",
+   "value": "#14171C",
+   "status": "kept",
+   "use": "Server tiles at rest; no pointer on a phone"
+  },
+  {
+   "token": "hairline",
+   "value": "#1A1D23",
+   "status": "kept",
+   "use": "Lines between rows and bars"
+  },
+  {
+   "token": "hairline-2",
+   "value": "#232831",
+   "status": "kept",
+   "use": "Card and sheet borders"
+  },
+  {
+   "token": "control-edge",
+   "value": "#2A303A",
+   "status": "kept, desktop only",
+   "use": "Not used for borders on the phone; still the sheet handle and slider track"
+  },
+  {
+   "token": "control-edge-phone",
+   "value": "#5C636E",
+   "status": "added",
+   "use": "Borders of buttons, fields and chips on ground (3.29), ground-2 (3.21), surface (3.15), surface-2 (3.10), stage-tile (3.12)"
+  },
+  {
+   "token": "control-edge-phone-raised",
+   "value": "#767D89",
+   "status": "added",
+   "use": "The same border on a control filled with surface-high (4.16) or on a toast (4.29), where #5C636E reaches only 2.85 and 2.93"
+  },
+  {
+   "token": "edge",
+   "value": "#5C636E",
+   "status": "kept",
+   "use": "Strong borders, chevrons, dashed marks"
+  },
+  {
+   "token": "text",
+   "value": "#E4E8EE",
+   "status": "kept",
+   "use": "Names, titles"
+  },
+  {
+   "token": "text-body",
+   "value": "#D5DAE1",
+   "status": "kept",
+   "use": "Message text"
+  },
+  {
+   "token": "text-strong",
+   "value": "#B9BFC8",
+   "status": "kept",
+   "use": "Secondary labels"
+  },
+  {
+   "token": "text-2",
+   "value": "#8C939E",
+   "status": "kept",
+   "use": "Hints, times, counts, placeholders: the weakest colour that carries words on the phone (6.4 on ground)"
+  },
+  {
+   "token": "text-3",
+   "value": "#767D89",
+   "status": "kept, no words",
+   "use": "Decoration only on the phone"
+  },
+  {
+   "token": "text-4",
+   "value": "#5C636E",
+   "status": "kept, no words",
+   "use": "Decoration only"
+  },
+  {
+   "token": "accent",
+   "value": "#5AA8E6",
+   "status": "kept",
+   "use": "You, selection, links, main buttons"
+  },
+  {
+   "token": "accent-2",
+   "value": "#8CC4F0",
+   "status": "kept",
+   "use": "Lighter accent; the accent with increased contrast"
+  },
+  {
+   "token": "ink-on-accent",
+   "value": "#03121E",
+   "status": "kept",
+   "use": "Text on accent, red and green buttons"
+  },
+  {
+   "token": "brand",
+   "value": "#005799",
+   "status": "kept",
+   "use": "The D tile inside the app"
+  },
+  {
+   "token": "brand-icon",
+   "value": "#0B67B2",
+   "status": "added",
+   "use": "Ground of the app icon as drawn"
+  },
+  {
+   "token": "danger",
+   "value": "#FF6E6E",
+   "status": "kept",
+   "use": "Errors, leave, microphone off, LIVE"
+  },
+  {
+   "token": "warn",
+   "value": "#FFD16A",
+   "status": "kept",
+   "use": "Mentions of you, warnings, idle"
+  },
+  {
+   "token": "live",
+   "value": "#7CFF8E",
+   "status": "kept",
+   "use": "Speaking, connected, join, answer, online"
+  },
+  {
+   "token": "live-text",
+   "value": "#9EF5AC",
+   "status": "kept",
+   "use": "Words on a green tint or dark ground"
+  },
+  {
+   "token": "scrim",
+   "value": "rgba(3,4,6,0.60)",
+   "status": "kept",
+   "use": "Behind sheets"
+  },
+  {
+   "token": "toast",
+   "value": "#141820",
+   "status": "kept",
+   "use": "Toasts"
+  },
+  {
+   "token": "stage-tile",
+   "value": "#0E1116",
+   "status": "kept",
+   "use": "Behind a share or a camera"
+  },
+  {
+   "token": "tint-accent",
+   "value": "rgba(90,168,230,0.12)",
+   "status": "kept",
+   "use": "Your reaction, a mention of someone else"
+  },
+  {
+   "token": "tint-danger",
+   "value": "rgba(255,110,110,0.10)",
+   "status": "kept",
+   "use": "Muted and off discs"
+  },
+  {
+   "token": "tint-warn",
+   "value": "rgba(255,209,106,0.05)",
+   "status": "kept",
+   "use": "A message that mentions you"
+  },
+  {
+   "token": "tint-mention",
+   "value": "rgba(255,209,106,0.16)",
+   "status": "added",
+   "use": "The @name itself"
+  },
+  {
+   "token": "chip-on-picture",
+   "value": "rgba(3,4,6,0.82)",
+   "status": "added",
+   "use": "Ground of words that lie on a picture"
+  },
+  {
+   "token": "glow-onboarding",
+   "value": "radial-gradient(130% 40% at 50% 0%, #071B2E 0%, rgba(8,9,11,0) 70%)",
+   "status": "added",
+   "use": "Start, sign-in and whole-screen messages"
+  },
+  {
+   "token": "glow-voice",
+   "value": "radial-gradient(130% 30% at 50% 0%, #0A2415 0%, rgba(8,9,11,0) 70%)",
+   "status": "added",
+   "use": "A connected voice room"
+  },
+  {
+   "token": "ic-text-quiet",
+   "value": "#D5DAE1",
+   "status": "added, increased contrast",
+   "use": "Replaces text-2"
+  },
+  {
+   "token": "ic-text-body",
+   "value": "#E4E8EE",
+   "status": "added, increased contrast",
+   "use": "Replaces text-body"
+  },
+  {
+   "token": "ic-control-edge",
+   "value": "#8C939E",
+   "status": "added, increased contrast",
+   "use": "Borders of controls and cards (6.4)"
+  },
+  {
+   "token": "ic-hairline",
+   "value": "#5C636E",
+   "status": "added, increased contrast",
+   "use": "Replaces hairline"
+  },
+  {
+   "token": "ic-accent",
+   "value": "#8CC4F0",
+   "status": "added, increased contrast",
+   "use": "Links (underlined), icons, the back arrow"
+  },
+  {
+   "token": "ic-scrim",
+   "value": "rgba(3,4,6,0.75)",
+   "status": "added, increased contrast",
+   "use": "Behind sheets"
+  }
+ ],
+ "type": [
+  {
+   "token": "micro",
+   "size": 11,
+   "line": 14,
+   "weight": 600,
+   "tracking_em": 0.1,
+   "largest_size": 16,
+   "largest_line": 20,
+   "family": "mono, capitals",
+   "status": "changed"
+  },
+  {
+   "token": "extra-small",
+   "size": 12,
+   "line": 16,
+   "weight": 400,
+   "tracking_em": 0,
+   "largest_size": 21,
+   "largest_line": 28,
+   "family": "mono",
+   "status": "changed"
+  },
+  {
+   "token": "interface",
+   "size": 13,
+   "line": 19,
+   "weight": 400,
+   "tracking_em": 0,
+   "largest_size": 23,
+   "largest_line": 28,
+   "family": "mono",
+   "status": "changed"
+  },
+  {
+   "token": "interface-large",
+   "size": 14,
+   "line": 20,
+   "weight": 400,
+   "tracking_em": 0,
+   "largest_size": 23,
+   "largest_line": 28,
+   "family": "mono",
+   "status": "changed"
+  },
+  {
+   "token": "body",
+   "size": 15,
+   "line": 22,
+   "weight": 400,
+   "tracking_em": 0,
+   "largest_size": 30,
+   "largest_line": 40,
+   "family": "mono",
+   "status": "changed"
+  },
+  {
+   "token": "row",
+   "size": 16,
+   "line": 22,
+   "weight": 400,
+   "tracking_em": 0,
+   "largest_size": 30,
+   "largest_line": 38,
+   "family": "mono",
+   "status": "added"
+  },
+  {
+   "token": "field",
+   "size": 16,
+   "line": 22,
+   "weight": 400,
+   "tracking_em": 0,
+   "largest_size": 30,
+   "largest_line": 38,
+   "family": "mono",
+   "status": "added"
+  },
+  {
+   "token": "medium",
+   "size": 18,
+   "line": 24,
+   "weight": 700,
+   "tracking_em": 0,
+   "largest_size": 30,
+   "largest_line": 38,
+   "family": "mono",
+   "status": "changed"
+  },
+  {
+   "token": "large",
+   "size": 20,
+   "line": 26,
+   "weight": 700,
+   "tracking_em": 0,
+   "largest_size": 34,
+   "largest_line": 42,
+   "family": "mono",
+   "status": "changed"
+  },
+  {
+   "token": "heading",
+   "size": 24,
+   "line": 30,
+   "weight": 700,
+   "tracking_em": 0,
+   "largest_size": 36,
+   "largest_line": 44,
+   "family": "mono",
+   "status": "changed"
+  },
+  {
+   "token": "server-name",
+   "size": 32,
+   "line": 36,
+   "weight": 400,
+   "tracking_em": 0,
+   "largest_size": 44,
+   "largest_line": 48,
+   "family": "serif italic",
+   "status": "changed"
+  },
+  {
+   "token": "call-name",
+   "size": 30,
+   "line": 36,
+   "weight": 700,
+   "tracking_em": 0,
+   "largest_size": 48,
+   "largest_line": 56,
+   "family": "mono",
+   "status": "added"
+  },
+  {
+   "token": "welcome",
+   "size": 34,
+   "line": 42,
+   "weight": 700,
+   "tracking_em": 0,
+   "largest_size": 48,
+   "largest_line": 56,
+   "family": "mono",
+   "status": "added"
+  },
+  {
+   "token": "key",
+   "size": 17,
+   "line": 24,
+   "weight": 600,
+   "tracking_em": 0.04,
+   "largest_size": 25,
+   "largest_line": 32,
+   "family": "mono",
+   "status": "added"
+  },
+  {
+   "token": "tab-label",
+   "size": 11,
+   "line": 14,
+   "weight": 400,
+   "tracking_em": 0,
+   "largest_size": 15,
+   "largest_line": 18,
+   "family": "mono",
+   "status": "added"
+  },
+  {
+   "token": "dock-label",
+   "size": 12,
+   "line": 16,
+   "weight": 400,
+   "tracking_em": 0,
+   "largest_size": 16,
+   "largest_line": 20,
+   "family": "mono",
+   "status": "added"
+  }
+ ],
+ "families": {
+  "mono": "JetBrains Mono (400, 600, 700)",
+  "serif italic": "DM Serif Display, italic",
+  "system": "the platform font, inside system-drawn parts only"
+ },
+ "sizes": [
+  {
+   "token": "touch-target",
+   "iphone": 44,
+   "android": 48,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "screen-width",
+   "iphone": 390,
+   "android": 412,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "screen-height",
+   "iphone": 844,
+   "android": 915,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "smallest-width",
+   "iphone": 360,
+   "android": 360,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "smallest-height",
+   "iphone": 640,
+   "android": 640,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "safe-top",
+   "iphone": 54,
+   "android": 32,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "safe-bottom",
+   "iphone": 34,
+   "android": 24,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "safe-side-sideways",
+   "iphone": 59,
+   "android": 0,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "margin-row",
+   "iphone": 16,
+   "android": 16,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "margin-form",
+   "iphone": 20,
+   "android": 20,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "margin-banner",
+   "iphone": 12,
+   "android": 12,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "header",
+   "iphone": 52,
+   "android": 52,
+   "unit": "px",
+   "status": "changed"
+  },
+  {
+   "token": "header-home",
+   "iphone": 76,
+   "android": 76,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "tabs",
+   "iphone": 56,
+   "android": 56,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "call-bar",
+   "iphone": 60,
+   "android": 60,
+   "unit": "px",
+   "status": "changed"
+  },
+  {
+   "token": "connection-line",
+   "iphone": 28,
+   "android": 28,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "channel-row",
+   "iphone": 44,
+   "android": 48,
+   "unit": "px",
+   "status": "changed"
+  },
+  {
+   "token": "channel-row-with-preview",
+   "iphone": 62,
+   "android": 62,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "voice-person-row",
+   "iphone": 40,
+   "android": 40,
+   "unit": "px",
+   "status": "changed"
+  },
+  {
+   "token": "dm-row",
+   "iphone": 72,
+   "android": 72,
+   "unit": "px",
+   "status": "changed"
+  },
+  {
+   "token": "member-row",
+   "iphone": 56,
+   "android": 56,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "settings-row",
+   "iphone": 52,
+   "android": 52,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "settings-row-two-lines",
+   "iphone": 60,
+   "android": 60,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "sheet-action",
+   "iphone": 52,
+   "android": 52,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "message-field",
+   "iphone": 48,
+   "android": 48,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "message-field-max-lines",
+   "iphone": 5,
+   "android": 5,
+   "unit": "lines",
+   "status": "added"
+  },
+  {
+   "token": "button",
+   "iphone": 52,
+   "android": 52,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "button-small",
+   "iphone": 44,
+   "android": 48,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "avatar-voice-row",
+   "iphone": 24,
+   "android": 24,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "avatar-message",
+   "iphone": 28,
+   "android": 28,
+   "unit": "px",
+   "status": "changed"
+  },
+  {
+   "token": "avatar-header",
+   "iphone": 34,
+   "android": 34,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "avatar-member",
+   "iphone": 36,
+   "android": 36,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "avatar-dm-row",
+   "iphone": 44,
+   "android": 44,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "avatar-profile",
+   "iphone": 64,
+   "android": 64,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "avatar-call",
+   "iphone": 132,
+   "android": 132,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "room-avatar-1",
+   "iphone": 132,
+   "android": 132,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "room-avatar-2",
+   "iphone": 112,
+   "android": 112,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "room-avatar-3-to-6",
+   "iphone": 84,
+   "android": 84,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "room-avatar-7-to-12",
+   "iphone": 60,
+   "android": 60,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "room-avatar-13-up",
+   "iphone": 52,
+   "android": 52,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "dock-disc",
+   "iphone": 56,
+   "android": 56,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "call-disc",
+   "iphone": 60,
+   "android": 60,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "radius-tag",
+   "iphone": 3,
+   "android": 3,
+   "unit": "px",
+   "status": "kept"
+  },
+  {
+   "token": "radius-small",
+   "iphone": 4,
+   "android": 4,
+   "unit": "px",
+   "status": "kept"
+  },
+  {
+   "token": "radius-row",
+   "iphone": 5,
+   "android": 5,
+   "unit": "px",
+   "status": "kept"
+  },
+  {
+   "token": "radius-button",
+   "iphone": 6,
+   "android": 6,
+   "unit": "px",
+   "status": "kept"
+  },
+  {
+   "token": "radius-card",
+   "iphone": 8,
+   "android": 8,
+   "unit": "px",
+   "status": "kept"
+  },
+  {
+   "token": "radius-menu",
+   "iphone": 9,
+   "android": 9,
+   "unit": "px",
+   "status": "kept"
+  },
+  {
+   "token": "radius-dropdown",
+   "iphone": 12,
+   "android": 12,
+   "unit": "px",
+   "status": "kept"
+  },
+  {
+   "token": "radius-tile",
+   "iphone": 14,
+   "android": 14,
+   "unit": "px",
+   "status": "kept"
+  },
+  {
+   "token": "radius-sheet-top",
+   "iphone": 16,
+   "android": 16,
+   "unit": "px",
+   "status": "kept, now used"
+  },
+  {
+   "token": "radius-floating-picture",
+   "iphone": 10,
+   "android": 10,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "sheet-small-max",
+   "iphone": 50,
+   "android": 50,
+   "unit": "% of height",
+   "status": "added"
+  },
+  {
+   "token": "sheet-half-top",
+   "iphone": 50,
+   "android": 50,
+   "unit": "% of height",
+   "status": "added"
+  },
+  {
+   "token": "sheet-full-top-below-status",
+   "iphone": 10,
+   "android": 10,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "sheet-handle-width",
+   "iphone": 36,
+   "android": 36,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "sheet-handle-height",
+   "iphone": 4,
+   "android": 4,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "stage-width",
+   "iphone": 390,
+   "android": 412,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "stage-height",
+   "iphone": 219,
+   "android": 232,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "floating-picture-width",
+   "iphone": 208,
+   "android": 208,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "floating-picture-height",
+   "iphone": 117,
+   "android": 117,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "floating-picture-min-width",
+   "iphone": 160,
+   "android": 160,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "mention-list-max-rows",
+   "iphone": 4,
+   "android": 4,
+   "unit": "rows",
+   "status": "added"
+  },
+  {
+   "token": "text-line-max",
+   "iphone": 72,
+   "android": 72,
+   "unit": "characters",
+   "status": "added"
+  },
+  {
+   "token": "largest-text-body",
+   "iphone": 200,
+   "android": 200,
+   "unit": "%",
+   "status": "added"
+  },
+  {
+   "token": "largest-text-small",
+   "iphone": 175,
+   "android": 175,
+   "unit": "%",
+   "status": "added"
+  },
+  {
+   "token": "largest-text-title",
+   "iphone": 150,
+   "android": 150,
+   "unit": "%",
+   "status": "added"
+  }
+ ],
+ "motion": [
+  {
+   "token": "curve",
+   "ms": "cubic-bezier(.16, 1, .3, 1)",
+   "reduced_ms": "",
+   "reduced": "the same",
+   "status": "kept"
+  },
+  {
+   "token": "press",
+   "ms": 120,
+   "reduced_ms": 120,
+   "reduced": "the same",
+   "status": "kept"
+  },
+  {
+   "token": "popover",
+   "ms": 200,
+   "reduced_ms": 0,
+   "reduced": "appears",
+   "status": "kept"
+  },
+  {
+   "token": "toast",
+   "ms": 220,
+   "reduced_ms": 120,
+   "reduced": "fade only",
+   "status": "kept"
+  },
+  {
+   "token": "toast-stay",
+   "ms": 6000,
+   "reduced_ms": 6000,
+   "reduced": "the same",
+   "status": "added"
+  },
+  {
+   "token": "line-for-news-stay",
+   "ms": 4000,
+   "reduced_ms": 4000,
+   "reduced": "the same",
+   "status": "added"
+  },
+  {
+   "token": "dialog",
+   "ms": 240,
+   "reduced_ms": 120,
+   "reduced": "cross-fade",
+   "status": "kept"
+  },
+  {
+   "token": "sheet-up",
+   "ms": 280,
+   "reduced_ms": 120,
+   "reduced": "cross-fade",
+   "status": "added"
+  },
+  {
+   "token": "sheet-down",
+   "ms": 220,
+   "reduced_ms": 120,
+   "reduced": "cross-fade",
+   "status": "added"
+  },
+  {
+   "token": "side-pane",
+   "ms": 280,
+   "reduced_ms": 120,
+   "reduced": "cross-fade",
+   "status": "kept, now the pushed screen"
+  },
+  {
+   "token": "stage",
+   "ms": 260,
+   "reduced_ms": 0,
+   "reduced": "appears",
+   "status": "kept"
+  },
+  {
+   "token": "floating-picture",
+   "ms": 260,
+   "reduced_ms": 0,
+   "reduced": "appears",
+   "status": "added"
+  },
+  {
+   "token": "call-bar",
+   "ms": 240,
+   "reduced_ms": 0,
+   "reduced": "appears",
+   "status": "added"
+  },
+  {
+   "token": "message-arriving",
+   "ms": 380,
+   "reduced_ms": 0,
+   "reduced": "appears",
+   "status": "kept"
+  },
+  {
+   "token": "messages-after-waiting",
+   "ms": 150,
+   "reduced_ms": 0,
+   "reduced": "appear",
+   "status": "added"
+  },
+  {
+   "token": "badge-pop",
+   "ms": 450,
+   "reduced_ms": 0,
+   "reduced": "off",
+   "status": "kept"
+  },
+  {
+   "token": "speaking-ring-on",
+   "ms": 120,
+   "reduced_ms": 120,
+   "reduced": "no pulse",
+   "status": "added"
+  },
+  {
+   "token": "speaking-ring-off",
+   "ms": 300,
+   "reduced_ms": 300,
+   "reduced": "no pulse",
+   "status": "added"
+  },
+  {
+   "token": "live-pulse",
+   "ms": 2000,
+   "reduced_ms": 0,
+   "reduced": "stands still",
+   "status": "kept"
+  },
+  {
+   "token": "caret-blink",
+   "ms": 1000,
+   "reduced_ms": 0,
+   "reduced": "stands still",
+   "status": "kept"
+  },
+  {
+   "token": "swipe-to-reply-back",
+   "ms": 200,
+   "reduced_ms": 0,
+   "reduced": "the message does not move",
+   "status": "added"
+  },
+  {
+   "token": "loading-sweep",
+   "ms": 1600,
+   "reduced_ms": 0,
+   "reduced": "stands still",
+   "status": "added"
+  },
+  {
+   "token": "offline-line-delay",
+   "ms": 3000,
+   "reduced_ms": 3000,
+   "reduced": "the same",
+   "status": "added"
+  },
+  {
+   "token": "slow-connection-after",
+   "ms": 5000,
+   "reduced_ms": 5000,
+   "reduced": "the same",
+   "status": "added"
+  }
+ ]
+}

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>4.14 · what changes when the phone asks for more contrast</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0}
+</style>
+</helmet>
+<div style="width: 1040px; min-height: 948px; box-sizing: border-box; padding: 28px 32px 32px; background: #0B0D10; color: #D5DAE1; font-family: 'JetBrains Mono', monospace; font-size: 14px; line-height: 20px">
+<h1 style="margin: 0; font-size: 20px; color: #E4E8EE">4.14 · what changes when the phone asks for more contrast</h1>
+<p style="margin: 6px 0 18px; font-size: 13px; line-height: 19px; color: #8C939E">Followed from the first version, with no switch of its own. Colours keep their jobs; nothing new gets a colour.</p>
+<div style="margin-top: 0px; display: grid; grid-template-columns: 253px 312px 409px; border-top: 1px solid #232831">
+<span style="padding: 8px 0; font-size: 11px; letter-spacing: 0.1em; color: #8C939E; border-bottom: 1px solid #232831">WHAT</span><span style="padding: 8px 0; font-size: 11px; letter-spacing: 0.1em; color: #8C939E; border-bottom: 1px solid #232831">AS IT IS</span><span style="padding: 8px 0; font-size: 11px; letter-spacing: 0.1em; color: #8C939E; border-bottom: 1px solid #232831">WITH INCREASED CONTRAST</span>
+<span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #8C939E">Quiet text</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #E4E8EE">The phone uses nothing weaker than Text 2 (#8C939E, 6:1) for words: hints, times, counts, placeholders, labels in capitals. Text 3 and Text 4 are decoration only.</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #B9BFC8">Text 2 steps up to body text (#D5DAE1), the time beside a message included; body text steps to #E4E8EE. A decoration in Text 3 or Text 4 that carries meaning (a chevron, an idle ring) steps up to Text 2.</span>
+<span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #8C939E">Borders of controls, cards and fields</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #E4E8EE">Controls: #5C636E, 3.1 to 3.3:1 (#767D89 on raised ground). Cards: #232831.</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #B9BFC8">Controls and cards: #8C939E, 6:1. The message field and focused fields get a 2 px border.</span>
+<span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #8C939E">Hairlines between panes and rows</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #E4E8EE">#1A1D23.</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #B9BFC8">#5C636E, a visible line.</span>
+<span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #8C939E">A mention</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #E4E8EE">Yellow text on a 16 % yellow tint; the message has a faint yellow ground.</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #B9BFC8">The tint gets a 2 px yellow underline; the message gets a 3 px yellow edge at the left.</span>
+<span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #8C939E">A selected row or message</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #E4E8EE">A lighter ground (#171B22).</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #B9BFC8">The same ground, a 3 px accent edge at the left and a 1 px outline.</span>
+<span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #8C939E">A warning banner</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #E4E8EE">A 3 px yellow edge, already.</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #B9BFC8">The whole border turns yellow; the text stays white.</span>
+<span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #8C939E">Links and channel names in text</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #E4E8EE">Accent colour.</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #B9BFC8">Accent 2 (#8CC4F0) and underlined.</span>
+<span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #8C939E">The accent on icons and the back arrow</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #E4E8EE">#5AA8E6.</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #B9BFC8">#8CC4F0.</span>
+<span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #8C939E">Text over a picture or a video</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #E4E8EE">A chip at 82 % black.</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #B9BFC8">A solid black chip with a 1 px white outline.</span>
+<span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #8C939E">Speaking, live, muted</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #E4E8EE">Green ring, red “LIVE”, red crossed microphone: each already has a shape or a word.</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #B9BFC8">The ring grows from 2 to 3 px. Nothing else.</span>
+<span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #8C939E">Scrims and shadows</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #E4E8EE">60 % black scrim under sheets.</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #B9BFC8">75 %, and sheets get a 1 px #8C939E top edge.</span>
+<span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #8C939E">Disabled buttons</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #E4E8EE">A dark button with Text 4.</span><span style="min-width: 0; overflow-wrap: anywhere; padding: 7px 12px 7px 0; border-bottom: 1px solid #1A1D23; color: #B9BFC8">The same, with a dashed #8C939E border and the reason in a line beside it.</span>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1040,"height":948}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
