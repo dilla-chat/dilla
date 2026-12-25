@@ -37,6 +37,7 @@ POST_INIT=0
 WORK=""
 BACKUP=""         # this upgrade's database archive, once it is verified
 BACKUP_DISCARD="" # the same while nothing is replaced yet: any exit removes it, finished or .partial
+PREV_STAGED=0     # 1 while copies of the installed release wait beside their *.prev names
 BACKUP_RUNNING=0  # 1 while a dillad works on it in the background
 BACKUP_SCRATCH=0  # 1 while that dillad may leave its snapshot in the data directory
 
@@ -99,6 +100,7 @@ backup_interrupted() {
 on_exit() {
 	[ -z "$WORK" ] || rm -rf "$WORK"
 	discard_backup
+	[ "$PREV_STAGED" -eq 0 ] || rm -f "$BIN_DIR/dillad.prev.new" "$BIN_DIR/$CORE_NAME.prev.new" "$CONF.prev.new"
 	if [ -n "$LINK" ] && [ "$LINK_PRINTED" -eq 0 ]; then
 		LINK_PRINTED=1
 		printf '%s\n' "$LINK"
@@ -591,6 +593,24 @@ fi
 put() { # SRC DEST MODE
 	install -m "$3" "$1" "$2.new"
 	mv -f "$2.new" "$2"
+}
+
+# keep_previous copies the installed binary, core and config to their *.prev names, for a rollback. All three copies are
+# finished before the first is renamed over, so a full disk leaves the earlier set whole. cp -p and not put: the config
+# must keep its owner and group. When the first rename is done, this run's archive is the one that pairs with dillad.prev.
+keep_previous() {
+	PREV_STAGED=1
+	for kp_file in "$BIN_DIR/dillad" "$BIN_DIR/$CORE_NAME" "$CONF"; do
+		cp -p "$kp_file" "$kp_file.prev.new" ||
+			die "could not copy the installed release to $kp_file.prev (is the disk full?). Nothing was replaced"
+	done
+	trap '' HUP INT TERM # the three renames belong together
+	mv -f "$BIN_DIR/dillad.prev.new" "$BIN_DIR/dillad.prev" || die "could not write $BIN_DIR/dillad.prev. Nothing was replaced"
+	BACKUP_DISCARD=""
+	mv -f "$BIN_DIR/$CORE_NAME.prev.new" "$BIN_DIR/$CORE_NAME.prev"
+	mv -f "$CONF.prev.new" "$CONF.prev"
+	PREV_STAGED=0
+	trap - HUP INT TERM
 }
 
 write_media_unit() {
@@ -1118,16 +1138,12 @@ if [ "$UPGRADE" -eq 1 ]; then
 			log "checking for live calls again, now that the backup is made; if one has started, this backup is removed again"
 			live_calls_preflight
 		fi
-		# From here on this archive is the one that pairs with dillad.prev. Pruned only now: a refused upgrade must not
-		# push out the archive of the last one that went through.
-		prune_upgrade_backups
-		BACKUP_DISCARD=""
-		trap - HUP INT TERM
 	fi
 	# The previous pair stays beside the new one, for the rollback below and by hand.
-	cp -p "$BIN_DIR/dillad" "$BIN_DIR/dillad.prev"
-	cp -p "$BIN_DIR/$CORE_NAME" "$BIN_DIR/$CORE_NAME.prev"
-	cp -p "$CONF" "$CONF.prev"
+	keep_previous
+	# Pruned only now: until dillad.prev is in place, an upgrade that stops must not have pushed out the archive that
+	# pairs with the earlier one.
+	[ -z "$BACKUP" ] || prune_upgrade_backups
 	put "$WORK/$BIN_NAME" "$BIN_DIR/dillad" 0755
 	put "$WORK/$CORE_NAME" "$BIN_DIR/$CORE_NAME" 0644
 	write_media_unit

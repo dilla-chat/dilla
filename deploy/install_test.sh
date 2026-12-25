@@ -112,6 +112,12 @@ dev="${STUB_DF_SOURCE:-/dev/stub1}"; free="${STUB_DF_FREE:-10000000}"
 case "$d" in */var/backups/*) [ -z "${STUB_DF_BACKUPS:-}" ] || { dev=/dev/stub2; free="$STUB_DF_BACKUPS"; } ;; esac
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 echo "$dev 99999999 1 $free 1% /stub"'
+# cp: STUB_CP_FAIL=NAME fills the disk while a copy to NAME is written, which leaves a short file and exit 1.
+stub cp 'for d in "$@"; do :; done
+if [ -n "${STUB_CP_FAIL:-}" ]; then
+	case "${d##*/}" in "$STUB_CP_FAIL"*) echo short >"$d"; echo "cp: error writing $d: No space left on device" >&2; exit 1 ;; esac
+fi
+exec /usr/bin/cp "$@"'
 # runuser -u dillad -- cmd args: run cmd args.
 stub runuser 'echo "runuser $*" >>"'"$LOG"'"; while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done; shift
 # The real-binary config test has no media process: simulate only its readiness probe.
@@ -1410,6 +1416,26 @@ problems=""
 [ "$RC" -ne 0 ] || problems="$problems|exit status 0, want a failed upgrade"
 [ "$(archives)" -eq 1 ] || problems="$problems|$(archives) archives, want the one this upgrade made"
 report "an upgrade that fails after the replacement keeps its archive"
+
+# The disk fills while the previous release is set aside: whichever of its three files it hits, the earlier *.prev set
+# and every earlier archive stay as they were, so the way back from the last upgrade is whole.
+fresh_v1
+for release in "$NEW" "$REL" "$NEW"; do KEEP_ROOT=1 run --upgrade --release-url "file://$release"; done
+state() { (cd "$ROOT" && find usr/local/bin etc var/backups -type f -exec sha256sum {} + | LC_ALL=C sort -k 2); }
+state >"$TMP/state.before"
+for flag in "" --no-backup; do
+	for name in dillad.prev dilla_core_wasi.wasm.prev dilla.toml.prev; do
+		STUB_CP_FAIL="$name" KEEP_ROOT=1 run --upgrade $flag --release-url "file://$REL"
+		state >"$TMP/state.after"
+		problems=""
+		[ "$RC" -ne 0 ] || problems="$problems|exit status 0, want a failure"
+		cmp -s "$TMP/state.before" "$TMP/state.after" || problems="$problems|files changed: $(diff "$TMP/state.before" "$TMP/state.after" | sed "s|$ROOT||" | tr '\n' ' ')"
+		[ "$(archives)" -eq 3 ] || problems="$problems|$(archives) archives, want the earlier 3"
+		if grep -qE '^systemctl (restart|stop|start|enable|disable)' "$LOG"; then problems="$problems|a service was touched"; fi
+		has "$ERR" "Nothing was replaced" && has "$ERR" "$name" || problems="$problems|the message does not name the copy, or does not say nothing was replaced"
+		report "a full disk while $name is written${flag:+ ($flag)} leaves the earlier set and archives whole"
+	done
+done
 
 # A signal during the backup: to the installer alone (a service manager, a timeout) and to the whole process group
 # (Ctrl-C, a closed terminal). dash, Debian's sh, runs no EXIT trap for a signal nothing traps.
