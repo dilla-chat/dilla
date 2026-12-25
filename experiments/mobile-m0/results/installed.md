@@ -66,6 +66,21 @@ again.
 **The emulator** `m0` is in `$M0_OUT/avd`, made from the image `system-images;android-35;google_apis;x86_64` that was
 installed already.
 
+## Mac
+
+Per user, without `sudo`, on 2026-12-25.
+
+| # | What | Version | Digest | Size on disk |
+|---|---|---|---|---|
+| M1 | Rust with `clippy`, `rustfmt` and the targets `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `wasm32-wasip1`, `wasm32-unknown-unknown`, beside the 1.98.1 that was there | 1.100.1 | none noted (rustup checks its own) | 202 MB downloaded, 953 MB unpacked |
+| M3 | XcodeGen, `xcodegen.zip`, in `$M0_OUT/tools/xcodegen` | 2.49.1 | `sha256:85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b`, the one GitHub gives for the file, checked before unpacking | 5,801,222 bytes downloaded, 19 MB unpacked |
+| M4 | Go, `go1.27.5.darwin-arm64.tar.gz`, in `$M0_OUT/tools/go` | 1.27.5 | `sha256:fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0`, the one go.dev gives, checked before unpacking | 68,324,942 bytes downloaded, 272 MB unpacked |
+| M4 | Node, nothing downloaded: `$M0_OUT/tools/node` is a link to the one `nvm` had | 24.22.2 | none noted | – |
+| M6 | The Rust crates of `Cargo.lock` that this Mac missed | as locked | those in `Cargo.lock` (cargo checks them) | 178 MB more in `~/.cargo/registry` |
+| M6 | The Go modules of `go.mod`, in `$M0_OUT/go-mod`, from the Go module proxy | as locked | those in `go.sum`; `go mod verify` says all are as they came | 878 MB |
+
+M2 and M5, the call libraries, are not there yet.
+
 ## The call library for Android
 
 `libm0_calls_ffi.so` of Task 12a, release build, linked at API level 28 on 2026-12-25. Until Task 12c exports functions, one
@@ -79,3 +94,14 @@ bound.
 | x86_64 | 78,731,280 bytes | 65,237,248 bytes | 29,337,587 bytes | 224 | 1 |
 
 `cmake` is not installed and was not missed: `aws-lc-sys` built for both without it.
+
+## The app for the iPhone
+
+`M0.app` of Task 5 on 2026-12-25: Release, iOS 18.0 and later, arm64, built with `CODE_SIGNING_ALLOWED=NO`, so not signed. It holds the
+core with `selftest`, linked in statically, and three buttons.
+
+| | Size |
+|---|---|
+| `libm0_core_ffi.a` for the device, before linking | 70,622,472 bytes |
+| The linked program | 8,028,584 bytes |
+| The same after `strip` | 6,648,304 bytes |

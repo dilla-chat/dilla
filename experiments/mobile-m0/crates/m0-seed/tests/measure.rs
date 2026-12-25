@@ -68,6 +68,7 @@ fn record(file: &Path) -> (String, String) {
     debug_assertions,
     ignore = "record.mjs refuses a debug build's numbers"
 )]
+#[cfg_attr(not(target_os = "linux"), ignore = "the report reads /proc")]
 fn record_mjs_takes_each_measurement_as_it_is_written() {
     let dir = std::env::temp_dir().join(format!("m0-record-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
