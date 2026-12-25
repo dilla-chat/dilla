@@ -673,7 +673,37 @@ pub enum Removal {
     /// new removal.
     Unknown,
     /// The instance refused it (a 4xx other than 408): nothing was removed.
-    Rejected,
+    Rejected(Refusal),
+}
+
+/// Why the instance refused a removal, as far as a person can act on it. It carries none of the server's text and no id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// 403: the right in the channel or the rank above the author is missing.
+    NotAllowed,
+    /// 404: the message is already removed, or the channel is closed or hidden from this person.
+    Gone,
+    /// Every other definite refusal (an expired proof, a rate limit that outlasted the client's waiting, a conflict).
+    Other,
+}
+
+impl Refusal {
+    fn of(e: &ApiError) -> Self {
+        match e.status {
+            403 => Self::NotAllowed,
+            404 => Self::Gone,
+            _ => Self::Other,
+        }
+    }
+
+    /// The `strings.rs` key of the line that says it: in the removal's dialog, and in a command's answer.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::NotAllowed => "shell.moderation.refusedNotAllowed",
+            Self::Gone => "shell.moderation.refusedGone",
+            Self::Other => "shell.moderation.refusedOther",
+        }
+    }
 }
 
 /// The answer of [`Moderation::remove_message`] and [`Moderation::resolve_removal`] (the worker's result object).
@@ -919,7 +949,7 @@ async fn post_proof(
                 c.reject_manual_removal(&proof, now_s()).map_err(core_err)
             })
             .await;
-            Err(Removal::Rejected.into())
+            Err(Removal::Rejected(Refusal::of(&e)).into())
         }
         Err(e) if on == OnRefusal::RetireUnsent && e.status == 0 && e.code == "E_NETWORK" => {
             // Never written (a socket request fails `E_NETWORK` only then). The row is retired HERE, before the failure
@@ -1071,7 +1101,7 @@ impl Moderation {
             }
             let removal = failed.removal;
             let (evidence_request_id, evidence) = match removal {
-                Removal::Rejected => (None, Evidence::Rejected),
+                Removal::Rejected(_) => (None, Evidence::Rejected),
                 _ => (Some(evidence_request), Evidence::Unknown),
             };
             return Ok(RemovalOutcome::new(
@@ -1121,7 +1151,7 @@ impl Moderation {
                             .map_err(core_err)
                     })
                     .await;
-                    Removal::Rejected
+                    Removal::Rejected(Refusal::Other)
                 } else {
                     Removal::Unknown
                 };
@@ -1140,7 +1170,7 @@ impl Moderation {
                 post_proof(&self.inner, group, proof, signed, on).await
             {
                 let (evidence_request_id, evidence) = match removal {
-                    Removal::Rejected => (None, Evidence::Rejected),
+                    Removal::Rejected(_) => (None, Evidence::Rejected),
                     _ => (Some(evidence_request), Evidence::Unknown),
                 };
                 return Ok(RemovalOutcome::new(
@@ -1368,6 +1398,70 @@ mod removal_tests {
         for status in [408, 500, 503, 0] {
             assert!(!definite_refusal(&e(status)), "{status}");
         }
+    }
+}
+
+/// A first post the instance refuses, through the whole of [`Moderation::remove_message`]: a scripted socket answers it.
+#[cfg(test)]
+mod removal_refusal_tests {
+    use super::*;
+    use crate::client::tests::{SEED_CHANNEL, offline_inner, seeded_community_store, seeded_state};
+    use crate::sync::requests::script::{Script, refusal as body, response};
+
+    /// The owner removes the seeded message and the instance answers `status` and `code`: what the page is told, and how
+    /// many removals the core still holds.
+    async fn answered(status: u16, code: &str) -> (Result<RemovalOutcome, ApiError>, usize) {
+        let (store, root) = seeded_community_store();
+        let (inner, _published, _dir) = offline_inner(store, seeded_state());
+        let script = Arc::new(Script::default());
+        let socket = inner.api().socket().clone();
+        socket.attach_sink(Some(script.clone()));
+        socket.on_ready("incarnation".into());
+        let moderation = Moderation::of(&inner);
+        let removal = tokio::spawn(async move {
+            moderation
+                .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam", "")
+                .await
+        });
+        let (id, _) = script.request(0).await;
+        assert!(
+            script.route(0).ends_with("/moderation/removals"),
+            "the proof is posted"
+        );
+        socket.on_response(&response(id, status, &body(code, None)));
+        let answer = removal.await.unwrap();
+        (answer, removal_ids(&inner).await.unwrap().len())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_first_post_says_which_refusal_it_was() {
+        for (status, code, why) in [
+            (403, "E_FORBIDDEN", Refusal::NotAllowed),
+            (404, "E_NOT_FOUND", Refusal::Gone),
+            (400, "E_REMOVAL_PROOF_EXPIRED", Refusal::Other),
+            (409, "E_CONFLICT", Refusal::Other),
+        ] {
+            let (answer, held) = answered(status, code).await;
+            let outcome = answer.unwrap_or_else(|e| panic!("{status}: {e}"));
+            assert_eq!(outcome.removal, Removal::Rejected(why), "{status}");
+            assert_eq!(held, 0, "{status}: the refused proof is retired");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_that_is_no_verdict_stays_unknown() {
+        for (status, code) in [(408, "E_TIMEOUT"), (500, "E_INTERNAL"), (502, "E_HTTP")] {
+            let (answer, held) = answered(status, code).await;
+            assert_eq!(answer.unwrap().removal, Removal::Unknown, "{status}");
+            assert_eq!(held, 1, "{status}: the proof is kept for the retry");
+        }
+    }
+
+    /// A rate limit the client did not wait out is neither of the two a person can act on.
+    #[test]
+    fn a_rate_limit_is_another_refusal() {
+        let e = ApiError::local(429, "E_RATE_LIMITED", "");
+        assert_eq!(Refusal::of(&e), Refusal::Other);
     }
 }
 

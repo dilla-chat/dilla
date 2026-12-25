@@ -740,6 +740,8 @@ pub enum RemovalStep {
     Resolve([u8; 16]),
     /// Accepted, its evidence not stored yet: send it once more (`Moderation::send_removal_evidence`).
     SendEvidence([u8; 16]),
+    /// Refused, so nothing was removed: the row fails with the dialog's own line (its `key`).
+    Refused(crate::features::moderation::Refusal),
     /// The row's answer. `uncertain` marks the web's `result('uncertain', …)` lines.
     Done {
         status: ResultStatus,
@@ -753,6 +755,7 @@ impl std::fmt::Debug for RemovalStep {
         match self {
             Self::Resolve(p) => f.debug_tuple("Resolve").field(p).finish(),
             Self::SendEvidence(p) => f.debug_tuple("SendEvidence").field(p).finish(),
+            Self::Refused(r) => f.debug_tuple("Refused").field(r).finish(),
             Self::Done {
                 status,
                 text,
@@ -777,11 +780,7 @@ pub fn removal_step(o: &RemovalOutcome, resolved: bool, evidence_sent: bool) -> 
         uncertain,
     };
     match o.removal {
-        Removal::Rejected => done(
-            ResultStatus::Failed,
-            "The message could not be removed.".to_owned(),
-            false,
-        ),
+        Removal::Rejected(why) => RemovalStep::Refused(why),
         Removal::Unknown if !resolved => RemovalStep::Resolve(proof),
         Removal::Unknown => done(
             ResultStatus::Failed,
@@ -2467,7 +2466,7 @@ mod tests {
     /// or send its evidence, each at most once; no step removes again (`RemovalStep` has no such variant).
     #[test]
     fn removal_steps_never_send_a_second_removal() {
-        use crate::features::moderation::{Evidence, Removal, RemovalOutcome};
+        use crate::features::moderation::{Evidence, Refusal, Removal, RemovalOutcome};
         const P: [u8; 16] = [7; 16];
         let hex = crate::state::hex(&P);
         let outcome = |removal, proof, evidence| RemovalOutcome {
@@ -2502,18 +2501,16 @@ mod tests {
             )
         );
         for resolved in [false, true] {
-            assert_eq!(
-                removal_step(
-                    &outcome(Removal::Rejected, P, Evidence::Pending),
-                    resolved,
-                    false
-                ),
-                done(
-                    ResultStatus::Failed,
-                    "The message could not be removed.".into(),
-                    false
-                )
-            );
+            for why in [Refusal::NotAllowed, Refusal::Gone, Refusal::Other] {
+                assert_eq!(
+                    removal_step(
+                        &outcome(Removal::Rejected(why), P, Evidence::Pending),
+                        resolved,
+                        false
+                    ),
+                    RemovalStep::Refused(why)
+                );
+            }
         }
         assert_eq!(
             removal_step(

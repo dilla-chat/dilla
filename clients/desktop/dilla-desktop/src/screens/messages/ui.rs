@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use dilla_client::Client;
 use dilla_client::features::moderation::{
-    Evidence, REMOVAL_EXCERPT_CHARS, Removal, RemovalOutcome, removal_reason_ok,
+    Evidence, REMOVAL_EXCERPT_CHARS, Refusal, Removal, RemovalOutcome, removal_reason_ok,
 };
 use dilla_client::state::{ChannelId, CommunityId, Member, MessageId, TimelineItem, UserId};
 use gpui::{
@@ -153,9 +153,13 @@ pub struct Moderating {
     pub removal: Option<Removal>,
     pub proof: Option<[u8; 16]>,
     pub evidence: Option<Evidence>,
+    /// Why the last attempt was refused, said under the reason until the reason is changed or sent again.
+    pub refused: Option<Refusal>,
     /// The dialog is open (`moderateDialogOpen`); closed on an unsettled result, the status line shows instead.
     pub open: bool,
     client: Option<Rc<Client>>,
+    /// The reason's typing, which clears [`Moderating::refused`].
+    _typed: Subscription,
 }
 
 impl Moderating {
@@ -193,8 +197,20 @@ impl Moderating {
         self.evidence == Some(Evidence::Accepted)
     }
 
-    /// An accepted or unknown outcome: the result is shown.
-    fn take(&mut self, outcome: RemovalOutcome) {
+    /// The answer of the attempt being sent. An accepted or unknown outcome is shown as the result; a refusal goes back to
+    /// the reason and says why. One that comes while this dialog sends nothing belongs to a dialog it replaced: ignored.
+    pub(super) fn take(&mut self, outcome: RemovalOutcome) {
+        if let Removal::Rejected(why) = outcome.removal {
+            if self.phase != ModPhase::Sending {
+                return;
+            }
+            self.refused = Some(why);
+            self.phase = ModPhase::Confirm;
+            self.removal = None;
+            self.proof = None;
+            self.evidence = None;
+            return;
+        }
         self.phase = ModPhase::Result;
         self.removal = Some(outcome.removal);
         self.proof = Some(outcome.proof_request_id);
@@ -997,6 +1013,14 @@ impl MessageUi {
         };
         // The dialog takes the focus when it opens (Dialog.tsx), not the field.
         let reason = cx.new(|cx| TextareaState::new(window, cx));
+        let typed = cx.subscribe(&reason, |ui, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(m) = ui.moderating.as_mut().filter(|m| m.reason == input)
+                && m.refused.take().is_some()
+            {
+                cx.notify();
+            }
+        });
         self.menu = None;
         self.moderating = Some(Moderating {
             channel,
@@ -1014,8 +1038,10 @@ impl MessageUi {
             removal: None,
             proof: None,
             evidence: None,
+            refused: None,
             open: true,
             client: ctx.client.clone(),
+            _typed: typed,
         });
         cx.notify();
     }
@@ -1037,7 +1063,7 @@ impl MessageUi {
     }
 
     /// Conversation.tsx `removeForEveryone`: sends the removal with the typed reason. A refused removal goes back to the
-    /// reason; a failure goes back to it too and is shown (the shell's command error).
+    /// reason and says why under it; a failure goes back to it too and is shown (the shell's command error).
     pub fn remove_for_everyone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = self.moderating.as_mut() else {
             return;
@@ -1047,6 +1073,7 @@ impl MessageUi {
             return;
         }
         m.phase = ModPhase::Sending;
+        m.refused = None;
         m.sent_reason = reason.clone();
         let (channel, msg, seq) = (m.channel, m.msg, m.seq);
         let excerpt = m.excerpt.clone();
@@ -1071,12 +1098,6 @@ impl MessageUi {
                     return;
                 };
                 match answer {
-                    Ok(outcome) if outcome.removal == Removal::Rejected => {
-                        m.phase = ModPhase::Confirm;
-                        m.removal = None;
-                        m.proof = None;
-                        m.evidence = None;
-                    }
                     Ok(outcome) => m.take(outcome),
                     Err(e) => {
                         m.phase = ModPhase::Confirm;
@@ -1141,12 +1162,6 @@ impl MessageUi {
                     return;
                 };
                 match answer {
-                    Ok(outcome) if outcome.removal == Removal::Rejected => {
-                        m.phase = ModPhase::Confirm;
-                        m.removal = None;
-                        m.proof = None;
-                        m.evidence = None;
-                    }
                     Ok(outcome) => m.take(outcome),
                     Err(_) => {
                         m.phase = ModPhase::Result;

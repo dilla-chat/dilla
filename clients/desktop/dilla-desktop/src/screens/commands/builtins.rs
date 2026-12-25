@@ -1023,8 +1023,14 @@ async fn removal(
                 text,
                 uncertain,
             } => return removal_done(status, text, uncertain),
+            RemovalStep::Refused(why) => return removal_refused(why),
         }
     }
+}
+
+/// A removal the instance refused, in the words of the removal's dialog: nothing was removed.
+fn removal_refused(why: moderation::Refusal) -> Outcome {
+    failed(crate::strings::t(why.key()))
 }
 
 /// A removal's last step as the run's [`Outcome`]: the web's `result('uncertain', …)` lines are uncertain.
@@ -1353,6 +1359,12 @@ pub(super) mod tests {
         assert_eq!(
             removal_done(ResultStatus::Failed, "x".into(), false),
             failed("x")
+        );
+        assert_eq!(
+            removal_refused(moderation::Refusal::Gone),
+            failed(
+                "This message is already gone, or you can no longer see the channel. Nothing was removed."
+            )
         );
     }
 }
