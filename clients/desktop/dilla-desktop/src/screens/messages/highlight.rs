@@ -78,6 +78,8 @@ enum Before {
     Nothing,
     /// `^`: it matches at the start only.
     Start,
+    /// The line's last terminator: `.*$` crosses none, so it matches after that one only.
+    Terminator,
     /// The pipe before a command, which a token can take from the rest while the command is still ahead.
     Pipe,
 }
@@ -101,29 +103,35 @@ fn is_line_end(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
-/// `<marker>.*$`: from the first marker with no line terminator after it.
-// Searched from the line's end, where a `\r` is.
-fn comment(s: &[char], p: usize, marker: &[char]) -> Option<usize> {
-    if !s[p..].starts_with(marker) {
-        return None;
-    }
-    let after_end = s[p..].iter().rposition(|c| is_line_end(*c));
-    bump(s.len() - p - after_end.unwrap_or(0));
-    after_end.is_none().then_some(s.len())
-}
-
+/// `#.*$`, tried where no line terminator is left ([`Before::Terminator`]).
 fn hash_comment(s: &[char], p: usize) -> Option<usize> {
-    comment(s, p, &['#'])
+    s[p..].starts_with(&['#']).then_some(s.len())
 }
 
+/// `//.*$`, as [`hash_comment`].
 fn slash_comment(s: &[char], p: usize) -> Option<usize> {
-    comment(s, p, &['/', '/'])
+    s[p..].starts_with(&['/', '/']).then_some(s.len())
 }
 
 /// `q(?:[^q\\]|\\.)*q` at `p`: the end of the string, or `None`.
 fn quoted_escaped(s: &[char], p: usize, q: char) -> Option<usize> {
     if s.get(p) != Some(&q) {
         return None;
+    }
+    // The quote before this one was tried and did not match. If it read this quote as an escaped one, it went on from here
+    // just as this one would, so this one does not match either: neither closes, or both close at one place, where a JSON
+    // key has no colon for either.
+    if let Some(before) = s[..p].iter().rposition(|c| *c == q) {
+        let between = &s[before + 1..p];
+        bump(between.len());
+        let escapes = between.iter().rev().take_while(|c| **c == '\\').count();
+        if escapes % 2 == 1
+            && !between
+                .windows(2)
+                .any(|w| w[0] == '\\' && is_line_end(w[1]))
+        {
+            return None;
+        }
     }
     let mut i = p + 1;
     while i < s.len() {
@@ -380,10 +388,10 @@ fn bash_flag(s: &[char], p: usize) -> Option<usize> {
 }
 
 fn rules_for(lang: Option<&str>) -> &'static [(Rule, Before, TokenKind)] {
-    use Before::{Nothing, Pipe, Start};
+    use Before::{Nothing, Pipe, Start, Terminator};
     use TokenKind::{Bool, Com, Key, Kw, Num, Punct, Str};
     const YAML: &[(Rule, Before, TokenKind)] = &[
-        (hash_comment, Nothing, Com),
+        (hash_comment, Terminator, Com),
         (yaml_key, Start, Key),
         (yaml_str, Nothing, Str),
         (yaml_bool, Nothing, Bool),
@@ -398,7 +406,7 @@ fn rules_for(lang: Option<&str>) -> &'static [(Rule, Before, TokenKind)] {
         (json_punct, Nothing, Punct),
     ];
     const JS: &[(Rule, Before, TokenKind)] = &[
-        (slash_comment, Nothing, Com),
+        (slash_comment, Terminator, Com),
         (js_str, Nothing, Str),
         (js_kw, Nothing, Kw),
         (js_bool, Nothing, Bool),
@@ -407,7 +415,7 @@ fn rules_for(lang: Option<&str>) -> &'static [(Rule, Before, TokenKind)] {
         (js_punct, Nothing, Punct),
     ];
     const BASH: &[(Rule, Before, TokenKind)] = &[
-        (hash_comment, Nothing, Com),
+        (hash_comment, Terminator, Com),
         (yaml_str, Nothing, Str),
         (bash_var, Nothing, Num),
         (bash_key, Pipe, Key),
@@ -426,17 +434,23 @@ fn rules_for(lang: Option<&str>) -> &'static [(Rule, Before, TokenKind)] {
 /// A rule's leftmost match in the rest of the line from `start`, as a range of the line. `kept` is the one its last search
 /// found (`Some(None)`: there is none), so a line is searched once a rule and not once a token.
 ///
+/// `tail` is the place after the line's last terminator.
+///
 /// A kept match still ahead is still the leftmost: what a rule sees at a place that is not the rest's first character does
 /// not depend on where the rest starts, but for the first character (tried on its own) and for `Before::Pipe` (tried again).
 fn next_match(
     chars: &[char],
     start: usize,
+    tail: usize,
     (rule, before, _): &(Rule, Before, TokenKind),
     kept: &mut Option<Option<(usize, usize)>>,
 ) -> Option<(usize, usize)> {
     let rest = &chars[start..];
     let rule = |p: usize| {
         bump(1);
+        if *before == Before::Terminator && start + p < tail {
+            return None;
+        }
         rule(rest, p)
     };
     if let Some(end) = rule(0) {
@@ -459,6 +473,8 @@ fn next_match(
 /// One line's tokens. An empty line is one space of text, so its row keeps its height.
 fn highlight_line(line: &str, rules: &[(Rule, Before, TokenKind)]) -> Vec<Token> {
     let chars: Vec<char> = line.chars().collect();
+    let tail = chars.iter().rposition(|c| is_line_end(*c));
+    let tail = tail.map_or(0, |at| at + 1);
     let mut out = Vec::new();
     let mut start = 0;
     let mut guard = 0;
@@ -468,7 +484,7 @@ fn highlight_line(line: &str, rules: &[(Rule, Before, TokenKind)]) -> Vec<Token>
         guard += 1;
         let mut best: Option<(usize, usize, TokenKind)> = None;
         for (rule, kept) in rules.iter().zip(&mut kept) {
-            if let Some((a, b)) = next_match(&chars, start, rule, kept)
+            if let Some((a, b)) = next_match(&chars, start, tail, rule, kept)
                 && best.is_none_or(|(i, _, _)| a < i)
             {
                 best = Some((a, b, rule.2));
@@ -737,15 +753,13 @@ mod tests {
             "0x",
             "x00",
             "a",
+            // A quote that a quote before it reads as escaped.
+            "\\\"",
+            "a\\\"",
+            "\\'",
         ] {
             for len in [3_990, 16_000] {
-                let line = unit.repeat(len / unit.len()) + "\r";
-                for lang in ["yaml", "json", "js", "bash"] {
-                    let work = work_of(|| drop(highlight(Some(lang), &line)));
-                    assert!(work >= line.len(), "{lang} {unit:?}: the work is counted");
-                    let most = LOOKS * line.len();
-                    assert!(work <= most, "{lang} {unit:?} {len}: {work} > {most}");
-                }
+                check_work(&(unit.repeat(len / unit.len()) + "\r"), LOOKS, unit);
             }
         }
         let line = "a(b);".repeat(3_990 / 5);
@@ -754,6 +768,66 @@ mod tests {
             before > 10 * LOOKS * line.len(),
             "the engine before: {before}"
         );
+    }
+
+    #[track_caller]
+    fn check_work(line: &str, looks: usize, what: &str) {
+        for lang in ["yaml", "json", "js", "bash"] {
+            let work = work_of(|| drop(highlight(Some(lang), line)));
+            let n = line.chars().count();
+            assert!(work >= n, "{lang} {what:?}: the work is counted");
+            assert!(
+                work <= looks * n,
+                "{lang} {what:?} {n}: {work} is over {looks} a character"
+            );
+        }
+    }
+
+    /// A line made of two parts: many places where a match may start, then what refuses each of them.
+    #[test]
+    fn a_line_of_two_parts_takes_work_in_proportion_to_it() {
+        for len in [3_990, 16_000] {
+            let half = |unit: &str| unit.repeat(len / 2 / unit.len());
+            for (head, middle, tail) in [
+                // No comment: a line terminator comes after every marker.
+                (half("/"), "\r", half("a")),
+                (half("#"), "\r", half("a")),
+                (half("//a"), "\u{2028}", half("a ")),
+                (half("# "), "\r", half("\"")),
+                // JSON: the string closes at its end and is no key.
+                ("\"".to_owned() + &half("\\\""), "", half("\\\"") + "\""),
+                (half("\\\""), "\\\r", half("\\\"")),
+                (half("'"), "\\", half("\"")),
+            ] {
+                let line = format!("{head}{middle}{tail}");
+                let what: String = line.chars().take(4).collect();
+                check_work(&line, LOOKS, &what);
+            }
+        }
+    }
+
+    /// Two rules read a long name again at each token of its line: YAML's key, and bash's command after a pipe. The stop
+    /// after 400 matches bounds that, so the work still grows with the line and not with its square.
+    #[test]
+    fn a_name_read_again_at_each_token_is_bounded_by_the_match_limit() {
+        for len in [3_990, 16_000] {
+            for unit in ["-", "a-", "1.", "--a"] {
+                check_work(&unit.repeat(len / unit.len()), 400 + LOOKS, unit);
+            }
+            let line = ";".repeat(399) + "| " + &"a".repeat(len - 401);
+            check_work(&line, 400 + LOOKS, ";| a");
+        }
+    }
+
+    /// A Bot's body may be 16,000 bytes: its code is kept too, or it would be tokenized again at each draw.
+    #[test]
+    fn a_bots_longest_card_is_tokenized_once() {
+        let code = "let a = 1;\n".repeat(16_000 / 11);
+        let first = highlight_cached(Some("typescript"), &code);
+        assert!(Arc::ptr_eq(
+            &first,
+            &highlight_cached(Some("typescript"), &code)
+        ));
     }
 
     #[test]

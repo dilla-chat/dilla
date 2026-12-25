@@ -25,6 +25,9 @@ const NAME: Form = Form {
     ..form("`", "`", Esc::None, Span::Line)
 };
 
+const NULL_WORDS: &[&str] = &["false", "null", "true"];
+const NIL_WORDS: &[&str] = &["false", "nil", "true"];
+
 const C_BLOCK: Block = Block {
     open: "/*",
     close: "*/",
@@ -46,14 +49,18 @@ const AT_RULES: &[&str] = &[
     "@while",
 ];
 
-/// Selectors Level 4, the pseudo-classes: `a:hover,` is a selector, `font-family:Arial,` a declaration.
+/// The pseudo-classes of Selectors Level 4 and HTML, the pseudo-elements that may have one colon, and the browsers' own in
+/// daily use: `a:hover,` is a selector, `font-family:Arial,` a declaration. A browser's own is listed whole, since a value
+/// can start like one (`display:-webkit-box,`).
 #[rustfmt::skip]
 pub(super) const PSEUDO_CLASSES: &[&str] = &[
-    "active", "after", "any-link", "before", "checked", "default", "disabled", "empty", "enabled", "first-child",
-    "first-of-type", "focus", "focus-visible", "focus-within", "has", "hover", "indeterminate", "invalid", "is",
-    "lang", "last-child", "last-of-type", "link", "not", "nth-child", "nth-last-child", "nth-last-of-type",
-    "nth-of-type", "only-child", "only-of-type", "placeholder-shown", "read-only", "read-write", "required", "root",
-    "target", "valid", "visited", "where",
+    "-moz-focusring", "-webkit-any-link", "-webkit-autofill", "-webkit-full-screen", "active", "after", "any-link",
+    "autofill", "before", "checked", "default", "defined", "dir", "disabled", "empty", "enabled", "first-child",
+    "first-letter", "first-line", "first-of-type", "focus", "focus-visible", "focus-within", "fullscreen", "has",
+    "hover", "in-range", "indeterminate", "invalid", "is", "lang", "last-child", "last-of-type", "link", "local-link",
+    "modal", "not", "nth-child", "nth-last-child", "nth-last-of-type", "nth-of-type", "only-child", "only-of-type",
+    "open", "optional", "out-of-range", "placeholder-shown", "popover-open", "read-only", "read-write", "required",
+    "root", "scope", "target", "user-invalid", "user-valid", "valid", "visited", "where",
 ];
 
 /// The Rust Reference, "Keywords": the strict ones.
@@ -231,12 +238,21 @@ const BASE: Lang = Lang {
     literals: &[],
     any_case: false,
     member: &[],
+    labels: false,
     key: KeyRule::None,
     word_start: "",
     word_rest: "",
     word_tail: "",
     digit_quotes: false,
     dates: false,
+};
+
+/// What C and C++ share.
+const C_FAMILY: Lang = Lang {
+    digit_quotes: true,
+    prefixes: &["l", "u", "u8"],
+    literals: &["NULL", "false", "nullptr", "true"],
+    ..BASE
 };
 
 const CSS: Lang = Lang {
@@ -264,7 +280,7 @@ const SQL: Lang = Lang {
     ],
     prefixes: &["b", "e", "n", "x"],
     keywords: SQL_WORDS,
-    literals: &["false", "null", "true"],
+    literals: NULL_WORDS,
     any_case: true,
     member: &["."],
     ..BASE
@@ -285,7 +301,7 @@ pub(super) static LANGS: &[Lang] = &[
         names: &["go", "golang"],
         strings: &[DOUBLE, SINGLE, form("`", "`", Esc::None, Span::IfClosed)],
         keywords: GO,
-        literals: &["false", "nil", "true"],
+        literals: NIL_WORDS,
         ..BASE
     },
     Lang {
@@ -305,26 +321,20 @@ pub(super) static LANGS: &[Lang] = &[
     },
     Lang {
         names: &["c", "h"],
-        digit_quotes: true,
-        prefixes: &["l", "u", "u8"],
         keywords: C,
-        literals: &["NULL", "false", "nullptr", "true"],
-        ..BASE
+        ..C_FAMILY
     },
     Lang {
         names: &["cpp", "c++", "cc", "cxx", "hpp"],
         raw: Raw::Cpp,
-        digit_quotes: true,
-        prefixes: &["l", "u", "u8"],
         keywords: CPP,
-        literals: &["NULL", "false", "nullptr", "true"],
-        ..BASE
+        ..C_FAMILY
     },
     Lang {
         names: &["java"],
         strings: &[TRIPLE, DOUBLE, SINGLE],
         keywords: JAVA,
-        literals: &["false", "null", "true"],
+        literals: NULL_WORDS,
         ..BASE
     },
     Lang {
@@ -332,7 +342,7 @@ pub(super) static LANGS: &[Lang] = &[
         block: Some(NESTED),
         strings: &[TRIPLE_PLAIN, DOUBLE, SINGLE, NAME],
         keywords: KOTLIN,
-        literals: &["false", "null", "true"],
+        literals: NULL_WORDS,
         member: &["."],
         ..BASE
     },
@@ -348,7 +358,7 @@ pub(super) static LANGS: &[Lang] = &[
         ],
         raw: Raw::CSharp,
         keywords: CSHARP,
-        literals: &["false", "null", "true"],
+        literals: NULL_WORDS,
         ..BASE
     },
     Lang {
@@ -357,8 +367,9 @@ pub(super) static LANGS: &[Lang] = &[
         strings: &[TRIPLE, DOUBLE, NAME],
         raw: Raw::Swift,
         keywords: SWIFT,
-        literals: &["false", "nil", "true"],
+        literals: NIL_WORDS,
         member: &["."],
+        labels: true,
         ..BASE
     },
     Lang {
@@ -371,8 +382,9 @@ pub(super) static LANGS: &[Lang] = &[
             whole_lines: true,
         }),
         keywords: RUBY,
-        literals: &["false", "nil", "true"],
+        literals: NIL_WORDS,
         member: &["."],
+        labels: true,
         word_tail: "?!",
         ..BASE
     },
@@ -381,7 +393,7 @@ pub(super) static LANGS: &[Lang] = &[
         line_comments: &["//", "#"],
         no_comment: Some("#["),
         keywords: PHP,
-        literals: &["false", "null", "true"],
+        literals: NULL_WORDS,
         any_case: true,
         member: &["->"],
         key: KeyRule::Variable { scoped: false },
@@ -393,7 +405,7 @@ pub(super) static LANGS: &[Lang] = &[
         block: None,
         raw: Raw::Lua,
         keywords: LUA,
-        literals: &["false", "nil", "true"],
+        literals: NIL_WORDS,
         ..BASE
     },
     SQL,
@@ -423,7 +435,7 @@ pub(super) static LANGS: &[Lang] = &[
         line_comments: &["#", ";"],
         comment_after: After::Space,
         block: None,
-        literals: &["false", "null", "true"],
+        literals: NULL_WORDS,
         any_case: true,
         key: KeyRule::Ini,
         ..BASE
@@ -435,8 +447,7 @@ pub(super) static LANGS: &[Lang] = &[
         block: Some(Block {
             open: "<!--",
             close: "-->",
-            nested: false,
-            whole_lines: false,
+            ..C_BLOCK
         }),
         strings: &[
             form("\"", "\"", Esc::None, Span::IfClosed),
@@ -474,8 +485,7 @@ pub(super) static LANGS: &[Lang] = &[
         block: Some(Block {
             open: "<#",
             close: "#>",
-            nested: false,
-            whole_lines: false,
+            ..C_BLOCK
         }),
         strings: &[
             form("@\"", "\"@", Esc::None, Span::ToLineStart),
@@ -486,7 +496,8 @@ pub(super) static LANGS: &[Lang] = &[
         keywords: POWERSHELL,
         literals: &["$false", "$null", "$true"],
         any_case: true,
-        member: &["."],
+        // `-Filter` is a parameter.
+        member: &[".", "-"],
         key: KeyRule::Variable { scoped: true },
         word_rest: "-",
         ..BASE

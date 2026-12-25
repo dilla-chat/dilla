@@ -1,32 +1,11 @@
 use super::super::{Token, TokenKind, WORK, highlight};
-use super::langs::PSEUDO_CLASSES;
+use super::langs::{LANGS, PSEUDO_CLASSES};
 use TokenKind::{Add, Bool, Com, Del, Key, Kw, Num, Punct, Str, Text};
 
 /// One name of each language of this file.
-const EACH: [&str; 22] = [
-    "mysql",
-    "rust",
-    "go",
-    "python",
-    "c",
-    "cpp",
-    "java",
-    "kotlin",
-    "csharp",
-    "swift",
-    "ruby",
-    "php",
-    "lua",
-    "sql",
-    "toml",
-    "ini",
-    "html",
-    "css",
-    "scss",
-    "diff",
-    "dockerfile",
-    "powershell",
-];
+fn each() -> impl Iterator<Item = &'static str> {
+    LANGS.iter().map(|lang| lang.names[0])
+}
 
 fn joined(line: &[Token]) -> String {
     line.iter().map(|t| t.text.as_str()).collect()
@@ -72,7 +51,7 @@ fn check_joins(lang: &str, code: &str) {
 /// A list out of order would lose words in the binary search without a sound.
 #[test]
 fn every_word_list_is_sorted_and_reachable() {
-    for lang in super::LANGS {
+    for lang in LANGS {
         let instructions: &[&str] = match lang.key {
             super::KeyRule::Docker(list) => list,
             _ => &[],
@@ -465,6 +444,22 @@ fn swift_keywords_strings_and_comments() {
                 &[(Com, "/* /* */ */"), (Kw, "return"), (Str, "\"\"\"")],
             ),
             ("  text\"\"\"", &[(Str, "  text\"\"\"")]),
+            // An argument's label is a name; a case of a `switch` is none.
+            (
+                "f(in: x, for: y)",
+                &[
+                    (Punct, "("),
+                    (Punct, ":"),
+                    (Punct, ","),
+                    (Punct, ":"),
+                    (Punct, ")"),
+                ],
+            ),
+            (
+                "default: break",
+                &[(Kw, "default"), (Punct, ":"), (Kw, "break")],
+            ),
+            ("case nil:", &[(Kw, "case"), (Bool, "nil"), (Punct, ":")]),
         ],
     );
 }
@@ -495,6 +490,11 @@ fn ruby_keywords_strings_and_comments() {
             ("  =end if", &[(Com, "  =end if")]),
             ("=end", &[(Com, "=end")]),
             ("puts \"#{a}\"", &[(Str, "\"#{a}\"")]),
+            // A hash's key is a name; `::` is no such colon.
+            (
+                "link x, class: self::B",
+                &[(Punct, ","), (Punct, ":"), (Kw, "self"), (Punct, "::")],
+            ),
         ],
     );
 }
@@ -659,6 +659,15 @@ fn ini_keywords_strings_and_comments() {
                     (Bool, "True"),
                 ],
             ),
+            // The `:` of a URL ends no name.
+            (
+                "proxy_pass http://127.0.0.1;",
+                &[(Punct, "://"), (Num, "127.0.0.1"), (Punct, ";")],
+            ),
+            (
+                "url: http://a",
+                &[(Key, "url"), (Punct, ":"), (Punct, "://")],
+            ),
         ],
     );
 }
@@ -819,6 +828,17 @@ fn powershell_keywords_strings_and_comments() {
             ("$s = @\"", &[(Key, "$s"), (Punct, "="), (Str, "@\"")]),
             (" x \"@ y", &[(Str, " x \"@ y")]),
             ("\"@ + 'z'", &[(Str, "\"@"), (Punct, "+"), (Str, "'z'")]),
+            // A parameter is a name.
+            (
+                "Get-ChildItem -Filter *.txt | ForEach-Object -Process {",
+                &[
+                    (Punct, "-"),
+                    (Punct, "*."),
+                    (Punct, "|"),
+                    (Punct, "-"),
+                    (Punct, "{"),
+                ],
+            ),
         ],
     );
 }
@@ -1015,7 +1035,7 @@ fn an_unknown_language_is_plain_text() {
 #[test]
 fn every_line_joins_back_to_its_source() {
     let long = "a(b);".repeat(20_000);
-    for lang in EACH {
+    for lang in each() {
         for line in [
             "",
             "\t",
@@ -1044,7 +1064,7 @@ fn no_mix_of_openers_and_closers_panics_or_loses_text() {
         "\r", " ", "\n", "\n", "0x1e+", "1.", "if", "a-b", "\n=begin",
     ];
     let mut seed = 0x2545_f491_4f6c_dd1d_u64;
-    for lang in EACH {
+    for lang in each() {
         for _ in 0..200 {
             let mut code = String::new();
             for _ in 0..40 {
@@ -1077,7 +1097,7 @@ fn check_work(lang: &str, code: &str, what: &str) {
 fn a_100_000_character_line_takes_work_in_proportion_to_it() {
     let code = "a(b);".repeat(20_000);
     assert_eq!(code.chars().count(), 100_000);
-    for lang in EACH {
+    for lang in each() {
         check_work(lang, &code, "a(b);");
     }
 }
@@ -1091,8 +1111,34 @@ fn no_repeated_opener_makes_the_lexer_quadratic() {
     ] {
         for len in [3_990, 16_000] {
             let code = unit.repeat(len / unit.len());
-            for lang in EACH {
+            for lang in each() {
                 check_work(lang, &code, unit);
+            }
+        }
+    }
+}
+
+/// An opener, then lines or characters that each look for its end.
+#[test]
+fn code_of_two_parts_takes_work_in_proportion_to_it() {
+    for len in [3_990, 16_000] {
+        let half = |unit: &str| unit.repeat(len / 2 / unit.len());
+        for (head, middle, tail) in [
+            // A long closer (C#, Rust, Swift, Lua), and many lines without it.
+            (half("\""), "", half("\na")),
+            (format!("r{}\"", half("#")), "", half("\n\"")),
+            (format!("{}\"\"\"", half("#")), "", half("\n\"")),
+            (format!("[{}[", half("=")), "", half("\n]")),
+            ("/*".to_owned(), "\r", half("/ *")),
+            ("\"\"\"".to_owned(), "\n", half("\"\"\n")),
+            ("@\"".to_owned(), "\n", half("\n\"\"")),
+            (half("//"), "\r", half("a")),
+            (half("a:"), "\r", half("{")),
+        ] {
+            let code = format!("{head}{middle}{tail}");
+            let what: String = code.chars().take(6).collect();
+            for lang in each() {
+                check_work(lang, &code, &what);
             }
         }
     }
@@ -1200,6 +1246,12 @@ fn a_css_selector_list_has_no_properties() {
     check(
         "css",
         &[
+            ("a:popover-open,", &[(Punct, ":"), (Punct, ",")]),
+            ("input:-webkit-autofill,", &[(Punct, ":-"), (Punct, ",")]),
+            (
+                "display:-webkit-box,",
+                &[(Key, "display"), (Punct, ":-"), (Punct, ",")],
+            ),
             ("a:hover,", &[(Punct, ":"), (Punct, ",")]),
             ("a:focus {", &[(Punct, ":"), (Punct, "{")]),
             (

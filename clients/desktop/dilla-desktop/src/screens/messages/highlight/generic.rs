@@ -75,6 +75,8 @@ pub(super) struct Lang {
     any_case: bool,
     /// After one of these a word is a member's name, never a keyword.
     member: &'static [&'static str],
+    /// A keyword right before one `:` is a name too (Swift's argument labels, Ruby's hash keys), but for `default:`.
+    labels: bool,
     key: KeyRule,
     /// What a word may start with and go on with, besides letters, digits and `_`.
     word_start: &'static str,
@@ -175,9 +177,28 @@ enum KeyRule {
 /// A string that is open: how it ends.
 struct Open {
     close: Cow<'static, str>,
+    /// The closer's length, and whether it is three or more quotes and nothing else: a C# raw string's closer can be as long
+    /// as its line, and is measured once, not at each line it stays open.
+    len: usize,
+    quotes: bool,
     esc: Esc,
     span: Span,
     kind: TokenKind,
+}
+
+impl Open {
+    fn new(close: Cow<'static, str>, esc: Esc, span: Span, kind: TokenKind) -> Self {
+        let len = close.chars().count();
+        bump(len);
+        Self {
+            len,
+            quotes: len >= 3 && close.chars().all(quote),
+            close,
+            esc,
+            span,
+            kind,
+        }
+    }
 }
 
 enum State {
@@ -321,18 +342,16 @@ fn find_close(s: &[char], from: usize, open: &Open) -> Option<usize> {
     if s.is_empty() {
         return None;
     }
-    let n = open.close.chars().count();
-    bump(n);
+    let n = open.len;
     if open.span == Span::ToLineStart {
         return (from == 0 && starts(s, 0, &open.close)).then_some(n);
     }
-    let quotes = n >= 3 && open.close.chars().all(quote);
     let mut i = from;
     while i < s.len() {
         bump(1);
         if open.esc == Esc::By(s[i]) {
             i += 2;
-        } else if quotes && open.close.starts_with(s[i]) {
+        } else if open.quotes && open.close.starts_with(s[i]) {
             // Each run of quotes is measured once: too short a one is skipped whole, and of a longer one (`"""a""""`) the
             // quotes before the last ones are the string's own.
             let end = run(s, i, |c| c == s[i]);
@@ -512,12 +531,7 @@ impl Lexer<'_> {
         let forms = self.lang.strings;
         let no = forms.iter().position(|f| starts(s, at, f.open))?;
         let f = forms[no];
-        let open = Open {
-            close: Cow::Borrowed(f.close),
-            esc: f.esc,
-            span: f.span,
-            kind: f.kind,
-        };
+        let open = Open::new(Cow::Borrowed(f.close), f.esc, f.span, f.kind);
         let from = at + f.open.chars().count();
         Some(self.string(s, from, open, Some(no), out))
     }
@@ -590,12 +604,7 @@ impl Lexer<'_> {
             }
             Raw::None => return None,
         };
-        let open = Open {
-            close: Cow::Owned(close),
-            esc: Esc::None,
-            span,
-            kind,
-        };
+        let open = Open::new(Cow::Owned(close), Esc::None, span, kind);
         Some(self.string(s, from, open, None, out))
     }
 
@@ -783,6 +792,10 @@ impl Lexer<'_> {
             // `..` is a range, not a member.
             at >= n && starts(s, at - n, m) && !(*m == "." && at > 1 && s[at - 2] == '.')
         });
+        let label = lang.labels
+            && s.get(end) == Some(&':')
+            && s.get(end + 1) != Some(&':')
+            && !"default".chars().eq(word.iter().copied());
         let kind = if let KeyRule::Docker(list) = lang.key
             && std::mem::replace(instruction, false)
             && listed(word, list, true)
@@ -794,7 +807,7 @@ impl Lexer<'_> {
             Key
         } else if member || (matches!(lang.key, KeyRule::Docker(_)) && !*from) {
             Text
-        } else if listed(word, lang.keywords, lang.any_case) {
+        } else if !label && listed(word, lang.keywords, lang.any_case) {
             Kw
         } else if listed(word, lang.literals, lang.any_case) {
             Bool
@@ -815,7 +828,9 @@ impl Lexer<'_> {
                 let name =
                     |c: char| word_char(c) || matches!(c, '.' | '-' | '/' | '[' | ']' | ' ' | '\t');
                 let end = run(s, indent, name);
-                matches!(s.get(end), Some('=' | ':')).then_some((indent, end))
+                // The `:` of a URL ends no name: `proxy_pass http://…`.
+                let url = starts(s, end, "://");
+                (matches!(s.get(end), Some('=' | ':')) && !url).then_some((indent, end))
             }
             _ => None,
         };
@@ -969,12 +984,7 @@ fn attribute_char(c: char) -> bool {
 /// Rust's `'`: a character (`'a'`, `'\n'`) or a lifetime or label (`'a`), which is text.
 fn rust_quote(s: &[char], at: usize, out: &mut Out) -> usize {
     if s.get(at + 1) == Some(&'\\') {
-        let open = Open {
-            close: Cow::Borrowed("'"),
-            esc: Esc::By('\\'),
-            span: Span::Line,
-            kind: Str,
-        };
+        let open = Open::new(Cow::Borrowed("'"), Esc::By('\\'), Span::Line, Str);
         let end = find_close(s, at + 1, &open).unwrap_or(s.len());
         out.push(Str, end);
         return end;
