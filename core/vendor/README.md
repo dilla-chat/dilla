@@ -318,55 +318,104 @@ leaves right after publishing a camera and failed every time before the patch.
 
 Drop this change when upstream stops the negotiation on close.
 
-The second change (winter follow-ups Task 13, 2026-12-24; `src/rtc_engine/peer_transport.rs`, `DILLA
-PATCH`): the start-bitrate hint goes only into video sections that send. On the first offer that
-carries local video, `munge_x_google_start_bitrate` writes `x-google-start-bitrate` into the fmtp of
-every video codec, and upstream did so in every `m=video` section. 0.11.0 uses one PeerConnection for
-publish and subscribe by default (`single_peer_connection: true`), so that offer also holds a
-receive-only section for each subscribed video. The rewrite changed their receive codecs, and
-libwebrtc destroyed and recreated every video receive stream (`~VideoReceiveStream2` with
-`codec_params: {}`, then `VideoReceiveStream2` with `{x-google-start-bitrate: 1000}`). For a person in
-a call, every video they watched froze for about half a second when they started their first camera
-or screen share. A packet in flight during the recreation could also leave a stream without its sink
-for good (libwebrtc then logs "VideoReceiveStreamInterface not connected to a VideoSink" for each
-decoded frame), and that video stayed frozen until it was subscribed again. Found as a 1-in-6 failure
-of dilla-media's three-peer live test.
+The second change (winter follow-ups Task 13, 2026-12-24, in this form since its fix round of 2026-12-25;
+`src/rtc_engine/peer_transport.rs`, `DILLA PATCH`): the start bitrate of a first video publish goes to libwebrtc
+through its API, and the offer is not rewritten for it.
 
-The function now takes the SDP apart at its `m=` lines and rewrites a part only when it is an
-`m=video` section that is certain to send:
+What upstream does. On the first offer made after a video publish, the SDK computes a start bitrate
+(`compute_start_bitrate_kbps`: 90 % of the track's target; a camera at most 1000 kb/s, less on a connection that was
+slow to set up; a screen share uncapped) and `munge_x_google_start_bitrate` writes it as `x-google-start-bitrate` into
+the fmtp of every video codec, in every `m=video` section. The SFU's answer returns it for the published section, and
+libwebrtc, applying that answer, starts the connection's bandwidth estimate there and not at its 300 kb/s default.
 
-- it says `a=sendonly` or `a=sendrecv`, or it names no direction and the session part does not say
-  `a=recvonly` or `a=inactive` (sendrecv is SDP's default);
-- a section that says `a=recvonly` or `a=inactive`, even next to another direction, is not rewritten.
+Why that broke. 0.11.0 uses one PeerConnection for publish and subscribe by default (`single_peer_connection: true`), so
+that offer also holds a receive-only section for each subscribed video. The rewrite changed their receive codecs, and
+libwebrtc destroyed and recreated every video receive stream (`~VideoReceiveStream2` with `codec_params: {}`, then
+`VideoReceiveStream2` with `{x-google-start-bitrate: 1000}`). For a person in a call, every video they watched froze
+for about half a second when they started their first camera or screen share. A packet in flight during the
+recreation could also leave a stream without its sink for good (libwebrtc then logs "VideoReceiveStreamInterface not
+connected to a VideoSink" for each decoded frame), and that video stayed frozen until it was subscribed again. Found as
+a 1-in-6 failure of dilla-media's three-peer live test.
 
-Every other part (the session part, audio and data sections, a video section that does not send) is
-returned byte for byte. A sending section goes through upstream's code unchanged, on its own, so the
-published video carries the hint as before: libwebrtc still starts its bandwidth estimate at the hint
-("BWE Setting start bitrate to: 1000 kbps" with and without the change). With two PeerConnections the
-publisher's offer has no receive-only section, and nothing changes.
+What the patch does. Three edits, each marked:
 
-One side effect: payload type 96 now has the hint in the sending section and not in the others, so
-libwebrtc logs "A BUNDLE group contains a codec collision" (`sdp_offer_answer.cc`, at error level)
-for each local offer after the first video publish, and accepts the offer. It already logged the
-same for each answer once the microphone is published, because the SFU returns `usedtx=1`, and the
-hint, only in the published sections. A libwebrtc that rejects such a collision would refuse those
-answers too, with or without this change; check both when the prebuilt libwebrtc changes.
+- `apply_start_bitrate` (new) calls `PeerConnection::set_bitrate` (in libwebrtc 0.4.1 as published) with the start in
+  bits per second, and no minimum or maximum: those would bound everything the connection sends. Inside libwebrtc the
+  call ends where the fmtp parameter ended: `RtpBitrateConfigurator::UpdateConstraints`, then the estimator's
+  `OnTargetRateConstraints` (webrtc-sdk/webrtc `m150_release`, `call/rtp_bitrate_configurator.cc` and
+  `call/rtp_transport_controller_send.cc`). The start is kept for a network route change in the same way.
+- `create_and_send_offer` calls it where upstream rewrote and parsed the offer. The conditions around the call are
+  upstream's, untouched: once per PeerConnection, on the first offer made after a video publish set a target of
+  300 kb/s or more, with the one-shot latch set when that offer has become the local description. A start that
+  libwebrtc refuses does not set the latch.
+- `munge_x_google_start_bitrate` and `is_video_codec` stay where they are, with upstream's ten tests, under
+  `#[allow(dead_code)]`. Nothing calls them.
 
-Pinned by dilla-media's `starting_a_camera_does_not_rebuild_the_videos_being_watched`
-(tests/live.rs, in CI's media call tests): Bob watches Alice's camera and starts his own, and his
-receive stream for hers asks for no key frame across that (`Call::received_video`, the inbound PLI
-count). Before the change it asked for one, because a recreated stream starts without a key frame.
-Three unit tests sit beside the function, with upstream's ten:
-`the_start_bitrate_hint_leaves_receive_only_video_sections_untouched`,
-`the_hint_is_still_written_into_the_sending_video_section` and
-`a_video_section_that_is_not_certain_to_send_is_left_untouched`. No CI job runs them: cargo refuses
-`cargo test -p livekit` from this workspace, because the package is outside it and has
-dev-dependencies. When the change was made, the function and the thirteen tests were compiled
-verbatim as a crate of their own: the first and the third of the new tests failed before the change,
-and all thirteen passed after it.
+No offer and no answer carries the hint any more, so no video section differs from another.
 
-Drop this change when upstream stops rewriting receive-only sections. Remove this copy when both
-changes are gone.
+Measured on 2026-12-25 with two call-peer processes against dilla-testhost's SFU, from libwebrtc's own log
+(`BWE Setting start bitrate to:` in `delay_based_bwe.cc`, and `SetStartBitrate` in `video_stream_encoder.cc`, the
+bitrate the encoder of the published video starts at):
+
+| First video publish | Hint in the SDP | Through the API (this patch) |
+|---|---|---|
+| Camera, 4.5 Mb/s target | 1000 kb/s, `SetStartBitrate 1000000` | 1000 kb/s, `SetStartBitrate 1000000` |
+| Screen share, 4.5 Mb/s target | 4050 kb/s, `SetStartBitrate 4050000` | 4050 kb/s, `SetStartBitrate 4050000` |
+| Screen share, 1080p at 60 fps, 8.4 Mb/s target | 7560 kb/s, `SetStartBitrate 7560000` | 7560 kb/s, `SetStartBitrate 7560000` |
+| Camera, 250 kb/s target: under the floor, no start is given | | `SetStartBitrate 300000`, libwebrtc's default |
+
+With the patch no receive stream was rebuilt, and libwebrtc logged no "not connected to a VideoSink" and no codec
+collision for a video payload type.
+
+What it costs:
+
+- libwebrtc gets the start when the offer is made. The fmtp parameter took effect when the answer was applied, one
+  signalling round trip later (6 to 7 ms in the runs above). In between, the estimate can only move on feedback for
+  what the connection already sends.
+- The start is given before the offer becomes the local description. If libwebrtc then refuses the offer, the latch
+  stays unset and the next offer gives the start once more.
+- libwebrtc clamps a start given through the API between the connection's minimum and maximum of that moment. In
+  single PC mode the join has negotiated audio and video sections before anything is published, and the runs above
+  show no clamp. With two PeerConnections (the SDK's fallback when a server declines single PC mode; dillad's SFU
+  accepts it) a video can be the publisher connection's first section, and its start is then given under libwebrtc's
+  factory limits. `m150_release` has a 30 kb/s minimum and no maximum there (`pc/peer_connection_factory.cc`). Not
+  measured.
+- Upstream's rewrite stays in the file as dead code, and the SDK's log line still says "Applying
+  x-google-start-bitrate".
+
+The first form of this change (2026-12-24, commit `fa0ab28e1`) kept the rewrite and limited it to video sections that
+send. The same payload type then had a different fmtp in the sending section, so libwebrtc logged "A BUNDLE group
+contains a codec collision" at error level, twice for every later local offer, with the hint's value in the line. The
+desktop's default log filter lets libwebrtc's errors into the person's log file, and a screen share's hint follows its
+resolution and frame rate. That is why the rewrite went.
+
+Still logged, and not from this change: the same collision line for payload type 111, twice for each answer once a
+microphone is published, because the SFU returns `usedtx=1` in the published section only. It names opus parameters
+and nothing of a share. libwebrtc accepts those answers; the field trial `WebRTC-SdpBundlePayloadTypeCollisionCheck`
+would make it refuse them. Check that when the prebuilt libwebrtc changes.
+
+Pinned by:
+
+- dilla-media's `tests/vendored_livekit.rs`, in CI's `cargo test` of the desktop crates, on Linux. Cargo refuses
+  `cargo test -p livekit` from this workspace, because the package is outside it and has dev-dependencies. So the test
+  takes `compute_start_bitrate_kbps` with its constants, `apply_start_bitrate`, the block of `create_and_send_offer`
+  around the call and upstream's rewrite out of the vendored file as text, puts them between stand-ins for
+  libwebrtc's types, compiles that with `rustc --test` and runs it: six tests of its own and upstream's five of
+  `compute_start_bitrate_kbps`. They hold that the first video offer gives libwebrtc the start once, in bits per
+  second, with no minimum or maximum, and that the offer which becomes the local description is the one that came in,
+  byte for byte. The same file shows the pin failing on upstream's rewrite, on a start in kilobits, on a maximum
+  beside the start, and on a file without the patch.
+- dilla-media's `starting_a_camera_does_not_rebuild_the_videos_being_watched` (tests/live.rs, in CI's media call
+  tests): Bob watches Alice's camera and starts his own, and his receive stream for hers asks for no key frame across
+  that (`Call::received_video`, the inbound PLI count). On upstream's SDK it asked for one, because a recreated stream
+  starts without a key frame.
+
+Not pinned by a test: that libwebrtc's `SetBitrate` still moves the estimate. When the prebuilt libwebrtc or the SDK
+changes, run a call-peer with a logger at debug level and publish a first camera. libwebrtc must log
+`BWE Setting start bitrate to: 1000 kbps` at the offer and `SetStartBitrate 1000000` at the answer.
+
+Drop this change when upstream gives libwebrtc the start bitrate without rewriting a receive-only section. Remove this
+copy when both changes are gone.
 
 ## gpui-pre-wgpu 0.3.12
 

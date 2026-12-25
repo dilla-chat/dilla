@@ -763,15 +763,17 @@ fn three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new
     accounted(&mut b, &[&a_dev, &c_dev]);
 }
 
-/// Starting a camera rebuilds none of the videos being watched. A participant's first video publish writes a
-/// start-bitrate hint into its offer. LiveKit's SDK wrote it into every video section, the receive-only sections of
-/// the watched videos included, and libwebrtc then rebuilt each of their receive streams: every watched video froze
-/// for about half a second, and a packet in flight during the rebuild could leave one frozen for good
-/// (core/vendor/README.md, "livekit 0.11.0", the second change). Alice shares her camera and Bob watches it. Bob
-/// shares his own, which Alice sees, and he goes on seeing hers. Across that, his receive stream for her camera asks
-/// for no key frame: a rebuilt stream starts without one and asks at once, which is how this test failed before the
-/// change. The count is compared with the one before Bob's share and not with 0, because a first key frame that is
-/// slow to decode on a loaded machine is asked for again, which is no rebuild.
+/// Starting a camera rebuilds none of the videos being watched. A participant's first video publish comes with a start
+/// bitrate for libwebrtc. LiveKit's SDK wrote it into the offer, into every video section, the receive-only sections
+/// of the watched videos included, and libwebrtc then rebuilt each of their receive streams: every watched video
+/// froze for about half a second, and a packet in flight during the rebuild could leave one frozen for good. The
+/// vendored SDK hands the start bitrate to libwebrtc's API and leaves the offer alone (core/vendor/README.md,
+/// "livekit 0.11.0", the second change; tests/vendored_livekit.rs runs that code). Alice shares her camera and Bob
+/// watches it. Bob shares his own, which Alice sees, and he goes on seeing hers. Across that, his receive stream for
+/// her camera asks for no key frame: a rebuilt stream starts without one and asks at once, which is how this test
+/// fails on upstream's SDK. The count is compared with the one before Bob's share and not with 0, because a first key
+/// frame that is slow to decode on a loaded machine is asked for again, which is no rebuild. A rebuilt stream counts
+/// from zero, so equal counts can hide a rebuild in a run where the first stream had already asked.
 #[test]
 #[ignore = "needs dilla-testhost (Go) and the WASI core"]
 fn starting_a_camera_does_not_rebuild_the_videos_being_watched() {
@@ -805,7 +807,8 @@ fn starting_a_camera_does_not_rebuild_the_videos_being_watched() {
         Value::Null
     );
     sees_cameras(&mut a, &[(&b_dev, 5)], "Alice sees Bob's camera");
-    // 30 more frames of Alice's camera, about two seconds at the pattern's rate: it did not freeze.
+    // 30 more frames of Alice's camera, about two seconds at the pattern's rate: it did not stay frozen. That it did
+    // not freeze for the half second of a rebuild is what the key frame count below shows.
     sees_cameras(
         &mut b,
         &[(&a_dev, shown_before + 30)],

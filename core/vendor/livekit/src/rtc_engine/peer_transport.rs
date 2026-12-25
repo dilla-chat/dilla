@@ -332,6 +332,28 @@ impl PeerTransport {
         }
     }
 
+    /// DILLA PATCH: gives libwebrtc the start bitrate through its API, where upstream wrote it
+    /// into the offer. `PeerConnection::set_bitrate` reaches the bandwidth estimator of the
+    /// connection's shared `Call`, the one an `x-google-start-bitrate` in the SDP reaches, and
+    /// no SDP is rewritten for it. Only the start is set: a min or a max here would bound the
+    /// whole connection. Returns false when libwebrtc refuses it, so that the one-shot hint is
+    /// not spent. core/vendor/README.md, "livekit 0.11.0", has the reason. dilla-media's
+    /// tests/vendored_livekit.rs takes this function and the block that calls it out of this
+    /// file as text, compiles them and runs them, in CI.
+    fn apply_start_bitrate(peer_connection: &PeerConnection, start_bitrate_kbps: u32) -> bool {
+        let settings = BitrateSettings {
+            start_bitrate_bps: Some(u64::from(start_bitrate_kbps) * 1000),
+            ..Default::default()
+        };
+        match peer_connection.set_bitrate(settings) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("failed to set the start bitrate: {:?}", e.error_type);
+                false
+            }
+        }
+    }
+
     /// Munge SDP to add stereo=1 to opus audio fmtp lines for single PC mode
     /// As per the doc: "In single peer connection mode, the receiver sends the offer,
     /// hence does not know if the sender will send stereo. Therefore, stereo=1 is not set
@@ -393,6 +415,7 @@ impl PeerTransport {
     }
 
     /// Check if a codec string represents a video codec that should get start bitrate hint.
+    #[allow(dead_code)] // DILLA PATCH: only the rewrite below calls it.
     fn is_video_codec(codec: &str) -> bool {
         codec.starts_with("VP8/90000")
             || codec.starts_with("VP9/90000")
@@ -401,37 +424,10 @@ impl PeerTransport {
             || codec.starts_with("H265/90000")
     }
 
+    // DILLA PATCH: upstream's rewrite of the offer, no longer called (see `apply_start_bitrate`).
+    // It stays, with its tests, so that this file differs from upstream by the patch alone.
+    #[allow(dead_code)]
     fn munge_x_google_start_bitrate(sdp: &str, start_bitrate_kbps: u32) -> String {
-        // DILLA PATCH: only `m=video` sections that send get the hint. In single PC mode the offer
-        // also holds a receive-only section per subscribed video, and a changed fmtp there makes
-        // libwebrtc rebuild that video's receive stream (core/vendor/README.md, "livekit 0.11.0").
-        // An SDP is taken apart at its `m=` lines and each part comes back here on its own: the
-        // code below only ever sees one sending video section, every other part stays as it is.
-        let has = |part: &str, direction: &str| part.lines().any(|l| l.trim() == direction);
-        let no_send = |part: &str| has(part, "a=recvonly") || has(part, "a=inactive");
-        let mut starts = vec![0];
-        starts.extend(sdp.match_indices("\nm=").map(|(i, _)| i + 1));
-        if starts.len() > 1 {
-            starts.push(sdp.len());
-            // A section's own direction wins over the session part's, and with neither it sends
-            // (sendrecv is the default). A section that is not certain to send is not rewritten.
-            let session_sends = sdp.starts_with("m=") || !no_send(&sdp[..starts[1]]);
-            return starts
-                .windows(2)
-                .map(|w| &sdp[w[0]..w[1]])
-                .map(|part| {
-                    if session_sends || has(part, "a=sendonly") || has(part, "a=sendrecv") {
-                        Self::munge_x_google_start_bitrate(part, start_bitrate_kbps)
-                    } else {
-                        part.to_string()
-                    }
-                })
-                .collect();
-        }
-        if !sdp.starts_with("m=video ") || no_send(sdp) {
-            return sdp.to_string();
-        }
-
         // Detect what line ending the original SDP uses
         let uses_crlf = sdp.contains("\r\n");
         let eol = if uses_crlf { "\r\n" } else { "\n" };
@@ -619,21 +615,14 @@ impl PeerTransport {
                     inner.connection_setup_time.map(|t| t.as_millis())
                 );
 
-                let munged = Self::munge_x_google_start_bitrate(&sdp, start_kbps);
-                if munged != sdp {
-                    log::debug!("SDP munged successfully for video codec");
-                    match SessionDescription::parse(&munged, offer.sdp_type()) {
-                        Ok(parsed) => {
-                            offer = parsed;
-                            applied_start_bitrate = true;
-                        }
-                        Err(e) => log::warn!(
-                            "Failed to parse munged SDP, falling back to original offer: {e}"
-                        ),
-                    }
-                } else {
-                    log::debug!("SDP munging produced no changes");
-                }
+                // DILLA PATCH: the start bitrate goes to libwebrtc through its API, and this step
+                // leaves the offer as it is. Upstream rewrote the offer here: it put the hint
+                // into the fmtp of every video section (`munge_x_google_start_bitrate`). In
+                // single PC mode the offer also holds a receive-only section per subscribed
+                // video, and a changed fmtp there makes libwebrtc rebuild that video's receive
+                // stream (core/vendor/README.md, "livekit 0.11.0").
+                applied_start_bitrate =
+                    Self::apply_start_bitrate(&self.peer_connection, start_kbps);
             }
         }
 
@@ -1112,151 +1101,6 @@ a=fmtp:98 profile-id=0;x-google-start-bitrate=1000\n";
         assert!(!out.contains("x-google-start-bitrate=1000"));
         // ensure only one occurrence
         assert_eq!(out.matches("x-google-start-bitrate=").count(), 1);
-    }
-
-    // DILLA PATCH: the three tests below pin the per-section rewrite. dilla's workspace cannot run
-    // this crate's unit tests; core/vendor/README.md, "livekit 0.11.0", says how they are run and
-    // which dilla-media test pins the change in CI.
-    #[test]
-    fn the_start_bitrate_hint_leaves_receive_only_video_sections_untouched() {
-        // The shape of this SDK's single PC offer once a camera is published: a receive-only
-        // section per subscribed track, a send-only one for the camera, CRLF line endings.
-        let session = "v=0\r\n\
-o=- 0 0 IN IP4 127.0.0.1\r\n\
-s=-\r\n\
-t=0 0\r\n\
-a=group:BUNDLE 0 1 2 3 4 5\r\n";
-        let audio = "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n\
-a=mid:0\r\n\
-a=recvonly\r\n\
-a=rtpmap:111 opus/48000/2\r\n\
-a=fmtp:111 minptime=10;useinbandfec=1\r\n";
-        let watched = |mid: u32| {
-            format!(
-                "m=video 9 UDP/TLS/RTP/SAVPF 96 97 98\r\n\
-a=mid:{mid}\r\n\
-a=recvonly\r\n\
-a=rtpmap:96 VP8/90000\r\n\
-a=rtpmap:97 rtx/90000\r\n\
-a=fmtp:97 apt=96\r\n\
-a=rtpmap:98 VP9/90000\r\n\
-a=fmtp:98 profile-id=0\r\n"
-            )
-        };
-        let data = "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n\
-a=mid:2\r\n\
-a=sctp-port:5000\r\n";
-        let camera = |hint: &str| {
-            format!(
-                "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n\
-a=mid:3\r\n\
-a=sendonly\r\n\
-a=rtpmap:96 VP8/90000\r\n\
-{hint}\
-a=rtcp-fb:96 nack pli\r\n"
-            )
-        };
-        let stopped = "m=video 0 UDP/TLS/RTP/SAVPF 96\r\n\
-a=mid:5\r\n\
-a=inactive\r\n\
-a=rtpmap:96 VP8/90000\r\n";
-        // The camera sits between the two watched videos: what follows it stays as it was too.
-        let offer = |camera: &str| {
-            [session, audio, &watched(1), data, camera, &watched(4), stopped].concat()
-        };
-
-        let out = PeerTransport::munge_x_google_start_bitrate(&offer(&camera("")), 1000);
-
-        assert_eq!(
-            out,
-            offer(&camera("a=fmtp:96 x-google-start-bitrate=1000\r\n")),
-            "only the sending video section may change; every other byte stays as it was"
-        );
-    }
-
-    #[test]
-    fn the_hint_is_still_written_into_the_sending_video_section() {
-        // Each way the hint is written (a new fmtp line, appended to one, an old value replaced)
-        // still reaches a section that sends: one that says sendonly or sendrecv, and one that
-        // names no direction (sendrecv is SDP's default). A section that only receives the same
-        // codecs sits before it.
-        for direction in ["a=sendonly\r\n", "a=sendrecv\r\n", ""] {
-            let sdp = format!(
-                "v=0\r\n\
-o=- 0 0 IN IP4 127.0.0.1\r\n\
-s=-\r\n\
-t=0 0\r\n\
-m=video 9 UDP/TLS/RTP/SAVPF 96 102 104\r\n\
-a=mid:0\r\n\
-a=recvonly\r\n\
-a=rtpmap:96 VP8/90000\r\n\
-a=rtpmap:102 H264/90000\r\n\
-a=fmtp:102 packetization-mode=1;profile-level-id=42e01f\r\n\
-a=rtpmap:104 AV1/90000\r\n\
-m=video 9 UDP/TLS/RTP/SAVPF 96 102 104\r\n\
-a=mid:1\r\n\
-{direction}\
-a=rtpmap:96 VP8/90000\r\n\
-a=rtpmap:102 H264/90000\r\n\
-a=fmtp:102 packetization-mode=1;profile-level-id=42e01f\r\n\
-a=rtpmap:104 AV1/90000\r\n\
-a=fmtp:104 x-google-start-bitrate=300;level-idx=5\r\n"
-            );
-            let out = PeerTransport::munge_x_google_start_bitrate(&sdp, 900);
-            let sending = format!(
-                "a=mid:1\r\n\
-{direction}\
-a=rtpmap:96 VP8/90000\r\n\
-a=fmtp:96 x-google-start-bitrate=900\r\n\
-a=rtpmap:102 H264/90000\r\n\
-a=fmtp:102 packetization-mode=1;profile-level-id=42e01f;x-google-start-bitrate=900\r\n\
-a=rtpmap:104 AV1/90000\r\n\
-a=fmtp:104 x-google-start-bitrate=900;level-idx=5\r\n"
-            );
-            assert!(
-                out.ends_with(&sending),
-                "the sending section ({direction:?}) lost its hint: {out}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_video_section_that_is_not_certain_to_send_is_left_untouched() {
-        // Not certain to send, so never rewritten: a section that names a direction twice, and a
-        // section that names none below a session part that says recvonly or inactive (RFC 8866
-        // 6.7 lets the session part set the direction; libwebrtc writes one in every audio and
-        // video section and none in the session part, so its offers never get here).
-        for (session, section) in [
-            ("", "a=sendonly\r\na=recvonly\r\n"),
-            ("", "a=inactive\r\na=sendrecv\r\n"),
-            ("a=recvonly\r\n", ""),
-            ("a=inactive\r\n", ""),
-        ] {
-            let sdp = format!(
-                "v=0\r\n\
-o=- 0 0 IN IP4 127.0.0.1\r\n\
-s=-\r\n\
-t=0 0\r\n\
-{session}\
-m=video 9 UDP/TLS/RTP/SAVPF 96\r\n\
-{section}\
-a=rtpmap:96 VP8/90000\r\n"
-            );
-            let out = PeerTransport::munge_x_google_start_bitrate(&sdp, 1000);
-            assert_eq!(out, sdp, "session {session:?}, section {section:?}");
-        }
-
-        // The section's own direction wins over the session's.
-        let sdp = "v=0\r\n\
-o=- 0 0 IN IP4 127.0.0.1\r\n\
-s=-\r\n\
-t=0 0\r\n\
-a=recvonly\r\n\
-m=video 9 UDP/TLS/RTP/SAVPF 96\r\n\
-a=sendonly\r\n\
-a=rtpmap:96 VP8/90000\r\n";
-        let out = PeerTransport::munge_x_google_start_bitrate(sdp, 1000);
-        assert!(out.ends_with("a=rtpmap:96 VP8/90000\r\na=fmtp:96 x-google-start-bitrate=1000\r\n"));
     }
 
     #[test]
