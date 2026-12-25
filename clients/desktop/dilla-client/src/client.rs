@@ -415,6 +415,8 @@ impl SyncHooks for Hooks {
             && let Some(inner) = self.inner.get().and_then(Weak::upgrade)
         {
             crate::features::sync::group_joined(&inner);
+            // And what was refused it as an outsider is asked for again: its deleted messages' files.
+            crate::features::purge::on_back_in(&inner, group);
         }
     }
     fn trust_changed(&self) {}

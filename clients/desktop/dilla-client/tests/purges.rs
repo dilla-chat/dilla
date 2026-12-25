@@ -410,15 +410,11 @@ async fn a_row_of_a_channel_the_author_may_not_see_stays() {
     let w = world("purge-unseen").await;
     let sent = send_file(&w.b, w.channel, BODY).await;
     queue_refused(&w, &[sent]).await;
+    let path = overwrite_path(w.channel, &w.bob);
     // Alice's client is stopped, so nobody commits Bob's device out of the group.
     stop(w.a).await;
     stop(w.b).await;
     let socket = Socket::open(&w.host, &w.alice).await;
-    let path = format!(
-        "/v1/channels/{}/overwrites/1/{}",
-        w.channel.hex(),
-        hex(&w.bob.user_id)
-    );
     let deny = cbor(|e| {
         e.array(2).uint(0).uint(VIEW_CHANNEL.into());
     });
@@ -432,10 +428,23 @@ async fn a_row_of_a_channel_the_author_may_not_see_stays() {
     let b = start(&w.bob).await;
     wait_for(&b, WAIT, "the ready", |s| s.connection.readies >= 1).await;
     faults::fail_next(sent.group, faults::Step::Message, 0);
+    let asked = |step| faults::answers(sent.group, sent.seq, step);
     let left = PurgeReport { done: 0, left: 1 };
     assert_eq!(purge::run_once(&b).await, left);
+    // The ready's own run asked too, or not.
+    assert!(asked(faults::Step::Message).iter().all(|s| *s == 204));
+    let files = asked(faults::Step::Blob);
+    assert!(!files.is_empty(), "the file's delete was sent");
+    assert!(files.iter().all(|s| *s == 404), "{files:?}");
+    assert!(faults::marked(&b, sent.group, sent.seq));
     assert_eq!(queued(&b).await, 1);
     assert_eq!(fetch(&w.host, &w.alice, w.channel, sent.blob).await, 200);
+}
+
+/// Where Bob's own exception in the channel is written.
+fn overwrite_path(channel: ChannelId, bob: &Person) -> String {
+    let bob = hex(&bob.user_id);
+    format!("/v1/channels/{}/overwrites/1/{bob}", channel.hex())
 }
 
 /// Bob's device is out of the group and does not know it yet: the instance answers 404 for the message, as for one that
@@ -473,6 +482,110 @@ async fn a_row_of_a_group_the_device_was_removed_from_stays() {
     let left = PurgeReport { done: 0, left: 1 };
     assert_eq!(purge::run_once(&b).await, left);
     assert_eq!(queued(&b).await, 1);
+}
+
+/// Bob's message with a file is deleted by him and his purge of it refused; while his app is closed his device is taken
+/// out of the group. The channel is closed to him until [`let_back`]; then nobody takes his device back in (Alice's
+/// client is stopped): his own does.
+async fn removed(tag: &str) -> (Host, Person, Person, ChannelId, Sent) {
+    let w = world(tag).await;
+    let sent = send_file(&w.b, w.channel, BODY).await;
+    queue_refused(&w, &[sent]).await;
+    stop(w.b).await;
+    w.a.server_admin()
+        .set_overwrite(w.community, w.channel, 1, w.bob.user_id, 0, VIEW_CHANNEL)
+        .wait()
+        .await
+        .expect("the channel is closed to bob");
+    poll(WAIT, "bob's device out of the group", || async {
+        (member_read(&w.host, &w.bob, sent.group).await == 404).then_some(())
+    })
+    .await;
+    stop(w.a).await;
+    faults::fail_next(sent.group, faults::Step::Message, 0);
+    (w.host, w.alice, w.bob, w.channel, sent)
+}
+
+/// The channel is open to Bob again.
+async fn let_back(host: &Host, alice: &Person, bob: &Person, channel: ChannelId) {
+    let socket = Socket::open(host, alice).await;
+    let path = overwrite_path(channel, bob);
+    let (status, _) = socket.request("DELETE", path, Vec::new()).await;
+    assert_eq!(status, 204, "the channel is open to bob again");
+}
+
+/// Whether the instance still holds the ciphertext of `sent`.
+async fn message_held(host: &Host, who: &Person, sent: Sent) -> bool {
+    let socket = Socket::open(host, who).await;
+    let (group, seq) = (hex(&sent.group), sent.seq);
+    let path = format!("/v1/groups/{group}/messages?from={seq}&limit=1");
+    let (status, rows) = socket.request("GET", path, Vec::new()).await;
+    assert_eq!(status, 200);
+    decode_strict(&rows, |d| {
+        d.array_len()?;
+        let n = d.array_len()?;
+        assert_eq!(d.uint()?, seq);
+        d.skip()?;
+        d.skip()?;
+        let held = d.opt_bytes()?.is_some();
+        for _ in 4..n {
+            d.skip()?;
+        }
+        Ok(held)
+    })
+    .unwrap()
+}
+
+/// Bob's device comes back into the group between the refusal of a message's delete and the read that tells what the
+/// refusal meant. The read is then answered, and says nothing about the message: it is still on the server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_rejoin_after_a_refused_delete_does_not_drop_the_message() {
+    let (host, alice, bob, channel, sent) = removed("purge-rejoin").await;
+    let mut hold = faults::hold_after_404(sent.group);
+    let b = start(&bob).await;
+    hold.engaged().await;
+    let_back(&host, &alice, &bob, channel).await;
+    poll(WAIT, "bob's device back in the group", || async {
+        (member_read(&host, &bob, sent.group).await == 200).then_some(())
+    })
+    .await;
+    assert!(message_held(&host, &alice, sent).await);
+    drop(hold);
+    queue_empty(&b).await;
+    assert!(
+        !message_held(&host, &alice, sent).await,
+        "the row went and the message stayed"
+    );
+    assert_eq!(fetch(&host, &alice, channel, sent.blob).await, 404);
+}
+
+/// A row refused while Bob's device was out of the group is asked for again when it is back in, on the same connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_row_refused_outside_the_group_is_asked_for_once_back_in() {
+    let (host, alice, bob, channel, sent) = removed("purge-back").await;
+    let b = start(&bob).await;
+    let answers = || faults::answers(sent.group, sent.seq, faults::Step::Message);
+    poll(WAIT, "the refused row", || async {
+        (answers() == [404]).then_some(())
+    })
+    .await;
+    // After the run in flight: the row is refused and still queued.
+    let left = PurgeReport { done: 0, left: 1 };
+    assert_eq!(purge::run_once(&b).await, left);
+    let_back(&host, &alice, &bob, channel).await;
+    // Bob opens the channel once his app shows it again, which takes his device back into the group.
+    wait_for(&b, WAIT, "the channel", |s| s.channel(channel).is_some()).await;
+    poll(WAIT, "the opened channel", || async {
+        b.open_channel(channel).await.unwrap().ok()
+    })
+    .await;
+    queue_empty(&b).await;
+    assert_eq!(b.state().borrow().connection.readies, 1, "no new ready");
+    assert_eq!(answers().last(), Some(&204));
+    assert!(!message_held(&host, &alice, sent).await);
+    assert_eq!(fetch(&host, &alice, channel, sent.blob).await, 404);
 }
 
 /// Bob deletes `sent` while every purge of the group is refused, until the caller lifts it: the rows wait in his queue,

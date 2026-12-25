@@ -9,9 +9,9 @@
 //! see" is no proof that anything is gone: the row stays until this device can see the channel again.
 //!
 //! It runs after every ready, over every row, and after a group changed (every applied deletion reports one), over the
-//! rows no run failed at since that ready: a refusal is tried again on the next ready, never on every message. A row the
-//! instance refuses does not keep the next one waiting. One run at a time. The core is asked between requests, never held
-//! across one, and everything runs on the client's runtime.
+//! rows no run failed at since that ready: a refusal is tried again on the next ready, or once this device is back in the
+//! row's group, never on every message. A row the instance refuses does not keep the next one waiting. One run at a time.
+//! The core is asked between requests, never held across one, and everything runs on the client's runtime.
 //!
 //! Logs carry counts and a code, nothing that names a message, a file or a channel.
 
@@ -22,7 +22,8 @@ use std::time::Duration;
 use crate::client::{Client, Inner};
 use crate::http::routes as r;
 use crate::state::{ChannelId, hex};
-use crate::sync::api::{ApiError, try_core};
+use crate::sync::GroupRow;
+use crate::sync::api::{ApiError, HealState, try_core};
 use crate::sync::value::{DecodeError, Rows, arr, bin16, bin32, uint};
 
 /// The group state (`GroupRow::state`) of a group this device is an active member of.
@@ -76,25 +77,39 @@ fn decode(raw: &[u8]) -> Result<Vec<Row>, DecodeError> {
 pub(crate) struct Runs {
     /// Held for the whole of a run: runs never overlap. It guards no data, so nothing but another run waits on it.
     running: tokio::sync::Mutex<()>,
-    /// The run asked for and not started yet, and whether it goes over failed rows too.
-    asked: Mutex<Option<bool>>,
-    /// The rows a run failed at since the last ready, left alone until the next one.
+    /// The run asked for and not started yet.
+    asked: Mutex<Option<Wish>>,
+    /// The rows a run failed at since the last ready, left alone until the next one, or until this device is back in
+    /// their group.
     failed: Mutex<HashSet<([u8; 16], u64)>>,
+}
+
+/// What a run is asked to go over besides the rows no run failed at.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Wish {
+    /// Every failed row (a ready).
+    all: bool,
+    /// The failed rows of the groups this device is back in.
+    back_in: HashSet<[u8; 16]>,
 }
 
 impl Runs {
     /// Notes that a run is wanted. Answers whether the caller starts it: `false` when one is already waiting to start,
     /// which then covers this wish too.
-    fn ask(&self, retry: bool) -> bool {
+    fn ask(&self, wish: Wish) -> bool {
         let mut asked = lock(&self.asked);
         let start = asked.is_none();
-        *asked = Some(asked.unwrap_or(false) || retry);
+        let waiting = asked.get_or_insert_default();
+        waiting.all |= wish.all;
+        waiting.back_in.extend(wish.back_in);
         start
     }
 
-    /// The waiting run starts: a wish from now on is one more run after it.
-    fn start(&self) -> bool {
-        lock(&self.asked).take().unwrap_or(false)
+    /// The waiting run starts, after the one before it ended (so that what that one failed at is covered too): a wish
+    /// from now on is one more run after it. The rows it is to try again are no longer failed ones.
+    fn start(&self) {
+        let wish = lock(&self.asked).take().unwrap_or_default();
+        lock(&self.failed).retain(|(group, _)| !wish.all && !wish.back_in.contains(group));
     }
 }
 
@@ -105,24 +120,42 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Every ready: the whole queue, what failed before included. The first one after an update also carries out the deletes
 /// an earlier version recorded and never acted on.
 pub(crate) fn on_ready(inner: &Arc<Inner>) {
-    request(inner, true);
+    let all = true;
+    request(
+        inner,
+        Wish {
+            all,
+            ..Wish::default()
+        },
+    );
 }
 
 /// A group changed: a deletion applied in it may have queued a purge.
 pub(crate) fn on_group_changed(inner: &Arc<Inner>) {
-    request(inner, false);
+    request(inner, Wish::default());
 }
 
-fn request(inner: &Arc<Inner>, retry: bool) {
-    if !inner.purges().ask(retry) {
+/// This device is a member of `group` again: what the instance refused it as an outsider is asked for once more.
+pub(crate) fn on_back_in(inner: &Arc<Inner>, group: [u8; 16]) {
+    request(
+        inner,
+        Wish {
+            back_in: HashSet::from([group]),
+            ..Wish::default()
+        },
+    );
+}
+
+fn request(inner: &Arc<Inner>, wish: Wish) {
+    if !inner.purges().ask(wish) {
         return;
     }
     let weak = Arc::downgrade(inner);
     drop(inner.spawn(async move {
         if let Some(inner) = weak.upgrade() {
             let _one = inner.purges().running.lock().await;
-            let retry = inner.purges().start();
-            run(&inner, retry).await;
+            inner.purges().start();
+            run(&inner).await;
         }
         Ok(())
     }));
@@ -132,7 +165,8 @@ fn request(inner: &Arc<Inner>, retry: bool) {
 pub async fn run_once(client: &Client) -> PurgeReport {
     let inner = client.inner();
     let _one = inner.purges().running.lock().await;
-    run(inner, true).await
+    lock(&inner.purges().failed).clear();
+    run(inner).await
 }
 
 /// Why a row stays queued.
@@ -149,6 +183,8 @@ enum Failure {
 impl From<ApiError> for Failure {
     fn from(e: ApiError) -> Self {
         match e.status {
+            // The account owes its second factor: every request is refused until it is given.
+            403 if e.code == "E_FACTOR_REQUIRED" => Self::Run(e.code),
             401 | 429 => Self::Run(e.code),
             400..=499 => Self::Row(e.code),
             _ => Self::Run(e.code),
@@ -156,12 +192,8 @@ impl From<ApiError> for Failure {
     }
 }
 
-/// One run, in the queue's order, over every row (`retry`, which forgets what failed before) or those no run failed at.
-/// Every row is tried at most once.
-async fn run(inner: &Inner, retry: bool) -> PurgeReport {
-    if retry {
-        lock(&inner.purges().failed).clear();
-    }
+/// One run, in the queue's order, over the rows not marked as failed. Every row is tried at most once.
+async fn run(inner: &Inner) -> PurgeReport {
     let rows = match try_core(inner.engine().core(), |c| c.purges()).await {
         Ok(Ok(raw)) => decode(&raw).map_err(|_| "undecodable"),
         Ok(Err(e)) => Err(e.code),
@@ -175,19 +207,16 @@ async fn run(inner: &Inner, retry: bool) -> PurgeReport {
         }
     };
     let total = rows.len();
-    {
-        let failed = lock(&inner.purges().failed);
-        rows.retain(|row| !failed.contains(&(row.group, row.seq)));
-    }
     if !rows.is_empty() {
-        // A device outside the group is refused everything of it: the row waits until this device is back in.
+        // A device outside the group is refused everything of it: the row waits until this device is back in, and is then
+        // asked for whatever it was refused before.
         let groups = inner.engine().groups().await;
-        let active: HashSet<_> = groups
-            .iter()
-            .filter(|g| g.state == ACTIVE)
-            .map(|g| g.group_id)
-            .collect();
-        rows.retain(|row| active.contains(&row.group));
+        let (active, outside): (Vec<_>, Vec<_>) = groups.iter().partition(|g| g.state == ACTIVE);
+        let ids = |of: Vec<&GroupRow>| of.iter().map(|g| g.group_id).collect::<HashSet<_>>();
+        let (active, outside) = (ids(active), ids(outside));
+        let mut failed = lock(&inner.purges().failed);
+        failed.retain(|(group, _)| !outside.contains(group));
+        rows.retain(|r| active.contains(&r.group) && !failed.contains(&(r.group, r.seq)));
     }
     let mut done = 0;
     let mut refused: Option<(usize, String)> = None;
@@ -239,10 +268,9 @@ fn going_on(inner: &Inner) -> Result<(), Failure> {
 async fn carry_out(inner: &Inner, row: &Row) -> Result<(), Failure> {
     going_on(inner)?;
     if delete_message(inner, row).await? == 404 {
-        // No such message, or this device is not in the group: the instance does not say which. A read only a member is
-        // answered tells them apart (its 404 leaves the row).
-        going_on(inner)?;
-        inner.api().get_group_heal_state(&row.group).await?;
+        #[cfg(feature = "testing")]
+        faults::after_404(row.group).await;
+        delete_as_member(inner, row).await?;
     }
     for blob in &row.blobs {
         going_on(inner)?;
@@ -261,34 +289,80 @@ async fn carry_out(inner: &Inner, row: &Row) -> Result<(), Failure> {
     }
 }
 
+/// The message's delete after a 404, which the instance answers both for a message it does not hold and to a device
+/// outside the group. The delete is sent again between two reads only a member is answered, and its second 404 means
+/// "no such message" only when nothing can have changed the members in between ([`same_members`]). A device that comes
+/// back into the group meanwhile gets its message deleted here, or keeps the row.
+async fn delete_as_member(inner: &Inner, row: &Row) -> Result<(), Failure> {
+    going_on(inner)?;
+    let before = inner.api().get_group_heal_state(&row.group).await?;
+    going_on(inner)?;
+    if delete_message(inner, row).await? == 404 {
+        going_on(inner)?;
+        let after = inner.api().get_group_heal_state(&row.group).await?;
+        if !same_members(&before, &after) {
+            return Err(Failure::Row("E_EPOCH_MOVED".into()));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the group had the same members all the way from one answer to the next. The instance writes a group's members
+/// only with a commit, in the transaction that raises its epoch, or with the heal after a restore, which can keep the
+/// epoch: a restore raises the generation and marks every group as needing a heal. Each answer reads the epoch before it
+/// looks the device up, so with equal epochs the first lookup, the delete and the second lookup all lie in one epoch.
+fn same_members(before: &HealState, after: &HealState) -> bool {
+    let healed = !before.needs_heal && !after.needs_heal;
+    healed && (before.generation, before.epoch) == (after.generation, after.epoch)
+}
+
 /// The status of the answer: 204, or 404 (the route takes both).
 async fn delete_message(inner: &Inner, row: &Row) -> Result<u16, ApiError> {
     #[cfg(feature = "testing")]
     faults::check(row.group, row.seq, faults::Step::Message)?;
-    inner
+    let answer = inner
         .api()
         .socket_route::<r::DeleteGroupMessage>(&[&hex(&row.group), &row.seq.to_string()], None)
         .await
-        .map(|(status, _)| status)
+        .map(|(status, _)| status);
+    #[cfg(feature = "testing")]
+    faults::answered(
+        row.group,
+        row.seq,
+        faults::Step::Message,
+        answer.as_ref().map_or_else(|e| e.status, |s| *s),
+    );
+    answer
 }
 
 async fn delete_blob(inner: &Inner, row: &Row, blob: &[u8; 32]) -> Result<(), ApiError> {
     #[cfg(feature = "testing")]
     faults::check(row.group, row.seq, faults::Step::Blob)?;
-    inner
+    let answer = inner
         .api()
         .http_route::<r::DeleteBlob>(&[&row.channel.hex(), &hex(blob)], r::NoBody, true)
-        .await
+        .await;
+    #[cfg(feature = "testing")]
+    faults::answered(
+        row.group,
+        row.seq,
+        faults::Step::Blob,
+        answer.as_ref().map_or_else(|e| e.status, |()| 204),
+    );
+    answer
 }
 
-/// Test-only fault injection (feature `testing`): the next requests a purge makes for one group's rows are refused before
-/// they are sent.
+/// Test-only (feature `testing`): the next requests a purge makes for one group's rows are refused before they are sent,
+/// or a run waits at a chosen point; and what a test asks of the job's state.
 #[cfg(feature = "testing")]
 pub mod faults {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
+    use tokio::sync::watch;
+
     use super::lock;
+    use crate::client::Client;
     use crate::sync::api::ApiError;
 
     /// The two requests of a purge.
@@ -343,6 +417,67 @@ pub mod faults {
             .map_or(0, |f| f.failed)
     }
 
+    /// What the instance answered each request, in order.
+    type Answers = HashMap<([u8; 16], u64, Step), Vec<u16>>;
+    static ANSWERS: Mutex<Option<Answers>> = Mutex::new(None);
+
+    /// The statuses the instance answered the requests of `step` for the row of `seq` in `group` (an injected refusal is
+    /// none).
+    pub fn answers(group: [u8; 16], seq: u64, step: Step) -> Vec<u16> {
+        lock(&ANSWERS)
+            .as_ref()
+            .and_then(|m| m.get(&(group, seq, step)).cloned())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn answered(group: [u8; 16], seq: u64, step: Step, status: u16) {
+        lock(&ANSWERS)
+            .get_or_insert_with(HashMap::new)
+            .entry((group, seq, step))
+            .or_default()
+            .push(status);
+    }
+
+    /// Whether `client` leaves the row of `seq` in `group` alone until the next ready.
+    pub fn marked(client: &Client, group: [u8; 16], seq: u64) -> bool {
+        lock(&client.inner().purges().failed).contains(&(group, seq))
+    }
+
+    type Holds = HashMap<[u8; 16], (watch::Sender<bool>, watch::Receiver<bool>)>;
+    static HOLDS: Mutex<Option<Holds>> = Mutex::new(None);
+
+    /// A run held; it goes on when this is dropped.
+    pub struct Hold {
+        engaged: watch::Receiver<bool>,
+        _go: watch::Sender<bool>,
+    }
+
+    impl Hold {
+        /// Waits until a run waits on this hold.
+        pub async fn engaged(&mut self) {
+            let _ = self.engaged.wait_for(|on| *on).await;
+        }
+    }
+
+    /// The next run whose message delete in `group` is answered 404 waits there, before it asks anything else.
+    pub fn hold_after_404(group: [u8; 16]) -> Hold {
+        let (engage, engaged) = watch::channel(false);
+        let (go, gone) = watch::channel(false);
+        lock(&HOLDS)
+            .get_or_insert_with(HashMap::new)
+            .insert(group, (engage, gone));
+        Hold { engaged, _go: go }
+    }
+
+    pub(super) async fn after_404(group: [u8; 16]) {
+        let held = lock(&HOLDS).as_mut().and_then(|m| m.remove(&group));
+        if let Some((engage, mut go)) = held {
+            engage.send_replace(true);
+            // Ends when the hold is dropped.
+            while go.changed().await.is_ok() {}
+        }
+    }
+
     pub(super) fn check(group: [u8; 16], seq: u64, step: Step) -> Result<(), ApiError> {
         let mut faults = lock(&FAIL);
         let Some(faults) = faults.as_mut() else {
@@ -365,16 +500,68 @@ pub mod faults {
 mod tests {
     use super::*;
 
+    fn all() -> Wish {
+        Wish {
+            all: true,
+            ..Wish::default()
+        }
+    }
+
+    fn back_in(group: u8) -> Wish {
+        Wish {
+            back_in: HashSet::from([[group; 16]]),
+            ..Wish::default()
+        }
+    }
+
     /// A burst of group changes is one run, and one more for what came after that run started.
     #[test]
     fn wishes_for_a_run_that_has_not_started_are_one_run() {
         let runs = Runs::default();
-        assert!(runs.ask(false), "the first wish starts a run");
-        assert!(!runs.ask(true), "the waiting run covers it");
-        assert!(!runs.ask(false));
-        assert!(runs.start(), "a ready among the wishes: failed rows too");
-        assert!(runs.ask(false), "asked during the run: one more after it");
-        assert!(!runs.start(), "no ready among them this time");
+        let failed = |groups: &[u8]| {
+            lock(&runs.failed).extend(groups.iter().map(|g| ([*g; 16], 7)));
+        };
+        let left = || {
+            let mut left: Vec<_> = lock(&runs.failed).iter().map(|(g, _)| g[0]).collect();
+            left.sort_unstable();
+            left
+        };
+        failed(&[1, 2, 3]);
+        assert!(runs.ask(Wish::default()), "the first wish starts a run");
+        assert!(!runs.ask(back_in(1)), "the waiting run covers it");
+        assert!(!runs.ask(back_in(2)));
+        assert!(!runs.ask(Wish::default()));
+        runs.start();
+        assert_eq!(left(), [3], "the groups this device is back in");
+        assert!(
+            runs.ask(back_in(1)),
+            "asked during the run: one more after it"
+        );
+        failed(&[1]);
+        runs.start();
+        assert_eq!(left(), [3], "what the run before failed at is covered");
+        assert!(runs.ask(Wish::default()));
+        runs.start();
+        assert_eq!(left(), [3], "a group change tries nothing again");
+        assert!(runs.ask(all()));
+        runs.start();
+        assert!(left().is_empty(), "a ready: every failed row");
+    }
+
+    #[test]
+    fn only_one_epoch_of_one_generation_has_the_same_members() {
+        let at = |epoch, generation, needs_heal| HealState {
+            epoch,
+            next_seq: 9,
+            generation,
+            needs_heal,
+        };
+        let state = at(4, 1, false);
+        assert!(same_members(&state, &state));
+        assert!(!same_members(&state, &at(5, 1, false)), "a commit");
+        assert!(!same_members(&state, &at(4, 2, false)), "a restore");
+        assert!(!same_members(&at(4, 1, true), &state), "a heal between");
+        assert!(!same_members(&state, &at(4, 1, true)));
     }
 
     #[test]
