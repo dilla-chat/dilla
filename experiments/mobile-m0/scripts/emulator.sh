@@ -19,15 +19,19 @@ log="$ANDROID_AVD_HOME/m0.log"
 running() {
   local pid
   pid=$(cat "$pid_file" 2>/dev/null) || return 1
-  { tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null | grep -q -- "-avd m0 " || return 1
+  { tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null | grep -q -- "-avd m0 -port $port " || return 1
   echo "$pid"
 }
 
-# Makes the spikes' adb key if there is none, and refuses the owner's. Only hashes are compared, nothing is printed.
+# Makes the spikes' adb key if there is none, and refuses a missing half and the owner's. Only hashes are compared, nothing
+# is printed. Called with `||`, where `set -e` does not count: each step answers for itself.
 own_key() {
   local key="$ANDROID_USER_HOME/adbkey" file
-  if [ ! -e "$key" ] || [ ! -e "$key.pub" ]; then adb keygen "$key"; fi
+  if [ ! -s "$key" ] || [ ! -s "$key.pub" ]; then
+    adb keygen "$key" || { echo "emulator.sh: adb keygen failed" >&2; return 1; }
+  fi
   for file in adbkey adbkey.pub; do
+    [ -s "$ANDROID_USER_HOME/$file" ] || { echo "emulator.sh: adb keygen made no $file" >&2; return 1; }
     [ -e "$HOME/.android/$file" ] || continue
     if [ "$(sha256sum <"$HOME/.android/$file")" = "$(sha256sum <"$ANDROID_USER_HOME/$file")" ]; then
       echo "emulator.sh: $ANDROID_USER_HOME/$file is a copy of the one in ~/.android: remove the copy" >&2
@@ -55,9 +59,13 @@ start() {
       >"$log" 2>&1 </dev/null &
     echo $! >"$pid_file"
   fi
+  local pid
+  pid=$(cat "$pid_file")
   for _ in $(seq 150); do
-    running >/dev/null || { echo "emulator.sh: it ended while starting, see $log" >&2; return 1; }
-    if [ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
+    # At first the pid may still be this shell's own child, which is about to become the emulator: alive, and not ours yet.
+    if ! running >/dev/null; then
+      kill -0 "$pid" 2>/dev/null || { echo "emulator.sh: it ended while starting, see $log" >&2; return 1; }
+    elif [ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
       echo "$serial"
       return 0
     fi

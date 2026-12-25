@@ -62,8 +62,9 @@ gave 22.98 and 18.65 ms for the slowest open, and 30.31 and 31.62 ms for the slo
 
 ### The Android emulator
 
-Device `android-emulator`: the one of a4, on the computer of the baseline, 4 processors and 4 GB, at the lowest priority
-(`nice` 19). Its speed is that desktop computer's and no phone's: `record.mjs` refuses these numbers for a1 and a2.
+Device `android-emulator`: the one of a4, on the computer of the baseline, 4 processors and 4 GB. It was started at
+`nice` 19 and may have run at 9: a rule of `ananicy-cpp` for qemu on this computer, seen afterwards. The measured library has
+the feature `selftest`, which adds code and changes nothing the store runs. The emulator's speed is that desktop computer's and no phone's: `record.mjs` refuses these numbers for a1 and a2.
 Load average of the computer before and after: 9.91 and 15.13, because other builds ran beside it.
 
 | | n | maximum | median | 95th percentile |
