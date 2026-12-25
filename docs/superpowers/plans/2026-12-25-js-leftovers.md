@@ -96,3 +96,19 @@ Runs last.
 - [ ] **Step 3:** every npm script still works: `npm run check:ci`, `test:ci-check`, `check:docs`, `check:private-refs`, `check:desktop-auth`, `check:socket-routes`, `npm test -w @dilla/protocol-vectors`, `node --test clients/desktop/strings/*.test.ts clients/desktop/design/*.test.ts`, `node scripts/gen-gpui-strings.mjs --check` (or its check form).
 - [ ] **Step 4:** comments and documents: the strings are "the desktop app's strings", not the web client's; `CONTRIBUTING.md` and `docs/dev/testing.md` describe the JS that is left and why (scripts, the vector generator, the sign-in page's build). Regenerate `strings.rs` if its header changes and check nothing else in it moved.
 - [ ] **Step 5:** commit.
+
+### Task 6: The test host loses its parity-world code
+
+Added 2026-12-25 after Task 4: with the web shooter and `parity_world` gone, the test host's parity routes and two host launchers have no caller (confirmed by Task 4's review: `task-4-review.md`, "Leftover").
+
+**Files:**
+- Delete: `cmd/dilla-testhost/parity_calls.go`, `parity_calls_test.go`, `parity_fixture.go`, `parity_fixture_test.go` (460 lines), and their wiring in `cmd/dilla-testhost/main.go` (the `/debug/parity/*` routes and whatever flags or fields exist only for them).
+- Modify: `clients/desktop/dilla-client/src/testing/host.rs`: remove `start_host_with_sfu`, `start_bot_host_with_web` and the `Sfu::Parity` variant with the code only it reaches; fix the comment at `clients/desktop/dilla-desktop/tests/soundboard_e2e.rs:163` that names `start_host_with_sfu`.
+- Keep: the `-web-root` flag and its test (`web_root_test.go`): the music and call test hosts use it. Keep everything named `parity_fixture` in the desktop crate's tests and the `dilla_parity` crate: those are the native golden screens, a different thing.
+
+- [ ] **Step 1:** prove each item dead before deleting: `git grep -n` for every exported name, route path (`/debug/parity`), flag and environment variable the four Go files and the two Rust functions define, across `*.go`, `*.rs`, `*.mjs`, `*.sh`, workflows and docs (outside `docs/superpowers`, `docs/releases`). A name with a live caller stays, with its smallest dependency set, and the report says who calls it.
+- [ ] **Step 2:** delete; then remove what the deletion orphans (helpers, imports, struct fields, flags, constants used only by the deleted code), one level at a time, until `go vet -tags dilla_testhost ./cmd/dilla-testhost/` and `golangci-lint` are clean with no unused warnings.
+- [ ] **Step 3:** `go build -tags dilla_testhost ./cmd/dilla-testhost`, `go test -tags dilla_testhost ./cmd/dilla-testhost/ -count=1`, `gofmt -l`.
+- [ ] **Step 4:** Rust: `cargo check -p dilla-client --features testing --all-targets --locked` and `cargo check -p dilla-desktop --all-targets --locked` (shared target, 2 jobs), clippy `-D warnings` on both with the features CI uses. No test may be deleted that tests anything other than the removed code.
+- [ ] **Step 5:** documents that describe the test host's routes or launchers (`docs/dev/testing.md`, `clients/desktop/README.md`, `protocol/` if any names `/debug/parity`): say what is true now. `npm run check:docs`, `check:private-refs`, `check:ci`.
+- [ ] **Step 6:** commit (Go and Rust separately).
