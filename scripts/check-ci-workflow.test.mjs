@@ -1257,8 +1257,8 @@ function releaseProblems(edit) {
   return checkReleaseWorkflow(releaseFixture(edited));
 }
 
-function assertReported(problems, needle) {
-  assert.ok(problems.some((p) => p.includes(needle)), `want a problem naming ${needle}:\n${problems.join('\n')}`);
+function assertReported(problems, needle, what = '') {
+  assert.ok(problems.some((p) => p.includes(needle)), `${what && `${what}: `}want a problem naming ${needle}:\n${problems.join('\n')}`);
 }
 
 test('the real release workflow passes every rule', () => {
@@ -3468,6 +3468,86 @@ test('publish_rechecks_the_draft_after_the_wait_and_publishes_last', () => {
   const checkoutText = '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n';
   // The tag's own files never run after the go.
   assertReported(gpuiSignProblems(inJob('publish', checkoutText, checkoutText.replace('        with:\n', '        with:\n          ref: ${{ needs.gate.outputs.sha }}\n'))), "it runs main's code only");
+});
+
+// The re-review's Minor 4: GitHub looks up contexts, their members and secret names without regard to case, and a['b'] is
+// a.b. Each spelling below was read by GitHub and not seen by the rule that refuses the plain one.
+const SECRET_SPELLINGS = ['secrets.CSC_LINK', 'SECRETS.CSC_LINK', 'Secrets.csc_link', "SECRETS['CSC_LINK']", "secrets [ 'csc_link' ]", 'SECRETS . CSC_LINK', "format('}}{0}', SECRETS.CSC_LINK)"];
+test('a secret is refused in every spelling GitHub reads', () => {
+  const FETCH = '      - name: Fetch the signed feed\n';
+  for (const secret of SECRET_SPELLINGS) {
+    const value = `"\${{ ${secret} }}"`;
+    const extraStep = (t) => mustChange(t, '    steps:\n', `    steps:\n      - name: Extra\n        run: 'true'\n        env:\n          X: ${value}\n`);
+    // desktop-sign.yml: a step's env, a step's name (outside its env), and the job's env; and publish names none.
+    const inEnv = inJob('publish', FETCH, `${FETCH}        env:\n          CSC_LINK: ${value}\n`);
+    assertReported(gpuiSignProblems(inEnv), 'job "publish" step "Fetch the signed feed" names a secret it may not', secret);
+    assertReported(signReach(inEnv), 'job "publish" enters environment: desktop-publish and names a secret', secret);
+    assertReported(gpuiSignProblems(inJob('publish', FETCH, `      - name: ${value}\n`)), 'names a secret outside its env', secret);
+    assertReported(gpuiSignProblems(inJob('publish', '      VERSION: ${{ needs.gate.outputs.version }}\n', `      VERSION: \${{ needs.gate.outputs.version }}\n      X: ${value}\n`)), 'job "publish" names a secret at job level', secret);
+    // desktop-release.yml reads none, in an expression or outside one.
+    assertReported(gpuiReleaseProblems(extraStep), 'names secrets', secret);
+    // desktop-gpui.yml's package jobs, which run on pull requests, and server.yml's watcher.
+    for (const [job, needle] of [['gpui-mac-package', 'gpui-mac-package is a PR build: no secrets'], ['gpui-win-package', 'reads no secret']]) {
+      const root = mkdtempSync(join(TEST_ROOT, 'dilla-secret-'));
+      mkdirSync(join(root, '.github', 'workflows'), { recursive: true });
+      const edited = yaml.load(REAL_GPUI);
+      edited.jobs[job].steps.push({ name: 'Extra', run: 'true', env: { X: `\${{ ${secret} }}` } });
+      writeFileSync(join(root, GPUI), yaml.dump(edited));
+      assertReported(checkDesktopGpuiWorkflow(root), needle, secret);
+    }
+    assertReported(checkServerWorkflow(fixture(REAL_CI.replace('          CI_COMPLETION_JOBS:', `          X: ${value}\n          CI_COMPLETION_JOBS:`))), 'unsafe watchdog', secret);
+    // releases-feed.yml: only its two pinned steps, exactly as written.
+    assertReported(releasesFeedProblems(extraStep), 'names a secret it may not', secret);
+    // server-release.yml and the re-run workflow read none.
+    assertReported(checkReleaseWorkflow(releaseRoot({ '.github/workflows/server-release.yml': extraStep })), 'names secrets', secret);
+    assertReported(rerunProblems(extraStep), 'uses no secrets beyond GITHUB_TOKEN', secret);
+  }
+});
+
+test('a secret read without its name is refused in every spelling, on one line or over two', () => {
+  const reach = (expr) => signReach(inJob('gate', '    steps:\n', `    steps:\n      - name: Extra\n        run: 'true'\n        env:\n          X: >-\n            ${expr}\n`));
+  for (const [expr, what] of [
+    ['${{ TOJSON(SECRETS) }}', 'toJSON(secrets)'], ['${{ toJSON(\n              Secrets) }}', 'toJSON(secrets)'],
+    ["${{ SECRETS['CSC_LINK'] }}", 'secrets[...]'], ["${{ Secrets [format('CSC_{0}', 'LINK')] }}", 'secrets[...]'], ["${{ secrets\n              ['CSC_LINK'] }}", 'secrets[...]'],
+    ["${{ join(SECRETS.*, ' ') }}", 'secrets.*'], ["${{ join(Secrets . *, ' ') }}", 'secrets.*'],
+  ]) assertReported(reach(expr), `reads ${what}`, expr);
+  assertReported(gpuiSignProblems(inJob('gate', '    steps:\n', "    steps:\n      - name: Extra\n        run: 'true'\n        env:\n          X: ${{ tojson( SECRETS ) }}\n")), 'toJSON(secrets) exposes every secret');
+});
+
+test('the release keys are found by name in every case', () => {
+  const step = (value) => inJob('publish', '      - name: Fetch the signed feed\n', `      - name: Extra\n        run: 'true'\n        env:\n          X: \${{ ${value} }}\n      - name: Fetch the signed feed\n`);
+  assertReported(gpuiSignProblems(step('secrets.desktop_metadata_key_a')), 'DESKTOP_METADATA_KEY_A must be named exactly once');
+  assertReported(checkDeployKey(workflowsRoot({ 'desktop-sign.yml': step('secrets.gh_pages_deploy_key') })), 'names GH_PAGES_DEPLOY_KEY');
+  const store = (value) => checkStoreCredentialsReach(workflowsRoot({ 'desktop-sign.yml': step(value) }));
+  assertReported(store('secrets.ms_store_client_secret'), 'names MS_STORE_CLIENT_SECRET');
+  assertReported(store('SECRETS.MS_STORE_TENANT_ID'), 'MS_STORE_TENANT_ID is read from secrets');
+  assertReported(store('VARS.MS_STORE_OTHER'), 'vars.MS_STORE_OTHER is not a known Store name');
+  assertReported(store("vars['MS_STORE_OTHER']"), 'vars.MS_STORE_OTHER is not a known Store name');
+});
+
+test('a dispatch input, the triggering run and the job token are found in every spelling', () => {
+  for (const input of ['inputs.tag', 'INPUTS.tag', "inputs['tag']", 'github.event.inputs.tag', 'GitHub.Event.Inputs.tag', "github['event']['inputs']['tag']"]) {
+    const line = `          echo "\${{ ${input} }}"\n`;
+    assertReported(gpuiSignProblems(inJob('publish', '          case "$found" in\n', `${line}          case "$found" in\n`)), 'reads a dispatch input outside', input);
+    assertReported(gpuiReleaseProblems((t) => `${t}${line}`), 'a workflow_dispatch input is expanded outside an env: key', input);
+    assertReported(checkReleaseWorkflow(releaseRoot({ '.github/workflows/server-release.yml': (t) => `${t}${line}` })), 'a workflow_dispatch input is expanded outside an env: key', input);
+    assertReported(releasesFeedProblems((t) => t.replace('    steps:\n', `    steps:\n      - name: "\${{ ${input} }}"\n        run: 'true'\n`)), 'reads a dispatch input', input);
+  }
+  // The MSIX steps of desktop-gpui.yml's Windows package job hold no token, var or Store name.
+  for (const token of ['github.token', 'GitHub.Token', "github['token']", 'VARS.X', "vars['X']", 'SECRETS.GITHUB_TOKEN']) {
+    const root = mkdtempSync(join(TEST_ROOT, 'dilla-token-'));
+    mkdirSync(join(root, '.github', 'workflows'), { recursive: true });
+    const edited = yaml.load(REAL_GPUI);
+    edited.jobs['gpui-win-package'].steps.find((step) => step.name === 'Package the MSIX').env = { X: `\${{ ${token} }}` };
+    writeFileSync(join(root, GPUI), yaml.dump(edited));
+    assertReported(checkDesktopGpuiWorkflow(root), 'names no secret, var or token', token);
+  }
+  for (const head of ['github.event.workflow_run.head_sha', 'GITHUB.EVENT.WORKFLOW_RUN.HEAD_SHA', "github['event']['workflow_run']['head_sha']", "github.event.workflow_run [ 'Head_Sha' ]", 'toJSON(github.event.workflow_run)', 'github.event.workflow_run']) {
+    const step = `    steps:\n      - name: "\${{ ${head} }}"\n        run: 'true'\n`;
+    assertReported(gpuiSignProblems(inJob('gate', '    steps:\n', step)), "trusts the triggering run's", head);
+    assertReported(releasesFeedProblems((t) => t.replace('    steps:\n', step)), "trusts the triggering run's", head);
+    assertReported(rerunProblems((t) => t.replace('    steps:\n', step)), "the triggering run's head is never used", head);
+  }
 });
 
 // Fix round 2 (A). The rule "one release at a time" lives in the gate, and a re-run of publish passes no gate. A held

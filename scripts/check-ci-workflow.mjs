@@ -91,7 +91,7 @@ const OK_WATCHDOG_STEP = { if: "needs.ci-watchdog.result == 'skipped' && (github
 function okStepProblems(job, name, file, extra = []) {
   const steps = Array.isArray(job?.steps) ? job.steps : [];
   const problems = [];
-  if (JSON.stringify(steps).includes('needs.*.result')) {
+  if (/\bneeds\s*\.\s*\*\s*\.\s*result\b/i.test(JSON.stringify(steps))) {
     problems.push(`${file}: job "${name}" uses the old two-word test (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')): every other result passes it, such as the abandoned of a job that never got a runner`);
   }
   if (!drSame(steps, [OK_NEEDS_STEP, ...extra, { run: 'echo ok' }])) {
@@ -714,7 +714,7 @@ function checkCiWorkflow(root, workflow) {
       ['uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7', 'with:', 'persist-credentials: false'],
       ['run: python3 scripts/ci-watchdog.py', 'env:', 'GH_TOKEN: ${{ github.token }}', `CI_COMPLETION_JOBS: ${completionJobs(workflow)}`],
     ];
-    if (required.some(value => !body.includes(value)) || /^    (?:needs|name):/m.test(body) || /secrets\./.test(body) ||
+    if (required.some(value => !body.includes(value)) || /^    (?:needs|name):/m.test(body) || namesSecret(body) ||
         permissions !== '      contents: read\n      actions: write\n' || JSON.stringify(steps) !== JSON.stringify(expectedSteps)) {
       problems.push(`${file}: unsafe watchdog: require an independent, bounded, same-repository watcher with only its job token and credential-free checkout`);
     }
@@ -972,7 +972,7 @@ export function checkReleaseWorkflow(root) {
       if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
     }
     // Workflow-injection: a dispatch input reaches a script only through an env: key.
-    if (/\$\{\{\s*(?:github\.event\.)?inputs\./.test(line) && !/^\s+[A-Z_]+: \$\{\{\s*(?:github\.event\.)?inputs\.[a-z_]+\s*\}\}\s*$/.test(line)) {
+    if (expressions(line).some((expr) => READS_INPUT.test(expr)) && !/^\s+[A-Z_]+: \$\{\{\s*(?:github\.event\.)?inputs\.[a-z_]+\s*\}\}\s*$/.test(line)) {
       problems.push(`${file}:${i + 1}: a workflow_dispatch input is expanded outside an env: key; pass it through env to the script`);
     }
     const uses = /^\s*(?:- )?uses:\s*(\S+)/.exec(line);
@@ -1067,7 +1067,7 @@ export function checkReleaseWorkflow(root) {
     }
   }
   for (const expr of expressions(text)) {
-    if (/\bsecrets\b/.test(expr)) problems.push(`${file}: names secrets (\${{${expr}}}); server-release.yml reads no secret`);
+    if (NAMES_SECRETS.test(expr)) problems.push(`${file}: names secrets (\${{${expr}}}); server-release.yml reads no secret`);
   }
   // The release split: a server release starts no other workflow (no `gh workflow run`, no dispatch). The releases feed
   // follows it on its own.
@@ -1094,8 +1094,19 @@ export function checkReleaseWorkflow(root) {
 /** A job-level `if:` with a status check runs the job even when a need failed or was skipped. */
 const STATUS_CHECK = /\b(?:always|cancelled|failure|success)\s*\(/;
 const isCheckout = (step) => typeof step?.uses === 'string' && step.uses.startsWith('actions/checkout@');
-/** Every `${{ … }}` expression body in a text. */
-const expressions = (text) => [...text.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((m) => m[1]);
+/** Every `${{ … }}` expression body in a text. A `}}` inside a quoted string does not end one, as on GitHub. */
+const expressions = (text) => [...text.matchAll(/\$\{\{((?:'[^']*'|(?!\}\})[^'])*)\}\}/g)].map((m) => m[1]);
+/**
+ * GitHub looks up context names, their members and secret names without regard to case, and reads `a['b']` as `a.b`
+ * (spaces allowed): `${{ SECRETS.CSC_LINK }}`, `${{ secrets['csc_link'] }}` and `${{ secrets.CSC_LINK }}` are one secret.
+ * So every rule that REFUSES an expression reads it through these, and a rule that allows one compares its exact text.
+ */
+const NAMES_SECRETS = /\bsecrets\b/i;
+const READS_INPUT = /\binputs\b/i;
+const EXPOSES_SECRETS = /\btoJSON\s*\(\s*secrets\b/i;
+const namesSecret = (value) => expressions(typeof value === 'string' ? value : JSON.stringify(value ?? {})).some((expr) => NAMES_SECRETS.test(expr));
+/** Whether an expression reads one of these members of the triggering run, `github.event.workflow_run`, or all of it. */
+const readsTriggeringRun = (expr, members) => new RegExp(`\\bevent['"\\s\\]]*[.[]['"\\s]*workflow_run\\b['"\\s\\]]*(?:[.[]['"\\s]*(?:${members.join('|')}|\\*)|\\)|$)`, 'i').test(expr);
 /** Structural equality of two parsed YAML values. */
 const drSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -1597,7 +1608,7 @@ function gpuiMacPackageProblems(text, file) {
   const problems = [];
   if (job['runs-on'] !== 'macos-15') problems.push(`${file}: gpui-mac-package must run on macos-15`);
   if (!String(job.if ?? '').includes('!cancelled()')) problems.push(`${file}: gpui-mac-package must run with \`if: !cancelled()\` (independent of the Linux jobs)`);
-  if ('environment' in job || /secrets\./.test(JSON.stringify(job))) problems.push(`${file}: gpui-mac-package is a PR build: no secrets and no environment (the Apple keys belong to desktop-sign.yml)`);
+  if ('environment' in job || namesSecret(job)) problems.push(`${file}: gpui-mac-package is a PR build: no secrets and no environment (the Apple keys belong to desktop-sign.yml)`);
   const runs = (Array.isArray(job.steps) ? job.steps : []).filter((s) => !/\bfalse\b/.test(String(s?.if ?? ''))).map((s) => String(s?.run ?? '')).join('\n');
   for (const fragment of GPUI_MAC_PACKAGE_RUNS) {
     if (!runs.includes(fragment)) problems.push(`${file}: gpui-mac-package must run \`${fragment}\``);
@@ -2027,7 +2038,7 @@ function gpuiWinPackageProblems(text, file) {
   // change leaves the desktop alone (sameTreeProblems).
   if (job.if !== gpuiRootIf('gpui-win-package')) problems.push(...fail(`runs independently of the other jobs (if: ${gpuiRootIf('gpui-win-package')})`));
   if (Object.hasOwn(job, 'environment') || !drSame(job.needs, ['changes', 'same-tree']) || Object.hasOwn(job, 'permissions')) problems.push(...fail('is keyless: no environment or permissions, and needs only changes and same-tree'));
-  if (/\bsecrets\b/.test(JSON.stringify(job))) problems.push(...fail('reads no secret'));
+  if (NAMES_SECRETS.test(JSON.stringify(job))) problems.push(...fail('reads no secret'));
   if (job.env?.BETA5_WIN_SHA256 !== GPUI_WIN_PACKAGE_SHA256) problems.push(...fail(`pins beta.5's win-x64 installer to SHA-256 ${GPUI_WIN_PACKAGE_SHA256}`));
   if (job.env?.BETA5_UNINSTALL_GUID !== GPUI_WIN_PACKAGE_GUID) problems.push(...fail(`names beta.5's uninstall GUID ${GPUI_WIN_PACKAGE_GUID}`));
   const steps = job.steps ?? [];
@@ -2078,7 +2089,7 @@ function gpuiWinMsixProblems(steps, fail) {
     if (step.shell !== want.shell || typeof step.run !== 'string' || step.run.trim() !== want.run) problems.push(...fail(`step "${name}" must run, in shell: ${want.shell}: ${want.run}`));
     if (step['timeout-minutes'] !== want.timeoutMinutes) problems.push(...fail(want.timeoutMinutes === undefined ? `step "${name}" has no timeout-minutes of its own` : `step "${name}" must have timeout-minutes: ${want.timeoutMinutes}`));
     if (Object.hasOwn(step, 'if') || Object.hasOwn(step, 'continue-on-error')) problems.push(...fail(`step "${name}" must fail the job: no if or continue-on-error`));
-    if (/\$\{\{[^}]*\b(secrets|vars|github\.token)\b|MS_STORE_/.test(JSON.stringify(step))) problems.push(...fail(`step "${name}" names no secret, var or token`));
+    if (expressions(JSON.stringify(step)).some((expr) => /\b(?:secrets|vars|token)\b/i.test(expr)) || /MS_STORE_/i.test(JSON.stringify(step))) problems.push(...fail(`step "${name}" names no secret, var or token`));
   }
   // After the Inno smoke's last step (the silent uninstall), then the package, then the smoke.
   const inno = steps.findIndex((s) => typeof s?.run === 'string' && s.run.includes('unins000.exe'));
@@ -2170,7 +2181,7 @@ export function checkDesktopGpuiReleaseWorkflow(root) {
       if (what === 'continue-on-error' && isFirstAttestation(allLines, i)) continue;
       if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
     }
-    if (/\$\{\{\s*(?:github\.event\.)?inputs\./.test(line) && !/^\s+[A-Z_]+: \$\{\{\s*(?:github\.event\.)?inputs\.[a-z_]+\s*\}\}\s*$/.test(line)) {
+    if (expressions(line).some((expr) => READS_INPUT.test(expr)) && !/^\s+[A-Z_]+: \$\{\{\s*(?:github\.event\.)?inputs\.[a-z_]+\s*\}\}\s*$/.test(line)) {
       problems.push(`${file}:${i + 1}: a workflow_dispatch input is expanded outside an env: key; pass it through env to the script`);
     }
     if (/^\s*run:.*\$\{\{/.test(line)) problems.push(`${file}:${i + 1}: an expression is interpolated inline in a run command; pass it through env`);
@@ -2181,9 +2192,9 @@ export function checkDesktopGpuiReleaseWorkflow(root) {
   if (!drSame(doc?.permissions, { contents: 'read' })) fail('the workflow permissions must be exactly contents: read');
   if (doc?.concurrency?.['cancel-in-progress'] !== false) fail('a release run is never cancelled by another (cancel-in-progress: false)');
   for (const expr of expressions(text)) {
-    if (/\bsecrets\b/.test(expr)) fail(`names secrets (\${{${expr}}}); a tag run's workflow file reads no secret`);
+    if (NAMES_SECRETS.test(expr)) fail(`names secrets (\${{${expr}}}); a tag run's workflow file reads no secret`);
   }
-  if (/\bsecrets\./.test(code)) fail('names secrets; a tag run\'s workflow file reads no secret');
+  if (/\bsecrets\s*[.[]/i.test(code)) fail('names secrets; a tag run\'s workflow file reads no secret');
   if (/uses:\s*actions\/cache[@/]/.test(code)) fail('restores or saves a cache; the release build is clean');
   const jobs = doc?.jobs ?? {};
   if (!drSame(Object.keys(jobs), GPUI_RELEASE_JOBS)) fail(`jobs must be exactly ${GPUI_RELEASE_JOBS.join(', ')}, in that order`);
@@ -2741,8 +2752,8 @@ export function checkDesktopGpuiSignWorkflow(root) {
   }
   if (doc?.['run-name'] !== GPUI_SIGN_RUN_NAME) fail(`run-name must be exactly: ${GPUI_SIGN_RUN_NAME} (ci-rerun-starved reads the tag from it)`);
   // The dispatch inputs are hints for the gate: they appear only in the run name and the gate's HINT_TAG and HINT_RUN.
-  const inputLines = allLines.filter((line) => !/^\s*#/.test(line) && expressions(line).some((e) => /\binputs\b|github\.event\.inputs/.test(e)));
-  const inputExpressions = expressions(text.replace(/^\s*#.*$/gm, '')).filter((e) => /\binputs\b|github\.event\.inputs/.test(e));
+  const inputLines = allLines.filter((line) => !/^\s*#/.test(line) && expressions(line).some((e) => READS_INPUT.test(e)));
+  const inputExpressions = expressions(text.replace(/^\s*#.*$/gm, '')).filter((e) => READS_INPUT.test(e));
   if (!drSame(inputLines, GPUI_SIGN_INPUT_LINES) || inputExpressions.length !== GPUI_SIGN_INPUT_LINES.length) {
     fail('reads a dispatch input outside the run-name and the gate step\'s HINT_TAG and HINT_RUN (each exactly once, in that order)');
   }
@@ -2750,7 +2761,7 @@ export function checkDesktopGpuiSignWorkflow(root) {
   if (gateStep?.env?.HINT_TAG !== GPUI_SIGN_HINT_TAG || gateStep?.env?.HINT_RUN !== GPUI_SIGN_HINT_RUN) fail(`the gate step must take exactly HINT_TAG: ${GPUI_SIGN_HINT_TAG} and HINT_RUN: ${GPUI_SIGN_HINT_RUN}`);
   if (gateStep?.id !== 'gate' || !drSame(doc?.jobs?.gate?.outputs, GPUI_SIGN_GATE_OUTPUTS)) fail(`job "gate" outputs must be exactly ${JSON.stringify(GPUI_SIGN_GATE_OUTPUTS)}, from the gate step (id: gate): what the script writes, and nothing rebuilt`);
   // P26: the metadata key is named exactly once, in sign's signing step; the per-step rules below refuse it anywhere else.
-  const keyUses = Object.entries(doc?.jobs ?? {}).flatMap(([name, job]) => (job?.steps ?? []).flatMap((step) => expressions(JSON.stringify(step ?? {})).filter((e) => /DESKTOP_METADATA_KEY_A/.test(e)).map(() => name)));
+  const keyUses = Object.entries(doc?.jobs ?? {}).flatMap(([name, job]) => (job?.steps ?? []).flatMap((step) => expressions(JSON.stringify(step ?? {})).filter((e) => /DESKTOP_METADATA_KEY_A/i.test(e)).map(() => name)));
   if (!drSame(keyUses, GPUI_METADATA_KEY_JOBS)) fail(`DESKTOP_METADATA_KEY_A must be named exactly once, in sign (found in: ${keyUses.join(', ') || 'none'})`);
   // The release split: sign, attach and publish read the gated tag from the gate, never one rebuilt from a prefix.
   for (const name of ['sign', 'attach', 'publish']) {
@@ -2761,8 +2772,8 @@ export function checkDesktopGpuiSignWorkflow(root) {
   if (Object.hasOwn(doc ?? {}, 'env')) fail('has a workflow-level env; each job and step names what it needs');
   if (Object.hasOwn(doc ?? {}, 'defaults')) fail('has workflow-level defaults:, which would change the shell of every step that names none; a step that needs another shell says so itself');
   for (const expr of expressions(text)) {
-    if (/toJSON\s*\(\s*secrets\b/i.test(expr)) fail('toJSON(secrets) exposes every secret');
-    if (/\bgithub\.event\.workflow_run\.(head_sha|head_repository|pull_requests|head_commit)/.test(expr)) fail(`trusts the triggering run's ${expr.trim()}; the gate re-derives the commit`);
+    if (EXPOSES_SECRETS.test(expr)) fail('toJSON(secrets) exposes every secret');
+    if (readsTriggeringRun(expr, ['head_sha', 'head_repository', 'pull_requests', 'head_commit'])) fail(`trusts the triggering run's ${expr.trim()}; the gate re-derives the commit`);
   }
   if (/uses:\s*actions\/cache[@/]/.test(code)) fail('restores or saves a cache; the release build is clean');
   if (/aur\.archlinux\.org|ssh:\/\/aur@|makepkg|aurpublish/.test(code)) fail('publishes to the AUR; the recipe is a release asset only (D4)');
@@ -2798,17 +2809,17 @@ export function checkDesktopGpuiSignWorkflow(root) {
     }
     // Secrets only in the env of their one step; nowhere at job level, in a with:, or in a script.
     const { steps: _steps, ...jobKeys } = job ?? {};
-    for (const expr of expressions(JSON.stringify(jobKeys))) if (/\bsecrets\b/.test(expr)) fail(`job "${name}" names a secret at job level (\${{${expr}}})`);
+    for (const expr of expressions(JSON.stringify(jobKeys))) if (NAMES_SECRETS.test(expr)) fail(`job "${name}" names a secret at job level (\${{${expr}}})`);
     const allowedSteps = GPUI_SIGN_SECRET_STEPS[name] ?? {};
     for (const stepName of Object.keys(allowedSteps)) if (!steps.some((s) => s?.name === stepName)) fail(`job "${name}" lost its signing step "${stepName}"`);
     steps.forEach((step, index) => {
       const label = step?.name ?? step?.uses ?? step?.run?.split('\n')[0] ?? `step ${index + 1}`;
       const allowed = allowedSteps[step?.name];
       const { env = {}, ...rest } = step ?? {};
-      for (const expr of expressions(JSON.stringify(rest))) if (/\bsecrets\b/.test(expr)) fail(`job "${name}" step "${label}" names a secret outside its env (\${{${expr}}})`);
+      for (const expr of expressions(JSON.stringify(rest))) if (NAMES_SECRETS.test(expr)) fail(`job "${name}" step "${label}" names a secret outside its env (\${{${expr}}})`);
       for (const [key, value] of Object.entries(env ?? {})) {
         for (const expr of expressions(String(value))) {
-          if (!/\bsecrets\b/.test(expr)) continue;
+          if (!NAMES_SECRETS.test(expr)) continue;
           const secret = /^\s*secrets\.([A-Z0-9_]+)\s*$/.exec(expr)?.[1];
           if (allowed === undefined || secret === undefined || !allowed.includes(secret) || key !== secret) {
             fail(`job "${name}" step "${label}" names a secret it may not (${key}: \${{${expr}}}); secrets live only in ${Object.entries(GPUI_SIGN_SECRET_STEPS).map(([j, s]) => `${j}: ${Object.keys(s).join(', ')}`).join('; ')}`);
@@ -2981,9 +2992,9 @@ function gpuiSignStoreProblems(jobs, stepText, report) {
   // The Store names (vars and the secret) only in store-submit's one step.
   for (const [name, job] of Object.entries(jobs)) {
     const { steps = [], ...jobKeys } = job ?? {};
-    if (/MS_STORE_/.test(JSON.stringify(jobKeys))) report(`job "${name}": MS_STORE_* appears only in store-submit's step "${STORE_SUBMIT_STEP}"`);
+    if (/MS_STORE_/i.test(JSON.stringify(jobKeys))) report(`job "${name}": MS_STORE_* appears only in store-submit's step "${STORE_SUBMIT_STEP}"`);
     for (const step of Array.isArray(steps) ? steps : []) {
-      if (/MS_STORE_/.test(JSON.stringify(step ?? {})) && !(name === 'store-submit' && step?.name === STORE_SUBMIT_STEP)) report(`job "${name}": MS_STORE_* appears only in store-submit's step "${STORE_SUBMIT_STEP}"`);
+      if (/MS_STORE_/i.test(JSON.stringify(step ?? {})) && !(name === 'store-submit' && step?.name === STORE_SUBMIT_STEP)) report(`job "${name}": MS_STORE_* appears only in store-submit's step "${STORE_SUBMIT_STEP}"`);
     }
   }
   // store-submit: ubuntu-latest, a bounded run, its env; "Store listed?" first, every later step gated on it; main's
@@ -3065,7 +3076,7 @@ export function checkDeployKey(root) {
   const dir = join(root, '.github', 'workflows');
   let files = [];
   try { files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return problems; }
-  const named = (value) => new RegExp(PAGES_DEPLOY_KEY).test(JSON.stringify(value ?? {}));
+  const named = (value) => new RegExp(PAGES_DEPLOY_KEY, 'i').test(JSON.stringify(value ?? {}));
   for (const file of files) {
     let text, doc;
     try { text = readFileSync(join(dir, file), 'utf8'); doc = yaml.load(text); } catch { continue; /* its own check reports invalid YAML */ }
@@ -3083,7 +3094,7 @@ export function checkDeployKey(root) {
         if (!pusher || step?.name !== PAGES_PUSH_STEP || step?.run !== PAGES_PUSH || !drSame(step?.env, PAGES_PUSH_ENV)) {
           problems.push(`${file}: job "${name}" step "${label}" names ${PAGES_DEPLOY_KEY}; only the gh-pages push steps (${Object.keys(PAGES_PUSHERS).join(', ')}, in environment: ${PAGES_ENVIRONMENT}) may, exactly as PAGES_PUSH`);
         }
-        if (/DESKTOP_METADATA_KEY/.test(JSON.stringify(step))) problems.push(`${file}: job "${name}" step "${label}" holds ${PAGES_DEPLOY_KEY} beside a DESKTOP_METADATA_KEY secret; the two keys never share a step`);
+        if (/DESKTOP_METADATA_KEY/i.test(JSON.stringify(step))) problems.push(`${file}: job "${name}" step "${label}" holds ${PAGES_DEPLOY_KEY} beside a DESKTOP_METADATA_KEY secret; the two keys never share a step`);
       }
     }
   }
@@ -3123,9 +3134,9 @@ export const DESKTOP_RELEASE_JOBS = Object.freeze([
 /** The one job that may enter PUBLISH_ENVIRONMENT (the release hold). It is not in DESKTOP_RELEASE_JOBS: no key reaches it. */
 export const DESKTOP_PUBLISH_JOBS = Object.freeze(['desktop-sign.yml:publish']);
 const SECRETS_BY_EXPRESSION = [
-  { re: /toJSON\s*\(\s*secrets\b/i, what: 'toJSON(secrets)' },
-  { re: /\bsecrets\s*\[/, what: 'secrets[...]' },
-  { re: /\bsecrets\s*\.\s*\*/, what: 'secrets.*' },
+  { re: EXPOSES_SECRETS, what: 'toJSON(secrets)' },
+  { re: /\bsecrets\s*\[/i, what: 'secrets[...]' },
+  { re: /\bsecrets\s*\.\s*\*/i, what: 'secrets.*' },
 ];
 /** The trigger names of a workflow's `on:` (a string, a list or a map). */
 const triggerNames = (on) => (typeof on === 'string' ? [on] : Array.isArray(on) ? on.map(String) : on && typeof on === 'object' ? Object.keys(on) : []);
@@ -3138,12 +3149,13 @@ export function checkSecretsReach(root) {
   for (const file of files) {
     let text, doc;
     try { text = readFileSync(join(dir, file), 'utf8'); doc = yaml.load(text); } catch { continue; /* its own check reports invalid YAML */ }
-    text.split('\n').forEach((line, i) => {
-      const code = line.replace(/^\s*#.*$/, '');
-      for (const { re, what } of SECRETS_BY_EXPRESSION) {
-        if (re.test(code)) problems.push(`${file}:${i + 1}: reads ${what}; a step names each secret it needs in its env`);
+    // Read as one text, not line by line: an expression may run over a line break.
+    const code = text.replace(/^[ \t]*#.*$/gm, '');
+    for (const { re, what } of SECRETS_BY_EXPRESSION) {
+      for (const { index } of code.matchAll(new RegExp(re.source, 'gi'))) {
+        problems.push(`${file}:${code.slice(0, index).split('\n').length}: reads ${what}; a step names each secret it needs in its env`);
       }
-    });
+    }
     let environments = false;
     for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
       // A reusable workflow from another repository runs code this repository does not pin or check.
@@ -3165,7 +3177,7 @@ export function checkSecretsReach(root) {
         if (!DESKTOP_PUBLISH_JOBS.includes(`${file}:${name}`)) {
           problems.push(`${file}: job "${name}" enters environment: ${PUBLISH_ENVIRONMENT}, whose reviewer's approval publishes a desktop release; only ${DESKTOP_PUBLISH_JOBS.join(', ')} may`);
         }
-        if (expressions(JSON.stringify(job)).some((expr) => /\bsecrets\b/.test(expr))) {
+        if (expressions(JSON.stringify(job)).some((expr) => NAMES_SECRETS.test(expr))) {
           problems.push(`${file}: job "${name}" enters environment: ${PUBLISH_ENVIRONMENT} and names a secret; that environment holds none, and its job names none`);
         }
       }
@@ -3234,9 +3246,9 @@ function metadataKeyHolders(root) {
   for (const file of files) {
     let doc;
     try { doc = yaml.load(readFileSync(join(dir, file), 'utf8')); } catch { continue; }
-    if (expressions(JSON.stringify({ ...doc, jobs: undefined })).some((e) => /DESKTOP_METADATA_KEY_A/.test(e))) holders.push(`${file}:(workflow)`);
+    if (expressions(JSON.stringify({ ...doc, jobs: undefined })).some((e) => /DESKTOP_METADATA_KEY_A/i.test(e))) holders.push(`${file}:(workflow)`);
     for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
-      if (/DESKTOP_METADATA_KEY_A/.test(JSON.stringify(job ?? {}))) holders.push(`${file}:${name}`);
+      if (/DESKTOP_METADATA_KEY_A/i.test(JSON.stringify(job ?? {}))) holders.push(`${file}:${name}`);
     }
   }
   return holders;
@@ -3266,13 +3278,13 @@ export function checkReleasesFeedWorkflow(root) {
   if (!drSame(doc?.on, { workflow_run: { workflows: triggers, types: ['completed'] }, workflow_dispatch: null })) {
     fail(`must run only on workflow_run of ${JSON.stringify(triggers)}, types [completed], and a plain workflow_dispatch (no inputs)`);
   }
-  if (expressions(text).some((e) => /\binputs\b|github\.event\.inputs/.test(e))) fail('reads a dispatch input; the dispatch takes none');
+  if (expressions(text).some((e) => READS_INPUT.test(e))) fail('reads a dispatch input; the dispatch takes none');
   if (!drSame(doc?.permissions, {})) fail('the workflow permissions must be exactly {} (each job asks for its own)');
   if (Object.hasOwn(doc ?? {}, 'concurrency')) fail('has a workflow concurrency group, which silently cancels a pending run; only the pages job holds a group');
   if (Object.hasOwn(doc ?? {}, 'env')) fail('has a workflow-level env; each job and step names what it needs');
   for (const expr of expressions(text)) {
-    if (/toJSON\s*\(\s*secrets\b/i.test(expr)) fail('toJSON(secrets) exposes every secret');
-    if (/\bgithub\.event\.workflow_run\.(head_sha|head_branch|head_repository|pull_requests|head_commit)/.test(expr)) fail(`trusts the triggering run's ${expr.trim()}; it re-derives everything from the API`);
+    if (EXPOSES_SECRETS.test(expr)) fail('toJSON(secrets) exposes every secret');
+    if (readsTriggeringRun(expr, ['head_sha', 'head_branch', 'head_repository', 'pull_requests', 'head_commit'])) fail(`trusts the triggering run's ${expr.trim()}; it re-derives everything from the API`);
   }
   const jobs = doc?.jobs ?? {};
   if (!drSame(Object.keys(jobs), RELEASES_FEED_JOBS)) fail(`jobs must be exactly ${RELEASES_FEED_JOBS.join(', ')}, in that order`);
@@ -3296,14 +3308,14 @@ export function checkReleasesFeedWorkflow(root) {
     }
     // The one secret, only in the env of sign's signing step; nowhere at job level, in a with:, or in a script.
     const { steps: _steps, ...jobKeys } = job ?? {};
-    for (const expr of expressions(JSON.stringify(jobKeys))) if (/\bsecrets\b/.test(expr)) fail(`job "${name}" names a secret at job level (\${{${expr}}})`);
+    for (const expr of expressions(JSON.stringify(jobKeys))) if (NAMES_SECRETS.test(expr)) fail(`job "${name}" names a secret at job level (\${{${expr}}})`);
     steps.forEach((step, index) => {
       const label = step?.name ?? step?.uses ?? step?.run?.split('\n')[0] ?? `step ${index + 1}`;
       const { env = {}, ...rest } = step ?? {};
-      for (const expr of expressions(JSON.stringify(rest))) if (/\bsecrets\b/.test(expr)) fail(`job "${name}" step "${label}" names a secret outside its env (\${{${expr}}})`);
+      for (const expr of expressions(JSON.stringify(rest))) if (NAMES_SECRETS.test(expr)) fail(`job "${name}" step "${label}" names a secret outside its env (\${{${expr}}})`);
       for (const [key, value] of Object.entries(env ?? {})) {
         for (const expr of expressions(String(value))) {
-          if (!/\bsecrets\b/.test(expr)) continue;
+          if (!NAMES_SECRETS.test(expr)) continue;
           const signing = name === 'sign' && step?.name === RELEASES_FEED_KEY_STEP && key === 'DESKTOP_METADATA_KEY_A' && /^\s*secrets\.DESKTOP_METADATA_KEY_A\s*$/.test(expr);
           const pushing = name === 'pages' && step?.name === PAGES_PUSH_STEP && key === PAGES_DEPLOY_KEY && /^\s*secrets\.GH_PAGES_DEPLOY_KEY\s*$/.test(expr);
           if (!signing && !pushing) {
@@ -3387,8 +3399,8 @@ export function checkRerunStarvedWorkflow(root) {
       if (typeof step?.run === 'string' && step.run.includes('${{')) fail('an expression is interpolated inline in a run command; pass it through env');
     }
   }
-  if (/workflow_run\.(head_sha|head_branch|head_repository|pull_requests)/.test(text)) fail("the triggering run's head is never used");
-  if (/\bsecrets\b/.test(text.replace(/^\s*#.*$/gm, ''))) fail('uses no secrets beyond GITHUB_TOKEN');
+  if (expressions(text).some((expr) => readsTriggeringRun(expr, ['head_sha', 'head_branch', 'head_repository', 'pull_requests']))) fail("the triggering run's head is never used");
+  if (NAMES_SECRETS.test(text.replace(/^\s*#.*$/gm, ''))) fail('uses no secrets beyond GITHUB_TOKEN');
   return problems;
 }
 
@@ -3529,7 +3541,7 @@ export function checkStoreSubmitWorkflow(root) {
   if (submit?.name !== STORE_SUBMIT_STEP || submit?.run !== STORE_SUBMIT_RUN || !drSame(submit?.env, STORE_SUBMIT_HAND_ENV) || Object.keys(submit ?? {}).some((k) => !['name', 'run', 'env'].includes(k))) {
     fail(`the last step, "${STORE_SUBMIT_STEP}", runs exactly \`${STORE_SUBMIT_RUN}\` with env exactly ${Object.keys(STORE_SUBMIT_HAND_ENV).join(', ')}`);
   }
-  for (const step of steps.slice(0, -1)) if (/MS_STORE_/.test(JSON.stringify(step ?? {}))) fail(`MS_STORE_* appears only in "${STORE_SUBMIT_STEP}" ("${step?.name ?? step?.uses}" names it)`);
+  for (const step of steps.slice(0, -1)) if (/MS_STORE_/i.test(JSON.stringify(step ?? {}))) fail(`MS_STORE_* appears only in "${STORE_SUBMIT_STEP}" ("${step?.name ?? step?.uses}" names it)`);
   return problems;
 }
 
@@ -3566,24 +3578,25 @@ export function checkStoreCredentialsReach(root) {
     let text, doc;
     try { text = readFileSync(join(dir, file), 'utf8'); doc = yaml.load(text); } catch { continue; /* its own check reports invalid YAML */ }
     const code = text.split('\n').map((line) => line.replace(/^\s*#.*$/, '')).join('\n');
-    for (const [, kind, name] of code.matchAll(/\b(vars|secrets)\s*\.\s*(MS_STORE_\w*)/g)) {
+    for (const [, context, name] of code.matchAll(/\b(vars|secrets)\s*(?:\.|\[\s*['"])\s*(MS_STORE_\w*)/gi)) {
+      const kind = context.toLowerCase();
       if (!known.has(name)) problems.push(`${file}: ${kind}.${name} is not a known Store name (${[...known].join(', ')})`);
       else if ((name === MS_STORE_SECRET) !== (kind === 'secrets')) problems.push(`${file}: ${name} is read from ${kind}; the Store ids are vars and only ${MS_STORE_SECRET} is a secret`);
     }
     if (grantsIdToken(doc?.permissions)) problems.push(`${file}: the workflow grants id-token: write; only the jobs of ID_TOKEN_JOBS may, each in its own permissions`);
-    if (/MS_STORE_CLIENT_SECRET/.test(JSON.stringify({ ...doc, jobs: undefined }))) problems.push(`${file}: names ${MS_STORE_SECRET} at workflow level`);
+    if (/MS_STORE_CLIENT_SECRET/i.test(JSON.stringify({ ...doc, jobs: undefined }))) problems.push(`${file}: names ${MS_STORE_SECRET} at workflow level`);
     for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
       const at = `${file}:${name}`;
       if (grantsIdToken(job?.permissions) && !ID_TOKEN_JOBS.includes(at)) problems.push(`${file}: job "${name}" grants id-token: write; only ${ID_TOKEN_JOBS.join(', ')} may`);
       if (ID_TOKEN_REQUIRED_JOBS.includes(at) && job?.permissions?.['id-token'] !== 'write') problems.push(`${file}: job "${name}" must grant id-token: write (its OIDC token is what Entra exchanges first)`);
-      if (/MS_STORE_CLIENT_SECRET/.test(JSON.stringify({ ...job, steps: undefined }))) problems.push(`${file}: job "${name}" names ${MS_STORE_SECRET} outside a step`);
+      if (/MS_STORE_CLIENT_SECRET/i.test(JSON.stringify({ ...job, steps: undefined }))) problems.push(`${file}: job "${name}" names ${MS_STORE_SECRET} outside a step`);
       for (const step of Array.isArray(job?.steps) ? job.steps : []) {
         for (const [key, value] of Object.entries(step?.env ?? {})) {
-          if (!key.startsWith('MS_STORE_')) continue;
+          if (!/^MS_STORE_/i.test(key)) continue;
           const want = `\${{ ${key === MS_STORE_SECRET ? 'secrets' : 'vars'}.${key} }}`;
           if (!known.has(key) || value !== want) problems.push(`${file}: job "${name}" sets ${key} to something other than ${known.has(key) ? want : 'a known Store name'}`);
         }
-        if (/MS_STORE_CLIENT_SECRET/.test(JSON.stringify(step ?? {})) && STORE_SECRET_STEPS[at] !== step?.name) {
+        if (/MS_STORE_CLIENT_SECRET/i.test(JSON.stringify(step ?? {})) && STORE_SECRET_STEPS[at] !== step?.name) {
           problems.push(`${file}: job "${name}" step "${step?.name ?? step?.run ?? step?.uses}" names ${MS_STORE_SECRET}; only ${Object.entries(STORE_SECRET_STEPS).map(([j, s]) => `${j} "${s}"`).join(', ')} may`);
         }
       }
