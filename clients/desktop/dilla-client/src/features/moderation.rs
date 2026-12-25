@@ -672,7 +672,7 @@ pub enum Removal {
     /// The request may have landed (a timeout, a 5xx, a dropped link): the same proof is checked or sent again, never a
     /// new removal.
     Unknown,
-    /// The instance refused it (a 4xx other than 408): nothing was removed.
+    /// The instance refused it for good (a 4xx it gives only when the removal did not land): nothing was removed.
     Rejected(Refusal),
 }
 
@@ -683,7 +683,7 @@ pub enum Refusal {
     NotAllowed,
     /// 404: the message is already removed, or the channel is closed or hidden from this person.
     Gone,
-    /// Every other definite refusal (an expired proof, a rate limit that outlasted the client's waiting, a conflict).
+    /// Every other definite refusal (an expired proof, a conflict).
     Other,
 }
 
@@ -858,11 +858,18 @@ async fn upload_evidence(
     evidence
 }
 
+/// Whether the instance answers `e` before it looks for a proof's receipt, whatever the proof: a refused session, an owed
+/// second factor, an old version, a rate limit. The socket layer writes a lost request again by itself and does not say
+/// so, so even on a first post such an answer may belong to a second write, and says nothing of the first.
+fn before_the_receipt(e: &ApiError) -> bool {
+    [401, 426, 429].contains(&e.status) || e.is(403, "E_FACTOR_REQUIRED")
+}
+
 /// What a definite refusal of a proof's post does to the core's row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OnRefusal {
     /// The page's retry of a proof that was never submitted: the refusal is the instance's verdict, and the row is
-    /// retired. A post that was never written leaves the row as it is.
+    /// retired, unless the answer can come before the receipt ([`before_the_receipt`]). A post that was never written leaves the row as it is.
     Retire,
     /// The page's retry of a proof that was submitted before, whose first post may have landed: only a refusal the
     /// instance gives after it looked for that post's receipt and found none retires the row ([`refused_without_receipt`]).
@@ -885,7 +892,8 @@ fn on_retry(state: u8) -> OnRefusal {
 
 /// Whether `e` says that the instance holds no receipt for the proof, so that no earlier post of it landed
 /// (internal/api/moderation_removal.go `accept`): the expired proof, the permission and the rank are answered after the
-/// receipt was looked for. Every other refusal can come before that: a 404 for an actor who lost the view of the channel
+/// receipt was looked for. (Two 403s come before it, a proof of another session or group and a session of another scope;
+/// neither can meet the app's own stored proof on its own enrolled session.) Every other refusal can come before that: a 404 for an actor who lost the view of the channel
 /// or for a closed group, a rate limit, a session or an account that is refused on every route.
 fn refused_without_receipt(e: &ApiError) -> bool {
     e.is(400, "E_REMOVAL_PROOF_EXPIRED") || e.is(403, "E_FORBIDDEN")
@@ -894,7 +902,9 @@ fn refused_without_receipt(e: &ApiError) -> bool {
 /// Whether the refusal `e` of a proof's post retires its row.
 fn retires(e: &ApiError, on: OnRefusal) -> bool {
     match on {
-        OnRefusal::Retire | OnRefusal::RetireUnsent => definite_refusal(e),
+        OnRefusal::Retire | OnRefusal::RetireUnsent => {
+            definite_refusal(e) && !before_the_receipt(e)
+        }
         OnRefusal::Reposted => refused_without_receipt(e),
         OnRefusal::Keep => false,
     }
@@ -1363,7 +1373,8 @@ mod removal_tests {
     /// retry of a proof that was submitted before, such a refusal says nothing about the first post, which may have landed:
     /// the row stays an explicit unknown, and the page says the outcome could not be confirmed instead of going back to the
     /// reason as if nothing had been removed. An expired proof, the permission and the rank are answered after no receipt
-    /// was found. A proof's first write is decided by any definite refusal.
+    /// was found. A first post is decided by any definite refusal but those the socket layer's own re-write of a lost request
+    /// can meet first ([`before_the_receipt`], review m1).
     #[test]
     fn a_refusal_before_the_receipt_is_no_verdict_on_a_submitted_proof() {
         let e = |status, code| ApiError::local(status, code, "");
@@ -1378,8 +1389,10 @@ mod removal_tests {
         ];
         for (status, code) in early {
             assert!(!retires(&e(status, code), OnRefusal::Reposted), "{code}");
-            assert!(retires(&e(status, code), OnRefusal::Retire), "{code}");
-            assert!(retires(&e(status, code), OnRefusal::RetireUnsent), "{code}");
+            let decides = status == 404;
+            for first in [OnRefusal::Retire, OnRefusal::RetireUnsent] {
+                assert_eq!(retires(&e(status, code), first), decides, "{code}");
+            }
         }
         for (status, code) in [(400, "E_REMOVAL_PROOF_EXPIRED"), (403, "E_FORBIDDEN")] {
             assert!(retires(&e(status, code), OnRefusal::Reposted), "{code}");
@@ -1408,28 +1421,39 @@ mod removal_refusal_tests {
     use crate::client::tests::{SEED_CHANNEL, offline_inner, seeded_community_store, seeded_state};
     use crate::sync::requests::script::{Script, refusal as body, response};
 
-    /// The owner removes the seeded message and the instance answers `status` and `code`: what the page is told, and how
-    /// many removals the core still holds.
-    async fn answered(status: u16, code: &str) -> (Result<RemovalOutcome, ApiError>, usize) {
+    type Removing = tokio::task::JoinHandle<Result<RemovalOutcome, ApiError>>;
+    /// What an offline client is built over, held until the test ends.
+    type Keep = (crate::client::tests::Published, tempfile::TempDir);
+
+    /// The owner removes the seeded message, and its proof is written (request 0), not answered.
+    async fn removing() -> (Removing, Arc<Script>, Arc<Inner>, Keep) {
         let (store, root) = seeded_community_store();
-        let (inner, _published, _dir) = offline_inner(store, seeded_state());
+        let (inner, published, dir) = offline_inner(store, seeded_state());
         let script = Arc::new(Script::default());
-        let socket = inner.api().socket().clone();
+        let socket = inner.api().socket();
         socket.attach_sink(Some(script.clone()));
         socket.on_ready("incarnation".into());
         let moderation = Moderation::of(&inner);
-        let removal = tokio::spawn(async move {
+        let removing = tokio::spawn(async move {
             moderation
                 .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam", "")
                 .await
         });
-        let (id, _) = script.request(0).await;
+        script.request(0).await;
         assert!(
             script.route(0).ends_with("/moderation/removals"),
             "the proof is posted"
         );
-        socket.on_response(&response(id, status, &body(code, None)));
-        let answer = removal.await.unwrap();
+        (removing, script, inner, (published, dir))
+    }
+
+    /// The first post is answered `status` and `code`: what the page is told, and how many removals the core still holds.
+    async fn answered(status: u16, code: &str) -> (Result<RemovalOutcome, ApiError>, usize) {
+        let (removing, script, inner, _keep) = removing().await;
+        let (id, _) = script.request(0).await;
+        let answer = response(id, status, &body(code, None));
+        inner.api().socket().on_response(&answer);
+        let answer = removing.await.unwrap();
         (answer, removal_ids(&inner).await.unwrap().len())
     }
 
@@ -1457,11 +1481,73 @@ mod removal_refusal_tests {
         }
     }
 
-    /// A rate limit the client did not wait out is neither of the two a person can act on.
-    #[test]
-    fn a_rate_limit_is_another_refusal() {
-        let e = ApiError::local(429, "E_RATE_LIMITED", "");
-        assert_eq!(Refusal::of(&e), Refusal::Other);
+    /// Review m1: the socket layer writes a lost request again by itself, and does not say so. The instance answers these
+    /// before it looks for the proof's receipt, so one may be the answer to a second write of a removal that landed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_before_the_receipt_is_no_verdict_on_a_first_post() {
+        for (status, code) in [
+            (401, "E_UNAUTHENTICATED"),
+            (403, "E_FACTOR_REQUIRED"),
+            (426, "E_UPGRADE_REQUIRED"),
+        ] {
+            let (answer, held) = answered(status, code).await;
+            assert_eq!(answer.unwrap().removal, Removal::Unknown, "{code}");
+            assert_eq!(held, 1, "{code}: the proof is kept for the retry");
+        }
+    }
+
+    /// The case itself: the post's answer is lost with its socket, and the re-write on the next one is refused early.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lost_post_written_again_and_refused_early_stays_unknown() {
+        let (removing, script, inner, _keep) = removing().await;
+        let socket = inner.api().socket().clone();
+        socket.on_down();
+        socket.on_ready("incarnation".into());
+        let (id, _) = script.request(1).await;
+        assert_eq!(script.body(1), script.body(0), "the same proof");
+        socket.on_response(&response(id, 403, &body("E_FACTOR_REQUIRED", None)));
+        assert_eq!(removing.await.unwrap().unwrap().removal, Removal::Unknown);
+        assert_eq!(removal_ids(&inner).await.unwrap().len(), 1);
+    }
+
+    /// Review m5: the page's retry of a submitted proof goes by [`on_retry`]: a 404 says nothing about the first post, the
+    /// rank's 403 does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_retry_of_a_submitted_proof_is_refused_only_after_the_receipt() {
+        for (status, code, expected, held) in [
+            (404, "E_NOT_FOUND", Removal::Unknown, 1),
+            (
+                403,
+                "E_FORBIDDEN",
+                Removal::Rejected(Refusal::NotAllowed),
+                0,
+            ),
+        ] {
+            let (removing, script, inner, _keep) = removing().await;
+            let socket = inner.api().socket().clone();
+            let (id, _) = script.request(0).await;
+            socket.on_response(&response(id, 500, &body("E_INTERNAL", None)));
+            let first = removing.await.unwrap().unwrap();
+            assert_eq!(first.removal, Removal::Unknown);
+            let moderation = Moderation::of(&inner);
+            let retry =
+                tokio::spawn(
+                    async move { moderation.resolve_removal(first.proof_request_id).await },
+                );
+            // The feed is read first, and says nothing here; then the same proof is posted again.
+            let mut n = 1;
+            loop {
+                let (id, _) = script.request(n).await;
+                if script.method(n) == "POST" {
+                    socket.on_response(&response(id, status, &body(code, None)));
+                    break;
+                }
+                socket.on_response(&response(id, 500, &body("E_INTERNAL", None)));
+                n += 1;
+            }
+            assert_eq!(retry.await.unwrap().unwrap().removal, expected, "{code}");
+            assert_eq!(removal_ids(&inner).await.unwrap().len(), held, "{code}");
+        }
     }
 }
 
