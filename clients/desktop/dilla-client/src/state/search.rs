@@ -50,6 +50,8 @@ pub struct SearchState {
     pub request: u64,
     /// The trimmed query the newest request searches for.
     pub query: String,
+    /// The one conversation the newest request searches; `None`: everywhere.
+    pub scope: Option<ChannelId>,
     /// The hits of the newest request, newest first whatever the conversation; empty while it runs.
     pub hits: Vec<SearchHit>,
     /// The newest request has not been answered yet.
@@ -61,6 +63,7 @@ impl std::fmt::Debug for SearchState {
         f.debug_struct("SearchState")
             .field("request", &self.request)
             .field("query", &super::Redacted(&self.query))
+            .field("scope", &self.scope)
             .field("hits", &self.hits)
             .field("loading", &self.loading)
             .finish()

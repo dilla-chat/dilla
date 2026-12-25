@@ -934,6 +934,7 @@ mod tests {
         state.search = crate::state::search::SearchState {
             request: 1,
             query: SECRET.into(),
+            scope: Some(ch),
             hits: vec![crate::state::search::SearchHit {
                 channel: ch,
                 community: None,

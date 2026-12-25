@@ -132,6 +132,23 @@ impl Search {
     /// Searches the messages this device holds for `query` (scope everywhere; two or more characters is the palette's
     /// own gate) and publishes the hits. The answer arrives once the request is published or dropped as stale.
     pub fn query(&self, query: &str) -> oneshot::Receiver<Result<(), ClientError>> {
+        self.request(None, query)
+    }
+
+    /// [`Self::query`] over the messages of `channel` alone. A channel whose messages may not be shown now has no hits.
+    pub fn query_in(
+        &self,
+        channel: ChannelId,
+        query: &str,
+    ) -> oneshot::Receiver<Result<(), ClientError>> {
+        self.request(Some(channel), query)
+    }
+
+    fn request(
+        &self,
+        scope: Option<ChannelId>,
+        query: &str,
+    ) -> oneshot::Receiver<Result<(), ClientError>> {
         let query = query.trim().to_owned();
         let request = NEXT_REQUEST.fetch_add(1, Ordering::SeqCst);
         let shown = query.clone();
@@ -139,6 +156,7 @@ impl Search {
             s.search = SearchState {
                 request,
                 query: shown,
+                scope,
                 hits: Vec::new(),
                 loading: true,
             };
@@ -146,7 +164,7 @@ impl Search {
         let inner = self.inner.clone();
         self.inner.spawn(async move {
             let found = if searchable(&query) {
-                find(&inner, &query).await
+                find(&inner, scope, &query).await
             } else {
                 Ok(Vec::new())
             };
@@ -223,8 +241,12 @@ fn publish_hits(
 
 /// Runs the core's search and resolves its hits: the [`MAX_HITS`] newest, whatever their channel, in one core call. The
 /// core is given the groups that may be shown now (their stored messages readable, their channel listed here), so the
-/// matches of a held, waiting or unlisted group take no place in the answer.
-async fn find(inner: &Arc<Inner>, query: &str) -> Result<Vec<SearchHit>, ClientError> {
+/// matches of a held, waiting or unlisted group take no place in the answer; with a `scope`, only that conversation's.
+async fn find(
+    inner: &Arc<Inner>,
+    scope: Option<ChannelId>,
+    query: &str,
+) -> Result<Vec<SearchHit>, ClientError> {
     let core = inner.engine().core().clone();
     let snapshot = inner.snapshot();
     // Where each group's hits go: a channel this client lists, or a direct message (a group with no community).
@@ -233,7 +255,7 @@ async fn find(inner: &Arc<Inner>, query: &str) -> Result<Vec<SearchHit>, ClientE
         .groups()
         .await
         .into_iter()
-        .filter(|g| g.kind == 0)
+        .filter(|g| g.kind == 0 && scope.is_none_or(|c| c.0 == g.target_id))
         // No hit of a group whose stored messages may not be shown ([`Inner::stored_access`]).
         .filter(|g| inner.stored_access(g) == StoredAccess::Read)
         .filter_map(|g| {
@@ -319,8 +341,8 @@ pub fn terms(input: &str) -> Vec<String> {
 
 /// The hits of `query` over the messages `state` holds, with the core's matching (every query term is the prefix of a term
 /// of the message), for a state with no client behind it (a screen fixture). Newest first whatever the conversation, as the core
-/// orders them. A live client never calls this: it asks the core ([`Search::query`]).
-pub fn local_hits(state: &AppState, query: &str) -> Vec<SearchHit> {
+/// orders them; with a `scope`, that conversation's only. A live client never calls this: it asks the core ([`Search::query`]).
+pub fn local_hits(state: &AppState, scope: Option<ChannelId>, query: &str) -> Vec<SearchHit> {
     if !searchable(query) {
         return Vec::new();
     }
@@ -330,6 +352,9 @@ pub fn local_hits(state: &AppState, query: &str) -> Vec<SearchHit> {
     }
     let mut hits = Vec::new();
     for (channel, timeline) in &state.timelines {
+        if scope.is_some_and(|c| c != *channel) {
+            continue;
+        }
         let community = state.channel(*channel).map(|c| c.community_id);
         for (index, item) in timeline.items.iter().enumerate().rev() {
             if item.state != TimelineItemState::Ok || item.body.is_empty() {
@@ -429,6 +454,7 @@ mod tests {
         SearchState {
             request,
             query: query.into(),
+            scope: None,
             hits: Vec::new(),
             loading: true,
         }
@@ -485,17 +511,17 @@ mod tests {
         };
         let (store, _) = seeded_community_store();
         let (inner, _published, _dir) = offline_inner(store, seeded_state());
-        let found = find(&inner, "root message").await.unwrap();
+        let found = find(&inner, None, "root message").await.unwrap();
         assert_eq!(found.len(), 1, "readable: found");
         hold_removals(&inner, SEED_GROUP);
         assert!(
-            find(&inner, "root message").await.unwrap().is_empty(),
+            find(&inner, None, "root message").await.unwrap().is_empty(),
             "held: no hit"
         );
         // A hit read before the hold is dropped before it is published.
         assert!(readable_hits(&inner, found.clone()).await.0.is_empty());
         clear_removals(&inner, SEED_GROUP);
-        let again = find(&inner, "root message").await.unwrap();
+        let again = find(&inner, None, "root message").await.unwrap();
         assert_eq!(again.len(), 1);
         assert_eq!(again[0].channel, ChannelId(SEED_CHANNEL));
         assert_eq!(readable_hits(&inner, found).await.0.len(), 1);
@@ -509,7 +535,7 @@ mod tests {
         };
         let (store, _) = seeded_community_store();
         let (inner, mut published, _dir) = offline_inner(store, seeded_state());
-        let found = find(&inner, "root message").await.unwrap();
+        let found = find(&inner, None, "root message").await.unwrap();
         let (hits, rows) = readable_hits(&inner, found).await;
         assert_eq!(hits.len(), 1, "passed the check");
         hold_removals(&inner, SEED_GROUP);
@@ -546,14 +572,14 @@ mod tests {
             send_own(&mut core, dm, 1, "a needle in the dm", None);
         }
         let (inner, _published, _dir) = offline_inner(store, seeded_state());
-        let found = find(&inner, "needle").await.unwrap();
+        let found = find(&inner, None, "needle").await.unwrap();
         assert_eq!(
             found.len(),
             MAX_HITS,
             "the server's own hits fill the page while it reads"
         );
         hold_removals(&inner, SEED_GROUP);
-        let found = find(&inner, "needle").await.unwrap();
+        let found = find(&inner, None, "needle").await.unwrap();
         assert_eq!(found.len(), 1, "only the DM's hit: {}", found.len());
         assert_eq!(found[0].channel, ChannelId([0x44; 16]));
     }
@@ -579,7 +605,7 @@ mod tests {
             send_own(&mut core, dm, 56, "a needle in the dm", None);
         }
         let (inner, _published, _dir) = offline_inner(store, seeded_state());
-        let found = find(&inner, "needle").await.unwrap();
+        let found = find(&inner, None, "needle").await.unwrap();
         assert_eq!(found.len(), MAX_HITS);
         let first: Vec<_> = found[..3].iter().map(|h| (h.channel, h.ts)).collect();
         let server = ChannelId(SEED_CHANNEL);
@@ -589,6 +615,12 @@ mod tests {
             "the DM's hit is among the newest"
         );
         assert!(first[1..].contains(&(server, Some(1_800_000_056))));
+        // One conversation alone: the other's take no place.
+        let dm = ChannelId([0x44; 16]);
+        let found = find(&inner, Some(dm), "needle").await.unwrap();
+        assert_eq!(found.iter().map(|h| h.channel).collect::<Vec<_>>(), [dm]);
+        let unknown = Some(ChannelId([0x55; 16]));
+        assert!(find(&inner, unknown, "needle").await.unwrap().is_empty());
     }
 
     /// A state with no client behind it lists its hits as the core does: newest first, whatever the conversation.
@@ -627,7 +659,11 @@ mod tests {
             };
             state.timelines.insert(channel_id, timeline);
         }
-        let times: Vec<_> = local_hits(&state, "comet").iter().map(|h| h.ts).collect();
-        assert_eq!(times, [Some(40), Some(30), Some(20), Some(10)]);
+        let times = |scope| -> Vec<_> {
+            let hits = local_hits(&state, scope, "comet");
+            hits.iter().map(|h| h.ts).collect()
+        };
+        assert_eq!(times(None), [Some(40), Some(30), Some(20), Some(10)]);
+        assert_eq!(times(Some(ChannelId([2; 16]))), [Some(30), Some(20)]);
     }
 }

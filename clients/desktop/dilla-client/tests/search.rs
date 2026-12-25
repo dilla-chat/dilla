@@ -330,6 +330,19 @@ async fn a_busy_channel_does_not_hide_the_open_ones_newer_matches() {
             .all(|h| h.author.is_some() && h.ts.is_some()),
         "every hit names its author and time"
     );
+    // The busy channel alone: none of the newer matches elsewhere.
+    alice
+        .search()
+        .query_in(busy, "comet")
+        .await
+        .unwrap()
+        .unwrap();
+    let s = wait_for(&alice, Duration::from_secs(10), "the scoped hits", |s| {
+        s.search.scope == Some(busy) && !s.search.loading
+    })
+    .await;
+    assert_eq!(s.search.hits.len(), 50);
+    assert!(s.search.hits.iter().all(|h| h.channel == busy));
     alice.stop();
     bob.stop();
 }
