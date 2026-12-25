@@ -208,6 +208,7 @@ func callWelcome(t *testing.T, answer native.GroupWelcomeOutcome) (f *resyncFixt
 // it holds for the call group, then acknowledges the Welcome, and the pass runs on. It holds nothing for the call
 // group afterwards; it joins a call again by its own external commit when music needs it, so no channel is reported
 // for a re-add. A refusal that may change, and a failed call of the helper's, still end the pass.
+// The Bot has no active call session here; TestARefusedWelcomeToACallTheBotIsPlayingInKeepsTheCall is the other case.
 func TestARefusedCallGroupWelcomeIsAcknowledgedAndNothingIsHeld(t *testing.T) {
 	for _, reason := range []string{"E_CORE_INPUT", "E_CORE_MLS", "E_CORE_STATE", "E_BINDING"} {
 		t.Run(reason, func(t *testing.T) {
@@ -304,6 +305,59 @@ func TestARefusedCallGroupWelcomeIsAcknowledgedAndNothingIsHeld(t *testing.T) {
 			t.Fatalf("acked %v, result %+v, call groups forgotten %v, row %+v; want both acknowledged and the second one's join kept", f.s.acked, res, f.n.callsForgotten, f.n.row(call))
 		}
 	})
+}
+
+// playingIn makes the Bot's music have an active call session in channel, and in no other.
+func (f *resyncFixture) playingIn(channel id.ID) {
+	f.r.UseCallSessions(func(asked id.ID) bool { return asked == channel })
+}
+
+// Fix round 2 (n-1). The Bot joins a call by its own external commit, so a Welcome to that call is redundant: a refusal
+// of it says nothing against the membership the Bot is playing with. The Welcome is acknowledged, and the row and the
+// keys stay, so playback goes on. With no active call session in that channel the membership is forgotten, then the
+// Welcome acknowledged, as before.
+func TestARefusedWelcomeToACallTheBotIsPlayingInKeepsTheCall(t *testing.T) {
+	for _, reason := range []string{"E_CORE_INPUT", "E_CORE_MLS", "E_CORE_STATE", "E_BINDING"} {
+		t.Run("playing: "+reason, func(t *testing.T) {
+			f, call := callWelcome(t, native.GroupWelcomeOutcome{Outcome: 2, Reason: reason})
+			before := *f.n.row(call)
+			f.playingIn(before.Target)
+			res, err := f.pass(t)
+			if err != nil {
+				t.Fatalf("pass: %v", err)
+			}
+			if !slices.Equal(f.s.acked, []uint64{1}) || res.Acknowledged != 1 || res.Applied != 0 || f.welcomeCursor(t) != 1 {
+				t.Fatalf("acked %v, result %+v, cursor %d; want the Welcome acknowledged and the cursor past it", f.s.acked, res, f.welcomeCursor(t))
+			}
+			if after := *f.n.row(call); len(f.n.callsForgotten) != 0 || after != before {
+				t.Fatalf("call groups forgotten %v, row %+v; want the call kept as it was (%+v)", f.n.callsForgotten, after, before)
+			}
+			if res.GroupsSynced != 2 || f.reAdds() != 0 {
+				t.Fatalf("result %+v, %d re-adds; want the text group and the call both synced", res, f.reAdds())
+			}
+			if lines := f.logs.with(refusedLine); len(lines) != 1 || lines[0]["code"] != reason {
+				t.Fatalf("refusal logged %v, want one line with the code", lines)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(f *resyncFixture, call id.ID)
+	}{
+		{"no active session", func(f *resyncFixture, _ id.ID) { f.playingIn(id.ID{}) }},
+		{"a session in another channel", func(f *resyncFixture, _ id.ID) { f.playingIn(f.channel) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, call := callWelcome(t, native.GroupWelcomeOutcome{Outcome: 2, Reason: "E_BINDING"})
+			tc.setup(f, call)
+			if _, err := f.pass(t); err != nil {
+				t.Fatalf("pass: %v", err)
+			}
+			if f.held(call) || !slices.Equal(f.s.acked, []uint64{1}) || !subsequence(*f.s.calls, "ApplyWelcomes", "CallGroupForget", "AcknowledgeWelcome") {
+				t.Fatalf("held %v, acked %v, calls %v; want the call forgotten, then the Welcome acknowledged", f.held(call), f.s.acked, *f.s.calls)
+			}
+		})
+	}
 }
 
 // Review m-8: the other order. The helper accepted the page's first Welcome and refused the second for good. What the

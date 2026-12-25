@@ -110,7 +110,13 @@ type QueueStarter struct {
 	// and no member's play has prepared a call since (live bugs 2026-12-04): the supervisor's automatic advance then
 	// fetches nothing. Nil never reports an end.
 	RoomCallEnded func() bool
+	// CallHeld reports that the retained room is connected for its call, or that a preparation is joining one. Nil
+	// never reports it.
+	CallHeld func() bool
 }
+
+// HoldsCall reports whether the retained room holds its call, or is joining one.
+func (s QueueStarter) HoldsCall() bool { return s.CallHeld != nil && s.CallHeld() }
 
 // CallEnded implements music.CallEndWatcher.
 func (s QueueStarter) CallEnded() bool {

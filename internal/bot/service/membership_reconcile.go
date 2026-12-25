@@ -138,6 +138,8 @@ type MembershipReconciler struct {
 	now func() time.Time
 	// memory is the text resyncs' back-offs between passes (text_resync.go); never nil.
 	memory *ResyncMemory
+	// inCall reports whether the Bot has an active call session in a voice channel (UseCallSessions); nil: in none.
+	inCall func(channel id.ID) bool
 }
 
 // BotChannels is the reconciler's link to the Bot's event feed (Bot v2 Task 16).
@@ -196,6 +198,15 @@ func (r *MembershipReconciler) UseBotChannels(channels BotChannels, log *slog.Lo
 		log = slog.New(slog.DiscardHandler)
 	}
 	r.log = log
+}
+
+// UseCallSessions tells the reconciler which voice channels the Bot has an active call session in: its music plays,
+// starts or holds the room there. A call membership in use is never forgotten for a Welcome (callInUse). inCall is
+// asked during a pass and must not block.
+func (r *MembershipReconciler) UseCallSessions(inCall func(channel id.ID) bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.inCall = inCall
 }
 
 // logJoinFailed logs a Bot channel join that failed in phase: where it stopped and the class of the error, never the
@@ -489,10 +500,17 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 				// rest of the pass runs. The Bot holds nothing for its group from here on: whatever it held is forgotten
 				// first, so acknowledging the Welcome never leaves the Bot with keys. A text group's channel is then
 				// reported for a re-add on this pass. A call group has no re-add: the Bot joins a call again by its own
-				// external commit when music needs it (fix round 1, review I-3). The one exception is a later Welcome of
-				// the same page that the helper accepted after this one: what the Bot holds is then that Welcome's join,
-				// and it stays.
-				if !acceptedLater(i) {
+				// external commit when music needs it (fix round 1, review I-3). Two things the Bot holds stay:
+				//   - the join of a later Welcome of the same page that the helper accepted after this one;
+				//   - a call group the Bot is using (fix round 2, n-1). It joined that call by its own commit, so the
+				//     Welcome is redundant, and its refusal says nothing against the membership.
+				keep := acceptedLater(i)
+				if !keep && !text {
+					if keep, err = r.callInUse(ctx, group); err != nil {
+						return out, membershipPhaseError(MembershipPhaseWelcomeApply, err)
+					}
+				}
+				if !keep {
 					if err = r.holdNothingFor(ctx, group, !text); err != nil {
 						return out, membershipPhaseError(MembershipPhaseWelcomeApply, fmt.Errorf("forget the group of a refused welcome: %w", err))
 					}
@@ -749,6 +767,31 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		}
 	}
 	return out, failures.Err()
+}
+
+// callInUse reports whether the Bot is using its membership of call group now: the helper holds the group's row as
+// ACTIVE, or as JOINING (the Bot's own external commit is under way), and the Bot has an active call session in its
+// channel. Music joins and leaves calls while a pass runs, so the row is read here and not taken from the pass's start.
+//
+// The session is the sign that the membership works. The server cannot tell: it counts a leaf of the Bot's for the
+// Welcome itself, and so does a leaf probe (GroupLeafHeld).
+func (r *MembershipReconciler) callInUse(ctx context.Context, group id.ID) (bool, error) {
+	r.mu.Lock()
+	inCall := r.inCall
+	r.mu.Unlock()
+	if inCall == nil {
+		return false, nil
+	}
+	groups, err := r.heldGroups(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, g := range groups {
+		if g.ID == group {
+			return g.Kind == 1 && (g.State == 1 || g.State == 2) && inCall(g.Target), nil
+		}
+	}
+	return false, nil
 }
 
 // heldGroups reads the helper's groups, within the pass's bound.

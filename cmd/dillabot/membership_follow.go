@@ -3,6 +3,7 @@
 package main
 
 import (
+	"log/slog"
 	"time"
 
 	"github.com/dilla-chat/dilla/internal/bot/service"
@@ -78,6 +79,19 @@ func (r *botGatewayRuntime) schedulePass(installation id.ID, delay time.Duration
 	})
 	r.passWakes[installation] = wake
 	r.mu.Unlock()
+}
+
+// equipMembership gives a pass's reconciler what outlives the pass. The main pass builds a reconciler each time, so
+// each of these is kept with the installation:
+//   - its Bot channels: the Bot stays in their groups only, as its feed last applied them (Bot v2 Task 16);
+//   - what its resyncs remember between passes (Task 14). Without it each pass would take a group in trouble for one
+//     that is well, and that group's failure would end the pass again;
+//   - its active call sessions: a call the Bot's music is using is not forgotten for a Welcome it does not need (Task
+//     14 fix round 2, n-1).
+func (r *botGatewayRuntime) equipMembership(membership *service.MembershipReconciler, registry *musicQueueRegistry, installation, community id.ID, logger *slog.Logger) {
+	membership.UseBotChannels(r.BotChannels(installation), logger.With("installation_id", installation.String()))
+	membership.UseResyncMemory(r.resyncMemory(installation))
+	membership.UseCallSessions(func(channel id.ID) bool { return registry.InCall(installation, community, channel) })
 }
 
 // resyncMemory is what installation's membership passes remember between passes. The main pass builds a reconciler

@@ -11,12 +11,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
+	"github.com/dilla-chat/dilla/internal/bot/native"
 	"github.com/dilla-chat/dilla/internal/bot/service"
 	"github.com/dilla-chat/dilla/internal/id"
 )
@@ -390,5 +392,40 @@ func TestAnInstallationsPassesShareTheirResyncMemory(t *testing.T) {
 	r.RetainOnly([]id.ID{other})
 	if r.resyncMemory(installation) == memory {
 		t.Fatal("a removed installation's memory was kept")
+	}
+}
+
+// unopenedNative is a helper client that only knows its binding: enough to build a reconciler, not to run a pass.
+type unopenedNative struct {
+	*native.Client
+	binding native.Binding
+}
+
+func (n unopenedNative) Binding() native.Binding { return n.binding }
+
+// Review n-4. The daemon builds a reconciler for each pass, and each must get the installation's one resync memory: on
+// its own memory a group in trouble looks well on every pass, and its failure closes the installation's music again.
+// The memory is the reconciler's own field, so the test looks it up by name.
+func TestEachPassesReconcilerGetsTheInstallationsMemoryAndCallSessions(t *testing.T) {
+	r := newBotGatewayRuntime(t.Context(), nil, true, slog.New(slog.DiscardHandler))
+	defer r.Close()
+	registry := newMusicQueueRegistry()
+	defer func() { _ = registry.Close() }()
+	installation, community := id.New(), id.New()
+	want := reflect.ValueOf(r.resyncMemory(installation)).Pointer()
+	for pass := range 2 {
+		membership, err := service.NewMembershipReconciler(unopenedNative{binding: native.Binding{Instance: id.New(), Community: community, Installation: installation}},
+			service.SourceSyncOptions{}, 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.equipMembership(membership, registry, installation, community, slog.New(slog.DiscardHandler))
+		fields := reflect.ValueOf(membership).Elem()
+		if fields.FieldByName("memory").Pointer() != want {
+			t.Fatalf("pass %d: the reconciler does not use the installation's resync memory", pass+1)
+		}
+		if fields.FieldByName("inCall").IsNil() || fields.FieldByName("botChannels").IsNil() {
+			t.Fatalf("pass %d: the reconciler does not know the installation's call sessions or Bot channels", pass+1)
+		}
 	}
 }

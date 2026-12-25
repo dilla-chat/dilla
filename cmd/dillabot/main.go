@@ -624,13 +624,9 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 			var membership *service.MembershipReconciler
 			membership, ensureErr = service.NewMembershipReconciler(nativeClient, service.SourceSyncOptions{}, 32)
 			if ensureErr == nil {
-				// Bot v2 Task 16: the Bot stays in Bot channel groups only, as its feed last applied them.
-				membership.UseBotChannels(gateways.BotChannels(installation.ID), logger.With("installation_id", installation.ID.String()))
+				gateways.equipMembership(membership, musicRegistry, installation.ID, installation.CommunityID, logger)
 				// Bot v2 Task 17: the same marks gate every post the Bot makes, at the send layer.
 				service.SetPostGate(installation.CommunityID, gateways.BotChannels(installation.ID))
-				// Task 14: a reconciler is built for each pass, so what its resyncs remember between passes is kept
-				// with the installation.
-				membership.UseResyncMemory(gateways.resyncMemory(installation.ID))
 			}
 			if ensureErr == nil {
 				{

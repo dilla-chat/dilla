@@ -243,7 +243,7 @@ func newMusicQueueStarter(deps musicRuntimeDeps) (session.QueueStarter, error) {
 		}, nil
 	}
 	return session.QueueStarter{SetCallEnded: setCallEnded, OptionsFor: options, ResetConnection: resetConnection, CloseConnection: closeConnection, LeaveConnection: leaveConnection,
-		Warm: prep.warm, OnStartFailed: func(error) { prep.forget() }, Abandon: prep.abandon, RoomCallEnded: prep.callEnded}, nil
+		Warm: prep.warm, OnStartFailed: func(error) { prep.forget() }, Abandon: prep.abandon, RoomCallEnded: prep.callEnded, CallHeld: prep.callHeld}, nil
 }
 
 type warmPreparationKey struct{}
@@ -355,6 +355,14 @@ func (p *musicCallPrep) callEnded() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.ended
+}
+
+// callHeld reports whether the Bot is in the room's call or on its way into it: a preparation runs, a prepared call
+// waits for its start, or the pool still holds the room (QueueStarter.CallHeld).
+func (p *musicCallPrep) callHeld() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.inflight != nil || p.ready != nil || p.reusableLocked() != nil
 }
 
 // abandon is a /play that ended without starting (refused, failed to resolve, or only queued): a call its warm
@@ -1278,6 +1286,12 @@ func (r *musicQueueRegistry) supervisor(installation, community, channel id.ID) 
 		return nil, music.ErrSupervisorClosed
 	}
 	return queues.supervisors[channel], nil
+}
+
+// InCall reports whether installation's music has an active call session in the voice channel (music.Supervisor.InCall).
+func (r *musicQueueRegistry) InCall(installation, community, channel id.ID) bool {
+	supervisor, err := r.supervisor(installation, community, channel)
+	return err == nil && supervisor.InCall()
 }
 
 func (r *musicQueueRegistry) schedulePersistedSnapshot(ctx context.Context, installation, community, channel id.ID, state music.State, revision uint64, start bool) (uint64, error) {
