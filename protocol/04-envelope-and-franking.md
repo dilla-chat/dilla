@@ -185,7 +185,8 @@ on the order in which rows reach it.
   the message is gone: the client reads the message (`02`, the group's messages from its `seq`),
   counts it as gone when a member's answer has no ciphertext for it, and otherwise asks for the
   delete again. A first `E_PRUNED` to that read also has the delete asked for again; a second one
-  counts as gone.
+  counts as gone. When the second delete is refused too and the ciphertext is still there, the client keeps the request
+  and asks again later.
 - **Edit.** Of the type-1 envelopes from the target's author, the one with the highest `seq`
   replaces the shown body. An edit from anyone else changes nothing. An edit raises no mention.
 - **Reactions.** A reaction is kept per user and emoji: of the type-3 and type-4 envelopes from one

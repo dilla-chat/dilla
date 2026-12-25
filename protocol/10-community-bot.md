@@ -442,8 +442,8 @@ no verdict. A failure of the instance's that puts a group in trouble still ends 
   default).
 - Each failure in a row lengthens the group's back-off: 5 seconds, then twice the last one, up to one hour, where it
   stays. A failure during the back-off does not lengthen it. The back-off holds the resync only: the sync is tried on
-  every pass that reaches the group's turn. Failed syncs and tries without a verdict count alike, so a group found
-  pruned after a long failure can wait up to an hour for its first resync.
+  every pass that reaches the group's turn. Failed syncs and tries without a verdict count alike. A sync answered
+  `410 E_PRUNED` ends a back-off that only failed syncs built, so the first resync does not wait for it.
 - The Bot asks for a pass when the back-off ends, and when the hour after a verdict ends. A group whose turn was not
   reached asks for a pass at once when its back-off is over, and otherwise for when it ends. So a group the instance
   serves again can stay unread for up to an hour when no other pass runs sooner.
@@ -1930,9 +1930,10 @@ accepted, so that an old choice does not undo a newer one.
 
 Two conditions of a panel action pass by themselves and answer `503 E_UNAVAILABLE` with
 `retry_after_ms`: the action takes a role and the panel's Bot is installed but not ready
-(pending, enrolling, joining or in error), or the session's device has no leaf in the
-channel's group although its user can view the channel and the device is not quarantined, so
-it may join the group again. An action that gives a role back does not depend on the Bot's
+(pending, enrolling, joining or in error; no instance sets the last one yet), or the
+session's device, whose own accepted event the action names, has no leaf in the channel's
+group although its user can view the channel and the device is neither revoked nor
+quarantined, so it may join the group again. An action that gives a role back does not depend on the Bot's
 state. Every `403 E_FORBIDDEN` is a refusal of the action as it stands, including for taking a
 role from a Bot that was disabled or removed and for a member who can no longer view the
 channel.
