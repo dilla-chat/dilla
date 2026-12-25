@@ -34,11 +34,17 @@
 // what the store holds. It ends when its stdin closes.
 // No line carries text, names, ids or addresses. What the program writes to stderr goes to a file in the run's folder.
 //
-// A client that is not one process of this computer (podman, adb) brings its own `kill` and `alive` in `programs`.
+// A client that is not one process of this computer (podman, adb) brings its own `kill` and `alive` in `programs`, and is
+// refused at the start without them: it might end tidily when its stdin closes, and pass as killed.
+//
+// What the look at the server's presence cannot see: messages fetched over HTTP without a gateway connection, an account the
+// client has set invisible, and connections shorter than the time between two looks (about 1.1 s). A client that does one of
+// these must also hide what it fetched to pass, because its ledger must be the one from before.
 //
 // An app in a person's hand (`manual`) has the operations as buttons. "Ledger" writes a file with "entries", "servers" and
-// "channels", three times of the phone's clock in Unix milliseconds, "started_at" (the process), "online_at" (the last press
-// of online or sign in, kept in the store, because it is asked for after a kill too) and "ledger_at", and "app": {"model",
+// "channels", three times of the phone's clock in Unix milliseconds, "started_at" (the process), "online_at" (the **first**
+// press of online or sign in since the last offline, sign-in or start; a press while already online leaves it. It is kept in
+// the store, because it is asked for after a kill too) and "ledger_at", and "app": {"model",
 // "system", "build": "debug"|"release", "app_build", "simulator"}.
 import { execFileSync, spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -60,6 +66,12 @@ const SETUP_MS = 300_000;
 const KILL_MS = 15_000;
 const PERSON_MS = 30 * 60_000;
 const SKEW_MS = 5_000; // between the phone's clock and this one
+// The server is asked every second, and an answer takes a little: a sighting is up to this much late.
+const LOOK_MS = 2_000;
+// A look that fails says nothing about the client, so few may: one in 50, and never 10 s without an answer. In 600 s that is
+// at most 11 looks.
+const FAILED_LOOKS = 1 / 50;
+const GAP_MS = 10_000;
 // The peer's work while the client is offline, in this order, spread over the time. An edited or deleted message keeps its
 // place in a ledger, so the 40 sends are 40 entries. "newest" is a message sent while the client is offline: it meets the
 // message and its change in one catch-up. "oldest" is one it has shown before.
@@ -77,10 +89,10 @@ const peerBinary = () => join(process.env.CARGO_TARGET_DIR, 'release', 'm0-peer'
 
 // The clients that exist. `command(dir)` is the program and its first arguments; `dir` is the client's folder, where it may
 // keep a container's id. `kill(dir)` ends the client itself and `alive(dir)` tells whether it still runs, both async; left
-// out, they mean the program's process group, which behind podman or adb is not the client. `measures` is what
+// out, with `local: true`, they mean the program's process group, which behind podman or adb is not the client. `measures` is what
 // record.mjs needs: the criterion, the device, and `about()` for the rest. Tasks 7 and 8 add theirs.
 const programs = {
-  peer: { command: () => [peerBinary(), 'client'] },
+  peer: { command: () => [peerBinary(), 'client'], local: true },
 };
 const names = ['peer', 'swift-linux', 'kotlin-jvm', 'android-emulator', 'manual'];
 
@@ -88,7 +100,9 @@ function programOf(name) {
   const way = /^cheat:([a-z-]+)$/.exec(name)?.[1];
   if (!way) return programs[name];
   const cheat = { command: () => [process.execPath, join(m0, 'scripts/check-b.cheat.mjs'), way] };
-  return way === 'elsewhere' ? { ...cheat, kill: killElsewhere, alive: aliveElsewhere } : cheat;
+  if (way === 'undeclared') return cheat;
+  if (way === 'without-alive') return { ...cheat, kill: killElsewhere };
+  return way === 'elsewhere' ? { ...cheat, kill: killElsewhere, alive: aliveElsewhere } : { ...cheat, local: true };
 }
 
 // What a client under test on this computer runs on.
@@ -227,10 +241,27 @@ class ProgramClient {
   }
 }
 
+// Throws a HarnessError when a watch's looks prove nothing.
+function enoughLooks({ samples, failed, gap_ms: gap }) {
+  const looks = samples + failed;
+  if (!samples) throw new HarnessError('no look at the server was answered');
+  if (failed > Math.ceil(looks * FAILED_LOOKS)) throw new HarnessError(`${failed} of ${looks} looks failed`);
+  if (gap > GAP_MS) throw new HarnessError(`${Math.round(gap / 1000)} s without a look at the server`);
+}
+
+// Judges a watch that should have seen nobody: a text, or a throw.
+export function looked(watch) {
+  const { samples, seen, failed } = watch;
+  if (seen) throw new Failed(`the server saw the client connected in ${seen} of ${samples + failed} looks`);
+  enoughLooks(watch);
+  return `the server saw the client in none of ${samples} looks, ${failed} more failed`;
+}
+
 // Judges a ledger file an app wrote. `asked`, `onlineAsked` and `startAsked` are when the check asked for the ledger, for
-// online and for a new start (null: it did not), `lastAt` the "ledger_at" before this one, all in Unix milliseconds.
+// online and for a new start (null: it did not), `lastAt` the "ledger_at" before this one, `seenAt` when the server first saw
+// the phone after "online" (null: not yet), all in Unix milliseconds. An honest press comes before the sighting.
 // Answers why the file is not the one asked for, or null. Throws Failed when it is, and the client was too slow.
-export function staleness(file, { asked, onlineAsked, startAsked, lastAt, inTime, now }) {
+export function staleness(file, { asked, onlineAsked, startAsked, lastAt, inTime, seenAt, now }) {
   const { started_at: started, online_at: online, ledger_at: at } = file;
   if (![started, online, at].every(Number.isFinite)) return 'it has no times';
   if (at > now + SKEW_MS) return "the phone's clock is ahead";
@@ -239,7 +270,12 @@ export function staleness(file, { asked, onlineAsked, startAsked, lastAt, inTime
   if (started > at || online > at) return 'its times contradict each other';
   if (inTime) {
     if (online < onlineAsked - SKEW_MS) return '"online" was not pressed again';
-    if (at - online > AGREE_MS) throw new Failed(`the ledger was made ${Math.round((at - online) / 1000)} s after "online"`);
+    if (seenAt === null) return 'the server has not seen the phone connected';
+    if (online - seenAt > LOOK_MS) {
+      throw new Failed(`"online_at" is ${((online - seenAt) / 1000).toFixed(1)} s later than the server first saw the phone: it is not the first press, or the phone's clock is ahead`);
+    }
+    const start = seenAt - online > LOOK_MS ? online : Math.max(online, seenAt);
+    if (at - start > AGREE_MS) throw new Failed(`the ledger was made ${Math.round((at - start) / 1000)} s after "online"`);
   }
   return null;
 }
@@ -283,7 +319,7 @@ class ManualClient {
     return this.prompt(typeof text === 'function' ? text(n) : text);
   }
 
-  async ledger({ inTime = false } = {}) {
+  async ledger({ inTime = false, sighted } = {}) {
     const asked = Date.now();
     let why = 'there is no file';
     for (let tries = 0; tries < 3; tries += 1) {
@@ -295,7 +331,7 @@ class ManualClient {
         continue;
       }
       const { onlineAsked, startAsked, lastAt } = this;
-      why = staleness(file, { asked, onlineAsked, startAsked, lastAt, inTime, now: Date.now() });
+      why = staleness(file, { asked, onlineAsked, startAsked, lastAt, inTime, seenAt: inTime ? await sighted() : null, now: Date.now() });
       if (why) continue;
       this.lastAt = file.ledger_at;
       this.handed = file;
@@ -333,15 +369,30 @@ async function peerDoes(peer, request, { ms, clients = {} } = {}) {
 
 const count = v => `sent ${v.sent}, missing ${v.missing}, doubled ${v.doubled}, out of order ${v.out_of_order}, stale ${v.stale}, unknown ${v.unknown}`;
 
+// When the watch first saw the phone, or null. A fast app hands its ledger over before the next look, so this waits for one: the
+// ledger's own time is written by then.
+async function sighted(peer) {
+  const end = performance.now() + GAP_MS;
+  for (;;) {
+    const { at } = await peerDoes(peer, { op: 'sighted' });
+    if (at !== null || performance.now() > end) return at;
+    await sleep(200);
+  }
+}
+
 // Compares the two ledgers until they agree or `ms` have passed. For a person's client the times in its file count
 // (`inTime`), because a person needs longer than the client.
 async function agree(peer, client, sent, ms, inTime = false) {
   const end = performance.now() + ms;
   const person = client instanceof ManualClient;
   for (;;) {
-    const entries = await client.ledger({ ms: Math.max(1_000, end - performance.now()), inTime });
+    const entries = await client.ledger({ ms: Math.max(1_000, end - performance.now()), inTime, sighted: () => sighted(peer) });
     const v = await peerDoes(peer, { op: 'compare', shown: entries ?? null }, { clients: { E_BAD_LEDGER: 'E_BAD_LEDGER' } });
-    // Fewer sent than the script says would make the comparison easier than the check.
+    // More can only be the client's: the peer's own messages are counted. Fewer would make the comparison easier.
+    if (v.sent > sent) {
+      const more = v.sent - sent;
+      throw new Failed(`the desktop holds ${more} message${more > 1 ? 's' : ''} more than were sent`);
+    }
     if (v.sent !== sent) throw new HarnessError(`the peer's ledger holds ${v.sent} entries, not ${sent}`);
     const late = performance.now() > end;
     if (v.clean && (person || !late)) return { entries, text: count(v) };
@@ -358,11 +409,14 @@ function steps(peer, client, { offlineSeconds, killAtRandom }, run) {
   const present = () => peerDoes(peer, { op: 'present' }, { clients: { E_ABSENT: 'the server does not see the client connected' } });
   // From here to `watched` the server is asked every second whether the client is connected.
   const watch = () => peerDoes(peer, { op: 'watch' }, { clients: { E_PRESENT: 'the server still sees the client connected' } });
-  const watched = async least => {
-    const { samples, seen } = await peerDoes(peer, { op: 'watched' });
-    if (seen) throw new Failed(`the server saw the client connected in ${seen} of ${samples} looks`);
-    if (samples < least) throw new HarnessError(`the server was asked ${samples} times only`);
-    return samples;
+  const watched = async () => looked(await peerDoes(peer, { op: 'watched' }));
+  // For a person's client the server's first sighting is looked for too, from before the question until the ledgers agree.
+  const online = async judge => {
+    if (person) await watch();
+    await client.ask({ op: 'online' });
+    const agreed = await judge();
+    if (person) enoughLooks(await peerDoes(peer, { op: 'watched' }));
+    return agreed;
   };
   let last; // the client's ledger, as the step before left it
   return [
@@ -396,11 +450,12 @@ function steps(peer, client, { offlineSeconds, killAtRandom }, run) {
         await peerDoes(peer, work);
       }
       await until(offlineSeconds);
-      if (!same(await client.ledger(), last)) throw new Failed('the client does not show the messages from before, and only those');
-      const waited = Math.floor((performance.now() - began) / 1000);
-      const looks = await watched(waited / 3);
-      run.offlineSeconds = waited;
-      return `${last.length} messages as before, and the server saw the client in none of ${looks} looks`;
+      // Before the client is judged: what fails from here on fails after a full run.
+      run.offlineSeconds = Math.floor((performance.now() - began) / 1000);
+      const held = await client.ledger();
+      const looks = await watched();
+      if (!same(held, last)) throw new Failed('the client does not show the messages from before, and only those');
+      return `${last.length} messages as before, and ${looks}`;
     }],
     [`online, the ledgers agree within ${AGREE_MS / 1000} s`, async () => {
       const began = performance.now();
@@ -415,8 +470,7 @@ function steps(peer, client, { offlineSeconds, killAtRandom }, run) {
         const held = await client.ledger();
         say(`   killed ${after} ms after "online"; the store then held ${held?.length} of ${SENT}`);
       }
-      await client.ask({ op: 'online' });
-      let agreed = await agree(peer, client, SENT, began + AGREE_MS - performance.now(), true);
+      let agreed = await online(() => agree(peer, client, SENT, began + AGREE_MS - performance.now(), true));
       const seconds = ((performance.now() - began) / 1000).toFixed(1);
       if (!person) {
         await sleep(SETTLE_MS);
@@ -432,9 +486,8 @@ function steps(peer, client, { offlineSeconds, killAtRandom }, run) {
       await peerDoes(peer, { op: 'send', n: 1 });
       client.start();
       if (!same(await client.ledger(), last)) throw new Failed('the store holds another ledger than before the kill');
-      await watched(1);
-      await client.ask({ op: 'online' });
-      let agreed = await agree(peer, client, SENT + 1, AGREE_MS, true);
+      await watched();
+      let agreed = await online(() => agree(peer, client, SENT + 1, AGREE_MS, true));
       if (!person) {
         await sleep(SETTLE_MS);
         agreed = await agree(peer, client, SENT + 1, SETTLE_MS);
@@ -455,6 +508,10 @@ function options() {
   const given = { name, lan: values.lan, killAtRandom: values['kill-at-random'] };
   if (!names.includes(name) && !name.startsWith('cheat:')) throw new Error(`--client is one of ${names.join(', ')}`);
   if (name !== 'manual' && !programOf(name)) throw new Error(`the client ${name} is not built yet`);
+  const program = programOf(name);
+  if (program && !program.local && !(program.kill && program.alive)) {
+    throw new Error(`the client ${name} runs elsewhere and needs both \`kill\` and \`alive\` (or \`local: true\`)`);
+  }
   if (name === 'manual' && given.killAtRandom) throw new Error('--kill-at-random is not for a person');
   for (const key of ['port', 'offline-seconds']) {
     if (values[key] !== undefined && !/^\d+$/.test(values[key])) throw new Error(`--${key} needs a number`);
@@ -517,7 +574,9 @@ async function main(given) {
       await start();
       await Promise.race([check(), lost()]);
     })(), stopped]);
-    say(`${passed} of ${STEPS} steps passed${short ? '' : `: the number is ${STEPS - passed}`}`);
+    const full = run.offlineSeconds >= CHECK_SECONDS;
+    say(`${passed} of ${STEPS} steps passed${full ? `: the number is ${STEPS - passed}` : ''}`);
+    if (!full && !short) say(`no number: the client failed after ${run.offlineSeconds} of ${CHECK_SECONDS} s offline`);
     status = passed < STEPS ? 1 : 0;
     const measures = given.name === 'manual' ? { id: 'b1', device: 'iphone' } : programOf(given.name).measures ?? {};
     const file = `${dir}.measurement.json`;

@@ -89,7 +89,7 @@ export function project(areas, lines, spike) {
 // means "not built".
 export function ranges(areas, lines, spike) {
   const up = c => Math.min(1, c + STEP);
-  const down = c => Math.max(c / 2, c - STEP);
+  const down = c => (c > STEP ? c - STEP : c / 2);
   const at = (move, only) => project(areas.map(a => (
     a.spike_covers > 0 && (!only || a.area === only) ? { ...a, spike_covers: move(a.spike_covers) } : a)), lines, spike).number;
   const covered = areas.filter(a => a.spike_covers > 0).map(a => a.area);
@@ -112,8 +112,9 @@ export const freeze = () => ({
   sha256: readFileSync(join(m0, 'v1-areas.frozen.sha256'), 'utf8').trim(),
 });
 
-// Throws unless `areas` is the frozen list with `changes` made to it, one after the other.
-export function thawed(frozen, { areas, changes }) {
+// Throws unless `areas` is the frozen list with `changes` made to it, one after the other. `spike` holds the lines of the
+// phone client by area. The hash shows that the copy was edited, not that copy and hash were written anew together.
+export function thawed(frozen, { areas, changes }, spike = {}) {
   if (digest(frozen.areas) !== frozen.sha256) throw new Error('v1-areas.frozen.json does not have its SHA-256');
   const list = canonical(frozen.areas);
   for (const { date, area, field, from, to, reason } of changes) {
@@ -123,6 +124,8 @@ export function thawed(frozen, { areas, changes }) {
     if (!reason?.trim()) throw new Error(`the change of "${area}" has no reason`);
     if (JSON.stringify(at[field]) !== JSON.stringify(from)) throw new Error(`the change of "${area}" does not fit what it changes`);
     if (field === 'spike_covers' && !(to >= 0 && to < from)) throw new Error(`the spike_covers of "${area}" went up since the freeze`);
+    // 0 means "not built": the area would take the median instead of its own lines.
+    if (field === 'spike_covers' && to === 0 && spike[area]) throw new Error(`the spike_covers of "${area}" is 0, and the client has ${spike[area]} lines there`);
     at[field] = to;
   }
   if (digest(list) !== digest(areas)) throw new Error('v1-areas.json is frozen, and differs from its frozen copy by more than its "changes": there is no entry for it');
@@ -213,11 +216,12 @@ export function summary(language, areas, lines, spike) {
 
 function main(language) {
   const list = JSON.parse(readFileSync(join(m0, 'v1-areas.json'), 'utf8'));
-  thawed(freeze(), list);
+  const { spike, none } = language ? spikeLines(spikes[language]) : { spike: {}, none: [] };
+  const frozen = freeze();
+  thawed(frozen, list, spike);
   const { areas, changes } = list;
   const names = Object.keys(yardsticks);
   const lines = Object.fromEntries(names.map(n => [n, yardstickLines(areas, yardsticks[n])]));
-  const { spike, none } = language ? spikeLines(spikes[language]) : { spike: {}, none: [] };
   const kind = a => (isCounted(a) ? 'yes' : a.v1 ? 'elsewhere' : 'no');
   console.log(['v1', 'covers', ...names, ...(language ? [language] : []), 'area'].join('\t'));
   for (const a of areas) {
@@ -228,17 +232,21 @@ function main(language) {
     console.log(`${n}: ${of('yes')} lines counted, ${of('elsewhere')} in v1 and measured by other spikes, ${of('no')} not in v1`);
   }
   for (const c of changes) console.log(`changed since the freeze, ${c.date}: ${c.field} ${c.from} to ${c.to}, "${c.area}": ${c.reason}`);
-  if (!language) return;
+  if (!language) {
+    console.log(`the frozen list: ${frozen.sha256}`);
+    return;
+  }
   for (const [file, n] of none) console.log(`not in the number ("// area: none"): ${n} lines of ${file}`);
   console.log(`${sum(none.map(([, n]) => n))} lines in no area`);
   const { text, measurement } = summary(language, areas, lines, spike);
   console.log(text);
+  console.log(`the frozen list: ${frozen.sha256}`);
   if (!process.env.M0_OUT) return;
   const file = `count-${language}.measurement.json`;
   mkdirSync(join(process.env.M0_OUT, 'state'), { recursive: true, mode: 0o700 });
   // A count of lines has no build; "release" is the word record.mjs asks for.
   writeFileSync(join(process.env.M0_OUT, 'state', file), `${JSON.stringify({
-    device: 'linux', ...thisComputer('release'), ...measurement,
+    device: 'linux', ...thisComputer('release'), ...measurement, frozen_list: frozen.sha256,
   })}\n`);
   console.log(`for record.mjs: $M0_OUT/state/${file}`);
 }

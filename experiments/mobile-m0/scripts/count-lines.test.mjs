@@ -1,7 +1,9 @@
 // Run: node --test count-lines.test.mjs
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { areaLines, digest, freeze, project, ranges, summary, thawed, withoutTests } from './count-lines.mjs';
 import { record } from './record.mjs';
 
@@ -40,6 +42,12 @@ test('the_range_moves_one_share_at_a_time', () => {
   const { single, together } = ranges(areas, lines, spike);
   assert.deepEqual(single, { low: 600, point: 700, high: 850, worst: 'sync' });
   assert.deepEqual(together, { low: 600, high: 861 });
+});
+
+test('only_a_share_of_a_tenth_or_less_is_halved', () => {
+  // One area of 1,000 lines, 60 written: the high end is 60 / the lower share.
+  const high = covers => ranges([area('sync', true, covers)], { desktop: { sync: 1000 } }, { sync: 60 }).single.high;
+  assert.deepEqual([0.2, 0.15, 0.1, 0.06].map(high), [600, 1200, 1200, 2000]);
 });
 
 const app = { device: 'linux', model: 'm', system: 's', simulator: false, build: 'release', app_build: 'a' };
@@ -86,6 +94,17 @@ test('a_change_needs_an_entry_with_a_date_and_a_reason', () => {
   }
   assert.throws(() => thawed(frozen, { areas: areas.slice(1), changes: [] }), /no entry/);
   assert.throws(() => thawed(frozen, { areas: [...areas, area('new', true, 0)], changes: [] }), /no entry/);
+});
+
+test('a_share_is_not_set_to_0_while_the_client_has_lines_there', () => {
+  const list = { areas: edit('sync', { spike_covers: 0 }), changes: [entry({ field: 'spike_covers', from: 0.5, to: 0 })] };
+  assert.doesNotThrow(() => thawed(frozen, list, { gateway: 100 }));
+  assert.throws(() => thawed(frozen, list, { sync: 1, gateway: 100 }), /has 1 lines/);
+});
+
+test('the_frozen_hash_is_printed', () => {
+  const out = execFileSync(process.execPath, [fileURLToPath(new URL('count-lines.mjs', import.meta.url))], { encoding: 'utf8' });
+  assert.ok(out.includes(freeze().sha256));
 });
 
 test('an_edited_frozen_copy_is_refused', () => {

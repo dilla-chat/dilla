@@ -1,5 +1,5 @@
 // The control runs of spike (b): check-b.mjs passes the true client and none of the wrong ones in check-b.cheat.mjs.
-// They need the test host and a release m0-peer (source env.sh; m0cargo build -p m0-peer --release), and take about five minutes.
+// They need the test host and a release m0-peer (source env.sh; m0cargo build -p m0-peer --release), and take about six minutes.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,8 +8,10 @@ import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ways } from './check-b.cheat.mjs';
-import { Failed, staleness } from './check-b.mjs';
+import * as checkB from './check-b.mjs';
+import { record } from './record.mjs';
 
+const { Failed, staleness } = checkB;
 const check = fileURLToPath(new URL('check-b.mjs', import.meta.url));
 const { M0_OUT, CARGO_TARGET_DIR } = process.env;
 const built = M0_OUT && CARGO_TARGET_DIR && existsSync(join(CARGO_TARGET_DIR, 'release/m0-peer'));
@@ -36,6 +38,8 @@ const caught = {
   doubles: [5, /doubled 1,/],
   swaps: [5, /out of order 1,/],
   invents: [5, /unknown 1\b/],
+  'double-sends': [3, /the desktop holds 1 message more than were sent/],
+  forgets: [4, /does not show the messages from before/],
   silent: [3, /E_NO_ANSWER/],
   'dies-online': [5, /E_ENDED/],
   'ignores-offline': [4, /the server still sees the client connected/],
@@ -83,6 +87,33 @@ test('a_client_elsewhere_is_ended_by_its_own_kill', live, async () => {
   assert.match((await run('--client', 'cheat:elsewhere')).out, /6 of 6 steps passed/);
 });
 
+test('a_failure_after_the_offline_time_carries_its_seconds', live, async () => {
+  const { measurement } = await run('--client', 'cheat:forgets');
+  assert.ok(measurement.offline_seconds >= 1, `offline_seconds is ${measurement.offline_seconds}`);
+  const b3 = { ...measurement, id: 'b3', device: 'linux', model: 'm', system: 's', simulator: false, build: 'release', app_build: 'a' };
+  assert.throws(() => record(b3), /offline/);
+  assert.match(record({ ...b3, offline_seconds: 600 }).row, /\| 3 count \| 1 \| NO-GO \|$/);
+});
+
+test('a_client_elsewhere_without_its_own_kill_is_refused_at_start', live, async () => {
+  for (const way of ['undeclared', 'without-alive']) {
+    const { code, out } = await run('--client', `cheat:${way}`);
+    assert.doesNotMatch(out, /passed/, way);
+    assert.match(out, /needs both `kill` and `alive`/);
+    assert.equal(code, 2);
+  }
+});
+
+test('failed_looks_are_shown_and_only_few_may_be', () => {
+  const good = { samples: 544, seen: 0, failed: 0, gap_ms: 1_200 };
+  assert.match(checkB.looked(good), /none of 544 looks, 0 more failed/);
+  assert.match(checkB.looked({ ...good, samples: 534, failed: 10 }), /none of 534 looks, 10 more failed/);
+  assert.throws(() => checkB.looked({ ...good, samples: 532, failed: 12 }), /12 of 544 looks failed/);
+  assert.throws(() => checkB.looked({ ...good, gap_ms: 11_000 }), /11 s without a look/);
+  assert.throws(() => checkB.looked({ samples: 0, seen: 0, failed: 0, gap_ms: 500 }), /no look/);
+  assert.throws(() => checkB.looked({ ...good, seen: 1 }), Failed);
+});
+
 test('a_person_typing_enter_is_not_a_measurement', live, async () => {
   const child = execFile(process.execPath, [check, '--port', '0', '--offline-seconds', '1', '--client', 'manual']);
   let out = '';
@@ -98,7 +129,8 @@ test('a_person_typing_enter_is_not_a_measurement', live, async () => {
 });
 
 // A person with a phone, scripted: the prompts are followed with a true client as the app, which writes the ledger file.
-test('a_person_following_the_prompts_passes', live, async () => {
+// `twice` presses online again after 4 s, and `counts` is the press the app writes down, the first or the last.
+async function person({ twice = false, counts = 'first' } = {}) {
   const check1 = execFile(process.execPath, [check, '--port', '0', '--offline-seconds', '1', '--client', 'manual']);
   let folder;
   let out = '';
@@ -119,7 +151,14 @@ test('a_person_following_the_prompts_passes', live, async () => {
     [/^>> Sign in/, async () => { start(); await press({ op: 'sign_in' }); onlineAt = Date.now(); }],
     [/^>> Press send (\d+)/, n => press({ op: 'send', n: Number(n) })],
     [/^>> Press offline/, () => press({ op: 'offline' })],
-    [/^>> Press online/, async () => { onlineAt = Date.now(); await press({ op: 'online' }); }],
+    [/^>> Press online/, async () => {
+      onlineAt = Date.now();
+      await press({ op: 'online' });
+      if (!twice) return;
+      await new Promise(done => setTimeout(done, 4_000));
+      if (counts === 'last') onlineAt = Date.now();
+      await press({ op: 'online' });
+    }],
     [/^>> Kill the app/, async () => { app.kill('SIGKILL'); }],
     [/ now start the app again/i, async () => start()],
     [/^>> (?:Press ledger|That is not)/, async () => {
@@ -146,11 +185,21 @@ test('a_person_following_the_prompts_passes', live, async () => {
   await new Promise(done => check1.once('exit', done));
   app?.kill('SIGKILL');
   for (const [, name] of out.matchAll(/(check-b-(?:client-)?\w+(?:\.measurement\.json)?)/g)) rmSync(join(M0_OUT, 'state', name), { recursive: true, force: true });
-  assert.match(out, /6 of 6 steps passed/, out);
+  return out;
+}
+
+test('a_person_following_the_prompts_passes', live, async () => {
+  assert.match(await person(), /6 of 6 steps passed/);
+  assert.match(await person({ twice: true }), /6 of 6 steps passed/);
+});
+
+test('a_second_press_of_online_does_not_restart_the_60_s', live, async () => {
+  const out = await person({ twice: true, counts: 'last' });
+  assert.match(out, /5 FAILED .*later than the server first saw/, out.split('\n').filter(l => /^\d/.test(l)).join('\n'));
 });
 
 const T = 1_700_000_000_000;
-const asked = { asked: T, onlineAsked: T - 30_000, startAsked: null, lastAt: T - 90_000, inTime: true, now: T + 10_000 };
+const asked = { asked: T, onlineAsked: T - 30_000, startAsked: null, lastAt: T - 90_000, inTime: true, seenAt: T - 24_500, now: T + 10_000 };
 const file = { started_at: T - 900_000, online_at: T - 25_000, ledger_at: T + 5_000 };
 
 test('a_fresh_ledger_file_is_taken', () => {
@@ -169,6 +218,18 @@ test('a_stale_ledger_file_is_refused', () => {
 
 test('a_ledger_made_over_60_s_after_online_fails_the_client', () => {
   const late = { ...file, online_at: T - 29_000, ledger_at: T + 32_000 };
-  assert.throws(() => staleness(late, { ...asked, now: T + 40_000 }), Failed);
+  assert.throws(() => staleness(late, { ...asked, seenAt: T - 28_500, now: T + 40_000 }), Failed);
   assert.equal(staleness(late, { ...asked, now: T + 40_000, inTime: false }), null);
+});
+
+test('the_first_press_and_the_first_sighting_start_the_60_s', () => {
+  const at = (online, seenAt, ledger) => staleness({ ...file, online_at: T + online, ledger_at: T + ledger }, { ...asked, seenAt: seenAt === null ? null : T + seenAt, now: T + 70_000 });
+  // They agree: the later one counts, here the server's.
+  assert.equal(at(0, 1_500, 61_000), null);
+  assert.throws(() => at(0, 1_500, 62_000), /62 s|61 s/);
+  // The phone took 20 s to connect: the press counts.
+  assert.throws(() => at(0, 20_000, 61_000), /61 s/);
+  // Pressed again.
+  assert.throws(() => at(4_000, 500, 30_000), /later than the server first saw/);
+  assert.match(at(0, null, 30_000), /not seen/);
 });

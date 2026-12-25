@@ -20,12 +20,19 @@ b4 and b5 are reported as a range, with each share of `v1-areas.json` alone a te
 shares as set. The verdict uses the high end, which is the worst single share: the shares are independent estimates. All of
 them moved at once is reported under "Not the verdict".
 
-A client that fails before the 600 s offline are over stays NOT MEASURED, because the harness may be at fault; it is never GO.
+A client that fails a step after the full 600 s offline, steps 4 to 6, is NO-GO. One that fails before they are over, or in a
+shorter run, stays NOT MEASURED. A run whose harness fails gives no number.
 
 Changed since the freeze, 2026-12-25: "watching a screen share or a camera" is not counted. It is call media, which spikes c,
 d, e and f measure.
 
+The frozen list has the SHA-256 `0d92a7e42ba2d68ed2eba49900006dc2e04ea0d347cd8c2b63e4231724b596e2`, and `count-lines.mjs` prints
+the one it used. Who rewrites the frozen copy and its hash together passes the script: then the two differ.
+
 ## Not the verdict
+
+The check cannot see messages fetched over HTTP without a gateway connection, an account set invisible, or a connection
+shorter than the time between two looks at the server, about 1.1 s. Such a client must also hide what it fetched to pass.
 
 How much the shares decide, tried on invented line counts for the six covered areas (600, 1,400, 700, 1,700, 350 and 300, in
 the order of the list, 5,050 together): 27,961 lines with the shares as set, 26,734 to 33,114 as the range. The compounded worst

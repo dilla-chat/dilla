@@ -11,14 +11,16 @@
 //! | `compare` `shown` | its ledger against the client's: the verdict |
 //! | `present`, `absent` | waits until the server lists the phone's account as connected, or as not |
 //! | `watch` | `absent`, and from then on asks the server every second |
-//! | `watched` | ends it: `samples` answers of the server, and how often the phone was `seen` in them |
+//! | `sighted` | `at`: when the watch first saw the phone connected, in Unix milliseconds, or null |
+//! | `watched` | ends it: `samples` answers of the server, how often the phone was `seen` in them, `failed` looks, and `gap_ms`, the longest time without an answer |
 //!
-//! The phone's account has one running device, the client under test, so the account's presence is that device's.
+//! The phone's account has one running device, the client under test, so the account's presence is that device's. It is
+//! the presence of a gateway connection: who only fetches over HTTP, or has set the account invisible, reads as absent.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dilla_client::features::signup::NewChannelKind;
 use dilla_client::seams::Keychain;
@@ -44,7 +46,7 @@ struct Set {
     desk: Device,
     community: CommunityId,
     phone: UserId,
-    watch: Option<(oneshot::Sender<()>, JoinHandle<Watched>)>,
+    watch: Option<(oneshot::Sender<()>, JoinHandle<()>, Arc<Mutex<Watched>>)>,
     /// How many edits were made: each has a text of its own.
     edits: u32,
     invite: String,
@@ -109,10 +111,19 @@ impl Peer {
             "absent" => set.until_presence(false).await,
             "watch" => set.start_watch().await,
             "watched" => {
-                let (stop, task) = set.watch.take().ok_or("E_NOT_WATCHING")?;
+                let (stop, task, watched) = set.watch.take().ok_or("E_NOT_WATCHING")?;
                 let _ = stop.send(());
-                let w = task.await.map_err(|_| "E_PANICKED")?;
-                Ok(json!({ "samples": w.samples, "seen": w.seen }))
+                task.await.map_err(|_| "E_PANICKED")?;
+                let w = watched.lock().map_err(|_| "E_PANICKED")?;
+                let gap = w.gap.max(w.answered.elapsed()).as_millis() as u64;
+                Ok(
+                    json!({ "samples": w.samples, "seen": w.seen, "failed": w.failed, "gap_ms": gap }),
+                )
+            }
+            "sighted" => {
+                let (_, _, watched) = set.watch.as_ref().ok_or("E_NOT_WATCHING")?;
+                let at = watched.lock().map_err(|_| "E_PANICKED")?.sighted;
+                Ok(json!({ "at": at }))
             }
             "add_member" => set.add_member().await,
             "remove_member" => set.remove_member().await,
@@ -201,13 +212,35 @@ type Members = (
 struct Watched {
     samples: u32,
     seen: u32,
+    failed: u32,
+    /// The longest time between two answers, and when the last one came.
+    gap: Duration,
+    answered: Instant,
+    /// Unix milliseconds of the first answer that showed the phone connected.
+    sighted: Option<u64>,
+}
+
+impl Watched {
+    fn look(&mut self, answer: Result<bool, String>) {
+        let Ok(there) = answer else {
+            self.failed += 1;
+            return;
+        };
+        self.samples += 1;
+        self.seen += u32::from(there);
+        self.gap = self.gap.max(self.answered.elapsed());
+        self.answered = Instant::now();
+        if there && self.sighted.is_none() {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            self.sighted = now.ok().map(|d| d.as_millis() as u64);
+        }
+    }
 }
 
 /// How long the server may take to notice a connection made or closed.
 const NOTICE: Duration = Duration::from_secs(20);
 
-/// Whether the server lists `phone` as connected, asked now. Invisible would read as absent, but the account's choice is
-/// this program's, and `present` is asked first.
+/// Whether the server lists `phone` as connected, asked now.
 async fn seen(desk: &Members, community: CommunityId, phone: UserId) -> Result<bool, String> {
     let client = &desk.1;
     // The answer lands in the state after the call: only a map that was not there before is read.
@@ -255,23 +288,28 @@ impl Set {
         self.until_presence(false).await?;
         let (stop, mut stopped) = oneshot::channel();
         let (desk, community, phone) = (self.members(), self.community, self.phone);
+        let watched = Arc::new(Mutex::new(Watched {
+            samples: 0,
+            seen: 0,
+            failed: 0,
+            gap: Duration::ZERO,
+            answered: Instant::now(),
+            sighted: None,
+        }));
+        let looks = watched.clone();
         let task = tokio::spawn(async move {
-            let mut w = Watched {
-                samples: 0,
-                seen: 0,
-            };
             loop {
-                if let Ok(there) = seen(&desk, community, phone).await {
-                    w.samples += 1;
-                    w.seen += u32::from(there);
+                let answer = seen(&desk, community, phone).await;
+                if let Ok(mut w) = looks.lock() {
+                    w.look(answer);
                 }
                 tokio::select! {
-                    _ = &mut stopped => return w,
+                    _ = &mut stopped => return,
                     () = tokio::time::sleep(Duration::from_secs(1)) => {}
                 }
             }
         });
-        self.watch = Some((stop, task));
+        self.watch = Some((stop, task, watched));
         Ok(json!({}))
     }
 

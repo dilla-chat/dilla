@@ -44,11 +44,16 @@ only under a heading "Not the verdict".
 | `run-host.mjs` | the test host, on wall time |
 | `record.mjs <measurement.json>` | a result row from a harness's JSON; refuses a run of spike (b) that was offline for under 600 s |
 | `check-results.mjs <results/<spike>.md>` | checks a result file against `criteria.json` |
-| `check-b.mjs --client <name>` | spike (b)'s hand-run check, six steps; the contract of a client under test stands at its top. Exit 0 six of six, 1 a step failed, 2 usage, 3 not the check (offline for under 600 s), 4 the host, the peer or the check itself failed, which gives no number and says nothing about the client. After 1, 3 and 4 the run's folders stay under `$M0_OUT/state`, with the test accounts' secrets: delete them when read |
+| `check-b.mjs --client <name>` | spike (b)'s hand-run check, six steps; the contract of a client under test stands at its top. Exit 0 six of six, 1 a step failed, 2 usage, 3 not the check (offline for under 600 s), 4 the host, the peer or the check itself failed, which gives no number and says nothing about the client. After a failed step and after 4 the run's folders stay under `$M0_OUT/state`, with the test accounts' secrets: delete them when read |
 | `check-b.cheat.mjs` | the wrong clients `check-b.test.mjs` runs it with, one for each way of cheating |
-| `count-lines.mjs [swift\|kotlin]` | the yardsticks by area (`v1-areas.json`), and the projection for one language as a range; the verdict takes the high end, the worst single share. The list is frozen in `v1-areas.frozen.json`: a difference needs an entry in its `changes`, and a share never goes up |
+| `count-lines.mjs [swift\|kotlin]` | the yardsticks by area (`v1-areas.json`), and the projection for one language as a range; the verdict takes the high end, the worst single share. The list is frozen in `v1-areas.frozen.json`: a difference needs an entry in the list's `changes`, and a share never goes up. Who rewrites the frozen copy and its hash (`v1-areas.frozen.sha256`) together passes the script, so it prints the hash beside the number: compare it with the one in `results/b.md` |
 | `check-lock.mjs` | fails when `Cargo.lock` has a shared crate at another version than the root lock |
 | `prune.sh` | the end of every task: deletes what a build makes again, and checks the disk limits |
 
+What `check-b.mjs` cannot see: it asks the server about every second whether the client has a gateway connection. Messages
+fetched over HTTP without one, an account the client has set invisible, and a connection shorter than the time between two
+looks all read as offline. Such a client must also hide what it fetched to pass, because its ledger after the offline time
+must be the one from before.
+
 Tests: `node --test $M0/scripts/*.test.mjs`. `check-b.test.mjs` needs the prelude and a release `m0-peer`, and takes about
-five minutes; without them its live tests are skipped.
+six minutes; without them its live tests are skipped.

@@ -15,6 +15,8 @@ export const ways = {
   doubles: 'shows one message twice',
   swaps: 'shows two messages in the wrong order',
   invents: 'shows a message nobody sent',
+  'double-sends': 'sends a message again under a new id',
+  forgets: 'loses a message while it is offline',
   silent: 'never answers a ledger',
   'dies-online': 'ends when it is told to go online',
   'ignores-offline': 'stays connected, and shows what comes in',
@@ -146,6 +148,8 @@ function relay() {
       if (op === 'online' && way === 'late') setTimeout(() => { frozen = null; }, LATE_MS);
       if (way === 'refetches' && again && first) await ask({ op: 'online' });
       first = false;
+      if (op === 'send' && way === 'double-sends') await ask({ op: 'send', n: 1 });
+      if (op === 'offline' && way === 'forgets') frozen = (await ask({ op: 'ledger' })).entries.slice(1);
       if (hides && (op === 'offline' || op === 'online')) answer({ id, op, ok: true });
       else client.stdin.write(`${line}\n`);
     });
