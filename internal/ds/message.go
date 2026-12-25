@@ -328,7 +328,7 @@ func (d *DS) DeleteMessage(ctx context.Context, s Session, groupID id.ID, seq ui
 		return err
 	}
 	author, err := message.Author(ctx, d.opts.Store)
-	if message.Pruned && errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrNotFound) {
 		return errNotFound("message")
 	}
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
@@ -28,6 +29,9 @@ import (
 // a moderator can remove, a member can report and its author can delete: the three routes answer from the fingerprint
 // row, which the prune leaves (protocol/02 § Retention). Every test runs on SQLite and, when DILLA_TEST_PG names a
 // server, on Postgres.
+
+// detailNoSuchMessage is the report route's one 404.
+const detailNoSuchMessage = "no such message"
 
 // prunedFixture is a removal fixture with the delivery service and the report route on the same mux, and a text
 // channel whose group has two members: the author, and a moderator whose role outranks them.
@@ -176,6 +180,125 @@ func TestAReportOfAPrunedMessageIsVerified(t *testing.T) {
 	})
 }
 
+// The commitment binds a report of a pruned message to what was sent, as it does before the prune: a wrong k_f, or
+// another message's envelope, is filed as a mismatch.
+func TestAReportOfAPrunedMessageIsHeldToItsCommitment(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		f := newPrunedFixture(t, repo)
+		envelope, kf := f.sent(t, 2, f.author.dev.ID, f.author.user.ID)
+		other, otherKF := f.sent(t, 3, f.author.dev.ID, f.author.user.ID)
+		f.prune(t, 3)
+		for _, c := range []struct {
+			what         string
+			envelope, kf []byte
+		}{{"a wrong k_f", envelope, make([]byte, 32)}, {"another message's k_f", envelope, otherKF}, {"another message's envelope", other, otherKF}} {
+			rec := f.report(t, f.mod, 2, c.envelope, c.kf)
+			if got := verdictOf(t, rec); got != api.ReportCommitmentMismatch {
+				t.Fatalf("a report of a pruned message with %s = %q, want %q", c.what, got, api.ReportCommitmentMismatch)
+			}
+		}
+		if got := verdictOf(t, f.report(t, f.mod, 2, envelope, kf)); got != api.ReportVerified {
+			t.Fatalf("the true report = %q, want %q", got, api.ReportVerified)
+		}
+	})
+}
+
+// verdictOf is the verification result a filed report answered.
+func verdictOf(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var out []cbor.RawMessage
+	var verdict string
+	if rec.Code != http.StatusCreated || cborx.Unmarshal(rec.Body.Bytes(), &out) != nil || len(out) != 2 || cborx.Unmarshal(out[1], &verdict) != nil {
+		t.Fatalf("a report = %d %x, want 201 [report_id, verification_result]", rec.Code, rec.Body.Bytes())
+	}
+	return verdict
+}
+
+// Someone who can neither view the channel nor holds a leaf in its group learns nothing by reporting: every report
+// that does not verify is one 404, whether the message was pruned, is still there, was removed or never was, and none
+// is filed. A report that verifies is proof that they received the message, so it is filed: someone who was kicked
+// can still report what they got.
+func TestAReportByAnOutsiderSaysNothingUnlessItVerifies(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		f := newPrunedFixture(t, repo)
+		const noFingerprint, pruned, kept, removed, never = uint64(1), uint64(2), uint64(3), uint64(4), uint64(99)
+		prunedEnvelope, prunedKF := f.sent(t, pruned, f.author.dev.ID, f.author.user.ID)
+		f.prune(t, pruned)
+		keptEnvelope, keptKF := f.sent(t, kept, f.author.dev.ID, f.author.user.ID)
+		f.sent(t, removed, f.author.dev.ID, f.author.user.ID)
+		if rec := f.remove(t, f.mod, f.group, removed); rec.Code != http.StatusOK {
+			t.Fatalf("the removal = %d %x, want 200", rec.Code, rec.Body.Bytes())
+		}
+		filed := func() int {
+			t.Helper()
+			rows, err := repo.ListReports(t.Context(), 100)
+			if err != nil {
+				t.Fatalf("ListReports: %v", err)
+			}
+			return len(rows)
+		}
+		outsider := f.account(t) // not a member of the community
+		hidden := f.member(t, f.role(t, "hidden", 1, 0))
+		overwrite(t, repo, f.channel, overwriteOfAMember, hidden.user.ID, 0, api.PermViewChannel)
+		for _, caller := range []struct {
+			what string
+			a    removalActor
+		}{{"an account outside the server", outsider}, {"a member the channel is hidden from", hidden}} {
+			want := doCBORAuth(f.h, http.MethodPost, "/v1/reports", mustCBOR(t, []any{id.New(), kept, keptEnvelope, keptKF}), caller.a.token)
+			answers(t, "a report in an unknown group by "+caller.what, want, http.StatusNotFound, codeNotFound, detailNoSuchMessage)
+			for _, seq := range []uint64{noFingerprint, pruned, kept, removed, never, 1 << 63} {
+				for _, junk := range []struct{ envelope, kf []byte }{
+					{[]byte{0x00}, make([]byte, 32)},                            // not an envelope
+					{frankedEnvelope(t, "a guess", keptKF), keptKF},             // an envelope that was not sent
+					{frankedEnvelope(t, "a guess", make([]byte, 32)), prunedKF}, // nor under this k_f
+				} {
+					got := f.report(t, caller.a, seq, junk.envelope, junk.kf)
+					if got.Code != want.Code || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
+						t.Fatalf("a junk report of message %d by %s = %d %x, want the unknown group's %d %x",
+							seq, caller.what, got.Code, got.Body.Bytes(), want.Code, want.Body.Bytes())
+					}
+				}
+			}
+			if n := filed(); n != 0 {
+				t.Fatalf("the refused reports of %s left %d rows in the queue", caller.what, n)
+			}
+		}
+		// A member who was kicked: out of the community and out of the group.
+		if err := repo.DeleteMember(t.Context(), f.cid, f.author.user.ID); err != nil {
+			t.Fatalf("DeleteMember: %v", err)
+		}
+		if err := repo.ReplaceMembers(t.Context(), f.group, 1, []store.MemberRow{{GroupID: f.group, LeafIndex: 1,
+			UserID: f.mod.user.ID, DeviceID: f.mod.dev.ID, SignatureKey: f.mod.dev.DSKPub}}); err != nil {
+			t.Fatalf("ReplaceMembers: %v", err)
+		}
+		answers(t, "a kicked member's report that does not verify", f.report(t, f.author, pruned, keptEnvelope, keptKF),
+			http.StatusNotFound, codeNotFound, detailNoSuchMessage)
+		if got := verdictOf(t, f.report(t, f.author, pruned, prunedEnvelope, prunedKF)); got != api.ReportVerified {
+			t.Fatalf("a kicked member's report of a pruned message they received = %q, want %q", got, api.ReportVerified)
+		}
+		if got := verdictOf(t, f.report(t, f.author, kept, keptEnvelope, keptKF)); got != api.ReportVerified {
+			t.Fatalf("a kicked member's report of a message they received = %q, want %q", got, api.ReportVerified)
+		}
+		// Inside, either half is enough and a report that does not verify is filed, as before: a member who can view
+		// the channel and holds no leaf, and a leaf of the group whose view is gone.
+		viewer := f.member(t, f.role(t, "viewer", 1, 0))
+		overwrite(t, repo, f.channel, overwriteOfAMember, f.mod.user.ID, 0, api.PermViewChannel)
+		before := filed()
+		for _, a := range []removalActor{viewer, f.mod} {
+			for _, seq := range []uint64{pruned, kept} {
+				if got := verdictOf(t, f.report(t, a, seq, []byte{0x00}, make([]byte, 32))); got != api.ReportEnvelopeMalformed {
+					t.Fatalf("a junk report from inside = %q, want %q", got, api.ReportEnvelopeMalformed)
+				}
+			}
+			answers(t, "a report from inside of a message that never was", f.report(t, a, never, keptEnvelope, keptKF),
+				http.StatusNotFound, codeNotFound, detailNoSuchMessage)
+		}
+		if n := filed() - before; n != 4 {
+			t.Fatalf("the reports from inside filed %d rows, want 4", n)
+		}
+	})
+}
+
 func TestAModeratorRemovesAPrunedMessage(t *testing.T) {
 	onEachEngine(t, func(t *testing.T, repo store.Repository) {
 		f := newPrunedFixture(t, repo)
@@ -316,13 +439,57 @@ func TestARemovalOfAPrunedMessageInAHiddenChannelAnswersLikeNoChannel(t *testing
 	})
 }
 
+// A fingerprint row answers for its own group only: a sequence that was pruned in one channel is no message of another.
+func TestAPrunedMessageOfAnotherChannelIsNotFound(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		f := newPrunedFixture(t, repo)
+		seq, envelope, kf := f.sentAndPruned(t)
+		_, other := f.textChannel(t, "other")
+		answers(t, "a removal naming another channel's pruned message", f.remove(t, f.mod, other, seq),
+			http.StatusNotFound, codeNotFound, detailNoSuchObject)
+		answers(t, "a report naming another channel's pruned message",
+			doCBORAuth(f.h, http.MethodPost, "/v1/reports", mustCBOR(t, []any{other, seq, envelope, kf}), f.mod.token),
+			http.StatusNotFound, codeNotFound, detailNoSuchMessage)
+	})
+}
+
+// Removals of one pruned message that arrive together: one is accepted and recorded, the others answer as a second
+// removal does.
+func TestRemovalsOfAPrunedMessageAtOnceAcceptOne(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		f := newPrunedFixture(t, repo)
+		seq, _, _ := f.sentAndPruned(t)
+		bodies := make([][]byte, 8)
+		for i := range bodies {
+			bodies[i] = f.proofOf(t, f.mod, f.group, seq)
+		}
+		recs := make([]*httptest.ResponseRecorder, len(bodies))
+		var wg sync.WaitGroup
+		for i := range bodies {
+			wg.Go(func() { recs[i] = doCBORAuth(f.h, http.MethodPost, removalPath(f.group), bodies[i], f.mod.token) })
+		}
+		wg.Wait()
+		accepted := 0
+		for _, rec := range recs {
+			if rec.Code == http.StatusOK {
+				accepted++
+				continue
+			}
+			answers(t, "a removal beside the accepted one", rec, http.StatusNotFound, codeNotFound, detailNoSuchObject)
+		}
+		if events, notified := f.recorded(t); accepted != 1 || f.removals(t) != 1 || events != 1 || notified != 1 {
+			t.Fatalf("%d accepted, %d rows, %d events, %d notifications; want 1 of each", accepted, f.removals(t), events, notified)
+		}
+	})
+}
+
 func TestAPrunedMessageWithNoFingerprintIsNotFound(t *testing.T) {
 	onEachEngine(t, func(t *testing.T, repo store.Repository) {
 		f := newPrunedFixture(t, repo)
 		// Message 2 has a fingerprint row; message 1, below it, has none and must not be answered with its neighbour's.
 		_, envelope, kf := f.sentAndPruned(t)
 		for _, seq := range []uint64{1, 99} {
-			answers(t, "a report", f.report(t, f.mod, seq, envelope, kf), http.StatusNotFound, codeNotFound, detailNoSuchObject)
+			answers(t, "a report", f.report(t, f.mod, seq, envelope, kf), http.StatusNotFound, codeNotFound, detailNoSuchMessage)
 			answers(t, "a removal", f.remove(t, f.mod, f.group, seq), http.StatusNotFound, codeNotFound, detailNoSuchObject)
 			answers(t, "a delete", f.delete(t, f.author, seq), http.StatusNotFound, codeNotFound, "message")
 		}

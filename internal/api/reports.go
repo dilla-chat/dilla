@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/fxamacker/cbor/v2"
@@ -18,8 +19,9 @@ import (
 )
 
 // The stable verification results a report records (protocol/09 § Reports).
-// A report that does not verify is FILED, never refused: it is evidence about
-// the reporter, and discarding it would hide that.
+// A report that does not verify is FILED, not refused, when the reporter is
+// inside the channel: it is evidence about them, and discarding it would hide
+// that. From an outsider it is refused (Reports.create).
 const (
 	// ReportVerified: both of protocol/04's equations hold.
 	ReportVerified = "verified"
@@ -164,14 +166,17 @@ func (h *Reports) verify(msg frankedTuple, envelope, kf []byte) string {
 // that retention has pruned, from its fingerprint row (store.FindMessage).
 func (h *Reports) target(ctx context.Context, groupID id.ID, seq uint64) (frankedTuple, error) {
 	if seq > math.MaxInt64 {
-		return frankedTuple{}, server.Errorf(server.CodeNotFound, "no such message")
+		return frankedTuple{}, errNoSuchMessage()
 	}
 	_, err := h.repo.GetGroup(ctx, groupID)
 	switch {
 	case err == nil:
 		msg, err := store.FindMessage(ctx, h.repo, groupID, seq)
+		if errors.Is(err, store.ErrNotFound) {
+			return frankedTuple{}, errNoSuchMessage()
+		}
 		if err != nil {
-			return frankedTuple{}, notFound(err)
+			return frankedTuple{}, err
 		}
 		return frankedTuple{
 			GroupID: groupID, Epoch: msg.Epoch, Seq: msg.Seq, Uploader: msg.UploaderDevice,
@@ -185,7 +190,7 @@ func (h *Reports) target(ctx context.Context, groupID id.ID, seq uint64) (franke
 		return frankedTuple{}, err
 	}
 	if len(rows) == 0 || rows[0].Seq != seq {
-		return frankedTuple{}, server.Errorf(server.CodeNotFound, "no such message")
+		return frankedTuple{}, errNoSuchMessage()
 	}
 	m := rows[0]
 	// An edit re-franks at the edit's time, which the row records as edited
@@ -198,6 +203,42 @@ func (h *Reports) target(ctx context.Context, groupID id.ID, seq uint64) (franke
 		GroupID: groupID, Epoch: 0, Seq: m.Seq, Uploader: m.UploaderDevice,
 		CommitmentC: m.CommitmentC, Tag: m.FrankingTag, KeyID: m.FrankingKeyID, RecvTS: recv,
 	}, nil
+}
+
+// errNoSuchMessage is the filing route's one 404: for a message the instance does not know, and for every report of an
+// outsider that does not verify (create).
+func errNoSuchMessage() *server.Error {
+	return server.Errorf(server.CodeNotFound, "no such message")
+}
+
+// inside says whether user may know which messages groupID holds: they can view its channel, or one of their devices
+// holds a leaf in the group. groupID is what a report names, so it is a group or a server-readable channel (target).
+// It does not look at the message, so its answer is the same whatever sequence the report names.
+func (h *Reports) inside(ctx context.Context, user, groupID id.ID) (bool, error) {
+	channelID := groupID
+	group, err := h.repo.GetGroup(ctx, groupID)
+	switch {
+	case err == nil:
+		members, err := h.repo.ListMembers(ctx, groupID)
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(members, func(m store.MemberRow) bool { return m.UserID == user }) {
+			return true, nil
+		}
+		channelID = group.TargetID
+	case !errors.Is(err, store.ErrNotFound):
+		return false, err
+	}
+	channel, err := h.repo.GetChannel(ctx, channelID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	bits, err := NewResolver(h.repo).Resolve(ctx, user, channel)
+	return bits.Has(PermViewChannel), err
 }
 
 // reportRequest is POST /v1/reports' [group_id(bstr16), seq(uint),
@@ -242,8 +283,12 @@ type reportCreated struct {
 	VerificationResult string
 }
 
-// create is POST /v1/reports -> 201 [report_id, verification_result]. Any
-// enrolled session may file one. The stored revealed_envelope is exactly the
+// create is POST /v1/reports -> 201 [report_id, verification_result]. Someone
+// inside the reported channel (inside) files whatever the verification says.
+// Anyone else files only a report that verifies: it proves that they received
+// the message, so a member who was kicked can still report it. Every other
+// report of theirs is the unknown message's 404 and is not stored, so the route
+// tells an outsider nothing about which messages there are. The stored revealed_envelope is exactly the
 // submitted bytes, whatever the verification says, and franking_key_id is the
 // message's own, not the current key.
 func (h *Reports) create(w http.ResponseWriter, r *http.Request) {
@@ -257,15 +302,25 @@ func (h *Reports) create(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, "file report", err)
 		return
 	}
+	inside, err := h.inside(r.Context(), s.UserID, req.GroupID)
+	if err != nil {
+		h.fail(w, r, "file report", err)
+		return
+	}
 	msg, err := h.target(r.Context(), req.GroupID, req.Seq)
 	if err != nil {
 		h.fail(w, r, "file report", err)
 		return
 	}
+	verdict := h.verify(msg, req.Envelope, req.KF)
+	if !inside && verdict != ReportVerified {
+		h.fail(w, r, "file report", errNoSuchMessage())
+		return
+	}
 	row := store.ReportRow{
 		ID: id.New(), Reporter: s.UserID, GroupID: req.GroupID, Seq: req.Seq,
 		RevealedEnvelope: req.Envelope, KF: req.KF, FrankingKeyID: msg.KeyID,
-		VerificationResult: h.verify(msg, req.Envelope, req.KF),
+		VerificationResult: verdict,
 		Status:             int32(ReportOpen),
 		Created:            h.clk.Now().Unix(),
 	}
