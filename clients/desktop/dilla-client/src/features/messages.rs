@@ -486,11 +486,15 @@ impl Messages {
     }
 }
 
-/// The name a typing row shows: the member's display name, else the username (controller.ts `nameOf`).
+/// The name a typing row shows: the member's display name, else the username (controller.ts `nameOf`). A DM is in no
+/// server's channel list: its people are named as the DM list names them.
 fn name_of(state: &crate::state::AppState, channel: ChannelId, user: UserId) -> String {
+    let Some(listed) = state.channel(channel) else {
+        return crate::features::trust::name_of(state, user);
+    };
     state
-        .channel(channel)
-        .and_then(|c| state.members.get(&c.community_id))
+        .members
+        .get(&listed.community_id)
         .and_then(|m| m.iter().find(|m| m.user_id == user))
         .map_or_else(
             // A person no member list names yet: the first eight digits of the id, as the log names an unknown author.
@@ -629,6 +633,63 @@ mod tests {
             DeletePath::Fold,
             "another member"
         );
+    }
+
+    /// Moderation Task 5 fix round 2, R2: a DM is in no server's channel list, and its typing line still names the person,
+    /// as the DM list does: from any member list that has them, without the invisible characters.
+    #[tokio::test]
+    async fn the_typing_line_of_a_dm_names_the_person() {
+        use crate::client::tests::{
+            SEED_COMMUNITY, offline_inner, seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let dm = ChannelId([0xD1; 16]);
+        let person = |id: u8, username: &str, display: &str| crate::state::Member {
+            user_id: UserId([id; 16]),
+            username: username.into(),
+            display: display.into(),
+            kind: 0,
+            role_ids: Vec::new(),
+            status_msg: String::new(),
+            bio: String::new(),
+        };
+        let mut state = seeded_state();
+        state.connection.status = ConnectionStatus::Online;
+        state.members.insert(
+            crate::state::CommunityId(SEED_COMMUNITY),
+            vec![person(7, "mira", "Mi\u{200b}ra"), person(8, "ada", "")],
+        );
+        state.timelines.insert(
+            dm,
+            crate::state::Timeline {
+                channel_id: dm,
+                group: crate::state::ChannelGroupState::Active,
+                items: Vec::new(),
+                has_earlier: false,
+            },
+        );
+        let (inner, mut published, _dir) = offline_inner(store, state.clone());
+        for user in [7, 8, 9] {
+            let payload = vec![
+                Value::Bytes(dm.0.to_vec()),
+                Value::Bytes(vec![user; 16]),
+                Value::Bytes(vec![1; 16]),
+                Value::Uint(1),
+                Value::Uint(0),
+            ];
+            let frame = Frame {
+                op: Op::TYPING,
+                n: 0,
+                group_id: None,
+                payload,
+            };
+            Messages::on_frame(&inner, &frame);
+        }
+        published.apply(&mut state);
+        let rows = &state.messages.typing[&dm];
+        let names: Vec<_> = rows.iter().map(|r| r.name.as_str()).collect();
+        // The last is in no list this device has read: the DM list names them the same way.
+        assert_eq!(names, ["Mira", "ada", "09090909"]);
     }
 
     fn item(msg: u8, seq: u64) -> crate::state::TimelineItem {
