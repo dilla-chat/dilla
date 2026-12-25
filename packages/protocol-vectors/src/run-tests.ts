@@ -20,9 +20,9 @@ const EXPECTED = [
   'identity.test.ts',
   'sframe.test.ts',
 ];
-// The fewest tests the files above may run between them. Adding tests needs no change here; removing
-// some on purpose means lowering it.
-const FLOOR = 180;
+// How many tests the files above run between them, exactly: with only a lower limit, tests added later
+// would hide one that was lost. Edit it when tests are added or removed on purpose.
+const COUNT = 180;
 
 const found = readdirSync(import.meta.dirname, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.test.ts'));
 const missing = EXPECTED.filter((f) => !found.includes(f));
@@ -61,9 +61,9 @@ try {
   } else {
     const ran = readFileSync(ranFile, 'utf8').split('\n').filter(Boolean);
     const silent = EXPECTED.filter((_, i) => !ran.includes(files[i]!));
-    for (const f of silent) console.error(`src/${f} ran no test: it is empty, or something in it ended the process`);
-    if (ran.length < FLOOR) console.error(`${ran.length} tests ran, at least ${FLOOR} expected: something ended a test file early, or tests were removed (if on purpose, lower FLOOR in src/run-tests.ts)`);
-    failed = silent.length > 0 || ran.length < FLOOR;
+    for (const f of silent) console.error(`src/${f} ran no test: it is empty, its tests are skipped, or something in it ended the process`);
+    if (ran.length !== COUNT) console.error(`${ran.length} tests ran, ${COUNT} expected: if tests were added or removed on purpose, edit COUNT in src/run-tests.ts; if not, a test is skipped or something ended a test file early`);
+    failed = silent.length > 0 || ran.length !== COUNT;
   }
 } finally {
   rmSync(tmp, { recursive: true, force: true });
