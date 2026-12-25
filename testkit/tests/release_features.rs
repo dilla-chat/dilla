@@ -240,7 +240,8 @@ fn no_release_workflow_turns_on_all_features_or_testing_host() {
             }
             // A release-only workflow may not mention either anywhere; in the others, a `--release`
             // cargo build (the shipping form) may not.
-            let release_line = release_only || (code.contains("cargo build") && code.contains("--release"));
+            let release_line =
+                release_only || (code.contains("cargo build") && code.contains("--release"));
             if !release_line {
                 continue;
             }
