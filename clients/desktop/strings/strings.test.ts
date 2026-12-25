@@ -57,9 +57,13 @@ describe('the copy rules', () => {
     // Flow 15 (change password) adds 23: settings.password.*.
     // Flow 06 (web-3) adds 19: settings.nav.voice, settings.voice.* (15), settings.notify.sounds and settings.sound.voice / .ring.
     // Honest labels (2026-12-24) drops the 29 keys nothing reads: eleven notify.*, three appearance.theme.* and fifteen settings.voice.* (the browser's noise suppression notes among them).
-    assert.strictEqual((Object.keys(en).filter(k => /^(settings|devices|notify|appearance)\./.test(k))).length, 134); // live bug T9 adds notify.voice.hint and notify.ring.hint; 2026-11-04 adds the five devices.platform.* (the own device's informational platform tag); wave B Task 5 adds devices.removed and devices.unnamed; fix round 2 adds devices.subOwn and devices.subOther; flow 17 adds settings.nav.profile, EOD E7 adds six devices.rename*, web3.12.1 devices.renameServerReads; Signal task 10 fix round 1 adds the twelve notify.* of the prototype's rows and drops settings.voice.automaticBeta; task 10b drops the nine strings of the record-and-play test and the input meter (Let's check is signalSettings.voice.*)
+    // The small client wins (2026-12-25) drop settings.voice.outputUnsupported, a browser's output limit.
+    assert.strictEqual((Object.keys(en).filter(k => /^(settings|devices|notify|appearance)\./.test(k))).length, 133); // live bug T9 adds notify.voice.hint and notify.ring.hint; 2026-11-04 adds the five devices.platform.* (the own device's informational platform tag); wave B Task 5 adds devices.removed and devices.unnamed; fix round 2 adds devices.subOwn and devices.subOther; flow 17 adds settings.nav.profile, EOD E7 adds six devices.rename*, web3.12.1 devices.renameServerReads; Signal task 10 fix round 1 adds the twelve notify.* of the prototype's rows and drops settings.voice.automaticBeta; task 10b drops the nine strings of the record-and-play test and the input meter (Let's check is signalSettings.voice.*)
     assert.ok(!Object.keys(en).includes('devices.error.other'));
     assert.ok(!Object.keys(en).includes('devices.cap'));
+  });
+  it('has no copy of the browser client\'s tab hand-over (flow 05, "other tab")', () => {
+    assert.deepStrictEqual(Object.keys(en).filter(k => k.startsWith('tabs.')), []);
   });
   it('keeps the shell chrome in lower case and names badges by count (L-COPY-02)', () => {
     for (const k of ['shell.rail.settings', 'shell.tabs.label', 'shell.tabs.channels', 'shell.tabs.dms', 'shell.dms.label', 'shell.dms.empty',
@@ -123,10 +127,15 @@ describe('flow 06 (L-COPY-05)', () => {
   const doc = readFileSync(fileURLToPath(new URL('../../../docs/design/flows/06-voice.md', import.meta.url)), 'utf8');
   const copy = doc.slice(doc.indexOf('## Copy'));
   const pairs = [...copy.matchAll(/`([a-zA-Z][\w.]*)='([^`]*)'`/g)].map(m => [m[1], m[2]] as const);
-  it('strings: every flow-06 copy key equals en.ts byte for byte', () => {
+  // The flow still lists what only the browser client showed (its voice support, autoplay and tab-sound notices, its
+  // output and input limits, its participants' tag). That client is removed, so its copy is not in the table.
+  const browserOnly: readonly string[] = ['voice.audioBlocked', 'voice.audioStart', 'voice.shareAudio.none.unsupported',
+    'voice.shareAudio.none.tabOnly', 'voice.shareAudio.none.tabOrSystem', 'voice.unsupported.title', 'voice.unsupported.body',
+    'voice.tag.web', 'settings.voice.outputUnsupported', 'signalSettings.voice.stageUnsupported'];
+  it('strings: every flow-06 copy key equals en.ts byte for byte, but the browser client\'s are gone', () => {
     assert.ok(pairs.length >= 98);
     const table = en as Readonly<Record<string, string>>;
-    for (const [key, value] of pairs) assert.strictEqual(table[key], value, key);
+    for (const [key, value] of pairs) assert.strictEqual(table[key], browserOnly.includes(key) ? undefined : value, key);
     for (const [key, value] of pairs) {
       for (const f of FORBIDDEN as { word: string; re: RegExp }[]) assert.strictEqual(f.re.test(value), false, `${key}: ${f.word}`);
     }
@@ -140,7 +149,7 @@ describe('flow 06 (L-COPY-05)', () => {
   });
   it('fills each placeholder the flow names and keeps chrome lower case', () => {
     assert.strictEqual((en['voice.paused'].match(/\{name\}/g)).length, 2);
-    for (const k of ['voice.join', 'voice.mute', 'voice.leave', 'call.ring.answer', 'call.ring.decline', 'media.save', 'voice.audioStart'] as const) assert.match(en[k], /^[a-z]/, k);
+    for (const k of ['voice.join', 'voice.mute', 'voice.leave', 'call.ring.answer', 'call.ring.decline', 'media.save'] as const) assert.match(en[k], /^[a-z]/, k);
     // Signal task 10: the settings chrome is sentence case.
     for (const k of ['settings.nav.voice', 'settings.notify.sounds', 'settings.sound.voice', 'settings.sound.ring'] as const) assert.match(en[k], /^[A-Z]/, k);
   });
