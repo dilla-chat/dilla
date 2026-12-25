@@ -418,6 +418,8 @@ type failingRepo struct {
 	// "TxCommit" fault fails only the transaction of a commit that ran all the way through.
 	deletedProposals bool
 	deviceLockHook   func()
+	// groupReadHook runs before every GetGroup, on the caller's goroutine.
+	groupReadHook atomic.Pointer[func()]
 }
 
 // breakGroup makes the store's GetGroup of groupID fail.
@@ -493,6 +495,9 @@ func (r *failingRepo) isCall(groupID id.ID) bool {
 }
 
 func (r *failingRepo) GetGroup(ctx context.Context, groupID id.ID) (store.GroupRow, error) {
+	if hook := r.groupReadHook.Load(); hook != nil {
+		(*hook)()
+	}
 	if _, broken := r.broken.Load(groupID); broken {
 		return store.GroupRow{}, errInjected
 	}
