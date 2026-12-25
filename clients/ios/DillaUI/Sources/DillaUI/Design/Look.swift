@@ -46,6 +46,9 @@ public struct Palette: Equatable, Sendable {
   public let accentSign: Color
   /// Behind a sheet.
   public let scrim: Color
+  /// The ground of words that lie on a picture, and the line around it.
+  public let chipOnPicture: Color
+  public let chipOnPictureEdge: Color
 
   public init(contrast: Bool) {
     textQuiet = contrast ? Colors.icTextQuiet : Colors.text2
@@ -56,6 +59,8 @@ public struct Palette: Equatable, Sendable {
     hairline = contrast ? Colors.icHairline : Colors.hairline
     accentSign = contrast ? Colors.icAccent : Colors.accent
     scrim = contrast ? Colors.icScrim : Colors.scrim
+    chipOnPicture = contrast ? Colors.icChipOnPicture : Colors.chipOnPicture
+    chipOnPictureEdge = contrast ? Colors.icChipOnPictureOutline : .clear
   }
 }
 

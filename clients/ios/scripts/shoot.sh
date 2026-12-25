@@ -19,14 +19,17 @@ prepare() {
 }
 
 install() {
-  xcodebuild build -quiet -project "$here/Gallery/Gallery.xcodeproj" -scheme Gallery -destination "platform=iOS Simulator,name=$device" \
+  # Not `build`: that leaves the packages in another form, and the tests, built in the same folder, would then read an old copy.
+  xcodebuild build-for-testing -quiet -project "$here/Gallery/Gallery.xcodeproj" -scheme Gallery -destination "platform=iOS Simulator,name=$device" \
     -derivedDataPath "$SHELL_OUT/ios/derived" CODE_SIGNING_ALLOWED=NO >"$SHELL_OUT/ios/shoot.log" 2>&1 || { tail -20 "$SHELL_OUT/ios/shoot.log" >&2; exit 1; }
   xcrun simctl install "$device" "$SHELL_OUT/ios/derived/Build/Products/Debug-iphonesimulator/Gallery.app"
 }
 
 start() {
-  xcrun simctl launch --terminate-running-process "$device" "$app" >/dev/null
   desk=$(xcrun simctl get_app_container "$device" "$app" data)/Documents
+  xcrun simctl terminate "$device" "$app" >/dev/null 2>&1 || true
+  rm -f "$desk/ask" "$desk/drawn" "$desk/look" # what the last run left is no answer for this one
+  xcrun simctl launch "$device" "$app" >/dev/null
 }
 
 # Waits for a file of the desk to hold a line; at most 15 s.
@@ -39,7 +42,7 @@ await() {
   done
 }
 
-turn=0
+count=0
 shoot() { # family id look
   case $3 in
     normal) asked= ;;
@@ -47,10 +50,11 @@ shoot() { # family id look
     small) asked='"frame":[360,640],' ;;
     contrast) asked='"contrast":true,' ;;
   esac
-  turn=$((turn + 1))
+  count=$((count + 1)) turn=$$-$(date +%s)-$count
   printf '{%s"id":"%s","turn":"%s"}' "$asked" "$2" "$turn" >"$desk/asking"
   mv "$desk/asking" "$desk/ask"
   await drawn "$turn"
+  [ "$(cat "$desk/drawn")" = "$(printf '%s\n%s' "$2" "$turn")" ] || fail "asked for $2, got $(head -1 "$desk/drawn")"
   file=$SHELL_OUT/shots/ios/$1/$(printf %s "$2" | tr ':=' '__')
   [ "$3" = normal ] || file=$file@$3
   mkdir -p "$(dirname "$file")"

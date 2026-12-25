@@ -6,7 +6,8 @@ import SwiftUI
   func picture(_ ref: PictureRef) -> AnyView
 }
 
-/// Around every screen: the fonts, the look and the pictures. The look follows the phone unless one is given.
+/// Around every screen: the fonts, the look and the pictures. The look follows the phone unless one is given. The design is dark
+/// only: an app that uses this also needs UIUserInterfaceStyle = Dark, for what the system draws itself (alerts, menus, the keyboard).
 public struct DillaTheme<Content: View>: View {
   @Environment(\.self) private var system
   private let look: LookSettings?
@@ -21,11 +22,12 @@ public struct DillaTheme<Content: View>: View {
   }
 
   public var body: some View {
+    let look = look ?? LookSettings(system: system)
     content
-      .environment(\.look, look ?? LookSettings(system: system))
+      .environment(\.look, look)
       .environment(\.pictures, pictures)
-      .environment(\.colorScheme, .dark) // the design is dark only
-      .tint(Colors.accent)
+      .environment(\.colorScheme, .dark)
+      .tint(look.colors.accentSign)
   }
 }
 

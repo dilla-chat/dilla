@@ -7,10 +7,15 @@ public struct Fixture: Identifiable, Sendable {
   /// A new model at the start of the state. Its type says which screen draws it.
   public let model: @MainActor @Sendable () -> any FixtureStart
 
-  /// `next` is what the screen would show after an action; without it the state stands still.
+  /// `next` is what the screen would show after an action.
   public init<State, Action>(_ id: String, _ start: State, next: @escaping @Sendable (State, Action) -> State) where State: Equatable & Sendable, Action: Equatable & Sendable {
     self.id = id
     model = { FixtureModel(start, next: next) }
+  }
+
+  /// A state that stands still, whatever its screen sends.
+  public init<State, Action>(_ id: String, _ start: State, sends: Action.Type) where State: Equatable & Sendable, Action: Equatable & Sendable {
+    self.init(id, start) { (state: State, _: Action) in state }
   }
 }
 

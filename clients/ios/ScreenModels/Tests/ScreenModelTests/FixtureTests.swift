@@ -21,6 +21,19 @@ import ScreenModels
     }
   }
 
+  /// Two ids with one state would show one picture twice: then one of them misses what makes it another.
+  @Test func noTwoIdsOfAFamilyShowTheSame() {
+    func same(_ one: any Equatable, _ other: any Equatable) -> Bool {
+      func equal<Value: Equatable>(_ value: Value) -> Bool { value == other as? Value }
+      return equal(one)
+    }
+    for family in Family.allCases {
+      let states = Fixtures.of(family).map { (id: $0.id, state: $0.model().anyState) }
+      let pairs = states.indices.flatMap { at in states[(at + 1)...].filter { same(states[at].state, $0.state) }.map { "\(states[at].id) = \($0.id)" } }
+      #expect(pairs == [], "\(family)")
+    }
+  }
+
   @Test func aFixtureModelKeepsWhatWasSentAndMoves() throws {
     let fixture = Fixture("id", 1) { (state: Int, action: String) in state + action.count }
     let model = try #require(fixture.model() as? FixtureModel<Int, String>)
@@ -31,8 +44,8 @@ import ScreenModels
     #expect((fixture.model() as? FixtureModel<Int, String>)?.state == 1, "every opening starts afresh")
   }
 
-  @Test func aFixtureWithoutAMoveOnlyListens() {
-    let model = FixtureModel<Int, String>(7)
+  @Test func aFixtureWithoutAMoveOnlyListens() throws {
+    let model = try #require(Fixture("id", 7, sends: String.self).model() as? FixtureModel<Int, String>)
     model.send("tap")
     #expect(model.state == 7)
     #expect(model.sent == ["tap"])

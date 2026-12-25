@@ -73,13 +73,13 @@ private let plain = LookSettings(textFactor: 1, contrast: false, reducedMotion: 
 
   // MARK: Colours and motion
 
-  @Test func contrastSwapsTheSixValues() {
+  @Test func contrastSwapsWhatTheDesignSays() {
     let normal = Palette(contrast: false), more = Palette(contrast: true)
-    #expect([normal.textQuiet, normal.textBody, normal.controlEdge, normal.controlEdgeRaised, normal.cardEdge, normal.hairline, normal.accentSign, normal.scrim]
-      == [Colors.text2, Colors.textBody, Colors.controlEdgePhone, Colors.controlEdgePhoneRaised, Colors.hairline2, Colors.hairline, Colors.accent, Colors.scrim])
-    #expect([more.textQuiet, more.textBody, more.controlEdge, more.controlEdgeRaised, more.cardEdge, more.hairline, more.accentSign, more.scrim]
-      == [Colors.icTextQuiet, Colors.icTextBody, Colors.icControlEdge, Colors.icControlEdge, Colors.icControlEdge, Colors.icHairline, Colors.icAccent, Colors.icScrim])
-    #expect(Mirror(reflecting: normal).children.count == 8, "a colour that no line of this test names")
+    #expect([normal.textQuiet, normal.textBody, normal.controlEdge, normal.controlEdgeRaised, normal.cardEdge, normal.hairline, normal.accentSign, normal.scrim, normal.chipOnPicture, normal.chipOnPictureEdge]
+      == [Colors.text2, Colors.textBody, Colors.controlEdgePhone, Colors.controlEdgePhoneRaised, Colors.hairline2, Colors.hairline, Colors.accent, Colors.scrim, Colors.chipOnPicture, .clear])
+    #expect([more.textQuiet, more.textBody, more.controlEdge, more.controlEdgeRaised, more.cardEdge, more.hairline, more.accentSign, more.scrim, more.chipOnPicture, more.chipOnPictureEdge]
+      == [Colors.icTextQuiet, Colors.icTextBody, Colors.icControlEdge, Colors.icControlEdge, Colors.icControlEdge, Colors.icHairline, Colors.icAccent, Colors.icScrim, Colors.icChipOnPicture, Colors.icChipOnPictureOutline])
+    #expect(Mirror(reflecting: normal).children.count == 10, "a colour that no line of this test names")
   }
 
   @Test func reducedMotionUsesTheReducedTime() {
@@ -102,8 +102,27 @@ private let plain = LookSettings(textFactor: 1, contrast: false, reducedMotion: 
   @Test func aStateFindsItsScreen() throws {
     let known = Fixture("known", KnownState(text: "a")) { (_: KnownState, action: KnownAction) in KnownState(text: action.text) }
     let unknown = Fixture("unknown", 1) { (state: Int, _: Int) in state }
-    #expect(screen(of: known.model()) != nil)
-    #expect(screen(of: unknown.model()) == nil)
+    let other = Fixture("other", KnownState(text: "a"), sends: Int.self)
+    guard case .found = screen(of: known.model()), case .none = screen(of: unknown.model()), case .otherAction = screen(of: other.model()) else {
+      Issue.record("each of the three has its own answer")
+      return
+    }
+  }
+
+  /// The body runs again after every action. What was typed must not start over then.
+  @Test func anOpenedFixtureKeepsItsState() async throws {
+    let fixture = Fixture("known", KnownState(text: "a")) { (_: KnownState, action: KnownAction) in KnownState(text: action.text) }
+    let host = UIHostingController(rootView: DillaTheme(look: plain, pictures: DrawnPictures()) { OpenedFixture(fixture) })
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    window.rootViewController = host
+    window.isHidden = false
+    host.view.layoutIfNeeded()
+    try #require(KnownState.shown).send(KnownAction(text: "b"))
+    await Frames.wait(2)
+    host.rootView = DillaTheme(look: plain, pictures: DrawnPictures()) { OpenedFixture(fixture) }
+    await Frames.wait(2)
+    #expect(KnownState.shown?.state.text == "b")
+    #expect(KnownState.drawn.contains("b"), "the screen shows it")
   }
 
   // MARK: The gallery
@@ -136,6 +155,13 @@ private let plain = LookSettings(textFactor: 1, contrast: false, reducedMotion: 
 
 private struct KnownState: ScreenState {
   let text: String
-  static func screen(_ model: any ScreenModel<KnownState, KnownAction>) -> some View { Text(verbatim: model.state.text) }
+  @MainActor static var shown: (any ScreenModel<KnownState, KnownAction>)?
+  @MainActor static var drawn: [String] = []
+
+  static func screen(_ model: any ScreenModel<KnownState, KnownAction>) -> some View {
+    shown = model
+    drawn.append(model.state.text)
+    return Text(verbatim: model.state.text)
+  }
 }
 private struct KnownAction: Equatable, Sendable { let text: String }
