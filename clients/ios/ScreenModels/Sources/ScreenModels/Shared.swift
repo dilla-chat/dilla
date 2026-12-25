@@ -1,0 +1,103 @@
+// What several screens show. Ids are opaque; times, sizes and names arrive as finished text.
+
+/// A picture that the platform's PictureSource paints.
+public struct PictureRef: Equatable, Hashable, Sendable {
+  public let id: String
+  public init(id: String) { self.id = id }
+}
+
+public enum Presence: Equatable, Sendable, CaseIterable { case online, idle, doNotDisturb, offline }
+
+public struct Person: Equatable, Identifiable, Sendable {
+  public let id: String
+  public let name: String
+  public let handle: String
+  public let initials: String
+  public let picture: PictureRef?
+  public let isBot: Bool
+  public let presence: Presence
+
+  public init(id: String, name: String, handle: String, initials: String, picture: PictureRef? = nil, isBot: Bool = false, presence: Presence = .offline) {
+    self.id = id
+    self.name = name
+    self.handle = handle
+    self.initials = initials
+    self.picture = picture
+    self.isBot = isBot
+    self.presence = presence
+  }
+}
+
+/// The thin line under the status bar. No line: connected.
+public enum ConnectionLine: Equatable, Sendable {
+  case offline
+  case connecting(node: String)
+  case catchingUp
+}
+
+/// How loud a banner is: a grey, a yellow or a red edge.
+public enum BannerKind: Equatable, Sendable, CaseIterable { case news, warning, error }
+
+/// The banners of a screen are cases of an enum of its own, named by what happened. Each knows how loud it is.
+public protocol Banner: Equatable, Sendable {
+  var kind: BannerKind { get }
+}
+
+/// What a row says about messages not read.
+public enum Mark: Equatable, Sendable {
+  case none
+  case new(Int)
+  case mention(Int)
+}
+
+/// The bar of a running call, above the tabs.
+public struct CallBar: Equatable, Sendable {
+  public enum State: Equatable, Sendable, CaseIterable { case connected, muted, rejoining }
+
+  /// A voice channel, a person or a group.
+  public let place: String
+  public let time: String?
+  public let state: State
+
+  public init(place: String, time: String? = nil, state: State) {
+    self.place = place
+    self.time = time
+    self.state = state
+  }
+}
+
+public enum Loadable<Value: Equatable & Sendable>: Equatable, Sendable {
+  case loading
+  case failed
+  case ready(Value)
+}
+
+public enum NotifyChoice: Equatable, Sendable, CaseIterable { case all, mentions, nothing }
+
+/// What is known of a person's safety number.
+public enum Trust: Equatable, Sendable, CaseIterable { case firstSeen, notCompared, verified, changed }
+
+/// Why something waits until a person has looked at a safety number.
+public enum TrustStop: Equatable, Sendable {
+  case personChanged(name: String)
+  case unknownDevice
+  case otherIdentity
+  case nothingToCompare
+}
+
+/// How a person without a picture is drawn. The rule is the desktop's, so one person looks the same everywhere.
+public enum AvatarRule {
+  /// The place of the ground among `count` colours: FNV-1a over the code points of `avatar58:<name>`.
+  public static func ground(of name: String, among count: Int) -> Int {
+    var hash: UInt32 = 0x811c_9dc5
+    for scalar in "avatar58:\(name)".unicodeScalars { hash = (hash ^ scalar.value) &* 0x0100_0193 }
+    return Int(hash % UInt32(count))
+  }
+
+  /// The first letters of the first two words, else the first two characters. A character is a code point, not what looks like one.
+  public static func initials(of name: String) -> String {
+    let words = name.unicodeScalars.split(whereSeparator: \.properties.isWhitespace)
+    let letters: [Unicode.Scalar] = words.count > 1 ? words.prefix(2).compactMap(\.first) : words.first.map { Array($0.prefix(2)) } ?? []
+    return String(String.UnicodeScalarView(letters)).uppercased()
+  }
+}

@@ -1,0 +1,4 @@
+.build/
+.swiftpm/
+Gallery/Gallery.xcodeproj/
+Gallery/App/Info.plist

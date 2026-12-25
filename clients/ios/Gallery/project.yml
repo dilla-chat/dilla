@@ -1,0 +1,68 @@
+# The gallery: an app that opens any state of the design, and the tests that run in it. ../scripts/generate.sh makes the project,
+# which is never committed. No team is named here, and nothing is signed.
+name: Gallery
+options:
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1"
+packages:
+  DillaUI:
+    path: ../DillaUI
+  ScreenModels:
+    path: ../ScreenModels
+targets:
+  Gallery:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: DillaUI
+      - package: ScreenModels
+        products: [ScreenModels, ScreenFixtures]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.dilla.gallery
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Dilla gallery
+        UILaunchScreen: {}
+        UIUserInterfaceStyle: Dark
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+  ScreenTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [ScreenTests]
+    dependencies:
+      - target: Gallery
+      - package: DillaUI
+      - package: ScreenModels
+        products: [ScreenModels, ScreenFixtures]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.dilla.gallery.screentests
+        GENERATE_INFOPLIST_FILE: YES
+  SweepUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [SweepUITests, App/OpenRequest.swift]
+    dependencies:
+      - target: Gallery
+      - package: DillaUI
+      - package: ScreenModels
+        products: [ScreenFixtures]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.dilla.gallery.sweep
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Gallery:
+    build:
+      targets:
+        Gallery: all
+    test:
+      targets: [ScreenTests, SweepUITests]
