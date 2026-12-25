@@ -217,7 +217,11 @@ fn search_sql(reach: Reach, cursor: bool, groups: Option<usize>, terms: usize) -
 }
 
 /// The word of `terms` to read by its matches: the one with the fewest occurrences, when they are few enough to sort
-/// ([`SORTED_MATCHES`]). `None`: every word is common, or this SQLite has no FTS5.
+/// ([`SORTED_MATCHES`]). `None`: every word is common or its number is not known, or this SQLite has no FTS5.
+///
+/// The index splits some words that are one here: at the vowel signs of Thai, Hindi and other scripts. None of its words
+/// starts as such a one does, so 0 is counted, and yet `MATCH`, which splits the word the same way, reads every message
+/// with its parts. A word not in ASCII is known to be rare only when it is counted at least once.
 fn rare_term<'t>(
     c: &rusqlite::Connection,
     terms: &'t [String],
@@ -240,6 +244,9 @@ fn rare_term<'t>(
     let mut fewest = SORTED_MATCHES + 1;
     for term in terms {
         let n: i64 = count.query_row(params![term, fewest], |r| r.get(0))?;
+        if n == 0 && !term.is_ascii() {
+            continue;
+        }
         if n < fewest {
             (rarest, fewest) = (Some(term), n);
         }

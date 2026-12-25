@@ -639,6 +639,43 @@ fn a_call_stops_at_its_ceiling_and_the_next_finds_the_hit_beyond_it() {
     });
 }
 
+/// Final review (M3): the full-text index splits words at the vowel signs of Thai, Hindi and other scripts, so it holds
+/// no word that starts as such a one does, and its count of 0 says nothing: the call is bounded all the same.
+#[test]
+fn a_call_stops_at_its_ceiling_in_a_script_whose_words_the_index_splits() {
+    for (word, start) in [("กินดี", "กิน"), ("किताब", "कि"), ("עִברית", "עִ")]
+    {
+        let alice = three_channels();
+        {
+            let db = alice.probe.lock().expect("db");
+            db.execute_batch("BEGIN").expect("begin");
+            for seq in 1..=CEILING + 1 {
+                insert(&db, BUSY, seq, NOW + 10 + seq, word);
+            }
+            insert(&db, QUIET, 1, NOW, word);
+            db.execute_batch("COMMIT").expect("commit");
+        }
+        on_both_paths(&alice, |path| {
+            for query in [word, start] {
+                let search = |before| {
+                    let quiet = [QUIET];
+                    let page = alice
+                        .core
+                        .search(2, None, Some(&quiet), query, before, 50)
+                        .expect("search");
+                    search_page(&page)
+                };
+                let (next, found) = search(None);
+                assert_eq!(found, vec![], "{path}, {query}");
+                assert_eq!(next, Some((NOW + 12, BUSY, 2)), "{path}, {query}");
+                let (next, found) = search(next);
+                assert_eq!(places(&found), [(NOW, QUIET, 1)], "{path}, {query}");
+                assert_eq!(next, None, "{path}, {query}");
+            }
+        });
+    }
+}
+
 /// Pages that end at a call's ceiling, short, and pages that end full neither skip a hit nor repeat one.
 #[test]
 fn paging_across_a_ceiling_neither_skips_nor_repeats() {
