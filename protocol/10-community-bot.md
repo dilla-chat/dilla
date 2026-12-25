@@ -378,11 +378,15 @@ community's channel list, then does three steps in this order. Until the Bot has
 know its Bot channels: it forgets no `text` group in step 1, reads no Welcome and syncs no `text` group.
 
 **1. Forget.** The Bot first forgets each call group of its community whose voice channel is gone from the list, unless
-it is using that call. A Bot that then still holds more than 64 groups ends every pass here and logs
-`error_class=too_many_groups`. Before any Welcome is applied, the Bot also forgets each `text` group of its community that it still holds
-and whose channel is gone, is not a Bot channel, or now names another `text` group. A group that is still its Bot
-channel's `text` group is never forgotten here. A Welcome cannot join a channel's new group while the Bot still holds
-the old one.
+it is using that call. The list has only what the Bot may view, so a voice channel hidden from the Bot counts as gone;
+if the Bot can view it again, it joins the next call there as it joins any other. A call group that the Bot's helper
+refuses to forget is kept, and the refusal is that group's own (step 3). A list that could not be read ends the pass,
+and nothing is forgotten. A Bot that then still holds more than 64 groups ends every pass here and logs
+`error_class=too_many_groups`.
+
+Before any Welcome is applied, the Bot also forgets each `text` group of its community that it still holds and whose
+channel is gone, is not a Bot channel, or now names another `text` group. A group that is still its Bot channel's
+`text` group is never forgotten here. A Welcome cannot join a channel's new group while the Bot still holds the old one.
 
 **2. Welcomes.** The Bot reads one page of Welcomes a pass, after a cursor it stores (32 a page). The cursor moves past
 the page only once every Welcome in it is handled, so a Welcome that ended the pass is read again. A full page asks for

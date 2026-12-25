@@ -46,6 +46,7 @@ const (
 	MembershipPhaseWelcomeAcknowledge
 	MembershipPhaseTextSourceSync
 	MembershipPhaseCallSourceSync
+	MembershipPhaseCallForget
 )
 
 func (p MembershipPhase) String() string {
@@ -62,6 +63,8 @@ func (p MembershipPhase) String() string {
 		return "text_source_sync"
 	case MembershipPhaseCallSourceSync:
 		return "call_source_sync"
+	case MembershipPhaseCallForget:
+		return "call_forget"
 	default:
 		return "unknown"
 	}
@@ -342,11 +345,13 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 	// link, no text channel participates until the feed has applied a snapshot (fix round 2, N-2, fail closed): no
 	// Welcome is applied (it is kept) and no text group is synced before the Bot knows its Bot channels.
 	participates := func(ch client.Channel) bool { return !linked || ch.Kind != 0 || known && marked[ch.ID] }
+	// failures is the groups that fail alone on this pass (the sync loop below says which do).
+	var failures GroupFailures
 	groups, err := r.liveGroups(ctx)
 	if err != nil {
 		return out, err
 	}
-	if groups, err = r.forgetGoneChannelsCalls(ctx, groups, channelByID, log); err != nil {
+	if groups, err = r.forgetGoneChannelsCalls(ctx, groups, channelByID, &failures, log); err != nil {
 		return out, err
 	}
 	if len(groups) > maxMembershipGroups {
@@ -624,7 +629,7 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 	// health and the logs see each of them. A Bot channel group answered E_PRUNED, or held as NEEDS_RESYNC, resyncs
 	// the Bot's own leaf instead (Task 11, text_resync.go); a refused resync forgets the group, and the next pass
 	// reports the channel for a re-add.
-	var failures GroupFailures
+	//
 	// groups go through one session for the whole loop: it marks a call that got no answer and counts the resync posts.
 	syncSession := &groupSession{membershipSession: session}
 	// botChannel is C1 of the resync: the feed's snapshot is known and the channel is marked, on this pass.
@@ -857,7 +862,11 @@ func (r *MembershipReconciler) liveGroups(ctx context.Context) ([]native.GroupIn
 // channel, which never comes for a channel that is gone. A call the Bot is using stays until a later pass (callInUse).
 // The channel may only be hidden from the Bot: it then joins a later call there by its own external commit, as always.
 // It runs before the pass's bound is checked, so that a Bot that already holds too many groups can come back under it.
-func (r *MembershipReconciler) forgetGoneChannelsCalls(ctx context.Context, groups []native.GroupInfo, channelByID map[id.ID]client.Channel, log *slog.Logger) ([]native.GroupInfo, error) {
+//
+// A group the helper refuses to forget is kept, and the refusal is that group's own failure (failures): damaged local
+// state refuses it on every pass, and must not cost the Bot its other groups. The callers log a failure when it
+// appears, not on every pass. Any other error ends the pass.
+func (r *MembershipReconciler) forgetGoneChannelsCalls(ctx context.Context, groups []native.GroupInfo, channelByID map[id.ID]client.Channel, failures *GroupFailures, log *slog.Logger) ([]native.GroupInfo, error) {
 	kept := make([]native.GroupInfo, 0, len(groups))
 	for _, g := range groups {
 		_, listed := channelByID[g.Target]
@@ -866,7 +875,15 @@ func (r *MembershipReconciler) forgetGoneChannelsCalls(ctx context.Context, grou
 			continue
 		}
 		if err := r.native.CallGroupForget(ctx, g.ID); err != nil {
-			return nil, fmt.Errorf("forget the call group of a gone channel: %w", err)
+			var refused *helper.StatusError
+			if !errors.As(err, &refused) {
+				return nil, membershipPhaseError(MembershipPhaseCallForget, err)
+			}
+			if err = failures.Failed(ctx, MembershipPhaseCallForget, err); err != nil {
+				return nil, err
+			}
+			kept = append(kept, g)
+			continue
 		}
 		log.Info("bot forgot the call group of a gone channel", "code", "channel_gone")
 	}

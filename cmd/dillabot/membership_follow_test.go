@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
+	"github.com/dilla-chat/dilla/internal/bot/helper"
 	"github.com/dilla-chat/dilla/internal/bot/native"
 	"github.com/dilla-chat/dilla/internal/bot/service"
 	"github.com/dilla-chat/dilla/internal/id"
@@ -435,6 +436,7 @@ func TestEachPassesReconcilerGetsTheInstallationsMemoryAndCallSessions(t *testin
 func TestAWaitingGroupsFailureIsLoggedWhenItAppearsOrChanges(t *testing.T) {
 	pruned := groupSyncFailed(&client.APIError{Status: 410, Code: "E_PRUNED", Outcome: client.OutcomeDefinitive})
 	needsResync := groupSyncFailed(service.ErrSourceNeedsResync)
+	unforgotten := groupFailedIn(service.MembershipPhaseCallForget, &helper.StatusError{Status: 9})
 	endedEarly := errors.New("community read failed")
 	var out bytes.Buffer
 	r := newBotGatewayRuntime(t.Context(), nil, true, slog.New(slog.NewTextHandler(&out, nil)))
@@ -455,6 +457,8 @@ func TestAWaitingGroupsFailureIsLoggedWhenItAppearsOrChanges(t *testing.T) {
 		{endedEarly, "stage=membership"}, // says nothing about the groups
 		{pruned, ""},
 		{needsResync, "code=needs_resync"},
+		{unforgotten, "membership_phase=call_forget code=status_internal"}, // refused on every pass, logged once
+		{unforgotten, ""},
 		{nil, ""},
 		{needsResync, "code=needs_resync"},
 	} {

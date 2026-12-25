@@ -4,12 +4,15 @@ package service
 // a Welcome older than what the Bot holds must not leave the Bot out of its channels.
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
+	"github.com/dilla-chat/dilla/internal/bot/helper"
 	"github.com/dilla-chat/dilla/internal/bot/native"
 	"github.com/dilla-chat/dilla/internal/id"
 )
@@ -96,14 +99,50 @@ func TestTheCallOfAGoneChannelIsForgotten(t *testing.T) {
 			t.Fatalf("%d calls forgotten, want %d", len(f.n.callsForgotten), maxMembershipGroups)
 		}
 	})
-	t.Run("the helper fails the forget", func(t *testing.T) {
+	// Damaged local state fails the forget of one row for good. It must not cost the Bot its other groups.
+	t.Run("the helper refuses the forget", func(t *testing.T) {
 		f, _, call := setup(t)
 		f.s.channels = f.s.channels[:1]
-		f.n.forgetErrFor = map[id.ID]error{call: errForgetRefused}
-		if _, err := f.pass(t); !errors.Is(err, errForgetRefused) || failedAlone(err) {
-			t.Fatalf("pass: %v, want it ended by the helper's failure", err)
+		second := membershipID(73)
+		f.n.groups = append(f.n.groups, native.GroupInfo{ID: second, Kind: 1, Community: &f.community, Target: membershipID(74), State: 2})
+		refused := &helper.StatusError{Status: 9}
+		f.n.forgetErrFor = map[id.ID]error{call: refused, second: refused}
+		f.s.welcomes = []client.Welcome{welcomeTo(1, membershipID(75))}
+		for range 2 {
+			res, err := f.pass(t)
+			failures := IsolatedGroupFailures(err)
+			if len(failures) != 1 || failures[0].Phase.String() != "call_forget" || failures[0].Class() != "status_internal" {
+				t.Fatalf("pass: %v, failures %v; want the two rows reported as one failure of the forget", err, failures)
+			}
+			if res.GroupsSynced != 1 || !slices.Equal(f.s.acked, []uint64{1}) || !f.held(call) || !f.held(second) {
+				t.Fatalf("result %+v, acked %v; want the text group synced, the Welcome handled and both rows kept", res, f.s.acked)
+			}
 		}
 	})
+	t.Run("the helper is gone", func(t *testing.T) {
+		f, _, call := setup(t)
+		f.s.channels = f.s.channels[:1]
+		f.n.forgetErrFor = map[id.ID]error{call: helper.ErrClosed}
+		if res, err := f.pass(t); !errors.Is(err, helper.ErrClosed) || failedAlone(err) || res.GroupsSynced != 0 {
+			t.Fatalf("pass: %v, result %+v; want it ended by the helper's failure", err, res)
+		}
+	})
+	// A list the Bot could not read names no channel, which is not the same as a list without them.
+	for name, cause := range map[string]error{
+		"the channel list fails":     apiRefusal(503, "E_UNAVAILABLE"),
+		"the channel list times out": context.DeadlineExceeded,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _, call := setup(t)
+			f.s.channelsErr = map[int]error{1: cause}
+			if _, err := f.pass(t); !errors.Is(err, cause) || failedAlone(err) {
+				t.Fatalf("pass: %v, want it ended by the read of the list", err)
+			}
+			if !f.held(call) || !f.held(f.group) || len(f.n.callsForgotten)+len(f.n.forgotten) != 0 {
+				t.Fatalf("forgotten: calls %v, text groups %v; want none", f.n.callsForgotten, f.n.forgotten)
+			}
+		})
+	}
 }
 
 // A Bot channel's group that the catch-up leaves NEEDS_RESYNC is work the pass leaves (protocol/10 § The Bot's
