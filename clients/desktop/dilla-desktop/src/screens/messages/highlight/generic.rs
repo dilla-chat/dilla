@@ -307,27 +307,32 @@ fn quote(c: char) -> bool {
 
 /// The end of the string, its content starting at `from`, or `None` when this line does not close it.
 fn find_close(s: &[char], from: usize, open: &Open) -> Option<usize> {
+    if s.is_empty() {
+        return None;
+    }
     let n = open.close.chars().count();
     if open.span == Span::ToLineStart {
         return (from == 0 && starts(s, 0, &open.close)).then_some(n);
     }
+    let quotes = n >= 3 && open.close.chars().all(quote);
     let mut i = from;
     while i < s.len() {
         if open.esc == Esc::By(s[i]) {
             i += 2;
+        } else if quotes && open.close.starts_with(s[i]) {
+            // Each run of quotes is measured once: too short a one is skipped whole, and of a longer one (`"""a""""`) the
+            // quotes before the last ones are the string's own.
+            let end = run(s, i, |c| c == s[i]);
+            if end - i >= n {
+                return Some(end);
+            }
+            i = end;
         } else if !starts(s, i, &open.close) {
             i += 1;
         } else if open.esc == Esc::Doubled && starts(s, i + n, &open.close) {
             i += 2 * n;
         } else {
-            let end = i + n;
-            // `"""a""""`: the quotes before the last three are the string's own.
-            let triple = n >= 3 && open.close.chars().all(quote);
-            return Some(if triple {
-                run(s, end, |c| c == s[i])
-            } else {
-                end
-            });
+            return Some(i + n);
         }
     }
     None

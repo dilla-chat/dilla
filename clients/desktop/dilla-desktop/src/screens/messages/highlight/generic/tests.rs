@@ -930,7 +930,10 @@ fn an_apostrophe_in_prose_does_not_recolour_the_lines_after_it() {
                 &[(Punct, "<"), (Punct, ">"), (Str, "'t</p>")],
             ),
             ("<?php", &[(Punct, "<?")]),
-            ("$a = 1;", &[(Key, "$a"), (Punct, "="), (Num, "1"), (Punct, ";")]),
+            (
+                "$a = 1;",
+                &[(Key, "$a"), (Punct, "="), (Num, "1"), (Punct, ";")],
+            ),
             (
                 "if ($a) { echo 'b'; }",
                 &[
@@ -1095,6 +1098,18 @@ fn no_repeated_opener_makes_the_lexer_quadratic() {
             );
         }
     }
+}
+
+/// A C# raw string's closer is as long as its opener: a line of quotes one short of it holds no closer, and is measured
+/// once, not from each of its quotes.
+#[test]
+fn a_long_raw_string_closer_is_searched_in_linear_time() {
+    let code = format!("{}\n{}", "\"".repeat(10_000), "\"".repeat(9_999));
+    let took = fastest("csharp", &code);
+    assert!(took < Duration::from_millis(50), "{took:?}");
+    let last = &marked("csharp", &format!("{code}\n{}x", "\"".repeat(10_000)))[2];
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].1.len(), 10_000, "the closer closes");
 }
 
 #[test]
