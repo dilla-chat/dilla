@@ -237,8 +237,9 @@ whom, so write it in the reason if it matters.
 
 If the Bot cannot take the reason at that moment, the app says "Warning accepted for {name}; case delivery is pending and
 will retry." and sends it again the next time it connects, for up to 90 days. It holds the reasons of at most 32 warnings
-this way; after that the oldest gives way to the next. That also happens when the Bot's **Warnings and timeouts** switch is
-off while another moderation switch is on: the Bot takes no reasons then, and the app cannot tell.
+this way. After that the oldest gives way to the next, first among those the server has recorded, then among those it never
+answered. The app says the same when the Bot's **Warnings and timeouts** switch is off while another moderation switch is
+on: the Bot takes no reasons then, and the app cannot tell.
 
 A server without the Bot, or whose Bot has none of its moderation switches on, keeps no moderation log for warnings, and
 the question says so: the warning is recorded for the instance's administrators, and the reason is not kept.
