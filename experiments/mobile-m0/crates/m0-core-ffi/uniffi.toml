@@ -1,0 +1,6 @@
+# The glue and the library always come from one build, and a check of every function at load costs start-up time.
+[bindings.kotlin]
+omit_checksums = true
+
+[bindings.swift]
+omit_checksums = true

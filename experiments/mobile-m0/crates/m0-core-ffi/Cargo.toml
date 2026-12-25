@@ -25,7 +25,8 @@ panic-test = []
 [dependencies]
 dilla-core.workspace = true
 uniffi.workspace = true
-rusqlite.workspace = true
+# `backup` copies a store page by page (convert_store).
+rusqlite = { workspace = true, features = ["backup"] }
 sha2.workspace = true
 openmls = { workspace = true, optional = true }
 openmls_traits = { workspace = true, optional = true }
@@ -33,3 +34,12 @@ openmls_rust_crypto = { workspace = true, optional = true }
 openmls_basic_credential = { workspace = true, optional = true }
 tls_codec = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true, optional = true }
+
+# What core/dilla-core/tests/client_support/mod.rs imports; the tests include it by path.
+[dev-dependencies]
+openmls.workspace = true
+openmls_traits.workspace = true
+openmls_rust_crypto.workspace = true
+openmls_basic_credential.workspace = true
+tls_codec.workspace = true
+ed25519-dalek.workspace = true
