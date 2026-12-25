@@ -489,6 +489,16 @@ impl M0Core {
         })
     }
 
+    /// Releases at most `limit` messages that were held until the leaf's list was read. Answers how many.
+    pub fn revalidate_pending(
+        &self,
+        group: Vec<u8>,
+        leaf_index: u32,
+        limit: u32,
+    ) -> Result<u32, M0Error> {
+        self.with_client(|c| c.revalidate_pending(exact(&group)?, leaf_index, limit))
+    }
+
     pub fn ingest_device_list(
         &self,
         user: Vec<u8>,
