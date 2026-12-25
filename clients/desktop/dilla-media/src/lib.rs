@@ -21,6 +21,7 @@
 //! is dropped, a frame that does not authenticate is never decoded.
 
 pub mod apm;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub mod app_audio;
 pub mod capture;
 pub mod capture_source;
@@ -36,6 +37,7 @@ pub mod probe;
 pub mod resample;
 pub mod ring;
 pub mod room;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub mod sources;
 pub mod speaking;
 pub mod tls;

@@ -947,6 +947,7 @@ impl EndOfShare {
 }
 
 /// The application sound being published (the screen-audio slot).
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 struct LocalAppAudio {
     sid: TrackSid,
     feeder: JoinHandle<()>,
@@ -1401,8 +1402,11 @@ pub struct Call {
     /// This device's own speaking ring ([`Call::local_speaking`]).
     local_speaking: watch::Sender<bool>,
     shares: Shares,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     app_audio: Arc<Mutex<Option<LocalAppAudio>>>,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     app_audio_ended: mpsc::UnboundedSender<()>,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     app_audio_ended_rx: Mutex<Option<mpsc::UnboundedReceiver<()>>>,
     shares_ended: mpsc::UnboundedSender<ShareKind>,
     shares_ended_rx: Mutex<Option<mpsc::UnboundedReceiver<ShareKind>>>,
@@ -1618,6 +1622,7 @@ impl Call {
         });
         let (videos_tx, videos) = watch::channel(RemoteVideos::new());
         let (shares_ended, shares_ended_rx) = mpsc::unbounded_channel();
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         let (app_audio_ended, app_audio_ended_rx) = mpsc::unbounded_channel();
         let tails: Tails = Arc::default();
         let screen_sound: ScreenSound = Arc::default();
@@ -1664,8 +1669,11 @@ impl Call {
             local_level: watch::Sender::new(0.0),
             local_speaking: watch::Sender::new(false),
             shares: Shares::default(),
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             app_audio: Arc::default(),
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             app_audio_ended,
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             app_audio_ended_rx: Mutex::new(Some(app_audio_ended_rx)),
             shares_ended,
             shares_ended_rx: Mutex::new(Some(shares_ended_rx)),
@@ -2469,6 +2477,7 @@ impl Call {
     /// 48 kHz stereo Opus track whose sender transformer is bound to the screen-audio slot before its first frame. Fail
     /// closed: a sender that cannot be bound is unpublished and nothing is captured; a capture that does not start
     /// unpublishes the track. A running application sound is replaced. Answers the application's name.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     pub async fn publish_app_audio(
         &self,
         source: &crate::app_audio::AppSource,
@@ -2557,6 +2566,7 @@ impl Call {
     }
 
     /// Stops the application sound (nothing when there is none): the capture first, then the track.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     pub async fn unpublish_app_audio(&self) {
         let current = self
             .app_audio
@@ -2577,6 +2587,7 @@ impl Call {
     }
 
     /// Whether an application's sound is published now.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     pub fn app_audio_live(&self) -> bool {
         self.app_audio
             .lock()
@@ -2586,6 +2597,7 @@ impl Call {
 
     /// Told once each time the application sound ends on its own (the application quit or closed its stream, the audio
     /// server ended the capture). Taken once.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     pub fn app_audio_ended(&self) -> Option<mpsc::UnboundedReceiver<()>> {
         self.app_audio_ended_rx
             .lock()
@@ -2613,6 +2625,7 @@ impl Call {
                     .take(),
             );
         }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if let Some(a) = self
             .app_audio
             .lock()
@@ -2953,6 +2966,7 @@ async fn feed_pcm<F: Into<MicFrame>>(
 /// The application sound's feeder: each 10 ms stereo frame to the encoder. When the capture ends (its frames stop: the
 /// application went away), the track is unpublished, the call's slot freed (unless a newer one replaced it) and the end
 /// told.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 async fn feed_app_audio(
     mut frames: mpsc::Receiver<Vec<f32>>,
     source: NativeAudioSource,
