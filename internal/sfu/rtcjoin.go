@@ -35,7 +35,7 @@ var ErrClientProtocol = errors.New("sfu: client protocol not supported")
 // changes it fails there before any join is refused.
 const ClientProtocol = 17
 
-// RustClientProtocol is the signalling protocol the GPUI desktop and the web client speak. The desktop's: its `livekit =0.11.0` crate
+// RustClientProtocol is the signalling protocol the GPUI desktop speaks: its `livekit =0.11.0` crate
 // (pinned in clients/desktop/dilla-media/Cargo.toml) connects through livekit-signaling 0.2.0, whose
 // PROTOCOL_VERSION = 18 (src/lib.rs:63) is sent as `protocol` on the v0 query and as
 // client_info.protocol; Room::connect does not let the caller lower it. dilla-media's

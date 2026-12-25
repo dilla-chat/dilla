@@ -14,21 +14,19 @@ import (
 	"github.com/dilla-chat/dilla/internal/sfu"
 )
 
-// clientProto is the v0 query parameter the Go SDK sends (sfu.ClientProtocol, 17). livekit-client 2.26.3
-// sends 18 (its protocolVersion, PROTOCOL_NEGOTIATED_DATA_CHANNELS in version.ts), like the desktop
-// (sfu.RustClientProtocol); both are admitted.
+// clientProto is the v0 query parameter the Go SDK sends (sfu.ClientProtocol, 17). The desktop sends 18
+// (sfu.RustClientProtocol), as the retired web client did; both are admitted.
 var clientProto = "&protocol=" + strconv.Itoa(sfu.ClientProtocol)
 
-// clientInfo has the shape of the client info livekit-client puts in its v1 join_request (getClientInfo in
-// room/utils.ts): sdk JS and a protocol. It carries the admitted sfu.ClientProtocol; livekit-client 2.26.3
-// itself sends 18.
+// clientInfo has the shape of the client info livekit-client, the retired web client's SDK, puts in its v1
+// join_request (getClientInfo in room/utils.ts): sdk JS and a protocol. It carries the admitted sfu.ClientProtocol.
 func clientInfo() *livekit.ClientInfo {
 	return &livekit.ClientInfo{Sdk: livekit.ClientInfo_JS, Protocol: sfu.ClientProtocol}
 }
 
 // Branch review SFU-1: LiveKit labels its session histograms with the protocol number the client
 // sent, and its pub/sub histogram with the v1 client_info.sdk enum, so the gate admits only the
-// protocols dilla's clients speak (17, and 18, which the desktop and the web client send) and a known SDK. Every other value — missing, older, newer, not a
+// protocols dilla's clients speak (17, and 18, which the desktop sends) and a known SDK. Every other value — missing, older, newer, not a
 // number, out of int32 — is refused 400 E_INVALID_REQUEST before the request reaches LiveKit, on the
 // v0 query and inside a v1 join_request alike; 40 distinct values reach LiveKit zero times.
 func TestTheRTCGateRefusesAClientProtocolNoDillaClientSends(t *testing.T) {

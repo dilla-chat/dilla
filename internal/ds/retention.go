@@ -114,8 +114,8 @@ func (d *DS) Sweep(ctx context.Context) (SweepReport, error) {
 	// three, which is why it takes the timestamp rather than the DS filtering rows afterwards. A
 	// current member device is inside the horizon while it is seen OR acknowledging: its
 	// `last_seen` or its cursor's `updated`, the two removeInactive reads too. Neither alone
-	// will do. `updated` moves only on a new acknowledgement, so every cursor of a group silent
-	// for 90 days is idle; and a device whose cursor moved today is reading, whatever `last_seen`
+	// will do. `updated` moves only on an acknowledgement at or above the last one, so every cursor
+	// of a group silent for 90 days is idle; and a device whose cursor moved today is reading, whatever `last_seen`
 	// says. Such a member holds the floor at its cursor, or at 0 with no cursor row.
 	activeSince := now.Add(-d.opts.Policy.InactivityRemove).Unix()
 	// The walk is over EVERY group, not only the open ones (`ListGroupsForRetention`, not

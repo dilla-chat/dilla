@@ -634,7 +634,7 @@ func TestACursorlessMemberDeviceAndThePruneFloor(t *testing.T) {
 // the other loses.
 //
 //   - Seen (`devices.last_seen`), with an idle cursor. A cursor's `updated` moves only when the
-//     device acknowledges something new, so in a group silent for 91 days EVERY cursor is idle.
+//     device acknowledges at or above its last seq, so in a group silent for 91 days EVERY cursor is idle.
 //     Measured by `updated` alone, the next message was pruned as soon as its sender's device
 //     acknowledged it, and a member that was offline for those minutes read E_PRUNED.
 //   - Acknowledging (the cursor's `updated`), with a stale `last_seen`. A device is reading when

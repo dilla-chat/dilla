@@ -127,7 +127,7 @@ SELECT * FROM device_cursors WHERE device_id = ? AND group_id = ?;
 -- A CURRENT MEMBER device (a leaf with no `removed_epoch`) is inside the horizon while it is SEEN
 -- OR ACKNOWLEDGING: its `devices.last_seen` is inside it, or its cursor row's `updated` is. Either
 -- is enough, and each covers what the other loses (Task 10's two fix rounds):
---   * `updated` alone moves only when the device acknowledges something new, so in a group silent
+--   * `updated` alone moves only on an acknowledgement at or above the last one, so in a group silent
 --     for 90 days every cursor is idle, and the next message was pruned as soon as its sender's
 --     device acknowledged it.
 --   * `last_seen` alone is what the gateway last recorded about the device's connection (at
