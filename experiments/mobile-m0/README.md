@@ -44,6 +44,8 @@ only under a heading "Not the verdict".
 | `run-host.mjs` | the test host, on wall time |
 | `record.mjs <measurement.json>` | a result row from a harness's JSON |
 | `check-results.mjs <results/<spike>.md>` | checks a result file against `criteria.json` |
+| `check-b.mjs --client <name>` | spike (b)'s hand-run check, six steps; the contract of a client under test stands at its top |
+| `count-lines.mjs [swift\|kotlin]` | the yardsticks by area (`v1-areas.json`), and the projection for one language |
 | `check-lock.mjs` | fails when `Cargo.lock` has a shared crate at another version than the root lock |
 | `prune.sh` | the end of every task: deletes what a build makes again, and checks the disk limits |
 
