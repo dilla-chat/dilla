@@ -42,23 +42,34 @@ impl Backlog {
 }
 
 /// Nanoseconds that `samples` last.
-fn nanos(samples: u64) -> i64 {
-    (samples as i128 * 1_000_000_000 / i128::from(RATE)) as i64
+const fn nanos(samples: u64) -> i64 {
+    (samples as i128 * 1_000_000_000 / RATE as i128) as i64
 }
 
-/// How long the arrivals of one [`Arrivals`] span count. Longer than a stall's backlog takes to be handed over, short
-/// enough that the clocks' drift (100 ppm: 1 ms in 10 s) and samples a device lost are soon forgotten.
+/// How long the arrivals of one [`Arrivals`] span count: short enough that the clocks' drift (100 ppm: 1 ms in 10 s) and
+/// samples a device lost are soon forgotten.
 const SPAN: i64 = 5_000_000_000;
+/// The most that the time between two deliveries counts towards a span. A stall is no evidence of what is prompt, however
+/// long it lasts, so a span ends only after 5 s of deliveries.
+const LONGEST_GAP: i64 = 100_000_000;
+/// How long a stream's first deliveries may all be late: a backlog longer than this is thrown away ([`Backlog`]).
+const OPENING: i64 = nanos(LATE_SAMPLES as u64);
+/// What a sample counts as late by when the host does not say.
+const UNKNOWN_LATENCY: Duration = Duration::from_nanos(OPENING as u64);
 
-/// The latest moment each delivered sample can have been captured, from when the deliveries came: no sample arrives
-/// before it was captured, and samples are captured at the rate's pace, so the promptest delivery bounds the others. A
-/// backlog handed over at once after a stall is so known to be old, whatever the server says of its latency then.
+/// The latest moment the samples of a stream can have been captured, from when the deliveries came and how late each says
+/// it is. Samples are captured at the rate's pace and none arrives before that, so the promptest delivery bounds all the
+/// others: a backlog handed over at once after a stall is so known to be old. Every error makes a sample older than it is:
+/// a latency read too high, samples the device lost, a stream too new to have been prompt yet.
 struct Arrivals {
     /// Samples delivered, those the ring had no room for included.
     delivered: u64,
-    /// The least (arrival less the samples' own time) of this span and of the one before.
+    /// The least (capture of a delivery's last sample, less the samples' own time) of this span and of the one before.
     least: [i64; 2],
-    span_from: i64,
+    last: Option<i64>,
+    /// How long deliveries have come in this span, and since the stream opened.
+    span: i64,
+    open: i64,
 }
 
 impl Arrivals {
@@ -66,21 +77,30 @@ impl Arrivals {
         Self {
             delivered: 0,
             least: [i64::MAX; 2],
-            span_from: 0,
+            last: None,
+            span: 0,
+            open: 0,
         }
     }
 
-    /// `len` samples arrived at `now` (nanoseconds): the latest moment the last of them was captured.
-    fn arrived(&mut self, now: i64, len: usize) -> i64 {
+    /// `len` samples arrived at `now` (nanoseconds), the last of them captured `latency` before. Answers the latest moment
+    /// the stream's first sample was captured; the others follow it at the rate's pace.
+    fn arrived(&mut self, now: i64, latency: i64, len: usize) -> i64 {
         self.delivered += len as u64;
-        if now - self.span_from >= SPAN {
-            // One turn per delivery at most: a stall, however long, leaves the span before it in force.
+        let gap = (now - self.last.replace(now).unwrap_or(now)).clamp(0, LONGEST_GAP);
+        self.span += gap;
+        self.open = self.open.saturating_add(gap);
+        if self.span >= SPAN {
             self.least = [i64::MAX, self.least[0]];
-            self.span_from = now;
+            self.span = 0;
         }
-        let own = nanos(self.delivered);
-        self.least[0] = self.least[0].min(now - own);
-        self.least[0].min(self.least[1]) + own
+        self.least[0] = self.least[0].min(now - latency - nanos(self.delivered));
+        let first = self.least[0].min(self.least[1]);
+        if self.open < OPENING {
+            first - OPENING
+        } else {
+            first
+        }
     }
 }
 
@@ -91,7 +111,11 @@ const STAMPS: usize = 4_096;
 /// takes a lock.
 pub(crate) struct StampedRing {
     samples: Ring,
-    /// Per delivery the position behind its last sample, and the latest moment (nanoseconds) that one was captured.
+    /// The latest moment (nanoseconds) the stream's first sample was captured, by all deliveries so far. The consumer reads
+    /// it when it takes samples, so a burst is judged by all of it that has come.
+    first: AtomicI64,
+    /// Per delivery the position behind its last sample, and how long after the stream's first sample that one was
+    /// captured (they part when the ring drops samples).
     stamps: Box<[(AtomicU64, AtomicI64)]>,
     head: AtomicUsize,
     tail: AtomicUsize,
@@ -117,15 +141,27 @@ impl StampedRing {
     pub(crate) fn new(capacity: usize) -> Self {
         Self {
             samples: Ring::new(capacity),
+            first: AtomicI64::new(i64::MIN),
             stamps: (0..STAMPS).map(|_| Default::default()).collect(),
             head: AtomicUsize::new(0),
             tail: AtomicUsize::new(0),
         }
     }
 
-    /// Producer only: `samples` arrived `now` nanoseconds after the stream opened. What does not fit is dropped.
-    pub(crate) fn push(&self, by: &mut Producer, samples: &[i16], now: i64) {
-        let end = by.arrivals.arrived(now, samples.len());
+    /// Producer only: `samples` arrived `now` nanoseconds after the stream opened, `latency` after the last of them was
+    /// captured. What does not fit is dropped.
+    pub(crate) fn push(
+        &self,
+        by: &mut Producer,
+        samples: &[i16],
+        now: i64,
+        latency: Option<Duration>,
+    ) {
+        let latency = latency.unwrap_or(UNKNOWN_LATENCY).as_nanos();
+        let latency = i64::try_from(latency).unwrap_or(i64::MAX / 4);
+        let first = by.arrivals.arrived(now, latency, samples.len());
+        self.first.store(first, Ordering::Relaxed);
+        let own = nanos(by.arrivals.delivered);
         let n = samples.len().min(self.samples.free());
         let head = self.head.load(Ordering::Relaxed);
         if n == 0 || head.wrapping_sub(self.tail.load(Ordering::Acquire)) == STAMPS {
@@ -135,13 +171,14 @@ impl StampedRing {
         // The stamp first: a sample the consumer sees always has its own.
         let (position, at) = &self.stamps[head % STAMPS];
         position.store(by.written, Ordering::Relaxed);
-        at.store(end - nanos((samples.len() - n) as u64), Ordering::Relaxed);
+        at.store(own - nanos((samples.len() - n) as u64), Ordering::Relaxed);
         self.head.store(head.wrapping_add(1), Ordering::Release);
         self.samples.push(&samples[..n]);
     }
 
     /// Consumer only: the latest moment the sample at `position` was captured, in nanoseconds after the stream opened
-    /// (positions only go up). One without a stamp counts as captured before everything.
+    /// (positions only go up; it can be before that). Every sample in the ring has a stamp; for a position not written yet the
+    /// answer is before everything.
     pub(crate) fn captured(&self, position: u64) -> i64 {
         loop {
             let tail = self.tail.load(Ordering::Relaxed);
@@ -151,7 +188,8 @@ impl StampedRing {
             let (end, at) = &self.stamps[tail % STAMPS];
             let end = end.load(Ordering::Relaxed);
             if end > position {
-                return at.load(Ordering::Relaxed) - nanos(end - position);
+                let own = at.load(Ordering::Relaxed) - nanos(end - position);
+                return self.first.load(Ordering::Relaxed).saturating_add(own);
             }
             self.tail.store(tail.wrapping_add(1), Ordering::Release);
         }
@@ -162,10 +200,17 @@ impl StampedRing {
     }
 }
 
-/// `opened` plus `after` nanoseconds, less `before`; `opened` itself when that is earlier (nothing was captured before).
+/// `opened` plus `after` nanoseconds (which may be negative: a stream's first block can be from before it opened), less
+/// `before`.
 pub(crate) fn instant(opened: Instant, after: i64, before: Duration) -> Instant {
-    let after = Duration::from_nanos(u64::try_from(after).unwrap_or(0));
-    opened + after.saturating_sub(before)
+    let after = after.saturating_sub(before.as_nanos() as i64);
+    let apart = Duration::from_nanos(after.unsigned_abs());
+    if after < 0 {
+        // `None` only where the clock itself began later than that.
+        opened.checked_sub(apart).unwrap_or(opened)
+    } else {
+        opened + apart
+    }
 }
 
 #[cfg(test)]
@@ -186,21 +231,50 @@ mod tests {
         assert_eq!(b.excess(5_000), 0, "a steady block again");
     }
 
+    /// Deliveries of 10 ms, `latency` late: the moment each one's last sample counts as captured.
+    fn arrive(a: &mut Arrivals, now: i64, latency: i64) -> i64 {
+        a.arrived(now, latency, 480) + nanos(a.delivered)
+    }
+
+    #[test]
+    fn one_sample_more_than_the_limit_is_a_backlog_and_20_ms_of_it_stay() {
+        let mut b = Backlog::default();
+        assert_eq!(b.excess(9_600), 0);
+        assert_eq!(b.excess(9_601), 9_601 - 960);
+    }
+
     /// The samples a stall kept back are known to be old when they arrive together, however long the stall was.
     #[test]
     fn a_backlog_is_as_old_as_the_deliveries_before_it_say() {
         for stall_ms in [1_000i64, 12_000] {
             let mut a = Arrivals::new();
             let mut now = 0;
-            for _ in 0..200 {
+            for n in 0..200 {
                 now += 10 * MS;
-                assert_eq!(a.arrived(now, 480), now);
+                // 200 ms may be a first backlog.
+                let worst = if n < 20 { 200 * MS } else { 0 };
+                assert_eq!(arrive(&mut a, now, 30 * MS), now - 30 * MS - worst, "{n}");
             }
-            let from = now;
+            let from = now - 30 * MS;
             now += stall_ms * MS;
             for n in 1..=stall_ms / 10 {
-                assert_eq!(a.arrived(now, 480), from + n * 10 * MS, "delivery {n}");
+                let at = arrive(&mut a, now, 30 * MS);
+                assert_eq!(at, from + n * 10 * MS, "delivery {n}");
             }
+        }
+    }
+
+    /// A latency that changes with the moment of arrival changes nothing; one read too low once changes nothing either.
+    #[test]
+    fn a_wavering_latency_makes_no_sample_newer() {
+        let mut a = Arrivals::new();
+        for n in 1..=200 {
+            let captured = n * 10 * MS;
+            let late = [77, 15, 40][n as usize % 3] * MS;
+            let said = if n % 7 == 0 { 0 } else { late };
+            let at = arrive(&mut a, captured + late, said);
+            assert!(at <= captured, "{n}");
+            assert!(n < 30 || at == captured, "{n}");
         }
     }
 
@@ -214,35 +288,51 @@ mod tests {
             if n == 100 {
                 now += 500 * MS;
             }
-            let at = a.arrived(now, 480);
+            let at = arrive(&mut a, now, 0);
             assert!(at <= now);
             if n == 101 {
                 assert_eq!(at, now - 500 * MS);
             }
         }
-        assert_eq!(a.arrived(now + 10 * MS, 480), now + 10 * MS);
+        assert_eq!(arrive(&mut a, now + 10 * MS, 0), now + 10 * MS);
     }
 
-    /// Positions and stamps stay together when the ring is full and drops.
+    /// Positions and stamps stay together when the ring is full and drops, and samples are judged when they are taken.
     #[test]
     fn a_full_ring_keeps_its_samples_stamps() {
         let ring = StampedRing::new(1_024);
         let mut by = Producer::new();
-        ring.push(&mut by, &[1; 960], 20 * MS);
+        let none = Some(Duration::ZERO);
+        ring.push(&mut by, &[1; 960], 20 * MS, none);
         // 64 of these fit, the first of them.
-        ring.push(&mut by, &[2; 480], 30 * MS);
+        ring.push(&mut by, &[2; 480], 30 * MS, none);
         assert_eq!(ring.samples().len(), 1_024);
         let is = |position, at: i64| {
             let got = ring.captured(position);
             assert!((got - at).abs() <= 2, "{position}: {got}, not {at}");
         };
-        is(0, 0);
-        is(959, nanos(959));
-        is(960, 20 * MS);
+        let opening = 200 * MS;
+        is(0, -opening);
+        is(959, nanos(959) - opening);
+        is(960, 20 * MS - opening);
         ring.samples().skip(1_024);
-        ring.push(&mut by, &[3; 480], 40 * MS);
+        ring.push(&mut by, &[3; 480], 40 * MS, none);
         // After the gap, by its own delivery's time.
-        is(1_024, 30 * MS);
-        assert_eq!(ring.captured(1_504), i64::MIN, "none yet");
+        is(1_024, 30 * MS - opening);
+        // A later delivery that was prompter says these are older too.
+        ring.push(&mut by, &[4; 480], 45 * MS, none);
+        is(1_024, 25 * MS - opening);
+        ring.push(&mut by, &[4; 16], 46 * MS, None);
+        assert!(ring.captured(1_024) < -opening, "a host that does not say");
+        assert_eq!(ring.captured(4_000), i64::MIN, "none yet");
+    }
+
+    #[test]
+    fn a_moment_before_the_opening_is_before_it() {
+        let opened = Instant::now();
+        let at = instant(opened, 5 * MS, Duration::from_millis(20));
+        assert_eq!(opened - at, Duration::from_millis(15));
+        let at = instant(opened, 25 * MS, Duration::from_millis(20));
+        assert_eq!(at - opened, Duration::from_millis(5));
     }
 }

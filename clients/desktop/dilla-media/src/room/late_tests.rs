@@ -2,35 +2,45 @@
 //! muted is never sent, wherever it waited when the mute ended. A fake host and clock, the real capture worker, feeder
 //! and audio source; what is sent is read from the published track's own source.
 
+use std::sync::atomic::AtomicU32;
+
 use super::*;
 use crate::capture::Mic as Capture;
-use crate::devices::{DeviceList, InputSink, OnLost, OutputSource, Running};
+use crate::devices::{DeviceList, InputSink, OnLost, OutputSource, Running, TimedInputSink};
 
 /// What is said while muted, and after it: told apart by their level.
 const MUTED: f32 = 12_000.0;
 const OPEN: f32 = 3_000.0;
 /// Over every sample said after the mute.
 const HEARD: i16 = 6_000;
+/// What the capture worker takes off a frame's time beyond all it knows (`CAPTURED_MARGIN`).
+const MARGIN: Duration = Duration::from_millis(10);
 const NO_FLAGS: ApmFlags = ApmFlags {
     echo: false,
     agc: false,
 };
 
 /// A microphone whose samples and clock the test gives. While `held` is locked the capture worker waits before it looks
-/// at its ring (it reads the stream's latency first).
+/// at its ring (it reads the stream's latency first), while `closed` is, nothing opens.
 struct Desk {
     clock: Mutex<Instant>,
-    sink: Mutex<Option<InputSink>>,
+    sink: Mutex<Option<TimedInputSink>>,
+    lost: Mutex<Option<OnLost>>,
+    /// Streams opened so far.
+    opened: AtomicU32,
     held: Arc<Mutex<()>>,
-    latency: u32,
+    closed: Mutex<()>,
+    /// What each delivery says of its age, and what the stream says when it is asked.
+    latency: AtomicU32,
+    reported: Arc<AtomicU32>,
 }
 
-struct Open(Arc<Mutex<()>>, u32);
+struct Open(Arc<Mutex<()>>, Arc<AtomicU32>);
 
 impl Running for Open {
     fn latency_ms(&self) -> u32 {
         drop(self.0.lock().unwrap());
-        self.1
+        self.1.load(Ordering::SeqCst)
     }
 }
 
@@ -42,11 +52,23 @@ impl AudioHost for Desk {
     fn open_input(
         &self,
         _: Option<&DeviceId>,
-        sink: InputSink,
+        _: InputSink,
         _: OnLost,
     ) -> Result<Box<dyn Running>, MediaError> {
+        unreachable!("the capture worker asks for the samples' age")
+    }
+
+    fn open_input_timed(
+        &self,
+        _: Option<&DeviceId>,
+        sink: TimedInputSink,
+        on_lost: OnLost,
+    ) -> Result<Box<dyn Running>, MediaError> {
+        drop(self.closed.lock().unwrap());
         *self.sink.lock().unwrap() = Some(sink);
-        Ok(Box::new(Open(self.held.clone(), self.latency)))
+        *self.lost.lock().unwrap() = Some(on_lost);
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(Open(self.held.clone(), self.reported.clone())))
     }
 
     fn open_output(
@@ -68,18 +90,26 @@ impl Desk {
         Arc::new(Self {
             clock: Mutex::new(Instant::now()),
             sink: Mutex::default(),
+            lost: Mutex::default(),
+            opened: AtomicU32::new(0),
             held: Arc::default(),
-            latency,
+            closed: Mutex::default(),
+            latency: AtomicU32::new(latency),
+            reported: Arc::new(AtomicU32::new(latency)),
         })
     }
 
     fn mic(self: &Arc<Self>) -> (Capture, mpsc::Receiver<MicFrame>) {
+        self.mic_in(NoiseMode::Off)
+    }
+
+    fn mic_in(self: &Arc<Self>, mode: NoiseMode) -> (Capture, mpsc::Receiver<MicFrame>) {
         let config = CaptureConfig {
             host: self.clone(),
             flags: NO_FLAGS,
             ..CaptureConfig::default()
         };
-        let mut mic = Capture::open_with(config, None, NoiseMode::Off).expect("the fake opens");
+        let mut mic = Capture::open_with(config, None, mode).expect("the fake opens");
         let frames = mic.take_frames().unwrap();
         (mic, frames)
     }
@@ -93,8 +123,16 @@ impl Desk {
         let tone: Vec<i16> = (0..n)
             .map(|i| ((i as f32 * std::f32::consts::TAU / 48.0).sin() * peak) as i16)
             .collect();
+        self.deliver(&tone);
+    }
+
+    fn deliver(&self, samples: &[i16]) {
+        let latency = Duration::from_millis(self.latency.load(Ordering::SeqCst).into());
         let mut sink = self.sink.lock().unwrap();
-        tone.chunks(FRAME_SAMPLES).for_each(sink.as_mut().unwrap());
+        let sink = sink.as_mut().unwrap();
+        for fragment in samples.chunks(FRAME_SAMPLES) {
+            sink(fragment, Some(latency));
+        }
     }
 
     /// `frames` of 10 ms of the tone as they are captured, at real time's pace.
@@ -247,7 +285,7 @@ fn nothing_captured_while_muted_is_sent_after_the_unmute() {
     }
 }
 
-/// An unmute costs what the device's own latency hides anyway and the margin, never a syllable: with blocks of 10 ms,
+/// An unmute costs what the device's own latency hides anyway, what the stages hold and the margin, never a syllable: with blocks of 10 ms,
 /// 21 ms and 43 ms, every frame whose samples were all captured later than that after it is sent, and speech without a
 /// mute loses nothing.
 #[test]
@@ -282,8 +320,12 @@ fn steady_speech_is_sent_whole_and_soon_after_an_unmute() {
             }
         }
         println!("block {block}: {dropped} frames silent after the unmute");
-        // The latency (captured before the unmute, whatever the block), the margin, a frame's own length, rounding.
-        assert!(dropped <= latency as usize / 10 + 2 + 1 + 1, "{dropped}");
+        // The latency (captured before the unmute, whatever the block), what the audio processing holds (two frames), the
+        // margin, a frame's own length, rounding.
+        assert!(
+            dropped <= latency as usize / 10 + 2 + 1 + 1 + 1,
+            "{dropped}"
+        );
     }
 }
 
@@ -314,13 +356,20 @@ fn the_feeder_goes_on_with_the_newest_frames_after_a_stall() {
             took.push((f.samples[0], f.skipped));
         }
         assert_eq!(took, [(98, true), (99, false)]);
-        for n in 0..18 {
+        // Twenty are the limit.
+        for n in 0..20 {
             tx.try_send(numbered(n, at)).unwrap();
         }
-        for n in 0..18 {
+        for n in 0..20 {
             let f = next_frame(&mut rx, &mut backlog).await.unwrap();
             assert_eq!((f.samples[0], f.skipped), (n, false));
         }
+        for n in 0..21 {
+            tx.try_send(numbered(n, at)).unwrap();
+        }
+        let f = next_frame(&mut rx, &mut backlog).await.unwrap();
+        assert_eq!((f.samples[0], f.skipped), (19, true), "one more than that");
+        next_frame(&mut rx, &mut backlog).await.unwrap();
         for n in 0..100 {
             tx.try_send(numbered(n, None)).unwrap();
         }
@@ -329,6 +378,414 @@ fn the_feeder_goes_on_with_the_newest_frames_after_a_stall() {
             assert_eq!((f.samples[0], f.skipped), (n, false), "a PCM microphone");
         }
     });
+}
+
+/// A voice that never pauses, loud while muted and quiet after: speech, which the suppressors let through.
+struct Speaker {
+    desk: Arc<Desk>,
+    mute: Arc<Mute>,
+    voice: Vec<i16>,
+    at: usize,
+}
+
+const LOUD: f32 = 1.5;
+/// Peaks under 4,000, so under [`HEARD`].
+const QUIET: f32 = 0.25;
+
+impl Speaker {
+    /// `ms` of the voice, handed over at once.
+    fn hand_over(&mut self, gain: f32, ms: usize) {
+        let samples: Vec<i16> = (0..ms * 48)
+            .map(|i| (f32::from(self.voice[(self.at + i) % self.voice.len()]) * gain) as i16)
+            .collect();
+        self.at += samples.len();
+        self.desk.deliver(&samples);
+    }
+
+    /// `ms` of the voice at real time's pace.
+    fn say(&mut self, gain: f32, ms: usize) {
+        for _ in 0..ms / 10 {
+            std::thread::sleep(Duration::from_millis(10));
+            self.desk.pass(10);
+            self.hand_over(gain, 10);
+        }
+    }
+
+    fn set(&self, muted: bool) {
+        self.mute.set(muted, self.desk.now());
+    }
+
+    /// Runs `during` between a request for a new stream and its opening.
+    fn reopening(&mut self, ask: impl FnOnce(), during: impl FnOnce(&mut Self)) {
+        let desk = self.desk.clone();
+        let before = desk.opened.load(Ordering::SeqCst);
+        let closed = desk.closed.lock().unwrap();
+        ask();
+        during(self);
+        drop(closed);
+        while desk.opened.load(Ordering::SeqCst) == before {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn lose(&mut self, during: impl FnOnce(&mut Self)) {
+        let lost = self.desk.lost.lock().unwrap().take().unwrap();
+        self.reopening(lost, during);
+    }
+}
+
+/// Runs `script` from a muted start in every noise mode, with a device `latency` ms late, and answers where something loud
+/// was sent (or nothing at all).
+fn never_sends_the_muted_part(
+    place: &str,
+    latency: u32,
+    script: impl Fn(&mut Speaker, &Capture, NoiseMode),
+) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for mode in NoiseMode::ALL {
+        let desk = Desk::new(latency);
+        let mute = Arc::new(Mute::new(true));
+        let (mic, frames) = desk.mic_in(mode);
+        let sent = Sent::new(frames, mute.clone());
+        let voice = super::gate_tests::speech_frames()[9..30].concat();
+        let mut speaker = Speaker {
+            desk,
+            mute,
+            voice,
+            at: 0,
+        };
+        script(&mut speaker, &mic, mode);
+        // Longer than the 200 ms that a new stream's first samples count as older.
+        speaker.say(QUIET, 500);
+        let sent = sent.all(mic);
+        let peak = sent.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        let loud = sent.iter().filter(|s| s.unsigned_abs() > HEARD as u16);
+        let loud = loud.count();
+        let said = format!("{place}, {mode:?}: {loud} muted samples sent (peak {peak})");
+        println!("{said}");
+        if loud > 0 || peak < 1_000 {
+            wrong.push(said);
+        }
+    }
+    wrong
+}
+
+/// The backlog of a stall is thrown away, but what the suppressor still holds is from before it.
+#[test]
+fn an_unmute_during_a_stall_sends_nothing_from_before_it() {
+    let mut wrong = Vec::new();
+    wrong.extend(never_sends_the_muted_part(
+        "a server's stall of 1 s",
+        10,
+        |s, _, _| {
+            s.say(LOUD, 200);
+            s.desk.pass(500);
+            s.set(false);
+            s.desk.pass(500);
+            s.hand_over(LOUD, 510);
+            s.hand_over(QUIET, 490);
+        },
+    ));
+    wrong.extend(never_sends_the_muted_part(
+        "a server's stall of 150 ms",
+        10,
+        |s, _, _| {
+            s.say(LOUD, 200);
+            s.desk.pass(80);
+            s.set(false);
+            s.desk.pass(70);
+            s.hand_over(LOUD, 90);
+            s.hand_over(QUIET, 60);
+        },
+    ));
+    wrong.extend(never_sends_the_muted_part(
+        "the worker's stall",
+        10,
+        |s, _, _| {
+            s.say(LOUD, 200);
+            let desk = s.desk.clone();
+            let held = desk.held.lock().unwrap();
+            s.say(LOUD, 100);
+            s.set(false);
+            s.say(LOUD, 10);
+            s.say(QUIET, 300);
+            drop(held);
+        },
+    ));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A new stream: what the stages hold is the old one's, and its first block may be from before it opened.
+#[test]
+fn an_unmute_around_a_new_stream_sends_nothing_from_before_it() {
+    let mut wrong = Vec::new();
+    wrong.extend(never_sends_the_muted_part(
+        "a loss, unmuted before the reopening",
+        10,
+        |s, _, _| {
+            s.say(LOUD, 200);
+            s.lose(|s| {
+                s.desk.pass(30);
+                s.set(false);
+                s.desk.pass(100);
+            });
+        },
+    ));
+    wrong.extend(never_sends_the_muted_part(
+        "a loss, the first block from before",
+        40,
+        |s, _, _| {
+            s.say(LOUD, 200);
+            s.lose(|s| {
+                s.desk.pass(50);
+                s.set(false);
+                s.desk.pass(5);
+            });
+            s.say(LOUD, 40);
+        },
+    ));
+    wrong.extend(never_sends_the_muted_part(
+        "a loss and reopening while muted",
+        40,
+        |s, _, _| {
+            s.say(LOUD, 200);
+            s.lose(|s| s.desk.pass(50));
+            s.say(LOUD, 100);
+            s.set(false);
+            s.say(LOUD, 40);
+        },
+    ));
+    wrong.extend(never_sends_the_muted_part(
+        "a switch, unmuted before it opens",
+        40,
+        |s, mic, mode| {
+            s.say(LOUD, 200);
+            let mut reply = None;
+            s.reopening(
+                || reply = Some(mic.request_switch(None, mode).unwrap()),
+                |s| {
+                    s.desk.pass(30);
+                    s.set(false);
+                    s.desk.pass(5);
+                },
+            );
+            reply.unwrap().wait().unwrap();
+            s.say(LOUD, 40);
+        },
+    ));
+    wrong.extend(never_sends_the_muted_part(
+        "a switch while muted",
+        40,
+        |s, mic, mode| {
+            s.say(LOUD, 200);
+            mic.switch(None, mode).unwrap();
+            s.say(LOUD, 100);
+            s.set(false);
+            s.say(LOUD, 40);
+        },
+    ));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A stream's first deliveries, which nothing prompt came before: they may all be late.
+#[test]
+fn a_streams_first_delivery_may_be_late() {
+    let mut wrong = Vec::new();
+    wrong.extend(never_sends_the_muted_part(
+        "a first delivery of 150 ms",
+        10,
+        |s, _, _| {
+            s.desk.pass(100);
+            s.set(false);
+            s.desk.pass(50);
+            s.hand_over(LOUD, 110);
+            s.hand_over(QUIET, 40);
+        },
+    ));
+    wrong.extend(never_sends_the_muted_part(
+        "a first delivery in parts",
+        10,
+        |s, _, _| {
+            s.desk.pass(100);
+            s.set(false);
+            s.desk.pass(50);
+            for _ in 0..11 {
+                s.hand_over(LOUD, 10);
+                // The worker takes each part before the next.
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            s.hand_over(QUIET, 40);
+        },
+    ));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Two long stalls, and only a part of the backlog between them: that part is no measure of what is prompt.
+#[test]
+fn a_part_of_a_backlog_is_not_taken_for_prompt() {
+    let wrong = never_sends_the_muted_part("two stalls of 6 s", 10, |s, _, _| {
+        // The worker takes each part before the next.
+        let taken = || std::thread::sleep(Duration::from_millis(15));
+        s.say(LOUD, 200);
+        s.desk.pass(3_000);
+        s.set(false);
+        s.desk.pass(3_000);
+        s.hand_over(LOUD, 20);
+        taken();
+        s.desk.pass(6_000);
+        s.hand_over(LOUD, 100);
+        taken();
+        s.hand_over(LOUD, 2_890);
+        s.hand_over(QUIET, 8_990);
+        taken();
+    });
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// How old a sample is, is what its own delivery says, not what the stream says when the worker comes to look.
+#[test]
+fn a_changing_latency_makes_no_sample_newer() {
+    let mut wrong = Vec::new();
+    wrong.extend(never_sends_the_muted_part(
+        "a latency that fell",
+        77,
+        |s, _, _| {
+            s.say(LOUD, 200);
+            let desk = s.desk.clone();
+            let held = desk.held.lock().unwrap();
+            s.set(false);
+            s.say(LOUD, 80);
+            desk.latency.store(15, Ordering::SeqCst);
+            desk.reported.store(15, Ordering::SeqCst);
+            s.hand_over(QUIET, 62);
+            drop(held);
+        },
+    ));
+    wrong.extend(never_sends_the_muted_part(
+        "a latency not yet read",
+        77,
+        |s, _, _| {
+            s.desk.reported.store(0, Ordering::SeqCst);
+            s.say(LOUD, 200);
+            s.set(false);
+            s.say(LOUD, 80);
+            s.desk.reported.store(77, Ordering::SeqCst);
+        },
+    ));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Two edges close together: the last unmute decides, and a mute in force covers everything.
+#[test]
+fn quick_mutes_send_nothing_said_while_muted() {
+    let mut wrong = Vec::new();
+    wrong.extend(never_sends_the_muted_part(
+        "unmuted for 2 ms inside a frame",
+        10,
+        |s, _, _| {
+            s.say(LOUD, 200);
+            s.desk.pass(4);
+            s.set(false);
+            s.desk.pass(2);
+            s.set(true);
+            s.desk.pass(4);
+            s.hand_over(LOUD, 10);
+            s.say(LOUD, 100);
+            s.set(false);
+            s.say(LOUD, 10);
+        },
+    ));
+    wrong.extend(never_sends_the_muted_part(
+        "two unmutes 60 ms apart",
+        10,
+        |s, _, _| {
+            s.say(LOUD, 200);
+            s.set(false);
+            s.say(LOUD, 10);
+            s.say(QUIET, 20);
+            s.set(true);
+            s.say(QUIET, 10);
+            s.say(LOUD, 20);
+            s.set(false);
+            s.say(LOUD, 10);
+        },
+    ));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A frame's time is the oldest of all that can be heard in it: after a voice that ends in digital silence, no frame that
+/// counts as captured in the silence carries any of it over a 64th of its peak (36 dB: under that only the high-pass
+/// filter's last ringing is left). Without the margin's help.
+#[test]
+fn a_frame_is_as_old_as_the_oldest_sound_in_it() {
+    let mut wrong = Vec::new();
+    for echo in [false, true] {
+        for mode in NoiseMode::ALL {
+            let desk = Desk::new(0);
+            let config = CaptureConfig {
+                host: desk.clone(),
+                flags: ApmFlags { echo, agc: echo },
+                ..CaptureConfig::default()
+            };
+            let mut mic = Capture::open_with(config, None, mode).unwrap();
+            let mut frames = mic.take_frames().unwrap();
+            let voice = super::gate_tests::speech_frames()[9..30].concat();
+            let mut ended = desk.now();
+            let mut heard = Vec::new();
+            for n in 0..70 {
+                let from = n % 21 * FRAME_SAMPLES;
+                desk.pass(10);
+                if n < 42 {
+                    ended = desk.now();
+                    desk.deliver(&voice[from..from + FRAME_SAMPLES]);
+                } else {
+                    desk.deliver(&[0; FRAME_SAMPLES]);
+                }
+                waiting(&frames, 1);
+                let f = frames.try_recv().unwrap();
+                let at = f.captured.unwrap() + MARGIN;
+                heard.push((
+                    at,
+                    f.samples.iter().map(|s| s.unsigned_abs()).max().unwrap(),
+                ));
+            }
+            let peak = heard.iter().map(|(_, p)| *p).max().unwrap();
+            let last = heard.iter().rfind(|(_, p)| *p > peak / 64).unwrap().0;
+            // At the end of the sound itself is too late already.
+            let late = (last + Duration::from_nanos(1)).saturating_duration_since(ended);
+            println!("echo and gain {echo}, {mode:?}: sound {late:?} too late");
+            if late > Duration::ZERO {
+                wrong.push((echo, mode, late));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// What was said just before a mute and still waits in the audio source is not sent after a quick unmute.
+#[test]
+fn a_quick_unmute_sends_nothing_from_before_the_mute() {
+    let (desk, mute) = (Desk::new(10), Arc::new(Mute::new(false)));
+    let (mic, frames) = desk.mic();
+    let sent = Sent::new(frames, mute.clone());
+    desk.say(OPEN, 20);
+    desk.pass(100);
+    desk.hand_over(MUTED, 4_800);
+    std::thread::sleep(Duration::from_millis(20));
+    mute.set(true, desk.now());
+    mute.set(false, desk.now());
+    let unmuted = Instant::now();
+    desk.say(OPEN, 30);
+    let heard = sent.heard.clone();
+    std::thread::sleep(Duration::from_millis(200));
+    let after = heard
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(at, s)| *at > unmuted + Duration::from_millis(40) && s.iter().any(|s| *s > HEARD))
+        .count();
+    drop(sent.all(mic));
+    assert_eq!(after, 0, "blocks said before the mute and sent after it");
 }
 
 /// Where in the private server's sweep (1000 Hz, 50 Hz more each second) `samples` are, in seconds, at their middle.
@@ -374,15 +831,16 @@ fn a_stall_leaves_no_delay_in_the_call() {
     let (mic, frames) = open();
     let sent = Sent::new(frames, Arc::new(Mute::new(false)));
     std::thread::sleep(Duration::from_secs(4));
+    let stop_for_1_s = || {
+        let script = format!(
+            "kill -STOP {0}; sleep 1; kill -CONT {0}",
+            std::process::id()
+        );
+        let mut sh = std::process::Command::new("sh");
+        sh.args(["-c", &script]).spawn().unwrap()
+    };
     let stop = Instant::now();
-    let script = format!(
-        "kill -STOP {0}; sleep 1; kill -CONT {0}",
-        std::process::id()
-    );
-    let mut stopper = std::process::Command::new("sh")
-        .args(["-c", &script])
-        .spawn()
-        .unwrap();
+    let mut stopper = stop_for_1_s();
     std::thread::sleep(Duration::from_secs(5));
     stopper.wait().unwrap();
     let heard = std::mem::take(&mut *sent.heard.lock().unwrap());
@@ -419,21 +877,30 @@ fn a_stall_leaves_no_delay_in_the_call() {
     let (_mic, mut frames) = open();
     std::thread::sleep(Duration::from_secs(1));
     while frames.try_recv().is_ok() {}
-    let mut ages = Vec::new();
-    let end = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < end {
-        match frames.try_recv() {
-            Ok(f) => ages.push(f.captured.unwrap().elapsed().as_millis()),
-            Err(_) => std::thread::sleep(Duration::from_micros(500)),
+    let mut ages = |when: &str| {
+        while frames.try_recv().is_ok() {}
+        let mut ages = Vec::new();
+        let end = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < end {
+            match frames.try_recv() {
+                Ok(f) => ages.push(f.captured.unwrap().elapsed().as_millis()),
+                Err(_) => std::thread::sleep(Duration::from_micros(500)),
+            }
         }
-    }
-    ages.sort_unstable();
-    println!(
-        "a frame counts as captured {} to {} ms before it comes (median {})",
-        ages[0],
-        ages[ages.len() - 1],
-        ages[ages.len() / 2]
-    );
+        ages.sort_unstable();
+        println!(
+            "{when}: a frame counts as captured {} to {} ms before it comes (median {})",
+            ages[0],
+            ages[ages.len() - 1],
+            ages[ages.len() / 2]
+        );
+    };
+    ages("steady");
+    stop_for_1_s().wait().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    ages("0.5 s after a stop of 1 s");
+    std::thread::sleep(Duration::from_secs(10));
+    ages("13.5 s after it");
     assert!(
         after <= block_ms.max(10.0) + 5.0,
         "{after} ms later than before the stall"

@@ -23,6 +23,7 @@
 //!   server) is opened again, and nothing is said: a picked device on itself, System default when it
 //!   opens on the device it was on. One that dies sooner falls back to System default with a notice.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -40,11 +41,15 @@ use crate::{MediaEvent, Side};
 /// Capacity of the device-to-worker ring: 1 s. Beyond it new samples are dropped (the worker fell
 /// behind) rather than the delay growing.
 const RING_SAMPLES: usize = 48_000;
-/// Taken off the moment a frame's samples were captured, beside the latency the stream reports: that reading wavers (by
-/// 7 ms on a private PipeWire at quantum 1024) and the audio processing's filters hold a few ms back.
-const CAPTURED_MARGIN: Duration = Duration::from_millis(20);
-/// How far back a frame out of the enhanced suppressor reaches: it delays its output by about 30 ms, and overlaps.
-const ENHANCED_REACH: Duration = Duration::from_millis(40);
+/// Taken off the moment a frame's samples were captured, for what a host leaves out of a delivery's latency. The wavering
+/// of that reading needs none (`backlog.rs`, `Arrivals`), nor do the stages' own delays ([`APM_REACH`]).
+const CAPTURED_MARGIN: Duration = Duration::from_millis(10);
+/// How many frames before the newest one are still heard in what the audio processing gives out: its filters and the
+/// standard suppressor's overlap hold up to 20 ms.
+const APM_REACH: usize = 2;
+/// The same with the enhanced suppressor after it: that delays by 30 ms, and its overlap and its filter over five frames
+/// reach 60 ms back.
+const ENHANCED_REACH: usize = 6;
 /// Processed frames waiting for the consumer.
 const OUTPUT_FRAMES: usize = 100;
 /// How often the worker empties the ring and reads the stream's latency.
@@ -112,8 +117,9 @@ struct Worker {
     backlog: Backlog,
     /// Samples were thrown away since the last frame.
     skipped: bool,
-    /// The stream's latency at the last drain.
-    latency: Duration,
+    /// When the last frames the stages took in were captured, the newest last. They outlive a skip and a new stream, as
+    /// what the stages hold does.
+    fed: VecDeque<Instant>,
     dfn: Option<NoiseProcessor>,
     dfn_failed: bool,
     pending: Vec<i16>,
@@ -156,15 +162,15 @@ impl Worker {
             Producer::new(),
         );
         // Real-time: the clock and a ring write, nothing else.
-        let sink = Box::new(move |samples: &[i16]| {
+        let sink = Box::new(move |samples: &[i16], latency: Option<Duration>| {
             let now = clock.now().saturating_duration_since(opened);
-            sink_ring.push(&mut by, samples, now.as_nanos() as i64);
+            sink_ring.push(&mut by, samples, now.as_nanos() as i64, latency);
         });
         let tx = self.ctl.clone();
         let on_lost = Box::new(move || {
             let _ = tx.send(Msg::Lost(generation));
         });
-        self.stream = Some(self.config.host.open_input(device, sink, on_lost)?);
+        self.stream = Some(self.config.host.open_input_timed(device, sink, on_lost)?);
         self.opened_at = self.config.host.now();
         self.ring = ring;
         self.ring_from = opened;
@@ -207,12 +213,11 @@ impl Worker {
     ///
     /// A stall's backlog ([`Backlog`]) is thrown away here, before any processing, so the frames are of now again: the
     /// newest 20 ms are kept and the partial frame goes. The echo canceller and the suppressors keep what they learnt
-    /// (the room did not change); to them the cut is a dropout.
+    /// (the room did not change); to them the cut is a dropout. What they still hold from before it keeps its time
+    /// ([`Worker::captured`]).
     fn drain(&mut self) -> bool {
         if let Some(stream) = &self.stream {
-            let latency = stream.latency_ms();
-            self.config.apm.set_capture_latency_ms(latency);
-            self.latency = Duration::from_millis(u64::from(latency));
+            self.config.apm.set_capture_latency_ms(stream.latency_ms());
         }
         let mut chunk = [0i16; FRAME_SAMPLES];
         let mut left = self.ring.samples().len();
@@ -243,15 +248,33 @@ impl Worker {
         !self.ring.samples().is_empty()
     }
 
+    /// When the oldest sound in the next frame out can have been captured at the latest, the frame's first input sample
+    /// being the one at `position`: that one's own time, or an earlier frame's that the stages still hold. Those can be much
+    /// older, after a skip, a dropout or a new stream. The oldest decides whether a mute covers the frame.
+    fn captured(&mut self, position: u64) -> Instant {
+        let own = backlog::instant(
+            self.ring_from,
+            self.ring.captured(position),
+            CAPTURED_MARGIN,
+        );
+        let reach = if self.dfn.is_some() {
+            ENHANCED_REACH
+        } else {
+            APM_REACH
+        };
+        let held = self.fed.iter().rev().take(reach).min();
+        let oldest = held.map_or(own, |held| own.min(*held));
+        self.fed.push_back(own);
+        if self.fed.len() > ENHANCED_REACH {
+            self.fed.pop_front();
+        }
+        oldest
+    }
+
     fn frames_out(&mut self) {
         while self.pending.len() >= FRAME_SAMPLES {
             let first = self.taken - self.pending.len() as u64;
-            let mut before = self.latency + CAPTURED_MARGIN;
-            if self.dfn.is_some() {
-                before += ENHANCED_REACH;
-            }
-            // Its first sample: the oldest decides whether a mute covers the frame.
-            let captured = backlog::instant(self.ring_from, self.ring.captured(first), before);
+            let captured = self.captured(first);
             let mut frame: Vec<i16> = self.pending.drain(..FRAME_SAMPLES).collect();
             // A frame that cannot be processed is silenced: never the raw microphone. Its level is taken before the
             // suppressor and gain control (`Apm::process_capture`), for the input stage's level gate.
@@ -421,7 +444,7 @@ impl Mic {
                     taken: 0,
                     backlog: Backlog::default(),
                     skipped: false,
-                    latency: Duration::ZERO,
+                    fed: VecDeque::with_capacity(ENHANCED_REACH + 1),
                     dfn: None,
                     dfn_failed: false,
                     pending: Vec::with_capacity(2 * FRAME_SAMPLES),

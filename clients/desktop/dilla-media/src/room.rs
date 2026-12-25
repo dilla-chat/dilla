@@ -3060,6 +3060,7 @@ async fn feed_pcm<F: Into<MicFrame>>(
     // However this task ends (frames stop, the capture fails, the call aborts it), the own ring goes dark.
     let speaking = DarkOnDrop(speaking);
     let mut backlog = Backlog::default();
+    let mut covered_before = false;
     while let Some(frame) = next_frame(&mut frames, &mut backlog).await {
         let MicFrame {
             mut samples,
@@ -3068,10 +3069,13 @@ async fn feed_pcm<F: Into<MicFrame>>(
             captured,
             skipped,
         } = frame;
-        if skipped {
-            // The source sends at the clock's pace, so what waits there would stay as delay for the rest of the call.
+        let covered = muted.covers(captured);
+        if skipped || (covered && !covered_before) {
+            // The source sends at the clock's pace, so what waits there would stay as delay for the rest of the call, or be
+            // sent after a mute that came and went.
             source.clear_buffer();
         }
+        covered_before = covered;
         if samples.len() != FRAME_SAMPLES {
             log::warn!(
                 "dilla-media: a microphone frame of {} samples dropped",
@@ -3079,7 +3083,7 @@ async fn feed_pcm<F: Into<MicFrame>>(
             );
             continue;
         }
-        if let Some(rms) = feeder.frame_at(&mut samples, voice, level_db, muted.covers(captured)) {
+        if let Some(rms) = feeder.frame_at(&mut samples, voice, level_db, covered) {
             level.send_replace(rms);
         }
         let lit = feeder.speaking();
