@@ -8,7 +8,6 @@ use crate::{Plan, Store, sync};
 use m0_core_ffi::LockMode;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::io::Write as _;
 use std::os::fd::AsRawFd as _;
 use std::path::Path;
 use std::process::Command;
@@ -57,7 +56,9 @@ pub fn open_once(dir: &Path) -> Result<(), &'static str> {
     let core = store.open(LockMode::Held);
     let groups = core.groups().map_err(|_| "E_GROUPS")?;
     let ms = ms_since(start);
-    assert_eq!(counts["groups"], groups.len());
+    if counts["groups"] != groups.len() {
+        return Err("E_GROUP_COUNT");
+    }
     core.shut().map_err(|_| "E_SHUT")?;
     println!("{}", json!({ "pid": std::process::id(), "ms": ms }));
     Ok(())
@@ -75,8 +76,10 @@ fn pages(store: &Store, big_messages: u64) -> Result<Vec<f64>, &'static str> {
             .timeline(group.to_vec(), before, PAGE)
             .map_err(|_| "E_TIMELINE")?;
         times.push(ms_since(start));
-        assert_eq!(rows.len(), PAGE as usize, "a page that is not full");
-        Ok::<_, &'static str>(rows)
+        if rows.len() != PAGE as usize {
+            return Err("E_PAGE_NOT_FULL");
+        }
+        Ok(rows)
     };
     let mut seen = HashSet::new();
     let mut before = 0;
@@ -85,11 +88,9 @@ fn pages(store: &Store, big_messages: u64) -> Result<Vec<f64>, &'static str> {
         before = rows[0].seq;
         seen.extend(rows.iter().map(|r| r.seq));
     }
-    assert_eq!(
-        seen.len() as u64,
-        big_messages,
-        "a message missing or twice"
-    );
+    if seen.len() as u64 != big_messages {
+        return Err("E_MESSAGE_MISSING_OR_TWICE");
+    }
     for group in groups.iter().filter(|g| g.group_id != store.big_group) {
         page(&group.group_id, 0)?;
     }
@@ -110,21 +111,8 @@ pub fn measure(dir: &Path, json: &Path) -> Result<(), &'static str> {
     let open_ms: Vec<f64> = opens(&exe, dir, OPENS)?.iter().map(|o| o.ms).collect();
     let page_ms = pages(&store, full.big_messages)?;
 
-    let measured = json!({
-        "device": "linux",
-        "model": proc_value("/proc/cpuinfo", "model name"),
-        "system": format!("Linux {}", first_line("/proc/sys/kernel/osrelease")),
-        "simulator": false,
-        "build": "release",
-        "app_build": commit(),
-        "open_ms": open_ms,
-        "page_ms": page_ms,
-        "pages": page_ms.len(),
-        "rss_mb": peak_rss_mb(),
-    });
-    std::fs::File::create(json)
-        .and_then(|mut f| writeln!(f, "{measured:#}"))
-        .map_err(|_| "E_JSON_FILE")?;
+    let measured = report(&open_ms, &page_ms);
+    write_report(json, &measured).map_err(|_| "E_JSON_FILE")?;
     println!("load average before: {load}");
     println!("load average after: {}", first_line("/proc/loadavg"));
     for (name, times) in [("open_ms", &open_ms), ("page_ms", &page_ms)] {
@@ -135,6 +123,47 @@ pub fn measure(dir: &Path, json: &Path) -> Result<(), &'static str> {
         );
     }
     println!("rss_mb: {}", measured["rss_mb"]);
+    Ok(())
+}
+
+/// The numbers and what they were measured on. `measurements` has one entry for each criterion, with every field
+/// `scripts/record.mjs` reads: the slowest is the number the verdict uses.
+pub fn report(open_ms: &[f64], page_ms: &[f64]) -> Value {
+    let mut report = json!({
+        "device": "linux",
+        "model": proc_value("/proc/cpuinfo", "model name"),
+        "system": format!("Linux {}", first_line("/proc/sys/kernel/osrelease")),
+        "simulator": false,
+        "build": if cfg!(debug_assertions) { "debug" } else { "release" },
+        "app_build": commit(),
+    });
+    let measurements = [("a1", open_ms), ("a2", page_ms)].map(|(id, times)| {
+        let mut one = report.clone();
+        one["id"] = json!(id);
+        one["measured"] = json!(summary(times).0);
+        one["unit"] = json!("ms");
+        one["n"] = json!(times.len());
+        one
+    });
+    report["open_ms"] = json!(open_ms);
+    report["page_ms"] = json!(page_ms);
+    report["pages"] = json!(page_ms.len());
+    report["rss_mb"] = json!(peak_rss_mb());
+    report["measurements"] = json!(measurements);
+    report
+}
+
+/// Writes the report to `path`, and each of its measurements beside it (`x.json`: `x.a1.json`, `x.a2.json`), because
+/// `record.mjs` reads one from a file.
+pub fn write_report(path: &Path, report: &Value) -> std::io::Result<()> {
+    std::fs::write(path, format!("{report:#}\n"))?;
+    for one in report["measurements"].as_array().into_iter().flatten() {
+        let id = one["id"].as_str().unwrap_or_default();
+        std::fs::write(
+            path.with_extension(format!("{id}.json")),
+            format!("{one:#}\n"),
+        )?;
+    }
     Ok(())
 }
 

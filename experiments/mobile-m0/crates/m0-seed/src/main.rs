@@ -3,7 +3,10 @@
 //! Exit: 0 done, 1 a code on stderr, 2 usage. `open-once` is what `measure` starts for each open.
 
 use m0_core_ffi::LockMode;
-use m0_seed::{Plan, folds_of, measure, rows_with_status_other_than_shown, seed, shape_of};
+use m0_seed::{
+    Plan, folds_of, measure, rows_with_status_other_than_shown, seed, shape_of, wrong_count,
+    wrong_counts,
+};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -44,17 +47,20 @@ fn offline(dir: &Path, plan: &Plan) -> Result<(), &'static str> {
 
     let (core, conn) = (store.open(LockMode::Held), store.connect());
     let shape = shape_of(&core, &conn);
-    assert_eq!(shape, plan.shape());
+    let wanted = plan.shape();
     let (reactions, edits) = folds_of(&conn);
-    assert_eq!(
-        (reactions, edits),
-        (shape.messages / 20, shape.messages / 50)
-    );
-    assert_eq!(rows_with_status_other_than_shown(&core), 0);
+    let unread = rows_with_status_other_than_shown(&core) as u64;
     drop(conn);
     core.shut().map_err(|_| "E_SHUT")?;
-    store.write_info(&shape);
 
+    let mut wrong = wrong_counts(&shape, &wanted);
+    wrong.extend(wrong_count("reactions", reactions, wanted.messages / 20));
+    wrong.extend(wrong_count("edits", edits, wanted.messages / 50));
+    wrong.extend(wrong_count("rows not shown", unread, 0));
+    if !wrong.is_empty() {
+        eprintln!("{}", wrong.join("\n"));
+        return Err("E_SHAPE");
+    }
     let bytes = std::fs::metadata(store.path())
         .map_err(|_| "E_NO_STORE")?
         .len();
@@ -63,5 +69,7 @@ fn offline(dir: &Path, plan: &Plan) -> Result<(), &'static str> {
     if bytes > MOST_BYTES {
         return Err("E_STORE_TOO_LARGE");
     }
+    // Last: a folder with this file holds a store that passed every check.
+    store.write_info(&shape);
     Ok(())
 }

@@ -93,6 +93,43 @@ pub struct Shape {
     pub median_members: usize,
 }
 
+/// A line for each count that is not as wanted. For printing, not for an assertion: once the binding has been called, its
+/// panic hook swallows what an assertion would say.
+pub fn wrong_counts(found: &Shape, wanted: &Shape) -> Vec<String> {
+    // Named one by one, so that a new count cannot be forgotten here.
+    let counts = |shape: &Shape| {
+        let &Shape {
+            groups,
+            messages,
+            big_messages,
+            big_members,
+            server_channels,
+            dms,
+            median_members,
+        } = shape;
+        [
+            ("groups", groups as u64),
+            ("messages", messages),
+            ("big_messages", big_messages),
+            ("big_members", big_members as u64),
+            ("server_channels", server_channels as u64),
+            ("dms", dms as u64),
+            ("median_members", median_members as u64),
+        ]
+    };
+    counts(found)
+        .into_iter()
+        .zip(counts(wanted))
+        .filter_map(|((name, found), (_, wanted))| wrong_count(name, found, wanted))
+        .collect()
+}
+
+/// `None` when the count is as wanted.
+pub fn wrong_count(name: &str, found: u64, wanted: u64) -> Option<String> {
+    let by = found.wrapping_sub(wanted) as i64;
+    (by != 0).then(|| format!("{name}: {found}, wanted {wanted} ({by:+})"))
+}
+
 /// Where a seeded store is and what opens it.
 pub struct Store {
     dir: PathBuf,
