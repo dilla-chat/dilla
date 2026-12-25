@@ -594,6 +594,55 @@ impl Moderation {
     }
 }
 
+#[cfg(feature = "testing")]
+impl Moderation {
+    /// Feature `testing`: leaves both outboxes full of actions that were sent and never answered: 32 warnings of `user`,
+    /// then 32 removals of messages nobody wrote in `channel`.
+    pub async fn leave_unanswered(&self, channel: ChannelId, user: UserId) -> Result<(), ApiError> {
+        let snapshot = self.inner.snapshot();
+        let known = snapshot.channel(channel);
+        let known = known.and_then(|c| Some((c.community_id, c.text_group_id?)));
+        let (community, group) =
+            known.ok_or_else(|| refusal("E_NOT_READY", "the channel has no text group yet"))?;
+        on_core(&self.inner, move |c| {
+            let now = now_s();
+            for _ in 0..32 {
+                c.prepare_manual_warning_evidence(
+                    &request_id(),
+                    &request_id(),
+                    &community.0,
+                    &user.0,
+                    "test",
+                    now,
+                    now,
+                )
+                .map_err(core_err)?;
+            }
+            for _ in 0..32 {
+                let proof = request_id();
+                c.prepare_manual_removal_evidence(
+                    &proof,
+                    &request_id(),
+                    &community.0,
+                    &group.0,
+                    &channel.0,
+                    &request_id(),
+                    1,
+                    "test",
+                    "",
+                    now,
+                    now + PROOF_LIFETIME_S,
+                    now,
+                )
+                .map_err(core_err)?;
+                c.mark_manual_removal_submitted(&proof).map_err(core_err)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+}
+
 /// The warnings this session asked for, by request id. The core keeps a warning whose post had no answer; only the
 /// session that asked may send it again, so the resume drops any other ([`resume_warning_evidence`]).
 #[derive(Clone, Default)]
@@ -1580,8 +1629,12 @@ pub(crate) async fn resume_warning_evidence(inner: Arc<Inner>) {
         if inner.engine().stopped() {
             return;
         }
-        // Without a fresh catalog the view held from before may miss a Bot installed since: the next ready tries again.
-        if catalog_once(&inner, &mut catalogs, community).await {
+        // Without a fresh catalog, "no Bot" may be an old answer that misses one installed since: the next ready tries
+        // again. The read also fails when only the Bot's channels or its pin did, which says nothing of the catalog.
+        let sealed = crate::features::bot::sealed_for(&inner);
+        if catalog_once(&inner, &mut catalogs, community).await
+            || sealed.view(community).is_some_and(|b| b.takes_cases())
+        {
             file_warning(&inner, community, request, &reason).await;
         }
     }

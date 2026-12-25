@@ -463,18 +463,30 @@ async fn a_failed_catalog_read_drops_no_case() {
     assert_eq!(w.owed().await.len(), 2);
 }
 
-/// 32 warnings with no answer refuse the next one, before anything is posted.
+/// Only the catalog says whether there is a Bot: a failed read of its channels, which comes after, holds no case back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_33rd_warning_waits_for_the_answers() {
+async fn a_failed_read_of_the_bots_channels_holds_no_case_back() {
+    let w = world(with_bot(), Says::Stored).await;
+    w.left(2, Some(DAY)).await;
+    *w.fake.channels_failures.lock().unwrap() = 1;
+    w.resume().await;
+    assert_eq!(*w.fake.channels_failures.lock().unwrap(), 0, "it failed");
+    assert_eq!(w.cases().len(), 1);
+    assert!(w.owed().await.is_empty());
+}
+
+/// 32 warnings with no answer refuse nothing: the next one is sent, and the oldest of them gives way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_33rd_warning_does_not_wait_for_the_answers() {
     let w = world(with_bot(), Says::Stored).await;
     for n in 1..=32 {
         w.left(n, None).await;
     }
-    let full = w.warn(OK, [33; 16], "be kind").await.unwrap_err();
-    assert_eq!((full.status, full.code.as_str()), (0, "E_CORE_LIMIT"));
-    w.resume().await;
     let receipt = w.warn(OK, [33; 16], "be kind").await.unwrap();
     assert_eq!(receipt.evidence, Evidence::Accepted);
+    let mut left: Vec<_> = w.owed().await.iter().map(|r| r.0[0]).collect();
+    left.sort_unstable();
+    assert_eq!(left, (2..=32).collect::<Vec<u8>>());
 }
 
 /// What locked devices hold today: 32 warnings no session ever settled. The next ready posts none of them, sends the
