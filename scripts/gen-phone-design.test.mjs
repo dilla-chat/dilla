@@ -1,0 +1,352 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { ANDROID_RES, FONTS, IOS_RESOURCES, buildIcons, buildValues, buildWords, camel, generate, readSources, shapePath, wordsXml } from './gen-phone-design.mjs';
+
+const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const CANVAS = join(ROOT, 'docs', 'design', 'mobile-handoff', 'return-2026-12-25', 'canvas');
+const DRAWN = JSON.parse(readFileSync(join(ROOT, 'scripts', 'testdata', 'phone-drawn-texts.json'), 'utf8'));
+const sources = await readSources();
+const files = await generate(sources);
+const file = (end) => {
+  const found = [...files].filter(([path]) => path.endsWith(end));
+  assert.equal(found.length, 1, end);
+  return found[0][1].toString();
+};
+const KT = { values: file('design/Values.kt'), words: file('design/Words.kt'), xml: file('values/words.xml') };
+const SWIFT = { values: file('Generated/Values.swift'), words: file('Generated/Words.swift'), strings: JSON.parse(file('Words.xcstrings')).strings };
+
+/** The names an object of Values.kt or an enum of Values.swift holds, in order. */
+const names = (text, open, member) => {
+  const body = text.slice(text.indexOf(`${open} {`));
+  assert.ok(text.includes(`${open} {`), open);
+  return [...body.slice(0, body.indexOf('\n}')).matchAll(member)].map((m) => m[1]);
+};
+const kotlin = (object) => names(KT.values, `object ${object}`, /^ {4}val `?(\w+)`?:/gm);
+const swift = (object) => names(SWIFT.values, `public enum ${object}`, /^ {2}public static let `?(\w+)`?:/gm);
+
+/** A small set of sources for one rule: `returned` and `desktop` are { key: text }, `overlay` is words.json. */
+const words = (returned, overlay = {}, desktop = {}) => buildWords({
+  returned: Object.entries(returned).map(([key, text]) => ({ key, text, longest: text })),
+  desktop: new Map(Object.entries(desktop)),
+  overlay: { desktop: Object.keys(desktop), change: {}, neverOne: {}, ...overlay },
+});
+
+test('every token of the return is in both languages', () => {
+  const { colors, type, sizes, motion } = sources.tokens;
+  assert.deepEqual([colors.length, type.length, sizes.length, motion.length], [43, 16, 67, 24]);
+  for (const [object, tokens] of Object.entries({ Colors: colors, Type: type, Sizes: sizes, Motion: motion })) {
+    const wanted = tokens.map(({ token }) => camel(token));
+    assert.deepEqual(kotlin(object).slice(0, wanted.length), wanted, `${object} in Kotlin`);
+    assert.deepEqual(swift(object).slice(0, wanted.length), wanted, `${object} in Swift`);
+    assert.deepEqual(kotlin(object), swift(object), `${object}: the same names`);
+  }
+  // 42 for the phone's own use, and the desktop's control edge under its own name: the sheet handle and the slider track have it.
+  assert.equal(colors.filter(({ status }) => !status.includes('desktop only')).length, 42);
+  assert.match(KT.values, /val controlEdge: Color = Color\(0xFF2A303A\)/);
+  assert.match(KT.values, /val scrim: Color = Color\(0x99030406\)/);
+  assert.match(SWIFT.values, /static let scrim: Color = Color\(\.sRGB, red: 3 \/ 255, green: 4 \/ 255, blue: 6 \/ 255, opacity: 0\.6\)/);
+  for (const text of [KT.values, SWIFT.values]) assert.equal([...text.matchAll(/ let glow\w+: GlowToken = |val glow\w+: GlowToken = /g)].length, 2);
+  assert.match(KT.values, /val micro: TypeToken = TypeToken\(size = 11f, line = 14f, weight = 600, tracking = 0\.1f, largestSize = 16f, largestLine = 20f, family = TypeFamily\.Mono, capitals = true\)/);
+  assert.match(SWIFT.values, /static let serverName: TypeToken = TypeToken\(size: 32, line: 36, weight: 400, tracking: 0, largestSize: 44, largestLine: 48, family: \.serifItalic, capitals: false\)/);
+  assert.match(KT.values, /val sheetUp: MotionToken = MotionToken\(ms = 280, reducedMs = 120\)/);
+  assert.match(KT.values, /val curve: CurveToken = CurveToken\(x1 = 0\.16f, y1 = 1f, x2 = 0\.3f, y2 = 1f\)/);
+});
+
+test('a name that is a word of the language is quoted there', () => {
+  assert.match(KT.values, /val `interface`: TypeToken/);
+  assert.match(SWIFT.values, /static let interface: TypeToken/);
+  // `where` is a parameter's name, and a word of Swift.
+  assert.match(SWIFT.words, /static func gCallingNameLeavesWhere\(name: String, where: String\) -> String \{ text\("g\.calling_name_leaves_where", name, `where`\) \}/);
+});
+
+test('a token without a unit in px is not a length', () => {
+  assert.match(KT.values, /val tabs: Dp = 56\.dp/);
+  assert.match(SWIFT.values, /static let tabs: CGFloat = 56/);
+  // The two platforms differ in the finger's size.
+  assert.match(KT.values, /val touchTarget: Dp = 48\.dp/);
+  assert.match(SWIFT.values, /static let touchTarget: CGFloat = 44/);
+  const plain = sources.tokens.sizes.filter(({ unit }) => unit !== 'px');
+  assert.equal(plain.length, 8);
+  for (const { token, android, iphone } of plain) {
+    assert.match(KT.values, new RegExp(`val ${camel(token)}: Int = ${android}\\n`));
+    assert.match(SWIFT.values, new RegExp(`static let ${camel(token)}: Int = ${iphone}\\n`));
+  }
+  // Our own values keep the same rule: how strong a shadow is comes in per cent.
+  assert.match(KT.values, /val shadowSheetOpacity: Int = 55\n/);
+  assert.match(KT.values, /val shadowSheetY: Dp = \(-20\)\.dp\n/);
+  assert.throws(() => buildValues({ ...sources.tokens, sizes: [{ token: 'a', iphone: 1, android: 1, unit: 'em' }] }, {}), /a: .*unit em/);
+});
+
+test('our own values say where they were read', () => {
+  for (const [token, { from }] of Object.entries(sources.values)) assert.ok(existsSync(join(CANVAS, `${from}.dc.html`)), `${token}: ${from}`);
+  assert.throws(() => buildValues(sources.tokens, { tabs: { ios: 1, android: 1, from: 'V-2-space' } }), /two tokens make the name tabs/);
+  assert.throws(() => buildValues(sources.tokens, { 'some-gap': { ios: 1, android: 1 } }), /some-gap: .*from/);
+});
+
+test('two keys that make one name are refused', () => {
+  assert.throws(() => words({ 'a.save_it': 'Save it', 'a_save.it': 'Save it' }), /a\.save_it and a_save\.it: two keys make the name aSaveIt/);
+  assert.throws(() => words({ 'a.save_it': 'Save it' }, {}, { 'a.saveIt': 'save it' }), /aSaveIt/);
+});
+
+test('a change of a key that does not exist is refused', () => {
+  assert.throws(() => words({ 'a.b': 'x' }, { change: { 'a.c': { drop: true, why: 'a note' } } }), /a\.c: no such key/);
+  assert.throws(() => words({}, { desktop: ['no.such.key'] }), /no\.such\.key: .*desktop/);
+});
+
+test('a change without a reason is refused', () => {
+  assert.throws(() => words({ 'a.b': 'x' }, { change: { 'a.b': { drop: true } } }), /a\.b: .*why/);
+  assert.throws(() => words({ 'a.b': '{n} of 4' }, { neverOne: { 'a.b': '' } }), /a\.b: .*reason/);
+});
+
+test('a change may split, drop, reword, or leave out a platform', () => {
+  const change = {
+    'a.on_off': { split: { 'a.on': 'On', 'a.off': 'Off' }, why: 'two words' },
+    'a.on': { android: 'Yes', why: 'a split word may be changed again' },
+    'a.note': { drop: true, why: 'a note' },
+    'a.phone': { android: null, why: 'about the iPhone' },
+    'a.name': { text: '{name} speaking', why: 'a name of the cast' },
+  };
+  const made = words({ 'a.on_off': 'On · Off', 'a.note': '(note)', 'a.phone': 'iPhone', 'a.name': 'Mira speaking' }, { change });
+  assert.deepEqual(made.map(({ key, android, ios }) => [key, android?.text ?? null, ios?.text ?? null]), [
+    ['a.name', '{name} speaking', '{name} speaking'], ['a.off', 'Off', 'Off'], ['a.on', 'Yes', 'On'], ['a.phone', null, 'iPhone'],
+  ]);
+  assert.throws(() => words({ 'a.b': 'x' }, { change: { 'a.b': { txet: 'y', why: 'a typing mistake' } } }), /a\.b: .*txet/);
+  assert.throws(() => words({ 'a.b': '{name}' }, { change: { 'a.b': { android: '{host}', why: 'another value' } } }), /a\.b: .*placeholders/);
+});
+
+test('placeholders keep their order and their names in both languages', () => {
+  assert.match(KT.words, /fun mDeleteDeleteHandle\(handle: String\): String =\n? *stringResource\(R\.string\.m_delete_delete_handle, handle\)/);
+  assert.match(SWIFT.words, /static func mDeleteDeleteHandle\(handle: String\) -> String/);
+  assert.match(KT.words, /fun voiceRoomNameLeftRoomSoThe\(name: String, room: String\): String/);
+  assert.match(SWIFT.words, /static func voiceRoomNameLeftRoomSoThe\(name: String, room: String\) -> String/);
+  assert.match(KT.xml, /<string name="voice_room_name_left_room_so_the">%1\$s left %2\$s, so the share has ended\.<\/string>/);
+  assert.equal(SWIFT.strings['voice_room.name_left_room_so_the'].localizations.en.stringUnit.value, '%1$@ left %2$@, so the share has ended.');
+  // A value used twice is one argument, and a key that starts with a digit has an `s` in front.
+  const twice = words({ 'a.twice': '{name} is gone. {name} is not told.' })[0];
+  assert.deepEqual(twice.params, [{ name: 'name', type: 'text' }]);
+  assert.equal(words({ '4_1.checking_with': 'x' })[0].name, 's41CheckingWith');
+});
+
+test('a counted word has a singular', () => {
+  for (const { key, android, ios } of buildWords(sources)) {
+    for (const [platform, word] of Object.entries({ android, ios })) {
+      if (word === null || !/\{(n|count)\}/.test(word.text)) continue;
+      assert.ok(word.one !== undefined || sources.overlay.neverOne[key], `${key} (${platform}): “${word.text}” for 1?`);
+    }
+  }
+  for (const [key, why] of Object.entries(sources.overlay.neverOne)) assert.ok(why.length > 10, key);
+  assert.throws(() => words({ 'a.n': '{n} mentions' }), /a\.n: .*one/);
+  assert.throws(() => words({ 'a.n': 'STEP {n}' }, { neverOne: { 'a.n': 'a number, not a count', 'a.b': 'no such key at all' } }), /neverOne: a\.b/);
+
+  assert.match(KT.xml, /<plurals name="c1_c3_server_n_mentions">\s*<item quantity="one">%1\$,d mention<\/item>\s*<item quantity="other">%1\$,d mentions<\/item>/);
+  assert.match(KT.words, /fun c1C3ServerNMentions\(n: Int\): String =\n? *pluralStringResource\(R\.plurals\.c1_c3_server_n_mentions, n, n\)/);
+  assert.deepEqual(SWIFT.strings['c1_home.server_switch_server_n_mentions'].localizations.en, {
+    stringUnit: { state: 'translated', value: '%1$@. Switch server. %#@n@ in other servers' },
+    substitutions: { n: { argNum: 2, formatSpecifier: 'lld', variations: { plural: {
+      one: { stringUnit: { state: 'translated', value: '%arg mention' } }, other: { stringUnit: { state: 'translated', value: '%arg mentions' } } } } } },
+  });
+  // The desktop holds a singular as a key of its own beside the plural; and what is counted need not be called n.
+  const replies = words({}, { desktop: ['t.other'] }, { 't.other': '{count} replies', 't.one': '1 reply' })[0];
+  assert.deepEqual([replies.count, replies.android.one], ['count', '{count} reply']);
+  const talks = words({ 'a.b': '{online} online · {conversations} conversations' }, { change: { 'a.b': { one: '{online} online · {conversations} conversation', why: 'x' } } })[0];
+  assert.equal(talks.count, 'conversations');
+});
+
+test("Android's file survives quotes, percent signs and ampersands", () => {
+  const xml = wordsXml(words({ 'a.a': "don't", 'a.b': '100 %', 'a.c': 'A & B <c>', 'a.d': '@name', 'a.e': '? what', 'a.f': '"so"', 'a.g': '100 % of {name}', 'a.h': 'a\\b', 'a.i': ' two  gaps ' }));
+  assert.deepEqual([...xml.matchAll(/<string name="(\w+)"[^>]*>(.*?)<\/string>/g)].map(([, name, value]) => [name, value]), [
+    ['a_a', "don\\'t"], ['a_b', '100 %'], ['a_c', 'A &amp; B &lt;c&gt;'], ['a_d', '\\@name'], ['a_e', '\\? what'], ['a_f', '\\"so\\"'],
+    ['a_g', '100 %% of %1$s'], ['a_h', 'a\\\\b'], ['a_i', '\\u0020two \\u0020gaps\\u0020'],
+  ]);
+});
+
+test('no word names a fixture', () => {
+  const cast = ['Ada', 'Mira', 'Sam', 'Björn', 'Lin', 'Kari', 'Tor', 'Midgard', 'Vanaheim', 'Bridge Watch', 'Lounge', 'bridgewatch', '#general', '#loot'];
+  for (const { key, android, ios } of buildWords(sources)) {
+    for (const text of [android?.text, android?.one, ios?.text, ios?.one].filter(Boolean)) {
+      for (const name of cast) assert.ok(!new RegExp(`(^|[^\\p{L}])${name}($|[^\\p{L}])`, 'u').test(text), `${key}: “${text}” names ${name}`);
+    }
+  }
+  // And nothing for Android speaks of the other phone, or for the iPhone of Android.
+  assert.doesNotMatch(KT.xml, /iPhone|App Store/);
+  for (const { key, ios } of buildWords(sources)) assert.doesNotMatch(ios?.text ?? '', /Android/, key);
+});
+
+test('every drawing of the artboards is an icon, and an icon is paths only', () => {
+  const known = new Map(buildIcons(sources.icons).map((icon) => [icon.shapes.map(shapePath).join(' '), icon.name]));
+  const drawn = new Map();
+  for (const name of artboards()) for (const svg of elements(parse(name), 'svg')) drawn.set(svg.kids.filter((kid) => typeof kid !== 'string').map((kid) => shapePath(shapeOf(kid))).join(' '), name);
+  assert.equal(drawn.size, 55);
+  for (const [path, name] of drawn) assert.ok(known.has(path), `${name}: a drawing without a name: ${path}`);
+  assert.equal(known.size, 55);
+  for (const [path, content] of files) {
+    if (path.includes('/drawable/')) assert.match(content, /^<\?xml[^]*<vector [^]*<path\s[^]*<\/vector>\n$/, path);
+    if (path.endsWith('.svg')) assert.doesNotMatch(content, /<(circle|rect)/, path);
+  }
+  // A circle is two half arcs that start at its left.
+  assert.equal(shapePath({ circle: [12, 12, 9] }), 'M3 12 a9 9 0 1 0 18 0 a9 9 0 1 0 -18 0 Z');
+  assert.equal(shapePath({ rect: [3, 5, 18, 14, 2] }), 'M5 5 h14 a2 2 0 0 1 2 2 v10 a2 2 0 0 1 -2 2 h-14 a2 2 0 0 1 -2 -2 v-10 a2 2 0 0 1 2 -2 Z');
+  assert.equal(shapePath({ path: 'M12 3a3 3 0 0 0-3 3v5c-2-.7-4-.7-6 0' }), 'M12 3 a3 3 0 0 0 -3 3 v5 c-2 -0.7 -4 -0.7 -6 0');
+  assert.throws(() => shapePath({ path: 'M12 3a3 3 0 0 0-3' }), /M12 3a3/);
+});
+
+test("the fonts are the desktop's, with their licences", () => {
+  const sha = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+  const from = join(ROOT, 'clients', 'desktop', 'dilla-desktop-ui', 'assets', 'fonts');
+  assert.deepEqual(FONTS.map(({ file: name }) => name).sort(), readdirSync(from).filter((name) => name !== 'README.md').sort());
+  for (const { file: name, android, ios } of FONTS) {
+    for (const copy of [join(ROOT, ANDROID_RES, android), join(ROOT, IOS_RESOURCES, ios)]) assert.equal(sha(copy), sha(join(from, name)), copy);
+  }
+});
+
+test('the committed files are current', () => {
+  const run = spawnSync(process.execPath, [join(ROOT, 'scripts', 'gen-phone-design.mjs'), '--check'], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+});
+
+// ---- Every text of the artboards has a source. A plain parser reads the files; nothing in them is run.
+
+const artboards = () => readdirSync(CANVAS).filter((name) => name.endsWith('.dc.html') && !/^(HO|W|T|V)-/.test(name)).map((name) => name.slice(0, -'.dc.html'.length)).sort();
+const VOID = new Set(['meta', 'link', 'br', 'input', 'path', 'circle', 'rect']);
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', nbsp: ' ' };
+const decode = (text) => text.replace(/&(?:#(\d+)|(\w+));/g, (whole, code, name) => {
+  assert.ok(code !== undefined || name in ENTITIES, `an entity the parser does not know: ${whole}`);
+  return code === undefined ? ENTITIES[name] : String.fromCodePoint(Number(code));
+});
+const tidy = (text) => decode(text).replace(/\s+/g, ' ').trim();
+
+/** An artboard as a tree of { tag, attrs, kids, up }; a script's or a style's text is `raw`. A tag that does not close is an error. */
+function parse(name) {
+  const html = readFileSync(join(CANVAS, `${name}.dc.html`), 'utf8');
+  const root = { tag: '', attrs: {}, kids: [] };
+  let at = 0, open = root;
+  const tag = /<!doctype[^>]*>|<\/([\w-]+)>|<([\w-]+)((?:\s+[\w:-]+(?:="[^"]*"|='[^']*')?)*)\s*(\/?)>/gi;
+  for (let m = tag.exec(html); m !== null; m = tag.exec(html)) {
+    if (m.index > at) open.kids.push(html.slice(at, m.index));
+    at = tag.lastIndex;
+    if (m[1]) {
+      assert.equal(m[1], open.tag, `${name}: a tag closes another`);
+      open = open.up;
+    } else if (m[2]) {
+      const attrs = Object.fromEntries([...m[3].matchAll(/([\w:-]+)(?:="([^"]*)"|='([^']*)')?/g)].map((a) => [a[1], decode(a[2] ?? a[3] ?? '')]));
+      const node = { tag: m[2], attrs, kids: [], up: open };
+      open.kids.push(node);
+      if (['script', 'style', 'title'].includes(m[2])) {
+        const end = html.indexOf(`</${m[2]}>`, at);
+        node.raw = html.slice(at, end);
+        at = tag.lastIndex = end + m[2].length + 3;
+      } else if (!m[4] && !VOID.has(m[2])) open = node;
+    }
+  }
+  assert.equal(open, root, `${name}: <${open.tag}> stays open`);
+  return root;
+}
+const elements = function* (node, tag) {
+  for (const kid of node.kids) if (typeof kid !== 'string') { if (kid.tag === tag) yield kid; yield* elements(kid, tag); }
+};
+const numbers = (attrs, list) => list.split(' ').map((name) => Number(attrs[name] ?? 0));
+const shapeOf = ({ tag, attrs }) => (tag === 'path' ? { path: attrs.d } : tag === 'circle' ? { circle: numbers(attrs, 'cx cy r') } : { rect: numbers(attrs, 'x y width height rx') });
+const whole = (node) => (typeof node === 'string' ? node : node.kids.map(whole).join(''));
+/** A board's own caption: the <h1> and <p> beside the sections, a section's <h2> and its last <p>, and the section's label. */
+const caption = (node) => (node.tag === 'section') || (['h2', 'p'].includes(node.tag) && node.up.tag === 'section') || (['h1', 'p'].includes(node.tag) && node.up.kids.some((kid) => typeof kid !== 'string' && [...elements(kid, 'section')].length > 0));
+
+/** The texts an artboard shows or gives a screen reader: { text, around } with the whole text of the elements around it. */
+function* textsOf(name) {
+  const walk = function* (node, around) {
+    for (const kid of node.kids) {
+      if (typeof kid === 'string') {
+        if (tidy(kid) !== '') yield { text: tidy(kid), around: around.map((up) => tidy(whole(up))) };
+        continue;
+      }
+      if (['helmet', 'head'].includes(kid.tag)) continue;
+      if (kid.tag !== 'section') for (const attr of ['aria-label', 'placeholder', 'title', 'value']) if (kid.attrs[attr] && kid.tag !== 'sc-if') yield { text: tidy(kid.attrs[attr]), around: [] };
+      if (kid.raw === undefined && !caption(kid)) yield* walk(kid, [kid, ...around].slice(0, 3));
+      else if (kid.tag === 'section') yield* walk(kid, []);
+      // What the script behind the artboard may put in its place: its string literals.
+      if ('data-dc-script' in kid.attrs) for (const [, single, double] of kid.raw.matchAll(/'([^'\n]*)'|"([^"\n]*)"/g)) yield { text: tidy(single ?? double), around: [] };
+    }
+  };
+  yield* walk(parse(name), []);
+}
+
+const CODE = /^(#[0-9A-Fa-f]{3,6}|(rgba|radial-gradient|linear-gradient|conic-gradient|repeating-[a-z-]+)\(.*|[\w-]+\.dc\.html|inset .*|0 0 .*|flex: .*|\d+px|\[\^.*)$/;
+const known = await (async () => {
+  const list = [];
+  for (const { key, android, ios } of buildWords(sources)) {
+    for (const text of new Set([android?.text, android?.one, ios?.text, ios?.one].filter(Boolean))) {
+      const fixed = text.replace(/\{\w+\}/g, '');
+      list.push({ key, text, letters: (fixed.match(/\p{L}/gu) ?? []).length, holes: fixed !== text });
+    }
+  }
+  return list;
+})();
+const cast = new Set([...DRAWN.cast.names, ...DRAWN.cast.texts]);
+const used = new Set();
+const VALUE = /^(\d[\d.,: ]*( ?(B|KB|MB|GB|s|ms|%))?|[@#+]?\d+|[ap]m)$/;
+const inCapitals = (text) => /\p{Lu}{2}/u.test(text) && text === text.toUpperCase();
+const capitals = new Map([...cast].map((text) => [text.toUpperCase(), text]));
+/** A name or text of the cast, with or without the sign of a handle or a channel; or, drawn in capitals, in any spelling. */
+const ofCast = (text) => {
+  const found = [text, text.replace(/^[@#]/, ''), inCapitals(text) ? capitals.get(text) : undefined].find((each) => cast.has(each));
+  if (found !== undefined) used.add(found);
+  return found !== undefined;
+};
+/** What may stand in a placeholder: a text of the cast, a number, a time or a size, or several of them. */
+const isValue = (text) => VALUE.test(text) || ofCast(text) || (/, | and /.test(text) && text.split(/, | and /).every(isValue));
+const plain = (text) => text.replace(/^[\s·#—›‹→,]+|[\s·→›‹]+$/g, '').replaceAll("'", '’');
+const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const pattern = (text, flags) => new RegExp(`^${plain(text).replace(/\.$/, '').split(/\{\w+\}/).map(escape).join('(.+?)')}\\.?$`, `u${flags}`);
+
+/** The key a text comes from, or null. Text drawn in capitals may come from any spelling: the small label's style sets them. */
+function keyOf(text) {
+  const bare = plain(text);
+  for (const word of known) {
+    if (word.holes && word.letters < 3) continue; // almost all placeholder: it would match anything
+    const match = pattern(word.text, inCapitals(bare) ? 'i' : '').exec(bare);
+    if (match === null) continue;
+    const names = [...word.text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]);
+    if (match.slice(1).every((value, i) => isValue(value.trim()) || (names[i] === 'status' && known.some((other) => other.text === value)))) return word.key;
+  }
+  return null;
+}
+const listed = new Map(['system', 'label', 'later', 'code', 'missing'].flatMap((kind) => DRAWN[kind].map((text) => [text, kind])));
+const same = new Map(Object.entries(DRAWN.sameAs));
+/** Whether a text has a source, whole or in parts: beside a ` · `, or sentence by sentence. */
+function sourced(text) {
+  // No letter at all, a number, or the initials on an avatar.
+  if (!/\p{L}/u.test(text) || VALUE.test(text) || /^\p{Lu}{1,2}$/u.test(text)) return true;
+  for (const each of [text, plain(text)]) {
+    if (ofCast(each)) return true;
+    if (listed.has(each) || same.has(each)) return used.add(each);
+  }
+  if (keyOf(text) !== null) return true;
+  return [...plain(text).matchAll(/ ?· ?|(?<=[.?!]) /g)].some(({ 0: between, index }) => sourced(plain(text).slice(0, index)) && sourced(plain(text).slice(index + between.length)));
+}
+
+/** The texts no source holds, with their artboards; `used` fills on the way. */
+const without = (() => {
+  const found = new Map();
+  for (const name of artboards()) {
+    for (const { text, around } of textsOf(name)) {
+      const drawn = text.replace(/\{\{[^}]*\}\}/g, '7');
+      if (CODE.test(drawn) || sourced(text) || sourced(drawn) || around.some((up) => keyOf(up.replace(/\{\{[^}]*\}\}/g, '7')) !== null)) continue;
+      found.set(text, [...(found.get(text) ?? []), name]);
+    }
+  }
+  return found;
+})();
+
+test('every text of the artboards has a source', () => {
+  assert.deepEqual([...without].map(([text, on]) => `${text}  [${[...new Set(on)].slice(0, 3).join(', ')}]`), []);
+});
+
+test('the list of drawn texts holds nothing the words hold, and nothing that is not drawn', () => {
+  for (const [text, key] of same) assert.ok(known.some((word) => word.key === key), `${text}: no word ${key}`);
+  for (const text of DRAWN.missing) assert.equal(keyOf(text), null, `“${text}” has a source now: take it off the list`);
+  for (const text of [...cast, ...listed.keys(), ...same.keys()]) assert.ok(used.has(text), `“${text}” is on the list and on no artboard`);
+});
