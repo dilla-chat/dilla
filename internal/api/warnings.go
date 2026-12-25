@@ -34,7 +34,9 @@ type warningPostReq struct {
 }
 
 func (h *MemberWarnings) post(w http.ResponseWriter, r *http.Request) {
-	m, err := moderate(r, h.repo, PermModerateMembers)
+	// The permission is checked below, after the receipt: a retry whose first answer was lost is told what that request
+	// did, whatever the moderator lost since. A refusal therefore means that nothing was recorded for the caller.
+	m, err := moderate(r, h.repo, 0)
 	if err != nil {
 		server.WriteError(w, err)
 		return
@@ -66,18 +68,18 @@ func (h *MemberWarnings) post(w http.ResponseWriter, r *http.Request) {
 			return notFound(err)
 		}
 		prior, priorErr := tx.GetManualWarningAction(r.Context(), m.community, req.RequestID)
-		if priorErr == nil {
-			if prior.ActorUserID != m.session.UserID || prior.ActorDeviceID != m.session.DeviceID || prior.TargetUserID != m.target {
-				return botConflict("warning request id was used for a different action")
-			}
+		if priorErr != nil && !errors.Is(priorErr, store.ErrNotFound) {
+			return priorErr
+		}
+		if priorErr == nil && prior.ActorUserID == m.session.UserID && prior.ActorDeviceID == m.session.DeviceID && prior.TargetUserID == m.target {
 			actionID, revision, acceptedAt = prior.ActionID, prior.Revision, prior.AcceptedAt
 			return nil
 		}
-		if !errors.Is(priorErr, store.ErrNotFound) {
-			return priorErr
-		}
 		if err := stillModerates(r.Context(), tx, m, PermModerateMembers); err != nil {
 			return err
+		}
+		if priorErr == nil {
+			return botConflict("warning request id was used for a different action")
 		}
 		if _, err := tx.GetMember(r.Context(), m.community, m.target); err != nil {
 			return notFound(err)

@@ -505,6 +505,10 @@ was later withdrawn.
 The warning route writes an immutable warning action and audit metadata. It does
 not accept or store a plaintext reason. The request ID is idempotent for the same
 actor, device, community, and target; reusing it for another action conflicts.
+The server looks for that receipt before it checks the permission and the rank, so
+a member who retries after a lost answer gets the original receipt even if they may
+no longer warn, and a `403` means that the request recorded nothing. (Servers up to
+0.5.4 checked the permission first.)
 The human client stages the reason in its encrypted local outbox before posting
 the action, then sends operation 61 to the Bot as a sealed command (app operation
 161, `10`). The Bot attaches the case only when the authoritative receipt matches the
