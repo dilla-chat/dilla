@@ -404,6 +404,15 @@ async fn member_read(host: &Host, who: &Person, group: [u8; 16]) -> u16 {
     socket.request("GET", path, Vec::new()).await.0
 }
 
+/// The row is left alone until the next ready. The ready's own run may come after the test's: it takes the mark off, asks
+/// again and is refused again, so the mark is waited for.
+async fn marked_in_the_end(client: &Client, group: [u8; 16], seq: u64) {
+    poll(WAIT, "the refused row marked", || async {
+        faults::marked(client, group, seq).then_some(())
+    })
+    .await;
+}
+
 /// Bob may not see the channel any more and his device is not yet out of its group: the message's delete is taken, the
 /// file's is answered 404. That is no proof that the file is gone, so the row stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -438,7 +447,7 @@ async fn a_row_of_a_channel_the_author_may_not_see_stays() {
     let files = asked(faults::Step::Blob);
     assert!(!files.is_empty(), "the file's delete was sent");
     assert!(files.iter().all(|s| *s == 404), "{files:?}");
-    assert!(faults::marked(&b, sent.group, sent.seq));
+    marked_in_the_end(&b, sent.group, sent.seq).await;
     assert_eq!(queued(&b).await, 1);
     assert_eq!(fetch(&w.host, &w.alice, w.channel, sent.blob).await, 200);
 }
@@ -486,7 +495,7 @@ async fn a_row_of_a_group_the_device_was_removed_from_stays() {
     assert_eq!(queued(&b).await, 1);
     let asked = faults::answers(group, 1_000_000, faults::Step::Message);
     assert!(!asked.is_empty() && asked.iter().all(|s| *s == 404));
-    assert!(faults::marked(&b, group, 1_000_000));
+    marked_in_the_end(&b, group, 1_000_000).await;
 }
 
 /// Bob's message with a file is deleted by him and his purge of it refused; while his app is closed his device is taken
