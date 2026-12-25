@@ -945,6 +945,7 @@ mod tests {
                 thread_root: None,
             }],
             loading: false,
+            going_on: false,
         };
         state.attachments.trays.insert(
             ch,

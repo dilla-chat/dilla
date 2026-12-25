@@ -135,15 +135,8 @@ fn mention_count(me: &Core) -> usize {
 }
 
 fn search_hits(me: &Core, query: &str) -> usize {
-    let bytes = me.core.search(2, None, query, None, 50).expect("search");
-    decode_strict(&bytes, |d| {
-        let n = d.array_len()?;
-        for _ in 0..n {
-            d.skip()?;
-        }
-        Ok(n)
-    })
-    .expect("search shape")
+    let found = me.core.search(2, None, None, query, None, 50);
+    search_page(&found.expect("search")).1.len()
 }
 
 /// `[[user_id, on, seq]]`, in user order. `on` is the uint 1 or 0: the core's CBOR subset has no

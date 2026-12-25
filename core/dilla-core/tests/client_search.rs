@@ -1,44 +1,9 @@
 #![cfg(not(target_arch = "wasm32"))]
 mod client_support;
 use client_support::*;
-use dilla_core::cbor::decode_strict;
-
-/// One decoded hit.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Hit {
-    group: [u8; 16],
-    seq: u64,
-    snippet: String,
-    ts: u64,
-    thread_root: Option<[u8; 16]>,
-    author: [u8; 16],
-}
-
-/// A search answer: `[more, [[group, seq, snippet, recv_ts, thread_root|null, author]]]`.
-fn page(bytes: &[u8]) -> (bool, Vec<Hit>) {
-    decode_strict(bytes, |d| {
-        d.array(2)?;
-        let more = d.uint()? == 1;
-        let n = d.array_len()?;
-        let mut out = Vec::new();
-        for _ in 0..n {
-            d.array(6)?;
-            out.push(Hit {
-                group: d.bytes_exact::<16>()?,
-                seq: d.uint()?,
-                snippet: d.text()?.to_owned(),
-                ts: d.uint()?,
-                thread_root: d.opt_bytes_exact::<16>()?,
-                author: d.bytes_exact::<16>()?,
-            });
-        }
-        Ok((more, out))
-    })
-    .expect("search CBOR")
-}
 
 fn hits(bytes: &[u8]) -> Vec<([u8; 16], u64, String)> {
-    page(bytes)
+    search_page(bytes)
         .1
         .into_iter()
         .map(|h| (h.group, h.seq, h.snippet))
@@ -52,7 +17,7 @@ fn folded_search_is_prefix_unicode_bounded_and_removes_deleted_text() {
     let found = hits(
         &alice
             .core
-            .search(2, None, "naive lan", None, 50)
+            .search(2, None, None, "naive lan", None, 50)
             .expect("search"),
     );
     assert_eq!(found.len(), 1);
@@ -63,7 +28,7 @@ fn folded_search_is_prefix_unicode_bounded_and_removes_deleted_text() {
         hits(
             &alice
                 .core
-                .search(2, None, "naive lan", None, 50)
+                .search(2, None, None, "naive lan", None, 50)
                 .expect("search")
         )
         .is_empty()
@@ -82,16 +47,20 @@ fn search_rejects_unbounded_inputs() {
     ];
     for (kind, scope, query, limit) in cases {
         assert_eq!(
-            code(alice.core.search(kind, scope, query, None, limit)),
+            code(alice.core.search(kind, scope, None, query, None, limit)),
             "E_CORE_INPUT"
         );
     }
     assert_eq!(
-        code(alice.core.search(2, None, &"q".repeat(129), None, 10)),
+        code(alice.core.search(2, None, None, &"q".repeat(129), None, 10)),
         "E_CORE_INPUT"
     );
     assert_eq!(
-        code(alice.core.search(2, None, "a b c d e f g h i", None, 10)),
+        code(
+            alice
+                .core
+                .search(2, None, None, "a b c d e f g h i", None, 10)
+        ),
         "E_CORE_INPUT"
     );
 }
@@ -104,7 +73,7 @@ fn punctuation_is_tokenized_without_matching_an_unrelated_word() {
     let result = hits(
         &alice
             .core
-            .search(2, None, "percent_%\\word", None, 50)
+            .search(2, None, None, "percent_%\\word", None, 50)
             .expect("search"),
     );
     assert_eq!(result.len(), 1);
@@ -128,7 +97,12 @@ fn fts_and_like_agree_on_non_decomposing_letters_and_combining_marks() {
             )
             .expect("select search path");
         let results = queries.map(|query| {
-            let found = hits(&alice.core.search(2, None, query, None, 50).expect("search"));
+            let found = hits(
+                &alice
+                    .core
+                    .search(2, None, None, query, None, 50)
+                    .expect("search"),
+            );
             found.iter().map(|hit| hit.1).collect::<Vec<_>>()
         });
         outcomes.push(results);
@@ -157,7 +131,12 @@ fn fts_and_like_match_dotted_e_with_plain_prefix() {
                 rusqlite::params![vec![enabled]],
             )
             .expect("select search path");
-        let found = hits(&alice.core.search(2, None, "ecl", None, 50).expect("search"));
+        let found = hits(
+            &alice
+                .core
+                .search(2, None, None, "ecl", None, 50)
+                .expect("search"),
+        );
         assert_eq!(
             found.iter().map(|hit| hit.1).collect::<Vec<_>>(),
             vec![seq],
@@ -193,7 +172,7 @@ fn fts_contract_and_fallback_match_unicode_prefixes() {
             )
             .unwrap();
         for query in ["zeb", "del"] {
-            let found = hits(&alice.core.search(2, None, query, None, 50).unwrap());
+            let found = hits(&alice.core.search(2, None, None, query, None, 50).unwrap());
             assert_eq!(
                 found.iter().map(|row| row.1).collect::<Vec<_>>(),
                 vec![seq],
@@ -218,7 +197,7 @@ fn fallback_covers_extended_latin_diacritics_like_unicode61() {
             )
             .unwrap();
         for query in ["vio", "uni", "alp"] {
-            let found = hits(&alice.core.search(2, None, query, None, 50).unwrap());
+            let found = hits(&alice.core.search(2, None, None, query, None, 50).unwrap());
             assert_eq!(
                 found.iter().map(|row| row.1).collect::<Vec<_>>(),
                 vec![seq],
@@ -238,7 +217,7 @@ fn fallback_ignores_combining_marks_inside_a_token() {
         .unwrap()
         .execute("UPDATE app_meta SET v=x'00' WHERE k='search_fts5'", [])
         .unwrap();
-    let found = hits(&alice.core.search(2, None, "cafe", None, 50).unwrap());
+    let found = hits(&alice.core.search(2, None, None, "cafe", None, 50).unwrap());
     assert_eq!(found.iter().map(|row| row.1).collect::<Vec<_>>(), vec![seq]);
 }
 
@@ -251,7 +230,7 @@ fn query_plan_uses_the_auxiliary_index_and_result_count_is_capped() {
     let found = hits(
         &alice
             .core
-            .search(2, None, "cap", None, 50)
+            .search(2, None, None, "cap", None, 50)
             .expect("bounded search"),
     );
     assert_eq!(found.len(), 50);
@@ -295,7 +274,7 @@ fn postfilter_rejects_a_stale_auxiliary_row_for_a_deleted_message() {
         hits(
             &alice
                 .core
-                .search(2, None, "naive", None, 50)
+                .search(2, None, None, "naive", None, 50)
                 .expect("search")
         )
         .is_empty()
@@ -326,7 +305,10 @@ fn three_channels() -> Core {
 
 /// A stored message and its search row, received at `ts`.
 fn put(alice: &Core, group: [u8; 16], seq: u64, ts: u64, body: &str) {
-    let db = alice.probe.lock().expect("db");
+    insert(&alice.probe.lock().expect("db"), group, seq, ts, body);
+}
+
+fn insert(db: &rusqlite::Connection, group: [u8; 16], seq: u64, ts: u64, body: &str) {
     db.execute(
         "INSERT INTO app_messages(group_id,seq,epoch,recv_ts,status,sender_user,sender_device,type,body,franking_tag) \
          VALUES(?1,?2,1,?3,0,?4,?5,0,?6,x'00')",
@@ -356,25 +338,25 @@ fn on_both_paths(alice: &Core, check: impl Fn(&str)) {
     }
 }
 
-fn places(hits: &[Hit]) -> Vec<(u64, [u8; 16], u64)> {
-    hits.iter().map(|h| (h.ts, h.group, h.seq)).collect()
+fn places(hits: &[Hit]) -> Vec<Place> {
+    hits.iter().map(Hit::place).collect()
 }
 
-/// Every page of `limit` hits of `query`, each after the last hit of the one before, while the core says there is more.
-fn pages(alice: &Core, query: &str, limit: u32) -> Vec<Vec<(u64, [u8; 16], u64)>> {
+/// Every page of `limit` hits of `query`, each from where the core says the one before ended.
+fn pages(alice: &Core, query: &str, limit: u32) -> Vec<Vec<Place>> {
     let mut out = Vec::new();
     let mut before = None;
     loop {
-        let (more, found) = page(
+        let (next, found) = search_page(
             &alice
                 .core
-                .search(2, None, query, before, limit)
+                .search(2, None, None, query, before, limit)
                 .expect("search"),
         );
         let found = places(&found);
-        before = found.last().copied();
+        before = next;
         out.push(found);
-        if !more {
+        if next.is_none() {
             return out;
         }
         assert!(out.len() < 200, "the pages end");
@@ -403,9 +385,14 @@ fn matches_of_all_channels_come_newest_first_and_page_without_a_skip() {
     }
     all.reverse();
     on_both_paths(&alice, |path| {
-        let (more, first) = page(&alice.core.search(2, None, "com", None, 50).expect("search"));
+        let (next, first) = search_page(
+            &alice
+                .core
+                .search(2, None, None, "com", None, 50)
+                .expect("search"),
+        );
         assert_eq!(places(&first), all[..50], "{path}: the 50 newest");
-        assert!(more, "{path}: 20 are left");
+        assert_eq!(next, Some(all[49]), "{path}: 20 are left");
         for group in [BUSY, QUIET, OTHER] {
             assert!(first.iter().any(|h| h.group == group), "{path}");
         }
@@ -437,18 +424,19 @@ fn equal_receive_times_page_stably() {
     });
 }
 
-/// `more` lies in neither direction: an exactly full last page has none, one more match has.
+/// A search that read the whole store goes on exactly when a hit is left: an exactly full last page has no next one.
 #[test]
-fn more_is_true_exactly_when_another_page_holds_a_hit() {
+fn a_page_has_a_next_one_exactly_when_a_hit_is_left() {
     let alice = three_channels();
     let more = |limit| {
-        page(
+        search_page(
             &alice
                 .core
-                .search(2, None, "comet", None, limit)
+                .search(2, None, None, "comet", None, limit)
                 .expect("search"),
         )
         .0
+        .is_some()
     };
     assert!(!more(5), "nothing matches");
     for seq in 1..=5 {
@@ -475,10 +463,10 @@ fn a_page_is_full_though_newer_index_rows_are_stale() {
         .execute("UPDATE app_messages SET status=2 WHERE seq>5", [])
         .expect("stale rows");
     on_both_paths(&alice, |path| {
-        let (more, found) = page(
+        let (next, found) = search_page(
             &alice
                 .core
-                .search(2, None, "comet", None, 4)
+                .search(2, None, None, "comet", None, 4)
                 .expect("search"),
         );
         assert_eq!(
@@ -486,7 +474,7 @@ fn a_page_is_full_though_newer_index_rows_are_stale() {
             [5, 4, 3, 2],
             "{path}"
         );
-        assert!(more, "{path}: seq 1 is left");
+        assert!(next.is_some(), "{path}: seq 1 is left");
     });
 }
 
@@ -497,10 +485,10 @@ fn a_hit_carries_its_author_and_time_and_an_edit_keeps_them() {
     let (first_id, first) = bob.send(&mut relay, &GROUP, "old lantern", NOW + 1);
     alice.sync(&relay);
     let row = alice.row_at(&GROUP, first);
-    let found = page(
+    let found = search_page(
         &alice
             .core
-            .search(2, None, "lantern", None, 50)
+            .search(2, None, None, "lantern", None, 50)
             .expect("search"),
     )
     .1;
@@ -515,7 +503,15 @@ fn a_hit_carries_its_author_and_time_and_an_edit_keeps_them() {
     );
     alice.sync(&relay);
     on_both_paths(&alice, |path| {
-        let find = |query| page(&alice.core.search(2, None, query, None, 50).expect("search")).1;
+        let find = |query| {
+            search_page(
+                &alice
+                    .core
+                    .search(2, None, None, query, None, 50)
+                    .expect("search"),
+            )
+            .1
+        };
         assert!(find("old").is_empty(), "{path}: the replaced text is gone");
         let found = find("comet");
         assert_eq!(
@@ -541,21 +537,21 @@ fn a_search_within_groups_skips_the_others_before_the_limit() {
     put(&alice, QUIET, 1, NOW, "comet");
     on_both_paths(&alice, |path| {
         let within = |groups: &[[u8; 16]]| {
-            page(
+            search_page(
                 &alice
                     .core
-                    .search_within(2, None, Some(groups), "comet", None, 50)
+                    .search(2, None, Some(groups), "comet", None, 50)
                     .expect("search"),
             )
         };
-        let (more, found) = within(&[QUIET, OTHER]);
+        let (next, found) = within(&[QUIET, OTHER]);
         assert_eq!(places(&found), [(NOW, QUIET, 1)], "{path}");
-        assert!(!more, "{path}");
-        assert_eq!(within(&[]), (false, vec![]), "{path}");
+        assert_eq!(next, None, "{path}");
+        assert_eq!(within(&[]), (None, vec![]), "{path}");
     });
 }
 
-/// A word more messages hold than are sorted (2 000) is found newest first all the same, in one channel too.
+/// A word more messages hold than are sorted is found newest first all the same, in one channel too.
 #[test]
 fn a_common_word_is_found_newest_first() {
     let alice = three_channels();
@@ -565,10 +561,10 @@ fn a_common_word_is_found_newest_first() {
     put(&alice, QUIET, 1, NOW + 1, "comet");
     put(&alice, QUIET, 2, NOW + 4_151, "comet");
     on_both_paths(&alice, |path| {
-        let first = page(
+        let first = search_page(
             &alice
                 .core
-                .search(2, None, "comet", None, 50)
+                .search(2, None, None, "comet", None, 50)
                 .expect("search"),
         )
         .1;
@@ -576,10 +572,10 @@ fn a_common_word_is_found_newest_first() {
         assert_eq!(first[0].ts, NOW + 4_198, "{path}");
         assert!(first.iter().any(|h| h.group == QUIET), "{path}");
         assert_eq!(pages(&alice, "comet", 50).concat().len(), 2_102, "{path}");
-        let (more, quiet) = page(
+        let (next, quiet) = search_page(
             &alice
                 .core
-                .search(0, Some(&QUIET), "comet", None, 50)
+                .search(0, Some(&QUIET), None, "comet", None, 50)
                 .expect("search"),
         );
         assert_eq!(
@@ -587,6 +583,145 @@ fn a_common_word_is_found_newest_first() {
             [2, 1],
             "{path}"
         );
-        assert!(!more, "{path}");
+        assert_eq!(next, None, "{path}");
     });
+}
+
+/// How many of the newest messages one call examines when it reads them newest first.
+const CEILING: u64 = 2_500;
+
+/// `count` messages of `group` received a second apart from `ts` on, every `every`th holding "comet": the places of
+/// those, oldest first.
+fn fill(alice: &Core, group: [u8; 16], ts: u64, count: u64, every: u64) -> Vec<Place> {
+    let db = alice.probe.lock().expect("db");
+    db.execute_batch("BEGIN").expect("begin");
+    let mut held = Vec::new();
+    for i in 0..count {
+        let body = if i % every == 0 {
+            held.push((ts + i, group, i + 1));
+            "comet"
+        } else {
+            "lantern"
+        };
+        insert(&db, group, i + 1, ts + i, body);
+    }
+    db.execute_batch("COMMIT").expect("commit");
+    held
+}
+
+/// One call reads a bounded part of the store, and the next one goes on after it: a common word whose one hit in the
+/// channel is older than the newest 2 500 messages of the others is found by the second call.
+#[test]
+fn a_call_stops_at_its_ceiling_and_the_next_finds_the_hit_beyond_it() {
+    let alice = three_channels();
+    fill(&alice, BUSY, NOW + 10, CEILING, 1);
+    put(&alice, QUIET, 1, NOW, "comet");
+    on_both_paths(&alice, |path| {
+        let search = |before| {
+            let quiet = [QUIET];
+            search_page(
+                &alice
+                    .core
+                    .search(2, None, Some(&quiet), "comet", before, 50)
+                    .expect("search"),
+            )
+        };
+        let (next, found) = search(None);
+        assert_eq!(found, vec![], "{path}: nothing among the newest 2 500");
+        assert_eq!(
+            next,
+            Some((NOW + 10, BUSY, 1)),
+            "{path}: it goes on after the last message it read"
+        );
+        let (next, found) = search(next);
+        assert_eq!(places(&found), [(NOW, QUIET, 1)], "{path}");
+        assert_eq!(next, None, "{path}: the store is exhausted");
+    });
+}
+
+/// Pages that end at a call's ceiling, short, and pages that end full neither skip a hit nor repeat one.
+#[test]
+fn paging_across_a_ceiling_neither_skips_nor_repeats() {
+    let alice = three_channels();
+    // Hits are dense in the oldest messages and rarer than a page in the newest 2 500.
+    let mut all = fill(&alice, OTHER, NOW, 1_100, 1);
+    all.extend(fill(&alice, BUSY, NOW + 2_000, CEILING + 500, 700));
+    all.reverse();
+    assert!(all.len() > 250, "common enough to be walked");
+    on_both_paths(&alice, |path| {
+        let pages = pages(&alice, "comet", 50);
+        assert!(
+            pages[0].len() < 50 && pages[1].len() == 50,
+            "{path}: the first page ended at the ceiling"
+        );
+        assert_eq!(pages.concat(), all, "{path}");
+    });
+}
+
+/// Of several words the rarest one decides how the store is read; every word must be in the message all the same.
+#[test]
+fn a_rare_word_beside_a_common_one_is_found_in_one_call() {
+    let alice = three_channels();
+    fill(&alice, BUSY, NOW + 10, CEILING, 1);
+    put(&alice, QUIET, 1, NOW, "comet xylophone");
+    put(&alice, QUIET, 2, NOW + 1, "xylophone");
+    for query in ["comet xylo", "xylo comet"] {
+        let (next, found) = search_page(
+            &alice
+                .core
+                .search(2, None, None, query, None, 50)
+                .expect("search"),
+        );
+        assert_eq!(places(&found), [(NOW, QUIET, 1)], "{query}");
+        assert_eq!(next, None, "{query}");
+    }
+}
+
+/// The words of the full-text index's own query language are words here.
+#[test]
+fn a_query_in_the_full_text_syntax_is_only_words() {
+    let alice = three_channels();
+    put(&alice, BUSY, 1, NOW, "comet or lantern");
+    put(&alice, BUSY, 2, NOW + 1, "comet");
+    on_both_paths(&alice, |path| {
+        let find = |query| {
+            let answer = alice.core.search(2, None, None, query, None, 50);
+            places(&search_page(&answer.expect(query)).1)
+        };
+        for query in ["comet OR lantern", "\"comet\" OR lant*", "(comet or"] {
+            assert_eq!(find(query), [(NOW, BUSY, 1)], "{path}: {query}");
+        }
+        for query in ["comet NOT lantern", "NEAR(comet lantern)", "body:comet"] {
+            assert!(find(query).is_empty(), "{path}: {query}");
+        }
+    });
+}
+
+/// A blocked person's messages are not found, as the mentions list leaves them out, in a channel or a direct message;
+/// they are again once the block is lifted.
+#[test]
+fn a_blocked_persons_messages_are_not_found_until_unblocked() {
+    let mut alice = three_channels();
+    let dm = [0x77; 16];
+    alice
+        .probe
+        .lock()
+        .expect("db")
+        .execute(
+            "INSERT INTO app_groups(group_id,kind,community_id,target_id,state) VALUES(?1,0,NULL,?1,2)",
+            [dm.as_slice()],
+        )
+        .expect("direct message");
+    put(&alice, BUSY, 1, NOW, "comet");
+    put(&alice, dm, 1, NOW + 1, "comet");
+    let both = [(NOW + 1, dm, 1), (NOW, BUSY, 1)];
+    let found = |alice: &Core| {
+        let answer = alice.core.search(2, None, None, "comet", None, 50);
+        places(&search_page(&answer.expect("search")).1)
+    };
+    on_both_paths(&alice, |path| assert_eq!(found(&alice), both, "{path}"));
+    alice.core.block_user(&AUTHOR, NOW).expect("block");
+    on_both_paths(&alice, |path| assert!(found(&alice).is_empty(), "{path}"));
+    alice.core.unblock_user(&AUTHOR, NOW + 1).expect("unblock");
+    on_both_paths(&alice, |path| assert_eq!(found(&alice), both, "{path}"));
 }

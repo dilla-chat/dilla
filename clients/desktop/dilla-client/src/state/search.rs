@@ -52,10 +52,12 @@ pub struct SearchState {
     pub query: String,
     /// The one conversation the newest request searches; `None`: everywhere.
     pub scope: Option<ChannelId>,
-    /// The hits of the newest request, newest first whatever the conversation; empty while it runs.
+    /// The hits of the newest request found so far, newest first whatever the conversation.
     pub hits: Vec<SearchHit>,
-    /// The newest request has not been answered yet.
+    /// The newest request's search has not ended yet.
     pub loading: bool,
+    /// It has read a part of the store and goes on: more hits may follow those listed, or the first ones.
+    pub going_on: bool,
 }
 
 impl std::fmt::Debug for SearchState {
@@ -66,6 +68,7 @@ impl std::fmt::Debug for SearchState {
             .field("scope", &self.scope)
             .field("hits", &self.hits)
             .field("loading", &self.loading)
+            .field("going_on", &self.going_on)
             .finish()
     }
 }

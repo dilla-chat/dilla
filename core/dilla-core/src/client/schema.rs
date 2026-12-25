@@ -758,10 +758,11 @@ CREATE INDEX IF NOT EXISTS app_messages_mentions_by_ts ON app_messages (recv_ts,
   WHERE mention = 1 AND type = 0 AND status = 0;
 ";
 
-/// The messages a search may find, by arrival: a word many messages hold is searched newest first, up to a full page,
-/// instead of reading and sorting every match (`search::search_sql`, which names the index). Partial, so it holds no
-/// marker, edit, reaction or deleted row. Built from the rows a store already has; additive, with no schema bump: an
-/// older client ignores it, and a downgrade keeps working.
+/// The messages a search may find, by arrival: a word many messages hold is searched newest first, a bounded part of the
+/// store at a time, instead of reading and sorting every match (`search::search_sql`, which names the index). Partial,
+/// so it holds no marker, edit, reaction or deleted row. Built from the rows a store already has; additive, with no
+/// schema bump: a downgrade keeps working, though an older client may read a page of the mentions inbox by this index
+/// instead of the mentions' own, and slowly (`mentions_sql` names its index since).
 pub(super) const SEARCH_INDEX: &str = "
 CREATE INDEX IF NOT EXISTS app_messages_by_recency ON app_messages (recv_ts, group_id, seq)
   WHERE type = 0 AND status = 0;

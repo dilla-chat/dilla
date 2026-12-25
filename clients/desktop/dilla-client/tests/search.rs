@@ -12,7 +12,8 @@ use std::time::Duration;
 use dilla_client::Client;
 use dilla_client::state::{AppState, ChannelId, CommunityId, UserId};
 use dilla_client::testing::host::{
-    ChannelSpec, Host, Person, clear_session, community_with, sign_up, start, start_host, wait_for,
+    ChannelSpec, Host, Person, advance_clock, clear_session, community_with, sign_up, start,
+    start_host, wait_for,
 };
 
 /// Two people in one community, signed up, set up and with their sessions cleared.
@@ -283,7 +284,7 @@ async fn edit_found_by_prefix_deleted_text_gone() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn a_busy_channel_does_not_hide_the_open_ones_newer_matches() {
-    let (_host, pa, pb, c) = two_people_with("search-busy", &[(0, "quiet", None)]).await;
+    let (host, pa, pb, c) = two_people_with("search-busy", &[(0, "quiet", None)]).await;
     let alice = start(&pa).await;
     let bob = start(&pb).await;
     let busy = general(&alice, c).await;
@@ -300,8 +301,8 @@ async fn a_busy_channel_does_not_hide_the_open_ones_newer_matches() {
             .unwrap();
     }
     send_to(&bob, &alice, busy, "comet 60").await;
-    // A receive time is in whole seconds: the open channel's matches are in a later one.
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    // The test instance's clock stands still: the open channel's matches are received a second later.
+    tokio::task::block_in_place(|| advance_clock(&host, 1));
     alice.open_channel(quiet).await.unwrap().unwrap();
     send_to(&bob, &alice, quiet, "a quiet comet").await;
     send_to(&bob, &alice, quiet, "a second quiet comet").await;

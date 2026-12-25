@@ -649,6 +649,8 @@ pub(crate) struct Inner {
     /// The channels whose pins were asked while their group could not be read (`features::messages::load_pins`): read
     /// again on a release; and each pins dialog's generation, so a read for a closed dialog publishes nothing.
     pins_waiting: Arc<Mutex<crate::features::messages::PinReads>>,
+    /// The newest message search, so that an older one stops (`features::search`).
+    searches: Arc<crate::features::search::Newest>,
     /// The runs that take deleted messages' files off the server (`features::purge`).
     purges: crate::features::purge::Runs,
     /// How this session's moderated removals ended, for a dialog that asks after the resume settled its own
@@ -919,6 +921,7 @@ impl Client {
             emoji: Arc::default(),
             previews: Arc::default(),
             pins_waiting: Arc::default(),
+            searches: Arc::default(),
             purges: crate::features::purge::Runs::default(),
             settled_removals: Default::default(),
             session_warnings: Default::default(),
@@ -1568,6 +1571,10 @@ impl Inner {
     /// The latest published snapshot.
     pub(crate) fn snapshot(&self) -> Arc<AppState> {
         self.state.borrow().clone()
+    }
+
+    pub(crate) fn searches(&self) -> &Arc<crate::features::search::Newest> {
+        &self.searches
     }
 
     pub(crate) fn api(&self) -> &Arc<Api> {

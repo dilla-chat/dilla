@@ -416,7 +416,7 @@ fn moderator_removal_of_an_existing_message_blanks_it_and_removes_its_search_ent
         .expect("history");
     let search_before = a
         .core
-        .search(0, Some(&CHANNEL), "private", None, 10)
+        .search(0, Some(&CHANNEL), None, "private", None, 10)
         .expect("search");
     assert!(search_before.windows(7).any(|w| w == b"private"));
     assert_eq!(decode_pins(&a.core.pins(&GROUP).expect("pins")).len(), 1);
@@ -431,7 +431,7 @@ fn moderator_removal_of_an_existing_message_blanks_it_and_removes_its_search_ent
     assert!(shown.body.is_empty());
     let search_after = a
         .core
-        .search(0, Some(&CHANNEL), "private", None, 10)
+        .search(0, Some(&CHANNEL), None, "private", None, 10)
         .expect("search");
     assert!(!search_after.windows(7).any(|w| w == b"private"));
     assert!(decode_pins(&a.core.pins(&GROUP).expect("pins")).is_empty());
@@ -492,7 +492,7 @@ fn moderator_removal_of_an_existing_message_blanks_it_and_removes_its_search_ent
     );
     assert!(
         !a.core
-            .search(0, Some(&CHANNEL), "late", None, 10)
+            .search(0, Some(&CHANNEL), None, "late", None, 10)
             .expect("late search")
             .windows(4)
             .any(|w| w == b"late")

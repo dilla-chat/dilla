@@ -1919,6 +1919,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
         emoji: Arc::default(),
         previews: Arc::default(),
         pins_waiting: Arc::default(),
+        searches: Arc::default(),
         purges: Default::default(),
         settled_removals: Default::default(),
         session_warnings: Default::default(),
@@ -2051,6 +2052,7 @@ fn offline_client_tapped(
             emoji: Arc::default(),
             previews: Arc::default(),
             pins_waiting: Arc::default(),
+            searches: Arc::default(),
             purges: Default::default(),
             settled_removals: Default::default(),
             session_warnings: Default::default(),
@@ -3415,9 +3417,15 @@ pub(crate) struct Published(mpsc::UnboundedReceiver<Update>);
 impl Published {
     /// Applies every change published so far to `state`.
     pub(crate) fn apply(&mut self, state: &mut AppState) {
+        self.apply_each(state, |_| ());
+    }
+
+    /// [`Self::apply`], showing `seen` the state after each change.
+    pub(crate) fn apply_each(&mut self, state: &mut AppState, mut seen: impl FnMut(&AppState)) {
         while let Ok(u) = self.0.try_recv() {
             if let Update::Apply(f) = u {
                 f(state);
+                seen(state);
             }
         }
     }
@@ -3475,6 +3483,7 @@ pub(crate) fn offline_inner_closed(
         emoji: Arc::default(),
         previews: Arc::default(),
         pins_waiting: Arc::default(),
+        searches: Arc::default(),
         purges: Default::default(),
         settled_removals: Default::default(),
         session_warnings: Default::default(),
@@ -3998,6 +4007,7 @@ fn inner_of(
         emoji: Arc::default(),
         previews: Arc::default(),
         pins_waiting: Arc::default(),
+        searches: Arc::default(),
         purges: Default::default(),
         settled_removals: Default::default(),
         session_warnings: Default::default(),

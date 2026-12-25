@@ -16,9 +16,10 @@ use ed25519_dalek::{Signature, VerifyingKey};
 
 mod client_support;
 use client_support::{
-    Core, GROUP as MLS_GROUP, INSTANCE, INSTANCE_SIGNER_PUB, Instance, NOW, RawPeer, Relay,
-    account_kind_attestation, activity, alice_and_bob_trusted, code, enrolled_core, fold_envelope,
-    ingest_list_body, list_of, ready_core, ready_core_with_key, sec_entry, sec_ingest, sec_next,
+    Core, GROUP as MLS_GROUP, INSTANCE, INSTANCE_SIGNER_PUB, Instance, NO_HITS, NOW, RawPeer,
+    Relay, account_kind_attestation, activity, alice_and_bob_trusted, code, enrolled_core,
+    fold_envelope, ingest_list_body, list_of, ready_core, ready_core_with_key, search_page,
+    sec_entry, sec_ingest, sec_next,
 };
 
 /// SHA-256 of the staged manifest's stored bytes: what a client hashes over the object it PUT.
@@ -158,9 +159,6 @@ fn add_group(core: &Core) {
         )
         .expect("group row");
 }
-
-/// The search answer with no hit: `[0, []]`.
-const NO_HITS: [u8; 3] = [0x82, 0x00, 0x80];
 
 /// One stored message row of `GROUP` at `seq`, with an envelope of `len` bytes.
 fn add_row(core: &Core, seq: u64, len: usize, provenance: u8, shared_by: Option<[u8; 16]>) {
@@ -1403,7 +1401,7 @@ fn restoring_fills_an_empty_store() {
     assert!(bodies.contains(&body) && bodies.contains(&"second comet".to_owned()));
     assert_ne!(
         b.core
-            .search(2, None, "second comet", None, 50)
+            .search(2, None, None, "second comet", None, 50)
             .expect("search"),
         NO_HITS,
         "restored rows are searchable"
@@ -1629,7 +1627,7 @@ fn an_edit_and_a_delete_in_the_archive_fold() {
     assert_eq!(held_row(&b, &GROUP, 2).expect("row").status, 2, "deleted");
     assert_eq!(
         b.core
-            .search(2, None, "second comet", None, 50)
+            .search(2, None, None, "second comet", None, 50)
             .expect("search"),
         NO_HITS
     );
@@ -1693,7 +1691,7 @@ fn a_restored_message_from_a_revoked_leaf_is_retracted() {
     assert_eq!(
         alice
             .core
-            .search(2, None, "restored comet", None, 50)
+            .search(2, None, None, "restored comet", None, 50)
             .expect("search"),
         NO_HITS
     );
@@ -1713,6 +1711,30 @@ fn a_restored_message_from_a_revoked_leaf_is_retracted() {
         "kept comet",
     );
     assert_eq!(alice.row_at(&MLS_GROUP, 102).body, "kept comet");
+}
+
+/// A search lists restored history by when it was received at first, not by when it was restored: a row restored after
+/// a live message, at a later seq, is still the older of the two.
+#[test]
+fn a_search_orders_restored_history_by_its_own_time() {
+    let instance = Instance::generate();
+    let mut relay = Relay::new(MLS_GROUP);
+    let mut alice = ready_core(0xa1, "alice");
+    alice.create_and_register(&mut relay, &instance);
+    let mut bob = RawPeer::new(0xb2, 0xb3);
+    bob.join_external(&mut relay);
+    alice.sync(&relay);
+    let (_, live) = alice.send(&mut relay, &MLS_GROUP, "live comet", NOW + 1);
+    let mut w = Writer::new();
+    // The chunk carries the live row too, which this device holds already.
+    let old = archive_into(&mut alice, &mut w, 100, (bob.user, bob.device), "old comet");
+    assert_eq!(old, (1, 1, 0, None));
+    let found = alice.core.search(2, None, None, "comet", None, 50);
+    let found = search_page(&found.expect("search")).1;
+    assert_eq!(
+        found.iter().map(|h| (h.seq, h.ts)).collect::<Vec<_>>(),
+        [(live, alice.row_at(&MLS_GROUP, live).recv_ts), (100, 1_100)]
+    );
 }
 
 #[test]
@@ -1834,7 +1856,10 @@ fn assert_blanked(alice: &Core, seq: u64, words: &str) {
     let row = held_row(alice, &MLS_GROUP, seq).expect("row");
     assert_eq!((row.status, row.body.as_str()), (2, ""), "seq {seq}");
     assert_eq!(
-        alice.core.search(2, None, words, None, 50).expect("search"),
+        alice
+            .core
+            .search(2, None, None, words, None, 50)
+            .expect("search"),
         NO_HITS,
         "seq {seq}"
     );
@@ -2283,7 +2308,7 @@ fn assert_restored_deleted(core: &mut Core) {
     );
     assert_eq!(
         core.core
-            .search(2, None, "first comet", None, 50)
+            .search(2, None, None, "first comet", None, 50)
             .expect("search"),
         NO_HITS
     );
@@ -2384,7 +2409,7 @@ fn a_deleted_message_s_edits_do_not_survive_on_a_restorer() {
     assert_eq!(at_rest, (2, None), "no edit envelope at rest");
     assert_eq!(
         b.core
-            .search(2, None, "edited comet", None, 50)
+            .search(2, None, None, "edited comet", None, 50)
             .expect("search"),
         NO_HITS
     );
