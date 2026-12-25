@@ -2321,7 +2321,7 @@ mod removal {
     use dilla_client::features::roles::{perm, viewer_channel_bits};
     use dilla_client::state::bot_admin::{MODERATION_EVIDENCE, ModerationCase};
     use dilla_client::state::{
-        AppState, ChannelId, CommunityId, MessageId, TimelineItemState, UserId,
+        AppState, ChannelId, CommunityId, MessageId, TimelineItem, TimelineItemState, UserId,
     };
     use dilla_client::testing::host::bot::{cap, enable_bot, wait_for_catalog};
     use dilla_client::testing::host::{
@@ -2374,19 +2374,21 @@ mod removal {
 
     /// The stored message's `(msg, seq)` once `client` holds it readable.
     async fn stored(client: &Client, ch: ChannelId) -> (MessageId, u64) {
+        stored_after(client, ch, 0).await
+    }
+
+    /// The first such message past sequence number `after`.
+    async fn stored_after(client: &Client, ch: ChannelId, after: u64) -> (MessageId, u64) {
+        let new = |i: &&TimelineItem| {
+            i.body == BODY && i.seq > Some(after) && i.state == TimelineItemState::Ok
+        };
         let s = wait_for(client, Duration::from_secs(30), "the message stored", |s| {
-            s.timelines.get(&ch).is_some_and(|t| {
-                t.items
-                    .iter()
-                    .any(|i| i.body == BODY && i.seq.is_some() && i.state == TimelineItemState::Ok)
-            })
+            s.timelines
+                .get(&ch)
+                .is_some_and(|t| t.items.iter().any(|i| new(&i)))
         })
         .await;
-        let i = s.timelines[&ch]
-            .items
-            .iter()
-            .find(|i| i.body == BODY)
-            .unwrap();
+        let i = s.timelines[&ch].items.iter().find(new).unwrap();
         (i.msg_id.unwrap(), i.seq.unwrap())
     }
 
@@ -2621,16 +2623,30 @@ mod removal {
         for client in [&a, &b] {
             client.open_channel(ch).await.unwrap().unwrap();
         }
-        b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
-        let (msg, seq) = stored(&a, ch).await;
         bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
         let mo = a.moderation();
-        mo.set_server_ahead_s(3600);
-        for expected in [Removal::Rejected(Refusal::Other), Removal::Accepted] {
-            let outcome = mo.remove_message(ch, msg, seq, REASON, BODY).await;
-            assert_eq!(outcome.expect("an answer").removal, expected);
+        let mut after = 0;
+        // The answer to any other request tells the time as well. When one comes before the removal is signed, the first
+        // try lands, and the test takes a new message.
+        for _ in 0..8 {
+            b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+            let (msg, seq) = stored_after(&a, ch, after).await;
+            after = seq;
+            let remove = async || {
+                let outcome = mo.remove_message(ch, msg, seq, REASON, BODY).await;
+                outcome.expect("an answer").removal
+            };
+            mo.set_server_ahead_s(3600);
+            let first = remove().await;
+            if first == Removal::Accepted {
+                continue;
+            }
+            assert_eq!(first, Removal::Rejected(Refusal::Other));
+            assert_eq!(remove().await, Removal::Accepted);
+            removed_for(&b, ch, seq, "bea").await;
+            return;
         }
-        removed_for(&b, ch, seq, "bea").await;
+        panic!("no first try was refused");
     }
 
     /// The other way: what Ada's device knows of the instance's time is from before it was added. It asks for the time once
