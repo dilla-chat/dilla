@@ -54,7 +54,37 @@ test('process.exit(0) in a test: red', () => {
 test('a failing test, a rejection after its test and a missing file: red', () => {
   assert.equal(run(2, TWO.replace("it('one', () => {})", "it('one', () => { throw new Error('no'); })")).status, 1);
   assert.equal(run(2, TWO.replace("it('one', () => {})", "it('one', () => { setTimeout(() => Promise.reject(new Error('late')), 20); })")).status, 1);
-  assert.equal(run(2, null).status, 1);
+});
+
+test('a missing test file is named, with what to edit', () => {
+  const r = run(2, TWO, null);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /f1\.test\.mjs does not exist: .*beside the count in the "unit" script of package\.json/);
+});
+
+/** Calls runCountedTests itself, in a process of its own, over one file and with other limits or another node. */
+function runWith(options, text) {
+  const dir = mkdtempSync(join(tmpdir(), 'dilla-counted-test-'));
+  try {
+    const file = join(dir, 'f.test.mjs');
+    writeFileSync(file, text);
+    const call = `import { runCountedTests } from ${JSON.stringify(new URL('./run-counted-tests.mjs', import.meta.url).href)};\nprocess.exit(runCountedTests({ count: 2, edit: 'the count', files: [${JSON.stringify(file)}], ...${JSON.stringify(options)} }) ? 0 : 1);`;
+    return spawnSync(process.execPath, ['--input-type=module', '-e', call], { encoding: 'utf8', timeout: 60_000 });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('a hung test, a run past its limit and a node that does not start: red, and each says so', () => {
+  // The limits are generous beside what they measure: node starts within them on a busy machine.
+  const hung = runWith({ testTimeoutMs: 500 }, TWO.replace("it('one', () => {})", "it('one', () => new Promise((done) => { setTimeout(done, 2000); }))"));
+  assert.equal(hung.status, 1);
+  assert.match(hung.stdout, /timed out after 500ms/);
+  // A synchronous loop: the per-test limit cannot interrupt it. It ends by itself, so nothing is left behind.
+  const loop = runWith({ runTimeoutMs: 1000 }, `${HEAD}it('one', () => { const end = Date.now() + 5000; while (Date.now() < end); });\n`);
+  assert.equal(loop.status, 1);
+  assert.match(loop.stderr, /the test run did not finish within 1 seconds/);
+  const none = runWith({ node: join(tmpdir(), 'no-such-node') }, TWO);
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /the test run could not be completed: .*ENOENT/);
 });
 
 test('no count, a count of nothing or no file is refused', () => {

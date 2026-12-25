@@ -4,7 +4,7 @@
 // `process.exit(0)` in a test or a module. packages/protocol-vectors/src/run-tests.ts calls runCountedTests itself.
 // The file is also the reporter that counts (its default export).
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,28 +24,31 @@ export default async function* countReporter(events) {
 
 /**
  * True when `files` ran exactly `count` tests, each file at least one, and all passed. `edit` names where the count is
- * written, for the message; `flags` are more flags for node.
+ * written, for the message; `flags` are more flags for node. The limits and `node` are parameters for the tests.
  *
  * A hung test must fail the run instead of holding the job to the workflow's limit. `--test-timeout` bounds each test; the
  * whole run is bounded too, for a synchronous loop, which the per-test limit cannot interrupt, and for a timed-out test that
  * left a timer running, whose file never exits (it goes red only at the 5-minute limit). No `--test-force-exit`: it ends a
  * file while part of its report is still unwritten, which loses results and errors raised after a test returns.
  */
-export function runCountedTests({ count, files, edit, flags = [] }) {
+export function runCountedTests({ count, files, edit, flags = [], testTimeoutMs = 30_000, runTimeoutMs = 300_000, node = process.execPath }) {
   const paths = files.map((f) => resolve(f));
+  const missing = files.filter((_, i) => !existsSync(paths[i]));
+  for (const f of missing) console.error(`${f} does not exist: if it was moved or removed on purpose, correct the test files named beside ${edit}`);
+  if (missing.length > 0) return false;
   const tmp = mkdtempSync(join(tmpdir(), 'dilla-counted-'));
   const ranFile = join(tmp, 'ran');
   try {
     // Under another `node --test`, this variable would make the run below skip its files.
     const { NODE_TEST_CONTEXT: _, ...env } = process.env;
-    const run = spawnSync(process.execPath, [
-      '--test', '--test-timeout=30000',
+    const run = spawnSync(node, [
+      '--test', `--test-timeout=${testTimeoutMs}`,
       '--test-reporter=spec', '--test-reporter-destination=stdout',
       `--test-reporter=${import.meta.url}`, `--test-reporter-destination=${ranFile}`,
       ...flags, ...paths,
-    ], { stdio: 'inherit', timeout: 300_000, env });
+    ], { stdio: 'inherit', timeout: runTimeoutMs, env });
     if (run.error) {
-      console.error(run.error.code === 'ETIMEDOUT' ? 'the test run did not finish within 5 minutes' : `the test run could not be completed: ${run.error.message}`);
+      console.error(run.error.code === 'ETIMEDOUT' ? `the test run did not finish within ${runTimeoutMs / 1000} seconds` : `the test run could not be completed: ${run.error.message}`);
       return false;
     }
     if (run.status !== 0) {
