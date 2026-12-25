@@ -334,6 +334,30 @@ fn search_messages(window: WindowId, scope: &Scope, query: &str, cx: &mut App) {
     .detach();
 }
 
+/// The row under the results, empty for none: what the search is doing, or why it lists `nothing`. A search that goes on
+/// past the first part of a large store says so under the hits it has found; before that it is over too soon to say.
+fn status_of(
+    scope: &Scope,
+    wanted: &str,
+    typed: &str,
+    nothing: bool,
+    loading: bool,
+    going_on: bool,
+) -> String {
+    if let Scope::NoChannel(name) = scope {
+        tf("search.no_channel", &[("name", name)])
+    } else if long_enough(wanted) && (going_on || (loading && nothing)) {
+        t("search.loading").to_owned()
+    } else if !nothing
+        || wanted.is_empty()
+        || (matches!(scope, Scope::Channel(_)) && !long_enough(wanted))
+    {
+        String::new()
+    } else {
+        tf("search.empty", &[("query", typed)])
+    }
+}
+
 /// The palette of `window`, made on first use.
 fn palette_of(window: &mut Window, cx: &mut App) -> Entity<Palette> {
     let id = window.window_handle().window_id();
@@ -538,18 +562,19 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         _ => None,
     };
     // The hits for what is typed now: the client's newest search when it is for this query, else (no client) the state's own.
-    let (hits, loading) = if matches!(scope, Scope::NoChannel(_)) {
-        (Vec::new(), false)
+    let (hits, loading, going_on) = if matches!(scope, Scope::NoChannel(_)) {
+        (Vec::new(), false, false)
     } else if env.ctx.client.is_some() {
         let s = &state.search;
         if s.query == wanted && s.scope == channel {
-            (s.hits.clone(), s.loading)
+            (s.hits.clone(), s.loading, s.going_on)
         } else {
-            (Vec::new(), true)
+            (Vec::new(), true, false)
         }
     } else {
         (
             dilla_client::features::search::local_hits(&state, channel, &wanted),
+            false,
             false,
         )
     };
@@ -610,17 +635,17 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         }
     }
 
-    let status_text: String = if memory.read(cx).unavailable {
+    let status_text = if memory.read(cx).unavailable {
         t("search.unavailable").to_owned()
-    } else if let Scope::NoChannel(name) = &scope {
-        tf("search.no_channel", &[("name", name)])
-    } else if !items.is_empty() || wanted.is_empty() || (channel.is_some() && !long_enough(&wanted))
-    {
-        String::new()
-    } else if loading && long_enough(&wanted) {
-        t("search.loading").to_owned()
     } else {
-        tf("search.empty", &[("query", &trimmed)])
+        status_of(
+            &scope,
+            &wanted,
+            &trimmed,
+            items.is_empty(),
+            loading,
+            going_on,
+        )
     };
 
     memory.update(cx, |p, _| p.status = status_text.clone());
@@ -862,6 +887,30 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Searching your messages" stays under the hits a search has found until it ends, and shows alone while nothing is
+    /// listed; only a search that ended with nothing says that nothing matches.
+    #[test]
+    fn the_searching_row_stays_until_the_search_ends() {
+        let status = |nothing, loading, going_on| {
+            status_of(
+                &Scope::Everywhere,
+                "lamp",
+                "lamp",
+                nothing,
+                loading,
+                going_on,
+            )
+        };
+        let searching = t("search.loading");
+        assert_eq!(status(true, true, false), searching);
+        assert_eq!(status(false, true, false), "", "the first part is read");
+        assert_eq!(status(false, true, true), searching, "with hits so far");
+        assert_eq!(status(true, true, true), searching, "with none so far");
+        assert_eq!(status(false, false, false), "");
+        let none = tf("search.empty", &[("query", "lamp")]);
+        assert_eq!(status(true, false, false), none);
+    }
 
     /// Final review sweep: each window's palette has its own host environment and open request: window B's host never
     /// replaces A's (so A never searches on, or opens a result in, B's client), and a request for A opens only A.
