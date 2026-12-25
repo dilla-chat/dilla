@@ -15,7 +15,7 @@ use dilla_client::state::bot::{
     Conversation, PRIVATE_RESULT_TTL_MS, PrivateResult, ReminderStatus, ResultProvider,
     ResultStatus,
 };
-use dilla_client::state::{AppState, ChannelId, CommunityId};
+use dilla_client::state::{AppState, ChannelId, CommunityId, TIMELINE_PAGE};
 use dilla_client::store::open_store;
 use dilla_client::sync::GroupRow;
 use dilla_client::testing::host::bot::{HostLine, cap, enable_bot};
@@ -1245,6 +1245,7 @@ async fn a_bot_authored_role_panel_reaction_grant_keeps_its_own_source() {
         enabled,
         user_id: me.user_id.unwrap().hex(),
         device_id: me.device_id.unwrap().hex(),
+        refusals: 0,
     };
     // As the released app keyed them, by a message id: here the removal is listed before the older reaction.
     let removal = ("00", action(last.1, false));
@@ -1273,6 +1274,40 @@ async fn a_bot_authored_role_panel_reaction_grant_keeps_its_own_source() {
         !holds(&b.state().borrow(), community, bjorn, readers),
         "the older reaction was not sent after its removal"
     );
+
+    // Ada writes a page of messages, so no timeline holds the panel any more: the confirmed reaction and its removal
+    // still give the role and take it.
+    for n in 0..=TIMELINE_PAGE {
+        a.send_text(channel, format!("line {n}"))
+            .await
+            .unwrap()
+            .expect("ada writes");
+    }
+    wait_for(&b, Duration::from_secs(120), "a page of messages", |s| {
+        s.timelines
+            .get(&channel)
+            .is_some_and(|t| t.items.iter().filter(|i| i.seq.is_some()).count() >= 100)
+            && bodies(s, channel).last().map(String::as_str) == Some("line 100")
+    })
+    .await;
+    for on in [true, false] {
+        let held = |s: &AppState| {
+            s.timelines[&channel]
+                .items
+                .iter()
+                .any(|i| i.msg_id == Some(panel_msg))
+        };
+        assert!(!held(&b.state().borrow()), "the panel is off the page");
+        b.reactions()
+            .react(channel, panel_msg, "👍", on)
+            .await
+            .unwrap()
+            .expect("bjorn reacts, or takes it back");
+        wait_for(&b, Duration::from_secs(60), "the unseen reaction", |s| {
+            holds(s, community, bjorn, readers) == on
+        })
+        .await;
+    }
     a.stop();
     b.stop();
 }

@@ -531,7 +531,7 @@ impl SyncHooks for Hooks {
     fn posted(
         &self,
         group: [u8; 16],
-        msg: [u8; 16],
+        _msg: [u8; 16],
         kind: u8,
         target: Option<[u8; 16]>,
         body: &str,
@@ -544,7 +544,6 @@ impl SyncHooks for Hooks {
             crate::features::role_panels::on_posted(
                 &inner,
                 group,
-                msg,
                 kind,
                 target,
                 body.to_owned(),
