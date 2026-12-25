@@ -26,5 +26,10 @@ ndk-context = "0.1.1"
 # `initialize_android` itself: dilla-media does not pass it on.
 libwebrtc = "=0.4.1"
 
+[dev-dependencies]
+# tests/call.rs: people signed in on a real test host, and its JSON lines.
+dilla-client = { workspace = true, features = ["testing-host"] }
+serde_json.workspace = true
+
 [build-dependencies]
 webrtc-sys-build = "=0.3.21"

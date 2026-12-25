@@ -29,10 +29,11 @@ SIGTERM.
 
 ## A verdict
 
-`criteria.json` holds the limits. It was committed before any measurement; a change needs the owner. A harness writes a
+`criteria.json` holds the limits. It was committed before any measurement; a change of a limit needs the owner. `n_exact`
+marks a count of exactly `min_n` tries, and `needs` names the criterion that must be GO before this one can be. A harness writes a
 JSON file, `record.mjs` turns it into a row for `results/<spike>.md`, and `check-results.mjs` computes every verdict again.
-A number from another device, from a debug build where release is needed, or from too few runs is NOT MEASURED. It may stand
-under a heading "Not the verdict".
+A number from another device, from a debug build where release is needed, or from too few runs is NOT MEASURED. It stands
+only under a heading "Not the verdict".
 
 ## The scripts
 

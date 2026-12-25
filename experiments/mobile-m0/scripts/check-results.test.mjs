@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { verdict, checkFile } from './check-results.mjs';
 
 const criteria = JSON.parse(readFileSync(new URL('../criteria.json', import.meta.url)));
@@ -27,4 +29,64 @@ test('a limit of the plan has a reading', () => assert.ok(criteria.every(c => c.
 test('every spike has criteria and no id is used twice', () => {
   assert.deepEqual([...new Set(criteria.map(x => x.spike))].sort(), ['a', 'b', 'c', 'd', 'e', 'f']);
   assert.equal(new Set(criteria.map(x => x.id)).size, criteria.length);
+});
+
+// A result file of a spike: the numberless row for each criterion, or the one given for its id.
+const own = spike => criteria.filter(c => c.spike === spike);
+const fileOf = (spike, rows = {}) => [
+  `Limits this plan set itself: ${own(spike).filter(c => c.reading).map(c => c.id).join(', ') || 'none'}.`, '',
+  ...own(spike).map(c => rows[c.id] ?? `| ${c.id} | – | – | – ${c.unit} | 0 | NOT MEASURED |`),
+].join('\n');
+const good = (id, measured, n) => {
+  const c = criteria.find(x => x.id === id);
+  return `| ${id} | ${c.device} | release | ${measured} ${c.unit} | ${n ?? c.min_n} | GO |`;
+};
+
+test('a negative number is refused', () => {
+  assert.throws(() => verdict(open, row({ measured: -1 })), /negative/);
+  assert.throws(() => checkFile('f', fileOf('f', { f2: good('f2', -3) })), /f2/);
+});
+test('k of exactly n is refused with more tries', () => {
+  for (const [id, measured] of [['e1', 95], ['f1', 20]]) {
+    const c = criteria.find(x => x.id === id);
+    const tries = n => ({ id, device: c.device, build: 'release', measured, unit: 'count', n });
+    assert.equal(verdict(c, tries(c.min_n)), 'GO');
+    assert.equal(verdict(c, tries(c.min_n - 1)), 'NOT MEASURED');
+    assert.throws(() => verdict(c, tries(c.min_n + 1)), /exactly/);
+  }
+});
+test('a call that stopped early is not clean', () => {
+  for (const [length, clean] of [['c1', ['c2', 'c6', 'c7']], ['c8', ['c9', 'c13', 'c14']]]) {
+    const rows = Object.fromEntries(clean.map(id => [id, good(id, 0)]));
+    const short = good(length, 1).replace('GO', 'NO-GO');
+    assert.throws(() => checkFile('c', fileOf('c', { ...rows, [length]: short })), new RegExp(clean.map(id => `${id}: .*${length}`).join('[^]*')));
+    assert.throws(() => checkFile('c', fileOf('c', rows)), new RegExp(length));
+    assert.doesNotThrow(() => checkFile('c', fileOf('c', { ...rows, [length]: good(length, 30) })));
+    const bad = good(clean[0], 3).replace('GO', 'NO-GO');
+    assert.doesNotThrow(() => checkFile('c', fileOf('c', { [length]: short, [clean[0]]: bad })));
+  }
+});
+test('a wrong verdict, a second row and a missing row are refused', () => {
+  assert.throws(() => checkFile('a', fileOf('a', { a1: good('a1', 1000) })), /a1: the verdict is NO-GO/);
+  assert.throws(() => checkFile('a', `${fileOf('a')}\n${good('a1', 5)}`), /a1: more than one row/);
+  assert.throws(() => checkFile('a', fileOf('a', { a1: '' })), /a1: no row/);
+});
+test('a verdict in a line that is no result row is refused', () => {
+  for (const line of [good('a1', 5).replace('a1', '**a1**'), good('a1', 5).replace('a1', 'A1'), good('a1', 5).slice(2)]) {
+    assert.throws(() => checkFile('a', `${fileOf('a')}\n\n${line}`), /not a result row/, line);
+  }
+  assert.throws(() => checkFile('a', fileOf('a', { a1: good('a1', 5).replace('GO', '**GO**') })), /a1: the verdict is GO/);
+  assert.throws(() => checkFile('a', `<!--\n${fileOf('a')}\n-->`), /a1: no row/);
+});
+test('a number that is no measurement stands only under "Not the verdict"', () => {
+  const emulator = '| a1 | android-emulator | release | 90 ms | 20 | NOT MEASURED |';
+  assert.throws(() => checkFile('a', fileOf('a', { a1: emulator })), /Not the verdict/);
+  assert.doesNotThrow(() => checkFile('a', `${fileOf('a')}\n\n## Not the verdict\n\n${emulator}\n`));
+  assert.throws(() => checkFile('a', `${fileOf('a')}\n\n## Not the verdict\n\n## More\n\n${emulator}\n`), /a1/);
+});
+test('the command answers with its exit code', () => {
+  const run = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('./check-results.mjs', import.meta.url)), ...args]).status;
+  assert.equal(run(), 2);
+  assert.equal(run('/nowhere/a.md'), 2);
+  assert.equal(run(fileURLToPath(new URL('../criteria.json', import.meta.url))), 1);
 });

@@ -1,25 +1,29 @@
 #!/usr/bin/env node
 // Starts the test host (cmd/dilla-testhost) and keeps its clock on wall time: the host's own clock stands still, so
 // without this no session and no ring ever expires. Prints one JSON line {"public","control","invites"} when it is up.
-// SIGTERM or SIGINT stops both.
+// SIGTERM, SIGINT or SIGHUP stops both, and the host also ends when this runner is killed.
 // Usage: run-host.mjs [--lan <ip>] [--port 18443] [--sfu] [--tls <cert> <key>] [--data <dir>]
 //   --lan   the public listener's address (default 127.0.0.1). The control listener always stays on 127.0.0.1.
 //   --port  the public listener's port; 0 lets the host pick.
 //   --sfu   LiveKit inside the host, on ports it picks.
 //   --tls   a second public listener over TLS, on a port the host picks; with --sfu, calls reach LiveKit through it.
-//   --data  the instance's folder, kept afterwards (default: a new one under $M0_OUT/state, removed at the end).
+//           Its address goes to stderr: "tls wss://…".
+//   --data  the instance's folder under $M0_OUT/state, kept afterwards (default: a new one, removed at the end).
 // Source env.sh first. Exit: 0 stopped by a signal, 1 the host or its clock failed, 2 usage.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { isIP } from 'node:net';
-import { join, resolve } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, isIP } from 'node:net';
+import { join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const START_MS = 60_000;
 const STOP_MS = 15_000;
-const CLOCK_LOST_MS = 10_000;
+// The host answers a clock step only after the work its last requests left behind, which takes long while people sign up
+// in parallel: a step may take a minute, and the clock is lost after several such.
+const CLOCK_STEP_MS = 60_000;
+const CLOCK_LOST_MS = 150_000;
 
 function fromEnv(name) {
   const value = process.env[name];
@@ -39,13 +43,14 @@ function sfuArgs(data) {
 }
 
 // Moves the host's clock to the wall clock and then on with it. A lead someone gave the clock on purpose is kept.
-// `lost` is called once when the clock could not be moved for CLOCK_LOST_MS: a host whose clock stands still must not
-// go on unnoticed. Answers a function that stops following.
-async function followWallClock(control, lost) {
+// After a step without an answer the host's clock is read again, because the step may have been made (that costs a lead
+// the lost seconds). `lost` is called once when the clock could not be moved for CLOCK_LOST_MS: a host whose clock stands
+// still must not go on unnoticed. Answers a function that stops following.
+export async function followWallClock(control, lost) {
   const url = `${control}/debug/clock`;
   const wall = () => Math.floor(Date.now() / 1000);
   const request = async init => {
-    const answer = await fetch(url, { ...init, signal: AbortSignal.timeout(5000) });
+    const answer = await fetch(url, { ...init, signal: AbortSignal.timeout(CLOCK_STEP_MS) });
     if (!answer.ok) throw new Error(`the host's clock answered ${answer.status}`);
     return answer;
   };
@@ -54,27 +59,33 @@ async function followWallClock(control, lost) {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ seconds, sweep: false }),
   });
 
-  const { now } = await (await request()).json();
-  let through = wall();
-  if (through > now) await advance(through - now);
-  let lastGood = Date.now();
+  let through; // the wall second the host's clock was last moved to
+  const align = async () => {
+    const { now } = await (await request()).json();
+    const to = wall();
+    if (to > now) await advance(to - now);
+    through = to;
+  };
+  await align();
+  let failingSince = null; // on the clock that stands still while the computer sleeps
   let stopped = false;
   let timer;
   const tick = async () => {
     const seconds = wall() - through;
-    if (seconds > 0) {
-      try {
+    try {
+      if (failingSince !== null) {
+        await align();
+      } else if (seconds > 0) {
         await advance(seconds);
         through += seconds;
-        lastGood = Date.now();
-      } catch {
-        if (!stopped && Date.now() - lastGood > CLOCK_LOST_MS) {
-          stopped = true;
-          lost();
-        }
       }
-    } else {
-      lastGood = Date.now();
+      failingSince = null;
+    } catch {
+      failingSince ??= performance.now();
+      if (!stopped && performance.now() - failingSince > CLOCK_LOST_MS) {
+        stopped = true;
+        lost();
+      }
     }
     if (!stopped) timer = setTimeout(tick, 250);
   };
@@ -100,24 +111,74 @@ function addresses(child) {
   });
 }
 
-// Starts the host. Options: lan, port, sfu, tls [cert, key], data, as the flags above. Answers { public, control,
+// Refuses a port something else listens on: a host left behind would answer in this one's place.
+function portIsFree(host, port) {
+  return new Promise((done, failed) => {
+    const probe = createServer();
+    probe.once('error', e => failed(e.code !== 'EADDRINUSE' ? e
+      : new Error(`port ${port} on ${host} is taken, perhaps by a test host left behind: \`lsof -iTCP:${port} -sTCP:LISTEN\` names it`)));
+    probe.listen(port, host, () => probe.close(done));
+  });
+}
+
+// A data folder is one host's at a time: two on one database would lose and double messages. Its host.pid says whose.
+function claim(dir) {
+  const file = join(dir, 'host.pid');
+  if (existsSync(file)) {
+    const pid = Number(readFileSync(file, 'utf8'));
+    let runs = pid > 0;
+    try {
+      if (runs) process.kill(pid, 0);
+    } catch {
+      runs = false;
+    }
+    if (runs) throw new Error(`${dir} is in use by process ${pid}; if that is no test host, delete its host.pid`);
+  }
+  return pid => writeFileSync(file, `${pid}\n`);
+}
+
+// Ends the host when this process is gone, however it went: the pipe to this small shell closes with it. The shell has a
+// session of its own, so what ends the runner's does not end it. `temporary` is a folder to remove afterwards, or ''.
+function guard(pid, temporary) {
+  const script = `read -r _; kill -TERM "$1"; i=0
+    while kill -0 "$1" && [ $i -lt ${STOP_MS / 1000} ]; do sleep 1; i=$((i + 1)); done
+    kill -KILL "$1"; [ -z "$2" ] || rm -rf -- "$2"`;
+  const shell = spawn('/bin/sh', ['-c', script, 'm0-guard', String(pid), temporary], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+  shell.on('error', () => {});
+  shell.stdin.on('error', () => {});
+  shell.unref();
+  shell.stdin.unref();
+  return () => shell.kill('SIGKILL');
+}
+
+// Starts the host. Options: lan, port, sfu, tls [cert, key], data, as the flags above, and `abort`, an AbortSignal that
+// stops it, also while it starts. Answers { public, control,
 // invites, tls, ended, stop() }: `tls` is the TLS listener's address or null, `ended` resolves when the host is gone,
 // with null after stop() and otherwise with an Error.
-export async function startHost({ lan = '127.0.0.1', port = 18443, sfu = false, tls = null, data = null } = {}) {
+export async function startHost({ lan = '127.0.0.1', port = 18443, sfu = false, tls = null, data = null, abort = null } = {}) {
   if (!isIP(lan) || lan === '0.0.0.0' || lan === '::') throw new Error('--lan needs the one address the phone reaches');
   const [bin, core, out] = ['DILLA_TESTHOST', 'DILLA_CORE_WASI', 'M0_OUT'].map(fromEnv);
   for (const file of [bin, core]) if (!existsSync(file)) throw new Error(`${file} is missing: build it as the README says`);
   const at = p => (isIP(lan) === 6 ? `[${lan}]:${p}` : `${lan}:${p}`);
   const state = join(out, 'state');
   mkdirSync(state, { recursive: true, mode: 0o700 });
+  if (data && !resolve(data).startsWith(resolve(state) + sep)) throw new Error('--data needs a folder under $M0_OUT/state');
+  if (port) await portIsFree(lan, port);
   const dir = data ? resolve(data) : mkdtempSync(join(state, 'host-'));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  const claimed = claim(dir);
 
   const args = ['-listen', at(port), '-control', '127.0.0.1:0', '-log-level', 'warn', '-production-acl',
     '-core', core, '-data-dir', dir];
   if (sfu) args.push(...sfuArgs(dir));
   if (tls) args.push('-rtc-tls-listen', at(0), '-rtc-tls-cert', resolve(tls[0]), '-rtc-tls-key', resolve(tls[1]));
   const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'inherit'] });
+  let unguard = () => {};
+  if (child.pid) {
+    unguard = guard(child.pid, data ? '' : dir);
+    claimed(child.pid);
+  }
 
   let unfollow = () => {};
   let fault = null;
@@ -125,7 +186,8 @@ export async function startHost({ lan = '127.0.0.1', port = 18443, sfu = false, 
   const ended = new Promise(done => {
     const gone = code => {
       unfollow();
-      if (!data) rmSync(dir, { recursive: true, force: true });
+      unguard();
+      rmSync(data ? join(dir, 'host.pid') : dir, { recursive: true, force: true });
       done(fault ?? (stopping ? null : new Error(`dilla-testhost exited (${code})`)));
     };
     child.once('exit', gone);
@@ -139,6 +201,8 @@ export async function startHost({ lan = '127.0.0.1', port = 18443, sfu = false, 
     await ended;
     clearTimeout(kill);
   };
+  if (abort?.aborted) void stop();
+  abort?.addEventListener('abort', () => void stop(), { once: true });
 
   try {
     const found = await addresses(child);
@@ -146,6 +210,7 @@ export async function startHost({ lan = '127.0.0.1', port = 18443, sfu = false, 
       fault = new Error("the host's clock could not be moved any more");
       void stop();
     });
+    if (stopping) unfollow(); // stopped meanwhile
     return { public: found.public, control: found.control, invites: found.invites, tls: found['rtc-tls'] ?? null, ended, stop };
   } catch (e) {
     await stop();
@@ -175,10 +240,16 @@ async function main() {
     console.error(`run-host: ${e.message}`);
     process.exit(2);
   }
-  const starting = startHost(given);
-  // A signal that comes while the host starts stops it as soon as it is up.
-  for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => starting.then(host => host.stop(), () => {}));
-  const host = await starting;
+  const abort = new AbortController();
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => abort.abort());
+  let host;
+  try {
+    host = await startHost({ ...given, abort: abort.signal });
+  } catch (e) {
+    if (abort.signal.aborted) return;
+    throw e;
+  }
+  if (host.tls) console.error(`tls ${host.tls}`);
   console.log(JSON.stringify({ public: host.public, control: host.control, invites: host.invites }));
   const fault = await host.ended;
   if (fault) throw fault;

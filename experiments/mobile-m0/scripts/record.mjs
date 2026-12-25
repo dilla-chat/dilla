@@ -2,14 +2,14 @@
 // Turns the JSON a harness wrote into a result row (check-results.mjs) and a line that says what it was measured on.
 // The harness names the device and the build, never a person. A simulator is refused, and a debug build where the
 // criterion needs release. A number that does not count otherwise (another device, too few runs) gives the row without
-// a number, and stderr says why.
+// a number, and stderr says why. It also says when a GO hangs on another criterion, which only check-results.mjs sees.
 // Usage: record.mjs <measurement.json>
 // Exit: 0 printed, 1 refused, 2 usage or an unreadable file.
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { criteria, verdict } from './check-results.mjs';
 
-// Answers { row, measuredOn, note }: note is null, or why a given number did not count.
+// Answers { row, measuredOn, note }: note is null, or why a given number did not count or what its GO hangs on.
 export function record(m) {
   const c = criteria.find(x => x.id === m.id);
   if (!c) throw new Error(`${m.id}: not in criteria.json`);
@@ -33,7 +33,8 @@ export function record(m) {
       ? `| ${c.id} | ${m.device} | ${m.build} | ${decimal(m.measured)} ${c.unit} | ${m.n} | ${v} |`
       : `| ${c.id} | – | – | – ${c.unit} | 0 | ${v} |`,
     measuredOn: `Measured on: ${m.model}, ${m.system}, build ${m.app_build}`,
-    note: counts || m.measured === null ? null
+    note: v === 'GO' && c.needs ? `${c.id}: this GO stands only in a file where ${c.needs} is GO`
+      : counts || m.measured === null ? null
       : `${c.id}: the number does not count: it needs ${c.device} and n >= ${c.min_n}, and has ${m.device} and n = ${m.n}`,
   };
 }

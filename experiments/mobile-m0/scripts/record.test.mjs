@@ -19,3 +19,14 @@ test('a debug build is refused where release is needed', () => {
 test('a missing number gives the NOT MEASURED row', () => {
   assert.equal(record(measurement({ id: 'c1', measured: null, unit: 'min', n: 0 })).row, '| c1 | – | – | – min | 0 | NOT MEASURED |');
 });
+test('an emulator counts only where the criterion names it', () => {
+  const run = { id: 'a4', device: 'android-emulator', simulator: true, measured: 1, unit: 'count', n: 1 };
+  assert.match(record(measurement(run)).row, /\| GO \|$/);
+  assert.throws(() => record(measurement({ ...run, id: 'a1', unit: 'ms' })), /simulator/);
+});
+test('a negative number is refused', () => {
+  assert.throws(() => record(measurement({ id: 'f2', measured: -3, unit: 's' })), /negative/);
+});
+test('a row that hangs on another criterion says so', () => {
+  assert.match(record(measurement({ id: 'c2', measured: 0, unit: 'count', n: 1 })).note, /c1/);
+});

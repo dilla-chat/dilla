@@ -31,9 +31,10 @@ else
 fi
 
 for dir in "$M0_OUT"/*/; do
-  [ -d "$dir" ] && du -sh "$dir"
+  # Other tasks delete files while du reads: that is no fault, and the sum still comes.
+  if [ -d "$dir" ]; then du -sh "$dir" 2>/dev/null || true; fi
 done
-used=$(du -sk "$M0_OUT" | cut -f1)
+used=$({ du -sk "$M0_OUT" 2>/dev/null || true; } | cut -f1)
 free=$(df -Pk "$M0_OUT" | awk 'NR == 2 { print $4 }')
 echo "in all $((used / gib)) GB of $max GB; free on the disk $((free / gib)) GB, at least $min_free GB wanted"
 status=0
