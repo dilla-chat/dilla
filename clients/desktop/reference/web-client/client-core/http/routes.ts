@@ -1346,7 +1346,8 @@ export class Routes {
     return bytes;
   }
   async deleteBlob(channelId: Uint8Array, blobId: Uint8Array): Promise<void> {
-    await this.body('DELETE', blobPath(channelId, blobId), 'write', true, { ok: [204, 404] });
+    // 204 for an absent file too; 404 only for a channel that is unknown or that the user may not see.
+    await this.body('DELETE', blobPath(channelId, blobId), 'write', true, { ok: [204] });
   }
 
   // ---- wire 8: the community asset references and the assets group (protocol/09 § Server assets), HTTP routes as
