@@ -2332,6 +2332,7 @@ impl ClientCore {
                         &own.device_id,
                         Some(&own),
                     )?;
+                    super::removals::arrived(c, &id, response.seq, &own.user_id)?;
                     c.execute(
                         "DELETE FROM app_outbox WHERE msg_id=?1",
                         [msg_id.as_slice()],

@@ -639,7 +639,7 @@ pub(super) fn retract_device(
     retract_matching(c, group_id, RetractBy::LegacyPair(user_id, device_id), code)
 }
 
-fn retract_signature(
+pub(super) fn retract_signature(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
     signature_key: &[u8],
@@ -789,6 +789,21 @@ fn retract_matching(
             device.as_slice(),
         ),
     };
+    // What an unverified removal set aside of the same rows is retained evidence too.
+    let hidden: Vec<i64> = {
+        let sql = sql.replace("status=0", "status=2").replace(
+            "seq>?4",
+            "seq>?4 AND seq IN (SELECT h.seq FROM app_removal_held h WHERE h.group_id=?1)",
+        );
+        let mut stmt = c.prepare_cached(&sql)?;
+        stmt.query_map(params![group_id.as_slice(), a, b, i64::MIN, -1], |r| {
+            r.get(0)
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    for seq in hidden {
+        super::removals::drop_held(c, group_id, seq as u64)?;
+    }
     let mut retracted = 0usize;
     let mut targets: BTreeSet<[u8; 16]> = BTreeSet::new();
     let mut cursor = i64::MIN;

@@ -1938,8 +1938,10 @@ The client wipes nothing on such an entry's word: it keeps the stored text and f
 does not delete its own uploaded blobs, and does not take the entry as the outcome of a
 removal that is still waiting for one. It remembers that the removal is unverified and
 tells the person that it could not check who removed the message. If a verified entry
-for the same target follows, or the author's own delete does, that one applies in full.
-The client does not go back to an unverified entry by itself.
+for the same target follows, or the author's own delete does, that one applies in full:
+the client then wipes the text it set aside of the message and of its edits. A delete
+that does not count, for example one the instance dropped, ends nothing. The client does
+not go back to an unverified entry by itself.
 
 An instance that forges entries can therefore hide messages one by one, one entry for
 each, and the client marks every one of them as unverified. If one such entry closed the

@@ -310,7 +310,14 @@ pub(super) fn refold(
                 if first == Some(tr.seq as i64) {
                     c.execute(BLANK_EDITS_OF, params![g, id, user.as_slice(), rank])?;
                     super::bot_events::suppress_edits_of(c, group_id, target, user, None)?;
-                    super::removals::drop_held_edits(c, group_id, id, Some(user), i64::MIN, rank)?;
+                    super::removals::drop_held_edits(
+                        c,
+                        group_id,
+                        target,
+                        Some(user),
+                        i64::MIN,
+                        rank,
+                    )?;
                 }
             }
             // A type 0 that is no target (a repeat) leaves every parked row as it is: its insert
@@ -324,7 +331,14 @@ pub(super) fn refold(
                 for (user, rank) in users {
                     c.execute(BLANK_EDITS_OF, params![g, id, user.as_slice(), rank])?;
                     super::bot_events::suppress_edits_of(c, group_id, id, &user, None)?;
-                    super::removals::drop_held_edits(c, group_id, id, Some(&user), i64::MIN, rank)?;
+                    super::removals::drop_held_edits(
+                        c,
+                        group_id,
+                        target,
+                        Some(&user),
+                        i64::MIN,
+                        rank,
+                    )?;
                 }
             }
             _ => {}
@@ -356,23 +370,25 @@ pub(super) fn refold(
     } else {
         false
     };
-    if t.status == 2 && matches!(scope, FoldScope::Delete { .. } | FoldScope::Full) {
-        // The author's own delete is one this device can check, so it takes over from an unverified removal. One that
-        // does not count (dropped by the instance, or a less trusted copy) releases nothing.
-        if author_deleted && super::removals::forget_unverified(c, group_id, t.seq)? {
-            return refold(c, group_id, target, scope, trigger, own);
-        }
-        if matches!(scope, FoldScope::Delete { .. }) {
-            return Ok(());
-        }
+    // The author's own delete is one this device can check, so it takes over from an unverified removal. One that does
+    // not count (dropped by the instance, or a less trusted copy) releases nothing.
+    if t.status == 2
+        && author_deleted
+        && matches!(scope, FoldScope::Delete { .. } | FoldScope::Full)
+        && super::removals::forget_unverified(c, group_id, t.seq)?
+    {
+        return refold(c, group_id, target, scope, trigger, own);
     }
     if t.status == 2 && !matches!(scope, FoldScope::Full) {
-        if let Some(tr) = trigger {
-            if tr.ty == 1 {
+        // An edit that comes later, whoever sent it, shares the message's fate. Its own row alone is written: the others
+        // were when the message was.
+        if let Some(tr) = trigger.filter(|tr| tr.ty == 1) {
+            if super::removals::is_only_hidden(c, group_id, t.seq)? {
+                super::removals::set_row_aside(c, group_id, tr.seq as i64, t.seq)?;
+            } else {
                 c.execute("UPDATE app_messages SET body = '', envelope = NULL WHERE group_id = ?1 AND seq = ?2", params![g, tr.seq as i64])?;
                 super::bot_events::suppress_source(c, group_id, tr.seq as i64)?;
             }
-            return Ok(());
         }
         return Ok(());
     }
@@ -393,14 +409,9 @@ pub(super) fn refold(
         {
             record_purge(c, group_id, t.seq, &[])?;
         }
-        c.execute("UPDATE app_messages SET status = 2, body = '', envelope = NULL, reason = '', edit_body = NULL, edit_seq = 0 WHERE group_id = ?1 AND seq = ?2", params![g, t.seq as i64])?;
-        super::bot_events::suppress_source(c, group_id, t.seq as i64)?;
-        if let Some(user) = t.sender_user {
-            c.execute(BLANK_EDITS, params![g, id, user.as_slice(), bound])?;
-            super::bot_events::suppress_edits_of(c, group_id, id, &user, Some(bound))?;
-            if author_deleted || !super::removals::is_unverified(c, group_id, t.seq)? {
-                super::removals::drop_held_edits(c, group_id, id, Some(&user), bound, 0)?;
-            }
+        // The rows of a message that is only hidden were set aside already.
+        if !super::removals::is_only_hidden(c, group_id, t.seq)? {
+            super::removals::wipe(c, group_id, t.seq)?;
         }
         c.execute(
             "DELETE FROM app_reactions WHERE group_id = ?1 AND target = ?2",

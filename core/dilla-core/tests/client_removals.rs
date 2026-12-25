@@ -560,33 +560,77 @@ fn a_delete_the_instance_dropped_releases_nothing() {
     assert_eq!(lab.count("app_removal_held WHERE body='own zebra'"), 1);
 }
 
-/// An edit held before its message arrives, and the message's removal cannot be checked: the edit's text is set aside.
-#[test]
-fn an_edit_that_came_before_its_hidden_message_is_kept() {
+/// Mod's message `late zebra` waits at the relay, and Alice's store has Mod's edit of it already, as the archive brings
+/// it. Answers the lab, and the seqs of both.
+fn edit_first() -> (Lab, u64, u64) {
+    const EDIT: u64 = 900;
     let mut lab = lab();
     let seq = lab.m.send(&mut lab.relay, "late zebra");
-    let entry = lab.entry(1, seq, &lab.phone, |_| ());
-    lab.a.core.ingest_removals(&GROUP, &[entry]).unwrap();
-    // A restored copy of the edit, which the archive brought first.
     lab.sql(
         "INSERT INTO app_messages(group_id,seq,epoch,recv_ts,status,sender_user,sender_device,msg_id,type,body, \
-         franking_tag,reply_to,provenance,archived) VALUES(?1,900,0,0,0,?2,?3,?4,1,?5,zeroblob(32),?6,1,1)",
+         franking_tag,reply_to,provenance,archived) VALUES(?1,?7,0,0,0,?2,?3,?4,1,?5,zeroblob(32),?6,1,1)",
         params![
             GROUP.as_slice(),
             lab.m.user.as_slice(),
             lab.m.device.as_slice(),
             [0x5du8; 16].as_slice(),
-            EDITED,
-            [0x5au8; 16].as_slice()
+            PEER_EDIT,
+            [0x5au8; 16].as_slice(),
+            EDIT as i64
         ],
     );
+    (lab, seq, EDIT)
+}
+
+/// An edit held before its message arrives, and the message's removal cannot be checked: both texts are set aside. The
+/// instance's `message.deleted` then takes both.
+#[test]
+fn an_edit_that_came_before_its_hidden_message_is_kept() {
+    let (mut lab, seq, _) = edit_first();
+    let entry = lab.entry(1, seq, &lab.phone, |_| ());
+    lab.a.core.ingest_removals(&GROUP, &[entry]).unwrap();
     lab.a.sync(&lab.relay);
     assert_eq!(lab.a.row_at(&GROUP, seq).reason, UNVERIFIED);
+    for text in ["late zebra", PEER_EDIT] {
+        assert_eq!(
+            lab.count(&format!("app_removal_held WHERE body='{text}'")),
+            1
+        );
+        assert_eq!(lab.count(&format!("app_messages WHERE body='{text}'")), 0);
+    }
+    lab.a.core.message_deleted(&GROUP, seq).unwrap();
+    assert_eq!(holds(&lab, "late zebra") + holds(&lab, PEER_EDIT), 0);
+}
+
+/// An edit hidden by itself, before a message whose removal is verified arrives: the edit's text set aside goes too.
+#[test]
+fn a_removed_message_that_comes_late_takes_the_held_text_of_its_edit() {
+    let (mut lab, seq, edit) = edit_first();
+    let page = [lab.entry(1, edit, &lab.phone, |_| ()), lab.verified(2, seq)];
+    lab.a.core.ingest_removals(&GROUP, &page).unwrap();
+    assert_eq!(holds(&lab, PEER_EDIT), 1);
+    lab.a.sync(&lab.relay);
+    assert_eq!(lab.a.row_at(&GROUP, seq).status, 2);
+    assert_eq!(holds(&lab, "late zebra") + holds(&lab, PEER_EDIT), 0);
+}
+
+/// An edit that comes after its message was hidden is set aside too, not lost.
+#[test]
+fn an_edit_of_a_hidden_message_is_kept() {
+    let mut lab = lab();
+    let seq = lab.m.send(&mut lab.relay, "peer zebra");
+    lab.a.sync(&lab.relay);
+    let entry = lab.entry(1, seq, &lab.phone, |_| ());
+    lab.a.core.ingest_removals(&GROUP, &[entry]).unwrap();
+    let edit = fold_envelope([0x5d; 16], EnvelopeType::Edit, Some([0x5a; 16]), PEER_EDIT);
+    lab.m.send_envelope(&mut lab.relay, &edit);
+    lab.a.sync(&lab.relay);
+    let kept = format!("app_removal_held WHERE body='{PEER_EDIT}'");
+    assert_eq!(lab.count(&kept), 1);
     assert_eq!(
-        lab.count("app_removal_held WHERE seq=900 AND body='zebra finch'"),
-        1
+        lab.count(&format!("app_messages WHERE body='{PEER_EDIT}'")),
+        0
     );
-    assert_eq!(lab.count("app_messages WHERE seq=900 AND body<>''"), 0);
 }
 
 /// A message that comes after its unverified removal is a deleted one, and stays out of the archive.

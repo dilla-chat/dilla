@@ -1,7 +1,7 @@
 //! Durable server-authoritative moderation removals.
 
 use super::error::{E_CORE_INPUT, E_CORE_NOT_FOUND};
-use super::fold::{self, FoldScope};
+use super::fold;
 use super::{ClientCore, ClientError};
 use crate::bot::RemovalProof;
 use crate::identity::{CredentialIdentity, DeviceList};
@@ -10,7 +10,6 @@ use crate::mls::StorageError;
 use ed25519_dalek::{Signature, VerifyingKey};
 use rusqlite::{OptionalExtension, params};
 
-type StoredTarget = (Option<i64>, Option<Vec<u8>>, Option<Vec<u8>>);
 type CachedActorList = (i64, Vec<u8>, Option<Vec<u8>>);
 
 pub(super) struct TrustedActor {
@@ -267,20 +266,10 @@ pub(super) fn ingest(
                 }
                 c.execute("INSERT INTO app_removal_entries(group_id,revision,seq,proof,signature,accepted_at) VALUES(?1,?2,?3,?4,?5,?6)",
                     params![group_id.as_slice(), rev, target, entry.proof, entry.signature.as_slice(), entry.accepted_at as i64])?;
-                // A later revision may repeat a target: the first tombstone stays the authoritative one. Only a
-                // verified entry for a target hidden without a check still has something to do.
-                let first = c.execute(
-                    "INSERT OR IGNORE INTO app_removal_tombstones(group_id,seq,revision) VALUES(?1,?2,?3)",
-                    params![group_id.as_slice(), target, rev],
-                )? > 0;
                 if *verified {
                     mark_matching_manual_evidence(c, group_id, proof)?;
-                    if first || forget_unverified(c, group_id, proof.target_seq)? {
-                        remove(c, group_id, proof.target_seq, &own.user_id)?;
-                    }
-                } else if first {
-                    hide(c, group_id, proof.target_seq, rev)?;
                 }
+                apply_removal(c, group_id, proof.target_seq, rev, *verified, &own.user_id)?;
                 cursor = rev;
                 c.execute("INSERT INTO app_removal_cursor(group_id,revision) VALUES(?1,?2) ON CONFLICT(group_id) DO UPDATE SET revision=excluded.revision",
                     params![group_id.as_slice(), cursor])?;
@@ -298,18 +287,63 @@ pub(super) fn ingest(
     })
 }
 
-/// A verified removal of the message at `seq`: its text and its edits' are gone from the store, and this device deletes
-/// the files of its own message.
-fn remove(
+/// Applies the feed's entry `revision` for the message at `seq`. A later revision may repeat a target: the first tombstone
+/// stays the authoritative one, and only a verified entry for a target hidden without a check still has something to do.
+fn apply_removal(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+    revision: i64,
+    verified: bool,
+    own_user: &[u8; 16],
+) -> Result<(), StorageError> {
+    let first = c.execute(
+        "INSERT OR IGNORE INTO app_removal_tombstones(group_id,seq,revision) VALUES(?1,?2,?3)",
+        params![group_id.as_slice(), seq as i64, revision],
+    )? > 0;
+    if !verified {
+        return if first {
+            hide(c, group_id, seq, revision)
+        } else {
+            Ok(())
+        };
+    }
+    if first || forget_unverified(c, group_id, seq)? {
+        delete_checked(c, group_id, seq, own_user, Edits::Anyones)?;
+    }
+    Ok(())
+}
+
+/// Whose edits of a message a checked deletion of it takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Edits {
+    /// Of anyone who sent one: a verified removal.
+    Anyones,
+    /// Of its author: the instance's own word (`message.deleted`, a deleted row).
+    Authors,
+}
+
+/// Where a deletion this device can check applies to the row at `seq`: a verified removal, the instance's
+/// `message.deleted` or deleted row, or the arrival of a message that was removed before. The author's own delete comes
+/// through the fold, and both end in [`wipe`]. No text of the message or of its edits is left, shown or set aside, and
+/// this device deletes the files of its own message. Answers whether the row still held anything, `None` without a row.
+pub(super) fn delete_checked(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
     seq: u64,
     own_user: &[u8; 16],
-) -> Result<(), StorageError> {
+    edits: Edits,
+) -> Result<Option<bool>, StorageError> {
     let at = params![group_id.as_slice(), seq as i64];
+    // Everyone's edits were set aside with a hidden message, so everyone's go with it.
+    let edits = if is_only_hidden(c, group_id, seq)? {
+        Edits::Anyones
+    } else {
+        edits
+    };
     release_held(c, group_id, seq)?;
+    // Before the row is blanked: it names the files.
     fold::record_own_purge(c, group_id, seq, own_user)?;
-    blank(c, group_id, seq, false)?;
     c.execute(
         "DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2",
         at,
@@ -319,7 +353,164 @@ fn remove(
         "DELETE FROM app_awaiting_kind WHERE group_id=?1 AND seq=?2",
         at,
     )?;
+    let Some(row) = stored_target(c, group_id, seq)? else {
+        return Ok(None);
+    };
+    // The deletions travel in the archive (ruling R55): a row that held anything is archived again.
+    c.execute(
+        "UPDATE app_messages SET archived=0 WHERE group_id=?1 AND seq=?2 AND status<>2",
+        at,
+    )?;
+    if let Some(id) = row.message(c, group_id, seq)? {
+        let author = (edits == Edits::Authors).then_some(row.sender).flatten();
+        c.execute(
+            "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='',archived=CASE WHEN status=2 THEN archived ELSE 0 END \
+             WHERE group_id=?1 AND reply_to=?2 AND type=1 AND (?3 IS NULL OR sender_user=?3) AND (?4 IS NULL OR seq>?4)",
+            params![
+                group_id.as_slice(),
+                id.as_slice(),
+                author.as_ref().map(<[u8; 16]>::as_slice),
+                author.map(|_| seq as i64)
+            ],
+        )?;
+        drop_held_edits(c, group_id, &id, author.as_ref(), i64::MIN, 0)?;
+    }
+    wipe(c, group_id, seq)?;
+    row.refold(c, group_id)?;
+    super::search::index_fold(c, group_id, seq)?;
+    Ok(Some(row.status != 2))
+}
+
+/// The one place that wipes a deleted message: the row at `seq` becomes a deleted one, and no text of it or of its
+/// author's edits of it is left, in the rows, in a Bot's queue or set aside.
+pub(super) fn wipe(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<(), StorageError> {
+    c.execute(
+        "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='',edit_body=NULL,edit_seq=0 WHERE group_id=?1 AND seq=?2",
+        params![group_id.as_slice(), seq as i64],
+    )?;
+    super::bot_events::suppress_source(c, group_id, seq as i64)?;
+    if let Some(row) = stored_target(c, group_id, seq)?
+        && let Some(id) = row.message(c, group_id, seq)?
+        && let Some(author) = row.sender
+    {
+        super::bot_events::suppress_edits_of(c, group_id, &id, &author, Some(seq as i64))?;
+        c.execute(
+            fold::BLANK_EDITS,
+            params![
+                group_id.as_slice(),
+                id.as_slice(),
+                author.as_slice(),
+                seq as i64
+            ],
+        )?;
+    }
+    drop_held(c, group_id, seq)
+}
+
+/// Drops what is set aside of the row at `seq`: its own text, also where it stands as an edit's text on the message it
+/// edits, and its author's edits.
+pub(super) fn drop_held(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<(), StorageError> {
+    let at = params![group_id.as_slice(), seq as i64];
+    if let Some(row) = stored_target(c, group_id, seq)?
+        && let Some(id) = row.message(c, group_id, seq)?
+        && let Some(author) = row.sender
+    {
+        drop_held_edits(c, group_id, &id, Some(&author), seq as i64, 0)?;
+    }
+    c.execute(
+        "DELETE FROM app_removal_held WHERE group_id=?1 AND ?2 IN (target,seq)",
+        at,
+    )?;
+    c.execute(
+        "UPDATE app_removal_held SET edit_body=NULL,edit_seq=0 WHERE group_id=?1 AND edit_seq=?2",
+        at,
+    )?;
     Ok(())
+}
+
+/// Drops what is set aside of the edits of `target`: those of `author` (of anyone, without one) after `after` whose
+/// provenance is `rank` or a less trusted one.
+pub(super) fn drop_held_edits(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    target: &[u8; 16],
+    author: Option<&[u8; 16]>,
+    after: i64,
+    rank: i64,
+) -> Result<(), StorageError> {
+    c.execute(
+        "DELETE FROM app_removal_held WHERE group_id=?1 AND seq IN (SELECT e.seq FROM app_messages e \
+         INDEXED BY app_messages_by_reply WHERE e.group_id=?1 AND e.reply_to=?2 AND e.type=1 \
+         AND (?3 IS NULL OR e.sender_user=?3) AND e.seq>?4 AND e.provenance>=?5)",
+        params![
+            group_id.as_slice(),
+            target.as_slice(),
+            author.map(|a| a.as_slice()),
+            after,
+            rank
+        ],
+    )?;
+    Ok(())
+}
+
+/// The row at a seq, as a deletion of it reads it.
+struct StoredTarget {
+    status: i64,
+    kind: Option<i64>,
+    id: Option<[u8; 16]>,
+    reply_to: Option<[u8; 16]>,
+    sender: Option<[u8; 16]>,
+}
+
+fn stored_target(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<Option<StoredTarget>, StorageError> {
+    Ok(c.query_row(
+        "SELECT status,type,msg_id,reply_to,sender_user FROM app_messages WHERE group_id=?1 AND seq=?2",
+        params![group_id.as_slice(), seq as i64],
+        |r| {
+            Ok(StoredTarget {
+                status: r.get(0)?,
+                kind: r.get(1)?,
+                id: r.get(2)?,
+                reply_to: r.get(3)?,
+                sender: r.get(4)?,
+            })
+        },
+    )
+    .optional()?)
+}
+
+impl StoredTarget {
+    /// The id its edits name, when this row at `seq` is the message they edit: a repeat of a message leaves the
+    /// original's edits alone.
+    fn message(
+        &self,
+        c: &rusqlite::Connection,
+        group_id: &[u8; 16],
+        seq: u64,
+    ) -> Result<Option<[u8; 16]>, StorageError> {
+        let Some(id) = self.id.filter(|_| self.kind == Some(0)) else {
+            return Ok(None);
+        };
+        Ok(fold::resolve(c, group_id, &id)?
+            .filter(|t| t.seq == seq)
+            .map(|_| id))
+    }
+
+    fn refold(&self, c: &rusqlite::Connection, group_id: &[u8; 16]) -> Result<(), StorageError> {
+        super::messages::refold_shape(c, group_id, (self.kind, self.id, self.reply_to))
+    }
 }
 
 /// A removal whose signer this device cannot check: nobody sees or finds the message, and that is all. What the store
@@ -335,71 +526,73 @@ fn hide(
         "INSERT INTO app_removal_unverified(group_id,seq,revision) VALUES(?1,?2,?3)",
         params![group_id.as_slice(), seq as i64, revision],
     )?;
-    hold(c, group_id, seq)?;
-    blank(c, group_id, seq, true)
+    set_aside(c, group_id, seq)
 }
 
-/// Copies what the store holds of the message at `seq` and of its edits to `app_removal_held`.
-fn hold(c: &rusqlite::Connection, group_id: &[u8; 16], seq: u64) -> Result<(), StorageError> {
-    c.execute(
-        "INSERT INTO app_removal_held(group_id,seq,target,status,reason,body,edit_body,edit_seq,envelope,archived,event_body) \
-         SELECT m.group_id,m.seq,?2,m.status,m.reason,m.body,m.edit_body,m.edit_seq,m.envelope,m.archived, \
-         (SELECT b.original_body FROM app_bot_events b WHERE b.group_id=m.group_id AND b.source_seq=m.seq) \
-         FROM app_messages m WHERE m.group_id=?1 AND m.status<>2 AND (m.seq=?2 OR m.type=1 AND m.reply_to= \
-         (SELECT t.msg_id FROM app_messages t WHERE t.group_id=?1 AND t.seq=?2 AND t.type=0)) \
-         ON CONFLICT(group_id,seq) DO NOTHING",
-        params![group_id.as_slice(), seq as i64],
-    )?;
-    Ok(())
-}
-
-/// Shows the message at `seq`, and its edits, as deleted: no text is left in their rows. `unverified` keeps the deletion
-/// out of the archive.
-fn blank(
-    c: &rusqlite::Connection,
-    group_id: &[u8; 16],
-    seq: u64,
-    unverified: bool,
-) -> Result<(), StorageError> {
-    let target = seq as i64;
-    let stored: Option<StoredTarget> = c
-        .query_row(
-            "SELECT type,msg_id,reply_to FROM app_messages WHERE group_id=?1 AND seq=?2",
-            params![group_id.as_slice(), target],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    if let Some((Some(0), Some(msg_id), _)) = stored.as_ref() {
-        c.execute("UPDATE app_messages SET body='',envelope=NULL,status=2,reason='',archived=CASE WHEN status=2 THEN archived ELSE ?3 END WHERE group_id=?1 AND reply_to=?2 AND type=1",
-            params![group_id.as_slice(), msg_id, unverified])?;
-        if !unverified {
-            drop_held_edits(c, group_id, msg_id, None, i64::MIN, 0)?;
-        }
-    }
-    c.execute("UPDATE app_messages SET status=2,body='',edit_body=NULL,edit_seq=0,envelope=NULL,reason='',archived=CASE WHEN status=2 THEN archived ELSE ?3 END WHERE group_id=?1 AND seq=?2",
-        params![group_id.as_slice(), target, unverified])?;
-    super::bot_events::suppress_source(c, group_id, target)?;
-    if let Some((ty, msg, reply)) = stored
-        && let (Some(target_id), Some(ty)) = (
-            msg.as_deref().and_then(|v| <[u8; 16]>::try_from(v).ok()),
-            ty,
-        )
-        && let Some(fold_target) = fold::target_of(
-            Some(ty),
-            Some(target_id),
-            reply.as_deref().and_then(|v| <[u8; 16]>::try_from(v).ok()),
-        )
+/// Moves what the rows hold of the message at `seq`, and of its edits, to `app_removal_held`.
+fn set_aside(c: &rusqlite::Connection, group_id: &[u8; 16], seq: u64) -> Result<(), StorageError> {
+    let mut seqs = vec![seq as i64];
+    if let Some(row) = stored_target(c, group_id, seq)?
+        && let Some(id) = row.message(c, group_id, seq)?
     {
-        fold::refold(c, group_id, &fold_target, &FoldScope::Full, None, None)?;
+        let mut edits = c.prepare_cached(
+            "SELECT seq FROM app_messages INDEXED BY app_messages_by_reply WHERE group_id=?1 AND reply_to=?2 AND type=1 AND status<>2",
+        )?;
+        let edits = edits.query_map(params![group_id.as_slice(), id.as_slice()], |r| r.get(0))?;
+        seqs.extend(edits.collect::<Result<Vec<i64>, _>>()?);
+    }
+    for row in seqs {
+        set_row_aside(c, group_id, row, seq)?;
+    }
+    if let Some(row) = stored_target(c, group_id, seq)? {
+        row.refold(c, group_id)?;
     }
     super::search::index_fold(c, group_id, seq)
 }
 
-/// Puts back what [`hide`] moved aside for the row at `seq`, for a deletion that may wipe it: a verified removal, the
-/// author's own delete, or the instance's `message.deleted`. The caller blanks the rows in the same unit. What was moved
-/// aside elsewhere of its text goes here: a Bot's undelivered copy, an edit's text on the message it edits, and the
-/// author's edits that were hidden by themselves.
-pub(super) fn release_held(
+/// Moves what the row at `row` holds, the message at `target` or an edit of it, to `app_removal_held`. An edit that
+/// comes after its message was hidden is set aside by the fold with this.
+pub(super) fn set_row_aside(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    row: i64,
+    target: u64,
+) -> Result<(), StorageError> {
+    c.execute(
+            "INSERT INTO app_removal_held(group_id,seq,target,status,reason,body,edit_body,edit_seq,envelope,archived,event_body) \
+             SELECT m.group_id,m.seq,?3,m.status,m.reason,m.body,m.edit_body,m.edit_seq,m.envelope,m.archived, \
+             (SELECT b.original_body FROM app_bot_events b WHERE b.group_id=m.group_id AND b.source_seq=m.seq) \
+             FROM app_messages m WHERE m.group_id=?1 AND m.seq=?2 AND m.status<>2 ON CONFLICT(group_id,seq) DO NOTHING",
+            params![group_id.as_slice(), row, target as i64],
+        )?;
+    // Archived, so that the archive hears nothing of it.
+    c.execute(
+            "UPDATE app_messages SET status=2,body='',edit_body=NULL,edit_seq=0,envelope=NULL,reason='',archived=1 \
+             WHERE group_id=?1 AND seq=?2 AND status<>2",
+            params![group_id.as_slice(), row],
+        )?;
+    super::bot_events::suppress_source(c, group_id, row)?;
+    Ok(())
+}
+
+/// For a row that was just stored and folded at `seq`: a removal the feed named before it came applies now.
+pub(super) fn arrived(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+    own_user: &[u8; 16],
+) -> Result<(), StorageError> {
+    if is_unverified(c, group_id, seq)? {
+        set_aside(c, group_id, seq)?;
+    } else if is_tombstoned(c, group_id, seq)? {
+        delete_checked(c, group_id, seq, own_user, Edits::Anyones)?;
+    }
+    Ok(())
+}
+
+/// Puts back what [`set_aside`] moved for the message at `seq`: only [`delete_checked`], which wipes it in the same unit,
+/// and [`forget_unverified`] may.
+fn release_held(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
     seq: u64,
@@ -416,64 +609,11 @@ pub(super) fn release_held(
         "DELETE FROM app_removal_held WHERE group_id=?1 AND ?2 IN (target,seq)",
         at,
     )?;
-    c.execute(
-        "UPDATE app_removal_held SET edit_body=NULL,edit_seq=0 WHERE group_id=?1 AND edit_seq=?2",
-        at,
-    )?;
-    let message: Option<([u8; 16], Option<[u8; 16]>)> = c
-        .query_row(
-            "SELECT msg_id,sender_user FROM app_messages WHERE group_id=?1 AND seq=?2 AND type=0 AND msg_id IS NOT NULL",
-            at,
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    if let Some((id, Some(author))) = message
-        && fold::resolve(c, group_id, &id)?.is_some_and(|t| t.seq == seq)
-    {
-        drop_held_edits(c, group_id, &id, Some(&author), seq as i64, 0)?;
-    }
     Ok(())
 }
 
-/// Wipes the text set aside of the edits of `target`: those of `author` (of anyone, without one) after `after` whose
-/// provenance is `rank` or a less trusted one. For a deletion of the message that this device can check.
-pub(super) fn drop_held_edits(
-    c: &rusqlite::Connection,
-    group_id: &[u8; 16],
-    target: &[u8],
-    author: Option<&[u8; 16]>,
-    after: i64,
-    rank: i64,
-) -> Result<(), StorageError> {
-    c.execute(
-        "DELETE FROM app_removal_held WHERE group_id=?1 AND seq IN (SELECT e.seq FROM app_messages e \
-         INDEXED BY app_messages_by_reply WHERE e.group_id=?1 AND e.reply_to=?2 AND e.type=1 \
-         AND (?3 IS NULL OR e.sender_user=?3) AND e.seq>?4 AND e.provenance>=?5)",
-        params![
-            group_id.as_slice(),
-            target,
-            author.map(|a| a.as_slice()),
-            after,
-            rank
-        ],
-    )?;
-    Ok(())
-}
-
-/// Whether the removal of `seq` is one this device could not check.
-pub(super) fn is_unverified(
-    c: &rusqlite::Connection,
-    group_id: &[u8; 16],
-    seq: u64,
-) -> Result<bool, StorageError> {
-    Ok(c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM app_removal_unverified WHERE group_id=?1 AND seq=?2)",
-        params![group_id.as_slice(), seq as i64],
-        |r| r.get(0),
-    )?)
-}
-
-/// Ends the unverified removal of `seq`, for a deletion this device can check. Answers whether there was one.
+/// Ends the unverified removal of `seq`, for a deletion that counts and wipes the message in the same unit: a verified
+/// removal, or the author's own delete once the fold found one that counts. Answers whether there was one.
 pub(super) fn forget_unverified(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
@@ -486,23 +626,43 @@ pub(super) fn forget_unverified(
     )? > 0)
 }
 
-/// For the deleted marker just stored at `seq`: when its removal is unverified, the edits that came before it are set
-/// aside as [`hide`] does, and none of it goes to the archive.
-pub(super) fn keep_unverified_local(
+/// Whether the removal of `seq` is one this device could not check.
+pub(super) fn is_unverified(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
     seq: u64,
-) -> Result<(), StorageError> {
-    if !is_unverified(c, group_id, seq)? {
-        return Ok(());
-    }
-    hold(c, group_id, seq)?;
-    blank(c, group_id, seq, true)?;
-    c.execute(
-        "UPDATE app_messages SET archived=1 WHERE group_id=?1 AND seq=?2",
-        params![group_id.as_slice(), seq as i64],
-    )?;
-    Ok(())
+) -> Result<bool, StorageError> {
+    exists(c, "app_removal_unverified", group_id, seq)
+}
+
+/// Whether the message at `seq` is only hidden: its text is set aside, and no deletion this device can check took it.
+pub(super) fn is_only_hidden(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<bool, StorageError> {
+    Ok(is_unverified(c, group_id, seq)? && exists(c, "app_removal_held", group_id, seq)?)
+}
+
+/// Whether a removal of `seq` that this device checked came before the message: nothing of it is stored.
+pub(super) fn is_removed(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<bool, StorageError> {
+    Ok(is_tombstoned(c, group_id, seq)? && !is_unverified(c, group_id, seq)?)
+}
+
+fn exists(
+    c: &rusqlite::Connection,
+    table: &str,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<bool, StorageError> {
+    Ok(c.prepare_cached(&format!(
+        "SELECT EXISTS(SELECT 1 FROM {table} WHERE group_id=?1 AND seq=?2)"
+    ))?
+    .query_row(params![group_id.as_slice(), seq as i64], |r| r.get(0))?)
 }
 
 /// Only a proof that has passed `verify_entry_with_list` above can move the durable outbox to
@@ -525,11 +685,382 @@ pub(super) fn is_tombstoned(
     group_id: &[u8; 16],
     seq: u64,
 ) -> Result<bool, StorageError> {
-    Ok(c.query_row(
-        "SELECT 1 FROM app_removal_tombstones WHERE group_id=?1 AND seq=?2",
-        params![group_id.as_slice(), seq as i64],
-        |_| Ok(1_i64),
-    )
-    .optional()?
-    .is_some())
+    exists(c, "app_removal_tombstones", group_id, seq)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::archive::{Entry, restore_entry};
+    use super::super::messages::{
+        STATUS_DELETED, STATUS_OK, StoredMessage, insert_message, refold_insert,
+    };
+
+    use super::*;
+    use crate::envelope::{Envelope, EnvelopeType};
+    use crate::ids::MsgId;
+    use std::sync::{Arc, Mutex};
+
+    const G: [u8; 16] = [0x11; 16];
+    const CHANNEL: [u8; 16] = [0x22; 16];
+    const AUTHOR: [u8; 16] = [0x33; 16];
+    const DEVICE: [u8; 16] = [0x34; 16];
+    const ME: [u8; 16] = [0x44; 16];
+    const T: u64 = 10;
+    const E: u64 = 11;
+    const D: u64 = 12;
+    const ID: [u8; 16] = [0x55; 16];
+    const TEXT: &str = "zebra crossing";
+    const EDITED: &str = "zebra finch";
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Event {
+        /// The message, live, or restored from the archive.
+        Message,
+        /// The author's edit of it.
+        Edit,
+        Unverified,
+        Verified,
+        AuthorsDelete,
+        /// `message.deleted`.
+        Frame,
+        /// The catch-up's deleted row, which has no content.
+        DeletedRow,
+    }
+    use Event::*;
+
+    /// A store with the text group, and what each event does to it, by the functions that sync, the archive and the
+    /// frames call.
+    struct Store {
+        core: ClientCore,
+        restored: bool,
+        revision: i64,
+        /// The instance deleted the message: it serves no content of it from then on.
+        deleted: bool,
+    }
+
+    impl Store {
+        fn new(restored: bool) -> Self {
+            let conn = rusqlite::Connection::open_in_memory().expect("sqlite");
+            let mut core = ClientCore::open(Arc::new(Mutex::new(conn))).expect("core");
+            write(&mut core, |c| {
+                c.execute(
+                    "INSERT INTO app_groups(group_id,kind,target_id,state) VALUES(?1,0,?2,2)",
+                    params![G.as_slice(), CHANNEL.as_slice()],
+                )?;
+                Ok(())
+            });
+            Self {
+                core,
+                restored,
+                revision: 0,
+                deleted: false,
+            }
+        }
+
+        fn arrive(&mut self, seq: u64, kind: EnvelopeType, body: &str) {
+            let of_message = kind != EnvelopeType::Message;
+            let env = Envelope {
+                msg_id: MsgId::from_bytes(if of_message { [seq as u8; 16] } else { ID }),
+                reply_to: of_message.then(|| MsgId::from_bytes(ID)),
+                v: 1,
+                kind,
+                thread_id: None,
+                body: body.to_owned(),
+                attachments: Vec::new(),
+                previews: Vec::new(),
+                k_f: [6; 32],
+            };
+            let bytes = env.encode().expect("envelope");
+            let restored = self.restored;
+            write(&mut self.core, |c| {
+                if restored {
+                    let entry = Entry {
+                        group_id: G,
+                        channel_id: CHANNEL,
+                        epoch: 1,
+                        seq,
+                        sender_user: Some(AUTHOR),
+                        sender_device: DEVICE,
+                        recv_ts: 1,
+                        envelope: Some(&bytes),
+                        provenance: 0,
+                        shared_by: None,
+                    };
+                    return restore_entry(c, &entry).map(|_| ());
+                }
+                let removed = is_removed(c, &G, seq)?;
+                insert_message(
+                    c,
+                    &StoredMessage {
+                        group_id: &G,
+                        seq,
+                        epoch: 1,
+                        recv_ts: 1,
+                        status: if removed { STATUS_DELETED } else { STATUS_OK },
+                        reason: "",
+                        sender_user: Some(&AUTHOR),
+                        sender_device: &DEVICE,
+                        sender_leaf: Some(1),
+                        sender_sig_key: Some(&[7; 32]),
+                        sender_kind: Some(0),
+                        sender_tier: Some(1),
+                        msg_id: Some(env.msg_id.as_bytes()),
+                        ty: Some(env.kind.as_u8()),
+                        reply_to: env.reply_to.as_ref().map(MsgId::as_bytes),
+                        thread_id: None,
+                        body: if removed { "" } else { &env.body },
+                        envelope: (!removed).then_some(bytes.as_slice()),
+                        franking_tag: &[0; 32],
+                        mention: false,
+                    },
+                )?;
+                if !removed {
+                    refold_insert(c, &G, seq, &env, &AUTHOR, &DEVICE, None)?;
+                }
+                arrived(c, &G, seq, &ME)
+            });
+        }
+
+        fn run(&mut self, event: Event) {
+            match event {
+                Message if self.deleted && !self.restored => self.run(DeletedRow),
+                Message => self.arrive(T, EnvelopeType::Message, TEXT),
+                Edit => self.arrive(E, EnvelopeType::Edit, EDITED),
+                AuthorsDelete => self.arrive(D, EnvelopeType::Delete, ""),
+                Unverified | Verified => {
+                    self.revision += 1;
+                    let revision = self.revision;
+                    write(&mut self.core, |c| {
+                        apply_removal(c, &G, T, revision, event == Verified, &ME)
+                    });
+                }
+                Frame => {
+                    self.deleted = true;
+                    write(&mut self.core, |c| {
+                        delete_checked(c, &G, T, &ME, Edits::Authors).map(|_| ())
+                    });
+                }
+                DeletedRow => {
+                    self.deleted = true;
+                    write(&mut self.core, |c| {
+                        if delete_checked(c, &G, T, &ME, Edits::Authors)?.is_none() {
+                            insert_message(c, &nothing_of(T))?;
+                        }
+                        arrived(c, &G, T, &ME)
+                    });
+                }
+            }
+        }
+
+        fn count(&self, sql: &str) -> i64 {
+            self.core
+                .read(|c| Ok(c.query_row(sql, [], |r| r.get(0))?))
+                .expect(sql)
+        }
+
+        /// The places of the store that hold a text of the message or of its edit.
+        fn texts(&self, table: &str) -> i64 {
+            self.count(&format!(
+                "SELECT COUNT(*) FROM {table} WHERE body<>'' OR edit_body<>'' OR length(envelope)>0 AND seq<>{D}"
+            ))
+        }
+
+        fn message(&self) -> i64 {
+            self.count("SELECT COALESCE((SELECT status FROM app_messages WHERE seq=10),-1)")
+        }
+
+        fn found(&self) -> i64 {
+            self.count("SELECT COUNT(*) FROM app_search_rows")
+        }
+    }
+
+    fn write(
+        core: &mut ClientCore,
+        f: impl FnOnce(&rusqlite::Connection) -> Result<(), StorageError>,
+    ) {
+        core.write(|_, u| Ok(u.with_conn(f)?)).expect("write");
+    }
+
+    /// The row of a message the instance serves nothing of.
+    fn nothing_of(seq: u64) -> StoredMessage<'static> {
+        StoredMessage {
+            group_id: &G,
+            seq,
+            epoch: 0,
+            recv_ts: 1,
+            status: STATUS_DELETED,
+            reason: "",
+            sender_user: None,
+            sender_device: &DEVICE,
+            sender_leaf: None,
+            sender_sig_key: None,
+            sender_kind: None,
+            sender_tier: None,
+            msg_id: None,
+            ty: None,
+            reply_to: None,
+            thread_id: None,
+            body: "",
+            envelope: None,
+            franking_tag: &[0; 32],
+            mention: false,
+        }
+    }
+
+    fn orders(events: &[Event]) -> Vec<Vec<Event>> {
+        if events.is_empty() {
+            return vec![vec![]];
+        }
+        (0..events.len())
+            .flat_map(|i| {
+                let mut rest = events.to_vec();
+                let first = rest.remove(i);
+                orders(&rest).into_iter().map(move |mut o| {
+                    o.insert(0, first);
+                    o
+                })
+            })
+            .collect()
+    }
+
+    /// Every order of a message, its edit, its unverified removal and a deletion of it that this device can check, by
+    /// each of the four paths, live and restored: no text is left, and nothing shows the message again.
+    #[test]
+    fn a_checked_deletion_leaves_no_text_in_any_order() {
+        let mut runs = 0;
+        let mut unlinked = 0;
+        for restored in [false, true] {
+            for deletion in [Verified, AuthorsDelete, Frame, DeletedRow] {
+                for order in orders(&[Message, Edit, Unverified, deletion]) {
+                    let at = |e| order.iter().position(|x| *x == e).unwrap();
+                    // A `message.deleted` for a message this device never held leaves no trace, as ever: a copy the
+                    // archive restores later is then a message like any other, until the feed names it.
+                    let unheard = restored && deletion == Frame && at(Frame) < at(Message);
+                    let mut store = Store::new(restored);
+                    let mut gone = false;
+                    for event in &order {
+                        store.run(*event);
+                        gone |= *event == Unverified || *event == deletion && !unheard;
+                        if gone {
+                            assert_ne!(store.message(), 0, "{order:?} after {event:?}");
+                            assert_eq!(store.found(), 0, "{order:?} after {event:?}");
+                        }
+                    }
+                    let what = format!("{order:?} restored {restored}");
+                    if unheard {
+                        continue;
+                    }
+                    let left = store.texts("app_messages");
+                    let named = store.count(
+                        "SELECT COUNT(*) FROM app_messages WHERE seq=10 AND msg_id IS NOT NULL",
+                    );
+                    if named == 0 && deletion != AuthorsDelete {
+                        // The message's id never reached this device, so nothing says whose edit the edit is. It shows
+                        // nowhere.
+                        assert!(
+                            at(deletion) < at(Message) || at(Unverified) < at(Message),
+                            "{what}"
+                        );
+                        assert!(left <= 1, "{what}");
+                        unlinked += 1;
+                    } else {
+                        assert_eq!(left, 0, "{what}");
+                    }
+                    assert_eq!(store.texts("app_removal_held"), 0, "{what}");
+                    runs += 1;
+                }
+            }
+        }
+        assert_eq!(runs, 180);
+        assert_eq!(unlinked, 60);
+    }
+
+    /// A repeat of a message, hidden, leaves the original and its edit as they are.
+    #[test]
+    fn a_hidden_repeat_leaves_the_originals_edit_alone() {
+        let mut store = Store::new(false);
+        store.run(Message);
+        store.run(Edit);
+        store.arrive(20, EnvelopeType::Message, TEXT);
+        write(&mut store.core, |c| apply_removal(c, &G, 20, 1, false, &ME));
+        let shown = "SELECT COUNT(*) FROM app_messages WHERE seq=10 AND status=0 AND edit_body='zebra finch'";
+        assert_eq!(store.count(shown), 1);
+        assert_eq!(store.count("SELECT COUNT(*) FROM app_removal_held"), 1);
+    }
+
+    /// What is set aside goes with the rows it came from: when the sender's device is refused, and when the archive says
+    /// the message was deleted.
+    #[test]
+    fn a_refused_device_or_the_archives_deletion_takes_what_is_set_aside() {
+        for restored in [false, true] {
+            let mut store = Store::new(restored);
+            for event in [Message, Edit, Unverified] {
+                store.run(event);
+            }
+            assert_eq!(store.texts("app_removal_held"), 2);
+            write(&mut store.core, |c| {
+                if !restored {
+                    let key = [7; 32];
+                    return super::super::trust::retract_signature(
+                        c,
+                        &G,
+                        &key,
+                        "E_DEVICE_UNLISTED",
+                    )
+                    .map(|_| ());
+                }
+                let entry = Entry {
+                    group_id: G,
+                    channel_id: CHANNEL,
+                    epoch: 1,
+                    seq: T,
+                    sender_user: Some(AUTHOR),
+                    sender_device: DEVICE,
+                    recv_ts: 1,
+                    envelope: None,
+                    provenance: 0,
+                    shared_by: None,
+                };
+                restore_entry(c, &entry).map(|_| ())
+            });
+            assert_eq!(store.count("SELECT COUNT(*) FROM app_removal_held"), 0);
+            assert_eq!(store.message(), 2);
+        }
+    }
+
+    /// The same orders without a deletion this device can check: nothing shows or finds the message, and its text and its
+    /// edit's are kept.
+    #[test]
+    fn an_unverified_removal_keeps_the_text_in_any_order() {
+        for restored in [false, true] {
+            for order in orders(&[Message, Edit, Unverified]) {
+                let mut store = Store::new(restored);
+                let mut hidden = false;
+                for event in &order {
+                    store.run(*event);
+                    hidden |= *event == Unverified;
+                    if hidden {
+                        assert_ne!(store.message(), 0, "{order:?} after {event:?}");
+                        assert_eq!(store.found(), 0, "{order:?} after {event:?}");
+                    }
+                }
+                let what = format!("{order:?} restored {restored}");
+                let late = order.iter().position(|e| *e == Message)
+                    > order.iter().position(|e| *e == Unverified);
+                if restored && late {
+                    // The archive brings back no removed message; it still has the text.
+                    assert_eq!(store.message(), -1, "{what}");
+                    continue;
+                }
+                assert_eq!(store.message(), 2, "{what}");
+                assert_eq!(store.texts("app_messages"), 0, "{what}");
+                for (seq, text) in [(T, TEXT), (E, EDITED)] {
+                    let kept = format!(
+                        "SELECT COUNT(*) FROM app_removal_held WHERE seq={seq} AND body='{text}'"
+                    );
+                    assert_eq!(store.count(&kept), 1, "{what}");
+                }
+            }
+        }
+    }
 }
