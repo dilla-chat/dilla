@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -21,6 +22,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/ds"
 	"github.com/dilla-chat/dilla/internal/gateway"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/obs"
 	"github.com/dilla-chat/dilla/internal/ops"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/sfu"
@@ -286,6 +288,7 @@ func mountRTC(mux *server.Mux, s SFU, gate RTCGate, trusted []netip.Prefix, limi
 		},
 		// Stream at once: /rtc is a WebSocket.
 		FlushInterval: -1,
+		ErrorLog:      obs.StdLogger(slog.Default()), // a broken signalling socket's line names both ends
 	}
 	rate := limiter.Config()
 	class := server.Class{Name: rtcRateClass, PerSecond: rate.UnauthPerSecond, Burst: rate.UnauthBurst}
