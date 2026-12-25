@@ -543,9 +543,14 @@ pub struct Socket {
 
 impl Socket {
     pub async fn open(host: &Host, p: &Person) -> Socket {
+        Self::connect(&host.public, &p.token).await
+    }
+
+    /// [`Socket::open`] on the session `token` of the instance at `public`.
+    pub async fn connect(public: &str, token: &str) -> Socket {
         let gateway = Arc::new(WsGateway::connect_with(
-            url::Url::parse(&host.public).unwrap(),
-            AuthToken::new(p.token.as_str()),
+            url::Url::parse(public).unwrap(),
+            AuthToken::new(token),
             GatewayOptions::default(),
         ));
         let requests = SocketRequests::new();

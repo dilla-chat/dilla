@@ -29,6 +29,9 @@ use dilla_client::testing::host::{self, Host, PASSWORD, Person};
 use dilla_core::cbor::{Encoder, decode_strict};
 use zeroize::Zeroizing;
 
+#[path = "support/world.rs"]
+mod world;
+
 const IGNORE: &str = "needs dillad";
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -669,6 +672,60 @@ async fn a_dm_message_is_edited_deleted_pinned_and_reacted_to() {
     let pins = |s: &AppState| s.messages.pins.get(&dm).map_or(0, Vec::len);
     b.messages().load_pins(dm).await.unwrap().expect("read");
     host::wait_for(&b, WAIT, "the pins list", |s| pins(s) == 1).await;
+
+    // Bob's edit and delete of Alice's message are refused on his device, and the server refuses the delete too (an edit it
+    // cannot tell from any other sealed message).
+    let theirs = b.messages();
+    for (what, answer) in [
+        ("edit", theirs.edit(dm, kept, "not mine".into())),
+        ("delete", theirs.delete(dm, kept)),
+    ] {
+        let refused = answer.await.unwrap();
+        assert!(
+            matches!(&refused, Err(dilla_client::ClientError::Sync(code)) if code == "E_CORE_INPUT"),
+            "{what}: {refused:?}"
+        );
+    }
+    let as_shown = |client: &Client| {
+        let s = client.state().borrow().clone();
+        let items = &s.timelines[&dm].items;
+        let item = items.iter().find(|i| i.msg_id == Some(kept)).unwrap();
+        (item.seq, item.state, item.body.clone(), item.edited)
+    };
+    let before = [&a, &b].map(as_shown);
+    let group = {
+        let core = b.core_handle();
+        let rows = core.lock().unwrap().groups().unwrap();
+        let rows = dilla_client::sync::GroupRow::decode_all(&rows).unwrap();
+        let of_dm = rows.iter().find(|g| g.kind == 0 && g.target_id == dm.0);
+        of_dm.expect("the DM's group").group_id
+    };
+    let path = format!(
+        "/v1/groups/{}/messages/{}",
+        host::hex(&group),
+        before[1].0.unwrap()
+    );
+    let socket = world::Socket::connect(&host.public, &bob.token).await;
+    let (status, refusal) = socket.request("DELETE", path, Vec::new()).await;
+    drop(socket);
+    let code = decode_strict(&refusal, |d| {
+        let len = d.array_len()?;
+        let code = d.text()?.to_owned();
+        for _ in 1..len {
+            d.skip()?;
+        }
+        Ok(code)
+    });
+    assert_eq!((status, code.unwrap().as_str()), (403, "E_NOT_UPLOADER"));
+    // A message from each side after it: whatever the refused ones had sent would have arrived first.
+    send_dm(&b, dm, "after the refusals").await;
+    send_dm(&a, dm, "seen").await;
+    for client in [&a, &b] {
+        reads(client, dm, UserId(bob.user_id), "after the refusals").await;
+        reads(client, dm, me, "seen").await;
+    }
+    assert_eq!([&a, &b].map(as_shown), before);
+    assert_eq!(before[1].2, "worth keeping");
 
     let (cfg, kc, _root) = new_device(&host, "dm-second");
     let mut enrol = Enrol::new(cfg.clone(), kc.clone()).unwrap();
