@@ -19,6 +19,7 @@ pub mod panel;
 pub mod session;
 mod stage;
 pub mod stats;
+mod stats_report;
 pub mod watching;
 mod your_share;
 

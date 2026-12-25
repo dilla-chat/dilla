@@ -3935,6 +3935,47 @@ fn the_app_joins_a_wss_room(cx: &mut TestAppContext) {
     );
 }
 
+/// The call statistics the app's own media loop sends (`screens/voice/stats_report.rs`): two reports about ten seconds
+/// apart are both accepted by the instance, each with a ping observed and none by a relay, which a loopback room never
+/// goes by. What a report's numbers are is pinned by that module's own tests: the instance's series hold no frame count.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_live_call_s_statistics_reports_are_accepted(cx: &mut TestAppContext) {
+    warnings_to_stderr();
+    let w = call_world("t-call-stats");
+    cx.update(dilla_desktop::install);
+    let a = window_for(cx, &w.alice);
+    let wa = a.window_id();
+    cx.update(|cx| voice::join(w.voice, wa, cx));
+    // No other call: the handover starts the join in its first turn.
+    cx.run_until_parked();
+    w.rt.block_on(until(
+        &w.alice,
+        "alice's media is up (its ping is read)",
+        |s| s.voice.call.phase == CallPhase::In && s.voice.call.ping_ms.is_some(),
+    ));
+    let accepted = |n: f64| {
+        let deadline = std::time::Instant::now() + CALL_WAIT;
+        while call_world::metric(&w._host, "dilla_call_stats_reports_total") < n {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "report {n} was never accepted"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    };
+    accepted(1.0);
+    // The instance's clock is the test's: the five seconds it wants between two reports pass here.
+    call_world::advance_clock(&w._host.control, 10, false);
+    accepted(2.0);
+    let metric = |name| call_world::metric(&w._host, name);
+    assert_eq!(
+        metric("dilla_call_rtt_seconds_count"),
+        metric("dilla_call_stats_reports_total")
+    );
+    assert_eq!(metric("dilla_call_relay_reports_total"), 0.0);
+}
+
 /// Prints this process's `warn` and `error` log records to stderr (the test shows them when it fails): the app's media
 /// layer says why a call's media did not start only in its log.
 fn warnings_to_stderr() {

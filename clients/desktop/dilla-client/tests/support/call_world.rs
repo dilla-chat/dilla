@@ -224,6 +224,7 @@ fn start_host_with(tag: &str, reachable: bool, wss: bool, departure: Option<u32>
         cmd.args(["-sfu-departure-timeout", &secs.to_string()]);
     }
     let mut child = cmd
+        .env("DILLA_METRICS_TOKEN", METRICS_TOKEN)
         .args(["-listen", listen, "-control", "127.0.0.1:0"])
         .args(["-log-level", "warn", "-production-acl", "-sfu"])
         .arg("-sfu-any-port")
@@ -284,6 +285,31 @@ impl Host {
             .trim_end_matches('/');
         format!("ws://{authority}{path}")
     }
+}
+
+/// The bearer token a test host's `/metrics` answers to.
+const METRICS_TOKEN: &str = "test-scrape";
+
+/// The value of the host's label-free series `name` (`GET /metrics`), 0 while it was never written.
+pub fn metric(host: &Host, name: &str) -> f64 {
+    let addr = host
+        .public
+        .split_once("://")
+        .map_or(host.public.as_str(), |(_, r)| r)
+        .trim_end_matches('/');
+    let mut s = TcpStream::connect(addr).unwrap();
+    write!(
+        s,
+        "GET /metrics HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {METRICS_TOKEN}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "the scrape is answered");
+    answer
+        .lines()
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))
+        .map_or(0.0, |v| v.trim().parse().expect("a number"))
 }
 
 /// `GET <control>/debug/clock`'s `now`: the host's fake clock, for the authenticator code.

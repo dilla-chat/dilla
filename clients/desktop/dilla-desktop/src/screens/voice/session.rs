@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use dilla_client::Client;
-use dilla_client::features::voice::{CallStatsReport, MediaLink, Voice};
+use dilla_client::features::voice::{MediaLink, Voice};
 use dilla_client::features::voice_prefs::values::{InputMode, NoisePreference, VoiceValues};
 use dilla_client::features::voice_prefs::volume::{GainState, gain_of};
 use dilla_client::state::voice::{CameraStart, LocalShare, SfuRemote, ShareSetting, VoiceNotice};
@@ -2088,7 +2088,9 @@ async fn in_call(
     let mut own_sending = false;
     // The remote devices with a verified audio track, and those with a video stream: the media peers the stage's tiles are.
     let mut peers = PeerSets::default();
-    let mut stats = tokio::time::interval(dilla_client::features::voice::STATS_EVERY);
+    let mut stats = tokio::time::interval(super::stats_report::REPORT_EVERY);
+    // What this call's reports have said so far: the call's counters start at zero, and so does this.
+    let mut reported = super::stats_report::Reported::default();
     let mut link_read = tokio::time::interval(LINK_EVERY);
     let mut ping: PingRead<'_, dilla_media::LinkRead> = PingRead::default();
     // The connection statistics' own 1 s read while they are open (Decision 2), apart from the dock's 2 s one above.
@@ -2416,6 +2418,7 @@ async fn in_call(
                             ctx.voice
                                 .set_loss(link.call_id, Some(read.loss_since(before)));
                         }
+                        reported.link_read(&read);
                         last_link = Some((now, read));
                     }
                     // session.ts `publishRtt`: the others see this device's ping through the instance.
@@ -2442,11 +2445,18 @@ async fn in_call(
                 }
                 _ = stats.tick() => {
                     let st = call.stats();
-                    ctx.voice.send_stats(CallStatsReport {
-                        frames_encrypted: st.encrypted.values().sum(),
-                        decrypt_failures: st.failed.values().sum(),
-                        ..CallStatsReport::default()
-                    });
+                    let totals = super::stats_report::Totals {
+                        encrypted: st.encrypted.values().sum(),
+                        failed: st.total_failed(),
+                    };
+                    let read = super::stats_report::current(last_link.as_ref(), Instant::now());
+                    // A report held back (no path known, throttled, offline) is counted in the next one.
+                    if let Some(read) = read
+                        && let Some(report) = reported.report(totals, read)
+                        && ctx.voice.send_stats(report)
+                    {
+                        reported.sent(&report, totals, read);
+                    }
                 }
             }
         }
