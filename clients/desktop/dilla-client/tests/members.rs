@@ -2578,13 +2578,14 @@ mod removal {
         }
         // The core's outbox is settled, and a late "Check or retry" still hears that it was removed.
         wait_settled(&bea, outcome.proof_request_id).await;
-        // A removal of the tombstone is refused before anything is signed.
+        // Asked again for the message it took away, she hears that verdict; nothing new is signed.
         let again = bea
             .moderation()
             .remove_message(ch, msg, seq, REASON, BODY)
             .await
             .expect("an answer");
-        assert_eq!(again.removal, Removal::Rejected(Refusal::Gone), "{again:?}");
+        assert_eq!(again.removal, Removal::Accepted, "{again:?}");
+        assert_eq!(again.proof_request_id, outcome.proof_request_id);
 
         // The owner (view_audit_log) reads the evidence back; nobody without view_audit_log may.
         let rows = evidence_of(&ada, c)

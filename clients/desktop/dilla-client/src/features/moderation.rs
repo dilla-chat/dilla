@@ -737,25 +737,37 @@ impl RemovalOutcome {
 /// answered from here then. In memory only, dropped with the client (a sign-out); the dialog does not outlive it either.
 /// Ids and verdicts, never a reason or an excerpt.
 #[derive(Default)]
-pub(crate) struct SettledRemovals(Mutex<VecDeque<RemovalOutcome>>);
+pub(crate) struct SettledRemovals(Mutex<VecDeque<(RemovalOutcome, Option<LogPlace>)>>);
+
+/// A message's place: its group, its id and its sequence.
+type LogPlace = ([u8; 16], [u8; 16], u64);
 
 impl SettledRemovals {
     /// Twice the unsettled removals the core holds (32): one resume that settles them all pushes none of its own out.
     const MAX: usize = 64;
 
-    /// Keeps `outcome`, over an earlier one of the same proof; the oldest goes at [`Self::MAX`].
-    fn note(&self, outcome: RemovalOutcome) {
+    /// Keeps `outcome`, over an earlier one of the same proof; the oldest goes at [`Self::MAX`]. `gone` is the message a
+    /// removal that landed took away.
+    fn note(&self, outcome: RemovalOutcome, gone: Option<LogPlace>) {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        held.retain(|o| o.proof_request_id != outcome.proof_request_id);
+        held.retain(|(o, _)| o.proof_request_id != outcome.proof_request_id);
         if held.len() == Self::MAX {
             held.pop_front();
         }
-        held.push_back(outcome);
+        held.push_back((outcome, gone));
     }
 
     fn of(&self, proof: [u8; 16]) -> Option<RemovalOutcome> {
         let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        held.iter().find(|o| o.proof_request_id == proof).copied()
+        let found = held.iter().find(|(o, _)| o.proof_request_id == proof);
+        found.map(|(o, _)| *o)
+    }
+
+    /// The removal of this person's that took the message at `place` away.
+    fn that_removed(&self, place: LogPlace) -> Option<RemovalOutcome> {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = held.iter().find(|(_, gone)| *gone == Some(place));
+        found.map(|(o, _)| *o)
     }
 }
 
@@ -891,7 +903,12 @@ async fn upload_evidence(
 async fn evidence_stored(inner: &Inner, proof: [u8; 16], request: [u8; 16]) {
     let (landed, stored) = (Removal::Accepted, Evidence::Accepted);
     let outcome = RemovalOutcome::new(landed, proof, Some(request), stored);
-    inner.settled_removals().note(outcome);
+    let row = removal_row(inner, move |r| r.proof_request_id == proof).await;
+    let gone = row.ok().flatten().map(|mut r| {
+        wipe(&mut r);
+        (r.group_id, r.message_id, r.target_sequence)
+    });
+    inner.settled_removals().note(outcome, gone);
     let _ = on_core(inner, move |c| {
         c.complete_manual_removal_evidence(&proof, now_s())
             .map_err(core_err)
@@ -948,7 +965,7 @@ fn on_resume(stale: bool) -> OnRefusal {
 async fn retire_unsent(inner: &Inner, proof: [u8; 16], now: u64) {
     inner
         .settled_removals()
-        .note(refused(proof, Refusal::Other));
+        .note(refused(proof, Refusal::Other), None);
     let _ = on_core(inner, move |c| {
         c.reject_unsubmitted_manual_removal(&proof, now)
             .map_err(core_err)
@@ -1024,7 +1041,7 @@ async fn post_proof(
         }
         Err(e) if retires(&e, on) => {
             let why = Refusal::of(&e);
-            inner.settled_removals().note(refused(proof, why));
+            inner.settled_removals().note(refused(proof, why), None);
             let _ = on_core(inner, move |c| {
                 c.reject_manual_removal(&proof, now_s()).map_err(core_err)
             })
@@ -1062,7 +1079,8 @@ impl Moderation {
     ///
     /// Checked first, as the worker checks: the bounds of the reason and excerpt, the channel's active community text
     /// group, the stored row (still readable, still `msg`), and the reader's `manage_messages` in this channel through the
-    /// one resolver (rights not read yet are E_NOT_READY). A message that is gone and a missing right are answered as the
+    /// one resolver (rights not read yet are E_NOT_READY). A message that is gone (unless a removal of this
+    /// person's took it away this session: that one's verdict is the answer) and a missing right are answered as the
     /// instance's refusal is, with nothing sent. A removal of this message already waiting in the core is resolved
     /// instead of signing another, unless its proof expired unsent. Then the core signs the proof and keeps it with the
     /// evidence before anything is sent; the proof is posted; and on its acceptance the evidence goes to the Bot. The
@@ -1143,7 +1161,12 @@ impl Moderation {
         })
         .await?;
         if !stored {
-            return Ok(refused_here(Refusal::Gone));
+            // Gone by this person's own removal, settled meanwhile, is not "nothing was removed" either.
+            let own = self
+                .inner
+                .settled_removals()
+                .that_removed((group, msg.0, seq));
+            return Ok(own.unwrap_or_else(|| refused_here(Refusal::Gone)));
         }
         let Some(bits) = viewer_channel_bits(&snapshot, channel) else {
             return Err(refusal(
@@ -1854,6 +1877,67 @@ mod removal_refusal_tests {
             (outcome.removal, outcome.proof_request_id),
             (Removal::Accepted, proof)
         );
+    }
+
+    /// Follow-up to r1: the resume settled that removal before the person asked again. The verdict it kept is for that
+    /// message only.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn asking_again_after_the_resume_settled_it_says_removed() {
+        let (script, inner, _, _keep) = scripted(seeded_state());
+        let gone = [77; 16];
+        let proof = expired(&inner, gone, 1, true).await;
+        on_core(&inner, move |c| {
+            c.mark_manual_removal_accepted(&proof).map_err(core_err)
+        })
+        .await
+        .unwrap();
+        evidence_stored(&inner, proof, [4; 16]).await;
+        // One that did not land says nothing of a message that is gone.
+        let refused = [78; 16];
+        let unsent = expired(&inner, refused, 2, false).await;
+        retire_unsent(&inner, unsent, now_s()).await;
+        assert!(removal_ids(&inner).await.unwrap().is_empty());
+        let moderation = Moderation::of(&inner);
+        for (msg, seq, expected) in [
+            (gone, 1, Removal::Accepted),
+            (gone, 2, Removal::Rejected(Refusal::Gone)),
+            (refused, 2, Removal::Rejected(Refusal::Gone)),
+            ([79; 16], 1, Removal::Rejected(Refusal::Gone)),
+        ] {
+            let outcome = moderation
+                .remove_message(ChannelId(SEED_CHANNEL), MessageId(msg), seq, "spam", "")
+                .await
+                .unwrap();
+            assert_eq!(outcome.removal, expected);
+        }
+        assert_eq!(script.written(), 0, "nothing is asked");
+    }
+
+    /// The kept verdicts: the 65th pushes out the one noted longest ago, whose dialog then reads "could not be confirmed"
+    /// (E_NOT_FOUND) and never a wrong verdict; and a later verdict of a proof replaces its earlier one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_oldest_verdict_makes_way_and_a_later_one_replaces_its_own() {
+        let (_script, inner, _, _keep) = scripted(seeded_state());
+        let settled = inner.settled_removals();
+        let last = SettledRemovals::MAX as u8;
+        for n in 1..=last {
+            settled.note(refused([n; 16], Refusal::Other), None);
+        }
+        let moderation = Moderation::of(&inner);
+        let first = moderation.resolve_removal([1; 16]).await.unwrap();
+        assert_eq!(first.removal, Removal::Rejected(Refusal::Other));
+        // The same proof again takes no second place: nothing is pushed out, and the later verdict is the answer.
+        let landed = RemovalOutcome::new(Removal::Accepted, [2; 16], None, Evidence::Accepted);
+        settled.note(landed, None);
+        assert_eq!(moderation.resolve_removal([2; 16]).await.unwrap(), landed);
+        assert!(moderation.resolve_removal([1; 16]).await.is_ok());
+
+        settled.note(refused([last + 1; 16], Refusal::Other), None);
+        let gone = moderation.resolve_removal([1; 16]).await.unwrap_err();
+        assert_eq!(gone.code, "E_NOT_FOUND");
+        for n in 2..=last + 1 {
+            assert!(moderation.resolve_removal([n; 16]).await.is_ok(), "{n}");
+        }
     }
 
     /// Fix round 2, n5: a post refused with a 429 may already have been written twice, the first landing. A next try that is
