@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import okhttp3.Dispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -13,6 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.Timeout
+import java.util.concurrent.Executors
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.measureTime
 
@@ -38,6 +40,14 @@ class HttpTest {
         for (body in bodies) assertEquals(DillaError(Origin.INSTANCE, "E_HTTP_502"), Http.refusal(Answer(502, body)))
     }
 
+    /** 48 characters, as the Swift client has it. */
+    @Test fun aCodeHasAnEnd() {
+        for ((length, isOne) in listOf(46 to true, 47 to false)) {
+            val code = "E_" + "A".repeat(length)
+            assertEquals(DillaError(Origin.INSTANCE, if (isOne) code else "E_HTTP_409"), refused(409, code))
+        }
+    }
+
     /** The client acts on its own codes and on the core's. The same word from an instance is another error. */
     @Test fun aCodeOfTheInstanceIsNeverTakenForALocalOne() {
         for (code in listOf("E_LIST_RACE", "E_STORE_LOCKED", "E_PANICKED", "E_DEVICE_UNLISTED", "E_UMK_CHANGED")) {
@@ -54,7 +64,12 @@ class HttpTest {
     @Test fun anAddressIsRefusedByTheDesktopsRules(): Unit = runBlocking {
         val rows = mapOf(
             "empty" to listOf(""),
-            "too long" to listOf("https://chat.example/${"a".repeat(2048)}"),
+            "too long, in bytes" to listOf("https://chat.example/${"a".repeat(2048)}", "https://chat.example/${"\u00e9".repeat(1020)}"),
+            // Two rules turn such a host into ASCII, and by OkHttp's old one it may be another server than the desktop's.
+            "a host that is not plain ASCII" to listOf(
+                "https://stra\u00dfe.example", "https://\u03bb\u03cc\u03b3\u03bf\u03c2.example", "https://chat\u200d.example", "https://chat\u00ad.example",
+                "https://stra%C3%9Fe.example", "https://%63hat.example", "http://\uff11\uff12\uff17.0.0.1", "https://\u0441hat.example",
+            ),
             "white space" to listOf(
                 " https://chat.example", "https://chat.example ", "https://chat.example/a b", "https://chat.\u00a0example",
                 "https://chat.example/\ufeff",
@@ -95,7 +110,7 @@ class HttpTest {
         }
         val insecure = listOf(
             "http://chat.example", "http://127.0.0.1.example", "http://localhost.example", "http://127.0.0.2", "http://192.168.1.2", "http://0.0.0.0",
-            "http://127.1", "http://2130706433", "http://[::2]", "http://[::ffff:127.0.0.1]", "http://\uff11\uff12\uff17.0.0.1",
+            "http://127.1", "http://2130706433", "http://[::2]", "http://[::ffff:127.0.0.1]",
         )
         for (typed in insecure) for (allowLoopback in listOf(false, true)) {
             assertEquals(typed, listOf("E_INSECURE", "E_INSECURE", "0"), asked(typed, allowLoopback))
@@ -122,7 +137,7 @@ class HttpTest {
         val id = "0123456789abcdef".repeat(2)
         val kept = mapOf(
             "" to "", "/" to "", "/team" to "/team", "/team/" to "/team", "/a/b%20c//" to "/a/b%20c", "/a@b" to "/a@b", "/.team/a..b" to "/.team/a..b",
-            "/assetsx" to "/assetsx", "/welcome" to "/welcome", "/c/$id" to "/c/$id", "/i/code" to "/i/code",
+            "/\u00e9" to "/%C3%A9", "/assetsx" to "/assetsx", "/welcome" to "/welcome", "/c/$id" to "/c/$id", "/i/code" to "/i/code",
         )
         for ((typed, path) in kept) for ((given, origin) in listOf("https://chat.example" to "chat.example", "HTTPS://Chat.Example:8443" to "chat.example:8443")) {
             assertEquals(listOf("https://$origin$path/v1/instance", "wss://$origin$path/gateway", "1"), asked(given + typed))
@@ -135,7 +150,7 @@ class HttpTest {
         assertFalse(error!!.stackTraceToString().contains("127.0.0.1"))
     }
 
-    private fun over(peer: Peer, seconds: Long = 30) = Http(peer.address, true, Limits(seconds = seconds))
+    private fun over(peer: Peer, seconds: Long? = null) = Http(peer.address, true, seconds?.let { Limits(seconds = it) })
     private val password = Cbor.Text("a password").encoded
 
     /** 307 sends the same body again: a server that points elsewhere would hand the password on. No route redirects, so
@@ -175,10 +190,13 @@ class HttpTest {
     }
 
     @Test fun anAnswerAtTheCeilingArrives(): Unit = runBlocking {
-        for ((status, size) in listOf("200 OK" to (5 shl 20), "404 Not Found" to (16 shl 10))) for (more in 0..1) {
+        for ((path, status, size) in listOf(
+            Triple("/v1/instance", "200 OK", 64 shl 10), Triple("/v1/users/a/device-list", "200 OK", 1 shl 20),
+            Triple("/v1/backups/0/0", "200 OK", 5 shl 20), Triple("/v1/backups/0/0", "404 Not Found", 16 shl 10),
+        )) for (more in 0..1) {
             Peer { hear(); say("HTTP/1.1 $status\r\nContent-Length: ${size + more}\r\n\r\n"); say(ByteArray(size + more)) }.use { peer ->
-                val answer = runCatching { over(peer).call("GET", "/v1/x", ok = setOf(200, 404)) }.getOrNull()
-                assertEquals(if (more == 0) size else null, answer?.body?.size)
+                val answer = runCatching { over(peer).call("GET", path, ok = setOf(200, 404)) }.getOrNull()
+                assertEquals(path, if (more == 0) size else null, answer?.body?.size)
             }
         }
     }
@@ -242,6 +260,27 @@ class HttpTest {
         }
     }
 
+    /** OkHttp refuses to send it, with an exception of Java's. */
+    @Test fun aTokenThatIsNoHeaderIsACode(): Unit = runBlocking {
+        for (token in listOf("a\nb", "a\u0000", "caf\u00e9")) {
+            var asked = 0
+            val http = Http("https://chat.example") { _, _ -> Answer(200, ByteArray(0)).also { asked++ } }
+            val error = failure { http.call("GET", "/v1/x", token = token) }
+            assertTrue("${error?.javaClass}", error is DillaError && asked == 0)
+        }
+    }
+
+    @Test fun aRequestThatWaitsCostsNothing(): Unit = runBlocking {
+        Peer { hear(); hold() }.use { peer ->
+            val request = async(Dispatchers.IO) { failure { over(peer).call("GET", "/v1/x") } }
+            eventually { peer.heard.isNotEmpty() }
+            assertEquals(emptyList<String>(), threadsNaming(peer))
+            val took = processorTime()
+            assertTrue("$took ms of 2000", took < 500)
+            request.cancel()
+        }
+    }
+
     @Test fun aCancelledRequestEndsAtOnce(): Unit = runBlocking {
         Peer { hear(); say("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\na"); hold() }.use { peer ->
             val request = async(Dispatchers.IO) { over(peer).call("GET", "/v1/x") }
@@ -259,13 +298,17 @@ class HttpTest {
     @Test fun aCancellationNeverEndsTheProgram(): Unit = runBlocking {
         Peer { while (true) { hear(); say("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na") } }.use { peer ->
             endsNoThread {
+                // The client's own threads would keep quiet about it.
+                val telling = instanceClient.newBuilder().dispatcher(Dispatcher(Executors.newCachedThreadPool())).build()
+                val http = Http(peer.address, true, exchange = exchangeOver(telling))
                 withContext(Dispatchers.IO) {
                     repeat(600) { round ->
-                        val request = async { over(peer).call("GET", "/v1/x") }
+                        val request = async { http.call("GET", "/v1/x") }
                         val until = System.nanoTime() + round * 5_000
                         while (System.nanoTime() < until) Thread.onSpinWait()
                         request.cancel()
-                        failure { request.await() }
+                        val error = failure { request.await() }
+                        assertTrue("$error", error == null || error is CancellationException)
                     }
                 }
             }

@@ -10,29 +10,33 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /**
- * A test host with one account, for one suite: an account may have 8 listed devices. scripts/swift-world.mjs makes both, and
- * ends them when this program does. The secrets are read here and never printed.
+ * A test host with one account, for one suite: an account may have 8 listed devices. scripts/swift-world.mjs makes three of them
+ * for all suites, and ends them when this program does. `variable` is the script's name for one. The secrets are read here and
+ * never printed.
  */
-class World : ExternalResource() {
-    private lateinit var process: Process
+class World(private val variable: String) : ExternalResource() {
     private lateinit var secrets: JsonObject
     private lateinit var control: String
     private var spent = 0L
 
+    companion object {
+        private val names = listOf("M0_SECRETS", "M0_UNFINISHED_SECRETS", "M0_SYNC_SECRETS")
+
+        /** Until this program lets go of the script's input. */
+        private val files: Map<String, File> by lazy {
+            val script = File(System.getenv("M0"), "scripts/swift-world.mjs").path
+            val process = ProcessBuilder("node", script, "sh", "-c", names.joinToString("; ") { "echo \"\$$it\"" } + "; read _ || true")
+                .redirectError(ProcessBuilder.Redirect.INHERIT).start()
+            val lines = process.inputStream.bufferedReader()
+            names.associateWith { File(CompletableFuture.supplyAsync(lines::readLine).get(5, TimeUnit.MINUTES) ?: error("no test host")) }
+        }
+    }
+
     override fun before() {
-        val script = File(System.getenv("M0"), "scripts/swift-world.mjs").path
-        process = ProcessBuilder("node", script, "sh", "-c", "echo \"\$M0_SECRETS\"; read _ || true")
-            .redirectError(ProcessBuilder.Redirect.INHERIT).start()
-        val path = CompletableFuture.supplyAsync { process.inputStream.bufferedReader().readLine() }.get(5, TimeUnit.MINUTES)
-        val file = File(path ?: error("the test host did not start"))
+        val file = files.getValue(variable)
         secrets = json(file.readText())
         control = json(File(file.parentFile, "world.json").readText())["control"].asString
         spent = secrets["totp_last"].asLong
-    }
-
-    override fun after() {
-        process.outputStream.close()
-        if (!process.waitFor(30, TimeUnit.SECONDS)) process.destroy()
     }
 
     private fun json(text: String) = JsonParser.parseString(text).asJsonObject

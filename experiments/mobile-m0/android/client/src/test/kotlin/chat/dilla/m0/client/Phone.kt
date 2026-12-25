@@ -9,12 +9,15 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** A phone with an empty store, in a folder of its own. */
-internal class Phone(private val server: String, private val world: World? = null) {
-    val keys = MemoryKeys()
+internal class Phone(private val server: String, private val world: World? = null, val keys: MemoryKeys = MemoryKeys()) {
     val wire = Wire()
     val data: File = Files.createTempDirectory("m0-phone").toFile()
     val store = File(data, "store.db")
     val erasing = File(data, "store.db.erasing")
+    private val id = File(data, "store.db.id")
+
+    /** The clock of the phone. */
+    @Volatile var now = 0L
     var client = started()
 
     /** The test's own requests, which are not among those the client sent. */
@@ -26,10 +29,10 @@ internal class Phone(private val server: String, private val world: World? = nul
         client = started()
     }
 
-    fun started(server: String = this.server, keys: KeyStore = this.keys) = DillaClient(data, keys, Http(server, true, exchange = wire::exchange))
+    fun started(server: String = this.server, keys: KeyStore = this.keys) = DillaClient(data, keys, Http(server, true, exchange = wire::exchange), { now })
 
     /** Nothing of an account: no key, no store, and no erase left to finish. */
-    val isNew get() = keys.isEmpty && !store.exists() && !erasing.exists()
+    val isNew get() = keys.isEmpty && !store.exists() && !erasing.exists() && !id.exists()
 
     /** The default is what is right, and the account's next code. */
     suspend fun signIn(
@@ -76,6 +79,9 @@ internal class Wire {
 
         /** The server never hears of it, and this comes back. */
         class Answered(val status: Int, val body: ByteArray) : Fault()
+
+        /** The server does it, and says something else about it. */
+        class Changed(val change: (List<Cbor>) -> List<Cbor>) : Fault()
     }
 
     class Hook(val request: String, val body: suspend () -> Unit)
@@ -104,6 +110,7 @@ internal class Wire {
         if (fault is Fault.Answered) return Answer(fault.status, fault.body)
         val answer = exchangeOver(instanceClient)(request, limits)
         if (fault == Fault.AnswerLost) throw DillaError("E_NETWORK")
+        if (fault is Fault.Changed) return Answer(answer.status, Cbor.Items(fault.change(Cbor.decode(answer.body).items())).encoded)
         return answer
     }
 

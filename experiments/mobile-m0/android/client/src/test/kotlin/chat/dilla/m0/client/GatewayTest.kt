@@ -3,9 +3,11 @@ package chat.dilla.m0.client
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.Dns
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,7 +15,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.Timeout
+import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.logging.Handler
+import java.util.logging.LogRecord
+import java.util.logging.Logger
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.measureTime
 
@@ -66,6 +72,84 @@ class GatewayTest {
         }
     }
 
+    /** The count of the frames has to begin at the first one, wherever the packets are cut. */
+    @Test fun aFrameMayComeWithTheUpgradesAnswer(): Unit = runBlocking {
+        for (tls in listOf(false, true)) Peer(tls) { upgrade(atOnce = Peer.head(limit.toLong())); say(ByteArray(limit)); hold() }.use { peer ->
+            val socket = open(peer)
+            assertEquals(limit, socket.receive().size)
+            socket.shut()
+        }
+    }
+
+    /** OkHttp tries the next address of a server after most errors. What the first one answered would be lost, and asked for twice. */
+    @Test fun aRefusalIsNotTakenToTheNextAddress(): Unit = runBlocking {
+        val names = object : Dns {
+            override fun lookup(hostname: String) = listOf("127.0.0.1", "127.0.0.2").map(InetAddress::getByName)
+        }
+        val two = instanceClient.newBuilder().dns(names).build()
+        Peer { hear(); say("HTTP/1.1 401 No\r\n\r\n") }.use { peer ->
+            assertEquals(DillaError(Origin.INSTANCE, "E_HTTP_401"), failure { openSocket(peer.gateway, limit, two) })
+        }
+        Peer { hear(); flood(ByteArray(64 shl 10) { 'a'.code.toByte() }) }.use { peer ->
+            assertEquals(DillaError("E_TOO_LARGE"), failure { openSocket(peer.gateway, limit, two) })
+        }
+    }
+
+    /** The largest answer of the protocol is 16 MiB (op 60), in a frame. */
+    @Test fun theLargestAnswerArrives(): Unit = runBlocking {
+        val most = (16 shl 20) + (16 shl 10)
+        for (more in 0..1) Peer { upgrade(); say(Peer.head(most + more.toLong())); repeat(most / 4096) { say(ByteArray(4096)) }; say(ByteArray(more)); hold() }.use { peer ->
+            val socket = openSocket(peer.gateway)
+            val size = runCatching { socket.receive().size }.exceptionOrNull() ?: most
+            assertEquals(if (more == 0) most else DillaError("E_TOO_LARGE"), size)
+            socket.shut()
+        }
+    }
+
+    /** Each takes two bytes on the wire and an object of OkHttp's in memory. The tests have a phone's memory. */
+    @Test fun emptyPingsAreNotCheap(): Unit = runBlocking {
+        val ping = Peer.head(0, opcode = 9)
+        fun pings(count: Int) = ByteArray(2 * count) { ping[it % 2] }
+        val message = Peer.head(1) + 1
+        for ((name, piece) in listOf("nothing else" to pings(32 shl 10), "a message now and then" to pings(999) + message)) {
+            Peer { upgrade(); flood(piece) }.use { peer ->
+                val socket = openSocket(peer.gateway)
+                var last: Throwable? = null
+                withTimeout(60_000) { while (last == null) last = failure { socket.receive() } }
+                assertEquals(name, DillaError("E_TOO_LARGE"), last)
+                println("cut off after ${peer.sentWhenEnded() shr 10} KiB: empty pings and $name")
+            }
+        }
+        // A thousand between two messages are the most, however small.
+        for (more in 0..1) Peer { upgrade(); say(pings(1000)); say(message); say(pings(1000 + more)); say(message); hold() }.use { peer ->
+            val socket = openSocket(peer.gateway)
+            assertEquals(if (more == 0) null else DillaError("E_TOO_LARGE"), failure { repeat(2) { socket.receive() } })
+            socket.shut()
+        }
+    }
+
+    /** Hours of it are a phone's battery. */
+    @Test fun aSilentSocketCostsNothing(): Unit = runBlocking {
+        Peer { upgrade(); hold() }.use { peer ->
+            val socket = open(peer)
+            val took = processorTime()
+            socket.shut()
+            assertTrue("$took ms of 2000", took < 500)
+        }
+    }
+
+    /** While it reads, and while it cannot write because nobody takes it. */
+    @Test fun noThreadIsNamedAfterTheServer(): Unit = runBlocking {
+        Peer { upgrade(); Thread.sleep(Long.MAX_VALUE) }.use { peer ->
+            val socket = open(peer)
+            repeat(3) { socket.send(ByteArray(4 shl 20)) }
+            eventually { Thread.getAllStackTraces().values.any { stack -> stack.any { it.methodName.startsWith("writeOneFrame") } } }
+            val named = threadsNaming(peer)
+            socket.shut()
+            assertEquals(0, named.size)
+        }
+    }
+
     /** OkHttp keeps an answer to each ping until the server reads it. Messages in between do not make up for them. */
     @Test fun pingsBetweenMessagesAreCountedToo(): Unit = runBlocking {
         val pings = Peer.head(1) + 1 + ByteArray(0).let { (1..500).fold(it) { all, _ -> all + Peer.head(125, opcode = 9) + ByteArray(125) } }
@@ -95,7 +179,7 @@ class GatewayTest {
             repeat(3) { assertEquals(limit, socket.receive().size) }
             // Until it stands still: two looks in a row, a second apart, that see the same.
             var before = -1L
-            withTimeout(30_000) { while (peer.taken() != before) { before = peer.taken(); kotlinx.coroutines.delay(1000) } }
+            withTimeout(30_000) { while (peer.taken() != before) { before = peer.taken(); delay(1000) } }
             println("held up after ${before shr 10} KiB")
             assertTrue("$before", before < 24 shl 20)
             socket.shut()
@@ -140,6 +224,37 @@ class GatewayTest {
                 }
             }
             assertEquals(0, there.heard.size)
+        }
+    }
+
+    /** A connection OkHttp still counts as used is told to the log one day, with its address. */
+    @Test fun aRefusedUpgradeLeavesNothingBehind(): Unit = runBlocking {
+        val told = CopyOnWriteArrayList<String>()
+        val listener = object : Handler() {
+            override fun publish(record: LogRecord) { told += record.level.name }
+            override fun flush() = Unit
+            override fun close() = Unit
+        }
+        val log = Logger.getLogger("okhttp3.OkHttpClient").apply { addHandler(listener) }
+        try {
+            for (head in listOf("401 No\r\nContent-Length: 40", "502 Bad\r\nContent-Length: 40", "307 Elsewhere", "200 OK\r\nContent-Length: -5", "100 Go on\r\n\r\nHTTP/1.1 503 Busy\r\nRetry-After: 0\r\nContent-Length: -5")) {
+                val meter = Meter(limit)
+                Peer { hear(); say("HTTP/1.1 $head\r\n\r\n"); say(ByteArray(40)); hold() }.use { peer ->
+                    assertTrue(failure { openSocket(peer.gateway, limit, meter = meter) } is DillaError)
+                    eventually(5) { meter.pool.connectionCount() == 0 }
+                    assertEquals(1, peer.heard.size)
+                }
+                // The same for a request over HTTP.
+                val another = Meter(limit)
+                Peer { hear(); say("HTTP/1.1 $head\r\n\r\n"); say(ByteArray(40)); hold() }.use { peer ->
+                    failure { Http(peer.address, true, Limits(seconds = 5), exchangeOver(instanceClient) { another }).call("POST", "/v1/x", ByteArray(1)) }
+                    eventually(5) { another.pool.connectionCount() == 0 }
+                }
+            }
+            repeat(3) { System.gc(); delay(100) }
+            assertEquals(0, told.size)
+        } finally {
+            log.removeHandler(listener)
         }
     }
 

@@ -9,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
 
@@ -36,7 +37,7 @@ class StoreTest {
     @Test fun aMistypedRecoveryKeyCostsNothing(): Unit = runBlocking {
         val phone = phone()
         for (typed in listOf("", "ABCD", "U".repeat(52), "7".repeat(52), "0".repeat(53))) {
-            assertEquals(DillaError("E_RECOVERY_KEY"), failure { phone.signIn(code = "000000", key = typed) })
+            assertEquals(DillaError("E_RECOVERY_KEY_FORM"), failure { phone.signIn(code = "000000", key = typed) })
         }
         assertTrue(phone.wire.seen.isEmpty() && phone.isNew)
         // As people write it, and as it is shown to them.
@@ -56,12 +57,13 @@ class StoreTest {
 
     /** The app was ended in the middle of an erase, before or after the key went, or with the file gone too. */
     @Test fun anEraseCutShortIsFinishedAtTheNextOpen(): Unit = runBlocking {
-        for (step in 0..2) {
+        for (step in 0..3) {
             val phone = phone().begun()
             phone.client.disconnect()
             assertTrue(phone.erasing.createNewFile())
             if (step >= 1) phone.keys.forget()
             if (step >= 2) assertTrue(phone.store.delete())
+            if (step >= 3) assertTrue(File(phone.data, "store.db.id").delete())
 
             phone.restart()
             assertEquals(0uL, phone.me().phase)
@@ -97,7 +99,11 @@ class StoreTest {
         val phone = phone().begun()
         phone.client.disconnect()
         phone.keys.forget()
-        repeat(2) { assertEquals(DillaError("E_STORE_KEY_LOST"), failure { phone.signIn(code = "000000") }) }
+        repeat(2) {
+            val error = failure { phone.signIn(code = "000000") } as DillaError
+            assertEquals(DillaError("E_STORE_KEY_LOST"), error)
+            assertTrue(error.onlyStartOverHelps)
+        }
         assertEquals(DillaError("E_STORE_KEY_LOST"), failure { phone.client.resumeSignIn() })
         assertTrue(phone.store.exists() && phone.wire.seen.isEmpty())
         phone.client.startOver()
@@ -130,13 +136,49 @@ class StoreTest {
         second.disconnect()
     }
 
-    /** The key hangs on the place and not on how somebody typed it, and its name tells nobody which place. */
+    /** Two accounts on one server: neither takes the other's key, and no name of a key says which server it is. */
+    @Test fun eachStoreHasItsOwnKey(): Unit = runBlocking {
+        val one = phone().begun()
+        val two = Phone("http://127.0.0.1:1", keys = one.keys).begun()
+        one.client.disconnect()
+        two.client.startOver()
+        one.restart()
+        assertEquals(3uL, one.me().phase)
+        one.client.startOver()
+        assertTrue(one.isNew && two.isNew)
+    }
+
+    /** The core has it by then. */
+    @Test fun noCopyOfTheKeyStays(): Unit = runBlocking {
+        val seen = mutableListOf<ByteArray>()
+        val phone = phone()
+        val watched = object : KeyStore by phone.keys {
+            override fun load(name: String) = phone.keys.load(name)?.also { seen += it }
+            override fun save(name: String, value: ByteArray) = phone.keys.save(name, value).also { seen += value }
+        }
+        repeat(2) {
+            val client = phone.started(keys = watched)
+            client.core.open()
+            client.disconnect()
+        }
+        assertEquals(2, seen.size)
+        assertTrue(seen.all { copy -> copy.all { it == 0.toByte() } })
+    }
+
+    /** Somebody else is at work on it. */
+    @Test fun aStoreThatIsOpenElsewhereIsNotErased(): Unit = runBlocking {
+        val phone = phone().begun()
+        assertEquals(DillaError(Origin.CORE, "E_STORE_LOCKED"), failure { phone.started().startOver() })
+        phone.restart()
+        assertEquals(3uL, phone.me().phase)
+        phone.client.disconnect()
+    }
+
+    /** The key hangs on the store and not on the server's address, however somebody typed it. */
     @Test fun anotherSpellingOfTheAddressOpensTheSameStore(): Unit = runBlocking {
         val phone = phone().begun()
         phone.client.disconnect()
-        // Another path is another instance, and says so.
-        assertEquals(DillaError("E_STORE_KEY_LOST"), failure { phone.started("http://127.0.0.1:1/team").core.open() })
-        for (server in listOf("HTTP://127.0.0.1:1/", "http://127.0.0.1:1//")) {
+        for (server in listOf("HTTP://127.0.0.1:1/", "http://127.0.0.1:1//", "http://localhost:1")) {
             val again = phone.started(server)
             again.core.open()
             assertEquals(3uL, again.core.run { it.identity() }.phase)

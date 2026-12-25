@@ -12,20 +12,21 @@ import uniffi.m0_core_ffi.IdentityState
  * 3. `settle`: the list is published, an enrolled session replaces the pending one, the server's key is pinned, and the sealed
  *    state goes up. Each step is skipped when it was done before, so a phone cut short goes on from its store.
  */
-internal class SignIn(private val http: Http, private val clock: () -> Long = System::nanoTime) {
+internal class SignIn(private val http: Http, private val clock: Clock) {
     // 1
 
     /** An assertion that owes nothing more: it is good for one registration, for five minutes. */
     class Assertion(val value: String, val since: Long)
 
     suspend fun prove(user: String, password: String, code: String): Assertion {
+        val since = clock.nanos()
         val login = credential("E_LOGIN_FAILED") {
             post("/v1/auth/password/login", Cbor.of(Cbor.Text(user), Cbor.Text(password)))
         }.items(2)
         return when (login[1].uint()) {
-            0uL -> Assertion(login[0].text(), clock())
+            0uL -> Assertion(login[0].text(), since)
             1uL -> credential("E_CODE_FAILED") { post("/v1/auth/totp/verify", Cbor.of(login[0], Cbor.Text(code))) }
-                .let { Assertion(it.items(1)[0].text(), clock()) }
+                .let { Assertion(it.items(1)[0].text(), since) }
             else -> throw DillaError("E_PASSKEY_REQUIRED")
         }
     }
@@ -44,7 +45,7 @@ internal class SignIn(private val http: Http, private val clock: () -> Long = Sy
         val device = Cbor.decode(core.run { it.enrolBegin(instance.id) }).items(2)[0].bytes(16)
         val nonce = challenge(device)
         val body = core.run { it.enrolSessionSign(nonce, assertion.value.toByteArray()) }
-        val late = clock() - assertion.since >= FIVE_MINUTES
+        val late = clock.nanos() - assertion.since >= FIVE_MINUTES
         val session = try {
             open(device, body)
         } catch (e: DillaError) {
@@ -65,12 +66,12 @@ internal class SignIn(private val http: Http, private val clock: () -> Long = Sy
         val list = deviceList(session.user, session.token) ?: throw DillaError("E_NO_BACKUP")
         val now = (System.currentTimeMillis() / 1000).toULong()
         val signed = core.run { it.enrolComplete(recoveryKey, root, state, list, user, now) }
-        // A list another device signed and never published comes before this phone's own, which stands on it.
+        // A list another device signed and never published comes before this phone's own, which stands on it. If this fails, so
+        // does the publication in `settle`, and that one decides.
         val interrupted = Cbor.decode(signed).items(3)[2] as? Cbor.Bytes ?: return
         try {
             publish(interrupted.value, session.user, session.token)
-        } catch (e: DillaError) {
-            if (e.status != 409) throw if (e.status == 401) EVICTED else LIST_RACE
+        } catch (_: DillaError) {
         }
     }
 
@@ -129,7 +130,12 @@ internal class SignIn(private val http: Http, private val clock: () -> Long = Sy
         } catch (e: DillaError) {
             when (e.status) {
                 401 -> false
-                409 -> deviceList(user, token).contentEquals(list) || throw LIST_RACE
+                409 -> {
+                    val served = deviceList(user, token)
+                    // On a list no newer than its own the phone's can never stand. A newer one may name it already.
+                    if (!served.contentEquals(list)) throw listRace(final = served == null || version(served) <= version(list))
+                    true
+                }
                 else -> throw e
             }
         }
@@ -139,9 +145,9 @@ internal class SignIn(private val http: Http, private val clock: () -> Long = Sy
             val token = try {
                 establish(core, 0, setOf(Scope.PENDING, Scope.ENROLLED))
             } catch (e: DillaError) {
-                throw if (e == REVOKED) EVICTED else e
+                throw if (e == REVOKED) evicted() else e
             }
-            if (!publishedWith(token)) throw EVICTED
+            if (!publishedWith(token)) throw evicted()
         }
         core.run {
             it.deviceListPublished()
@@ -191,7 +197,9 @@ internal class SignIn(private val http: Http, private val clock: () -> Long = Sy
         val parts = Cbor.decode(http.call("POST", "/v1/devices/${device.hex()}/sessions", body).body).items(7)
         val scope = Scope.entries.firstOrNull { it.ordinal.toULong() == parts[1].uint() }
         if (scope == null || !parts[3].bytes(16).contentEquals(device)) throw DillaError("E_DECODE")
-        return Session(parts[0].text(), scope, parts[2].bytes(16), parts[4].uint(), parts[5].uint())
+        // Of any other form it is no token (protocol/02 § Device sessions, item 3), and the core would keep it.
+        val token = parts[0].text().takeIf(TOKEN::matches) ?: throw DillaError("E_DECODE")
+        return Session(token, scope, parts[2].bytes(16), parts[4].uint(), parts[5].uint())
     }
 
     private suspend fun instance(): Instance {
@@ -203,9 +211,14 @@ internal class SignIn(private val http: Http, private val clock: () -> Long = Sy
 
     companion object {
         /** Another device changed the list first, or the server knows this one no more: this phone's list never comes up. */
-        val LIST_RACE get() = DillaError("E_LIST_RACE")
-        val EVICTED get() = DillaError("E_SIGNIN_EVICTED")
-        private val REVOKED get() = DillaError("E_REVOKED", 401)
+        val LOST = setOf(DillaError("E_LIST_RACE"), DillaError("E_SIGNIN_EVICTED"))
+        private val REVOKED get() = DillaError("E_REVOKED", 401, onlyStartOverHelps = true)
+        private fun evicted() = DillaError("E_SIGNIN_EVICTED", onlyStartOverHelps = true)
+        private fun listRace(final: Boolean) = DillaError("E_LIST_RACE", onlyStartOverHelps = final)
+        private fun version(list: ByteArray) = Cbor.decode(list).items(4)[0].uint()
+
+        /** 32 bytes as base64url. */
+        private val TOKEN = Regex("[A-Za-z0-9_-]{43}")
         private const val FIVE_MINUTES = 300_000_000_000
 
         /**

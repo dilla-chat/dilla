@@ -10,7 +10,7 @@ import org.junit.Test
 /** What a server says, or does not say, while a phone signs in: on an account of this suite's own. */
 class SignInFaultTest {
     companion object {
-        @JvmField @ClassRule val world = World()
+        @JvmField @ClassRule val world = World("M0_UNFINISHED_SECRETS")
     }
 
     private fun phone() = Phone(world.secret("server"), world)

@@ -18,7 +18,7 @@ import org.junit.Test
  */
 class SignInTest {
     companion object {
-        @JvmField @ClassRule val world = World()
+        @JvmField @ClassRule val world = World("M0_SECRETS")
     }
 
     private fun phone() = Phone(world.secret("server"), world)

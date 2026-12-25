@@ -5,6 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import java.io.File
 import java.io.InputStream
+import java.lang.management.ManagementFactory
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -91,12 +92,15 @@ class Peer(tls: Boolean = false, private val talk: Talk.() -> Unit) : AutoClosea
             while (input.read() >= 0) Unit
         }
 
-        fun upgrade(more: String = "Sec-WebSocket-Protocol: dilla.v1\r\n") {
+        /** `atOnce` comes in the same packet. */
+        fun upgrade(more: String = "Sec-WebSocket-Protocol: dilla.v1\r\n", atOnce: ByteArray = ByteArray(0)) {
             hear()
             val accept = MessageDigest.getInstance("SHA-1").digest("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11".toByteArray())
             say(
-                "HTTP/1.1 101 Switching\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n$more" +
-                    "Sec-WebSocket-Accept: ${Base64.getEncoder().encodeToString(accept)}\r\n\r\n",
+                (
+                    "HTTP/1.1 101 Switching\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n$more" +
+                        "Sec-WebSocket-Accept: ${Base64.getEncoder().encodeToString(accept)}\r\n\r\n"
+                    ).toByteArray() + atOnce,
             )
         }
 
@@ -164,6 +168,17 @@ suspend fun failure(body: suspend () -> Unit): Throwable? = try {
 } catch (e: Throwable) {
     e
 }
+
+/** The processor time the whole program takes in the next two seconds, in milliseconds. OkHttp works on threads of its own. */
+suspend fun processorTime(): Long {
+    val program = ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean
+    val before = program.processCpuTime
+    delay(2000)
+    return ((program.processCpuTime - before) / 1_000_000).also { println("$it ms of processor time in 2000") }
+}
+
+/** Thread names stand in the reports of a crash. */
+fun threadsNaming(peer: Peer) = Thread.getAllStackTraces().keys.map { it.name }.filter { it.contains(peer.address.substringAfterLast(':')) }
 
 /** Fails when anything ends a thread meanwhile: on Android that ends the app. */
 suspend fun endsNoThread(body: suspend () -> Unit) {

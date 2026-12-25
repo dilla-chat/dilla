@@ -29,6 +29,7 @@ tasks.test {
         phones.deleteRecursively()
         phones.mkdirs()
     }
+    maxHeapSize = "256m" // What a phone may give an app.
     systemProperty("java.io.tmpdir", phones.path)
     systemProperty("jna.library.path", hostLibrary.get().asFile.path)
     testLogging {

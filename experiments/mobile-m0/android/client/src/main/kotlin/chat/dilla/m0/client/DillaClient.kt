@@ -11,7 +11,7 @@ import java.io.File
  * One account on one server, on this phone. `data` is this client's own folder. Nothing is opened or checked yet: a server
  * without TLS is refused at the first request, with E_INSECURE.
  */
-class DillaClient internal constructor(data: File, keys: KeyStore, private val http: Http) {
+class DillaClient internal constructor(data: File, keys: KeyStore, private val http: Http, private val clock: Clock) {
     @Suppress("UNUSED_PARAMETER") // `socket` is for `connect`, in part two.
     constructor(
         server: String,
@@ -20,9 +20,14 @@ class DillaClient internal constructor(data: File, keys: KeyStore, private val h
         socket: suspend (String) -> GatewaySocket,
         /** For a test server on this very computer. */
         allowLoopback: Boolean = false,
-    ) : this(data, keys, Http(server, allowLoopback))
+        /**
+         * One that goes on while the phone sleeps, or a sign-in that took too long is told as a wrong password. Java's stands
+         * still in Android's deep sleep: an app hands in `SystemClock.elapsedRealtimeNanos`.
+         */
+        clock: Clock = Clock(System::nanoTime),
+    ) : this(data, keys, Http(server, allowLoopback), clock)
 
-    internal val core = CoreDispatcher(data, keys) { http.address.toString() }
+    internal val core = CoreDispatcher(data, keys)
     private val busy = Mutex()
 
     /**
@@ -30,18 +35,16 @@ class DillaClient internal constructor(data: File, keys: KeyStore, private val h
      * E_OTHER_ACCOUNT for another name, E_SIGNIN_UNFINISHED when `resumeSignIn` is what is left, else E_ALREADY_SIGNED_IN.
      */
     suspend fun signIn(user: String, password: String, code: String, recoveryKey: String) = alone {
+        val closed = core.closed
         val name = SignIn.handle(user)
-        identity()?.let { me ->
-            throw DillaError(
-                if (me.username != name) "E_OTHER_ACCOUNT" else if (SignIn.finished(core)) "E_ALREADY_SIGNED_IN" else "E_SIGNIN_UNFINISHED",
-            )
-        }
-        if (!SignIn.looksLikeAKey(recoveryKey)) throw DillaError("E_RECOVERY_KEY")
-        val signIn = SignIn(http)
+        refuseIfSignedIn(name)
+        if (!SignIn.looksLikeAKey(recoveryKey)) throw DillaError("E_RECOVERY_KEY_FORM")
+        val signIn = SignIn(http, clock)
         val assertion = signIn.prove(name, password, code)
-        core.erase() // An enrolment that never got its identity is of no use: its assertion is spent.
-        core.open()
+        refuseIfSignedIn(name) // Another client on the same folder may have been faster.
         try {
+            core.erase() // An enrolment that never got its identity is of no use: its assertion is spent.
+            core.open(closed)
             signIn.enrol(core, assertion, name, recoveryKey)
             signIn.settle(core)
         } catch (e: Throwable) {
@@ -50,14 +53,19 @@ class DillaClient internal constructor(data: File, keys: KeyStore, private val h
         }
     }
 
+    private suspend fun refuseIfSignedIn(name: String) {
+        val me = identity() ?: return
+        if (me.username != name) throw DillaError("E_OTHER_ACCOUNT")
+        throw DillaError(if (SignIn.finished(core)) "E_ALREADY_SIGNED_IN" else "E_SIGNIN_UNFINISHED")
+    }
+
     /**
      * What the ceremony leaves behind when it fails: nothing, unless an identity was stored that may be on the server's list.
      * Only here does something the server said lead to an erase, as on the desktop (signin.rs, `after_complete`).
      */
     private suspend fun cleanUp(after: Throwable) = try {
         val me = identity()
-        if (me == null || !me.listPublished && (after == SignIn.LIST_RACE || after == SignIn.EVICTED)) core.erase()
-        if (after == CoreDispatcher.SHUT) core.shut() // Somebody closed the store meanwhile, and this opened it again.
+        if (me == null || !me.listPublished && after in SignIn.LOST) core.erase()
         Unit
     } catch (_: DillaError) {
         // The first failure is the one to tell. An erase cut short is finished at the next open.
@@ -70,13 +78,13 @@ class DillaClient internal constructor(data: File, keys: KeyStore, private val h
     suspend fun resumeSignIn() = alone {
         identity() ?: throw DillaError("E_NOT_SIGNED_IN")
         if (SignIn.finished(core)) throw DillaError("E_ALREADY_SIGNED_IN")
-        SignIn(http).settle(core)
+        SignIn(http, clock).settle(core)
     }
 
     /** A new session in place of the stored one, shown by the device's key. */
     suspend fun renewSession() = alone {
         identity() ?: throw DillaError("E_NOT_SIGNED_IN")
-        SignIn(http).settle(core, purpose = 1)
+        SignIn(http, clock).settle(core, purpose = 1)
     }
 
     /**
@@ -86,15 +94,21 @@ class DillaClient internal constructor(data: File, keys: KeyStore, private val h
      */
     suspend fun startOver() = alone { withContext(NonCancellable) { core.erase() } }
 
-    /** Closes the store. A sign-in that is under way ends with E_CORE_SHUT, and the next call opens the store again. */
+    /**
+     * Closes the store. A sign-in that is under way ends with E_CORE_SHUT, and leaves the store closed however it ends. The next
+     * call opens it again.
+     */
     suspend fun disconnect() = withContext(NonCancellable) { core.shut() }
 
     /** One at a time of all that changes who this phone is. */
     private suspend fun alone(body: suspend () -> Unit) {
         if (!busy.tryLock()) throw DillaError("E_SIGNING_IN")
+        val closed = core.closed
         try {
             body()
         } finally {
+            // To look at what is left it may have been opened again.
+            if (core.closed != closed) withContext(NonCancellable) { core.shut() }
             busy.unlock()
         }
     }

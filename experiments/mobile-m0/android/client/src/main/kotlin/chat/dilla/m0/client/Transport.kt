@@ -15,9 +15,15 @@ class DillaError(
     val status: Int? = null,
     /** How long the instance asks to wait: any number it likes. */
     val retryAfterMs: ULong? = null,
+    /**
+     * No other try can help, and only `DillaClient.startOver` leads on. Nothing was erased: that is for the person to say, and
+     * for the screen to ask.
+     */
+    val onlyStartOverHelps: Boolean = false,
 ) : Exception(code) {
     /** One of the client's own. */
-    constructor(code: String, status: Int? = null) : this(Origin.CLIENT, code, status)
+    constructor(code: String, status: Int? = null, onlyStartOverHelps: Boolean = false) :
+        this(Origin.CLIENT, code, status, onlyStartOverHelps = onlyStartOverHelps)
 
     /** Origin and code are the failure; the rest only says what to do about it. */
     override fun equals(other: Any?) = other is DillaError && origin == other.origin && code == other.code
@@ -34,7 +40,15 @@ interface GatewaySocket {
     suspend fun shut()
 }
 
-/** Where the store's key lives: Android's Keystore on a phone. */
+/** Nanoseconds from any moment on. */
+fun interface Clock {
+    fun nanos(): Long
+}
+
+/**
+ * Where the store's key lives: Android's Keystore on a phone. The client clears each array once the store is open, so `load`
+ * gives one of its own away, and `save` keeps none.
+ */
 interface KeyStore {
     fun load(name: String): ByteArray?
     fun save(name: String, value: ByteArray)

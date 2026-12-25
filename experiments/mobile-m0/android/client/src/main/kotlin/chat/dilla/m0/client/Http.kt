@@ -6,6 +6,7 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -14,6 +15,7 @@ import okhttp3.Response
 import okio.BufferedSink
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.ProtocolException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
@@ -22,7 +24,7 @@ internal class Answer(val status: Int, val body: ByteArray)
 
 /** What an instance may make the client hold and wait for. */
 internal class Limits(
-    /** No route here answers more than a sealed backup, 4 MiB and a little. */
+    /** A sealed backup is the largest, 4 MiB and a little. `Http.call` allows the other routes less. */
     val answer: Int = 5 shl 20,
     /** Of every status but a 2xx: a code, a text and a few numbers. */
     val refusal: Int = 16 shl 10,
@@ -62,14 +64,17 @@ internal class Http(
         token: String? = null,
         ok: Set<Int> = setOf(200, 201, 204),
     ): Answer {
-        val request = Request.Builder()
-            .url(under(path))
-            .method(method, body?.let(::Once))
-            // OkHttp asks for gzip otherwise, and unpacks whatever comes.
-            .header("Accept-Encoding", "identity")
-        if (token != null) request.header("Authorization", "Bearer $token")
-        // A sealed backup may take its time on a slow line.
-        val answer = exchange(request.build(), limits ?: Limits(seconds = if (path.startsWith("/v1/backups/")) 120 else 30))
+        val url = under(path)
+        val request = try {
+            Request.Builder().url(url).method(method, body?.let(::Once))
+                // OkHttp asks for gzip otherwise, and unpacks whatever comes.
+                .header("Accept-Encoding", "identity")
+                .apply { if (token != null) header("Authorization", "Bearer $token") }
+                .build()
+        } catch (_: IllegalArgumentException) {
+            throw DillaError("E_DECODE") // OkHttp takes no line break and no letter with an accent for a header.
+        }
+        val answer = exchange(request, limits ?: limitsOf(path))
         if (answer.status !in ok) throw refusal(answer)
         return answer
     }
@@ -86,7 +91,14 @@ internal class Http(
 
     companion object {
         private val CBOR = "application/cbor".toMediaType()
-        private val CODE = Regex("E_[A-Z0-9_]{1,64}")
+        private val CODE = Regex("E_[A-Z0-9_]{1,46}")
+
+        private fun limitsOf(path: String) = when {
+            // It may take its time on a slow line.
+            path.startsWith("/v1/backups/") -> Limits(seconds = 120)
+            path.endsWith("/device-list") -> Limits(answer = 1 shl 20)
+            else -> Limits(answer = 64 shl 10)
+        }
 
         /** The instance's refusal is [code, detail, retry_after_ms | null, …]. The detail is somebody's text and stays here. */
         fun refusal(answer: Answer): DillaError {
@@ -98,10 +110,16 @@ internal class Http(
 }
 
 /** Sends a request and reads its answer, and holds no more of it than `limits` allow. */
-internal fun exchangeOver(client: OkHttpClient): Exchange = { request, limits ->
+internal fun exchangeOver(
+    client: OkHttpClient,
     // Room for the head and for what chunks put in between.
-    val metered = Meter(limits.answer + (512 shl 10)).over(client, request.isHttps)
-    val call = metered.newBuilder().callTimeout(limits.seconds, TimeUnit.SECONDS).build().newCall(request)
+    meter: (Limits) -> Meter = { Meter(it.answer + (512 shl 10)) },
+): Exchange = { request, limits ->
+    val metered = meter(limits).over(client, request.url).newBuilder()
+        .addNetworkInterceptor(::sensible)
+        .callTimeout(limits.seconds, TimeUnit.SECONDS)
+        .build()
+    val call = metered.newCall(request.newBuilder().url(Meter.NOWHERE).build())
     suspendCancellableCoroutine { done ->
         done.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -118,6 +136,11 @@ internal fun exchangeOver(client: OkHttpClient): Exchange = { request, limits ->
     }
 }
 
+/** With a length below zero OkHttp can neither read the answer nor close it, and would keep its connection for used. */
+private fun sensible(chain: Interceptor.Chain): Response = chain.proceed(chain.request()).also {
+    if ((it.body?.contentLength() ?: 0) < -1) throw ProtocolException()
+}
+
 private fun read(response: Response, limits: Limits): Answer {
     if (response.code in 300..399) throw DillaError("E_REDIRECT")
     val limit = if (response.isSuccessful) limits.answer else limits.refusal
@@ -130,6 +153,7 @@ private fun read(response: Response, limits: Limits): Answer {
 internal fun coded(failure: Throwable): DillaError = when (failure) {
     is DillaError -> failure
     is TooLarge -> DillaError("E_TOO_LARGE")
+    is Refused -> failure.why
     is InterruptedIOException -> DillaError("E_TIMEOUT")
     else -> DillaError("E_NETWORK")
 }
@@ -140,7 +164,7 @@ internal fun coded(failure: Throwable): DillaError = when (failure) {
  * server's address here: that is for the screen it is pasted on.
  */
 private fun instanceAddress(typed: String, allowLoopback: Boolean): HttpUrl {
-    val parts = if (typed.length > 2048 || UNSAFE.containsMatchIn(typed)) null else ADDRESS.matchEntire(typed)
+    val parts = if (typed.toByteArray().size > 2048 || UNSAFE.containsMatchIn(typed)) null else ADDRESS.matchEntire(typed)
     val (scheme, host, path) = parts?.destructured ?: throw DillaError("E_ADDRESS")
     if (path.split('/').any { it == "." || it == ".." }) throw DillaError("E_ADDRESS")
     if (scheme.lowercase() != "https" && !(allowLoopback && host.lowercase() in setOf("127.0.0.1", "[::1]", "localhost"))) {
@@ -156,5 +180,8 @@ private fun instanceAddress(typed: String, allowLoopback: Boolean): HttpUrl {
 /** White space, control characters, a query, a fragment (empty ones too), and what is hidden in an escape. */
 private val UNSAFE = Regex("""[\s\p{Z}\p{Cc}\\\uFEFF?#]|%2e|%2f|%5c|%00""", RegexOption.IGNORE_CASE)
 
-/** Scheme, host and path. Nothing before the host: a name or a password there would hide where the address leads. */
-private val ADDRESS = Regex("""(https?)://(\[[0-9a-f:.]+]|[^/@:\[\]]+)(?::\d{1,5})?(/.*)?""", RegexOption.IGNORE_CASE)
+/**
+ * Scheme, host and path. Nothing before the host: a name or a password there would hide where the address leads. The host is
+ * plain ASCII, without an escape: OkHttp makes `ss` of a sharp s, and the desktop asks another server then.
+ */
+private val ADDRESS = Regex("""(https?)://(\[[0-9a-f:.]+]|[a-z0-9._-]+)(?::\d{1,5})?(/.*)?""", RegexOption.IGNORE_CASE)
