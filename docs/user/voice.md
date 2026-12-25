@@ -392,8 +392,8 @@ window or screen" and has no tiles: set the sound and the quality, then **Contin
 next. The system does not tell Dilla which window you pick, so the sound row lists **All apps** and the applications playing now. Cancelling either dialog shares nothing.
 
 Cancelling the screen, window or camera picker (the system's own, or dilla's) shows no notice: nothing is shared, and
-the call stays as it was. If a share or a camera cannot start for another reason, a notice says "not available here":
-press **Share** or **camera** again, or pick something else.
+the call stays as it was. If a share or a camera does not open for another reason, a notice says why: press **Share**
+or **camera** again, or pick something else.
 
 ![Where the system picks: sound and quality first, then Continue](screenshots/share-system-picks.png)
 

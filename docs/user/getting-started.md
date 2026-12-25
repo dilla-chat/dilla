@@ -309,7 +309,7 @@ down from the top](screenshots/messages-release-post.png)
 
 ### Members
 
-The **members** button in the channel header opens the list of the server's members, in groups with a count
+The **members** button in the channel header opens the list of the people who can see the channel, in groups with a count
 ("{name} — {count}"): the people online in each role shown apart, highest role first, then everyone else online, the
 Bots, and the people who are offline. A row is the avatar with its status
 dot and the name, centred in the row; there are no "owner" or "you" tags in it, and a bot keeps a small "bot" tag after its name, as in Discord. A person's name is drawn in the colour of their highest
@@ -671,8 +671,9 @@ Open **Settings → Notifications** and pick the server beside "Servers". Under 
 **Mentions** or **Nothing**. With **All** every message notifies you, and with **Mentions** only the messages that
 mention you. A channel's own setting beats the server's.
 
-Switch **@everyone and @here** off to get no desktop notification for them in this server. The mention badge and the
-highlighted row still count one that the sender was allowed to send. A direct `@` mention of you (by your name or one
+With **Mentions**, switch **@everyone and @here** off to get no desktop notification for them in this server. With
+**All** they notify you like every other message. The mention badge and the highlighted row still count one that the
+sender was allowed to send. A direct `@` mention of you (by your name or one
 of your roles) is not affected by this switch: it notifies you unless the server or channel is muted, or the mode that
 applies is **Nothing**.
 
