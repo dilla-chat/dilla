@@ -598,6 +598,14 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 	// botChannel is C1 of the resync: the feed's snapshot is known and the channel is marked, on this pass.
 	botChannel := func(ch client.Channel) bool { return linked && known && ch.Kind == 0 && marked[ch.ID] }
 	var retryAt time.Time
+	// retry asks for a pass at at, when a waiting group's clock ends; the first of them counts.
+	retry := func(at time.Time) {
+		if retryAt.IsZero() || at.Before(retryAt) {
+			retryAt = at
+			out.RetryAfter = max(retryAt.Sub(r.clock()), time.Millisecond)
+		}
+	}
+	memory := r.resyncMemory()
 	// resyncNow runs one step of g's resync. waiting is g's failure as it stands. The pass reports it while the resync
 	// waits, for the hourly cap, for the group's own back-off or for the pass's one try (C4), so a waiting group is
 	// never held and silent.
@@ -606,9 +614,8 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		// group is tried either: the groups after it wait for the next pass's try.
 		tryTaken := syncSession.resyncPosts > 0 || failures.TurnsEnded()
 		step, e := r.resyncPrunedTextGroup(ctx, syncSession, g, ch, own.PolicyVersion, tryTaken, log)
-		if !step.retryAt.IsZero() && (retryAt.IsZero() || step.retryAt.Before(retryAt)) {
-			retryAt = step.retryAt
-			out.RetryAfter = max(retryAt.Sub(r.clock()), time.Millisecond)
+		if !step.retryAt.IsZero() {
+			retry(step.retryAt)
 		}
 		switch step.outcome {
 		case textResyncWaiting:
@@ -622,25 +629,82 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		}
 		return failures.Failed(ctx, MembershipPhaseTextSourceSync, e)
 	}
-	// later is the groups whose last try the server did not judge. Each takes its turn after the groups that have not
-	// failed, the one that has waited longest first: a group in trouble cannot take every pass's try from the others
-	// (review I-1), however far apart the passes are, and the groups in trouble take turns. A failure of the server's
-	// in those turns is that group's own when a group synced before them (failures.TakeTurns).
-	type laterResync struct {
-		group    native.GroupInfo
-		channel  client.Channel
-		waiting  error
-		failedAt time.Time
-	}
-	var later []laterResync
-	memory := r.resyncMemory()
-	resync := func(g native.GroupInfo, ch client.Channel, waiting error) error {
-		if failedAt, failed := memory.lastFailure(g.ID); failed {
-			later = append(later, laterResync{group: g, channel: ch, waiting: waiting, failedAt: failedAt})
+	// syncStep is one group's whole step: its plain sync and, when that says the Bot's leaf must be replaced, its
+	// resync. The error it answers ends the pass.
+	syncStep := func(g native.GroupInfo, ch client.Channel, inTurn bool) error {
+		phase := MembershipPhaseTextSourceSync
+		if g.Kind == 1 {
+			phase = MembershipPhaseCallSourceSync
+		}
+		if g.State != 2 {
+			// The helper holds the text group as JOINING (an upload is staged) or NEEDS_RESYNC: there is nothing to sync.
+			waiting := ErrSourceNeedsResync
+			if g.State == 1 {
+				waiting = errTextResyncStaged
+			}
+			return resyncNow(g, ch, waiting)
+		}
+		if failures.TurnsEnded() {
+			// The server is not asked about this group on this pass. A due group asks for the next pass.
+			if until, backing := memory.backingOff(g.ID, r.clock()); backing {
+				retry(until)
+			} else {
+				out.More = true
+			}
+			return failures.Failed(ctx, phase, errGroupTurnWaits)
+		}
+		res, e := r.source.sync(ctx, syncSession, native.GroupExpected{Group: g.ID, Community: r.binding.Community, Channel: ch.ID, Kind: g.Kind})
+		if e == nil {
+			memory.clear(g.ID)
+			out.More = out.More || res.More
+			out.GroupsSynced++
+			out.SourcePages += res.Pages
 			return nil
 		}
-		return resyncNow(g, ch, waiting)
+		// A locally held group can outlive its server membership. Ordinary
+		// member-only reads answer 404; the managed-session gate answers 403
+		// for a closed call group. Calls are optional, so neither refusal may
+		// block the installation's text reconciliation. Do not
+		// apply or acknowledge denied sources; retry on the next pass, with
+		// fresh call admission still required before music can publish.
+		var apiErr *client.APIError
+		if errors.As(e, &apiErr) && (apiErr.Status == 404 && apiErr.Code == "E_NOT_FOUND" ||
+			g.Kind == 1 && apiErr.Status == 403 && apiErr.Code == "E_FORBIDDEN") {
+			memory.clear(g.ID)
+			// A text group the server no longer serves the Bot: its leaf was removed. The Bot keeps no keys for it
+			// (Task 23, R1 d); a later Add's Welcome joins it again.
+			if g.Kind == 0 && apiErr.Status == 404 {
+				forgotten, forgetErr := r.forgetTextGroup(ctx, g.ID, 0)
+				if forgotten {
+					log.Info("bot forgot text group it was removed from", "channel_id", ch.ID.String())
+				}
+				if forgetErr != nil {
+					return fmt.Errorf("forget removed group: %w", forgetErr)
+				}
+			}
+			return nil
+		}
+		if g.Kind == 0 && isPruned(e) && botChannel(ch) {
+			// Pruned past the Bot's cursor (410 proves the server still counts its leaf): resync its own leaf.
+			return resyncNow(g, ch, e)
+		}
+		if inTurn && serverFailed(e) && !endsPass(ctx, e) {
+			// The server did not judge this retry either: the group stays in trouble, and its back-off goes on.
+			retry(memory.failed(g.ID, r.clock()))
+		}
+		return failures.Failed(ctx, phase, e)
 	}
+	// later is the groups in trouble: those whose last try the server did not judge (ResyncMemory). The scan leaves
+	// them alone, their plain sync included (fix round 2, I-1a). Each takes its whole step in its turn, after the groups
+	// that are well, the one that has waited longest first: a group in trouble cannot take every pass's try from the
+	// others (review I-1), however far apart the passes are, and the groups in trouble take turns. A failure of the
+	// server's in those turns is that group's own when a group synced before them (failures.TakeTurns).
+	type laterStep struct {
+		group    native.GroupInfo
+		channel  client.Channel
+		failedAt time.Time
+	}
+	var later []laterStep
 	for _, g := range groups {
 		if err = client.CooperativeCheckpoint(ctx); err != nil {
 			return out, err
@@ -663,70 +727,25 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		if !participates(ch) {
 			continue // not a Bot channel: the Bot has left its group (Bot v2 Task 16)
 		}
-		if recovering {
-			if botChannel(ch) {
-				waiting := ErrSourceNeedsResync
-				if g.State == 1 {
-					waiting = errTextResyncStaged
-				}
-				if e := resync(g, ch, waiting); e != nil {
-					return out, e
-				}
-			}
+		if recovering && !botChannel(ch) {
 			continue
 		}
-		res, e := r.source.sync(ctx, syncSession, native.GroupExpected{Group: g.ID, Community: r.binding.Community, Channel: ch.ID, Kind: g.Kind})
-		if e != nil {
-			// A locally held group can outlive its server membership. Ordinary
-			// member-only reads answer 404; the managed-session gate answers 403
-			// for a closed call group. Calls are optional, so neither refusal may
-			// block the installation's text reconciliation. Do not
-			// apply or acknowledge denied sources; retry on the next pass, with
-			// fresh call admission still required before music can publish.
-			var apiErr *client.APIError
-			if errors.As(e, &apiErr) && (apiErr.Status == 404 && apiErr.Code == "E_NOT_FOUND" ||
-				g.Kind == 1 && apiErr.Status == 403 && apiErr.Code == "E_FORBIDDEN") {
-				// A text group the server no longer serves the Bot: its leaf was removed. The Bot keeps no keys for it
-				// (Task 23, R1 d); a later Add's Welcome joins it again.
-				if g.Kind == 0 && apiErr.Status == 404 {
-					forgotten, forgetErr := r.forgetTextGroup(ctx, g.ID, 0)
-					if forgotten {
-						log.Info("bot forgot text group it was removed from", "channel_id", ch.ID.String())
-					}
-					if forgetErr != nil {
-						return out, fmt.Errorf("forget removed group: %w", forgetErr)
-					}
-				}
-				continue
-			}
-			if g.Kind == 0 && isPruned(e) && botChannel(ch) {
-				// Pruned past the Bot's cursor (410 proves the server still counts its leaf): resync its own leaf.
-				if e = resync(g, ch, e); e != nil {
-					return out, e
-				}
-				continue
-			}
-			phase := MembershipPhaseTextSourceSync
-			if g.Kind == 1 {
-				phase = MembershipPhaseCallSourceSync
-			}
-			if e = failures.Failed(ctx, phase, e); e != nil {
-				return out, e
-			}
+		if failedAt, failed := memory.lastFailure(g.ID); failed {
+			later = append(later, laterStep{group: g, channel: ch, failedAt: failedAt})
 			continue
 		}
-		out.More = out.More || res.More
-		out.GroupsSynced++
-		out.SourcePages += res.Pages
+		if err = syncStep(g, ch, false); err != nil {
+			return out, err
+		}
 	}
-	slices.SortStableFunc(later, func(a, b laterResync) int { return a.failedAt.Compare(b.failedAt) })
+	slices.SortStableFunc(later, func(a, b laterStep) int { return a.failedAt.Compare(b.failedAt) })
 	failures.TakeTurns(out.GroupsSynced > 0)
 	for _, turn := range later {
 		if err = client.CooperativeCheckpoint(ctx); err != nil {
 			return out, err
 		}
-		if e := resyncNow(turn.group, turn.channel, turn.waiting); e != nil {
-			return out, e
+		if err = syncStep(turn.group, turn.channel, true); err != nil {
+			return out, err
 		}
 	}
 	return out, failures.Err()

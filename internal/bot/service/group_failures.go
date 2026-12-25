@@ -175,6 +175,8 @@ func failureClass(err error) string {
 		return "leaf_gone"
 	case errors.Is(err, errTextResyncStaged):
 		return "resync_staged"
+	case errors.Is(err, errGroupTurnWaits):
+		return "turn_waiting"
 	case errors.Is(err, ErrMembershipUnproven):
 		return "unproven"
 	case errors.Is(err, ErrSourceNeedsResync):

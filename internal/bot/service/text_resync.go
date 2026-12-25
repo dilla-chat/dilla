@@ -45,11 +45,13 @@ package service
 // textResyncRetryBase, doubled by each such try in a row, up to textResyncRetryCap, where it stays until a try is
 // judged. It stands where the pass's back-off stood while a group's failure still failed the whole pass.
 //
-// Turns (Task 14, review I-1). A group whose last try went unjudged takes its turn after the groups that have not
-// failed, and among such groups the one that has waited longest goes first (the membership pass's sync loop). So one
-// group in trouble cannot take every pass's try from the others, however far apart the passes are, and the groups in
-// trouble take the try in turns. In those turns a failure of the server's is the group's own when a group synced on
-// the pass (GroupFailures.Failed), so the retries the daemon schedules do not fail the installation's pass.
+// Turns (Task 14, review I-1). A group whose last try went unjudged is in trouble. It takes its whole step, the plain
+// sync that begins it included, in its turn: after the groups that are well, and among the groups in trouble the one
+// that has waited longest goes first (the membership pass's sync loop). So one group in trouble cannot take every
+// pass's try from the others, however far apart the passes are. In those turns a failure of the server's is the
+// group's own when a group synced on the pass (GroupFailures.Failed), so the retries the daemon schedules do not fail
+// the installation's pass. The back-off holds the resync, never the plain sync: a group the server serves again is
+// synced on the next pass, whatever its back-off has grown to.
 //
 // While a group waits, for the cap, for its own back-off or for the pass's one try, the pass still reports the
 // group's failure, which the daemon logs with its class, so the group is never held and silent. The installation's
@@ -101,6 +103,9 @@ var errTextResyncLost = errors.New("text group resync intent missing")
 
 // errTextResyncLeafGone is a leaf probe that found the Bot's leaf gone (C2).
 var errTextResyncLeafGone = errors.New("text group resync leaf gone")
+
+// errGroupTurnWaits is the failure a pass reports for a group in trouble that it did not reach: the turns had ended.
+var errGroupTurnWaits = errors.New("group in trouble waits for its turn")
 
 // errTextResyncStaged is the failure a pass reports for a group whose staged resync waits for the next pass's try.
 var errTextResyncStaged = errors.New("text group resync staged, not yet accepted")
@@ -193,12 +198,19 @@ func (m *ResyncMemory) newReAdds(channels map[id.ID]bool) []id.ID {
 
 // resyncBackOff is a group's last try that the server did not judge: when it was made, and the back-off that follows
 // it.
+//
+// failedAt also gives the group its place among the groups in trouble, so it moves with every failure. The back-off
+// does not: a failure inside it (a plain sync, which a pass the group did not ask for may make) leaves its end alone.
 type resyncBackOff struct {
-	failedAt time.Time
-	delay    time.Duration
+	failedAt, until time.Time
+	delay           time.Duration
 }
 
-func (b resyncBackOff) until() time.Time { return b.failedAt.Add(b.delay) }
+// holds reports whether the back-off holds the group's next step at now. One that began after now was set under
+// another clock: it holds nothing.
+func (b resyncBackOff) holds(now time.Time) bool {
+	return !now.Before(b.failedAt) && now.Before(b.until)
+}
 
 // maxResyncMemory bounds the groups remembered. A group leaves the memory when its try is judged or it is forgotten,
 // so the bound only matters for groups that vanished some other way.
@@ -207,16 +219,15 @@ const maxResyncMemory = 2 * maxMembershipGroups
 // NewResyncMemory is an empty memory.
 func NewResyncMemory() *ResyncMemory { return &ResyncMemory{} }
 
-// backingOff reports whether group's own back-off holds its next step at now, and until when. A back-off that began
-// after now was set under another clock: it holds nothing.
+// backingOff reports whether group's own back-off holds its next step at now, and until when.
 func (m *ResyncMemory) backingOff(group id.ID, now time.Time) (time.Time, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	b, ok := m.groups[group]
-	if !ok || now.Before(b.failedAt) || !now.Before(b.until()) {
+	if !ok || !b.holds(now) {
 		return time.Time{}, false
 	}
-	return b.until(), true
+	return b.until, true
 }
 
 // lastFailure is when group's last try went unjudged. It answers false for a group whose last try was judged, or
@@ -237,11 +248,17 @@ func (m *ResyncMemory) failed(group id.ID, now time.Time) time.Time {
 	if m.groups == nil {
 		m.groups = map[id.ID]resyncBackOff{}
 	}
-	delay := textResyncRetryBase
+	next := resyncBackOff{failedAt: now, delay: textResyncRetryBase}
+	next.until = now.Add(next.delay)
 	if last, ok := m.groups[group]; ok {
-		delay = max(delay, min(2*last.delay, textResyncRetryCap))
+		if last.holds(now) {
+			next.delay, next.until = last.delay, last.until
+		} else {
+			next.delay = max(next.delay, min(2*last.delay, textResyncRetryCap))
+			next.until = now.Add(next.delay)
+		}
 	}
-	m.groups[group] = resyncBackOff{failedAt: now, delay: delay}
+	m.groups[group] = next
 	for len(m.groups) > maxResyncMemory {
 		oldest, found := id.ID{}, false
 		for g, b := range m.groups {
@@ -254,7 +271,7 @@ func (m *ResyncMemory) failed(group id.ID, now time.Time) time.Time {
 		}
 		delete(m.groups, oldest)
 	}
-	return now.Add(delay)
+	return next.until
 }
 
 // clear forgets group's last failure: its try was judged, or the group is no longer resyncing.

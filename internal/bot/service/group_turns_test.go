@@ -148,6 +148,84 @@ func TestARetryingGroupsServerFailureDoesNotFailTheInstallationsPass(t *testing.
 	}
 }
 
+// Fix round 2 (I-1a). A pruned group whose try failed before it staged anything stays ACTIVE, so its retry begins with
+// its plain sync, and that sync reads the group's GroupInfo first. The whole step belongs to the group's turn: when that
+// read answers 5xx, on one pass after another, each pass still syncs the group that is well and runs to its end.
+//
+// Before, the scan synced the group in its place, and the pass ended there, with the healthy group behind it not
+// synced and the installation's music closed.
+func TestAGroupInTroubleIsNotSyncedBeforeItsTurn(t *testing.T) {
+	unavailable := apiRefusal(503, "E_UNAVAILABLE")
+	inTrouble := func(t *testing.T) (f *resyncFixture, healthy id.ID) {
+		f = newResyncFixture(t)
+		_, healthy = f.addHealthyGroup()
+		f.s.treeErrFor = map[id.ID]error{f.group: unavailable}
+		if _, err := f.pass(t); !errors.Is(err, unavailable) || failedAlone(err) {
+			t.Fatalf("first pass: %v, want the group's first failure to end it", err)
+		}
+		return f, healthy
+	}
+	t.Run("its GroupInfo read answers 5xx on four passes in a row", func(t *testing.T) {
+		f, _ := inTrouble(t)
+		f.s.infoErrFor = map[id.ID]error{f.group: unavailable}
+		for pass := range 4 {
+			res, err := f.passAt(t, 2*time.Hour)
+			if !failedAlone(err) || !slices.Contains(classesOf(err), "E_UNAVAILABLE") {
+				t.Fatalf("pass %d: %v, want it to run to its end with the failure as the group's own", pass+1, err)
+			}
+			if res.GroupsSynced != 1 {
+				t.Fatalf("pass %d: result %+v, want the healthy group synced", pass+1, res)
+			}
+			if res.RetryAfter == 0 || res.More {
+				t.Fatalf("pass %d: result %+v, want the group's retry on its own back-off", pass+1, res)
+			}
+		}
+		// The server is well again: the group resyncs in its turn.
+		f.s.infoErrFor, f.s.treeErrFor = nil, nil
+		if _, err := f.passAt(t, 2*time.Hour); err != nil || f.postsTo(f.group) != 1 {
+			t.Fatalf("once the server is well: %v, %d posts; want the group resynced", err, f.postsTo(f.group))
+		}
+	})
+	t.Run("no healthy group meets the outage", func(t *testing.T) {
+		f, healthy := inTrouble(t)
+		f.s.infoErrFor = map[id.ID]error{f.group: unavailable, healthy: unavailable}
+		for pass := range 4 {
+			res, err := f.passAt(t, 2*time.Hour)
+			requireMembershipPhase(t, err, MembershipPhaseTextSourceSync, unavailable)
+			if failedAlone(err) || res.GroupsSynced != 0 {
+				t.Fatalf("pass %d: %v, result %+v; want the outage to end the pass", pass+1, err, res)
+			}
+		}
+	})
+	t.Run("once the turns have ended, the groups after it are not read", func(t *testing.T) {
+		f, _ := inTrouble(t)
+		_, second := f.addGroup()
+		f.s.treeErrFor[second] = unavailable
+		if _, err := f.passAt(t, time.Second); failedAlone(err) {
+			t.Fatalf("the second group's first failure: %v, want it to end its pass", err)
+		}
+		f.s.infoErrFor = map[id.ID]error{f.group: unavailable, second: errors.New("read after the turns ended")}
+		res, err := f.passAt(t, 2*time.Hour)
+		if !failedAlone(err) || !res.More || res.GroupsSynced != 1 {
+			t.Fatalf("pass: %v, result %+v; want it run to its end and another asked for", err, res)
+		}
+		if got := classesOf(err); !slices.Equal(got, []string{"E_UNAVAILABLE", "turn_waiting"}) {
+			t.Fatalf("classes %v, want the failure and the group that waits for its turn", got)
+		}
+	})
+	t.Run("a sync that is served ends its trouble", func(t *testing.T) {
+		f, _ := inTrouble(t)
+		// The Bot is at the group's head again: there is nothing to read, and nothing pruned to meet.
+		f.n.row(f.group).NextSequence = f.s.infos[f.group].NextSequence
+		if res, err := f.passAt(t, 2*time.Hour); err != nil || res.GroupsSynced != 2 {
+			t.Fatalf("pass: %v, result %+v; want both groups synced", err, res)
+		}
+		if _, failed := f.r.resyncMemory().lastFailure(f.group); failed {
+			t.Fatal("the group is still held to be in trouble")
+		}
+	})
+}
+
 // Such a failure ends the turns: the groups in trouble after it are not tried on that pass, because the server may be
 // failing for them all. They wait for the pass's try, so another pass is asked for, and each gets its turn.
 func TestAServerFailureInTheTurnsEndsTheTurnsNotThePass(t *testing.T) {
@@ -317,6 +395,21 @@ func TestAnUnansweredTrysBackOffGrowsToAnHour(t *testing.T) {
 			}
 		})
 	}
+	// A pass the group did not ask for syncs it inside its back-off. That failure moves the group's place among the
+	// groups in trouble, and neither lengthens its back-off nor puts off its end.
+	t.Run("a failure inside the back-off leaves its end alone", func(t *testing.T) {
+		memory, group, now := NewResyncMemory(), membershipID(4), time.Unix(1_800_000_000, 0)
+		until := memory.failed(group, now)
+		if again := memory.failed(group, now.Add(2*time.Second)); !again.Equal(until) {
+			t.Fatalf("the back-off ends at %v, want %v", again, until)
+		}
+		if failedAt, _ := memory.lastFailure(group); !failedAt.Equal(now.Add(2 * time.Second)) {
+			t.Fatalf("last failure at %v, want the later one", failedAt)
+		}
+		if next := memory.failed(group, until); next.Sub(until) != 10*time.Second {
+			t.Fatalf("the back-off after its end: %v, want it doubled once", next.Sub(until))
+		}
+	})
 	t.Run("a try the server judges ends it", func(t *testing.T) {
 		memory, group, now := NewResyncMemory(), membershipID(4), time.Unix(1_800_000_000, 0)
 		for range 4 {
