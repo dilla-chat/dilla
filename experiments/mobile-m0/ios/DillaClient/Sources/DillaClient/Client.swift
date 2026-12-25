@@ -13,53 +13,90 @@ public actor DillaClient {
   private var core: CoreActor?
   private var signingIn = false
 
-  /// Opens nothing yet. `data` is this client's own folder.
-  public init(server: URL, data: URL, keys: KeyStore, socket: @escaping @Sendable (URL) async throws -> GatewaySocket) {
-    self.init(server: server, data: data, keys: keys, exchange: Http.live, socket: socket)
+  /// Opens nothing yet. `data` is this client's own folder. A server without TLS is refused at the first request, with
+  /// `E_INSECURE`; `allowLoopback` is for a test server on this very computer.
+  public init(
+    server: URL, data: URL, keys: KeyStore, allowLoopback: Bool = false,
+    socket: @escaping @Sendable (URL) async throws -> GatewaySocket
+  ) {
+    self.init(server: server, data: data, keys: keys, allowLoopback: allowLoopback, exchange: Http.live, socket: socket)
   }
 
   init(
-    server: URL, data: URL, keys: KeyStore, exchange: @escaping Http.Exchange,
+    server: URL, data: URL, keys: KeyStore, allowLoopback: Bool, exchange: @escaping Http.Exchange,
     socket: @escaping @Sendable (URL) async throws -> GatewaySocket
   ) {
     self.server = server
     self.path = data.appendingPathComponent("store.db").path
     self.keys = keys
-    self.http = Http(server: server, exchange: exchange)
+    self.http = Http(server: server, allowLoopback: allowLoopback, exchange: exchange)
     self.socket = socket
   }
 
-  /// Adds this phone to the account. A phone whose enrolment was cut short after its identity was stored finishes that one,
-  /// and asks the server for no password again.
+  /// Adds this phone to the account. A phone that has an account takes no credentials, so none is ever taken for checked:
+  /// `E_OTHER_ACCOUNT` for another name, `E_SIGNIN_UNFINISHED` when `resumeSignIn` is what is left, else
+  /// `E_ALREADY_SIGNED_IN`. The desktop's core refuses there too (`enrol_begin`: "an identity exists").
   public func signIn(user: String, password: String, code: String, recoveryKey: String) async throws {
-    guard !signingIn else { throw DillaError(code: "E_SIGNING_IN") }
-    signingIn = true
-    defer { signingIn = false }
-    let signIn = SignIn(http: http)
-    if try await !enrolled() {
-      guard SignIn.looksLikeAKey(recoveryKey) else { throw DillaError(code: "E_RECOVERY_KEY") }
+    try await alone {
+      let user = SignIn.handle(user)
+      if let me = try await identity() {
+        guard me.username == user else { throw DillaError(.otherAccount) }
+        throw try await DillaError(SignIn.finished(opened()) ? .alreadySignedIn : .signInUnfinished)
+      }
+      guard SignIn.looksLikeAKey(recoveryKey) else { throw DillaError(.recoveryKey) }
+      let signIn = SignIn(http: http)
       let assertion = try await signIn.prove(user: user, password: password, code: code)
       try await erase()  // An enrolment that never got its identity is of no use: its assertion is spent.
-      let core = try opened()
       do {
-        try await signIn.enrol(core: core, assertion: assertion, user: user, recoveryKey: recoveryKey)
+        try await signIn.enrol(core: opened(), assertion: assertion, user: user, recoveryKey: recoveryKey)
       } catch {
-        if try await !enrolled() { try await erase() }
+        if try await identity() == nil { try await erase() }
         throw error
       }
+      try await finish()
     }
+  }
+
+  /// Goes on with an enrolment that was cut short after its identity was stored. The device's key is what the server
+  /// checks: nobody is asked for a password, and none is taken.
+  public func resumeSignIn() async throws {
+    try await alone {
+      guard try await identity() != nil else { throw DillaError(.notSignedIn) }
+      guard try await !SignIn.finished(opened()) else { throw DillaError(.alreadySignedIn) }
+      try await finish()
+    }
+  }
+
+  /// One sign-in at a time.
+  private func alone(_ body: () async throws -> Void) async throws {
+    guard !signingIn else { throw DillaError(.signingIn) }
+    signingIn = true
+    defer { signingIn = false }
+    try await body()
+  }
+
+  private func finish() async throws {
     do {
-      try await signIn.settle(core: opened())
-    } catch let error as DillaError where ["E_LIST_RACE", "E_SIGNIN_EVICTED"].contains(error.code) {
-      // This phone's list can never be published. The store holds no message yet.
-      try await erase()
-      throw error
+      try await SignIn(http: http).settle(core: opened())
+    } catch let lost as SignIn.Lost {
+      try await eraseUnpublished()
+      throw lost.error
     }
+  }
+
+  /// Makes the phone new again when its list never came up: then it is on no list, and its store holds no message.
+  func eraseUnpublished() async throws {
+    guard let me = try await identity(), !me.listPublished else { return }
+    try await erase()
   }
 
   /// A new session in place of the stored one, shown by the device's key.
   public func renewSession() async throws {
-    try await SignIn(http: http).settle(core: opened(), purpose: 1)
+    do {
+      try await SignIn(http: http).settle(core: opened(), purpose: 1)
+    } catch let lost as SignIn.Lost {
+      throw lost.error
+    }
   }
 
   /// Closes the store. The next call that needs it opens it again.
@@ -75,10 +112,11 @@ public actor DillaClient {
     return opened
   }
 
-  /// Whether the store holds an identity. A phone without a store gets none made for the question.
-  private func enrolled() async throws -> Bool {
-    guard core != nil || FileManager.default.fileExists(atPath: path) else { return false }
-    return try await opened().run { try $0.identity().phase == 2 }
+  /// Who the store belongs to. A phone without a store gets none made for the question.
+  private func identity() async throws -> IdentityState? {
+    guard core != nil || FileManager.default.fileExists(atPath: path) else { return nil }
+    let me = try await opened().run { try $0.identity() }
+    return me.phase == 2 ? me : nil
   }
 
   private func erase() async throws {

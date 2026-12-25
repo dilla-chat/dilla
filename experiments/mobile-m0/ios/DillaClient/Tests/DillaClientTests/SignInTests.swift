@@ -80,10 +80,102 @@ import m0_core_ffi
     #expect(try await phone.core { try $0.identity() }.phase == 2)
     #expect(try await !phone.core { try $0.identity() }.listPublished)
 
-    try await phone.client.renewSession()
-    let me = try await phone.core { try $0.identity() }
+    // Nobody's password finishes it: that would look as if it had been checked.
+    let sent = phone.wire.count
+    await #expect(throws: DillaError(code: "E_SIGNIN_UNFINISHED")) { try await phone.signIn(code: "000000") }
+    await #expect(throws: DillaError(code: "E_OTHER_ACCOUNT")) { try await phone.signIn(user: "somebody", code: "000000") }
+    #expect(phone.wire.count == sent)
+
+    // The app was ended meanwhile, and starts again on its store.
+    await phone.client.disconnect()
+    let again = phone.restarted()
+    try await again.resumeSignIn()
+    let me = try await again.opened().run { try $0.identity() }
     #expect(me.listPublished)
+    await again.disconnect()
     #expect(try await phone.listed().filter { $0 == me.deviceId }.count == 1)
+  }
+
+  /// The store is somebody's. What is typed is never taken for theirs, right or wrong, and the server is not asked.
+  @Test func anEnrolledPhoneTakesNoCredentials() async throws {
+    let phone = try Phone()
+    let username = try World.secret("username")
+    try await phone.signIn(user: username.uppercased())  // The server takes it so, and the store holds its own form.
+    #expect(try await phone.core { try $0.identity() }.username == username)
+    let token = try await phone.token()
+    await phone.client.disconnect()
+    let again = phone.restarted()
+    let sent = phone.wire.count
+    func signIn(_ user: String, _ password: String) async throws {
+      try await again.signIn(user: user, password: password, code: "000000", recoveryKey: World.secret("recovery_key"))
+    }
+
+    let password = try World.secret("password")
+    await #expect(throws: DillaError(code: "E_OTHER_ACCOUNT")) { try await signIn("somebody", password) }
+    for user in [username, username.uppercased(), fullwidth(username)] {
+      await #expect(throws: DillaError(code: "E_ALREADY_SIGNED_IN")) { try await signIn(user, "not the password") }
+      await #expect(throws: DillaError(code: "E_ALREADY_SIGNED_IN")) { try await signIn(user, password) }
+    }
+    await #expect(throws: DillaError(code: "E_ALREADY_SIGNED_IN")) { try await again.resumeSignIn() }
+
+    #expect(phone.wire.count == sent)
+    #expect(try await again.opened().run { try $0.session()?.token.reveal() } == token)
+    try await again.renewSession()
+
+    // Whatever led there, an identity whose list is up is not this path's to erase.
+    try? await again.eraseUnpublished()
+    #expect(try await again.opened().run { try $0.identity() }.username == username)
+    await again.disconnect()
+  }
+
+  /// The words that make the phone start over are its own. An instance that says them erases nothing.
+  @Test(arguments: [putList, "PUT /v1/backups/"])
+  func noAnswerOfTheInstanceErasesTheStore(cutShortAt: String) async throws {
+    let phone = try Phone()
+    phone.wire.faults.withLock { $0 = [(cutShortAt, .answerLost)] }
+    await #expect(throws: DillaError(code: "E_NETWORK")) { try await phone.signIn() }
+    let before = try await phone.core { try $0.identity() }
+    for code in ["E_LIST_RACE", "E_SIGNIN_EVICTED"] {
+      for status in [400, 401, 403, 409, 500] {
+        phone.wire.hostile.withLock { $0 = (status, code) }
+        let error = await #expect(throws: DillaError.self) { try await phone.client.resumeSignIn() }
+        #expect(error?.code != code)
+        #expect(try await phone.core { try $0.identity() }.deviceId == before.deviceId)
+      }
+    }
+    phone.wire.hostile.withLock { $0 = nil }
+    guard cutShortAt == putList else { return try await phone.client.resumeSignIn() }
+
+    // What the phone finds out itself does: its own key is refused twice, and no list ever named it. Were the store kept,
+    // the phone could never sign in again.
+    phone.wire.faults.withLock { $0 = [(putList, .refused(401)), ("/sessions", .refused(401)), ("/sessions", .refused(401))] }
+    await #expect(throws: DillaError(code: "E_SIGNIN_EVICTED")) { try await phone.client.resumeSignIn() }
+    #expect(phone.keys.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: phone.store))
+  }
+
+  @Test func aPhoneWithoutAStoreHasNothingToResume() async throws {
+    let phone = try Phone()
+    await #expect(throws: DillaError(code: "E_NOT_SIGNED_IN")) { try await phone.client.resumeSignIn() }
+    #expect(phone.keys.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: phone.store))
+  }
+
+  /// A password goes nowhere it can be read on the way.
+  @Test func aServerWithoutTlsIsNeverAsked() async throws {
+    let wire = Wire()
+    wire.hostile.withLock { $0 = (500, "E_INTERNAL") }
+    let data = FileManager.default.temporaryDirectory.appendingPathComponent("m0-\(UUID().uuidString)")
+    for loopback in [false, true] {
+      let client = DillaClient(
+        server: try #require(URL(string: "http://example.invalid")), data: data, keys: MemoryKeys(), allowLoopback: loopback,
+        exchange: wire.exchange) { _ in throw DillaError(code: "E_NO_GATEWAY_HERE") }
+      let key = try World.secret("recovery_key")
+      await #expect(throws: DillaError(code: "E_INSECURE")) {
+        try await client.signIn(user: "somebody", password: "a password", code: "000000", recoveryKey: key)
+      }
+    }
+    #expect(wire.count == 0)
   }
 
   /// Another of the account's sessions may cut this one before the list is up. The key asks for a new one, once.
@@ -135,6 +227,11 @@ import m0_core_ffi
   }
 }
 
+/// As a Japanese keyboard may type it. The server folds the width.
+private func fullwidth(_ text: String) -> String {
+  String(String.UnicodeScalarView(text.unicodeScalars.map { Unicode.Scalar($0.value + 0xfee0) ?? $0 }))
+}
+
 private let putList = "PUT /v1/users/"
 
 /// A phone with an empty store, in a folder of its own inside the container.
@@ -151,17 +248,25 @@ private struct Phone {
     server = try #require(URL(string: World.secret("server")))
     let data = FileManager.default.temporaryDirectory.appendingPathComponent("m0-\(UUID().uuidString)")
     store = data.appendingPathComponent("store.db").path
-    http = Http(server: server)
-    client = DillaClient(server: server, data: data, keys: keys, exchange: wire.exchange) { _ in
+    http = Http(server: server, allowLoopback: true)
+    client = DillaClient(server: server, data: data, keys: keys, allowLoopback: true, exchange: wire.exchange) { _ in
+      throw DillaError(code: "E_NO_GATEWAY_HERE")
+    }
+  }
+
+  /// The app started again on the same store.
+  func restarted() -> DillaClient {
+    let data = URL(fileURLWithPath: store).deletingLastPathComponent()
+    return DillaClient(server: server, data: data, keys: keys, allowLoopback: true, exchange: wire.exchange) { _ in
       throw DillaError(code: "E_NO_GATEWAY_HERE")
     }
   }
 
   /// A nil code is the account's next one.
-  func signIn(password: String? = nil, code: String? = nil, recoveryKey: String? = nil) async throws {
+  func signIn(user: String? = nil, password: String? = nil, code: String? = nil, recoveryKey: String? = nil) async throws {
     let next = if let code { code } else { try await Codes.shared.next() }
     try await client.signIn(
-      user: World.secret("username"), password: password ?? World.secret("password"), code: next,
+      user: user ?? World.secret("username"), password: password ?? World.secret("password"), code: next,
       recoveryKey: recoveryKey ?? World.secret("recovery_key"))
   }
 
@@ -200,15 +305,22 @@ private final class Wire: Sendable {
   }
 
   let seen = Mutex<[String]>([])
-  /// Each is for the next request that starts with its text, and once.
+  /// Each is for the next request that starts or ends with its text, and once.
   let faults = Mutex<[(request: String, fault: Fault)]>([])
 
-  func exchange(_ request: URLRequest) async throws -> (Data, Int) {
+  /// While set, no request reaches the server, and each is answered with this.
+  let hostile = Mutex<(status: Int, code: String)?>(nil)
+  var count: Int { seen.withLock { $0.count } }
+
+  func exchange(_ request: URLRequest, _ limits: Http.Limits) async throws -> (Data, Int) {
     let line = "\(request.httpMethod ?? "") \(request.url?.path ?? "")"
     seen.withLock { $0.append(line) }
-    let fault = faults.withLock { all in all.firstIndex { line.hasPrefix($0.request) }.map { all.remove(at: $0).fault } }
+    if let (status, code) = hostile.withLock({ $0 }) {
+      return (Cbor.array([.text(code), .text("detail"), .null]).encoded, status)
+    }
+    let fault = faults.withLock { all in all.firstIndex { line.hasPrefix($0.request) || line.hasSuffix($0.request) }.map { all.remove(at: $0).fault } }
     if case .refused(let status) = fault { return (Cbor.array([.text("E_TEST"), .text("detail"), .null]).encoded, status) }
-    let answer = try await Http.live(request)
+    let answer = try await Http.live(request, limits)
     if case .answerLost = fault { throw DillaError(code: "E_NETWORK") }
     return answer
   }

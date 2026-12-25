@@ -52,6 +52,8 @@ the first draft of a page for whoever writes the next client.
    (`publish_own_list`).
 7. **When a new device pins the server's signing key.** `03` says every client pins it, not at which step: after the first
    enrolled session, and checked again at every later one. Found in `signin.rs`.
+8. **How a username is folded.** The server folds full-width characters and capitals, and takes ASCII only. A client that compares
+   a typed name with the stored one has to do the same, and no page says so. Found in `internal/auth/handle.go`.
 
 ## Not the verdict
 

@@ -13,29 +13,51 @@ import m0_core_ffi
 struct SignIn: Sendable {
   let http: Http
 
+  /// Why this phone's own list can never be published. Only `publishOwn` finds that out, and only from what the store and
+  /// the server's list say: no code of the server's makes one of these.
+  enum Lost: Error {
+    /// Another device changed the list first.
+    case race
+    /// The server knows this device no more.
+    case evicted
+
+    var error: DillaError { DillaError(self == .race ? .listRace : .signInEvicted) }
+  }
+
+  /// The name as the server keeps it (internal/auth/handle.go): full-width characters and capitals folded. A name with
+  /// anything else but ASCII in it is no account's, and stays as it is.
+  static func handle(_ typed: String) -> String {
+    String(String.UnicodeScalarView(typed.unicodeScalars.map { character in
+      var value = character.value
+      if (0xff01...0xff5e).contains(value) { value -= 0xfee0 }
+      if (0x41...0x5a).contains(value) { value += 0x20 }
+      return Unicode.Scalar(value) ?? character
+    }))
+  }
+
   // MARK: 1
 
   /// Answers an assertion that owes nothing more: it is good for one registration, for five minutes.
   func prove(user: String, password: String, code: String) async throws -> String {
-    let login = try await credential("E_LOGIN_FAILED") {
+    let login = try await credential(.loginFailed) {
       try await post("/v1/auth/password/login", .array([.text(user), .text(password)]))
     }.array(2)
     switch try login[1].uint() {
     case 0: return try login[0].text()
     case 1:
-      return try await credential("E_CODE_FAILED") {
+      return try await credential(.codeFailed) {
         try await post("/v1/auth/totp/verify", .array([login[0], .text(code)]))
       }.array(1)[0].text()
-    default: throw DillaError(code: "E_PASSKEY_REQUIRED")
+    default: throw DillaError(.passkeyRequired)
     }
   }
 
   /// A refused password or code, under a code of its own: the server's is the same for both.
-  private func credential(_ code: String, _ body: () async throws -> Cbor) async throws -> Cbor {
+  private func credential(_ code: DillaError.Own, _ body: () async throws -> Cbor) async throws -> Cbor {
     do {
       return try await body()
     } catch let error as DillaError where (400..<500).contains(error.status ?? 0) && error.status != 429 {
-      throw DillaError(code: code, status: error.status)
+      throw DillaError(code, status: error.status)
     }
   }
 
@@ -58,19 +80,19 @@ struct SignIn: Sendable {
     do {
       session = try await open(device, body)
     } catch let error as DillaError where error.status == 403 {
-      throw DillaError(code: "E_DEVICE_CAP", status: 403)
+      throw DillaError(.deviceCap, status: 403)
     } catch let error as DillaError where error.status == 401 {
-      throw DillaError(code: "E_SIGNIN_EXPIRED", status: 401)
+      throw DillaError(.signInExpired, status: 401)
     }
-    guard session.scope == .pending else { throw DillaError(code: "E_SESSION_SCOPE") }
+    guard session.scope == .pending else { throw DillaError(.sessionScope) }
     try await core.run {
       try $0.sessionStore(token: session.token, expires: session.expires, idleExpires: session.idleExpires)
       try $0.enrolRegistered(userId: session.user)
     }
 
-    guard let root = try await backup(0, session.token) else { throw DillaError(code: "E_NO_BACKUP") }
+    guard let root = try await backup(0, session.token) else { throw DillaError(.noBackup) }
     let state = try await backup(1, session.token) ?? Data()
-    guard let list = try await deviceList(session.user, session.token) else { throw DillaError(code: "E_NO_BACKUP") }
+    guard let list = try await deviceList(session.user, session.token) else { throw DillaError(.noBackup) }
     let now = UInt64(Date().timeIntervalSince1970)
     let signed = try await core.run {
       try $0.enrolComplete(
@@ -102,10 +124,16 @@ struct SignIn: Sendable {
 
   // MARK: 3
 
+  /// Whether every step below was done once.
+  static func finished(_ core: CoreActor) async throws -> Bool {
+    let (listed, sealed) = try await core.run { (try $0.identity().listPublished, try $0.sealedObjects()) }
+    return try listed && Cbor(decoding: sealed).array(3)[2].uint() != 0
+  }
+
   /// Ends with a new enrolled session in the store. `purpose` is what it is asked for: 0 a session, 1 a renewal.
   func settle(core: CoreActor, purpose: UInt8 = 0) async throws {
     let me = try await core.run { try $0.identity() }
-    guard me.phase == 2, let user = me.userId else { throw DillaError(code: "E_NOT_SIGNED_IN") }
+    guard me.phase == 2, let user = me.userId else { throw DillaError(.notSignedIn) }
     if !me.listPublished { try await publishOwn(core, user) }
     let token = try await establish(core, purpose, accept: [.enrolled])
 
@@ -125,16 +153,20 @@ struct SignIn: Sendable {
     var token = try await core.run { try $0.session()?.token.reveal() }
     for last in [false, true] {
       let current: String
-      if let token { current = token } else { current = try await establish(core, 0, accept: [.pending, .enrolled]) }
+      do {
+        current = if let token { token } else { try await establish(core, 0, accept: [.pending, .enrolled]) }
+      } catch let error as DillaError where error == DillaError(.revoked) {
+        throw Lost.evicted  // `establish` alone says so, after the device's key was refused twice.
+      }
       do {
         try await publish(list, user, current)
         break
       } catch let error as DillaError where error.status == 401 {
         // The session is gone. The device may still stand: the server is asked once more, with its key.
-        if last { throw DillaError(code: "E_SIGNIN_EVICTED", status: 401) }
+        if last { throw Lost.evicted }
         token = nil
       } catch let error as DillaError where error.status == 409 {
-        guard try await deviceList(user, current) == list else { throw DillaError(code: "E_LIST_RACE", status: 409) }
+        guard try await deviceList(user, current) == list else { throw Lost.race }
         break
       }
     }
@@ -149,13 +181,13 @@ struct SignIn: Sendable {
   /// challenge may have run out on the way. Refused twice, the device is no longer one of the account's.
   @discardableResult
   func establish(_ core: CoreActor, _ purpose: UInt8, accept: Set<Session.Scope>) async throws -> String {
-    guard let device = try await core.run({ try $0.identity().deviceId }) else { throw DillaError(code: "E_NOT_SIGNED_IN") }
+    guard let device = try await core.run({ try $0.identity().deviceId }) else { throw DillaError(.notSignedIn) }
     for last in [false, true] {
       let nonce = try await challenge(device)
       let body = try await core.run { try $0.sessionSign(nonce: nonce, purpose: purpose) }
       do {
         let session = try await open(device, body)
-        guard accept.contains(session.scope) else { throw DillaError(code: "E_SESSION_SCOPE") }
+        guard accept.contains(session.scope) else { throw DillaError(.sessionScope) }
         try await core.run {
           try $0.sessionStore(token: session.token, expires: session.expires, idleExpires: session.idleExpires)
         }
@@ -164,7 +196,7 @@ struct SignIn: Sendable {
         continue
       } catch let error as DillaError where error.status == 401 {
         try await core.run { try $0.sessionClear() }
-        throw DillaError(code: "E_REVOKED", status: 401)
+        throw DillaError(.revoked, status: 401)
       }
     }
     preconditionFailure("the second try returns or throws")
