@@ -124,7 +124,7 @@ New names for the ported sets, with no rule changed: `jsx`, `tsx`, `mjs`, `cjs` 
 ### Task 3: The Bot shard fits its time limit (starts after the release-hold round 2 has committed)
 
 **Files:**
-- Modify: `.github/workflows/desktop-gpui.yml` (the Linux shard matrix), `scripts/ci-areas.mjs` (`gpuiLinuxShards`), `scripts/check-ci-workflow.mjs` and their tests, `scripts/desktop-gpui-gate.mjs` only where it names the Bot job, `docs/dev/testing.md`, `CONTRIBUTING.md`
+- Modify: `.github/workflows/desktop-gpui.yml` (the Linux shard matrix), `.github/workflows/server.yml` (the go-postgres job), `scripts/go-shard.mjs`, `scripts/ci-areas.mjs` (`gpuiLinuxShards`), `scripts/check-ci-workflow.mjs` and their tests, `scripts/desktop-gpui-gate.mjs` only where it names the Bot job, `docs/dev/testing.md`, `CONTRIBUTING.md`
 
 **Interfaces:**
 - Consumes: the Bot shard takes 57 to 80 minutes against a 90-minute job limit (four runs, 23 and 24 December). The release gate counts a green Bot job on the tree (`WITH_BOT`).
@@ -133,8 +133,9 @@ New names for the ported sets, with no rule changed: `jsx`, `tsx`, `mjs`, `cjs` 
 - [ ] **Step 1: Measure.** From the four runs' logs (`gh run view <id> --log`, read-only), list the Bot shard's steps and suites with their times. Propose the cut that balances the halves.
 - [ ] **Step 2: Write the failing checker tests:** the checker refuses a workflow with one Bot shard; the gate's rule refuses a tree where only one of the two Bot jobs is green; `gpuiLinuxShards` names both for a Bot change and for a push to main.
 - [ ] **Step 3: Implement** through the existing shard mechanism; no new workflow, no new trigger, no Mac or Windows job.
-- [ ] **Step 4: Run** `npm run check:ci` and `npm run test:ci-check`.
-- [ ] **Step 5: Documents and commit.**
+- [ ] **Step 4: The CI-gaps review's Minors 1 to 8** (`.superpowers/sdd/2026-12-24-honest-labels-smooth-releases/task-10-review.md`), each with a checker or script test that fails first: the Bot's helper is built before the go-postgres tests (`server.yml`, as go-harness builds its peer); the `DILLA_TEST_PG` pin reads the step's `env`, not the job's text; a Bot path turns the Bot shard on even beside a path no rule names; `check:ci` passes in a tree without git; `internal/permbits/**` and `cmd/dilla-testhost/releases_feed.go` are in the Bot area; "on every text `toJSON` can write"; the checker refuses a `DILLA_TEST_PG` reader named outside a function.
+- [ ] **Step 5: Run** `npm run check:ci` and `npm run test:ci-check`.
+- [ ] **Step 6: Documents and commit** (the shard split; then the Minors).
 
 ### Task 4: Dead strings and doubled helpers leave the client (starts after the moderation task's fix round has committed)
 
