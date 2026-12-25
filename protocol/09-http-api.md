@@ -473,7 +473,7 @@ permission checks still apply.
 | `POST /v1/bot-runtime/replies` | B (ready, own community) | `[device_id, request_id, seq, sealed, final]` (`10` § Sealed request, § Reply and § State hints) | `204`; gateway op 62 to that device only; `404` unless that device sent the request into the Bot's community in the last five minutes; `413 E_TOO_LARGE` past 16 replies or 256 KiB for the request; metered in the Bot device's `bot_reply` bucket (200/s, burst 400) |
 | `POST /v1/bot-runtime/state-hints` | B (ready, own community) | `[scope_kind, scope_id]` | `[revision]`; gateway op 63 to the scope's audience only; `404` for a scope outside the Bot's community or a channel that is not a Bot channel |
 | `PUT /v1/bot-runtime/health` | B (ready, own community), socket | `[probe_ok(0\|1), probe_at, queue_depth, oldest_wait_ms, music_start_p95_ms, failing_since\|null]` (`10` § Bot health) | `204`; `400` for another shape |
-| `POST /v1/groups/{group}/moderation/removals` | E (a Bot is refused 403) | `[proof_bstr, signature64]` | `[action_id, removal_revision]` |
+| `POST /v1/groups/{group}/moderation/removals` | E (a Bot is refused 403) | `[proof_bstr, signature64]` | `[action_id, removal_revision]`, also for a message that retention has pruned; `403 E_FORBIDDEN` without `manage_messages` in the channel or when the author does not rank below the caller; `404 E_NOT_FOUND` for a channel the caller cannot view, a message already deleted or removed, and one the instance holds no record of (`10` § Role delegation and human moderation API) |
 | `GET /v1/groups/{group}/moderation/removals?after=N&limit=L` | E or B | — | `[removal_rows, next_revision]` |
 | `GET /v1/communities/{id}/self-roles` | E (community member) | — | `[[role_id, role_name, position, selected(uint)]]` |
 | `PUT /v1/communities/{id}/self-roles/policy` | E (manage_roles) | `[request_id, role_ids]` | `[request_id, accepted_count]` |
@@ -2183,7 +2183,9 @@ status are instance-admin only (§ Flags), `403 E_FORBIDDEN` for anyone else.
   group; any other is read as a server-readable channel's `channel_id`, whose messages carry the
   same franking tuple with the channel id in the `group_id` slot and epoch `0` (§ Readable
   channels). A message the instance never stored is `404 E_NOT_FOUND`; a deleted one is still
-  reportable, because the tuple outlives the content. A malformed body, or a `k_f` that is not 32
+  reportable, because the tuple outlives the content. So is a ciphertext message that retention has
+  pruned: the tuple is read from its fingerprint row (`02` § Retention). A pruned message with no
+  fingerprint row is `404 E_NOT_FOUND`. A malformed body, or a `k_f` that is not 32
   bytes, is `400 E_INVALID_REQUEST`. The body cap is `max_ciphertext_bytes`, as on the envelope routes, so a
   maximal legal envelope can be reported.
 - **Verification.** The instance recomputes `04`'s `C` from the submitted `envelope` and `k_f` and

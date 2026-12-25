@@ -194,7 +194,7 @@ marks it delivered, because `StagedWelcome::new_from_welcome` consumes the key m
 the client then fails — and the Welcome response carries the ratchet tree **as of the welcoming
 epoch**, because dilla Welcomes carry no tree and the live tree has moved on.
 
-`DELETE /v1/groups/{id}/messages/{seq}` is member-only: a caller whose device is not a current member of the group is `404 E_NOT_FOUND`, the answer every member-only group route gives, so the route tells no device outside the group whether it exists. A member that is not the uploading user is then `403 E_NOT_UPLOADER`; any member device of the uploading user may delete. A `seq` the group holds no message at is `404 E_NOT_FOUND`. An accepted delete keeps the row's `seq`, `epoch`, `uploader_device`, `commitment`, `franking_tag` and `recv_ts`, drops its ciphertext and answers `204`. An accepted delete fans `message.deleted [seq, deleted_at]` (op 21) to every member device of the group, the deleting device included, with replay.
+`DELETE /v1/groups/{id}/messages/{seq}` is member-only: a caller whose device is not a current member of the group is `404 E_NOT_FOUND`, the answer every member-only group route gives, so the route tells no device outside the group whether it exists. A member that is not the uploading user is then `403 E_NOT_UPLOADER`; any member device of the uploading user may delete. A `seq` the group holds no message at is `404 E_NOT_FOUND`. A message that retention has pruned is decided the same way from its fingerprint row (§ Retention), and is `404 E_NOT_FOUND` when it has none or when its uploading user is no longer known; its delete has no row to change, answers `204` and fans the same frame. An accepted delete of a message that is not pruned keeps the row's `seq`, `epoch`, `uploader_device`, `commitment`, `franking_tag` and `recv_ts`, drops its ciphertext and answers `204`. An accepted delete fans `message.deleted [seq, deleted_at]` (op 21) to every member device of the group, the deleting device included, with replay. A repeated delete is `204` and fans the frame again, pruned or not.
 
 The `group_id`, `epoch` and `tree_hash` served with a Welcome (on `GET /v1/welcomes` and in the
 `mls.welcome` frame) are the instance's own: the group the commit was uploaded to, the epoch the
@@ -1439,7 +1439,9 @@ session the instance saw upload the message, recorded at the upload, so it survi
 deletion (rows stored before Part C wave 4 Task 21 took their device's user at migration 00061, or
 the all-zero id when the device was already gone). It outlives the ciphertext. Neither retention half nor a delete
 (`DELETE /v1/groups/{id}/messages/{seq}`) touches it; it is kept until the channel is removed (deleted, or its community deleted), and goes with it.
-A newcomer's shared history is checked against these rows after the ciphertext has expired.
+A newcomer's shared history is checked against these rows after the ciphertext has expired. Once a
+message's own row is pruned, three routes answer from its fingerprint row: a report (`09` § Reports), a
+moderator's removal (`10` § Role delegation and human moderation API) and the author's delete.
 
 Cursors: a device's cursor advances only on an **explicit client acknowledgement**, never on
 fan-out — a frame put on a writer queue is not a delivery. The prune floor of a group is the lowest
