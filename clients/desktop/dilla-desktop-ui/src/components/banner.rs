@@ -1,10 +1,10 @@
 //! `Banner` (packages/ui/src/Banner): a one-line notice, or with [`Banner::wrapped`] one that takes the lines its text
-//! needs. Tone is never colour alone: a glyph carries it too. A warning or danger banner is an assertive alert named by
-//! its text: a screen reader says it as it appears or its text changes, never on a redraw. An info banner has no role.
+//! needs. Tone is never colour alone: a glyph carries it too. A screen reader is told nothing unless the caller asks
+//! ([`Banner::announced`]).
 
 use gpui::{
     App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::button::{Button, ClickHandler};
@@ -41,7 +41,7 @@ impl BannerTone {
         }
     }
 
-    /// `role="status"` for info, `role="alert"` for warn and danger.
+    /// Whether [`Banner::announced`] makes it an alert: warn and danger, never info.
     pub fn is_alert(self) -> bool {
         self != Self::Info
     }
@@ -53,6 +53,7 @@ pub struct Banner {
     tone: BannerTone,
     text: SharedString,
     wrapped: bool,
+    announced: bool,
     action: Option<(SharedString, ClickHandler)>,
     /// A second action before the first (a prompt's "Not now"), drawn as a ghost button.
     secondary: Option<(SharedString, ClickHandler)>,
@@ -67,6 +68,7 @@ impl Banner {
             tone,
             text: text.into(),
             wrapped: false,
+            announced: false,
             action: None,
             secondary: None,
             density: None,
@@ -77,6 +79,14 @@ impl Banner {
     /// than one line of a narrow column.
     pub fn wrapped(mut self) -> Self {
         self.wrapped = true;
+        self
+    }
+
+    /// A screen reader reads the text out, at once, as the banner appears (a warning or danger one). Only for a banner that
+    /// answers something the person just did, in a view that is drawn whole: a frame that reuses a cached view leaves its
+    /// nodes out of the accessibility tree, and the banner is then read out again when they return.
+    pub fn announced(mut self) -> Self {
+        self.announced = true;
         self
     }
 
@@ -117,13 +127,16 @@ impl RenderOnce for Banner {
         };
         let id = self.id.clone();
         let name = id.to_string();
-        let mut root = div().id(self.id);
-        if self.tone.is_alert() {
-            root = root
+        // The alert is the text alone: an action inside it would inherit its liveness. macOS reads the value, not the label.
+        let mut words = div().id((id.clone(), "text"));
+        if self.announced && self.tone.is_alert() {
+            words = words
                 .a11y(Role::Alert, self.text.clone())
+                .aria_value(self.text.clone())
                 .live(Live::Assertive);
         }
-        root = root
+        let mut root = div()
+            .id(self.id)
             .flex()
             .items_center()
             .gap(px(12.0))
@@ -136,7 +149,7 @@ impl RenderOnce for Banner {
             .border_color(color::HAIRLINE_2)
             .child(glyph.flex_none())
             .child(
-                div()
+                words
                     .debug_selector({
                         let name = name.clone();
                         move || format!("{name}-text")

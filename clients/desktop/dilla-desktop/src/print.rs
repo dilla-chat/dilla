@@ -6,10 +6,10 @@
 //! `PreparePrint` shows the dialog, and a `Print` with the token it answered passes the document as a file descriptor.
 //!
 //! The document is a small PDF the app writes itself ([`codes_pdf`], [`key_pdf`]: the portal's backends print PDF; plain
-//! text is not promised). It never touches the disk: it lives in an anonymous memory file (`memfd_create`) sealed against changes,
-//! which the kernel frees when the last descriptor closes (the app's when the print request has answered, the
-//! backend's when it has read the job). Every buffer of it on the app's side is a [`Zeroizing`] one. What the printing
-//! system then does with the job (a spool file, the printer) is the system's, as for the web's print.
+//! text is not promised). It never touches the disk: it lives in an anonymous memory file (`memfd_create`) sealed
+//! against changes, which the kernel frees when the last descriptor closes (the app's when the print request has
+//! answered, the backend's when it has read the job). Every buffer of it on the app's side is a [`Zeroizing`] one. What
+//! the printing system then does with the job (a spool file, the printer) is the system's, as for the web's print.
 //!
 //! On macOS the same PDF is printed with AppKit's print operation (`NSPrintOperation`, the system's print panel): an
 //! `NSImage` reads the document from an `NSData` that owns one copy of it (nothing on disk), whose deallocator wipes

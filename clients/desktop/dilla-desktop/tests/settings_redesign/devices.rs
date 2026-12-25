@@ -751,15 +751,62 @@ fn the_shell_says_that_the_recovery_data_is_not_this_accounts(cx: &mut TestAppCo
         text.right() <= banner.right() && text.size.height > gpui::px(24.0),
         "{text:?} wraps inside {banner:?}"
     );
-    let tree = tree_now(vcx);
     assert!(
-        tree.find("Alert", &mismatch_line()).is_some(),
-        "a screen reader hears it"
+        tree_now(vcx)
+            .find("Button", t("shell.banner.dismiss"))
+            .is_none()
     );
-    assert!(tree.find("Button", t("shell.banner.dismiss")).is_none());
     click_node(vcx, "Button", t("privacy.ownAction"));
     redraw(vcx);
     assert!(says(&tree_now(vcx), &mismatch_line()), "Devices & sync");
+}
+
+/// A screen reader hears it once, at once, when the roots stop matching: not on the next ready with the same state, and
+/// again only after they matched in between. The banner is no alert, and the line is out of the tree soon after it is
+/// said: the shell is a cached view, whose nodes come and go with the frames that reuse it.
+#[gpui::test]
+fn the_shell_reads_the_recovery_data_warning_out_once(cx: &mut TestAppContext) {
+    let (app, vcx) = shell_app_with(cx, |s| s);
+    let shell = app.read_with(vcx, |a, _| a.shell()).expect("the shell");
+    let matching = shell.read_with(vcx, |s, _| s.slot_cx().state);
+    let wrong = mismatched(AppState::clone(&matching));
+    let ready = |vcx: &mut VisualTestContext, state: &AppState| {
+        let state = std::sync::Arc::new(state.clone());
+        shell.update(vcx, |s, cx| s.set_state(state, cx));
+        vcx.run_until_parked();
+        redraw(vcx);
+        vcx.update(|window, cx| dilla_desktop_ui::a11y::announcement_seq(window, cx))
+    };
+    let lines = |vcx: &mut VisualTestContext| {
+        tree_now(vcx)
+            .nodes
+            .iter()
+            .filter(|n| n.label.as_deref() == Some(mismatch_line().as_str()))
+            .map(|n| (n.role.clone(), n.value.clone()))
+            .collect::<Vec<_>>()
+    };
+    let before = ready(vcx, &matching);
+
+    let said = ready(vcx, &wrong);
+    assert_ne!(said, before, "read out as the state turns on");
+    assert_eq!(
+        lines(vcx),
+        [("Status".into(), Some(mismatch_line()))],
+        "by the window's live region alone"
+    );
+    let at_once =
+        vcx.update(|window, cx| dilla_desktop_ui::a11y::last_announcement_assertive(window, cx));
+    assert_eq!(at_once, Some(true));
+    assert_eq!(ready(vcx, &wrong), said, "the same state says nothing");
+
+    let gone = Duration::from_millis(dilla_desktop_ui::a11y::READ_ONCE_MS + 100);
+    vcx.executor().advance_clock(gone);
+    vcx.run_until_parked();
+    assert_eq!(lines(vcx), [], "nothing is left to be read again");
+    assert_eq!(ready(vcx, &wrong), None, "nor posted again");
+
+    assert_eq!(ready(vcx, &matching), None);
+    assert!(ready(vcx, &wrong) > said, "a new mismatch is said again");
 }
 
 /// Nothing over the conversation while the roots match.

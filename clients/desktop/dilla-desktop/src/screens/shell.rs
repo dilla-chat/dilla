@@ -84,6 +84,7 @@ use crate::screens::composer::{Composer, Sent};
 use crate::screens::header::{self, AsideKind};
 use crate::screens::search::{self, NavOutcome, Navigate, SearchEnv};
 use crate::screens::shell_parts::{Part, Parts};
+use crate::screens::user_settings::devices::root_mismatch_line;
 use crate::screens::voice::panel::{self, PanelLabel};
 use crate::screens::{
     FocusNext, FocusPrevious, channel_list, dms, rail, server_settings, timeline, titlebar,
@@ -209,6 +210,8 @@ pub struct ShellView {
     heard: Option<(ChannelId, String)>,
     /// The call as last read out (Package 11): where, and the microphone and sound switches.
     heard_call: Option<CallHeard>,
+    /// Whether the recovery data that is not this account's has been read out (once, until it is right again).
+    heard_root_mismatch: bool,
     composer: Entity<Composer>,
     log: ScrollHandle,
     /// The log follows its end (new messages scroll into view) until the person scrolls up.
@@ -446,6 +449,7 @@ impl ShellView {
             call_key: keys::RepeatLatch::default(),
             heard: None,
             heard_call: None,
+            heard_root_mismatch: false,
             mic_off: false,
             deaf: false,
             sidebar_splitter: cx.focus_handle().tab_stop(true),
@@ -2379,6 +2383,14 @@ impl Render for ShellView {
             if let Some(text) = text {
                 dilla_desktop_ui::a11y::announce(text, window, cx);
             }
+        }
+        // The recovery-data warning is read out as its state turns on, last, so nothing above replaces it. Once: its banner
+        // is no alert, and the line leaves the tree again, as a node of a cached view is read anew whenever it returns.
+        let mismatch = root_mismatch_line(&state);
+        let turned_on = mismatch.is_some() && !self.heard_root_mismatch;
+        self.heard_root_mismatch = mismatch.is_some();
+        if let Some(line) = mismatch.filter(|_| turned_on) {
+            dilla_desktop_ui::a11y::announce_once(line, window, cx);
         }
         let mut ctx = self.slot_cx();
         // A banner's action (a dismissed removal notice) gives the focus back to the composer.

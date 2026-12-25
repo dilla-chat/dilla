@@ -173,7 +173,7 @@ pub const READ_ONCE_MS: u64 = 1500;
 
 /// Reads `text` out once and then takes it out of the tree again ([`READ_ONCE_MS`] later, unless another announcement
 /// replaced it): for a secret a person asked to hear (the recovery key, an authenticator's setup key), which is never
-/// in the tree otherwise.
+/// in the tree otherwise, and for a warning that must not be read again when a cached view's nodes return.
 pub fn announce_once(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     let seq = announce_with(text, Live::Assertive, window, cx);
     let id = window.window_handle().window_id();

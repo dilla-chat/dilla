@@ -258,41 +258,54 @@ impl Render for Banners {
         div()
             .id("root")
             .size_full()
-            .child(Banner::new("info", BannerTone::Info, "Sync is off."))
+            .child(Banner::new("quiet", BannerTone::Danger, "Update required."))
             .child(
                 Banner::new("warn", BannerTone::Warn, "This server is slow.")
-                    .action("Retry", |_, _, _| {}),
+                    .announced()
+                    .action("Retry", |_, _, _| {})
+                    .secondary_action("Not now", |_, _, _| {}),
             )
-            .child(Banner::new("danger", BannerTone::Danger, "That did not work.").wrapped())
+            .child(
+                Banner::new("danger", BannerTone::Danger, "That did not work.")
+                    .wrapped()
+                    .announced(),
+            )
     }
 }
 
-/// A warning or danger banner is an assertive alert named by its text, its action a button beside it; an info banner is
-/// none. The same banner drawn again is the same node, unchanged, so a reader says it once and not on every redraw.
+/// A banner is an alert only when its caller asks ([`Banner::announced`]). The alert is the text alone, with the text as
+/// its value too (macOS reads the value): an action inside it would inherit its liveness and be read out after it.
 #[gpui::test]
-fn a_warning_or_danger_banner_is_one_assertive_alert(cx: &mut TestAppContext) {
+fn only_an_announced_banner_is_an_alert_and_only_its_text(cx: &mut TestAppContext) {
     install(cx);
     let (_, cx) = cx.add_window_view(|_, _| Banners);
-    let alerts = |tree: &Tree| {
-        tree.by_role("Alert")
-            .map(|n| (n.id, n.label.clone(), n.live.clone()))
-            .collect::<Vec<_>>()
-    };
     let tree = draw(cx);
-    let first = alerts(&tree);
-    let said: Vec<_> = first
+    let alerts: Vec<_> = tree.by_role("Alert").collect();
+    let said: Vec<_> = alerts
         .iter()
-        .map(|(_, label, live)| (label.as_deref(), live.as_deref()))
+        .map(|n| (n.label.as_deref(), n.value.as_deref(), n.live.as_deref()))
         .collect();
+    let read = |text| (Some(text), Some(text), Some("assertive"));
     assert_eq!(
         said,
-        [
-            (Some("This server is slow."), Some("assertive")),
-            (Some("That did not work."), Some("assertive")),
-        ]
+        [read("This server is slow."), read("That did not work.")],
+        "the banner that did not ask is no alert"
     );
-    assert!(tree.find("Button", "Retry").is_some());
-    assert_eq!(alerts(&draw(cx)), first, "a redraw says nothing new");
+    for name in ["Retry", "Not now"] {
+        let button = tree.find("Button", name).expect("the action");
+        assert_eq!(button.live, None, "{name} is not live itself");
+        assert!(
+            tree.nodes
+                .iter()
+                .filter(|n| n.live.is_some())
+                .all(|n| !n.children.contains(&button.id)),
+            "{name} is in no live node"
+        );
+    }
+    assert!(
+        alerts.iter().all(|n| n.children.is_empty()),
+        "an alert holds nothing else"
+    );
 }
 
 // ---- AccessPicker (Task 7) ----
