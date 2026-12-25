@@ -746,7 +746,8 @@ impl SettledRemovals {
     /// Twice the unsettled removals the core holds (32): one resume that settles them all pushes none of its own out.
     const MAX: usize = 64;
 
-    /// Keeps `outcome`, over an earlier one of the same proof; the oldest goes at [`Self::MAX`]. `gone` is the message a
+    /// Keeps `outcome`, over an earlier one of the same proof, except that a refusal never replaces an accepted one (a
+    /// removal that landed is final); the oldest goes at [`Self::MAX`]. `gone` is the message a
     /// removal that landed took away; a verdict noted without it keeps the one its proof had (the resume and the dialog
     /// may both upload the evidence, and the second finds the core's row settled).
     fn note(&self, outcome: RemovalOutcome, gone: Option<LogPlace>) {
@@ -754,7 +755,18 @@ impl SettledRemovals {
         let proof = outcome.proof_request_id;
         let earlier = held.iter().position(|(o, _)| o.proof_request_id == proof);
         let earlier = earlier.and_then(|at| held.remove(at));
-        let gone = gone.or_else(|| earlier.and_then(|(_, place)| place));
+        let (outcome, gone) = match earlier {
+            Some((landed, place))
+                if landed.removal == Removal::Accepted
+                    && matches!(outcome.removal, Removal::Rejected(_)) =>
+            {
+                (landed, place)
+            }
+            earlier => (
+                outcome,
+                gone.or_else(|| earlier.and_then(|(_, place)| place)),
+            ),
+        };
         if held.len() == Self::MAX {
             held.pop_front();
         }
@@ -1988,6 +2000,21 @@ mod removal_refusal_tests {
         for n in 2..=last + 1 {
             assert!(moderation.resolve_removal([n; 16]).await.is_ok(), "{n}");
         }
+    }
+
+    /// A removal that landed is final: a refusal noted later for the same proof changes neither its verdict nor the message
+    /// it answers for. The other way round the later verdict stands.
+    #[test]
+    fn a_refusal_never_replaces_an_accepted_verdict() {
+        let settled = SettledRemovals::default();
+        let place = ([1; 16], [2; 16], 3);
+        let landed = RemovalOutcome::new(Removal::Accepted, [4; 16], None, Evidence::Accepted);
+        settled.note(refused([4; 16], Refusal::Other), None);
+        settled.note(landed, Some(place));
+        assert_eq!(settled.of([4; 16]), Some(landed), "it landed after all");
+        settled.note(refused([4; 16], Refusal::Gone), None);
+        assert_eq!(settled.of([4; 16]), Some(landed));
+        assert_eq!(settled.that_removed(place), Some(landed));
     }
 
     /// Fix round 2, n5: a post refused with a 429 may already have been written twice, the first landing. A next try that is
