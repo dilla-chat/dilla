@@ -29,6 +29,30 @@ d, e and f measure.
 The frozen list has the SHA-256 `0d92a7e42ba2d68ed2eba49900006dc2e04ea0d347cd8c2b63e4231724b596e2`, and `count-lines.mjs` prints
 the one it used. Who rewrites the frozen copy and its hash together passes the script: then the two differ.
 
+## The pages do not say
+
+What the Swift client needed and no page of `protocol/` told it, in the order it came up, with where the answer was found. This is
+the first draft of a page for whoever writes the next client.
+
+1. **Which wire version to offer.** `02` (op 0, `hello`) and `09` § Instance say the server offers `[8]`, `09` § Sessions
+   that it speaks wire 6 only; `07` says wire 10 is the only one, and the server offers `[10]`. The pages contradict each other. Found in
+   `07`, `vectors/frames.json` and by asking the test host.
+2. **How deep CBOR may nest.** `00` gives the subset and no bound, which a decoder needs against a hostile answer. It is 8.
+   Found in `core/dilla-core/src/cbor/mod.rs`.
+3. **Signing in, as one sequence.** Its steps stand in `02`, `03`, `06` and `09`, and no page puts them in order: password, code,
+   challenge, registration with the assertion, the two sealed objects and the device list, the recovery key, the list's
+   publication, a second session, the server's key, the sealed state. Found in `dilla-client/src/signin.rs`.
+4. **How long an assertion lives.** `09` says "short-lived". It is five minutes, and a client has to know it to tell a person why
+   the last step failed. Found in `signin.rs`.
+5. **What a pending session is answered for its own device list.** `09` gives the forms by the session's wire version, and a
+   pending session has negotiated none. It may have four elements or more, and the core's enrolment takes exactly the first four.
+   Found in `signin.rs` (`chain_row`).
+6. **A lost answer to the publication of one's own device list.** Sent again it is `409`, as a race with another device is. `02`
+   does not say how to tell them apart: by reading the served list and comparing. Found in `dilla-client/src/client.rs`
+   (`publish_own_list`).
+7. **When a new device pins the server's signing key.** `03` says every client pins it, not at which step: after the first
+   enrolled session, and checked again at every later one. Found in `signin.rs`.
+
 ## Not the verdict
 
 The check cannot see messages fetched over HTTP without a gateway connection, an account set invisible, or a connection
