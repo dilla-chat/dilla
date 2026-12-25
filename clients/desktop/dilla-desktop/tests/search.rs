@@ -570,6 +570,32 @@ fn a_result_that_is_gone_keeps_the_palette_open(cx: &mut TestAppContext) {
     assert_eq!(focus_name(cx), Some("search-input"));
 }
 
+/// The marked result's message is removed while the palette is open: the mark moves to the first result, and Enter opens
+/// that one.
+#[gpui::test]
+fn a_marked_result_that_leaves_hands_the_mark_to_the_first(cx: &mut TestAppContext) {
+    let (host, cx, opened) = host(cx, true);
+    open(cx);
+    cx.simulate_input("rope");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    let first = "two ropes then";
+    assert_eq!(labels(cx)[..2], [first, "bring a rope this time"]);
+    host.update(cx, |h, cx| {
+        let state = Arc::make_mut(&mut h.env.ctx.state);
+        let timeline = state.timelines.get_mut(&ChannelId(id(2))).unwrap();
+        timeline.items.retain(|i| i.body != "bring a rope this time");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(labels(cx), [first, "the rope is in the loot pile"]);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(opened.borrow().len(), 1, "Enter opens the marked result");
+    assert!(!is_open(cx));
+}
+
 /// A result that is looked for (a message further back loads earlier pages) keeps the palette open until it answers; a
 /// `false` says `search.unavailable` and the palette stays, a `true` closes it (Search.tsx:44-49).
 #[gpui::test]

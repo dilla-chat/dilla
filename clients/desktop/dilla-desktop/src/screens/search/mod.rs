@@ -614,6 +614,11 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         .unwrap_or(0);
     let active_id = ids.get(active_ix).cloned();
     memory.update(cx, |p, _| {
+        // A result that is gone (its message was removed, or its author blocked) is not what Enter opens: the first one,
+        // marked now, is.
+        if p.active.as_ref().is_some_and(|a| !ids.contains(a)) {
+            p.active = None;
+        }
         p.rows = items
             .iter()
             .map(|i| Shown {
