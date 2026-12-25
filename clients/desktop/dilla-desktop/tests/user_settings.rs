@@ -82,8 +82,8 @@ fn fixtures_are_valid_named_by_their_file_and_paired() {
     assert_ne!(a.world.people[0].bio, b.world.people[0].bio);
 }
 
-/// S4: one parity test per fixture, drawn in the settings host (Task 1b, since integration 3) against the references
-/// `shoot.mjs` shot. The ones still parked (ruling R22) carry their measured numbers and causes.
+/// S4: one parity test per fixture, drawn in the settings host (Task 1b, since integration 3) against its reference, a
+/// stored shot of the retired web client. The ones still parked (ruling R22) carry their measured numbers and causes.
 macro_rules! parity {
     ($($test:ident => $name:literal $(, $why:literal)?);* $(;)?) => {$(
         #[test]

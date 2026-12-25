@@ -1,7 +1,7 @@
 //! Task 9's parity, behaviour and keyboard tests for the messages area (standard procedure S4-S6).
 //!
-//! - `parity_messages_*`: one per fixture of `parity/fixtures/messages/`, each the GPUI frame against the web reference
-//!   shot by `parity/shoot.mjs`. A failure whose cause is another area's component carries `#[ignore = "shared component
+//! - `parity_messages_*`: one per fixture of `parity/fixtures/messages/`, each the GPUI frame against its reference, a
+//!   stored shot of the retired web client. A failure whose cause is another area's component carries `#[ignore = "shared component
 //!   parity (T6c)"]` and the cause beside it;
 //! - the slow-mode and announcement logic of e2e/web/slowmode-announce.spec.ts runs without a host (the link rule is a
 //!   client test, `dilla-client/tests/messages.rs`);

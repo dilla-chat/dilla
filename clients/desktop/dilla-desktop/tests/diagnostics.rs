@@ -4,8 +4,8 @@
 //!   behind a counting TCP proxy that reads the request line of every HTTP request and counts the WebSocket upgrades.
 //!   They are `#[ignore]`d so a plain `cargo test` needs no Go toolchain.
 //! - Parity and keyboard tests drive the automation build on a screen fixture, drawn in the settings host (Task 1b,
-//!   merged in integration 3 with its `Settings` fixture arm), against the references `shoot.mjs` shot in the parity
-//!   world's parity-fixture mode.
+//!   merged in integration 3 with its `Settings` fixture arm), against its reference, a stored shot of the retired
+//!   web client.
 
 mod support;
 

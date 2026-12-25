@@ -67,6 +67,6 @@ pub(super) fn apply(name: &str, _world: &WorldSpec, viewer: &str, state: &mut Ap
     if native {
         return;
     }
-    // The reference's own device is the shooter's Chromium (shoot.mjs), which names itself from its user agent.
+    // The reference's own device is the Chromium it was shot in, which named itself from its user agent.
     state.profile.fixture_browser = Some("Chrome".to_owned());
 }

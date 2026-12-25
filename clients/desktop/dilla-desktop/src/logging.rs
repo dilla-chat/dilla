@@ -801,12 +801,16 @@ impl FileSink {
 /// two video codecs, which is the sign that the vendored SDK's start-bitrate patch was lost (core/vendor/README.md,
 /// "livekit 0.11.0").
 ///
+/// Neither text names the parameter that differs, so any collision of two opus codecs on payload type 111 is dropped, not
+/// only the one of `usedtx`.
+///
 /// If a later libwebrtc refuses such answers (its field trial `WebRTC-SdpBundlePayloadTypeCollisionCheck`), this drop
 /// hides the reason: check it when the prebuilt libwebrtc changes.
 fn is_opus_collision(record: &Record<'_>) -> bool {
     const FIRST: &str = "A BUNDLE group contains a codec collision between {payload_type: 111, codec: {mime_type: audio/opus, ";
     const SECOND: &str = "} and {payload_type: 111, codec: {mime_type: audio/opus, ";
-    if record.target() != "libwebrtc" {
+    // The level first: the message of a record that cannot be the line is not worth formatting.
+    if record.level() != log::Level::Error || record.target() != "libwebrtc" {
         return false;
     }
     let message = record.args().to_string();

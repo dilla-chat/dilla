@@ -230,8 +230,6 @@ fn world<'a>(
 const CUT_TOLERANCE: f32 = 1.5;
 /// Extent of a mask that clips nothing on the right or below (logical px).
 const UNBOUNDED: f32 = 1.0e5;
-/// Side of the one-pixel box `hides_at` probes a flake position with (logical px).
-const PROBE_SIDE: f32 = 1.0;
 
 /// The pile geometry of a ledge: its box, or, when a clip (a scroller's edge) cuts it on a side, only the span that shows.
 /// The visible span of a cut ledge has a square outline: its rounded corners may be out of view, and a round one drawn at
@@ -1386,6 +1384,9 @@ impl Render for EffectsLayer {
 mod probes {
     use super::*;
     use gpui::App;
+
+    /// Side of the one-pixel box `hides_at` probes a flake position with (logical px).
+    const PROBE_SIDE: f32 = 1.0;
 
     fn layer(window: WindowId, cx: &App) -> Option<gpui::Entity<EffectsLayer>> {
         super::super::layer_of(window, cx)
