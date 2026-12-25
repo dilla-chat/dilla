@@ -1834,8 +1834,8 @@ message result shows the #channel (or the person, in a direct message), the auth
 **To search one channel**, press **Control+F** (⌘+F on a Mac) while it is open: search opens with the channel already
 written, as in `in:#general`, and you type what to look for after it. You can also write `in:#` and a channel's whole
 name yourself, before or after the words. Only that channel's messages are listed then, the newest 50 that match. If two
-servers have a channel of that name, the one you have open is searched, then the open server's. A name that is not in
-your channel list counts as ordinary text. In a direct message or a voice channel, Control+F opens search empty; a
+servers have a channel of that name, the one you have open is searched, then the open server's. While the
+name is not one of the text channels in your list, nothing is searched and search says "No channel named #…". In a direct message or a voice channel, Control+F opens search empty; a
 search cannot be limited to a direct message yet.
 
 "Searching your messages" shows while it searches, "Nothing in this device matches …" when nothing matched, and "That
