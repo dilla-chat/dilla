@@ -330,10 +330,6 @@ pub fn window_owner_pid(source: &DesktopSource) -> Option<u32> {
     {
         source.owner.filter(|&pid| pid > 1)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    {
-        None
-    }
 }
 
 /// The process behind an X11 client window, from the X server's own record of the client's socket peer (XRes 1.2

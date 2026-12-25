@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 
 use crate::capture_source::{Frame, Pull};
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod camera;
 pub mod desktop;
 #[cfg(target_os = "linux")]
@@ -93,7 +92,6 @@ impl Latest {
     }
 
     /// When the newest frame arrived (the camera's stall check).
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub(crate) fn last(&self) -> Option<Instant> {
         self.lock().last
     }

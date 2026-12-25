@@ -123,10 +123,6 @@ pub fn supported() -> bool {
         {
             macos::supported().is_ok()
         }
-        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-        {
-            false
-        }
     })
 }
 
@@ -149,10 +145,6 @@ pub fn sources() -> Result<Vec<AppSource>, AppAudioError> {
     #[cfg(target_os = "macos")]
     {
         macos::sources(std::process::id()).map(cap_sources)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    {
-        Err(AppAudioError::Unsupported)
     }
 }
 
@@ -230,11 +222,6 @@ fn found_of_window(owner: u32, listed: &[AppSource]) -> Option<AppSource> {
     {
         app_of_window(owner, own, listed, macos::parent)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    {
-        let _ = (owner, own, listed);
-        None
-    }
 }
 
 /// Starts capturing `source` (its whole process: every playback stream it has or opens; [`AppSource::all_but_own`]:
@@ -263,11 +250,6 @@ pub fn start(
         }
         macos::start(source, std::process::id(), frames, ended)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    {
-        let _ = (source, frames, ended);
-        Err(AppAudioError::Unsupported)
-    }
 }
 
 /// A running application capture. Dropping it stops it (the capture thread ends within 100 ms).
@@ -277,10 +259,6 @@ pub struct AppCapture {
 }
 
 impl AppCapture {
-    #[cfg_attr(
-        not(any(target_os = "linux", target_os = "windows", target_os = "macos")),
-        allow(dead_code)
-    )]
     pub(crate) fn new(stop: Arc<AtomicBool>, label: String) -> Self {
         Self { stop, label }
     }
