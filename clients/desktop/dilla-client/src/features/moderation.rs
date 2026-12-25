@@ -594,16 +594,45 @@ impl Moderation {
     }
 }
 
+/// `channel`'s community and its active text group, which a removal's proof names.
+async fn text_group(
+    inner: &Inner,
+    snapshot: &AppState,
+    channel: ChannelId,
+) -> Result<(CommunityId, [u8; 16]), ApiError> {
+    let Some(known) = snapshot.channel(channel).cloned() else {
+        return Err(refusal(
+            "E_BAD_INPUT",
+            "moderation removal needs a community channel",
+        ));
+    };
+    let community = known.community_id;
+    let groups = on_core(inner, |c| {
+        let raw = c.groups().map_err(core_err)?;
+        GroupRow::decode_all(&raw).map_err(bad)
+    })
+    .await?;
+    groups
+        .iter()
+        .filter(|g| g.kind == 0 && g.target_id == channel.0)
+        .find(|g| known.text_group_id.is_none_or(|t| t.0 == g.group_id))
+        .filter(|g| g.state == 2 && g.community_id == Some(community.0))
+        .map(|g| (community, g.group_id))
+        .ok_or_else(|| {
+            refusal(
+                "E_NOT_READY",
+                "the active community text group is unavailable",
+            )
+        })
+}
+
 #[cfg(feature = "testing")]
 impl Moderation {
     /// Feature `testing`: leaves both outboxes full of actions that were sent and never answered: 32 warnings of `user`,
     /// then 32 removals of messages nobody wrote in `channel`.
     pub async fn leave_unanswered(&self, channel: ChannelId, user: UserId) -> Result<(), ApiError> {
         let snapshot = self.inner.snapshot();
-        let known = snapshot.channel(channel);
-        let known = known.and_then(|c| Some((c.community_id, c.text_group_id?)));
-        let (community, group) =
-            known.ok_or_else(|| refusal("E_NOT_READY", "the channel has no text group yet"))?;
+        let (community, group) = text_group(&self.inner, &snapshot, channel).await?;
         on_core(&self.inner, move |c| {
             let now = now_s();
             for _ in 0..32 {
@@ -624,7 +653,7 @@ impl Moderation {
                     &proof,
                     &request_id(),
                     &community.0,
-                    &group.0,
+                    &group,
                     &channel.0,
                     &request_id(),
                     1,
@@ -1309,30 +1338,7 @@ impl Moderation {
             ));
         }
         let snapshot = self.inner.snapshot();
-        let Some(known) = snapshot.channel(channel).cloned() else {
-            return Err(refusal(
-                "E_BAD_INPUT",
-                "moderation removal needs a community channel",
-            ));
-        };
-        let community = known.community_id;
-        let groups = on_core(&self.inner, |c| {
-            let raw = c.groups().map_err(core_err)?;
-            GroupRow::decode_all(&raw).map_err(bad)
-        })
-        .await?;
-        let group = groups
-            .iter()
-            .filter(|g| g.kind == 0 && g.target_id == channel.0)
-            .find(|g| known.text_group_id.is_none_or(|t| t.0 == g.group_id))
-            .filter(|g| g.state == 2 && g.community_id == Some(community.0))
-            .map(|g| g.group_id)
-            .ok_or_else(|| {
-                refusal(
-                    "E_NOT_READY",
-                    "the active community text group is unavailable",
-                )
-            })?;
+        let (community, group) = text_group(&self.inner, &snapshot, channel).await?;
         // First: a message this person's own unconfirmed removal took away is not "already gone".
         let waiting = removal_row(&self.inner, move |r| {
             r.group_id == group && r.message_id == msg.0 && r.target_sequence == seq
