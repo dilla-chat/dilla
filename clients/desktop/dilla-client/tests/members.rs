@@ -2713,7 +2713,7 @@ mod removal {
 
     /// Bea (moderate_members and view_audit_log by a role) warns Cato: the Bot's list holds one manual case with her
     /// reason, on both of her devices, and not for Cato. A warning made while the Bot is stopped is accepted with its case
-    /// owed, and Bea's next start sends it.
+    /// owed; the same request again gets its receipt although Bea may no longer warn, and her next start sends the case.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
     async fn a_warnings_case_reaches_the_moderation_log() {
@@ -2723,28 +2723,31 @@ mod removal {
         let ada = start(&ps[0]).await;
         general(&ada, c).await;
         enable_bot(&ada, c.0, cap::WARNINGS).await;
-        let may = perm::VIEW_CHANNEL | perm::MODERATE_MEMBERS | perm::VIEW_AUDIT_LOG;
-        let roles = ada.roles();
-        let role = roles
-            .create_role(c, "Moderators", 0, false, false, may)
-            .await
-            .expect("the role");
-        roles
-            .grant_role(c, UserId(ps[1].user_id), role)
-            .await
-            .expect("the grant");
+        let (roles, bea_id) = (ada.roles(), UserId(ps[1].user_id));
+        let mut held = Vec::new();
+        for (name, may) in [
+            ("Moderators", perm::MODERATE_MEMBERS),
+            ("Readers", perm::VIEW_CHANNEL | perm::VIEW_AUDIT_LOG),
+        ] {
+            let role = roles.create_role(c, name, 0, false, false, may).await;
+            let role = role.expect("the role");
+            let granted = roles.grant_role(c, bea_id, role).await;
+            granted.expect("the grant");
+            held.push(role);
+        }
         let bea = start(&ps[1]).await;
         let cato = start(&ps[2]).await;
         for client in [&bea, &cato] {
             wait_for_catalog(client, c.0, Duration::from_secs(90)).await;
         }
         let target = UserId(ps[2].user_id);
-        let warn = async |bea: &Client, reason: &str| {
-            let receipt = bea.moderation().warn(c, target, request_id(), reason).await;
-            receipt.expect("the warning").evidence
+        let warn = async |bea: &Client, request, reason: &str| {
+            let receipt = bea.moderation().warn(c, target, request, reason).await;
+            receipt.expect("the warning")
         };
 
-        assert_eq!(warn(&bea, WARNED).await, Evidence::Accepted);
+        let stored = warn(&bea, request_id(), WARNED).await;
+        assert_eq!(stored.evidence, Evidence::Accepted);
         let rows = warnings_of(&bea, c, 1).await;
         assert_eq!(
             (rows[0].reason.as_str(), rows[0].excerpt.as_str()),
@@ -2767,7 +2770,14 @@ mod removal {
         })
         .await
         .unwrap();
-        assert_eq!(warn(&bea, WARNED_LATER).await, Evidence::Pending);
+        let later = request_id();
+        let owed = warn(&bea, later, WARNED_LATER).await;
+        assert_eq!(owed.evidence, Evidence::Pending);
+        let revoked = roles.revoke_role(c, bea_id, held[0]).await;
+        revoked.expect("Bea is no moderator any more");
+        // Within five minutes the socket's replay record answers this; after it, the route's own receipt lookup does
+        // (internal/api TestHumanWarningRetryIsAnsweredBeforeThePermission).
+        assert_eq!(warn(&bea, later, WARNED_LATER).await, owed);
         bea.stop();
         let host = tokio::task::spawn_blocking(move || {
             host.start_bot();

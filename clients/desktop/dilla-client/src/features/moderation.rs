@@ -516,15 +516,16 @@ impl Moderation {
         // Before it is staged: a resume that runs meanwhile takes it for this session's.
         self.inner.session_warnings().add(request);
         let staged = Zeroizing::new(reason.to_owned());
-        on_core(&self.inner, move |c| {
+        let recorded = on_core(&self.inner, move |c| {
             let mut held = c.manual_warning_evidence().map_err(core_err)?;
             let same = held.iter().find(|r| r.request_id == request).map(|r| {
-                r.community_id == community.0 && r.target_user_id == user.0 && r.reason == *staged
+                let same = r.community_id == community.0 && r.target_user_id == user.0;
+                (same && r.reason == *staged, r.state > 0)
             });
             held.iter_mut().for_each(|r| r.reason.zeroize());
             match same {
-                Some(true) => Ok(()),
-                Some(false) => Err(refusal(
+                Some((true, recorded)) => Ok(recorded),
+                Some((false, _)) => Err(refusal(
                     "E_CONFLICT",
                     "warning request id is already bound to another reason or member",
                 )),
@@ -539,7 +540,8 @@ impl Moderation {
                         now,
                         now,
                     )
-                    .map_err(core_err)
+                    .map_err(core_err)?;
+                    Ok(false)
                 }
             }
         })
@@ -552,7 +554,10 @@ impl Moderation {
             {
                 Ok(raw) => raw,
                 Err(e) => {
-                    if retires(&e, OnRefusal::Retire) {
+                    // The instance looks for this request's receipt before it checks the permission (internal/api/
+                    // warnings.go), so its refusal says that no earlier post landed either. Servers up to 0.5.4 checked
+                    // the permission first: a warning this device knows to be recorded keeps its case in any event.
+                    if !recorded && retires(&e, OnRefusal::Retire) {
                         let _ = settle(&self.inner, Case::Warning(request), Case::retire).await;
                     }
                     self.stale(community, &e).await;

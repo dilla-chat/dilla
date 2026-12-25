@@ -331,6 +331,18 @@ async fn a_warning_the_instance_refused_leaves_nothing_owed() {
     }
 }
 
+/// An instance may refuse the same request again after it recorded it (the moderator's role is gone): the case of the
+/// recorded warning is still owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_never_drops_the_case_of_a_recorded_warning() {
+    let w = world(with_bot(), Says::Refused(503, "E_UNAVAILABLE")).await;
+    let first = w.warn(OK, [1; 16], "be kind").await.unwrap();
+    assert_eq!(first.evidence, Evidence::Pending);
+    let again = w.warn((403, "E_FORBIDDEN"), [1; 16], "be kind").await;
+    assert_eq!(again.unwrap_err().code, "E_FORBIDDEN");
+    assert_eq!(w.owed().await, [([1; 16], 1)]);
+}
+
 /// No verdict: the row waits for the dialog's retry in this session, over any number of readies, and never beyond it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_warning_with_no_verdict_waits_for_its_retry_in_this_session() {
