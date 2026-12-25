@@ -1064,7 +1064,7 @@ impl Render for SignInView {
                         cx.listener(|this, _: &ClickEvent, window, cx| this.oidc(window, cx)),
                     ));
                 }
-                // The desktop has no passkey autofill (webauthn.ts refuses a conditional request in the shell): the button.
+                // The desktop has no passkey autofill (the ceremony runs in the system browser): the button.
                 if passkeys {
                     links.push(link(
                         "signin-passkey",

@@ -11,6 +11,8 @@ Every test title of the retired web, voice, Electron and media suites has one ro
 
 Totals: 233 e2e tests; 191 with a Rust test, 40 n/a (browser/phone only), 2 next plan (native), 0 TODO only (0 TODO tests proposed in all).
 
+The `e2e/web/passkey.spec.ts` row is held only in part. `browser_ceremony_against_dillad` fetches the sign-in page dillad serves and times out; it runs no script. The page's script has unit tests against a stub browser, `packages/protocol-vectors/src/signin-page.test.ts` (`npm test -w @dilla/protocol-vectors`, not a Rust test, so the row cannot name it). No test runs a passkey ceremony in a real browser.
+
 ## web (retired)
 
 | File | Test title | Held by |
