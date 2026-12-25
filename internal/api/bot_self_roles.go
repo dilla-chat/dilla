@@ -126,9 +126,17 @@ func (h *Roles) rolePanelReaction(w http.ResponseWriter, r *http.Request) {
 		if !memberDevice {
 			return server.Errorf(server.CodeForbidden, "reaction sender is not a current channel device")
 		}
-		event, err := tx.GetAppMessage(r.Context(), req.GroupID, req.EventSeq)
+		// Retention can prune the event before this action arrives, and then its fingerprint row answers. That row has
+		// no trace of the author's own delete, so an event that was deleted and then pruned counts. It grants nothing
+		// that a new reaction would not (protocol/10 § Role delegation and human moderation API).
+		event, err := store.FindMessage(r.Context(), tx, req.GroupID, req.EventSeq)
 		if err != nil || event.UploaderDevice != actor.DeviceID || event.DeletedAt != nil || event.Class == nil || *event.Class != 1 {
 			return server.Errorf(server.CodeForbidden, "reaction event is not an accepted message from this device")
+		}
+		if event.Pruned {
+			if author, err := event.Author(r.Context(), tx); err != nil || author != actor.UserID {
+				return server.Errorf(server.CodeForbidden, "reaction event is not an accepted message from this device")
+			}
 		}
 		panel, err := tx.GetRolePanel(r.Context(), channelID, seq)
 		if errors.Is(err, store.ErrNotFound) {

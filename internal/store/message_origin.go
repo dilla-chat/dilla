@@ -20,6 +20,8 @@ type MessageOrigin struct {
 	FrankingTag    []byte
 	RecvTS         int64
 	FrankingKeyID  id.ID
+	// Class is the class the uploader named (protocol/02), nil when none is on record.
+	Class *uint8
 	// DeletedAt is when the message was deleted, nil when the instance knows of no delete. For a pruned message only
 	// a moderator's accepted removal is on record: an author's delete left nothing but the tombstone that was pruned.
 	DeletedAt *int64
@@ -31,14 +33,16 @@ type MessageOrigin struct {
 
 // FindMessage answers the origin of a group's message seq: from the message row while there is one, and otherwise from
 // the fingerprint row, which a prune leaves (protocol/02 § Retention). It is the one lookup of the routes that act on
-// a message after its delivery: a report, a moderator's removal and the author's delete. ErrNotFound means the
+// a message after its delivery: a report, a moderator's removal, the author's delete and a
+// role panel's action. ErrNotFound means the
 // instance holds neither row.
 func FindMessage(ctx context.Context, repo Repository, groupID id.ID, seq uint64) (MessageOrigin, error) {
 	m, err := repo.GetAppMessage(ctx, groupID, seq)
 	if err == nil {
 		return MessageOrigin{
 			GroupID: m.GroupID, Seq: m.Seq, Epoch: m.Epoch, UploaderDevice: m.UploaderDevice, CommitmentC: m.CommitmentC,
-			FrankingTag: m.FrankingTag, RecvTS: m.Created, FrankingKeyID: m.FrankingKeyID, DeletedAt: m.DeletedAt,
+			FrankingTag: m.FrankingTag, RecvTS: m.Created, FrankingKeyID: m.FrankingKeyID, Class: m.Class,
+			DeletedAt: m.DeletedAt,
 		}, nil
 	}
 	if !errors.Is(err, ErrNotFound) {
@@ -55,7 +59,8 @@ func FindMessage(ctx context.Context, repo Repository, groupID id.ID, seq uint64
 	f := rows[0]
 	origin := MessageOrigin{
 		GroupID: f.GroupID, Seq: f.Seq, Epoch: f.Epoch, UploaderDevice: f.UploaderDevice, CommitmentC: f.CommitmentC,
-		FrankingTag: f.FrankingTag, RecvTS: f.RecvTS, FrankingKeyID: f.FrankingKeyID, Pruned: true, uploaderUser: f.UploaderUser,
+		FrankingTag: f.FrankingTag, RecvTS: f.RecvTS, FrankingKeyID: f.FrankingKeyID, Class: f.Class,
+		Pruned: true, uploaderUser: f.UploaderUser,
 	}
 	removal, err := repo.GetModerationRemovalOfMessage(ctx, groupID, seq)
 	switch {

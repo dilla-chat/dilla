@@ -1913,7 +1913,15 @@ human-authenticated panel action only after the encrypted reaction upload is
 accepted. The server binds its event sequence to the session device's accepted
 application message, but cannot inspect the encrypted emoji plaintext; the API
 action is constrained to the exact registered mapping and current self-role
-policy. Reaction grants use the authenticated session user, never the panel
+policy. The bound message must be class 1, uploaded by the session's device in the
+channel's open text group, and neither deleted nor removed. This holds for a reaction
+and for its removal. Once retention has pruned the message (`02` § Retention), its
+fingerprint row answers instead: it must show class 1, the session's device and, as
+`uploader_user`, the session's user (the device's user when that is the all-zero id),
+and an accepted moderator removal still refuses it. Accepted weakness: the
+instance keeps no record of the author's own delete of a pruned message, so an event
+deleted and then pruned is accepted, and a member can hold a self-role the panel offers
+without a visible reaction on the panel. Reaction grants use the authenticated session user, never the panel
 author. Tracking independent sources preserves a manual grant when a panel
 reaction is removed, including after the self-role approval is withdrawn. A
 manual revocation clears relevant selection sources; new selection reevaluates
