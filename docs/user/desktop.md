@@ -59,7 +59,9 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 - A link in a message opens in your browser when you click it. It shows exactly the address it opens, so a lookalike
   host is shown as `xn--...`. Right-click a link (or press the menu key or Shift+F10 on it) for **Open link** and
   **Copy link**. From a message, Tab reaches its links and Enter opens one. A code block's **Copy** copies the code and
-  says **Copied** for a moment.
+  says **Copied** for a moment. A code block that names its language after the opening backticks (` ```rust `) is
+  coloured for YAML, JSON, JavaScript and TypeScript, shell, Rust, Go, Python, C, C++, Java, Kotlin, C#, Swift, Ruby, PHP,
+  Lua, SQL, TOML, INI, HTML and XML, CSS, diff, Dockerfile and PowerShell.
 - **Selecting and copying message text.** Drag over a message to select its text, double-click for a word,
   triple-click for a line, and Shift+click to extend the selection. A drag can run across several messages. Press
   Control+C (⌘+C, or Edit → Copy on macOS) to copy it. Selecting alone copies nothing, and there is no middle-click
