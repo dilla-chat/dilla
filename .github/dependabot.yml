@@ -54,7 +54,8 @@ updates:
       # dtls/v4; later versions are still offered.
       - dependency-name: "github.com/livekit/server-sdk-go/v2"
         versions: ["2.20.1"]
-  # The root package.json and its workspace (packages/protocol-vectors) share one lockfile.
+  # The root package.json: esbuild (the sign-in page's build) and js-yaml (the workflow checker). Its workspace,
+  # packages/protocol-vectors, has no dependencies and shares the lockfile.
   - package-ecosystem: npm
     directory: "/"
     schedule:
@@ -71,13 +72,6 @@ updates:
       npm-major:
         patterns: ["*"]
         update-types: ["major"]
-    ignore:
-      # @types/node follows .nvmrc (Node 24); raise both together.
-      - dependency-name: "@types/node"
-        update-types: ["version-update:semver-major"]
-      # typescript-api is TypeScript 6.x kept for its JS compiler API (dump-routes.mjs); 7.x has none.
-      - dependency-name: "typescript-api"
-        update-types: ["version-update:semver-major"]
   # The GPUI pixel proof, which gpui-proofs.yml installs on its own.
   - package-ecosystem: npm
     directory: "/experiments/gpui-pixel-proof"

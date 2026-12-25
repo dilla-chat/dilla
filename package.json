@@ -43,13 +43,6 @@
   },
   "devDependencies": {
     "esbuild": "0.28.2",
-    "js-yaml": "5.6.1",
-    "playwright": "1.66.1",
-    "typescript": "7.1.2",
-    "typescript-api": "npm:typescript@6.0.3"
-  },
-  "overrides": {
-    "@vitest/mocker": "5.1.2",
-    "typescript": "7.1.2"
+    "js-yaml": "5.6.1"
   }
 }
