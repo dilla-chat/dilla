@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { AREAS, areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, jobRuns, MIRRORED_WORKFLOWS, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
 import { PASSING_RESULTS } from './ci-nightly-issue.mjs';
 import { localMirrorProblems } from './ci-local-plan.mjs';
+import { expressionsAt } from './ci-local-yaml.mjs';
 import { functionsReading, goCode, goFunctions, namesFunction, POSTGRES_ENV, SETS as GO_SHARD_SETS, testsReading } from './go-shard.mjs';
 import { createRequire } from 'node:module';
 const yaml = createRequire(import.meta.url)('js-yaml');
@@ -1047,7 +1048,7 @@ export function checkReleaseWorkflow(root) {
   // environment or name a secret, no job may run past a failed gate, and every checkout is the tag's own commit.
   let doc;
   try { doc = yaml.load(text); } catch (error) { problems.push(...inputExpansionProblems(text, null, file), `${file}: invalid YAML (${error.message.split('\n')[0]})`); return problems; }
-  problems.push(...inputExpansionProblems(text, doc, file));
+  problems.push(...inputExpansionProblems(text, doc, file), ...runExpansionProblems(doc, file, MATRIX_VALUE));
   for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
     if (Object.hasOwn(job ?? {}, 'environment')) problems.push(`${file}: job "${name}" enters an environment; a tag run's workflow file is the tag's, so server-release.yml holds no environment`);
     if (typeof job?.if === 'string' && STATUS_CHECK.test(job.if)) problems.push(`${file}: job "${name}" has a job-level if: with a status check (${job.if}), which runs it past a failed need`);
@@ -1083,12 +1084,7 @@ export function checkReleaseWorkflow(root) {
 /** A job-level `if:` with a status check runs the job even when a need failed or was skipped. */
 const STATUS_CHECK = /\b(?:always|cancelled|failure|success)\s*\(/;
 const isCheckout = (step) => typeof step?.uses === 'string' && step.uses.startsWith('actions/checkout@');
-/**
- * Every `${{ … }}` expression of a text, `{ expr, index }`. A `}}` inside a quoted string does not end one, as on GitHub;
- * an expression with an unclosed quote ends at the first `}}`.
- */
-const EXPRESSION = /\$\{\{((?:'[^']*'|(?!\}\})[^'])*)\}\}|\$\{\{([\s\S]*?)\}\}/g;
-const expressionsAt = (text) => [...text.matchAll(EXPRESSION)].map((m) => ({ expr: m[1] ?? m[2], index: m.index, end: m.index + m[0].length }));
+/** Every `${{ … }}` expression of a text; ci-local reads the workflows with the same reader. */
 const expressions = (text) => expressionsAt(text).map(({ expr }) => expr);
 /** Every string of a parsed YAML value, its keys too, as GitHub reads it. (JSON.stringify turns a line break into the two
  * characters `\n`, and `\nsecrets` has no word that starts at `secrets`.) */
@@ -1108,12 +1104,14 @@ const expressionsOf = (text, doc) => [...expressions(text), ...expressionsIn(doc
  */
 const NAMES_SECRETS = /\bsecrets\b/i;
 const READS_INPUT = /\binputs\b/i;
+/** The whole event, which holds the inputs and the triggering run: `toJSON(github.event)`, `toJSON(github)`, `github.event.*`, `github.*`. */
+const READS_WHOLE_EVENT = /\btoJSON\s*\(\s*github\s*(?:(?:\.\s*|\[\s*['"]\s*)event\b['"\s\]]*)?\)|\b(?:github|event)\b['"\s\]]*[.[]\s*\*/i;
 const EXPOSES_SECRETS = /\btoJSON\s*\(\s*secrets\b/i;
 /** Whether a job (parsed, or its text) names a secret, in an expression or in words that read like one outside it. */
 const namesSecret = (value) => expressionsIn(value).some((expr) => NAMES_SECRETS.test(expr)) || stringsOf(value).some((held) => /secrets\s*[.[]/i.test(held));
 /** Whether an expression reads one of these members of the triggering run, `github.event.workflow_run`, or all of it. */
 const readsTriggeringRun = (expr, members) => new RegExp(`\\bevent['"\\s\\]]*[.[]['"\\s]*workflow_run\\b['"\\s\\]]*(?:[.[]['"\\s]*(?:${members.join('|')}|\\*)|\\)|$)`, 'i').test(expr)
-  || /\btoJSON\s*\(\s*github\s*(?:(?:\.\s*|\[\s*['"]\s*)event\b['"\s\]]*)?\)/i.test(expr);
+  || READS_WHOLE_EVENT.test(expr);
 /**
  * The members of the triggering run named anywhere in a workflow's text but its comments, inside `${{ }}` or not: the
  * words are looked for, not the expression, so a spelling the expression reader does not know is still seen.
@@ -1129,7 +1127,7 @@ const INPUT_ENV_LINE = /^\s+[A-Z_]+: \$\{\{\s*(?:github\.event\.)?inputs\.[a-z_]
 function inputExpansionProblems(text, doc, file) {
   const problems = [];
   for (const { expr, index, end } of expressionsAt(text)) {
-    if (!READS_INPUT.test(expr)) continue;
+    if (!READS_INPUT.test(expr) && !READS_WHOLE_EVENT.test(expr)) continue;
     const from = text.lastIndexOf('\n', index) + 1;
     const to = text.indexOf('\n', end);
     if (INPUT_ENV_LINE.test(text.slice(from, to < 0 ? text.length : to))) continue;
@@ -1140,6 +1138,16 @@ function inputExpansionProblems(text, doc, file) {
   }
   return problems;
 }
+/**
+ * An expression in a release workflow's script, on one line or in a block: GitHub writes its value into the script's text,
+ * so a value goes through env instead. `allowed` is for a value the file itself fixes (a matrix leg).
+ */
+function runExpansionProblems(doc, file, allowed = /(?!)/) {
+  return Object.entries(doc?.jobs ?? {}).flatMap(([name, job]) => (Array.isArray(job?.steps) ? job.steps : [])
+    .filter((step) => typeof step?.run === 'string' && expressions(step.run).some((expr) => !allowed.test(expr)))
+    .map((step) => `${file}: job "${name}" step "${step.name ?? step.run.split('\n')[0]}": an expression is interpolated inline in a run command; pass it through env`));
+}
+const MATRIX_VALUE = /^\s*matrix\.[a-z_]+\s*$/;
 /** Structural equality of two parsed YAML values. */
 const drSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -1198,6 +1206,22 @@ export function audioFigureProblems(root) {
     .map((name) => `desktop-gpui.yml: the audio figures step names "${name}", but ${GPUI_AUDIO_TESTS} has no such test: it would run nothing and pass`);
 }
 
+/** The step that builds the Go test host and the WASI core and exports them to every later step, with its `if:` where it has one. */
+const gpuiHostBuild = (condition) => [
+  '- name: Build the test host and the WASI core',
+  ...(condition ? [`  if: ${condition}`] : []),
+  '  shell: bash',
+  '  run: |',
+  '    exe=""',
+  '    if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi',
+  '    cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked',
+  '    go build -tags dilla_testhost -o "target/dilla-testhost$exe" ./cmd/dilla-testhost',
+  '    {',
+  '      echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost$exe"',
+  '      echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"',
+  '    } >> "$GITHUB_ENV"',
+].join('\n');
+
 /**
  * desktop-gpui.yml (the GPUI desktop client, on three OSes) is pinned where a silent edit would hide a gap: the token
  * freshness test, the step that builds the Go test host and the WASI core and exports them to every later step, and the
@@ -1221,34 +1245,9 @@ export const GPUI_PINNED_STEPS = {
   behaviourGates: '- run: node --test scripts/behaviour-gates.test.mjs',
   // Node without npm packages (gpuiNoNpmProblems): the scripts these jobs run need none.
   node: ['- uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7', '  with:', '    node-version-file: .nvmrc'].join('\n'),
-  build: [
-    '- name: Build the test host and the WASI core',
-    '  shell: bash',
-    '  run: |',
-    '    exe=""',
-    '    if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi',
-    '    cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked',
-    '    go build -tags dilla_testhost -o "target/dilla-testhost$exe" ./cmd/dilla-testhost',
-    '    {',
-    '      echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost$exe"',
-    '      echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"',
-    '    } >> "$GITHUB_ENV"',
-  ].join('\n'),
+  build: gpuiHostBuild(),
   // The same step in the gpui-linux job, but for the one shard that starts no server.
-  linuxBuild: [
-    '- name: Build the test host and the WASI core',
-    "  if: matrix.shard != 'bot-app'",
-    '  shell: bash',
-    '  run: |',
-    '    exe=""',
-    '    if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi',
-    '    cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked',
-    '    go build -tags dilla_testhost -o "target/dilla-testhost$exe" ./cmd/dilla-testhost',
-    '    {',
-    '      echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost$exe"',
-    '      echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"',
-    '    } >> "$GITHUB_ENV"',
-  ].join('\n'),
+  linuxBuild: gpuiHostBuild("matrix.shard != 'bot-app'"),
   // dilla's real Bot for the Bot tests (Task 28: dilla-testhost -bot, clients/desktop/dilla-client/src/testing/host/bot.rs).
   bot: [
     '- name: Build the Bot for the Bot tests (Linux)',
@@ -1437,7 +1436,6 @@ export const GPUI_PINNED_STEPS = {
     "  if: runner.os == 'Linux' && !cancelled()",
     '  run: dbus-run-session -- env DILLA_PRIVATE_BUS=1 cargo test -p gpui-pre-linux --locked system_notifications',
   ].join('\n'),
-  // The desktop's global-menu bus test claims the AppMenu registrar name and exports a menu: a private session bus only.
   // The audio callbacks' budget figures, printed (`cargo test` drops a passing test's output). audioFigureProblems holds
   // each name to a test: a filter that matches none runs nothing and passes.
   audioFigures: [
@@ -1445,6 +1443,7 @@ export const GPUI_PINNED_STEPS = {
     "  if: runner.os == 'Linux' && !cancelled()",
     `  run: cargo test $GPUI_CRATES --lib --test audio --locked -- --show-output ${GPUI_AUDIO_FIGURES.join(' ')}`,
   ].join('\n'),
+  // The desktop's global-menu bus test claims the AppMenu registrar name and exports a menu: a private session bus only.
   linuxGlobalMenu: [
     '- name: Linux global menu over D-Bus (private session bus)',
     "  if: runner.os == 'Linux' && !cancelled()",
@@ -2260,9 +2259,8 @@ export function checkDesktopGpuiReleaseWorkflow(root) {
       if (what === 'continue-on-error' && isFirstAttestation(allLines, i)) continue;
       if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
     }
-    if (/^\s*run:.*\$\{\{/.test(line)) problems.push(`${file}:${i + 1}: an expression is interpolated inline in a run command; pass it through env`);
   });
-  problems.push(...inputExpansionProblems(text, doc, file));
+  problems.push(...inputExpansionProblems(text, doc, file), ...runExpansionProblems(doc, file));
   if (!drSame(doc?.on?.push, { tags: ['desktop-gpui-v*', 'desktop-v*'] })) fail("must run on a push of tags 'desktop-gpui-v*' and 'desktop-v*' only");
   if (Object.keys(doc?.on ?? {}).some((event) => !['push', 'workflow_dispatch'].includes(event))) fail('runs only on a tag push and workflow_dispatch');
   if (!drSame(doc?.on?.workflow_dispatch?.inputs?.tag?.required, true)) fail('workflow_dispatch takes a required tag input');
@@ -2470,7 +2468,7 @@ export const GPUI_SIGN_IF = {
   'starved-watchdog': 'github.run_attempt == 1',
   'store-submit': GPUI_SIGN_STORE_SUBMIT_IF,
   feed: "needs.gate.outputs.dry_run == 'false'",
-  // Only a run the automation dispatched: GitHub fires no workflow_run for its end. Every other run is followed.
+  // Only a run the automation dispatched: no workflow_run followed one (desktop-sign.yml, above that job). Every other run is followed.
   'ask-releases-feed': "github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'",
 };
 export const GPUI_SIGN_ENVIRONMENTS = { 'build-mac': 'desktop-release', sign: 'desktop-release', publish: PUBLISH_ENVIRONMENT, 'store-submit': 'desktop-release', feed: PAGES_ENVIRONMENT };
@@ -2740,6 +2738,46 @@ export const GPUI_SIGN_RUNS_ON = { 'starved-watchdog': 'ubuntu-24.04', attach: '
 export const GPUI_SIGN_PUBLISH_JOB_KEYS = ['needs', 'runs-on', 'timeout-minutes', 'environment', 'permissions', 'env', 'steps'];
 export const GPUI_SIGN_PUBLISH_STEP_KEYS = ['name', 'id', 'if', 'uses', 'with', 'env', 'run'];
 /**
+ * The same for the other jobs that build, hold a key or write the draft (starved-watchdog and ask-releases-feed are pinned
+ * whole): the job keys, the exact job env (none for a job not named) and the step keys. A `container:` would run the step
+ * with the key in a foreign image, and bash and node read BASH_ENV and NODE_OPTIONS before the pinned line. A step may
+ * have a timeout; only build-win, whose default shell is PowerShell, names shells.
+ */
+const RELEASE_JOB_KEYS = ['runs-on', 'timeout-minutes', 'permissions', 'steps'];
+const GPUI_SIGN_JOB_KEYS = {
+  gate: [...RELEASE_JOB_KEYS, 'if', 'outputs'],
+  'build-mac': [...RELEASE_JOB_KEYS, 'needs', 'environment', 'outputs', 'env'],
+  'build-win': [...RELEASE_JOB_KEYS, 'needs', 'outputs', 'env'],
+  sign: [...RELEASE_JOB_KEYS, 'needs', 'environment', 'env'],
+  attach: [...RELEASE_JOB_KEYS, 'needs', 'outputs', 'env'],
+  'store-submit': [...RELEASE_JOB_KEYS, 'needs', 'if', 'continue-on-error', 'environment', 'env'],
+  feed: [...RELEASE_JOB_KEYS, 'needs', 'if', 'concurrency', 'environment', 'env'],
+};
+const GPUI_SIGN_BUILD_ENV = { VERSION: '${{ needs.gate.outputs.version }}', SHA: '${{ needs.gate.outputs.sha }}' };
+const GPUI_SIGN_JOB_ENV = {
+  'build-mac': GPUI_SIGN_BUILD_ENV, 'build-win': GPUI_SIGN_BUILD_ENV,
+  sign: GPUI_SIGN_PUBLISH_ENV, attach: GPUI_SIGN_PUBLISH_ENV, feed: GPUI_SIGN_PUBLISH_ENV, 'store-submit': STORE_SUBMIT_ENV_JOB,
+};
+const RELEASE_STEP_KEYS = [...GPUI_SIGN_PUBLISH_STEP_KEYS, 'working-directory', 'timeout-minutes'];
+const GPUI_SIGN_STEP_KEYS = { 'build-mac': [...RELEASE_STEP_KEYS, 'continue-on-error'], 'build-win': [...RELEASE_STEP_KEYS, 'continue-on-error', 'shell'] };
+/** releases-feed.yml's two jobs: no job env at all. */
+const RELEASES_FEED_JOB_KEYS = {
+  sign: [...RELEASE_JOB_KEYS, 'if', 'environment'],
+  pages: [...RELEASE_JOB_KEYS, 'needs', 'concurrency', 'environment'],
+};
+/** The keys of a release job and of its steps that are outside its lists. */
+function releaseKeyProblems(name, job, jobAllowed, stepAllowed = RELEASE_STEP_KEYS) {
+  const other = (object, allowed) => Object.keys(object ?? {}).filter((key) => !allowed.includes(key));
+  const jobKeys = other(job, jobAllowed);
+  const stepKeys = [...new Set((Array.isArray(job?.steps) ? job.steps : []).flatMap((step) => other(step, stepAllowed)))];
+  return [
+    ...(jobKeys.length ? [`job "${name}" may hold only the keys ${jobAllowed.join(', ')} (found ${jobKeys.join(', ')}): nothing else decides where or how it runs`] : []),
+    ...(stepKeys.length ? [`job "${name}": a step may hold only the keys ${stepAllowed.join(', ')} (found ${stepKeys.join(', ')})`] : []),
+  ];
+}
+/** Whether two env blocks hold the same keys and values, in any order. */
+const sameEnv = (a, b) => drSame(Object.entries(a ?? {}).sort(), Object.entries(b ?? {}).sort());
+/**
  * alpha.33 Task 2: a sign run starved of a runner is dispatched afresh (scripts/ci-rerun-starved.mjs), so the workflow
  * takes a dispatch with exactly these two inputs. They are the same untrusted hints as the workflow_run's, and reach
  * only the run name (which ci-rerun-starved reads the tag from) and the gate's HINT_TAG and HINT_RUN.
@@ -2870,8 +2908,8 @@ export function checkDesktopGpuiSignWorkflow(root) {
       if (what === 'continue-on-error' && (isFirstAttestation(allLines, i) || isFailOpenJob(allLines, i))) continue;
       if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
     }
-    if (/^\s*run:.*\$\{\{/.test(line)) problems.push(`${file}:${i + 1}: an expression is interpolated inline in a run command; pass it through env`);
   });
+  problems.push(...runExpansionProblems(doc, file));
   // The trigger: the release workflow by its own name, so renaming it cannot silently unhook this one.
   let releaseName = 'desktop release';
   try { releaseName = yaml.load(readFileSync(join(root, '.github', 'workflows', 'desktop-release.yml'), 'utf8'))?.name ?? releaseName; } catch { /* checkDesktopGpuiReleaseWorkflow reports it */ }
@@ -2917,6 +2955,11 @@ export function checkDesktopGpuiSignWorkflow(root) {
       fail(`job "${name}" must carry ${GPUI_SIGN_IF[name] ? `exactly if: ${GPUI_SIGN_IF[name]}` : 'no job-level if:'} (it runs only when its needs succeeded), got ${job?.if === undefined ? 'none' : `if: ${job.if}`}`);
     }
     if (job?.environment !== GPUI_SIGN_ENVIRONMENTS[name]) fail(`job "${name}" must ${GPUI_SIGN_ENVIRONMENTS[name] ? `run in environment: ${GPUI_SIGN_ENVIRONMENTS[name]}` : 'enter no environment'}`);
+    if (Object.hasOwn(GPUI_SIGN_JOB_KEYS, name)) {
+      releaseKeyProblems(name, job, GPUI_SIGN_JOB_KEYS[name], GPUI_SIGN_STEP_KEYS[name]).forEach(fail);
+      if (steps.some((step) => Object.hasOwn(step ?? {}, 'shell') && !['bash', 'pwsh'].includes(step.shell))) fail(`job "${name}": a step's shell may be only bash or pwsh, nothing else`);
+      if (!sameEnv(job?.env, GPUI_SIGN_JOB_ENV[name])) fail(`job "${name}" env must be exactly ${JSON.stringify(GPUI_SIGN_JOB_ENV[name] ?? {})}`);
+    }
     if (!drSame(job?.permissions, GPUI_SIGN_PERMISSIONS[name])) fail(`job "${name}" permissions must be exactly ${JSON.stringify(GPUI_SIGN_PERMISSIONS[name])}`);
     if (name === 'feed' ? !drSame(job?.concurrency, PAGES_CONCURRENCY) : Object.hasOwn(job ?? {}, 'concurrency')) {
       fail(name === 'feed' ? 'job "feed" must hold concurrency group pages, cancel-in-progress: false (with every job that pushes gh-pages)' : `job "${name}" has a concurrency group`);
@@ -2941,6 +2984,13 @@ export function checkDesktopGpuiSignWorkflow(root) {
     for (const expr of expressionsIn(jobKeys)) if (NAMES_SECRETS.test(expr)) fail(`job "${name}" names a secret at job level (\${{${expr}}})`);
     const allowedSteps = GPUI_SIGN_SECRET_STEPS[name] ?? {};
     for (const stepName of Object.keys(allowedSteps)) if (!steps.some((s) => s?.name === stepName)) fail(`job "${name}" lost its signing step "${stepName}"`);
+    if (name === 'build-mac') {
+      // The Apple secrets' step is found by its name (the other secret steps by their run: GPUI_SIGN_STEP_ENV).
+      for (const [stepName, secrets] of Object.entries(allowedSteps)) {
+        const env = Object.fromEntries(secrets.map((secret) => [secret, `\${{ secrets.${secret} }}`]));
+        if (steps.some((s) => s?.name === stepName && !sameEnv(s.env, env))) fail(`job "${name}" step "${stepName}" must have exactly env ${JSON.stringify(env)}`);
+      }
+    }
     steps.forEach((step, index) => {
       const label = step?.name ?? step?.uses ?? step?.run?.split('\n')[0] ?? `step ${index + 1}`;
       const allowed = allowedSteps[step?.name];
@@ -3411,8 +3461,8 @@ export function checkReleasesFeedWorkflow(root) {
     for (const { re, what } of FORBIDDEN) {
       if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
     }
-    if (/^\s*run:.*\$\{\{/.test(line)) problems.push(`${file}:${i + 1}: an expression is interpolated inline in a run command; pass it through env`);
   });
+  problems.push(...runExpansionProblems(doc, file));
   // Both products' release workflows, by their own names, so renaming one cannot silently unhook this one.
   const nameOf = (other, fallback) => { try { return yaml.load(readFileSync(join(root, '.github', 'workflows', other), 'utf8'))?.name ?? fallback; } catch { return fallback; } };
   const triggers = [nameOf('server-release.yml', 'server release'), nameOf('desktop-sign.yml', 'desktop sign')];
@@ -3444,6 +3494,7 @@ export function checkReleasesFeedWorkflow(root) {
   const stepText = (step) => [step?.name, step?.run, step?.uses, ...Object.values(step?.with ?? {}), ...Object.values(step?.env ?? {})].filter((v) => typeof v === 'string').join('\n');
   for (const [name, job] of Object.entries(jobs)) {
     const steps = Array.isArray(job?.steps) ? job.steps : [];
+    if (Object.hasOwn(RELEASES_FEED_JOB_KEYS, name)) releaseKeyProblems(name, job, RELEASES_FEED_JOB_KEYS[name]).forEach(fail);
     if (!drSame(job?.permissions, RELEASES_FEED_PERMISSIONS[name])) fail(`job "${name}" permissions must be exactly ${JSON.stringify(RELEASES_FEED_PERMISSIONS[name])}`);
     for (const [run, env] of Object.entries(RELEASES_FEED_STEP_ENV[name] ?? {})) {
       const matching = steps.filter((s) => s?.run === run);

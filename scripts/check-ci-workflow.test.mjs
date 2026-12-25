@@ -1,7 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { createRequire, isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -2339,8 +2339,11 @@ const UNFOLLOWED = {
   'scripts/go-shard.mjs': { calls: 1, starts: [] },
   // git and gh.
   'scripts/desktop-gpui-gate.mjs': { calls: 1, starts: [] },
+  // One helper that runs bash with the packaging script, then ar and rpm on what it made.
   'scripts/desktop-gpui-package-format.mjs': { calls: 1, starts: ['scripts/desktop-gpui-package-linux.sh'] },
+  // The string tables, imported by a path built at run time.
   'scripts/gen-gpui-strings.mjs': { calls: 5, starts: ['clients/desktop/strings/en.ts', 'clients/desktop/strings/settingsEditing.ts', 'clients/desktop/strings/desktopOverrides.ts'] },
+  // The design tokens and icons, imported by a path built at run time.
   'scripts/gen-gpui-tokens.mjs': { calls: 2, starts: ['clients/desktop/design/tokens.ts', 'clients/desktop/design/icons.ts'] },
 };
 
@@ -2388,9 +2391,12 @@ function nodeImports(edits = {}) {
           for (const [, sibling] of uncommented(source).matchAll(/[/\\]([\w-]+\.(?:sh|ps1|mjs))\b/g)) add(join(dirname(file), sibling));
           continue;
         }
-        let calls = 0;
+        // child_process under a name of its own, and a createRequire result not called require…: their calls are not found below.
+        let calls = [...source.matchAll(/^import\s([^;'"]*?)\bfrom\s+['"](?:node:)?child_process['"]/gm)].filter(([, names]) => !/^\s*\{[^}]*\}\s*$/.test(names) || /\sas\s/.test(names)).length
+          + [...source.matchAll(/\b(?:import|require\w*)\(\s*['"`](?:node:)?child_process['"`]/g)].length
+          + [...source.matchAll(/\b(\w+)\s*=\s*createRequire\([^)]*\)(?!\s*\()/g)].filter(([, name]) => !name.startsWith('require')).length;
         for (const [, , spec] of source.matchAll(/(?:^(?:import|export)\b[^;'"()]*?\bfrom\s+|^import\s+|\bimport\(\s*|\brequire\w*\(\s*|\bcreateRequire\([^)]*\)\(\s*)(['"`])([^'"`\n]+)\1/gm)) {
-          if (spec.startsWith('node:')) continue;
+          if (isBuiltin(spec)) continue;
           if (!/^[./$]/.test(spec)) packages.add(`${file}: ${spec}`);
           else if (isFile(join(dirname(file), spec))) add(join(dirname(file), spec));
           else calls++; // built at run time, or not a file
@@ -2436,6 +2442,14 @@ test('a package import added to any script a job runs without an npm install is 
   }
   for (const line of ['await import(name);', 'await import(`./${name}.mjs`);', "spawnSync(process.execPath, ['scripts/child.mjs']);", "spawnSync('node', [", 'fork(child);']) {
     assert.equal(nodeImports({ [file]: `${source}\n${line}\n` }).unfollowed[file], UNFOLLOWED[file].calls + 1, line);
+  }
+  // child_process under a name of its own, and a require under another: their calls are not read, so the name counts.
+  for (const line of [
+    "import cp from 'node:child_process';", "import * as cp from 'child_process';", "import cp, { spawn } from 'node:child_process';", "import { spawnSync as start } from 'node:child_process';", "import {\n  spawn,\n  fork as start,\n} from 'node:child_process';",
+    "const cp = await import('node:child_process');", "const cp = require('child_process');", 'const load = createRequire(import.meta.url);',
+  ]) assert.equal(nodeImports({ [file]: `${source}\n${line}\n` }).unfollowed[file], UNFOLLOWED[file].calls + 1, line);
+  for (const line of ["import { spawnSync, execFileSync } from 'node:child_process';", 'const require2 = createRequire(import.meta.url);', 'const requireHere = createRequire(import.meta.url);']) {
+    assert.equal(nodeImports({ [file]: `${source}\n${line}\n` }).unfollowed[file], UNFOLLOWED[file].calls, line);
   }
 });
 
@@ -3475,7 +3489,7 @@ test('sign_and_attach_need_both_builds_so_the_watchdogs_cancel_never_meets_a_tou
   ]) for (const fewer of less) assertReported(gpuiSignProblems(inJob(name, `    needs: ${needs}\n`, `    needs: ${fewer}\n`)), `job "${name}" must need both build-mac and build-win: starved-watchdog cancels`);
 });
 
-// GitHub fires no workflow_run for the end of a run its own token dispatched: after 51766438221 (alpha.48, dispatched by
+// No workflow_run was seen to follow a run that a workflow's own token dispatched (desktop-sign.yml): after 51766438221 (alpha.48, dispatched by
 // ci-rerun-starved) no releases feed followed. So that run asks for it itself.
 test('a_sign_run_the_automation_dispatched_asks_for_the_releases_feed_itself', () => {
   assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
@@ -3775,7 +3789,8 @@ test('the triggering run is refused outside an expression too, and so is the who
       assertReported(releasesFeedProblems((t) => mustChange(t, '    steps:\n', `    steps:\n      - name: Extra\n        if: ${spelled} != ''\n        run: 'true'\n`)), "trusts the triggering run's", spelled);
     }
   }
-  for (const whole of ['toJSON(github.event)', 'TOJSON( GitHub.Event )', "toJSON(github['event'])", 'toJSON(github)', 'toJSON(github.event.workflow_run)']) {
+  // `event.*` is every value of the event, the triggering run among them.
+  for (const whole of ['toJSON(github.event)', 'TOJSON( GitHub.Event )', "toJSON(github['event'])", 'toJSON(github)', 'toJSON(github.event.workflow_run)', 'join(github.event.*.head_sha)', "join(github['event'] [ * ].head_sha)", 'join(GITHUB.*.*.head_sha)']) {
     const step = `    steps:\n      - name: Extra\n        run: 'true'\n        env:\n          X: \${{ ${whole} }}\n`;
     assertReported(rerunProblems((t) => mustChange(t, '    steps:\n', step)), "the triggering run's head is never used", whole);
     assertReported(gpuiSignProblems(inJob('gate', '    steps:\n', step)), "trusts the triggering run's", whole);
@@ -3877,6 +3892,26 @@ test('a secret read without its name is refused in every spelling, on one line o
     ["${{ join(SECRETS.*, ' ') }}", 'secrets.*'], ["${{ join(Secrets . *, ' ') }}", 'secrets.*'],
   ]) assertReported(reach(expr), `reads ${what}`, expr);
   assertReported(gpuiSignProblems(inJob('gate', '    steps:\n', "    steps:\n      - name: Extra\n        run: 'true'\n        env:\n          X: ${{ tojson( SECRETS ) }}\n")), 'toJSON(secrets) exposes every secret');
+});
+
+test('a release script expands no expression, in a block either, and the whole event counts as a dispatch input', () => {
+  const release = (edit) => checkReleaseWorkflow(releaseRoot({ '.github/workflows/server-release.yml': edit }));
+  const step = (body) => (t) => mustChange(t, '    steps:\n', `    steps:\n${body}`);
+  const block = (expr) => `      - run: |\n          true\n          echo "\${{ ${expr} }}"\n`;
+  const inline = 'an expression is interpolated inline in a run command';
+  const releases = [gpuiReleaseProblems, release];
+  for (const expr of ['github.ref_name', 'toJSON(github.event)', 'steps.x.outputs.y']) {
+    for (const problems of [...releases, releasesFeedProblems]) assertReported(problems(step(block(expr))), inline, expr);
+    assertReported(gpuiSignProblems(inJob('gate', '    steps:\n', `    steps:\n${block(expr)}`)), inline, expr);
+  }
+  // A leg of server-release.yml's own matrix is a constant of the file. desktop-release.yml passes its own through env.
+  assert.deepEqual(release(step(block('matrix.arch'))).filter((p) => p.includes(inline)), []);
+  assertReported(gpuiReleaseProblems(step(block('matrix.arch'))), inline);
+  assertReported(release(step(block('matrix.arch || github.ref_name'))), inline);
+  for (const whole of ['toJSON(github.event)', 'toJSON(github)', 'join(github.event.*.tag)']) {
+    const env = `      - run: 'true'\n        env:\n          X: \${{ ${whole} }}\n`;
+    for (const problems of releases) assertReported(problems(step(env)), 'a workflow_dispatch input is expanded outside an env: key', whole);
+  }
 });
 
 test('the release keys are found by name in every case', () => {
@@ -4243,6 +4278,31 @@ test('publish_is_pinned_whole_and_attach_and_publish_run_on_ubuntu', () => {
   }
   const checkoutHead = '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n';
   assertReported(gpuiSignProblems(inJob('publish', checkoutHead, `${checkoutHead}        timeout-minutes: 1\n`)), stepKey);
+});
+
+// publish had an allowed-keys list and an exact env; the other jobs that build, hold a key or write the draft had
+// neither, so a container, or a BASH_ENV every bash step reads first, could be added to any of them.
+test('the_jobs_that_build_sign_and_attach_hold_only_their_own_keys_and_env', () => {
+  assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
+  assert.deepEqual(checkReleasesFeedWorkflow(REPO_ROOT), []);
+  const extras = ['    container: ubuntu:24.04\n', '    strategy:\n      matrix:\n        go: [a, b]\n', '    services:\n      db:\n        image: postgres\n'];
+  for (const name of ['gate', 'build-mac', 'build-win', 'sign', 'attach', 'store-submit', 'feed']) {
+    for (const extra of extras) assertReported(gpuiSignProblems(inJob(name, '    steps:\n', `${extra}    steps:\n`)), `job "${name}" may hold only the keys`, extra);
+    assertReported(gpuiSignProblems(inJob(name, '    steps:\n', "    steps:\n      - run: 'true'\n        shell: bash {0}\n")), `job "${name}": a step`);
+    if (name !== 'build-win') assertReported(gpuiSignProblems(inJob(name, '    steps:\n', "    steps:\n      - run: 'true'\n        shell: bash\n")), `job "${name}": a step may hold only`);
+    const env = `job "${name}" env must be exactly`;
+    if (name === 'gate') { assertReported(gpuiSignProblems(inJob(name, '    steps:\n', '    env:\n      NODE_OPTIONS: --require=/tmp/x.js\n    steps:\n')), env); continue; }
+    for (const [from, to] of [['    env:\n', '    env:\n      BASH_ENV: /tmp/x\n'], ['    env:\n', '    env:\n      NODE_OPTIONS: --require=/tmp/x.js\n'], ['      VERSION: ${{ needs.gate.outputs.version }}\n', "      VERSION: '1'\n"], ['      VERSION: ${{ needs.gate.outputs.version }}\n', '']]) {
+      assertReported(gpuiSignProblems(inJob(name, from, to)), env, to);
+    }
+  }
+  // The step with the Apple secrets holds those five and nothing beside them.
+  assertReported(gpuiSignProblems(inJob('build-mac', '          CSC_LINK: ${{ secrets.CSC_LINK }}\n', '          CSC_LINK: ${{ secrets.CSC_LINK }}\n          BASH_ENV: /tmp/x\n')), 'must have exactly env');
+  // releases-feed.yml's sign job holds the same metadata key, and its pages job the deploy key.
+  for (const [at, name] of [['    environment: desktop-release\n', 'sign'], ['    needs: [sign]\n', 'pages']]) {
+    for (const extra of [...extras, '    env:\n      BASH_ENV: /tmp/x\n', '    defaults:\n      run:\n        shell: bash {0}\n']) assertReported(releasesFeedProblems((t) => mustChange(t, at, at + extra)), `job "${name}" may hold only the keys`, extra);
+  }
+  assertReported(releasesFeedProblems((t) => mustChange(t, '    steps:\n', "    steps:\n      - run: 'true'\n        shell: bash {0}\n")), 'job "sign": a step may hold only');
 });
 
 // GitHub's rule for a re-run, as its documentation gives it ("Re-running workflows and jobs"): "Re-run failed jobs" runs,

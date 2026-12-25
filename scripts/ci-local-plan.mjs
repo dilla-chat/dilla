@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AREAS, MIRRORED_WORKFLOWS, WORKFLOWS } from './ci-areas.mjs';
-import { parseYaml } from './ci-local-yaml.mjs';
+import { expressionsAt, parseYaml } from './ci-local-yaml.mjs';
 
 /**
  * The pure half of `npm run ci:local` (scripts/ci-local.mjs runs it): the mirrored CI workflows (MIRRORED_WORKFLOWS in
@@ -165,17 +165,23 @@ const EXPRESSIONS = {
 
 /** `${{ … }}` replaced, or an error naming the expression ci-local does not know. */
 export function substitute(text, ctx) {
-  return String(text).replace(/\$\{\{\s*([^}]*?)\s*\}\}/g, (whole, expr) => {
-    if (expr in EXPRESSIONS) return EXPRESSIONS[expr](ctx);
+  const source = String(text);
+  let out = '';
+  let from = 0;
+  for (const { expr: written, index, end } of expressionsAt(source)) {
+    const expr = written.trim();
     const matrix = /^matrix\.([A-Za-z0-9_-]+)$/.exec(expr);
-    if (matrix && ctx.matrix && matrix[1] in ctx.matrix) return ctx.matrix[matrix[1]];
-    throw new Error(`unmapped expression ${whole}`);
-  });
+    let value;
+    if (Object.hasOwn(EXPRESSIONS, expr)) value = EXPRESSIONS[expr](ctx);
+    else if (matrix && ctx.matrix && matrix[1] in ctx.matrix) value = ctx.matrix[matrix[1]];
+    else throw new Error(`unmapped expression ${source.slice(index, end)}`);
+    out += source.slice(from, index) + value;
+    from = end;
+  }
+  return out + source.slice(from);
 }
 
-function expressionsIn(text) {
-  return [...String(text).matchAll(/\$\{\{\s*([^}]*?)\s*\}\}/g)].map((m) => m[1]);
-}
+const expressionsIn = (text) => expressionsAt(String(text)).map(({ expr }) => expr.trim());
 
 const IF_ATOMS = [
   [/^needs\.changes\.outputs\.([a-z0-9]+) != 'false'$/, (m, ctx) => ctx.outputs[m[1]] !== false],

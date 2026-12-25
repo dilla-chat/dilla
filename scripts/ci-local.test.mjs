@@ -285,6 +285,11 @@ test('expressions in steps that run: workspace, runner.temp and matrix values, n
   assert.equal(substitute('${{ github.workspace }}/artifacts/dilla-testkit', ctx), '/r/artifacts/dilla-testkit');
   assert.equal(substitute('"$X" ${{ runner.temp }}/ucd ${{ matrix.arch }}', ctx), '"$X" /t/ucd amd64');
   assert.throws(() => substitute('${{ secrets.X }}', ctx), /unmapped expression/);
+  // A brace inside a quoted string does not end an expression: the reader check-ci-workflow.mjs uses.
+  for (const expr of ["format('{0}', github.sha)", "format('}}', github.sha)"]) {
+    assert.throws(() => substitute(`echo \${{ ${expr} }}`, ctx), (error) => error.message === `unmapped expression \${{ ${expr} }}`);
+    assert.throws(() => classifyStep({ run: `echo \${{ ${expr} }}` }), (error) => error.message === `unmapped expression \${{ ${expr} }} in a run step`);
+  }
 });
 
 test('the postgres service: same image, env and initdb args, a readiness command, published on a port of its own', () => {
