@@ -1,5 +1,6 @@
 //! `Banner` (packages/ui/src/Banner): a one-line notice, or with [`Banner::wrapped`] one that takes the lines its text
-//! needs. Tone is never colour alone: a glyph carries it too.
+//! needs. Tone is never colour alone: a glyph carries it too. A warning or danger banner is an assertive alert named by
+//! its text: a screen reader says it as it appears or its text changes, never on a redraw. An info banner has no role.
 
 use gpui::{
     App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
@@ -7,6 +8,7 @@ use gpui::{
 };
 
 use super::button::{Button, ClickHandler};
+use crate::a11y::{Accessible, Live, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
 use crate::metrics::Density;
@@ -115,8 +117,13 @@ impl RenderOnce for Banner {
         };
         let id = self.id.clone();
         let name = id.to_string();
-        let mut root = div()
-            .id(self.id)
+        let mut root = div().id(self.id);
+        if self.tone.is_alert() {
+            root = root
+                .a11y(Role::Alert, self.text.clone())
+                .live(Live::Assertive);
+        }
+        root = root
             .flex()
             .items_center()
             .gap(px(12.0))

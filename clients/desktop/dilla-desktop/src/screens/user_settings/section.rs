@@ -1225,6 +1225,52 @@ mod tests {
         });
     }
 
+    /// The Remove dialog says that reason to a screen reader too, at once and once, as it does a wrong key at the field.
+    #[gpui::test]
+    fn the_remove_dialog_announces_that_the_recovery_data_is_not_this_accounts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::accesskit::{Live, Role};
+        cx.update(crate::install);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (view, vcx) = cx.add_window_view(UserSettings::new);
+        view.update_in(vcx, |v, window, cx| {
+            v.which = UserSection::Devices;
+            v.open_dialog(SettingsDialog::Revoke(DeviceId([7; 16])), window, cx);
+            let mut state = dilla_client::state::AppState::default();
+            state.profile.root_mismatch = true;
+            state.diagnostics.instance_name = Some("home".into());
+            v.ctx.state = std::sync::Arc::new(state);
+            // Off the page, so the dialog's own alert is the one found.
+            v.key_refused("E_RECOVERY_KEY");
+            v.ctx.state = std::sync::Arc::default();
+            cx.notify();
+        });
+        vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        vcx.run_until_parked();
+        let alerts = vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let tree = window.a11y_tree_update().expect("accessibility is on");
+            tree.nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::Alert)
+                .map(|(_, n)| (n.label().map(str::to_owned), n.live()))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            alerts,
+            [(
+                Some(tf("devices.rootMismatch", &[("instance", "home")])),
+                Some(Live::Assertive)
+            )]
+        );
+    }
+
     /// A Profile (or Appearance) read the instance refused is the section's `load_error`, shown in its banner, as the
     /// Devices list has always done; a read that went well leaves it clear.
     #[gpui::test]

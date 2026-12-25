@@ -779,7 +779,7 @@ impl SignupView {
                     this.banner = Some(BannerState {
                         tone: BannerTone::Danger,
                         text: t(SAVE_FAILED).into(),
-                        reload: false,
+                        reload: this.stalled,
                     });
                     cx.notify();
                 });
@@ -803,6 +803,10 @@ impl SignupView {
             document,
             move |title, document| printer(title, document),
             |this: &mut Self, line| {
+                // The person went Back while the dialog was open: the step they are on now has nothing to say.
+                if this.step != Step::Keys {
+                    return;
+                }
                 this.banner = Some(BannerState {
                     tone: BannerTone::Danger,
                     text: line,
@@ -1249,6 +1253,34 @@ mod tests {
         view.read_with(vcx, |v, _| {
             assert!(v.banner.as_ref().expect("the refusal").reload);
         });
+    }
+
+    /// A Save as file that fails after a dropped connection keeps the Reload that is the only way on.
+    #[gpui::test]
+    fn a_failed_key_save_keeps_reload_after_a_dropped_connection(cx: &mut TestAppContext) {
+        let (view, vcx, _) = key_step(cx, || Ok(Printed::Sent));
+        view.update(vcx, |v, _| v.stalled = true);
+        click(vcx, "onboarding-save");
+        vcx.simulate_new_path_selection(|_| Some("/nonexistent/dilla/key.txt".into()));
+        vcx.run_until_parked();
+        view.read_with(vcx, |v, _| {
+            let banner = v.banner.as_ref().expect("the refusal");
+            assert_eq!(banner.text, t(SAVE_FAILED));
+            assert!(banner.reload);
+        });
+    }
+
+    /// A print that fails after the person went back says nothing on the step they are on now.
+    #[gpui::test]
+    fn a_key_print_that_fails_after_back_says_nothing(cx: &mut TestAppContext) {
+        let (view, vcx, handed) = key_step(cx, || Err(PrintError::Unsupported));
+        view.update(vcx, |v, cx| {
+            v.print_key(cx);
+            v.step = Step::Identity;
+        });
+        vcx.run_until_parked();
+        assert_eq!(handed.lock().unwrap().len(), 1);
+        view.read_with(vcx, |v, _| assert!(v.banner.is_none()));
     }
 
     #[gpui::test]

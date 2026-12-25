@@ -9,11 +9,8 @@
 
 use dilla_client::state::trust::TrustState;
 use dilla_client::state::{AppState, ChannelId, UserId};
-use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Window, div,
-};
+use gpui::{AnyElement, App, IntoElement, Window};
 
-use dilla_desktop_ui::a11y::{Accessible as _, Live, Role};
 use dilla_desktop_ui::components::banner::{Banner, BannerTone};
 use dilla_desktop_ui::components::dms::{TrustAlert, removed_note};
 
@@ -70,22 +67,12 @@ pub fn banners(ctx: &SlotCx, _window: &mut Window, _cx: &mut App) -> Vec<AnyElem
     }
     // Flow 03: no dismiss, for as long as the state reports it.
     if let Some(line) = root_mismatch_line(state) {
-        let banner = Banner::new(
-            "banner-root-mismatch-line",
-            BannerTone::Danger,
-            line.clone(),
-        )
-        .wrapped()
-        .action(t("privacy.ownAction"), |_, window, cx| {
-            navigate(Nav::Devices, window, cx);
-        });
-        // The shared banner has no role of its own: the alert is said at once, as Devices & sync's is.
-        let alert = div()
-            .id("banner-root-mismatch-alert")
-            .a11y(Role::Alert, line)
-            .live(Live::Assertive)
-            .child(banner);
-        out.push(tracked_box("banner-root-mismatch", alert).into_any_element());
+        let banner = Banner::new("banner-root-mismatch-line", BannerTone::Danger, line)
+            .wrapped()
+            .action(t("privacy.ownAction"), |_, window, cx| {
+                navigate(Nav::Devices, window, cx);
+            });
+        out.push(tracked_box("banner-root-mismatch", banner).into_any_element());
     }
     let Some(channel) = ctx.channel else {
         return out;

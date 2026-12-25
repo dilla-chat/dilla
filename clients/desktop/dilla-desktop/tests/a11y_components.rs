@@ -247,6 +247,54 @@ fn each_announcement_is_a_new_polite_live_node(cx: &mut TestAppContext) {
     );
 }
 
+// ---- Banner ----
+
+use dilla_desktop_ui::components::banner::{Banner, BannerTone};
+
+struct Banners;
+
+impl Render for Banners {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("root")
+            .size_full()
+            .child(Banner::new("info", BannerTone::Info, "Sync is off."))
+            .child(
+                Banner::new("warn", BannerTone::Warn, "This server is slow.")
+                    .action("Retry", |_, _, _| {}),
+            )
+            .child(Banner::new("danger", BannerTone::Danger, "That did not work.").wrapped())
+    }
+}
+
+/// A warning or danger banner is an assertive alert named by its text, its action a button beside it; an info banner is
+/// none. The same banner drawn again is the same node, unchanged, so a reader says it once and not on every redraw.
+#[gpui::test]
+fn a_warning_or_danger_banner_is_one_assertive_alert(cx: &mut TestAppContext) {
+    install(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Banners);
+    let alerts = |tree: &Tree| {
+        tree.by_role("Alert")
+            .map(|n| (n.id, n.label.clone(), n.live.clone()))
+            .collect::<Vec<_>>()
+    };
+    let tree = draw(cx);
+    let first = alerts(&tree);
+    let said: Vec<_> = first
+        .iter()
+        .map(|(_, label, live)| (label.as_deref(), live.as_deref()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (Some("This server is slow."), Some("assertive")),
+            (Some("That did not work."), Some("assertive")),
+        ]
+    );
+    assert!(tree.find("Button", "Retry").is_some());
+    assert_eq!(alerts(&draw(cx)), first, "a redraw says nothing new");
+}
+
 // ---- AccessPicker (Task 7) ----
 
 use dilla_desktop_ui::components::access_picker::{AccessPicker, PickerChip, PickerOption};
