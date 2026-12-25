@@ -119,7 +119,9 @@ the flat 60-second ping graph, the audio rows, and the route through media.examp
 
 The numbers are measured on your device. Ping and Packet loss show the panel's own two-second values; the graph and
 the rest update once a second while the statistics are open. The minute before you opened them comes from the panel's
-two-second readings. Copy and the statistics send nothing to the server. The
+two-second readings. Copy and the statistics send nothing to the server. Apart from them, during every call the app tells
+your server about every 10 seconds how the connection does: the ping, the packet loss, whether it is direct or relayed,
+and how many frames it encrypted and could not decrypt, with no address, for the admin's diagnostics. The
 **Copy** button puts the numbers on the clipboard as text for a bug report: it has no names, and it does include the
 media server's host. Copy marks the older two-second readings with "(earlier: every 2 s)", and a gap of more than 5
 seconds is never filled in with made-up readings. A media server given as an IP address shows "—" and is not copied. Escape, the close button,

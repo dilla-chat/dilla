@@ -2051,12 +2051,13 @@ caller who may not view the channel gets `404 E_NOT_FOUND`, as for an unknown on
   authentication, and requests that fail authentication (a revoked device, an expired credential)
   keep no connection open.
 - **Call stats.** A device in a call reports its connection about every 10 seconds, once the path
-  its media takes is known: the selected candidate's type (0 host, 1 srflx, 2 prflx, 3 relay), the
-  relay's transport when it is a relay (0 udp, 1 tcp, 2 tls; null for any other type), the
-  round-trip time in milliseconds (at most 60 000), the fraction of packets lost in thousandths (at
-  most 1000), and the frames it failed to decrypt and the frames it encrypted since its previous
-  report (each at most 1 048 576). Anything else is `400 E_INVALID_REQUEST`. The leaf gate and `connect` apply as for a share
-  (`403 E_FORBIDDEN` without `connect`), and a barred device is `403 E_FORBIDDEN`. The instance
+  its media takes and its round-trip time are known: the selected candidate's type (0 host, 1 srflx,
+  2 prflx, 3 relay), the relay's transport when it is a relay (0 udp, 1 tcp, 2 tls; null for any
+  other type), the round-trip time in milliseconds (at most 60 000), the fraction of packets lost in
+  thousandths (at most 1000), and the others' frames it failed to decrypt and the frames it encrypted
+  since its previous report (each at most 1 048 576). Anything else is `400 E_INVALID_REQUEST`. The
+  leaf gate and `connect` apply as for a share (`403 E_FORBIDDEN` without `connect`), and a barred
+  device is `403 E_FORBIDDEN`. The instance
   keeps the reports in memory only, for the admin's diagnostics (§ Admin) and counters that name no
   device, and accepts one per device per 5 seconds (`429 E_RATE_LIMITED` with `retry_after_ms`); a
   report sent sooner is refused before anything else is checked.
