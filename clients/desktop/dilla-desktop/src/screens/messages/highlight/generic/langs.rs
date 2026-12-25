@@ -17,7 +17,6 @@ const BACKSLASH: Esc = Esc::By('\\');
 const DOUBLE: Form = form("\"", "\"", BACKSLASH, Span::Line);
 const SINGLE: Form = form("'", "'", BACKSLASH, Span::Line);
 const DOUBLE_LINES: Form = form("\"", "\"", BACKSLASH, Span::IfClosed);
-const SINGLE_LINES: Form = form("'", "'", BACKSLASH, Span::IfClosed);
 const TRIPLE: Form = form("\"\"\"", "\"\"\"", BACKSLASH, Span::Always);
 const TRIPLE_PLAIN: Form = form("\"\"\"", "\"\"\"", Esc::None, Span::Always);
 /// A name in backticks (Kotlin, Swift, MySQL).
@@ -335,7 +334,6 @@ pub(super) static LANGS: &[Lang] = &[
             nested: false,
             whole_lines: true,
         }),
-        strings: &[DOUBLE_LINES, SINGLE_LINES],
         keywords: RUBY,
         literals: &["false", "nil", "true"],
         member: &["."],
@@ -345,7 +343,6 @@ pub(super) static LANGS: &[Lang] = &[
     Lang {
         names: &["php"],
         line_comments: &["//", "#"],
-        strings: &[DOUBLE_LINES, SINGLE_LINES],
         keywords: PHP,
         literals: &["false", "null", "true"],
         any_case: true,
@@ -457,8 +454,8 @@ pub(super) static LANGS: &[Lang] = &[
         strings: &[
             form("@\"", "\"@", Esc::None, Span::ToLineStart),
             form("@'", "'@", Esc::None, Span::ToLineStart),
-            form("\"", "\"", Esc::By('`'), Span::IfClosed),
-            form("'", "'", Esc::Doubled, Span::IfClosed),
+            form("\"", "\"", Esc::By('`'), Span::Line),
+            form("'", "'", Esc::Doubled, Span::Line),
         ],
         keywords: POWERSHELL,
         literals: &["$false", "$null", "$true"],

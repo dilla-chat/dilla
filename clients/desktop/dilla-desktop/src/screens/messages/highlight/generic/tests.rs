@@ -919,6 +919,59 @@ fn an_unterminated_string_colours_the_rest_of_its_line_only() {
     }
 }
 
+/// An apostrophe in prose (PHP's inline HTML, a Ruby heredoc, a PowerShell argument) colours its own line at most.
+#[test]
+fn an_apostrophe_in_prose_does_not_recolour_the_lines_after_it() {
+    check(
+        "php",
+        &[
+            (
+                "<p>Don't</p>",
+                &[(Punct, "<"), (Punct, ">"), (Str, "'t</p>")],
+            ),
+            ("<?php", &[(Punct, "<?")]),
+            ("$a = 1;", &[(Key, "$a"), (Punct, "="), (Num, "1"), (Punct, ";")]),
+            (
+                "if ($a) { echo 'b'; }",
+                &[
+                    (Kw, "if"),
+                    (Punct, "("),
+                    (Key, "$a"),
+                    (Punct, ")"),
+                    (Punct, "{"),
+                    (Kw, "echo"),
+                    (Str, "'b'"),
+                    (Punct, ";"),
+                    (Punct, "}"),
+                ],
+            ),
+        ],
+    );
+    check(
+        "ruby",
+        &[
+            ("puts <<~EOS", &[(Punct, "<<~")]),
+            ("  don't", &[(Str, "'t")]),
+            ("EOS", &[]),
+            ("x = 1", &[(Punct, "="), (Num, "1")]),
+            (
+                "if x then puts 'y' end",
+                &[(Kw, "if"), (Kw, "then"), (Str, "'y'"), (Kw, "end")],
+            ),
+        ],
+    );
+    check(
+        "powershell",
+        &[
+            ("Write-Host don't", &[(Str, "'t")]),
+            ("$a = 1", &[(Key, "$a"), (Punct, "="), (Num, "1")]),
+            ("$b = 'x'", &[(Key, "$b"), (Punct, "="), (Str, "'x'")]),
+            ("say 5\" tall", &[(Num, "5"), (Str, "\" tall")]),
+            ("$c = \"y\"", &[(Key, "$c"), (Punct, "="), (Str, "\"y\"")]),
+        ],
+    );
+}
+
 #[test]
 fn an_unterminated_block_comment_colours_to_the_end() {
     for (lang, open) in [
