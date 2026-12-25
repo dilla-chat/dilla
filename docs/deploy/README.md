@@ -918,9 +918,26 @@ again** on **Server settings → Bot**, and **Add the Bot again** fixes it.
   `commands failing since <time>`), the same way as any failed command. While the polls keep failing it counts one more per report period, so the mark holds. A poll that fails at another
   stage, or the next clean poll, ends the run. `bot installation poll recovered` is logged once, on the next clean poll; dillad clears
   the degraded mark on the Bot's next report that has no failed commands and a newer passing probe, up to a minute later.
+- Every id in the Bot's journal is its first eight characters, as in dillad's (see [What the journals
+  hold](#what-the-journals-hold)). `bot music operation refused` and `bot automatic music playback failed` name a
+  failure by its kind (`error`) and the failed process's `exit_status`; they do not carry yt-dlp's own output.
+  `dillabot doctor` prints it for its own probe.
 - Diagnostics rule: the journal carries verdicts and opaque ids, never a track's title, link, video id, query or
   duration. Those come from end-to-end encrypted command arguments. Music lines name a queue item by a random `item_id`
   and say `restored=true|false`. When debugging music, read the `detail` and `item_id`, and do not ask for the track.
+
+### What the journals hold
+
+`dillad` and the Bot write their logs to stderr, so `journalctl -u dilla` holds both. They pass through the same
+redactor. A line holds what happened, the route pattern (never the URL), codes, counts, durations and error texts. An
+id (a user, device, channel, group, call, installation or queue item) is cut to its first eight hex characters, the
+same eight that begin the id wherever `dillad admin` prints it whole: enough to follow one through the journal, and to
+search with `journalctl -u dilla | grep 0123abcd`. The network address of a client or a peer is written `[addr]`. The
+values of tokens, passwords, keys and codes are written `[redacted]`. Message content, file contents, email addresses
+and what a member asked the Bot to play are not logged. The journal does hold some of the instance's own details: its
+domain, its relay and media addresses, and file paths on the host. A version of four numbers (`1.2.3.4`) looks like an
+address and is masked too. An error text can still quote a name or a word nothing recognises, so read an excerpt
+before you post it in public.
 
 ## 4. Backup and restore
 
