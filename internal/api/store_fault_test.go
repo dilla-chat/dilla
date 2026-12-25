@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/mlswasi"
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
@@ -309,15 +311,17 @@ type joinGrantFixture struct {
 	token, ownerToken                         string
 	owner                                     id.ID
 	logs                                      *bytes.Buffer
+	lists                                     *catalogLists
 }
 
 func newJoinGrantFixture(t *testing.T, repo store.Repository) *joinGrantFixture {
 	t.Helper()
 	f := &joinGrantFixture{repo: repo, fault: &storeFault{}, cid: id.New(), manager: id.New(), target: id.New(), bot: id.New(),
 		device: id.New(), runner: id.New(), installation: id.New(), role: id.New(), token: "join-grant-fault-session",
-		logs: &bytes.Buffer{}}
+		logs: &bytes.Buffer{}, lists: &catalogLists{entries: map[id.ID][]mlswasi.DeviceListEntry{}}}
 	h, deps := newTestAPIFullWithRepo(t, repo, nil, func(d *api.Deps) {
 		d.Repo, d.Log = faultyStore{d.Repo, f.fault}, slog.New(slog.NewTextHandler(f.logs, nil))
+		d.DeviceLists = f.lists
 	})
 	f.h = h
 	owner, _, ownerToken := seedAPISession(t, deps)
@@ -351,6 +355,25 @@ func newJoinGrantFixture(t *testing.T, repo store.Repository) *joinGrantFixture 
 		}
 	}
 	return f
+}
+
+// join takes the installation back to joining, with everything the instance asks for before it is ready.
+func (f *joinGrantFixture) join(t *testing.T) {
+	t.Helper()
+	f.lists.entries[f.bot] = []mlswasi.DeviceListEntry{{DeviceID: f.device[:], DSKPub: make([]byte, 32)}}
+	if err := f.repo.Tx(t.Context(), func(tx store.Repository) error {
+		row, err := tx.GetBotInstallation(t.Context(), f.installation)
+		if err != nil {
+			return err
+		}
+		row.State, row.RoleID = store.BotInstallationJoining, &f.role
+		row.Revision++
+		return errors.Join(tx.UpdateBotInstallation(t.Context(), row.ID, row.Revision-1, row),
+			tx.PutDeviceList(t.Context(), store.DeviceListRow{UserID: f.bot, Version: 1, Blob: []byte{1}, SSKSignature: make([]byte, 64), PrevHash: make([]byte, 32), Created: 1}),
+			tx.PutKeyPackages(t.Context(), f.device, []store.KeyPackageRow{{DeviceID: f.device, KPRef: make([]byte, 32), Blob: []byte{1}, Expires: math.MaxInt64, Created: 1}}))
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // approve sets role as the join role, approved by the manager.
@@ -482,6 +505,15 @@ func TestTheBotsOwnRoutesAreNotRefusedForAStoreFault(t *testing.T) {
 				{"the Bot user", storeFault{read: "user", of: f.bot}}, {"the Bot's membership", storeFault{read: "membership", of: f.bot}}}},
 		} {
 			t.Run(c.name, func(t *testing.T) { eachFault(t, f.fault, c.faults, c.do, logged) })
+		}
+		// The approver is read last, once nothing else holds a joining installation back.
+		f.join(t)
+		ready := ask(http.MethodPost, runtime+"/ready", []any{id.New(), uint64(3)}, f.token)
+		t.Run("ready, the approver", func(t *testing.T) {
+			eachFault(t, f.fault, []faultCase{{"the approver", storeFault{read: "user", of: f.owner}}}, ready, logged)
+		})
+		if status, body := ready(t); status != http.StatusOK {
+			t.Errorf("ready once the store answers = %d (%x), want 200", status, body)
 		}
 		// A row that is not there is still refused.
 		for _, kind := range []string{"removals", "warnings"} {

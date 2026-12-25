@@ -2058,7 +2058,9 @@ caller who may not view the channel gets `404 E_NOT_FOUND`, as for an unknown on
   since its previous report (each at most 1 048 576). A device sends no report when it leaves, so what
   it counted after a call's last report is never reported: the desktop client offers a report every 2
   seconds and sends one at most every 10, so the sums fall short by up to about 12 seconds of frames
-  for each call. Anything else is `400 E_INVALID_REQUEST`. The
+  for each call. That holds while its gateway is connected and the path and the round-trip time are
+  known: without one of them it sends no report, and what it counted meanwhile is reported only if a
+  later report of that call goes out. Anything else is `400 E_INVALID_REQUEST`. The
   leaf gate and `connect` apply as for a share (`403 E_FORBIDDEN` without `connect`), and a barred
   device is `403 E_FORBIDDEN`. The instance
   keeps the reports in memory only, for the admin's diagnostics (§ Admin) and counters that name no

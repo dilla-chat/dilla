@@ -3,9 +3,10 @@ package obs_test
 import (
 	"errors"
 	"log/slog"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/dilla-chat/dilla/internal/obs"
 )
@@ -32,37 +33,36 @@ func worstText(unit string) string {
 }
 
 // A client can make a library put as much text as it likes into an error (LiveKit takes signalling messages of 2 MiB), so
-// what one line costs has a bound. One text of 1 MB takes at most 5 ms here (BenchmarkWorstText) and a line of seven of
-// them 30 ms; under the race detector 700 ms, which is what the limit is for. TestEveryMaskIsLinear holds
-// the masks themselves.
+// what one line costs has a bound: every text in it is cut before the masks read it. The mark a cut leaves counts the
+// bytes it took from the text it was given. Nearly all of the 1 MB means that the masks had the 16 KiB before it at
+// most; a cut that came after a mask would count fewer, since a mask shortens a text. TestEveryMaskIsLinear holds what
+// the masks cost for that much. No clock is read here: a slow runner fails nothing.
 func TestALongTextIsCutBeforeItIsMasked(t *testing.T) {
-	const limit = 2 * time.Second
-	// The best of three, as in TestEveryMaskIsLinear: a machine with other work to do can stall any one try.
-	best := func(do func()) time.Duration {
-		took := time.Hour
-		for try := 0; try < 3 && took > limit; try++ {
-			start := time.Now()
-			do()
-			took = min(took, time.Since(start))
-		}
-		return took
-	}
+	const most = 16 << 10
+	mark := regexp.MustCompile(`…\[(\d+) more bytes\]`)
 	for name, unit := range crafted {
 		long := worstText(unit)
-		var out string
-		if took := best(func() {
-			out, _ = logged(t, func(l *slog.Logger) {
-				l.With("bound", long).Error(long, "s", long, "err", errors.New(long), "group_id", long, "room", long, "list", []string{long})
-			})
-		}); took > limit {
-			t.Errorf("%s: a line of 1 MB texts took %s", name, took)
+		cut := func(where, out string, texts int) {
+			t.Helper()
+			marks := mark.FindAllStringSubmatch(out, -1)
+			if len(marks) != texts {
+				t.Errorf("%s: %d texts are cut in %s, want %d", name, len(marks), where, texts)
+			}
+			for _, m := range marks {
+				if taken, err := strconv.Atoi(m[1]); err != nil || len(long)-taken > most {
+					t.Errorf("%s: %d bytes were taken before the masks in %s, want all but %d of %d", name, taken, where, most, len(long))
+				}
+			}
+			if len(out) > texts*most*5/4 {
+				t.Errorf("%s: %s is %d bytes", name, where, len(out))
+			}
 		}
-		if len(out) > 8*20<<10 {
-			t.Errorf("%s: the line is %d bytes", name, len(out))
-		}
-		if took := best(func() { obs.MaskAddrs(long) }); took > limit {
-			t.Errorf("%s: MaskAddrs took %s for 1 MB", name, took)
-		}
+		// Seven texts. The two that are ids are shortened to their first characters and carry no mark.
+		out, _ := logged(t, func(l *slog.Logger) {
+			l.With("bound", long).Error(long, "s", long, "err", errors.New(long), "group_id", long, "room", long, "list", []string{long})
+		})
+		cut("the line", out, 5)
+		cut("MaskAddrs", obs.MaskAddrs(long), 1)
 	}
 }
 
