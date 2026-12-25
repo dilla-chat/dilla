@@ -1,0 +1,35 @@
+[package]
+name = "m0-core-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "M0 spike: dilla-core behind UniFFI, for Swift and Kotlin"
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[features]
+# A group made and joined inside the library, with dilla-core's own test fixtures. Never in a measured build of the store.
+selftest = [
+    "dep:openmls",
+    "dep:openmls_traits",
+    "dep:openmls_rust_crypto",
+    "dep:openmls_basic_credential",
+    "dep:tls_codec",
+    "dep:ed25519-dalek",
+]
+# A function that panics, to see what a panic does across the boundary.
+panic-test = []
+
+[dependencies]
+dilla-core.workspace = true
+uniffi.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
+openmls = { workspace = true, optional = true }
+openmls_traits = { workspace = true, optional = true }
+openmls_rust_crypto = { workspace = true, optional = true }
+openmls_basic_credential = { workspace = true, optional = true }
+tls_codec = { workspace = true, optional = true }
+ed25519-dalek = { workspace = true, optional = true }

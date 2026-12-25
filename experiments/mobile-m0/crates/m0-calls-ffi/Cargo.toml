@@ -1,0 +1,30 @@
+[package]
+name = "m0-calls-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "M0 spikes c and f: dilla-media behind UniFFI. Links LiveKit's library: build with m0calls (scripts/env.sh)"
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[features]
+# Empty until Task 12c decides about LiveKit's own microphone path.
+platform-audio = []
+
+[dependencies]
+m0-core-ffi.workspace = true
+dilla-media.workspace = true
+uniffi.workspace = true
+tokio.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+# 0.21.1, the one of the lock's two that LiveKit's `initialize_android(&JavaVM)` takes; cpal's own is 0.22.
+jni = "0.21.1"
+ndk-context = "0.1.1"
+# `initialize_android` itself: dilla-media does not pass it on.
+libwebrtc = "=0.4.1"
+
+[build-dependencies]
+webrtc-sys-build = "=0.3.21"

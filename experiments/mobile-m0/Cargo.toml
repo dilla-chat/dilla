@@ -1,0 +1,50 @@
+# The spikes of wave M0 (docs/superpowers/plans/2026-12-25-native-mobile-m0.md): a workspace of its own with its own
+# Cargo.lock, on a branch that is never merged. No crate names a licence: the licence of phone code is the owner's
+# decision 8.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+# Every version here is the root workspace's, so scripts/check-lock.mjs finds one lock's versions in the other's.
+[workspace.dependencies]
+dilla-core = { path = "../../core/dilla-core" }
+dilla-client = { path = "../../clients/desktop/dilla-client" }
+dilla-media = { path = "../../clients/desktop/dilla-media" }
+m0-core-ffi = { path = "crates/m0-core-ffi" }
+uniffi = "=0.33.0"
+rusqlite = { version = "=0.41.1", features = ["bundled"] }
+sha2 = "0.11"
+serde_json = "1.0.151"
+libc = "0.2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "io-std", "io-util"] }
+# What core/dilla-core/tests/client_support/mod.rs imports.
+openmls = { version = "=0.9.0", default-features = false }
+openmls_traits = "=0.6.0"
+openmls_rust_crypto = "=0.6.0"
+openmls_basic_credential = "=0.6.0"
+tls_codec = { version = "=0.5.0", features = ["derive", "serde", "mls"] }
+ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# The root Cargo.toml's patches, for the crates this workspace reaches; the reasons are there and in
+# core/vendor/README.md.
+[patch.crates-io]
+libsqlite3-sys = { path = "../../core/vendor/libsqlite3-sys" }
+openmls = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+openmls_traits = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+openmls_memory_storage = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+openmls_serialization_helpers = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+openmls_rust_crypto = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+openmls_basic_credential = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+webrtc-sys = { path = "../../core/vendor/webrtc-sys" }
+libwebrtc = { path = "../../core/vendor/libwebrtc" }
+livekit = { path = "../../core/vendor/livekit" }
