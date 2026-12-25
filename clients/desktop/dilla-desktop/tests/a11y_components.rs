@@ -4,7 +4,7 @@
 //! focused control is the tree's focus. The screens are `tests/a11y.rs` (the automation build, per fixture).
 
 use dilla_desktop_ui::IconName;
-use dilla_desktop_ui::a11y::{Live, announce};
+use dilla_desktop_ui::a11y::{Live, READ_ONCE_MS, announce, announce_once};
 use dilla_desktop_ui::components::dialog::Dialog;
 use dilla_desktop_ui::components::icon_button::IconButton;
 use dilla_desktop_ui::components::row::{Row, RowKind};
@@ -245,6 +245,35 @@ fn each_announcement_is_a_new_polite_live_node(cx: &mut TestAppContext) {
         a.id, b.id,
         "a repeat is a new node, so the reader says it again"
     );
+}
+
+/// A line read once stays for its whole time however many frames are drawn meanwhile (a call's video, an effect), so a
+/// reader that asks for the node after it was told of it still finds it; then it is gone, with no frame asked for here.
+#[gpui::test]
+fn a_line_read_once_stays_for_its_time_and_not_for_a_count_of_frames(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    install(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Announcing);
+    draw(cx);
+    cx.update(|window, cx| announce_once("Read me", window, cx));
+    for frame in 0..10 {
+        cx.executor().advance_clock(Duration::from_millis(10));
+        assert!(
+            draw(cx).find("Status", "Read me").is_some(),
+            "frame {frame}"
+        );
+    }
+    let last = |cx: &mut VisualTestContext| {
+        let update = cx.update(|window, _| window.a11y_tree_update());
+        tree_of(&update.expect("accessibility is on"), 1.0)
+    };
+    cx.executor()
+        .advance_clock(Duration::from_millis(READ_ONCE_MS - 110));
+    cx.run_until_parked();
+    assert!(last(cx).find("Status", "Read me").is_some(), "not yet");
+    cx.executor().advance_clock(Duration::from_millis(20));
+    cx.run_until_parked();
+    assert!(last(cx).find("Status", "Read me").is_none(), "gone");
 }
 
 // ---- Banner ----

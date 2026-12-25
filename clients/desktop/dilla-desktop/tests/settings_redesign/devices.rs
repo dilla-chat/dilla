@@ -763,8 +763,8 @@ fn the_shell_says_that_the_recovery_data_is_not_this_accounts(cx: &mut TestAppCo
 }
 
 /// A screen reader hears it once, at once, when the roots stop matching: not on the next ready with the same state, and
-/// again only after they matched in between. The banner is no alert, and the line is out of the tree soon after it is
-/// said: the shell is a cached view, whose nodes come and go with the frames that reuse it.
+/// again only after they matched in between. The banner is no alert, and the line is out of the live region soon after
+/// it is said: the banner holds the text from then on.
 #[gpui::test]
 fn the_shell_reads_the_recovery_data_warning_out_once(cx: &mut TestAppContext) {
     use gpui::accesskit::Role;
