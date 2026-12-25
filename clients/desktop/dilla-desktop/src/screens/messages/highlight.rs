@@ -1,11 +1,14 @@
 //! A tiny line tokenizer for code blocks (port of `packages/ui/src/CodeBlock/highlight.ts`, README §6.4, ported rule for
 //! rule from the Signal prototype's `hl()`): yaml, json, js/ts and bash. Each line is cut into tokens by trying every
 //! rule and taking the earliest match (the first rule wins a tie). The rules are the web's regular expressions written by
-//! hand (the lookaheads and the one lookbehind included), so the crate takes no regex dependency.
+//! hand (the lookaheads and the one lookbehind included), so the crate takes no regex dependency. The other languages, which
+//! the prototype has no rules for, are [`generic`]'s.
 
 use std::sync::{Arc, OnceLock};
 
 use super::cache::{Lru, Shared};
+
+mod generic;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind {
@@ -17,6 +20,10 @@ pub enum TokenKind {
     Kw,
     Punct,
     Text,
+    /// An added line of a diff.
+    Add,
+    /// A removed line of a diff.
+    Del,
 }
 
 /// One highlighted run of a message's code block. Its Debug gives the text's length only (R21: a decrypted body).
@@ -413,8 +420,8 @@ fn rules_for(lang: Option<&str>) -> &'static [(Rule, TokenKind)] {
     match lang.unwrap_or("").to_lowercase().as_str() {
         "yaml" | "yml" => YAML,
         "json" => JSON,
-        "js" | "javascript" | "ts" | "typescript" => JS,
-        "bash" | "sh" | "shell" => BASH,
+        "js" | "javascript" | "ts" | "typescript" | "jsx" | "tsx" | "mjs" | "cjs" => JS,
+        "bash" | "sh" | "shell" | "zsh" => BASH,
         _ => &[],
     }
 }
@@ -497,6 +504,11 @@ pub fn forget_cached() {
 /// Every line of `code`, tokenized for `lang`.
 pub fn highlight(lang: Option<&str>, code: &str) -> Vec<Vec<Token>> {
     let rules = rules_for(lang);
+    if rules.is_empty()
+        && let Some(lang) = lang.and_then(generic::find)
+    {
+        return generic::highlight(lang, code);
+    }
     code.split('\n').map(|l| highlight_line(l, rules)).collect()
 }
 
@@ -627,7 +639,7 @@ mod tests {
             }]
         );
         assert_eq!(
-            highlight(Some("rust"), "fn main() {}")[0],
+            highlight(Some("cobol"), "fn main() {}")[0],
             vec![Token {
                 kind: TokenKind::Text,
                 text: "fn main() {}".into()
