@@ -25,7 +25,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use dilla_client::features::soundboard::{AddError, AssetId, NewSound, RemoveError};
+use dilla_client::features::soundboard::{AddError, AssetId, NewSound, RemoveError, Soundboard};
 use dilla_client::state::soundboard::SoundEntry;
 use dilla_client::state::{AppState, CommunityId};
 use gpui::{App, Bounds, Entity, FocusHandle, Focusable, Global, Pixels, Subscription, WindowId};
@@ -404,56 +404,72 @@ pub(crate) fn set_volume(window: WindowId, percent: u8, cx: &mut App) {
 /// Previews catalog sound `asset` to this device only (no play is sent): its cached clip through the call's player, once
 /// it is read ([`preview_read`]). A sound whose clip is not here plays nothing.
 pub(crate) fn preview_sound(window: WindowId, asset: AssetId, cx: &mut App) {
-    match via(window, cx) {
+    let (clips, play): (Clips, PlayClip) = match via(window, cx) {
         Some(Via::Client(c)) => {
             let Some(player) = voice::player_of(window, cx) else {
                 return;
             };
             // Not kept by the read: a window that closes or changes its client drops the player at once.
             let player = Rc::downgrade(&player);
-            let sb = c.soundboard();
-            preview_read(
-                window,
-                move || sb.clip(asset),
-                move |samples| {
+            (
+                Clips::Client(c.soundboard()),
+                Box::new(move |samples| {
                     if let Some(player) = player.upgrade() {
                         player.preview(samples);
                     }
-                },
-                cx,
-            );
+                }),
+            )
         }
         #[cfg(feature = "test-hooks")]
         Some(Via::Test(t)) => {
             t.ops.borrow_mut().push(Op::PreviewSound(asset));
-            let clips = t.clips.borrow().clone();
-            preview_read(
-                window,
-                move || clips(asset),
-                move |samples| {
+            let clips = Clips::Test(t.clips.borrow().clone());
+            (
+                clips,
+                Box::new(move |samples| {
                     t.ops.borrow_mut().push(Op::PreviewStarted(samples.len()));
-                },
-                cx,
-            );
+                }),
+            )
         }
-        None => {}
+        None => return,
+    };
+    preview_read(window, clips, asset, play, cx);
+}
+
+/// What plays a preview's clip once it is read.
+type PlayClip = Box<dyn FnOnce(Arc<[i16]>)>;
+
+/// Where a preview's clip is read. [`preview_sound`] picks the place and never the clip, so the read itself is the same
+/// code for a client and a test, and a test that holds the store catches one made in the press.
+enum Clips {
+    Client(Soundboard),
+    #[cfg(feature = "test-hooks")]
+    Test(TestClips),
+}
+
+impl Clips {
+    /// The clip of `asset`, if this device holds it. It may wait for the clip store: never on the UI thread.
+    fn read(&self, asset: AssetId) -> Option<Arc<[i16]>> {
+        match self {
+            Clips::Client(sb) => sb.clip(asset),
+            #[cfg(feature = "test-hooks")]
+            Clips::Test(clips) => clips(asset),
+        }
     }
 }
 
-/// Reads a clip with `read` on the background executor and hands it to `play` on the UI thread. The read may wait
-/// seconds for the clip store, which a download that writes its clip holds, so it never runs in the press itself.
+/// Reads the clip of `asset` from `clips` on the background executor and hands it to `play` on the UI thread. The
+/// read may wait seconds for the clip store, which a download that writes its clip holds, so it never runs in the press
+/// itself.
 ///
 /// The sound starts only while it is still the one wanted: no newer preview was pressed, none was stopped, the picker was
 /// not closed ([`SoundboardUi::previews`]) and this device is still in the call it was pressed in.
-fn preview_read(
-    window: WindowId,
-    read: impl FnOnce() -> Option<Arc<[i16]>> + Send + 'static,
-    play: impl FnOnce(Arc<[i16]>) + 'static,
-    cx: &mut App,
-) {
+fn preview_read(window: WindowId, clips: Clips, asset: AssetId, play: PlayClip, cx: &mut App) {
     let press = next_preview(window, cx);
     let call = call_of(window, cx);
-    let clip = cx.background_executor().spawn(async move { read() });
+    let clip = cx
+        .background_executor()
+        .spawn(async move { clips.read(asset) });
     cx.spawn(async move |cx| {
         let Some(samples) = clip.await else {
             return;
