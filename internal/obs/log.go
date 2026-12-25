@@ -6,8 +6,9 @@
 // leak one. A secret is replaced by KEY rather than by value, at any depth,
 // because the value of a secret is exactly what we cannot pattern-match on.
 // What does have a shape is handled by VALUE, whatever its key: an identifier
-// is cut to its first eight hex characters, and a network address is masked in
-// every string, error text and message (mask.go).
+// is cut to its first eight hex characters, and a network address and an email
+// address are masked in every string, error text and message, each of which is
+// cut to 16 KiB first (mask.go).
 package obs
 
 import (
@@ -72,6 +73,9 @@ func clean(a slog.Attr) slog.Attr {
 	if a.Value.Kind() == slog.KindLogValuer {
 		a.Value = a.Value.Resolve()
 	}
+	if isSecret(a.Key) {
+		return slog.String(a.Key, redacted) // a group too: what is in it is the secret
+	}
 	if a.Value.Kind() == slog.KindGroup {
 		inner := a.Value.Group()
 		out := make([]slog.Attr, 0, len(inner))
@@ -79,9 +83,6 @@ func clean(a slog.Attr) slog.Attr {
 			out = append(out, clean(sub))
 		}
 		return slog.Attr{Key: a.Key, Value: slog.GroupValue(out...)}
-	}
-	if isSecret(a.Key) {
-		return slog.String(a.Key, redacted)
 	}
 	if short, ok := shortID(a.Value); ok {
 		return slog.String(a.Key, short)
@@ -97,9 +98,9 @@ func clean(a slog.Attr) slog.Attr {
 		if s, ok := idText(a.Value); ok {
 			call, rest, found := strings.Cut(s, "-")
 			if found {
-				return slog.String(a.Key, prefix8(call)+"-"+scrub(rest))
+				return slog.String(a.Key, prefix8(scrub(call))+"-"+scrub(rest))
 			}
-			return slog.String(a.Key, prefix8(call))
+			return slog.String(a.Key, prefix8(scrub(call)))
 		}
 	}
 	switch a.Value.Kind() {
@@ -148,7 +149,7 @@ func shortID(v slog.Value) (string, bool) {
 
 // cleanAny is v as it may be logged. slog's handlers write such a value with their own encoder, which the redactor
 // cannot see into, so the redactor looks at the texts that encoder could write (the value's own text, its fields, its
-// JSON form). A value whose texts hold no address and no long hex is passed on as it is; any other is logged as its
+// JSON form). A value whose texts need no change is passed on as it is; any other is logged as its
 // cleaned text. A secret inside a struct is not recognised: that is why config.Redacted() exists and why
 // TestConfigDoesNotImplementLogValuerByAccident forbids Config from resolving itself into one.
 func cleanAny(v slog.Value) slog.Value {
@@ -247,8 +248,9 @@ func prefix8(s string) string {
 }
 
 // StdLogger is l for code that only takes the standard library's logger, above all http.Server.ErrorLog: without one,
-// net/http writes "http: TLS handshake error from <client address>" to stderr past the redactor. Lines arrive at WARN.
-// A nil l discards them.
+// net/http writes "http: TLS handshake error from <client address>" to stderr past the redactor. Every line arrives at
+// WARN, because the standard logger has no levels: net/http's "panic serving" is a WARN too, and a filter on ERROR does not
+// show it. A nil l discards them.
 func StdLogger(l *slog.Logger) *log.Logger {
 	if l == nil {
 		return log.New(io.Discard, "", 0)

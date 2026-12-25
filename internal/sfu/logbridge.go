@@ -28,6 +28,9 @@ const (
 	maxMessage = 256
 	maxValue   = 64
 	maxError   = 256
+	// maxRead is how much of a text the bridge masks before it cuts it to one of the three above. An error can quote a
+	// member's SDP whole.
+	maxRead = 4096
 	// maxAttrs is the most attributes one record, or one WithAttrs, carries on.
 	maxAttrs = 16
 	// bridgeRate and bridgeBurst are the token bucket per (level, logger, message): 5 lines a second
@@ -85,7 +88,7 @@ func (b logBridge) Handle(ctx context.Context, r slog.Record) error {
 	if strings.Contains(name, "/pion.") && r.Level < slog.LevelError {
 		return nil
 	}
-	msg := capString(obs.MaskAddrs(r.Message), maxMessage)
+	msg := masked(r.Message, maxMessage)
 	allowed, summaries := b.limits.take(r.Level, name, msg)
 	for _, s := range summaries {
 		_ = b.limits.root.Handle(ctx, s)
@@ -143,7 +146,7 @@ func allow(a slog.Attr) (slog.Attr, bool) {
 	a.Value = a.Value.Resolve()
 	switch {
 	case a.Key == "error" || a.Key == "err":
-		return slog.String("error", capString(obs.MaskAddrs(text(a.Value)), maxError)), true
+		return slog.String("error", masked(text(a.Value), maxError)), true
 	case a.Key == "room":
 		return slog.String("room", shortRoom(text(a.Value))), true
 	case renamed[a.Key] != "":
@@ -155,17 +158,17 @@ func allow(a slog.Attr) (slog.Attr, bool) {
 	case slog.KindBool, slog.KindInt64, slog.KindUint64, slog.KindFloat64, slog.KindDuration, slog.KindTime:
 		return a, true
 	case slog.KindString:
-		return slog.String(a.Key, capString(obs.MaskAddrs(a.Value.String()), maxValue)), true
+		return slog.String(a.Key, masked(a.Value.String(), maxValue)), true
 	case slog.KindAny:
 		v := a.Value.Any()
 		if s, ok := v.(fmt.Stringer); ok {
-			return slog.String(a.Key, capString(obs.MaskAddrs(s.String()), maxValue)), true
+			return slog.String(a.Key, masked(s.String(), maxValue)), true
 		}
 		switch reflect.ValueOf(v).Kind() {
 		case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
 			reflect.Float32, reflect.Float64, reflect.String:
-			return slog.String(a.Key, capString(obs.MaskAddrs(fmt.Sprint(v)), maxValue)), true
+			return slog.String(a.Key, masked(fmt.Sprint(v), maxValue)), true
 		default:
 		}
 	default:
@@ -184,6 +187,11 @@ func text(v slog.Value) string {
 		}
 	}
 	return v.String()
+}
+
+// masked is s with its addresses masked, in at most n bytes. No more than maxRead of s is looked at.
+func masked(s string, n int) string {
+	return capString(obs.MaskAddrs(obs.Cut(s, maxRead)), n)
 }
 
 // capString cuts s to at most n bytes, on a rune boundary, marking the cut.
@@ -217,7 +225,7 @@ func shortRoom(room string) string {
 	if !found {
 		return call
 	}
-	return call + "-" + capString(obs.MaskAddrs(rest), maxValue)
+	return call + "-" + masked(rest, maxValue)
 }
 
 // bridgeLimits is the bridge's rate limiter, shared by every handler derived from one NewLogBridge.

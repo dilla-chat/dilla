@@ -167,9 +167,10 @@ func TestALongHexRunIsCut(t *testing.T) {
 
 func TestSecretKeysStayRedactedWhateverTheirValue(t *testing.T) {
 	out, row := logged(t, func(l *slog.Logger) {
-		l.Info("x", "token", "hunter2", "session_token", mustID(t, fullID), "key", []byte("hunter2"), "secret", errors.New("hunter2"))
+		l.Info("x", "token", "hunter2", "session_token", mustID(t, fullID), "key", []byte("hunter2"), "secret", errors.New("hunter2"),
+			slog.Group("password", "value", "hunter2"))
 	})
-	for _, k := range []string{"token", "session_token", "key", "secret"} {
+	for _, k := range []string{"token", "session_token", "key", "secret", "password"} {
 		if row[k] != "[redacted]" {
 			t.Errorf("%s = %v", k, row[k])
 		}
@@ -259,7 +260,7 @@ func TestStdLoggerWritesThroughTheRedactor(t *testing.T) {
 func TestMaskAddrs(t *testing.T) {
 	for in, want := range map[string]string{
 		"192.0.2.7": "[addr]", "192.0.2.7:5123": "[addr]", "from 192.0.2.7:5123: EOF": "from [addr]: EOF",
-		"[2001:db8::1]:443": "[addr]", "[fe80::1%eth0]:443": "[addr]", "::1": "[addr]", "peer=2001:db8::1,": "peer=[addr],",
+		"[2001:db8::1]:443": "[addr]", "[fe80::1%eth0]:443": "[addr]", "[fe80::1%br-lan]:443": "[addr]", "::1": "[addr]", "peer=2001:db8::1,": "peer=[addr],",
 		"2001:db8::1:51820": "[addr]", "[::ffff:192.0.2.1]:80": "[addr]", "[192.0.2.7:5123]": "[[addr]]",
 		"udp4 192.0.2.7:5123-198.51.100.4:3478": "udp4 [addr]-[addr]", "192.0.2.7.": "[addr].",
 		"2001:db8:1:2:3:4:5:6": "[addr]", "core::default 192.0.2.7": "core::default [addr]", "1.2.3.4": "[addr]",

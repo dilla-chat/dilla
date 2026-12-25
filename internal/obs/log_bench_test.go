@@ -39,3 +39,16 @@ func BenchmarkLogLine(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkWorstText is the most one text of a line can cost: 1 MB that the masks have to try at every place.
+func BenchmarkWorstText(b *testing.B) {
+	log := obs.NewLogger(config.Log{Level: "info", Format: "json"}, io.Discard)
+	for name, unit := range crafted {
+		err := errors.New(strings.Repeat(unit, 1<<20/len(unit)))
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				log.Error("x", "err", err)
+			}
+		})
+	}
+}

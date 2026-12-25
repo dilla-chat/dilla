@@ -132,6 +132,24 @@ func TestNoSDPAddressOrIdentityLeavesTheBridge(t *testing.T) {
 	}
 }
 
+// A member chooses the text of an SDP error (pion quotes the line it could not parse), and the signalling socket takes
+// 2 MiB, so the bridge bounds what it masks: 1 MB of the worst text in every place it reads is one line in milliseconds. It takes
+// 5 ms here and 80 ms under the race detector; before the bound it took seconds for 64 KB, on the goroutine that reads the member's signalling.
+func TestTheBridgeCutsALongTextBeforeItMasksIt(t *testing.T) {
+	for _, unit := range []string{"1:", "[1:1:1:1:1", "::1%a", "1.1.1.1."} {
+		l, buf, _ := dilladBridged(t)
+		long := strings.Repeat(unit, 1<<20/len(unit))
+		start := time.Now()
+		l.WithValues("room", "x-"+long).Warnw(long, errors.New("sdp: invalid syntax: "+long), "reason", long, "state", long)
+		if took := time.Since(start); took > time.Second {
+			t.Errorf("%q: %s for a line of 1 MB texts", unit, took)
+		}
+		if got := lines(buf); len(got) != 1 || len(got[0]) > maxBridgedLine {
+			t.Errorf("%q: %d lines, %d bytes", unit, len(got), buf.Len())
+		}
+	}
+}
+
 // What dillad needs from a LiveKit line still arrives: the logger, the message, the room as the
 // shortened call id and its suffix, the device and session ids shortened, the track id, scalars LiveKit
 // uses for joins and leaves, and the error text with any address masked.
