@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2846] = [
+pub static STRINGS: [(&str, &str); 2847] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1169,6 +1169,7 @@ pub static STRINGS: [(&str, &str); 2846] = [
     ("mod.ban.title", "Ban {name} from {server}?"),
     ("mod.cancel", "Cancel"),
     ("mod.error.other", "That did not work ({code}). Try again."),
+    ("mod.error.waiting", "Too many of your earlier actions still wait for the server’s answer. Restart Dilla, then try again."),
     ("mod.kick.body", "{name} leaves every channel and call of {server} at once. They can join again with an invite. Messages they already received stay on their devices."),
     ("mod.kick.busy", "Kicking…"),
     ("mod.kick.confirm", "Kick"),
@@ -1190,7 +1191,7 @@ pub static STRINGS: [(&str, &str); 2846] = [
     ("mod.timeout.menu", "Text timeout"),
     ("mod.timeout.title", "Text timeout for {name}"),
     ("mod.warn.body", "The warning will be added to the moderation log. Its case is private to moderators and retained for 90 days. {name} is not notified."),
-    ("mod.warn.bodyNoBot", "This server has no Bot, so there is no moderation log. The warning is recorded for the server’s administrators without its reason. {name} is not notified."),
+    ("mod.warn.bodyNoBot", "This server keeps no moderation log for warnings. The warning is recorded for the instance’s administrators without its reason. {name} is not notified."),
     ("mod.warn.busy", "Sending warning…"),
     ("mod.warn.caseRefused", "Warning recorded for {name}, but the Bot refused its case ({code})."),
     ("mod.warn.confirm", "Warn"),

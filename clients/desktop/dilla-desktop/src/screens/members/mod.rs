@@ -1422,8 +1422,17 @@ fn menu_overlay(
     )
 }
 
+/// What a moderator is told when the core takes no further removal or warning (E_CORE_LIMIT: 32 have no answer yet).
+/// Nothing was sent.
+pub(crate) fn waiting_text(code: &str) -> Option<&'static str> {
+    (code == "E_CORE_LIMIT").then(|| t("mod.error.waiting"))
+}
+
 /// The refusal's words, by its E_ code (Moderation.tsx).
 fn refusal_text(kind: ModKind, e: &ApiError, name: &str, server: &str) -> String {
+    if let Some(text) = waiting_text(&e.code) {
+        return text.to_owned();
+    }
     let vars = [("name", name), ("server", server)];
     match (kind, e.code.as_str(), e.status) {
         (ModKind::Kick, "E_FORBIDDEN", _) => tf("mod.kick.error.forbidden", &vars),
@@ -2854,6 +2863,15 @@ mod tests {
         vcx.run_until_parked();
         assert!(button_at(vcx, t("settingsRedesign.state.retry")).is_none());
         assert!(row(vcx).is_some(), "the list is back");
+    }
+
+    /// The core refuses one more action while 32 have no answer: the dialog says what helps, not "Try again".
+    #[test]
+    fn too_many_unanswered_actions_say_what_helps() {
+        let full = ApiError::local(0, "E_CORE_LIMIT", "");
+        let said = refusal_text(ModKind::Warn, &full, "Bea", "Midgard");
+        assert_eq!(said, t("mod.error.waiting"));
+        assert_eq!(waiting_text("E_NETWORK"), None);
     }
 
     /// Where a warning's case went, in the words of the dialog's toast and of `/warn`.

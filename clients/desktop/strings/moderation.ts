@@ -3,7 +3,7 @@ export const moderation = {
   'mod.warn.menu': 'Warn member',
   'mod.warn.title': 'Warn {name} in {server}',
   'mod.warn.body': 'The warning will be added to the moderation log. Its case is private to moderators and retained for 90 days. {name} is not notified.',
-  'mod.warn.bodyNoBot': 'This server has no Bot, so there is no moderation log. The warning is recorded for the server’s administrators without its reason. {name} is not notified.',
+  'mod.warn.bodyNoBot': 'This server keeps no moderation log for warnings. The warning is recorded for the instance’s administrators without its reason. {name} is not notified.',
   'mod.warn.reason': 'Reason',
   'mod.warn.confirm': 'Warn',
   'mod.warn.busy': 'Sending warning…',
@@ -55,5 +55,6 @@ export const moderation = {
   'mod.timeout.error.clock': 'The timeout expiry was refused. Check this device’s clock and try again.',
   'shell.composer.timedOut': 'You cannot post messages in this community until {time}.',
   'mod.error.other': 'That did not work ({code}). Try again.',
+  'mod.error.waiting': 'Too many of your earlier actions still wait for the server’s answer. Restart Dilla, then try again.',
   'removed.notice': 'You are no longer in {server}.',
 } as const;
