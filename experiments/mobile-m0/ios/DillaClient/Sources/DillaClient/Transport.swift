@@ -2,25 +2,35 @@
 import Foundation
 
 /// Why something failed: a code, and never a text of the server's, a name, an id or an address.
+///
+/// A code means what it means only together with who said it. An instance can send any word, also one of the core's or the
+/// client's own, and is then not equal to theirs: nothing decided on a local error can be brought about from outside.
 public struct DillaError: Error, Equatable, CustomStringConvertible {
+  public enum Origin: Sendable { case client, core, instance }
+
+  public let origin: Origin
   public let code: String
   /// The HTTP status, when the server refused.
   public var status: Int?
   /// How long the server asks to wait.
   public var retryAfterMs: UInt64?
 
-  public init(code: String, status: Int? = nil, retryAfterMs: UInt64? = nil) {
+  init(_ origin: Origin, _ code: String, status: Int? = nil, retryAfterMs: UInt64? = nil) {
+    self.origin = origin
     self.code = code
     self.status = status
     self.retryAfterMs = retryAfterMs
   }
 
-  public var description: String { code }
-  /// The code is the failure; the rest only says what to do about it.
-  public static func == (a: Self, b: Self) -> Bool { a.code == b.code }
+  /// An error of the client's side, as from the app's own `GatewaySocket` or `KeyStore`.
+  public init(code: String) { self.init(.client, code) }
 
-  /// The codes this client says itself, and acts on. `Http.refusal` never lets one of them in from the server.
-  enum Own: String, CaseIterable {
+  public var description: String { code }
+  /// The rest only says what to do about it.
+  public static func == (a: Self, b: Self) -> Bool { a.origin == b.origin && a.code == b.code }
+
+  /// The codes this client says itself.
+  enum Own: String {
     case address = "E_ADDRESS"
     case alreadySignedIn = "E_ALREADY_SIGNED_IN"
     case codeFailed = "E_CODE_FAILED"
@@ -35,6 +45,7 @@ public struct DillaError: Error, Equatable, CustomStringConvertible {
     case otherAccount = "E_OTHER_ACCOUNT"
     case passkeyRequired = "E_PASSKEY_REQUIRED"
     case recoveryKey = "E_RECOVERY_KEY"
+    case redirect = "E_REDIRECT"
     case revoked = "E_REVOKED"
     case sessionScope = "E_SESSION_SCOPE"
     case signInEvicted = "E_SIGNIN_EVICTED"
@@ -50,14 +61,9 @@ public struct DillaError: Error, Equatable, CustomStringConvertible {
     case tooLarge = "E_TOO_LARGE"
   }
 
-  init(_ own: Own, status: Int? = nil) { self.init(code: own.rawValue, status: status) }
+  init(_ own: Own, status: Int? = nil) { self.init(.client, own.rawValue, status: status) }
 
   static let decode = DillaError(.decode)
-
-  /// Whether only this side may say `code`: the client itself, the core, or the form for an answer without a code.
-  static func isOurs(_ code: String) -> Bool {
-    Own(rawValue: code) != nil || ["E_CORE_", "E_STORE_", "E_HTTP_"].contains { code.hasPrefix($0) }
-  }
 }
 
 /// One WebSocket to the server's gateway: a binary message holds one frame.
@@ -67,7 +73,7 @@ public protocol GatewaySocket: Sendable {
   func shut() async
 }
 
-/// Where the store's key lives: the Keychain on a phone.
+/// Where the store's key lives: the Keychain on a phone. Removing what is not there is no error.
 public protocol KeyStore: Sendable {
   func load(_ name: String) throws -> Data?
   func save(_ name: String, _ value: Data) throws

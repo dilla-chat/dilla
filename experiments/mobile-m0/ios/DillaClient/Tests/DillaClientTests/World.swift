@@ -16,3 +16,16 @@ enum World {
   /// There is no world: run the tests through scripts/swift.sh.
   struct Missing: Error {}
 }
+
+/// Asks for a value again and again until there is one, and not forever.
+@discardableResult
+func eventually<T>(within limit: Duration, every pause: Duration = .milliseconds(10), _ value: () -> T?) async throws -> T {
+  let end = ContinuousClock.now + limit
+  while true {
+    if let value = value() { return value }
+    guard ContinuousClock.now < end else { throw TooLate() }
+    try await Task.sleep(for: pause)
+  }
+}
+
+struct TooLate: Error {}

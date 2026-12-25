@@ -11,24 +11,36 @@ import m0_core_ffi
 @testable import m0_client
 
 /// Against the test host. One after another: they share one account, and a code signs in once.
+///
+/// `#expect` shows the values it compared when it fails. What is a secret, a name or an id is therefore compared before it.
 @Suite(.serialized) struct SignInTests {
   @Test func aNewDeviceSignsInWithPasswordCodeAndRecoveryKey() async throws {
     let phone = try Phone()
+    let beside = Mutex<DillaError?>(nil)
+    phone.wire.during.withLock {
+      $0 = ("PUT /v1/backups/", {
+        do { try await phone.client.renewSession() } catch { beside.withLock { $0 = error as? DillaError } }
+      })
+    }
     try await phone.signIn()
+    // A renewal beside it would work on the same half-made store.
+    #expect(beside.withLock { $0 } == DillaError(code: "E_SIGNING_IN"))
 
     let me = try await phone.core { try $0.identity() }
     #expect(me.phase == 2 && me.listPublished)
     // The instance's list names this device, and the session is enrolled: a pending one is refused this route.
     let device = try #require(me.deviceId)
-    #expect(try await phone.listed().contains(device))
-    #expect(try await phone.http.call("GET", "/v1/accounts/me", token: phone.token()).status == 200)
+    let listed = try await phone.listed().contains(device)
+    #expect(listed)
+    try await phone.http.call("GET", "/v1/accounts/me", token: phone.token(), ok: [200])
     let sealed = try await Cbor(decoding: phone.core { try $0.sealedObjects() }).array(3)
     #expect(try sealed[2].uint() == 1)
 
     // All of it is in the store: the program started again is still this device.
     await phone.client.disconnect()
     let again = try CoreActor(path: phone.store, keys: phone.keys, server: phone.server.absoluteString)
-    #expect(try await again.run { try $0.identity() } == me)
+    let same = try await again.run { try $0.identity() } == me
+    #expect(same)
     await again.shut()
     // And only the key opens it.
     #expect(throws: DillaError(code: "E_STORE_KEY_LOST")) {
@@ -44,7 +56,8 @@ import m0_core_ffi
     dump(error, to: &dumped)
     #expect("\(try #require(error))" == "E_CODE_FAILED")
     let username = try World.secret("username")
-    #expect(!dumped.contains(username))
+    let named = dumped.contains(username)
+    #expect(!named)
     // Nothing is half signed in: no store, no key, no device.
     #expect(phone.keys.isEmpty)
     #expect(!FileManager.default.fileExists(atPath: phone.store))
@@ -67,7 +80,7 @@ import m0_core_ffi
   @Test func aRecoveryKeyOfAnotherAccountLeavesNothingBehind() async throws {
     let phone = try Phone()
     let other = String(repeating: "A", count: 51) + "0"
-    await #expect(throws: DillaError(code: "E_RECOVERY_KEY")) { try await phone.signIn(recoveryKey: other) }
+    await #expect(throws: DillaError(.core, "E_RECOVERY_KEY")) { try await phone.signIn(recoveryKey: other) }
     #expect(phone.keys.isEmpty)
     #expect(!FileManager.default.fileExists(atPath: phone.store))
   }
@@ -93,7 +106,8 @@ import m0_core_ffi
     let me = try await again.opened().run { try $0.identity() }
     #expect(me.listPublished)
     await again.disconnect()
-    #expect(try await phone.listed().filter { $0 == me.deviceId }.count == 1)
+    let times = try await phone.listed().filter { $0 == me.deviceId }.count
+    #expect(times == 1)
   }
 
   /// The store is somebody's. What is typed is never taken for theirs, right or wrong, and the server is not asked.
@@ -101,7 +115,8 @@ import m0_core_ffi
     let phone = try Phone()
     let username = try World.secret("username")
     try await phone.signIn(user: username.uppercased())  // The server takes it so, and the store holds its own form.
-    #expect(try await phone.core { try $0.identity() }.username == username)
+    let folded = try await phone.core { try $0.identity() }.username == username
+    #expect(folded)
     let token = try await phone.token()
     await phone.client.disconnect()
     let again = phone.restarted()
@@ -119,39 +134,51 @@ import m0_core_ffi
     await #expect(throws: DillaError(code: "E_ALREADY_SIGNED_IN")) { try await again.resumeSignIn() }
 
     #expect(phone.wire.count == sent)
-    #expect(try await again.opened().run { try $0.session()?.token.reveal() } == token)
+    let kept = try await again.opened().run { try $0.session()?.token.reveal() } == token
+    #expect(kept)
     try await again.renewSession()
 
-    // Whatever led there, an identity whose list is up is not this path's to erase.
-    try? await again.eraseUnpublished()
-    #expect(try await again.opened().run { try $0.identity() }.username == username)
-    await again.disconnect()
+    // Only when asked to.
+    try await again.startOver()
+    #expect(phone.keys.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: phone.store))
   }
 
-  /// The words that make the phone start over are its own. An instance that says them erases nothing.
+  /// Whatever the instance answers, in whatever words, a stored identity stays: it may be on the instance's list already.
   @Test(arguments: [putList, "PUT /v1/backups/"])
   func noAnswerOfTheInstanceErasesTheStore(cutShortAt: String) async throws {
     let phone = try Phone()
     phone.wire.faults.withLock { $0 = [(cutShortAt, .answerLost)] }
     await #expect(throws: DillaError(code: "E_NETWORK")) { try await phone.signIn() }
     let before = try await phone.core { try $0.identity() }
-    for code in ["E_LIST_RACE", "E_SIGNIN_EVICTED"] {
+    func unchanged() async throws -> Bool { try await phone.core { try $0.identity() } == before }
+
+    for code in ["E_LIST_RACE", "E_SIGNIN_EVICTED", "E_PANICKED", "E_DEVICE_UNLISTED", "E_UMK_CHANGED"] {
       for status in [400, 401, 403, 409, 500] {
         phone.wire.hostile.withLock { $0 = (status, code) }
         let error = await #expect(throws: DillaError.self) { try await phone.client.resumeSignIn() }
-        #expect(error?.code != code)
-        #expect(try await phone.core { try $0.identity() }.deviceId == before.deviceId)
+        #expect(error?.origin == .instance)
+        #expect(error != DillaError(code: code) && error != DillaError(.core, code))
+        #expect(try await unchanged())
       }
     }
     phone.wire.hostile.withLock { $0 = nil }
-    guard cutShortAt == putList else { return try await phone.client.resumeSignIn() }
 
-    // What the phone finds out itself does: its own key is refused twice, and no list ever named it. Were the store kept,
-    // the phone could never sign in again.
-    phone.wire.faults.withLock { $0 = [(putList, .refused(401)), ("/sessions", .refused(401)), ("/sessions", .refused(401))] }
-    await #expect(throws: DillaError(code: "E_SIGNIN_EVICTED")) { try await phone.client.resumeSignIn() }
-    #expect(phone.keys.isEmpty)
-    #expect(!FileManager.default.fileExists(atPath: phone.store))
+    if cutShortAt == putList {
+      let refused = [putList, "/sessions", "/sessions"].map { ($0, Wire.Fault.refused(401)) }
+      let another = Cbor.array([.uint(9), .bytes(Data()), .bytes(Data()), .bytes(Data())]).encoded
+      let raced = [(putList, Wire.Fault.refused(409)), ("GET /v1/users/", .answered(200, another))]
+      for (faults, code) in [(refused, "E_SIGNIN_EVICTED"), (raced, "E_LIST_RACE")] {
+        phone.wire.faults.withLock { $0 = faults }
+        await #expect(throws: DillaError(code: code)) { try await phone.client.resumeSignIn() }
+        #expect(try await unchanged())
+        phone.wire.faults.withLock { $0 = faults }
+        await #expect(throws: DillaError(code: code)) { try await phone.client.renewSession() }
+        #expect(try await unchanged())
+      }
+    }
+    // The instance is itself again, and nothing was lost.
+    try await phone.client.resumeSignIn()
   }
 
   @Test func aPhoneWithoutAStoreHasNothingToResume() async throws {
@@ -159,6 +186,70 @@ import m0_core_ffi
     await #expect(throws: DillaError(code: "E_NOT_SIGNED_IN")) { try await phone.client.resumeSignIn() }
     #expect(phone.keys.isEmpty)
     #expect(!FileManager.default.fileExists(atPath: phone.store))
+  }
+
+  /// The app was ended in the middle of an erase, before or after the key went.
+  @Test(arguments: [true, false]) func anEraseCutShortIsFinishedAtTheNextOpen(keyGone: Bool) async throws {
+    let phone = try Phone()
+    try await phone.core { _ = try $0.enrolBegin(instanceId: Data(count: 16)) }
+    #expect(try await phone.core { try $0.identity() }.phase == 3)
+    await phone.client.disconnect()
+    #expect(FileManager.default.createFile(atPath: phone.store + ".erasing", contents: nil))
+    if keyGone { phone.keys.forget() }
+
+    let again = phone.restarted()
+    #expect(try await again.opened().run { try $0.identity() }.phase == 0)
+    #expect(!FileManager.default.fileExists(atPath: phone.store + ".erasing"))
+    // It was one erase, not one at every open.
+    try await again.opened().run { _ = try $0.enrolBegin(instanceId: Data(count: 16)) }
+    await again.disconnect()
+    #expect(try await again.opened().run { try $0.identity() }.phase == 3)
+    await again.disconnect()
+  }
+
+  /// A phone restored from a backup has the store and not its key. Nothing is erased for that unasked: a Keychain that is
+  /// locked for a moment looks the same.
+  @Test func aLostKeyHasAWayOut() async throws {
+    let phone = try Phone()
+    try await phone.core { _ = try $0.enrolBegin(instanceId: Data(count: 16)) }
+    await phone.client.disconnect()
+    phone.keys.forget()
+    for _ in 0..<2 {
+      await #expect(throws: DillaError(code: "E_STORE_KEY_LOST")) { try await phone.signIn(code: "000000") }
+    }
+    #expect(phone.wire.count == 0)
+    try await phone.client.startOver()
+    #expect(try await phone.core { try $0.identity() }.phase == 0)
+    await phone.client.disconnect()
+  }
+
+  /// Two closings at once, and an opening after the first of them: what is open then stays open.
+  @Test func theSecondOfTwoClosingsLeavesANewStoreAlone() async throws {
+    let client = try Phone().client
+    for _ in 0..<300 {
+      let first = try await client.opened()
+      // Both closings wait for this call to end.
+      let entered = Mutex(0)
+      let leave = DispatchSemaphore(value: 0)
+      let busy = Task.detached { try await first.run { _ in leave.wait() } }
+      let closings = (0..<2).map { _ in
+        Task.detached {
+          entered.withLock { $0 += 1 }
+          await client.disconnect()
+        }
+      }
+      try await eventually(within: .seconds(10), every: .zero) { entered.withLock { $0 } == 2 ? true : nil }
+      for _ in 0..<50 { await client.nothing() }
+      leave.signal()
+      try await busy.value
+      await closings[0].value
+      let second = try await client.opened()
+      await closings[1].value
+      let kept = try await client.opened() === second
+      #expect(kept)
+      guard kept else { break }
+    }
+    await client.disconnect()
   }
 
   /// A password goes nowhere it can be read on the way.
@@ -185,7 +276,8 @@ import m0_core_ffi
     try await phone.signIn()
     let me = try await phone.core { try $0.identity() }
     let device = try #require(me.deviceId)
-    #expect(try await phone.listed().contains(device))
+    let listed = try await phone.listed().contains(device)
+    #expect(listed)
   }
 
   /// Another device changed the list meanwhile, or this one was put out: its list is signed on an old one and can never be
@@ -208,8 +300,9 @@ import m0_core_ffi
     phone.wire.seen.withLock { $0 = [] }
     try await phone.client.renewSession()
     let second = try await phone.token()
-    #expect(second != first)
-    #expect(try await phone.http.call("GET", "/v1/accounts/me", token: second).status == 200)
+    let renewed = second != first
+    #expect(renewed)
+    try await phone.http.call("GET", "/v1/accounts/me", token: second, ok: [200])
     #expect(phone.wire.seen.withLock { $0 }.allSatisfy { !$0.contains("/v1/auth/") })
 
     // The same request with one bit of the signature turned is refused: it is the key that counts.
@@ -221,7 +314,7 @@ import m0_core_ffi
     signature[signature.startIndex] ^= 1
     body[2] = .bytes(signature)
     let forged = Cbor.array(body).encoded
-    await #expect(throws: DillaError(code: "E_UNAUTHENTICATED")) {
+    await #expect(throws: DillaError(.instance, "E_UNAUTHENTICATED")) {
       try await phone.http.call("POST", "/v1/devices/\(device)/sessions", forged)
     }
   }
@@ -295,6 +388,11 @@ private struct Phone {
   }
 }
 
+extension DillaClient {
+  /// A turn on the client's queue: whoever asked before had theirs.
+  fileprivate func nothing() {}
+}
+
 /// What the client sent, as "METHOD /path", and what is to go wrong with it.
 private final class Wire: Sendable {
   enum Fault {
@@ -302,11 +400,16 @@ private final class Wire: Sendable {
     case answerLost
     /// The server never hears of it, and this status comes back.
     case refused(Int)
+    /// The same, with an answer of its own.
+    case answered(Int, Data)
   }
 
   let seen = Mutex<[String]>([])
   /// Each is for the next request that starts or ends with its text, and once.
   let faults = Mutex<[(request: String, fault: Fault)]>([])
+
+  /// Runs while the first request that starts with the text is on its way.
+  let during = Mutex<(request: String, body: @Sendable () async -> Void)?>(nil)
 
   /// While set, no request reaches the server, and each is answered with this.
   let hostile = Mutex<(status: Int, code: String)?>(nil)
@@ -319,6 +422,12 @@ private final class Wire: Sendable {
       return (Cbor.array([.text(code), .text("detail"), .null]).encoded, status)
     }
     let fault = faults.withLock { all in all.firstIndex { line.hasPrefix($0.request) || line.hasSuffix($0.request) }.map { all.remove(at: $0).fault } }
+    if let body = during.withLock({ next -> (@Sendable () async -> Void)? in
+      guard let it = next, line.hasPrefix(it.request) else { return nil }
+      next = nil
+      return it.body
+    }) { await body() }
+    if case .answered(let status, let body) = fault { return (body, status) }
     if case .refused(let status) = fault { return (Cbor.array([.text("E_TEST"), .text("detail"), .null]).encoded, status) }
     let answer = try await Http.live(request, limits)
     if case .answerLost = fault { throw DillaError(code: "E_NETWORK") }
@@ -333,19 +442,17 @@ private actor Codes {
 
   func next() async throws -> String {
     let spent = try last ?? (World.all()["totp_last"] as? NSNumber)?.uint64Value ?? 0
-    while true {
-      if let counter = Totp.next(after: max(spent, last ?? 0)) {
-        last = counter
-        return try Totp.code(key: Totp.key(base32: World.secret("totp_secret")), counter: counter)
-      }
-      try await Task.sleep(for: .seconds(1))
-    }
+    // A counter lasts 30 seconds, and the next unused one is at most two away.
+    let counter = try await eventually(within: .seconds(90), every: .seconds(1)) { Totp.next(after: spent) }
+    last = counter
+    return try Totp.code(key: Totp.key(base32: World.secret("totp_secret")), counter: counter)
   }
 }
 
 final class MemoryKeys: KeyStore {
   private let all = Mutex<[String: Data]>([:])
   var isEmpty: Bool { all.withLock { $0.isEmpty } }
+  func forget() { all.withLock { $0 = [:] } }
   func load(_ name: String) throws -> Data? { all.withLock { $0[name] } }
   func save(_ name: String, _ value: Data) throws { all.withLock { $0[name] = value } }
   func remove(_ name: String) throws { _ = all.withLock { $0.removeValue(forKey: name) } }

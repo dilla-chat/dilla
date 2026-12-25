@@ -48,12 +48,35 @@ the first draft of a page for whoever writes the next client.
    pending session has negotiated none. It may have four elements or more, and the core's enrolment takes exactly the first four.
    Found in `signin.rs` (`chain_row`).
 6. **A lost answer to the publication of one's own device list.** Sent again it is `409`, as a race with another device is. `02`
-   does not say how to tell them apart: by reading the served list and comparing. Found in `dilla-client/src/client.rs`
-   (`publish_own_list`).
+   does not say how to tell them apart. The desktop goes by the version: a served list as new as its own or newer is taken over, after
+   the core has verified it, and says whether this device is still listed; an older one, or none, is a race. Found in
+   `dilla-client/src/client.rs` (`list_conflict`, `publish_own_list`). The Swift client does less so far: only a list equal to its own
+   is its publication, and anything else is a race.
 7. **When a new device pins the server's signing key.** `03` says every client pins it, not at which step: after the first
    enrolled session, and checked again at every later one. Found in `signin.rs`.
 8. **How a username is folded.** The server folds full-width characters and capitals, and takes ASCII only. A client that compares
    a typed name with the stored one has to do the same, and no page says so. Found in `internal/auth/handle.go`.
+9. **What a client does with a redirect.** The pages name redirects for the browser's sign-in (`09`, `/v1/auth/oidc/…`), for the
+   retired web pages and for downloads. No other route is said to answer with one, and nothing says that a client must not follow
+   one, which would carry a password or a token elsewhere. The Swift client takes every 3xx for an error.
+10. **An instance under a path.** The desktop asks `https://host/team/v1/…` for an instance at `https://host/team`, but opens the
+    gateway at `wss://host/gateway`. No page says where either belongs. Found in `dilla-client/src/http/mod.rs` and
+    `gateway/mod.rs` (`gateway_url`).
+
+## What Foundation on Linux cannot do
+
+Measured in the image (Swift 6.4.4). This is about the bench: a phone has Apple's Foundation, which is another implementation. The same
+tests must pass on a Mac (`HttpTests`; Task 9 runs them there), and `aRedirectThatNeverEndsHoldsNobody` has no known issue there.
+
+- **The body of a 301, 307 or 308 has no ceiling** (302 and 303 were not tried). Foundation shows nothing until it ends: no delegate
+  call, no status, no count of bytes. The client lets its caller go at the deadline (60 s, a backup 300 s), and Foundation may
+  go on reading and keeping it after that. 300 and 304 are shown at once.
+- **A server that never pauses can outrun a cancellation**, for every status. The client keeps no more than its ceiling, and its caller
+  has the error, but the server may send all it has.
+- **One such server can hold up other requests** of the same program, which then end at their deadlines.
+- **`timeoutIntervalForResource` and the answer `.cancel` to a response do nothing.** The client has a deadline of its own.
+- **Two ways to end the program** are avoided: a task made on an invalidated session, and a redirect answered after the request was
+  given up.
 
 ## Not the verdict
 

@@ -8,7 +8,8 @@ let binding = ProcessInfo.processInfo.environment["M0_BINDING"] ?? "../binding"
 
 let package = Package(
   name: "DillaClient",
-  platforms: [.iOS(.v17), .macOS(.v14)],
+  // As the app (ios/project.yml), and what `Mutex` in the tests needs.
+  platforms: [.iOS(.v18), .macOS(.v15)],
   products: [.library(name: "DillaClient", targets: ["DillaClient"])],
   dependencies: [.package(name: "binding", path: binding)],
   targets: [

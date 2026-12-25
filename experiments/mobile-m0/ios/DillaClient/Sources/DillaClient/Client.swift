@@ -11,6 +11,8 @@ public actor DillaClient {
   private let socket: @Sendable (URL) async throws -> GatewaySocket
   /// The store, while it is open.
   private var core: CoreActor?
+  /// The last store's closing. It holds the lock until then.
+  private var closing: Task<Void, Never>?
   private var signingIn = false
 
   /// Opens nothing yet. `data` is this client's own folder. A server without TLS is refused at the first request, with
@@ -53,21 +55,34 @@ public actor DillaClient {
         if try await identity() == nil { try await erase() }
         throw error
       }
-      try await finish()
+      do {
+        try await signIn.settle(core: opened())
+      } catch let lost as SignIn.Lost {
+        // As the desktop does (signin.rs, `after_complete`), and only here: the enrolment is this call's own.
+        try await erase()
+        throw lost.error
+      }
     }
   }
 
   /// Goes on with an enrolment that was cut short after its identity was stored. The device's key is what the server
-  /// checks: nobody is asked for a password, and none is taken.
+  /// checks: nobody is asked for a password, and none is taken. A failure keeps the store, whatever the instance answered:
+  /// it may have the list already. When it can never succeed, `startOver` is the person's choice.
   public func resumeSignIn() async throws {
     try await alone {
       guard try await identity() != nil else { throw DillaError(.notSignedIn) }
       guard try await !SignIn.finished(opened()) else { throw DillaError(.alreadySignedIn) }
-      try await finish()
+      try await settle()
     }
   }
 
-  /// One sign-in at a time.
+  /// Makes the phone new: its store, its key, its place in the account. It asks no server, so the account still lists the
+  /// device. The way out of `E_STORE_KEY_LOST`, `E_SIGNIN_EVICTED`, `E_LIST_RACE` and `E_REVOKED`.
+  public func startOver() async throws {
+    try await alone { try await erase() }
+  }
+
+  /// One at a time of what makes, changes or erases the enrolment.
   private func alone(_ body: () async throws -> Void) async throws {
     guard !signingIn else { throw DillaError(.signingIn) }
     signingIn = true
@@ -75,37 +90,33 @@ public actor DillaClient {
     try await body()
   }
 
-  private func finish() async throws {
+  private func settle(purpose: UInt8 = 0) async throws {
     do {
-      try await SignIn(http: http).settle(core: opened())
+      try await SignIn(http: http).settle(core: opened(), purpose: purpose)
     } catch let lost as SignIn.Lost {
-      try await eraseUnpublished()
       throw lost.error
     }
-  }
-
-  /// Makes the phone new again when its list never came up: then it is on no list, and its store holds no message.
-  func eraseUnpublished() async throws {
-    guard let me = try await identity(), !me.listPublished else { return }
-    try await erase()
   }
 
   /// A new session in place of the stored one, shown by the device's key.
   public func renewSession() async throws {
-    do {
-      try await SignIn(http: http).settle(core: opened(), purpose: 1)
-    } catch let lost as SignIn.Lost {
-      throw lost.error
-    }
+    try await alone { try await settle(purpose: 1) }
   }
 
   /// Closes the store. The next call that needs it opens it again.
   public func disconnect() async {
-    await core?.shut()
-    core = nil
+    if let open = core {
+      core = nil
+      closing = Task { await open.shut() }
+    }
+    await closing?.value
   }
 
-  func opened() throws -> CoreActor {
+  func opened() async throws -> CoreActor {
+    while core == nil, let closing {
+      await closing.value
+      if self.closing == closing { self.closing = nil }
+    }
     if let core { return core }
     let opened = try CoreActor(path: path, keys: keys, server: server.absoluteString)
     core = opened

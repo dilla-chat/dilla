@@ -27,7 +27,7 @@ struct Http: Sendable {
   var exchange: Exchange = Http.live
 
   /// The server's address, under the desktop's rule (dilla-client/src/instances.rs, `canonical_instance`): TLS, or
-  /// loopback where it is allowed, and nothing in it but the place.
+  /// loopback where it is allowed, and nothing in it but the place and the path an instance may live under.
   private func address() throws -> URLComponents {
     guard let parts = URLComponents(url: server, resolvingAgainstBaseURL: true), let host = parts.host?.lowercased(),
       !host.isEmpty, !host.hasSuffix("."), parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil
@@ -38,7 +38,8 @@ struct Http: Sendable {
     return parts
   }
 
-  /// Where the gateway's socket is opened: with TLS exactly when the server is asked with TLS.
+  /// Where the gateway's socket is opened: with TLS exactly when the server is asked with TLS, and at the root whatever the
+  /// instance's path, as the desktop does (gateway/mod.rs, `gateway_url`).
   func gateway() throws -> URL {
     var parts = try address()
     parts.scheme = parts.scheme?.lowercased() == "https" ? "wss" : "ws"
@@ -52,7 +53,10 @@ struct Http: Sendable {
   func call(_ method: String, _ path: String, _ body: Data? = nil, token: String? = nil, ok: Set<Int> = [200, 201, 204])
     async throws -> (status: Int, body: Data)
   {
-    guard let url = try URL(string: path, relativeTo: address().url) else { throw DillaError(.address) }
+    var parts = try address()
+    while parts.percentEncodedPath.hasSuffix("/") { parts.percentEncodedPath.removeLast() }
+    parts.percentEncodedPath += path
+    guard let url = parts.url else { throw DillaError(.address) }
     var request = URLRequest(url: url, timeoutInterval: 30)  // without a byte
     request.httpMethod = method
     request.httpBody = body
@@ -65,13 +69,12 @@ struct Http: Sendable {
     return (status, answer)
   }
 
-  /// The server's refusal is [code, detail, retry_after_ms | null, …]. The detail is somebody's text and stays here, and a
-  /// code that is the client's own to say is not taken from a server.
+  /// The server's refusal is [code, detail, retry_after_ms | null, …]. The detail is somebody's text and stays here.
   static func refusal(_ status: Int, _ body: Data) -> DillaError {
     let parts = try? Cbor(decoding: body).array(3)
     let code = (try? parts?[0].text()) ?? ""
-    let known = code.wholeMatch(of: /E_[A-Z0-9_]{1,46}/) != nil && !DillaError.isOurs(code)
-    return DillaError(code: known ? code : "E_HTTP_\(status)", status: status, retryAfterMs: try? parts?[2].uint())
+    let known = code.wholeMatch(of: /E_[A-Z0-9_]{1,46}/) != nil
+    return DillaError(.instance, known ? code : "E_HTTP_\(status)", status: status, retryAfterMs: try? parts?[2].uint())
   }
 
   /// Holds no more of an answer than `limits` allow, and waits no longer.
@@ -87,9 +90,9 @@ struct Http: Sendable {
 
 /// One answer on its way. It ends once: whole, over a limit, too late, cancelled, or cut off.
 ///
-/// Each has a session of its own. In a shared one on Linux, a server that never stops sending keeps the queue on which the
-/// others wait, and its own cancellation too. The routes that stay on HTTP are few, so a new connection for each is cheap.
-private final class Answer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+/// Each has a session of its own: in a shared one on Linux, servers that never stop sending were cut off far later. The routes
+/// that stay on HTTP are few, so a new connection for each is cheap.
+final class Answer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
   typealias Ending = Result<(Data, Int), any Error>
 
   private let limits: Http.Limits
@@ -105,7 +108,22 @@ private final class Answer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
 
   private var limit: Int { (200..<300).contains(status) ? limits.answer : limits.refusal }
 
+  /// Whoever waits is let go by `end` alone, whatever Foundation does: on Linux making, starting and cancelling a request can
+  /// each wait until some other server has stopped sending, so all three happen on a thread nobody needs.
   func wait(for request: URLRequest, _ done: CheckedContinuation<(Data, Int), any Error>) {
+    let ended = lock.withLock {
+      if ending == nil { self.done = done }
+      return ending
+    }
+    if let ended { return done.resume(with: ended) }
+    // Foundation on Linux has `timeoutIntervalForResource`, and does nothing with it.
+    DispatchQueue.global().asyncAfter(deadline: .now() + limits.seconds) { [weak self] in
+      self?.end(.failure(DillaError(.timeout)))
+    }
+    DispatchQueue.global().async { self.start(request) }
+  }
+
+  private func start(_ request: URLRequest) {
     // No cookie and no cache.
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
@@ -113,19 +131,13 @@ private final class Answer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     configuration.urlCache = nil
     configuration.urlCredentialStorage = nil
     let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
-    let cancelled = lock.withLock {
-      if ending == nil { (self.done, self.session) = (done, session) }
-      return ending
+    // Before `end` can see the session: making a task of an invalidated one ends the program.
+    let task = session.dataTask(with: request)
+    let wanted = lock.withLock {
+      if ending == nil { self.session = session }
+      return ending == nil
     }
-    if let cancelled {
-      session.invalidateAndCancel()
-      return done.resume(with: cancelled)
-    }
-    session.dataTask(with: request).resume()
-    // Foundation on Linux has `timeoutIntervalForResource`, and does nothing with it.
-    DispatchQueue.global().asyncAfter(deadline: .now() + limits.seconds) { [weak self] in
-      self?.end(.failure(DillaError(.timeout)))
-    }
+    if wanted { task.resume() } else { session.invalidateAndCancel() }
   }
 
   func end(_ ending: Ending) {
@@ -136,8 +148,8 @@ private final class Answer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
       defer { (self.done, self.session) = (nil, nil) }
       return (self.done, self.session)
     }
-    session?.invalidateAndCancel()
     done?.resume(with: ending)
+    if let session { DispatchQueue.global().async { session.invalidateAndCancel() } }
   }
 
   func urlSession(
@@ -150,6 +162,7 @@ private final class Answer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     }
     // Never `.cancel`: Foundation on Linux takes no notice of it.
     completionHandler(.allow)
+    if redirects(response) { return end(.failure(DillaError(.redirect))) }
     if response.expectedContentLength > Int64(limit) { end(.failure(DillaError(.tooLarge))) }
   }
 
@@ -167,16 +180,30 @@ private final class Answer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     if let error {
       // Its text names the address.
       end(.failure(DillaError((error as? URLError)?.code == .timedOut ? .timeout : .network)))
+    } else if redirects(task.response) {
+      // On Linux one without a `Location` is not shown before it has ended.
+      end(.failure(DillaError(.redirect)))
     } else {
       end(.success(lock.withLock { (body, status) }))
     }
   }
 
-  /// No redirect: one would carry a password or a token to where it points.
+  private func redirects(_ response: URLResponse?) -> Bool {
+    (300..<400).contains((response as? HTTPURLResponse)?.statusCode ?? 0)
+  }
+
+  /// No redirect: one would carry a password or a token to where it points. No route of the client's answers with one, so its
+  /// body is of no interest either. Foundation on Linux asks only when it has that body (results/b.md).
   func urlSession(
     _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
   ) {
-    completionHandler(nil)
+    #if canImport(FoundationNetworking)
+      // There an answer for a request that was given up ends the program. Under the lock it comes before any giving up.
+      lock.withLock { if ending == nil { completionHandler(nil) } }
+    #else
+      completionHandler(nil)
+    #endif
+    end(.failure(DillaError(.redirect)))
   }
 }

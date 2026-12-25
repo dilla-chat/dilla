@@ -13,8 +13,8 @@ import m0_core_ffi
 struct SignIn: Sendable {
   let http: Http
 
-  /// Why this phone's own list can never be published. Only `publishOwn` finds that out, and only from what the store and
-  /// the server's list say: no code of the server's makes one of these.
+  /// Why this phone's own list could not be published. Only `publishOwn` says so. It is the instance's word all the same,
+  /// so it ends an enrolment only in the sign-in that made it (`DillaClient.signIn`).
   enum Lost: Error {
     /// Another device changed the list first.
     case race
@@ -182,7 +182,7 @@ struct SignIn: Sendable {
   @discardableResult
   func establish(_ core: CoreActor, _ purpose: UInt8, accept: Set<Session.Scope>) async throws -> String {
     guard let device = try await core.run({ try $0.identity().deviceId }) else { throw DillaError(.notSignedIn) }
-    for last in [false, true] {
+    for _ in 0..<2 {
       let nonce = try await challenge(device)
       let body = try await core.run { try $0.sessionSign(nonce: nonce, purpose: purpose) }
       do {
@@ -192,14 +192,10 @@ struct SignIn: Sendable {
           try $0.sessionStore(token: session.token, expires: session.expires, idleExpires: session.idleExpires)
         }
         return session.token
-      } catch let error as DillaError where error.status == 401 && !last {
-        continue
-      } catch let error as DillaError where error.status == 401 {
-        try await core.run { try $0.sessionClear() }
-        throw DillaError(.revoked, status: 401)
-      }
+      } catch let error as DillaError where error.status == 401 {}
     }
-    preconditionFailure("the second try returns or throws")
+    try await core.run { try $0.sessionClear() }
+    throw DillaError(.revoked, status: 401)
   }
 
   // MARK: the server's answers

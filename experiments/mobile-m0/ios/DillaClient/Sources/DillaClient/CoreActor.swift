@@ -8,12 +8,16 @@ public actor CoreActor {
 
   /// Opens the store at `path`, or makes an empty one, with the key `keys` holds for this server. The lock is taken before
   /// the store opens and freed after it closes, so a second program (a notification extension) gets `E_STORE_LOCKED`.
-  /// The first open makes the key, so only the app itself may do that, never an extension.
+  /// The first open makes the key, so only the app itself may do that, never an extension. An erase that was cut short is
+  /// finished first.
   public init(path: String, keys: KeyStore, server: String) throws {
     let folder = URL(fileURLWithPath: path).deletingLastPathComponent()
     try DillaError.wrap(.storeFolder) {
       try FileManager.default.createDirectory(
         at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    }
+    if FileManager.default.fileExists(atPath: CoreActor.marker(path)) {
+      try CoreActor.erase(path: path, keys: keys, server: server)
     }
     core = try DillaError.wrap(.storeOpen) {
       let name = try CoreActor.keyName(server)
@@ -45,12 +49,19 @@ public actor CoreActor {
     try? core.shut()
   }
 
+  /// Beside the store while it is being erased. Without it a phone whose app ended half way would keep files no key opens.
+  private static func marker(_ path: String) -> String { path + ".erasing" }
+
   /// Makes a closed store unreadable, by its key first, and deletes it. The lock's file stays (store.rs says why).
   static func erase(path: String, keys: KeyStore, server: String) throws {
     try DillaError.wrap(.storeErase) {
+      let files = FileManager.default
+      if files.fileExists(atPath: path) {
+        try Data().write(to: URL(fileURLWithPath: marker(path)))
+      }
       try keys.remove(keyName(server))
-      for file in ["", "-wal", "-shm", "-journal"].map({ path + $0 }) where FileManager.default.fileExists(atPath: file) {
-        try FileManager.default.removeItem(atPath: file)
+      for file in ["", "-wal", "-shm", "-journal", ".erasing"].map({ path + $0 }) where files.fileExists(atPath: file) {
+        try files.removeItem(atPath: file)
       }
     }
   }
@@ -69,7 +80,7 @@ extension DillaError {
     } catch let error as DillaError {
       throw error
     } catch M0Error.Core(let code) {
-      throw DillaError(code: code)
+      throw DillaError(.core, code)
     } catch {
       throw DillaError(other)
     }
