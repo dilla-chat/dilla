@@ -728,7 +728,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		},
 	}).WithRoles(roles).Register(mux, sessions) // rows 11, 17, 18 and the cursor
 	if o.SFU != nil {
-		if err := mountRTC(mux, o.SFU, callRoutes, o.Config.Server.TrustedProxyCIDRs, limiter); err != nil {
+		if err := mountRTC(mux, o.SFU, callRoutes, o.Config.Server.TrustedProxyCIDRs, limiter, o.Log); err != nil {
 			closeWasmOnError()
 			return nil, err
 		}

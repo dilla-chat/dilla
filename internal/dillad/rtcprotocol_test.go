@@ -40,7 +40,7 @@ func TestTheRTCGateRefusesAClientProtocolNoDillaClientSends(t *testing.T) {
 	defer upstream.Close()
 	dev := id.New()
 	mux := server.NewMux()
-	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, fakeGate{room: "room-1", leaves: map[id.ID]bool{dev: true}}, nil, unmetered()); err != nil {
+	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, fakeGate{room: "room-1", leaves: map[id.ID]bool{dev: true}}, nil, unmetered(), nil); err != nil {
 		t.Fatalf("mountRTC: %v", err)
 	}
 	tok := "access_token=" + url.QueryEscape(dev.String()+"@room-1")

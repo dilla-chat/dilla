@@ -1289,10 +1289,13 @@ const methodOIDC uint8 = 4
 // also what charges the ADDRESS. Nothing gates on this key.
 var oidcFailureLedger = loginLedger(store.UserRow{}, false, "\x00oidc")
 
-// oidcErrorCode is the callback's error parameter as a log may carry it: one of the codes OAuth 2.0 (RFC 6749 4.1.2.1) and
-// OpenID Connect Core (3.1.2.6) define, or "other". The parameter is whatever the browser sent, so it is never logged itself.
+// oidcErrorCode is an error code as a log may carry it, from the callback's error parameter or the token endpoint's answer:
+// one of the codes OAuth 2.0 (RFC 6749 4.1.2.1 and 5.2) and OpenID Connect Core (3.1.2.6) define, or "other". The browser
+// or the provider chose the text, so it is never logged itself.
 func oidcErrorCode(param string) string {
 	switch param {
+	case "invalid_client", "invalid_grant", "unsupported_grant_type":
+		return param
 	case "access_denied", "invalid_request", "unauthorized_client", "unsupported_response_type", "invalid_scope",
 		"server_error", "temporarily_unavailable", "interaction_required", "login_required",
 		"account_selection_required", "consent_required", "invalid_request_uri", "invalid_request_object",
@@ -1434,7 +1437,12 @@ func (d Deps) CallbackOIDC(w http.ResponseWriter, r *http.Request) {
 	}
 	issuer, subject, _, err := o.Exchange(ctx, q.Get("code"), pend.Verifier, pend.Nonce)
 	if err != nil {
-		refuse("api: oidc exchange", "err", err)
+		// Never the error's text: it quotes the provider's answer.
+		step, status, code := auth.ExchangeFailure(err)
+		if code != "" {
+			code = oidcErrorCode(code)
+		}
+		refuse("api: oidc exchange", "step", step, "status", status, "error", code)
 		return
 	}
 	userID, err := d.Repo.GetOIDCIdentity(ctx, issuer, subject)

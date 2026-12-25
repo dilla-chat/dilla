@@ -263,7 +263,7 @@ func urlHost(host string) string {
 // burst it is 429 E_RATE_LIMITED with retry_after_ms.
 //
 // The upgrade itself is httputil.ReverseProxy's own.
-func mountRTC(mux *server.Mux, s SFU, gate RTCGate, trusted []netip.Prefix, limiter *server.RateLimiter) error {
+func mountRTC(mux *server.Mux, s SFU, gate RTCGate, trusted []netip.Prefix, limiter *server.RateLimiter, log *slog.Logger) error {
 	if limiter == nil {
 		return errors.New("dillad: the /rtc meter has no rate limiter")
 	}
@@ -288,7 +288,7 @@ func mountRTC(mux *server.Mux, s SFU, gate RTCGate, trusted []netip.Prefix, limi
 		},
 		// Stream at once: /rtc is a WebSocket.
 		FlushInterval: -1,
-		ErrorLog:      obs.StdLogger(slog.Default()), // a broken signalling socket's line names both ends
+		ErrorLog:      obs.StdLogger(log), // a broken signalling socket's line names both ends
 	}
 	rate := limiter.Config()
 	class := server.Class{Name: rtcRateClass, PerSecond: rate.UnauthPerSecond, Burst: rate.UnauthBurst}

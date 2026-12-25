@@ -19,7 +19,7 @@ import (
 // and music hosts give it a one-page tree to turn on the LiveKit URL rule, so a host built from the flags
 // serves the given tree, with nothing embedded.
 func TestTheWebRootFlagStillServesAGivenTree(t *testing.T) {
-	const index = "<!doctype html><title>strings</title>\n"
+	const index = "<!doctype html><title>given tree</title>\n"
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(index), 0o600); err != nil {
 		t.Fatal(err)

@@ -418,6 +418,9 @@ type failingRepo struct {
 	// "TxCommit" fault fails only the transaction of a commit that ran all the way through.
 	deletedProposals bool
 	deviceLockHook   func()
+	// beforeTx runs once, before the next transaction begins: what a caller meets that waits for the database's or the
+	// group's lock.
+	beforeTx atomic.Pointer[func()]
 	// groupReadHook runs before every GetGroup, on the caller's goroutine.
 	groupReadHook atomic.Pointer[func()]
 }
@@ -625,6 +628,9 @@ func (r *failingRepo) PutProposal(ctx context.Context, row store.ProposalRow) er
 }
 
 func (r *failingRepo) Tx(ctx context.Context, fn func(store.Repository) error) error {
+	if hook := r.beforeTx.Swap(nil); hook != nil {
+		(*hook)()
+	}
 	return r.Repository.Tx(ctx, func(tx store.Repository) error {
 		sub := &failingRepo{
 			Repository: tx, failOn: r.snapshotFailOn(), onPut: r.snapshotOnPut(),

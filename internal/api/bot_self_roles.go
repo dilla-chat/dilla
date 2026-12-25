@@ -96,12 +96,12 @@ func unlessUnfit(err error) error {
 }
 
 // panelRetryMS is the delay a panel action is told to wait for what passes by itself: a Bot that is not ready yet, a
-// device that is joining its channel group again.
+// device that may join its channel group again.
 const panelRetryMS = 5000
 
 // noLeafAnswer is the answer to a panel action from a device without a leaf in the channel's group. A device that may
-// join again is on its way back and is told to wait; one whose user cannot view the channel or that is quarantined is
-// refused. The two differ in status, because a client does not read the detail.
+// join again is told to wait, since it may be on its way back; one whose user cannot view the channel, or that is revoked
+// or quarantined, is refused. The two differ in status, because a client does not read the detail.
 func noLeafAnswer(ctx context.Context, tx store.Repository, group store.GroupRow, actor auth.Session) error {
 	refused := server.Errorf(server.CodeForbidden, "reaction sender is not a current channel device")
 	eligible, err := eligibleForGroup(ctx, tx, group, actor.UserID)
@@ -112,10 +112,10 @@ func noLeafAnswer(ctx context.Context, tx store.Repository, group store.GroupRow
 		return refused
 	}
 	device, err := tx.GetDevice(ctx, actor.DeviceID)
-	if err := refuseRow(err, device.QuarantinedAt != nil, refused); err != nil {
+	if err := refuseRow(err, device.RevokedAt != nil || device.QuarantinedAt != nil, refused); err != nil {
 		return err
 	}
-	return server.Unavailable(panelRetryMS, "this device is joining the channel's group again")
+	return server.Unavailable(panelRetryMS, "this device may join the channel's group again")
 }
 
 // rolePanelReaction records the authenticated member's explicit selection for
@@ -170,20 +170,6 @@ func (h *Roles) rolePanelReaction(w http.ResponseWriter, r *http.Request) {
 			server.Errorf(server.CodeForbidden, "accepted reaction is not from this open channel group")); err != nil {
 			return err
 		}
-		members, err := tx.ListMembers(r.Context(), req.GroupID)
-		if err != nil {
-			return err
-		}
-		memberDevice := false
-		for _, member := range members {
-			if member.UserID == actor.UserID && member.DeviceID == actor.DeviceID {
-				memberDevice = true
-				break
-			}
-		}
-		if !memberDevice {
-			return noLeafAnswer(r.Context(), tx, group, actor)
-		}
 		// Retention can prune the event before this action arrives, and then its fingerprint row answers. That row has
 		// no trace of the author's own delete, so an event that was deleted and then pruned counts. It grants nothing
 		// that a new reaction would not (protocol/10 § Role delegation and human moderation API).
@@ -197,6 +183,21 @@ func (h *Roles) rolePanelReaction(w http.ResponseWriter, r *http.Request) {
 			if err := refuseRow(err, author != actor.UserID, notItsEvent); err != nil {
 				return err
 			}
+		}
+		// The leaf comes after the event: only a device with an accepted event of its own is told to wait for one.
+		members, err := tx.ListMembers(r.Context(), req.GroupID)
+		if err != nil {
+			return err
+		}
+		memberDevice := false
+		for _, member := range members {
+			if member.UserID == actor.UserID && member.DeviceID == actor.DeviceID {
+				memberDevice = true
+				break
+			}
+		}
+		if !memberDevice {
+			return noLeafAnswer(r.Context(), tx, group, actor)
 		}
 		panel, err := tx.GetRolePanel(r.Context(), channelID, seq)
 		if errors.Is(err, store.ErrNotFound) {

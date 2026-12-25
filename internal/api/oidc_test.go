@@ -107,7 +107,9 @@ func fakeOIDCProvider(t *testing.T) *oidcIDP {
 			return
 		}
 		if r.Form.Get("code") != "code-good" {
-			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":"invalid_grant"}`)
 			return
 		}
 		nonce, subject := idp.claims()
@@ -517,6 +519,32 @@ func TestAnOIDCCallbackErrorIsLoggedByItsCode(t *testing.T) {
 	}
 	if out := logs.String(); !strings.Contains(out, `"error":"access_denied"`) || !strings.Contains(out, `"error":"other"`) || strings.Contains(out, "somebody") {
 		t.Errorf("log: %s", out)
+	}
+}
+
+// A failed exchange is logged by its step, the token endpoint's status and the code it answered, never by the library's
+// text, which quotes the provider's answer and its address.
+func TestAFailedOIDCExchangeIsLoggedByItsStep(t *testing.T) {
+	for _, tc := range []struct{ name, code, nonce, want string }{
+		{"the provider refuses the code", "code-bad", "", `"step":"token","status":400,"error":"invalid_grant"`},
+		{"the id_token has another nonce", "code-good", "not-this-login", `"step":"nonce","status":0,"error":""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, d, idp := newOIDCAPI(t, false)
+			var logs bytes.Buffer
+			d.Log = slog.New(slog.NewJSONHandler(&logs, nil)) // no redactor: what the route passes on is what is checked
+			h := server.NewMux()
+			api.Register(h, d)
+			start := startOIDC(t, h)
+			idp.setNonce(tc.nonce)
+			res := getWithCookies(h, "/v1/auth/oidc/callback?code="+tc.code+"&state="+url.QueryEscape(start.state), start.cookie)
+			if res.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401", res.Code)
+			}
+			if out := logs.String(); !strings.Contains(out, tc.want) || strings.Contains(out, idp.URL) || strings.Contains(out, "auth: ") {
+				t.Errorf("log = %s, want %s and nothing of the provider's text", out, tc.want)
+			}
+		})
 	}
 }
 

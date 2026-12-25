@@ -83,7 +83,7 @@ func TestTheRTCGateReadsTheV1ResumeAsLiveKitDoes(t *testing.T) {
 		refused: map[id.ID]error{kicked: server.Errorf(server.CodeForbidden, "lost connect")},
 	}
 	mux := server.NewMux()
-	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, gate, nil, unmetered()); err != nil {
+	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, gate, nil, unmetered(), nil); err != nil {
 		t.Fatalf("mountRTC: %v", err)
 	}
 	camTok := "access_token=" + url.QueryEscape(sharer.String()+"@room-1@mic,cam,screen")
@@ -143,7 +143,7 @@ func TestAResumeOfAParticipantTheSFUDoesNotHoldConfersNothing(t *testing.T) {
 		t.Fatalf("CreateRoom: %v", err)
 	}
 	mux := server.NewMux()
-	if err := mountRTC(mux, srv, admitEveryLeaf{}, nil, unmetered()); err != nil {
+	if err := mountRTC(mux, srv, admitEveryLeaf{}, nil, unmetered(), nil); err != nil {
 		t.Fatalf("mountRTC: %v", err)
 	}
 	front := httptest.NewServer(mux)
@@ -224,7 +224,7 @@ func TestTheRTCPathsAreMeteredPerClientAddress(t *testing.T) {
 	limiter := server.NewRateLimiter(rate, clk)
 	dev := id.New()
 	mux := server.NewMux()
-	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, fakeGate{room: "room-1", leaves: map[id.ID]bool{dev: true}}, nil, limiter); err != nil {
+	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, fakeGate{room: "room-1", leaves: map[id.ID]bool{dev: true}}, nil, limiter, nil); err != nil {
 		t.Fatalf("mountRTC: %v", err)
 	}
 	get := func(addr string) *httptest.ResponseRecorder {

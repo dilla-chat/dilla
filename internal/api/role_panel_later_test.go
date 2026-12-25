@@ -89,7 +89,22 @@ func TestAPanelActionWaitsForADeviceThatIsComingBack(t *testing.T) {
 	})
 }
 
-// A quarantined device may not join again (protocol/02 invariant 9), so waiting is no use to it.
+// A revoked device may not join again. Its sessions end with the revocation, so only a request that was under way when it
+// was revoked gets this far: here the revocation leaves the session, as such a request sees it.
+func TestAPanelActionIsRefusedForARevokedDevice(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		f := newPanelFixture(t, repo)
+		seq := f.own(t)
+		f.must(t, repo.ReplaceMembers(t.Context(), f.group, 0, []store.MemberRow{
+			{GroupID: f.group, LeafIndex: 1, UserID: f.other, DeviceID: f.otherDevice, SignatureKey: append([]byte{1}, make([]byte, 31)...)},
+		}))
+		f.must(t, repo.RevokeDevice(t.Context(), f.device, f.e.Clk.Now().Unix()))
+		f.refused(t, "an action from a revoked device", f.group, seq, panelEmoji, "reaction sender is not a current channel device")
+	})
+}
+
+// A quarantined device may not join again (protocol/02 invariant 9), so waiting is no use to it. Neither is it to a device
+// with no accepted event of its own.
 func TestAPanelActionIsRefusedForAQuarantinedDevice(t *testing.T) {
 	onEachEngine(t, func(t *testing.T, repo store.Repository) {
 		f := newPanelFixture(t, repo)
@@ -97,6 +112,10 @@ func TestAPanelActionIsRefusedForAQuarantinedDevice(t *testing.T) {
 		f.must(t, repo.ReplaceMembers(t.Context(), f.group, 0, []store.MemberRow{
 			{GroupID: f.group, LeafIndex: 1, UserID: f.other, DeviceID: f.otherDevice, SignatureKey: append([]byte{1}, make([]byte, 31)...)},
 		}))
+		// Waiting would not make another device's event, or one that never was, this device's own.
+		const notItsEvent = "reaction event is not an accepted message from this device"
+		f.refused(t, "an action for another member's event", f.group, f.event(t, f.group, f.channel, f.otherDevice, f.other, classOf(1)), panelEmoji, notItsEvent)
+		f.refused(t, "an action for an event that never was", f.group, seq+1000, panelEmoji, notItsEvent)
 		f.must(t, repo.QuarantineDevice(t.Context(), f.device, f.e.Clk.Now().Unix(), "fork"))
 		f.refused(t, "an action from a quarantined device", f.group, seq, panelEmoji, "reaction sender is not a current channel device")
 	})
