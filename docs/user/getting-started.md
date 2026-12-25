@@ -1406,9 +1406,10 @@ and files. Copies someone already saved stay with them. This cannot be undone." 
 from every device in the conversation, also from devices that come online later, and the instance deletes its copy
 of the message and the message's files. Where the message was, the conversation shows "message deleted". A delete
 cannot reach a copy that someone saved or a screenshot someone took. The app you deleted from asks the instance to
-delete its copies. If it can no longer do that, because you left the conversation, were kicked or banned, or signed
-that device out first, the encrypted files stay on the instance, and its copy of the message stays until the
-instance's retention removes it. If the app gets back into the conversation, it asks again.
+delete its copies. If it can no longer do that, because you left the conversation, were kicked or banned, can no
+longer see the channel, or signed that device out first, the encrypted files stay on the instance, and its copy of the
+message stays until the instance's retention removes it. If you get back into the conversation, the app asks again,
+unless that device was signed out in between.
 
 Only the author can delete a message this way. In a server channel, a person who holds **manage messages** in that
 channel, from a role or from the channel's own settings
@@ -1419,7 +1420,8 @@ be undone." The app offers it only on messages whose author's highest role is be
 command refuses the others too. The server checks both the permission in that channel and the roles again. The message
 is hidden for everyone at once; its files leave the server when the author's app next connects, if the author can still
 see the channel. If the author was kicked or banned, left, or signed that device out before then, the encrypted files
-stay on the server. The reason goes to the moderation log when the server has the Bot. If the server refuses, nothing
+stay on the server. They also stay for a removal that the author's app already knew of before it was updated to a
+version that does this. The reason goes to the moderation log when the server has the Bot. If the server refuses, nothing
 is removed: the question stays open with your reason in it and says why, such as "This message is already gone, or you
 can no longer see the channel."
 

@@ -178,7 +178,7 @@ on the order in which rows reach it.
   asks the delivery service to delete its copy, which the service does only for the uploading user
   (`02`), and deletes the message's blob references. When the deletion came from the delivery
   service (a moderator's removal, or the author's own delete through it), the author's client does
-  the same once it applies it. Nobody else can: when the author's client is out of the group, or may
+  the same once it applies it. No other member's client can: when the author's client is out of the group, or may
   no longer view the channel, before it has asked, the blob references stay. It keeps the request
   for as long as it holds its store, and asks again once it is back in.
 - **Edit.** Of the type-1 envelopes from the target's author, the one with the highest `seq`
