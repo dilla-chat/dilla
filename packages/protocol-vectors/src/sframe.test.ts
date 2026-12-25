@@ -194,7 +194,7 @@ describe('SFrame header (RFC 9605 §4.3, vectors from Appendix C.1)', () => {
     { kid: '0000000000000100', ctr: '0000000000000100', header: '9901000100' },
   ];
   it('has at least three vectors copied from RFC 9605 Appendix C.1', () => {
-    assert.ok(RFC_HEADER_VECTORS.length >= 3);
+    assert.ok(RFC_HEADER_VECTORS.length >= 3, `${RFC_HEADER_VECTORS.length} vectors, fewer than 3`);
   });
   for (const v of RFC_HEADER_VECTORS) {
     it(`encodes kid ${v.kid} ctr ${v.ctr} as ${v.header}`, () => {

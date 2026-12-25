@@ -1,8 +1,10 @@
 // `npm test`. `node --test <pattern>` exits 0 when the pattern matches nothing, and runs whatever is
 // left when a file is moved or deleted, so the test files are named here and passed to it one by one.
 import { spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const EXPECTED = [
   'assets.test.ts',
@@ -19,6 +21,9 @@ const EXPECTED = [
   'sframe.test.ts',
   'signin-page.test.ts',
 ];
+// The fewest tests the files above may run between them. Adding tests needs no change here; removing
+// some on purpose means lowering it.
+const FLOOR = 215;
 
 const found = readdirSync(import.meta.dirname, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.test.ts'));
 const missing = EXPECTED.filter((f) => !found.includes(f));
@@ -30,10 +35,38 @@ if (missing.length > 0 || unlisted.length > 0) {
 }
 
 // A hung test must fail the run instead of holding the job to the workflow's limit. `--test-timeout`
-// bounds each test and `--test-force-exit` ends a file whose timed-out test left a timer behind. A
-// synchronous loop yields to neither, so the whole run is bounded too.
+// bounds each test; the whole run is bounded too, for a synchronous loop, which the per-test limit
+// cannot interrupt, and for a timed-out test that left a timer running, whose file never exits (it
+// goes red only at the 5-minute limit). No `--test-force-exit`: it ends a file while part of its
+// report is still unwritten, which loses results and errors raised after a test returns.
+//
+// An emptied file, or a `process.exit(0)` in a test or a module, leaves node's exit code 0, so a
+// second reporter records what ran.
 const files = EXPECTED.map((f) => join(import.meta.dirname, f));
-const flags = ['--test', '--test-timeout=30000', '--test-force-exit', ...process.argv.slice(2)];
-const run = spawnSync(process.execPath, [...flags, ...files], { stdio: 'inherit', timeout: 300_000 });
-if (run.error) console.error('the test run did not finish within 5 minutes');
-process.exit(run.status === 0 && !run.error ? 0 : 1);
+const tmp = mkdtempSync(join(tmpdir(), 'dilla-vectors-'));
+const ranFile = join(tmp, 'ran');
+const flags = [
+  '--test', '--test-timeout=30000',
+  '--test-reporter=spec', '--test-reporter-destination=stdout',
+  `--test-reporter=${pathToFileURL(join(import.meta.dirname, 'count-reporter.ts')).href}`, `--test-reporter-destination=${ranFile}`,
+  ...process.argv.slice(2),
+];
+let failed = true;
+try {
+  const run = spawnSync(process.execPath, [...flags, ...files], { stdio: 'inherit', timeout: 300_000 });
+  if (run.error) {
+    const timedOut = (run.error as NodeJS.ErrnoException).code === 'ETIMEDOUT';
+    console.error(timedOut ? 'the test run did not finish within 5 minutes' : `the test run could not be completed: ${run.error.message}`);
+  } else if (run.status !== 0) {
+    if (run.signal) console.error(`the test run was ended by ${run.signal}`);
+  } else {
+    const ran = readFileSync(ranFile, 'utf8').split('\n').filter(Boolean);
+    const silent = EXPECTED.filter((_, i) => !ran.includes(files[i]!));
+    for (const f of silent) console.error(`src/${f} ran no test: it is empty, or something in it ended the process`);
+    if (ran.length < FLOOR) console.error(`${ran.length} tests ran, at least ${FLOOR} expected: something ended a test file early, or tests were removed (if on purpose, lower FLOOR in src/run-tests.ts)`);
+    failed = silent.length > 0 || ran.length < FLOOR;
+  }
+} finally {
+  rmSync(tmp, { recursive: true, force: true });
+}
+process.exit(failed ? 1 : 0);

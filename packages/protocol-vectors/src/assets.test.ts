@@ -89,7 +89,7 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
     assert.deepStrictEqual([body[1], body[2]], [0, 1]);
     assert.strictEqual((body[3] as CborValue[]).length, 48);
     assert.strictEqual(checkEnvelope(fromHex(snap.cbor)).records, 48);
-    assert.ok(snap.length < 16 * 1024);
+    assert.ok(snap.length < 16 * 1024, `the snapshot is ${snap.length} bytes, not under 16384`);
   });
 
   it('carries a play and a stop with their classes', () => {
@@ -119,7 +119,7 @@ describe('wire 8 assets (protocol/vectors/assets.json)', () => {
   it('refuses a bad watched set (wire 10, call-state kind 2)', () => {
     const names = file.rejects.filter((r) => r.target === 'call_state').map((r) => r.name);
     for (const n of ['a watched set of 17 streams', 'a watched set naming a stream twice', 'a watched set out of order', 'a watched set with a stream of 15 bytes', 'a watched set of five elements', 'a call state of seven elements', 'a call state of kind 3']) {
-      assert.ok(names.includes(n));
+      assert.ok(names.includes(n), `no call_state reject named "${n}" among: ${names.join(', ')}`);
     }
   });
 

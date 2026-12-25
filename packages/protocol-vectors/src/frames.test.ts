@@ -26,7 +26,7 @@ describe('gateway frame vectors', () => {
 
   it('every reject case names a frame-level error code', () => {
     for (const r of v.rejects) {
-      assert.ok(['E_FRAME_SHAPE', 'E_FRAME_TYPE', 'E_FRAME_CBOR', 'E_FRAME_LIMIT'].includes(r.code));
+      assert.ok(['E_FRAME_SHAPE', 'E_FRAME_TYPE', 'E_FRAME_CBOR', 'E_FRAME_LIMIT'].includes(r.code), `${r.name}: ${r.code} is not a frame-level error code`);
     }
   });
 
