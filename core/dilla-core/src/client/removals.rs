@@ -146,7 +146,7 @@ pub(super) fn verify_entry_with_list(
         || entry.accepted_at == 0
         || entry.accepted_at > i64::MAX as u64
         || entry.accepted_at >= proof.expires
-        || proof.expires - entry.accepted_at > 30
+        || proof.expires - entry.accepted_at > super::moderation::REMOVAL_WINDOW_SECS
     {
         return Err(malformed(
             "removal proof context or acceptance time is invalid",

@@ -40,7 +40,7 @@ pub use error::ClientError;
 pub use history::{BUNDLE_MAX_ENTRIES, BUNDLE_MAX_PLAINTEXT};
 pub use identity::{recovery_key_check, session_preimage};
 pub use messages::{mentions_me, mentions_me_with_roles};
-pub use moderation::{ManualRemovalEvidence, ManualWarningEvidence};
+pub use moderation::{ManualRemovalEvidence, ManualWarningEvidence, REMOVAL_PROOF_LIFETIME_SECS};
 pub use removals::RemovalFeedEntry;
 #[cfg(feature = "test-hooks")]
 pub use schema::test_force_missing_fts5;

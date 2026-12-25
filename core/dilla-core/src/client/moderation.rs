@@ -60,8 +60,13 @@ pub struct ManualWarningEvidence {
 /// message there, and a client older than that rule reads the channel no more. Nothing was signed; it works once the
 /// instance's clock is past that time.
 pub(crate) const E_REMOVAL_CLOCK: &str = "E_REMOVAL_CLOCK";
-/// The caller's `now` is the instance's clock to a second either way, and members compare the instance's own time.
-const REMOVAL_CLOCK_MARGIN_SECS: u64 = 3;
+/// The instance takes a removal, and members check it, only this long before its proof expires.
+pub(super) const REMOVAL_WINDOW_SECS: u64 = 30;
+/// How long a client's removal proof lives: the rest of [`REMOVAL_WINDOW_SECS`] is kept for clocks that disagree.
+pub const REMOVAL_PROOF_LIFETIME_SECS: u64 = 25;
+/// How far the instance may be behind the caller's `now` and still take the proof. Members compare the instance's own time,
+/// so a device must have been added at least this long before `now`.
+const REMOVAL_CLOCK_MARGIN_SECS: u64 = REMOVAL_WINDOW_SECS - REMOVAL_PROOF_LIFETIME_SECS;
 
 const MANUAL_EVIDENCE_PENDING_MAX: i64 = 32;
 /// Settled rows beyond it make room, oldest first ([`EvidenceOutbox::make_room`]).
@@ -846,7 +851,7 @@ impl ClientCore {
             ));
         }
         let latest = now
-            .checked_add(30)
+            .checked_add(REMOVAL_WINDOW_SECS)
             .ok_or_else(|| ClientError::new(E_CORE_INPUT, "expiry window overflows"))?;
         if expires <= now || expires > latest {
             return Err(ClientError::new(

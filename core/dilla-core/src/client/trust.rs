@@ -2321,7 +2321,7 @@ impl ClientCore {
             || entry.accepted_at == 0
             || entry.accepted_at > i64::MAX as u64
             || entry.accepted_at >= proof.expires
-            || proof.expires - entry.accepted_at > 30
+            || proof.expires - entry.accepted_at > super::moderation::REMOVAL_WINDOW_SECS
         {
             return Err(failure(super::error::E_CORE_INPUT));
         }
@@ -2352,7 +2352,7 @@ impl ClientCore {
             || entry.accepted_at == 0
             || entry.accepted_at > i64::MAX as u64
             || entry.accepted_at >= proof.expires
-            || proof.expires - entry.accepted_at > 30
+            || proof.expires - entry.accepted_at > super::moderation::REMOVAL_WINDOW_SECS
         {
             return Err(failure(super::error::E_CORE_INPUT));
         }

@@ -123,10 +123,10 @@ fn no_removal_is_signed_from_before_the_device_was_added() {
             .map_err(|e| (e.code, core.core.manual_removal_evidence().unwrap().len()))
     };
     // The caller's clock is the instance's to a second either way: up to the margin nothing is signed or kept.
-    for at in [ADDED - 3600, ADDED - 60, ADDED, ADDED + 2] {
+    for at in [ADDED - 3600, ADDED - 60, ADDED, ADDED + 4] {
         assert_eq!(prepare(at), Err(("E_REMOVAL_CLOCK", 0)), "at {at}");
     }
-    assert_eq!(prepare(ADDED + 3), Ok(1));
+    assert_eq!(prepare(ADDED + 5), Ok(1));
     // Without evidence too, by the members' own rule.
     let mut sign = |at| core.core.sign_removal(&REQUEST, &GROUP, 1, at + 30, at);
     assert_eq!(err(sign(ADDED - 1)).code, "E_REMOVAL_CLOCK");

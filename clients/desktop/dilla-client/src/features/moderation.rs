@@ -715,8 +715,8 @@ pub const REMOVAL_REASON_MAX_BYTES: usize = 1024;
 pub const REMOVAL_EXCERPT_MAX_BYTES: usize = 512;
 /// The excerpt the dialog takes from the message: its first 120 characters (Conversation.tsx `excerpt(.., 120)`).
 pub const REMOVAL_EXCERPT_CHARS: usize = 120;
-/// The share of the instance's 30-second acceptance window a proof uses: five seconds are kept for clock skew.
-const PROOF_LIFETIME_S: u64 = 25;
+/// How long a proof lives ([`dilla_core::client::REMOVAL_PROOF_LIFETIME_SECS`]).
+const PROOF_LIFETIME_S: u64 = dilla_core::client::REMOVAL_PROOF_LIFETIME_SECS;
 /// How long after an action the Bot takes its evidence (internal/bot/moderation/evidence_access.go
 /// `withinEvidenceRetention`; the core keeps a warning's case as long).
 const EVIDENCE_LIFETIME_S: u64 = 90 * 24 * 60 * 60;
@@ -2105,7 +2105,7 @@ mod removal_refusal_tests {
     /// told why; past that time the proof is posted.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_device_added_after_the_instances_time_removes_nothing_yet() {
-        for (past_added, posted) in [(-3600, false), (0, false), (5, true)] {
+        for (past_added, posted) in [(-3600, false), (0, false), (6, true)] {
             let (script, inner, root, _keep) = scripted(seeded_state());
             let ahead = SEED_ADDED + past_added - i64::try_from(now_s()).unwrap();
             inner.api().set_server_ahead_s(ahead);

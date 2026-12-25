@@ -128,9 +128,9 @@ fn moderator_removal_feed_is_contiguous_replay_safe_persistent_and_applies_befor
             seq,
             "manual reason",
             "bounded excerpt",
-            NOW + 3,
+            NOW + 5,
             NOW + 30,
-            NOW + 3,
+            NOW + 5,
         )
         .expect("durably save evidence before posting removal");
     assert_eq!(b.core.manual_removal_evidence().unwrap()[0].state, 0);
