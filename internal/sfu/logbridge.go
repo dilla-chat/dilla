@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-logr/logr"
 	"github.com/livekit/protocol/logger"
@@ -84,7 +85,7 @@ func (b logBridge) Handle(ctx context.Context, r slog.Record) error {
 	if strings.Contains(name, "/pion.") && r.Level < slog.LevelError {
 		return nil
 	}
-	msg := capString(maskAddrs(r.Message), maxMessage)
+	msg := masked(r.Message, maxMessage)
 	allowed, summaries := b.limits.take(r.Level, name, msg)
 	for _, s := range summaries {
 		_ = b.limits.root.Handle(ctx, s)
@@ -142,7 +143,7 @@ func allow(a slog.Attr) (slog.Attr, bool) {
 	a.Value = a.Value.Resolve()
 	switch {
 	case a.Key == "error" || a.Key == "err":
-		return slog.String("error", capString(maskAddrs(text(a.Value)), maxError)), true
+		return slog.String("error", masked(text(a.Value), maxError)), true
 	case a.Key == "room":
 		return slog.String("room", shortRoom(text(a.Value))), true
 	case renamed[a.Key] != "":
@@ -154,17 +155,17 @@ func allow(a slog.Attr) (slog.Attr, bool) {
 	case slog.KindBool, slog.KindInt64, slog.KindUint64, slog.KindFloat64, slog.KindDuration, slog.KindTime:
 		return a, true
 	case slog.KindString:
-		return slog.String(a.Key, capString(maskAddrs(a.Value.String()), maxValue)), true
+		return slog.String(a.Key, masked(a.Value.String(), maxValue)), true
 	case slog.KindAny:
 		v := a.Value.Any()
 		if s, ok := v.(fmt.Stringer); ok {
-			return slog.String(a.Key, capString(maskAddrs(s.String()), maxValue)), true
+			return slog.String(a.Key, masked(s.String(), maxValue)), true
 		}
 		switch reflect.ValueOf(v).Kind() {
 		case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
 			reflect.Float32, reflect.Float64, reflect.String:
-			return slog.String(a.Key, capString(maskAddrs(fmt.Sprint(v)), maxValue)), true
+			return slog.String(a.Key, masked(fmt.Sprint(v), maxValue)), true
 		default:
 		}
 	default:
@@ -189,11 +190,36 @@ func text(v slog.Value) string {
 // IPv4-mapped ::ffff:203.0.113.7 netip prints; with "::", leading groups included; or with at least
 // five groups), each with an optional %zone and port. A pion ICE or DTLS error embeds both sides'
 // addresses. The embedded-IPv4 form comes before plain IPv4, so no octet survives.
+//
+// Every repetition of a group is bounded. An unbounded one made the engine read to the end of a run
+// of "1:" before it answered with a match of a few bytes, once for each group in the run: seconds
+// of one core for 64 KB, an hour for the 2 MiB a signalling message may hold.
 var addrPattern = regexp.MustCompile(`\[[0-9a-fA-F:.%\w]*:[0-9a-fA-F:.%\w]*\](?::\d{1,5})?` +
 	`|(?:[0-9a-fA-F]{0,4}:){2,6}(?:\d{1,3}\.){3}\d{1,3}(?:%[\w.]+)?(?::\d{1,5})?` +
 	`|(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?` +
-	`|(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)?::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)?(?:%[\w.]+)?` +
+	`|(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?(?:%[\w.]+)?` +
 	`|(?:[0-9a-fA-F]{1,4}:){4,7}[0-9a-fA-F]{1,4}(?:%[\w.]+)?`)
+
+// maxScan is the most of any one text the bridge reads. A client chooses the text of an SDP that
+// pion cannot parse, megabytes of it, and pion's error quotes it; the log keeps maxError bytes.
+const maxScan = 4 << 10
+
+// addrChars are the characters an address is written in, its brackets and its zone's "%" included.
+const addrChars = "0123456789abcdefABCDEF:.%[]"
+
+// masked is s with every address replaced by [addr], cut to n bytes. A text over maxScan is cut to
+// that before it is masked, and further back past the address the cut may have fallen in, so the
+// mask never reads more than maxScan bytes and no half of an address is left for it to miss.
+func masked(s string, n int) string {
+	if len(s) > maxScan {
+		end := maxScan
+		for end > 0 && !utf8.RuneStart(s[end]) {
+			end--
+		}
+		s = strings.TrimRight(s[:end], addrChars) + "…"
+	}
+	return capString(maskAddrs(s), n)
+}
 
 // maskAddrs replaces every address in s with [addr].
 func maskAddrs(s string) string {
@@ -234,7 +260,7 @@ func shortRoom(room string) string {
 	if !found {
 		return call
 	}
-	return call + "-" + capString(maskAddrs(rest), maxValue)
+	return call + "-" + masked(rest, maxValue)
 }
 
 // bridgeLimits is the bridge's rate limiter, shared by every handler derived from one NewLogBridge.
