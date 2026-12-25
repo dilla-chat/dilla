@@ -755,6 +755,12 @@ community answers `404` to everyone.
   moderation bit (manage messages, kick, ban, manage channels, manage roles, manage community,
   administrator) to a user who holds neither a confirmed TOTP secret nor a passkey for this
   instance's relying party.
+  It gates role grants only. A channel overwrite that allows a moderation bit is not checked, and
+  needs no such check: every person whose session reaches a moderation route holds a second factor.
+  A person who still owes one is refused `403 E_FACTOR_REQUIRED` on every route outside the short
+  list for adding a factor and signing in (the `F` and `P` routes), and nobody can remove their last
+  factor (§ Second factors). A managed Bot holds no factor, and its session reaches only the Bot's
+  own routes (`10`).
 - A member's `nick` is a **display name**, not a handle: free Unicode, NFC, at most 64 characters,
   under the text rule above (no control, bidi, zero-width or other invisible character). The handle rules do not apply to it. An empty `nick` means the
   member's own display name shows.
