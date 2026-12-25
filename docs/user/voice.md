@@ -55,10 +55,10 @@ three small moving bars after the name.
 
 **Speaking lights within a beat.** The app reads the level of the audio it plays (and, for yourself, of your own
 microphone) and lights the ring as soon as someone speaks, without waiting for the instance to say so. Your own light
-almost at once and go dark about half a second after you stop, only while your microphone is really sending: never
-while you are muted or paused, or while push to talk is up, and nobody's ring lights while the call is paused for you.
-The ring lights at 0 % too, from the audio dilla decodes (the same as while you are deafened), even though nothing
-plays.
+comes on almost at once and goes dark about half a second after you stop. It shows only while your microphone is
+really sending: never while you are muted or paused, or while push to talk is up, and nobody's ring lights while the
+call is paused for you. The ring lights at 0 % too, from the audio dilla decodes (the same as while you are deafened),
+even though nothing plays.
 
 **Any sound from a microphone lights the ring.** A ring lights whenever sound from someone's microphone reaches you,
 even background noise, a cough or a short sound, and it still lights while you are deafened. Screen-share sound does not
@@ -230,9 +230,9 @@ they work while another window has focus too. The switch is kept per device and 
   Monitoring". On Windows a key another program sends (an AutoHotkey script, a mouse's own utility) counts like one you
   press, as in Discord, so a program that sends the bound key can trigger it; a key sent by a program with fewer rights
   than Dilla (such as a browser's sandboxed page process) does not.
-- **Linux with Wayland:** Dilla uses the desktop's GlobalShortcuts portal (KDE Plasma 5.27 or newer, GNOME 48 or newer,
-  Hyprland). The desktop shows its own dialog, and asks again only when you change a binding. Where the portal is
-  missing the switch is unavailable, and says why.
+- **Linux with Wayland:** Dilla uses the desktop's own service for shortcuts, the GlobalShortcuts portal (KDE Plasma
+  5.27 or newer, GNOME 48 or newer, Hyprland). The desktop shows its own dialog, and asks again only when you change a
+  binding. Where the portal is missing the switch is unavailable, and says why.
 
 With the switch off, a push-to-talk key held when the window loses focus is released; with it on, it stays held until
 you let go.
@@ -285,7 +285,7 @@ Settings → Voice & audio has these groups:
   meter shows your level in 50 segments; the white line is the **sensitivity threshold**: dilla sends your voice only
   while the level is over it. The pill says "Not testing", "You’re being heard" or "Too quiet to send", with the level and
   the threshold in dB beside it. With **Set sensitivity automatically** on (the default), dilla puts the line 18 dB over
-  your room's noise (between −38 and −30 dB) and keeps it there as the room changes. A voice quieter than −38 dBFS is cut.
+  your room's noise (between −38 and −30 dB) and keeps it there as the room changes. A voice quieter than −38 dB is cut.
   The automatic line is stricter than before: speech from across the room or from another room, and steady background
   noise, no longer get through. If you talk softly and others can't hear you, turn it off and set the sensitivity yourself, or use push to talk.
   Turn it off to drag the line yourself, or move it with the arrow keys (1 dB) and Page Up and Page Down (10 dB). A
@@ -391,7 +391,9 @@ On Linux with Wayland the system picks the window or screen: the dialog says "Yo
 window or screen" and has no tiles: set the sound and the quality, then **Continue**, and the system's own dialog opens
 next. The system does not tell Dilla which window you pick, so the sound row lists **All apps** and the applications playing now. Cancelling either dialog shares nothing.
 
-Cancelling the screen, window or camera picker (the system's own, or dilla's) shows no notice: nothing is shared, and the call stays as it was.
+Cancelling the screen, window or camera picker (the system's own, or dilla's) shows no notice: nothing is shared, and
+the call stays as it was. If a share or a camera cannot start for another reason, a notice says "not available here":
+press **Share** or **camera** again, or pick something else.
 
 ![Where the system picks: sound and quality first, then Continue](screenshots/share-system-picks.png)
 
@@ -427,8 +429,8 @@ the app stays smooth while a share or a camera plays.
 
 A share is its own tile, "{name} · screen", beside the person's own tile, so with the camera and a share both on, a
 person has two tiles ([The stage](#the-stage)). Your own share tile says "Sharing without sound", with **Add sound**,
-when it has none. A window share looks for its application's sound for 20 seconds, and sound from outside the window's
-process tree is not found automatically. If a share has no sound, Dilla tells the person sharing and shows a
+when it has none. A window share looks for its application's sound for 20 seconds, and sound that a separate
+program makes is not found automatically. If a share has no sound, Dilla tells the person sharing and shows a
 crossed-out speaker on the screen tile for everyone watching. Each person's stream also gets its own volume and mute.
 
 A Share or camera press right after you join a call or move to another one is no longer lost, a stop always applies at
@@ -712,9 +714,9 @@ checks every device again.
 | "{bot} isn't playing music here." | A music control reached a Bot that is not playing in this call (the notice shows the Bot's name where it says {bot}). Start something first, then try the control again |
 | "Voice moved to your other device." | You joined voice on another of your devices, and this one gave it up. It does not rejoin; join again to take it back |
 
-A call can also end without your leaving it: the connection did not come back, someone removed you from the server, or
-the call was closed. The call panel then goes, you hear the leave sound, and no line says why. Join again if you
-can still open the channel.
+A call can also end without your leaving it. The call panel then goes and you hear the leave sound. If someone removed
+you from the server, a banner says "You are no longer in {server}." If the connection did not come back or the call was
+closed, no line says why: join again if you can still open the channel.
 
 If your connection drops while only the Bot is in the call with you, you can't get back into that call: the Bot can't
 let you back in, so the server ends the call first. That usually takes about a minute. It can take up to about three
@@ -731,7 +733,8 @@ Check that you are not deafened, the output device in Settings → Voice & audio
 ## Known limits
 
 - No voice on a phone: there is no phone app yet.
-- Shortcuts in other apps are unavailable on a Wayland desktop without the GlobalShortcuts portal.
+- Shortcuts in other apps are unavailable on a Wayland desktop that has no service for them (the GlobalShortcuts
+  portal).
 - Shortcuts in other apps follow your current keyboard layout on X11, Windows and macOS. A key your layout lacks falls back to the US key position, and if neither works the row says "This key isn’t on your current keyboard layout". If that US key is taken by a shortcut bound by character, the row says "Another shortcut uses this key on your current keyboard layout".
 - No ring while dilla is closed.
 - No preview frames and no captions for videos; only the listed types play.

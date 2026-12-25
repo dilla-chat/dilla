@@ -105,7 +105,7 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 **Settings and moderation**
 
 - A ban shows its details: who, when, why and for how long.
-- Server settings → Welcome messages sets the channel and text the Bot welcomes new members with.
+- Server settings → New members sets the channel and text the Bot welcomes new members with.
 - Check boxes keep the Electron app's size, and the bio field in your profile can be dragged taller by its corner grip.
 - Compact message density applies to the whole app.
 - GIFs animate in the picker, in messages and in the preview, and stay still under reduced motion. A GIF in a message
@@ -360,8 +360,8 @@ what the client still does not do.
   lost. A deb, rpm, AUR or tar.gz install only says that a new version is available: update it with your package
   manager or from the release page. An alpha before the first signed one does not check: download the next alpha by
   hand. From alpha.28 on, Dilla gets its updates from the new feed. Older versions update to alpha.28 first. Linux has an AppImage, a tar.gz, a deb, an rpm and an AUR recipe (a release file, not on the AUR).
-- **Screen capture and camera:** sharing a screen or a window works. Share opens the share panel above the Share button
-  (quality and frame rate); Go live opens Dilla's picker with a thumbnail of every screen and window. On KDE Plasma
+- **Screen capture and camera:** sharing a screen or a window works. Share opens one dialog, **Share your screen**, with
+  a thumbnail of every window and screen, the sound others hear, and the quality. On KDE Plasma
   (Wayland) the picker is Dilla's own too: Plasma 6.8 or newer needs nothing, and Plasma 6.0 to 6.7 needs the deb, rpm
   or AUR package installed (Plasma trusts the installed app; the AppImage and the tar.gz get the system's dialog there).
   Elsewhere on Wayland (GNOME, and a Flatpak or Snap build) the system's own dialog chooses what to share, every time; before it opens, Dilla asks which application's sound to share, with "No sound" first. On macOS the first share asks for Screen Recording
@@ -370,36 +370,40 @@ what the client still does not do.
   of one application on Linux, on Windows 10 version 2004 (build 19041) or newer, and on macOS 14.2 or newer. On an
   older Windows or macOS the share has no application sound and the picker shows no Sound row. You set the sound in the share dialog,
   before the share starts. Pick a window and Dilla brings that window's application's sound automatically ("{app}'s
-  sound"); you can switch it off with "No sound". Pick a screen and it brings every application's sound except Dilla's
-  own (**All apps**, on Linux, where application audio exists), or just one application playing now, or none. Your
-  choice, and the quality, are remembered for the next share. Dilla's own sound is never shared. If a share has no sound, the share panel says so while you share. macOS may ask for
+  sound"); you can switch it off with "No sound". Pick a screen and no sound is shared unless you choose **All
+  apps** (every application's sound except Dilla's own, on Linux only) or one application playing now. The quality is
+  remembered for the next share; the sound is not. Dilla's own sound is never shared. If a share has no sound, your
+  share tile says "Sharing without sound". macOS may ask for
   permission to record system audio the first time. The camera works on Linux, Windows and macOS (the built-in camera,
   an external one, and Continuity Camera on macOS 14 or newer). Your own tiles show what you send: your share, and your
   camera mirrored as a mirror shows you (the others see it the right way round).
-- **Screen readers:** the app exposes itself to Orca, VoiceOver and NVDA through AccessKit: every control is named, the shell has
-  its landmarks (servers, channels, the message log, the call controls), messages are read with their author and time,
-  and new messages, rings, joining or leaving a call and the microphone and sound switches are announced. Tab reaches
-  the newest message; Up, Down, Home and End step through the messages, Tab reaches the focused message's actions and
-  Escape goes back to the composer. A message's focus ring shows when the keyboard reaches it, and its menu has **copy text**. A
-  thread's messages are one Tab stop: Up, Down, Home and End move between them, a `#channel` link in the focused message is one more stop, and Shift+F10 opens a message's menu. The recovery key and an authenticator's setup key are read out only on request: Tab to "Read aloud" beside them
-  (shown while it has the focus) and press it; the key is read once, in groups of four.
+- **Screen readers:** the app exposes itself to Orca, VoiceOver and NVDA (through AccessKit): every control is named,
+  the shell has its landmarks (servers, channels, the message log, the call controls), messages are read with their
+  author and time, and new messages, rings, joining or leaving a call and the microphone and sound switches are
+  announced. Tab reaches the newest message; Up, Down, Home and End step through the messages, Tab reaches the focused
+  message's actions and Escape goes back to the composer. A message's focus ring shows when the keyboard reaches it,
+  and its menu has **copy text**. A thread's messages are one Tab stop: Up, Down, Home and End move between them, a
+  `#channel` link in the focused message is one more stop, and Shift+F10 opens a message's menu. The recovery key and
+  an authenticator's setup key are read out only on request: Tab to "Read aloud" beside them (shown while it has the
+  focus) and press it; the key is read once, in groups of four.
 - **Shortcuts in other apps:** the **Shortcuts work in other apps** switch in Settings → Keyboard (per device, off by
   default) makes mute, deafen and push to talk work while another window has focus. On X11, Windows and macOS Dilla
   observes the keys without taking them; macOS asks for Input Monitoring once ("Allow Dilla in System Settings →
   Privacy & Security → Input Monitoring"). On Windows a key another program sends (an AutoHotkey script, a mouse's own
-  utility) counts like one you press, as in Discord, so any program that sends the bound key can trigger it; a key sent
-  by a program with fewer rights than Dilla (such as a browser's sandboxed page process) does not. On Wayland Dilla
-  uses the desktop's GlobalShortcuts portal (KDE Plasma 5.27 or newer, GNOME 48 or newer, Hyprland): the desktop shows
-  its own dialog and asks again only when a binding changes. Where the portal is missing the switch is unavailable and
-  says why. With the switch off, a push-to-talk key is released when the window loses focus. On X11, Windows and macOS
-  a key is matched by the character it types on your current keyboard layout, and follows you when you switch layouts.
-  If that layout has no such character, the key where a US keyboard has it is used, so Ctrl+Shift+M still mutes on a
-  Russian layout and Ctrl+1 works on AZERTY. If neither works, the row says "This key isn’t on your current keyboard
-  layout". If a fallback key would collide with a key bound by character, the one bound by character wins and the other
-  row says "Another shortcut uses this key on your current keyboard layout". Wayland is unchanged: the portal decides.
+  utility) counts like one you press, as in Discord, so any program that sends the bound key can trigger it; a key
+  sent by a program with fewer rights than Dilla (such as a browser's sandboxed page process) does not. On Wayland
+  Dilla uses the desktop's own service for shortcuts, the GlobalShortcuts portal (KDE Plasma 5.27 or newer, GNOME 48
+  or newer, Hyprland): the desktop shows its own dialog and asks again only when a binding changes. Where the portal
+  is missing the switch is unavailable and says why. With the switch off, a push-to-talk key is released when the
+  window loses focus. On X11, Windows and macOS a key is matched by the character it types on your current keyboard
+  layout, and follows you when you switch layouts. If that layout has no such character, the key where a US keyboard
+  has it is used, so Ctrl+Shift+M still mutes on a Russian layout and Ctrl+1 works on AZERTY. If neither works, the
+  row says "This key isn’t on your current keyboard layout". If a fallback key would collide with a key bound by
+  character, the one bound by character wins and the other row says "Another shortcut uses this key on your current
+  keyboard layout". Wayland is unchanged: the portal decides.
 - **Video playback speed:** a speed other than Normal changes the pitch of the sound.
-- **Picture in picture on Wayland:** the window opens, but the compositor decides whether it stays above the others
-  (as for any window); on X11 it stays on top but cannot be dragged.
+- **Picture in picture on Wayland:** the window opens, but the system (the compositor) decides whether it stays above
+  the others (as for any window); on X11 it stays on top but cannot be dragged.
 
 ## Notifications
 
