@@ -1961,7 +1961,7 @@ own `message.deleted`, or its deleted row in catch-up, wipes a hidden message li
 other; who removed it is still unknown. The client does not go back to an unverified
 entry by itself.
 
-Some text can outlast a deletion in the device's encrypted store. None of it is shown.
+Some text can outlast a deletion in the device's encrypted store. None of it is shown, but for the known gap named last.
 
 - An edit names its message by the message's id, so an edit whose message was deleted
   before its id was stored here keeps its text. That is so when the instance deleted the
@@ -1974,11 +1974,17 @@ Some text can outlast a deletion in the device's encrypted store. None of it is 
 - A long post from the archive or from shared history, over 4,000 bytes, waits for the
   instance's attestation of its sender's account kind. The author's own delete names an id
   that is not stored while the post waits, so the text stays until the attestation comes,
-  for good if it never does; the post is then stored and deleted in one step. A deletion
-  that names the message's `seq` (a verified removal, the instance's, or the archive's
-  deletion entry) takes the waiting post at once.
+  for good if it never does. If the attestation says that the sender is not a Bot, the post
+  is dropped and never stored. If it says Bot, the post is stored, and a delete at least as
+  trusted as the post applies in the same step. A deletion that names the message's `seq`
+  (a verified removal, the instance's, or the archive's deletion entry) takes the waiting
+  post at once.
 
-What waits in the last two cases stays on the device: neither the archive nor shared
+Known gap: when the post comes from the archive and its author's delete only from shared
+history, the delete is less trusted than the post and does not count (`06` § Archive,
+"Merging"). The deleted post is then stored and shown.
+
+What waits, as in the last two points of the list, stays on the device: neither the archive nor shared
 history reads it.
 
 An instance that forges entries can therefore hide messages one by one, one entry for
