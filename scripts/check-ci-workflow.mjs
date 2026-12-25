@@ -2451,9 +2451,9 @@ const PAGES_COMMIT = /pages-branch\.mjs commit "\$RUNNER_TEMP\/pages" (\S+) /g;
  * listed. store-submit (after publish, a desktop-v tag only, in desktop-release with id-token: write) alone names the
  * MS_STORE_* vars and the fallback secret, in its one step "Submit to the Microsoft Store"; feed never waits for it.
  */
-export const GPUI_SIGN_JOBS = ['gate', 'build-mac', 'build-win', 'sign', 'attach', 'publish', 'store-submit', 'feed'];
+export const GPUI_SIGN_JOBS = ['gate', 'build-mac', 'build-win', 'starved-watchdog', 'sign', 'attach', 'publish', 'store-submit', 'feed'];
 export const GPUI_SIGN_NEEDS = {
-  'build-mac': ['gate'], 'build-win': ['gate'], sign: ['gate', 'build-mac', 'build-win'], attach: ['gate', 'build-mac', 'build-win', 'sign'],
+  'build-mac': ['gate'], 'build-win': ['gate'], 'starved-watchdog': ['gate'], sign: ['gate', 'build-mac', 'build-win'], attach: ['gate', 'build-mac', 'build-win', 'sign'],
   // The hold: publish needs only the gate and the completed draft; feed and store-submit need publish, never attach.
   publish: ['gate', 'attach'],
   'store-submit': ['gate', 'build-win', 'publish'],
@@ -2463,6 +2463,8 @@ export const GPUI_SIGN_NEEDS = {
 export const GPUI_SIGN_STORE_SUBMIT_IF = "startsWith(needs.gate.outputs.tag, 'desktop-v') && needs.gate.outputs.dry_run == 'false'";
 export const GPUI_SIGN_IF = {
   gate: "github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'",
+  // Skipped, not failed, on a later attempt: it must never turn a run red.
+  'starved-watchdog': 'github.run_attempt == 1',
   'store-submit': GPUI_SIGN_STORE_SUBMIT_IF,
   feed: "needs.gate.outputs.dry_run == 'false'",
 };
@@ -2483,6 +2485,8 @@ const GPUI_SIGN_PERMISSIONS = {
   gate: { contents: 'write', actions: 'read', issues: 'read', attestations: 'read' },
   'build-mac': { contents: 'read', 'id-token': 'write', attestations: 'write' },
   'build-win': { contents: 'read', 'id-token': 'write', attestations: 'write' },
+  // actions: write cancels this run; contents: read checks the script out.
+  'starved-watchdog': { actions: 'write', contents: 'read' },
   sign: { contents: 'read' },
   // contents: write, because a draft release and its files are visible only to a token that can write, and attach
   // uploads to it and publish takes it out of draft. Neither job gets anything else.
@@ -2675,10 +2679,33 @@ export const GPUI_SIGN_FIRST_ATTEMPT_JOBS = ['build-mac', 'build-win', 'sign', '
 export const GPUI_SIGN_RERUN_JOBS = ['publish', 'store-submit', 'feed'];
 const FIRST_ATTEMPT_STEP_KEYS = ['name', 'run', 'shell'];
 /**
- * The two jobs the old publish job was split into run where it ran, on the pinned Linux image: the split added no Mac
- * job, and a re-run of publish never waits for a Mac runner.
+ * starved-watchdog, whole (honest-labels plan, Task 11): it holds actions: write beside the jobs that hold the keys, so
+ * nothing may be added to it. It runs only its script from this workflow's own commit, names no secret and enters no
+ * environment. The marker step, by which ci-rerun-starved.mjs tells its cancel from a person's, comes before the cancel,
+ * and the cancel is last. continue-on-error: a watcher that broke never fails the run (releases-feed signs only after a
+ * successful one).
  */
-export const GPUI_SIGN_RUNS_ON = { attach: 'ubuntu-24.04', publish: 'ubuntu-24.04' };
+export const GPUI_SIGN_WATCHDOG = {
+  needs: ['gate'],
+  if: GPUI_SIGN_IF['starved-watchdog'],
+  'runs-on': 'ubuntu-24.04',
+  'timeout-minutes': 25,
+  'continue-on-error': true,
+  permissions: GPUI_SIGN_PERMISSIONS['starved-watchdog'],
+  steps: [
+    { uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { 'persist-credentials': false, 'sparse-checkout': 'scripts/ci-watchdog.py', 'sparse-checkout-cone-mode': false } },
+    { name: 'Wait until both builds have a runner', id: 'watch', run: 'python3 scripts/ci-watchdog.py sign-watch', env: { GH_TOKEN: '${{ github.token }}' } },
+    { name: 'A build job never got a runner', if: "steps.watch.outputs.starved == 'true'", run: 'echo "This run ends here; ci-rerun-starved dispatches a fresh one."' },
+    { name: 'Cancel this run', if: "steps.watch.outputs.starved == 'true'", run: 'python3 scripts/ci-watchdog.py sign-cancel', env: { GH_TOKEN: '${{ github.token }}' } },
+  ],
+};
+/** The jobs that write the draft or lead to it. Each needs both builds, so while a build is unplaced nothing has touched the draft. */
+const GPUI_SIGN_NEED_BOTH_BUILDS = ['sign', 'attach'];
+/**
+ * The two jobs the old publish job was split into run where it ran, on the pinned Linux image: the split added no Mac
+ * job, and a re-run of publish never waits for a Mac runner. The watchdog of the builds' runners runs there too.
+ */
+export const GPUI_SIGN_RUNS_ON = { 'starved-watchdog': 'ubuntu-24.04', attach: 'ubuntu-24.04', publish: 'ubuntu-24.04' };
 /**
  * Every key publish and its steps may hold (fix round 2, E). What is not here cannot be slipped in: `container:`,
  * `strategy:`, `defaults:`, `services:` and `outputs:` on the job, and on a step `shell:` (with `bash {0}` a failing
@@ -2814,7 +2841,7 @@ export function checkDesktopGpuiSignWorkflow(root) {
   allLines.forEach((line, i) => {
     checkActionReference(line, file, i + 1, problems);
     for (const { re, what } of FORBIDDEN) {
-      if (what === 'continue-on-error' && (isFirstAttestation(allLines, i) || isStoreSubmitEscape(allLines, i))) continue;
+      if (what === 'continue-on-error' && (isFirstAttestation(allLines, i) || isFailOpenJob(allLines, i))) continue;
       if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
     }
     if (/^\s*run:.*\$\{\{/.test(line)) problems.push(`${file}:${i + 1}: an expression is interpolated inline in a run command; pass it through env`);
@@ -2945,6 +2972,12 @@ export function checkDesktopGpuiSignWorkflow(root) {
   for (const [name, id] of [['build-mac', 'attest-mac'], ['build-win', 'attest-win']]) {
     for (const message of attestationProblems(jobs[name]?.steps ?? [], signAttested[name], id, name)) fail(message);
   }
+  if (!drSame(jobs['starved-watchdog'], GPUI_SIGN_WATCHDOG)) fail(`job "starved-watchdog" must be exactly ${JSON.stringify(GPUI_SIGN_WATCHDOG)}`);
+  // Its cancel is safe only while nothing has touched the draft, whatever GPUI_SIGN_NEEDS comes to say.
+  for (const name of GPUI_SIGN_NEED_BOTH_BUILDS) {
+    const needs = [jobs[name]?.needs ?? []].flat();
+    if (!['build-mac', 'build-win'].every((build) => needs.includes(build))) fail(`job "${name}" must need both build-mac and build-win: starved-watchdog cancels the run while one of them has no runner, which is safe only because nothing has touched the draft by then`);
+  }
   gpuiSignStoreProblems(jobs, stepText, fail);
   for (const message of gpuiSignHoldProblems(jobs, stepText)) fail(message);
   // feed checks a desktop-v tag's re-signed gpui-alpha/ against the branch after the clone and before the commit:
@@ -3024,13 +3057,14 @@ function gpuiSignHoldProblems(jobs, stepText) {
 }
 
 /**
- * store-submit's job-level `continue-on-error: true` (Windows Store plan Task 6, fix round 1, controller ruling I2): the
- * one job allowed to fail without failing the run, so releases-feed.yml (which signs only after a successful desktop sign
- * run) and ci-rerun-starved.yml never see a Store failure. Only that exact line, directly in the store-submit job.
+ * A job-level `continue-on-error: true`, for the two jobs allowed to fail without failing the run, so releases-feed.yml
+ * (which signs only after a successful desktop sign run) still signs: store-submit (Windows Store plan Task 6, fix round
+ * 1, controller ruling I2: ci-rerun-starved.yml never sees a Store failure either) and starved-watchdog, which only
+ * watches. Only that exact line, directly in one of those jobs.
  */
-function isStoreSubmitEscape(lines, i) {
+function isFailOpenJob(lines, i) {
   if (lines[i] !== '    continue-on-error: true') return false;
-  for (let j = i - 1; j >= 0; j--) if (/^ {2}[a-z][a-z-]*:\s*$/.test(lines[j])) return lines[j] === '  store-submit:';
+  for (let j = i - 1; j >= 0; j--) if (/^ {2}[a-z][a-z-]*:\s*$/.test(lines[j])) return ['  store-submit:', '  starved-watchdog:'].includes(lines[j]);
   return false;
 }
 
@@ -3435,8 +3469,11 @@ export function checkReleasesFeedWorkflow(root) {
  * the default branch, never re-run), its sole permission is actions: write (contents: read at most), it
  * re-runs attempt 1 only, checks out the default branch and never the triggering run's code, and takes the
  * run's id and attempt through env rather than inline in a command.
+ *
+ * Its if: lets a failed run through, and a cancelled one of desktop sign only (its starved-watchdog cancels its own run;
+ * the script asks for that job's marker step). The workflow is named by its path: workflow_run.name is the run's title.
  */
-const RERUN_STARVED_IF = "github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.conclusion == 'failure'";
+const RERUN_STARVED_IF = "github.event.workflow_run.run_attempt == 1 && (github.event.workflow_run.conclusion == 'failure' || (github.event.workflow_run.conclusion == 'cancelled' && github.event.workflow.path == '.github/workflows/desktop-sign.yml'))";
 const RERUN_STARVED_ENV = { RUN_ID: '${{ github.event.workflow_run.id }}', RUN_ATTEMPT: '${{ github.event.workflow_run.run_attempt }}', RUN_CONCLUSION: '${{ github.event.workflow_run.conclusion }}' };
 /** The branch a starved desktop sign run is dispatched afresh on (alpha.33 Task 2): the repository's, never the run's. */
 const RERUN_STARVED_DEFAULT_BRANCH = '${{ github.event.repository.default_branch }}';
@@ -3466,7 +3503,6 @@ export function checkRerunStarvedWorkflow(root) {
     if (job?.permissions !== undefined && !drSame(job.permissions, { actions: 'write' }) && !drSame(job.permissions, { actions: 'write', contents: 'read' })) fail('a job may hold only actions: write and contents: read');
     const steps = Array.isArray(job?.steps) ? job.steps : [];
     if (job?.if !== RERUN_STARVED_IF) fail(`the job's if must be exactly: ${RERUN_STARVED_IF}`);
-    if (/\|\|/.test(String(job?.if ?? ''))) fail("the job's if must not contain ||");
     const runStep = steps.find((step) => typeof step?.run === 'string' && step.run.includes('ci-rerun-starved.mjs'));
     if (!drSame(runStep?.env?.RUN_ID, RERUN_STARVED_ENV.RUN_ID) || !drSame(runStep?.env?.RUN_ATTEMPT, RERUN_STARVED_ENV.RUN_ATTEMPT) || !drSame(runStep?.env?.RUN_CONCLUSION, RERUN_STARVED_ENV.RUN_CONCLUSION)) {
       fail('the script step must pass RUN_ID, RUN_ATTEMPT and RUN_CONCLUSION from github.event.workflow_run through env');

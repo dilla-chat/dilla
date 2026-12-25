@@ -51,6 +51,9 @@
 #              gated commit's store-identity.json), the MSIX (a workflow artifact for the Store, never a release asset)
 #              and the win-x64 setup: the Inno Setup installer (unsigned, D10), or once listed the bridge
 #              (scripts/desktop-gpui-win-bridge.mjs)
+#   starved-watchdog  keyless, beside the two builds: when GitHub never gave one of them a runner it cancels this run at
+#              once, so ci-rerun-starved.yml dispatches a fresh one without waiting for the other build. Once both have
+#              a runner (normally within a minute) it ends. No job needs it, and its own failure never fails the run
 #   sign       desktop-release: the signed feed over all eight assets (scripts/desktop-gpui-feed.mjs; with windowsStore,
 #              the Store page, once build-win's Store gate says listed), and for a
 #              desktop-v tag the frozen gpui-alpha/ feed, read from gh-pages in its own step, re-signed
@@ -82,6 +85,7 @@
 # attempt only: a partial re-run would reuse the gate's outputs without re-running the gate, and these are the jobs that
 # hold a key or write the draft. For them a fresh dispatch is the retry, for as long as the draft holds only the gated
 # Linux files (attach has not uploaded yet).
+# starved-watchdog is skipped on a later attempt: the builds it watches cannot run on one.
 # The three jobs after attach (publish, store-submit, feed) may run on a later attempt of the same run. None of them
 # builds or signs, and none trusts the gate's outputs alone: publish checks the draft against the signed feed and
 # attach's SHA256SUMS before it acts, feed commits the same signed files and checks the release is public, and
@@ -430,6 +434,48 @@ jobs:
           path: ${{ runner.temp }}/win-dist
           if-no-files-found: error
           retention-days: 3
+
+  # GitHub cancels a hosted job it cannot place within about 15 minutes, and the run then went on until the other build
+  # was done: 10 minutes lost in run 51763116945, up to 35 when the Windows build is slow. This job ends such a run at
+  # once. Its cancel is safe only before attach. It fires only while a build has never had a runner, and sign and attach
+  # need both builds (pinned by scripts/check-ci-workflow.mjs), so nothing has touched the draft by then. It cancels for
+  # no other reason: a build that really failed is not its business, and when its own reads fail it stops watching.
+  #
+  # A job cannot cancel its run and be sure to finish, so the marker step has already succeeded when the cancel is asked
+  # for. ci-rerun-starved.mjs dispatches a fresh run for a cancelled one only when it finds that step: a person's cancel
+  # leaves none, and stops the release. The cancel therefore stays the last step.
+  #
+  # A failure of its own must never turn a release red, since releases-feed.yml signs only after a successful run: both
+  # script steps exit 0 whatever happens, the watch ends before the job's timeout, a failed checkout does not fail the run
+  # (the job-level key below), and the job-level if: skips the job on a re-run.
+  starved-watchdog:
+    needs: [gate]
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    continue-on-error: true
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci-watchdog.py
+          sparse-checkout-cone-mode: false
+      - name: Wait until both builds have a runner
+        id: watch
+        run: python3 scripts/ci-watchdog.py sign-watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: A build job never got a runner
+        if: steps.watch.outputs.starved == 'true'
+        run: echo "This run ends here; ci-rerun-starved dispatches a fresh one."
+      - name: Cancel this run
+        if: steps.watch.outputs.starved == 'true'
+        run: python3 scripts/ci-watchdog.py sign-cancel
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   sign:
     needs: [gate, build-mac, build-win]
