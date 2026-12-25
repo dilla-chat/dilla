@@ -148,6 +148,15 @@ async fn cached(c: &Client, community: CommunityId, asset: AssetId) {
     assert!(c.soundboard().clip(asset).is_some(), "the clip is held");
 }
 
+/// One step of a held catalog read ([`dilla_client::features::soundboard::CatalogHold`]): it reached the hold, or it
+/// ended. A read that never takes the hold, or never ends, fails here within [`WAIT`] instead of hanging the job.
+async fn held<T>(step: tokio::sync::oneshot::Receiver<T>, what: &str) -> T {
+    tokio::time::timeout(WAIT, step)
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+        .unwrap_or_else(|_| panic!("{what}: the held read is gone"))
+}
+
 async fn room(c: &Client, community: CommunityId) -> ChannelId {
     let s = wait_for(c, WAIT, "the room is listed", |s| {
         s.channel_named(community, "room").is_some()
@@ -410,9 +419,7 @@ async fn an_older_reconcile_never_publishes_over_a_newer_one() {
         let b = b.soundboard();
         tokio::spawn(async move { b.remove(c, AssetId([0; 16])).await })
     };
-    hold.reached
-        .await
-        .expect("a reconcile read the catalog and is held");
+    held(hold.reached, "a reconcile to read the catalog and be held").await;
     // Alice adds a sound: bob's newer reconciles list it, and it is downloaded.
     let asset = a
         .soundboard()
@@ -425,7 +432,7 @@ async fn an_older_reconcile_never_publishes_over_a_newer_one() {
         .send(())
         .expect("the held reconcile still waits");
     assert!(
-        !hold.landed.await.expect("the held reconcile ends"),
+        !held(hold.landed, "the held reconcile to end").await,
         "the older reconcile published over a newer one"
     );
     older.await.unwrap().expect("the remove answers");
@@ -479,9 +486,11 @@ async fn a_reconcile_that_read_before_a_favourite_toggle_does_not_undo_it() {
         .timeout(c, UserId(bob.user_id), TimeoutLength::TenMinutes)
         .await
         .expect("the timeout lands");
-    hold.reached
-        .await
-        .expect("a reconcile read the favourites and is held");
+    held(
+        hold.reached,
+        "a reconcile to read the favourites and be held",
+    )
+    .await;
     // Bob stars the sound.
     b.soundboard().set_favourite(c, asset, true);
     wait_for(&b, WAIT, "the star shows", starred).await;
@@ -490,7 +499,7 @@ async fn a_reconcile_that_read_before_a_favourite_toggle_does_not_undo_it() {
         .send(())
         .expect("the held reconcile still waits");
     assert!(
-        !hold.landed.await.expect("the held reconcile ends"),
+        !held(hold.landed, "the held reconcile to end").await,
         "the reconcile that read the favourites before the press published over it"
     );
     // Every publish queued before the volume's is applied by the time the volume shows.

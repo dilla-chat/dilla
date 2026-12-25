@@ -812,10 +812,17 @@ async fn apply(inner: &Arc<Inner>, keys: Vec<String>) {
     }
     let inner = inner.clone();
     let _ = tokio::task::spawn_blocking(move || {
+        let mut favourites = false;
         for key in keys {
-            if let Err(code) = apply_key(&inner, &key) {
-                log::warn!("sync: a synced setting was not applied: {code}");
+            match apply_key(&inner, &key) {
+                Ok(favourite) => favourites |= favourite,
+                Err(code) => log::warn!("sync: a synced setting was not applied: {code}"),
             }
+        }
+        // The stars are published once for the batch, after its last key and outside the pending lock: each publish
+        // may read a community's catalog again.
+        if favourites {
+            crate::features::soundboard::favourites_changed(&inner);
         }
     })
     .await;
@@ -824,7 +831,8 @@ async fn apply(inner: &Arc<Inner>, keys: Vec<String>) {
 /// Applies the synced setting `key` with the value its entry holds now, through the setters' own write path, recording
 /// nothing. A key with a local change still waiting for its record is left as it is: that record carries the newer
 /// stamp. The check and the preference write run under the pending lock, so no setter's change lands between them.
-fn apply_key(inner: &Arc<Inner>, key: &str) -> Result<(), String> {
+/// Answers whether it wrote a soundboard favourite: the caller publishes the stars ([`apply`]).
+fn apply_key(inner: &Arc<Inner>, key: &str) -> Result<bool, String> {
     let mut core = inner
         .engine()
         .core()
@@ -836,18 +844,19 @@ fn apply_key(inner: &Arc<Inner>, key: &str) -> Result<(), String> {
         .map_err(|e| e.code.to_owned())?
         .is_none()
     {
-        return Ok(());
+        return Ok(false);
     }
     let value = core
         .sync_setting_value(key)
         .map_err(|e| e.code.to_owned())?;
     let Some(change) = change_of(key, value.as_deref()) else {
-        return Ok(());
+        return Ok(false);
     };
     let pending = lock(&inner.sync_applier().pending);
     if pending.keys.contains_key(key) {
-        return Ok(());
+        return Ok(false);
     }
+    let favourite = matches!(change, Change::Favourite { .. });
     let appearance = |c: &mut ClientCore, k: &'static str, v: Option<&'static str>| {
         match v {
             Some(v) => c.setting_put(k, v),
@@ -889,7 +898,6 @@ fn apply_key(inner: &Arc<Inner>, key: &str) -> Result<(), String> {
                 inner.prefs().remove(&key)
             };
             written.map_err(|_| "E_PREFS".to_owned())?;
-            crate::features::soundboard::favourites_changed(inner);
             None
         }
         Change::AvatarRecord(value) => {
@@ -945,7 +953,7 @@ fn apply_key(inner: &Arc<Inner>, key: &str) -> Result<(), String> {
             s.profile.reduce_motion = motion;
         });
     }
-    Ok(())
+    Ok(favourite)
 }
 
 #[cfg(test)]
@@ -1152,5 +1160,64 @@ mod tests {
         ] {
             assert!(!is_synced(key), "{key}");
         }
+    }
+
+    /// A batch of soundboard favourites another device set: each key is written to the prefs, and the stars are
+    /// published once the last one is (one publish for the batch, not one per key).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_batch_of_synced_favourites_shows_every_star() {
+        use crate::features::soundboard::{AssetId, favourite_key};
+        use crate::state::soundboard::{Catalog, SoundEntry};
+        use crate::state::{AppState, CommunityId, UserId};
+        let community = CommunityId([1; 16]);
+        let assets = [AssetId([1; 16]), AssetId([2; 16])];
+        let mut state = AppState::default();
+        state.soundboard.catalogs.insert(
+            community,
+            Catalog {
+                entries: assets
+                    .iter()
+                    .map(|a| SoundEntry {
+                        asset: *a,
+                        name: String::new(),
+                        icon: String::new(),
+                        duration_ms: 100,
+                        uploader: UserId([2; 16]),
+                        suffix: 0,
+                        cached: true,
+                        bad: false,
+                        favourite: false,
+                    })
+                    .collect(),
+                complete: true,
+                live_refs: 2,
+            },
+        );
+        let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let (inner, mut published, _dir) =
+            crate::client::tests::offline_inner(store, state.clone());
+        let keys: Vec<String> = assets
+            .iter()
+            .map(|a| favourite_key(community, *a))
+            .collect();
+        {
+            let mut core = lock(inner.engine().core());
+            for key in &keys {
+                core.sync_setting_record(key, Some("1"), now_ms())
+                    .expect("the account's record holds the favourite");
+            }
+        }
+        apply(&inner, keys.clone()).await;
+        for key in &keys {
+            assert_eq!(inner.prefs().get::<String>(key).as_deref(), Some("1"));
+        }
+        published.apply(&mut state);
+        assert!(
+            state.soundboard.catalogs[&community]
+                .entries
+                .iter()
+                .all(|e| e.favourite),
+            "every synced star shows once the batch is applied"
+        );
     }
 }

@@ -230,7 +230,7 @@ fn leaving_a_community_drops_its_catalog_and_clips() {
         favourite_key(other, b),
         "notify.default".to_owned(),
     ];
-    let (gone, tombstones) = rt.forget_community(C, &keys);
+    let (gone, tombstones) = rt.forget_community(C, &keys, || {});
     assert!(gone.contains(&a) && !gone.contains(&b));
     assert_eq!(tombstones, vec![favourite_key(C, a)]);
     assert!(rt.clips.get(a).is_none());
@@ -505,7 +505,7 @@ fn a_download_finishing_after_forget_keeps_nothing() {
     let claimed = rt.claim(rt.plan(Instant::now()));
     assert_eq!(claimed.len(), 1);
     let generation = claimed[0].4;
-    let _ = rt.forget_community(C, &[]);
+    let _ = rt.forget_community(C, &[], || {});
     let nothing = || panic!("a clip that is not kept is not published");
     let pcm = || -> Arc<[i16]> { Arc::from(vec![1i16; 4]) };
     assert_eq!(rt.keep_download(C, a, pcm(), generation, nothing), None);
@@ -532,8 +532,8 @@ fn a_download_finishing_after_forget_keeps_nothing() {
 /// store before a download wrote it either lands before the download publishes, or does not land at all, and then the
 /// download says the catalog is to be read again. Published in the other order, the read's older `cached = false`
 /// came after the download's `cached = true`, and the sound stayed shown as not downloaded although its clip was held
-/// (the `timed_out_member_cannot_add_or_play` timeout of the client tests); a blob that failed validation stayed shown
-/// as still loading the same way.
+/// (likely the `timed_out_member_cannot_add_or_play` timeout of the client tests: the race is proven, its part in that
+/// failure is inferred); a blob that failed validation stayed shown as still loading the same way.
 #[test]
 fn a_catalog_publish_never_overwrites_the_download_it_did_not_see() {
     let rt = Arc::new(Runtime::new(ClipStore::memory()));
@@ -599,9 +599,18 @@ fn a_catalog_read_ending_after_a_newer_one_does_not_land() {
     let (theirs, ours) = (rt.start_read(other).seq, rt.start_read(C).seq);
     assert!(rt.end_read(C, ours, |_| {}));
     assert!(rt.end_read(other, theirs, |_| {}));
-    // A read in flight when its community is forgotten does not land after that; the next read of it does.
+    // A read in flight when its community is forgotten does not land after that; the next read of it does. The
+    // catalog's removal is queued under the order lock, so that next read's catalog is queued behind it.
     let late = rt.start_read(C).seq;
-    let _ = rt.forget_community(C, &[]);
+    let removed = AtomicUsize::new(0);
+    let _ = rt.forget_community(C, &[], || {
+        assert!(
+            rt.order.try_lock().is_err(),
+            "the removal is queued outside the order lock"
+        );
+        removed.fetch_add(1, Ordering::SeqCst);
+    });
+    assert_eq!(removed.load(Ordering::SeqCst), 1);
     assert!(!rt.end_read(C, late, |_| panic!(
         "a forgotten community's catalog is not published"
     )));
@@ -637,6 +646,262 @@ fn a_favourite_written_makes_the_catalog_reads_in_flight_older() {
     assert_eq!(again, [C, other].into());
     assert!(!rt.end_read(C, ours, |_| panic!("an older read landed")));
     assert!(!rt.end_read(other, theirs, |_| panic!("an older read landed")));
+}
+
+/// How long a call made on the UI thread may take while a clip write is held open. A free lock, a preference written
+/// and a queued publish take a few milliseconds, and the bound leaves a loaded runner room; a call that waits for the
+/// held write never returns within it.
+const UI_BOUND: Duration = Duration::from_secs(5);
+
+/// `f` on a thread of its own, as a click handler runs on the UI thread: its answer, if it returned within
+/// [`UI_BOUND`].
+fn within_bound<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(UI_BOUND).ok()
+}
+
+/// A download of `asset` of `community` at the end of its fetch, on a thread of its own: it has the state lock and
+/// waits in the clip store, whose connection the caller holds ([`ClipStore::busy`]). Answers what
+/// [`Runtime::keep_download`] answers once the caller lets the store go.
+fn download_held_in_the_store(
+    rt: &Arc<Runtime>,
+    community: CommunityId,
+    asset: AssetId,
+) -> std::thread::JoinHandle<Option<bool>> {
+    let download = {
+        let rt = rt.clone();
+        std::thread::spawn(move || {
+            rt.keep_download(community, asset, Arc::from(vec![1i16; 4]), 0, || {})
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rt.st.try_lock().is_ok() {
+        assert!(
+            Instant::now() < deadline,
+            "the download never took the state lock"
+        );
+        std::thread::yield_now();
+    }
+    download
+}
+
+/// An offline client's `Inner`, what it publishes, and the state that is applied to: `community`'s catalog lists
+/// `asset`, not downloaded and not starred.
+fn offline_listing(
+    community: CommunityId,
+    asset: AssetId,
+) -> (
+    Arc<Inner>,
+    crate::client::tests::Published,
+    crate::state::AppState,
+    tempfile::TempDir,
+) {
+    let rows = vec![CatalogRow {
+        asset,
+        blob: [8; 32],
+        size: 100,
+        name: "airhorn".into(),
+        icon: "📯".into(),
+        duration_ms: 1_500,
+        uploader: BOB,
+        suffix: 0,
+    }];
+    let mut state = crate::state::AppState::default();
+    state.soundboard.catalogs.insert(
+        community,
+        Catalog {
+            entries: entries_of(&rows, &HashSet::new(), &HashSet::new(), |_| false),
+            complete: true,
+            live_refs: 1,
+        },
+    );
+    let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    let (inner, published, dir) = crate::client::tests::offline_inner(store, state.clone());
+    (inner, published, state, dir)
+}
+
+/// Review I1: a star is pressed on the UI thread. It does not wait for a clip write: a download holds the state lock
+/// across its write to the clip store, which waits up to 10 s for the core's writes to the same database file. Nor
+/// does the publish of a synced favourite's star ([`favourites_changed`]), which ran under the lock every synced
+/// setter takes on the UI thread. The star shows while the clip is still being written.
+#[test]
+fn a_star_pressed_during_a_clip_write_does_not_wait_for_it() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let a = AssetId([7; 16]);
+    let (inner, mut published, mut state, _dir) = offline_listing(C, a);
+    let rt = inner.soundboard().clone();
+    let busy = rt.clips.busy();
+    let download = download_held_in_the_store(&rt, C, a);
+    let pressed = {
+        let soundboard = Soundboard {
+            inner: inner.clone(),
+        };
+        within_bound(move || soundboard.set_favourite(C, a, true)).is_some()
+    };
+    let synced = {
+        let inner = inner.clone();
+        within_bound(move || favourites_changed(&inner)).is_some()
+    };
+    published.apply(&mut state);
+    let starred = state.soundboard.catalogs[&C].entries[0].favourite;
+    drop(busy);
+    assert_eq!(
+        download.join().expect("the download ends"),
+        Some(false),
+        "the clip is kept, with no catalog read in flight"
+    );
+    assert!(pressed, "a star press waited for a clip write");
+    assert!(synced, "a synced favourite waited for a clip write");
+    assert!(
+        starred,
+        "the star does not show while the clip is being written"
+    );
+}
+
+/// A catalog read that starts while a download writes its clip is counted before the write is: it does not land over
+/// the download's own publish, and the download says the catalog is to be read again. Its start does not wait for the
+/// write either.
+#[test]
+fn a_catalog_read_started_during_a_clip_write_is_read_again() {
+    let rt = Arc::new(Runtime::new(ClipStore::memory()));
+    let a = AssetId([1; 16]);
+    let busy = rt.clips.busy();
+    let download = download_held_in_the_store(&rt, C, a);
+    let started = {
+        let rt = rt.clone();
+        within_bound(move || rt.start_read(C).seq)
+    };
+    drop(busy);
+    let again = download.join().expect("the download ends");
+    let read = started.expect("a catalog read's start waited for a clip write");
+    assert_eq!(
+        again,
+        Some(true),
+        "the read started before the write was counted: the catalog is read again"
+    );
+    assert!(!rt.end_read(C, read, |_| panic!(
+        "a read counted before the clip write publishes nothing"
+    )));
+    let next = rt.start_read(C).seq;
+    assert!(rt.end_read(C, next, |_| {}));
+}
+
+/// An offline client's `Inner` and what it publishes: no catalog is published, and its core answers an empty catalog
+/// for every community.
+fn offline() -> (
+    Arc<Inner>,
+    crate::client::tests::Published,
+    tempfile::TempDir,
+) {
+    let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    crate::client::tests::offline_inner(store, crate::state::AppState::default())
+}
+
+/// Waits until what `published` holds, applied to `state`, shows a catalog of `community`: only a catalog read that
+/// landed publishes one.
+async fn catalog_published(
+    published: &mut crate::client::tests::Published,
+    state: &mut crate::state::AppState,
+    community: CommunityId,
+    what: &str,
+) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        published.apply(state);
+        if state.soundboard.catalogs.contains_key(&community) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Review M5: a favourite written while a catalog read is in flight has that community's catalog read again
+/// ([`publish_favourites`]). The read in flight does not land, and it may have carried another change than the star:
+/// here only the second read publishes the community's catalog. A star pressed here reads its own community again, a
+/// synced favourite every community with a read in flight.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_favourite_written_beside_a_catalog_read_reads_the_catalog_again() {
+    let (inner, mut published, _dir) = offline();
+    let rt = inner.soundboard();
+    let mut state = crate::state::AppState::default();
+    let other = CommunityId([2; 16]);
+    let soundboard = Soundboard {
+        inner: inner.clone(),
+    };
+    let in_flight = rt.start_read(C).seq;
+    soundboard.set_favourite(C, AssetId([7; 16]), true);
+    assert!(!rt.end_read(C, in_flight, |_| panic!(
+        "a read from before the star publishes nothing"
+    )));
+    catalog_published(
+        &mut published,
+        &mut state,
+        C,
+        "the catalog was not read again after the star",
+    )
+    .await;
+    assert!(
+        !state.soundboard.catalogs.contains_key(&other),
+        "a star reads only its own community again"
+    );
+    let in_flight = rt.start_read(other).seq;
+    favourites_changed(&inner);
+    assert!(!rt.end_read(other, in_flight, |_| panic!(
+        "a read from before the synced favourite publishes nothing"
+    )));
+    catalog_published(
+        &mut published,
+        &mut state,
+        other,
+        "the catalog was not read again after the synced favourite",
+    )
+    .await;
+}
+
+/// Review M5: a download that ends while a catalog read is in flight reads the catalog again ([`downloaded`]), for a
+/// clip kept and for a blob that failed validation. The read in flight does not land, and it may have carried another
+/// change than the clip: here only the second read publishes the community's catalog. With no read in flight nothing
+/// is read again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_download_ending_beside_a_catalog_read_reads_the_catalog_again() {
+    let (inner, mut published, _dir) = offline();
+    let rt = inner.soundboard();
+    let mut state = crate::state::AppState::default();
+    let clip = || -> Option<Arc<[i16]>> { Some(Arc::from(vec![1i16; 4])) };
+    for (community, pcm) in [(C, clip()), (CommunityId([2; 16]), None)] {
+        let a = AssetId(community.0);
+        downloaded(&inner, community, a, 0, pcm.clone()).await;
+        published.apply(&mut state);
+        assert!(
+            !state.soundboard.catalogs.contains_key(&community),
+            "no catalog read was in flight: nothing is read again"
+        );
+        let in_flight = rt.start_read(community).seq;
+        downloaded(&inner, community, a, 0, pcm.clone()).await;
+        assert!(!rt.end_read(community, in_flight, |_| panic!(
+            "a read from before the download's write publishes nothing"
+        )));
+        // The download waits for its own second read, so that read's publish is queued by now.
+        published.apply(&mut state);
+        assert!(
+            state.soundboard.catalogs.contains_key(&community),
+            "the catalog was not read again after the download (kept: {})",
+            pcm.is_some()
+        );
+        assert_eq!(
+            (rt.clips.get(a).is_some(), rt.clips.is_bad(a)),
+            (pcm.is_some(), pcm.is_none())
+        );
+    }
 }
 
 /// Round 1, m2: a join that keeps failing backs off (10 s doubling to 10 min) and stops on a final refusal.

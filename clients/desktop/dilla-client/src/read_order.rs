@@ -1,5 +1,6 @@
-//! Which of several concurrent reads of one thing may still land: the structure reads ([`crate::client`]) and the open
-//! thread's reads ([`crate::features::threads`]).
+//! Which of several concurrent reads of one thing may still land: the structure reads ([`crate::client`]), the open
+//! thread's reads ([`crate::features::threads`]) and the reads of a community's soundboard catalog
+//! ([`crate::features::soundboard`]).
 
 /// Reads of one thing run concurrently, so they may end out of order: a read that began before a change can end after one
 /// that began later and saw it. Only an answer newer than the last one shown lands; an older one finishing late would put
@@ -18,9 +19,10 @@ impl ReadOrder {
         self.started
     }
 
-    /// A local write of the community or channel list (controller.ts `listWritten`): every read started so far counts as
-    /// older than it, so one still in flight is not applied over it. Answers whether one may be in flight (started after
-    /// the last one shown): it may also carry another change than this write, so the structure is to be read again.
+    /// A write of what the reads read, made here: of the community or channel list (controller.ts `listWritten`), or,
+    /// for a soundboard catalog, of the clip store or a favourite, or its community forgotten. Every read started so far
+    /// counts as older than it, so one still in flight is not applied over it. Answers whether one may be in flight
+    /// (started after the last one shown): it may also carry another change than this write, so it is to be read again.
     pub(crate) fn written(&mut self) -> bool {
         let pending = self.started > self.shown;
         self.started += 1;
