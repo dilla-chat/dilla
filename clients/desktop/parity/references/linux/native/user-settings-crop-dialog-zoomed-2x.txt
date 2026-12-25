@@ -36,4 +36,4 @@ Save
 SUPPORT
 About & updates
 Diagnostics
-Dilla 0.2.0-alpha.47
+Dilla 0.2.0-alpha.48
