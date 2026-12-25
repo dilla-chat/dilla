@@ -1,7 +1,7 @@
 name: mobile
-# The phone apps (clients/ios, clients/android, and what they share in clients/phone-core). No phone job yet: the jobs
-# land with the code they build. A phone job needs `changes`, carries its gate (JOB_GATES.mobile in
-# scripts/ci-areas.mjs) and is listed in mobile-ok's needs.
+# The phone apps (clients/ios, clients/android, and what they share in clients/phone-core). The jobs that build them land
+# with the code they build. A phone job needs `changes`, carries its gate (JOB_GATES.mobile in scripts/ci-areas.mjs) and
+# is listed in mobile-ok's needs.
 # The workflow runs on every pull request and push to main, like server.yml and desktop-gpui.yml, so mobile-ok always
 # reports. A change that touches no phone file skips every phone job, and a skip passes: mobile-ok holds up no other work.
 on:
@@ -40,11 +40,26 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
 
+  # The design's values, words and icons as code (clients/phone-core/design): the generated files are current, every text
+  # of the artboards has a source, and no view holds a text, a colour or a length of its own. Node alone, no npm ci.
+  design:
+    needs: [changes]
+    if: needs.changes.outputs.mobile != 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: .nvmrc
+      - run: node --test scripts/gen-phone-design.test.mjs scripts/check-phone-sources.test.mjs
+      - run: npm run check:phone-design
+      - run: node scripts/check-phone-sources.mjs
+
   # One check for the whole workflow, by the rule of server-ok and desktop-gpui-ok (OK_NEEDS_STEP in
   # scripts/check-ci-workflow.mjs): every job it needs ended success or skipped, and at least one succeeded. It has no
   # watcher rule, because this workflow has no ci-watchdog.
   mobile-ok:
-    needs: [changes]
+    needs: [changes, design]
     if: always()
     runs-on: ubuntu-latest
     steps:

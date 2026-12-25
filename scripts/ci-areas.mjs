@@ -17,7 +17,8 @@ import { fileURLToPath } from 'node:url';
  * - desktop: the GPUI desktop client (clients/desktop/) and the scripts
  *   desktop-gpui.yml and the desktop release flows run.
  * - mobile: the phone apps (clients/ios/, clients/android/, what they share in clients/phone-core/, the data of their
- *   design) and the scripts mobile.yml runs. The desktop's strings are both clients' (the phones take their shared words from them).
+ *   design) and the scripts mobile.yml runs. The desktop's strings are both clients' (the phones take their shared words
+ *   from them), and so are its fonts.
  * Every file under scripts/ is named by a rule (the guard test in ci-areas.test.mjs): a script both products' CI
  * runs, and CI machinery itself (this table, the workflow checker, ci:local, the release gates), is `ci`.
  * - server-contract: everything the test host (cmd/dilla-testhost) builds from: every Go package under internal/ and
@@ -103,7 +104,7 @@ export const PATH_RULES = [
   { areas: ['desktop'], patterns: ['scripts/gen-gpui-*', 'scripts/behaviour-gates*', 'scripts/check-ui-copy*', 'scripts/check-log-privacy*', 'scripts/gen-emoji-data.mjs', 'scripts/mac-*.swift'] },
   // The phones' generator and source check, and the tool that shoots their screens. The desktop's string generator is theirs
   // too: they take the words both clients share through it.
-  { areas: ['mobile'], patterns: ['scripts/gen-phone-*', 'scripts/check-phone-*', 'scripts/phone-shots*', 'scripts/gen-gpui-strings*'] },
+  { areas: ['mobile'], patterns: ['scripts/gen-phone-*', 'scripts/check-phone-*', 'scripts/phone-shots*', 'scripts/testdata/phone-*', 'scripts/gen-gpui-strings*'] },
   // The desktop packaging, smoke and store steps of desktop-gpui.yml (gpui-linux, gpui-mac-package, gpui-win-package)
   // and of desktop-release.yml, desktop-sign.yml and store-submit.yml; the Linux apt and LLVM installers only desktop jobs run.
   { areas: ['desktop'], patterns: ['scripts/desktop-gpui-*', 'scripts/desktop-third-party*', 'scripts/check-desktop-release-binary*', 'scripts/check-exe-icon*', 'scripts/fetch-libwebrtc*', 'scripts/ci-hdiutil*', 'scripts/ci-apt-*', 'scripts/ci-audio-server.sh', 'scripts/msix-logos*', 'scripts/store-identity*', 'scripts/msstore-*'] },
@@ -120,7 +121,8 @@ export const PATH_RULES = [
   { areas: ['lock'], patterns: ['Cargo.lock'] },
   { areas: ['shared'], patterns: ['core/**', 'testkit/**', 'protocol/**', 'Cargo.*', 'rust-toolchain.toml', 'deny.toml', '.cargo/**', 'package.json', 'package-lock.json', '.nvmrc', 'packages/protocol-vectors/**'] },
   { areas: ['desktop'], patterns: ['clients/desktop/**', 'experiments/**'] },
-  { areas: ['mobile'], patterns: ['clients/ios/**', 'clients/android/**', 'clients/phone-core/**', 'clients/desktop/strings/**'] },
+  // The phones take words from the desktop's strings, and ship copies of its fonts (gen-phone-design.test.mjs compares them).
+  { areas: ['mobile'], patterns: ['clients/ios/**', 'clients/android/**', 'clients/phone-core/**', 'clients/desktop/strings/**', 'clients/desktop/dilla-desktop-ui/assets/fonts/**'] },
   // What cmd/dilla-testhost builds from, which dilla-client's real-server suites run against. `go list -deps
   // ./cmd/dilla-testhost` reaches far beyond the wire-facing packages (internal/store, internal/web, internal/bot/...,
   // internal/ops, internal/obs and more) and no other cmd/ package, so every Go package under internal/ counts (fix
@@ -207,7 +209,8 @@ export function gpuiLinuxShards(eventName, outputs, { bot: withBot = true } = {}
  * - sharded: jobs gated through their shard matrix (gpuiLinuxShards), not through JOB_GATES.
  * - after: jobs that run after the ok check and so are outside its verdict (desktop-gpui's nightly-report).
  * - mirrored: `npm run ci:local` mirrors the workflow job by job (JOB_MAP in scripts/ci-local-plan.mjs). desktop-gpui
- *   is not mirrored: ci:local runs the GPUI crates as one extra job (EXTRA_JOBS['desktop-gpui']). mobile has no job to mirror.
+ *   is not mirrored: ci:local runs the GPUI crates as one extra job (EXTRA_JOBS['desktop-gpui']). mobile is not
+ *   mirrored either.
  */
 export const WORKFLOWS = {
   server: { file: 'server.yml', name: 'server', ok: 'server-ok', nightly: false, sharded: [], after: [], mirrored: true, always: ['ci-watchdog', 'changes', 'docs', 'server-work-complete', 'server-ok'] },
@@ -254,8 +257,10 @@ export const JOB_GATES = {
     'gpui-mac-package': ['desktop'],
     'gpui-win-package': ['desktop'],
   },
-  // No phone job yet: mobile.yml holds its infrastructure only.
-  mobile: {},
+  mobile: {
+    // The generated values, words and icons, and the check of the phones' sources. The jobs that build the apps join it.
+    design: ['mobile'],
+  },
 };
 
 /**

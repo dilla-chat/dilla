@@ -1942,12 +1942,12 @@ for (const [workflow, text] of [['server', REAL_SERVER]]) {
   });
 }
 
-// mobile.yml (the phone screens plan, Task 1): the phones' own check. It has no watcher and no barrier, and holds no phone
-// job yet; whatever a change touches, mobile-ok reports, and it is green when the phones' area is off.
+// mobile.yml (the phone screens plan, Tasks 1 and 2): the phones' own check. It has no watcher and no barrier; whatever a
+// change touches, mobile-ok reports, and it is green when the phones' area is off.
 const mobileProblems = (change) => checkMobileWorkflow(workflowsRoot({ 'mobile.yml': change }));
 
 test('mobile.yml holds its change filter and its ok check, and the checker is wired to it', () => {
-  assert.deepEqual(REQUIRED_JOBS.mobile, ['changes', 'mobile-ok']);
+  assert.deepEqual(REQUIRED_JOBS.mobile, ['changes', 'design', 'mobile-ok']);
   assert.deepEqual(checkMobileWorkflow(REPO_ROOT), []);
   const cli = spawnSync(process.execPath, [SCRIPT_PATH, workflowsRoot({ 'mobile.yml': (text) => mustChange(text, 'name: mobile\n', 'name: phones\n') })], { encoding: 'utf8' });
   assert.notEqual(cli.status, 0);
@@ -1958,18 +1958,26 @@ test('mobile-ok reports on every change, and passes when no phone job had to run
   const { jobs } = yaml.load(readFileSync(join(REPO_ROOT, '.github', 'workflows', 'mobile.yml'), 'utf8'));
   const ok = jobs['mobile-ok'];
   assert.equal(ok.if, 'always()');
-  assert.deepEqual(ok.needs, ['changes']);
+  assert.deepEqual(ok.needs, ['changes', 'design']);
   for (const github of [SAME_REPO_PR, FORK_PR, MAIN_PUSH]) {
-    assert.equal(okJobPasses(ok, { changes: { result: 'success' } }, github), true);
-    assert.equal(okJobPasses(ok, { changes: { result: 'success' }, android: { result: 'skipped' } }, github), true, 'a phone job skipped by its area');
-    for (const result of ['failure', 'cancelled', 'abandoned']) assert.equal(okJobPasses(ok, { changes: { result } }, github), false, result);
+    assert.equal(okJobPasses(ok, { changes: { result: 'success' }, design: { result: 'success' } }, github), true);
+    assert.equal(okJobPasses(ok, { changes: { result: 'success' }, design: { result: 'skipped' } }, github), true, 'a phone job skipped by its area');
+    for (const result of ['failure', 'cancelled', 'abandoned']) {
+      assert.equal(okJobPasses(ok, { changes: { result }, design: { result: 'skipped' } }, github), false, `changes ${result}`);
+      assert.equal(okJobPasses(ok, { changes: { result: 'success' }, design: { result } }, github), false, `changes green, design ${result}`);
+    }
   }
   for (const [what, from, to, needle] of [
     ['a paths filter on pull requests', '  pull_request:\n', "  pull_request:\n    paths: ['clients/ios/**']\n", 'with no paths'],
     ['no pull request at all', '  pull_request:\n', '', 'with no paths'],
     ['a schedule', '  pull_request:\n', "  pull_request:\n  schedule:\n    - cron: '17 2 * * *'\n", 'with no paths'],
     ['an ok job that a failed need skips', '    if: always()\n', '', 'job "mobile-ok" must carry the job-level if: always()'],
-    ['an ok job that needs nothing', '    needs: [changes]\n', '    needs: []\n', 'job "mobile-ok" must list every other job'],
+    ['an ok job that needs nothing', '    needs: [changes, design]\n', '    needs: []\n', 'job "mobile-ok" must list every other job'],
+    ['an ok job that leaves a phone job out', '    needs: [changes, design]\n', '    needs: [changes]\n', 'job "mobile-ok" must list every other job'],
+    ['a phone job without its gate', "    if: needs.changes.outputs.mobile != 'false'\n", '', 'job "design"'],
+    ['the stale check gone', '      - run: npm run check:phone-design\n', '', 'job "design" is missing: - run: npm run check:phone-design'],
+    ['the source check gone', '      - run: node scripts/check-phone-sources.mjs\n', '', 'job "design" is missing: - run: node scripts/check-phone-sources.mjs'],
+    ['one test file gone', ' scripts/check-phone-sources.test.mjs\n', '\n', 'job "design" is missing: - run: node --test'],
     ['the needs rule gone', NEW_OK_STEP, '', 'job "mobile-ok" must pass only when every needed job ended success or skipped'],
     ['an area missing from the filter', '      mobile: ${{ steps.areas.outputs.mobile }}\n', '', 'job "changes" is missing: mobile:'],
     ['no change filter', '\n  changes:\n', '\n  filter:\n', 'missing job "changes"'],
@@ -2415,6 +2423,9 @@ const UNFOLLOWED = {
   'scripts/gen-gpui-strings.mjs': { calls: 5, starts: ['clients/desktop/strings/en.ts', 'clients/desktop/strings/settingsEditing.ts', 'clients/desktop/strings/desktopOverrides.ts'] },
   // The design tokens and icons, imported by a path built at run time.
   'scripts/gen-gpui-tokens.mjs': { calls: 2, starts: ['clients/desktop/design/tokens.ts', 'clients/desktop/design/icons.ts'] },
+  // The phones' two scripts, each run by its own test as a command.
+  'scripts/gen-phone-design.test.mjs': { calls: 1, starts: ['scripts/gen-phone-design.mjs'] },
+  'scripts/check-phone-sources.test.mjs': { calls: 2, starts: ['scripts/check-phone-sources.mjs'] },
 };
 
 /**

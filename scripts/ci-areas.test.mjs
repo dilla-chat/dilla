@@ -68,6 +68,7 @@ test('a phone file runs the mobile area alone', () => {
   for (const file of [
     'clients/ios/x.swift', 'clients/android/x.kt', 'clients/phone-core/design/words.json',
     'scripts/gen-phone-design.mjs', 'scripts/check-phone-sources.test.mjs', 'scripts/phone-shots.mjs',
+    'scripts/testdata/phone-drawn-texts.json',
   ]) {
     assert.deepEqual(areaNames([file]), ['mobile'], file);
     for (const wf of ['server', 'desktop-gpui']) assert.deepEqual(ranJobs(wf, areasFor([file])), [], `${wf}: ${file}`);
@@ -90,6 +91,14 @@ test('a desktop string runs desktop and mobile', () => {
   for (const file of ['clients/desktop/strings/home.ts', 'scripts/gen-gpui-strings.mjs']) {
     assert.deepEqual(areaNames([file]), ['desktop', 'mobile'], file);
   }
+});
+
+test('a desktop font runs desktop and mobile', () => {
+  // The phones ship copies of the desktop's fonts and licences, and gen-phone-design.test.mjs compares them with the originals.
+  const dir = 'clients/desktop/dilla-desktop-ui/assets/fonts';
+  const fonts = trackedFiles().filter((file) => file.startsWith(`${dir}/`) && !file.endsWith('.md'));
+  assert.ok(fonts.length > 0, 'the fonts are in the tree');
+  for (const file of fonts) assert.deepEqual(areaNames([file]), ['desktop', 'mobile'], file);
 });
 
 test('a desktop-only PR runs no server job', () => {

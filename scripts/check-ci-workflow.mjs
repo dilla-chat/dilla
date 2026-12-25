@@ -55,8 +55,9 @@ export const REQUIRED_JOBS = {
   // desktop-gpui.yml (checkDesktopGpuiWorkflow, not checkCiWorkflow): the same-tree check and its named job, the areas,
   // the three OS builds, the Linux shards, the two package jobs, the aggregate check and the nightly issue.
   'desktop-gpui': ['check-tree', 'same-tree', 'changes', 'gpui', 'gpui-linux', 'gpui-mac-package', 'gpui-win-package', 'desktop-gpui-ok', 'nightly-report'],
-  // mobile.yml: the change filter and the ok check, with no watcher and no barrier. The phone jobs join them with their code.
-  mobile: ['changes', 'mobile-ok'],
+  // mobile.yml: the change filter, the design's generated code and the ok check, with no watcher and no barrier. The jobs
+  // that build the phone apps join them with their code.
+  mobile: ['changes', 'design', 'mobile-ok'],
 };
 
 /**
@@ -87,7 +88,7 @@ export const OK_NEEDS_STEP = {
 const OK_WATCHDOG_STEP = { if: "needs.ci-watchdog.result == 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)", run: 'exit 1' };
 /**
  * The problems with an ok job's steps (`job` is the parsed job): OK_NEEDS_STEP first, then `extra` (server-ok's watcher
- * rule), then `echo ok`, and nothing else. So the job stays cheap (no checkout, no action), both workflows carry the
+ * rule), then `echo ok`, and nothing else. So the job stays cheap (no checkout, no action), every CI workflow carries the
  * rule in the same words, and no other step can turn a red need green. The old two-word test is named when it is
  * found, alone or beside the new rule.
  */
@@ -104,10 +105,11 @@ function okStepProblems(job, name, file, extra = []) {
 }
 
 /**
- * The concurrency rule of server.yml and desktop-gpui.yml. A newer commit of a pull request cancels the run before it, but
- * a push to main never does: a release gate (scripts/server-release-gate.mjs) counts main's push runs, and one cancelled
- * by the next merge costs a re-run or a second full release run. All pushes to main share one group, so GitHub runs one
- * at a time and keeps only the newest waiting: they do not pile up on the Mac runners.
+ * The concurrency rule of the CI workflows (server.yml, desktop-gpui.yml and mobile.yml). A newer commit of a pull
+ * request cancels the run before it, but a push to main never does: a release gate (scripts/server-release-gate.mjs)
+ * counts main's push runs, and one cancelled by the next merge costs a re-run or a second full release run. All pushes
+ * to main share one group, so GitHub runs one at a time and keeps only the newest waiting: they do not pile up on the
+ * Mac runners.
  */
 export const CANCEL_IN_PROGRESS = "${{ github.event_name != 'push' }}";
 const CANCEL_RULE = `the workflow-level concurrency block must have cancel-in-progress: ${CANCEL_IN_PROGRESS}: a newer commit cancels a pull request's run, and a push to main waits for the one before it (a release gate may be counting that run)`;
@@ -118,7 +120,7 @@ function otherConcurrencyProblems(doc, file) {
   return [
     ...(others.length ? [`${file}: the workflow-level concurrency block may hold only group and cancel-in-progress (found ${others.join(', ')})`] : []),
     ...Object.entries(doc?.jobs ?? {}).filter(([, job]) => Object.hasOwn(job ?? {}, 'concurrency'))
-      .map(([name]) => `${file}: job "${name}" has a concurrency block; only the workflow has one, so a push to main cannot cancel a job a release gate is counting`),
+      .map(([name]) => `${file}: job "${name}" has a concurrency block; only the workflow has one, so a push to main cancels no job of the run before it (a release gate may be counting it)`),
   ];
 }
 
@@ -184,6 +186,12 @@ export function goShardMatrix(set) {
 
 /** One load-bearing command per job, so a silently gutted job is caught; a job carries them in either workflow. */
 const REQUIRED_STEPS = {
+  // mobile.yml: the phones' generated values, words and icons, and the check of their sources.
+  design: [
+    '- run: node --test scripts/gen-phone-design.test.mjs scripts/check-phone-sources.test.mjs',
+    '- run: npm run check:phone-design',
+    '- run: node scripts/check-phone-sources.mjs',
+  ],
   // The areas are computed by scripts/ci-areas.mjs (tested in ci-areas.test.mjs), which fails safe to everything.
   // fetch-depth: 0 gives it the base commit to diff against.
   changes: [
