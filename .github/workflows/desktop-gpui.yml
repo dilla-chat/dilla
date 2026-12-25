@@ -265,12 +265,15 @@ jobs:
       - name: rustfmt (Linux)
         if: runner.os == 'Linux'
         run: cargo fmt --check $GPUI_CRATES
-      - run: cargo build $GPUI_CRATES --all-targets --locked
+      - id: build
+        run: cargo build $GPUI_CRATES --all-targets --locked
         shell: bash
       - run: cargo clippy $GPUI_CRATES --all-targets --locked --keep-going -- -D warnings  # every crate's lints in one run
         shell: bash
-      # The window test runs on GPUI's test platform, so it needs no display.
-      - run: cargo test $GPUI_CRATES --locked --no-fail-fast  # every OS reports all its failing test binaries in one run
+      # The window test runs on GPUI's test platform, so it needs no display. It runs after a lint failure too (the job stays
+      # red): one unused import on Windows hid that OS's test results for a whole round (run 51792333069).
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo test $GPUI_CRATES --locked --no-fail-fast  # every OS reports all its failing test binaries in one run
         shell: bash
         # Windows: an abort in the C++ glue (e.g. cxxbridge1$exception) names its frame in the log by symbol, not file:line, because CARGO_PROFILE_*_DEBUG=0.
         env:
