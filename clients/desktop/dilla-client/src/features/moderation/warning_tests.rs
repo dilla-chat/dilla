@@ -275,20 +275,51 @@ async fn a_warnings_case_is_sealed_to_the_bot_and_settled_once_it_is_stored() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_case_the_bot_refuses_is_given_up_and_the_answer_says_so() {
-    for (status, code) in [(400, "E_INVALID"), (403, "E_FORBIDDEN")] {
-        let w = world(with_bot(), Says::Refused(status, code)).await;
-        let receipt = w.warn(OK, [1; 16], "be kind").await.unwrap();
-        assert_eq!(
-            (receipt.evidence, receipt.refused),
-            (Evidence::Rejected, Some(code))
-        );
-        assert!(w.owed().await.is_empty(), "{code}");
-        // The same from the resume: it never sends a refused case again.
-        w.left(2, Some(DAY)).await;
-        w.resume().await;
-        assert_eq!(w.cases().len(), 2, "{code}");
-        assert!(w.owed().await.is_empty(), "{code}");
+    let w = world(with_bot(), Says::Refused(400, "E_INVALID")).await;
+    let receipt = w.warn(OK, [1; 16], "be kind").await.unwrap();
+    assert_eq!(
+        (receipt.evidence, receipt.refused),
+        (Evidence::Rejected, Some("E_INVALID"))
+    );
+    assert!(w.owed().await.is_empty());
+    // The same from the resume: it never sends a refused case again.
+    w.left(2, Some(DAY)).await;
+    w.resume().await;
+    assert_eq!(w.cases().len(), 2);
+    assert!(w.owed().await.is_empty());
+}
+
+/// The Bot answers `E_FORBIDDEN` to a member who is timed out (internal/bot/intake): that passes, so the case stays owed,
+/// also when a ready meets it, and is stored once the Bot takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_timed_out_moderators_case_stays_owed() {
+    let w = world(with_bot(), Says::Refused(403, "E_FORBIDDEN")).await;
+    let receipt = w.warn(OK, [1; 16], "be kind").await.unwrap();
+    assert_eq!(
+        (receipt.evidence, receipt.refused),
+        (Evidence::Pending, None)
+    );
+    w.resume().await;
+    assert_eq!(w.owed().await, [([1; 16], 1)]);
+    w.says(Says::Stored);
+    w.resume().await;
+    assert_eq!(w.cases().len(), 3);
+    assert!(w.owed().await.is_empty());
+}
+
+/// A Bot whose Warnings feature is off answers every case like this, and the catalog does not tell. 32 owed cases do not
+/// stop the 33rd warning: the first makes room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cases_no_bot_takes_never_stop_the_next_warning() {
+    let w = world(with_bot(), Says::Refused(503, "E_UNAVAILABLE")).await;
+    for n in 1..=32 {
+        w.left(n, Some(DAY - u64::from(n))).await;
     }
+    let receipt = w.warn(OK, [33; 16], "be kind").await.unwrap();
+    assert_eq!(receipt.evidence, Evidence::Pending);
+    let owed = w.owed().await;
+    assert_eq!(owed.len(), 32);
+    assert!(owed.contains(&([33; 16], 1)) && !owed.contains(&([1; 16], 1)));
 }
 
 /// The Bot takes the case and its answer never comes (the transport waits twice, 10 s in all).
@@ -420,6 +451,32 @@ async fn thirty_three_warnings_in_a_row_all_go_through() {
     assert_eq!(w.cases().len(), 33);
 }
 
+/// A failed read of the catalog says nothing: the view held from before may miss a Bot installed since, and drops no case.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_catalog_read_drops_no_case() {
+    let w = world(catalog(4, None), Says::Stored).await;
+    for n in [2, 3] {
+        w.left(n, Some(DAY)).await;
+    }
+    *w.fake.catalog.lock().unwrap() = None;
+    w.resume().await;
+    assert_eq!(w.owed().await.len(), 2);
+}
+
+/// 32 warnings with no answer refuse the next one, before anything is posted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_33rd_warning_waits_for_the_answers() {
+    let w = world(with_bot(), Says::Stored).await;
+    for n in 1..=32 {
+        w.left(n, None).await;
+    }
+    let full = w.warn(OK, [33; 16], "be kind").await.unwrap_err();
+    assert_eq!((full.status, full.code.as_str()), (0, "E_CORE_LIMIT"));
+    w.resume().await;
+    let receipt = w.warn(OK, [33; 16], "be kind").await.unwrap();
+    assert_eq!(receipt.evidence, Evidence::Accepted);
+}
+
 /// What locked devices hold today: 32 warnings no session ever settled. The next ready posts none of them, sends the
 /// cases the Bot still takes, drops the rest, and the 33rd warning works.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -434,8 +491,6 @@ async fn a_locked_out_device_warns_again_after_a_ready() {
         };
         w.left(n, accepted).await;
     }
-    let full = w.warn(OK, [33; 16], "be kind").await.unwrap_err();
-    assert_eq!(full.code, "E_CORE_LIMIT");
     assert_eq!(w.resume().await, 0, "no old warning is issued late");
     assert_eq!(w.cases().len(), 16);
     assert!(w.owed().await.is_empty());

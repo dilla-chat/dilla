@@ -19,7 +19,7 @@
 //! advisory: the instance decides each request again. A 403 means the access the view held is stale, so the access
 //! and the member list are read again before the refusal is handed on with its own code.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -516,16 +516,15 @@ impl Moderation {
         // Before it is staged: a resume that runs meanwhile takes it for this session's.
         self.inner.session_warnings().add(request);
         let staged = Zeroizing::new(reason.to_owned());
-        let recorded = on_core(&self.inner, move |c| {
+        on_core(&self.inner, move |c| {
             let mut held = c.manual_warning_evidence().map_err(core_err)?;
             let same = held.iter().find(|r| r.request_id == request).map(|r| {
-                let same = r.community_id == community.0 && r.target_user_id == user.0;
-                (same && r.reason == *staged, r.state > 0)
+                r.community_id == community.0 && r.target_user_id == user.0 && r.reason == *staged
             });
             held.iter_mut().for_each(|r| r.reason.zeroize());
             match same {
-                Some((true, recorded)) => Ok(recorded),
-                Some((false, _)) => Err(refusal(
+                Some(true) => Ok(()),
+                Some(false) => Err(refusal(
                     "E_CONFLICT",
                     "warning request id is already bound to another reason or member",
                 )),
@@ -540,8 +539,7 @@ impl Moderation {
                         now,
                         now,
                     )
-                    .map_err(core_err)?;
-                    Ok(false)
+                    .map_err(core_err)
                 }
             }
         })
@@ -554,11 +552,12 @@ impl Moderation {
             {
                 Ok(raw) => raw,
                 Err(e) => {
-                    // The instance looks for this request's receipt before it checks the permission (internal/api/
-                    // warnings.go), so its refusal says that no earlier post landed either. Servers up to 0.5.4 checked
-                    // the permission first: a warning this device knows to be recorded keeps its case in any event.
-                    if !recorded && retires(&e, OnRefusal::Retire) {
-                        let _ = settle(&self.inner, Case::Warning(request), Case::retire).await;
+                    // A 403 says that no earlier post landed either: the instance looks for this request's receipt before
+                    // it checks the permission (internal/api/warnings.go; servers up to 0.5.4 did not). A 404 may hide a
+                    // receipt from someone who is no member any more, who cannot send the Bot a case. The core
+                    // keeps a warning this device knows to be recorded in any event.
+                    if retires(&e, OnRefusal::Retire) {
+                        let _ = settle(&self.inner, Case::Warning(request), Case::refused).await;
                     }
                     self.stale(community, &e).await;
                     return Err(e);
@@ -910,16 +909,16 @@ impl Case {
         }
     }
 
-    /// Nothing will come of it: the instance refused the action, or (a warning) the case has nowhere to go.
-    fn retire(self, c: &mut ClientCore) -> Result<(), CoreError> {
+    /// The instance refused the action, or never got it. A row it accepted before stays: its evidence is still owed.
+    fn refused(self, c: &mut ClientCore) -> Result<(), CoreError> {
         match self {
             Self::Removal(id) => c.reject_manual_removal(&id, now_s()),
-            Self::Warning(id) => c.retire_manual_warning(&id),
+            Self::Warning(id) => c.reject_manual_warning(&id),
         }
     }
 }
 
-/// Ends `case`'s row in the core, by [`Case::complete`] or [`Case::retire`].
+/// Ends `case`'s row in the core, by [`Case::complete`] or [`Case::refused`].
 async fn settle(
     inner: &Inner,
     case: Case,
@@ -1026,16 +1025,24 @@ async fn evidence_stored(inner: &Inner, case: Case, request: [u8; 16]) {
 /// Reads `community`'s catalog, the first time a resume (`read` is its own) meets the community. At a start the Bot's
 /// verified key is not read yet (the catalog sync runs beside the resume): read here, the owed evidence can be sealed now
 /// instead of waiting for another ready.
-async fn catalog_once(inner: &Arc<Inner>, read: &mut HashSet<CommunityId>, community: CommunityId) {
-    if read.insert(community) {
-        let _ = crate::features::bot::Bot::of(inner)
-            .sync_catalog(community)
-            .await;
+/// Answers whether that read worked.
+async fn catalog_once(
+    inner: &Arc<Inner>,
+    read: &mut HashMap<CommunityId, bool>,
+    community: CommunityId,
+) -> bool {
+    if let Some(worked) = read.get(&community) {
+        return *worked;
     }
+    let bot = crate::features::bot::Bot::of(inner);
+    let worked = bot.sync_catalog(community).await.is_ok();
+    read.insert(community, worked);
+    worked
 }
 
-/// Files the case of an accepted warning: uploads it, or gives it up when the Bot refuses it or there is no Bot for it
-/// (its catalog says so, read here if it is not held yet). Anything else leaves it owed.
+/// Files the case of an accepted warning: uploads it, or gives it up when the Bot will never take it (`E_INVALID`) or there
+/// is no Bot for it (its catalog says so, read here if it is not held yet). Anything else leaves it owed: the Bot's
+/// `E_FORBIDDEN` too, which it answers to a moderator who is timed out, and that passes.
 async fn file_warning(
     inner: &Arc<Inner>,
     community: CommunityId,
@@ -1052,14 +1059,17 @@ async fn file_warning(
     } else {
         Evidence::NoBot.into()
     };
-    match filed.evidence {
-        Evidence::Rejected | Evidence::NoBot => {
-            let _ = settle(inner, case, Case::retire).await;
+    match (filed.evidence, filed.refused) {
+        (Evidence::NoBot, _) | (_, Some("E_INVALID")) => {
+            let _ = on_core(inner, move |c| {
+                c.retire_manual_warning(&request).map_err(core_err)
+            })
+            .await;
             filed
         }
+        (Evidence::Accepted, _) => filed,
         // The Bot keys the case by the warning's id, so one that may have been stored is safe to send again, and is.
-        Evidence::Unknown => Evidence::Pending.into(),
-        _ => filed,
+        _ => Evidence::Pending.into(),
     }
 }
 
@@ -1189,14 +1199,14 @@ async fn post_proof(
         Err(e) if retires(&e, on) => {
             let why = Refusal::of(&e);
             inner.settled_removals().note(refused(proof, why), None);
-            let _ = settle(inner, Case::Removal(proof), Case::retire).await;
+            let _ = settle(inner, Case::Removal(proof), Case::refused).await;
             Err(Removal::Rejected(why).into())
         }
         Err(e) if on == OnRefusal::RetireUnsent && e.status == 0 && e.code == "E_NETWORK" => {
             // Never written (a socket request fails `E_NETWORK` only then). The row is retired HERE, before the failure
             // leaves, so no resume can post a row the person is about to be told was not sent. A row that cannot be
             // retired stays as it is: the removal is unknown, with its check-or-retry.
-            let retired = settle(inner, Case::Removal(proof), Case::retire).await;
+            let retired = settle(inner, Case::Removal(proof), Case::refused).await;
             Err(match retired {
                 Ok(_) => PostFailure {
                     removal: Removal::Unknown,
@@ -1494,7 +1504,7 @@ pub(crate) async fn resume_removal_evidence(inner: Arc<Inner>) {
         return;
     }
     let groups = inner.engine().groups().await;
-    let mut catalogs = HashSet::new();
+    let mut catalogs = HashMap::new();
     for (proof, group, community, state) in saved {
         if inner.engine().stopped() {
             return;
@@ -1565,13 +1575,15 @@ pub(crate) async fn resume_warning_evidence(inner: Arc<Inner>) {
         Ok(held.into_iter().filter_map(owed).collect::<Vec<_>>())
     })
     .await;
-    let mut catalogs = HashSet::new();
+    let mut catalogs = HashMap::new();
     for (community, request, reason) in owed.unwrap_or_default() {
         if inner.engine().stopped() {
             return;
         }
-        catalog_once(&inner, &mut catalogs, community).await;
-        file_warning(&inner, community, request, &reason).await;
+        // Without a fresh catalog the view held from before may miss a Bot installed since: the next ready tries again.
+        if catalog_once(&inner, &mut catalogs, community).await {
+            file_warning(&inner, community, request, &reason).await;
+        }
     }
 }
 
