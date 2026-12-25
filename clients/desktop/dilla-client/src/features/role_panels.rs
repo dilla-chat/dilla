@@ -2243,6 +2243,8 @@ mod tests {
     }
 
     /// The first panel action of `community` written at or after request `from`, within a second: its place and its id.
+    /// The second is on the paused clock, which stands still during a core call (`spawn_blocking`), so a slow machine
+    /// changes nothing.
     async fn action_within_a_second(
         script: &Script,
         community: [u8; 16],
@@ -2264,7 +2266,7 @@ mod tests {
     }
 
     /// The socket's own word decides whether a retry is armed: after a ready the snapshot can still say offline.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_retry_is_armed_while_the_snapshot_still_says_offline() {
         let (script, inner, _keep) = scripted(vec![seeded(SEED_COMMUNITY, 1, 5)]).await;
         assert!(inner.snapshot().connection.status != crate::state::ConnectionStatus::Online);
@@ -2279,7 +2281,7 @@ mod tests {
 
     /// The Bot of one community is not ready: its action waits as long as the instance said, and the other community's
     /// is applied meanwhile.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn an_action_that_waits_for_its_bot_holds_back_no_other_community() {
         const OTHER: [u8; 16] = [9; 16];
         let actions = vec![seeded(SEED_COMMUNITY, 1, 5), seeded(OTHER, 2, 3)];
