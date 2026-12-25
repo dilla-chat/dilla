@@ -2,6 +2,7 @@ package chat.dilla.m0.client
 
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.ClassRule
@@ -74,7 +75,11 @@ class SignInFaultTest {
                 }
             } else {
                 phone.wire.faults.addAll(List(2) { "/sessions" to Wire.refused(401) })
-                fails(DillaError("E_REVOKED")) { phone.client.renewSession() }
+                fails(DillaError("E_REVOKED")) {
+                    val error = failure { phone.client.renewSession() } as DillaError
+                    assertFalse(error.onlyStartOverHelps) // It is the instance's word, against a store that is whole.
+                    throw error
+                }
             }
             // The instance is itself again, and nothing was lost.
             phone.wire.faults.clear()

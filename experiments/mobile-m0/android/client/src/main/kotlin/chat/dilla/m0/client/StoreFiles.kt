@@ -28,10 +28,19 @@ internal class StoreFiles(private val folder: File, private val keys: KeyStore) 
     private val id = File(folder, "store.db.id")
     private val lock = File(folder, "store.db.lock")
 
+    /** The core locks the store after it was given the key. Until then this holds off an erase, which would take the key away. */
+    private val door = File(folder, "store.db.door")
+
     val isErasing get() = erasing.exists()
 
-    /** Runs `body` with the lock the core takes for as long as a store is open. Its file is never deleted (store.rs says why). */
-    fun <T> locked(body: () -> T): T {
+    /** Runs `body` with the key while nobody else can open or erase the store. The core has locked it when `body` ends. */
+    fun open(body: (ByteArray) -> Unit) = locked(door) {
+        if (isErasing) erase()
+        body(key())
+    }
+
+    /** What `open` holds. Such a file is never deleted: who waits for it would lock one that is gone (store.rs). */
+    private fun <T> locked(lock: File, body: () -> T): T {
         Files.createDirectories(folder.toPath(), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
         FileChannel.open(lock.toPath(), CREATE, WRITE).close()
         val file = CLibrary.instance.open(lock.path, READ_WRITE_CLOSE_ON_EXEC)
@@ -45,18 +54,21 @@ internal class StoreFiles(private val folder: File, private val keys: KeyStore) 
     }
 
     /** The store's key, or a new one for a new store. Its name is on the disk before it, and it is saved before the store is made. */
-    fun key(): ByteArray {
+    private fun key(): ByteArray {
         val kept = keyName()?.let(keys::load)
         if (kept?.size == KEY_BYTES) return kept
         // A store whose key is gone cannot be read again, and a new key would only hide that.
-        if (store.exists()) throw DillaError("E_STORE_KEY_LOST", onlyStartOverHelps = true)
+        if (store.exists()) throw DillaError("E_STORE_KEY_LOST")
         val name = random(16).hex()
         durable(id, name.toByteArray())
         return random(KEY_BYTES).also { keys.save("store-$name", it) }
     }
 
-    /** With the lock held. The mark is on the disk before anything goes, so whatever cuts this short, the next open finishes it. */
-    fun erase() {
+    /** E_STORE_LOCKED, and nothing goes, while somebody has the store open. */
+    fun eraseAll() = locked(door, ::erase)
+
+    /** The mark is on the disk before anything goes, so whatever cuts this short, the next open finishes it. */
+    private fun erase() = locked(lock) { // The core's own, which it holds for as long as a store is open.
         durable(erasing, ByteArray(0))
         keyName()?.let(keys::remove)
         for (suffix in listOf("", "-wal", "-shm", "-journal")) Files.deleteIfExists(File(store.path + suffix).toPath())

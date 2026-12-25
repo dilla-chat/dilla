@@ -2,6 +2,7 @@
 package chat.dilla.m0.client
 
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -16,8 +17,8 @@ import okio.BufferedSink
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ProtocolException
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
+import kotlin.time.Duration.Companion.seconds
 
 /** Not a data class: a body may hold a token, and those print what they hold. */
 internal class Answer(val status: Int, val body: ByteArray)
@@ -28,7 +29,7 @@ internal class Limits(
     val answer: Int = 5 shl 20,
     /** Of every status but a 2xx: a code, a text and a few numbers. */
     val refusal: Int = 16 shl 10,
-    /** The whole request. A server that sends one byte now and then is never idle. */
+    /** The whole request, with the time it waits in line. A server that sends one byte now and then is never idle. */
     val seconds: Long = 30,
 )
 
@@ -39,11 +40,11 @@ internal typealias Exchange = suspend (Request, Limits) -> Answer
  * large bodies. The address is checked before anything is sent, and a wrong one throws then.
  */
 internal class Http(
-    server: String,
-    allowLoopback: Boolean = false,
+    private val server: String,
+    private val allowLoopback: Boolean = false,
     /** Null: what the route needs. */
     private val limits: Limits? = null,
-    private val exchange: Exchange = exchangeOver(instanceClient),
+    private val exchange: Exchange = exchangeOver(instanceClient()),
 ) {
     /** Where the instance lives, in its one spelling and with a slash at the end. */
     val address: HttpUrl by lazy { instanceAddress(server, allowLoopback) }
@@ -53,6 +54,9 @@ internal class Http(
      * request is: the session's token goes there, and somebody else may be at the root.
      */
     val gateway: String get() = under("/gateway").toString().replaceFirst("http", "ws")
+
+    /** The same line of requests, with other limits. */
+    fun with(limits: Limits) = Http(server, allowLoopback, limits, exchange)
 
     private fun under(path: String) = address.newBuilder().encodedPath(address.encodedPath.trimEnd('/') + path).build()
 
@@ -117,23 +121,24 @@ internal fun exchangeOver(
 ): Exchange = { request, limits ->
     val metered = meter(limits).over(client, request.url).newBuilder()
         .addNetworkInterceptor(::sensible)
-        .callTimeout(limits.seconds, TimeUnit.SECONDS)
         .build()
     val call = metered.newCall(request.newBuilder().url(Meter.NOWHERE).build())
-    suspendCancellableCoroutine { done ->
-        done.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) = done.resumeWithException(coded(e))
+    withTimeoutOrNull(limits.seconds.seconds) { answer(call, limits) } ?: throw DillaError("E_TIMEOUT")
+}
 
-            // Whatever this throws would go to the log, with the address.
-            override fun onResponse(call: Call, response: Response) {
-                val answer = runCatching { read(response, limits) }
-                if (answer.isFailure) call.cancel() // Closing alone reads on for a while.
-                runCatching { response.close() }
-                done.resumeWith(answer.recoverCatching { throw coded(it) })
-            }
-        })
-    }
+private suspend fun answer(call: Call, limits: Limits): Answer = suspendCancellableCoroutine { done ->
+    done.invokeOnCancellation { call.cancel() }
+    call.enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) = done.resumeWithException(coded(e))
+
+        // Whatever this throws would go to the log, with the address.
+        override fun onResponse(call: Call, response: Response) {
+            val answer = runCatching { read(response, limits) }
+            if (answer.isFailure) call.cancel() // Closing alone reads on for a while.
+            runCatching { response.close() }
+            done.resumeWith(answer.recoverCatching { throw coded(it) })
+        }
+    })
 }
 
 /** With a length below zero OkHttp can neither read the answer nor close it, and would keep its connection for used. */

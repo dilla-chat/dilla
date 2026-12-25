@@ -16,8 +16,8 @@ class DillaError(
     /** How long the instance asks to wait: any number it likes. */
     val retryAfterMs: ULong? = null,
     /**
-     * No other try can help, and only `DillaClient.startOver` leads on. Nothing was erased: that is for the person to say, and
-     * for the screen to ask.
+     * No other try can help, and only `DillaClient.startOver` leads on. It is said only of a phone that was never listed and so
+     * has no messages. Nothing was erased: that is for the person to say, and for the screen to ask.
      */
     val onlyStartOverHelps: Boolean = false,
 ) : Exception(code) {
@@ -50,7 +50,10 @@ fun interface Clock {
  * gives one of its own away, and `save` keeps none.
  */
 interface KeyStore {
+    /** Null: there is none. When it cannot tell, because the phone is locked for one, it throws. */
     fun load(name: String): ByteArray?
     fun save(name: String, value: ByteArray)
+
+    /** One that is not there is removed already: an erase that was cut short asks again. */
     fun remove(name: String)
 }

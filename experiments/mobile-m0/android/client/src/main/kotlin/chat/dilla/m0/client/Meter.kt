@@ -21,13 +21,19 @@ import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
-/** What every connection to an instance starts from. No cookie and no cache: OkHttp has none unless it is given one. */
-internal val instanceClient: OkHttpClient = OkHttpClient.Builder()
-    // Some of OkHttp's checks on what a server says throw on its own threads, where nobody can catch them: on Android that
-    // would end the app. The request ends all the same, and the exception's text may name the address.
-    .dispatcher(Dispatcher(Executors.newCachedThreadPool { work ->
-        Thread(work, "instance").apply { isDaemon = true; setUncaughtExceptionHandler { _, _ -> } }
-    }))
+/**
+ * What the connections to one instance start from. OkHttp runs a few requests at a time and lets the others wait in line, so
+ * each instance has a line of its own, and each socket too: one that hangs holds up no other.
+ *
+ * Some of OkHttp's checks on what a server says throw on its own threads, where nobody can catch them: on Android that would
+ * end the app. The request ends all the same, and the exception's text may name the address.
+ */
+internal fun instanceClient(): OkHttpClient = everyClient.newBuilder().dispatcher(Dispatcher(Executors.newCachedThreadPool { work ->
+    Thread(work, "instance").apply { isDaemon = true; setUncaughtExceptionHandler { _, _ -> } }
+})).build()
+
+/** No cookie and no cache: OkHttp has none unless it is given one. */
+private val everyClient = OkHttpClient.Builder()
     // One would carry a password or a token to where it points.
     .followRedirects(false)
     .followSslRedirects(false)
@@ -106,15 +112,17 @@ internal class Meter(private val most: Int) {
         private val line = StringBuilder()
         private var isStatus = true
 
-        /** A head begins with its status and ends with an empty line, and an interim one is followed by the next. */
+        /** The first line is the status. No other than 101 is good for anything, and OkHttp takes some that are not HTTP's. */
         private fun line(byte: Byte) {
             if (byte != '\n'.code.toByte()) {
                 line.append(byte.toInt().toChar())
                 return
             }
-            val status = if (isStatus) STATUS.find(line)?.run { groupValues[1].toInt() } else null
-            if (status != null && status >= 200) throw Refused(status)
-            isStatus = line.isBlank()
+            if (isStatus) {
+                val status = STATUS.find(line)?.run { groupValues[1].toInt() } ?: throw ProtocolException()
+                if (status != 101) throw Refused(status)
+            }
+            isStatus = false
             line.clear()
         }
     }

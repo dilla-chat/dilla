@@ -3,8 +3,10 @@ package chat.dilla.m0.client
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Dispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -281,6 +283,37 @@ class HttpTest {
         }
     }
 
+    /** A person has several servers. One that hangs, or means to, is that one's trouble. */
+    @Test fun aServerThatHangsHoldsUpNoOther(): Unit = runBlocking {
+        val socketsThere = 70 // OkHttp runs 64 at a time.
+        Peer { if (hear().startsWith("GET /gateway")) answerUpgrade(); hold() }.use { hangs ->
+            Peer { hear(); say("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n") }.use { answers ->
+                val there = Http(hangs.address.replace("localhost", "127.0.0.1"), true)
+                val requests = List(5) { async(Dispatchers.IO) { failure { there.call("GET", "/v1/x") } } }
+                val sockets = List(socketsThere) { async(Dispatchers.IO) { openSocket(hangs.gateway) } }
+                eventually { hangs.heard.size >= 5 + 59 }
+                val took = measureTime { withTimeoutOrNull(10_000) { assertNull(failure { over(answers, 2).call("GET", "/v1/x") }) } }
+                println("the other server answered after $took")
+                assertTrue("$took", took < 2.seconds)
+                requests.forEach { it.cancel() }
+                sockets.map { async(Dispatchers.IO) { it.await().shut() } }.awaitAll()
+            }
+        }
+    }
+
+    /** OkHttp starts to count when a request leaves the line. */
+    @Test fun waitingInLineCounts(): Unit = runBlocking {
+        Peer { hear(); hold() }.use { peer ->
+            val http = Http(peer.address, true) // The five that OkHttp runs at a time for one server.
+            val before = List(5) { async(Dispatchers.IO) { failure { http.call("GET", "/v1/x") } } }
+            eventually { peer.heard.size == 5 }
+            val took = measureTime { assertEquals(DillaError("E_TIMEOUT"), failure { http.with(Limits(seconds = 1)).call("GET", "/v1/x") }) }
+            assertTrue("$took", took < 5.seconds)
+            assertEquals(5, peer.heard.size)
+            before.forEach { it.cancel() }
+        }
+    }
+
     @Test fun aCancelledRequestEndsAtOnce(): Unit = runBlocking {
         Peer { hear(); say("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\na"); hold() }.use { peer ->
             val request = async(Dispatchers.IO) { over(peer).call("GET", "/v1/x") }
@@ -299,7 +332,7 @@ class HttpTest {
         Peer { while (true) { hear(); say("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na") } }.use { peer ->
             endsNoThread {
                 // The client's own threads would keep quiet about it.
-                val telling = instanceClient.newBuilder().dispatcher(Dispatcher(Executors.newCachedThreadPool())).build()
+                val telling = instanceClient().newBuilder().dispatcher(Dispatcher(Executors.newCachedThreadPool())).build()
                 val http = Http(peer.address, true, exchange = exchangeOver(telling))
                 withContext(Dispatchers.IO) {
                     repeat(600) { round ->
@@ -320,7 +353,7 @@ class HttpTest {
         Peer(tls = true) { hear(); say("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n") }.use { peer ->
             assertEquals(DillaError("E_NETWORK"), failure { Http(peer.address).call("POST", "/v1/x", password) })
             assertTrue(peer.heard.isEmpty())
-            val trusting = instanceClient.newBuilder().sslSocketFactory(Tls.context.socketFactory, Tls.trust).build()
+            val trusting = instanceClient().newBuilder().sslSocketFactory(Tls.context.socketFactory, Tls.trust).build()
             assertNull(failure { Http(peer.address, exchange = exchangeOver(trusting)).call("POST", "/v1/x", password) })
             // For its own name only.
             val other = peer.address.replace("localhost", "127.0.0.1")

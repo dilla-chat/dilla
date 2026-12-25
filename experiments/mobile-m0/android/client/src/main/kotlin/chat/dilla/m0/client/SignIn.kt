@@ -212,7 +212,7 @@ internal class SignIn(private val http: Http, private val clock: Clock) {
     companion object {
         /** Another device changed the list first, or the server knows this one no more: this phone's list never comes up. */
         val LOST = setOf(DillaError("E_LIST_RACE"), DillaError("E_SIGNIN_EVICTED"))
-        private val REVOKED get() = DillaError("E_REVOKED", 401, onlyStartOverHelps = true)
+        private val REVOKED get() = DillaError("E_REVOKED", 401)
         private fun evicted() = DillaError("E_SIGNIN_EVICTED", onlyStartOverHelps = true)
         private fun listRace(final: Boolean) = DillaError("E_LIST_RACE", onlyStartOverHelps = final)
         private fun version(list: ByteArray) = Cbor.decode(list).items(4)[0].uint()

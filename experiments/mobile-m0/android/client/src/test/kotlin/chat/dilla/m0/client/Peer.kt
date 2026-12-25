@@ -95,6 +95,10 @@ class Peer(tls: Boolean = false, private val talk: Talk.() -> Unit) : AutoClosea
         /** `atOnce` comes in the same packet. */
         fun upgrade(more: String = "Sec-WebSocket-Protocol: dilla.v1\r\n", atOnce: ByteArray = ByteArray(0)) {
             hear()
+            answerUpgrade(more, atOnce)
+        }
+
+        fun answerUpgrade(more: String = "Sec-WebSocket-Protocol: dilla.v1\r\n", atOnce: ByteArray = ByteArray(0)) {
             val accept = MessageDigest.getInstance("SHA-1").digest("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11".toByteArray())
             say(
                 (

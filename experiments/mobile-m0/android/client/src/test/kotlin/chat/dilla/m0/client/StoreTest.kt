@@ -12,6 +12,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.CountDownLatch
 
 /** The store and its key, on a phone that never talks to a server. */
 class StoreTest {
@@ -102,10 +103,13 @@ class StoreTest {
         repeat(2) {
             val error = failure { phone.signIn(code = "000000") } as DillaError
             assertEquals(DillaError("E_STORE_KEY_LOST"), error)
-            assertTrue(error.onlyStartOverHelps)
+            assertFalse(error.onlyStartOverHelps) // The next try may find it.
         }
         assertEquals(DillaError("E_STORE_KEY_LOST"), failure { phone.client.resumeSignIn() })
         assertTrue(phone.store.exists() && phone.wire.seen.isEmpty())
+        // One that says so itself is no lost key.
+        val locked = object : KeyStore by phone.keys { override fun load(name: String) = throw IllegalStateException() }
+        assertEquals(DillaError("E_STORE_OPEN"), failure { phone.started(keys = locked).core.open() })
         phone.client.startOver()
         assertEquals(0uL, phone.me().phase)
         phone.client.disconnect()
@@ -172,6 +176,32 @@ class StoreTest {
         phone.restart()
         assertEquals(3uL, phone.me().phase)
         phone.client.disconnect()
+    }
+
+    /** Another erases it at the worst moment, when the key was read and the core has not locked the store yet. */
+    @Test fun anEraseNeverComesBetweenAKeyAndItsStore(): Unit = runBlocking {
+        val phone = phone()
+        val eraser = phone.started()
+        var erased = 0
+        repeat(20) {
+            phone.begun().client.disconnect()
+            val read = CountDownLatch(1)
+            val watched = object : KeyStore by phone.keys {
+                override fun load(name: String) = phone.keys.load(name).also { read.countDown() }
+            }
+            phone.client = phone.started(keys = watched)
+            val opening = async(Dispatchers.IO) { failure { phone.client.core.open() } }
+            withContext(Dispatchers.IO) {
+                read.await()
+                while (opening.isActive) if (failure { eraser.startOver() } == null) erased++
+            }
+            assertEquals(null, opening.await())
+            assertEquals(3uL, phone.me().phase)
+            phone.restart()
+            assertEquals(3uL, phone.me().phase)
+            phone.client.startOver()
+        }
+        assertEquals(0, erased)
     }
 
     /** The key hangs on the store and not on the server's address, however somebody typed it. */

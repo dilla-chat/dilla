@@ -86,6 +86,7 @@ internal class Wire {
 
     class Hook(val request: String, val body: suspend () -> Unit)
 
+    private val real = exchangeOver(instanceClient())
     val seen = CopyOnWriteArrayList<String>()
 
     /** Each is for the next request that starts or ends with its text, and once. */
@@ -108,7 +109,7 @@ internal class Wire {
         }
         val fault = faults.firstOrNull { fits(it.first) }?.also(faults::remove)?.second
         if (fault is Fault.Answered) return Answer(fault.status, fault.body)
-        val answer = exchangeOver(instanceClient)(request, limits)
+        val answer = real(request, limits)
         if (fault == Fault.AnswerLost) throw DillaError("E_NETWORK")
         if (fault is Fault.Changed) return Answer(answer.status, Cbor.Items(fault.change(Cbor.decode(answer.body).items())).encoded)
         return answer

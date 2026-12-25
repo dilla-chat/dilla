@@ -27,7 +27,7 @@ class GatewayTest {
     @get:Rule val deadline: Timeout = Timeout.seconds(120)
 
     private val limit = 1 shl 20
-    private val trusting = instanceClient.newBuilder().sslSocketFactory(Tls.context.socketFactory, Tls.trust).build()
+    private val trusting = instanceClient().newBuilder().sslSocketFactory(Tls.context.socketFactory, Tls.trust).build()
     private suspend fun open(peer: Peer) = openSocket(peer.gateway, limit, trusting)
 
     /** Both ways, in order, one of them in three pieces, and one at the ceiling. */
@@ -86,7 +86,7 @@ class GatewayTest {
         val names = object : Dns {
             override fun lookup(hostname: String) = listOf("127.0.0.1", "127.0.0.2").map(InetAddress::getByName)
         }
-        val two = instanceClient.newBuilder().dns(names).build()
+        val two = instanceClient().newBuilder().dns(names).build()
         Peer { hear(); say("HTTP/1.1 401 No\r\n\r\n") }.use { peer ->
             assertEquals(DillaError(Origin.INSTANCE, "E_HTTP_401"), failure { openSocket(peer.gateway, limit, two) })
         }
@@ -237,17 +237,22 @@ class GatewayTest {
         }
         val log = Logger.getLogger("okhttp3.OkHttpClient").apply { addHandler(listener) }
         try {
-            for (head in listOf("401 No\r\nContent-Length: 40", "502 Bad\r\nContent-Length: 40", "307 Elsewhere", "200 OK\r\nContent-Length: -5", "100 Go on\r\n\r\nHTTP/1.1 503 Busy\r\nRetry-After: 0\r\nContent-Length: -5")) {
+            val nonsense = "Content-Length: -5"
+            for (head in listOf(
+                "HTTP/1.1 401 No\r\nContent-Length: 40", "HTTP/1.1 502 Bad\r\nContent-Length: 40", "HTTP/1.1 307 Elsewhere", "HTTP/1.1 200 OK\r\n$nonsense",
+                "HTTP/1.1 100 Go on\r\n\r\nHTTP/1.1 503 Busy\r\nRetry-After: 0\r\n$nonsense", "HTTP/1.1 100 Go on\r\n\r\nHTTP/1.1 100 Go on\r\n$nonsense",
+                "ICY 401 No\r\n$nonsense", "ICY 101 Switching\r\n$nonsense",
+            )) {
                 val meter = Meter(limit)
-                Peer { hear(); say("HTTP/1.1 $head\r\n\r\n"); say(ByteArray(40)); hold() }.use { peer ->
+                Peer { hear(); say("$head\r\n\r\n"); say(ByteArray(40)); hold() }.use { peer ->
                     assertTrue(failure { openSocket(peer.gateway, limit, meter = meter) } is DillaError)
                     eventually(5) { meter.pool.connectionCount() == 0 }
                     assertEquals(1, peer.heard.size)
                 }
                 // The same for a request over HTTP.
                 val another = Meter(limit)
-                Peer { hear(); say("HTTP/1.1 $head\r\n\r\n"); say(ByteArray(40)); hold() }.use { peer ->
-                    failure { Http(peer.address, true, Limits(seconds = 5), exchangeOver(instanceClient) { another }).call("POST", "/v1/x", ByteArray(1)) }
+                Peer { hear(); say("$head\r\n\r\n"); say(ByteArray(40)); hold() }.use { peer ->
+                    failure { Http(peer.address, true, Limits(seconds = 5), exchangeOver(instanceClient()) { another }).call("POST", "/v1/x", ByteArray(1)) }
                     eventually(5) { another.pool.connectionCount() == 0 }
                 }
             }

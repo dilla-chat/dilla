@@ -42,7 +42,7 @@ internal class CoreDispatcher(folder: File, keys: KeyStore) {
 
     /** Whether there is a store to open. An erase that was cut short is finished first. */
     suspend fun exists(): Boolean = onLane("E_STORE_ERASE") {
-        if (core == null && files.isErasing) files.locked(files::erase)
+        if (core == null && files.isErasing) files.eraseAll()
         core != null || files.store.exists()
     }
 
@@ -55,7 +55,7 @@ internal class CoreDispatcher(folder: File, keys: KeyStore) {
     /** Closes the store, makes it unreadable, by its key first, and deletes it. E_STORE_LOCKED, and nothing goes, while another has it. */
     suspend fun erase() = onLane("E_STORE_ERASE") {
         shutNow()
-        files.locked(files::erase)
+        files.eraseAll()
     }
 
     private suspend fun <T> onLane(other: String, body: () -> T): T = withContext(lane) {
@@ -74,16 +74,14 @@ internal class CoreDispatcher(folder: File, keys: KeyStore) {
 
     private fun openNow() {
         if (core != null) return
-        val secret = files.locked {
-            if (files.isErasing) files.erase()
-            files.key()
-        }
-        val parts = listOf(secret, secret.copyOf(32), secret.copyOfRange(32, secret.size))
-        try {
-            // The header is readable on iOS's account (store.rs), and both phones do the same.
-            core = M0Core.open(files.store.path, parts[1], parts[2], HeaderMode.READABLE, LockMode.HELD)
-        } finally {
-            for (part in parts) part.fill(0)
+        files.open { secret ->
+            val parts = listOf(secret, secret.copyOf(32), secret.copyOfRange(32, secret.size))
+            try {
+                // The header is readable on iOS's account (store.rs), and both phones do the same.
+                core = M0Core.open(files.store.path, parts[1], parts[2], HeaderMode.READABLE, LockMode.HELD)
+            } finally {
+                for (part in parts) part.fill(0)
+            }
         }
     }
 

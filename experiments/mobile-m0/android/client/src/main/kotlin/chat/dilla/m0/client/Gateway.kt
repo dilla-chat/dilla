@@ -28,7 +28,7 @@ private const val LARGEST_FRAME = (16 shl 20) + (16 shl 10)
 internal suspend fun openSocket(
     url: String,
     limit: Int = LARGEST_FRAME,
-    base: OkHttpClient = instanceClient,
+    base: OkHttpClient = instanceClient(),
     meter: Meter = Meter(limit + (64 shl 10)),
 ): GatewaySocket {
     val address = (if (url.startsWith("ws")) "http" + url.drop(2) else "").toHttpUrlOrNull() ?: throw DillaError("E_ADDRESS")
