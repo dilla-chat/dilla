@@ -1961,12 +1961,25 @@ own `message.deleted`, or its deleted row in catch-up, wipes a hidden message li
 other; who removed it is still unknown. The client does not go back to an unverified
 entry by itself.
 
-One text can outlast a deletion: an edit names its message by the message's id, so an edit
-whose message was deleted before its id was stored here keeps its text in the device's
-encrypted store. That is so when the instance deleted the message before the device had
-it, and when the archive brings its copy of a message that is already removed, since that
-copy is skipped whole. The edit is shown nowhere, but like any stored envelope it goes into
-the account's archive and into history that a member shares.
+Some text can outlast a deletion in the device's encrypted store. None of it is shown.
+
+- An edit names its message by the message's id, so an edit whose message was deleted
+  before its id was stored here keeps its text. That is so when the instance deleted the
+  message before the device had it, when the message was still waiting for its sender's
+  device list as the deletion applied, and when the archive brings its copy of a message
+  that is already removed, since that copy is skipped whole. Like any stored envelope, such
+  an edit goes into the account's archive and into history that a member shares.
+- An edit that is itself waiting for its sender's device list keeps its text until the list
+  comes, for good if it never does.
+- A long post from the archive or from shared history, over 4,000 bytes, waits for the
+  instance's attestation of its sender's account kind. The author's own delete names an id
+  that is not stored while the post waits, so the text stays until the attestation comes,
+  for good if it never does; the post is then stored and deleted in one step. A deletion
+  that names the message's `seq` (a verified removal, the instance's, or the archive's
+  deletion entry) takes the waiting post at once.
+
+What waits in the last two cases stays on the device: neither the archive nor shared
+history reads it.
 
 An instance that forges entries can therefore hide messages one by one, one entry for
 each, and the client marks every message it hides so as unverified. If one such entry closed the

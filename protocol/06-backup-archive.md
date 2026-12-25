@@ -527,7 +527,8 @@ live row. A live row held for its sender's list that a kept copy keeps out recor
 evidence, so the copy is never released as live. A replaced or blanked copy's fold target is
 folded again. A deletion entry blanks a held restored or shared copy at its seq and folds again,
 or, at a seq not held, stores a deleted marker as provenance 1: content for that seq from an older
-chunk then meets an equal rank and is skipped, so the deletion holds in either import order. It
+chunk then meets an equal rank and is skipped, so the deletion holds in either import order. A long
+post at its seq that waits for its sender's attested account kind is dropped with its text. It
 never touches a live row, and a row already deleted stays as it is (both `skipped`). Restored rows
 are marked archived, so they are never archived again, and folded as they land, in any order (an edit or a delete may arrive before its target).
 A fold row (an edit, delete, reaction or pin) counts only when it is at least as trusted as its
