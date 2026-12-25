@@ -22,6 +22,10 @@
 // A pin never names a tag below the switch release, desktop-v0.2.0-alpha.43 (the first one built with `listed` true). An
 // older setup updates itself: carried, it would be offered the same file at every check and never show the Store notice.
 //
+// `check` and `carry` call gh up to three times, a few seconds apart, when gh itself fails (a 5xx, a dropped connection):
+// build-win runs once, so one blip there would cost a whole new sign run. What gh did deliver is judged once: a wrong
+// digest, hash, size or number of files is refused at once and never fetched again.
+//
 // The downloaded file is untrusted until its size and hash are checked; nothing reaches --out before both pass. Errors
 // name the check, never a path or a value.
 import { createHash } from 'node:crypto';
@@ -29,6 +33,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { readIdentity } from './store-identity.mjs';
@@ -86,15 +91,31 @@ export function bridgeMode({ listed, pin = { tag: null, sha256: null } }) {
   return checked.tag === null ? 'build-bridge' : 'carry';
 }
 
+/** The waits before gh's second and third call. */
+const GH_WAITS_MS = [5_000, 15_000];
+
+/** Runs gh until it exits 0, three times at most; `before` runs ahead of every call. Throws `failed(times, exit)`. */
+async function gh(args, options, { wait, failed, before = () => {} }) {
+  for (let attempt = 1; ; attempt++) {
+    before();
+    const run = spawnSync('gh', args, options);
+    if (run.status === 0) return run;
+    if (attempt > GH_WAITS_MS.length) throw new Error(failed(attempt, `exit ${run.status ?? run.signal ?? run.error?.code}`));
+    process.stderr.write(`desktop-gpui-win-bridge: gh failed (attempt ${attempt} of ${GH_WAITS_MS.length + 1}); trying again\n`);
+    await wait(GH_WAITS_MS[attempt - 1]);
+  }
+}
+
 /** The tag's release from GitHub's API (gh reads GH_TOKEN; without GITHUB_REPOSITORY gh takes the checkout's repository). */
-function ghRelease(tag) {
-  const run = spawnSync('gh', ['api', `repos/${process.env.GITHUB_REPOSITORY || '{owner}/{repo}'}/releases/tags/${tag}`], { encoding: 'utf8', maxBuffer: 16 << 20, stdio: ['ignore', 'pipe', 'inherit'] });
-  if (run.status !== 0) throw new Error(`the pinned release could not be read (exit ${run.status ?? run.signal})`);
+async function ghRelease(tag, wait) {
+  const run = await gh(['api', `repos/${process.env.GITHUB_REPOSITORY || '{owner}/{repo}'}/releases/tags/${tag}`], { encoding: 'utf8', maxBuffer: 16 << 20, stdio: ['ignore', 'pipe', 'inherit'] }, {
+    wait, failed: (times, exit) => `the pinned release could not be read, ${times} times (${exit})`,
+  });
   try { return JSON.parse(run.stdout); } catch { throw new Error('the pinned release could not be read (not JSON)'); }
 }
 
 /** Compares the pin with the published release's setup, by the digest GitHub keeps for it. "none" (nothing pinned) | "match". */
-export async function check({ pin, read = ghRelease, maxBytes = MAX_BRIDGE_BYTES }) {
+export async function check({ pin, wait = delay, read = (tag) => ghRelease(tag, wait), maxBytes = MAX_BRIDGE_BYTES }) {
   const { tag, sha256 } = validatePin(pin);
   if (tag === null) return 'none';
   const release = await read(tag);
@@ -107,15 +128,21 @@ export async function check({ pin, read = ghRelease, maxBytes = MAX_BRIDGE_BYTES
   return 'match';
 }
 
-/** `gh release download <tag> -p '*-win-x64-setup.exe'` into `dir` (gh reads GH_TOKEN; GITHUB_REPOSITORY names the repo). */
-function ghDownload(tag, dir) {
+/**
+ * `gh release download <tag> -p '*-win-x64-setup.exe'` into `dir` (gh reads GH_TOKEN; GITHUB_REPOSITORY names the repo).
+ * `dir` is emptied before every call: gh refuses a file that is there, and a partial one must not be counted.
+ */
+async function ghDownload(tag, dir, wait) {
   const repo = process.env.GITHUB_REPOSITORY ? ['--repo', process.env.GITHUB_REPOSITORY] : [];
-  const run = spawnSync('gh', ['release', 'download', tag, '-p', '*-win-x64-setup.exe', '--dir', dir, ...repo], { stdio: ['ignore', 'ignore', 'inherit'] });
-  if (run.status !== 0) throw new Error(`gh release download of the pinned bridge failed (exit ${run.status ?? run.signal})`);
+  await gh(['release', 'download', tag, '-p', '*-win-x64-setup.exe', '--dir', dir, ...repo], { stdio: ['ignore', 'ignore', 'inherit'] }, {
+    wait,
+    before: () => { for (const name of readdirSync(dir)) rmSync(join(dir, name), { recursive: true, force: true }); },
+    failed: (times, exit) => `gh release download of the pinned bridge failed ${times} times (${exit})`,
+  });
 }
 
 /** Downloads the pinned bridge, checks it and attaches it as this release's setup. Returns the written path. */
-export async function carry({ pin, version, out, download = ghDownload, maxBytes = MAX_BRIDGE_BYTES }) {
+export async function carry({ pin, version, out, wait = delay, download = (tag, dir) => ghDownload(tag, dir, wait), maxBytes = MAX_BRIDGE_BYTES }) {
   const { tag, sha256 } = validatePin(pin);
   if (tag === null) throw new Error('no bridge is pinned (bridge.json tag is null)');
   if (typeof version !== 'string' || !VERSION.test(version)) throw new Error('the release version is not a release version');

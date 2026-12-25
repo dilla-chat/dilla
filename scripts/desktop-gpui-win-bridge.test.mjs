@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -146,8 +146,6 @@ test('the check command asks GitHub for the pinned release only, and its errors 
   assert.match(refused(), /digest does not match the pin/);
   writeFileSync(answer, 'not JSON');
   assert.match(refused(), /could not be read/);
-  rmSync(answer);
-  assert.match(refused(), /could not be read \(exit 1\)/);
   // Nothing pinned: no call.
   rmSync(calls);
   writeFileSync(pinFile, JSON.stringify({ tag: null, sha256: null }));
@@ -155,6 +153,79 @@ test('the check command asks GitHub for the pinned release only, and its errors 
   assert.equal(none.status, 0, none.stderr);
   assert.match(none.stdout, /no bridge is pinned/);
   assert.throws(() => readFileSync(calls), /ENOENT/);
+});
+
+/**
+ * Puts a stand-in `gh` first on PATH while `body` runs. Each call appends a line to `calls` and runs `script`, a shell
+ * script in which $n is the number of the call and $dir the --dir of a download.
+ */
+async function withGh(script, body) {
+  const bin = tempDir();
+  const calls = join(bin, 'calls');
+  writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho "$1" >> '${calls}'\nn=$(wc -l < '${calls}')\ndir=\nwhile [ $# -gt 0 ]; do [ "$1" = --dir ] && dir=$2; shift; done\n${script}\n`, { mode: 0o755 });
+  const { PATH } = process.env;
+  process.env.PATH = `${bin}:${PATH}`;
+  const waits = [];
+  try { await body({ waits, wait: async (ms) => { waits.push(ms); }, count: () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').length : 0) }); } finally { process.env.PATH = PATH; }
+}
+const POSIX = { skip: process.platform === 'win32' };
+const PUT = (name, body) => `printf '%s' '${body}' > "$dir/${name}"`;
+
+// build-win runs once: one dropped connection must not cost a new sign run with its Mac job and notarization.
+test('carry_downloads_again_after_a_gh_failure_into_an_emptied_directory', POSIX, async () => {
+  const out = tempDir();
+  // The failed calls leave a partial file under another name, which "exactly one file" would refuse if it stayed.
+  const script = `if [ "$n" -lt 3 ]; then ${PUT('partial-$n-win-x64-setup.exe', 'half')}; exit 1; fi\n[ -z "$(ls -A "$dir")" ] || exit 9\n${PUT('dilla-0.2.0-alpha.43-win-x64-setup.exe', BYTES.toString())}`;
+  await withGh(script, async ({ waits, wait, count }) => {
+    await carry({ pin: PIN, version: VERSION, out, wait });
+    assert.equal(count(), 3);
+    assert.equal(waits.length, 2);
+    assert.ok(waits.every((ms) => ms > 0 && ms <= 30_000), String(waits));
+  });
+  assert.deepEqual(readdirSync(out), [`dilla-${VERSION}-win-x64-setup.exe`]);
+  assert.deepEqual(readFileSync(join(out, `dilla-${VERSION}-win-x64-setup.exe`)), BYTES);
+});
+
+test('carry_gives_up_after_three_gh_failures', POSIX, async () => {
+  const out = tempDir();
+  await withGh('exit 4', async ({ wait, count }) => {
+    await assert.rejects(carry({ pin: PIN, version: VERSION, out, wait }), { message: 'gh release download of the pinned bridge failed 3 times (exit 4)' });
+    assert.equal(count(), 3);
+  });
+  assert.deepEqual(readdirSync(out), []);
+});
+
+test('carry_never_downloads_again_after_a_refused_file', POSIX, async () => {
+  const name = 'a-win-x64-setup.exe';
+  for (const [what, script, error] of [
+    ['a wrong hash', PUT(name, 'other bytes'), /SHA-256 does not match the pin/],
+    ['an empty file', PUT(name, ''), /valid size/],
+    ['no file', 'true', /exactly one/],
+    ['two files', `${PUT(name, 'x')}; ${PUT(`b${name}`, 'x')}`, /exactly one/],
+  ]) await withGh(script, async ({ waits, wait, count }) => {
+    const out = tempDir();
+    await assert.rejects(carry({ pin: PIN, version: VERSION, out, wait }), error, what);
+    assert.equal(count(), 1, what);
+    assert.deepEqual([waits, readdirSync(out)], [[], []], what);
+  });
+});
+
+test('check_reads_again_after_a_gh_failure_and_never_after_an_answer', POSIX, async () => {
+  const say = (value) => `printf '%s' '${JSON.stringify(value)}'`;
+  await withGh(`[ "$n" -lt 3 ] && exit 1\n${say(release())}`, async ({ waits, wait, count }) => {
+    assert.equal(await check({ pin: PIN, wait }), 'match');
+    assert.deepEqual([count(), waits.length], [3, 2]);
+  });
+  await withGh('exit 1', async ({ wait, count }) => {
+    await assert.rejects(check({ pin: PIN, wait }), { message: 'the pinned release could not be read, 3 times (exit 1)' });
+    assert.equal(count(), 3);
+  });
+  for (const [answer, error] of [
+    [say(release({ assets: [{ ...SETUP, digest: `sha256:${'0'.repeat(64)}` }] })), /digest does not match the pin/], ['echo not JSON', /not JSON/],
+  ]) await withGh(answer, async ({ wait, count }) => {
+    await assert.rejects(check({ pin: PIN, wait }), error);
+    assert.equal(count(), 1);
+  });
 });
 
 test('carry downloads the pinned tag into a new empty directory and attaches it renamed', async () => {
