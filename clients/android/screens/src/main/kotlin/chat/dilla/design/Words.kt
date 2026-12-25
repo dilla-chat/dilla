@@ -108,11 +108,6 @@ object Words {
     fun s413Previous(): String =
         stringResource(R.string.s4_13_previous)
 
-    /** Read the recovery key aloud */
-    @Composable
-    fun s413ReadTheRecoveryKeyAloud(): String =
-        stringResource(R.string.s4_13_read_the_recovery_key_aloud)
-
     /** reply to {name}: {text} */
     @Composable
     fun s413ReplyToNameText(name: String, text: String): String =
@@ -473,12 +468,12 @@ object Words {
     fun a2Step1Instances(): String =
         stringResource(R.string.a2_step_1_instances)
 
-    /** OTHER WAYS */
+    /** Other ways */
     @Composable
     fun a2Step1OtherWays(): String =
         stringResource(R.string.a2_step_1_other_ways)
 
-    /** SIGN IN · STEP {n} OF 4 */
+    /** Sign in · step {n} of 4 */
     @Composable
     fun a2Step1SignInStepNOf(n: Int): String =
         stringResource(R.string.a2_step_1_sign_in_step_n_of, n)
@@ -523,7 +518,7 @@ object Words {
     fun a3Step1ConnectToInstance(instance: String): String =
         stringResource(R.string.a3_step_1_connect_to_instance, instance)
 
-    /** NEW INSTANCE */
+    /** New instance */
     @Composable
     fun a3Step1NewInstance(): String =
         stringResource(R.string.a3_step_1_new_instance)
@@ -1238,6 +1233,16 @@ object Words {
     fun dDiscard(): String =
         stringResource(R.string.d_discard)
 
+    /** Today */
+    @Composable
+    fun d1DayToday(): String =
+        stringResource(R.string.d1_day_today)
+
+    /** Yesterday */
+    @Composable
+    fun d1DayYesterday(): String =
+        stringResource(R.string.d1_day_yesterday)
+
     /** Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later. */
     @Composable
     fun d1MessagesShowAsSoonAs(): String =
@@ -1348,7 +1353,7 @@ object Words {
     fun dEAAttach(): String =
         stringResource(R.string.d_e_a_attach)
 
-    /** ATTACH · UP TO 10, 25 MB EACH */
+    /** Attach · up to 10, 25 MB each */
     @Composable
     fun dEAAttachUpTo1025(): String =
         stringResource(R.string.d_e_a_attach_up_to_10_25)
@@ -1718,7 +1723,7 @@ object Words {
     fun g2SearchMembers(): String =
         stringResource(R.string.g2_search_members)
 
-    /** HISTORY */
+    /** History */
     @Composable
     fun g3History(): String =
         stringResource(R.string.g3_history)
@@ -1728,7 +1733,7 @@ object Words {
     fun g3OnForYouNotYet(name: String): String =
         stringResource(R.string.g3_on_for_you_not_yet, name)
 
-    /** SAFETY */
+    /** Safety */
     @Composable
     fun g3Safety(): String =
         stringResource(R.string.g3_safety)
@@ -1743,7 +1748,7 @@ object Words {
     fun g4MentionsDirectMessagesAndMissed(): String =
         stringResource(R.string.g4_mentions_direct_messages_and_missed)
 
-    /** EARLIER */
+    /** Earlier */
     @Composable
     fun g4ActivityEarlier(): String =
         stringResource(R.string.g4_activity_earlier)
@@ -1763,7 +1768,7 @@ object Words {
     fun g4ActivityMissedCall(): String =
         stringResource(R.string.g4_activity_missed_call)
 
-    /** NEW · {n} */
+    /** New · {n} */
     @Composable
     fun g4ActivityNewN(n: Int): String =
         stringResource(R.string.g4_activity_new_n, n)
@@ -1923,12 +1928,12 @@ object Words {
     fun h2H3ReportThisOneMessageAsTor(name: String, channel: String): String =
         stringResource(R.string.h2_h3_report_this_one_message_as_tor, name, channel)
 
-    /** WHAT IS SENT */
+    /** What is sent */
     @Composable
     fun h2H3ReportWhatIsSent(): String =
         stringResource(R.string.h2_h3_report_what_is_sent)
 
-    /** WHO READS IT */
+    /** Who reads it */
     @Composable
     fun h2H3ReportWhoReadsIt(): String =
         stringResource(R.string.h2_h3_report_who_reads_it)
@@ -2063,7 +2068,7 @@ object Words {
     fun i2NothingNotifiesAndNoCall(): String =
         stringResource(R.string.i2_nothing_notifies_and_no_call)
 
-    /** ON THIS PHONE */
+    /** On this phone */
     @Composable
     fun i2OnThisIphone(): String =
         stringResource(R.string.i2_on_this_iphone)
@@ -2403,7 +2408,7 @@ object Words {
     fun mAfterDeletingOpen(): String =
         stringResource(R.string.m_after_deleting_open)
 
-    /** STILL ON THIS PHONE */
+    /** Still on this phone */
     @Composable
     fun mAfterDeletingStillOnThisPhone(): String =
         stringResource(R.string.m_after_deleting_still_on_this_phone)
@@ -2528,7 +2533,7 @@ object Words {
     fun mDeleteWhatGoes(): String =
         stringResource(R.string.m_delete_what_goes)
 
-    /** WHAT STAYS */
+    /** What stays */
     @Composable
     fun mDeleteWhatStays(): String =
         stringResource(R.string.m_delete_what_stays)
@@ -2638,12 +2643,12 @@ object Words {
     fun mSignInChange(): String =
         stringResource(R.string.m_sign_in_change)
 
-    /** BY INSTANCE */
+    /** By instance */
     @Composable
     fun mStorageByInstance(): String =
         stringResource(R.string.m_storage_by_instance)
 
-    /** CAN BE FREED */
+    /** Can be freed */
     @Composable
     fun mStorageCanBeFreed(): String =
         stringResource(R.string.m_storage_can_be_freed)
@@ -2658,7 +2663,7 @@ object Words {
     fun mStorageMessagesOlderThan30Days(): String =
         stringResource(R.string.m_storage_messages_older_than_30_days)
 
-    /** ON THE INSTANCE */
+    /** On the instance */
     @Composable
     fun mStorageOnTheInstance(): String =
         stringResource(R.string.m_storage_on_the_instance)
@@ -3047,6 +3052,11 @@ object Words {
     @Composable
     fun profileTitle(): String =
         stringResource(R.string.profile_title)
+
+    /** Read the recovery key aloud */
+    @Composable
+    fun readAloudRecoveryKey(): String =
+        stringResource(R.string.readAloud_recoveryKey)
 
     /** You are no longer in {server}. */
     @Composable

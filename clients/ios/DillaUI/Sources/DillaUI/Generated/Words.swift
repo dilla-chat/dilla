@@ -71,9 +71,6 @@ public enum Words {
   /// Previous
   public static func s413Previous() -> String { Self.text("4_13.previous") }
 
-  /// Read the recovery key aloud
-  public static func s413ReadTheRecoveryKeyAloud() -> String { Self.text("4_13.read_the_recovery_key_aloud") }
-
   /// reply to {name}: {text}
   public static func s413ReplyToNameText(name: String, text: String) -> String { Self.text("4_13.reply_to_name_text", name, text) }
 
@@ -293,10 +290,10 @@ public enum Words {
   /// Instances
   public static func a2Step1Instances() -> String { Self.text("a2_step_1.instances") }
 
-  /// OTHER WAYS
+  /// Other ways
   public static func a2Step1OtherWays() -> String { Self.text("a2_step_1.other_ways") }
 
-  /// SIGN IN · STEP {n} OF 4
+  /// Sign in · step {n} of 4
   public static func a2Step1SignInStepNOf(n: Int) -> String { Self.text("a2_step_1.sign_in_step_n_of", n) }
 
   /// Digit
@@ -323,7 +320,7 @@ public enum Words {
   /// Connect to {instance}?
   public static func a3Step1ConnectToInstance(instance: String) -> String { Self.text("a3_step_1.connect_to_instance", instance) }
 
-  /// NEW INSTANCE
+  /// New instance
   public static func a3Step1NewInstance() -> String { Self.text("a3_step_1.new_instance") }
 
   /// Only continue if you recognize this address. Your account and conversations stay with that instance.
@@ -713,6 +710,12 @@ public enum Words {
   /// Discard
   public static func dDiscard() -> String { Self.text("d.discard") }
 
+  /// Today
+  public static func d1DayToday() -> String { Self.text("d1.day_today") }
+
+  /// Yesterday
+  public static func d1DayYesterday() -> String { Self.text("d1.day_yesterday") }
+
   /// Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later.
   public static func d1MessagesShowAsSoonAs() -> String { Self.text("d1.messages_show_as_soon_as") }
 
@@ -779,7 +782,7 @@ public enum Words {
   /// Attach
   public static func dEAAttach() -> String { Self.text("d_e_a.attach") }
 
-  /// ATTACH · UP TO 10, 25 MB EACH
+  /// Attach · up to 10, 25 MB each
   public static func dEAAttachUpTo1025() -> String { Self.text("d_e_a.attach_up_to_10_25") }
 
   /// Back to messages
@@ -1004,13 +1007,13 @@ public enum Words {
   /// Search members
   public static func g2SearchMembers() -> String { Self.text("g2.search_members") }
 
-  /// HISTORY
+  /// History
   public static func g3History() -> String { Self.text("g3.history") }
 
   /// On for you. Not yet for {name}.
   public static func g3OnForYouNotYet(name: String) -> String { Self.text("g3.on_for_you_not_yet", name) }
 
-  /// SAFETY
+  /// Safety
   public static func g3Safety() -> String { Self.text("g3.safety") }
 
   /// To report something, press and hold the message.
@@ -1019,7 +1022,7 @@ public enum Words {
   /// Mentions, direct messages and missed calls show up here.
   public static func g4MentionsDirectMessagesAndMissed() -> String { Self.text("g4.mentions_direct_messages_and_missed") }
 
-  /// EARLIER
+  /// Earlier
   public static func g4ActivityEarlier() -> String { Self.text("g4_activity.earlier") }
 
   /// mentioned you:
@@ -1031,7 +1034,7 @@ public enum Words {
   /// Missed call
   public static func g4ActivityMissedCall() -> String { Self.text("g4_activity.missed_call") }
 
-  /// NEW · {n}
+  /// New · {n}
   public static func g4ActivityNewN(n: Int) -> String { Self.text("g4_activity.new_n", n) }
 
   /// Show older
@@ -1127,10 +1130,10 @@ public enum Words {
   /// This one message as {name} sent it, with your name and the time. No reason, no note, and nothing else from #{channel}.
   public static func h2H3ReportThisOneMessageAsTor(name: String, channel: String) -> String { Self.text("h2_h3_report.this_one_message_as_tor", name, channel) }
 
-  /// WHAT IS SENT
+  /// What is sent
   public static func h2H3ReportWhatIsSent() -> String { Self.text("h2_h3_report.what_is_sent") }
 
-  /// WHO READS IT
+  /// Who reads it
   public static func h2H3ReportWhoReadsIt() -> String { Self.text("h2_h3_report.who_reads_it") }
 
   /// You reported this message
@@ -1217,7 +1220,7 @@ public enum Words {
   /// Nothing notifies and no call rings, on any of your devices.
   public static func i2NothingNotifiesAndNoCall() -> String { Self.text("i2.nothing_notifies_and_no_call") }
 
-  /// ON THIS IPHONE
+  /// On this iPhone
   public static func i2OnThisIphone() -> String { Self.text("i2.on_this_iphone") }
 
   /// Sounds, badges and banners
@@ -1424,7 +1427,7 @@ public enum Words {
   /// Open
   public static func mAfterDeletingOpen() -> String { Self.text("m_after_deleting.open") }
 
-  /// STILL ON THIS PHONE
+  /// Still on this phone
   public static func mAfterDeletingStillOnThisPhone() -> String { Self.text("m_after_deleting.still_on_this_phone") }
 
   /// This account is deleted
@@ -1499,7 +1502,7 @@ public enum Words {
   /// What goes
   public static func mDeleteWhatGoes() -> String { Self.text("m_delete.what_goes") }
 
-  /// WHAT STAYS
+  /// What stays
   public static func mDeleteWhatStays() -> String { Self.text("m_delete.what_stays") }
 
   /// You can close this page. Dilla on this phone signs out by itself.
@@ -1565,10 +1568,10 @@ public enum Words {
   /// Change
   public static func mSignInChange() -> String { Self.text("m_sign_in.change") }
 
-  /// BY INSTANCE
+  /// By instance
   public static func mStorageByInstance() -> String { Self.text("m_storage.by_instance") }
 
-  /// CAN BE FREED
+  /// Can be freed
   public static func mStorageCanBeFreed() -> String { Self.text("m_storage.can_be_freed") }
 
   /// Free
@@ -1577,7 +1580,7 @@ public enum Words {
   /// Messages older than 30 days
   public static func mStorageMessagesOlderThan30Days() -> String { Self.text("m_storage.messages_older_than_30_days") }
 
-  /// ON THE INSTANCE
+  /// On the instance
   public static func mStorageOnTheInstance() -> String { Self.text("m_storage.on_the_instance") }
 
   /// Pictures and files
@@ -1810,6 +1813,9 @@ public enum Words {
 
   /// Profile
   public static func profileTitle() -> String { Self.text("profile.title") }
+
+  /// Read the recovery key aloud
+  public static func readAloudRecoveryKey() -> String { Self.text("readAloud.recoveryKey") }
 
   /// You are no longer in {server}.
   public static func removedNotice(server: String) -> String { Self.text("removed.notice", server) }

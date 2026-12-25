@@ -104,6 +104,9 @@ test('our own values say where they were read', () => {
   assert.match(KT.values, /val avatarInitials: Color = Color\(0xFFFFFFFF\)/);
   assert.match(KT.values, /val knob: Color = Color\(0xFFF2F4F7\)/);
   assert.match(SWIFT.values, /static let knob: Color = Color\(\.sRGB, red: 242 \/ 255, green: 244 \/ 255, blue: 247 \/ 255, opacity: 1\)/);
+  // A chip on a picture with more contrast: T-414 gives it in words, and no artboard draws it.
+  assert.match(KT.values, /val icChipOnPicture: Color = Color\(0xFF000000\)/);
+  assert.match(KT.values, /val icChipOnPictureOutline: Color = Color\(0xFFFFFFFF\)/);
   // A ring is as thick as it is drawn, not as far as its shadow reaches; and a small drawing has a large touch area.
   for (const ring of ['speakingRing', 'serverTileRing']) assert.match(KT.values, new RegExp(`val ${ring}: Dp = 2\\.dp\n`));
   for (const small of ['searchButton', 'callBarDisc', 'stageButton']) assert.match(KT.values, new RegExp(`touch area[^\n]*\\*/\n    val ${small}: Dp = 4[46]\\.dp`));
@@ -145,7 +148,16 @@ test('a word of our own is in both languages, and takes the place of no other', 
   assert.match(KT.words, /fun a1StartYourPeople\(\): String =\n? *stringResource\(R\.string\.a1_start_your_people\)/);
   assert.match(SWIFT.words, /static func a1StartYourPeople\(\) -> String \{ Self\.text\("a1_start\.your_people"\) \}/);
   assert.equal(SWIFT.strings['a1_start.your_people'].localizations.en.stringUnit.value, 'Your people.');
-  for (const [key, { where }] of Object.entries(sources.overlay.own)) assert.ok(existsSync(join(CANVAS, `${where}.dc.html`)), `${key}: ${where}`);
+  // Each is drawn where it says, but for a twin that only Android has, two halves of one sentence, and two words that are only said.
+  const elsewhere = new Set(['a3_step_4.your_fingerprint_your_face_or', 'c2.server_is_set_to_all', 'c2.server_is_set_to_nothing', '4_13.category_expanded', '4_13.category_collapsed']);
+  const plain = (text) => tidy(text).toLowerCase();
+  for (const [key, { text, one, where }] of Object.entries(sources.overlay.own)) {
+    const html = readFileSync(join(CANVAS, `${where}.dc.html`), 'utf8');
+    // With the markup, for attributes and scripts; and without, for a text drawn in several pieces.
+    const drawn = [html, html.replace(/<[^>]*>/g, ''), html.replace(/<[^>]*>/g, ' ')].map(plain).join('\n');
+    const isDrawn = [text, one].filter(Boolean).some((form) => new RegExp(plain(form).split(/\{\w+\}/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.{1,60}?')).test(drawn));
+    assert.equal(isDrawn, !elsewhere.has(key), `${key}: “${text}” on ${where}`);
+  }
 
   const own = (word) => ({ own: { 'a.own': { text: 'Hello', where: 'Start', ...word } } });
   assert.deepEqual(words({ 'a.b': 'x' }, own({ text: '{n} files', one: '{n} file' })).map(({ key, android, ios }) => [key, android, ios]), [
@@ -158,6 +170,8 @@ test('a word of our own is in both languages, and takes the place of no other', 
   // Also a key of the desktop's that the phone does not use.
   assert.throws(() => words({}, { desktop: [], ...own({}) }, { 'a.own': 'x' }), /a\.own: .*desktop/);
   assert.throws(() => words({ 'a_own': 'x' }, own({})), /two keys make the name aOwn/);
+  // Nor a text the desktop has under another key.
+  assert.throws(() => words({}, { desktop: [], ...own({}) }, { 'b.hello': 'Hello' }), /a\.own: .*b\.hello/);
   assert.throws(() => words({}, own({ text: '{n} files' })), /a\.own: .*one/);
   assert.throws(() => words({}, own({ where: '' })), /a\.own: .*where/);
   assert.throws(() => words({}, own({ platforms: ['web'] })), /a\.own: .*platforms/);
@@ -341,6 +355,8 @@ test('every artboard and every drawn state of the index is in the list', () => {
 
 test('what is not built says why', () => {
   const said = whole(parse('HO-6-not-designed'));
+  // The room's tools as the first version has them are none: both other rows hold what comes later.
+  assert.deepEqual(['full', 'v1', 'none'].map((tools) => list.find(({ id }) => id === `VoiceRoom:tools=${tools}`).kind), ['later', 'later', 'screen']);
   for (const entry of list) {
     const { id, kind, why, looks } = entry;
     if (built(entry)) {
@@ -377,6 +393,19 @@ test('every family has a large-text look, a small one and a reading order', () =
   // What is said is a word of the phones or a text of the cast, part by part.
   const said = (text) => isValue(text) || sourced(text) || [...text.matchAll(/ · /g)].some(({ index }) => said(text.slice(0, index)) && said(text.slice(index + 3)));
   assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.filter((stop) => !said(stop)).map((stop) => `${id}: ${stop}`)), []);
+});
+
+test('a text is stored and said as it is written, and the small label alone draws capitals', () => {
+  // A group of a recovery key is no word. AFK is the name of a room.
+  const groups = new Set(sources.cast.texts.secrets.recoveryKey.match(/.{4}/g));
+  const shouted = (text) => (text.match(/\p{Lu}+/gu) ?? []).some((run) => run.length > 3) && !groups.has(text);
+  assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.filter(shouted).map((stop) => `${id}: ${stop}`)), []);
+  // LIVE and CAM are marks, not drawn in that style: their capitals are their own, as OK's are.
+  const marks = ['voice_room.live', 'voice_room.cam', 'i1.ok'];
+  const inCapitals = buildWords(sources).filter(({ android, ios }) => [android, ios].filter(Boolean).some(({ text }) => { const fixed = text.replace(/\{\w+\}/g, ''); return /\p{Lu}{2}/u.test(fixed) && !/\p{Ll}/u.test(fixed); }));
+  assert.deepEqual(inCapitals.map(({ key }) => key).sort(), marks.sort());
+  assert.deepEqual(Object.values(sources.cast.texts.categories), ['Raids', 'Archive']);
+  assert.ok(list.find(({ id }) => id === 'Main').spoken.includes('Raids · expanded'));
 });
 
 test('the cast is in both languages, and nowhere in the screens', () => {
@@ -607,5 +636,6 @@ test('the list of drawn texts holds nothing the words hold, and nothing that is 
 test('the cast is only what the artboards draw', () => {
   // With and without the markup: a text may stand in an attribute or a script, or be drawn in several colours.
   const drawn = artboards().map((name) => readFileSync(join(CANVAS, `${name}.dc.html`), 'utf8')).map((html) => `${tidy(html)}\n${tidy(html.replace(/<[^>]*>/g, ''))}`).join('\n');
-  for (const text of leaves(sources.cast)) assert.ok(drawn.includes(text), `“${text}” is on no artboard`);
+  // A name that is only drawn as a small label stands there in capitals.
+  for (const text of leaves(sources.cast)) assert.ok(drawn.includes(text) || drawn.includes(text.toUpperCase()), `“${text}” is on no artboard`);
 });

@@ -221,17 +221,6 @@
         }
       }
     },
-    "4_13.read_the_recovery_key_aloud": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Read the recovery key aloud"
-          }
-        }
-      }
-    },
     "4_13.reply_to_name_text": {
       "extractionState": "manual",
       "localizations": {
@@ -1063,7 +1052,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "OTHER WAYS"
+            "value": "Other ways"
           }
         }
       }
@@ -1074,7 +1063,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "SIGN IN · STEP %1$lld OF 4"
+            "value": "Sign in · step %1$lld of 4"
           }
         }
       }
@@ -1173,7 +1162,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "NEW INSTANCE"
+            "value": "New instance"
           }
         }
       }
@@ -2641,6 +2630,28 @@
         }
       }
     },
+    "d1.day_today": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Today"
+          }
+        }
+      }
+    },
+    "d1.day_yesterday": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yesterday"
+          }
+        }
+      }
+    },
     "d1.messages_show_as_soon_as": {
       "extractionState": "manual",
       "localizations": {
@@ -2933,7 +2944,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "ATTACH · UP TO 10, 25 MB EACH"
+            "value": "Attach · up to 10, 25 MB each"
           }
         }
       }
@@ -3846,7 +3857,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "HISTORY"
+            "value": "History"
           }
         }
       }
@@ -3868,7 +3879,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "SAFETY"
+            "value": "Safety"
           }
         }
       }
@@ -3901,7 +3912,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "EARLIER"
+            "value": "Earlier"
           }
         }
       }
@@ -3945,7 +3956,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "NEW · %1$lld"
+            "value": "New · %1$lld"
           }
         }
       }
@@ -4297,7 +4308,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "WHAT IS SENT"
+            "value": "What is sent"
           }
         }
       }
@@ -4308,7 +4319,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "WHO READS IT"
+            "value": "Who reads it"
           }
         }
       }
@@ -4649,7 +4660,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "ON THIS IPHONE"
+            "value": "On this iPhone"
           }
         }
       }
@@ -5430,7 +5441,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "STILL ON THIS PHONE"
+            "value": "Still on this phone"
           }
         }
       }
@@ -5727,7 +5738,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "WHAT STAYS"
+            "value": "What stays"
           }
         }
       }
@@ -5969,7 +5980,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "BY INSTANCE"
+            "value": "By instance"
           }
         }
       }
@@ -5980,7 +5991,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "CAN BE FREED"
+            "value": "Can be freed"
           }
         }
       }
@@ -6013,7 +6024,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "ON THE INSTANCE"
+            "value": "On the instance"
           }
         }
       }
@@ -6861,6 +6872,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Profile"
+          }
+        }
+      }
+    },
+    "readAloud.recoveryKey": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read the recovery key aloud"
           }
         }
       }
