@@ -23,9 +23,9 @@ import (
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
-// What every member's client checks of an accepted removal's signer (core/dilla-core/src/client/removals.rs
-// verify_entry_with_list). A client that refuses one entry reads that channel no more, so the instance accepts none
-// that they would refuse.
+// The instance judges a removal's signer at acceptance by the comparisons of core/dilla-core/src/client/removals.rs
+// verify_entry_with_list: the device's entry in the newest stored list, its key, its two times and the strict signature.
+// It cannot check the user key a client has pinned, or a list published later.
 
 const (
 	codeInvalidRequest = "E_INVALID_REQUEST"
@@ -288,7 +288,9 @@ func TestARemovalIsNotRefusedForAnUnreadableDeviceList(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for version, blob := range map[uint64][]byte{2: {1}, 3: badEntries} {
+		// In order: the head is the highest version, and the fixture's own list is version 1.
+		for i, blob := range [][]byte{{1}, badEntries} {
+			version := uint64(i) + 2
 			_, group := f.textChannel(t, "general")
 			if err := repo.PutDeviceList(t.Context(), store.DeviceListRow{UserID: mod.user.ID, Version: version, Blob: blob,
 				SSKSignature: make([]byte, 64), PrevHash: make([]byte, 32), Created: 1}); err != nil {
