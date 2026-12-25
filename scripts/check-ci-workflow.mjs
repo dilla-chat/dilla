@@ -1217,7 +1217,8 @@ export const GPUI_PINNED_STEPS = {
   desktopNodeTests: ["# Linux only, as in the old web CI: they read docs and generated CSS byte for byte, and a Windows checkout is CRLF.", "- if: runner.os == 'Linux'", `  run: ${DESKTOP_NODE_TESTS}`].join('\n'),
   // Every behaviour-gate test title has a row in clients/desktop/BEHAVIOUR-GATES.md (scripts/behaviour-gates.test.mjs, Task 28).
   behaviourGates: '- run: node --test scripts/behaviour-gates.test.mjs',
-  npm: ['- uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7', '  with:', '    node-version-file: .nvmrc', '    cache: npm', '- run: npm ci'].join('\n'),
+  // Node without npm packages (gpuiNoNpmProblems): the scripts these jobs run need none.
+  node: ['- uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7', '  with:', '    node-version-file: .nvmrc'].join('\n'),
   build: [
     '- name: Build the test host and the WASI core',
     '  shell: bash',
@@ -1298,9 +1299,14 @@ export const GPUI_PINNED_STEPS = {
     // The null sound card (callPrereqs) for these steps only.
     '    export ALSA_CONFIG_PATH="$RUNNER_TEMP/asound-null.conf"',
     '    # These two read Go files (the opcode table, the versions hello offers). A Go-only pull request runs only this shard,',
-    '    # and the other lines here run ignored tests only.',
-    '    cargo test -p dilla-client --lib --locked route_table_covers_the_servers_ops',
-    '    cargo test -p dilla-client --test gateway --locked negotiation_preferences_are_the_servers',
+    '    # and the other lines here run ignored tests only. cargo exits 0 when a name matches no test, so each runs by its',
+    '    # full name and must report one test passed: a renamed test fails here instead of running nowhere.',
+    '    one_passed() {',
+    '      tee "$RUNNER_TEMP/one-test.txt"',
+    `      grep -q '^test result: ok\\. 1 passed; 0 failed;' "$RUNNER_TEMP/one-test.txt" || { echo "::error::the named test did not run: was it renamed or moved?"; return 1; }`,
+    '    }',
+    '    cargo test -p dilla-client --lib --locked -- --exact sync::route::tests::route_table_covers_the_servers_ops | one_passed',
+    '    cargo test -p dilla-client --test gateway --locked -- --exact negotiation_preferences_are_the_servers | one_passed',
     '    cargo test -p dilla-client --test gateway --locked -- --ignored',
     '    cargo test -p dilla-client --test sync --locked -- --ignored',
     '    cargo test -p dilla-client --test http_sign_in --locked -- --ignored',
@@ -1455,7 +1461,7 @@ export const GPUI_PINNED_STEPS = {
 };
 
 /** The job(s) each GPUI_PINNED_STEPS entry must be in; an entry not named here belongs to the gpui-linux job. */
-const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], npm: ['gpui'], build: ['gpui'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], audioFigures: ['gpui'], linuxGlobalMenu: ['gpui'], linuxPackageFormat: ['gpui'] };
+const GPUI_PIN_JOBS = { rustfmt: ['gpui'], macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: ['gpui'], strings: ['gpui'], desktopNodeTests: ['gpui'], behaviourGates: ['gpui'], node: ['gpui', 'gpui-linux'], build: ['gpui'], macAudio: ['gpui'], macCalls: ['gpui'], linuxNotifications: ['gpui'], audioFigures: ['gpui'], linuxGlobalMenu: ['gpui'], linuxPackageFormat: ['gpui'] };
 
 /** The GPUI crates' integration-test directories (relative to the repository root) and the `cargo test -p` crate each one's `--ignored` run names. */
 const GPUI_IGNORED_TEST_DIRS = [['clients/desktop/dilla-client/tests', 'dilla-client'], ['clients/desktop/dilla-desktop/tests', 'dilla-desktop'], ['clients/desktop/dilla-media/tests', 'dilla-media'], ['clients/desktop/dilla-desktop-ui/tests', 'dilla-desktop-ui'], ['clients/desktop/parity/tests', 'dilla-parity']];
@@ -1987,6 +1993,7 @@ export function checkDesktopGpuiWorkflow(root) {
   if (text.indexOf('Build the test host and the WASI core') > text.indexOf('cargo test $GPUI_CRATES')) problems.push(`${file}: the test host must be built before the cargo test run`);
   problems.push(...gpuiWinPackageProblems(text, file));
   problems.push(...gpuiAptInstallProblems(text, root, file));
+  problems.push(...gpuiNoNpmProblems(text, file));
   return problems;
 }
 
@@ -2021,11 +2028,26 @@ export const GPUI_APT_SCRIPT_LINES = [
 /**
  * The system fonts the golden screens of the gpui-linux shards are drawn with, installed by name (until 2026-12-25 they
  * came as a side effect of `playwright install --with-deps`). The emoji face: without it tests/reactions.rs's two Noto
- * tests skip themselves and the emoji screens lose their glyphs. The other four hold katakana: the ツ of /shrug's row
+ * tests skip themselves and the emoji screens lose their glyphs. Three of the others hold katakana (IPA Gothic,
+ * Unifont, WenQuanYi Zen Hei; FreeFont has none and is on the renderer's common fallback list): the ツ of /shrug's row
  * (tests/bot.rs `commands/picker-open`, tests/threads.rs `command-list{,-b}`) is in no face the app embeds and not in the
  * runner image's DejaVu or Liberation, and where that row is cut follows the fallback face (parity/TOLERANCES.md, ruling R15).
  */
 export const GPUI_RENDER_FONTS = ['fonts-noto-color-emoji', 'fonts-freefont-ttf', 'fonts-ipafont-gothic', 'fonts-unifont', 'fonts-wqy-zenhei'];
+/** `package-` tells apt not to install it: fonts-ipafont-gothic recommends it, and it would be one more katakana face to pick. */
+export const GPUI_RENDER_FONT_LEFT_OUT = 'fonts-ipafont-mincho-';
+/** An npm install (or setup-node's npm cache) in desktop-gpui.yml: none of its node commands imports a package. */
+function gpuiNoNpmProblems(text, file) {
+  let doc;
+  try { doc = yaml.load(text); } catch { return []; }
+  const problems = [];
+  for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
+    for (const step of job?.steps ?? []) {
+      if (/\bnpm\s+(?:ci|i|install)\b/.test(String(step?.run ?? '')) || step?.with?.cache !== undefined) problems.push(`${file}: job "${name}" must not install npm packages or cache them: no node command of this workflow imports one`);
+    }
+  }
+  return problems;
+}
 function gpuiAptInstallProblems(text, root, file) {
   const problems = [];
   let doc;
@@ -2034,6 +2056,7 @@ function gpuiAptInstallProblems(text, root, file) {
   const linuxInstall = doc?.jobs?.['gpui-linux']?.steps?.find((step) => step?.name === 'Install the GPUI build dependencies');
   const installed = String(linuxInstall?.run ?? '').split(/\s+/);
   for (const font of GPUI_RENDER_FONTS) if (!installed.includes(font)) problems.push(`${file}: gpui-linux's "Install the GPUI build dependencies" must install ${font} (the golden screens are drawn with it)`);
+  if (!installed.includes(GPUI_RENDER_FONT_LEFT_OUT)) problems.push(`${file}: gpui-linux's "Install the GPUI build dependencies" must leave out a recommended font with ${GPUI_RENDER_FONT_LEFT_OUT}`);
   for (const job of Object.values(doc?.jobs ?? {})) {
     for (const step of job?.steps ?? []) {
       if (step?.name !== 'Install the GPUI build dependencies' || typeof step.run !== 'string') continue;

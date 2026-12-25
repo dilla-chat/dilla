@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
 import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
 import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
@@ -2264,8 +2264,9 @@ test('the desktop-gpui token test, test-host build and --ignored runs are each p
   }
   for (const dropped of ['cargo test -p dilla-client --test sync --locked -- --ignored', 'cargo test -p dilla-client --test gateway --locked -- --ignored',
     // A Go-only pull request runs only the client shard, so these two are named there (JS leftovers task 1).
-    'cargo test -p dilla-client --lib --locked route_table_covers_the_servers_ops', 'cargo test -p dilla-client --test gateway --locked negotiation_preferences_are_the_servers']) {
-    assert.ok(gpuiProblems((text) => text.replace(`          ${dropped}\n`, '')).some((p) => p.includes('the ignored step')), dropped);
+    'cargo test -p dilla-client --lib --locked -- --exact sync::route::tests::route_table_covers_the_servers_ops | one_passed',
+    'cargo test -p dilla-client --test gateway --locked -- --exact negotiation_preferences_are_the_servers | one_passed']) {
+    assert.ok(gpuiProblems((text) => mustChange(text, `          ${dropped}\n`, '')).some((p) => p.includes('the ignored step')), dropped);
   }
 });
 
@@ -2289,6 +2290,58 @@ test('the gpui-linux shards install every font the golden screens are drawn with
     const problems = gpuiProblems((text) => { assert.equal(text.split(` ${font}`).length, 2, font); return text.replace(` ${font}`, ''); });
     assert.ok(problems.some((p) => p.includes(`must install ${font}`)), font);
   }
+  assert.ok(gpuiProblems((text) => mustChange(text, `          ${GPUI_RENDER_FONT_LEFT_OUT}\n`, '')).some((p) => p.includes('must leave out a recommended font')));
+});
+
+// The step's own shell (GitHub's `shell: bash`), with a cargo that prints what libtest prints.
+test('the client shard fails when a test it names no longer runs', () => {
+  const run = yaml.load(readFileSync(join(REPO_ROOT, GPUI), 'utf8')).jobs['gpui-linux'].steps.find((s) => s.name === 'Run the ignored tests (Linux, client)').run;
+  const lines = run.split('\n');
+  const script = lines.slice(0, lines.findLastIndex((l) => l.endsWith('| one_passed')) + 1).join('\n');
+  const result = (passed, failed = 0) => `test result: ${failed ? 'FAILED' : 'ok'}. ${passed} passed; ${failed} failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s`;
+  const go = (first, second, code = 0) => {
+    const dir = mkdtempSync(join(tmpdir(), 'dilla-one-passed-'));
+    try {
+      const cargo = `cargo() { case "$*" in *"--exact sync::route::tests::"*) echo "${first}"; return ${code};; *) echo "${second}";; esac; }\n`;
+      return spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', cargo + script], { env: { ...process.env, RUNNER_TEMP: dir }, encoding: 'utf8' });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  assert.equal(go(result(1), result(1)).status, 0);
+  for (const [what, r] of [['the first matches nothing', go(result(0), result(1))], ['the second matches nothing', go(result(1), result(0))], ['ten tests ran', go(result(10), result(1))]]) {
+    assert.notEqual(r.status, 0, what);
+    assert.match(r.stdout, /::error::the named test did not run/, what);
+  }
+  assert.notEqual(go(result(1), result(1), 101).status, 0, "cargo's own failure is kept");
+});
+
+test('desktop-gpui.yml installs no npm package, and none of its node commands imports one', () => {
+  for (const [what, from, to] of [
+    ['an npm ci', '      - run: rustup show active-toolchain\n', '      - run: npm ci\n      - run: rustup show active-toolchain\n'],
+    ['the npm cache', '          node-version-file: .nvmrc\n', '          node-version-file: .nvmrc\n          cache: npm\n'],
+  ]) assert.ok(gpuiProblems((text) => mustChange(text, from, to)).some((p) => p.includes('must not install npm packages')), what);
+  // Every script and test file the workflow names, those its packaging scripts run, and all they import.
+  const bare = (t) => t.replace(/^\s*#.*$/gm, '');
+  const text = Object.values(yaml.load(readFileSync(join(REPO_ROOT, GPUI), 'utf8')).jobs).flatMap((job) => job.steps.map((s) => bare(s.run ?? ''))).join('\n');
+  // package-format runs the packaging script itself, not through the workflow's text.
+  const shell = [...(text + readFileSync(join(REPO_ROOT, 'scripts/desktop-gpui-package-format.mjs'), 'utf8')).matchAll(/scripts\/[\w.-]+\.(?:sh|ps1)/g)].map((m) => bare(readFileSync(join(REPO_ROOT, m[0]), 'utf8')));
+  const npm = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')).scripts;
+  const npmRuns = [...text.matchAll(/\bnpm run ([\w:-]+)/g)].map((m) => npm[m[1]]);
+  const tests = ['clients/desktop/strings', 'clients/desktop/design'].flatMap((dir) => readdirSync(join(REPO_ROOT, dir)).filter((f) => f.endsWith('.ts')).map((f) => `${dir}/${f}`));
+  const queue = [...new Set([...[text, ...shell, ...npmRuns].flatMap((t) => [...t.matchAll(/scripts\/[\w.-]+\.mjs/g)].map((m) => m[0])), ...tests])];
+  // The scan still sees an npm script's file and a file only a packaging script runs.
+  assert.ok(queue.includes('scripts/check-log-privacy.mjs') && queue.includes('scripts/desktop-gpui-aur.mjs') && queue.length > 20, queue.join(' '));
+  const packages = [];
+  const seen = new Set(queue);
+  for (const file of queue) {
+    const source = readFileSync(join(REPO_ROOT, file), 'utf8');
+    for (const m of source.matchAll(/(?:^(?:import|export)\b[^;'"()]*?\bfrom\s+|^import\s+|\bimport\(\s*|\brequire\w*\(\s*|\bcreateRequire\([^)]*\)\(\s*)['"]([^'"\n]+)['"]/gm)) {
+      if (m[1].startsWith('node:')) continue;
+      if (!m[1].startsWith('.')) { packages.push(`${file}: ${m[1]}`); continue; }
+      const next = join(dirname(file), m[1]);
+      if (!seen.has(next)) { seen.add(next); queue.push(next); }
+    }
+  }
+  assert.deepEqual(packages, []);
 });
 
 test('the Linux notification test keeps its private session bus and its Linux guard', () => {

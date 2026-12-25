@@ -50,6 +50,8 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_TEST_DEBUG: 0
   CARGO_INCREMENTAL: 0
+# No job here installs npm packages: every node command imports only Node's own modules and files of this repository
+# (check:ci refuses an npm install, and a test walks the imports).
 jobs:
   # CI speed plan, Task 6: a push to main whose tree a green pull_request run of this workflow already proved skips its
   # work. scripts/ci-same-tree.mjs decides, and anything it cannot prove (an API error included) is "run in full"; every
@@ -174,8 +176,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci
       # dilla-client's real-server tests start dilla-testhost (Go) on the WASI core, so every OS builds both below.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
@@ -403,8 +403,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: go.mod
@@ -421,7 +419,8 @@ jobs:
           echo "CC=clang-21" >> "$GITHUB_ENV"
           echo "CXX=clang++-21" >> "$GITHUB_ENV"
       # The fonts are for the golden screens (check:ci's GPUI_RENDER_FONTS): the app embeds its own faces, but an emoji and
-      # the katakana of the command list's /shrug row are drawn from the system's.
+      # the katakana of the command list's /shrug row are drawn from the system's. The last name ends in a minus: apt leaves
+      # that package out (the Gothic one recommends it), or there would be one more face to choose from.
       - name: Install the GPUI build dependencies
         if: runner.os == 'Linux'
         env:
@@ -436,6 +435,7 @@ jobs:
           mesa-vulkan-drivers libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxext-dev libxdamage-dev
           libxfixes-dev libxcomposite-dev libxrandr-dev ffmpeg
           fonts-noto-color-emoji fonts-freefont-ttf fonts-ipafont-gothic fonts-unifont fonts-wqy-zenhei
+          fonts-ipafont-mincho-
       # Restore only: the gpui job's Linux leg saves this cache.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -527,9 +527,14 @@ jobs:
         run: |
           export ALSA_CONFIG_PATH="$RUNNER_TEMP/asound-null.conf"
           # These two read Go files (the opcode table, the versions hello offers). A Go-only pull request runs only this shard,
-          # and the other lines here run ignored tests only.
-          cargo test -p dilla-client --lib --locked route_table_covers_the_servers_ops
-          cargo test -p dilla-client --test gateway --locked negotiation_preferences_are_the_servers
+          # and the other lines here run ignored tests only. cargo exits 0 when a name matches no test, so each runs by its
+          # full name and must report one test passed: a renamed test fails here instead of running nowhere.
+          one_passed() {
+            tee "$RUNNER_TEMP/one-test.txt"
+            grep -q '^test result: ok\. 1 passed; 0 failed;' "$RUNNER_TEMP/one-test.txt" || { echo "::error::the named test did not run: was it renamed or moved?"; return 1; }
+          }
+          cargo test -p dilla-client --lib --locked -- --exact sync::route::tests::route_table_covers_the_servers_ops | one_passed
+          cargo test -p dilla-client --test gateway --locked -- --exact negotiation_preferences_are_the_servers | one_passed
           cargo test -p dilla-client --test gateway --locked -- --ignored
           cargo test -p dilla-client --test sync --locked -- --ignored
           cargo test -p dilla-client --test http_sign_in --locked -- --ignored
