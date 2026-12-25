@@ -7,7 +7,7 @@
 //! as told. Reduced motion is on: the test clock never moves the entrances.
 
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use dilla_client::calls::CallPhase;
@@ -24,7 +24,8 @@ use dilla_desktop::screens::soundboard::{self as sb, Op, TestSounds};
 use dilla_desktop::screens::voice;
 use gpui::{
     Context, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseButton,
-    ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window, WindowId, div,
+    MouseDownEvent, MouseUpEvent, ParentElement, PlatformInput, Render, Styled, TestAppContext,
+    VisualTestContext, Window, WindowId, div,
 };
 
 const VOICE: ChannelId = ChannelId([9; 16]);
@@ -1127,6 +1128,70 @@ fn preview_plays_locally_and_sends_no_play(cx: &mut TestAppContext) {
     assert!(
         !r.has("menu-item-soundboard-menu-preview"),
         "the menu closed"
+    );
+}
+
+/// How long a press may take while a clip write is held open (the client crate's star-press test has the same bound): a
+/// press that waits for the held write never returns within it.
+const UI_BOUND: Duration = Duration::from_secs(5);
+
+/// A tile's preview control reads the clip off the UI thread: pressed while a download writes to the clip store, whose
+/// connection a read waits for, the press returns at once and the sound starts when the clip is read. The store is a
+/// lock here, held until the press has returned or [`UI_BOUND`] has passed.
+#[gpui::test]
+fn a_preview_pressed_during_a_clip_write_does_not_wait_for_it(cx: &mut TestAppContext) {
+    let mut r = rig(cx, state(sounds(), false));
+    r.open();
+    let store = Arc::new(Mutex::new(()));
+    let read_from = store.clone();
+    *r.sounds.clips.borrow_mut() = Arc::new(move |_| {
+        let _connection = read_from.lock().unwrap();
+        Some(Arc::from(vec![1i16; 4]))
+    });
+    let tile = r.bounds("soundboard-tile-3");
+    r.vcx
+        .simulate_mouse_move(tile.center(), None, Modifiers::none());
+    r.redraw();
+    let (held_tx, held) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let write = std::thread::spawn(move || {
+        let _connection = store.lock().unwrap();
+        held_tx.send(()).unwrap();
+        released.recv_timeout(UI_BOUND).is_ok()
+    });
+    held.recv().unwrap();
+    // The control at the tile's right. The events go to the window directly: `simulate_click` would also run the
+    // background work, on this thread.
+    let at = gpui::point(
+        tile.right() - gpui::px(sb::m::TILE_PAD_X + sb::m::TILE_CONTROL / 2.0),
+        tile.center().y,
+    );
+    r.vcx.update(|window, cx| {
+        let down = MouseDownEvent {
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        let up = MouseUpEvent {
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+    });
+    let before = r.ops();
+    let _ = release.send(());
+    assert!(
+        write.join().unwrap(),
+        "a preview press waited for a clip write"
+    );
+    assert_eq!(before, vec![Op::PreviewSound(asset(3))]);
+    r.vcx.run_until_parked();
+    assert_eq!(
+        r.ops(),
+        vec![Op::PreviewSound(asset(3)), Op::PreviewStarted(4)],
+        "the sound starts once its clip is read"
     );
 }
 

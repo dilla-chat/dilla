@@ -325,17 +325,14 @@ pub fn close_quiet(w: WindowId, cx: &mut App) {
     if ui_of(w, cx).is_none_or(|u| !u.open) {
         return;
     }
-    let ui = ui_mut(w, cx);
-    ui.open = false;
-    ui.menu = None;
+    ui_mut(w, cx).shut();
     cx.refresh_windows();
 }
 
 /// Closes the picker (and its menu); focus goes back to the button.
 pub fn close(w: WindowId, window: &mut Window, cx: &mut App) {
     let ui = ui_mut(w, cx);
-    ui.open = false;
-    ui.menu = None;
+    ui.shut();
     let back = ui.button_focus.clone();
     if let Some(back) = back {
         window.defer(cx, move |window, cx| back.focus(window, cx));
@@ -1253,16 +1250,13 @@ pub fn overlay(
     // Out of a community call, or deafened, nothing of the soundboard stays open.
     if super::call_community(state).is_none() {
         let ui = ui_mut(w, cx);
-        ui.open = false;
-        ui.menu = None;
+        ui.shut();
         ui.remove = None;
         ui.add = None;
         return out;
     }
     if super::deafened(state) && ui_of(w, cx).is_some_and(|u| u.open) {
-        let ui = ui_mut(w, cx);
-        ui.open = false;
-        ui.menu = None;
+        ui_mut(w, cx).shut();
     }
     wake_for_notice(w, state, cx);
     let query = ui_of(w, cx).map(|u| u.query.clone()).unwrap_or_default();
