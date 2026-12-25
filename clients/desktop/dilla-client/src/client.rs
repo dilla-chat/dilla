@@ -2843,6 +2843,32 @@ struct RemovalGate {
     released: u64,
 }
 
+/// The feeds of a ready whose groups could not be read from the store: they are read again after the backoff of
+/// [`RemovalGate::next_retry`] until they answer. Until then the gate waits for `generation`; a newer ready's read ends
+/// that wait, and this answer is then an older one's ([`RemovalGate::read`]).
+async fn removals_when_readable(
+    inner: Weak<Inner>,
+    updates: mpsc::UnboundedSender<Update>,
+    generation: u64,
+    started: u64,
+) {
+    let mut delay_ms = 0;
+    loop {
+        delay_ms = crate::account::keypackages::next_delay_ms(delay_ms);
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        let Some(inner) = inner.upgrade().filter(|i| !i.engine().stopped()) else {
+            return;
+        };
+        if let Some(unread) = crate::sync::removals::recover_moderation_removals(&inner).await {
+            let _ = updates.send(Update::RemovalsRead {
+                generation,
+                answers: (started, unread),
+            });
+            return;
+        }
+    }
+}
+
 /// The answer of one read of removal feeds: when it started ([`RemovalGate::clock`]) and what is still unread.
 type FeedAnswers = (u64, HashMap<[u8; 16], FeedFailure>);
 
@@ -3508,11 +3534,24 @@ impl Publisher {
         tokio::spawn(async move {
             if let (Some(inner), Some((generation, started))) = (removals, generation) {
                 let unread = crate::sync::removals::recover_moderation_removals(&inner).await;
-                drop(inner);
-                let _ = updates.send(Update::RemovalsRead {
-                    generation,
-                    answers: (started, unread),
-                });
+                let inner = Arc::downgrade(&inner);
+                match unread {
+                    Some(unread) => {
+                        let _ = updates.send(Update::RemovalsRead {
+                            generation,
+                            answers: (started, unread),
+                        });
+                    }
+                    None => {
+                        log::warn!("client: the groups of a ready's removal feeds were not read");
+                        tokio::spawn(removals_when_readable(
+                            inner,
+                            updates.clone(),
+                            generation,
+                            started,
+                        ));
+                    }
+                }
             }
             #[cfg(feature = "testing")]
             structure_faults::held(device).await;

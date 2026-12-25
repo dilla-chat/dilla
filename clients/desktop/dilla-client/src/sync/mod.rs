@@ -832,11 +832,13 @@ impl Engine {
     }
 
     pub async fn row(&self, g: Gid) -> Option<GroupRow> {
-        with_core(&self.core, move |c| c.group_row(&g))
-            .await
-            .ok()
-            .and_then(|raw| GroupRow::decode_one(&raw).ok())
-            .flatten()
+        self.try_row(g).await.flatten()
+    }
+
+    /// [`Self::row`] for a reader that tells a row that could not be read (`None`) from one that does not exist.
+    async fn try_row(&self, g: Gid) -> Option<Option<GroupRow>> {
+        let raw = with_core(&self.core, move |c| c.group_row(&g)).await.ok()?;
+        GroupRow::decode_one(&raw).ok()
     }
 
     async fn state_of(&self, g: Gid) -> Option<u8> {
@@ -1756,27 +1758,34 @@ impl Engine {
     }
 
     /// An active, settled group bound to a community (kind 0 with a community id, no commit of its own pending): the
-    /// groups whose removal feed the core can ingest.
+    /// groups whose removal feed the core can ingest. A row that cannot be read may be one: its feed is asked for, so
+    /// the failure is met there and the group is not taken for one without removals.
     async fn is_community_group(&self, g: Gid) -> bool {
-        self.row(g).await.is_some_and(|r| {
-            r.kind == 0 && r.state == 2 && r.community_id.is_some() && !r.pending_commit
+        self.try_row(g).await.is_none_or(|row| {
+            row.is_some_and(|r| {
+                r.kind == 0 && r.state == 2 && r.community_id.is_some() && !r.pending_commit
+            })
         })
     }
 
     /// Reads every active community group's removal feed, each on its own lane, and answers once all of them have run:
     /// a recovery that ingested anything reports its group changed. A failure is left for the next apply, ready or open.
-    pub async fn recover_removals_all(self: &Arc<Self>) -> HashMap<Gid, removals::FeedFailure> {
+    /// `None` when the groups themselves could not be read, or the engine stopped: which feeds are unread is not known,
+    /// so nothing may be shown.
+    pub async fn recover_removals_all(
+        self: &Arc<Self>,
+    ) -> Option<HashMap<Gid, removals::FeedFailure>> {
         if self.stopped() {
-            return HashMap::new();
+            return None;
         }
         let groups = self
-            .groups()
-            .await
+            .try_groups()
+            .await?
             .into_iter()
             .filter(|r| r.kind == 0 && r.community_id.is_some() && r.state != 4)
             .map(|r| r.group_id)
             .collect();
-        self.recover_removals_of(groups).await
+        Some(self.recover_removals_of(groups).await)
     }
 
     /// Reads the removal feed of each of `groups` on its own lane; answers those whose feed is still unread, with why
@@ -1820,7 +1829,10 @@ impl Engine {
             return Err(FeedFailure::Transient("E_SYNC_STOPPED".into()));
         }
         let started = self.removals_owed.read_started();
-        let Some(row) = self.row(g).await else {
+        let Some(row) = self.try_row(g).await else {
+            return Err(FeedFailure::Transient("E_CORE_STORAGE".into()));
+        };
+        let Some(row) = row else {
             // No row: nothing stored to show.
             if self.removals_owed.read(&g, started) {
                 self.hooks.removals_read(g, true);

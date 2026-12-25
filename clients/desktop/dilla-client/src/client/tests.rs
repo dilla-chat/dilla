@@ -3719,6 +3719,40 @@ fn a_gone_row_staged_joining_is_held_before_any_hold_reaches_the_gate() {
     assert_eq!(stored_access(&row, &gate, &listed), StoredAccess::Held);
 }
 
+/// Final review O1: a ready whose group rows cannot be read answers nothing, so no stored message is shown on its word. The
+/// rows are read again by themselves, and the gate opens on that answer.
+#[tokio::test(start_paused = true)]
+async fn a_ready_that_cannot_read_the_groups_keeps_the_gate_closed() {
+    let (store, _) = seeded_community_store();
+    let (mut p, mut rx, state, _core, engine) = offline_publisher_on(store.clone());
+    let (_inner, _dir) = inner_of(&p, state);
+    let rename = |sql: &str| store.lock().unwrap().execute_batch(sql).unwrap();
+    // Waiting for a resync: its read answers without an instance.
+    rename("UPDATE app_groups SET state=3; ALTER TABLE app_groups RENAME TO app_groups_gone");
+    p.removals_due = true;
+    p.load_structure();
+    let mut read = async |within: u64| {
+        tokio::time::timeout(Duration::from_secs(within), async {
+            loop {
+                if let Update::RemovalsRead { answers, .. } = rx.recv().await.unwrap() {
+                    return answers.1;
+                }
+            }
+        })
+        .await
+        .ok()
+    };
+    assert!(read(60).await.is_none(), "an answer without the rows");
+    assert!(gate(&p.removals).pending.is_some());
+    rename("ALTER TABLE app_groups_gone RENAME TO app_groups");
+    let answers = read(600).await.expect("the rows are read again");
+    assert!(
+        matches!(answers.get(&SEED_GROUP), Some(FeedFailure::Transient(_))),
+        "{answers:?}"
+    );
+    engine.stop();
+}
+
 /// A ready's read of every removal feed ended with nothing unread ([`Update::RemovalsRead`]): the gate opens.
 pub(crate) fn open_removals(inner: &Inner) {
     let mut g = gate(&inner.removals);

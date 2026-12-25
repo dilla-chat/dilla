@@ -1962,6 +1962,36 @@ async fn a_call_whose_rows_cannot_be_read_after_it_marks_its_scope() {
     assert!(owed.contains(&G));
 }
 
+/// Final review O1: a row that cannot be read is no missing row. Its feed read fails for now and leaves the mark, and an
+/// apply reports the group unread instead of changed; a row that does not exist has nothing to show.
+#[tokio::test]
+async fn a_group_whose_row_cannot_be_read_is_not_released() {
+    use super::removals::FeedFailure;
+    let (engine, events, _sink, store) = gated_engine_and_store(0).await;
+    let rename = |sql: &str| store.lock().unwrap().execute_batch(sql).unwrap();
+    rename("ALTER TABLE app_groups RENAME TO app_groups_gone");
+    assert_eq!(
+        engine.clone().feed_read(G).await,
+        Err(FeedFailure::Transient("E_CORE_STORAGE".into()))
+    );
+    assert!(events.seen().is_empty(), "{:?}", events.seen());
+    let applied = super::timeline::ApplyResult {
+        state: 2,
+        epoch: 1,
+        next_seq: 2,
+        new_seqs: vec![1],
+        ..Default::default()
+    };
+    let _ = engine
+        .clone()
+        .apply_hook(G, applied, super::Source::CatchUp)
+        .await;
+    assert_eq!(events.seen(), ["unread"]);
+    rename("ALTER TABLE app_groups_gone RENAME TO app_groups");
+    assert_eq!(engine.clone().feed_read([0x7e; 16]).await, Ok(()));
+    engine.stop();
+}
+
 /// Fix round 5: [`super::owed_after`]: out of gone (to any state) or into active is owed; a group already active, or
 /// moving between other states, is not; with no `before`, every group not gone is.
 #[test]

@@ -359,8 +359,10 @@ async fn ingest_account_kind(core: &CoreHandle, user: [u8; 16], head: &[u8]) {
 ///
 /// Answers the groups whose feed is still unread, with why ([`FeedFailure`]): the client keeps their timelines
 /// unpublished, retries the transient ones ([`retry_moderation_removals`]) and shows the terminal ones as the channel's
-/// state.
-pub(crate) async fn recover_moderation_removals(inner: &Inner) -> HashMap<[u8; 16], FeedFailure> {
+/// state. `None` when the groups could not be read from the store: the caller asks again and shows nothing until then.
+pub(crate) async fn recover_moderation_removals(
+    inner: &Inner,
+) -> Option<HashMap<[u8; 16], FeedFailure>> {
     Arc::clone(inner.engine()).recover_removals_all().await
 }
 
