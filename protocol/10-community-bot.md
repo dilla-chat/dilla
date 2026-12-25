@@ -180,7 +180,8 @@ They use catalog entries of `handler_kind` 1, which the picker never shows:
   `[0, receipt_id, reason, excerpt]` (any moderation feature). The Bot admits evidence from any current member, whatever
   permissions they hold, because the instance already decided the action the evidence is about. It stores the evidence
   only when the instance's receipt for `receipt_id` (an accepted removal or warning) names this community and exactly the
-  sending user and device as the actor. A request with no such receipt is refused with the same answer whoever sends it. The app's
+  sending user and device as the actor. A request with no such receipt is refused
+  `503 E_UNAVAILABLE`, the same answer whoever sends it and whether or not a receipt exists for somebody else. The app's
   device sends it itself when it resumes evidence after a reload, under the request id its protected outbox reserved;
 - the Bot page's status, the sealed read `94` `[]` (`manage_community`, offered whatever the features), answered by
   the Bot from its own state: `[null, [1, needs_re_add, starts]]`, `needs_re_add` the Bot channels whose group the Bot
