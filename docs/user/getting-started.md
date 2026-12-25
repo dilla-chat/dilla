@@ -1417,7 +1417,8 @@ message is removed from this community channel for everyone. Copies someone alre
 be undone." The app offers it only on messages whose author's highest role is below the remover's, and the server
 checks both the permission in that channel and the roles again. The message is hidden for everyone at once; its files
 leave the server when the author's app next connects. The reason goes to the moderation log when the server has the
-Bot.
+Bot. If the server refuses, nothing is removed: the question stays open with your reason in it and says why, such as
+"This message is already gone, or you can no longer see the channel."
 
 ### Replies
 
