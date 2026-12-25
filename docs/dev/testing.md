@@ -58,20 +58,21 @@ through dilla-testhost's in-process LiveKit SFU, with every frame end-to-end enc
 
 Some Go tests run on both engines: on SQLite always, and on Postgres when `DILLA_TEST_PG` names a server.
 `go-postgres` is the one job that sets it. It runs `internal/store` and `internal/ops` whole and, of `internal/api`,
-every test that reads `DILLA_TEST_PG`, itself or through a helper in the package's test files (`policyEngines` and the
-like). `scripts/go-shard.mjs` finds those tests in the source (`testsReading`), so a new test that calls such a helper
-runs its Postgres leg with no list to edit. `go-api` runs the whole package without the variable, so a leg that
-`go-postgres` does not run would run nowhere. Until 2026-12-24 the job named its `internal/api` tests by one `-run`
+`internal/ds` and `internal/dillad`, every test that reads `DILLA_TEST_PG`, itself or through a helper in the package's
+test files (`policyEngines` and the like). `scripts/go-shard.mjs` finds those tests in the source (`testsReading`), so a
+new test that calls such a helper runs its Postgres leg with no list to edit. `go-api`, `go-ds` and `go` run those
+packages without the variable, so a leg that `go-postgres` does not run would run nowhere. Until 2026-12-24 the job named its `internal/api` tests by one `-run`
 pattern of name fragments, and 105 of the 119 tests with a Postgres leg were not in it.
 
-`npm run check:ci` keeps the reading honest: in `internal/api`'s test files the variable's name must be a string inside
+`npm run check:ci` keeps the reading honest: in those three packages' test files the variable's name must be a string inside
 the function that reads it (a constant or a package variable is refused, because a test reading it that way would not
-be found), and at least one test must read it. One of the tests builds the Bot's native helper with `cargo`, in
+be found), and at least one test of each must read it. One of the API tests builds the Bot's native helper with `cargo`, in
 `go-postgres` as in `go-api`. The job has three shards; its times in `scripts/go-shard-timings.json` are estimates
 until a run with every leg has been measured.
 
-`go-postgres` covers those three packages only. Tests elsewhere that read the variable (nine in `internal/ds` and
-`internal/dillad` on 2026-12-25) run their Postgres leg in no job yet.
+A test that reads the variable in any other package fails `scripts/go-shard.test.mjs`: add its package to the
+`go-postgres` set, or its Postgres leg runs in no job. Nine tests of `internal/ds` and `internal/dillad` ran that way
+until 2026-12-25.
 
 ### What a required check requires
 

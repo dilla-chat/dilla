@@ -129,8 +129,8 @@ and the script to it. No container image is built or published. A new
 job belongs to one workflow (`REQUIRED_JOBS` in `scripts/check-ci-workflow.mjs`) and needs `needs: changes`, an
 `if:`, an entry in that workflow's `JOB_GATES`, and a place in the workflow's completion needs (server jobs go in `server-work-complete`, desktop-gpui jobs in `desktop-gpui-ok`'s `needs`);
 `npm run check:ci` enforces them. A new test or build that reads a file from another area needs a path rule: a guard test in
-`scripts/ci-areas.test.mjs` scans the sources for such reads. A new `internal/api` test that runs on both engines needs
-no CI change: `go-postgres` runs every test of that package that reads `DILLA_TEST_PG`, itself or through a helper in
+`scripts/ci-areas.test.mjs` scans the sources for such reads. A new test in `internal/api`, `internal/ds` or
+`internal/dillad` that runs on both engines needs no CI change: `go-postgres` runs every test there that reads `DILLA_TEST_PG`, itself or through a helper in
 the package's test files (see `docs/dev/testing.md`).
 
 `clients/desktop/reference/web-client/` is a frozen reference copy of the old browser client's logic. Nothing builds or

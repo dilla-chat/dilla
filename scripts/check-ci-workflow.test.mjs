@@ -793,6 +793,31 @@ test('a go-postgres set that stopped running the api tests, or names them by a p
   }
 });
 
+test('a go-postgres set that dropped internal/ds or internal/dillad, or would run one whole, is reported', () => {
+  const { shards, packages } = GO_SHARD_SETS['go-postgres'];
+  for (const pattern of ['./internal/ds/...', './internal/dillad/...']) {
+    assert.deepEqual(packages.find((p) => p.pattern === pattern), { pattern, reads: POSTGRES_ENV });
+    for (const edited of [packages.filter((p) => p.pattern !== pattern), packages.map((p) => (p.pattern === pattern ? { pattern } : p))]) {
+      const problems = setProblems('go-postgres', { shards, packages: edited });
+      assert.ok(problems.some((p) => p.includes('the go-postgres set must be exactly') && p.includes(`{"pattern":"${pattern}","reads":"DILLA_TEST_PG"}`)), problems.join('\n'));
+    }
+  }
+});
+
+test('the Postgres legs of internal/ds and internal/dillad are held to the same reading as those of internal/api', () => {
+  for (const pkg of ['ds', 'dillad']) {
+    const root = (body) => {
+      const dir = fixture(GOOD);
+      mkdirSync(join(dir, 'internal', pkg), { recursive: true });
+      writeFileSync(join(dir, 'internal', pkg, 'x_test.go'), `package ${pkg}_test\n\n${body}`);
+      return checkWorkflow(dir);
+    };
+    assert.deepEqual(root('func TestOnPostgres(t *testing.T) {\n\t_ = os.Getenv("DILLA_TEST_PG")\n}\n'), []);
+    assertReported(root('const pgEnv = "DILLA_TEST_PG"\n\nfunc TestHeld(t *testing.T) {\n\t_ = os.Getenv(pgEnv)\n}\n'), `internal/${pkg}/x_test.go: DILLA_TEST_PG is named outside a function`);
+    assertReported(root('func TestPlain(t *testing.T) {}\n'), `no test of internal/${pkg} reads DILLA_TEST_PG`);
+  }
+});
+
 /** The fixture root with these files written into internal/api beside its own; a null body removes one of those. */
 function withAPITests(files) {
   const dir = fixture(GOOD);

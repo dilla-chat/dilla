@@ -167,6 +167,8 @@ test('discovery keeps test packages, applies the exclusions, takes only the test
     './internal/api/...': [{ importPath: 'm/internal/api', dir: `${ROOT}/internal/api`, files: ['a_test.go', 'b_test.go'] }],
     './internal/store/...': [{ importPath: 'm/internal/store', dir: `${ROOT}/internal/store`, files: ['a_test.go'] }],
     './internal/ops/...': [{ importPath: 'm/internal/ops', dir: `${ROOT}/internal/ops`, files: ['a_test.go'] }],
+    './internal/ds/...': [{ importPath: 'm/internal/ds', dir: `${ROOT}/internal/ds`, files: ['a_test.go', 'b_test.go'] }],
+    './internal/dillad/...': [{ importPath: 'm/internal/dillad', dir: `${ROOT}/internal/dillad`, files: ['a_test.go', 'b_test.go'] }, { importPath: 'm/internal/dillad/dilladtest', dir: `${ROOT}/internal/dillad/dilladtest`, files: ['a_test.go'] }],
   };
   const ENGINES = 'func engines(t *testing.T) []string {\n\tif os.Getenv("DILLA_TEST_PG") == "" {\n\t\treturn []string{"sqlite"}\n\t}\n\treturn []string{"sqlite", "postgres"}\n}\n';
   const read = (file) => (file.endsWith('b_test.go')
@@ -179,6 +181,10 @@ test('discovery keeps test packages, applies the exclusions, takes only the test
   assert.deepEqual(pg.map((p) => [p.pkg, p.reads, p.tests]), [
     // a_test.go's two tests are the package's too, and go-api's alone: they read no DILLA_TEST_PG.
     ['./internal/api', POSTGRES_ENV, ['TestOnBothEngines', 'TestPostgresOnly']],
+    // internal/dillad and internal/ds the same way: their other tests are the go and go-ds jobs' alone, and a
+    // package under the pattern with no such test (dilladtest here) is left out.
+    ['./internal/dillad', POSTGRES_ENV, ['TestOnBothEngines', 'TestPostgresOnly']],
+    ['./internal/ds', POSTGRES_ENV, ['TestOnBothEngines', 'TestPostgresOnly']],
     ['./internal/ops', null, ['TestA', 'TestUnrelated']],
     ['./internal/store', null, ['TestA', 'TestUnrelated']],
   ]);
@@ -193,8 +199,13 @@ test('discovery keeps test packages, applies the exclusions, takes only the test
   // quietly runs nothing.
   const noLegs = (file) => (file.endsWith('b_test.go') ? 'func TestB(t *testing.T) {}\n' : read(file));
   const two = { ...rows, './internal/api/...': [...rows['./internal/api/...'], { importPath: 'm/internal/api/sub', dir: `${ROOT}/internal/api/sub`, files: ['a_test.go'] }] };
-  assert.deepEqual(discover('go-postgres', { list: (pattern) => two[pattern], read, readdir, root: '/r' }).map((p) => p.pkg), ['./internal/api', './internal/ops', './internal/store']);
+  assert.deepEqual(discover('go-postgres', { list: (pattern) => two[pattern], read, readdir, root: '/r' }).map((p) => p.pkg), ['./internal/api', './internal/dillad', './internal/ds', './internal/ops', './internal/store']);
   assert.throws(() => discover('go-postgres', { list, read: noLegs, readdir, root: '/r' }), /go-postgres: no test of \.\/internal\/api\/\.\.\. reads DILLA_TEST_PG/);
+  // Each such entry by itself: internal/ds or internal/dillad with no test left that reads the variable fails too.
+  for (const pkg of ['ds', 'dillad']) {
+    const gone = (file) => (file.includes(`/internal/${pkg}/`) ? noLegs(file) : read(file));
+    assert.throws(() => discover('go-postgres', { list, read: gone, readdir, root: '/r' }), new RegExp(`go-postgres: no test of \\./internal/${pkg}/\\.\\.\\. reads DILLA_TEST_PG`));
+  }
   assert.throws(() => discover('go-postgres', { list: () => rows['./internal/store/...'], read }), /matched by two package entries/);
   assert.throws(() => discover('nope', { list, read }), /unknown set/);
 });
@@ -242,41 +253,82 @@ function legsByHand(sources, env) {
   return [...new Set([...reaching].filter((f) => !f.method && isTestName(f.name)).map((f) => f.name))].sort();
 }
 
+/** What go-postgres runs of `pkg` (./internal/x): { name: [shards] } over the package's tests, each -run applied to each name as go test applies it. */
+function postgresRunOf(pkg, all) {
+  const { shards } = plan('go-postgres', { list: listFromTree, timings: loadTimings() });
+  const ran = new Map();
+  let calls = 0;
+  for (const shard of shards) {
+    for (const { args } of invocations(shard, ['-race'])) {
+      if (!args.includes(pkg)) continue;
+      calls++;
+      const at = args.indexOf('-run');
+      assert.ok(at >= 0, `shard ${shard.shard} runs ${pkg} whole: the tests with no Postgres leg are another job's`);
+      assert.deepEqual(args.slice(at + 2), [pkg], 'the names are of this package alone');
+      const run = new RegExp(args[at + 1]);
+      for (const name of all) if (run.test(name)) ran.set(name, [...(ran.get(name) ?? []), shard.shard]);
+    }
+  }
+  assert.ok(calls > 0, `go-postgres runs ${pkg}`);
+  return ran;
+}
+
+/** The test files of one package directory, read. */
+function testSources(dir) {
+  return readdirSync(dir).filter((f) => f.endsWith('_test.go')).sort().map((f) => readFileSync(join(dir, f), 'utf8'));
+}
+
+/** go-postgres runs exactly the tests of `pkg` that have a Postgres leg, each in one shard. Returns their names. */
+function runsEveryPostgresLegOf(pkg) {
+  const sources = testSources(join(ROOT, pkg));
+  const all = [...new Set(sources.flatMap(scanTests))];
+  // The tests with a Postgres leg, listed from the source by this test's own reading.
+  const legs = legsByHand(sources, 'DILLA_TEST_PG');
+  assert.ok(legs.length > 0 && legs.length < all.length, `${pkg}: ${legs.length} of ${all.length} tests have a Postgres leg`);
+  const ran = postgresRunOf(pkg, all);
+  const missed = legs.filter((name) => !ran.has(name));
+  assert.deepEqual(missed, [], `${pkg}: ${missed.length} of ${legs.length} tests with a Postgres leg are not run by go-postgres, so that leg runs nowhere`);
+  const extra = [...ran.keys()].filter((name) => !legs.includes(name)).sort();
+  assert.deepEqual(extra, [], `${pkg}: go-postgres runs ${extra.length} tests that have no Postgres leg (another job runs them already)`);
+  for (const [name, where] of ran) assert.equal(where.length, 1, `${name} runs in shards ${where.join(', ')}`);
+  return legs;
+}
+
 // Honest labels plan, Task 10. go-api runs internal/api with no DILLA_TEST_PG, so a test's Postgres leg runs only where
 // go-postgres names the test. It named them with one -run pattern of name fragments (AFK, Marker, BotResync, ...): a list
 // someone had to extend for each new test, and nobody did for about a hundred of them, whose Postgres legs ran nowhere.
 // A test has a Postgres leg when it reads DILLA_TEST_PG, itself or through the package's test helpers (policyEngines and
 // the like), and that is how go-postgres finds them now: from the source, so a new test needs no list.
 test('every_api_test_with_a_postgres_leg_matches_the_postgres_run', () => {
-  const dir = join(ROOT, 'internal', 'api');
-  const files = readdirSync(dir).filter((f) => f.endsWith('_test.go')).sort();
-  const sources = files.map((f) => readFileSync(join(dir, f), 'utf8'));
-  const all = [...new Set(sources.flatMap(scanTests))];
-  // The tests with a Postgres leg, listed from the source by this test's own reading.
-  const legs = legsByHand(sources, 'DILLA_TEST_PG');
-  assert.ok(legs.length > 0 && legs.length < all.length, `${legs.length} of ${all.length} tests have a Postgres leg`);
-  // What go-postgres runs of the package: every `go test` call of every shard that names it, its -run applied to each
-  // test name as go test applies it.
-  const { shards } = plan('go-postgres', { list: listFromTree, timings: loadTimings() });
-  const ran = new Map();
-  let calls = 0;
-  for (const shard of shards) {
-    for (const { args } of invocations(shard, ['-race'])) {
-      if (!args.includes('./internal/api')) continue;
-      calls++;
-      const at = args.indexOf('-run');
-      assert.ok(at >= 0, `shard ${shard.shard} runs ./internal/api whole: the tests with no Postgres leg are go-api's`);
-      assert.deepEqual(args.slice(at + 2), ['./internal/api'], 'the names are of this package alone');
-      const run = new RegExp(args[at + 1]);
-      for (const name of all) if (run.test(name)) ran.set(name, [...(ran.get(name) ?? []), shard.shard]);
-    }
-  }
-  assert.ok(calls > 0, 'go-postgres runs ./internal/api');
-  const missed = legs.filter((name) => !ran.has(name));
-  assert.deepEqual(missed, [], `${missed.length} of ${legs.length} tests with a Postgres leg are not run by go-postgres, so that leg runs nowhere`);
-  const extra = [...ran.keys()].filter((name) => !legs.includes(name)).sort();
-  assert.deepEqual(extra, [], `go-postgres runs ${extra.length} tests that have no Postgres leg (go-api runs them already)`);
-  for (const [name, where] of ran) assert.equal(where.length, 1, `${name} runs in shards ${where.join(', ')}`);
+  runsEveryPostgresLegOf('./internal/api');
+});
+
+// Task 10's follow-up. The scan that found internal/api's legs also found nine tests in internal/ds and internal/dillad
+// that read DILLA_TEST_PG. go-postgres covered internal/store, internal/ops and internal/api only, and the jobs that
+// run those two packages (go-ds and go) set no DILLA_TEST_PG: the nine ran on SQLite alone, and their Postgres legs
+// ran in no job. go-postgres takes them the way it takes internal/api's.
+test('every_ds_and_dillad_test_with_a_postgres_leg_runs_in_the_postgres_job', () => {
+  const ds = runsEveryPostgresLegOf('./internal/ds');
+  const dillad = runsEveryPostgresLegOf('./internal/dillad');
+  // The nine of 2026-12-25 are among them, by name. (More may join: a new test needs no list.)
+  for (const name of ['TestABotSendRacingAChannelDeleteLeavesNoFingerprint', 'TestManagedBotKeyPackageReceiptSurvivesConsumptionAndGenerationChange', 'TestManagedBotSendAcceptReplayOnPostgres', 'TestManagedBotSendReceiptQueryOnPostgres', 'TestPostgresDeviceQuarantineSerializesWithManagedPublication']) assert.ok(ds.includes(name), name);
+  for (const name of ['TestAPrunedPostStillHoldsSlowMode', 'TestConcurrentPostsInSlowModeAdmitOne', 'TestOnlyAPostSetsTheSlowModeMark', 'TestTheCompositionRootWiresThePostPolicy']) assert.ok(dillad.includes(name), name);
+});
+
+// And no package is left the way those two were: every test file in the module that reads the variable belongs to a
+// package go-postgres takes, whole or by its Postgres legs. This test's own walk and reading, apart from the checker's.
+test('no_test_outside_the_postgres_set_reads_the_postgres_variable', () => {
+  const taken = SETS['go-postgres'].packages.map((entry) => entry.pattern.replace(/^\.\//, '').replace(/\/\.\.\.$/, ''));
+  const reading = [];
+  const walk = (rel) => {
+    const entries = readdirSync(join(ROOT, rel), { withFileTypes: true });
+    if (entries.some((e) => e.isFile() && e.name.endsWith('_test.go')) && legsByHand(testSources(join(ROOT, rel)), 'DILLA_TEST_PG').length > 0) reading.push(rel);
+    for (const e of entries) if (e.isDirectory() && !e.name.startsWith('.') && !['node_modules', 'target', 'dist', 'testdata', 'vendor'].includes(e.name)) walk(`${rel}/${e.name}`);
+  };
+  for (const top of ['cmd', 'internal']) walk(top);
+  assert.ok(reading.includes('internal/api') && reading.includes('internal/ds') && reading.includes('internal/dillad') && reading.includes('internal/store'), reading.join(', '));
+  const outside = reading.filter((rel) => !taken.some((dir) => rel === dir || rel.startsWith(`${dir}/`)));
+  assert.deepEqual(outside, [], `tests in ${outside.join(', ')} read DILLA_TEST_PG, but go-postgres takes none of those packages: their Postgres legs run in no job`);
 });
 
 test('a_test_reads_a_variable_itself_or_through_any_chain_of_helpers', () => {
@@ -395,7 +447,11 @@ test('the sets keep the module covered: go is ./... minus exactly internal/ds an
   assert.deepEqual(SETS['go-api'].packages, [{ pattern: './internal/api/...' }]);
   assert.deepEqual(SETS['go-ds'].packages, [{ pattern: './internal/ds/...' }]);
   assert.deepEqual(SETS['go-harness'].packages, [{ pattern: './internal/testkit/...' }]);
-  assert.deepEqual(SETS['go-postgres'].packages.map((p) => p.pattern), ['./internal/store/...', './internal/ops/...', './internal/api/...']);
+  // go-postgres: two packages whole, and of three more the tests that read DILLA_TEST_PG.
+  assert.deepEqual(SETS['go-postgres'].packages, [
+    { pattern: './internal/store/...' }, { pattern: './internal/ops/...' },
+    { pattern: './internal/api/...', reads: POSTGRES_ENV }, { pattern: './internal/ds/...', reads: POSTGRES_ENV }, { pattern: './internal/dillad/...', reads: POSTGRES_ENV },
+  ]);
 });
 
 test('the committed timing table is well formed and names only sets that exist', () => {
