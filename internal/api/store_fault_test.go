@@ -76,6 +76,18 @@ func (s faultyStore) GetModerationRemovalOfMessage(ctx context.Context, group id
 	})
 }
 
+func (s faultyStore) GetModerationRemovalByRequest(ctx context.Context, request id.ID) (store.ModerationRemovalRow, error) {
+	return faulty(s, "removal by request", request, func() (store.ModerationRemovalRow, error) {
+		return s.Repository.GetModerationRemovalByRequest(ctx, request)
+	})
+}
+
+func (s faultyStore) GetManualWarningAction(ctx context.Context, cid, request id.ID) (store.ManualWarningActionRow, error) {
+	return faulty(s, "warning", request, func() (store.ManualWarningActionRow, error) {
+		return s.Repository.GetManualWarningAction(ctx, cid, request)
+	})
+}
+
 func (s faultyStore) GetDevice(ctx context.Context, device id.ID) (store.DeviceRow, error) {
 	return faulty(s, "device", device, func() (store.DeviceRow, error) { return s.Repository.GetDevice(ctx, device) })
 }
@@ -294,16 +306,22 @@ type joinGrantFixture struct {
 	fault                                     *storeFault
 	cid, manager, target, bot, device, runner id.ID
 	installation, role                        id.ID
-	token                                     string
+	token, ownerToken                         string
+	owner                                     id.ID
+	logs                                      *bytes.Buffer
 }
 
 func newJoinGrantFixture(t *testing.T, repo store.Repository) *joinGrantFixture {
 	t.Helper()
 	f := &joinGrantFixture{repo: repo, fault: &storeFault{}, cid: id.New(), manager: id.New(), target: id.New(), bot: id.New(),
-		device: id.New(), runner: id.New(), installation: id.New(), role: id.New(), token: "join-grant-fault-session"}
-	h, deps := newTestAPIFullWithRepo(t, repo, nil, func(d *api.Deps) { d.Repo = faultyStore{d.Repo, f.fault} })
+		device: id.New(), runner: id.New(), installation: id.New(), role: id.New(), token: "join-grant-fault-session",
+		logs: &bytes.Buffer{}}
+	h, deps := newTestAPIFullWithRepo(t, repo, nil, func(d *api.Deps) {
+		d.Repo, d.Log = faultyStore{d.Repo, f.fault}, slog.New(slog.NewTextHandler(f.logs, nil))
+	})
 	f.h = h
-	owner, _, _ := seedAPISession(t, deps)
+	owner, _, ownerToken := seedAPISession(t, deps)
+	f.owner, f.ownerToken = owner.ID, ownerToken
 	ctx, now := t.Context(), deps.Clock.Now().Unix()
 	managers := id.New()
 	for _, err := range []error{
@@ -407,6 +425,69 @@ func TestABotsMemberEpisodeIsNotRefusedForAStoreFault(t *testing.T) {
 		}, read, func(*testing.T) {})
 		if status, body := read(t); status != http.StatusOK {
 			t.Fatalf("the read once the store is back = %d (%x), want 200", status, body)
+		}
+	})
+}
+
+// The Bot's receipt reads and its enrolment, and the Bot's name, are not refused for a store fault either, and the fault
+// leaves a line in the log.
+func TestTheBotsOwnRoutesAreNotRefusedForAStoreFault(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		f := newJoinGrantFixture(t, repo)
+		if err := repo.Tx(t.Context(), func(tx store.Repository) error {
+			row, err := tx.GetBotInstallation(t.Context(), f.installation)
+			if err != nil {
+				return err
+			}
+			row.Capabilities = 0xFF
+			row.Revision++
+			if err := tx.PutMember(t.Context(), store.MemberOfCommunityRow{CommunityID: f.cid, UserID: f.owner, Joined: 1}); err != nil {
+				return err
+			}
+			return tx.UpdateBotInstallation(t.Context(), row.ID, row.Revision-1, row)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if rec := postCBORAuth(f.h, "/v1/sessions/negotiate", mustCBOR(t, []any{[]any{uint64(10)}, []any{uint64(1)}, []any{uint64(1)}}), f.ownerToken); rec.Code != http.StatusOK {
+			t.Fatalf("negotiate = %d", rec.Code)
+		}
+		runtime := "/v1/bot-runtime/installations/" + f.installation.String()
+		ask := func(method, path string, body any, token string) func(*testing.T) (int, []byte) {
+			return func(t *testing.T) (int, []byte) {
+				f.logs.Reset()
+				var raw []byte
+				if body != nil {
+					raw = mustCBOR(t, body)
+				}
+				rec := doCBORAuth(f.h, method, path, raw, token)
+				return rec.Code, rec.Body.Bytes()
+			}
+		}
+		logged := func(t *testing.T) {
+			if line := f.logs.String(); !strings.Contains(line, errStoreFault.Error()) {
+				t.Errorf("the log is %q, want the store's fault", line)
+			}
+		}
+		active, removal, warning := storeFault{read: "active installation"}, storeFault{read: "removal by request"}, storeFault{read: "warning"}
+		for _, c := range []struct {
+			name   string
+			do     func(*testing.T) (int, []byte)
+			faults []faultCase
+		}{
+			{"removal receipt", ask(http.MethodGet, runtime+"/moderation/removals/"+id.New().String(), nil, f.token), []faultCase{{"the installation", active}, {"the removal", removal}}},
+			{"warning receipt", ask(http.MethodGet, runtime+"/moderation/warnings/"+id.New().String(), nil, f.token), []faultCase{{"the installation", active}, {"the warning", warning}}},
+			{"credential", ask(http.MethodPut, runtime+"/credential", []any{id.New(), uint64(1), []byte{1}}, f.token), []faultCase{{"the installation", storeFault{read: "installation"}}}},
+			{"ready", ask(http.MethodPost, runtime+"/ready", []any{id.New(), uint64(1)}, f.token), []faultCase{{"the installation", storeFault{read: "installation"}}}},
+			{"the Bot's name", ask(http.MethodPatch, "/v1/communities/"+f.cid.String()+"/bot/profile", []any{"New name"}, f.ownerToken), []faultCase{
+				{"the Bot user", storeFault{read: "user", of: f.bot}}, {"the Bot's membership", storeFault{read: "membership", of: f.bot}}}},
+		} {
+			t.Run(c.name, func(t *testing.T) { eachFault(t, f.fault, c.faults, c.do, logged) })
+		}
+		// A row that is not there is still refused.
+		for _, kind := range []string{"removals", "warnings"} {
+			if status, body := ask(http.MethodGet, runtime+"/moderation/"+kind+"/"+id.New().String(), nil, f.token)(t); status != http.StatusNotFound {
+				t.Errorf("a missing receipt of %s = %d (%x), want 404", kind, status, body)
+			}
 		}
 	})
 }

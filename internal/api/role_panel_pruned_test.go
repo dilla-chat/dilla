@@ -353,3 +353,61 @@ func TestAPrunedReactionGrantsOnlyWhatThePanelStillOffers(t *testing.T) {
 		f.refused(t, "a role no longer offered", f.group, seq, panelEmoji, detailNotApproved)
 	})
 }
+
+// remove records a moderator's removal of the panel's own message.
+func (f *panelFixture) remove(t *testing.T, seq uint64) {
+	t.Helper()
+	f.must(t, f.e.Repo.Tx(t.Context(), func(tx store.Repository) error {
+		_, err := tx.AcceptModerationRemoval(t.Context(), store.ModerationRemovalRow{RequestID: id.New(), ActionID: id.New(),
+			CommunityID: f.cid, GroupID: f.group, TargetSequence: seq, Proof: []byte{1}, Signature: make([]byte, 64), AcceptedAt: f.e.Clk.Now().Unix()})
+		return err
+	}))
+}
+
+// panelMessage stores the message and the fingerprint row of the Bot's send that the panel is.
+func (f *panelFixture) panelMessage(t *testing.T) {
+	t.Helper()
+	installation, err := f.e.Repo.GetBotInstallation(t.Context(), f.installation)
+	f.must(t, err)
+	next := f.seq
+	f.seq = panelSeq - 1
+	f.event(t, f.group, f.channel, *installation.DeviceID, f.bot, classOf(0))
+	f.seq = next
+}
+
+// Retention can prune the panel's message while the panel is in use, and the panel then goes on. A panel that a
+// moderator removed does not grant roles, whether its message was pruned after the removal or before it. A member can
+// still take the role back.
+func TestAPanelsMessagePrunedAndRemoved(t *testing.T) {
+	const notActive = "panel must reference an accepted send by the installed bot"
+	for name, order := range map[string]func(t *testing.T, f *panelFixture){
+		"removed": func(t *testing.T, f *panelFixture) { f.remove(t, panelSeq) },
+		"removed, then pruned": func(t *testing.T, f *panelFixture) {
+			f.remove(t, panelSeq)
+			f.prune(t, f.group, panelSeq)
+		},
+		"pruned, then removed": func(t *testing.T, f *panelFixture) {
+			f.prune(t, f.group, panelSeq)
+			f.remove(t, panelSeq)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onEachEngine(t, func(t *testing.T, repo store.Repository) {
+				f := newPanelFixture(t, repo)
+				f.panelMessage(t)
+				f.accepted(t, "a reaction to the panel", f.own(t), 1)
+				order(t, f)
+				f.accepted(t, "taking the role back", f.own(t), 0)
+				f.refused(t, "a reaction to the panel "+name, f.group, f.own(t), panelEmoji, notActive)
+			})
+		})
+	}
+	t.Run("only pruned", func(t *testing.T) {
+		onEachEngine(t, func(t *testing.T, repo store.Repository) {
+			f := newPanelFixture(t, repo)
+			f.panelMessage(t)
+			f.prune(t, f.group, panelSeq)
+			f.accepted(t, "a reaction to the pruned panel", f.own(t), 1)
+		})
+	})
+}

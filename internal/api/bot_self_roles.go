@@ -476,7 +476,8 @@ func verifyRolePanelBotSend(ctx context.Context, tx store.Repository, installati
 	if err != nil || receipt.OperationID != req.RequestID || receipt.AttemptID != attempt.AttemptID || receipt.CommunityID != *channel.CommunityID || receipt.GroupID != lockedGroup.GroupID || receipt.ExpectedGeneration != attempt.Generation || receipt.Epoch != attempt.Epoch || receipt.Class != uint64(attempt.Class) || receipt.Class != 0 || receipt.Outcome != botprotocol.ReceiptAccepted || receipt.SendResponse == nil || receipt.SendResponse.Sequence != req.MessageSeq || !bytes.Equal(receipt.CiphertextHash, attempt.CiphertextSHA256) || !sameOptionalID(receipt.PredecessorAttemptID, attempt.PredecessorID) {
 		return deny()
 	}
-	if message, err := tx.GetAppMessage(ctx, lockedGroup.GroupID, req.MessageSeq); err == nil {
+	// A pruned message is found by its fingerprint row, so a moderator's removal ends the panel before and after a prune.
+	if message, err := store.FindMessage(ctx, tx, lockedGroup.GroupID, req.MessageSeq); err == nil {
 		if message.UploaderDevice != *installation.DeviceID || message.DeletedAt != nil || (message.Class != nil && *message.Class != 0) {
 			return deny()
 		}

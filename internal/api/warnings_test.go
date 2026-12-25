@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/dilla-chat/dilla/internal/api"
@@ -15,7 +16,7 @@ import (
 
 func TestHumanWarningRequiresModeratorAndReturnsAcceptedAction(t *testing.T) {
 	e, cid, ownerTok := channelEnv(t)
-	api.NewMemberWarnings(e.Repo, e.Clk).Register(e.Mux)
+	api.NewMemberWarnings(e.Repo, e.Clk, slog.New(slog.DiscardHandler)).Register(e.Mux)
 	target, targetTok := e.NewUser("warning-target")
 	joinCommunity(t, e, cid, targetTok)
 	path := "/v1/communities/" + cid.String() + "/members/" + target.String() + "/warning"
@@ -79,7 +80,7 @@ func TestHumanWarningRequiresModeratorAndReturnsAcceptedAction(t *testing.T) {
 
 func TestHumanWarningCannotTargetEqualOrHigherRole(t *testing.T) {
 	e, cid, ownerTok := channelEnv(t)
-	api.NewMemberWarnings(e.Repo, e.Clk).Register(e.Mux)
+	api.NewMemberWarnings(e.Repo, e.Clk, slog.New(slog.DiscardHandler)).Register(e.Mux)
 	api.NewRoles(e.Repo, e.Clk, "dilla.example", slog.New(slog.DiscardHandler)).Register(e.Mux)
 	moderator, modTok := e.NewUser("warning-mod")
 	joinCommunity(t, e, cid, modTok)
@@ -100,7 +101,7 @@ func TestHumanWarningCannotTargetEqualOrHigherRole(t *testing.T) {
 func TestHumanWarningRetryIsAnsweredBeforeThePermission(t *testing.T) {
 	onEachEngine(t, func(t *testing.T, repo store.Repository) {
 		e, cid, ownerTok := channelEnvOn(t, repo)
-		api.NewMemberWarnings(e.Repo, e.Clk).Register(e.Mux)
+		api.NewMemberWarnings(e.Repo, e.Clk, slog.New(slog.DiscardHandler)).Register(e.Mux)
 		api.NewRoles(e.Repo, e.Clk, "dilla.example", slog.New(slog.DiscardHandler)).Register(e.Mux)
 		moderator, modTok := e.NewUser("warning-mod")
 		joinCommunity(t, e, cid, modTok)
@@ -126,6 +127,35 @@ func TestHumanWarningRetryIsAnsweredBeforeThePermission(t *testing.T) {
 		}
 		if status, _ := e.Do(http.MethodPost, path, targetTok, []any{request}); status != http.StatusForbidden {
 			t.Fatalf("another member's request id = %d, want forbidden", status)
+		}
+	})
+}
+
+// A 500 of the warning route leaves a line that says what failed, and names nobody.
+func TestAWarningsStoreFaultIsLogged(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		logs, fault := &bytes.Buffer{}, &storeFault{}
+		e, cid, ownerTok := channelEnvOn(t, faultyStore{repo, fault})
+		api.NewMemberWarnings(e.Repo, e.Clk, slog.New(slog.NewTextHandler(logs, nil))).Register(e.Mux)
+		target, targetTok := e.NewUser("warning-target")
+		joinCommunity(t, e, cid, targetTok)
+		path := "/v1/communities/" + cid.String() + "/members/" + target.String() + "/warning"
+		for what, f := range map[string]storeFault{
+			"the caller's membership": {read: "membership"},
+			"the prior warning":       {read: "warning"},
+		} {
+			logs.Reset()
+			*fault = f
+			status, body := e.Do(http.MethodPost, path, ownerTok, []any{id.New()})
+			*fault = storeFault{}
+			if line := logs.String(); status != http.StatusInternalServerError || !strings.Contains(line, errStoreFault.Error()) || strings.Contains(line, target.String()) || strings.Contains(line, cid.String()) {
+				t.Errorf("a warning while the store cannot read %s = %d (%x), log %q; want 500 and a line with the cause and no id", what, status, body, line)
+			}
+		}
+		// A refusal is not logged.
+		logs.Reset()
+		if status, _ := e.Do(http.MethodPost, path, targetTok, []any{id.New()}); status != http.StatusForbidden || logs.Len() != 0 {
+			t.Errorf("a refused warning = %d, log %q; want 403 and no line", status, logs.String())
 		}
 	})
 }

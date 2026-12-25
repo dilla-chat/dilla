@@ -181,7 +181,7 @@ func (h *Calls) callUnlisted(ctx context.Context) error {
 // channelDeniesMute is the one thing a channel's overwrites do to a server mute, a server deafen
 // and their undo: take the right away. It answers 403 "missing permission" while m's target has a
 // device in the live call of a voice channel that m's actor can view and whose resolved permissions
-// (Resolver.Resolve, with that channel's overwrites) leave the actor no mute_members, and nil
+// (Snapshot.ResolveChannel, with that channel's overwrites) leave the actor no mute_members, and nil
 // otherwise. The caller has established the community-wide permission and the rank before it, so:
 //
 //   - a channel's allow grants nothing. With the community-wide permission, a channel without
@@ -203,14 +203,22 @@ func (h *Calls) channelDeniesMute(ctx context.Context, m moderation) error {
 	if err != nil {
 		return err
 	}
+	afk, err := afkPointerOf(ctx, h.repo, m.community)
+	if err != nil {
+		return err
+	}
 	for _, ch := range channels {
 		if ch.Kind != ChannelVoice {
 			continue
 		}
-		bits, err := h.res.Resolve(ctx, m.session.UserID, ch)
-		if err != nil {
+		// The snapshot moderate loaded, with this channel's half of LoadSnapshot added: the community's half does not
+		// change from channel to channel.
+		snap := m.snap
+		if snap.Overwrite, err = h.repo.ListOverwrites(ctx, ch.ID); err != nil {
 			return err
 		}
+		snap.AFK = afk.ChannelID != nil && *afk.ChannelID == ch.ID
+		bits := snap.ResolveChannel(m.session.UserID)
 		if !bits.Has(PermViewChannel) || bits.Has(PermMuteMembers) {
 			continue
 		}

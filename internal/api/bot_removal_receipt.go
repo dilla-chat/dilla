@@ -40,16 +40,17 @@ func (d Deps) getBotRemovalReceipt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	installation, err := d.Repo.GetActiveBotInstallationByCommunity(r.Context(), s.Bot.CommunityID)
-	if err != nil || installation.ID != installationID || installation.State != store.BotInstallationReady ||
+	if err := refuseRow(err, installation.ID != installationID || installation.State != store.BotInstallationReady ||
 		installation.RemovedAt != nil || installation.UserID == nil || *installation.UserID != s.UserID ||
 		installation.DeviceID == nil || *installation.DeviceID != s.DeviceID ||
-		uint64(installation.Capabilities)&botCapRemoval == 0 || uint64(s.Bot.Capabilities)&botCapRemoval == 0 {
-		server.WriteError(w, server.Errorf(server.CodeForbidden, "Removal-capable Bot installation required"))
+		uint64(installation.Capabilities)&botCapRemoval == 0 || uint64(s.Bot.Capabilities)&botCapRemoval == 0,
+		server.Errorf(server.CodeForbidden, "Removal-capable Bot installation required")); err != nil {
+		server.WriteError(w, d.storeError(r, err))
 		return
 	}
 	row, err := d.Repo.GetModerationRemovalByRequest(r.Context(), requestID)
 	if err != nil {
-		server.WriteError(w, notFound(err))
+		server.WriteError(w, d.storeError(r, notFound(err)))
 		return
 	}
 	proof, err := protocol.DecodeRemovalProof(row.Proof)

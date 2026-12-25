@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/dilla-chat/dilla/internal/bot/protocol"
@@ -18,10 +19,11 @@ import (
 type MemberWarnings struct {
 	repo store.Repository
 	clk  clock.Clock
+	log  *slog.Logger
 }
 
-func NewMemberWarnings(repo store.Repository, clk clock.Clock) *MemberWarnings {
-	return &MemberWarnings{repo: repo, clk: clk}
+func NewMemberWarnings(repo store.Repository, clk clock.Clock, log *slog.Logger) *MemberWarnings {
+	return &MemberWarnings{repo: repo, clk: clk, log: log}
 }
 
 func (h *MemberWarnings) Register(mux *server.Mux) {
@@ -39,7 +41,7 @@ func (h *MemberWarnings) post(w http.ResponseWriter, r *http.Request) {
 	// a 404 does not, since someone who is no member any more gets it before the receipt is looked for.
 	m, err := moderate(r, h.repo, 0)
 	if err != nil {
-		server.WriteError(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	var req warningPostReq
@@ -102,7 +104,7 @@ func (h *MemberWarnings) post(w http.ResponseWriter, r *http.Request) {
 		return tx.Audit(r.Context(), store.AuditRow{Actor: &m.session.UserID, Action: "member.warn", Target: m.target.String(),
 			Detail: fmt.Sprintf("%s %s %s", m.community, actionID, req.RequestID), At: now})
 	}); err != nil {
-		server.WriteError(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	acceptedAtUnix, ok := checkedUint64(acceptedAt)
@@ -111,4 +113,13 @@ func (h *MemberWarnings) post(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = server.WriteCBOR(w, http.StatusOK, []any{req.RequestID, actionID, revision, acceptedAtUnix})
+}
+
+// fail answers err. A store fault is a 500 that says nothing to the caller, so it is logged here.
+func (h *MemberWarnings) fail(w http.ResponseWriter, r *http.Request, err error) {
+	var refused *server.Error
+	if !errors.As(err, &refused) {
+		h.log.ErrorContext(r.Context(), "warn a member", "err", err)
+	}
+	server.WriteError(w, err)
 }

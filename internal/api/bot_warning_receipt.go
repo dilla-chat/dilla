@@ -39,16 +39,17 @@ func (d Deps) getBotWarningReceipt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	installation, err := d.Repo.GetActiveBotInstallationByCommunity(r.Context(), s.Bot.CommunityID)
-	if err != nil || installation.ID != installationID || installation.State != store.BotInstallationReady ||
+	if err := refuseRow(err, installation.ID != installationID || installation.State != store.BotInstallationReady ||
 		installation.RemovedAt != nil || installation.UserID == nil || *installation.UserID != s.UserID ||
 		installation.DeviceID == nil || *installation.DeviceID != s.DeviceID ||
-		installation.Capabilities&uint16(botCapWarnings) == 0 || s.Bot.Capabilities&uint16(botCapWarnings) == 0 {
-		server.WriteError(w, server.Errorf(server.CodeForbidden, "Warnings-capable Bot installation required"))
+		installation.Capabilities&uint16(botCapWarnings) == 0 || s.Bot.Capabilities&uint16(botCapWarnings) == 0,
+		server.Errorf(server.CodeForbidden, "Warnings-capable Bot installation required")); err != nil {
+		server.WriteError(w, d.storeError(r, err))
 		return
 	}
 	row, err := d.Repo.GetManualWarningAction(r.Context(), installation.CommunityID, requestID)
 	if err != nil {
-		server.WriteError(w, notFound(err))
+		server.WriteError(w, d.storeError(r, notFound(err)))
 		return
 	}
 	if row.CommunityID != installation.CommunityID || row.RequestID != requestID || row.ActionID.IsZero() ||

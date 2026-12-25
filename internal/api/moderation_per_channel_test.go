@@ -2,11 +2,13 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
@@ -1126,5 +1128,43 @@ func TestAModerationRightIsCheckedAgainUnderTheLock(t *testing.T) {
 				t.Fatalf("a mute refused under the lock stored %v", flags)
 			}
 		})
+	})
+}
+
+// rolesReads counts the reads of a community's roles.
+type rolesReads struct {
+	store.Repository
+	n *atomic.Int64
+}
+
+func (s rolesReads) ListRoles(ctx context.Context, cid id.ID) ([]store.RoleRow, error) {
+	s.n.Add(1)
+	return s.Repository.ListRoles(ctx, cid)
+}
+
+// What a mute reads of the community and its actor does not grow with the voice channels: each adds its own overwrites
+// alone.
+func TestAMuteReadsTheCommunitysRolesOnceForAllItsChannels(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		reads := &atomic.Int64{}
+		m := newVoiceEnv(t, rolesReads{repo, reads})
+		// Muted already: the requests that are compared change nothing, so they only read.
+		cost := func(muted uint64) int64 {
+			before := reads.Load()
+			m.muted(t, "the owner's mute", m.member, m.ownerTok, muted, 0)
+			return reads.Load() - before
+		}
+		cost(1)
+		few := cost(1)
+		for range 20 {
+			channel := id.New()
+			if err := repo.CreateChannel(t.Context(), store.ChannelRow{ID: channel, CommunityID: &m.cid, Kind: api.ChannelVoice, Name: "more",
+				SettingsJSON: []byte("{}"), HostPolicyVersion: 1, Created: m.e.Clk.Now().Unix()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if many := cost(1); many != few {
+			t.Fatalf("a mute read the roles %d times with 20 more voice channels, %d without them", many, few)
+		}
 	})
 }

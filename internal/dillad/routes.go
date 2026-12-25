@@ -157,7 +157,7 @@ func mountPlanTwo(mux *server.Mux, p planTwo) (*api.Calls, *api.Roles) {
 	roles.Register(m)
 	api.NewBans(repo, p.delivery, clk, log).WithCalls(calls).WithNotifier(notify).Register(m)
 	api.NewMemberTimeouts(repo, clk).WithNotifier(notify).Register(m)
-	api.NewMemberWarnings(repo, clk).Register(m)
+	api.NewMemberWarnings(repo, clk, log).Register(m)
 	api.NewInvites(repo, clk, "https://"+urlHost(cfg.Instance.Domain), log).Register(m)
 	api.NewDMs(repo, p.delivery, clk, p.instance.InstanceID, maxGroupDM, log).Register(m)
 	// A readable post is activity: it takes the sender out of the community's AFK list (AW2, Q1).
@@ -324,7 +324,7 @@ func mountRTC(mux *server.Mux, s SFU, gate RTCGate, trusted []netip.Prefix, limi
 // (pkg/service/roommanager.go, the reconnect branch of StartSession), and its own refreshed token carries the participant's current promoted
 // grant, so a sharer's signalling reconnect must still pass. The gate recognises a resume exactly as
 // LiveKit does (sfu.JoinIsResume): on the v0 form, no join_request and reconnect "1" or "true"; on
-// the v1 form livekit-client 2.26.3 uses, the Reconnect flag of the wrapped join request, parsed
+// the v1 form, which livekit-client (the retired web client's SDK) uses, the Reconnect flag of the wrapped join request, parsed
 // with LiveKit's own compression and size bounds. A join request LiveKit would refuse is refused
 // here, 400 E_INVALID_REQUEST, before it reaches the SFU. Every other check — the token's signature,
 // its device, the gate, every non-source right — applies to a resume as to a fresh join.
