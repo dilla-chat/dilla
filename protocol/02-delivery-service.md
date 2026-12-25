@@ -1331,7 +1331,7 @@ three-element array.
 | 429 | `E_RATE_LIMITED` | a token bucket is empty | wait `retry_after_ms`; a `Retry-After` header in whole seconds carries the same value |
 | 429 | `E_BUSY` | the instance or the managed Bot is at capacity for this kind of work | retry later |
 | 500 | `E_INTERNAL` | an unexpected server fault; the detail is always empty | retry with backoff |
-| 503 | `E_UNAVAILABLE` | the instance could not take a resource the request needs within its bound (a call whose SFU work is stuck) | wait `retry_after_ms`, then retry |
+| 503 | `E_UNAVAILABLE` | the instance could not take a resource the request needs within its bound (a call whose SFU work is stuck), or the request must wait for something that passes by itself (a panel action, `10` § Role delegation and human moderation API) | wait `retry_after_ms`, then retry |
 | 503 | `E_BOT_OFFLINE` | a sealed Bot command found no Bot runtime connection to relay to (none live, parked, or dropped within the resume window), or no ready installation | show the Bot as offline; Retry reuses the `request_id` |
 | 507 | `E_STORAGE_FULL` | the instance or the user's quota is exhausted | none |
 

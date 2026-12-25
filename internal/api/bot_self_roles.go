@@ -95,6 +95,29 @@ func unlessUnfit(err error) error {
 	return refuseUnfit(err, nil)
 }
 
+// panelRetryMS is the delay a panel action is told to wait for what passes by itself: a Bot that is not ready yet, a
+// device that is joining its channel group again.
+const panelRetryMS = 5000
+
+// noLeafAnswer is the answer to a panel action from a device without a leaf in the channel's group. A device that may
+// join again is on its way back and is told to wait; one whose user cannot view the channel or that is quarantined is
+// refused. The two differ in status, because a client does not read the detail.
+func noLeafAnswer(ctx context.Context, tx store.Repository, group store.GroupRow, actor auth.Session) error {
+	refused := server.Errorf(server.CodeForbidden, "reaction sender is not a current channel device")
+	eligible, err := eligibleForGroup(ctx, tx, group, actor.UserID)
+	if err != nil {
+		return err
+	}
+	if !eligible {
+		return refused
+	}
+	device, err := tx.GetDevice(ctx, actor.DeviceID)
+	if err := refuseRow(err, device.QuarantinedAt != nil, refused); err != nil {
+		return err
+	}
+	return server.Unavailable(panelRetryMS, "this device is joining the channel's group again")
+}
+
 // rolePanelReaction records the authenticated member's explicit selection for
 // a registered panel after the encrypted reaction message has been accepted by
 // the delivery service. The server cannot inspect the MLS plaintext; the API
@@ -159,7 +182,7 @@ func (h *Roles) rolePanelReaction(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !memberDevice {
-			return server.Errorf(server.CodeForbidden, "reaction sender is not a current channel device")
+			return noLeafAnswer(r.Context(), tx, group, actor)
 		}
 		// Retention can prune the event before this action arrives, and then its fingerprint row answers. That row has
 		// no trace of the author's own delete, so an event that was deleted and then pruned counts. It grants nothing
@@ -209,9 +232,12 @@ func (h *Roles) rolePanelReaction(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		installation, err := tx.GetBotInstallation(r.Context(), panel.InstallationID)
-		if err := refuseRow(err, installation.CommunityID != cid || installation.State != store.BotInstallationReady || installation.RemovedAt != nil || installation.UserID == nil || *installation.UserID != panel.AuthorID,
+		if err := refuseRow(err, installation.CommunityID != cid || installation.State == store.BotInstallationDisabled || installation.RemovedAt != nil || installation.UserID == nil || *installation.UserID != panel.AuthorID,
 			server.Errorf(server.CodeForbidden, "role panel is no longer active")); err != nil {
 			return err
+		}
+		if installation.State != store.BotInstallationReady {
+			return server.Unavailable(panelRetryMS, "the community's Bot is not ready")
 		}
 		bot, err := tx.GetUser(r.Context(), panel.AuthorID)
 		if err := refuseRow(err, bot.Kind != 1, server.Errorf(server.CodeForbidden, "role panel author is not the installed bot")); err != nil {

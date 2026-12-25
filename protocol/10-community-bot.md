@@ -1925,7 +1925,17 @@ without a visible reaction on the panel. The instance keeps no order of panel ac
 either: the last one it applies decides, whatever its event sequence. So a client keeps at
 most one unanswered action for each emoji of a panel message, the one with the highest event
 sequence of the group, and never sends an action before an older one of the same emoji is
-answered or given up. Reaction grants use the authenticated session user, never the panel
+answered or given up.
+
+Two conditions of a panel action pass by themselves and answer `503 E_UNAVAILABLE` with
+`retry_after_ms`: the panel's Bot is installed but not ready (pending, enrolling, joining
+or in error), and the session's device has no leaf in the channel's group although its user
+can view the channel and the device is not quarantined, so it is joining the group again.
+The client keeps the action and sends it later, as after a `500`. Every `403 E_FORBIDDEN`
+is a refusal of the action as it stands, including for a Bot that was disabled or removed
+and for a member who can no longer view the channel.
+
+Reaction grants use the authenticated session user, never the panel
 author. Tracking independent sources preserves a manual grant when a panel
 reaction is removed, including after the self-role approval is withdrawn. A
 manual revocation clears relevant selection sources; new selection reevaluates
