@@ -542,6 +542,11 @@ fn stays(kind: Option<i64>) -> bool {
 fn set_aside(c: &rusqlite::Connection, group_id: &[u8; 16], seq: u64) -> Result<(), StorageError> {
     let row = stored_target(c, group_id, seq)?;
     if row.as_ref().is_some_and(|row| stays(row.kind)) {
+        // It may have been hidden while it waited, before its kind was known.
+        c.execute(
+            "DELETE FROM app_removal_held WHERE group_id=?1 AND seq=?2 AND target=?2",
+            params![group_id.as_slice(), seq as i64],
+        )?;
         return Ok(());
     }
     let mut seqs = vec![seq as i64];
@@ -820,7 +825,7 @@ mod tests {
                         provenance: 0,
                         shared_by: None,
                     };
-                    return restore_entry(c, &entry, &ME).map(|_| ());
+                    return restore_entry(c, &entry, &own_list()).map(|_| ());
                 }
                 let removed = is_removed(c, &G, seq)?;
                 insert_message(
@@ -916,12 +921,26 @@ mod tests {
         core.write(|_, u| Ok(u.with_conn(f)?)).expect("write");
     }
 
+    /// The signed list of the account that restores: it names no device.
+    fn own_list() -> DeviceList {
+        DeviceList {
+            unsigned: crate::identity::DeviceListUnsigned {
+                v: 1,
+                user_id: UserId::from_bytes(ME),
+                version: 1,
+                prev_hash: [0; 32],
+                entries: Vec::new(),
+            },
+            sig_ssk: [0; 64],
+        }
+    }
+
     /// The row of a message the instance serves nothing of.
     fn nothing_of(seq: u64) -> StoredMessage<'static> {
         StoredMessage {
             group_id: &G,
             seq,
-            epoch: 0,
+            epoch: 1,
             recv_ts: 1,
             status: STATUS_DELETED,
             reason: "",
@@ -1014,6 +1033,123 @@ mod tests {
         assert_eq!((runs, without_id, without_id_unmixed), (744, 96, 24));
     }
 
+    /// The archive holds an entry for a row that is deleted here and has no id, and the entry gives it the id of another
+    /// message, which is live. It may come from another member, who shared it; or name a sender, a device or an epoch that
+    /// is not the row's; or be somebody else's message that repeats the id. The live message and its edit stay as they
+    /// are in every order, and the deleted row gets no id. (An edit of a message that only such an entry could name
+    /// keeps its text in the store, shown nowhere. That is the lesser harm.)
+    #[test]
+    fn an_archive_entry_with_the_id_of_a_live_message_changes_nothing() {
+        const S: u64 = 5;
+        const OTHER: [u8; 16] = [0x77; 16];
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Claim {
+            Shared,
+            Epoch,
+            Device,
+            KnownSender,
+            OwnUnlistedDevice,
+            Repeat,
+        }
+        let env = Envelope {
+            msg_id: MsgId::from_bytes(ID),
+            reply_to: None,
+            v: 1,
+            kind: EnvelopeType::Message,
+            thread_id: None,
+            body: "claimed".to_owned(),
+            attachments: Vec::new(),
+            previews: Vec::new(),
+            k_f: [6; 32],
+        };
+        let bytes = env.encode().expect("envelope");
+        let mut changed = Vec::new();
+        for claim in [
+            Claim::Shared,
+            Claim::Epoch,
+            Claim::Device,
+            Claim::KnownSender,
+            Claim::OwnUnlistedDevice,
+            Claim::Repeat,
+        ] {
+            // The deleted row the instance served, or a removal in the feed of a message this device never held.
+            for deletion in [DeletedRow, Verified, Unverified(S)] {
+                // Without a row there is no epoch, device or sender to differ from.
+                let needs_row = matches!(claim, Claim::Epoch | Claim::Device | Claim::KnownSender);
+                if needs_row && deletion != DeletedRow {
+                    continue;
+                }
+                for restored in [false, true] {
+                    // `Frame` stands for the claim here.
+                    for order in orders(&[Message, Edit, Frame]) {
+                        let at = |e| order.iter().position(|x| *x == e).unwrap();
+                        // A sender may give a message any id. Whoever used one first has it, so a repeat comes later.
+                        if claim == Claim::Repeat && at(Frame) < at(Message) {
+                            continue;
+                        }
+                        let mut store = Store::new(restored);
+                        write(&mut store.core, |c| match deletion {
+                            DeletedRow => {
+                                let known = (claim == Claim::KnownSender).then_some(&OTHER);
+                                let row = StoredMessage {
+                                    sender_user: known,
+                                    ..nothing_of(S)
+                                };
+                                insert_message(c, &row).map(|_| ())
+                            }
+                            _ => apply_removal(c, &G, S, 1, deletion == Verified, &ME),
+                        });
+                        for event in &order {
+                            if *event != Frame {
+                                store.run(*event);
+                                continue;
+                            }
+                            let entry = Entry {
+                                group_id: G,
+                                channel_id: CHANNEL,
+                                epoch: if claim == Claim::Epoch { 9 } else { 1 },
+                                seq: S,
+                                sender_user: Some(match claim {
+                                    Claim::OwnUnlistedDevice => ME,
+                                    Claim::Repeat => OTHER,
+                                    _ => AUTHOR,
+                                }),
+                                sender_device: if claim == Claim::Device {
+                                    OTHER
+                                } else {
+                                    DEVICE
+                                },
+                                recv_ts: 1,
+                                envelope: Some(&bytes),
+                                provenance: if claim == Claim::Shared { 2 } else { 0 },
+                                shared_by: (claim == Claim::Shared).then_some(OTHER),
+                            };
+                            write(&mut store.core, |c| {
+                                restore_entry(c, &entry, &own_list()).map(|_| ())
+                            });
+                        }
+                        let live = store.count(
+                            "SELECT COUNT(*) FROM app_messages WHERE seq=10 AND status=0 AND edit_body='zebra finch'",
+                        );
+                        let edit = store.count(
+                            "SELECT COUNT(*) FROM app_messages WHERE seq=11 AND status=0 AND body='zebra finch'",
+                        );
+                        let named = store.count(
+                            "SELECT COUNT(*) FROM app_messages WHERE seq=5 AND msg_id IS NOT NULL",
+                        );
+                        if (live, edit, named) != (1, 1, 0) {
+                            changed.push(format!(
+                                "{claim:?} after {deletion:?}, {order:?} restored {restored}: {:?}",
+                                (live, edit, named)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(changed.is_empty(), "{changed:#?}");
+    }
+
     /// The archive names a hidden message first and the message then comes live: its text is set aside, not lost.
     #[test]
     fn a_hidden_message_that_comes_live_after_the_archives_copy_is_kept() {
@@ -1075,7 +1211,7 @@ mod tests {
                     provenance: 0,
                     shared_by: None,
                 };
-                restore_entry(c, &entry, &ME).map(|_| ())
+                restore_entry(c, &entry, &own_list()).map(|_| ())
             });
             assert_eq!(store.count("SELECT COUNT(*) FROM app_removal_held"), 0);
             assert_eq!(store.message(), 2);
