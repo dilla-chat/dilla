@@ -33,4 +33,4 @@ Name, status and bio are stored readable by the host, unlike	messages.
 SUPPORT
 About & updates
 Diagnostics
-Dilla 0.2.0-alpha.47
+Dilla 0.2.0-alpha.48
