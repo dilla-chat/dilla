@@ -5,7 +5,6 @@
 //! Everything that drives the app needs GPUI's headless renderer, which Windows lacks.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use dilla_parity::fixture;
@@ -905,6 +904,7 @@ fn validate_tolerance_reports_a_crash_as_a_failure() {
     )
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
     std::fs::set_permissions(
         proof.join("target/release/gpui-pixel-proof"),
         std::fs::Permissions::from_mode(0o755),
