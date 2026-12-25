@@ -658,6 +658,11 @@ test('botJobState reads every attempt of both Bot jobs', () => {
     assert.equal(botJobState(twoBotJobs(other, OK)), state, JSON.stringify(other));
   }
   assert.equal(botJobState(twoBotJobs(RED, RUNNING)), 'failed', 'a red one is not waited out');
+  // GitHub may list one matrix job before the other: while the run is in progress an absent one has not come yet.
+  for (const jobs of [twoBotJobs(OK, null), twoBotJobs(null, OK), twoBotJobs(RUNNING, null)]) assert.equal(botJobState(jobs, 'in_progress'), 'pending');
+  assert.equal(botJobState(twoBotJobs(RED, null), 'in_progress'), 'failed', 'a red one is not waited out for the other');
+  assert.equal(botJobState(twoBotJobs(OK, null), 'completed'), 'failed');
+  assert.equal(botJobState([], 'in_progress'), null, 'neither listed: the run may have no Bot shard at all');
 });
 
 test('a_tree_where_only_one_of_the_two_bot_jobs_is_green_is_refused', async () => {
@@ -687,6 +692,11 @@ test('a_release_run_without_bot_waits_until_both_push_bot_jobs_are_done', async 
   assert.equal((await run(desktopEnv({}), SHA, desktop(options))).id, 200);
   assert.deepEqual(clock.sleeps, [30000]);
   assert.deepEqual(gh.dispatches, []);
+  // The second one is not listed yet: without a tag (the sign gate) that used to refuse at once.
+  const listed = fakeGithub({ runs: [botlessRelease(), inProgress(pushRun())], jobs: { 200: NO_BOT, 300: ['same-tree: ran', ...twoBotJobs(OK, null)] } });
+  const c = clocked(listed, { onSleep: () => { listed.runs.find((r) => r.id === 300).status = 'completed'; listed.runs.find((r) => r.id === 300).conclusion = 'success'; listed.jobs[300] = ['same-tree: ran', ...botJobs('completed', 'success')]; } });
+  assert.equal((await run(envFor({}), SHA, desktop(c.options))).id, 200);
+  assert.deepEqual(c.clock.sleeps, [30000]);
 });
 
 test('a_release_run_without_bot_counts_when_the_push_bot_job_is_green', async () => {

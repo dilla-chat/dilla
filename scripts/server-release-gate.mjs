@@ -138,9 +138,10 @@ export async function runJobs(api, repository, r) {
 /**
  * The state of the BOT_JOBS among `jobs` (every attempt). Of one job: 'success' when any attempt completed green, else
  * 'pending' while one has not completed, else 'failed'. Of the run: 'success' when both jobs are green, 'failed' when
- * either is red or only one is listed (half the suites prove nothing), else 'pending', and null when it has neither.
+ * either is red, else 'pending', and null when it has neither. When only one is listed, the other has not come yet while
+ * the run (`runStatus`) is in progress, 'pending'; once it has completed, half the suites prove nothing, 'failed'.
  */
-export function botJobState(jobs) {
+export function botJobState(jobs, runStatus = 'completed') {
   const states = BOT_JOBS.map((name) => {
     const own = jobs.filter((j) => j?.name === name);
     if (own.some((j) => j.status === 'completed' && j.conclusion === 'success')) return 'success';
@@ -148,8 +149,8 @@ export function botJobState(jobs) {
     return own.length ? 'failed' : null;
   });
   if (states.every((state) => state === null)) return null;
-  if (states.some((state) => state === 'failed' || state === null)) return 'failed';
-  return states.includes('pending') ? 'pending' : 'success';
+  if (states.includes('failed') || (states.includes(null) && runStatus === 'completed')) return 'failed';
+  return states.every((state) => state === 'success') ? 'success' : 'pending';
 }
 /** botJobState's order, best first; the push proof is the best state over main's push runs on the tree. */
 const BOT_RANK = ['success', 'pending', 'failed', null];
@@ -236,7 +237,7 @@ export async function run(env, sha, { fetchImpl = fetch, sleep = (ms) => delay(m
   const pushProof = async () => {
     let best = { state: null, run: null };
     for (const r of (await onTree(pushListing, (x) => x.event === 'push' && x.head_branch === 'main')).sort(newestFirst)) {
-      const state = botJobState(await jobsOf(r));
+      const state = botJobState(await jobsOf(r), r.status);
       if (BOT_RANK.indexOf(state) < BOT_RANK.indexOf(best.state)) best = { state, run: r };
     }
     return best;
@@ -266,7 +267,7 @@ export async function run(env, sha, { fetchImpl = fetch, sleep = (ms) => delay(m
     discounted = '';
     for (const r of runs.filter(isGreen).sort(newestFirst)) {
       if (await isSkipped(r)) { log(`${label} run ${r.id} (#${r.run_number}) is green but has a "${SKIPPED_JOB}" job; it does not count`); continue; }
-      const own = botJobState(await jobsOf(r));
+      const own = botJobState(await jobsOf(r), r.status);
       if (own === 'success') return pass(r);
       proof ??= await pushProof();
       if (proof.state === 'success') {
@@ -347,7 +348,7 @@ export async function run(env, sha, { fetchImpl = fetch, sleep = (ms) => delay(m
       }
       if (r.conclusion !== 'success') throw refuse(`: the dispatched ${label} run ${r.id} (#${r.run_number}) concluded ${String(r.conclusion)}`);
       if (await isSkipped(r)) throw refuse(`: the dispatched ${label} run ${r.id} has a "${SKIPPED_JOB}" job`);
-      if (botJobState(await jobsOf(r)) === 'success') return pass(r);
+      if (botJobState(await jobsOf(r), r.status) === 'success') return pass(r);
       // Green without both Bot jobs green itself (dispatched with bot off): main's push run must prove the Bot suites.
       const proof = await pushProof();
       if (proof.state === 'success') {
