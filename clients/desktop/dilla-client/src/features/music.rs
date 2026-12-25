@@ -909,12 +909,19 @@ fn needs_read(state: &AppState, channel: ChannelId) -> bool {
     )
 }
 
+/// What moves when there may be news of a player that was gone: the channel's publish count (a snapshot, or the read for a
+/// Bot's hint that failed for a moment) and the gateway's readies (a hint may have been missed while it was down).
+fn player_news(state: &AppState, channel: ChannelId) -> (u64, u64) {
+    let published = state.bot_admin.music_published.get(&channel).copied();
+    (published.unwrap_or(0), state.connection.readies)
+}
+
 /// How one re-read of the player ended, for [`retry_loop`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReadOutcome {
     /// Read again after the back-off (the player was unavailable, or the read could not be sent).
     Retry,
-    /// The player is gone (`NotFound`): not read again until a snapshot arrives or the call is rejoined.
+    /// The player is gone (`NotFound`): not read again until there is news of it ([`player_news`]) or the call is rejoined.
     Permanent,
 }
 
@@ -1003,13 +1010,14 @@ async fn retry_loop<F, R>(
         }
         if needs_read(&state, channel) {
             if read().await == ReadOutcome::Permanent {
-                // The player is gone: parked until a snapshot arrives (the Bot's hint, a track) or the Bot leaves the call.
+                // The player is gone: parked until there is news of it, or the Bot leaves the call.
+                let parked = player_news(&states.borrow(), channel);
                 loop {
                     let state = states.borrow_and_update().clone();
                     if !bot_in_call(&state, channel) {
                         return;
                     }
-                    if !needs_read(&state, channel) {
+                    if !needs_read(&state, channel) || player_news(&state, channel) != parked {
                         break;
                     }
                     if states.changed().await.is_err() {
@@ -1519,6 +1527,40 @@ mod tests {
         tx.send(Arc::new(in_call(false))).unwrap();
         after(Duration::from_secs(60)).await;
         assert!(task.is_finished());
+    }
+
+    /// Final review client-rest-M1: the Bot plays again and its hint is read, but that read fails for a moment. Nobody else
+    /// reads the player then, so the parked loop does. It does after a reconnect too, as a hint may have been missed.
+    #[tokio::test(start_paused = true)]
+    async fn a_parked_player_is_read_again_after_a_hints_read_failed_or_a_reconnect() {
+        use std::time::Duration;
+        let mut state = in_call(true);
+        merge_music(&mut state.bot_admin, LOUNGE, MusicState::Unavailable, 0);
+        let (tx, rx) = tokio::sync::watch::channel(Arc::new(state.clone()));
+        let (reads, task) = retrying_with(rx, ReadOutcome::Permanent);
+        after(Duration::ZERO).await;
+        after(Duration::from_secs(1)).await;
+        assert_eq!(count(&reads), 1);
+        // Another change of the state is no reason to read.
+        state.bot_admin.music_watched.insert(LOUNGE);
+        tx.send(Arc::new(state.clone())).unwrap();
+        after(Duration::from_secs(120)).await;
+        assert_eq!(count(&reads), 1, "parked");
+
+        merge_music(&mut state.bot_admin, LOUNGE, MusicState::Unavailable, 1);
+        tx.send(Arc::new(state.clone())).unwrap();
+        after(Duration::ZERO).await;
+        after(Duration::from_secs(1)).await;
+        assert_eq!(count(&reads), 2, "the hint's read failed");
+        after(Duration::from_secs(120)).await;
+        assert_eq!(count(&reads), 2, "one answer parks it again");
+
+        state.connection.readies += 1;
+        tx.send(Arc::new(state)).unwrap();
+        after(Duration::ZERO).await;
+        after(Duration::from_secs(1)).await;
+        assert_eq!(count(&reads), 3, "reconnected");
+        assert!(!task.is_finished());
     }
 
     #[test]

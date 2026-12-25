@@ -620,14 +620,18 @@ fn a_catalog_read_beside_a_forget_is_shown_after_the_removal() {
     let mut read = None;
     let remove = || {
         // The next read starts while the removal is being queued, and gets time to publish before it if it can.
+        // The time counts from where the thread runs, which on a loaded machine may be long after it was made.
+        let (running, runs) = std::sync::mpsc::channel();
         let (done, ended) = std::sync::mpsc::channel();
         let (rt, log) = (rt.clone(), published.clone());
         read = Some(std::thread::spawn(move || {
+            let _ = running.send(());
             let seq = rt.start_read(C).seq;
             let landed = rt.end_read(C, seq, |_| lock(&log).push("the new catalog"));
             let _ = done.send(());
             landed
         }));
+        runs.recv().expect("the read's thread runs");
         let _ = ended.recv_timeout(Duration::from_millis(200));
         lock(&published).push("no catalog");
     };
