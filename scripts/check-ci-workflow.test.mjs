@@ -3329,7 +3329,7 @@ function signStepText(job, name) {
 }
 const UNDRAFT_STEP = "      - name: Publish the release\n        if: needs.gate.outputs.dry_run == 'false' && steps.release.outputs.state == 'draft'\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: gh release edit \"$TAG\" --draft=false\n";
 const RECHECK_STEP = 'The release is still the complete, signed one';
-/** publish's re-check, right after it knows the release is a draft or public (fix round 2, A). */
+/** publish's re-check of a draft, after every file is checked and right before the state output (fix round 2, A). */
 const NOT_OVERTAKEN_LINE = 'if [ "$state" = draft ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" not-overtaken "$TAG"; fi';
 /** And the next line: unless the gate said `hold=false`, the environment still has its reviewer (fix round 2, B). */
 const HOLD_LINE = 'if [ "$state" = draft ] && [ "$HOLD" != false ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" hold-is-on; fi';
@@ -3430,16 +3430,16 @@ test('publish_rechecks_the_draft_after_the_wait_and_publishes_last', () => {
     `  "$(printf '%s\\tfalse\\t9' "$TAG")") state=public; echo "already public: nothing to publish" ;;`,
     '  *) echo "the release is not $TAG with nine files"; exit 1 ;;',
     'esac',
-    // Fix round 2 (A): a draft is published only while no newer desktop release is public.
-    NOT_OVERTAKEN_LINE,
-    // Fix round 2 (B): and, unless the gate said there is no hold, only while the environment has its reviewer.
-    HOLD_LINE,
     'gh release download "$TAG" --dir "$RUNNER_TEMP/check"',
     'cd "$RUNNER_TEMP/check"',
     'test "$(ls | wc -l)" -eq 9',
     `printf '%s  SHA256SUMS\\n' "$SUMS_SHA256" | sha256sum --check --strict`,
     'sha256sum --check --strict SHA256SUMS',
     'node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" check-feed "$GITHUB_WORKSPACE/signed/desktop-alpha.json" "$GITHUB_WORKSPACE/signed/desktop-alpha.json.sig" "$VERSION" . --tag "$TAG"',
+    // Fix round 2 (A): a draft is published only while no newer desktop release is public.
+    NOT_OVERTAKEN_LINE,
+    // Fix round 2 (B): and, unless the gate said there is no hold, only while the environment has its reviewer.
+    HOLD_LINE,
     // The output comes last: it exists only when every check passed.
     'echo "state=$state" >> "$GITHUB_OUTPUT"',
   ];
@@ -3477,10 +3477,12 @@ test('publish_rechecks_the_draft_after_the_wait_and_publishes_last', () => {
 test('publish_refuses_a_draft_that_a_newer_release_has_overtaken', () => {
   const recheck = signJobs().publish.steps.find((s) => s.name === RECHECK_STEP);
   const lines = recheck.run.split('\n');
-  // Right after the step has found which case it is, and before anything else: only a draft is asked (a release that
-  // is already public is not being published), and the state output, written last, exists only when it passed.
-  assert.equal(lines[lines.indexOf('esac') + 1], NOT_OVERTAKEN_LINE);
-  assert.ok(lines.indexOf(NOT_OVERTAKEN_LINE) < lines.indexOf('echo "state=$state" >> "$GITHUB_OUTPUT"'));
+  // The two questions are the last thing before the state output, after the download and the file checks: a newer
+  // release may go public while nine files are fetched. Only a draft is asked (a release that is already public is not
+  // being published), and the output exists only when both passed.
+  assert.deepEqual(lines.filter(Boolean).slice(-3), [NOT_OVERTAKEN_LINE, HOLD_LINE, 'echo "state=$state" >> "$GITHUB_OUTPUT"']);
+  const early = (t) => inJob('publish', '          gh release download "$TAG" --dir "$RUNNER_TEMP/check"\n', `          ${NOT_OVERTAKEN_LINE}\n          gh release download "$TAG" --dir "$RUNNER_TEMP/check"\n`)(inJob('publish', `          ${NOT_OVERTAKEN_LINE}\n`, '')(t));
+  assertReported(gpuiSignProblems(early), 'job "publish" step `found="$(gh api');
   assert.ok(GPUI_SIGN_PUBLISH_RECHECK.split('\n').includes(NOT_OVERTAKEN_LINE));
   // The command is one the gate script has, with exactly this many arguments (a usage error is no pass either).
   const script = readFileSync(join(REPO_ROOT, 'scripts/desktop-gpui-gate.mjs'), 'utf8');
@@ -3521,11 +3523,10 @@ test('publish_asks_the_hold_again_unless_the_gate_said_false', () => {
   assertReported(gpuiSignProblems(inJob('publish', holdEnv, '')), 'must have exactly env');
   assertReported(gpuiSignProblems(inJob('publish', holdEnv, "          HOLD: 'false'\n")), 'must have exactly env');
   assertReported(gpuiSignProblems(inJob('publish', holdEnv, '          HOLD: ${{ needs.gate.outputs.dry_run }}\n')), 'must have exactly env');
-  // The line: after the newer-release check, before anything is downloaded, and written so that only the word
+  // The line: after the newer-release check, before the output, and written so that only the word
   // `false` skips the question.
   const lines = recheck.run.split('\n');
   assert.equal(lines[lines.indexOf(NOT_OVERTAKEN_LINE) + 1], HOLD_LINE);
-  assert.ok(lines.indexOf(HOLD_LINE) < lines.indexOf('gh release download "$TAG" --dir "$RUNNER_TEMP/check"'));
   assert.ok(GPUI_SIGN_PUBLISH_RECHECK.split('\n').includes(HOLD_LINE));
   assert.match(readFileSync(join(REPO_ROOT, 'scripts/desktop-gpui-gate.mjs'), 'utf8'), /command === 'hold-is-on' && args\.length === 0/);
   const edited = (to) => gpuiSignProblems(inJob('publish', `          ${HOLD_LINE}\n`, to));
@@ -3636,11 +3637,11 @@ test('the publish re-check passes the draft attach completed and refuses any cha
     return { status: run.status, stderr: run.stderr, stdout: run.stdout, output: readFileSync(join(dir, `output-${n}`), 'utf8'), asked, downloaded: existsSync(join(dir, `temp-${n}`, 'check')) };
   };
   const checkFeed = () => [join(dir, `temp-${n}`, 'check'), '/w/scripts/desktop-gpui-gate.mjs', 'check-feed', '/w/signed/desktop-alpha.json', '/w/signed/desktop-alpha.json.sig', version, '.', '--tag', tag];
-  const notOvertaken = [dir, '/w/scripts/desktop-gpui-gate.mjs', 'not-overtaken', tag];
+  const notOvertaken = () => [join(dir, `temp-${n}`, 'check'), '/w/scripts/desktop-gpui-gate.mjs', 'not-overtaken', tag];
   const untouched = rechecked();
   assert.deepEqual([untouched.status, untouched.output], [0, 'state=draft\n'], untouched.stderr);
-  // A draft: first whether a newer release is public, then the files against the signed feed.
-  assert.deepEqual(untouched.asked, [notOvertaken, checkFeed()]);
+  // A draft: first the files against the signed feed, then whether a newer release is public.
+  assert.deepEqual(untouched.asked, [checkFeed(), notOvertaken()]);
   const dmg = built[0];
   // Run again after the un-draft took effect (or after someone published the draft by hand): the same release, public,
   // every file still the signed one. The step passes and says so, and the un-draft's if then skips it.
@@ -3651,28 +3652,28 @@ test('the publish re-check passes the draft attach completed and refuses any cha
   // public must still pass, or feed, which needs this job, could never run.
   assert.deepEqual(again.asked, [checkFeed()]);
   assert.deepEqual(rechecked(() => {}, { STUB_IS_DRAFT: 'false', STUB_OVERTAKEN_STATUS: '1' }).status, 0);
-  // Fix round 2 (A): a newer desktop release went public while this draft waited. The step stops at once: nothing is
-  // downloaded, the feed is not asked, and no state is written, so the un-draft cannot run.
+  // Fix round 2 (A): a newer desktop release went public while this draft waited. The step fails there, the
+  // hold is not asked, and no state is written, so the un-draft cannot run.
   const overtaken = rechecked(() => {}, { STUB_OVERTAKEN_STATUS: '1' });
-  assert.deepEqual([overtaken.status, overtaken.output, overtaken.asked, overtaken.downloaded], [1, '', [notOvertaken], false], overtaken.stderr);
+  assert.deepEqual([overtaken.status, overtaken.output, overtaken.asked], [1, '', [checkFeed(), notOvertaken()]], overtaken.stderr);
   // Fix round 2 (B): the hold. An unheld release (the gate said hold=false, above) is not asked. A held one is asked,
-  // after the newer-release check and before the files; and so is every answer but the word `false`: an output that
+  // after the newer-release check; and so is every answer but the word `false`: an output that
   // was lost, an empty one, another spelling.
-  const holdIsOn = [dir, '/w/scripts/desktop-gpui-gate.mjs', 'hold-is-on'];
+  const holdIsOn = () => [join(dir, `temp-${n}`, 'check'), '/w/scripts/desktop-gpui-gate.mjs', 'hold-is-on'];
   const held = rechecked(() => {}, { HOLD: 'true' });
   assert.deepEqual([held.status, held.output], [0, 'state=draft\n'], held.stderr);
-  assert.deepEqual(held.asked, [notOvertaken, holdIsOn, checkFeed()]);
+  assert.deepEqual(held.asked, [checkFeed(), notOvertaken(), holdIsOn()]);
   for (const hold of ['', undefined, 'False', 'FALSE', 'no', '0', ' false', 'false ', 'null']) {
     const lost = rechecked(() => {}, { HOLD: hold });
-    assert.deepEqual([lost.status, lost.asked.map((call) => call[2])], [0, ['not-overtaken', 'hold-is-on', 'check-feed']], `HOLD=${JSON.stringify(hold)}`);
-    // ... and with no reviewer there, the release is refused: nothing downloaded, no state, so no un-draft.
+    assert.deepEqual([lost.status, lost.asked.map((call) => call[2])], [0, ['check-feed', 'not-overtaken', 'hold-is-on']], `HOLD=${JSON.stringify(hold)}`);
+    // ... and with no reviewer there, the release is refused: no state, so no un-draft.
     const refusedHold = rechecked(() => {}, { HOLD: hold, STUB_HOLD_STATUS: '1' });
-    assert.deepEqual([refusedHold.status, refusedHold.output, refusedHold.asked, refusedHold.downloaded], [1, '', [notOvertaken, holdIsOn], false], `HOLD=${JSON.stringify(hold)}`);
+    assert.deepEqual([refusedHold.status, refusedHold.output, refusedHold.asked], [1, '', [checkFeed(), notOvertaken(), holdIsOn()]], `HOLD=${JSON.stringify(hold)}`);
   }
   const gone = rechecked(() => {}, { HOLD: 'true', STUB_HOLD_STATUS: '1' });
-  assert.deepEqual([gone.status, gone.output, gone.asked, gone.downloaded], [1, '', [notOvertaken, holdIsOn], false], gone.stderr);
+  assert.deepEqual([gone.status, gone.output, gone.asked], [1, '', [checkFeed(), notOvertaken(), holdIsOn()]], gone.stderr);
   // The unheld path does not depend on the environment at all: with hold=false a failing answer is never asked for.
-  assert.deepEqual(rechecked(() => {}, { STUB_HOLD_STATUS: '1' }).asked, [notOvertaken, checkFeed()]);
+  assert.deepEqual(rechecked(() => {}, { STUB_HOLD_STATUS: '1' }).asked, [checkFeed(), notOvertaken()]);
   // A held release that is already public is not asked either: nothing is being published.
   const heldPublic = rechecked(() => {}, { HOLD: 'true', STUB_IS_DRAFT: 'false', STUB_HOLD_STATUS: '1', STUB_OVERTAKEN_STATUS: '1' });
   assert.deepEqual([heldPublic.status, heldPublic.output, heldPublic.asked], [0, 'state=public\n', [checkFeed()]], heldPublic.stderr);

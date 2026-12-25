@@ -668,7 +668,8 @@ jobs:
       # A draft is published only while no desktop release with a higher version is public (fix round 2, A): a re-run
       # of this job passes no gate, and the run may have waited while a newer release went out. The gate script's own
       # check answers (not-overtaken; the dry-run tag is not asked). A release that is already public is not asked:
-      # nothing is being published.
+      # nothing is being published. Both questions are asked last, after the download and the file checks: what they
+      # rule out can happen while nine files are fetched.
       # A held release is published only while the environment still has its reviewer (fix round 2, B). The gate read
       # it before the builds and hands on whether a hold was declared (hold: true or false); this job runs later, on
       # a re-run days later. Only the word `false` skips the question, so an output that was lost asks too. An unheld
@@ -687,14 +688,14 @@ jobs:
             "$(printf '%s\tfalse\t9' "$TAG")") state=public; echo "already public: nothing to publish" ;;
             *) echo "the release is not $TAG with nine files"; exit 1 ;;
           esac
-          if [ "$state" = draft ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" not-overtaken "$TAG"; fi
-          if [ "$state" = draft ] && [ "$HOLD" != false ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" hold-is-on; fi
           gh release download "$TAG" --dir "$RUNNER_TEMP/check"
           cd "$RUNNER_TEMP/check"
           test "$(ls | wc -l)" -eq 9
           printf '%s  SHA256SUMS\n' "$SUMS_SHA256" | sha256sum --check --strict
           sha256sum --check --strict SHA256SUMS
           node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" check-feed "$GITHUB_WORKSPACE/signed/desktop-alpha.json" "$GITHUB_WORKSPACE/signed/desktop-alpha.json.sig" "$VERSION" . --tag "$TAG"
+          if [ "$state" = draft ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" not-overtaken "$TAG"; fi
+          if [ "$state" = draft ] && [ "$HOLD" != false ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" hold-is-on; fi
           echo "state=$state" >> "$GITHUB_OUTPUT"
       # D9: the dry-run tag stops here, its draft complete; delete the draft and the tag afterwards (RELEASING.md).
       # Only while the release is still a draft: a release that is already public is left as it is.

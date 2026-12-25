@@ -43,6 +43,7 @@ function world(over = {}) {
     [`/repos/${REPO}/actions/runs/${RUN}`]: trigger,
     // The repository's releases: an old server release, whatever desktop releases `over.published` adds, and the draft.
     [`/repos/${REPO}/releases?per_page=100&page=1`]: over.releases ?? [{ id: 1, tag_name: 'v1.0.0', draft: false }, ...(over.published ?? []), release],
+    [`/repos/${REPO}/releases?per_page=100&page=2`]: [],
   };
   for (const status of ['queued', 'in_progress', 'waiting', 'requested', 'pending']) table[`/repos/${REPO}/actions/workflows/desktop-sign.yml/runs?status=${status}&per_page=100`] = { workflow_runs: signRuns[status] ?? [] };
   // The newest runs with no status filter (the run itself, unless `over` says otherwise).
@@ -463,13 +464,15 @@ function releasesApi(releases) {
 
 test('an_older_release_is_never_published_after_a_newer_one', async () => {
   const tag = 'desktop-v0.2.0-alpha.49';
-  const check = (releases, own = tag) => requireNotOvertaken({ api: releasesApi(releases), repo: REPO, tag: own });
+  // The list always holds this release itself, as a draft (publish has just read it): `check` adds it.
+  const ownDraft = (own) => ({ id: 99, tag_name: own, draft: true, prerelease: true, published_at: null });
+  const check = (releases, own = tag) => requireNotOvertaken({ api: releasesApi(Array.isArray(releases) ? [...releases, ownDraft(own)] : releases), repo: REPO, tag: own });
   // The whole first sentence of the refusal, from its first character: it names the newer release and this one.
   const overtakenBy = (other) => (error) => error.message.startsWith(`${other} is already public and is newer than ${tag}: an older desktop release is never published after a newer one`);
   // Nothing newer is public: older desktop releases, server releases and Electron's old tag whatever their numbers,
-  // this release itself (a draft, or already public), and no release at all.
-  await check([publicRelease('desktop-v0.2.0-alpha.48'), publicRelease('desktop-gpui-v0.2.0-alpha.28'), publicRelease('server-v9.9.9', { prerelease: false }), publicRelease('v9.9.9'), publicRelease('desktop-v0.1.0-beta.5'), { id: 99, tag_name: tag, draft: true, prerelease: true }]);
-  await check([publicRelease(tag)]);
+  // this release itself (a draft, or already public), and no other release at all.
+  await check([publicRelease('desktop-v0.2.0-alpha.48'), publicRelease('desktop-gpui-v0.2.0-alpha.28'), publicRelease('server-v9.9.9', { prerelease: false }), publicRelease('v9.9.9'), publicRelease('desktop-v0.1.0-beta.5')]);
+  await requireNotOvertaken({ api: releasesApi([publicRelease(tag)]), repo: REPO, tag });
   await check([]);
   // A higher version that is still a draft does not count: nobody was told about it.
   await check([{ id: 7, tag_name: 'desktop-v0.2.0-alpha.50', draft: true, prerelease: true, published_at: null }]);
@@ -488,7 +491,7 @@ test('an_older_release_is_never_published_after_a_newer_one', async () => {
   const filler = Array.from({ length: 100 }, (_, i) => publicRelease(`server-v0.0.${i}`, { id: 1000 + i }));
   const paged = releasesApi([...filler, publicRelease('desktop-v0.2.0-alpha.50')]);
   await assert.rejects(requireNotOvertaken({ api: paged, repo: REPO, tag }), overtakenBy('desktop-v0.2.0-alpha.50'));
-  assert.deepEqual(paged.seen, [`/repos/${REPO}/releases?per_page=100&page=1`, `/repos/${REPO}/releases?per_page=100&page=2`]);
+  assert.deepEqual(paged.seen, [`/repos/${REPO}/releases?per_page=100&page=1`, `/repos/${REPO}/releases?per_page=100&page=2`, `/repos/${REPO}/releases?per_page=100&page=3`]);
   assert.equal((await listReleases(releasesApi(filler), REPO)).length, 100);
   // The dry-run tag is never published and is below every release: it is not asked, and nothing is read.
   const dry = releasesApi([publicRelease('desktop-v0.2.0-alpha.50')]);
@@ -501,6 +504,44 @@ test('an_older_release_is_never_published_after_a_newer_one', async () => {
   for (const entry of [null, 'desktop-v0.2.0-alpha.50', {}, { tag_name: 50 }, []]) await assert.rejects(check([publicRelease('desktop-v0.2.0-alpha.48'), entry]), /malformed release list/, JSON.stringify(entry));
   for (const draft of [undefined, null, 'false', 0]) await assert.rejects(check([{ id: 1, tag_name: 'desktop-v0.2.0-alpha.50', draft }]), /cannot tell whether desktop-v0\.2\.0-alpha\.50 is public/, String(draft));
   for (const own of ['v1.2.3', 'server-v0.6.0', 'desktop-v0.1.0-beta.5', '', undefined, null, 49]) await assert.rejects(requireNotOvertaken({ api: releasesApi([]), repo: REPO, tag: own }), /is not a desktop release tag/, String(own));
+});
+
+// The re-review's Important 1: a list that cannot be right passed. `200 []`, and a first page cut short before the newer
+// release, both read as "nothing newer is public", and the old release went out for good.
+test('a release list that is not the whole list refuses, and only an empty page ends it', async () => {
+  const tag = 'desktop-v0.2.0-alpha.49';
+  const own = { id: 99, tag_name: tag, draft: true, prerelease: true, published_at: null };
+  const newer = publicRelease('desktop-v0.2.0-alpha.50');
+  /** Answers page by page, in order, and empty pages after the last. An Error is an API failure. */
+  const pages = (...answers) => {
+    const seen = [];
+    const api = async (path) => {
+      seen.push(path);
+      const answer = answers[Number(/&page=(\d+)$/.exec(path)[1]) - 1];
+      if (answer instanceof Error) throw answer;
+      return answer === undefined ? [] : answer;
+    };
+    return { seen, ask: () => requireNotOvertaken({ api, repo: REPO, tag }), list: () => listReleases(api, REPO) };
+  };
+  const incomplete = /does not hold desktop-v0\.2\.0-alpha\.49 itself/;
+  await assert.rejects(pages([]).ask(), incomplete);
+  await assert.rejects(pages([publicRelease('desktop-v0.2.0-alpha.48')]).ask(), incomplete, 'a list without this release, such as one without drafts');
+  await assert.rejects(pages([own], [newer]).ask(), /desktop-v0\.2\.0-alpha\.50 is already public and is newer/, 'a short first page');
+  await assert.rejects(pages([publicRelease('desktop-v0.2.0-alpha.48')], [newer]).ask(), /desktop-v0\.2\.0-alpha\.50 is already public and is newer/, 'the newer release is what the refusal names');
+  // A later page that fails, or is no list of releases, refuses, though this release was on the first.
+  await assert.rejects(pages([own], new Error('GitHub API GET failed (502)')).ask(), /failed \(502\)/);
+  for (const answer of [null, {}, 'none', { releases: [] }]) await assert.rejects(pages([own], answer).ask(), /malformed release list/, JSON.stringify(answer));
+  await assert.rejects(pages([own], [null]).ask(), /malformed release list/);
+  // The ordinary case: this release and older ones, on one page or on two, closed by an empty page.
+  for (const answers of [[[own, publicRelease('desktop-v0.2.0-alpha.48')]], [[publicRelease('desktop-v0.2.0-alpha.48')], [own]]]) {
+    const ordinary = pages(...answers);
+    await ordinary.ask();
+    assert.equal(ordinary.seen.length, answers.length + 1);
+  }
+  // A list that never ends refuses.
+  await assert.rejects(pages(...Array.from({ length: 60 }, () => [own])).list(), /too many releases/);
+  // The gate hands its own list over and demands exactly one release of the tag itself (step 6): no second rule here.
+  await requireNotOvertaken({ api: async () => { throw new Error('asked'); }, repo: REPO, tag, releases: [publicRelease('desktop-v0.2.0-alpha.48')] });
 });
 
 test('the_gate_refuses_a_release_that_a_newer_one_has_overtaken', async () => {
@@ -517,7 +558,7 @@ test('the_gate_refuses_a_release_that_a_newer_one_has_overtaken', async () => {
   // Older public releases and a newer draft do not stop it; the gate reads the list once for both checks.
   const ok = world({ version, tag, published: [publicRelease('desktop-v0.2.0-alpha.48'), { id: 7, tag_name: 'desktop-v0.2.0-alpha.50', draft: true, prerelease: true }] });
   assert.equal((await ok.gate()).tag, tag);
-  assert.equal(ok.seen.filter((path) => path.includes('/releases?')).length, 1);
+  assert.deepEqual(ok.seen.filter((path) => path.includes('/releases?')), [1, 2].map((page) => `/repos/${REPO}/releases?per_page=100&page=${page}`), 'one read of the list: its page, and the empty one that ends it');
   rmSync(ok.dir, { recursive: true, force: true });
   // The dry-run tag is below every release, and passes.
   const dry = world({ version: '0.0.0-alpha.0', published: [publicRelease('desktop-v0.2.0-alpha.50')] });

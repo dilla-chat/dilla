@@ -74,6 +74,9 @@ export const DRY_RUN_VERSION = '0.0.0-alpha.0';
  * 0.2.0 or later by X.Y.Z (major above 0, or major 0 and minor 2 or more; so Electron's desktop-v0.1.0-beta.5 never
  * is one), or the D9 dry run desktop-gpui-v0.0.0-alpha.0, only in the old format: a desktop-v* tag cannot be deleted.
  * The version is group 1 (the dry run) or group 2.
+ *
+ * Alpha tags only. Widen this BEFORE the first desktop release without `-alpha.N`: requireNotOvertaken skips a tag it
+ * does not know, so an old alpha could be published after a stable release.
  */
 export const TAG = /^(?:desktop-gpui-v(0\.0\.0-alpha\.0)|(?:desktop-gpui-v|desktop-v)((?:[1-9]\d*\.(?:0|[1-9]\d*)|0\.(?:[2-9]|[1-9]\d+))\.(?:0|[1-9]\d*)-alpha\.(?:0|[1-9]\d*)))$/;
 /** `{ tag, version }` of a desktop release tag (TAG), or null. */
@@ -232,14 +235,18 @@ export async function requireHoldIsOn({ api, repo }) {
   await reviewedEnvironment({ api, repo, refuse });
 }
 
-/** Every release of the repository, page by page. Drafts are in the list only for a token that can write. */
+/**
+ * Every release of the repository, page by page. Only an empty page ends the list: a page with fewer entries than asked
+ * for may be cut short, and the release that matters may be on the next one. Drafts are in the list only for a token
+ * that can write.
+ */
 export async function listReleases(api, repo) {
   const releases = [];
   for (let page = 1; ; page++) {
     const list = await api(`/repos/${repo}/releases?per_page=100&page=${page}`);
     if (!Array.isArray(list)) throw new Error('malformed release list');
+    if (list.length === 0) break;
     releases.push(...list);
-    if (list.length < 100) break;
     if (page >= 50) throw new Error('too many releases to list');
   }
   return releases;
@@ -255,13 +262,18 @@ export async function listReleases(api, repo) {
  * The gate runs it (step 6) and so does publish, which a re-run reaches without passing the gate. The dry-run tag is
  * never published and is below every release, so it is not asked and nothing is read. `releases` is the list when the
  * caller has read it already; otherwise it is read here. Whatever cannot be established is a refusal.
+ *
+ * A list read here must hold `tag`'s own release: publish has just read it by its id, as a draft, so a list without it
+ * (an empty one, or one read with a token that sees no drafts) is not the whole list, and says nothing about a newer
+ * release. The gate demands exactly one release of the tag itself, right after this check.
  */
 export async function requireNotOvertaken({ api, repo, tag, releases }) {
   const own = parseTag(tag);
   if (!own) throw new Error(`${JSON.stringify(tag ?? null)} is not a desktop release tag`);
   if (own.version === DRY_RUN_VERSION) return;
   let newest = null;
-  for (const entry of releases ?? await listReleases(api, repo)) {
+  const list = releases ?? await listReleases(api, repo);
+  for (const entry of list) {
     if (entry === null || typeof entry !== 'object' || typeof entry.tag_name !== 'string') throw new Error('malformed release list');
     const other = parseTag(entry.tag_name);
     if (!other) continue;
@@ -270,6 +282,7 @@ export async function requireNotOvertaken({ api, repo, tag, releases }) {
     if (!newest || compareVersions(other.version, newest.version) > 0) newest = other;
   }
   if (newest) throw new Error(`${newest.tag} is already public and is newer than ${own.tag}: an older desktop release is never published after a newer one (no feed could name it, and the releases feed would list it as the newest). Delete this release's draft and leave its tag (RELEASING.md, "When a desktop run fails")`);
+  if (releases === undefined && !list.some((entry) => entry.tag_name === own.tag)) throw new Error(`the release list GitHub answered does not hold ${own.tag} itself, so it cannot show whether a newer desktop release is public. Nothing was published and the draft is as it was: re-run the failed jobs (RELEASING.md, "Re-run the jobs after attach")`);
 }
 
 /** The subjects of one verified attestation as "name sha256" lines, sorted. */

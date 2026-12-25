@@ -158,8 +158,10 @@ the tag's, and it is the only workflow that touches the Apple and update-signing
 5. "desktop sign" then runs on its own:
    - `gate` re-derives everything from the API: the tag and its commit, that the triggering run is the release run for
      that tag, that the commit is on `main`, that the Cargo version is the tag's, that the tree still has a green
-     nightly or release run and no `ci-nightly` issue is open (this gate never starts a run), and that the draft holds
-     exactly the Linux files from `github-actions[bot]`. It checks them against `SHA256SUMS` and runs
+     nightly or release run and no `ci-nightly` issue is open (this gate never starts a run), that no newer desktop
+     release is public, and that the draft holds exactly the Linux files from `github-actions[bot]`. When the desktop
+     notes name a server release (a `Server:` line), it also checks that the hold is on and lets `main` deploy. It
+     checks them against `SHA256SUMS` and runs
      `gh attestation verify` on each.
    - `build-mac` (signed, notarized and stapled) and `build-win` (the MSIX, and the setup unsigned for the alpha) build
      the gated commit.
@@ -168,7 +170,8 @@ the tag's, and it is the only workflow that touches the Apple and update-signing
    - `attach` attaches the macOS and Windows files, rewrites `SHA256SUMS` over all eight, re-downloads everything and
      checks it against `SHA256SUMS` and the signed feed. The release is still a draft, now complete.
    - `publish` checks the release once more (the same release, nine files, the `SHA256SUMS` that `attach` uploaded,
-     every file the signed feed's) and only then publishes it. It starts by itself when `attach` is done, unless the
+     every file the signed feed's). Then it asks again whether a newer desktop release is public and, for a release
+     whose notes name a server release, whether the hold still has its reviewer. Only then does it publish. It starts by itself when `attach` is done, unless the
      release is held
      ([Release the server and the desktop together](#release-the-server-and-the-desktop-together)).
    - `store-submit` sends the MSIX to the Microsoft Store (below). It never holds back the release or the feed.
@@ -492,7 +495,8 @@ on GitHub's documentation for them.
 1. **One ordinary release** through `attach` and `publish` with no reviewer set, to the live feed. It must show:
    - `publish` started by itself when `attach` was done, and published;
    - its step "The release is still the complete, signed one" printed "no newer desktop release than `<tag>` is
-     public": the job's token may read the release list;
+     public": the job's token may read the release list, this release's own draft included (without it the step refuses:
+     "the release list GitHub answered does not hold `<tag>` itself");
    - that step asked nothing about a hold (no line about `desktop-publish` in its log);
    - `feed` and `store-submit` followed, and the live feed names the release.
 2. **One rehearsal:** an ordinary release held for ten minutes (steps 2, 3, 5 and 7 below, with no server release),
@@ -527,6 +531,11 @@ on GitHub's documentation for them.
    - the re-run `publish` **waited for an approval again**. If it does not, a re-run of a held release publishes
      without a new go, and the rule becomes: re-run only on the owner's go;
    - on attempt 2, `publish` and `feed` could still read the signed-feed artifact of attempt 1.
+
+Two things about the branch list are on neither list, because no trial has a reason to break it: that an environment
+with an empty list refuses `main`, and that a `publish` refused for its branch can be re-run once `main` is back on the
+list. Both are read from GitHub's documentation. The gate refuses a held release whose list lacks `main`, whichever way
+the first turns out. If the second turns out wrong, delete the draft and run "desktop release" by hand from the tag.
 
 ### The steps
 

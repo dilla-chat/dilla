@@ -2432,8 +2432,8 @@ export const GPUI_SIGN_ATTACH_SUMS = 'echo "sums_sha256=$(sha256sum "$RUNNER_TEM
  *
  * Fix round 2 (A): a re-run of publish passes no gate, so "one release at a time" has to hold here too. A draft is
  * published only while no desktop release with a higher version is public: the gate script's own check
- * (desktop-gpui-gate.mjs not-overtaken, the function the gate's step 6 calls) runs right after the step knows the
- * release is a draft, before anything is downloaded. Under the runner's `bash -e` a failing command in the `then`
+ * (desktop-gpui-gate.mjs not-overtaken, the function the gate's step 6 calls) runs after every file is checked, as
+ * late as it can: a newer release may go public while the nine files are downloaded. Under the runner's `bash -e` a failing command in the `then`
  * part ends the step, so no state is written and the un-draft cannot run.
  *
  * Fix round 2 (B): the gate reads the hold's reviewer once, before the builds, and hands on whether a hold was
@@ -2449,14 +2449,15 @@ export const GPUI_SIGN_PUBLISH_RECHECK = [
   `  "$(printf '%s\\tfalse\\t9' "$TAG")") state=public; echo "already public: nothing to publish" ;;`,
   '  *) echo "the release is not $TAG with nine files"; exit 1 ;;',
   'esac',
-  'if [ "$state" = draft ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" not-overtaken "$TAG"; fi',
-  'if [ "$state" = draft ] && [ "$HOLD" != false ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" hold-is-on; fi',
   'gh release download "$TAG" --dir "$RUNNER_TEMP/check"',
   'cd "$RUNNER_TEMP/check"',
   'test "$(ls | wc -l)" -eq 9',
   `printf '%s  SHA256SUMS\\n' "$SUMS_SHA256" | sha256sum --check --strict`,
   'sha256sum --check --strict SHA256SUMS',
   'node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" check-feed "$GITHUB_WORKSPACE/signed/desktop-alpha.json" "$GITHUB_WORKSPACE/signed/desktop-alpha.json.sig" "$VERSION" . --tag "$TAG"',
+  // The two questions right before the un-draft, not before the download: a newer release can go public meanwhile.
+  'if [ "$state" = draft ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" not-overtaken "$TAG"; fi',
+  'if [ "$state" = draft ] && [ "$HOLD" != false ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" hold-is-on; fi',
   // Last, so the output exists only when every check above passed.
   'echo "state=$state" >> "$GITHUB_OUTPUT"',
   '',
