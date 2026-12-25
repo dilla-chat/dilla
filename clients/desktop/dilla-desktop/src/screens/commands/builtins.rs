@@ -302,7 +302,8 @@ pub fn run(
             let job = client
                 .moderation()
                 .run(move |mo| async move { mo.timeout_for(community, user, request, None).await });
-            moderated(job, format!("{name}’s timeout was removed."), finish, cx);
+            let said = move |()| format!("{name}’s timeout was removed.");
+            moderated(job, said, finish, cx);
         }
         Builtin::Warn {
             community,
@@ -315,10 +316,11 @@ pub fn run(
                 return finish(failed(RANK_CHANGED));
             }
             // builtin.ts:267: the command's request id.
-            let job = client.moderation().run(move |mo| async move {
-                mo.warn(community, user, request, &reason).await.map(|_| ())
-            });
-            moderated(job, format!("{name} was warned."), finish, cx);
+            let job = client
+                .moderation()
+                .run(move |mo| async move { mo.warn(community, user, request, &reason).await });
+            let said = move |receipt| crate::screens::members::warned_text(&receipt, &name);
+            moderated(job, said, finish, cx);
         }
         Builtin::Unban {
             community,
@@ -377,7 +379,7 @@ pub fn run(
             } else {
                 format!("{} removed from {}.", role.name, member.name)
             };
-            moderated(job, ok, finish, cx);
+            moderated(job, move |()| ok, finish, cx);
         }
         Builtin::SelfRoleList { community } => {
             let job = client
@@ -827,18 +829,18 @@ fn still_target(client: &Rc<Client>, community: CommunityId, user: UserId) -> bo
     .is_some_and(|t| t.user == user)
 }
 
-/// Waits for a moderation `job` and answers `ok`, or the refusal (builtin.ts `mutationError`: a definitive one fails, any
-/// other is uncertain). A client that stopped refuses the job (E_STOPPED): the row still ends.
-fn moderated(
-    job: impl std::future::Future<Output = Result<(), ApiError>> + Send + 'static,
-    ok: String,
+/// Waits for a moderation `job` and answers what `ok` makes of its result, or the refusal (builtin.ts `mutationError`: a
+/// definitive one fails, any other is uncertain). A client that stopped refuses the job (E_STOPPED): the row still ends.
+fn moderated<T: 'static>(
+    job: impl std::future::Future<Output = Result<T, ApiError>> + Send + 'static,
+    ok: impl FnOnce(T) -> String + Send + 'static,
     finish: impl FnOnce(Outcome) + Send + 'static,
     cx: &mut App,
 ) {
     cx.background_executor()
         .spawn(async move {
             finish(match job.await {
-                Ok(()) => Outcome::Success(ok),
+                Ok(done) => Outcome::Success(ok(done)),
                 Err(e) => bot::mutation_outcome(&e),
             });
         })

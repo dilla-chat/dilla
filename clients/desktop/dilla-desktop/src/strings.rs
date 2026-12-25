@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2843] = [
+pub static STRINGS: [(&str, &str); 2846] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1189,10 +1189,13 @@ pub static STRINGS: [(&str, &str); 2843] = [
     ("mod.timeout.error.forbidden", "You cannot time out {name}. Check your moderator permission and role rank."),
     ("mod.timeout.menu", "Text timeout"),
     ("mod.timeout.title", "Text timeout for {name}"),
-    ("mod.warn.body", "The warning will be added to the moderation log. Its case is private to moderators and retained for 90 days."),
+    ("mod.warn.body", "The warning will be added to the moderation log. Its case is private to moderators and retained for 90 days. {name} is not notified."),
+    ("mod.warn.bodyNoBot", "This server has no Bot, so there is no moderation log. The warning is recorded for the server’s administrators without its reason. {name} is not notified."),
     ("mod.warn.busy", "Sending warning…"),
+    ("mod.warn.caseRefused", "Warning recorded for {name}, but the Bot refused its case ({code})."),
     ("mod.warn.confirm", "Warn"),
     ("mod.warn.done", "Warning sent to the moderation log for {name}."),
+    ("mod.warn.doneNoBot", "Warning recorded for {name}."),
     ("mod.warn.error.forbidden", "You cannot warn {name}. Check your moderator permission and role rank."),
     ("mod.warn.error.reasonControl", "A reason cannot hold control characters other than line breaks and tabs."),
     ("mod.warn.error.reasonEmpty", "Enter a reason for this warning."),

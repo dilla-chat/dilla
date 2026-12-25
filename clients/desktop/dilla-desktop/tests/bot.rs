@@ -2702,7 +2702,8 @@ fn an_uncertain_timeout_or_warn_resend_reconciles_under_its_request(cx: &mut gpu
     });
     let (status, text) = settled_row(&client, at, sent + 1, vcx, none);
     assert_eq!(status, ResultStatus::Success, "{text}");
-    assert!(text.ends_with(" was warned."), "{text}");
+    // This host runs no Bot: the row says that the warning was recorded, not that its case is in a log.
+    assert!(text.starts_with("Warning recorded for "), "{text}");
     let again = rt
         .block_on(client.moderation().warn(c, bea_id, request, "spam"))
         .expect("the same request");
