@@ -1224,10 +1224,10 @@ fn edit_reply_react_pin_delete_one_flow(cx: &mut TestAppContext) {
     until_item(vcx, &ada, general, mine, "her message deleted", |i| {
         i.state == TimelineItemState::Deleted && !i.body.contains("edited")
     });
-    assert!(
-        message_ui(vcx, |ui| ui.deleting.is_none()),
-        "the dialog closed"
-    );
+    // The row changes when the delete's echo is applied; the dialog closes a moment later, when the request returns.
+    until(vcx, "the dialog closed", |vcx| {
+        message_ui(vcx, |ui| ui.deleting.is_none())
+    });
     w.wait(&bjorn, "the delete at the peer", |s| {
         s.timelines.get(&general).is_some_and(|t| {
             t.items
