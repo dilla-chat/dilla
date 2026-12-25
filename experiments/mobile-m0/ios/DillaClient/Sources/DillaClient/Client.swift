@@ -15,6 +15,11 @@ public actor DillaClient {
   private var closing: Task<Void, Never>?
   private var signingIn = false
 
+  /// The server a person typed, in its one spelling. Ask this and not `URL(string:)`, which would mend what must be refused.
+  public static func server(_ typed: String, allowLoopback: Bool = false) throws -> URL {
+    try Address(typed, allowLoopback: allowLoopback).route("/")
+  }
+
   /// Opens nothing yet. `data` is this client's own folder. A server without TLS is refused at the first request, with
   /// `E_INSECURE`; `allowLoopback` is for a test server on this very computer.
   public init(
@@ -76,8 +81,8 @@ public actor DillaClient {
     }
   }
 
-  /// Makes the phone new: its store, its key, its place in the account. It asks no server, so the account still lists the
-  /// device. The way out of `E_STORE_KEY_LOST`, `E_SIGNIN_EVICTED`, `E_LIST_RACE` and `E_REVOKED`.
+  /// Makes the phone new: its store and its key go. It asks no server, so the account still lists the device until another
+  /// device removes it. The way out of `E_STORE_KEY_LOST`, `E_SIGNIN_EVICTED`, `E_LIST_RACE` and `E_REVOKED`.
   public func startOver() async throws {
     try await alone { try await erase() }
   }

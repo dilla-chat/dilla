@@ -59,14 +59,15 @@ the first draft of a page for whoever writes the next client.
 9. **What a client does with a redirect.** The pages name redirects for the browser's sign-in (`09`, `/v1/auth/oidc/…`), for the
    retired web pages and for downloads. No other route is said to answer with one, and nothing says that a client must not follow
    one, which would carry a password or a token elsewhere. The Swift client takes every 3xx for an error.
-10. **An instance under a path.** The desktop asks `https://host/team/v1/…` for an instance at `https://host/team`, but opens the
-    gateway at `wss://host/gateway`. No page says where either belongs. Found in `dilla-client/src/http/mod.rs` and
-    `gateway/mod.rs` (`gateway_url`).
+10. **An instance under a path.** No page says where the routes and the gateway belong for an instance at `https://host/team`. They
+    belong under its path, all of them: `https://host/team/v1/…` and `wss://host/team/gateway`. Whoever is at the root is somebody
+    else, and the gateway is told the session token. The desktop asks its routes there and opens the gateway at the root
+    (`gateway/mod.rs`, `gateway_url`), which is a fault of the desktop's and is to be corrected.
 
 ## What Foundation on Linux cannot do
 
 Measured in the image (Swift 6.4.4). This is about the bench: a phone has Apple's Foundation, which is another implementation. The same
-tests must pass on a Mac (`HttpTests`; Task 9 runs them there), and `aRedirectThatNeverEndsHoldsNobody` has no known issue there.
+tests must pass on a Mac (`HttpTests`; Task 9 is to run them there, and has not yet), and `aRedirectThatNeverEndsHoldsNobody` has no known issue there.
 
 - **The body of a 301, 307 or 308 has no ceiling** (302 and 303 were not tried). Foundation shows nothing until it ends: no delegate
   call, no status, no count of bytes. The client lets its caller go at the deadline (60 s, a backup 300 s), and Foundation may

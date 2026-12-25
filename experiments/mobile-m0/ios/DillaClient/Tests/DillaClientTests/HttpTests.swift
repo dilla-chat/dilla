@@ -39,36 +39,62 @@ import Testing
     #expect(DillaError(code: code) != DillaError(.core, code))
   }
 
-  /// The desktop's rule (dilla-client/src/instances.rs, canonical_instance), and the gateway's address under it.
+  /// The desktop's rule (dilla-client/src/instances.rs, `canonical_instance`), on the text as it was typed. The third is what is
+  /// taken when loopback is allowed: the address in its one spelling, or the code.
   @Test(arguments: [
-    ("https://chat.example", "wss://chat.example/gateway", "wss://chat.example/gateway"),
-    ("HTTPS://chat.example:8443/", "wss://chat.example:8443/gateway", "wss://chat.example:8443/gateway"),
-    ("http://127.0.0.1:1", "E_INSECURE", "ws://127.0.0.1:1/gateway"), ("http://[::1]:1", "E_INSECURE", "ws://[::1]:1/gateway"),
-    ("http://localhost", "E_INSECURE", "ws://localhost/gateway"),
+    // One spelling for one instance.
+    ("https://chat.example", "https://chat.example", "https://chat.example"),
+    ("HTTPS://Chat.EXAMPLE:443/", "https://chat.example", "https://chat.example"),
+    ("https://chat.example:8443/", "https://chat.example:8443", "https://chat.example:8443"),
+    ("https://chat.example/Team", "https://chat.example/Team", "https://chat.example/Team"),
+    ("https://chat.example/a/b%20c/", "https://chat.example/a/b%20c", "https://chat.example/a/b%20c"),
+    // Without TLS, only this computer, and only where that is allowed.
+    ("http://127.0.0.1:1", "E_INSECURE", "http://127.0.0.1:1"), ("http://[::1]:1/", "E_INSECURE", "http://[::1]:1"),
+    ("http://localhost:80", "E_INSECURE", "http://localhost"),
     ("http://127.0.0.1.example", "E_INSECURE", "E_INSECURE"), ("http://localhost.example", "E_INSECURE", "E_INSECURE"),
     ("http://127.0.0.2", "E_INSECURE", "E_INSECURE"), ("http://192.168.1.2", "E_INSECURE", "E_INSECURE"),
     ("http://example.invalid", "E_INSECURE", "E_INSECURE"), ("ws://127.0.0.1", "E_INSECURE", "E_INSECURE"),
-    ("ftp://chat.example", "E_INSECURE", "E_INSECURE"), ("http://127.0.0.1@chat.example", "E_ADDRESS", "E_ADDRESS"),
-    ("https://a:b@chat.example", "E_ADDRESS", "E_ADDRESS"), ("https://chat.example/?a", "E_ADDRESS", "E_ADDRESS"),
-    ("https://chat.example/chat", "wss://chat.example/gateway", "wss://chat.example/gateway"),
-    ("https://chat.example/#a", "E_ADDRESS", "E_ADDRESS"), ("https://chat.example./", "E_ADDRESS", "E_ADDRESS"),
+    ("ftp://chat.example", "E_INSECURE", "E_INSECURE"),
+    // Nothing that names a person, or asks for something.
+    ("http://127.0.0.1@chat.example", "E_ADDRESS", "E_ADDRESS"), ("https://a:b@chat.example", "E_ADDRESS", "E_ADDRESS"),
+    ("https://chat.example/?a", "E_ADDRESS", "E_ADDRESS"), ("https://chat.example/?", "E_ADDRESS", "E_ADDRESS"),
+    ("https://chat.example/#a", "E_ADDRESS", "E_ADDRESS"), ("https://chat.example/#", "E_ADDRESS", "E_ADDRESS"),
+    // A path that says one thing and means another.
+    ("https://chat.example/a/../b", "E_ADDRESS", "E_ADDRESS"), ("https://chat.example/./a", "E_ADDRESS", "E_ADDRESS"),
+    ("https://chat.example/a/..", "E_ADDRESS", "E_ADDRESS"), ("https://chat.example/%2e%2e/a", "E_ADDRESS", "E_ADDRESS"),
+    ("https://chat.example/a%2Fb", "E_ADDRESS", "E_ADDRESS"), ("https://chat.example/a%5cb", "E_ADDRESS", "E_ADDRESS"),
+    ("https://chat.example/a%00", "E_ADDRESS", "E_ADDRESS"), ("https://chat.example/\\a", "E_ADDRESS", "E_ADDRESS"),
+    ("https://chat.example/assets/", "E_ADDRESS", "E_ADDRESS"), ("https://chat.example/assets", "E_ADDRESS", "E_ADDRESS"),
+    ("https://chat.example/assets/a", "E_ADDRESS", "E_ADDRESS"),
+    // Whitespace and control characters, wherever they are.
+    (" https://chat.example", "E_ADDRESS", "E_ADDRESS"), ("https://chat.example/a b", "E_ADDRESS", "E_ADDRESS"),
+    ("https://chat.example/\n", "E_ADDRESS", "E_ADDRESS"), ("https://chat.example/\u{0}", "E_ADDRESS", "E_ADDRESS"),
+    ("https://chat.example/\u{2003}a", "E_ADDRESS", "E_ADDRESS"), ("https://chat.example/\u{feff}", "E_ADDRESS", "E_ADDRESS"),
+    ("https://chat.example/\u{85}", "E_ADDRESS", "E_ADDRESS"),
+    // No host, or one that ends in a dot.
+    ("https://", "E_ADDRESS", "E_ADDRESS"), ("https:///a", "E_ADDRESS", "E_ADDRESS"), ("chat.example", "E_ADDRESS", "E_ADDRESS"),
+    ("https://chat.example./", "E_ADDRESS", "E_ADDRESS"), ("", "E_ADDRESS", "E_ADDRESS"),
+    ("https://chat.example/" + String(repeating: "a", count: 2100), "E_ADDRESS", "E_ADDRESS"),
   ])
-  func onlyHttpsAndOnRequestLoopback(server: String, plain: String, loopback: String) async throws {
+  func anAddressIsTakenAsTheDesktopTakesIt(typed: String, plain: String, loopback: String) async throws {
     for (allowed, expected) in [(false, plain), (true, loopback)] {
+      let taken: String
+      do { taken = try Address(typed, allowLoopback: allowed).base } catch let error as DillaError { taken = error.code }
+      #expect(taken == expected)
+
+      // And through the client's own door no request leaves for one that is refused.
+      guard let server = URL(string: typed), server.absoluteString == typed else { continue }
       let asked = Mutex(0)
-      let http = Http(server: try #require(URL(string: server)), allowLoopback: allowed) { _, _ in
+      let http = Http(server: server, allowLoopback: allowed) { _, _ in
         asked.withLock { $0 += 1 }
         return (Data(), 200)
       }
-      let gateway: String
-      do { gateway = try http.gateway().absoluteString } catch let error as DillaError { gateway = error.code }
-      #expect(gateway == expected)
       _ = try? await http.call("GET", "/v1/instance")
       #expect(asked.withLock { $0 } == (expected.hasPrefix("E_") ? 0 : 1))
     }
   }
 
-  /// The desktop keeps the path an instance lives under (http/mod.rs). Without it a password would reach whoever is at the root.
+  /// An instance may live under a path, beside others' at the same origin. Neither a password nor a token may reach the root.
   @Test(arguments: [("", ""), ("/", ""), ("/team", "/team"), ("/team/", "/team"), ("/a/b%20c/", "/a/b%20c")])
   func theInstancesOwnPathIsKept(typed: String, kept: String) async throws {
     let asked = Mutex<String?>(nil)
@@ -78,6 +104,12 @@ import Testing
     }
     try await http.call("GET", "/v1/instance")
     #expect(asked.withLock { $0 } == "https://chat.example\(kept)/v1/instance")
+    #expect(try http.gateway().absoluteString == "wss://chat.example\(kept)/gateway")
+  }
+
+  @Test func theSocketHasTlsExactlyWhenTheServerHas() throws {
+    let local = Http(server: try #require(URL(string: "http://127.0.0.1:8443/team")), allowLoopback: true)
+    #expect(try local.gateway().absoluteString == "ws://127.0.0.1:8443/team/gateway")
   }
 
   @Test func aServerThatIsNotThereIsNoAddressInAText() async throws {

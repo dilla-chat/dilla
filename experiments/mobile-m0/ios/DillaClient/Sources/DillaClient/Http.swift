@@ -26,37 +26,15 @@ struct Http: Sendable {
   var limits: Limits?
   var exchange: Exchange = Http.live
 
-  /// The server's address, under the desktop's rule (dilla-client/src/instances.rs, `canonical_instance`): TLS, or
-  /// loopback where it is allowed, and nothing in it but the place and the path an instance may live under.
-  private func address() throws -> URLComponents {
-    guard let parts = URLComponents(url: server, resolvingAgainstBaseURL: true), let host = parts.host?.lowercased(),
-      !host.isEmpty, !host.hasSuffix("."), parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil
-    else { throw DillaError(.address) }
-    let scheme = parts.scheme?.lowercased()
-    let local = allowLoopback && ["127.0.0.1", "[::1]", "::1", "localhost"].contains(host)
-    guard scheme == "https" || local && scheme == "http" else { throw DillaError(.insecure) }
-    return parts
-  }
-
-  /// Where the gateway's socket is opened: with TLS exactly when the server is asked with TLS, and at the root whatever the
-  /// instance's path, as the desktop does (gateway/mod.rs, `gateway_url`).
-  func gateway() throws -> URL {
-    var parts = try address()
-    parts.scheme = parts.scheme?.lowercased() == "https" ? "wss" : "ws"
-    parts.path = "/gateway"
-    guard let url = parts.url else { throw DillaError(.address) }
-    return url
-  }
+  /// Where the gateway's socket is opened.
+  func gateway() throws -> URL { try Address(server.absoluteString, allowLoopback: allowLoopback).gateway() }
 
   /// Sends one request. `body` is CBOR. A status outside `ok` is thrown as the server's code.
   @discardableResult
   func call(_ method: String, _ path: String, _ body: Data? = nil, token: String? = nil, ok: Set<Int> = [200, 201, 204])
     async throws -> (status: Int, body: Data)
   {
-    var parts = try address()
-    while parts.percentEncodedPath.hasSuffix("/") { parts.percentEncodedPath.removeLast() }
-    parts.percentEncodedPath += path
-    guard let url = parts.url else { throw DillaError(.address) }
+    let url = try Address(server.absoluteString, allowLoopback: allowLoopback).route(path)
     var request = URLRequest(url: url, timeoutInterval: 30)  // without a byte
     request.httpMethod = method
     request.httpBody = body
