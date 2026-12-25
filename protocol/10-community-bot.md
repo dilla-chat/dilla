@@ -1950,14 +1950,23 @@ quoted, shared or delivered, whether it arrived before the entry or arrives afte
 The client wipes nothing on such an entry's word: it keeps the stored text and files,
 does not delete its own uploaded blobs, and does not take the entry as the outcome of a
 removal that is still waiting for one. It remembers that the removal is unverified and
-tells the person that it could not check who removed the message. If a verified entry
+tells the person that it could not check who removed the message. An entry whose target is
+an edit, a delete, a taken back reaction or an unpin hides nothing: without that envelope
+the older text, the message, the reaction or the pin would be back, so its effect stays,
+and the client only remembers the entry as unverified. If a verified entry
 for the same target follows, or the author's own delete does, that one applies in full:
 the client then wipes the text it set aside of the message and of its edits. A delete
-that does not count, for example one the instance dropped, ends nothing. The client does
-not go back to an unverified entry by itself.
+that does not count, for example one the instance dropped, ends nothing. The instance's
+own `message.deleted`, or its deleted row in catch-up, wipes a hidden message like any
+other; who removed it is still unknown. The client does not go back to an unverified
+entry by itself.
+
+One text can outlast a deletion: an edit names its message by the message's id, so an edit
+whose message was deleted before its id was stored here keeps its text in the device's
+encrypted store. It is shown nowhere.
 
 An instance that forges entries can therefore hide messages one by one, one entry for
-each, and the client marks every one of them as unverified. If one such entry closed the
+each, and the client marks every message it hides so as unverified. If one such entry closed the
 channel, a single forged entry would hide all of its messages. The rule does not help an
 instance to keep a removed message visible: for that it must withhold the newest
 entries, which a client cannot detect, or break the feed, which closes the channel.

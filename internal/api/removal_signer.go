@@ -27,8 +27,9 @@ var errStoredDeviceList = errors.New("api: a stored device list does not decode"
 // requireListedSigner refuses a removal accepted at `at` that members' clients would refuse for its signer
 // (core/dilla-core/src/client/removals.rs verify_entry_with_list, the same comparisons). They judge it by the newest
 // signed list, not by the device's row: the first entry that names the device must carry the key it signed with, be
-// added no later than `at`, and be revoked later than `at` or not at all. A client that cannot verify one entry reads
-// the channel no more, so such an entry must never reach the feed.
+// added no later than `at`, and be revoked later than `at` or not at all. A client that cannot verify an
+// entry only hides its message and says that it could not check who removed it (protocol/10), and older clients read
+// the channel no more, so an entry that is known to fail must not reach the feed.
 func requireListedSigner(ctx context.Context, repo store.Repository, device store.DeviceRow, at uint64) error {
 	refused := server.Errorf(server.CodeInvalidRequest, "the signed device list does not name this device as valid now")
 	head, err := repo.GetDeviceList(ctx, device.UserID)
