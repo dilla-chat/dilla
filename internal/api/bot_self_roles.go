@@ -63,6 +63,19 @@ func (h *Roles) RegisterSelfRoles(mux *server.Mux) {
 	mux.Socket("GET /v1/communities/{id}/bot-join-role", http.HandlerFunc(h.getBotJoinRole))
 }
 
+// refuseRow decides what a read of a row that must exist and fit answers: nil when it does, refusal when the row is
+// missing or misfit says that it does not fit, and the store's own error for anything else, which is a 500. A client
+// takes a refusal as final and drops what it asked for; a 500 it sends again.
+func refuseRow(err error, misfit bool, refusal error) error {
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if err != nil || misfit {
+		return refusal
+	}
+	return nil
+}
+
 // rolePanelReaction records the authenticated member's explicit selection for
 // a registered panel after the encrypted reaction message has been accepted by
 // the delivery service. The server cannot inspect the MLS plaintext; the API
@@ -95,22 +108,25 @@ func (h *Roles) rolePanelReaction(w http.ResponseWriter, r *http.Request) {
 			return notFound(err)
 		}
 		channel, err := tx.GetChannel(r.Context(), channelID)
-		if err != nil || channel.CommunityID == nil || *channel.CommunityID != cid || channel.Kind != ChannelText || channel.DeletedAt != nil {
-			return server.Errorf(server.CodeNotFound, "channel not found")
+		if err := refuseRow(err, channel.CommunityID == nil || *channel.CommunityID != cid || channel.Kind != ChannelText || channel.DeletedAt != nil,
+			server.Errorf(server.CodeNotFound, "channel not found")); err != nil {
+			return err
 		}
 		if _, err := tx.GetMember(r.Context(), cid, actor.UserID); err != nil {
 			return notFound(err)
 		}
 		group, err := tx.GetGroup(r.Context(), req.GroupID)
-		if err != nil || group.Kind != 0 || group.CommunityID == nil || *group.CommunityID != cid || group.TargetID != channelID || group.ClosedAt != nil {
-			return server.Errorf(server.CodeForbidden, "accepted reaction is not from this open channel group")
+		if err := refuseRow(err, group.Kind != 0 || group.CommunityID == nil || *group.CommunityID != cid || group.TargetID != channelID || group.ClosedAt != nil,
+			server.Errorf(server.CodeForbidden, "accepted reaction is not from this open channel group")); err != nil {
+			return err
 		}
 		if err := tx.LockGroup(r.Context(), group.GroupID); err != nil {
 			return err
 		}
 		group, err = tx.GetGroup(r.Context(), req.GroupID)
-		if err != nil || group.Kind != 0 || group.CommunityID == nil || *group.CommunityID != cid || group.TargetID != channelID || group.ClosedAt != nil {
-			return server.Errorf(server.CodeForbidden, "accepted reaction is not from this open channel group")
+		if err := refuseRow(err, group.Kind != 0 || group.CommunityID == nil || *group.CommunityID != cid || group.TargetID != channelID || group.ClosedAt != nil,
+			server.Errorf(server.CodeForbidden, "accepted reaction is not from this open channel group")); err != nil {
+			return err
 		}
 		members, err := tx.ListMembers(r.Context(), req.GroupID)
 		if err != nil {
@@ -129,26 +145,15 @@ func (h *Roles) rolePanelReaction(w http.ResponseWriter, r *http.Request) {
 		// Retention can prune the event before this action arrives, and then its fingerprint row answers. That row has
 		// no trace of the author's own delete, so an event that was deleted and then pruned counts. It grants nothing
 		// that a new reaction would not (protocol/10 § Role delegation and human moderation API).
-		// Only a row that is missing or does not fit is a refusal: the client drops its stored action on one, so a store
-		// fault must answer 500, which it retries.
 		notItsEvent := server.Errorf(server.CodeForbidden, "reaction event is not an accepted message from this device")
 		event, err := store.FindMessage(r.Context(), tx, req.GroupID, req.EventSeq)
-		if errors.Is(err, store.ErrNotFound) {
-			return notItsEvent
-		}
-		if err != nil {
+		if err := refuseRow(err, event.UploaderDevice != actor.DeviceID || event.DeletedAt != nil || event.Class == nil || *event.Class != 1, notItsEvent); err != nil {
 			return err
-		}
-		if event.UploaderDevice != actor.DeviceID || event.DeletedAt != nil || event.Class == nil || *event.Class != 1 {
-			return notItsEvent
 		}
 		if event.Pruned {
 			author, err := event.Author(r.Context(), tx)
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
+			if err := refuseRow(err, author != actor.UserID, notItsEvent); err != nil {
 				return err
-			}
-			if err != nil || author != actor.UserID {
-				return notItsEvent
 			}
 		}
 		panel, err := tx.GetRolePanel(r.Context(), channelID, seq)
@@ -185,12 +190,13 @@ func (h *Roles) rolePanelReaction(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		installation, err := tx.GetBotInstallation(r.Context(), panel.InstallationID)
-		if err != nil || installation.CommunityID != cid || installation.State != store.BotInstallationReady || installation.RemovedAt != nil || installation.UserID == nil || *installation.UserID != panel.AuthorID {
-			return server.Errorf(server.CodeForbidden, "role panel is no longer active")
+		if err := refuseRow(err, installation.CommunityID != cid || installation.State != store.BotInstallationReady || installation.RemovedAt != nil || installation.UserID == nil || *installation.UserID != panel.AuthorID,
+			server.Errorf(server.CodeForbidden, "role panel is no longer active")); err != nil {
+			return err
 		}
 		bot, err := tx.GetUser(r.Context(), panel.AuthorID)
-		if err != nil || bot.Kind != 1 {
-			return server.Errorf(server.CodeForbidden, "role panel author is not the installed bot")
+		if err := refuseRow(err, bot.Kind != 1, server.Errorf(server.CodeForbidden, "role panel author is not the installed bot")); err != nil {
+			return err
 		}
 		if err := verifyRolePanelBotSend(r.Context(), tx, installation, bot.ID, channel, rolePanelRegistrationRequest{
 			RequestID: panel.SendOperationID, ChannelID: channelID, MessageSeq: seq,
@@ -221,8 +227,17 @@ func (h *Roles) rolePanelReaction(w http.ResponseWriter, r *http.Request) {
 			return server.Errorf(server.CodeForbidden, "view_channel and add_reactions required")
 		}
 		approverSnap, err := LoadSnapshot(r.Context(), tx, cid, approvedBy, nil)
-		if err != nil || !approverSnap.Resolve(approvedBy).Has(PermManageRoles) || h.selfRoleCandidate(r, tx, cid, approvedBy, roleID, approverSnap.Resolve(approvedBy), approverSnap) != nil {
-			return server.Errorf(server.CodeForbidden, "panel role approval is no longer valid")
+		noApproval := server.Errorf(server.CodeForbidden, "panel role approval is no longer valid")
+		approverBits := approverSnap.Resolve(approvedBy)
+		if err := refuseRow(err, !approverBits.Has(PermManageRoles), noApproval); err != nil {
+			return err
+		}
+		if err := h.selfRoleCandidate(r, tx, cid, approvedBy, roleID, approverBits, approverSnap); err != nil {
+			var refused *server.Error
+			if errors.As(err, &refused) {
+				return noApproval // whatever makes the role unfit now, the approval does not cover it
+			}
+			return err
 		}
 		err = tx.AddReactionRoleGrant(r.Context(), source)
 		changed = err == nil
@@ -376,8 +391,8 @@ func verifyRolePanelBotSend(ctx context.Context, tx store.Repository, installati
 		return deny()
 	}
 	operation, err := sends.LockBotSendOperation(ctx, installation.ID, req.RequestID)
-	if err != nil || operation.OperationID != req.RequestID || operation.InstallationID != installation.ID || operation.UserID != botUser || operation.DeviceID != *installation.DeviceID || operation.CommunityID != *channel.CommunityID || operation.State != uint8(store.BotSendOperationAccepted) || operation.AcceptedAttempt == nil || *operation.AcceptedAttempt != operation.CurrentAttempt {
-		return deny()
+	if err := refuseRow(err, operation.OperationID != req.RequestID || operation.InstallationID != installation.ID || operation.UserID != botUser || operation.DeviceID != *installation.DeviceID || operation.CommunityID != *channel.CommunityID || operation.State != uint8(store.BotSendOperationAccepted) || operation.AcceptedAttempt == nil || *operation.AcceptedAttempt != operation.CurrentAttempt, deny()); err != nil {
+		return err
 	}
 	var sendGroup *store.GroupRow
 	for i := range groups {
@@ -404,8 +419,8 @@ func verifyRolePanelBotSend(ctx context.Context, tx store.Repository, installati
 		return deny()
 	}
 	attempt, err := sends.GetBotSendAttempt(ctx, installation.ID, req.RequestID, *operation.AcceptedAttempt)
-	if err != nil || attempt.InstallationID != installation.ID || attempt.OperationID != req.RequestID || attempt.AttemptID != *operation.AcceptedAttempt || attempt.Outcome != uint8(store.BotSendAttemptAccepted) || attempt.Class != 0 {
-		return deny()
+	if err := refuseRow(err, attempt.InstallationID != installation.ID || attempt.OperationID != req.RequestID || attempt.AttemptID != *operation.AcceptedAttempt || attempt.Outcome != uint8(store.BotSendAttemptAccepted) || attempt.Class != 0, deny()); err != nil {
+		return err
 	}
 	receipt, err := botprotocol.DecodeReceipt(attempt.Receipt)
 	if err != nil || receipt.OperationID != req.RequestID || receipt.AttemptID != attempt.AttemptID || receipt.CommunityID != *channel.CommunityID || receipt.GroupID != lockedGroup.GroupID || receipt.ExpectedGeneration != attempt.Generation || receipt.Epoch != attempt.Epoch || receipt.Class != uint64(attempt.Class) || receipt.Class != 0 || receipt.Outcome != botprotocol.ReceiptAccepted || receipt.SendResponse == nil || receipt.SendResponse.Sequence != req.MessageSeq || !bytes.Equal(receipt.CiphertextHash, attempt.CiphertextSHA256) || !sameOptionalID(receipt.PredecessorAttemptID, attempt.PredecessorID) {
@@ -455,8 +470,8 @@ func (h *Roles) selfRoleCommunity(r *http.Request, repo store.Repository) (id.ID
 
 func (h *Roles) selfRoleCandidate(ctx *http.Request, repo store.Repository, cid, actor, roleID id.ID, have Bits, snap Snapshot) error {
 	role, err := repo.GetRole(ctx.Context(), roleID)
-	if err != nil || role.CommunityID != cid {
-		return server.Errorf(server.CodeInvalidRequest, "role is unavailable for self-service")
+	if err := refuseRow(err, role.CommunityID != cid, server.Errorf(server.CodeInvalidRequest, "role is unavailable for self-service")); err != nil {
+		return err
 	}
 	if role.Position == 0 || Bits(role.Allow)&^selfRoleAllowedBits != 0 || Bits(role.Deny)&^selfRoleAllowedBits != 0 || Bits(role.Allow)&^have != 0 {
 		return server.Errorf(server.CodeForbidden, "role exceeds self-service permission limits")
@@ -474,7 +489,11 @@ func (h *Roles) selfRoleCandidate(ctx *http.Request, repo store.Repository, cid,
 			return server.Errorf(server.CodeForbidden, "role must be below your highest role")
 		}
 	}
-	if inst, err := repo.GetActiveBotInstallationByCommunity(ctx.Context(), cid); err == nil && inst.RoleID != nil && *inst.RoleID == roleID {
+	inst, err := repo.GetActiveBotInstallationByCommunity(ctx.Context(), cid)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if err == nil && inst.RoleID != nil && *inst.RoleID == roleID {
 		return server.Errorf(server.CodeForbidden, "bot-managed role cannot be self-assigned")
 	}
 	return nil

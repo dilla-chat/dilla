@@ -261,64 +261,142 @@ func TestAPanelActionOfADeletedReactionEvent(t *testing.T) {
 	})
 }
 
-// faultyStore fails one named read of the reaction event, inside transactions too, while fault names it.
+// storeFault names one read that fails: the read, the object it is of (zero for any) and how many such reads pass first.
+type storeFault struct {
+	read string
+	of   id.ID
+	skip int
+}
+
+// faultyStore fails the read its fault names, inside transactions too. The zero fault fails nothing.
 type faultyStore struct {
 	store.Repository
-	fault *string
+	fault *storeFault
 }
 
 var errStoreFault = errors.New("the store is away")
+
+// faulty answers next's row, or the fault when this is the read it names.
+func faulty[T any](s faultyStore, read string, of id.ID, next func() (T, error)) (T, error) {
+	if s.fault.read == read && (s.fault.of.IsZero() || s.fault.of == of) {
+		if s.fault.skip == 0 {
+			var none T
+			return none, errStoreFault
+		}
+		s.fault.skip--
+	}
+	return next()
+}
 
 func (s faultyStore) Tx(ctx context.Context, fn func(store.Repository) error) error {
 	return s.Repository.Tx(ctx, func(tx store.Repository) error { return fn(faultyStore{tx, s.fault}) })
 }
 
 func (s faultyStore) GetAppMessage(ctx context.Context, group id.ID, seq uint64) (store.AppMessageRow, error) {
-	if *s.fault == "message row" {
-		return store.AppMessageRow{}, errStoreFault
-	}
-	return s.Repository.GetAppMessage(ctx, group, seq)
+	return faulty(s, "message row", group, func() (store.AppMessageRow, error) { return s.Repository.GetAppMessage(ctx, group, seq) })
 }
 
 func (s faultyStore) ListFingerprints(ctx context.Context, group id.ID, from uint64, since int64, limit int32) ([]store.FingerprintRow, error) {
-	if *s.fault == "fingerprint row" {
-		return nil, errStoreFault
-	}
-	return s.Repository.ListFingerprints(ctx, group, from, since, limit)
+	return faulty(s, "fingerprint row", group, func() ([]store.FingerprintRow, error) {
+		return s.Repository.ListFingerprints(ctx, group, from, since, limit)
+	})
 }
 
 func (s faultyStore) GetModerationRemovalOfMessage(ctx context.Context, group id.ID, seq uint64) (store.ModerationRemovalRow, error) {
-	if *s.fault == "removal" {
-		return store.ModerationRemovalRow{}, errStoreFault
-	}
-	return s.Repository.GetModerationRemovalOfMessage(ctx, group, seq)
+	return faulty(s, "removal", group, func() (store.ModerationRemovalRow, error) {
+		return s.Repository.GetModerationRemovalOfMessage(ctx, group, seq)
+	})
 }
 
 func (s faultyStore) GetDevice(ctx context.Context, device id.ID) (store.DeviceRow, error) {
-	if *s.fault == "device" {
-		return store.DeviceRow{}, errStoreFault
-	}
-	return s.Repository.GetDevice(ctx, device)
+	return faulty(s, "device", device, func() (store.DeviceRow, error) { return s.Repository.GetDevice(ctx, device) })
 }
 
-// The device drops its stored action on a 403 and sends it again on a 500, so a store that fails for a moment must
-// not answer 403: the role change would be lost.
+func (s faultyStore) GetChannel(ctx context.Context, channel id.ID) (store.ChannelRow, error) {
+	return faulty(s, "channel", channel, func() (store.ChannelRow, error) { return s.Repository.GetChannel(ctx, channel) })
+}
+
+func (s faultyStore) GetGroup(ctx context.Context, group id.ID) (store.GroupRow, error) {
+	return faulty(s, "group", group, func() (store.GroupRow, error) { return s.Repository.GetGroup(ctx, group) })
+}
+
+func (s faultyStore) GetUser(ctx context.Context, user id.ID) (store.UserRow, error) {
+	return faulty(s, "user", user, func() (store.UserRow, error) { return s.Repository.GetUser(ctx, user) })
+}
+
+func (s faultyStore) GetRole(ctx context.Context, role id.ID) (store.RoleRow, error) {
+	return faulty(s, "role", role, func() (store.RoleRow, error) { return s.Repository.GetRole(ctx, role) })
+}
+
+func (s faultyStore) ListMemberRoles(ctx context.Context, cid, user id.ID) ([]id.ID, error) {
+	return faulty(s, "roles held", user, func() ([]id.ID, error) { return s.Repository.ListMemberRoles(ctx, cid, user) })
+}
+
+func (s faultyStore) GetBotInstallation(ctx context.Context, installation id.ID) (store.BotInstallationRow, error) {
+	return faulty(s, "installation", installation, func() (store.BotInstallationRow, error) { return s.Repository.GetBotInstallation(ctx, installation) })
+}
+
+func (s faultyStore) GetActiveBotInstallationByCommunity(ctx context.Context, cid id.ID) (store.BotInstallationRow, error) {
+	return faulty(s, "active installation", cid, func() (store.BotInstallationRow, error) {
+		return s.Repository.GetActiveBotInstallationByCommunity(ctx, cid)
+	})
+}
+
+func (s faultyStore) LockBotSendOperation(ctx context.Context, installation, operation id.ID) (store.BotSendOperationRow, error) {
+	return faulty(s, "send operation", installation, func() (store.BotSendOperationRow, error) {
+		return s.Repository.LockBotSendOperation(ctx, installation, operation)
+	})
+}
+
+func (s faultyStore) GetBotSendAttempt(ctx context.Context, installation, operation, attempt id.ID) (store.BotSendAttemptRow, error) {
+	return faulty(s, "send attempt", installation, func() (store.BotSendAttemptRow, error) {
+		return s.Repository.GetBotSendAttempt(ctx, installation, operation, attempt)
+	})
+}
+
+// The device drops its stored action on a 403 or a 404 and sends it again on a 500, so a store that fails for a moment
+// must not answer a refusal: the role change would be lost.
 func TestAPanelActionIsNotRefusedForAStoreFault(t *testing.T) {
 	onEachEngine(t, func(t *testing.T, repo store.Repository) {
-		fault := ""
-		f := newPanelFixture(t, faultyStore{repo, &fault})
+		fault := &storeFault{}
+		f := newPanelFixture(t, faultyStore{repo, fault})
+		owner := f.e.sess[f.ownerTok].UserID
+		panel, err := repo.GetRolePanel(t.Context(), f.channel, panelSeq)
+		f.must(t, err)
 		seq := f.event(t, f.group, f.channel, f.device, id.ID{}, classOf(1)) // names no user, so the device is read too
 		f.prune(t, f.group, seq)
-		for _, read := range []string{"message row", "fingerprint row", "removal", "device"} {
-			fault = read
-			status, body := f.act(t, f.group, seq, panelEmoji, 1)
-			fault = ""
-			if status != http.StatusInternalServerError {
-				t.Errorf("an action while the store cannot read the %s = %d (%x), want 500", read, status, body)
-			}
-			if f.holds(t) {
-				t.Errorf("an action while the store cannot read the %s granted the role", read)
-			}
+		for _, c := range []struct {
+			what  string
+			fault storeFault
+		}{
+			{"the channel", storeFault{read: "channel"}},
+			{"the group", storeFault{read: "group"}},
+			{"the group again, under its lock", storeFault{read: "group", skip: 1}},
+			{"the message row", storeFault{read: "message row"}},
+			{"the fingerprint row", storeFault{read: "fingerprint row"}},
+			{"the removal", storeFault{read: "removal"}},
+			{"the device", storeFault{read: "device"}},
+			{"the Bot installation", storeFault{read: "installation"}},
+			{"the Bot user", storeFault{read: "user", of: panel.AuthorID}},
+			{"the Bot's send", storeFault{read: "send operation"}},
+			{"the Bot's send attempt", storeFault{read: "send attempt"}},
+			{"the approver's roles", storeFault{read: "roles held", of: owner}},
+			{"the approved role", storeFault{read: "role"}},
+			{"the Bot's own role", storeFault{read: "active installation"}},
+		} {
+			t.Run(c.what, func(t *testing.T) {
+				*fault = c.fault
+				status, body := f.act(t, f.group, seq, panelEmoji, 1)
+				*fault = storeFault{}
+				if status != http.StatusInternalServerError {
+					t.Errorf("an action while the store cannot read %s = %d (%x), want 500", c.what, status, body)
+				}
+				if f.holds(t) {
+					t.Errorf("an action while the store cannot read %s granted the role", c.what)
+					f.must(t, repo.RemoveReactionRoleGrant(t.Context(), store.ReactionRoleGrant{CommunityID: f.cid, UserID: f.actor,
+						RoleID: f.role, ChannelID: f.channel, MessageSeq: panelSeq, Reaction: panelEmoji}))
+				}
+			})
 		}
 		f.accepted(t, "the same action once the store is back", seq, 1)
 	})

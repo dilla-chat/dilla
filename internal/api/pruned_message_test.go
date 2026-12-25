@@ -629,6 +629,74 @@ func TestRemovalsOfAPrunedMessageAtOnceAcceptOne(t *testing.T) {
 	})
 }
 
+// A store that fails while it reads the moderator's device says nothing about their session or the message.
+func TestARemovalIsNotRefusedForAStoreFault(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		fault := &storeFault{}
+		f := newPrunedFixture(t, faultyStore{repo, fault})
+		seq, _, _ := f.sentAndPruned(t)
+		for _, c := range []struct {
+			what  string
+			fault storeFault
+		}{
+			{"the group", storeFault{read: "group", of: f.group}},
+			{"the channel", storeFault{read: "channel", of: f.channel}},
+			{"the device", storeFault{read: "device", of: f.mod.dev.ID}},
+			{"the device again, under the lock", storeFault{read: "device", of: f.mod.dev.ID, skip: 1}},
+			{"the moderator's roles", storeFault{read: "roles held", of: f.mod.user.ID}},
+			{"the message row", storeFault{read: "message row"}},
+			{"the fingerprint row", storeFault{read: "fingerprint row"}},
+			{"the earlier removal", storeFault{read: "removal"}},
+			{"the author's roles", storeFault{read: "roles held", of: f.author.user.ID}},
+		} {
+			t.Run(c.what, func(t *testing.T) {
+				*fault = c.fault
+				rec := f.remove(t, f.mod, f.group, seq)
+				*fault = storeFault{}
+				if rec.Code != http.StatusInternalServerError || f.removals(t) != 0 {
+					t.Errorf("a removal while the store cannot read %s = %d %x, %d removals; want 500 and none", c.what, rec.Code, rec.Body.Bytes(), f.removals(t))
+				}
+			})
+		}
+		if rec := f.remove(t, f.mod, f.group, seq); rec.Code != http.StatusOK {
+			t.Fatalf("the removal once the store is back = %d %x, want 200", rec.Code, rec.Body.Bytes())
+		}
+	})
+}
+
+// Nor is a report answered as an unknown message for one.
+func TestAReportIsNotRefusedForAStoreFault(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		fault := &storeFault{}
+		f := newPrunedFixture(t, faultyStore{repo, fault})
+		seq, envelope, kf := f.sentAndPruned(t)
+		outsider := f.account(t) // so the channel is read too
+		for _, c := range []struct {
+			what  string
+			fault storeFault
+		}{
+			{"the group", storeFault{read: "group"}},
+			{"the group again", storeFault{read: "group", skip: 1}},
+			{"the channel", storeFault{read: "channel"}},
+			{"the message row", storeFault{read: "message row"}},
+			{"the fingerprint row", storeFault{read: "fingerprint row"}},
+			{"the removal", storeFault{read: "removal"}},
+		} {
+			t.Run(c.what, func(t *testing.T) {
+				*fault = c.fault
+				rec := f.report(t, outsider, seq, envelope, kf)
+				*fault = storeFault{}
+				if rec.Code != http.StatusInternalServerError {
+					t.Errorf("a report while the store cannot read %s = %d %x, want 500", c.what, rec.Code, rec.Body.Bytes())
+				}
+			})
+		}
+		if got := verdictOf(t, f.report(t, outsider, seq, envelope, kf)); got != api.ReportVerified {
+			t.Fatalf("the report once the store is back = %q, want %q", got, api.ReportVerified)
+		}
+	})
+}
+
 func TestAPrunedMessageWithNoFingerprintIsNotFound(t *testing.T) {
 	onEachEngine(t, func(t *testing.T, repo store.Repository) {
 		f := newPrunedFixture(t, repo)

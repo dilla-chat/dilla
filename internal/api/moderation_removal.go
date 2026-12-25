@@ -107,8 +107,9 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	device, err := h.deps.Repo.GetDevice(r.Context(), s.DeviceID)
-	if err != nil || device.UserID != s.UserID || device.RevokedAt != nil || device.QuarantinedAt != nil || len(device.DSKPub) != ed25519.PublicKeySize {
-		server.WriteError(w, server.Errorf(server.CodeUnauthenticated, "registered session device unavailable"))
+	if err := refuseRow(err, device.UserID != s.UserID || device.RevokedAt != nil || device.QuarantinedAt != nil || len(device.DSKPub) != ed25519.PublicKeySize,
+		server.Errorf(server.CodeUnauthenticated, "registered session device unavailable")); err != nil {
+		server.WriteError(w, h.deps.storeError(r, err))
 		return
 	}
 	preimage, err := protocol.RemovalPreimage(proof)
@@ -176,9 +177,10 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		lockedDevice, err := tx.GetDevice(r.Context(), s.DeviceID)
-		if err != nil || lockedDevice.UserID != s.UserID || lockedDevice.RevokedAt != nil || lockedDevice.QuarantinedAt != nil ||
-			!bytes.Equal(lockedDevice.DSKPub, device.DSKPub) || !ed25519.Verify(ed25519.PublicKey(lockedDevice.DSKPub), preimage, body.Signature) {
-			return server.Errorf(server.CodeUnauthenticated, "registered session device unavailable")
+		if err := refuseRow(err, lockedDevice.UserID != s.UserID || lockedDevice.RevokedAt != nil || lockedDevice.QuarantinedAt != nil ||
+			!bytes.Equal(lockedDevice.DSKPub, device.DSKPub) || !ed25519.Verify(ed25519.PublicKey(lockedDevice.DSKPub), preimage, body.Signature),
+			server.Errorf(server.CodeUnauthenticated, "registered session device unavailable")); err != nil {
+			return err
 		}
 		actorUser, err := tx.GetUser(r.Context(), s.UserID)
 		if err != nil {
