@@ -705,7 +705,9 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 			return nil
 		}
 		if g.Kind == 0 && isPruned(e) && botChannel(ch) {
-			// Pruned past the Bot's cursor (410 proves the server still counts its leaf): resync its own leaf.
+			// Pruned past the Bot's cursor (410 proves the server still counts its leaf): resync its own leaf. The server has
+			// answered, so a back-off that only failed syncs built does not hold the first resync back.
+			memory.answered(g.ID)
 			return resyncNow(g, ch, e)
 		}
 		if serverFailed(e) && !endsPass(ctx, e) {

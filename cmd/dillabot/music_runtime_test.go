@@ -972,6 +972,11 @@ func TestAnAutomaticPlaybackFailureIsLoggedByItsKind(t *testing.T) {
 		{&music.StartError{Stage: "provider_pcm", Cause: process}, `"class":"pcm_start","error":"pcm_start","exit_status":3`},
 		{fmt.Errorf("Private title: %w", exited), `"error":"exit_4","exit_status":4`},
 		{&client.APIError{Status: http.StatusBadGateway}, `"error":"http_502","exit_status":0`},
+		// The Bot's own store and its helper, by the helper's word for them.
+		{fmt.Errorf("Private title: %w", &helper.StatusError{Status: 6}), `"error":"status_busy","exit_status":0`},
+		{fmt.Errorf("Private title: %w", &helper.StatusError{Status: 4}), `"error":"status_conflict","exit_status":0`},
+		{fmt.Errorf("Private title: %w", helper.ErrClosed), `"error":"closed","exit_status":0`},
+		{fmt.Errorf("Private title: %w", music.ErrQueueFull), `"error":"queue_full","exit_status":0`},
 		{errors.New("Private title"), `"error":"unknown","exit_status":0`},
 	} {
 		logs.Reset()

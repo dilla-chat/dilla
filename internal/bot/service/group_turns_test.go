@@ -213,6 +213,27 @@ func TestAGroupInTroubleIsNotSyncedBeforeItsTurn(t *testing.T) {
 			t.Fatalf("classes %v, want the failure and the group that waits for its turn", got)
 		}
 	})
+	// Failed syncs lengthen the back-off that holds the resync. E_PRUNED is an answer: it ends a back-off that only syncs
+	// built, and the group's first resync is posted on the pass that learns of it.
+	t.Run("a group found pruned after a long failure of its syncs resyncs at once", func(t *testing.T) {
+		f := newResyncFixture(t)
+		f.addHealthyGroup()
+		f.s.infoErrFor = map[id.ID]error{f.group: unavailable}
+		for range 14 {
+			_, _ = f.passAt(t, 2*time.Hour)
+		}
+		f.s.infoErrFor = nil
+		if _, err := f.passAt(t, time.Minute); err != nil || f.postsTo(f.group) != 1 {
+			t.Fatalf("once the server answers: %v, %d posts; want the group resynced at once", err, f.postsTo(f.group))
+		}
+	})
+	t.Run("a back-off that a resync's try built still holds it", func(t *testing.T) {
+		f, _ := inTrouble(t)
+		f.s.treeErrFor = nil
+		if _, err := f.passAt(t, time.Second); !failedAlone(err) || f.postsTo(f.group) != 0 {
+			t.Fatalf("a second after the failed try: %v, %d posts; want it held", err, f.postsTo(f.group))
+		}
+	})
 	t.Run("a sync that is served ends its trouble", func(t *testing.T) {
 		f, _ := inTrouble(t)
 		// The Bot is at the group's head again: there is nothing to read, and nothing pruned to meet.

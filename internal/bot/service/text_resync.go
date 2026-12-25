@@ -54,7 +54,8 @@ package service
 // the installation's pass.
 //
 // The back-off holds the resync, never the plain sync: a group in trouble is synced in its turn, whatever its
-// back-off has grown to, and one served sync ends its trouble. A group whose turn was not reached, because a
+// back-off has grown to, and one served sync ends its trouble. E_PRUNED is an answer too: it ends a back-off that only
+// failed syncs built, so the group's first resync does not wait for it. A group whose turn was not reached, because a
 // failure of the server's ended the turns before it, waits for a later pass. It asks for one at once when its
 // back-off has ended, and otherwise for the moment it ends; a pass that runs sooner for another reason takes it.
 //
@@ -209,6 +210,8 @@ func (m *ResyncMemory) newReAdds(channels map[id.ID]bool) []id.ID {
 type resyncBackOff struct {
 	failedAt, until time.Time
 	delay           time.Duration
+	// resync: one of the failures in a row was a resync's try, not a plain sync.
+	resync bool
 }
 
 // holds reports whether the back-off holds the group's next step at now. One that began after now was set under
@@ -248,14 +251,24 @@ func (m *ResyncMemory) lastFailure(group id.ID) (time.Time, bool) {
 // The back-off is twice the group's last one, at most textResyncRetryCap. It starts from the base again only once a
 // sync is served, a try is judged or the group stops resyncing (clear), however late a try comes.
 func (m *ResyncMemory) failed(group id.ID, now time.Time) time.Time {
+	return m.record(group, now, false)
+}
+
+// tryFailed is failed for a resync's try, whose back-off only a served sync or a judged try ends (answered).
+func (m *ResyncMemory) tryFailed(group id.ID, now time.Time) time.Time {
+	return m.record(group, now, true)
+}
+
+func (m *ResyncMemory) record(group id.ID, now time.Time, resync bool) time.Time {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.groups == nil {
 		m.groups = map[id.ID]resyncBackOff{}
 	}
-	next := resyncBackOff{failedAt: now, delay: textResyncRetryBase}
+	next := resyncBackOff{failedAt: now, delay: textResyncRetryBase, resync: resync}
 	next.until = now.Add(next.delay)
 	if last, ok := m.groups[group]; ok {
+		next.resync = resync || last.resync
 		if last.holds(now) {
 			next.delay, next.until = last.delay, last.until
 		} else {
@@ -277,6 +290,15 @@ func (m *ResyncMemory) failed(group id.ID, now time.Time) time.Time {
 		delete(m.groups, oldest)
 	}
 	return next.until
+}
+
+// answered ends group's trouble when only plain syncs built it: the server has answered one, with E_PRUNED.
+func (m *ResyncMemory) answered(group id.ID) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.groups[group].resync {
+		delete(m.groups, group)
+	}
 }
 
 // clear forgets group's last failure: its sync was served, its try was judged, or the group is no longer resyncing.
@@ -540,7 +562,7 @@ func (r *MembershipReconciler) resyncPrunedTextGroup(ctx context.Context, sessio
 	}
 	m, err := r.loadTextResync(ctx, g.ID)
 	if err != nil {
-		return textResyncStep{outcome: textResyncUnjudged, retryAt: memory.failed(g.ID, now)}, err
+		return textResyncStep{outcome: textResyncUnjudged, retryAt: memory.tryFailed(g.ID, now)}, err
 	}
 	if g.State != 1 && m.capped(r.nowSeconds()) {
 		return textResyncStep{outcome: textResyncWaiting, retryAt: m.capEnds()}, nil
@@ -553,7 +575,7 @@ func (r *MembershipReconciler) resyncPrunedTextGroup(ctx context.Context, sessio
 	switch outcome {
 	case textResyncUnjudged:
 		// Not held by the hourly cap, so the group steps aside on its own: the scan moves on to the next group.
-		step.retryAt = memory.failed(g.ID, now)
+		step.retryAt = memory.tryFailed(g.ID, now)
 	case textResyncAnswered:
 		memory.clear(g.ID)
 		step.retryAt = now.Add(textResyncBackoff)
