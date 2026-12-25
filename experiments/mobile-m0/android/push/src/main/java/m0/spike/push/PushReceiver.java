@@ -21,8 +21,9 @@ import org.unifiedpush.android.connector.data.PushMessage;
 
 /**
  * Takes the pushes, decrypted by the connector, and writes one line for each into arrivals.csv in the app's external folder,
- * where adb can read it and other apps cannot: index, time of arrival in ms, deep sleep or not, standby
- * bucket, what. The push address goes into a file there too, which scripts/run-e.mjs takes away. Nothing goes to logcat.
+ * where adb can read it and other apps cannot: number of the registration, index, time of arrival in ms, deep sleep or not,
+ * standby bucket, what. The push address goes into a file there too, which scripts/run-e.mjs takes away. Nothing goes to
+ * logcat.
  */
 public final class PushReceiver extends MessagingReceiver {
     static final String CHANNEL = "tests";
@@ -31,27 +32,30 @@ public final class PushReceiver extends MessagingReceiver {
     public void onMessage(Context context, PushMessage message, String instance) {
         long at = System.currentTimeMillis();
         if (!message.getDecrypted()) {
-            log(context, -1, at, "not-decrypted");
+            log(context, 0, -1, at, "not-decrypted");
             return;
         }
+        int registration;
         int index;
         String kind;
         boolean show;
         try {
             JSONObject body = new JSONObject(new String(message.getContent(), StandardCharsets.UTF_8));
+            registration = body.getInt("r");
             index = body.getInt("i");
             kind = body.getString("kind").equals("call") ? "call" : "push";
             show = body.getBoolean("show");
         } catch (JSONException e) {
-            log(context, -1, at, "not-understood");
+            log(context, 0, -1, at, "not-understood");
             return;
         }
-        log(context, index, at, kind);
+        log(context, registration, index, at, kind);
         if (kind.equals("call")) {
             try {
-                context.startForegroundService(new Intent(context, CallStartService.class).putExtra("i", index));
+                context.startForegroundService(
+                    new Intent(context, CallStartService.class).putExtra("r", registration).putExtra("i", index));
             } catch (RuntimeException e) { // ForegroundServiceStartNotAllowedException, a class only from Android 12 on
-                log(context, index, System.currentTimeMillis(), "call-refused-" + e.getClass().getSimpleName());
+                log(context, registration, index, System.currentTimeMillis(), "call-refused-" + e.getClass().getSimpleName());
             }
         } else if (show) {
             notifications(context).notify(index, notification(context, "test " + index));
@@ -93,10 +97,10 @@ public final class PushReceiver extends MessagingReceiver {
         write(context, "registration.txt", "UNREGISTERED", false);
     }
 
-    static void log(Context context, int index, long at, String what) {
+    static void log(Context context, int registration, int index, long at, String what) {
         boolean idle = context.getSystemService(PowerManager.class).isDeviceIdleMode();
         int bucket = context.getSystemService(UsageStatsManager.class).getAppStandbyBucket();
-        write(context, "arrivals.csv", index + "," + at + "," + idle + "," + bucket + "," + what + "\n", true);
+        write(context, "arrivals.csv", registration + "," + index + "," + at + "," + idle + "," + bucket + "," + what + "\n", true);
     }
 
     static NotificationManager notifications(Context context) {
