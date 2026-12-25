@@ -192,6 +192,7 @@ jobs:
       - run: npm run test:install
       - run: bash deploy/install_bot_test.sh
       - run: npm run check:desktop-auth
+      - run: npm run test:desktop-auth
       - run: npm test -w @dilla/protocol-vectors
       - name: vectors are up to date
         run: |
@@ -761,9 +762,11 @@ test('a sharded job that runs another set, a fixed shard or a second go test is 
 
 // web3.9: the AFK / channel-parent tests on Postgres.
 // Desktop merge security review M2: the go:embed'ed desktop auth script must match its generator's output.
-test('a server-scripts job that stopped checking the embedded desktop auth script is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace('      - run: npm run check:desktop-auth\n', '')));
-  assert.ok(problems.some((p) => p.includes('"server-scripts"') && p.includes('npm run check:desktop-auth')), problems.join('\n'));
+test('a server-scripts job that stopped checking the embedded desktop auth script, or running its tests, is reported', () => {
+  for (const command of ['npm run check:desktop-auth', 'npm run test:desktop-auth']) {
+    const problems = checkWorkflow(fixture(GOOD.replace(`      - run: ${command}\n`, '')));
+    assert.ok(problems.some((p) => p.includes('"server-scripts"') && p.includes(command)), `${command}\n${problems.join('\n')}`);
+  }
 });
 
 // The steps moved off the removed desktop-ci.yml's node job, each required where it now runs.

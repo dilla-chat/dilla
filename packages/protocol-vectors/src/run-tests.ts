@@ -19,11 +19,10 @@ const EXPECTED = [
   'hpke.test.ts',
   'identity.test.ts',
   'sframe.test.ts',
-  'signin-page.test.ts',
 ];
 // The fewest tests the files above may run between them. Adding tests needs no change here; removing
 // some on purpose means lowering it.
-const FLOOR = 215;
+const FLOOR = 180;
 
 const found = readdirSync(import.meta.dirname, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.test.ts'));
 const missing = EXPECTED.filter((f) => !found.includes(f));

@@ -182,7 +182,7 @@ const REQUIRED_STEPS = {
   // The profile-text tables step regenerates them against the pinned Unicode inputs; it and their cache need the text area.
   'server-scripts': [
     'npm run test:bot-ops-check', 'npm run check:bot-ops', 'npm run test:socket-routes-check', 'npm run check:socket-routes',
-    'npm run test:install', 'bash deploy/install_bot_test.sh', 'npm run check:desktop-auth',
+    'npm run test:install', 'bash deploy/install_bot_test.sh', 'npm run check:desktop-auth', 'npm run test:desktop-auth',
     'npm test -w @dilla/protocol-vectors',
     'name: vectors are up to date\n        run: |\n          npm run vectors\n          git diff --exit-code -- protocol/vectors\n          test -z "$(git status --porcelain -- protocol/vectors)"',
     "uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        if: needs.changes.outputs.text != 'false'",

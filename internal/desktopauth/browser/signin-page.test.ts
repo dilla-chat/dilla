@@ -1,11 +1,11 @@
-// The desktop app's browser sign-in page, internal/desktopauth/browser: not a protocol vector. It is here because this
-// package's `npm test` is the CI step that runs TypeScript tests for a server change (server.yml, server-scripts). The
-// passkey glue is tested from its source, webauthn.ts; the page's flow from browser.js, the built script dillad serves
-// (`npm run check:desktop-auth` keeps it equal to its sources). The browser is a stub: no real ceremony runs here.
+// Unit tests of the desktop app's browser sign-in page (`npm run test:desktop-auth`, run by server.yml's server-scripts
+// job beside check:desktop-auth). The passkey glue is tested from its source, webauthn.ts; the page's flow from
+// ../browser.js, the built script dillad serves (`npm run check:desktop-auth` keeps it equal to its sources). The browser
+// is a stub: no real ceremony runs here. Node runs this file by type stripping.
 import { afterEach, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PasskeyError, createPasskey, getPasskey, passkeysUsable, passkeyErrorKind } from '../../../internal/desktopauth/browser/webauthn.ts';
+import { PasskeyError, createPasskey, getPasskey, passkeysUsable, passkeyErrorKind } from './webauthn.ts';
 
 // A go-webauthn options document: every binary member is base64url without padding, as the library marshals it.
 const CHALLENGE = 'Zm9vYmFyLWNoYWxsZW5nZS1fLQ';
@@ -197,7 +197,7 @@ describe('passkeysUsable', () => {
 });
 
 describe('the served page script', () => {
-  const SCRIPT = readFileSync(new URL('../../../internal/desktopauth/browser.js', import.meta.url), 'utf8');
+  const SCRIPT = readFileSync(new URL('../browser.js', import.meta.url), 'utf8');
   const ID = 'A'.repeat(43);
   const PAGE = `/team/desktop-auth/${ID}`;
   const RETURN = 'Return to your Dilla desktop app.';

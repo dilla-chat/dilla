@@ -327,6 +327,12 @@ test('a server-only script runs server-scripts and no desktop job', () => {
   }
 });
 
+test('a change to the desktop sign-in page, its sources or its tests runs server-scripts, where its tests run', () => {
+  for (const file of ['internal/desktopauth/browser.js', 'internal/desktopauth/browser/webauthn.ts', 'internal/desktopauth/browser/signin-page.test.ts']) {
+    assert.ok(jobRuns('server', 'server-scripts', areasFor([file])), file);
+  }
+});
+
 test('a workflow or CI-machinery script change runs everything', () => {
   for (const file of ['.github/workflows/server.yml', '.github/workflows/desktop-gpui.yml', 'scripts/ci-areas.mjs', 'scripts/ci-areas.test.mjs', 'scripts/check-ci-workflow.mjs', 'scripts/install-ci-tool.sh', 'scripts/server-release-gate.mjs']) {
     assert.deepEqual(areasFor([file]), ALL, file);

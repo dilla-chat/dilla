@@ -116,6 +116,8 @@ jobs:
       # internal/desktopauth/browser.js (go:embed) is generated from internal/desktopauth/browser/*.ts; a stale copy
       # would ship passkey code its sources no longer have.
       - run: npm run check:desktop-auth
+      # The same page's unit tests, on a stub browser: the passkey glue and the flow of the script dillad serves.
+      - run: npm run test:desktop-auth
       # protocol/vectors' TypeScript generator's own tests.
       - run: npm test -w @dilla/protocol-vectors
       # The committed protocol/vectors are what the TypeScript generator writes (the vectors job checks them only for a
