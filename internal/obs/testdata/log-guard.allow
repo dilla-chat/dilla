@@ -20,5 +20,6 @@ internal/desktopdownload/download.go value: reason=verified.storeRejected # a fi
 internal/dillad/server.go value: path=o.Config.Metrics.Path # the operator's configured metrics route
 internal/ds/commit.go message: err.Error() # not a log call: refuse is a parameter that builds the client's refusal
 internal/gateway/writer.go value: reason=reason # a literal, "write: " and socketErrorKind, or an encoder error the redactor masks
+internal/server/tlslog.go logger: slog.New(certLog{next: log.Handler(), hosts: hosts}) # a filter in front of the handler it is given, which is dillad's own
 internal/server/turn.go message: obs.MaskAddrs(msg) # pion's own line, masked in the adapter
 internal/server/turn.go message: obs.MaskAddrs(fmt.Sprintf(format, args...)) # pion's own line, masked in the adapter

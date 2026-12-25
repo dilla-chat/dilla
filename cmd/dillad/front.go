@@ -154,7 +154,7 @@ func openDirectTLS(ctx, runCtx context.Context, d frontDeps, f *front) error {
 	domains := []string{domain}
 	manageCtx, stopManage := context.WithCancel(runCtx)
 	f.closers = append(f.closers, stopManage)
-	tl, tlsCfg, err := server.BuildTLS(manageCtx, d.cfg.TLS, domains)
+	tl, tlsCfg, err := server.BuildTLS(manageCtx, d.cfg.TLS, domains, d.log)
 	if err != nil {
 		return fmt.Errorf("serve: %w: %w", err, exit.Config)
 	}

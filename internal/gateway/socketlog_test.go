@@ -101,7 +101,8 @@ func TestSocketErrorKinds(t *testing.T) {
 		{context.DeadlineExceeded, "timeout"}, {op(os.ErrDeadlineExceeded), "timeout"}, {op(syscall.ETIMEDOUT), "timeout"},
 		{op(os.NewSyscallError("read", syscall.ECONNRESET)), "reset"}, {op(os.NewSyscallError("write", syscall.EPIPE)), "reset"},
 		{io.EOF, "closed"}, {op(net.ErrClosed), "closed"}, {context.Canceled, "closed"},
-		{fmt.Errorf("read: %w", websocket.CloseError{Code: websocket.StatusGoingAway, Reason: "from 192.0.2.7"}), "closed"},
+		{fmt.Errorf("read: %w", websocket.CloseError{Code: websocket.StatusGoingAway, Reason: "from 192.0.2.7"}), "closed 1001"},
+		{fmt.Errorf("read: %w: %w", websocket.ErrMessageTooBig, errors.New("limit 5 from 192.0.2.7")), "too_large"},
 		{errors.New("anything 192.0.2.7"), "other"},
 	} {
 		if got := socketErrorKind(tc.err); got != tc.want {

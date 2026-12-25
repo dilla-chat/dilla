@@ -20,7 +20,7 @@ func TestBuildTLSKeepsACMETLS1FirstAndAppendsH2(t *testing.T) {
 	// Let's Encrypt, and this test never calls it.
 	_, cfg, err := server.BuildTLS(t.Context(), config.TLS{
 		Mode: config.TLSModeACMETLSALPN, Email: "ops@example.test", Agreed: true, StorageDir: t.TempDir(),
-	}, []string{"chat.example.test"})
+	}, []string{"chat.example.test"}, nil)
 	if err != nil {
 		t.Fatalf("BuildTLS: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestTheACMEIPModeForcesShortlivedAndHalfTheWindow(t *testing.T) {
 
 func TestBehindProxyBindsOnlyThePlainListenerAndLeavesTURNOff(t *testing.T) {
 	c := config.TLS{Mode: config.TLSModeBehindProxy}
-	if _, _, err := server.BuildTLS(t.Context(), c, []string{"chat.example.test"}); err == nil {
+	if _, _, err := server.BuildTLS(t.Context(), c, []string{"chat.example.test"}, nil); err == nil {
 		t.Fatal("behind_proxy built a TLS config; certmagic must not be constructed at all")
 	}
 	full := config.Default()
@@ -120,12 +120,12 @@ func TestACMEDNSNeedsAKnownProvider(t *testing.T) {
 	base := config.TLS{
 		Mode: config.TLSModeACMEDNS, Email: "ops@example.test", Agreed: true, StorageDir: t.TempDir(),
 	}
-	if _, _, err := server.BuildTLS(t.Context(), base, []string{"chat.example.test"}); err == nil ||
+	if _, _, err := server.BuildTLS(t.Context(), base, []string{"chat.example.test"}, nil); err == nil ||
 		!strings.Contains(err.Error(), "tls.dns.provider") {
 		t.Fatalf("acme_dns with no provider = %v, want a tls.dns.provider refusal", err)
 	}
 	base.DNS.Provider = "no-such-provider"
-	if _, _, err := server.BuildTLS(t.Context(), base, []string{"chat.example.test"}); err == nil ||
+	if _, _, err := server.BuildTLS(t.Context(), base, []string{"chat.example.test"}, nil); err == nil ||
 		!strings.Contains(err.Error(), "no-such-provider") {
 		t.Fatalf("acme_dns with an unknown provider = %v, want it named", err)
 	}
@@ -137,7 +137,7 @@ func TestACMEDNSNeedsAKnownProvider(t *testing.T) {
 	})
 	base.DNS.Provider = "test-dns-provider"
 	base.DNS.CredentialsFile = writeFile(t, "creds.toml", "api_token = \"t0ken\"\n")
-	_, cfg, err := server.BuildTLS(t.Context(), base, []string{"chat.example.test"})
+	_, cfg, err := server.BuildTLS(t.Context(), base, []string{"chat.example.test"}, nil)
 	if err != nil {
 		t.Fatalf("BuildTLS acme_dns: %v", err)
 	}
@@ -165,7 +165,7 @@ func (fakeDNS) DeleteRecords(context.Context, string, []libdns.Record) ([]libdns
 func TestTheRenewalHookRecordsFailuresAndClearsThem(t *testing.T) {
 	tl, _, err := server.BuildTLS(t.Context(), config.TLS{
 		Mode: config.TLSModeACMETLSALPN, Email: "ops@example.test", Agreed: true, StorageDir: t.TempDir(),
-	}, []string{"chat.example.test"})
+	}, []string{"chat.example.test"}, nil)
 	if err != nil {
 		t.Fatalf("BuildTLS: %v", err)
 	}
