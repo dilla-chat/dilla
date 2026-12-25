@@ -314,8 +314,9 @@ The Bot lives only in Bot channel groups. The rule is kept in seven places:
 - The Bot's resync of its own leaf in a `text` group (`POST /v1/groups/{id}/resync` from a managed Bot's session,
   `02` invariant 5) needs its leaf and a Bot channel. With no leaf in the group the request would be a join by
   external commit, and it is refused however eligible the Bot is. With a leaf it is refused once the access check
-  no longer admits the Bot, which for a `text` group means its channel is not a Bot channel the Bot can view. Both
-  are `404 E_NOT_FOUND`. `call` groups are not narrowed: the Bot joins a call by external commit.
+  no longer admits the Bot: the group's channel is not a Bot channel the Bot can view, or the Bot's installation is
+  neither joining nor ready. Both are `404 E_NOT_FOUND`. `call` groups are not narrowed: the Bot joins a call by
+  external commit.
 - A heal (`02` invariant 11) cannot join the Bot to a `text` group: a Bot's external join in a replayed tail is
   `422 E_COMMIT_INVALID` with `rule = "add_acl"`. A Bot's own-leaf resync in a tail is replayed as it was accepted,
   whatever the channel is now, because a tail is history and refusing it would strand the heal of the whole group;
@@ -326,12 +327,34 @@ The Bot lives only in Bot channel groups. The rule is kept in seven places:
   group starts at its registrant's own leaf, with no Add and no Welcome.
 
 On its side the Bot forgets its local MLS state of a text group it was removed from or that is not a Bot
-channel (helper op 27 `group_forget`) and refuses, without applying, a Welcome into such a group. A Bot whose
+channel (helper op 27 `group_forget`), and acknowledges a Welcome into such a group without applying it. A Bot whose
 history in a Bot channel's text group was pruned before it read it (its catch-up answers `410 E_PRUNED`, `02`
 § Retention) rejoins by resyncing its own leaf: the external commit gives it the new epoch only, never a pruned
-one, and it reads on from that commit. When the resync is refused, the Bot forgets the group. A Bot whose Welcome
-to a Bot channel went stale, or whose resync was refused, says so in its status read (`94`), and the Bot page's
-re-add (below) proposes its old leaf out and then its devices in.
+one, and it reads on from that commit. A Bot channel's text group that the Bot's helper holds as `NEEDS_RESYNC`
+(group state 3) recovers the same way, once the Bot has checked that the instance still counts its leaf.
+
+The Bot posts at most one group's resync on a pass. What it does with the answer:
+
+- **A final refusal** forgets the group at once: any `404` or `403`, `E_REMOVE_PENDING`, `E_GROUP_CLOSED`, or
+  `E_COMMIT_INVALID` with a `rule` other than `epoch`. The same answers are final when the Bot reads the GroupInfo and
+  the tree for the commit. A leaf the instance no longer counts is final too.
+- **No verdict** keeps the upload staged, and a later pass posts the same bytes again: `E_BUSY`, `E_UNAVAILABLE`,
+  `E_RATE_LIMITED`, `E_COMMIT_REQUIRED`, any `5xx`, `429` or `408`, or no answer. If the group's current GroupInfo is
+  the staged one, the instance took the upload and the Bot has rejoined. A try that fails before its post has no
+  verdict either.
+- **Any other answer** drops the upload, and the Bot tries again later. The third such answer before the group has
+  rejoined is final. A stale epoch (`E_COMMIT_INVALID`, `rule = "epoch"`) is first tried once more on fresh state in
+  the same pass, unless the instance answered another try within the last hour; the answer that leads to that second
+  try is not counted.
+
+After any verdict, an acceptance included, the Bot stages no new resync of that group for an hour, apart from that one
+second try.
+
+The Bot also forgets the group when it holds a join with no staged upload to resume, or when the channel stopped being
+a Bot channel it can view by the time the resync landed.
+
+A Bot whose Welcome to a Bot channel went stale, or whose resync was refused for good, says so in its status read
+(`94`), and the Bot page's re-add (below) proposes its old leaf out and then its devices in.
 
 A Bot channel is unmarked in the same transaction when its channel stops being an end-to-end text
 channel (a channel PATCH to readable), when the channel is deleted (which also deletes the webhooks
@@ -346,6 +369,70 @@ command key and webhooks).
 | `POST /v1/communities/{community}/channels/{channel}/bot-channel/re-add` | E (manage_community and `view_channel`), socket, audited (`bot.channel_readd`) | — | `[state]`: `1` while the Bot still holds a leaf in the channel's text group (each such leaf is proposed out; ask again once that commit lands), `0` once the Bot's devices are proposed in; `409 E_NOT_BOT_CHANNEL` for a channel that is not a Bot channel, `404` with no Bot |
 | `GET /v1/communities/{community}/releases` | E (any member), socket | — | `[enabled(uint), channel_id(bstr16\|null), availability(uint)]`: availability `0` available, `1` no Bot on this instance or its releases feed is off, `2` the Bot is not installed and ready; `channel_id` is null when none was chosen, it is deleted, or the caller cannot view it; `404` for a non-member |
 | `PUT /v1/communities/{community}/releases` | E (a human member; the rights below), socket, audited | `[enabled(uint), channel_id(bstr16\|null)]` | `204`. Rights, checked under the community lock: turning it on into the stored live releases channel (`channel_id` null or that channel) needs `manage_channels` **in that channel**, overwrites applied; `channel_id` null with no live releases channel makes the server **create** a fresh end-to-end text channel named `releases` in the same transaction, on community-wide `manage_channels` (a member's client then creates its group, as for any new channel); any other existing channel also needs `manage_community`, the Bot-channel mark's authority; every overwrite bit the turn-on changes must be one the caller holds in the channel (`403` otherwise); turning it off needs `manage_channels` in the stored live channel, else community-wide. Turning it on needs availability `0` (else `409 E_RELEASES_UNAVAILABLE`) and a live end-to-end text channel of the community that is not the AFK channel (`400`; `404` outside the community or unviewable) while no other live channel is the releases channel (`409 E_CONFLICT`). It writes the server-only marker, the Bot-channel mark, an `@everyone` overwrite denying `send_messages`, the Bot role's overwrite allowing `view_channel` and `send_messages` and the history policy All, then sends op 54. Turning it off sets enabled to 0 only. In a releases channel only the Bot posts a class-0 upload; no overwrite's `send_messages` bit changes, the Bot role's `view_channel` bits stay, no overwrite on the Bot's user denies it `view_channel` or `send_messages` (`403`), and the mode and visibility stay |
+
+### The Bot's membership pass
+
+The Bot keeps its groups current in passes, and a pass that left work to do asks for the next one. A pass reads the
+community's channel list, then does three steps in this order. Until the Bot has its first feed snapshot it does not
+know its Bot channels: it reads no Welcome and syncs no `text` group.
+
+**1. Forget.** Before any Welcome is applied, the Bot forgets each `text` group of its community that it still holds
+and whose channel is gone, is not a Bot channel, or now names another `text` group. A group that is still its Bot
+channel's `text` group is never forgotten here. A Welcome cannot join a channel's new group while the Bot still holds
+the old one.
+
+**2. Welcomes.** The Bot sorts each Welcome by its group:
+
+- *The `text` group of a channel that is not a Bot channel:* acknowledged, never applied.
+- *The `text` group of a Bot channel, or a call group the Bot is active in:* applied. If the Bot has a resync of that
+  `text` group staged, it discards the staged upload first and the Welcome is judged on its own.
+- *Any other group:* the Welcome proves no membership and is never applied. The Bot reads the channel list once more.
+  If a channel now names the group as its `text` group, the pass ends with the Welcome unacknowledged and the next
+  pass sorts it again. Otherwise the Bot forgets what it holds for the group, if anything, and acknowledges the
+  Welcome. It keeps a call it is using, as below.
+
+The Bot's helper can refuse a Welcome **for good**: no later try of the same Welcome could succeed. That is a refusal
+with `E_CORE_INPUT`, `E_CORE_MLS` or `E_CORE_STATE`, or with `E_BINDING` unless the Bot's own registration of that
+group is still open. The Bot then forgets the group and acknowledges the Welcome, in that order, and the pass goes on.
+A `text` group's channel is then reported in `needs_re_add`. A call group needs no re-add, because the Bot joins a
+call by external commit when music needs it. Two things are kept, and the Welcome is still acknowledged:
+
+- the join of a later Welcome to the same group that the helper accepted from the same page;
+- a call the Bot is using: it has a call session in use for that voice channel, and its row of the call group is
+  active or joining. The Bot joined that call by its own commit, so the Welcome is redundant.
+
+Any other failure to apply, forget or acknowledge a Welcome ends the pass. That Welcome is not acknowledged, so the
+instance serves it again.
+
+**3. Sync.** The Bot reads each group on from its cursor, and resyncs its own leaf where that is needed (above). What
+a failure means depends on its cause:
+
+| Failure of one group's sync or resync | Effect |
+|---|---|
+| A refusal the instance answered with a 4xx other than `429`, a refusal of the helper's, or the Bot's own verdict on what it read | The group's own. It is reported and the pass goes on to the next group |
+| The instance failed: a `5xx`, no answer, an unknown outcome, or a `429` other than `E_RATE_LIMITED` | Ends the pass, except in a retry turn (below) |
+| `429 E_RATE_LIMITED`, no gateway connection, a cancel or a stop, or a helper that is gone or did not answer in time | Always ends the pass |
+
+Three refusals are not failures of the pass: a sync's `404 E_NOT_FOUND`, on which the Bot forgets a `text` group because
+its leaf was removed; a call group's `403 E_FORBIDDEN`; and a final refusal of a resync, which forgets the group
+(above).
+
+A pass that ran to its end counts as completed even when groups failed alone, so the installation becomes ready and
+stays ready. A pass that ended early does not.
+
+**Groups in trouble.** A group is in trouble when the instance failed its last sync, or when its last resync try got
+no verdict. A failure of the instance's that puts a group in trouble still ends its pass. From then on:
+
+- The pass syncs every other group first and leaves the groups in trouble alone. Then each of them takes a turn, the
+  one that has waited longest first. Its sync and its resync both run in that turn.
+- When the instance fails a group in its turn and another group has synced on this pass, the failure is that group's
+  own. The pass still completes, but no further group in trouble is tried on it. When no group has synced on the
+  pass, the failure ends the pass.
+- Each failure in a row lengthens the group's back-off: 5 seconds, then twice the last one, up to one hour, where it
+  stays. A failure during the back-off does not lengthen it. The back-off holds the resync only: the sync is tried on
+  every pass that reaches the group's turn. The Bot asks for a pass when the back-off ends.
+- A sync that is served or a resync that gets a verdict ends the trouble, and so does forgetting the group. The Bot
+  keeps this in memory only, so a restart clears it.
 
 ### Release posts
 
@@ -1846,21 +1933,25 @@ new acceptance only, not interpretation of already accepted proofs.
 The local encrypted helper request envelope accepts operation codes 1 through 27.
 Codes 19, 20 and 27 are private IPC operations, not Bot request operation codes:
 
-- 19 `call_join_check`: payload `[call_channel_id]`; checks a staged external call-group
+- 19 `call_join_check`: payload `[call_group_id]`; checks a staged external call-group
   join against the native media-key and trust gate before the commit is posted.
-- 20 `call_group_forget`: payload `[call_channel_id]`; forgets a gone local call group
-  so the same channel can be joined in a later call.
+- 20 `call_group_forget`: payload `[call_group_id]`; forgets the local MLS state of a call
+  group, whatever state its row is in, so the same channel can be joined in a later call.
 - 27 `group_forget` (Bot v2): payload `[group_id]`; forgets the local MLS state of
-  a text group of this installation's community the Bot was removed from or that is not a
-  Bot channel, so a later mark rejoins it afresh. An unknown group is no error; a call group
-  or another community's group is refused.
+  a text group of this installation's community, so a later Welcome can join it afresh. The Bot
+  calls it for a group it was removed from, one whose channel is not a Bot channel or now names
+  another group, and one whose Welcome or resync was refused for good (§ Bot channels). An
+  unknown group is no error; a call group or another community's group is refused.
 
 Installation reconciliation may retain local groups from calls that have ended.
 A call-source `403 E_FORBIDDEN` or member-only `404 E_NOT_FOUND` leaves that
 source unapplied and unacknowledged and permits unrelated installation
 reconciliation to continue. It is not evidence of current call authority; a later
-pass retries, and new playback still requires fresh call admission. Text-source
-403 errors and transport failures remain terminal for that reconciliation pass.
+pass retries, and new playback still requires fresh call admission. A text-source
+`403`, like any other 4xx except `429`, is that group's own failure: it is reported and
+the pass goes on. A transport failure or a `5xx` ends the pass, unless the group is
+taking its retry turn and another group has synced on that pass: then it is that
+group's own too (§ Bot channels, The Bot's membership pass).
 
 Call-group membership still follows the normal external-join sequence. A helper check
 does not authorize a server request or mint media credentials; the server's current-leaf

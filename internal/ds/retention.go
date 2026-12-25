@@ -170,7 +170,8 @@ func (d *DS) Sweep(ctx context.Context) (SweepReport, error) {
 // spec's chaos list says 30 and is wrong, deviation D13). The gateway records `devices.last_seen`
 // when it sends a device `ready` or `resumed`, and once a day while the connection stays up; a
 // device holding a live connection has connected, whatever that column says. It rejoins by
-// external commit.
+// external commit; a device of the Bot, in a text group, comes back by an Add instead
+// (protocol/10 § Bot channels).
 //
 // A member is proposed out of a group only when it is away by the prune floor's own window test
 // for that group (MinCursor, protocol/02 § Retention): neither seen nor acknowledging inside the
