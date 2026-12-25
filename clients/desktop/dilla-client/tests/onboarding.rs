@@ -725,7 +725,9 @@ async fn a_dm_message_is_edited_deleted_pinned_and_reacted_to() {
         reads(client, dm, me, "seen").await;
     }
     assert_eq!([&a, &b].map(as_shown), before);
-    assert_eq!(before[1].2, "worth keeping");
+    for side in &before {
+        assert_eq!(side.2, "worth keeping");
+    }
 
     let (cfg, kc, _root) = new_device(&host, "dm-second");
     let mut enrol = Enrol::new(cfg.clone(), kc.clone()).unwrap();

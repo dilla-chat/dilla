@@ -613,16 +613,6 @@ impl Threads {
         self.send(channel, None, Some(root), text, Vec::new())
     }
 
-    /// Edits the message `msg` (a thread reply or any own message) to `text`: a type-1 fold the core resolves.
-    pub fn edit(&self, channel: ChannelId, msg: MessageId, text: String) -> Done<()> {
-        self.fold(channel, 1, msg, text)
-    }
-
-    /// Deletes the message `msg`: a type-2 fold.
-    pub fn delete(&self, channel: ChannelId, msg: MessageId) -> Done<()> {
-        self.fold(channel, 2, msg, String::new())
-    }
-
     fn send(
         &self,
         channel: ChannelId,
@@ -645,21 +635,6 @@ impl Threads {
             }
             inner.engine().request_drain(group);
             Ok(MessageId(msg))
-        })
-    }
-
-    fn fold(&self, channel: ChannelId, kind: u64, msg: MessageId, text: String) -> Done<()> {
-        let inner = self.inner.clone();
-        self.inner.spawn_send(async move {
-            let group = group_of(&inner, channel).await?;
-            prepare(
-                &inner,
-                group,
-                request_of(kind, Some(msg), &text, None, Vec::new()),
-            )
-            .await?;
-            inner.engine().request_drain(group);
-            Ok(())
         })
     }
 

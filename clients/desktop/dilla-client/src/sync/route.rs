@@ -181,12 +181,13 @@ mod tests {
         problems
     }
 
-    /// A repository file's text with LF line ends: a Windows checkout has CRLF, and [`with_op`] matches whole lines.
-    fn lf(text: &str) -> String {
+    /// The Go source at `path` with LF line ends: a Windows checkout has CRLF, and [`with_op`] matches whole lines.
+    fn go_source(path: &Path) -> String {
+        let text = std::fs::read_to_string(path).expect("the gateway's opcode table");
         text.replace("\r\n", "\n")
     }
 
-    /// `frame_go` (from [`lf`]) with one more opcode, `OpNew`, declared and given `spec`.
+    /// `frame_go` (from [`go_source`]) with one more opcode, `OpNew`, declared and given `spec`.
     fn with_op(frame_go: &str, spec: &str) -> String {
         let mut text = frame_go.to_owned();
         for (after, new) in [
@@ -209,8 +210,11 @@ mod tests {
                     var opSpecs = map[Op]opSpec{\n\tOpHello:    {elements: 9},\n\t// a note\n\
                     \tOpIdentify: {elements: 5, fromClient: true},\n}\n";
         let windows = unix.replace('\n', "\r\n");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("frame.go");
         for text in [unix, &windows] {
-            let text = lf(text);
+            std::fs::write(&file, text).unwrap();
+            let text = go_source(&file);
             assert_eq!(server_to_client_ops(&text), [("OpHello".to_owned(), 0)]);
             assert_eq!(
                 server_to_client_ops(&with_op(&text, "{elements: 1}")),
@@ -224,7 +228,7 @@ mod tests {
     #[test]
     fn route_table_covers_the_servers_ops() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../internal/gateway/frame.go");
-        let frame_go = lf(&std::fs::read_to_string(path).expect("the gateway's opcode table"));
+        let frame_go = go_source(&path);
         let sent = server_to_client_ops(&frame_go).len();
         assert!(sent > 25, "only {sent} opcodes were read");
         assert_eq!(op_problems(&frame_go), Vec::<String>::new());

@@ -499,7 +499,6 @@ macro_rules! routes {
 }
 
 routes! {
-    AcceptedManualWarning { "accepted_manual_warning", GET, "/v1/bot-runtime/installations/{installation_id}/moderation/warnings/{request_id}", None, Body, true, [], None, Socket, NoBody => Raw }
     ApplyRolePanelReaction { "apply_role_panel_reaction", POST, "/v1/communities/{community_id}/role-panels/{channel_id}/{message_seq}/reaction", Cbor, None, true, [204], Some(0), Socket, Raw => () }
     ChangePassword { "change_password", POST, "/v1/auth/password", Cbor, None, true, [204], None, Socket, Secret => () }
     ConfigureBotInstallation { "configure_bot_installation", PUT, "/v1/communities/{community_id}/bot?v=2", Cbor, Body, true, [], None, Socket, Raw => Raw }

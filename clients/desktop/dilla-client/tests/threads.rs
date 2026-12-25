@@ -519,7 +519,7 @@ async fn edit_and_delete_own_thread_reply() {
     })
     .await;
 
-    a.threads()
+    a.messages()
         .edit(general, first, "edited".into())
         .await
         .unwrap()
@@ -536,7 +536,7 @@ async fn edit_and_delete_own_thread_reply() {
     })
     .await;
 
-    a.threads()
+    a.messages()
         .delete(general, first)
         .await
         .unwrap()
@@ -935,7 +935,7 @@ async fn a_stale_thread_read_never_puts_a_deleted_reply_back() {
         .expect("a read is held");
 
     // Björn deletes his reply: the loop's later read sees it gone and lands.
-    b.threads()
+    b.messages()
         .delete(general, first)
         .await
         .unwrap()

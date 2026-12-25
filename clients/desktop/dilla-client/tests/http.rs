@@ -164,6 +164,10 @@ const NOT_CALLED: &[(&str, &str)] = &[
         "the Bot runtime's own",
     ),
     (
+        "GET /v1/bot-runtime/installations/{installation}/moderation/warnings/{request}",
+        "the Bot runtime's own",
+    ),
+    (
         "POST /v1/bot-runtime/installations/{installation}/ready",
         "the Bot runtime's own",
     ),
