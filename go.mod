@@ -23,12 +23,12 @@ require (
 	//   - Move to the next server-sdk-go that builds on dtls/v4 without
 	//     pion/webrtc/v5.
 	github.com/livekit/protocol v1.56.1-0.20261215180639-74479d5d92ba
-	github.com/livekit/server-sdk-go/v2 v2.20.0
+	github.com/livekit/server-sdk-go/v2 v2.20.1
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/pion/logging v0.2.4
 	github.com/pion/rtp v1.10.6
 	github.com/pion/stun/v4 v4.0.1
-	github.com/pion/transport/v5 v5.1.6
+	github.com/pion/transport/v5 v5.1.7
 	github.com/pion/turn/v5 v5.1.4
 	github.com/pion/webrtc/v4 v4.2.26
 	github.com/pires/go-proxyproto v0.16.0
