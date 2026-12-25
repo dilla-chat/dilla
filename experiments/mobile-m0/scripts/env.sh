@@ -5,6 +5,7 @@ if [ "$(uname)" = Linux ]; then
   export TMPDIR=/home/thim/.cache/dg
   export JAVA_HOME="/home/thim/.local/jdk/jdk-21.0.13+9" ANDROID_HOME=/home/thim/Android/Sdk
   export ANDROID_USER_HOME="$M0_OUT/android-home" ANDROID_EMULATOR_HOME="$M0_OUT/android-home" ANDROID_AVD_HOME="$M0_OUT/avd"
+  export GRADLE_USER_HOME="$M0_OUT/gradle-home" # Not ~/.gradle: Gradle deletes there what is unused for 30 days.
   export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
   export LK_CUSTOM_WEBRTC="$M0_OUT/webrtc/linux-x64-release"
 else

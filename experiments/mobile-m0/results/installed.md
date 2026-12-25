@@ -30,16 +30,24 @@ store, most of it from other projects, is 149 GiB by `du`; `podman system df` sa
 **L5, L6, L11.** Each folder has a file `ORIGIN` with its name, tag, digest, date, and "fetched" or "copied, unchecked".
 `m0calls` builds with no folder that lacks it.
 
-**L8, L10.** Fetched by Gradle on 2026-12-25 from Maven Central, into `~/.gradle/caches/modules-2`, with the small
+**L8, L10.** Fetched by Gradle on 2026-12-25 from Maven Central, into Gradle's folder, with the small
 `.pom` and `.module` files beside them. The digests are of the files as they arrived: they were noted then, and compared
 with nothing.
+
+**Every file Gradle resolves** has its SHA-256 in `android/gradle/verification-metadata.xml` since the same day, and a build
+stops at one that differs. Those too are of the files as they arrived. To write the file, Gradle resolved whatever the
+Android plugin 8.13.0 and Kotlin 2.0.21 could ask for, and fetched the rest of their own dependencies: 428 files, 36 MB, from Google's
+Maven repository and Maven Central (row L10).
+
+**Gradle's folder is `$M0_OUT/gradle-home`** (`GRADLE_USER_HOME` in `scripts/env.sh`), 1.5 GB. The distribution 8.14.3 and
+`caches/modules-2` were copied into it from `~/.gradle`, which the spikes no longer use.
 
 **Gradle.** Nothing downloaded: 8.14.3 was unpacked in `~/.gradle/wrapper/dists` already. The committed
 `gradle-wrapper.jar` was made by it and has the digest that `services.gradle.org` gives for that version,
 `sha256:7d3a4ac4de1c32b59bc6a4eb8ecb8e612ccd0cf1ae1e99f66902da64df296172`. `distributionSha256Sum` is also theirs
 (`gradle-8.14.3-all.zip.sha256`), and is checked only when the wrapper downloads.
 
-**The first run of Gradle deleted what nobody had used for 30 days** from `~/.gradle`, as it does by itself: the caches of
+**The first run of Gradle, still on `~/.gradle`, deleted there what nobody had used for 30 days,** as it does by itself: the caches of
 8.11.1 and its distribution, and 737 files in `modules-2`, among them the Android plugin 8.7.2. All of it can be fetched
 again.
 

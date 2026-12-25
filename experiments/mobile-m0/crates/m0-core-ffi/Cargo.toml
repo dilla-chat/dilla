@@ -10,7 +10,7 @@ description = "M0 spike: dilla-core behind UniFFI, for Swift and Kotlin"
 crate-type = ["lib", "cdylib", "staticlib"]
 
 [features]
-# A group made and joined inside the library, with dilla-core's own test fixtures. Never in a measured build of the store.
+# A group made and joined inside the library, with dilla-core's own test fixtures. The measured Android library has it: it only adds code, and changes nothing the store runs.
 selftest = [
     "dep:openmls",
     "dep:openmls_traits",

@@ -2,7 +2,8 @@
 # The spikes' own Android emulator, `m0`, always at the serial emulator-5582. Its disk is in $M0_OUT/avd and it is made at
 # the first start from the image that is installed already. No window (M0_EMULATOR_WINDOW=1 opens it), no sound, lowest
 # priority. `start` returns when Android has booted, at once when it runs already; `stop` ends only this emulator, and
-# leaves the adb server, which others may use.
+# leaves the adb server, which others may use. It has an adb key of its own in $ANDROID_USER_HOME: where there is none, the
+# emulator copies the one in ~/.android there.
 # Usage: emulator.sh start|stop
 # Exit: 0 done, 1 it did not start or stop, 2 usage.
 set -euo pipefail
@@ -22,13 +23,30 @@ running() {
   echo "$pid"
 }
 
+# Makes the spikes' adb key if there is none, and refuses the owner's. Only hashes are compared, nothing is printed.
+own_key() {
+  local key="$ANDROID_USER_HOME/adbkey" file
+  if [ ! -e "$key" ] || [ ! -e "$key.pub" ]; then adb keygen "$key"; fi
+  for file in adbkey adbkey.pub; do
+    [ -e "$HOME/.android/$file" ] || continue
+    if [ "$(sha256sum <"$HOME/.android/$file")" = "$(sha256sum <"$ANDROID_USER_HOME/$file")" ]; then
+      echo "emulator.sh: $ANDROID_USER_HOME/$file is a copy of the one in ~/.android: remove the copy" >&2
+      return 1
+    fi
+  done
+}
+
+port_taken() { (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; }
+
 start() {
   mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
   if [ ! -d "$ANDROID_AVD_HOME/m0.avd" ]; then
     # The answer is to "Do you wish to create a custom hardware profile?".
     echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n m0 -k "$image" -d pixel_6 -p "$ANDROID_AVD_HOME/m0.avd"
   fi
+  own_key || return 1
   if ! running >/dev/null; then
+    if port_taken; then echo "emulator.sh: port $port belongs to another program, not to our emulator" >&2; return 1; fi
     local window=(-no-window)
     [ "${M0_EMULATOR_WINDOW:-}" != 1 ] || window=()
     # -no-snapshot: every start is a cold boot.
@@ -38,11 +56,11 @@ start() {
     echo $! >"$pid_file"
   fi
   for _ in $(seq 150); do
+    running >/dev/null || { echo "emulator.sh: it ended while starting, see $log" >&2; return 1; }
     if [ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
       echo "$serial"
       return 0
     fi
-    running >/dev/null || { echo "emulator.sh: it ended while starting, see $log" >&2; return 1; }
     sleep 2
   done
   echo "emulator.sh: not booted after 300 s, see $log" >&2
