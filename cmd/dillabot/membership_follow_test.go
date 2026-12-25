@@ -429,3 +429,45 @@ func TestEachPassesReconcilerGetsTheInstallationsMemoryAndCallSessions(t *testin
 		}
 	}
 }
+
+// A group that waits is met by every pass and every poll, a few seconds apart on a busy server. Its class of failure is
+// logged when it appears or changes, not each time, whichever of the two meets it.
+func TestAWaitingGroupsFailureIsLoggedWhenItAppearsOrChanges(t *testing.T) {
+	pruned := groupSyncFailed(&client.APIError{Status: 410, Code: "E_PRUNED", Outcome: client.OutcomeDefinitive})
+	needsResync := groupSyncFailed(service.ErrSourceNeedsResync)
+	endedEarly := errors.New("community read failed")
+	var out bytes.Buffer
+	r := newBotGatewayRuntime(t.Context(), nil, true, slog.New(slog.NewTextHandler(&out, nil)))
+	defer r.Close()
+	installation := id.New()
+	poll := func(pass error) string {
+		out.Reset()
+		r.SetTextPoller(installation, newTextPoller(passMembership{err: pass}, nil, func(context.Context) error { return nil }, drainEvents{new(bool)}, nil))
+		r.PollText(context.Background())
+		return out.String()
+	}
+	for i, step := range []struct {
+		pass error
+		want string
+	}{
+		{pruned, "code=E_PRUNED"},
+		{pruned, ""},
+		{endedEarly, "stage=membership"}, // says nothing about the groups
+		{pruned, ""},
+		{needsResync, "code=needs_resync"},
+		{nil, ""},
+		{needsResync, "code=needs_resync"},
+	} {
+		got := poll(step.pass)
+		if step.want == "" && got != "" || step.want != "" && (strings.Count(got, "\n") != 1 || !strings.Contains(got, step.want)) {
+			t.Fatalf("poll %d logged %q, want %q", i, got, step.want)
+		}
+	}
+	// The main pass meets the same group: it was logged already.
+	if fresh := r.newGroupFailures(installation, service.IsolatedGroupFailures(needsResync)); len(fresh) != 0 {
+		t.Fatalf("the main pass would log %d failures again", len(fresh))
+	}
+	if fresh := r.newGroupFailures(id.New(), service.IsolatedGroupFailures(needsResync)); len(fresh) != 1 {
+		t.Fatalf("another installation's failure: %d to log, want 1", len(fresh))
+	}
+}

@@ -3,8 +3,7 @@ package service
 // Task 11 (winter follow-ups, Jonas 2026-12-24 "Self-resync"): a Bot whose Bot channel group is pruned past its read
 // cursor (410 E_PRUNED) rejoins at the current epoch through the DS own-leaf resync (POST /v1/groups/{id}/resync), an
 // external commit that replaces its own leaf. It gives the Bot the new epoch's secrets only, never a pruned epoch's, and
-// nothing its existing leaf does not already grant (design: .superpowers/sdd/2026-12-24-winter-followups/
-// task-11-resync-design.md). A Bot channel group the helper holds as NEEDS_RESYNC recovers the same way. A resync runs
+// nothing its existing leaf does not already grant. A Bot channel group the helper holds as NEEDS_RESYNC recovers the same way. A resync runs
 // only while all of these hold:
 //   - C1: on the same pass the channel is a Bot channel (the feed's snapshot known and the channel marked) and its text
 //     group is this group;
@@ -43,7 +42,9 @@ package service
 // The group's own back-off (ResyncMemory, Task 14). A try the server did not judge (it failed before any post, or its
 // post was not judged) is not held by the hourly cap, so the group steps aside for a time of its own, kept in memory:
 // textResyncRetryBase, doubled by each such try in a row, up to textResyncRetryCap, where it stays until a try is
-// judged. It stands where the pass's back-off stood while a group's failure still failed the whole pass.
+// judged. It stands where the pass's back-off stood while a group's failure still failed the whole pass. A try that
+// never reached the server (no gateway connection, or the pass was stopped) says nothing about the group: it is not
+// counted.
 //
 // Turns (Task 14, review I-1). A group whose last try went unjudged is in trouble, and so is one, a call's included,
 // whose plain sync the server failed (fix round 2, m-1). It takes its whole step, the plain
@@ -60,7 +61,7 @@ package service
 // back-off has ended, and otherwise for the moment it ends; a pass that runs sooner for another reason takes it.
 //
 // While a group waits, for the cap, for its own back-off or for the pass's one try, the pass still reports the
-// group's failure, which the daemon logs with its class, so the group is never held and silent. The installation's
+// group's failure, which the daemon logs with its class when it appears, so the group is never held and silent. The installation's
 // health report does not show it. The pass also says when the first of those waits ends (MembershipResult.RetryAfter),
 // so the retry does not wait for an unrelated event.
 //
@@ -574,6 +575,9 @@ func (r *MembershipReconciler) resyncPrunedTextGroup(ctx context.Context, sessio
 	step := textResyncStep{outcome: outcome}
 	switch outcome {
 	case textResyncUnjudged:
+		if neverSent(ctx, err) {
+			break
+		}
 		// Not held by the hourly cap, so the group steps aside on its own: the scan moves on to the next group.
 		step.retryAt = memory.tryFailed(g.ID, now)
 	case textResyncAnswered:
@@ -584,6 +588,12 @@ func (r *MembershipReconciler) resyncPrunedTextGroup(ctx context.Context, sessio
 	case textResyncSkipped, textResyncWaiting:
 	}
 	return step, err
+}
+
+// neverSent reports a try that ended before the server heard of it: there was no gateway connection, or the pass was
+// stopped. A rate refusal is not one: the server refused the try.
+func neverSent(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, client.ErrCooperativeStop) || errors.Is(err, client.ErrNoGateway)
 }
 
 // stepTextResync is the step itself, by the helper's state of g:

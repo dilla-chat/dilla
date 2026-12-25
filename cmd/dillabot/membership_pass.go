@@ -101,7 +101,7 @@ func textPollStage(err error) string {
 
 // textPollJoin is a poll whose membership pass ran to its end while groups failed alone: those failures, each tagged
 // with the membership stage, and what ended the poll after them, if anything did. Each part is logged on its own
-// (textPollParts), at the level and through the line it takes alone (review r1 m-1). It unwraps to its parts, so a
+// (newPollFailures), at the level and through the line it takes alone (review r1 m-1). It unwraps to its parts, so a
 // reader of the whole error (helper.Class, textPollStage) meets the membership failure first; the journal's health is
 // counted from what ended the poll (textPollEnding).
 type textPollJoin struct {
@@ -125,15 +125,6 @@ func joinPollStages(groups []error, stageErr error) error {
 		return stageErr
 	}
 	return &textPollJoin{groups: groups, ended: stageErr}
-}
-
-// textPollParts is one poll's failures: each part of a textPollJoin, or err itself.
-func textPollParts(err error) []error {
-	var joined *textPollJoin
-	if !errors.As(err, &joined) {
-		return []error{err}
-	}
-	return joined.Unwrap()
 }
 
 // textPollEnding is the failure that ended a poll, or nil when the poll drained the journal cleanly. A group that

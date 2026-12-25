@@ -47,6 +47,18 @@ type resyncNative struct {
 	markerAtJoin []native.StateValue
 	// failSavesAfterJoin makes every marker save fail once a GroupJoined has run.
 	failSavesAfterJoin, failMarkerSaves bool
+	// applyLeaves, when set, is the state the next applied source page leaves its group in.
+	applyLeaves uint64
+}
+
+// ApplyGroup leaves the row in applyLeaves once, and otherwise answers as the plain fake does.
+func (n *resyncNative) ApplyGroup(ctx context.Context, group id.ID, handshakes, messages []byte, through uint64) (native.GroupApplyResult, error) {
+	if n.applyLeaves == 0 {
+		return n.membershipFakeNative.ApplyGroup(ctx, group, handshakes, messages, through)
+	}
+	row := n.row(group)
+	row.State, n.applyLeaves = n.applyLeaves, 0
+	return native.GroupApplyResult{State: row.State, NextSequence: row.NextSequence}, nil
 }
 
 func (n *resyncNative) row(group id.ID) *native.GroupInfo {
@@ -1044,8 +1056,8 @@ func TestAResyncBacksOffWithinTheHour(t *testing.T) {
 	f.requireClosed(t, f.group)
 }
 
-// While a group waits on any back-off the pass still reports that group's failure, so the installation's health is not
-// green, and the group is neither forgotten nor reported for a re-add.
+// While a group waits on any back-off the pass still reports that group's failure, which the daemon logs with its class,
+// and the group is neither forgotten nor reported for a re-add.
 func TestAGroupWaitingOnItsBackOffStillReportsItsFailure(t *testing.T) {
 	pruned := func(err error) bool { return isPruned(err) }
 	needsResync := func(err error) bool { return errors.Is(err, ErrSourceNeedsResync) }

@@ -56,6 +56,9 @@ type botGatewayRuntime struct {
 	// remember between passes (guarded by mu; winter follow-ups Task 14, membership_follow.go).
 	passWakes      map[id.ID]*passWake
 	resyncMemories map[id.ID]*service.ResyncMemory
+	// groupFailures is the failures of single groups each installation's last completed pass met (newGroupFailures;
+	// guarded by mu).
+	groupFailures map[id.ID]map[groupFailure]bool
 	// helperRespawns is each installation's backoff for replacing a helper the due tick found gone, reset when a
 	// replacement serves a maintenance run (guarded by mu; fix round, I-1).
 	helperRespawns map[id.ID]*helperRespawn
@@ -385,6 +388,11 @@ func (r *botGatewayRuntime) RetainOnly(active []id.ID) {
 			delete(r.resyncMemories, installation)
 		}
 	}
+	for installation := range r.groupFailures {
+		if !keep[installation] {
+			delete(r.groupFailures, installation)
+		}
+	}
 	r.sealed.retain(keep)
 	r.webhooks.retain(keep)
 	r.mu.Unlock()
@@ -614,11 +622,11 @@ func (r *botGatewayRuntime) PollText(ctx context.Context) {
 		if ctx.Err() == nil {
 			r.noteEventsStage(installation, err)
 		}
-		if err == nil || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			continue
 		}
 		// Each class of group failure, and a later stage's failure beside them, logs on its own (review r1 m-1).
-		for _, err := range textPollParts(err) {
+		for _, err := range r.newPollFailures(installation, err) {
 			if refusal := client.RateLimitError(err); refusal != nil {
 				logBotRateLimit(r.log, installation, refusal)
 			} else {

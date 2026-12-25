@@ -500,11 +500,18 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 				// rest of the pass runs. The Bot holds nothing for its group from here on: whatever it held is forgotten
 				// first, so acknowledging the Welcome never leaves the Bot with keys. A text group's channel is then
 				// reported for a re-add on this pass. A call group has no re-add: the Bot joins a call again by its own
-				// external commit when music needs it (fix round 1, review I-3). Two things the Bot holds stay:
+				// external commit when music needs it (fix round 1, review I-3). Three things the Bot holds stay:
 				//   - the join of a later Welcome of the same page that the helper accepted after this one;
 				//   - a call group the Bot is using (fix round 2, n-1). It joined that call by its own commit, so the
-				//     Welcome is redundant, and its refusal says nothing against the membership.
+				//     Welcome is redundant, and its refusal says nothing against the membership;
+				//   - a text group the Bot holds at the Welcome's epoch or a later one while the server counts its leaf
+				//     (newerMembership).
 				keep := acceptedLater(i)
+				if !keep && text && o.Reason == welcomeHeldRow {
+					if keep, err = r.newerMembership(ctx, session, welcomes[i]); err != nil {
+						return out, membershipPhaseError(MembershipPhaseWelcomeApply, err)
+					}
+				}
 				if !keep && !text {
 					now, stillHeld, rowErr := r.heldRow(ctx, group)
 					if rowErr != nil {
@@ -583,13 +590,8 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 		}
 	}
 	if known {
-		joined, joinErr := r.reconcileBotChannels(ctx, groups, applied, left, channelByID, participates, log)
-		if joinErr != nil {
-			return out, joinErr
-		}
-		if joined > 0 {
-			out.Applied += joined
-			out.More = true // the next pass syncs the groups just joined
+		if err = r.reconcileBotChannels(ctx, groups, applied, left, channelByID, participates, log); err != nil {
+			return out, err
 		}
 	}
 	if len(applied) > 0 {
@@ -715,6 +717,12 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 			// are taken in its turn (fix round 2, m-1).
 			retry(memory.failed(g.ID, r.clock()))
 		}
+		if errors.Is(e, ErrSourceNeedsResync) && botChannel(ch) {
+			// The catch-up itself left the group NEEDS_RESYNC: its resync is work for the next pass. The server served
+			// the sync, so, as after an E_PRUNED, a back-off that only failed syncs built does not hold it back.
+			memory.answered(g.ID)
+			out.More = true
+		}
 		return failures.Failed(ctx, phase, e)
 	}
 	// later is the groups in trouble: those whose last sync or resync the server failed (ResyncMemory). The scan leaves
@@ -775,7 +783,7 @@ func (r *MembershipReconciler) reconcileOnce(ctx context.Context, session member
 }
 
 // heldRow reads the helper's row of group as it is now, not as the pass found it at its start. held is false when the
-// helper holds nothing for the group: no row, or a gone one.
+// helper holds nothing for the group: no row, or a gone one (heldGroups).
 func (r *MembershipReconciler) heldRow(ctx context.Context, group id.ID) (row native.GroupInfo, held bool, err error) {
 	groups, err := r.heldGroups(ctx)
 	if err != nil {
@@ -783,10 +791,22 @@ func (r *MembershipReconciler) heldRow(ctx context.Context, group id.ID) (row na
 	}
 	for _, g := range groups {
 		if g.ID == group {
-			return g, g.State != 4, nil
+			return g, true, nil
 		}
 	}
 	return native.GroupInfo{}, false, nil
+}
+
+// newerMembership reports whether the Bot is in w's text group by a membership at least as new as w: its row is ACTIVE at
+// w's epoch or a later one, and the server still counts its leaf (GroupLeafHeld). A Bot that was added again after a
+// pass had read its Welcomes, and whose leaf that same pass resynced, meets the Add's Welcome only on the next pass. An
+// error is no verdict: the Welcome must then stay unacknowledged.
+func (r *MembershipReconciler) newerMembership(ctx context.Context, session membershipSession, w client.Welcome) (bool, error) {
+	row, held, err := r.heldRow(ctx, w.GroupID)
+	if err != nil || !held || row.State != 2 || row.Epoch < w.Epoch {
+		return false, err
+	}
+	return GroupLeafHeld(ctx, session, w.GroupID)
 }
 
 // callInUse reports whether the Bot is using its membership of the call group row now: the row is ACTIVE, or JOINING
@@ -802,12 +822,15 @@ func (r *MembershipReconciler) callInUse(row native.GroupInfo) bool {
 	return inCall != nil && row.Kind == 1 && (row.State == 1 || row.State == 2) && inCall(row.Target)
 }
 
-// heldGroups reads the helper's groups, within the pass's bound.
+// heldGroups reads the groups the helper holds, within the pass's bound. The helper lists a forgotten group too, as a
+// gone row (state 4) that it never deletes, one more for each call the Bot has left. Those are left out before the
+// bound is checked: they hold nothing, and counted they would fail every pass for good once there are enough of them.
 func (r *MembershipReconciler) heldGroups(ctx context.Context) ([]native.GroupInfo, error) {
 	groups, err := r.native.Groups(ctx)
 	if err != nil {
 		return nil, err
 	}
+	groups = slices.DeleteFunc(groups, func(g native.GroupInfo) bool { return g.State == 4 })
 	if len(groups) > maxMembershipGroups {
 		return nil, errors.New("native membership group set exceeds bound")
 	}
@@ -1003,18 +1026,17 @@ func (r *MembershipReconciler) dropDeferredWelcome(ctx context.Context, group id
 
 // reconcileBotChannels drops every Welcome an earlier version kept (Task 23: none is applied), and reports the left
 // groups and the Bot channels that need the Bot re-added (fix round 1, I-1 and M-5). left is the groups this pass
-// forgot because their channel is not a Bot channel (forgetStaleTextGroups). It answers how many groups it joined,
-// which is now always 0.
+// forgot because their channel is not a Bot channel (forgetStaleTextGroups).
 func (r *MembershipReconciler) reconcileBotChannels(ctx context.Context, groups []native.GroupInfo, applied, left map[id.ID]bool,
 	channelByID map[id.ID]client.Channel, participates func(client.Channel) bool, log *slog.Logger,
-) (uint64, error) {
+) error {
 	held := map[id.ID]bool{}
 	for _, g := range groups {
 		if g.State != 2 {
 			// A text group the Bot is rejoining on its own is held (Task 11, text_resync.go).
 			rejoining, err := r.rejoining(ctx, g)
 			if err != nil {
-				return 0, err
+				return err
 			}
 			if rejoining {
 				held[g.ID] = true
@@ -1028,20 +1050,19 @@ func (r *MembershipReconciler) reconcileBotChannels(ctx context.Context, groups 
 	}
 	index, indexRev, err := r.loadDeferredIndex(ctx)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	needsReAdd := map[id.ID]bool{}
-	var joined uint64
 	for _, group := range index {
 		if err = client.CooperativeCheckpoint(ctx); err != nil {
-			return joined, err
+			return err
 		}
 		if err = r.dropDeferredWelcome(ctx, group, index, indexRev); err != nil {
-			return joined, err
+			return err
 		}
 		index, indexRev, err = r.loadDeferredIndex(ctx)
 		if err != nil {
-			return joined, err
+			return err
 		}
 	}
 	for _, ch := range channelByID {
@@ -1059,7 +1080,7 @@ func (r *MembershipReconciler) reconcileBotChannels(ctx context.Context, groups 
 	if channels != nil {
 		channels.Membership(left, needsReAdd)
 	}
-	return joined, nil
+	return nil
 }
 
 // forgetStaleTextGroups runs before the Welcome stage. It forgets the local MLS state of every text group of the Bot's

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"log/slog"
 	"time"
 
@@ -108,4 +109,59 @@ func (r *botGatewayRuntime) resyncMemory(installation id.ID) *service.ResyncMemo
 		r.resyncMemories[installation] = memory
 	}
 	return memory
+}
+
+// groupFailure is one class of a single group's failure in one phase of the pass.
+type groupFailure struct {
+	phase service.MembershipPhase
+	class string
+}
+
+// newGroupFailures records failures as what installation's last completed pass met, and answers those the pass before it
+// did not meet. Passes and polls may be seconds apart while a group waits out an hour, so each class is logged when it
+// appears or changes and not every time. Both callers share the record.
+func (r *botGatewayRuntime) newGroupFailures(installation id.ID, failures []*service.MembershipPhaseError) []*service.MembershipPhaseError {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	met := make(map[groupFailure]bool, len(failures))
+	var fresh []*service.MembershipPhaseError
+	for _, failure := range failures {
+		key := groupFailure{phase: failure.Phase, class: failure.Class()}
+		if !r.groupFailures[installation][key] {
+			fresh = append(fresh, failure)
+		}
+		met[key] = true
+	}
+	if r.groupFailures == nil {
+		r.groupFailures = map[id.ID]map[groupFailure]bool{}
+	}
+	r.groupFailures[installation] = met
+	return fresh
+}
+
+// newPollFailures is the parts of one poll's outcome err to log: what ended the poll, and the group failures that are
+// new (newGroupFailures). A poll whose pass ended early says nothing about the groups.
+func (r *botGatewayRuntime) newPollFailures(installation id.ID, err error) []error {
+	ended := textPollEnding(err)
+	if textPollStage(ended) == textPollMembership {
+		return []error{ended}
+	}
+	var failures []*service.MembershipPhaseError
+	var joined *textPollJoin
+	if errors.As(err, &joined) {
+		for _, group := range joined.groups {
+			var failure *service.MembershipPhaseError
+			if errors.As(group, &failure) {
+				failures = append(failures, failure)
+			}
+		}
+	}
+	var out []error
+	for _, failure := range r.newGroupFailures(installation, failures) {
+		out = append(out, &textPollError{stage: textPollMembership, err: failure})
+	}
+	if ended != nil {
+		out = append(out, ended)
+	}
+	return out
 }

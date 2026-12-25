@@ -398,11 +398,14 @@ The Bot's helper can refuse a Welcome **for good**: no later try of the same Wel
 with `E_CORE_INPUT`, `E_CORE_MLS` or `E_CORE_STATE`, or with `E_BINDING` unless the Bot's own registration of that
 group is still open. The Bot then forgets the group and acknowledges the Welcome, in that order, and the pass goes on.
 A `text` group's channel is then reported in `needs_re_add`. A call group needs no re-add, because the Bot joins a
-call by external commit when music needs it. Two things are kept, and the Welcome is still acknowledged:
+call by external commit when music needs it. Three things are kept, and the Welcome is still acknowledged:
 
 - the join of a later Welcome to the same group that the helper accepted from the same page;
 - a call the Bot is using: it has a call session in use for that voice channel, and its row of the call group is
-  active or joining. The Bot joined that call by its own commit, so the Welcome is redundant.
+  active or joining. The Bot joined that call by its own commit, so the Welcome is redundant;
+- a `text` group the Bot holds as active at the Welcome's epoch or a later one, while the instance still counts the
+  Bot's leaf in it. The Bot has resynced past the Add that the Welcome belongs to. When the instance gives no verdict
+  on the leaf, the pass ends and the Welcome is not acknowledged.
 
 The Bot acknowledges an accepted Welcome only after it has read the community and the channel list again and the
 channel still names the group (for a call: the Bot is still active in that voice channel's group, with no commit of its
@@ -442,8 +445,10 @@ no verdict. A failure of the instance's that puts a group in trouble still ends 
   default).
 - Each failure in a row lengthens the group's back-off: 5 seconds, then twice the last one, up to one hour, where it
   stays. A failure during the back-off does not lengthen it. The back-off holds the resync only: the sync is tried on
-  every pass that reaches the group's turn. Failed syncs and tries without a verdict count alike. A sync answered
-  `410 E_PRUNED` ends a back-off that only failed syncs built, so the first resync does not wait for it.
+  every pass that reaches the group's turn. Failed syncs and tries without a verdict count alike, but a try that was
+  never sent (no gateway connection, or a stop) does not count. A sync answered `410 E_PRUNED`, or one whose events
+  leave the group `NEEDS_RESYNC`, ends a back-off that only failed syncs built, so the first resync does not wait for
+  it.
 - The Bot asks for a pass when the back-off ends, and when the hour after a verdict ends. A group whose turn was not
   reached asks for a pass at once when its back-off is over, and otherwise for when it ends. So a group the instance
   serves again can stay unread for up to an hour when no other pass runs sooner.

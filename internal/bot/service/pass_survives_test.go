@@ -458,10 +458,11 @@ func TestARefusedWelcomeIsAcknowledgedAndItsChannelReportedForReAdd(t *testing.T
 			f.requireReAdd(t, f.channel, true)
 		})
 	}
-	t.Run("an ACTIVE row the helper will not replace", func(t *testing.T) {
-		// The Welcome is not ahead of what the Bot holds: the helper refuses it for the row, without reading it.
+	t.Run("an ACTIVE row the helper will not replace, its leaf gone", func(t *testing.T) {
+		// The Welcome is not ahead of what the Bot holds: the helper refuses it for the row, without reading it. With
+		// the leaf held the group stays (TestAnOlderWelcomeDoesNotCostTheBotAGroupItHoldsALeafIn).
 		f := newResyncFixture(t)
-		f.s.pageErr = nil
+		f.s.pageErr = apiRefusal(404, "E_NOT_FOUND")
 		f.s.welcomes = []client.Welcome{{ID: 1, GroupID: f.group, Epoch: 5, CommitSequence: 2, Blob: []byte{1}, Tree: []byte{2}, TreeHash: make([]byte, 32)}}
 		if _, err := f.pass(t); err != nil {
 			t.Fatalf("pass: %v", err)
