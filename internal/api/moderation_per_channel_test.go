@@ -476,6 +476,55 @@ func TestAReplayAfterTheActorLostTheViewAnswersAsAnUnknownGroup(t *testing.T) {
 	})
 }
 
+// The feed beside the removal route keeps the same silence. A community text group the caller's device holds no leaf
+// in, a private channel's included, answers as an unknown group does: to an account that is not a member of the
+// community and to a member alike.
+func TestTheRemovalsFeedAnswersATextGroupTheCallerIsNotInAsAnUnknownGroup(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, repo store.Repository) {
+		f := newRemovalFixture(t, repo)
+		staff, staffGroup := f.textChannel(t, "staff")
+		overwrite(t, repo, staff, overwriteOfARole, f.everyone, 0, api.PermViewChannel)
+		_, openGroup := f.textChannel(t, "general")
+		member := f.member(t, f.role(t, "mods", 5, api.PermManageMessages))
+		outsider := f.account(t) // not a member of the community
+		feed := func(group id.ID, a removalActor) *httptest.ResponseRecorder {
+			return doCBORAuth(f.h, http.MethodGet, removalPath(group), nil, a.token)
+		}
+		for _, caller := range []struct {
+			what string
+			a    removalActor
+		}{{"an account that is not a member", outsider}, {"a member whose device holds no leaf", member}} {
+			missing := feed(id.New(), caller.a)
+			if code, detail := refusal(t, missing.Body.Bytes()); missing.Code != http.StatusNotFound || code != codeNotFound || detail != detailNoSuchObject {
+				t.Fatalf("the feed of an unknown group, to %s = %d %s %q, want 404 %s %q", caller.what, missing.Code, code, detail, codeNotFound, detailNoSuchObject)
+			}
+			for _, group := range []struct {
+				what string
+				id   id.ID
+			}{{"a private channel's text group", staffGroup}, {"an open channel's text group", openGroup}} {
+				got := feed(group.id, caller.a)
+				if got.Code != missing.Code || !bytes.Equal(got.Body.Bytes(), missing.Body.Bytes()) {
+					t.Fatalf("the feed of %s, to %s = %d %x, want the unknown group's %d %x",
+						group.what, caller.what, got.Code, got.Body.Bytes(), missing.Code, missing.Body.Bytes())
+				}
+				for _, header := range []string{"Content-Type", "Cache-Control"} {
+					if g, w := got.Header().Get(header), missing.Header().Get(header); g != w {
+						t.Fatalf("the feed of %s, to %s has %s %q, want the unknown group's %q", group.what, caller.what, header, g, w)
+					}
+				}
+			}
+		}
+		// A device that holds a leaf in the group reads its feed.
+		if err := repo.ReplaceMembers(t.Context(), openGroup, 0, []store.MemberRow{{GroupID: openGroup, UserID: member.user.ID,
+			DeviceID: member.dev.ID, SignatureKey: member.dev.DSKPub}}); err != nil {
+			t.Fatalf("ReplaceMembers: %v", err)
+		}
+		if got := feed(openGroup, member); got.Code != http.StatusOK {
+			t.Fatalf("the feed of a group the caller's device is in = %d %x, want 200", got.Code, got.Body.Bytes())
+		}
+	})
+}
+
 // badSignatureOf is a removal request body with one bit of its signature flipped (the body's last byte).
 func badSignatureOf(body []byte) []byte {
 	out := bytes.Clone(body)
@@ -723,18 +772,17 @@ func TestAMuteWhoseCallCannotBeListedChangesNothing(t *testing.T) {
 	m := newMoveEnv(t, 0)
 	muters := createRole(t, m.e, m.cid, m.ownerTok, "muters", 11, api.PermMuteMembers)
 	grant(t, m.e, m.cid, m.ownerTok, m.mod, muters, http.StatusNoContent)
-	m.stub.mu.Lock()
-	m.stub.listFail = errors.New("stub SFU: the room cannot be listed")
-	m.stub.mu.Unlock()
+	m.listFails(errors.New("stub SFU: the room cannot be listed"))
 	// No channel denies the moderator: nothing is listed, so the failing SFU does not matter.
 	m.muted(t, "a mute no channel denies, while no room can be listed", m.member, m.modTok, 1, 0)
 	m.muted(t, "the unmute", m.member, m.modTok, 0, 0)
 	audited := len(voiceAudit(t, m.e))
 	// "voice" denies the moderator: whether the member is there decides, and it cannot be read.
 	overwrite(t, m.e.Repo, m.ch, overwriteOfARole, muters, 0, api.PermMuteMembers)
-	if status, _ := putVoiceMod(m.e, m.cid, m.member, m.modTok, 1, 0); status != http.StatusInternalServerError {
-		t.Fatalf("a mute a channel may deny, while its room cannot be listed = %d, want 500", status)
-	}
+	// The SFU is a dependency that is down for a moment, not a fault of the request: 503 with a retry delay.
+	m.unlisted(t, "a mute a channel may deny, while its room cannot be listed", func() (int, []byte) {
+		return putVoiceMod(m.e, m.cid, m.member, m.modTok, 1, 0)
+	})
 	// Where the member is gets read last. A request the body, the permission or the rank refuses is answered
 	// for that, and never reaches the room that cannot be listed.
 	if status, body := putVoiceMod(m.e, m.cid, m.member, m.modTok, 2, 0); status != http.StatusBadRequest {
@@ -752,6 +800,26 @@ func TestAMuteWhoseCallCannotBeListedChangesNothing(t *testing.T) {
 	if flags := m.flagsOf(t); len(flags) != 0 {
 		t.Fatalf("a mute that could not be decided stored %v", flags)
 	}
+	// The retry, once the room can be listed, gets the channel's answer: the member is there, so the deny refuses.
+	m.listFails(nil)
+	m.muteRefused(t, "the same mute once the room can be listed", m.member, m.modTok, 1, 0, detailNoPermission)
+}
+
+// unlisted fails unless act answers 503 E_UNAVAILABLE with a retry delay: what a mute or a move answers while the SFU
+// cannot list the room it has to read.
+func (m *moveEnv) unlisted(t *testing.T, what string, act func() (int, []byte)) {
+	t.Helper()
+	status, body := act()
+	if status != http.StatusServiceUnavailable || m.e.ErrCode(body) != "E_UNAVAILABLE" || retryAfterOf(t, body) == 0 {
+		t.Fatalf("%s = %d %x, want 503 E_UNAVAILABLE with retry_after_ms", what, status, body)
+	}
+}
+
+// listFails makes every listing of a room by the stub SFU fail with err (nil: list again).
+func (m *moveEnv) listFails(err error) {
+	m.stub.mu.Lock()
+	defer m.stub.mu.Unlock()
+	m.stub.listFail = err
 }
 
 // A channel hidden from the caller is never asked, so its room is never listed (protocol/09 "A channel's deny"). With
@@ -767,9 +835,7 @@ func TestAMuteNeverListsTheRoomOfAChannelHiddenFromTheCaller(t *testing.T) {
 	overwrite(t, m.e.Repo, m.ch, overwriteOfARole, everyone, 0, api.PermViewChannel)
 	overwrite(t, m.e.Repo, m.ch, overwriteOfAMember, m.member, api.PermViewChannel, 0)
 	overwrite(t, m.e.Repo, m.ch, overwriteOfARole, muters, 0, api.PermMuteMembers)
-	m.stub.mu.Lock()
-	m.stub.listFail = errors.New("stub SFU: the room cannot be listed")
-	m.stub.mu.Unlock()
+	m.listFails(errors.New("stub SFU: the room cannot be listed"))
 	before := len(m.stub.listedRooms())
 	m.muted(t, "a mute of a member in a hidden channel, while no room can be listed", m.member, m.modTok, 1, 0)
 	m.muted(t, "the deafen there", m.member, m.modTok, 1, 1)
@@ -780,9 +846,9 @@ func TestAMuteNeverListsTheRoomOfAChannelHiddenFromTheCaller(t *testing.T) {
 	// The same channel is asked once the moderator can view it: it denies them, so whether the member is there
 	// decides, and that cannot be read. This is what tells the mutes above passed for the view, not for the setup.
 	overwrite(t, m.e.Repo, m.ch, overwriteOfAMember, m.mod, api.PermViewChannel, 0)
-	if status, body := putVoiceMod(m.e, m.cid, m.member, m.modTok, 1, 0); status != http.StatusInternalServerError {
-		t.Fatalf("a mute once the moderator views the denying channel, while its room cannot be listed = %d %x, want 500", status, body)
-	}
+	m.unlisted(t, "a mute once the moderator views the denying channel, while its room cannot be listed", func() (int, []byte) {
+		return putVoiceMod(m.e, m.cid, m.member, m.modTok, 1, 0)
+	})
 	if listed := m.stub.listedRooms()[before:]; len(listed) != 1 || listed[0] != m.room {
 		t.Fatalf("a mute a viewable channel may deny listed %d rooms, want the channel's one", len(listed))
 	}
@@ -833,6 +899,31 @@ func TestMoveInAnUnviewableChannelAnswersAsIfItDidNotExist(t *testing.T) {
 		same("a disconnect in an unknown channel", status, body)
 		m.nothingRemoved(t, "a refused move")
 	})
+}
+
+// A move and a disconnect read the room's list to know which devices to cut. While the SFU cannot give it they answer
+// as the mute does, 503 with a retry delay, and cut and record nothing; the same request lands once the room can be
+// listed.
+func TestAMoveWhoseCallCannotBeListedIsUnavailable(t *testing.T) {
+	m := newMoveEnv(t, 0)
+	m.listFails(errors.New("stub SFU: the room cannot be listed"))
+	m.unlisted(t, "a move while the call's room cannot be listed", func() (int, []byte) { return m.move(m.member, m.to, m.modTok) })
+	m.unlisted(t, "a disconnect while the call's room cannot be listed", func() (int, []byte) { return m.disconnect(m.member, m.modTok) })
+	m.nothingRemoved(t, "a move whose call could not be listed")
+	if pending, to := afkMovedTo(t, m.e, m.cid, m.memberTok); pending != 0 || to != nil {
+		t.Fatalf("after a move whose call could not be listed = pending %d moved_to %v, want 0 and null", pending, to)
+	}
+	// A request the path, the channel or the rank refuses is still answered for that.
+	if status, body := m.move(m.member, id.New(), m.modTok); status != http.StatusNotFound {
+		t.Fatalf("a move into an unknown channel = %d %x, want 404", status, body)
+	}
+	if status, body := m.disconnect(userOf(t, m.e, m.ownerTok), m.modTok); status != http.StatusForbidden {
+		t.Fatalf("a disconnect of the owner = %d %x, want 403", status, body)
+	}
+	m.listFails(nil)
+	if status, body := m.move(m.member, m.to, m.modTok); status != http.StatusNoContent {
+		t.Fatalf("the same move once the room can be listed = %d %s, want 204", status, m.e.ErrCode(body))
+	}
 }
 
 // ---- the rank rule and the administrator, for all three ----

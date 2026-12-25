@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/livekit/protocol/livekit"
@@ -75,7 +76,8 @@ type voiceModerationEntry struct {
 // the request is refused while the target sits in a voice channel the actor can view and that
 // denies the actor mute_members (channelDeniesMute). That is read last, once the body, the
 // community-wide permission and the rank have passed, and never for a channel hidden from the
-// actor, so the answer does not tell where the target is. Each flag that changed is one feed event
+// actor, so the answer does not tell where the target is; a room that has to be read and that the
+// SFU cannot list is 503 E_UNAVAILABLE (callUnlisted). Each flag that changed is one feed event
 // and one audit_log row, in the transaction that writes the row; after the commit the target's live
 // call grants are recomputed and pushed, and the community is nudged with op 54 so clients re-read
 // the list. Moderator state never rides op 50 voice_state.
@@ -166,10 +168,15 @@ func (h *Calls) voiceModerationPut(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// errCallUnlisted is channelDeniesMute's error for a live call whose devices could not be read. It
-// stands in for the cause, because the SFU's error names the room, a room's name holds its call's
-// id, and voiceModerationFail logs the error it is given.
-var errCallUnlisted = errors.New("a live call of the community could not be listed")
+// callUnlisted is what a mute, a move and a disconnect answer while the SFU cannot list the room of
+// a live call they have to read: 503 E_UNAVAILABLE with the retry delay a busy call answers (lock).
+// The SFU is a dependency that is down for a moment; nothing was decided, cut or recorded, so the
+// same request can be sent again. The SFU's own error is neither answered nor logged, because it
+// names the room and a room's name holds its call's id: the log line says only that it happened.
+func (h *Calls) callUnlisted(ctx context.Context) error {
+	h.log.WarnContext(ctx, "voice moderation: the SFU could not list a live call's room")
+	return server.Unavailable(uint64(callLockWait/time.Millisecond), "the call cannot be read right now; retry shortly")
+}
 
 // channelDeniesMute is the one thing a channel's overwrites do to a server mute, a server deafen
 // and their undo: take the right away. It answers 403 "missing permission" while m's target has a
@@ -182,8 +189,8 @@ var errCallUnlisted = errors.New("a live call of the community could not be list
 //   - a channel the actor cannot view is never asked and its room is never listed, so the answer,
 //     its timing included, is the same wherever a hidden channel may hold the target;
 //   - the SFU is asked only about a channel that does deny the actor, with the reads voiceCut makes
-//     (liveCallOf, voiceDevicesOf). A room that cannot be listed then is an error (errCallUnlisted),
-//     so nothing is decided on a guess. Without an SFU nobody is in a call.
+//     (liveCallOf, voiceDevicesOf). A room that cannot be listed then is 503 E_UNAVAILABLE
+//     (callUnlisted), so nothing is decided on a guess. Without an SFU nobody is in a call.
 //
 // It runs before the transaction and not again under the community lock: the SFU cannot be asked
 // there, and a deny that commits in between only refuses what was allowed a moment earlier. The
@@ -216,7 +223,7 @@ func (h *Calls) channelDeniesMute(ctx context.Context, m moderation) error {
 		}
 		devs, err := h.voiceDevicesOf(ctx, row.LivekitRoom, m.target)
 		if err != nil {
-			return errCallUnlisted
+			return err
 		}
 		if len(devs) > 0 {
 			return server.Errorf(server.CodeForbidden, "missing permission")
@@ -353,7 +360,8 @@ func (h *Calls) voiceDisconnect(w http.ResponseWriter, r *http.Request) { h.voic
 // voiceCut is the move and the disconnect. Who may: move_members in {id} (and, for a move, in the
 // destination) as ResolveChannel resolves it, with overwrites, and the rank rule of outranks; both
 // are checked again under the community lock before anything is cut. The member's devices are the
-// ones {id}'s live room lists (404 when none). A move is refused 409 E_CALL_FULL when the
+// ones {id}'s live room lists (404 when none, 503 E_UNAVAILABLE while the SFU cannot list the room:
+// callUnlisted). A move is refused 409 E_CALL_FULL when the
 // destination's live call is full, and 403 when the member could not view or connect there. Each
 // device is cut as moveAFK cuts one; when at least one cut lands, one feed event and one audit row
 // are written and the Bot's feed is told. A refused removal is answered as an error.
@@ -551,13 +559,14 @@ func (h *Calls) voiceModChannel(ctx context.Context, actor, chID id.ID) (store.C
 }
 
 // voiceDevicesOf is user's devices among room's participants (the base identity before "#"), each
-// once, in the room's order. A device read that fails is returned, so nobody is cut on a guess.
+// once, in the room's order. A room the SFU cannot list is callUnlisted's 503, and a device read
+// that fails is returned, so nobody is muted or cut on a guess.
 func (h *Calls) voiceDevicesOf(ctx context.Context, room string, user id.ID) ([]id.ID, error) {
 	listCtx, cancel := sfuCtx(ctx)
 	parts, err := h.sfu.Participants(listCtx, room)
 	cancel()
 	if err != nil {
-		return nil, err
+		return nil, h.callUnlisted(ctx)
 	}
 	var out []id.ID
 	for _, p := range parts {

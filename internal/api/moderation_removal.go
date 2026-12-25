@@ -327,7 +327,9 @@ func (h *moderationRemovalAPI) list(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !member {
-		server.WriteError(w, server.Errorf(server.CodeNotFound, "moderation removal feed not found"))
+		// The answer an unknown group gets, byte for byte: the route does not tell a community's text group, a private
+		// channel's included, from no group.
+		server.WriteError(w, notFound(store.ErrNotFound))
 		return
 	}
 	// Every current group member needs the proof feed to recover permanent local
