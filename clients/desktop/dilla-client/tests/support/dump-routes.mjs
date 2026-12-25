@@ -8,7 +8,7 @@
 //   auth      false when the route is sent without the bearer
 //   maxBody   the `maxBodyBytes` bound on a success answer when it is a literal (or a product of literals), else null
 //   ok        the statuses the route lists in its `ok` option, sorted; [] when it uses the default 200/201/204
-//   transport 'socket' when socket-routes.ts sends the route as a gateway request frame (the instance does not serve it
+//   transport 'socket' when socket-routes.json sends the route as a gateway request frame (the instance does not serve it
 //             over HTTP), else 'http'
 //   slots     each `{name}` of the path before any `?`, in order, with the routes.ts check that built it:
 //             'id' (id()), 'digest' (digest()), 'count' (count()), 'kind' (kindOf()), 'hex' (a bare toHex()),
@@ -28,11 +28,10 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 
 const ts = createRequire(join(root, 'package.json'))('typescript-api');
 const snake = (s) => s.replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
 
-// routes.ts and negotiate-session.ts are the frozen copies under reference/web-client; socket-routes.ts is the
+// routes.ts and negotiate-session.ts are the frozen copies under reference/web-client; socket-routes.json is the
 // protocol's own manifest.
 function load(file) {
-  const dir = file === 'socket-routes.ts' ? 'protocol' : 'clients/desktop/reference/web-client/client-core/http';
-  const text = readFileSync(join(root, dir, file), 'utf8');
+  const text = readFileSync(join(root, 'clients/desktop/reference/web-client/client-core/http', file), 'utf8');
   return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
 }
 const FILES = ['routes.ts', 'negotiate-session.ts'];
@@ -203,16 +202,9 @@ function dump() {
     };
     walk(load(f));
   }
-  // socket-routes.ts: Go ServeMux matching of SOCKET_ROUTES against the path template.
-  const socketRoutes = [];
-  const findSocketTable = (n) => {
-    if (ts.isVariableDeclaration(n) && n.name.getText() === 'SOCKET_ROUTES') {
-      for (const e of n.initializer.elements) socketRoutes.push({ method: valueOf(prop(e, 'method')).text, pattern: valueOf(prop(e, 'pattern')).text });
-    }
-    ts.forEachChild(n, findSocketTable);
-  };
-  findSocketTable(load('socket-routes.ts'));
-  if (socketRoutes.length < 50) throw new Error('SOCKET_ROUTES was not read');
+  // socket-routes.json: Go ServeMux matching of its socket list against the path template.
+  const socketRoutes = JSON.parse(readFileSync(join(root, 'protocol', 'socket-routes.json'), 'utf8')).socket;
+  if (socketRoutes.length < 50) throw new Error('its socket list was not read');
   const matches = (segments, parts) => {
     for (let i = 0; i < segments.length; i++) {
       const segment = segments[i];

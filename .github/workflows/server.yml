@@ -107,7 +107,7 @@ jobs:
       - run: npm ci
       - run: npm run test:bot-ops-check
       - run: npm run check:bot-ops
-      # The app's socket route manifest (protocol/socket-routes.ts) and the Bot's SocketRoutes against dillad's
+      # The app's socket route manifest (protocol/socket-routes.json) and the Bot's SocketRoutes against dillad's
       # Socket registrations, and the checker's own tests.
       - run: npm run test:socket-routes-check
       - run: npm run check:socket-routes

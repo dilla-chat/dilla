@@ -27,3 +27,54 @@ reference implementation of the pure-function parts of these documents (`vectors
 the files and what each one tests). An implementation conforms to a document when it reproduces
 every vector in the files that document names. CI regenerates the vectors on every change and
 fails if the committed files differ. `permissions.json` is not generated: it is frozen from the Go resolver (`internal/api/perm.go`), which is the reference, and is checked by `internal/api/perm_vectors_test.go` and the desktop client's port (`clients/desktop/dilla-client/src/features/server_admin.rs`).
+
+## Socket route manifest
+
+`socket-routes.json` lists every authenticated or public `/v1` and `/hooks` route by where the instance serves it. `09`
+§ Socket requests is the normative text; the file is the same split as data, for the checks. Each entry is a method and a
+Go `ServeMux` path pattern (`{name}` is one segment, `{name...}` the rest). The file has three lists:
+
+- **`socket`**: routes sent as request frames (op 59, answered by op 60). They have no HTTP form, so there is no
+  fallback.
+- **`httpOnly`**: routes that stay on HTTP: before a session exists, large binary bodies, and unauthenticated or public
+  routes, plus the rulings' additions (negotiate, the `F` allow-list, backup chunks and GIF media).
+- **`preGateway`**: the `httpOnly` routes a client also calls with a session while no gateway carries its requests. An
+  entry here must never move to `socket` (ruling C1).
+
+`npm run check:socket-routes` and `TestSocketRouteManifestMatchesTheMux` (`internal/dillad`) hold the file to dillad's
+registrations, in both directions: a new route is added here in the change that registers it.
+`TestHTTPOnlyListIsExactlyTheStaysOnHTTPList` and `TestBotRuntimeRoutesAreSocketOnly` pin the two sides, and the desktop
+client's route table is held to the file by `route_table_matches_the_server_manifest`
+(`clients/desktop/dilla-client/tests/http.rs`).
+
+Notes on single routes:
+
+| Route | Note |
+|---|---|
+| `GET /v1/backups/index` | the index of backup kinds 2 to 7, paged by `?after_kind=&after_device=&after_seq=`; the objects stay on HTTP |
+| `/v1/bot-runtime/…` in `socket` | the Bot sends them on its own socket; the app never calls them |
+| `/v1/bot-runtime/…` in `httpOnly` | the Bot's enrollment: the runtime credential's routes run before and outside any device session, and the credential finalize runs while the installation is enrolling, when the gateway admits only a joining or ready Bot |
+| `GET /v1/communities/{id}/assets`, `…/assets-group` | the asset references and the assets group id (wire 8); the sealed bodies, `…/assets/{blob_id}`, stay on HTTP like the channel blobs |
+| `GET /v1/users/{user_id}/avatar` | a user's profile picture references (wire 9); the sealed bodies, `…/avatar/{blob_id}`, stay on HTTP like the asset bodies |
+| `PUT /v1/channels/{id}/history-blobs/{blob_id}` | a history bundle part's raw bytes |
+| `GET /v1/communities/{community}/bot/webhook-avatars/{avatar}` | image bytes, like GIF media |
+| `POST /hooks/{webhook_id}/{secret}` | incoming webhooks: public, never called by the app |
+
+Why each `preGateway` route is called without a gateway. "Start-up" is what a signed-in client does before it opens its
+gateway; "factor setup" is the phase of an account that owes a second factor, which has no gateway; "after the gateway
+stopped" is sign-out and forgetting a device.
+
+| Route | Called |
+|---|---|
+| `GET /v1/instance` | start-up: the instance signer's pin check; and before each gateway ticket |
+| `PUT /v1/users/{user_id}/device-list` | start-up: publishing the device list; after the gateway stopped: sign-out's self-revoking list |
+| `GET /v1/users/{user_id}/device-list` | start-up: the served head after a `409`, and refreshing the own list with its history pages |
+| `GET /v1/auth/factors` | start-up: whether the account owes a factor |
+| `GET /v1/instance/limits`, `GET` and `POST /v1/keypackages` | sign-up: the first KeyPackage top-up reads the limits and the device's count, and publishes before any join |
+| `GET /v1/backups`, `GET` and `PUT /v1/backups/{kind}/{chunk_seq}` | start-up: listing, reading, storing and repairing the backup objects |
+| `GET /v1/accounts/me` | sign-up reads its own account before it is ready |
+| `POST /v1/gateway/ticket` | mints the ticket that opens the socket |
+| `POST /v1/devices/{device_id}/sessions/challenge`, `POST …/sessions` | start-up: renewing or establishing the session, and enrolment's pending session |
+| `DELETE /v1/devices/{device_id}/sessions` | after the gateway stopped (also from factor setup and a revoked device): ending the sessions |
+| `POST /v1/auth/totp/enroll`, `POST /v1/auth/totp/confirm` | factor setup: enrolling an authenticator app and confirming its first code |
+| `POST /v1/auth/passkey/register/begin`, `…/finish` | factor setup: registering a passkey |

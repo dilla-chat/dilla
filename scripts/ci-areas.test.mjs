@@ -93,7 +93,7 @@ test('a Go server PR runs no desktop build, only the Linux integration shard', (
 });
 
 test('core/, protocol/ (not its Markdown), Cargo.lock and rust-toolchain.toml run both products', () => {
-  for (const file of ['core/dilla-core/src/lib.rs', 'protocol/vectors/x.json', 'protocol/socket-routes.ts', 'packages/protocol-vectors/src/x.ts', 'Cargo.lock', 'rust-toolchain.toml']) {
+  for (const file of ['core/dilla-core/src/lib.rs', 'protocol/vectors/x.json', 'protocol/socket-routes.json', 'packages/protocol-vectors/src/x.ts', 'Cargo.lock', 'rust-toolchain.toml']) {
     const outputs = areasFor([file]);
     assert.ok(outputs.server && outputs.desktop && outputs.shared, file);
     assert.deepEqual(gpuiLinuxShards('pull_request', outputs), ['client', 'desktop', 'media'], file);

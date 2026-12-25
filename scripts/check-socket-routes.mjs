@@ -3,26 +3,26 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Drift guard for the socket route manifest (Bot v2). protocol/socket-routes.ts says which
+ * Drift guard for the socket route manifest (Bot v2). protocol/socket-routes.json says which
  * authenticated routes the app sends over the gateway socket; the instance serves a moved route there only, so the two
  * must agree exactly. This fails when:
- *   - a Go `Socket*` registration is missing from SOCKET_ROUTES (the app would still use HTTP, which no longer serves it);
- *   - a SOCKET_ROUTES entry has no Go `Socket*` registration (the app would send a request nothing answers);
- *   - a Go HTTP /v1 or /hooks registration is in neither HTTP_ONLY_ROUTES nor SOCKET_ROUTES (unclassified; /hooks/ is
+ *   - a Go `Socket*` registration is missing from the socket list (the app would still use HTTP, which no longer serves it);
+ *   - a socket-list entry has no Go `Socket*` registration (the app would send a request nothing answers);
+ *   - a Go HTTP /v1 or /hooks registration is in neither the httpOnly nor the socket list (unclassified; /hooks/ is
  *     the incoming webhooks' public route);
- *   - an HTTP_ONLY_ROUTES entry has no Go HTTP registration (stale), or an entry is listed twice;
+ *   - an httpOnly-list entry has no Go HTTP registration (stale), or an entry is listed twice;
  *   - the Bot's SocketRoutes (internal/bot/client/socket_routes.go) names a route the instance does not serve on the socket;
- *   - a PRE_GATEWAY_ROUTES entry (called before the gateway exists, ruling C1) is in SOCKET_ROUTES, or is stale.
+ *   - a preGateway-list entry (called before the gateway exists, ruling C1) is in the socket list, or is stale.
  * Go registrations are read from source: string literals and local variables or constants assigned one, joined by +.
  * Every production /v1 registration is written that way; internal/dillad TestSocketRouteManifestMatchesTheMux checks the
  * same rules against the composed mux.
  */
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const MANIFEST = 'protocol/socket-routes.ts';
+const MANIFEST = 'protocol/socket-routes.json';
 const BOT_ROUTES = 'internal/bot/client/socket_routes.go';
 const GO_DIRS = ['internal', 'cmd'];
-const LISTS = ['SOCKET_ROUTES', 'HTTP_ONLY_ROUTES'];
-const PRE_GATEWAY = 'PRE_GATEWAY_ROUTES';
+const LISTS = ['socket', 'httpOnly'];
+const PRE_GATEWAY = 'preGateway';
 const PATTERN = /^(GET|HEAD|POST|PUT|PATCH|DELETE) \/\S*$/;
 const TERM = String.raw`(?:"[^"]*"|[A-Za-z_][A-Za-z0-9_]*)`;
 const CALL = new RegExp(String.raw`\.(HandleFunc|Handle|SocketAuthedWithCap|SocketAuthed|SocketWithCap|Socket)\(\s*(${TERM}(?:\s*\+\s*${TERM})*)\s*,`, 'g');
@@ -61,13 +61,20 @@ export function goRoutes(files) {
   return { http, socket };
 }
 
-/** The lists of socket-routes.ts, each as `METHOD /pattern` keys in file order. */
+/** The three lists of socket-routes.json, each as `METHOD /pattern` keys in file order. Throws on any other shape, so a
+ *  misspelt list or field cannot drop routes from the check. */
 export function manifest(source) {
+  const data = JSON.parse(source);
+  const names = [...LISTS, PRE_GATEWAY];
+  for (const name of Object.keys(data)) if (!names.includes(name)) throw new Error(`unknown list ${name}`);
   const lists = {};
-  for (const name of [...LISTS, PRE_GATEWAY]) {
-    const m = new RegExp(`export const ${name}: readonly SocketRoute\\[\\] = \\[([\\s\\S]*?)\\n\\];`).exec(source);
-    if (!m) throw new Error(`${name} array literal not found`);
-    lists[name] = [...m[1].matchAll(/\{\s*method:\s*'([A-Z]+)',\s*pattern:\s*'([^']+)'\s*\}/g)].map((e) => `${e[1]} ${e[2]}`);
+  for (const name of names) {
+    if (!Array.isArray(data[name])) throw new Error(`${name} is not a list`);
+    lists[name] = data[name].map((entry) => {
+      const key = `${entry?.method} ${entry?.pattern}`;
+      if (!PATTERN.test(key) || Object.keys(entry).length !== 2) throw new Error(`${name}: not a {method, pattern} entry: ${JSON.stringify(entry)}`);
+      return key;
+    });
   }
   return lists;
 }
@@ -81,18 +88,18 @@ export function botSocketRoutes(source) {
 
 export function problems(go, lists, bot = []) {
   const found = [];
-  const socketList = new Set(lists.SOCKET_ROUTES);
+  const socketList = new Set(lists.socket);
   for (const key of go.socket) {
-    if (!socketList.has(key)) found.push(`${key} is registered with Socket in Go but is not in SOCKET_ROUTES`);
+    if (!socketList.has(key)) found.push(`${key} is registered with Socket in Go but is not in the socket list`);
   }
-  for (const key of lists.SOCKET_ROUTES) {
-    if (!go.socket.has(key)) found.push(`${key} is in SOCKET_ROUTES but has no Go Socket registration`);
+  for (const key of lists.socket) {
+    if (!go.socket.has(key)) found.push(`${key} is in the socket list but has no Go Socket registration`);
   }
-  const classified = new Set([...lists.SOCKET_ROUTES, ...lists.HTTP_ONLY_ROUTES]);
+  const classified = new Set([...lists.socket, ...lists.httpOnly]);
   for (const key of go.http) {
-    if (!classified.has(key)) found.push(`${key} is registered on HTTP in Go but is in neither HTTP_ONLY_ROUTES nor SOCKET_ROUTES`);
+    if (!classified.has(key)) found.push(`${key} is registered on HTTP in Go but is in neither the httpOnly nor the socket list`);
   }
-  for (const key of lists.HTTP_ONLY_ROUTES) if (!go.http.has(key)) found.push(`${key} is in HTTP_ONLY_ROUTES but has no Go HTTP registration`);
+  for (const key of lists.httpOnly) if (!go.http.has(key)) found.push(`${key} is in the httpOnly list but has no Go HTTP registration`);
   const seen = new Map();
   for (const name of LISTS) {
     for (const key of lists[name]) {
@@ -101,8 +108,8 @@ export function problems(go, lists, bot = []) {
     }
   }
   for (const key of lists[PRE_GATEWAY]) {
-    if (socketList.has(key)) found.push(`${key} is in PRE_GATEWAY_ROUTES (called before the gateway exists) and must stay on HTTP, but it is in SOCKET_ROUTES`);
-    if (!go.http.has(key)) found.push(`${key} is in PRE_GATEWAY_ROUTES but has no Go HTTP registration`);
+    if (socketList.has(key)) found.push(`${key} is in the preGateway list (called before the gateway exists) and must stay on HTTP, but it is in the socket list`);
+    if (!go.http.has(key)) found.push(`${key} is in the preGateway list but has no Go HTTP registration`);
   }
   for (const key of bot) {
     if (!go.socket.has(key)) found.push(`${key} is in the Bot's SocketRoutes (${BOT_ROUTES}) but the instance does not serve it on the socket`);
