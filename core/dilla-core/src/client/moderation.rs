@@ -60,11 +60,15 @@ const MANUAL_EVIDENCE_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
 /// How long after a warning was accepted the Bot takes its case (`protocol/10`, operation 61).
 const WARNING_CASE_LIFETIME_SECS: u64 = 90 * 24 * 60 * 60;
 
-/// An outbox of manual evidence: its table, the column of a row's own request id, and the state of a settled row.
+/// An outbox of manual evidence: its table, the column of a row's own request id, and the state of a settled row. In the
+/// state before it the instance has accepted the action and only the copy for the moderation log is owed.
 struct EvidenceOutbox {
     table: &'static str,
     key: &'static str,
     settled: i64,
+    /// Orders accepted rows by when the instance accepted them. A removal's row does not keep that time; the instance takes
+    /// a proof only within 30 seconds of `created_at`, so that stands for it.
+    accepted_order: &'static str,
     full: &'static str,
 }
 
@@ -72,23 +76,28 @@ const REMOVALS: EvidenceOutbox = EvidenceOutbox {
     table: "app_manual_removal_evidence",
     key: "proof_request_id",
     settled: 3,
+    accepted_order: "created_at",
     full: "manual removal evidence outbox is full",
 };
 const WARNINGS: EvidenceOutbox = EvidenceOutbox {
     table: "app_manual_warning_evidence",
     key: "request_id",
     settled: 2,
+    accepted_order: "accepted_at",
     full: "manual warning evidence outbox is full",
 };
 
 impl EvidenceOutbox {
-    /// Makes room for one more row. Unsettled rows are never dropped: at their limit the new one is refused. A settled row
-    /// is a local record, read only when its own random request id comes again, so at the total limit the oldest go.
+    /// Makes room for one more row. At the limit of unsettled rows the one accepted first goes: its action stands, and what
+    /// nobody took from it in that time (no Bot, or one that keeps no such log) must not stop the next action. Rows
+    /// without the instance's answer are never dropped: when all are such, the new one is refused. A settled row is a local
+    /// record, read only when its own random request id comes again, so at the total limit the oldest go.
     fn make_room(&self, c: &rusqlite::Connection) -> Result<(), ClientError> {
         let Self {
             table,
             key,
             settled,
+            accepted_order,
             full,
         } = self;
         let count = |which: &str| -> Result<i64, ClientError> {
@@ -96,19 +105,21 @@ impl EvidenceOutbox {
             Ok(c.query_row(&sql, [], |r| r.get(0))
                 .map_err(StorageError::from)?)
         };
-        if count(&format!("state<{settled}"))? >= MANUAL_EVIDENCE_PENDING_MAX {
+        let drop_first = |state: i64, order: &str, over: i64| -> Result<usize, ClientError> {
+            let first = format!(
+                "SELECT {key} FROM {table} WHERE state={state} ORDER BY {order},{key} LIMIT ?1"
+            );
+            let sql = format!("DELETE FROM {table} WHERE {key} IN ({first})");
+            Ok(c.execute(&sql, [over]).map_err(StorageError::from)?)
+        };
+        if count(&format!("state<{settled}"))? >= MANUAL_EVIDENCE_PENDING_MAX
+            && drop_first(settled - 1, accepted_order, 1)? == 0
+        {
             return Err(ClientError::new(super::error::E_CORE_LIMIT, *full));
         }
         let over = count("1")? + 1 - MANUAL_EVIDENCE_TOTAL_MAX;
         if over > 0 {
-            let oldest = format!(
-                "SELECT {key} FROM {table} WHERE state={settled} ORDER BY created_at,{key} LIMIT ?1"
-            );
-            c.execute(
-                &format!("DELETE FROM {table} WHERE {key} IN ({oldest})"),
-                [over],
-            )
-            .map_err(StorageError::from)?;
+            drop_first(*settled, "created_at", over)?;
         }
         Ok(())
     }
@@ -693,14 +704,28 @@ impl ClientCore {
         })?)
     }
 
-    /// Drops a warning whose case will never be stored: the instance or the Bot refused it, or no Bot takes one. The reason
-    /// leaves this device with it, and the request id is free again. A stored case's record stays.
+    /// The instance refused a warning: drops it, with its reason, and the request id is free again. One already accepted
+    /// stays, as an accepted removal does ([`ClientCore::reject_manual_removal`]).
+    pub fn reject_manual_warning(&mut self, request_id: &[u8; 16]) -> Result<(), ClientError> {
+        self.drop_manual_warning(request_id, 0)
+    }
+
+    /// Drops a warning whose case will never be stored: the Bot refused it, or no Bot takes one. The reason leaves this
+    /// device with it, and the request id is free again. A stored case's record stays.
     pub fn retire_manual_warning(&mut self, request_id: &[u8; 16]) -> Result<(), ClientError> {
+        self.drop_manual_warning(request_id, 1)
+    }
+
+    fn drop_manual_warning(
+        &mut self,
+        request_id: &[u8; 16],
+        last_state: i64,
+    ) -> Result<(), ClientError> {
         self.write(|_, unit| {
             Ok(unit.with_conn(|c| {
                 c.execute(
-                    "DELETE FROM app_manual_warning_evidence WHERE request_id=?1 AND state<2",
-                    [request_id.as_slice()],
+                    "DELETE FROM app_manual_warning_evidence WHERE request_id=?1 AND state<=?2",
+                    rusqlite::params![request_id.as_slice(), last_state],
                 )
                 .map_err(StorageError::from)?;
                 Ok(())
