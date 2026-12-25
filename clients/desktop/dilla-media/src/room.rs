@@ -501,6 +501,16 @@ pub struct StreamKey {
     pub kind: ShareKind,
 }
 
+/// What libwebrtc's receive stream of one remote video has counted since it was created ([`Call::received_video`]). A
+/// rebuilt stream counts from zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReceivedVideo {
+    /// Key frames it asked for (PLIs).
+    pub plis: u32,
+    /// Frames it decoded.
+    pub decoded: u32,
+}
+
 /// Every verified remote video stream's newest frame.
 pub type RemoteVideos = BTreeMap<StreamKey, RemoteFrame>;
 
@@ -2229,10 +2239,10 @@ impl Call {
             .collect()
     }
 
-    /// The video this device receives now: for each remote camera or screen it is subscribed to, how many key frames
-    /// its receive stream has asked for (the PLI count of the inbound statistics). The check that an event rebuilt no
-    /// watched video: libwebrtc starts a rebuilt receive stream without a key frame, so it asks for one. Logs nothing.
-    pub async fn received_video(&self) -> Vec<(StreamKey, u32)> {
+    /// The video this device receives now: the inbound statistics of each remote camera or screen it is subscribed to.
+    /// The check that an event rebuilt no watched video: libwebrtc starts a rebuilt receive stream without a key frame,
+    /// so it asks for one, and with its counts at zero. Logs nothing.
+    pub async fn received_video(&self) -> Vec<(StreamKey, ReceivedVideo)> {
         use livekit::webrtc::stats::RtcStats;
         let Ok(stats) = self.room().get_stats().await else {
             return Vec::new();
@@ -2264,7 +2274,13 @@ impl Call {
                 RtcStats::InboundRtp(i) if i.stream.kind == "video" => tracks
                     .iter()
                     .find(|(id, _)| *id == i.inbound.track_identifier)
-                    .map(|(_, stream)| (stream.clone(), i.inbound.pli_count)),
+                    .map(|(_, stream)| {
+                        let received = ReceivedVideo {
+                            plis: i.inbound.pli_count,
+                            decoded: i.inbound.frames_decoded,
+                        };
+                        (stream.clone(), received)
+                    }),
                 _ => None,
             })
             .collect()

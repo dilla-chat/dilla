@@ -763,6 +763,28 @@ fn three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new
     accounted(&mut b, &[&a_dev, &c_dev]);
 }
 
+/// Whether a watched video's receive stream was replaced between two readings, by its decoded frames. `decoded` is what
+/// the stream itself counted before and after: a rebuilt one starts at zero. `shown` is what the app was given, which
+/// goes on across a rebuild. So one stream decodes at least as many frames as were shown in between (two are allowed
+/// for statistics that are a moment old), and a rebuilt one falls short by what the first had decoded, however long
+/// the time in between.
+fn rebuilt(decoded: (u64, u64), shown: (u64, u64)) -> bool {
+    let grew = |(before, after): (u64, u64)| after as i64 - before as i64;
+    grew(decoded) < grew(shown) - 2
+}
+
+/// [`rebuilt`] sees a rebuild after a short wait and after a long one, where the new stream's count has passed the old
+/// one's, and does not take an old reading for one.
+#[test]
+fn a_rebuilt_receive_stream_is_seen_by_its_decoded_frames() {
+    // One stream: 32 decoded before, then 30 or 450 more shown.
+    assert!(!rebuilt((32, 63), (31, 62)));
+    assert!(!rebuilt((32, 480), (31, 481)));
+    // Rebuilt right after the first reading, and since then every shown frame decoded by the new stream.
+    assert!(rebuilt((32, 31), (31, 62)));
+    assert!(rebuilt((32, 450), (31, 481)));
+}
+
 /// Starting a camera rebuilds none of the videos being watched. A participant's first video publish comes with a start
 /// bitrate for libwebrtc. LiveKit's SDK wrote it into the offer, into every video section, the receive-only sections
 /// of the watched videos included, and libwebrtc then rebuilt each of their receive streams: every watched video
@@ -773,7 +795,7 @@ fn three_peers_decode_each_other_and_a_join_and_a_leave_move_everyone_to_the_new
 /// her camera asks for no key frame: a rebuilt stream starts without one and asks at once, which is how this test
 /// fails on upstream's SDK. The count is compared with the one before Bob's share and not with 0, because a first key
 /// frame that is slow to decode on a loaded machine is asked for again, which is no rebuild. A rebuilt stream counts
-/// from zero, so equal counts can hide a rebuild in a run where the first stream had already asked.
+/// from zero, so in such a run equal counts could hide a rebuild; the decoded frames show it then ([`rebuilt`]).
 #[test]
 #[ignore = "needs dilla-testhost (Go) and the WASI core"]
 fn starting_a_camera_does_not_rebuild_the_videos_being_watched() {
@@ -794,9 +816,12 @@ fn starting_a_camera_does_not_rebuild_the_videos_being_watched() {
         a.next("share", Duration::from_secs(15))["error"],
         Value::Null
     );
-    sees_cameras(&mut b, &[(&a_dev, 5)], "Bob sees Alice's camera");
-    let asked_before = b
-        .camera_plis(&a_dev)
+    // 30 frames: a rebuilt stream's count falls short by as many.
+    sees_cameras(&mut b, &[(&a_dev, 30)], "Bob sees Alice's camera");
+    // The decoded count is read before the shown one here and after it below, so a frame between the two readings never
+    // looks like a missing one.
+    let (asked_before, decoded_before) = b
+        .camera_counts(&a_dev)
         .expect("Bob's statistics name the camera he decodes");
     let shown_before = cameras(&mut b)[&a_dev].0;
 
@@ -814,12 +839,18 @@ fn starting_a_camera_does_not_rebuild_the_videos_being_watched() {
         &[(&a_dev, shown_before + 30)],
         "Bob goes on seeing Alice's camera after he started his own",
     );
-    let asked_after = b
-        .camera_plis(&a_dev)
+    let shown_after = cameras(&mut b)[&a_dev].0;
+    let (asked_after, decoded_after) = b
+        .camera_counts(&a_dev)
         .expect("Bob's statistics still name Alice's camera");
     assert_eq!(
         asked_after, asked_before,
         "Bob's receive stream for Alice's camera asked for a key frame when he started his own camera: it was rebuilt"
+    );
+    assert!(
+        !rebuilt((decoded_before, decoded_after), (shown_before, shown_after)),
+        "Bob's receive stream for Alice's camera was rebuilt when he started his own: it decoded {decoded_before} frames \
+         before and {decoded_after} after, and he was shown {shown_before} and {shown_after}"
     );
 }
 

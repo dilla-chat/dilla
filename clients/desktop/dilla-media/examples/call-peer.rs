@@ -36,7 +36,8 @@
 //!   unappaudio                                stops it (prints {"event":"unappaudio"})
 //!   sent                                      prints {"event":"sent","video":[[mime,bytes],...]}: the outbound video
 //!   received                                  prints {"event":"received","video":{"<device>:<Camera|Screen>":
-//!                                             {"plis":n}}}: the key frames asked for, for each inbound video
+//!                                             {"plis":n,"decoded":n}}}: the key frames asked for and the frames
+//!                                             decoded, for each inbound video
 //!   videos                                    prints each verified remote video stream
 //!   quit
 //! stdout: one JSON object per line ({"event": ...}); {"event":"ended","code":...} once the room ends on its own.
@@ -558,7 +559,10 @@ async fn main() {
                     .received_video()
                     .await
                     .into_iter()
-                    .map(|(k, plis)| (format!("{}:{:?}", k.device, k.kind), json!({"plis": plis})))
+                    .map(|(k, v)| {
+                        let counts = json!({"plis": v.plis, "decoded": v.decoded});
+                        (format!("{}:{:?}", k.device, k.kind), counts)
+                    })
                     .collect();
                 emit(json!({"event": "received", "video": video}));
             }
