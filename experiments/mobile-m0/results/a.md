@@ -1,16 +1,21 @@
 # Spike (a): the Rust core behind a binding, on a phone
 
-Nothing has run on a phone or an emulator yet. The store is ready: `m0-seed offline` makes it and `m0-seed measure` is the
-method every device follows (`crates/m0-seed/src/measure.rs`).
+The core has run on the Android emulator, and on no phone yet. The store is ready: `m0-seed offline` makes it and
+`m0-seed measure` is the method every device follows (`crates/m0-seed/src/measure.rs`).
 
 | id | device | build | measured | n | verdict |
 |---|---|---|---|---|---|
 | a1 | – | – | – ms | 0 | NOT MEASURED |
 | a2 | – | – | – ms | 0 | NOT MEASURED |
 | a3 | – | – | – count | 0 | NOT MEASURED |
-| a4 | – | – | – count | 0 | NOT MEASURED |
+| a4 | android-emulator | release | 1 count | 1 | GO |
 
 Limits this plan set itself: a3, a4.
+
+a4 measured on: Google sdk_gphone64_x86_64, Android 15 (API 35), x86_64, build `b529c86fb`. One `selftest_group_round`
+answered `created 1, joined 1, read_back 2`: this device made a group that the other joined, joined one that the other had
+made, and in both groups each read the other's message. Both people are in-memory cores in the app's process, with
+dilla-core's test server; no network and no stored file has a part in it.
 
 ## Not the verdict
 
@@ -54,6 +59,47 @@ What the times include:
 
 The process that read the pages held at most 12.0 MB. Two earlier runs of the same measured code, at loads 4.87 and 3.72,
 gave 22.98 and 18.65 ms for the slowest open, and 30.31 and 31.62 ms for the slowest page. Linux is under both limits.
+
+### The Android emulator
+
+Device `android-emulator`: the one of a4, on the computer of the baseline, 4 processors and 4 GB, at the lowest priority
+(`nice` 19). Its speed is that desktop computer's and no phone's: `record.mjs` refuses these numbers for a1 and a2.
+Load average of the computer before and after: 9.91 and 15.13, because other builds ran beside it.
+
+| | n | maximum | median | 95th percentile |
+|---|---|---|---|---|
+| store open to `groups()`, ms | 20 | 235.10 | 98.02 | 215.72 |
+| a page of 50, ms | 249 | 52.49 | 28.10 | 35.30 |
+
+What the times include, where that differs from the baseline:
+
+- **Warm file.** The store was copied into the app's folder just before and nothing dropped it from memory, so no number
+  here has a read from a cold disk in it. `am force-stop` ends the process, not the page cache.
+- **The first use of the binding is in the open time.** Each open is a process of its own, and its first call loads JNA and
+  the library. A second open in a process that had done all that took 3.55 ms (one sample). So nearly all of the open time
+  here is the binding's start and not the store. The start of the app's process is not in it.
+- **The crossing into Kotlin is in both,** with the rows made into Kotlin objects.
+- **The Kotlin is debuggable and freshly installed,** which Android runs slower than a released app; the Rust library is
+  release code. How much that costs is not measured.
+- **The slowest page** was the 13th read, not the first.
+
+The app's process held at most 177.1 MB while it read the pages. That is the whole app with Android's runtime in it, and
+not to be set beside the baseline's 12.0 MB.
+
+An earlier run of the same measured code, at loads 5.86 and 13.09, gave 227.31, 122.46 and 217.00 ms for the open, 88.33,
+33.62 and 49.36 ms for a page, 2.98 ms for the second open, and 176.2 MB. Its slowest page was the 2nd.
+
+### The library for Android
+
+`libm0_core_ffi.so`, release build with `selftest`, API level 28. No crate failed to build for either processor.
+
+| Processor | As built | Stripped (`llvm-strip --strip-unneeded`) |
+|---|---|---|
+| arm64 | 8,526,456 bytes | 6,869,016 bytes |
+| x86_64 | 9,288,936 bytes | 8,056,680 bytes |
+
+JNA adds a library of its own: 176,520 bytes for arm64, 126,912 for x86_64. Nothing has run on arm64 yet. The product's
+library should be smaller, because `selftest` carries the test fixtures; by how much is not measured.
 
 ### What a page costs
 

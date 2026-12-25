@@ -43,6 +43,7 @@ tasks.compileKotlin { mustRunAfter(buildForTest) }
 tasks.test {
     onlyIf("the test is of m0_core_ffi") { m0Lib == "m0_core_ffi" }
     dependsOn(buildForTest)
+    inputs.dir(hostLibrary) // Else another library with the same Kotlin counts as tested.
     systemProperty("jna.library.path", hostLibrary.get().asFile.path)
     systemProperty("m0.store", smallStore)
     testLogging { events("passed", "failed", "skipped") }

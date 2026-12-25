@@ -13,6 +13,12 @@ The numbers are those of Task 0 in the plan. A later task adds its own rows.
 | L5 | LiveKit's WebRTC library for Android arm64, `webrtc-android-arm64-release.zip` | tag `webrtc-a545de4` | `sha256:1e481a9bf70bf885464844e9ff53a5e62ca84619fe5ddf48531ddf3f5b5b68f3`, checked before unpacking | 161,575,485 bytes downloaded, 701 MB unpacked |
 | L6 | The same for Android x86_64, `webrtc-android-x64-release.zip` | tag `webrtc-a545de4` | `sha256:1f6ef7fbcf2613411d2bab973ffe0ec2b7df67c40c41abed6cafef8cb079c783`, checked before unpacking | 163,272,802 bytes downloaded, 709 MB unpacked |
 | L7 | Rust crate `uniffi` with its own tree, 24 crates | 0.33.0 | `sha256:555ca4a960ec148b0448352af0e06b41c11c553c544cf729d6309ce5fc31841b` (`uniffi`; the others are in `Cargo.lock`) | 1.2 MB downloaded, 8.9 MB unpacked |
+| L8 | `net.java.dev.jna:jna`, jar | 5.19.1 | `sha256:4fb141dd8ef6b0585ffceea4bc49602fbc6312fa977e2c488794ea3e6aafecae` | 1,950,853 bytes |
+| L8 | The same, aar | 5.19.1 | `sha256:b57125cb7d16253f0d65a80f7d3a4c3664effa711b8bdbb7f87fb572ce1624ed` | 525,093 bytes |
+| L8 | `com.squareup.okhttp3:okhttp` | 4.12.0 | `sha256:b1050081b14bb7a3a7e55a4d3ef01b5dcfabc453b4573a4fc019767191d5f4e0` | 789,531 bytes |
+| L8 | `com.squareup.okio:okio-jvm` | 3.6.0 | `sha256:67543f0736fc422ae927ed0e504b98bc5e269fda0d3500579337cb713da28412` | 359,580 bytes |
+| L8 | `kotlin-stdlib-jdk7` and `kotlin-stdlib-jdk8`, empty jars that okhttp asks for | 1.9.10 | `sha256:ac6361bf9ad1ed382c2103d9712c47cdec166232b4903ed596e8876b0681c9b7`, `sha256:a4c74d94d64ce1abe53760fe0389dd941f6fc558d0dab35e47c085a11ec80f28` | 959 and 965 bytes |
+| L10 | `org.jetbrains.kotlin:kotlin-reflect`, all that the Android plugin 8.13.0 and Kotlin 2.0.21 still missed | 2.0.21 | `sha256:3ad2fcad0c09ddc0922debab4444d612144b7b465b75a8bb7587e20ddfafd799` | 3,064,567 bytes |
 | L11 | LiveKit's WebRTC library for Linux x64 | tag `webrtc-a545de4` | none checked: copied, unpacked by the release build | nothing downloaded, 692 MB unpacked |
 
 **L4, measured on 2026-12-25.** `podman` gives the image 4.27 GB. Its `vfs` driver keeps a full copy for each of the five
@@ -23,6 +29,22 @@ store, most of it from other projects, is 149 GiB by `du`; `podman system df` sa
 
 **L5, L6, L11.** Each folder has a file `ORIGIN` with its name, tag, digest, date, and "fetched" or "copied, unchecked".
 `m0calls` builds with no folder that lacks it.
+
+**L8, L10.** Fetched by Gradle on 2026-12-25 from Maven Central, into `~/.gradle/caches/modules-2`, with the small
+`.pom` and `.module` files beside them. The digests are of the files as they arrived: they were noted then, and compared
+with nothing.
+
+**Gradle.** Nothing downloaded: 8.14.3 was unpacked in `~/.gradle/wrapper/dists` already. The committed
+`gradle-wrapper.jar` was made by it and has the digest that `services.gradle.org` gives for that version,
+`sha256:7d3a4ac4de1c32b59bc6a4eb8ecb8e612ccd0cf1ae1e99f66902da64df296172`. `distributionSha256Sum` is also theirs
+(`gradle-8.14.3-all.zip.sha256`), and is checked only when the wrapper downloads.
+
+**The first run of Gradle deleted what nobody had used for 30 days** from `~/.gradle`, as it does by itself: the caches of
+8.11.1 and its distribution, and 737 files in `modules-2`, among them the Android plugin 8.7.2. All of it can be fetched
+again.
+
+**The emulator** `m0` is in `$M0_OUT/avd`, made from the image `system-images;android-35;google_apis;x86_64` that was
+installed already.
 
 ## The call library for Android
 

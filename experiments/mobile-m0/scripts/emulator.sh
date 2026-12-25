@@ -18,7 +18,7 @@ log="$ANDROID_AVD_HOME/m0.log"
 running() {
   local pid
   pid=$(cat "$pid_file" 2>/dev/null) || return 1
-  tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q -- "-avd m0 " || return 1
+  { tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null | grep -q -- "-avd m0 " || return 1
   echo "$pid"
 }
 
