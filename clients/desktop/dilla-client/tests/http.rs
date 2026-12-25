@@ -1,209 +1,495 @@
-//! The HTTP client against the TypeScript client's route table, a mock server, and a real dillad.
+//! The HTTP client against the server's route manifest, a mock server, and a real dillad.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::process::Command;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use dilla_client::http::routes::{
-    self, Answer, BodyEncoding, GetAccountMe, GetBackup, ListCommunities, NegotiateSession,
-    NegotiatedAnswer, NoBody, PasswordLogin, PasswordLoginAnswer, Reply, Transport,
+    self, GetAccountMe, GetBackup, ListCommunities, NegotiateSession, NegotiatedAnswer, NoBody,
+    PasswordLogin, PasswordLoginAnswer, Reply, Transport,
 };
 use dilla_client::http::{AuthToken, ReqwestHttp, fill_path};
 use dilla_client::seams::{Http, HttpError, Route};
 use url::Url;
 
-// ---- route_table_matches_ts ----
+// ---- route_table_matches_the_server_manifest ----
 
-fn request_name(e: BodyEncoding) -> &'static str {
-    match e {
-        BodyEncoding::None => "none",
-        BodyEncoding::Cbor => "cbor",
-        BodyEncoding::Octet => "octet",
-    }
+/// Where the instance serves each route: `protocol/socket-routes.json`, which `npm run check:socket-routes` and
+/// `internal/dillad` `TestSocketRouteManifestMatchesTheMux` hold to dillad's own registrations.
+fn server_manifest() -> serde_json::Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol/socket-routes.json");
+    serde_json::from_str(&std::fs::read_to_string(path).expect("the route manifest"))
+        .expect("the route manifest is JSON")
 }
 
-fn answer_name(a: Answer) -> &'static str {
-    match a {
-        Answer::None => "none",
-        Answer::Body => "body",
-        Answer::Status => "status",
-    }
-}
+/// The routes this app sends as a request frame built by hand, not through [`routes::TABLE`]: (route, where). Nothing here
+/// checks those callers' paths; the list says only that the route is known, and that it is a socket route.
+const SENT_WITHOUT_THE_TABLE: &[(&str, &str)] = &[
+    (
+        "GET /v1/channels/{id}/history-policy",
+        "features/server_admin.rs, features/history/share.rs",
+    ),
+    (
+        "PUT /v1/channels/{id}/history-policy",
+        "features/server_admin.rs",
+    ),
+    (
+        "GET /v1/channels/{id}/permissions",
+        "features/history/share.rs",
+    ),
+    (
+        "GET /v1/communities/{community}/bot/catalog",
+        "features/bot/io.rs",
+    ),
+    (
+        "GET /v1/communities/{community}/bot/channels",
+        "features/bot/io.rs",
+    ),
+    (
+        "POST /v1/communities/{community}/bot/commands",
+        "features/bot/io.rs",
+    ),
+    ("GET /v1/history/requests", "features/history/share.rs"),
+    (
+        "GET /v1/history/requests/{id}",
+        "features/history/receive.rs",
+    ),
+    (
+        "POST /v1/history/requests/{id}/claim",
+        "features/history/share.rs",
+    ),
+    (
+        "POST /v1/history/requests/{id}/done",
+        "features/history/share.rs",
+    ),
+    (
+        "GET /v1/history/requests/{id}/fingerprints",
+        "features/history/receive.rs",
+    ),
+];
 
-/// `name | request | answer | auth | ok | transport`: everything the TypeScript source says of a route.
-fn describe_rust(e: &routes::Entry) -> String {
-    format!(
-        "{} | {} | {} | auth={} | ok={:?} | max={:?} | {}",
-        e.name,
-        request_name(e.request),
-        answer_name(e.answer),
-        e.auth,
-        e.ok,
-        e.max_body,
-        if e.transport == Transport::Socket {
-            "socket"
-        } else {
-            "http"
+/// The routes the instance serves and this app does not call: (route, why). A new route of the instance is in neither
+/// this list nor the table, so it fails the test until someone decides which.
+const NOT_CALLED: &[(&str, &str)] = &[
+    (
+        "DELETE /v1/accounts/me",
+        "the app has no way to delete an account",
+    ),
+    ("GET /v1/admin/audit", "instance administration: no screen"),
+    (
+        "DELETE /v1/admin/blobs/{blob_id}",
+        "instance administration: no screen",
+    ),
+    (
+        "GET /v1/admin/diagnostics",
+        "instance administration: no screen",
+    ),
+    (
+        "POST /v1/admin/users/{id}/disable",
+        "instance administration: no screen",
+    ),
+    (
+        "GET /v1/auth/oidc/callback",
+        "the system browser runs the OIDC sign-in",
+    ),
+    (
+        "GET /v1/auth/oidc/start",
+        "the system browser runs the OIDC sign-in",
+    ),
+    ("GET /v1/bot-runtime/installations", "the Bot runtime's own"),
+    (
+        "POST /v1/bot-runtime/installations/{installation}/claim",
+        "the Bot runtime's own",
+    ),
+    (
+        "PUT /v1/bot-runtime/installations/{installation}/credential",
+        "the Bot runtime's own",
+    ),
+    (
+        "POST /v1/bot-runtime/installations/{installation}/enroll",
+        "the Bot runtime's own",
+    ),
+    (
+        "PUT /v1/bot-runtime/installations/{installation}/status",
+        "the Bot runtime's own",
+    ),
+    (
+        "PUT /v1/bot-runtime/communities/{community}/catalog",
+        "the Bot runtime's own",
+    ),
+    (
+        "PUT /v1/bot-runtime/communities/{community}/command-key",
+        "the Bot runtime's own",
+    ),
+    (
+        "POST /v1/bot-runtime/communities/{community}/release-posts",
+        "the Bot runtime's own",
+    ),
+    (
+        "POST /v1/bot-runtime/installations/{installation}/groups",
+        "the Bot runtime's own",
+    ),
+    (
+        "GET /v1/bot-runtime/installations/{installation}/groups/{operation}",
+        "the Bot runtime's own",
+    ),
+    (
+        "GET /v1/bot-runtime/installations/{installation}/keypackages",
+        "the Bot runtime's own",
+    ),
+    (
+        "POST /v1/bot-runtime/installations/{installation}/keypackages",
+        "the Bot runtime's own",
+    ),
+    (
+        "GET /v1/bot-runtime/installations/{installation}/keypackages/{operation}",
+        "the Bot runtime's own",
+    ),
+    (
+        "GET /v1/bot-runtime/installations/{installation}/moderation/removals/{request}",
+        "the Bot runtime's own",
+    ),
+    (
+        "POST /v1/bot-runtime/installations/{installation}/ready",
+        "the Bot runtime's own",
+    ),
+    ("POST /v1/bot-runtime/replies", "the Bot runtime's own"),
+    ("POST /v1/bot-runtime/state-hints", "the Bot runtime's own"),
+    ("PUT /v1/bot-runtime/health", "the Bot runtime's own"),
+    (
+        "GET /v1/bot/revisions",
+        "the app does not compare Bot revisions at connect",
+    ),
+    (
+        "GET /v1/channels/{id}/members",
+        "no screen edits a channel's member list (only the tests' host helper calls it)",
+    ),
+    (
+        "DELETE /v1/channels/{id}/members/{user_id}",
+        "no screen edits a channel's member list",
+    ),
+    (
+        "PUT /v1/channels/{id}/members/{user_id}",
+        "no screen edits a channel's member list (only the tests' host helper calls it)",
+    ),
+    (
+        "GET /v1/channels/{id}/messages",
+        "a server-readable channel does not open in the app",
+    ),
+    (
+        "POST /v1/channels/{id}/messages",
+        "a server-readable channel does not open in the app",
+    ),
+    (
+        "DELETE /v1/channels/{id}/messages/{seq}",
+        "a server-readable channel does not open in the app",
+    ),
+    (
+        "PATCH /v1/channels/{id}/messages/{seq}",
+        "a server-readable channel does not open in the app",
+    ),
+    (
+        "PUT /v1/channels/{id}/read-state",
+        "a server-readable channel does not open in the app",
+    ),
+    (
+        "GET /v1/channels/{id}/search",
+        "a server-readable channel does not open in the app",
+    ),
+    (
+        "DELETE /v1/communities/{community}/bot",
+        "the Bot page disables the Bot, it does not uninstall it",
+    ),
+    (
+        "GET /v1/communities/{community}/bot/actors/{actor}/authority",
+        "the Bot's own",
+    ),
+    (
+        "GET /v1/communities/{community}/bot/actors/{actor}/channels/{channel}/authority",
+        "the Bot's own",
+    ),
+    (
+        "POST /v1/communities/{community}/bot/join-role-grants",
+        "the Bot's own",
+    ),
+    (
+        "GET /v1/communities/{community}/bot/members/{member}/episode",
+        "the Bot's own",
+    ),
+    (
+        "GET /v1/communities/{community}/bot/receipts/{operation}",
+        "the Bot's own",
+    ),
+    (
+        "POST /v1/communities/{community}/bot/receipts/{operation}/resolve",
+        "the Bot's own",
+    ),
+    (
+        "GET /v1/communities/{id}",
+        "the app reads the list, GET /v1/communities",
+    ),
+    (
+        "GET /v1/communities/{id}/members/{user_id}",
+        "the app reads the member pages",
+    ),
+    (
+        "POST /v1/devices",
+        "the app registers its device with the account or with the session, over HTTP",
+    ),
+    (
+        "GET /v1/devices/{device_id}/keypackage",
+        "the app claims no KeyPackage by device; the Bot does",
+    ),
+    ("POST /v1/groups/{group}/bot/messages", "the Bot's own"),
+    (
+        "POST /v1/groups/{id}/fork-report",
+        "the app sends no fork report",
+    ),
+    (
+        "GET /v1/groups/{id}/heal",
+        "the app reads GET /v1/groups/{id}/heal-state",
+    ),
+    ("GET /v1/reports", "the app has no message reports"),
+    ("POST /v1/reports", "the app has no message reports"),
+    ("PATCH /v1/reports/{id}", "the app has no message reports"),
+    (
+        "POST /hooks/{webhook_id}/{secret}",
+        "incoming webhooks: called by other services",
+    ),
+];
+
+/// The one table route outside `/v1`, which the manifest does not list: the invite landing, public and on HTTP.
+const OUTSIDE_THE_MANIFEST: &[&str] = &["GET /i/{code}"];
+
+/// Whether the server's `pattern` serves the table's `path` (its query left out), and if so how many literal segments
+/// they share. A parameter's name does not matter; its place and its `{name...}` form do. A number in the path may fill a
+/// parameter (`/v1/backups/2/{seq}`); any other literal must be the pattern's own.
+fn shared_literals(pattern: &str, path: &str) -> Option<usize> {
+    let kind = |s: &str| match s.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+        Some(name) if name.ends_with("...") => 2,
+        Some(_) => 1,
+        None => 0,
+    };
+    let path = path.split('?').next().unwrap_or_default();
+    let (p, q): (Vec<_>, Vec<_>) = (pattern.split('/').collect(), path.split('/').collect());
+    if p.len() != q.len() {
+        return None;
+    }
+    let mut literals = 0;
+    for (a, b) in p.iter().zip(&q) {
+        match (kind(a), kind(b)) {
+            (0, 0) if a == b => literals += 1,
+            (1, 0) if !b.is_empty() && b.bytes().all(|c| c.is_ascii_digit()) => {}
+            (x, y) if x == y && x != 0 => {}
+            _ => return None,
         }
-    )
+    }
+    Some(literals)
 }
 
-fn describe_ts(v: &serde_json::Value) -> String {
-    let ok: Vec<u64> = v["ok"]
-        .as_array()
-        .expect("ok")
-        .iter()
-        .map(|n| n.as_u64().expect("status"))
-        .collect();
-    format!(
-        "{} | {} | {} | auth={} | ok={:?} | max={:?} | {}",
-        v["name"].as_str().expect("name"),
-        v["request"].as_str().expect("request"),
-        v["response"].as_str().expect("response"),
-        v["auth"].as_bool().expect("auth"),
-        ok,
-        v["maxBody"].as_u64(),
-        v["transport"].as_str().expect("transport")
-    )
-}
-
-#[test]
-fn route_table_matches_ts() {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/dump-routes.mjs");
-    let out = Command::new("node")
-        .arg(&script)
-        .output()
-        .expect("node runs the route dump");
-    assert!(
-        out.status.success(),
-        "the route dump failed:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let ts: Vec<serde_json::Value> =
-        serde_json::from_slice(&out.stdout).expect("the dump is a JSON array");
-    assert!(ts.len() > 100, "the dump found only {} routes", ts.len());
-
-    let key = |method: &str, path: &str| format!("{method} {path}");
-    let ts_rows: BTreeMap<String, String> = ts
-        .iter()
-        .map(|v| {
-            (
-                key(
-                    v["method"].as_str().expect("method"),
-                    v["path"].as_str().expect("path"),
-                ),
-                describe_ts(v),
-            )
-        })
-        .collect();
-    let rust_rows: BTreeMap<String, String> = routes::TABLE
-        .iter()
-        .map(|e| (key(e.method.as_str(), e.path), describe_rust(e)))
-        .collect();
-    assert_eq!(
-        rust_rows.len(),
-        routes::TABLE.len(),
-        "two Rust routes share a method and path"
-    );
-
-    let missing: Vec<_> = ts_rows
-        .keys()
-        .filter(|k| !rust_rows.contains_key(*k))
-        .collect();
-    let extra: Vec<_> = rust_rows
-        .keys()
-        .filter(|k| !ts_rows.contains_key(*k))
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "TypeScript routes with no Rust Route: {missing:#?}"
-    );
-    assert!(
-        extra.is_empty(),
-        "Rust routes the TypeScript client does not have: {extra:#?}"
-    );
-    let different: Vec<_> = ts_rows
-        .iter()
-        .filter(|(k, v)| rust_rows[*k] != **v)
-        .map(|(k, v)| format!("{k}\n  ts:   {v}\n  rust: {}", rust_rows[k]))
-        .collect();
-    assert!(
-        different.is_empty(),
-        "routes that differ:\n{}",
-        different.join("\n")
-    );
-
-    // Every path slot gets at least the check routes.ts makes: the same validator where routes.ts has one (a bare
-    // toHex() of an id is an id), any segment where routes.ts encodes free text, and where routes.ts interpolates a value
-    // its method checks itself, the matching Rust check (a GIF id, an avatar digest, a message seq) or a free segment.
-    let mut weaker = Vec::new();
-    for v in &ts {
-        for s in v["slots"].as_array().expect("slots") {
-            let (name, check) = (
-                s["name"].as_str().expect("slot name"),
-                s["check"].as_str().expect("slot check"),
+/// Everything `table` (method, path, transport) and `manifest` disagree on.
+fn manifest_problems(
+    table: &[(&str, &str, Transport)],
+    manifest: &serde_json::Value,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    // "METHOD /pattern" -> served as; and whether a table route uses it.
+    let mut served: BTreeMap<String, (Transport, bool)> = BTreeMap::new();
+    for (list, transport) in [("socket", Transport::Socket), ("httpOnly", Transport::Http)] {
+        for r in manifest[list].as_array().expect("a list of routes") {
+            let key = format!(
+                "{} {}",
+                r["method"].as_str().expect("method"),
+                r["pattern"].as_str().expect("pattern")
             );
-            let allowed: &[&str] = match check {
-                "id" | "hex" => &["id"],
-                "digest" => &["digest"],
-                "count" => &["count"],
-                "kind" => &["kind"],
-                "uri" => &["free"],
-                "raw" => &["gif", "digest", "count", "free"],
-                other => panic!("the dump names an unknown check {other}"),
-            };
-            let rust = dilla_client::http::slot_check(name);
-            if !allowed.contains(&rust) {
-                weaker.push(format!(
-                    "{} {} {{{name}}}: ts {check}, rust {rust}",
-                    v["method"], v["path"]
-                ));
+            if served.insert(key.clone(), (transport, false)).is_some() {
+                problems.push(format!("{key} is in the manifest twice"));
             }
         }
     }
-    assert!(weaker.is_empty(), "slot checks that differ: {weaker:#?}");
+    for &(method, path, transport) in table {
+        let name = format!("{method} {path}");
+        // As ServeMux does, the pattern with the most literal segments wins (`…/self-roles/policy` over
+        // `…/self-roles/{role_id}`).
+        let mut hits: Vec<(usize, String)> = served
+            .keys()
+            .filter_map(|key| {
+                let (m, pattern) = key.split_once(' ')?;
+                let literals = shared_literals(pattern, path).filter(|_| m == method)?;
+                Some((literals, key.clone()))
+            })
+            .collect();
+        hits.sort();
+        let best = hits.last().map_or(0, |h| h.0);
+        hits.retain(|h| h.0 == best);
+        match hits.as_slice() {
+            [] if OUTSIDE_THE_MANIFEST.contains(&name.as_str()) => {
+                if transport != Transport::Http {
+                    problems.push(format!("{name} is outside the manifest and not on HTTP"));
+                }
+            }
+            [] => problems.push(format!("{name}: the instance does not serve it")),
+            [(_, key)] => {
+                let row = served.get_mut(key).expect("a served route");
+                row.1 = true;
+                if row.0 != transport {
+                    problems.push(format!(
+                        "{name}: the instance serves it on {:?}, the table says {transport:?}",
+                        row.0
+                    ));
+                }
+            }
+            _ => problems.push(format!("{name} matches {hits:?}")),
+        }
+    }
+    let listed = |list: &[(&str, &str)], key: &str| list.iter().any(|(r, _)| *r == key);
+    for (key, &(transport, in_table)) in &served {
+        let (by_hand, not_called) = (listed(SENT_WITHOUT_THE_TABLE, key), listed(NOT_CALLED, key));
+        if usize::from(in_table) + usize::from(by_hand) + usize::from(not_called) != 1 {
+            problems.push(format!(
+                "{key}: in the table {in_table}, sent without it {by_hand}, not called {not_called}; exactly one must hold"
+            ));
+        }
+        if by_hand && transport != Transport::Socket {
+            problems.push(format!(
+                "{key} is sent as a request frame, but it is not a socket route"
+            ));
+        }
+    }
+    for (key, _) in SENT_WITHOUT_THE_TABLE.iter().chain(NOT_CALLED) {
+        if !served.contains_key(*key) {
+            problems.push(format!(
+                "{key} is listed here, but the instance does not serve it"
+            ));
+        }
+    }
+    problems
+}
 
-    // Two Routes methods that send one method and path are one row, named by the first; the Rust row has that name.
-    let collapsed: Vec<String> = ts
+fn table_routes() -> Vec<(&'static str, &'static str, Transport)> {
+    routes::TABLE
         .iter()
-        .filter(|v| v["names"].as_array().expect("names").len() > 1)
-        .map(|v| {
-            let names: Vec<&str> = v["names"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|n| n.as_str().expect("a name"))
-                .collect();
-            assert_eq!(v["name"].as_str(), Some(names[0]), "{v}");
-            format!(
-                "{} {} {}",
-                v["method"].as_str().unwrap(),
-                v["path"].as_str().unwrap(),
-                names.join(",")
-            )
-        })
-        .collect();
-    assert_eq!(
-        collapsed,
-        ["POST /v1/communities/{community_id}/channels create_channel,create_category"],
-        "the routes two TypeScript methods share changed: check the collapsed rows"
-    );
+        .map(|e| (e.method.as_str(), e.path, e.transport))
+        .collect()
+}
 
-    // The dump's own collapse rule and slot validators.
-    let out = Command::new("node")
-        .arg(&script)
-        .arg("--self-test")
-        .output()
-        .expect("node runs the self-test");
-    assert!(
-        out.status.success() && out.stdout == b"ok\n",
-        "the dump's self-test failed:\n{}",
-        String::from_utf8_lossy(&out.stderr)
+/// Every route of the table is one the instance serves, over the transport the table says, and every route the instance
+/// serves is in the table or in one of the two lists above.
+#[test]
+fn route_table_matches_the_server_manifest() {
+    let table = table_routes();
+    let mut keys: Vec<_> = table.iter().map(|(m, p, _)| (*m, *p)).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    assert_eq!(
+        keys.len(),
+        table.len(),
+        "two routes share a method and path"
     );
+    let problems = manifest_problems(&table, &server_manifest());
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// The check above fails for each way the two can drift apart.
+#[test]
+fn a_route_the_table_and_the_server_disagree_on_is_reported() {
+    let table = table_routes();
+    let manifest = server_manifest();
+    let entry =
+        |method: &str, pattern: &str| serde_json::json!({ "method": method, "pattern": pattern });
+    let without = |list: &str, method: &str, pattern: &str| {
+        let mut m = manifest.clone();
+        let rows = m[list].as_array_mut().expect("list");
+        let before = rows.len();
+        rows.retain(|r| *r != entry(method, pattern));
+        assert_eq!(rows.len() + 1, before, "{method} {pattern} is in {list}");
+        m
+    };
+    let with = |mut m: serde_json::Value, list: &str, method: &str, pattern: &str| {
+        m[list]
+            .as_array_mut()
+            .expect("list")
+            .push(entry(method, pattern));
+        m
+    };
+    let one = |table: &[_], m: &serde_json::Value, want: &str| {
+        let found = manifest_problems(table, m);
+        assert!(found.len() == 1 && found[0].contains(want), "{found:#?}");
+    };
+
+    // A table route the instance no longer serves.
+    let gone = without("socket", "GET", "/v1/dms");
+    one(&table, &gone, "GET /v1/dms: the instance does not serve it");
+    // A table route on the other transport, both ways.
+    let moved = with(gone, "httpOnly", "GET", "/v1/dms");
+    one(&table, &moved, "serves it on Http, the table says Socket");
+    let moved = with(
+        without("httpOnly", "GET", "/v1/backups"),
+        "socket",
+        "GET",
+        "/v1/backups",
+    );
+    one(&table, &moved, "serves it on Socket, the table says Http");
+    // A new route of the instance.
+    let new = with(manifest.clone(), "socket", "GET", "/v1/polls/{id}");
+    one(&table, &new, "GET /v1/polls/{id}: in the table false");
+    // A route taken out of the table.
+    let mut fewer = table.clone();
+    fewer.retain(|(m, p, _)| (*m, *p) != ("GET", "/v1/dms"));
+    one(&fewer, &manifest, "GET /v1/dms: in the table false");
+
+    // A parameter's name does not matter; its place, its form and every literal do.
+    assert_eq!(shared_literals("/v1/a/{id}", "/v1/a/{a_id}?x={x}"), Some(3));
+    assert_eq!(
+        shared_literals("/v1/b/{kind}/{n}", "/v1/b/2/{seq}"),
+        Some(3)
+    );
+    for (pattern, path) in [
+        ("/v1/a/{id}", "/v1/{a_id}/a"),
+        ("/v1/a/{id}", "/v1/a/{rest...}"),
+        ("/v1/a/{rest...}", "/v1/a/{id}"),
+        ("/v1/a/{id}", "/v1/a/list"),
+        ("/v1/a/list", "/v1/a/{id}"),
+        ("/v1/a/{id}", "/v1/a/{id}/b"),
+    ] {
+        assert_eq!(shared_literals(pattern, path), None, "{pattern} {path}");
+    }
+}
+
+/// Every path slot of the table is checked before it goes into a path (`protocol/09-http-api.md` § Identifiers: an id is
+/// 32 lowercase hex digits, a `blob_id` 64). A slot whose name no check knows is `free`, any one segment, which only the
+/// invite code may be: a new slot name fails here until it gets a check.
+#[test]
+fn every_path_slot_is_checked() {
+    let mut slots = BTreeMap::new();
+    for e in routes::TABLE {
+        let path = e.path.split('?').next().unwrap_or_default();
+        for name in path
+            .split('/')
+            .filter_map(|s| s.strip_prefix('{')?.strip_suffix('}'))
+        {
+            slots.insert(name, dilla_client::http::slot_check(name));
+        }
+    }
+    let free: Vec<_> = slots
+        .iter()
+        .filter(|(_, check)| **check == "free")
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(free, ["code"]);
+    for (name, check) in slots {
+        match name {
+            "blob_id" | "avatar_id" => assert_eq!(check, "digest", "{name}"),
+            // Numbers and Giphy's ids, not dilla's.
+            "welcome_id" => assert_eq!(check, "count", "{name}"),
+            "gif_id" => assert_eq!(check, "gif", "{name}"),
+            n if n.ends_with("_id") => assert_eq!(check, "id", "{name}"),
+            _ => {}
+        }
+    }
 }
 
 // ---- a mock server ----

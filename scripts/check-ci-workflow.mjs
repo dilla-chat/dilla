@@ -1227,8 +1227,7 @@ export const GPUI_PINNED_STEPS = {
   desktopNodeTests: ["# Linux only, as in the old web CI: they read docs and generated CSS byte for byte, and a Windows checkout is CRLF.", "- if: runner.os == 'Linux'", `  run: ${DESKTOP_NODE_TESTS}`].join('\n'),
   // Every behaviour-gate test title has a row in clients/desktop/BEHAVIOUR-GATES.md (scripts/behaviour-gates.test.mjs, Task 28).
   behaviourGates: '- run: node --test scripts/behaviour-gates.test.mjs',
-  // dilla-client's route-table test runs tests/support/dump-routes.mjs, which imports the typescript package.
-  npm: ['- uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7', '  with:', '    node-version-file: .nvmrc', '    cache: npm', "# dilla-client's route-table test runs scripts that import the typescript package.", '- run: npm ci'].join('\n'),
+  npm: ['- uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7', '  with:', '    node-version-file: .nvmrc', '    cache: npm', '- run: npm ci'].join('\n'),
   build: [
     '- name: Build the test host and the WASI core',
     '  shell: bash',

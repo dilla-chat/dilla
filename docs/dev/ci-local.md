@@ -129,7 +129,7 @@ finish with no job inside cargo, or when the run ends.
 `DILLA_TARGET_CAP_GB` sets the cap in GiB, and `0` turns the sweep and the cap off. `npm run target:cap` does the same by
 hand. Hard-linked files (cargo links `target/debug/<bin>` to the executable in its unit directory) count once, and an invalid `DILLA_TARGET_CAP_GB` warns and uses 120.
 
-The web client is gone from CI; see the frozen-reference note in `CONTRIBUTING.md`.
+The web client is gone from CI and from the repository (`CONTRIBUTING.md`).
 
 ## Prerequisites
 

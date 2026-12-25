@@ -183,9 +183,8 @@ fn slot_of(name: &str) -> Slot {
     }
 }
 
-/// The check a path slot gets, by the slot's name: `id`, `digest`, `count`, `kind`, `gif` or `free` (the names
-/// `tests/support/dump-routes.mjs` gives the routes.ts validators: `id()`, `digest()`, `count()`, `kindOf()`, the GIF
-/// id's own check, and a free segment). `route_table_matches_ts` holds this to the TypeScript source.
+/// The check a path slot gets, by the slot's name: `id`, `digest`, `count`, `kind`, `gif` (the GIF id's own check) or
+/// `free` (any one segment). `every_path_slot_is_checked` in `tests/http.rs` holds the route table's slots to these.
 pub fn slot_check(name: &str) -> &'static str {
     match slot_of(name) {
         Slot::Id => "id",

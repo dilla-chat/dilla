@@ -134,8 +134,10 @@ job belongs to one workflow (`REQUIRED_JOBS` in `scripts/check-ci-workflow.mjs`)
 `internal/dillad` that runs on both engines needs no CI change: `go-postgres` runs every test there that reads `DILLA_TEST_PG`, itself or through a helper in
 the package's test files (see `docs/dev/testing.md`).
 
-`clients/desktop/reference/web-client/` is a frozen reference copy of the old browser client's logic. Nothing builds or
-type-checks it and CI does not run it; it stays only because the Rust tests read it.
+The old browser client is gone, and no copy of it is kept: git history has it. The desktop client's Rust tests read the
+server's own source instead: `protocol/socket-routes.json` for the routes (`protocol/README.md` § Socket route manifest)
+and `internal/gateway/frame.go` for the gateway's ops. A server change that adds a route or an op therefore needs a row
+in the client's table, or in the test's list of what the app does not use.
 
 The server workflow has a `ci-watchdog` job (`scripts/ci-watchdog.py`). It cancels the run at the first failed job, so a broken
 build does not keep the other jobs busy. The watchdog ignores a job that GitHub never gave a runner. It fails open: when its own API

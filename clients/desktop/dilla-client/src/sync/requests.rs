@@ -644,7 +644,7 @@ fn fail_all(inner: &mut Inner, error: Option<&ApiError>) {
 }
 
 /// The [`Http`] seam over this gateway socket for the routes the instance serves only there (the route table's
-/// `Socket` rows, every call route among them), and over `H` for the rest: socket-routes.ts's split, exactly. A socket
+/// `Socket` rows, every call route among them), and over `H` for the rest: protocol/socket-routes.json's split, exactly. A socket
 /// route never falls back to HTTP (the instance has no REST form of it): while the socket is down it waits in
 /// [`SocketRequests`]'s queue and is written once the gateway is ready again.
 ///

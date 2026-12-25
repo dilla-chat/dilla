@@ -1,6 +1,6 @@
 //! Which gateway frames leave the sync engine, and for which area. The engine consumes the MLS and structure ops
-//! ([`SYNC_CONSUMED`]: engine.ts `onFrame` and controller.ts `community.changed`); every other op the TS client
-//! dispatches on (controller.ts `onGatewayEvent`) is handed to the one [`Area`] that owns it, through
+//! ([`SYNC_CONSUMED`]: engine.ts `onFrame` and controller.ts `community.changed`); every other op the instance sends to an
+//! app (`internal/gateway/frame.go`; the test below reads it) is handed to the one [`Area`] that owns it, through
 //! [`crate::sync::SyncHooks::area_frame`] and [`dispatch`], to that area's [`AreaFrames`] implementation.
 //!
 //! The table is Task 1's: a Wave 1 task implements its area's [`AreaFrames::on_frame`] in its own feature module and does
@@ -28,7 +28,7 @@ pub(crate) const SYNC_CONSUMED: &[u8] = &[
     Op::HISTORY_WANTED,
 ];
 
-/// The area an op the sync engine does not consume goes to, or `None` (a transport op, or one the TS client ignores).
+/// The area an op the sync engine does not consume goes to, or `None` (a transport op, or one this app has no use for).
 /// `op` is a gateway op number ([`Op`] holds them as constants).
 pub(crate) fn route(op: u8) -> Option<Area> {
     Some(match op {
@@ -85,39 +85,110 @@ pub(crate) fn dispatch(area: Area, inner: &Arc<Inner>, f: &Frame) {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::process::Command;
 
     use super::*;
 
-    /// Every op the TS client dispatches on (controller.ts and sync/*) is consumed by the sync engine or routed to an
-    /// area, never both; and no op at all is both consumed and routed.
-    #[test]
-    fn route_table_covers_ts_ops() {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/dump-ops.mjs");
-        let out = Command::new("node")
-            .arg(&script)
-            .output()
-            .expect("node runs the op dump");
-        assert!(
-            out.status.success(),
-            "the op dump failed:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let ts: Vec<serde_json::Value> =
-            serde_json::from_slice(&out.stdout).expect("the dump is a JSON array");
-        assert!(ts.len() >= 16, "the dump found only {} ops", ts.len());
-        let mut uncovered = Vec::new();
-        for v in &ts {
-            let name = v["name"].as_str().expect("name");
-            let op = u8::try_from(v["op"].as_u64().expect("op")).expect("an op is a byte");
-            if !SYNC_CONSUMED.contains(&op) && route(op).is_none() {
-                uncovered.push(format!("{name} ({op})"));
+    /// The ops the instance sends to a client connection, read from its opcode table (`opSpecs` in
+    /// `internal/gateway/frame.go`: every opcode without `fromClient: true`), as (name, number). The table is what the
+    /// gateway encodes and decodes by, so an opcode missing from it cannot be sent. It does not say which kind of
+    /// connection (a person's app or the Bot runtime) an op goes to: [`NOT_ROUTED`] does.
+    fn server_to_client_ops(frame_go: &str) -> Vec<(String, u8)> {
+        let code = || {
+            frame_go
+                .lines()
+                .map(|l| l.split("//").next().unwrap_or_default().trim())
+        };
+        // `OpHello          Op = 0`
+        let mut numbers = std::collections::BTreeMap::new();
+        for line in code() {
+            if let [name, "Op", "=", n] = line.split_whitespace().collect::<Vec<_>>()[..]
+                && name.starts_with("Op")
+            {
+                numbers.insert(name.to_owned(), n.parse::<u8>().expect("an op is a byte"));
             }
         }
-        assert!(
-            uncovered.is_empty(),
-            "ops the TS client dispatches on that neither the sync engine consumes nor an area receives: {uncovered:?}"
-        );
+        // `OpHello:    {elements: 9},`
+        let mut ops = Vec::new();
+        let mut specs = 0;
+        for line in code()
+            .skip_while(|l| !l.starts_with("var opSpecs = "))
+            .skip(1)
+            .take_while(|l| *l != "}")
+            .filter(|l| !l.is_empty())
+        {
+            let (name, spec) = line.split_once(':').expect("one opcode a line");
+            let number = *numbers.get(name).expect("a declared opcode");
+            assert!(spec.trim().starts_with('{'), "one opcode a line: {line}");
+            specs += 1;
+            if !spec.contains("fromClient: true") {
+                ops.push((name.to_owned(), number));
+            }
+        }
+        assert_eq!(specs, numbers.len(), "every opcode has one spec");
+        assert!(specs > 40, "only {specs} opcodes were read");
+        ops
+    }
+
+    /// The ops the instance sends that neither the sync engine consumes nor an area receives, and why.
+    const NOT_ROUTED: &[(&str, &str)] = &[
+        ("OpHello", "transport: the gateway client's handshake"),
+        ("OpReady", "transport: the gateway client's handshake"),
+        (
+            "OpResumed",
+            "transport: this client never sends resume, it identifies again",
+        ),
+        (
+            "OpInvalidSession",
+            "transport: the gateway client reconnects",
+        ),
+        (
+            "OpHeartbeatAck",
+            "transport: the gateway client's heartbeat",
+        ),
+        ("OpReconnect", "transport: the gateway client reconnects"),
+        (
+            "OpError",
+            "transport: the gateway client reads it during the handshake",
+        ),
+        ("OpResponse", "transport: the socket requests' answers"),
+        (
+            "OpMessagePlain",
+            "a post in a server-readable channel, which does not open in this app",
+        ),
+        ("OpInteraction", "nothing in the instance sends it"),
+        ("OpBotCommand", "to the Bot runtime's connection only"),
+        ("OpBotEvent", "to the Bot runtime's connection only"),
+        ("OpBotWebhook", "to the Bot runtime's connection only"),
+    ];
+
+    /// Every op the instance sends that has no owner here, and every stale row of [`NOT_ROUTED`].
+    fn op_problems(frame_go: &str) -> Vec<String> {
+        let ops = server_to_client_ops(frame_go);
+        let mut problems = Vec::new();
+        for (name, op) in &ops {
+            let owned = SYNC_CONSUMED.contains(op) || route(*op).is_some();
+            let listed = NOT_ROUTED.iter().any(|(n, _)| n == name);
+            if owned == listed {
+                problems.push(format!("{name} ({op}): owned {owned}, not routed {listed}"));
+            }
+        }
+        for (name, _) in NOT_ROUTED {
+            if !ops.iter().any(|(n, _)| n == name) {
+                problems.push(format!(
+                    "{name} is listed, but the instance does not send it"
+                ));
+            }
+        }
+        problems
+    }
+
+    /// Every op the instance sends is consumed by the sync engine, routed to an area, or listed with the reason it is
+    /// neither; and no op at all is both consumed and routed.
+    #[test]
+    fn route_table_covers_the_servers_ops() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../internal/gateway/frame.go");
+        let frame_go = std::fs::read_to_string(path).expect("the gateway's opcode table");
+        assert_eq!(op_problems(&frame_go), Vec::<String>::new());
         for op in 0..=u8::MAX {
             assert!(
                 !(SYNC_CONSUMED.contains(&op) && route(op).is_some()),
@@ -125,6 +196,22 @@ mod tests {
                 route(op)
             );
         }
+
+        // A new op the instance sends has no owner here; one a client sends needs none.
+        let with_op = |spec: &str| {
+            frame_go
+                .replacen("const (\n", "const (\n\tOpNew Op = 200\n", 1)
+                .replacen(
+                    "var opSpecs = map[Op]opSpec{\n",
+                    &format!("var opSpecs = map[Op]opSpec{{\n\tOpNew: {spec},\n"),
+                    1,
+                )
+        };
+        assert_eq!(
+            op_problems(&with_op("{elements: 1}")),
+            ["OpNew (200): owned false, not routed false"]
+        );
+        assert!(op_problems(&with_op("{elements: 1, fromClient: true}")).is_empty());
     }
 
     /// The transport ops (hello .. response) never reach an area: the gateway and the socket requests own them.

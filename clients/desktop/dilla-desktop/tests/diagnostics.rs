@@ -235,8 +235,8 @@ fn pump_requests(mut from: TcpStream, mut to: TcpStream, log: &Log) {
     let _ = to.shutdown(std::net::Shutdown::Both);
 }
 
-/// The routes that may use HTTP while the socket is up: `PRE_GATEWAY_ROUTES` of
-/// packages/client-core/src/http/socket-routes.ts (session establishment repeats), and the binary transfers the spec
+/// The routes that may use HTTP while the socket is up: the `preGateway` list of
+/// protocol/socket-routes.json (session establishment repeats), and the binary transfers the spec
 /// keeps on HTTP (blobs, GIF media, backup chunks; e2e/web/socket-only.spec.ts `TRANSFERS`).
 const ALLOWED_WHILE_UP: &[(&str, &str)] = &[
     ("GET", "/v1/instance"),
