@@ -149,13 +149,14 @@ pub struct Slow {
 
 impl Slow {
     /// While the post is ahead of the clock, each reckoning gives the whole interval from its own moment, so the wait
-    /// would stand still. `held`, the post and the end first reckoned for it, keeps the first.
+    /// would stand still. `held`, the post and the earliest end reckoned for it, keeps that one: it is never later than one
+    /// interval from now, also when slow mode was shortened or this device's clock was set back.
     pub fn hold(mut self, held: &mut Option<(u64, u64)>) -> Slow {
         if let Some(post) = self.ahead {
-            if held.is_none_or(|(of, _)| of != post) {
-                *held = Some((post, self.until_ms));
+            if let Some((_, until)) = held.filter(|(of, _)| *of == post) {
+                self.until_ms = self.until_ms.min(until);
             }
-            self.until_ms = held.map_or(self.until_ms, |(_, until)| until);
+            *held = Some((post, self.until_ms));
         }
         self
     }
@@ -508,6 +509,25 @@ mod tests {
         assert_eq!(left(1_100, 1_040), 30, "the next post");
         // The clock is known now: the post's own time counts.
         assert_eq!(left(1_100, 1_105), 25);
+    }
+
+    /// The held end is never later than one interval from now: slow mode was shortened, or this device's clock was set back.
+    /// What is left still runs down.
+    #[test]
+    fn a_held_wait_is_no_longer_than_the_interval() {
+        let mut held = None;
+        let mut left = |slowmode: u32, now_s: u64| {
+            let items = [item(true, TimelineItemState::Ok, 9_000)];
+            let now = now_s * 1000;
+            let slow = slow_state(&channel(0, slowmode), &items, None, false, now).hold(&mut held);
+            slow.until_ms.saturating_sub(now) / 1000
+        };
+        assert_eq!(left(3_600, 5_000), 3_600);
+        assert_eq!(left(5, 5_010), 5, "slow mode is shorter now");
+        assert_eq!(left(5, 5_013), 2);
+        assert_eq!(left(5, 5_020), 0);
+        assert_eq!(left(5, 1_000), 5, "the clock was set back");
+        assert_eq!(left(5, 1_004), 1);
     }
 
     /// An own post from before this session starts no wait (the web's slow slice starts at a post confirmed while it runs).

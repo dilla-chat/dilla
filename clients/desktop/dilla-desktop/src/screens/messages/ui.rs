@@ -16,7 +16,7 @@ use dilla_client::features::moderation::{
 use dilla_client::state::{ChannelId, CommunityId, Member, MessageId, TimelineItem, UserId};
 use gpui::{
     App, AppContext as _, Context, Entity, EntityInputHandler as _, Focusable as _, Subscription,
-    Window,
+    Task, Window,
 };
 use gpui_component::input::{InputEvent, TextareaState};
 use zeroize::Zeroizing;
@@ -216,6 +216,14 @@ impl Moderating {
 /// What a `<#id>` pill's click or Enter calls with its channel ([`MessageUi::open_channel`]).
 pub type OnOpenChannel = Rc<dyn Fn(ChannelId, &mut gpui::App)>;
 
+/// The one loop that reads `channel`'s pins until none of `msgs`, unpinned in its dialog, is among them. Dropping it ends
+/// the loop.
+struct Unpinning {
+    channel: ChannelId,
+    msgs: Vec<MessageId>,
+    _reads: Task<()>,
+}
+
 #[derive(Default)]
 pub struct MessageUi {
     pub editing: Option<Editing>,
@@ -233,6 +241,8 @@ pub struct MessageUi {
     /// Which read of a channel's pins is the current one: bumped by open, close and retry, so a late answer of an
     /// earlier read records nothing.
     pins_token: HashMap<ChannelId, u64>,
+    /// The reads after an Unpin in the pins dialog ([`read_until_unpinned`]).
+    unpinning: Option<Unpinning>,
     /// The row a jump flashes, and since when: the flash starts at the row's first draw (the log may need frames to bring
     /// the row in), not at the jump.
     pub flash: Option<(String, Option<Instant>)>,
@@ -1246,6 +1256,7 @@ impl MessageUi {
             self.bump_pins(channel);
         }
         self.pins = None;
+        self.unpinning = None;
         cx.notify();
     }
 
@@ -1436,41 +1447,74 @@ fn unpin_looks() -> impl Iterator<Item = Duration> {
     (0..20).map(|n| Duration::from_millis((50 << n.min(6)).min(2_000)))
 }
 
-/// Reads `channel`'s pins until `listed` says that the unpinned message is not among them, while the dialog is open. An
+/// Reads `channel`'s pins until `listed` says that the unpinned `msg` is not among them, while the dialog is open. A dialog
+/// has one such loop: a later press replaces it, with its waits from the start and the messages it still waited for. An
 /// unpin's own answer comes when it is queued, and the list changes only when the instance has stored it, which nothing
 /// tells the dialog. One that is still not stored after the last look (offline), or that the instance refused, leaves the
 /// pin where it is. `read` answers `None` once there is no client to read with.
 pub(super) fn read_until_unpinned<E: 'static, R>(
     ui: gpui::Entity<MessageUi>,
     channel: ChannelId,
+    msg: MessageId,
     read: impl Fn() -> Option<R> + 'static,
-    listed: impl Fn() -> bool + 'static,
+    listed: impl Fn(MessageId) -> bool + 'static,
     cx: &mut App,
 ) where
     R: std::future::Future<Output = Result<Result<(), dilla_client::ClientError>, E>> + 'static,
 {
-    cx.spawn(async move |cx| {
+    let waiting = ui.downgrade();
+    let reads = cx.spawn(async move |cx| {
         for wait in unpin_looks() {
             cx.background_executor().timer(wait).await;
             let asked = cx.update(|cx| {
+                let ui = waiting.upgrade()?;
                 let ui = ui.read(cx);
                 (ui.pins == Some(channel)).then(|| Some((ui.pins_token_of(channel), read()?)))?
             });
             let Some((token, loaded)) = asked else {
-                return;
+                break;
             };
             let answer = loaded.await;
-            cx.update(|cx| {
-                if ui.update(cx, |ui, _| ui.pins_read_answered(channel, token, &answer)) {
+            let going_on = cx.update(|cx| {
+                let ui = waiting.upgrade()?;
+                let (failed, left) = ui.update(cx, |ui, _| {
+                    let failed = ui.pins_read_answered(channel, token, &answer);
+                    let left = ui.unpinning.as_mut().map_or(0, |u| {
+                        u.msgs.retain(|m| listed(*m));
+                        u.msgs.len()
+                    });
+                    (failed, left)
+                });
+                if failed {
                     cx.refresh_windows();
                 }
+                (left > 0 && matches!(answer, Ok(Ok(())))).then_some(())
             });
-            if !matches!(answer, Ok(Ok(()))) || !listed() {
-                return;
+            if going_on.is_none() {
+                break;
             }
         }
-    })
-    .detach();
+        // What is still listed (refused, or not stored yet) is not waited for by a later press's loop.
+        cx.update(|cx| {
+            let _ = waiting.update(cx, |ui, _| {
+                if let Some(u) = &mut ui.unpinning {
+                    u.msgs.clear();
+                }
+            });
+        });
+    });
+    ui.update(cx, |ui, _| {
+        let before = ui.unpinning.take().filter(|u| u.channel == channel);
+        let mut msgs = before.map_or_else(Vec::new, |u| u.msgs);
+        if !msgs.contains(&msg) {
+            msgs.push(msg);
+        }
+        ui.unpinning = Some(Unpinning {
+            channel,
+            msgs,
+            _reads: reads,
+        });
+    });
 }
 
 #[cfg(test)]
@@ -1966,11 +2010,12 @@ mod pins_state_tests {
             read_until_unpinned(
                 ui.clone(),
                 c,
+                MessageId([1; 16]),
                 move || {
                     count.set(count.get() + 1);
                     Some(std::future::ready(answer()))
                 },
-                move || gone.is_none_or(|n| seen.get() < n),
+                move |_| gone.is_none_or(|n| seen.get() < n),
                 cx,
             );
         });
@@ -2006,6 +2051,46 @@ mod pins_state_tests {
         assert_eq!(reads_after_an_unpin(cx, None, 200, ok), (2, false));
         // A failed read is the dialog's error, and its Retry reads again.
         assert_eq!(reads_after_an_unpin(cx, None, ALWAYS, failed), (1, true));
+    }
+
+    /// One dialog reads in one loop, however often Unpin is pressed: a later press starts its waits anew, and it goes on
+    /// until every message unpinned meanwhile is gone.
+    #[gpui::test]
+    fn two_presses_of_unpin_read_in_one_loop(cx: &mut gpui::TestAppContext) {
+        // The message each press unpins, the reads after which each is gone (`None`: never), and how many reads there are.
+        let (a, b) = (MessageId([1; 16]), MessageId([2; 16]));
+        for (presses, gone, expected) in [
+            ([a, a], [None, None], 20),
+            ([a, b], [None, None], 20),
+            ([a, b], [Some(6), Some(2)], 6),
+            ([a, b], [Some(2), Some(6)], 6),
+        ] {
+            let c = ChannelId([1; 16]);
+            let ui = cx.new(|_| MessageUi::default());
+            ui.update(cx, |ui, _| open(ui, c));
+            let reads = Rc::new(std::cell::Cell::new(0));
+            for msg in presses {
+                let (count, seen) = (reads.clone(), reads.clone());
+                cx.update(|cx| {
+                    read_until_unpinned(
+                        ui.clone(),
+                        c,
+                        msg,
+                        move || {
+                            count.set(count.get() + 1);
+                            Some(std::future::ready(Answer::Ok(Ok(()))))
+                        },
+                        move |m| gone[usize::from(m == b)].is_none_or(|n| seen.get() < n),
+                        cx,
+                    );
+                });
+            }
+            for _ in 0..1_200 {
+                cx.run_until_parked();
+                cx.executor().advance_clock(Duration::from_millis(50));
+            }
+            assert_eq!(reads.get(), expected, "{gone:?}");
+        }
     }
 
     #[test]

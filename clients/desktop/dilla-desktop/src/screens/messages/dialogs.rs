@@ -359,14 +359,14 @@ pub fn unpin_from_pins(channel: ChannelId, msg: MessageId, window: &mut Window, 
                 }
                 let held = client.clone();
                 let read = move || Some(client.upgrade()?.messages().load_pins(channel));
-                let listed = move || {
+                let listed = move |msg: MessageId| {
                     held.upgrade().is_some_and(|client| {
                         let state = client.state().borrow().clone();
                         let pins = state.messages.pins.get(&channel);
                         pins.is_some_and(|pins| pins.iter().any(|p| p.msg_id == msg))
                     })
                 };
-                ui::read_until_unpinned(ui, channel, read, listed, cx);
+                ui::read_until_unpinned(ui, channel, msg, read, listed, cx);
             });
         })
         .detach();
