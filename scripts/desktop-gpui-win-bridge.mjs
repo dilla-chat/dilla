@@ -11,9 +11,16 @@
 //
 //   node scripts/desktop-gpui-win-bridge.mjs mode --pin <bridge.json>
 //       prints the mode; `listed` comes from store-identity.json (the gated commit's, in build-win)
+//   node scripts/desktop-gpui-win-bridge.mjs check --pin <bridge.json>
+//       desktop-release.yml's tag job, before anything is built: the pinned tag's release is published and holds exactly
+//       one *-win-x64-setup.exe whose digest at GitHub is the pin's. Reads the API only, downloads nothing. With nothing
+//       pinned it passes: that release builds its own bridge
 //   node scripts/desktop-gpui-win-bridge.mjs carry --pin <bridge.json> --version <v> --out <dir>
 //       `gh release download <pin.tag> -p '*-win-x64-setup.exe'` into a new empty directory; exactly one file of at most
 //       200 MiB whose SHA-256 equals the pin, copied to <dir>/dilla-<v>-win-x64-setup.exe (never over an existing file)
+//
+// A pin never names a tag below the switch release, desktop-v0.2.0-alpha.43 (the first one built with `listed` true). An
+// older setup updates itself: carried, it would be offered the same file at every check and never show the Store notice.
 //
 // The downloaded file is untrusted until its size and hash are checked; nothing reaches --out before both pass. Errors
 // name the check, never a path or a value.
@@ -33,7 +40,22 @@ const RELEASE = `${NUM}\\.${NUM}\\.${NUM}(-(alpha|beta|rc)\\.${NUM})?`;
 /** A bridge is a released desktop-v tag (the new tag format; the switch release is one). */
 const BRIDGE_TAG = new RegExp(`^desktop-v${RELEASE}$`);
 const VERSION = new RegExp(`^${RELEASE}$`);
+/** The switch release, 0.2.0-alpha.43, as `versionParts` gives it. */
+const SWITCH_RELEASE = [0, 2, 0, 0, 43];
+const STAGES = ['alpha', 'beta', 'rc'];
 const SHA256 = /^[0-9a-f]{64}$/;
+
+/** A bridge tag's version as numbers in release order: major, minor, patch, stage (a final release after rc), number. */
+function versionParts(tag) {
+  const [, major, minor, patch, , stage, number] = BRIDGE_TAG.exec(tag);
+  return [Number(major), Number(minor), Number(patch), stage ? STAGES.indexOf(stage) : STAGES.length, Number(number ?? 0)];
+}
+
+function beforeSwitchRelease(tag) {
+  const parts = versionParts(tag);
+  const at = parts.findIndex((part, i) => part !== SWITCH_RELEASE[i]);
+  return at >= 0 && parts[at] < SWITCH_RELEASE[at];
+}
 
 /** The pin, checked: `{tag: null, sha256: null}` (nothing pinned) or a bridge tag with its lower-case SHA-256. */
 export function validatePin(pin) {
@@ -45,6 +67,7 @@ export function validatePin(pin) {
     return { tag: null, sha256: null };
   }
   if (typeof pin.tag !== 'string' || !BRIDGE_TAG.test(pin.tag)) throw new Error('the bridge pin tag is not a desktop-v release tag');
+  if (beforeSwitchRelease(pin.tag)) throw new Error('the bridge pin tag is older than the switch release, whose setup is the first bridge');
   if (typeof pin.sha256 !== 'string' || !SHA256.test(pin.sha256)) throw new Error('the bridge pin sha256 is not 64 lower-case hex digits');
   return { tag: pin.tag, sha256: pin.sha256 };
 }
@@ -61,6 +84,27 @@ export function bridgeMode({ listed, pin = { tag: null, sha256: null } }) {
   const checked = validatePin(pin);
   if (!listed) return 'installer';
   return checked.tag === null ? 'build-bridge' : 'carry';
+}
+
+/** The tag's release from GitHub's API (gh reads GH_TOKEN; without GITHUB_REPOSITORY gh takes the checkout's repository). */
+function ghRelease(tag) {
+  const run = spawnSync('gh', ['api', `repos/${process.env.GITHUB_REPOSITORY || '{owner}/{repo}'}/releases/tags/${tag}`], { encoding: 'utf8', maxBuffer: 16 << 20, stdio: ['ignore', 'pipe', 'inherit'] });
+  if (run.status !== 0) throw new Error(`the pinned release could not be read (exit ${run.status ?? run.signal})`);
+  try { return JSON.parse(run.stdout); } catch { throw new Error('the pinned release could not be read (not JSON)'); }
+}
+
+/** Compares the pin with the published release's setup, by the digest GitHub keeps for it. "none" (nothing pinned) | "match". */
+export async function check({ pin, read = ghRelease, maxBytes = MAX_BRIDGE_BYTES }) {
+  const { tag, sha256 } = validatePin(pin);
+  if (tag === null) return 'none';
+  const release = await read(tag);
+  if (release?.tag_name !== tag || release.draft !== false) throw new Error('the bridge pin does not name a published release');
+  const setups = (Array.isArray(release.assets) ? release.assets : []).filter((asset) => String(asset?.name).endsWith('-win-x64-setup.exe'));
+  if (setups.length !== 1) throw new Error(`the pinned release must hold exactly one *-win-x64-setup.exe (found ${setups.length})`);
+  const [setup] = setups;
+  if (setup.state !== 'uploaded' || !(setup.size >= 1 && setup.size <= maxBytes)) throw new Error('the pinned release\'s setup is not an uploaded file of a valid size');
+  if (setup.digest !== `sha256:${sha256}`) throw new Error('the pinned release\'s setup digest does not match the pin');
+  return 'match';
 }
 
 /** `gh release download <tag> -p '*-win-x64-setup.exe'` into `dir` (gh reads GH_TOKEN; GITHUB_REPOSITORY names the repo). */
@@ -96,7 +140,7 @@ export async function carry({ pin, version, out, download = ghDownload, maxBytes
 }
 
 function usage() {
-  process.stderr.write('usage: desktop-gpui-win-bridge.mjs mode --pin BRIDGE_JSON | carry --pin BRIDGE_JSON --version VERSION --out DIR\n');
+  process.stderr.write('usage: desktop-gpui-win-bridge.mjs mode --pin BRIDGE_JSON | check --pin BRIDGE_JSON | carry --pin BRIDGE_JSON --version VERSION --out DIR\n');
   process.exit(2);
 }
 
@@ -108,12 +152,15 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     if (!['--pin', '--version', '--out'].includes(args[i]) || args[i + 1] === undefined || Object.hasOwn(flags, args[i])) usage();
     flags[args[i]] = args[i + 1];
   }
-  const want = { mode: ['--pin'], carry: ['--pin', '--version', '--out'] }[command];
+  const want = { mode: ['--pin'], check: ['--pin'], carry: ['--pin', '--version', '--out'] }[command];
   if (!want || Object.keys(flags).sort().join() !== [...want].sort().join()) usage();
   try {
     const pin = readPin(flags['--pin']);
     if (command === 'mode') {
       process.stdout.write(`${bridgeMode({ listed: readIdentity().listed, pin })}\n`);
+    } else if (command === 'check') {
+      const result = await check({ pin });
+      process.stdout.write(result === 'none' ? 'no bridge is pinned: this release builds its own\n' : 'the pinned bridge installer matches its published release\n');
     } else {
       await carry({ pin, version: flags['--version'], out: flags['--out'] });
       process.stdout.write('carried the pinned bridge installer\n');

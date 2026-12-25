@@ -1,5 +1,5 @@
 // Tests for scripts/desktop-gpui-win-bridge.mjs (Windows Store plan, Task 6): which Windows setup a release attaches,
-// and the carried bridge installer's checks.
+// the pin's check against its published release, and the carried bridge installer's checks.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -9,14 +9,15 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { BRIDGE_PATH, MAX_BRIDGE_BYTES, bridgeMode, carry, readPin, validatePin } from './desktop-gpui-win-bridge.mjs';
+import { BRIDGE_PATH, MAX_BRIDGE_BYTES, bridgeMode, carry, check, readPin, validatePin } from './desktop-gpui-win-bridge.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./desktop-gpui-win-bridge.mjs', import.meta.url));
-const TAG = 'desktop-v0.2.0-alpha.40';
+// The switch release: the oldest tag a pin may name.
+const TAG = 'desktop-v0.2.0-alpha.43';
 const BYTES = Buffer.from('the bridge installer bytes\n');
 const SHA = createHash('sha256').update(BYTES).digest('hex');
 const PIN = { tag: TAG, sha256: SHA };
-const VERSION = '0.2.0-alpha.41';
+const VERSION = '0.2.0-alpha.44';
 
 const temps = [];
 after(() => { for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
@@ -54,7 +55,7 @@ test('a malformed pin throws, in either state', () => {
     { tag: TAG, sha256: null },
     { tag: TAG },
     { tag: null, sha256: SHA },
-    { tag: 'v0.2.0-alpha.40', sha256: SHA },
+    { tag: 'v0.2.0-alpha.43', sha256: SHA },
     { tag: 'desktop-gpui-v0.2.0-alpha.28', sha256: SHA },
     { tag: `${TAG} `, sha256: SHA },
     { tag: TAG, sha256: SHA, extra: 1 },
@@ -67,9 +68,93 @@ test('a malformed pin throws, in either state', () => {
   assert.throws(() => bridgeMode({ listed: 'true', pin: PIN }), /listed/);
 });
 
+// alpha.41 and older were built with listed: false: carried, such a setup would update an old copy to a self-updating old
+// build, which is offered the same file again at every check and never shows the Store notice.
+test('a_pin_below_the_switch_release_is_refused', () => {
+  for (const version of ['0.2.0-alpha.42', '0.2.0-alpha.41', '0.2.0-alpha.9', '0.1.0-beta.5', '0.1.0', '0.1.99-rc.300', '0.0.0-alpha.0']) {
+    const pin = { tag: `desktop-v${version}`, sha256: SHA };
+    assert.throws(() => validatePin(pin), /bridge pin tag is older than the switch release/, version);
+    assert.throws(() => bridgeMode({ listed: true, pin }), /switch release/, version);
+  }
+  for (const version of ['0.2.0-alpha.43', '0.2.0-alpha.48', '0.2.0-alpha.100', '0.2.0-beta.1', '0.2.0-rc.1', '0.2.0', '0.2.1-alpha.1', '0.10.0-alpha.1', '1.0.0-alpha.0', '1.0.0']) {
+    const pin = { tag: `desktop-v${version}`, sha256: SHA };
+    assert.deepEqual(validatePin(pin), pin, version);
+  }
+});
+
+const SETUP = { name: 'dilla-0.2.0-alpha.43-win-x64-setup.exe', state: 'uploaded', size: BYTES.length, digest: `sha256:${SHA}` };
+const SUMS = { name: 'SHA256SUMS', state: 'uploaded', size: 800, digest: `sha256:${'0'.repeat(64)}` };
+/** The pinned tag's release as GitHub's API gives it. */
+const release = (over = {}) => ({ tag_name: TAG, draft: false, assets: [SUMS, SETUP], ...over });
+
+test('check_compares_the_pin_with_the_release_asset_digest', async () => {
+  const asked = [];
+  const read = (answer) => async (tag) => { asked.push(tag); return answer; };
+  assert.equal(await check({ pin: PIN, read: read(release()) }), 'match');
+  assert.deepEqual(asked, [TAG], 'one read, of the pinned tag');
+  const setup = (over) => release({ assets: [SUMS, { ...SETUP, ...over }] });
+  for (const [what, answer, error] of [
+    ['another digest', setup({ digest: `sha256:${'0'.repeat(64)}` }), /digest does not match the pin/],
+    ['no digest', setup({ digest: null }), /digest does not match the pin/],
+    ['a digest of another kind', setup({ digest: `sha512:${SHA}` }), /digest does not match the pin/],
+    ['a draft', release({ draft: true }), /does not name a published release/],
+    ['no draft field', release({ draft: undefined }), /does not name a published release/],
+    ['another tag', release({ tag_name: 'desktop-v0.2.0-alpha.44' }), /does not name a published release/],
+    ['not a release', null, /does not name a published release/],
+    ['no assets', release({ assets: undefined }), /exactly one/],
+    ['no setup', release({ assets: [SUMS] }), /exactly one/],
+    ['two setups', release({ assets: [SETUP, { ...SETUP, name: 'b-win-x64-setup.exe' }] }), /exactly one/],
+    ['an unfinished upload', setup({ state: 'starter' }), /valid size/],
+    ['an empty setup', setup({ size: 0 }), /valid size/],
+    ['a setup carry would refuse', setup({ size: MAX_BRIDGE_BYTES + 1 }), /valid size/],
+  ]) await assert.rejects(check({ pin: PIN, read: read(answer) }), error, what);
+  await assert.rejects(check({ pin: PIN, read: async () => { throw new Error('the pinned release could not be read'); } }), /could not be read/);
+  await assert.rejects(check({ pin: { ...PIN, tag: 'desktop-v0.2.0-alpha.41' }, read: read(release()) }), /switch release/);
+});
+
+test('check passes without a read when nothing is pinned: that release builds its own bridge', async () => {
+  assert.equal(await check({ pin: { tag: null, sha256: null }, read: () => assert.fail('nothing to read') }), 'none');
+});
+
+test('the check command asks GitHub for the pinned release only, and its errors name no value', { skip: process.platform === 'win32' }, () => {
+  const dir = tempDir();
+  const pinFile = join(dir, 'bridge.json');
+  writeFileSync(pinFile, JSON.stringify(PIN));
+  // A stand-in gh: it writes its arguments down and prints the answer, or fails.
+  writeFileSync(join(dir, 'gh'), '#!/bin/sh\necho "$@" >> "$GH_CALLS"\n[ -f "$GH_ANSWER" ] || exit 1\ncat "$GH_ANSWER"\n', { mode: 0o755 });
+  const answer = join(dir, 'answer.json');
+  const calls = join(dir, 'calls');
+  const run = () => spawnSync(process.execPath, [SCRIPT, 'check', '--pin', pinFile], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', GH_ANSWER: answer, GH_CALLS: calls } });
+  writeFileSync(answer, JSON.stringify(release()));
+  const good = run();
+  assert.equal(good.status, 0, good.stderr);
+  assert.equal(good.stdout, 'the pinned bridge installer matches its published release\n');
+  assert.equal(readFileSync(calls, 'utf8'), `api repos/o/r/releases/tags/${TAG}\n`);
+  const refused = () => {
+    const bad = run();
+    assert.equal(bad.status, 1);
+    assert.equal(bad.stdout, '');
+    for (const value of [dir, SHA, TAG]) assert.ok(!bad.stderr.includes(value), `the error names a path or a value: ${bad.stderr}`);
+    return bad.stderr;
+  };
+  writeFileSync(answer, JSON.stringify(release({ assets: [{ ...SETUP, digest: `sha256:${'0'.repeat(64)}` }] })));
+  assert.match(refused(), /digest does not match the pin/);
+  writeFileSync(answer, 'not JSON');
+  assert.match(refused(), /could not be read/);
+  rmSync(answer);
+  assert.match(refused(), /could not be read \(exit 1\)/);
+  // Nothing pinned: no call.
+  rmSync(calls);
+  writeFileSync(pinFile, JSON.stringify({ tag: null, sha256: null }));
+  const none = run();
+  assert.equal(none.status, 0, none.stderr);
+  assert.match(none.stdout, /no bridge is pinned/);
+  assert.throws(() => readFileSync(calls), /ENOENT/);
+});
+
 test('carry downloads the pinned tag into a new empty directory and attaches it renamed', async () => {
   const out = tempDir();
-  const { download, calls } = stubDownload({ 'dilla-0.2.0-alpha.40-win-x64-setup.exe': BYTES });
+  const { download, calls } = stubDownload({ 'dilla-0.2.0-alpha.43-win-x64-setup.exe': BYTES });
   await carry({ pin: PIN, version: VERSION, out, download });
   assert.deepEqual(readdirSync(out), [`dilla-${VERSION}-win-x64-setup.exe`]);
   assert.deepEqual(readFileSync(join(out, `dilla-${VERSION}-win-x64-setup.exe`)), BYTES);
@@ -81,7 +166,7 @@ test('carry downloads the pinned tag into a new empty directory and attaches it 
 
 test('carry_refuses_a_wrong_hash', async () => {
   const out = tempDir();
-  const { download } = stubDownload({ 'dilla-0.2.0-alpha.40-win-x64-setup.exe': Buffer.from('other bytes\n') });
+  const { download } = stubDownload({ 'dilla-0.2.0-alpha.43-win-x64-setup.exe': Buffer.from('other bytes\n') });
   await assert.rejects(carry({ pin: PIN, version: VERSION, out, download }), /SHA-256 does not match the pin/);
   assert.deepEqual(readdirSync(out), [], 'nothing is written to --out');
 });
@@ -103,7 +188,7 @@ test('carry refuses no file, two files, an empty or oversized file, a bad versio
   assert.deepEqual(readdirSync(big), []);
   assert.equal(MAX_BRIDGE_BYTES, 200 * 1024 * 1024);
   // A version that is not a release, or no pin.
-  await assert.rejects(carry({ pin: PIN, version: '0.2.0-alpha.41/../x', out: tempDir(), download: stubDownload({}).download }), /version/);
+  await assert.rejects(carry({ pin: PIN, version: '0.2.0-alpha.44/../x', out: tempDir(), download: stubDownload({}).download }), /version/);
   await assert.rejects(carry({ pin: { tag: null, sha256: null }, version: VERSION, out: tempDir(), download: stubDownload({}).download }), /no bridge is pinned/);
   // The target already exists: never overwritten.
   const busy = tempDir();
@@ -125,7 +210,7 @@ test('the CLI prints the mode from store-identity.json and the pin, and refuses 
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /bridge pin/);
   assert.ok(!bad.stderr.includes(dir), 'the error names no path');
-  for (const args of [[], ['mode'], ['carry', '--pin', pinFile], ['carry', '--pin', pinFile, '--version', VERSION], ['mode', '--pins', pinFile]]) {
+  for (const args of [[], ['mode'], ['check'], ['check', '--pin', pinFile, '--version', VERSION], ['carry', '--pin', pinFile], ['carry', '--pin', pinFile, '--version', VERSION], ['mode', '--pins', pinFile]]) {
     assert.equal(spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' }).status, 2, args.join(' '));
   }
 });
