@@ -3,6 +3,8 @@
 // The harness names the device and the build, never a person. A simulator is refused, and a debug build where the
 // criterion needs release. A number that does not count otherwise (another device, too few runs) gives the row without
 // a number, and stderr says why. It also says when a GO hangs on another criterion, which only check-results.mjs sees.
+// Two rules of a criterion are kept here, because a row has no place for them: "min_offline_seconds" refuses a run whose
+// "offline_seconds" are fewer, and "range" wants { low, point, high } and takes only the unfavourable end as the number.
 // Usage: record.mjs <measurement.json>
 // Exit: 0 printed, 1 refused, 2 usage or an unreadable file.
 import { readFileSync } from 'node:fs';
@@ -25,6 +27,14 @@ export function record(m) {
   }
   if (m.measured !== null && !Number.isFinite(m.measured)) throw new Error(`${c.id}: "measured" must be a number or null`);
   if (!Number.isInteger(m.n) || m.n < 0) throw new Error(`${c.id}: "n" must be a count`);
+  if (c.min_offline_seconds && m.measured !== null && !(m.offline_seconds >= c.min_offline_seconds)) {
+    throw new Error(`${c.id}: the client was offline for ${Number(m.offline_seconds ?? 0)} s, not ${c.min_offline_seconds}`);
+  }
+  const { low, point, high } = m.range ?? {};
+  if (c.range && m.measured !== null) {
+    if (![low, point, high].every(Number.isFinite) || low > point || point > high) throw new Error(`${c.id}: "range" must be { low, point, high }`);
+    if (m.measured !== (c.op.startsWith('<') ? high : low)) throw new Error(`${c.id}: the number is the unfavourable end of the range`);
+  }
 
   const v = verdict(c, m);
   const counts = v !== 'NOT MEASURED';
@@ -32,7 +42,7 @@ export function record(m) {
     row: counts
       ? `| ${c.id} | ${m.device} | ${m.build} | ${decimal(m.measured)} ${c.unit} | ${m.n} | ${v} |`
       : `| ${c.id} | – | – | – ${c.unit} | 0 | ${v} |`,
-    measuredOn: `Measured on: ${m.model}, ${m.system}, build ${m.app_build}`,
+    measuredOn: `Measured on: ${m.model}, ${m.system}, build ${m.app_build}${c.range && m.measured !== null ? `; ${low} to ${high}, ${point} as set` : ''}`,
     note: v === 'GO' && c.needs ? `${c.id}: this GO stands only in a file where ${c.needs} is GO`
       : counts || m.measured === null ? null
       : `${c.id}: the number does not count: it needs ${c.device} and n >= ${c.min_n}, and has ${m.device} and n = ${m.n}`,

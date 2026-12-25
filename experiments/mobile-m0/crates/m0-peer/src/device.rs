@@ -5,16 +5,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dilla_client::Client;
+use dilla_client::gateway::frames::Value;
 use dilla_client::instances::Instances;
 use dilla_client::seams::{InstanceConfig, Keychain};
 use dilla_client::state::{
     AccountPhase, AppState, ChannelId, ConnectionStatus, MessageId, TimelineItem, TimelineItemState,
 };
+use dilla_client::store::open_store;
 use dilla_client::sync::GroupRow;
 use dilla_client::sync::api::try_core;
 
 use crate::code;
-use crate::ledger::{Entry, short_hash};
+use crate::ledger::{Entry, entry};
 
 /// How long an operation waits for the state it needs.
 pub const WAIT: Duration = Duration::from_secs(60);
@@ -138,7 +140,10 @@ impl Device {
                 .items(&state)
                 .iter()
                 .filter(|i| matches!(i.state, TimelineItemState::Ok | TimelineItemState::Deleted))
-                .filter_map(|i| Some((i.seq?, short_hash(&i.msg_id?.0))))
+                .filter_map(|i| {
+                    let deleted = i.state == TimelineItemState::Deleted;
+                    Some(entry(i.seq?, &i.msg_id?.0, &i.body, i.edited, deleted))
+                })
                 .collect());
         }
         Err("E_TOO_LONG".to_owned())
@@ -156,4 +161,45 @@ impl Device {
             .map(|g| g.epoch)
             .ok_or_else(|| "E_NO_GROUP".to_owned())
     }
+}
+
+/// The ledger the store of a stopped client holds, read without starting one: nothing goes over the network.
+pub fn stored_ledger(cfg: &InstanceConfig, kc: &dyn Keychain) -> Result<Vec<Entry>, String> {
+    let core = open_store(cfg, kc).map_err(|_| "E_STORE")?;
+    let groups = GroupRow::decode_all(&core.groups().map_err(|_| "E_CORE")?);
+    let groups = groups.map_err(|_| "E_DECODE")?;
+    let group = groups.iter().find(|g| g.kind == 0).ok_or("E_NO_GROUP")?;
+    let mut all: Vec<Entry> = Vec::new();
+    let mut before = 0;
+    for _ in 0..PAGES {
+        let raw = core.timeline(&group.group_id, before, 200);
+        let page = Value::decode(&raw.map_err(|_| "E_CORE")?).map_err(|_| "E_DECODE")?;
+        let page = page.as_array().ok_or("E_DECODE")?;
+        let Some(first) = page.first() else {
+            return Ok(all);
+        };
+        let rows: Option<Vec<Option<Entry>>> = page.iter().map(row).collect();
+        let mut rows: Vec<Entry> = rows.ok_or("E_DECODE")?.into_iter().flatten().collect();
+        rows.append(&mut all);
+        all = rows;
+        before = first
+            .as_array()
+            .and_then(|r| r.first())
+            .and_then(Value::as_uint)
+            .ok_or("E_DECODE")?;
+    }
+    Err("E_TOO_LONG".to_owned())
+}
+
+/// One row of `ClientCore::timeline`: `None` when it has another shape, `Some(None)` when it shows no message.
+fn row(row: &Value) -> Option<Option<Entry>> {
+    let r = row.as_array().filter(|r| r.len() == 22)?;
+    let (seq, status) = (r[0].as_uint()?, r[3].as_uint()?);
+    // 1 is a row this device cannot read.
+    let Some(id) = r[9].as_bytes().filter(|_| status != 1) else {
+        return Some(None);
+    };
+    let edited = r[12].as_uint()? > 0;
+    let id = id.try_into().ok()?;
+    Some(Some(entry(seq, id, r[11].as_text()?, edited, status == 2)))
 }

@@ -1,5 +1,5 @@
-//! Reads JSON lines on stdin and answers each with one JSON line, `{"op", "ok": true, …}` or `{"op", "ok": false, "code"}`.
-//! Ends with stdin.
+//! Reads JSON lines on stdin and answers each with one JSON line, `{"id", "op", "ok": true, …}` or `{"id", "op", "ok":
+//! false, "code"}`; `id` is the question's. Ends with stdin.
 //!
 //! - `m0-peer --world <file>`: the desktop. The file holds the line `run-host.mjs` printed, in a folder of its own under
 //!   `$M0_OUT/state` (`m0_peer::peer`).
@@ -54,6 +54,7 @@ async fn main() -> ExitCode {
         let op = line["op"].as_str().unwrap_or_default().to_owned();
         // On a task of its own, so that a panic of the test tooling is an answer too.
         let name = op.clone();
+        let id = line["id"].clone();
         let done = tokio::spawn(async move {
             let answer = match &mut program {
                 Program::Peer(p) => p.run(&name, &line).await,
@@ -63,7 +64,10 @@ async fn main() -> ExitCode {
         })
         .await;
         let Ok((back, answer)) = done else {
-            println!("{}", json!({ "op": op, "ok": false, "code": "E_PANICKED" }));
+            println!(
+                "{}",
+                json!({ "id": id, "op": op, "ok": false, "code": "E_PANICKED" })
+            );
             return ExitCode::FAILURE;
         };
         program = back;
@@ -73,6 +77,7 @@ async fn main() -> ExitCode {
         };
         reply["ok"] = json!(reply.get("code").is_none());
         reply["op"] = json!(op);
+        reply["id"] = id;
         println!("{reply}");
     }
     ExitCode::SUCCESS

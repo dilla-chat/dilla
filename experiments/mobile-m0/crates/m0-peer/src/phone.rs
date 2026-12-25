@@ -6,17 +6,18 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dilla_client::keychain::MemoryKeychain;
-use dilla_client::seams::Keychain;
+use dilla_client::seams::{InstanceConfig, Keychain};
 use dilla_client::signin::{Owed, SignIn, SignInError};
 use dilla_client::testing::host::totp_code;
 use serde_json::{Map, Value, json};
 
-use crate::device::{Device, instance, online, start};
+use crate::device::{Device, instance, online, start, stored_ledger};
 use crate::{Answer, code, ledger, read_json, write_private};
 
 pub struct Phone {
     secrets: Value,
     data: PathBuf,
+    /// None until `sign_in` or `online`: a program started again reads its store and connects to nobody.
     device: Option<Device>,
 }
 
@@ -34,7 +35,21 @@ impl Phone {
             self.sign_in().await?;
             return Ok(json!({}));
         }
-        let device = self.device().await?;
+        if op == "online" {
+            if let Some(device) = &self.device {
+                device.client.reconnect();
+                online(&device.client).await?;
+            } else {
+                self.connect().await?;
+            }
+            return Ok(json!({}));
+        }
+        let Some(device) = &self.device else {
+            return match op {
+                "ledger" => Ok(json!({ "entries": ledger::to_json(&self.stored().await?) })),
+                _ => Err("E_NOT_ONLINE".to_owned()),
+            };
+        };
         match op {
             "servers" => {
                 let state = device.client.state().borrow().clone();
@@ -50,24 +65,28 @@ impl Phone {
                 device.client.disconnect();
                 Ok(json!({}))
             }
-            "online" => {
-                device.client.reconnect();
-                online(&device.client).await?;
-                Ok(json!({}))
-            }
             "ledger" => Ok(json!({ "entries": ledger::to_json(&device.ledger().await?) })),
             _ => Err("E_BAD_LINE".to_owned()),
         }
     }
 
-    /// The running client. A program started again after a kill opens the store it signed in with.
-    async fn device(&mut self) -> Result<&Device, String> {
-        if self.device.is_none() {
-            let keys = self.load_keys()?.ok_or("E_NOT_SIGNED_IN")?;
-            let cfg = instance(&self.data, self.secret("server")?)?;
-            self.device = Some(Device::open(start(cfg, keys).await?).await?);
-        }
-        Ok(self.device.as_ref().expect("set above"))
+    /// Starts the client on the store it signed in with.
+    async fn connect(&mut self) -> Result<(), String> {
+        let (cfg, keys) = self.signed_in()?;
+        self.device = Some(Device::open(start(cfg, keys).await?).await?);
+        Ok(())
+    }
+
+    async fn stored(&self) -> Result<Vec<ledger::Entry>, String> {
+        let (cfg, keys) = self.signed_in()?;
+        tokio::task::spawn_blocking(move || stored_ledger(&cfg, keys.as_ref()))
+            .await
+            .map_err(|_| "E_PANICKED")?
+    }
+
+    fn signed_in(&self) -> Result<(InstanceConfig, Arc<dyn Keychain>), String> {
+        let keys = self.load_keys()?.ok_or("E_NOT_SIGNED_IN")?;
+        Ok((instance(&self.data, self.secret("server")?)?, keys))
     }
 
     async fn sign_in(&mut self) -> Result<(), String> {
@@ -95,7 +114,7 @@ impl Phone {
             .map_err(failed)?;
         drop(sign_in);
         self.save_keys(&keys)?;
-        self.device().await.map(|_| ())
+        self.connect().await
     }
 
     fn secret(&self, name: &str) -> Result<&str, String> {

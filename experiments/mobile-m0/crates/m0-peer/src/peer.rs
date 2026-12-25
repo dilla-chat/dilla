@@ -5,20 +5,29 @@
 //! | `setup` | the accounts, a server with one channel, and the phone's secrets file |
 //! | `send` `n` | sends n messages; answers when the server has them |
 //! | `wait` `n` | waits until n more messages of other people are shown than earlier waits counted |
-//! | `edit` `n`, `delete` `n` | changes its own messages: the oldest and the newest in turn |
+//! | `edit` `which`, `delete` `which` | changes its own `oldest` or `newest` message that nothing has changed yet |
 //! | `add_member`, `remove_member` | one joins, another is removed; answers when the group's epoch has moved |
 //! | `ledger` | `entries`: what it shows |
-//! | `compare` `shown` | its ledger against the client's: the verdict, both ways |
+//! | `compare` `shown` | its ledger against the client's: the verdict |
+//! | `present`, `absent` | waits until the server lists the phone's account as connected, or as not |
+//! | `watch` | `absent`, and from then on asks the server every second |
+//! | `watched` | ends it: `samples` answers of the server, and how often the phone was `seen` in them |
+//!
+//! The phone's account has one running device, the client under test, so the account's presence is that device's.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use dilla_client::features::signup::NewChannelKind;
 use dilla_client::seams::Keychain;
+use dilla_client::state::members::Presence;
 use dilla_client::state::{CommunityId, MessageId, TimelineItemState, UserId};
 use dilla_client::testing::host::{PASSWORD, Person, sign_up_at};
 use serde_json::{Value, json};
+use tokio::sync::{oneshot, watch};
+use tokio::task::JoinHandle;
 
 use crate::device::{Device, WAIT, called, start, until};
 use crate::{Answer, code, ledger, read_json, write_private};
@@ -34,6 +43,10 @@ pub struct Peer {
 struct Set {
     desk: Device,
     community: CommunityId,
+    phone: UserId,
+    watch: Option<(oneshot::Sender<()>, JoinHandle<Watched>)>,
+    /// How many edits were made: each has a text of its own.
+    edits: u32,
     invite: String,
     /// In the channel from the start, until `remove_member`.
     leaver: Option<(Device, UserId)>,
@@ -83,8 +96,24 @@ impl Peer {
                 Ok(json!({}))
             }
             "wait" => set.wait(n()? as usize).await,
-            "edit" => set.change(n()?, true).await,
-            "delete" => set.change(n()?, false).await,
+            "edit" | "delete" => {
+                let id = match line["which"].as_str() {
+                    Some("oldest") => set.own.pop_front(),
+                    Some("newest") => set.own.pop_back(),
+                    _ => return Err("E_BAD_LINE".to_owned()),
+                };
+                set.change(id.ok_or("E_NOTHING_TO_CHANGE")?, op == "edit")
+                    .await
+            }
+            "present" => set.until_presence(true).await,
+            "absent" => set.until_presence(false).await,
+            "watch" => set.start_watch().await,
+            "watched" => {
+                let (stop, task) = set.watch.take().ok_or("E_NOT_WATCHING")?;
+                let _ = stop.send(());
+                let w = task.await.map_err(|_| "E_PANICKED")?;
+                Ok(json!({ "samples": w.samples, "seen": w.seen }))
+            }
             "add_member" => set.add_member().await,
             "remove_member" => set.remove_member().await,
             "ledger" => Ok(json!({ "entries": ledger::to_json(&set.desk.ledger().await?) })),
@@ -92,11 +121,9 @@ impl Peer {
                 let shown = ledger::from_json(&line["shown"]).ok_or("E_BAD_LEDGER")?;
                 let sent = set.desk.ledger().await?;
                 let v = ledger::compare(&sent, &shown);
-                let back = ledger::compare(&shown, &sent);
                 Ok(json!({
                     "sent": sent.len(), "missing": v.missing, "doubled": v.doubled, "out_of_order": v.out_of_order,
-                    // Shown by the client and unknown to the desktop.
-                    "unknown": back.missing, "clean": v.clean() && back.missing == 0,
+                    "stale": v.stale, "unknown": v.unknown, "clean": v.clean(),
                 }))
             }
             _ => Err("E_BAD_LINE".to_owned()),
@@ -144,6 +171,9 @@ impl Peer {
         let set = Set {
             desk,
             community,
+            phone: UserId(phone.user_id),
+            watch: None,
+            edits: 0,
             invite,
             leaver: Some((left, UserId(leaver.user_id))),
             joiner: Some(joiner),
@@ -162,7 +192,89 @@ impl Peer {
     }
 }
 
+/// The members area of the desktop's client, and its state.
+type Members = (
+    dilla_client::features::members::Members,
+    watch::Receiver<Arc<dilla_client::state::AppState>>,
+);
+
+struct Watched {
+    samples: u32,
+    seen: u32,
+}
+
+/// How long the server may take to notice a connection made or closed.
+const NOTICE: Duration = Duration::from_secs(20);
+
+/// Whether the server lists `phone` as connected, asked now. Invisible would read as absent, but the account's choice is
+/// this program's, and `present` is asked first.
+async fn seen(desk: &Members, community: CommunityId, phone: UserId) -> Result<bool, String> {
+    let client = &desk.1;
+    // The answer lands in the state after the call: only a map that was not there before is read.
+    let before = client.borrow().people.presence.get(&community).cloned();
+    desk.0
+        .load_presence(community)
+        .await
+        .map_err(|e| code(&e.code))?;
+    if before.is_none() {
+        let mut state = client.clone();
+        let there = state.wait_for(|s| s.people.presence.contains_key(&community));
+        let _ = tokio::time::timeout(NOTICE, there).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let state = client.borrow();
+    let status = state
+        .people
+        .presence
+        .get(&community)
+        .and_then(|p| p.get(&phone));
+    Ok(*status.ok_or("E_NO_PRESENCE")? != Presence::Offline)
+}
+
 impl Set {
+    fn members(&self) -> Members {
+        (self.desk.client.members(), self.desk.client.state())
+    }
+
+    async fn until_presence(&self, present: bool) -> Answer {
+        let desk = self.members();
+        let end = tokio::time::Instant::now() + NOTICE;
+        while seen(&desk, self.community, self.phone).await? != present {
+            if tokio::time::Instant::now() > end {
+                return Err(if present { "E_ABSENT" } else { "E_PRESENT" }.to_owned());
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        Ok(json!({}))
+    }
+
+    async fn start_watch(&mut self) -> Answer {
+        if self.watch.is_some() {
+            return Err("E_WATCHING_ALREADY".to_owned());
+        }
+        self.until_presence(false).await?;
+        let (stop, mut stopped) = oneshot::channel();
+        let (desk, community, phone) = (self.members(), self.community, self.phone);
+        let task = tokio::spawn(async move {
+            let mut w = Watched {
+                samples: 0,
+                seen: 0,
+            };
+            loop {
+                if let Ok(there) = seen(&desk, community, phone).await {
+                    w.samples += 1;
+                    w.seen += u32::from(there);
+                }
+                tokio::select! {
+                    _ = &mut stopped => return w,
+                    () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
+            }
+        });
+        self.watch = Some((stop, task));
+        Ok(json!({}))
+    }
+
     async fn wait(&mut self, n: usize) -> Answer {
         let want = self.waited + n;
         let others = |s: &_| {
@@ -176,32 +288,26 @@ impl Set {
         Ok(json!({}))
     }
 
-    /// Edits or deletes `n` of its own messages, and waits until it shows the change as the server's.
-    async fn change(&mut self, n: u64, edit: bool) -> Answer {
+    /// Edits or deletes its own message `id`, and waits until it shows the change as the server's.
+    async fn change(&mut self, id: MessageId, edit: bool) -> Answer {
         let messages = self.desk.client.messages();
-        for i in 0..n {
-            let id = if i % 2 == u64::from(edit) {
-                self.own.pop_back()
-            } else {
-                self.own.pop_front()
-            }
-            .ok_or("E_NOTHING_TO_CHANGE")?;
-            if edit {
-                called!(messages.edit(self.desk.channel, id, "edited".to_owned()))?;
-            } else {
-                called!(messages.delete(self.desk.channel, id))?;
-            }
-            self.desk
-                .item(id, |i| {
-                    i.actions.is_empty()
-                        && if edit {
-                            i.edited
-                        } else {
-                            i.state == TimelineItemState::Deleted
-                        }
-                })
-                .await?;
+        if edit {
+            self.edits += 1;
+            let text = format!("edited text {}", self.edits);
+            called!(messages.edit(self.desk.channel, id, text))?;
+        } else {
+            called!(messages.delete(self.desk.channel, id))?;
         }
+        self.desk
+            .item(id, |i| {
+                i.actions.is_empty()
+                    && if edit {
+                        i.edited
+                    } else {
+                        i.state == TimelineItemState::Deleted
+                    }
+            })
+            .await?;
         Ok(json!({}))
     }
 
@@ -233,7 +339,7 @@ impl Set {
             if tokio::time::Instant::now() > end {
                 return Err("E_EPOCH_STILL".to_owned());
             }
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
         Ok(json!({}))
     }

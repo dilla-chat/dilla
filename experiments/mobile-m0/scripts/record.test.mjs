@@ -30,3 +30,17 @@ test('a negative number is refused', () => {
 test('a row that hangs on another criterion says so', () => {
   assert.match(record(measurement({ id: 'c2', measured: 0, unit: 'count', n: 1 })).note, /c1/);
 });
+test('a run offline for too short is refused', () => {
+  const run = { id: 'b3', device: 'linux', measured: 0, unit: 'count', n: 1 };
+  assert.match(record(measurement({ ...run, offline_seconds: 600 })).row, /\| 0 count \| 1 \| GO \|$/);
+  assert.throws(() => record(measurement({ ...run, offline_seconds: 599 })), /offline/);
+  assert.throws(() => record(measurement(run)), /offline/);
+});
+test('a range counts by its unfavourable end', () => {
+  const run = { id: 'b4', device: 'linux', unit: 'lines', n: 1, range: { low: 25000, point: 30000, high: 36000 } };
+  const { row, measuredOn } = record(measurement({ ...run, measured: 36000 }));
+  assert.match(row, /\| 36000 lines \| 1 \| NO-GO \|$/);
+  assert.match(measuredOn, /25000 to 36000, 30000 as set/);
+  assert.throws(() => record(measurement({ ...run, measured: 30000 })), /unfavourable/);
+  assert.throws(() => record(measurement({ ...run, range: undefined, measured: 36000 })), /range/);
+});
