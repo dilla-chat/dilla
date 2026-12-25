@@ -307,6 +307,7 @@ fn remove(
     own_user: &[u8; 16],
 ) -> Result<(), StorageError> {
     let at = params![group_id.as_slice(), seq as i64];
+    release_held(c, group_id, seq)?;
     fold::record_own_purge(c, group_id, seq, own_user)?;
     blank(c, group_id, seq, false)?;
     c.execute(
@@ -330,11 +331,16 @@ fn hide(
     seq: u64,
     revision: i64,
 ) -> Result<(), StorageError> {
-    let at = params![group_id.as_slice(), seq as i64];
     c.execute(
         "INSERT INTO app_removal_unverified(group_id,seq,revision) VALUES(?1,?2,?3)",
         params![group_id.as_slice(), seq as i64, revision],
     )?;
+    hold(c, group_id, seq)?;
+    blank(c, group_id, seq, true)
+}
+
+/// Copies what the store holds of the message at `seq` and of its edits to `app_removal_held`.
+fn hold(c: &rusqlite::Connection, group_id: &[u8; 16], seq: u64) -> Result<(), StorageError> {
     c.execute(
         "INSERT INTO app_removal_held(group_id,seq,target,status,reason,body,edit_body,edit_seq,envelope,archived,event_body) \
          SELECT m.group_id,m.seq,?2,m.status,m.reason,m.body,m.edit_body,m.edit_seq,m.envelope,m.archived, \
@@ -342,9 +348,9 @@ fn hide(
          FROM app_messages m WHERE m.group_id=?1 AND m.status<>2 AND (m.seq=?2 OR m.type=1 AND m.reply_to= \
          (SELECT t.msg_id FROM app_messages t WHERE t.group_id=?1 AND t.seq=?2 AND t.type=0)) \
          ON CONFLICT(group_id,seq) DO NOTHING",
-        at,
+        params![group_id.as_slice(), seq as i64],
     )?;
-    blank(c, group_id, seq, true)
+    Ok(())
 }
 
 /// Shows the message at `seq`, and its edits, as deleted: no text is left in their rows. `unverified` keeps the deletion
@@ -366,6 +372,9 @@ fn blank(
     if let Some((Some(0), Some(msg_id), _)) = stored.as_ref() {
         c.execute("UPDATE app_messages SET body='',envelope=NULL,status=2,reason='',archived=CASE WHEN status=2 THEN archived ELSE ?3 END WHERE group_id=?1 AND reply_to=?2 AND type=1",
             params![group_id.as_slice(), msg_id, unverified])?;
+        if !unverified {
+            drop_held_edits(c, group_id, msg_id, None, i64::MIN, 0)?;
+        }
     }
     c.execute("UPDATE app_messages SET status=2,body='',edit_body=NULL,edit_seq=0,envelope=NULL,reason='',archived=CASE WHEN status=2 THEN archived ELSE ?3 END WHERE group_id=?1 AND seq=?2",
         params![group_id.as_slice(), target, unverified])?;
@@ -386,9 +395,10 @@ fn blank(
     super::search::index_fold(c, group_id, seq)
 }
 
-/// Puts back what [`hide`] moved aside for the message at `seq`, for a deletion that may wipe it: a verified removal, the
-/// author's own delete, or the instance's `message.deleted`. The caller blanks the rows in the same unit, and a Bot's
-/// undelivered copy goes here.
+/// Puts back what [`hide`] moved aside for the row at `seq`, for a deletion that may wipe it: a verified removal, the
+/// author's own delete, or the instance's `message.deleted`. The caller blanks the rows in the same unit. What was moved
+/// aside elsewhere of its text goes here: a Bot's undelivered copy, an edit's text on the message it edits, and the
+/// author's edits that were hidden by themselves.
 pub(super) fn release_held(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
@@ -399,14 +409,68 @@ pub(super) fn release_held(
         "UPDATE app_messages SET (status,reason,body,edit_body,edit_seq,envelope,archived)= \
          (SELECT h.status,h.reason,h.body,h.edit_body,h.edit_seq,h.envelope,h.archived FROM app_removal_held h \
           WHERE h.group_id=app_messages.group_id AND h.seq=app_messages.seq) \
-         WHERE group_id=?1 AND seq IN (SELECT h.seq FROM app_removal_held h WHERE h.group_id=?1 AND h.target=?2)",
+         WHERE group_id=?1 AND seq IN (SELECT h.seq FROM app_removal_held h WHERE h.group_id=?1 AND ?2 IN (h.target,h.seq))",
         at,
     )?;
     c.execute(
-        "DELETE FROM app_removal_held WHERE group_id=?1 AND target=?2",
+        "DELETE FROM app_removal_held WHERE group_id=?1 AND ?2 IN (target,seq)",
         at,
     )?;
+    c.execute(
+        "UPDATE app_removal_held SET edit_body=NULL,edit_seq=0 WHERE group_id=?1 AND edit_seq=?2",
+        at,
+    )?;
+    let message: Option<([u8; 16], Option<[u8; 16]>)> = c
+        .query_row(
+            "SELECT msg_id,sender_user FROM app_messages WHERE group_id=?1 AND seq=?2 AND type=0 AND msg_id IS NOT NULL",
+            at,
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((id, Some(author))) = message
+        && fold::resolve(c, group_id, &id)?.is_some_and(|t| t.seq == seq)
+    {
+        drop_held_edits(c, group_id, &id, Some(&author), seq as i64, 0)?;
+    }
     Ok(())
+}
+
+/// Wipes the text set aside of the edits of `target`: those of `author` (of anyone, without one) after `after` whose
+/// provenance is `rank` or a less trusted one. For a deletion of the message that this device can check.
+pub(super) fn drop_held_edits(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    target: &[u8],
+    author: Option<&[u8; 16]>,
+    after: i64,
+    rank: i64,
+) -> Result<(), StorageError> {
+    c.execute(
+        "DELETE FROM app_removal_held WHERE group_id=?1 AND seq IN (SELECT e.seq FROM app_messages e \
+         INDEXED BY app_messages_by_reply WHERE e.group_id=?1 AND e.reply_to=?2 AND e.type=1 \
+         AND (?3 IS NULL OR e.sender_user=?3) AND e.seq>?4 AND e.provenance>=?5)",
+        params![
+            group_id.as_slice(),
+            target,
+            author.map(|a| a.as_slice()),
+            after,
+            rank
+        ],
+    )?;
+    Ok(())
+}
+
+/// Whether the removal of `seq` is one this device could not check.
+pub(super) fn is_unverified(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<bool, StorageError> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_removal_unverified WHERE group_id=?1 AND seq=?2)",
+        params![group_id.as_slice(), seq as i64],
+        |r| r.get(0),
+    )?)
 }
 
 /// Ends the unverified removal of `seq`, for a deletion this device can check. Answers whether there was one.
@@ -422,15 +486,20 @@ pub(super) fn forget_unverified(
     )? > 0)
 }
 
-/// Keeps the deleted marker just stored at `seq` out of the archive when its removal is unverified.
+/// For the deleted marker just stored at `seq`: when its removal is unverified, the edits that came before it are set
+/// aside as [`hide`] does, and none of it goes to the archive.
 pub(super) fn keep_unverified_local(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
     seq: u64,
 ) -> Result<(), StorageError> {
+    if !is_unverified(c, group_id, seq)? {
+        return Ok(());
+    }
+    hold(c, group_id, seq)?;
+    blank(c, group_id, seq, true)?;
     c.execute(
-        "UPDATE app_messages SET archived=1 WHERE group_id=?1 AND seq=?2 \
-         AND EXISTS (SELECT 1 FROM app_removal_unverified WHERE group_id=?1 AND seq=?2)",
+        "UPDATE app_messages SET archived=1 WHERE group_id=?1 AND seq=?2",
         params![group_id.as_slice(), seq as i64],
     )?;
     Ok(())

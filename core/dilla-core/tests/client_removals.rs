@@ -18,6 +18,7 @@ use rusqlite::params;
 
 const BODY: &str = "zebra crossing";
 const EDITED: &str = "zebra finch";
+const PEER_EDIT: &str = "peer finch";
 const UNVERIFIED: &str = "E_REMOVAL_UNVERIFIED";
 /// A device of the moderator that only the tests' lists name.
 const PHONE: [u8; 16] = [0xb7; 16];
@@ -468,6 +469,124 @@ fn the_instances_own_frame_wipes_a_hidden_message() {
     let mut lab = hidden();
     lab.a.core.message_deleted(&GROUP, lab.seqs[0]).unwrap();
     gone(&lab, UNVERIFIED);
+}
+
+/// Alice holds Mod's message and Mod's edit of it; an entry she cannot check names `hidden`, 0 for the message and 1 for the
+/// edit. Answers the lab, and the seqs of both.
+fn hidden_of_mods(hidden: usize) -> (Lab, [u64; 2]) {
+    let mut lab = lab();
+    let seq = lab.m.send(&mut lab.relay, "peer zebra");
+    let edit = fold_envelope([0x5d; 16], EnvelopeType::Edit, Some([0x5a; 16]), PEER_EDIT);
+    let edit = lab.m.send_envelope(&mut lab.relay, &edit);
+    lab.a.sync(&lab.relay);
+    assert_eq!(lab.a.row_at(&GROUP, seq).body, PEER_EDIT);
+    let seqs = [seq, edit];
+    let entry = lab.entry(1, seqs[hidden], &lab.phone, |_| ());
+    lab.a.core.ingest_removals(&GROUP, &[entry]).unwrap();
+    (lab, seqs)
+}
+
+/// How many places of the store hold `word`: a row, what is set aside, or a copy that an edit left on its message.
+fn holds(lab: &Lab, word: &str) -> i64 {
+    ["app_messages", "app_removal_held"]
+        .iter()
+        .flat_map(|t| ["body", "edit_body"].map(|c| format!("{t} WHERE {c}='{word}'")))
+        .map(|q| lab.count(&q))
+        .sum()
+}
+
+/// An edit hidden without a check, whose message is then deleted for good: the edit's text set aside goes with it.
+#[test]
+fn a_deleted_message_takes_the_held_text_of_its_edits() {
+    for path in ["verified", "author", "instance"] {
+        let (mut lab, [seq, _]) = hidden_of_mods(1);
+        assert_eq!(holds(&lab, PEER_EDIT), 1, "{path}");
+        match path {
+            "verified" => {
+                let entry = lab.verified(2, seq);
+                lab.a.core.ingest_removals(&GROUP, &[entry]).unwrap();
+            }
+            "author" => {
+                let delete = fold_envelope([0x5c; 16], EnvelopeType::Delete, Some([0x5a; 16]), "");
+                lab.m.send_envelope(&mut lab.relay, &delete);
+                lab.a.sync(&lab.relay);
+            }
+            _ => {
+                lab.a.core.message_deleted(&GROUP, seq).unwrap();
+            }
+        }
+        assert_eq!(lab.a.row_at(&GROUP, seq).status, 2, "{path}");
+        assert_eq!(lab.count("app_removal_held"), 0, "{path}");
+        assert_eq!(
+            holds(&lab, PEER_EDIT) + holds(&lab, "peer zebra"),
+            0,
+            "{path}"
+        );
+    }
+}
+
+/// The other way round: the message is hidden, and its edit is deleted for good. The message's own text stays set aside.
+#[test]
+fn a_deleted_edit_of_a_hidden_message_leaves_no_text() {
+    for verified in [true, false] {
+        let (mut lab, [seq, edit]) = hidden_of_mods(0);
+        assert_eq!(holds(&lab, PEER_EDIT), 2);
+        if verified {
+            let entry = lab.verified(2, edit);
+            lab.a.core.ingest_removals(&GROUP, &[entry]).unwrap();
+        } else {
+            lab.a.core.message_deleted(&GROUP, edit).unwrap();
+        }
+        assert_eq!(holds(&lab, PEER_EDIT), 0);
+        assert_eq!(holds(&lab, "peer zebra"), 1);
+        assert_eq!(lab.a.row_at(&GROUP, seq).reason, UNVERIFIED);
+    }
+}
+
+/// Alice's own delete that the instance dropped again: its row counts for nothing, so the message stays hidden.
+#[test]
+fn a_delete_the_instance_dropped_releases_nothing() {
+    let mut lab = lab();
+    let (id, seq) = lab.a.send(&mut lab.relay, &GROUP, "own zebra", NOW + 3);
+    let delete = request(2, Some(&id), "", &[]);
+    let (_, dropped) = lab.a.post_request(&mut lab.relay, &GROUP, &delete, NOW + 4);
+    let entry = lab.entry(1, seq, &lab.phone, |_| ());
+    lab.a.core.ingest_removals(&GROUP, &[entry]).unwrap();
+    lab.relay.delete_message(dropped);
+    lab.a.sync(&lab.relay);
+    let row = lab.a.row_at(&GROUP, seq);
+    assert_eq!((row.status, row.reason.as_str()), (2, UNVERIFIED));
+    assert!(row.body.is_empty());
+    assert_eq!(lab.count("app_removal_held WHERE body='own zebra'"), 1);
+}
+
+/// An edit held before its message arrives, and the message's removal cannot be checked: the edit's text is set aside.
+#[test]
+fn an_edit_that_came_before_its_hidden_message_is_kept() {
+    let mut lab = lab();
+    let seq = lab.m.send(&mut lab.relay, "late zebra");
+    let entry = lab.entry(1, seq, &lab.phone, |_| ());
+    lab.a.core.ingest_removals(&GROUP, &[entry]).unwrap();
+    // A restored copy of the edit, which the archive brought first.
+    lab.sql(
+        "INSERT INTO app_messages(group_id,seq,epoch,recv_ts,status,sender_user,sender_device,msg_id,type,body, \
+         franking_tag,reply_to,provenance,archived) VALUES(?1,900,0,0,0,?2,?3,?4,1,?5,zeroblob(32),?6,1,1)",
+        params![
+            GROUP.as_slice(),
+            lab.m.user.as_slice(),
+            lab.m.device.as_slice(),
+            [0x5du8; 16].as_slice(),
+            EDITED,
+            [0x5au8; 16].as_slice()
+        ],
+    );
+    lab.a.sync(&lab.relay);
+    assert_eq!(lab.a.row_at(&GROUP, seq).reason, UNVERIFIED);
+    assert_eq!(
+        lab.count("app_removal_held WHERE seq=900 AND body='zebra finch'"),
+        1
+    );
+    assert_eq!(lab.count("app_messages WHERE seq=900 AND body<>''"), 0);
 }
 
 /// A message that comes after its unverified removal is a deleted one, and stays out of the archive.

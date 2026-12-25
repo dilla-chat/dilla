@@ -1177,6 +1177,7 @@ impl ClientCore {
                                                 body: "", envelope: None, franking_tag: &m.franking_tag, mention: false,
                                             };
                                             insert_message(c, &marker)?;
+                                            super::removals::keep_unverified_local(c, id, m.seq)?;
                                             if r.envelope.kind.as_u8() == 0 {
                                                 c.execute("UPDATE app_messages SET body='',envelope=NULL,status=2,reason='',archived=CASE WHEN status=2 THEN archived ELSE 0 END WHERE group_id=?1 AND reply_to=?2 AND type=1",
                                                     params![id.as_slice(), r.envelope.msg_id.as_bytes().as_slice()])?;
