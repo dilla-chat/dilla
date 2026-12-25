@@ -767,6 +767,7 @@ fn the_shell_says_that_the_recovery_data_is_not_this_accounts(cx: &mut TestAppCo
 /// said: the shell is a cached view, whose nodes come and go with the frames that reuse it.
 #[gpui::test]
 fn the_shell_reads_the_recovery_data_warning_out_once(cx: &mut TestAppContext) {
+    use gpui::accesskit::Role;
     let (app, vcx) = shell_app_with(cx, |s| s);
     let shell = app.read_with(vcx, |a, _| a.shell()).expect("the shell");
     let matching = shell.read_with(vcx, |s, _| s.slot_cx().state);
@@ -775,24 +776,26 @@ fn the_shell_reads_the_recovery_data_warning_out_once(cx: &mut TestAppContext) {
         let state = std::sync::Arc::new(state.clone());
         shell.update(vcx, |s, cx| s.set_state(state, cx));
         vcx.run_until_parked();
-        redraw(vcx);
         vcx.update(|window, cx| dilla_desktop_ui::a11y::announcement_seq(window, cx))
     };
+    // The last frame the app drew by itself: a refresh here would hide a line that never reaches the tree.
     let lines = |vcx: &mut VisualTestContext| {
-        tree_now(vcx)
+        let tree = vcx.update(|window, _| window.a11y_tree_update());
+        tree.expect("accessibility is on")
             .nodes
             .iter()
-            .filter(|n| n.role != "Paragraph" && n.label.as_deref() == Some(&mismatch_line()))
-            .map(|n| (n.role.clone(), n.value.clone()))
+            .filter(|(_, n)| n.role() != Role::Paragraph && n.label() == Some(&mismatch_line()))
+            .map(|(_, n)| (n.role(), n.value().map(str::to_owned)))
             .collect::<Vec<_>>()
     };
+    tree_now(vcx);
     let before = ready(vcx, &matching);
 
     let said = ready(vcx, &wrong);
     assert_ne!(said, before, "read out as the state turns on");
     assert_eq!(
         lines(vcx),
-        [("Status".into(), Some(mismatch_line()))],
+        [(Role::Status, Some(mismatch_line()))],
         "by the window's live region alone"
     );
     let at_once =
@@ -808,6 +811,25 @@ fn the_shell_reads_the_recovery_data_warning_out_once(cx: &mut TestAppContext) {
 
     assert_eq!(ready(vcx, &matching), None);
     assert!(ready(vcx, &wrong) > said, "a new mismatch is said again");
+}
+
+/// The live region is in every frame, whichever part of the window it draws again: a line that left the tree and came back
+/// would be read out twice.
+#[gpui::test]
+fn an_announcement_stays_in_the_tree_whichever_part_draws(cx: &mut TestAppContext) {
+    let (app, vcx) = shell_app_with(cx, |s| s);
+    tree_now(vcx);
+    vcx.update(|window, cx| dilla_desktop_ui::a11y::announce("Copied", window, cx));
+    vcx.run_until_parked();
+    let (body, top) = vcx.update(|_, cx| app.read(cx).parts_for_tests());
+    for part in [body, top, body] {
+        vcx.update(|_, cx| cx.notify(part));
+        vcx.run_until_parked();
+        let tree = vcx.update(|window, _| window.a11y_tree_update());
+        let nodes = tree.expect("accessibility is on").nodes;
+        let said = nodes.iter().filter(|(_, n)| n.label() == Some("Copied"));
+        assert_eq!(said.count(), 1);
+    }
 }
 
 /// Nothing over the conversation while the roots match.

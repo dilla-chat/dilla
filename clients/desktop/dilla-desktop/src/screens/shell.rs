@@ -2386,11 +2386,14 @@ impl Render for ShellView {
         }
         // The recovery-data warning is read out as its state turns on, last, so nothing above replaces it. Once: its banner
         // is no alert, and the line leaves the tree again, as a node of a cached view is read anew whenever it returns.
+        // After this draw: during one, no further frame can be asked for, and this one already has its live region.
         let mismatch = root_mismatch_line(&state);
         let turned_on = mismatch.is_some() && !self.heard_root_mismatch;
         self.heard_root_mismatch = mismatch.is_some();
         if let Some(line) = mismatch.filter(|_| turned_on) {
-            dilla_desktop_ui::a11y::announce_once(line, window, cx);
+            window.defer(cx, move |window, cx| {
+                dilla_desktop_ui::a11y::announce_once(line, window, cx);
+            });
         }
         let mut ctx = self.slot_cx();
         // A banner's action (a dismissed removal notice) gives the focus back to the composer.

@@ -1201,6 +1201,7 @@ impl Render for UserSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screens::testing;
 
     /// While the instance stores recovery data that is not this account's, the right key is refused as a wrong one: the
     /// dialog says what is wrong instead of blaming the key. Any other refusal, and a wrong key while the roots match,
@@ -1234,17 +1235,6 @@ mod tests {
         });
     }
 
-    /// The settings with the window's live region, as the app draws them.
-    struct Host(Entity<UserSettings>);
-    impl Render for Host {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .child(self.0.clone())
-                .child(dilla_desktop_ui::a11y::announcer(window, cx))
-        }
-    }
-
     /// In the key dialog `dialog`, on an instance whose recovery data is not this account's, `refuse` shows `line`, which
     /// is read out once, and again when the person tried again and was refused again.
     fn refusal_is_read_out(
@@ -1255,8 +1245,9 @@ mod tests {
     ) {
         cx.update(crate::install);
         cx.update(|cx| cx.set_reduce_motion(true));
-        let (host, vcx) =
-            cx.add_window_view(|window, cx| Host(cx.new(|cx| UserSettings::new(window, cx))));
+        let (host, vcx) = cx.add_window_view(|window, cx| {
+            testing::Host(cx.new(|cx| UserSettings::new(window, cx)))
+        });
         let view = host.read_with(vcx, |h, _| h.0.clone());
         view.update_in(vcx, |v, window, cx| {
             v.which = UserSection::Devices;
@@ -1266,7 +1257,7 @@ mod tests {
             v.ctx.state = std::sync::Arc::new(state);
             v.open_dialog(dialog, window, cx);
         });
-        let mut read = crate::screens::testing::ReadOut::new(vcx);
+        let mut read = testing::ReadOut::new(vcx);
         for _ in 0..2 {
             view.update_in(vcx, |v, window, cx| {
                 v.key_entry.typed(&"A".repeat(52));

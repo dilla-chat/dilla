@@ -1156,21 +1156,12 @@ mod tests {
 
     use super::*;
     use crate::print::{PrintError, Printed};
+    use crate::screens::testing::{Host, ReadOut};
 
     const KEY: &str = "ABCDEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJKMNPQRSTVWX";
 
     /// What a stand-in printer was handed: the dialog's title and the document.
     type Handed = Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
-
-    struct Host(Entity<SignupView>);
-    impl Render for Host {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .child(self.0.clone())
-                .child(dilla_desktop_ui::a11y::announcer(window, cx))
-        }
-    }
 
     /// Step 3 on the instance "home" with [`KEY`], its Print answered by `answer` instead of the system's dialog.
     fn key_step(
@@ -1298,7 +1289,6 @@ mod tests {
     /// redraw reads nothing, a second failure is read again, and nothing stays in the tree, nor any part of the key.
     #[gpui::test]
     fn a_failed_key_print_or_save_is_read_out_once(cx: &mut TestAppContext) {
-        use crate::screens::testing::ReadOut;
         let (_view, vcx, _) = key_step(cx, || Err(PrintError::Unsupported));
         let print = |vcx: &mut VisualTestContext| click(vcx, "onboarding-print");
         let save = |vcx: &mut VisualTestContext| {

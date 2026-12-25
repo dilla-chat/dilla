@@ -39,14 +39,10 @@ impl BannerTone {
             Self::Danger => Some(IconName::X),
         }
     }
-
-    /// Warn and danger, never info. The banner's text is a paragraph for a screen reader, never live: a caller whose
-    /// banner answers something the person just did reads it out (`a11y::announce_once`).
-    pub fn is_alert(self) -> bool {
-        self != Self::Info
-    }
 }
 
+/// For a screen reader the text is a paragraph, never live: a caller whose banner answers something the person just did
+/// reads it out (`a11y::announce_once`).
 #[derive(IntoElement)]
 pub struct Banner {
     id: ElementId,
@@ -191,7 +187,6 @@ mod tests {
         assert_eq!(BannerTone::Info.glyph(), None);
         assert_eq!(BannerTone::Warn.glyph(), Some(IconName::TriangleAlert));
         assert_eq!(BannerTone::Danger.glyph(), Some(IconName::X));
-        assert!(!BannerTone::Info.is_alert() && BannerTone::Danger.is_alert());
         assert_eq!(BannerTone::Warn.accent(), color::WARN);
     }
 }
