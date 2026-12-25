@@ -807,3 +807,63 @@ func TestAPassSaysWhenItsWaitingGroupsAreDue(t *testing.T) {
 		}
 	})
 }
+
+// Fix round 1, review m-8 (H5): a pass whose context is done ends at that group, whatever the group's own failure was,
+// also one that would otherwise be the group's alone.
+func TestADoneContextEndsThePassWhateverTheGroupsFailureWas(t *testing.T) {
+	forbidden := apiRefusal(403, "E_FORBIDDEN")
+	var failures GroupFailures
+	if err := failures.Failed(context.Background(), MembershipPhaseTextSourceSync, forbidden); err != nil {
+		t.Fatalf("with a live context: %v, want the failure to be the group's own", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := failures.Failed(ctx, MembershipPhaseTextSourceSync, forbidden); !errors.Is(err, forbidden) {
+		t.Fatalf("with a done context: %v, want the pass ended", err)
+	}
+}
+
+// Fix round 1, review m-8 (H3): the group's own back-off ends with its episode. A group forgotten or joined while it
+// was backing off starts from the base again if it is ever pruned again.
+func TestAnEpisodesEndForgetsTheGroupsBackOff(t *testing.T) {
+	f := newResyncFixture(t)
+	f.s.treeErr = apiRefusal(409, "E_CONFLICT")
+	for range 3 {
+		_, _ = f.passAt(t, 2*time.Hour)
+	}
+	if _, failed := f.r.resyncMemory().lastFailure(f.group); !failed {
+		t.Fatal("the group has no back-off to end")
+	}
+	if err := f.r.closeTextResync(context.Background(), f.group, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, failed := f.r.resyncMemory().lastFailure(f.group); failed {
+		t.Fatal("the back-off outlived its episode")
+	}
+}
+
+// Fix round 1, review m-11: a channel that needs the Bot re-added is logged once, not once for every pass's reconciler,
+// and again only after it stopped needing it.
+func TestAReAddIsLoggedOnceAcrossReconcilers(t *testing.T) {
+	const line = "bot channel group needs the Bot re-added: no Welcome on this pass"
+	f := newResyncFixture(t)
+	memory := NewResyncMemory()
+	f.r.UseResyncMemory(memory)
+	f.n.row(f.group).State = 4
+	for range 3 {
+		_, _ = f.pass(t)
+		f.requireReAdd(t, f.channel, true) // reported on every pass
+		f.restart(t)
+		f.r.UseResyncMemory(memory)
+	}
+	if got := len(f.logs.with(line)); got != 1 {
+		t.Fatalf("logged %d times over three reconcilers, want once", got)
+	}
+	if fresh := memory.newReAdds(nil); len(fresh) != 0 {
+		t.Fatalf("new re-adds %v of none", fresh)
+	}
+	_, _ = f.pass(t)
+	if got := len(f.logs.with(line)); got != 2 {
+		t.Fatalf("logged %d times, want it again once the channel needs it again", got)
+	}
+}

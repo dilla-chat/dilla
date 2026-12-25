@@ -132,7 +132,7 @@ type MembershipReconciler struct {
 	// membership (every authorised channel group).
 	botChannels BotChannels
 	log         *slog.Logger
-	// reAdd is the Bot channels last reported as needing the Bot re-added (logged once each).
+	// reAdd is the Bot channels last reported as needing the Bot re-added (NeedsReAdd).
 	reAdd map[id.ID]bool
 	// now is the clock of the text resync back-off (tests); nil is time.Now.
 	now func() time.Time
@@ -979,12 +979,10 @@ func (r *MembershipReconciler) reconcileBotChannels(ctx context.Context, groups 
 			needsReAdd[ch.ID] = true
 		}
 	}
-	r.mu.Lock()
-	for ch := range needsReAdd {
-		if !r.reAdd[ch] {
-			log.Warn("bot channel group needs the Bot re-added: no Welcome on this pass", "channel_id", ch.String())
-		}
+	for _, ch := range r.resyncMemory().newReAdds(needsReAdd) {
+		log.Warn("bot channel group needs the Bot re-added: no Welcome on this pass", "channel_id", ch.String())
 	}
+	r.mu.Lock()
 	r.reAdd = needsReAdd
 	channels := r.botChannels
 	r.mu.Unlock()

@@ -52,9 +52,9 @@ package service
 // the pass (GroupFailures.Failed), so the retries the daemon schedules do not fail the installation's pass.
 //
 // While a group waits, for the cap, for its own back-off or for the pass's one try, the pass still reports the
-// group's failure, so the installation's health is not green and the group is never held and silent. The pass also
-// says when the first of those waits ends (MembershipResult.RetryAfter), so the retry does not wait for an unrelated
-// event.
+// group's failure, which the daemon logs with its class, so the group is never held and silent. The installation's
+// health report does not show it. The pass also says when the first of those waits ends (MembershipResult.RetryAfter),
+// so the retry does not wait for an unrelated event.
 //
 // Log lines carry a fixed code only, never an id, a name or content.
 
@@ -67,6 +67,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"sync"
 	"time"
@@ -167,9 +168,27 @@ type textResyncStep struct {
 // backs off after it. A reconciler has one of its own; the daemon hands every reconciler of an installation the same
 // one (UseResyncMemory), because it builds a reconciler for each pass. A restart forgets it, and the first try after
 // it starts the back-off again.
+//
+// It also keeps which channels were last logged as needing the Bot re-added, so each is logged once and not once for
+// every pass's reconciler (Task 14 review m-11).
 type ResyncMemory struct {
 	mu     sync.Mutex
 	groups map[id.ID]resyncBackOff
+	reAdd  map[id.ID]bool
+}
+
+// newReAdds records channels as those that need the Bot re-added, and answers the ones that did not on the last pass.
+func (m *ResyncMemory) newReAdds(channels map[id.ID]bool) []id.ID {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var fresh []id.ID
+	for ch := range channels {
+		if !m.reAdd[ch] {
+			fresh = append(fresh, ch)
+		}
+	}
+	m.reAdd = maps.Clone(channels)
+	return fresh
 }
 
 // resyncBackOff is a group's last try that the server did not judge: when it was made, and the back-off that follows
