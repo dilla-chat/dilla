@@ -793,6 +793,26 @@ impl FileSink {
     }
 }
 
+/// Whether this is libwebrtc's line for two opus codecs of one payload type with different parameters in a BUNDLE
+/// group. It comes twice, at error level, with every answer of the SFU once a microphone is published: the SFU says
+/// `usedtx=1` in the published section only, and libwebrtc accepts the answer. [`Logger`] drops it.
+///
+/// Both texts are matched whole. A shorter match would also drop the collision of two header extensions, and that of
+/// two video codecs, which is the sign that the vendored SDK's start-bitrate patch was lost (core/vendor/README.md,
+/// "livekit 0.11.0").
+///
+/// If a later libwebrtc refuses such answers (its field trial `WebRTC-SdpBundlePayloadTypeCollisionCheck`), this drop
+/// hides the reason: check it when the prebuilt libwebrtc changes.
+fn is_opus_collision(record: &Record<'_>) -> bool {
+    const FIRST: &str = "A BUNDLE group contains a codec collision between {payload_type: 111, codec: {mime_type: audio/opus, ";
+    const SECOND: &str = "} and {payload_type: 111, codec: {mime_type: audio/opus, ";
+    if record.target() != "libwebrtc" {
+        return false;
+    }
+    let message = record.args().to_string();
+    message.contains(FIRST) && message.contains(SECOND)
+}
+
 /// The installed logger: the filter, stderr, and the file behind one mutex.
 pub struct Logger {
     filter: Filter,
@@ -821,7 +841,7 @@ impl Log for Logger {
     }
 
     fn log(&self, record: &Record<'_>) {
-        if !self.enabled(record.metadata()) {
+        if !self.enabled(record.metadata()) || is_opus_collision(record) {
             return;
         }
         let line = format_line(&timestamp(&jiff::Zoned::now()), record);
@@ -957,6 +977,55 @@ mod tests {
             Filter::from_env_value(Some("error")).level_for("hyper"),
             LevelFilter::Error
         );
+    }
+
+    /// The opus collision line of every SFU answer, in both forms libwebrtc writes it, is not written. Every line near it
+    /// is: a video codec's collision, a header extension's, two codecs that are not both opus, and the same text from
+    /// another target.
+    #[test]
+    fn only_libwebrtc_s_opus_collision_line_is_dropped() {
+        const OPUS: &str = "A BUNDLE group contains a codec collision between {payload_type: 111, codec: {mime_type: \
+            audio/opus, clock_rate: 48000, num_channels: 2, parameters: {minptime: 10, usedtx: 1, useinbandfec: 1}}} \
+            and {payload_type: 111, codec: {mime_type: audio/opus, clock_rate: 48000, num_channels: 2, parameters: \
+            {minptime: 10, useinbandfec: 1}}}. All codecs must share the same type, encoding name, clock rate and \
+            parameters.";
+        let returned = format!("(sdp_offer_answer.cc:575): {OPUS} (INVALID_PARAMETER)");
+        let bundled = format!("(sdp_offer_answer.cc:4170): Bundled payload type collision: {OPUS}");
+        let video = "(sdp_offer_answer.cc:4170): Bundled payload type collision: A BUNDLE group contains a codec \
+            collision between {payload_type: 96, codec: {mime_type: video/VP8, clock_rate: 90000, parameters: \
+            {x-google-start-bitrate: 1000}}} and {payload_type: 96, codec: {mime_type: video/VP8, clock_rate: \
+            90000}}. All codecs must share the same type, encoding name, clock rate and parameters.";
+        let extension = "(sdp_offer_answer.cc:600): A BUNDLE group contains a codec collision for header extension \
+            id=3. The id must be the same across all bundled media descriptions";
+        let mixed = OPUS.replacen(
+            "and {payload_type: 111, codec: {mime_type: audio/opus",
+            "and {payload_type: 111, codec: {mime_type: audio/red",
+            1,
+        );
+        assert_ne!(mixed, OPUS);
+
+        let dir = std::env::temp_dir().join(format!("dilla-log-opus-{}", std::process::id()));
+        let path = dir.join(FILE_NAME);
+        let logger = Logger::new(Filter::parse(DEFAULT_FILTER), Some(&path));
+        let written = |target: &str, message: &str| {
+            let before = std::fs::read_to_string(&path).unwrap().lines().count();
+            logger.log(
+                &Record::builder()
+                    .level(log::Level::Error)
+                    .target(target)
+                    .args(format_args!("{message}"))
+                    .build(),
+            );
+            logger.flush();
+            std::fs::read_to_string(&path).unwrap().lines().count() - before
+        };
+        assert_eq!(written("libwebrtc", &returned), 0);
+        assert_eq!(written("libwebrtc", &bundled), 0);
+        assert_eq!(written("libwebrtc", video), 1);
+        assert_eq!(written("libwebrtc", extension), 1);
+        assert_eq!(written("libwebrtc", &mixed), 1);
+        assert_eq!(written("dilla_desktop", &bundled), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// libwebrtc's log bridge (target `libwebrtc`) reaches the default log with its errors only: its warnings (ICE

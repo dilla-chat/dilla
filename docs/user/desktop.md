@@ -283,7 +283,8 @@ terminal window and prints its log only to the file):
 | Windows (Microsoft Store copy) | `%LOCALAPPDATA%\Packages\JonasThim.Dilla_xzwwtnqghrg0p\LocalState\logs\dilla-desktop.log` |
 
 At about 5 MiB the file moves to `dilla-desktop.log.1` (the one before that is deleted). By default it holds warnings
-and errors, and Dilla's own progress notes. For more, start the app with `RUST_LOG` set, for example
+and errors, and Dilla's own progress notes. One error of the call library, about two versions of the Opus codec, is left
+out: it comes with every call and nothing is wrong. For more, start the app with `RUST_LOG` set, for example
 `RUST_LOG=debug` or `RUST_LOG=warn,dilla=debug,livekit=info` (a level, or `name=level` pairs separated by commas; a
 name matches every module whose name starts with it). On macOS, quit Dilla and run
 `open --env RUST_LOG=debug /Applications/Dilla.app`. The log never contains message text, keys, tokens,
