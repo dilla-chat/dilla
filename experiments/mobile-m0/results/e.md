@@ -11,10 +11,18 @@ no library of Google's messaging in the app and no gateway. That is shown on the
 
 Limits this plan set itself: e2.
 
-The method: `scripts/run-e.mjs --register`, then `--plan 100x3h --show 5`, then `--read`. The schedule is the same every time.
-A push the service accepted and the phone never logged is late in e1, and counts in e2 with the time it had been missing for when
-the log was read. The clocks of the phone and the computer are compared before and after a run, and the times are
-corrected by the mean of the two differences.
+**The phone must run Android 11 or newer.** The app does not install on an older one, where other apps could read the folder in
+which the push address lies until the computer has taken it.
+
+The method: `scripts/run-e.mjs --register`, then `--plan 100x3h --show 5` for e1 and e2, then `--plan 1x1m --call` for e3, then
+`--read`, which reports each run by itself. The schedule is the same every time.
+
+- A push the service accepted and the phone never logged is late in e1, and endlessly late in e2. If the median of the last
+  20 never came, e2 is NO-GO; if that of the first 20 never came, there is nothing to compare with and e2 stays NOT MEASURED.
+- A run that sent less than it planned gives neither e1 nor e2.
+- The clocks of the phone and the computer are compared before and after a run, and the times are corrected by the mean of the two
+  differences. A run without both comparisons gives neither e1 nor e2.
+- `--urgency normal` is for the second try. A call is sent as `high` all the same.
 
 ## Not the verdict
 
@@ -46,4 +54,9 @@ The connector reads the pushes with Tink, Google's open encryption library, whic
 ordinary code inside the app and talk to nobody. The Google Play services on the phone do the receiving: a phone without
 them gets no push this way.
 
-The app is 7,901,256 bytes, not shrunk. Tink with its Protobuf is most of its classes.
+**A microphone service was refused.** After three more pushes awake and three in the forced sleep, all of which arrived, a call push
+in that sleep started the `phoneCall` service again. The service then asked for the type `microphone` as well, with the
+microphone permission granted, and Android refused with a `SecurityException`. The `phoneCall` service kept running. So on
+Android 15, on the emulator, a push alone does not open the way to the microphone; whether a tap on the notification does was not tried.
+
+The app is 7,900,600 bytes, not shrunk. Tink with its Protobuf is most of its classes.

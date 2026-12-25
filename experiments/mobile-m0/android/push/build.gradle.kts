@@ -4,11 +4,12 @@ plugins {
 }
 
 android {
-    namespace = "chat.dilla.m0.push"
+    // No product's name in it, nor in the id: the push service sees the id, and a scan of apps on the phone sees the classes.
+    namespace = "m0.spike.push"
     compileSdk = 36
     defaultConfig {
-        applicationId = "m0.spike.push" // The push service sees this name, so it names no product.
-        minSdk = 28
+        applicationId = "m0.spike.push"
+        minSdk = 30 // Below Android 11, other apps can read the folder that holds the push address for a moment.
         targetSdk = 35
         versionCode = 1
         versionName = "m0"

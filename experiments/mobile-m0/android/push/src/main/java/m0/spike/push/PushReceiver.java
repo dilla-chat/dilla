@@ -1,4 +1,4 @@
-package chat.dilla.m0.push;
+package m0.spike.push;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -21,7 +21,7 @@ import org.unifiedpush.android.connector.data.PushMessage;
 
 /**
  * Takes the pushes, decrypted by the connector, and writes one line for each into arrivals.csv in the app's external folder,
- * where adb can read it and other apps cannot (from Android 11 on): index, time of arrival in ms, deep sleep or not, standby
+ * where adb can read it and other apps cannot: index, time of arrival in ms, deep sleep or not, standby
  * bucket, what. The push address goes into a file there too, which scripts/run-e.mjs takes away. Nothing goes to logcat.
  */
 public final class PushReceiver extends MessagingReceiver {
@@ -65,6 +65,7 @@ public final class PushReceiver extends MessagingReceiver {
             write(context, "registration.txt", "NO_KEYS", false);
             return;
         }
+        write(context, "arrivals.csv", "", true); // From now on a missing log is a fault, and not an evening without a push.
         try {
             write(context, "address.part", new JSONObject().put("endpoint", endpoint.getUrl())
                 .put("p256dh", keys.getPubKey()).put("auth", keys.getAuth()).toString(), false);
@@ -109,7 +110,7 @@ public final class PushReceiver extends MessagingReceiver {
     }
 
     // The receiver and the service run on the app's one main thread, so no two writes meet.
-    private static void write(Context context, String name, String text, boolean append) {
+    static void write(Context context, String name, String text, boolean append) {
         try (FileWriter file = new FileWriter(new File(context.getExternalFilesDir(null), name), append)) {
             file.write(text);
         } catch (IOException e) {

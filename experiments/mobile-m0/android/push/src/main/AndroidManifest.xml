@@ -7,15 +7,15 @@
     <!-- What Android 14 asks of a service of type phoneCall. -->
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
 
+    <!-- For the try whether a microphone service may start as well. Nothing is ever recorded. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <!-- No backup: the app's folder holds the keys of the push address. -->
     <application android:allowBackup="false" android:label="push test">
-        <!-- Exported for `adb shell am start`, which hands it the sender's public key. -->
-        <activity android:name=".RegisterActivity" android:exported="true" android:launchMode="singleTop">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+        <!-- For `adb shell am start` alone, which hands it the sender's public key: adb holds DUMP and no ordinary app does. -->
+        <activity android:name=".RegisterActivity" android:exported="true" android:launchMode="singleTop"
+            android:permission="android.permission.DUMP" />
         <!-- Only the distributor inside this app speaks to it. -->
         <receiver android:name=".PushReceiver" android:exported="false">
             <intent-filter>
@@ -26,7 +26,7 @@
                 <action android:name="org.unifiedpush.android.connector.TEMP_UNAVAILABLE" />
             </intent-filter>
         </receiver>
-        <service android:name=".CallStartService" android:exported="false" android:foregroundServiceType="phoneCall" />
+        <service android:name=".CallStartService" android:exported="false" android:foregroundServiceType="phoneCall|microphone" />
 
         <!-- The library's own way in, for apps that take pushes in a service, and its way for other apps to raise this one. -->
         <receiver android:name="org.unifiedpush.android.connector.internal.MessagingReceiverImpl" tools:node="remove" />

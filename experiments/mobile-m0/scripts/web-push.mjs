@@ -65,7 +65,11 @@ export function signingKey() {
   return privateKey;
 }
 
-// Answers the service's status: 201 is accepted. Throws when there was no answer, in words that hold no address.
+/** The service did not answer: no fault of the request. */
+export class NoAnswer extends Error {}
+
+// Answers the service's status: 201 is accepted. Throws NoAnswer when there was none, and another error when the request
+// could not be made; neither text holds the address.
 export async function send({ endpoint, p256dh, auth, body, urgency = 'high', ttl = 3600 }) {
   if (new URL(endpoint).origin !== SERVICE) throw new Error('the address is not of the push service this spike uses');
   const request = {
@@ -82,7 +86,7 @@ export async function send({ endpoint, p256dh, auth, body, urgency = 'high', ttl
   try {
     answer = await fetch(endpoint, request);
   } catch (e) {
-    throw new Error(`no answer from the push service: ${e.cause?.code ?? e.name}`);
+    throw new NoAnswer(`no answer from the push service: ${e.cause?.code ?? e.name}`);
   }
   await answer.body?.cancel();
   return answer.status;

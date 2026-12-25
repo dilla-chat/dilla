@@ -1,12 +1,19 @@
 #!/usr/bin/env node
 // Spike e: registers the push app on a phone, sends it pushes on a fixed schedule, and reads from its log when they came.
-// Usage: run-e.mjs --register                                    starts over: a new log, and the phone's push address
-//        run-e.mjs --plan <count>x<hours>h|<minutes>m [--show <n>] [--call]   sends; may run with the phone unplugged
-//        run-e.mjs --read                                        the last plan's arrivals, e1 and e2 as JSON
-//   --show   so many pushes post a notification, none of them among the first ten of a longer plan.
-//   --call   the last push is of kind "call".
-//   --serial <serial>   the device for adb (default emulator-5582).
-// The phone's clock is compared with this computer's at each step where adb reaches it: before and after a run.
+// Usage, on the evening of the measurement:
+//   run-e.mjs --register                     starts over: a new log, a new push address, the first comparison of the clocks
+//   run-e.mjs --plan 100x3h --show 5         run 1: e1 and e2. The phone may be unplugged; this computer must stay awake
+//   run-e.mjs --plan 1x1m --call             run 2, from the same sleep: e3, one push of kind "call"
+//   run-e.mjs --plan 100x3h --show 5 --urgency normal    another evening, only when e1 or e2 is NO-GO: the second try
+//   run-e.mjs --read [--run <n>]             with the phone plugged in again: every run since --register, or one, as JSON
+// Options:
+//   --plan <count>x<hours>h|<minutes>m, sent on a fixed schedule
+//   --show <n>          so many pushes post a notification, none of them among the first ten of a longer plan
+//   --call              the last push is of kind "call"
+//   --urgency <word>    high (the default) or normal; a call is always sent as high
+//   --serial <serial>   the device for adb (default emulator-5582)
+// The phone's clock is compared with this computer's at each step where adb reaches it. A run gets e1 and e2 only when that
+// was done before and after it, and when all it planned was sent.
 // The push address and the signing key stay in $M0_OUT/state, readable by their owner only; neither is ever printed.
 // Source env.sh first. Exit: 0 done, 1 it failed or the push service refused, 2 usage.
 import { execFileSync } from 'node:child_process';
@@ -14,16 +21,18 @@ import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { publicPoint, send, signingKey } from './web-push.mjs';
+import { criteria } from './check-results.mjs';
+import { NoAnswer, publicPoint, send, signingKey } from './web-push.mjs';
 
 const APP = 'm0.spike.push';
 const FILES = `/sdcard/Android/data/${APP}/files`;
 const LATE_MS = 60_000;
 const QUICK_MS = 5_000;
 const ENDS = 20;
+const E2_LIMIT = criteria.find(c => c.id === 'e2').limit;
 
 // The same plan every time (mulberry32). One push in each equal part of the time, somewhere in it, so that the gaps differ.
-export function schedule(plan, show = 0, call = false) {
+export function schedule(plan, show = 0, call = false, urgency = 'high') {
   const [, count, time, unit] = /^(\d+)x(\d+)([hm])$/.exec(plan) ?? [];
   const n = Number(count);
   const part = Math.floor(Number(time) * (unit === 'h' ? 3_600_000 : 60_000) / n);
@@ -36,7 +45,8 @@ export function schedule(plan, show = 0, call = false) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
   const pushes = Array.from({ length: n }, (_, k) => ({
-    at: Math.floor((k + random()) * part), kind: call && k === n - 1 ? 'call' : 'push', show: false,
+    at: Math.floor((k + random()) * part), show: false,
+    ...(call && k === n - 1 ? { kind: 'call', urgency: 'high' } : { kind: 'push', urgency }),
   }));
   const free = pushes.filter((p, k) => p.kind === 'push' && (n <= 10 || k >= 10));
   if (show > free.length) throw new Error(`only ${free.length} pushes of this plan may show`);
@@ -51,16 +61,25 @@ export function median(values) {
 }
 
 // What the criteria ask of a run: pushes { i, sentAt, arrivedAt }, all in ms of this computer's clock, arrivedAt null for one
-// that never came. That one is late, and in a median it counts with the time from its sending to the reading of the log.
-// e2 is null when the first and the last twenty would overlap.
-export function judge(pushes, readAt) {
+// that never came. That one is late, and endlessly so in a median. A run shorter than its plan answers null for both.
+// e2 is null when there is nothing to compare: the median of the first twenty never came, or they and the last twenty would
+// overlap. It is Infinity, and NO-GO, when only that of the last never came. A result row needs a number then: e2AtLeast
+// counts the lost ones as if they came when the log was read, and is null while that is too soon to be over the limit.
+export function judge(pushes, readAt, planned = pushes.length) {
+  const nothing = { e1: null, first: null, last: null, e2: null, e2AtLeast: null };
+  if (!pushes.length || pushes.length < planned) return nothing;
   const sent = [...pushes].sort((a, b) => a.sentAt - b.sentAt || a.i - b.i);
-  const took = sent.map(p => (p.arrivedAt ?? readAt) - p.sentAt);
-  const e1 = sent.filter((p, k) => p.arrivedAt !== null && took[k] <= LATE_MS).length;
-  if (sent.length < 2 * ENDS) return { e1, first: null, last: null, e2: null };
+  const took = sent.map(p => (p.arrivedAt === null ? Infinity : p.arrivedAt - p.sentAt));
+  const e1 = took.filter(ms => ms <= LATE_MS).length;
+  if (sent.length < 2 * ENDS) return { ...nothing, e1 };
   const first = median(took.slice(0, ENDS));
   const last = median(took.slice(-ENDS));
-  return { e1, first, last, e2: first < QUICK_MS && last < QUICK_MS ? 1 : last / first };
+  if (first === Infinity) return { ...nothing, e1, first, last };
+  if (last === Infinity) {
+    const atLeast = median(sent.slice(-ENDS).map(p => (p.arrivedAt ?? readAt) - p.sentAt)) / first;
+    return { e1, first, last, e2: Infinity, e2AtLeast: atLeast > E2_LIMIT ? atLeast : null };
+  }
+  return { e1, first, last, e2: first < QUICK_MS && last < QUICK_MS ? 1 : last / first, e2AtLeast: null };
 }
 
 const state = name => {
@@ -88,17 +107,23 @@ function device(serial) {
         const phone = Number(adb('shell', 'date +%s%3N'));
         const after = Date.now();
         if (!Number.isFinite(phone)) throw new Error('the phone does not tell its time in ms');
-        return { offset: Math.round(phone - (before + after) / 2), way: after - before };
+        return { at: after, offset: Math.round(phone - (before + after) / 2), way: after - before };
       });
       return tries.sort((a, b) => a.way - b.way)[0];
     },
     read(name) { return adb('exec-out', `cat ${FILES}/${name} 2>/dev/null || true`); },
+    // The app makes its log when it registers, so a missing one is a fault and not an evening without a push.
+    log() { try { return adb('shell', `cat ${FILES}/arrivals.csv`); } catch { throw new Error("the phone's log cannot be read"); } },
     remove(name) { adb('shell', `rm -f ${FILES}/${name}`); },
   };
 }
 
-// The sends so far: { pushes: [{ i, run, sentAt, kind, show, status }], clocks: [{ run, offset, way }] }.
-const readSends = () => (existsSync(state('e-sends.json')) ? JSON.parse(readFileSync(state('e-sends.json'), 'utf8')) : { pushes: [], clocks: [] });
+// Since the registration: { runs: [{ run, plan, planned, urgency }], pushes: [{ i, run, sentAt, kind, show, status }],
+// clocks: [{ at, offset, way }] }.
+function readSends() {
+  if (!existsSync(state('e-sends.json'))) return { runs: [], pushes: [], clocks: [] };
+  return JSON.parse(readFileSync(state('e-sends.json'), 'utf8'));
+}
 const writeSends = sends => writeFileSync(state('e-sends.json'), JSON.stringify(sends), { mode: 0o600 });
 
 // JSON.parse quotes what it cannot read, and this must not be quoted.
@@ -120,70 +145,106 @@ function takeAddress(phone) {
 async function register(phone) {
   for (const name of ['e-sends.json', 'e-address.json']) rmSync(state(name), { force: true });
   for (const name of ['arrivals.csv', 'address.json', 'registration.txt']) phone.remove(name);
-  phone.adb('shell', `am start -n ${APP}/chat.dilla.m0.push.RegisterActivity --es vapid ${publicPoint(signingKey())}`);
+  phone.adb('shell', `am start -n ${APP}/.RegisterActivity --es vapid ${publicPoint(signingKey())}`);
   for (const end = Date.now() + 60_000; Date.now() < end; await wait(1000)) {
-    if (takeAddress(phone)) return console.log('registered');
+    if (takeAddress(phone)) {
+      writeSends({ runs: [], pushes: [], clocks: [phone.clock()] });
+      return console.log('registered');
+    }
     const said = phone.read('registration.txt').trim();
     if (said) throw new Error(`not registered: ${said}`);
   }
   throw new Error('not registered: no answer within 60 s');
 }
 
-async function sendPlan(phone, pushes) {
+async function sendPlan(phone, pushes, plan, urgency) {
   const sends = readSends();
-  const run = 1 + Math.max(0, ...sends.pushes.map(p => p.run));
   if (phone.reachable()) {
     takeAddress(phone); // the service may have given a new one
-    sends.clocks.push({ run, ...phone.clock() });
-  } else {
-    console.error('adb does not reach the phone: its clock is not compared before this run');
+    sends.clocks.push(phone.clock());
   }
+  if (!existsSync(state('e-address.json'))) throw new Error('not registered yet');
   const address = parseAddress(readFileSync(state('e-address.json'), 'utf8'));
+  const run = sends.runs.length + 1;
+  sends.runs.push({ run, plan, planned: pushes.length, urgency });
+  console.error(`run ${run}`);
   const start = Date.now();
-  for (const { at, kind, show } of pushes) {
+  for (const { at, kind, show, urgency: how } of pushes) {
     await wait(start + at - Date.now());
     const i = sends.pushes.length;
     const push = { i, run, sentAt: Date.now(), kind, show, status: null };
     sends.pushes.push(push);
     try {
-      push.status = await send({ ...address, body: JSON.stringify({ i, kind, show }) });
+      push.status = await send({ ...address, urgency: how, body: JSON.stringify({ i, kind, show }) });
     } catch (e) {
+      if (!(e instanceof NoAnswer)) throw e;
       console.error(e.message);
+    } finally {
+      writeSends(sends);
     }
-    writeSends(sends);
     console.log(`${new Date().toISOString()} push ${i} ${kind}${show ? ' to show' : ''}: ${push.status ?? 'no answer'}`);
-    // Too many at once and a fault of the service pass; any other refusal stays one.
-    if (push.status >= 300 && push.status < 500 && push.status !== 429) throw new Error(`the push service refused: ${push.status}`);
+    if (ours(push.status)) throw new Error(`the push service refused: ${push.status}`);
   }
 }
 
-function readRun(phone) {
-  const sends = readSends();
-  const run = Math.max(...sends.pushes.map(p => p.run));
-  sends.clocks.push({ run, ...phone.clock() });
-  writeSends(sends);
-  const readAt = Date.now();
-  const clocks = sends.clocks.filter(c => c.run === run).map(c => c.offset);
-  const offset = (clocks[0] + clocks.at(-1)) / 2;
-  const lines = phone.read('arrivals.csv').split('\n').filter(Boolean).map(line => {
-    const [i, at, idle, bucket, what] = line.split(',');
-    return { i: Number(i), at: Number(at), idle: idle === 'true', bucket, what };
-  });
-  const pushes = sends.pushes.filter(p => p.run === run).map(p => {
+// Whether a status says that the request is wrong, which the next one would be too. An address that is gone (404, 410), too
+// many at once and a fault of the service are what a real evening may bring: they count, as pushes that never came.
+const ours = status => status >= 300 && status < 500 && ![404, 410, 429].includes(status);
+
+// The difference of the clocks during a run: the mean of the last comparison before it and the first after it.
+function clockDuring(clocks, pushes) {
+  const before = clocks.filter(c => c.at <= pushes[0].sentAt).at(-1);
+  const after = clocks.find(c => c.at >= pushes.at(-1).sentAt);
+  return { before: before?.offset ?? null, after: after?.offset ?? null, compared: Boolean(before && after),
+    offset: ((before ?? after).offset + (after ?? before).offset) / 2 };
+}
+
+const tally = values => values.reduce((all, v) => ({ ...all, [v]: (all[v] ?? 0) + 1 }), {});
+const words = ms => (ms === Infinity ? 'never came' : ms);
+
+function report({ run, plan, planned, urgency }, sends, lines, readAt) {
+  const own = sends.pushes.filter(p => p.run === run);
+  if (!own.length) return { run, plan, planned, urgency, sent: 0, e1: null, e2: null, why: 'nothing was sent' };
+  const { before, after, compared, offset } = clockDuring(sends.clocks, own);
+  const pushes = own.map(p => {
     const came = lines.find(l => l.i === p.i && l.what === p.kind);
     return { ...p, arrivedAt: came ? came.at - offset : null, idle: came?.idle, bucket: came?.bucket };
   });
   const came = pushes.filter(p => p.arrivedAt !== null);
   const took = came.map(p => p.arrivedAt - p.sentAt);
-  const tally = values => values.reduce((all, v) => ({ ...all, [v]: (all[v] ?? 0) + 1 }), {});
-  console.log(JSON.stringify({
-    sent: pushes.length, statuses: tally(pushes.map(p => p.status)), arrived: came.length, in_deep_sleep: came.filter(p => p.idle).length,
-    buckets: tally(came.map(p => p.bucket)), clock_offsets_ms: clocks,
+  const { e1, first, last, e2, e2AtLeast } = compared ? judge(pushes, readAt, planned) : { e1: null, e2: null };
+  return {
+    run, plan, planned, urgency, sent: own.length, statuses: tally(own.map(p => p.status ?? 'no answer')),
+    arrived: came.length, in_deep_sleep: came.filter(p => p.idle).length, buckets: tally(came.map(p => p.bucket)),
+    clock_offsets_ms: [before, after],
     took_ms: came.length ? { fastest: Math.min(...took), median: median(took), slowest: Math.max(...took) } : null,
-    calls: lines.filter(l => l.what.startsWith('call-') && pushes.some(p => p.i === l.i)).map(l => l.what),
-    ...judge(pushes, readAt),
-  }, null, 2));
+    what_android_said: lines.filter(l => /^(call|microphone)-/.test(l.what) && own.some(p => p.i === l.i)).map(l => l.what),
+    e1, median_first_20_ms: words(first), median_last_20_ms: words(last),
+    e2: e2 === Infinity ? 'NO-GO: the median of the last 20 never came' : e2,
+    ...(e2 === Infinity && { e2_at_least: e2AtLeast ?? 'read the log again later' }),
+    why: !compared ? 'no verdict: the clocks were not compared before and after the run'
+      : own.length < planned ? `no verdict: the run stopped after ${own.length} of ${planned}` : undefined,
+  };
 }
+
+function read(phone, wanted) {
+  const sends = readSends();
+  const runs = sends.runs.filter(r => wanted === undefined || r.run === wanted);
+  if (!runs.length) throw new Error(sends.runs.length ? `there is no run ${wanted}` : 'nothing was sent since the registration');
+  sends.clocks.push(phone.clock());
+  const readAt = Date.now();
+  const lines = phone.log().split('\n').filter(Boolean).map(line => {
+    const [i, at, idle, bucket, what] = line.split(',');
+    return { i: Number(i), at: Number(at), idle: idle === 'true', bucket, what };
+  });
+  writeSends(sends);
+  const said = phone.read('registration.txt').trim();
+  if (said) console.error(`the app was told since the registration: ${said}`);
+  console.log(JSON.stringify(runs.map(r => report(r, sends, lines, readAt)), null, 2));
+}
+
+// A system error's own text holds the full path of the file.
+const told = e => (e.syscall ? `${e.code} at ${e.syscall}` : e.message);
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   let options;
@@ -191,11 +252,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     options = parseArgs({ options: {
       register: { type: 'boolean' }, plan: { type: 'string' }, read: { type: 'boolean' },
-      show: { type: 'string', default: '0' }, call: { type: 'boolean' }, serial: { type: 'string', default: 'emulator-5582' },
+      show: { type: 'string', default: '0' }, call: { type: 'boolean' }, run: { type: 'string' },
+      urgency: { type: 'string', default: 'high' }, serial: { type: 'string', default: 'emulator-5582' },
     } }).values;
     if ([options.register, options.plan, options.read].filter(Boolean).length !== 1) throw new Error('one of --register, --plan, --read');
     if (!/^\d+$/.test(options.show)) throw new Error('--show takes a count');
-    if (options.plan) pushes = schedule(options.plan, Number(options.show), options.call);
+    if (!['high', 'normal'].includes(options.urgency)) throw new Error('--urgency is high or normal');
+    if (options.run !== undefined && !(options.read && /^\d+$/.test(options.run))) throw new Error('--run takes a number, with --read');
+    if (options.plan) pushes = schedule(options.plan, Number(options.show), options.call, options.urgency);
   } catch (e) {
     console.error(`run-e: ${e.message}`);
     process.exit(2);
@@ -203,10 +267,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const phone = device(options.serial);
     if (options.register) await register(phone);
-    else if (options.plan) await sendPlan(phone, pushes);
-    else readRun(phone);
+    else if (options.plan) await sendPlan(phone, pushes, options.plan, options.urgency);
+    else read(phone, options.run && Number(options.run));
   } catch (e) {
-    console.error(`run-e: ${e.message}`);
+    console.error(`run-e: ${told(e)}`);
     process.exit(1);
   }
 }
