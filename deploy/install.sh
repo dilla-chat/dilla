@@ -81,8 +81,9 @@ is_snapshot_dir() {
 	case "${1##*/.backup-}" in '' | *[!0-9]*) return 1 ;; esac
 	[ -d "$1" ] && [ ! -L "$1" ]
 }
-# snapshot_in_use PATH: a process has a file in it open. Another backup may be running beside this one.
-snapshot_in_use() { [ -n "$(find /proc/[0-9]*/fd -lname "$1/*" 2>/dev/null | head -n 1)" ]; }
+# snapshot_in_use PATH: a process has a file in it open. Another backup may be running beside this one. The kernel names an
+# open file by its real path, and the data directory may be reached through a symlink.
+snapshot_in_use() { [ -n "$(find /proc/[0-9]*/fd -lname "$(readlink -f "$1")/*" 2>/dev/null | head -n 1)" ]; }
 
 # backup_interrupted STATUS: HUP, INT or TERM before the first replaced file. dash runs no EXIT trap for a signal that
 # nothing traps, so the signal is trapped, and exits.
@@ -1057,9 +1058,12 @@ prune_upgrade_backups() {
 }
 
 # backup_run COMMAND...: becomes the installed dillad, run as the service user, with every file it writes held to
-# BACKUP_LIMIT KiB when that is set (ulimit counts blocks of 512 bytes). Only for the background: a shell answers a
-# signal at once while it waits for a background command, but only after a foreground one has ended.
+# BACKUP_LIMIT KiB when that is set. ulimit counts blocks of 512 bytes, but bash, when it was not started as sh, counts
+# 1024 until POSIXLY_CORRECT is set. Only for the background: a shell answers a signal at once while it waits for a
+# background command, but only after a foreground one has ended.
 backup_run() {
+	# shellcheck disable=SC2034 # read by bash itself
+	POSIXLY_CORRECT=1
 	[ -z "$BACKUP_LIMIT" ] || ulimit -f $((BACKUP_LIMIT * 2))
 	exec runuser -u dillad -- "$BIN_DIR/dillad" "$@"
 }

@@ -282,7 +282,8 @@ backup)
 		;;
 	*" --include-blobs=false --out=- "*)
 		echo "archive mode while written: $(stat -L -c %a "/proc/$$/fd/1")" >>"$FAKE_LOG"
-		echo "file size limit: $(ulimit -f)" >>"$FAKE_LOG"
+		# In bytes, from the kernel: the number `ulimit -f` prints is in the unit of the shell that prints it.
+		echo "file size limit: $(grep "^Max file size" "/proc/$$/limits" | tr -s " " | cut -d " " -f 4)" >>"$FAKE_LOG"
 		echo "fake archive"
 		# A backup still running: its snapshot directory exists, the marker says so, and only a signal ends it.
 		if [ -n "${FAKE_BACKUP_HANG:-}" ]; then
@@ -370,7 +371,7 @@ run() {
 	: >"$LOG"
 	RC=0
 	env PATH="${EXTRA_PATH:+$EXTRA_PATH:}$STUBS:$PATH" DILLA_INSTALL_ROOT="$ROOT" FAKE_LOG="$LOG" \
-		sh "${RUN_SCRIPT:-$INSTALL}" "$@" >"$TMP/out" 2>"$TMP/err" || RC=$?
+		"${RUN_SHELL:-sh}" "${RUN_SCRIPT:-$INSTALL}" "$@" >"$TMP/out" 2>"$TMP/err" || RC=$?
 	OUT="$(cat "$TMP/out")"
 	ERR="$(cat "$TMP/err")"
 }
@@ -1522,6 +1523,18 @@ for shell in $SHELLS; do
 	done
 done
 
+# The data directory may be reached through a symlink: the kernel names an open file by its real path.
+fresh_v1
+mv "$ROOT/var/lib/dillad" "$ROOT/var/lib/dillad-disk"
+ln -s dillad-disk "$ROOT/var/lib/dillad"
+WHILE_RUNNING=other_backup interrupt sh TERM alone "$TMP/hang" FAKE_BACKUP_HANG="$TMP/hang"
+kill "$OTHER" 2>/dev/null || :
+problems=""
+[ "$RC" -eq 143 ] || problems="$problems|exit status $RC, want 143"
+[ ! -e "$ROOT/var/lib/dillad/.backup-777" ] || problems="$problems|this run's snapshot was left"
+[ -d "$ROOT/var/lib/dillad/.backup-888" ] || problems="$problems|another backup's snapshot was removed while it ran"
+report "with the data directory behind a symlink, another backup's snapshot is kept too"
+
 # The same while the previous release is set aside without a backup: the staged copies go.
 for shell in $SHELLS; do
 	fresh_v1
@@ -1681,15 +1694,18 @@ pg_conf() {
 		-e "s|^  dsn = .*|  dsn = 'postgres://dilla:SECRETDSN@db/dilla'|" "$ROOT/etc/dilla/dilla.toml"
 	V1_SUM="$(cd "$ROOT" && sha256sum usr/local/bin/* etc/dilla/* etc/systemd/system/*)"
 }
-fresh_v1
-pg_conf
-STUB_DF_FREE=3000000 KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
-problems=""
-[ "$RC" -eq 0 ] || problems="$problems|exit status $RC"
-[ "$(archives)" -eq 1 ] || problems="$problems|$(archives) archives, want 1"
-has "$(cat "$LOG")" "file size limit: 1000000" || has "$(cat "$LOG")" "file size limit: 2000000" || problems="$problems|the backup ran without the limit: $(grep 'file size' "$LOG" || :)"
-has "$ERR" "SECRETDSN" && problems="$problems|the DSN was printed"
-report "a Postgres instance gets an archive too, held to a third of the free space"
+# `sh` and `bash` count the limit's blocks differently, and the script may be run with either.
+for shell in sh bash; do
+	fresh_v1
+	pg_conf
+	RUN_SHELL=$shell STUB_DF_FREE=3000000 KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
+	problems=""
+	[ "$RC" -eq 0 ] || problems="$problems|exit status $RC"
+	[ "$(archives)" -eq 1 ] || problems="$problems|$(archives) archives, want 1"
+	grep -qx "file size limit: $((1000000 * 1024))" "$LOG" || problems="$problems|the backup was not held to 1000000 KiB: $(grep 'file size' "$LOG" || :)"
+	has "$ERR" "SECRETDSN" && problems="$problems|the DSN was printed"
+	report "a Postgres instance gets an archive too, held to a third of the free space ($shell)"
+done
 
 # On two file systems each holds one file: two thirds of the smaller one's free space.
 fresh_v1
