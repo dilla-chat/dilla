@@ -1405,9 +1405,10 @@ nobody else can edit them.
 and files. Copies someone already saved stay with them. This cannot be undone." **Delete** removes the message
 from every device in the conversation, also from devices that come online later, and the instance deletes its copy
 of the message and the message's files. Where the message was, the conversation shows "message deleted". A delete
-cannot reach a copy that someone saved or a screenshot someone took. If the app you deleted from leaves the
-conversation before it has asked the instance to delete its copy, the instance keeps that copy until the app rejoins
-or the instance's retention removes it.
+cannot reach a copy that someone saved or a screenshot someone took. The app you deleted from asks the instance to
+delete its copies. If it can no longer do that, because you left the conversation, were kicked or banned, or signed
+that device out first, the encrypted files stay on the instance, and its copy of the message stays until the
+instance's retention removes it. If the app gets back into the conversation, it asks again.
 
 Only the author can delete a message this way. In a server channel, a person who holds **manage messages** in that
 channel, from a role or from the channel's own settings
@@ -1416,9 +1417,11 @@ channel, from a role or from the channel's own settings
 message is removed from this community channel for everyone. Copies someone already saved stay with them. This cannot
 be undone." The app offers it only on messages whose author's highest role is below the remover's, and the **/delete**
 command refuses the others too. The server checks both the permission in that channel and the roles again. The message
-is hidden for everyone at once; its files leave the server when the author's app next connects. The reason goes to the
-moderation log when the server has the Bot. If the server refuses, nothing is removed: the question stays open with
-your reason in it and says why, such as "This message is already gone, or you can no longer see the channel."
+is hidden for everyone at once; its files leave the server when the author's app next connects, if the author can still
+see the channel. If the author was kicked or banned, left, or signed that device out before then, the encrypted files
+stay on the server. The reason goes to the moderation log when the server has the Bot. If the server refuses, nothing
+is removed: the question stays open with your reason in it and says why, such as "This message is already gone, or you
+can no longer see the channel."
 
 If the server's answer is lost on the way, the app says "The removal outcome could not be confirmed." and offers **Check
 or retry removal**. That sends the same removal again, so nothing is removed twice. If it went through, now or the first
@@ -1605,7 +1608,8 @@ Opening an image shows it full size: **previous image** and **next image** (Arro
 between the images of the same message, **Save** saves it, **Close**, Escape or a click outside the picture closes it. A received file over
 25 MB shows "too large to open in a device"; one that could not be opened shows "could not open ({code})". The
 app downloads a file each time you open or save it (and an image of up to 10 MB when its card first shows) and keeps
-no copy of opened files on disk; the small previews come with the message. When a message with files is deleted, its files are deleted from the instance too.
+no copy of opened files on disk; the small previews come with the message. When a message with files is deleted, its files are deleted from the instance too, as long as
+its author's app can still ask for it ([Delete for everyone](#delete-for-everyone)).
 
 ### GIFs
 
