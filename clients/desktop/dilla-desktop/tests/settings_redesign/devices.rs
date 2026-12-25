@@ -751,11 +751,12 @@ fn the_shell_says_that_the_recovery_data_is_not_this_accounts(cx: &mut TestAppCo
         text.right() <= banner.right() && text.size.height > gpui::px(24.0),
         "{text:?} wraps inside {banner:?}"
     );
+    let tree = tree_now(vcx);
     assert!(
-        tree_now(vcx)
-            .find("Button", t("shell.banner.dismiss"))
-            .is_none()
+        tree.find("Paragraph", &mismatch_line()).is_some(),
+        "a reader's cursor reads it"
     );
+    assert!(tree.find("Button", t("shell.banner.dismiss")).is_none());
     click_node(vcx, "Button", t("privacy.ownAction"));
     redraw(vcx);
     assert!(says(&tree_now(vcx), &mismatch_line()), "Devices & sync");
@@ -781,7 +782,7 @@ fn the_shell_reads_the_recovery_data_warning_out_once(cx: &mut TestAppContext) {
         tree_now(vcx)
             .nodes
             .iter()
-            .filter(|n| n.label.as_deref() == Some(mismatch_line().as_str()))
+            .filter(|n| n.role != "Paragraph" && n.label.as_deref() == Some(&mismatch_line()))
             .map(|n| (n.role.clone(), n.value.clone()))
             .collect::<Vec<_>>()
     };

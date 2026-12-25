@@ -1276,7 +1276,33 @@ mod tests {
                 cx.notify();
             });
             read.once(line, vcx);
+            assert!(
+                dialog_paragraphs(vcx).iter().any(|text| text == line),
+                "still there for the reader's cursor"
+            );
         }
+    }
+
+    /// The paragraphs inside the open dialog, as last drawn.
+    fn dialog_paragraphs(vcx: &mut gpui::VisualTestContext) -> Vec<String> {
+        use gpui::accesskit::Role;
+        let tree = vcx
+            .update(|window, _| window.a11y_tree_update())
+            .expect("accessibility is on");
+        let nodes: std::collections::HashMap<_, _> = tree.nodes.into_iter().collect();
+        let mut under: Vec<_> = nodes
+            .values()
+            .filter(|n| n.role() == Role::Dialog)
+            .flat_map(|n| n.children().to_vec())
+            .collect();
+        let mut texts = Vec::new();
+        while let Some(node) = under.pop().and_then(|id| nodes.get(&id)) {
+            if node.role() == Role::Paragraph {
+                texts.extend(node.label().map(str::to_owned));
+            }
+            under.extend(node.children());
+        }
+        texts
     }
 
     fn mismatch() -> String {

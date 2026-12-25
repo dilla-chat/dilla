@@ -247,6 +247,51 @@ fn each_announcement_is_a_new_polite_live_node(cx: &mut TestAppContext) {
     );
 }
 
+// ---- Banner ----
+
+use dilla_desktop_ui::components::banner::{Banner, BannerTone};
+
+struct Banners;
+
+impl Render for Banners {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("root")
+            .size_full()
+            .child(Banner::new("info", BannerTone::Info, "Sync is off."))
+            .child(
+                Banner::new("warn", BannerTone::Warn, "This server is slow.")
+                    .action("Retry", |_, _, _| {}),
+            )
+            .child(Banner::new("danger", BannerTone::Danger, "That did not work.").wrapped())
+    }
+}
+
+/// A banner's text is a paragraph a reader's cursor reaches and reads again, in every tone; its action is a node beside
+/// it. Nothing of it is live: a caller that wants it said reads it out itself (`a11y::announce_once`).
+#[gpui::test]
+fn a_banners_text_is_a_paragraph_and_never_live(cx: &mut TestAppContext) {
+    install(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Banners);
+    let tree = draw(cx);
+    let texts: Vec<_> = tree
+        .by_role("Paragraph")
+        .map(|n| (n.label.as_deref(), n.children.len()))
+        .collect();
+    let text = |t| (Some(t), 0);
+    assert_eq!(
+        texts,
+        [
+            text("Sync is off."),
+            text("This server is slow."),
+            text("That did not work."),
+        ]
+    );
+    assert!(tree.find("Button", "Retry").is_some());
+    assert!(tree.by_role("Alert").next().is_none());
+    assert!(tree.nodes.iter().all(|n| n.live.is_none()));
+}
+
 // ---- AccessPicker (Task 7) ----
 
 use dilla_desktop_ui::components::access_picker::{AccessPicker, PickerChip, PickerOption};

@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use super::button::{Button, ClickHandler};
+use crate::a11y::paragraph;
 use crate::icon::Icon;
 use crate::icon_names::IconName;
 use crate::metrics::Density;
@@ -39,8 +40,8 @@ impl BannerTone {
         }
     }
 
-    /// Warn and danger, never info. The banner itself is silent for a screen reader: a caller whose banner answers something
-    /// the person just did reads it out (`a11y::announce_once`).
+    /// Warn and danger, never info. The banner's text is a paragraph for a screen reader, never live: a caller whose
+    /// banner answers something the person just did reads it out (`a11y::announce_once`).
     pub fn is_alert(self) -> bool {
         self != Self::Info
     }
@@ -116,6 +117,11 @@ impl RenderOnce for Banner {
         };
         let id = self.id.clone();
         let name = id.to_string();
+        let words = if self.wrapped {
+            flow_paragraph(self.text.clone(), text::SM, lh, color::FG).into_any_element()
+        } else {
+            line(self.text.clone(), text::SM, lh, color::FG).into_any_element()
+        };
         let mut root = div()
             .id(self.id)
             .flex()
@@ -130,18 +136,13 @@ impl RenderOnce for Banner {
             .border_color(color::HAIRLINE_2)
             .child(glyph.flex_none())
             .child(
-                div()
+                paragraph(self.text, words)
                     .debug_selector({
                         let name = name.clone();
                         move || format!("{name}-text")
                     })
                     .flex_1()
-                    .min_w_0()
-                    .child(if self.wrapped {
-                        flow_paragraph(self.text, text::SM, lh, color::FG).into_any_element()
-                    } else {
-                        line(self.text, text::SM, lh, color::FG).into_any_element()
-                    }),
+                    .min_w_0(),
             );
         // The 3px left edge takes the tone while the bottom edge stays a hairline: GPUI has one border colour per box, so the
         // left edge is a bar over the padding that makes room for it.
