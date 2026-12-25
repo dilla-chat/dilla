@@ -1,0 +1,19 @@
+package chat.dilla.design
+
+/** A text style at one text size of the phone, in sp of the normal size: nothing scales it again. */
+data class ScaledType(val size: Float, val line: Float)
+
+/**
+ * The style where the phone's texts are [factor] times their normal size. It never goes above its largest size, and its line
+ * moves along between the two that the design gives. A style of 12 or less never goes under its own size.
+ */
+fun TypeToken.at(factor: Float): ScaledType {
+    val least = if (size <= SMALL) size else 0f
+    val scaled = (size * factor).coerceIn(least, largestSize)
+    val way = (scaled - size) / (largestSize - size)
+    return ScaledType(scaled, if (way < 0) line * scaled / size else line + (largestLine - line) * way)
+}
+private const val SMALL = 12f
+
+/** The texts that may end in "…" by design, and after how many lines at a larger text (T-410). Any other text is shown whole. */
+enum class Shortening(val lines: Int) { Name(lines = 2), Preview(lines = 2), Header(lines = 1) }

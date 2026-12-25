@@ -1,0 +1,69 @@
+package chat.dilla.model
+
+// What several screens show. An id is an opaque string, a time finished short text.
+
+/** A picture that the app's PictureSource paints. */
+data class PictureRef(val id: String)
+
+enum class Presence { Online, Idle, DoNotDisturb, Offline }
+
+/** [handle] is without the @. Without a [picture], [initials] stand on the ground that the name chooses (avatarGround). */
+data class Person(
+    val id: String,
+    val name: String,
+    val handle: String,
+    val initials: String,
+    val picture: PictureRef?,
+    val isBot: Boolean,
+    val presence: Presence,
+)
+
+/** The line under the status bar. There is none while all is well. */
+sealed interface ConnectionLine {
+    data object Offline : ConnectionLine
+    data class Connecting(val node: String) : ConnectionLine
+    data object CatchingUp : ConnectionLine
+}
+
+/** From the mildest to the most severe: of several banners only the most severe shows. */
+enum class BannerKind { News, Warning, Error }
+
+/** The block under the header. Each family names its own cases by what they mean; the kind gives the colour of the edge. */
+interface Banner {
+    val kind: BannerKind
+}
+
+/** What is unread in a row or behind a tab. */
+sealed interface Mark {
+    data object None : Mark
+    data class New(val n: Int) : Mark
+    data class Mention(val n: Int) : Mark
+}
+
+/** The call that goes on while another screen is open. [time] is there in a DM call only. */
+data class CallBar(val place: CallPlace, val time: String?, val state: CallBarState)
+enum class CallBarState { Connected, Muted, Rejoining }
+sealed interface CallPlace {
+    data class Room(val name: String, val server: String) : CallPlace
+    data class Dm(val title: String) : CallPlace
+}
+
+/** A list that comes from the instance. */
+sealed interface Loadable<out T> {
+    data object Loading : Loadable<Nothing>
+    data object Failed : Loadable<Nothing>
+    data class Ready<T>(val value: T) : Loadable<T>
+}
+
+enum class NotifyChoice { All, Mentions, Nothing }
+
+/** What is known about a person's safety number. */
+enum class Trust { FirstSeen, NotCompared, Verified, Changed }
+
+/** Why nothing is sent until a person has looked. */
+sealed interface TrustStop {
+    data class PersonChanged(val name: String) : TrustStop
+    data object UnknownDevice : TrustStop
+    data object OtherIdentity : TrustStop
+    data object NothingToCompare : TrustStop
+}

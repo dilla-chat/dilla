@@ -1,0 +1,135 @@
+package chat.dilla.design
+
+import android.content.Context
+import android.content.res.Configuration
+import android.content.res.Resources
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.TweenSpec
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import chat.dilla.model.PictureRef
+import java.util.Locale
+
+/** Paints pictures, videos and photos of people. The app has one, the gallery a stand-in. */
+interface PictureSource {
+    /** Fills the place that [modifier] gives. What the picture is, the view around it says. */
+    @Composable
+    fun Picture(picture: PictureRef, modifier: Modifier)
+}
+
+/** A view was drawn without [DillaTheme] around it. */
+class NoDillaTheme : IllegalStateException()
+private val LocalLook = staticCompositionLocalOf<LookSettings> { throw NoDillaTheme() }
+private val LocalPalette = staticCompositionLocalOf<Palette> { throw NoDillaTheme() }
+private val LocalPictures = staticCompositionLocalOf<PictureSource> { throw NoDillaTheme() }
+
+/** What the theme gives the views inside it. */
+object Dilla {
+    val look: LookSettings @Composable @ReadOnlyComposable get() = LocalLook.current
+    val colors: Palette @Composable @ReadOnlyComposable get() = LocalPalette.current
+    val pictures: PictureSource @Composable @ReadOnlyComposable get() = LocalPictures.current
+
+    /** How long a movement takes, in milliseconds: 0 where it only appears. */
+    @Composable
+    @ReadOnlyComposable
+    fun time(motion: MotionToken): Int = motion.time(look.reducedMotion)
+
+    /** The movement, on the design's one curve. */
+    @Composable
+    @ReadOnlyComposable
+    fun <T> tween(motion: MotionToken): TweenSpec<T> = TweenSpec(time(motion), easing = Curve)
+}
+private val Curve = Motion.curve.run { CubicBezierEasing(x1, y1, x2, y2) }
+
+/** Around every screen. The gallery and the tests give a [look] of their own. */
+@Composable
+fun DillaTheme(look: LookSettings = systemLook(), pictures: PictureSource, content: @Composable () -> Unit) {
+    CompositionLocalProvider(
+        LocalLook provides look,
+        LocalPalette provides remember(look.contrast) { Palette(look.contrast) },
+        LocalPictures provides pictures,
+        // The words are English, so their plurals, their numbers and their direction are too, whatever the phone speaks.
+        LocalResources provides englishResources(),
+        LocalLayoutDirection provides LayoutDirection.Ltr,
+        content = content,
+    )
+}
+
+@Composable
+private fun englishResources(): Resources {
+    val context: Context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    return remember(context, configuration) { context.createConfigurationContext(Configuration(configuration).apply { setLocale(Locale.ENGLISH) }).resources }
+}
+
+/** The style at the text size of the theme. It is measured in dp and turned into sp, so that the phone's own factor falls out. */
+@Composable
+@ReadOnlyComposable
+fun TypeToken.style(color: Color = Color.Unspecified, align: TextAlign = TextAlign.Unspecified): TextStyle {
+    val scaled = at(Dilla.look.textFactor)
+    val serif = family == TypeFamily.SerifItalic
+    return with(LocalDensity.current) {
+        TextStyle(
+            color = color,
+            fontSize = scaled.size.dp.toSp(),
+            // In em: Compose turns a line in sp into pixels by the ratio of two sp values, which Android's own curve for large text bends.
+            lineHeight = (scaled.line / scaled.size).em,
+            // As the design's browser draws it: the text in the middle of its line, the first and the last included.
+            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+            letterSpacing = tracking.em,
+            fontWeight = FontWeight(weight),
+            fontFamily = if (serif) Fonts.serifItalic else Fonts.mono,
+            fontStyle = if (serif) FontStyle.Italic else FontStyle.Normal,
+            textAlign = align,
+        )
+    }
+}
+
+/**
+ * A text of the design. It is shown whole, on as many lines as it takes, unless [shorten] names a reason of T-410 to end it in
+ * "…": then after [maxLines], and at a larger text not before the lines that T-410 gives it. A style in capitals only draws
+ * them: a screen reader gets the text as it is written, and does not spell it. The tag tells the sweep that "…" is right here.
+ */
+@Composable
+fun DillaText(
+    text: String,
+    type: TypeToken,
+    modifier: Modifier = Modifier,
+    color: Color = Dilla.colors.textBody,
+    align: TextAlign = TextAlign.Unspecified,
+    shorten: Shortening? = null,
+    maxLines: Int = shorten?.lines ?: Int.MAX_VALUE,
+) {
+    val capitals = if (type.capitals) Modifier.semantics { this.text = AnnotatedString(text) } else Modifier
+    BasicText(
+        text = if (type.capitals) text.uppercase(Locale.ROOT) else text,
+        modifier = modifier.then(capitals).then(if (shorten == null) Modifier else Modifier.testTag("may-shorten")),
+        style = type.style(color, align),
+        overflow = if (shorten == null) TextOverflow.Clip else TextOverflow.Ellipsis,
+        maxLines = if (shorten != null && Dilla.look.textFactor > 1f) maxOf(maxLines, shorten.lines) else maxLines,
+    )
+}

@@ -1,0 +1,98 @@
+package chat.dilla.gallery
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.ViewModel
+import chat.dilla.design.PictureSource
+import chat.dilla.design.avatarGround
+import chat.dilla.design.initialsOf
+import chat.dilla.model.Person
+import chat.dilla.model.PictureRef
+import chat.dilla.model.Presence
+import chat.dilla.model.ScreenModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/** One entry of the catalogue as a screen with invented data. [sideways]: drawn for a phone on its side. */
+class Fixture(val id: String, val sideways: Boolean = false, val screen: @Composable () -> Unit)
+
+/** One of the design's nine paths, played by touch. */
+class Walk(val number: Int, val screen: @Composable () -> Unit)
+
+/** What the gallery has of a family. */
+class Built(val fixtures: List<Fixture>, val walks: List<Walk> = emptyList())
+
+/** A model that answers from a rule: [next] gives the state after an action. [sent] is what the screen asked for. */
+class FixtureModel<S, A>(start: S, val next: (S, A) -> S = { state, _ -> state }) : ScreenModel<S, A> {
+    private val now = MutableStateFlow(start)
+    private val actions = mutableListOf<A>()
+    override val state: StateFlow<S> get() = now
+    val sent: List<A> get() = actions
+
+    override fun send(action: A) {
+        actions += action
+        now.value = next(now.value, action)
+    }
+}
+
+/** The models of what is open. They outlive a recomposition, a new text size and a turned phone, and go when another id is opened. */
+class Models : ViewModel() {
+    private var open: String? = null
+    private val kept = mutableMapOf<String, FixtureModel<*, *>>()
+
+    /** The models of [shown]; those of what was open before are gone. */
+    fun of(shown: String): Models = apply {
+        if (open != shown) kept.clear()
+        open = shown
+    }
+
+    @Suppress("UNCHECKED_CAST") // One name is one model of one fixture, which always asks for the same types.
+    fun <S, A> model(name: String, make: () -> FixtureModel<S, A>) = kept.getOrPut(name, make) as FixtureModel<S, A>
+}
+val LocalModels = staticCompositionLocalOf<Models> { error("no gallery around this fixture") }
+
+/**
+ * A model that is made once for the open id: a `FixtureModel(…)` written into a screen would start anew at every recomposition.
+ * A walk with several gives each a [name].
+ */
+@Composable
+fun <S, A> keptModel(start: S, name: String = "", next: (S, A) -> S = { state, _ -> state }): FixtureModel<S, A> =
+    LocalModels.current.model(name) { FixtureModel(start, next) }
+
+/** A fixture with a model of its own: [start] is what the id draws, [next] what an action does to it. */
+fun <S, A> fixture(id: String, start: S, sideways: Boolean = false, next: (S, A) -> S = { state, _ -> state }, screen: @Composable (S, (A) -> Unit) -> Unit) =
+    Fixture(id, sideways) {
+        val model = keptModel(start, next = next)
+        val state by model.state.collectAsState()
+        screen(state, model::send)
+    }
+
+/** Someone of the cast as the screens show them. */
+fun CastPerson.person(presence: Presence = Presence.Online, picture: PictureRef? = null) =
+    Person(id, name, handle, initialsOf(name), picture, isBot, presence)
+
+/** A ground of the avatars for each picture: the gallery has no photo. */
+object PlaceholderPictures : PictureSource {
+    @Composable
+    override fun Picture(picture: PictureRef, modifier: Modifier) = Box(modifier.background(avatarGround(picture.id)))
+}
+
+/** Every family has a file of its own, so that two of them can be built at once. */
+val Family.built: Built
+    get() = when (this) {
+        Family.Signin -> signIn
+        Family.Components -> components
+        Family.Join -> join
+        Family.Home -> home
+        Family.Conversation -> conversation
+        Family.People -> people
+        Family.Voice -> voice
+        Family.Call -> call
+        Family.You -> you
+        Family.SystemMessages -> notices
+    }
