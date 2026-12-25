@@ -758,6 +758,15 @@ CREATE INDEX IF NOT EXISTS app_messages_mentions_by_ts ON app_messages (recv_ts,
   WHERE mention = 1 AND type = 0 AND status = 0;
 ";
 
+/// The messages a search may find, by arrival: a word many messages hold is searched newest first, up to a full page,
+/// instead of reading and sorting every match (`search::search_sql`, which names the index). Partial, so it holds no
+/// marker, edit, reaction or deleted row. Built from the rows a store already has; additive, with no schema bump: an
+/// older client ignores it, and a downgrade keeps working.
+pub(super) const SEARCH_INDEX: &str = "
+CREATE INDEX IF NOT EXISTS app_messages_by_recency ON app_messages (recv_ts, group_id, seq)
+  WHERE type = 0 AND status = 0;
+";
+
 /// The archive columns of `app_messages` (protocol/06 § Archive), one statement each so a store
 /// that already holds some of them takes the rest.
 const ARCHIVE_COLUMNS: [(&str, &str); 3] = [
@@ -876,6 +885,7 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     seed_thread_read(c)?;
     c.execute_batch(BLOCKED_USERS_SCHEMA)?;
     c.execute_batch(MENTION_INDEXES)?;
+    c.execute_batch(SEARCH_INDEX)?;
     c.execute_batch(BOT_INTENTS_SCHEMA)?;
     if found <= 7 {
         meta_put(c, SCHEMA, &[7])?;
@@ -1274,6 +1284,28 @@ mod search_upgrade_tests {
             )
             .expect("old table");
         assert_eq!(old, 0);
+    }
+
+    /// A store from before `app_messages_by_recency` gains it at its next open, over the messages it already holds.
+    #[test]
+    fn an_older_store_gains_the_recency_index_with_its_rows() {
+        let db = rusqlite::Connection::open_in_memory().expect("db");
+        migrate_conn(&db).expect("schema");
+        db.execute_batch("DROP INDEX IF EXISTS app_messages_by_recency;
+            INSERT INTO app_messages(group_id,seq,epoch,recv_ts,status,type,sender_device,franking_tag) VALUES
+              (zeroblob(16),1,0,10,0,0,x'02',x'03'),(zeroblob(16),2,0,30,0,0,x'02',x'03'),
+              (zeroblob(16),3,0,20,0,0,x'02',x'03'),(zeroblob(16),4,0,40,2,0,x'02',x'03'),
+              (zeroblob(16),5,0,50,0,1,x'02',x'03')")
+            .expect("an older store");
+        migrate_conn(&db).expect("open");
+        let newest: Vec<i64> = db
+            .prepare("SELECT seq FROM app_messages INDEXED BY app_messages_by_recency WHERE type=0 AND status=0 ORDER BY recv_ts DESC")
+            .expect("the index exists")
+            .query_map([], |r| r.get(0))
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("rows");
+        assert_eq!(newest, [2, 3, 1], "every message, and nothing else");
     }
 }
 

@@ -2976,7 +2976,8 @@ pub(super) fn activity_sql() -> String {
     )
 }
 
-/// [`ClientCore::mentions`]'s statement: the mentions inbox page before `(?2, ?3, ?4)`, newest first.
+/// [`ClientCore::mentions`]'s statement: the mentions inbox page before `(?2, ?3, ?4)`, newest first. It names its index:
+/// `app_messages_by_recency` has the same columns over every message, and the planner has no statistics to tell them apart.
 pub(super) fn mentions_sql() -> String {
     format!(
         "SELECT x.group_id, x.seq, x.msg_id, x.root, x.sender_user, x.recv_ts, \
@@ -2986,7 +2987,7 @@ pub(super) fn mentions_sql() -> String {
                  COALESCE(x.edit_body, x.body) \
                  FROM (SELECT m.group_id, m.seq, m.msg_id, m.sender_user, m.recv_ts, m.edit_body, m.body, \
                     CASE WHEN m.thread_id IS NOT NULL AND {HELD_ROOT} THEN m.thread_id END AS root \
-                    FROM app_messages m JOIN app_groups g ON g.group_id = m.group_id \
+                    FROM app_messages m INDEXED BY app_messages_mentions_by_ts JOIN app_groups g ON g.group_id = m.group_id \
                     WHERE g.state IN (2, 3) AND m.status = 0 AND m.type = 0 AND m.mention = 1 \
                     AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) \
                     AND (?2 = 0 OR (m.recv_ts, m.group_id, m.seq) < (?2, ?3, ?4))) x \

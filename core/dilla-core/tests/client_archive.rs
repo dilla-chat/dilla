@@ -159,6 +159,9 @@ fn add_group(core: &Core) {
         .expect("group row");
 }
 
+/// The search answer with no hit: `[0, []]`.
+const NO_HITS: [u8; 3] = [0x82, 0x00, 0x80];
+
 /// One stored message row of `GROUP` at `seq`, with an envelope of `len` bytes.
 fn add_row(core: &Core, seq: u64, len: usize, provenance: u8, shared_by: Option<[u8; 16]>) {
     let envelope = vec![seq as u8; len];
@@ -1402,7 +1405,7 @@ fn restoring_fills_an_empty_store() {
         b.core
             .search(2, None, "second comet", None, 50)
             .expect("search"),
-        [0x80],
+        NO_HITS,
         "restored rows are searchable"
     );
     // Review Focus 4: history is not new. No unread, no mention.
@@ -1628,7 +1631,7 @@ fn an_edit_and_a_delete_in_the_archive_fold() {
         b.core
             .search(2, None, "second comet", None, 50)
             .expect("search"),
-        [0x80]
+        NO_HITS
     );
 }
 
@@ -1692,7 +1695,7 @@ fn a_restored_message_from_a_revoked_leaf_is_retracted() {
             .core
             .search(2, None, "restored comet", None, 50)
             .expect("search"),
-        [0x80]
+        NO_HITS
     );
     // A row of the revoked device restored after the list is retracted as it lands.
     restore_into(&mut alice, &mut w, 101, bob_pair, "later comet");
@@ -1832,7 +1835,7 @@ fn assert_blanked(alice: &Core, seq: u64, words: &str) {
     assert_eq!((row.status, row.body.as_str()), (2, ""), "seq {seq}");
     assert_eq!(
         alice.core.search(2, None, words, None, 50).expect("search"),
-        [0x80],
+        NO_HITS,
         "seq {seq}"
     );
 }
@@ -2282,7 +2285,7 @@ fn assert_restored_deleted(core: &mut Core) {
         core.core
             .search(2, None, "first comet", None, 50)
             .expect("search"),
-        [0x80]
+        NO_HITS
     );
     assert_eq!(
         core.core.archive_chunk_build(4 << 20).expect("build"),
@@ -2383,7 +2386,7 @@ fn a_deleted_message_s_edits_do_not_survive_on_a_restorer() {
         b.core
             .search(2, None, "edited comet", None, 50)
             .expect("search"),
-        [0x80]
+        NO_HITS
     );
 }
 
