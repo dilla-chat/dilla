@@ -571,10 +571,11 @@ pub(super) fn set_row_aside(
     row: i64,
     target: u64,
 ) -> Result<(), StorageError> {
+    // What the row holds now replaces what was set aside of it before: a live message, of its archived copy.
     c.execute(
-            "INSERT INTO app_removal_held(group_id,seq,target,status,reason,body,edit_body,edit_seq,envelope,archived) \
+            "INSERT OR REPLACE INTO app_removal_held(group_id,seq,target,status,reason,body,edit_body,edit_seq,envelope,archived) \
              SELECT m.group_id,m.seq,?3,m.status,m.reason,m.body,m.edit_body,m.edit_seq,m.envelope,m.archived \
-             FROM app_messages m WHERE m.group_id=?1 AND m.seq=?2 AND m.status<>2 ON CONFLICT(group_id,seq) DO NOTHING",
+             FROM app_messages m WHERE m.group_id=?1 AND m.seq=?2 AND m.status<>2",
             params![group_id.as_slice(), row, target as i64],
         )?;
     // Archived, so that the archive hears nothing of it.
@@ -741,7 +742,8 @@ mod tests {
         Message,
         /// The author's edit of it.
         Edit,
-        Unverified,
+        /// An entry this device cannot check, for the row at this seq.
+        Unverified(u64),
         Verified,
         AuthorsDelete,
         /// `message.deleted`.
@@ -755,7 +757,8 @@ mod tests {
     /// frames call.
     struct Store {
         core: ClientCore,
-        restored: bool,
+        /// Whether the archive brings the message, and the rows that name it: they come live if not.
+        restored: (bool, bool),
         revision: i64,
         /// The instance deleted the message: it serves no content of it from then on.
         deleted: bool,
@@ -763,6 +766,10 @@ mod tests {
 
     impl Store {
         fn new(restored: bool) -> Self {
+            Self::from((restored, restored))
+        }
+
+        fn from(restored: (bool, bool)) -> Self {
             let conn = rusqlite::Connection::open_in_memory().expect("sqlite");
             let mut core = ClientCore::open(Arc::new(Mutex::new(conn))).expect("core");
             write(&mut core, |c| {
@@ -794,7 +801,11 @@ mod tests {
                 k_f: [6; 32],
             };
             let bytes = env.encode().expect("envelope");
-            let restored = self.restored;
+            let restored = if seq == T {
+                self.restored.0
+            } else {
+                self.restored.1
+            };
             write(&mut self.core, |c| {
                 if restored {
                     let entry = Entry {
@@ -809,7 +820,7 @@ mod tests {
                         provenance: 0,
                         shared_by: None,
                     };
-                    return restore_entry(c, &entry).map(|_| ());
+                    return restore_entry(c, &entry, &ME).map(|_| ());
                 }
                 let removed = is_removed(c, &G, seq)?;
                 insert_message(
@@ -846,15 +857,16 @@ mod tests {
 
         fn run(&mut self, event: Event) {
             match event {
-                Message if self.deleted && !self.restored => self.run(DeletedRow),
+                Message if self.deleted && !self.restored.0 => self.run(DeletedRow),
                 Message => self.arrive(T, EnvelopeType::Message, TEXT),
                 Edit => self.arrive(E, EnvelopeType::Edit, EDITED),
                 AuthorsDelete => self.arrive(D, EnvelopeType::Delete, ""),
-                Unverified | Verified => {
+                Unverified(_) | Verified => {
                     self.revision += 1;
                     let revision = self.revision;
+                    let named = if let Unverified(seq) = event { seq } else { T };
                     write(&mut self.core, |c| {
-                        apply_removal(c, &G, T, revision, event == Verified, &ME)
+                        apply_removal(c, &G, named, revision, event == Verified, &ME)
                     });
                 }
                 Frame => {
@@ -946,56 +958,75 @@ mod tests {
             .collect()
     }
 
-    /// Every order of a message, its edit, its unverified removal and a deletion of it that this device can check, by
-    /// each of the four paths, live and restored: no text is left, and nothing shows the message again.
+    /// Every order of a message, its edit, a deletion of it that this device can check, and an entry it cannot check that
+    /// names the message, the edit or the author's delete; by each of the four deletions, and with the message and the
+    /// rows that name it live or restored. No text is left, and nothing shows the message again.
+    ///
+    /// Two kinds of order are excepted, each because the device cannot know:
+    /// - `unheard`: `message.deleted` names a message that is not held, which leaves no trace. A copy the archive brings
+    ///   later is then a message like any other, until a removal in the feed or the author's own delete names it.
+    /// - `nameless`: the instance deleted the message before the device had it, and serves no content of a deleted message.
+    ///   Its id never arrives, so nothing says whose edit the edit is: its text stays in the store. Nothing shows it.
     #[test]
     fn a_checked_deletion_leaves_no_text_in_any_order() {
-        let mut runs = 0;
-        let mut unlinked = 0;
-        for restored in [false, true] {
-            for deletion in [Verified, AuthorsDelete, Frame, DeletedRow] {
-                for order in orders(&[Message, Edit, Unverified, deletion]) {
+        let (mut runs, mut without_id, mut without_id_unmixed) = (0, 0, 0);
+        for restored in [(false, false), (true, true), (true, false), (false, true)] {
+            for (named, deletion) in [T, E]
+                .into_iter()
+                .flat_map(|n| [Verified, AuthorsDelete, Frame, DeletedRow].map(|d| (n, d)))
+                .chain([(D, AuthorsDelete)])
+            {
+                // A delete from the archive deletes no message that came live (ruling R52), so it is no deletion here.
+                if deletion == AuthorsDelete && restored == (false, true) {
+                    continue;
+                }
+                for order in orders(&[Message, Edit, Unverified(named), deletion]) {
                     let at = |e| order.iter().position(|x| *x == e).unwrap();
-                    // A `message.deleted` for a message this device never held leaves no trace, as ever: a copy the
-                    // archive restores later is then a message like any other, until the feed names it.
-                    let unheard = restored && deletion == Frame && at(Frame) < at(Message);
-                    let mut store = Store::new(restored);
+                    let deleted_first = at(deletion) < at(Message);
+                    let unheard = restored.0 && deletion == Frame && deleted_first;
+                    let nameless =
+                        !restored.0 && matches!(deletion, Frame | DeletedRow) && deleted_first;
+                    let mut store = Store::from(restored);
                     let mut gone = false;
                     for event in &order {
                         store.run(*event);
-                        gone |= *event == Unverified || *event == deletion && !unheard;
+                        gone |= *event == Unverified(T) || *event == deletion && !unheard;
                         if gone {
                             assert_ne!(store.message(), 0, "{order:?} after {event:?}");
                             assert_eq!(store.found(), 0, "{order:?} after {event:?}");
                         }
                     }
-                    let what = format!("{order:?} restored {restored}");
                     if unheard {
                         continue;
                     }
+                    let what = format!("{order:?} restored {restored:?}");
                     let left = store.texts("app_messages");
-                    let named = store.count(
-                        "SELECT COUNT(*) FROM app_messages WHERE seq=10 AND msg_id IS NOT NULL",
-                    );
-                    if named == 0 && deletion != AuthorsDelete {
-                        // The message's id never reached this device, so nothing says whose edit the edit is. It shows
-                        // nowhere.
-                        assert!(
-                            at(deletion) < at(Message) || at(Unverified) < at(Message),
-                            "{what}"
-                        );
-                        assert!(left <= 1, "{what}");
-                        unlinked += 1;
-                    } else {
-                        assert_eq!(left, 0, "{what}");
-                    }
+                    assert_eq!(left, i64::from(nameless), "{what}");
                     assert_eq!(store.texts("app_removal_held"), 0, "{what}");
                     runs += 1;
+                    without_id += i64::from(nameless);
+                    if named == T && restored.0 == restored.1 {
+                        without_id_unmixed += i64::from(nameless);
+                    }
                 }
             }
         }
-        assert_eq!(runs, 180);
-        assert_eq!(unlinked, 60);
+        assert_eq!((runs, without_id, without_id_unmixed), (744, 96, 24));
+    }
+
+    /// The archive names a hidden message first and the message then comes live: its text is set aside, not lost.
+    #[test]
+    fn a_hidden_message_that_comes_live_after_the_archives_copy_is_kept() {
+        let mut store = Store::new(true);
+        store.run(Unverified(T));
+        store.run(Message);
+        assert_eq!((store.message(), store.texts("app_removal_held")), (2, 0));
+        store.restored = (false, false);
+        store.run(Message);
+        assert_eq!((store.message(), store.texts("app_removal_held")), (2, 1));
+        store.run(Verified);
+        let left = store.texts("app_messages") + store.texts("app_removal_held");
+        assert_eq!((store.message(), left), (2, 0));
     }
 
     /// A repeat of a message, hidden, leaves the original and its edit as they are.
@@ -1017,7 +1048,7 @@ mod tests {
     fn a_refused_device_or_the_archives_deletion_takes_what_is_set_aside() {
         for restored in [false, true] {
             let mut store = Store::new(restored);
-            for event in [Message, Edit, Unverified] {
+            for event in [Message, Edit, Unverified(T)] {
                 store.run(event);
             }
             assert_eq!(store.texts("app_removal_held"), 2);
@@ -1044,7 +1075,7 @@ mod tests {
                     provenance: 0,
                     shared_by: None,
                 };
-                restore_entry(c, &entry).map(|_| ())
+                restore_entry(c, &entry, &ME).map(|_| ())
             });
             assert_eq!(store.count("SELECT COUNT(*) FROM app_removal_held"), 0);
             assert_eq!(store.message(), 2);
@@ -1134,12 +1165,12 @@ mod tests {
     #[test]
     fn an_unverified_removal_keeps_the_text_in_any_order() {
         for restored in [false, true] {
-            for order in orders(&[Message, Edit, Unverified]) {
+            for order in orders(&[Message, Edit, Unverified(T)]) {
                 let mut store = Store::new(restored);
                 let mut hidden = false;
                 for event in &order {
                     store.run(*event);
-                    hidden |= *event == Unverified;
+                    hidden |= *event == Unverified(T);
                     if hidden {
                         assert_ne!(store.message(), 0, "{order:?} after {event:?}");
                         assert_eq!(store.found(), 0, "{order:?} after {event:?}");
@@ -1147,15 +1178,12 @@ mod tests {
                 }
                 let what = format!("{order:?} restored {restored}");
                 let late = order.iter().position(|e| *e == Message)
-                    > order.iter().position(|e| *e == Unverified);
-                if restored && late {
-                    // The archive brings back no removed message; it still has the text.
-                    assert_eq!(store.message(), -1, "{what}");
-                    continue;
-                }
+                    > order.iter().position(|e| *e == Unverified(T));
                 assert_eq!(store.message(), 2, "{what}");
                 assert_eq!(store.texts("app_messages"), 0, "{what}");
-                for (seq, text) in [(T, TEXT), (E, EDITED)] {
+                // The archive brings back no text of a removed message; the archive still has it.
+                let text = if restored && late { "" } else { TEXT };
+                for (seq, text) in [(T, text), (E, EDITED)] {
                     let kept = format!(
                         "SELECT COUNT(*) FROM app_removal_held WHERE seq={seq} AND body='{text}'"
                     );

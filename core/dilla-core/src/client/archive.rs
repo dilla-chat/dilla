@@ -664,7 +664,7 @@ fn restore_entries(
     let mut refused: std::collections::BTreeMap<Sender, &'static str> =
         std::collections::BTreeMap::new();
     for entry in entries {
-        match restore_entry(c, entry)? {
+        match restore_entry(c, entry, &rec.user_id)? {
             Fate::Imported => {}
             Fate::Skipped | Fate::Awaiting => {
                 skipped += 1;
@@ -736,10 +736,11 @@ pub(super) enum Fate {
     Unheld,
 }
 
-/// One entry under the rank rule (`Fate`).
+/// One entry under the rank rule (`Fate`), restored for the account `own_user`.
 pub(super) fn restore_entry(
     c: &rusqlite::Connection,
     entry: &Entry<'_>,
+    own_user: &[u8; 16],
 ) -> Result<Fate, StorageError> {
     use rusqlite::{OptionalExtension, params};
     let target: Option<Vec<u8>> = c
@@ -765,8 +766,14 @@ pub(super) fn restore_entry(
     let Ok(env) = Envelope::decode(envelope) else {
         return Ok(Fate::Skipped);
     };
-    // A removal always wins (ruling R54): a removed message is never restored.
-    if super::removals::keeps_out(c, &entry.group_id, entry.seq, env.kind)? {
+    // A removal always wins (ruling R54): a removed message is never restored, nor is one that is deleted here.
+    let deleted: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_messages WHERE group_id = ?1 AND seq = ?2 AND status = 2)",
+        params![entry.group_id.as_slice(), entry.seq as i64],
+        |r| r.get(0),
+    )?;
+    if deleted || super::removals::keeps_out(c, &entry.group_id, entry.seq, env.kind)? {
+        name_deleted(c, entry, &env, sender_user, own_user)?;
         return Ok(Fate::Skipped);
     }
     // protocol/04 § Envelope limits: an entry carries no credential, so a type-0 body over 4 000
@@ -908,6 +915,100 @@ pub(super) fn restore_entry(
         None,
     )?;
     Ok(Fate::Imported)
+}
+
+/// The archive's copy of a message that was removed or deleted here. Nothing of its content is stored, but the deleted
+/// row learns which message it is, if the instance never served that: edits name their message by its id, so without it
+/// the text of an edit would outlive the message. The deletion then applies to what the store holds of the message.
+fn name_deleted(
+    c: &rusqlite::Connection,
+    entry: &Entry<'_>,
+    env: &Envelope,
+    sender_user: &[u8; 16],
+    own_user: &[u8; 16],
+) -> Result<(), StorageError> {
+    use super::removals::{self, Edits};
+    use rusqlite::{OptionalExtension, params};
+    let (group, seq) = (&entry.group_id, entry.seq);
+    let key = params![group.as_slice(), seq as i64];
+    let held: Option<bool> = c
+        .query_row(
+            "SELECT msg_id IS NULL FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+            key,
+            |r| r.get(0),
+        )
+        .optional()?;
+    let message = StoredMessage {
+        group_id: group,
+        seq,
+        epoch: entry.epoch,
+        recv_ts: entry.recv_ts,
+        // An unverified removal hides this empty row, as it would the message.
+        status: if removals::is_unverified(c, group, seq)? {
+            STATUS_OK
+        } else {
+            STATUS_DELETED
+        },
+        reason: "",
+        sender_user: Some(sender_user),
+        sender_device: &entry.sender_device,
+        sender_leaf: None,
+        sender_sig_key: None,
+        sender_kind: None,
+        sender_tier: None,
+        msg_id: Some(env.msg_id.as_bytes()),
+        ty: Some(env.kind.as_u8()),
+        reply_to: env.reply_to.as_ref().map(MsgId::as_bytes),
+        thread_id: env.thread_id.as_ref().map(MsgId::as_bytes),
+        body: "",
+        envelope: None,
+        franking_tag: &[0; 32],
+        mention: false,
+    };
+    match held {
+        None => {
+            insert_message(c, &message)?;
+            c.execute(
+                "UPDATE app_messages SET provenance = ?3, shared_by = ?4, archived = 1 \
+                 WHERE group_id = ?1 AND seq = ?2",
+                params![
+                    group.as_slice(),
+                    seq as i64,
+                    if entry.provenance == 2 { 2 } else { 1 },
+                    entry.shared_by.as_ref().map(<[u8; 16]>::as_slice)
+                ],
+            )?;
+        }
+        // The deletion keeps the rank of its row.
+        Some(true) => {
+            let named = c.execute(
+                "UPDATE app_messages SET sender_user = ?4, msg_id = ?5, type = ?6, reply_to = ?7, thread_id = ?8 \
+                 WHERE group_id = ?1 AND seq = ?2 AND sender_device = ?3 AND status = 2 AND msg_id IS NULL",
+                params![
+                    group.as_slice(),
+                    seq as i64,
+                    entry.sender_device.as_slice(),
+                    sender_user.as_slice(),
+                    message.msg_id.map(<[u8; 16]>::as_slice),
+                    message.ty,
+                    message.reply_to.map(<[u8; 16]>::as_slice),
+                    message
+                        .thread_id
+                        .filter(|_| message.ty == Some(0))
+                        .map(<[u8; 16]>::as_slice)
+                ],
+            )?;
+            if named == 0 {
+                return Ok(());
+            }
+        }
+        Some(false) => return Ok(()),
+    }
+    if removals::is_tombstoned(c, group, seq)? {
+        removals::arrived(c, group, seq, own_user)
+    } else {
+        removals::delete_checked(c, group, seq, own_user, Edits::Authors).map(|_| ())
+    }
 }
 
 /// A deletion entry (ruling R55): the writer's device saw the row deleted or removed. It blanks a
