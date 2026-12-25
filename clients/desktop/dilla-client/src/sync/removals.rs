@@ -332,7 +332,8 @@ async fn refresh_actor(
 /// (the next apply, ready or open tries again).
 ///
 /// The feed waits for a moderator's list only so long ([`TrustMemory::list_wait_over`]): then their entries are ingested as
-/// ones that cannot be checked, until the list is answered, and those stay so. While `behind`, that time does not count.
+/// ones that cannot be checked, until the list is answered, and those stay so. While `behind`, that time is not meant
+/// to count; up to five minutes of each such gap can, for a moderator whose user key is not pinned (protocol/10).
 /// Judging stored unverified removals again is in the backlog.
 pub(crate) async fn recover_group(
     core: &CoreHandle,

@@ -1949,7 +1949,9 @@ of the feed, and tries again.
 A request for a signer's list or history that keeps failing has an end. Once the client
 has tried for ten minutes for a signer in a group, it applies that signer's entries there
 as unverified, also when an older list it has would vouch for the signer, and goes on to
-do so until a request for the list is answered. Entries applied so stay unverified. So a
+do so until a request for the list is answered. It asks for the list again before each of
+them, also while the backlog is unread; an answer ends this, and a later failure has its
+own ten minutes. Entries applied so stay unverified. So a
 channel stays closed for ten minutes per signer and group, in practice 10 to 15, since
 only a new try ends the wait. Time in which the backlog is unread is not meant to count,
 but up to five minutes of each such gap can, for a signer whose user key is not pinned.
