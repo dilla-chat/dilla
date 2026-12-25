@@ -176,6 +176,11 @@ impl ReadFailure {
         }
     }
 
+    /// Whether the instance may answer the same read later.
+    fn is_transient(&self) -> bool {
+        matches!(self, Self::Api(e) if e.is_transient())
+    }
+
     fn retry_after_ms(&self) -> Option<u64> {
         match self {
             Self::Stale => None,
@@ -320,6 +325,9 @@ pub struct TrustMemory {
     fetched: HashSet<String>,
     /// Leaves whose read or ingest failed, by the same key: not read again before `due`.
     retry: HashMap<String, Retry>,
+    /// Users with a leaf in an active group whose last read of the signed list got no answer to judge by (none at all, a
+    /// 429, a 5xx): what their list says is not known yet.
+    unanswered: HashSet<[u8; 16]>,
     unlisted: HashSet<[u8; 16]>,
     history_failed: HashSet<[u8; 16]>,
     pending: HashSet<[u8; 16]>,
@@ -406,6 +414,11 @@ impl TrustMemory {
     /// When the earliest failed leaf is due again, if any.
     pub fn next_retry(&self) -> Option<tokio::time::Instant> {
         self.retry.values().map(|r| r.due).min()
+    }
+
+    /// The users whose signed list could not be read for now ([`Self::unanswered`]).
+    pub(super) fn unanswered(&self) -> HashSet<[u8; 16]> {
+        self.unanswered.clone()
     }
 
     pub fn annotations(&self) -> Annotations {
@@ -578,6 +591,7 @@ pub async fn refresh_once(
         // A user the core no longer reports in any active group has no history left to wait for.
         let present: HashSet<[u8; 16]> = leaves.iter().map(|l| l.user_id).collect();
         m.history_failed.retain(|u| present.contains(u));
+        m.unanswered.retain(|u| present.contains(u));
         // A refused own leaf the core no longer reports has left the group (a validated Remove).
         let current: HashSet<([u8; 16], u32)> =
             leaves.iter().map(|l| (l.group_id, l.leaf_index)).collect();
@@ -618,6 +632,11 @@ pub async fn refresh_once(
             faults::trust_read_gate(core, &user).await;
             let read = read_history(api, &user, from).await;
             let mut m = memory.lock().await;
+            if read.as_ref().is_err_and(ReadFailure::is_transient) {
+                m.unanswered.insert(user);
+            } else {
+                m.unanswered.remove(&user);
+            }
             match &read {
                 Ok(_) => {
                     m.history_failed.remove(&user);

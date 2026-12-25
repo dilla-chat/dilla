@@ -12,7 +12,7 @@
 //! `apply_hook`, before the group is reported changed), when a community channel is opened, on each `message.deleted`
 //! frame, and after every ready for every active community group ([`recover_moderation_removals`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use dilla_core::bot::RemovalProof;
@@ -89,16 +89,19 @@ pub const TERMINAL_LOCAL: &[&str] = &[
     "E_CORE_STATE",
 ];
 
+/// Whether an error of the transport or of the instance is one the same request may not meet later.
+pub(super) fn transient(e: &ApiError) -> bool {
+    match e.status {
+        0 => TRANSIENT_LOCAL.contains(&e.code.as_str()),
+        status => status >= 500 || status == 429,
+    }
+}
+
 /// Sorts a feed read's error ([`FeedFailure`]).
 pub fn classify(e: &SyncError) -> FeedFailure {
     match e {
         SyncError::Stopped => FeedFailure::Transient("E_SYNC_STOPPED".into()),
-        SyncError::Api(a) if a.status == 0 && TRANSIENT_LOCAL.contains(&a.code.as_str()) => {
-            FeedFailure::Transient(a.code.clone())
-        }
-        SyncError::Api(a) if a.status >= 500 || a.status == 429 => {
-            FeedFailure::Transient(a.code.clone())
-        }
+        SyncError::Api(a) if transient(a) => FeedFailure::Transient(a.code.clone()),
         SyncError::Api(a) if a.status == 0 => {
             FeedFailure::Terminal(TimelineUnavailable::FeedInvalid {
                 code: a.code.clone(),
@@ -223,13 +226,31 @@ async fn read_page(api: &Api, group: &[u8; 16], after: u64) -> Result<RemovalPag
 }
 
 /// What a feed read does with an entry whose signer this device cannot check.
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unchecked {
     /// Stops before it with `E_CORE_INPUT`: the caller reads the leaves it has not judged yet, then reads on with
     /// [`Self::Hide`].
     Report,
-    /// Ingests it as it is: the core hides the message, wipes nothing, and the feed moves on.
-    Hide,
+    /// Ingests it as it is: the core hides the message, wipes nothing, and the feed moves on. Not one of a signer in
+    /// `known_later`: that stops before it with [`stale`], as a later read may check it.
+    Hide { known_later: KnownLater },
+}
+
+/// The signers this device may be able to check soon, though not now.
+pub(crate) enum KnownLater {
+    /// Anyone: the group's members are not all read since the last ready, so the signer may be one of them.
+    Anyone,
+    /// These members, whose signed lists could not be read for now.
+    Members(HashSet<[u8; 16]>),
+}
+
+impl KnownLater {
+    fn holds(&self, entry: &RemovalFeedEntry) -> bool {
+        match self {
+            Self::Anyone => true,
+            Self::Members(users) => RemovalProof::decode(&entry.proof)
+                .is_ok_and(|p| users.contains(p.actor_user.as_bytes())),
+        }
+    }
 }
 
 /// A core error that says nothing about the entry: the store could not be read or written.
@@ -239,8 +260,8 @@ fn store_failed(e: &SyncError) -> bool {
 
 /// Refreshes the signed device-list history of `actor` before `entries`, their removals of one page, are judged. It
 /// extends a list this device already trusts; what it cannot do (no such list, a history that does not chain or is too
-/// long to read) leaves the entries to be judged by what is there. Only a request the instance did not answer and a
-/// store that failed are errors.
+/// long to read) leaves the entries to be judged by what is there. Only a request that failed or was refused and a store
+/// that failed are errors, and both are tried again.
 async fn refresh_actor(
     core: &CoreHandle,
     api: &Api,
@@ -308,8 +329,16 @@ pub(crate) async fn recover_group(
         }
         for row in &page.rows {
             let (one, revision) = (row.clone(), row.revision);
+            let passed_over = match &unchecked {
+                Unchecked::Report => Some(SyncError::Core(dilla_core::client::ClientError {
+                    code: "E_CORE_INPUT",
+                    detail: "a removal is not verified".into(),
+                })),
+                Unchecked::Hide { known_later } => known_later.holds(row).then(stale),
+            };
+            let must_verify = passed_over.is_some();
             let persisted = with_core(core, move |c| {
-                if unchecked == Unchecked::Report && !c.removal_verifies(&group, &one)? {
+                if must_verify && !c.removal_verifies(&group, &one)? {
                     return Ok(None);
                 }
                 c.ingest_removals(&group, std::slice::from_ref(&one))
@@ -317,10 +346,7 @@ pub(crate) async fn recover_group(
             })
             .await?;
             let Some(persisted) = persisted else {
-                return Err(SyncError::Core(dilla_core::client::ClientError {
-                    code: "E_CORE_INPUT",
-                    detail: "a removal is not verified".into(),
-                }));
+                return Err(passed_over.unwrap_or_else(stale));
             };
             if persisted != revision {
                 return Err(feed_error("core cursor mismatch"));

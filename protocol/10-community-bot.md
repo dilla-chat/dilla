@@ -1939,6 +1939,12 @@ the older one would vouch for the signer. A request for that history that fails 
 the read before the entries, to be tried again; a history that does not continue the
 trusted list changes nothing, and the client judges by the list it has.
 
+A signer the client may still come to know is not one it cannot verify. While the
+group's own backlog since the last connection is unread, or while the request for a
+present member's device list fails (no answer, `429` or `5xx`), the client does not
+apply that signer's entries as unverified. It stops before the entry, shows no messages
+of the channel, as after any failed read of the feed, and tries again.
+
 An unverified removal only hides its target. The message is not shown, found, pinned,
 quoted, shared or delivered, whether it arrived before the entry or arrives after it.
 The client wipes nothing on such an entry's word: it keeps the stored text and files,

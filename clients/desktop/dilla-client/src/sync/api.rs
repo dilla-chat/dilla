@@ -107,6 +107,11 @@ pub struct ApiError {
 }
 
 impl ApiError {
+    /// Whether the same request may be answered later: the instance was not reached, was busy or failed.
+    pub(crate) fn is_transient(&self) -> bool {
+        super::removals::transient(self)
+    }
+
     pub fn local(status: u16, code: &str, detail: &str) -> Self {
         Self {
             status,

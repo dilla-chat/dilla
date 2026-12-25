@@ -358,6 +358,8 @@ struct St {
     /// The same bound for the removal feed an apply reads ([`Engine::apply_hook`]), apart from the ready's own feed
     /// read, which otherwise uses the one retry up before a catch-up's apply needs it.
     apply_trust_tried: HashSet<Gid>,
+    /// Groups whose removal feed waits before an entry for the group's backlog ([`Engine::behind`]).
+    feed_waits: HashSet<Gid>,
     resync_tried: HashSet<Gid>,
     recovery_generation: HashMap<Gid, u64>,
     quiet: HashSet<Gid>,
@@ -1319,7 +1321,7 @@ impl Engine {
     }
 
     /// A catch-up of `g` read to the end: the backlog the last ready owes is settled, unless the group is still below
-    /// its heal check's `next_seq` (retried then).
+    /// its heal check's `next_seq` (retried then), and a removal feed that waited for it is read again.
     async fn backlog_read(self: &Arc<Self>, g: Gid) {
         let target = match self.st().backlog_owed.get(&g) {
             Some(owed) => owed.target,
@@ -1336,6 +1338,10 @@ impl Engine {
                 self.retry_backlog(g);
             }
             _ => self.backlog_settled(g),
+        }
+        // The removal feed waited for the members this backlog brought.
+        if !self.behind(g) && self.st().feed_waits.remove(&g) {
+            self.request_removal_read(g);
         }
     }
 
@@ -1719,9 +1725,11 @@ impl Engine {
     /// device pinned (a trust refresh of the moderator's leaf). A moderator this device has not judged yet (no message
     /// from them read, a refresh that has not run since the ready) is reported `E_CORE_INPUT`: the pending leaves are
     /// read (the leaf refresh controller.ts runs on every ready) and the feed is read on. What still cannot be checked
-    /// then, whatever the reason (the moderator left, a device's times disagree), hides its own message only. That
-    /// refresh reports no group changed: a group whose feed has not been read yet must not have its timeline published
-    /// by it (the caller reports `g` once its feed is in).
+    /// then, whatever the reason (the moderator left, a device's times disagree), hides its own message only. Two things
+    /// are no such reason, and the feed waits before the entry as after a failed read: the moderator's list could not be
+    /// read for now, and the group's own backlog is not read, which may bring the moderator in
+    /// ([`Engine::backlog_read`] reads the feed again then). The caller reports `g` once its feed is in; the refresh may
+    /// report every group changed, and the publisher's gate holds those whose feed is not.
     ///
     /// The read leaves are forgotten at most once per group per ready (the annotations kept). A success is reported
     /// ([`SyncHooks::removals_read`]).
@@ -1745,7 +1753,14 @@ impl Engine {
                     self.forget_before_removal_retry().await;
                 }
                 self.refresh_trust().await;
-                removals::recover_group(&self.core, &self.api, g, Unchecked::Hide).await
+                let known_later = if self.behind(g) {
+                    self.st().feed_waits.insert(g);
+                    removals::KnownLater::Anyone
+                } else {
+                    removals::KnownLater::Members(self.trust.lock().await.unanswered())
+                };
+                let unchecked = Unchecked::Hide { known_later };
+                removals::recover_group(&self.core, &self.api, g, unchecked).await
             }
             other => other,
         };
@@ -1755,6 +1770,12 @@ impl Engine {
             self.hooks.removals_read(g, mark);
         }
         read
+    }
+
+    /// Whether the last ready still owes `g`'s backlog: the group's members may not be the ones this device knows.
+    fn behind(&self, g: Gid) -> bool {
+        let st = self.st();
+        st.ready_gen != 0 && (st.swept_gen != st.ready_gen || st.backlog_owed.contains_key(&g))
     }
 
     /// An active, settled group bound to a community (kind 0 with a community id, no commit of its own pending): the
