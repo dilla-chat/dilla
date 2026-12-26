@@ -28,7 +28,7 @@ import java.util.concurrent.CountDownLatch
  */
 class SyncTest {
     companion object {
-        @JvmField @ClassRule val world = World("M0_SYNC_SECRETS")
+        @JvmField @ClassRule val world = World("M0_SYNC_SECRETS", keepsTime = true)
 
         /** One device for all tests: an account holds eight. */
         private val phone by lazy { runBlocking { Phone(world.secret("server"), world).also { it.signIn() } } }
@@ -53,6 +53,7 @@ class SyncTest {
         script.unreachable = 0
         phone.wire.faults.clear()
         script.patience = Patience(first = 50)
+        phone.rows = 256
         phone.restart()
         script.asked.clear()
     }
@@ -61,14 +62,19 @@ class SyncTest {
 
     private suspend fun shown(): List<TimelineRow> = phone.client.timeline(group).filter { it.status != 1uL && it.msgId != null }
 
-    /** What check-b.mjs compares: place, short hash and state. */
+    /**
+     * What check-b.mjs compares: place, short hash and state. A message that was deleted before the phone read it came without its
+     * content, so the phone knows its place and not its id. The desktop knows both and misses it here.
+     */
     private suspend fun agrees(): Boolean {
         val entries = try { shown() } catch (e: DillaError) { if (e == DillaError("E_REMOVALS_UNREAD")) return false else throw e }.map {
             val edited = it.status == 0uL && it.editedSeq != 0uL
             val hash = shortHash(if (edited) it.body.toByteArray() else it.msgId!!).hex()
             """[${it.seq},"$hash","${if (it.status == 2uL) "deleted" else if (edited) "edited" else "live"}"]"""
         }
-        return world.desktop("""{"op":"compare","shown":[${entries.joinToString(",")}]}""")["clean"].asBoolean
+        val empty = phone.client.timeline(group).count { it.status == 2uL && it.msgId == null }
+        val verdict = world.desktop("""{"op":"compare","shown":[${entries.joinToString(",")}]}""")
+        return verdict["missing"].asInt == empty && listOf("doubled", "out_of_order", "stale", "unknown").all { verdict[it].asInt == 0 }
     }
 
     private suspend fun agreesSoon() {
@@ -187,6 +193,27 @@ class SyncTest {
         agreesSoon()
     }
 
+    /** More than one page can hold, with another device's way into the group in the middle of it. */
+    @Test fun aLongAbsenceIsCaughtUpPageByPage(): Unit = runBlocking {
+        desktopSends()
+        agreesSoon()
+        phone.client.disconnect()
+        desktopSends(5)
+        Phone(world.secret("server"), world).run {
+            signIn()
+            client.connect()
+            client.disconnect()
+        }
+        desktopSends(5)
+        phone.rows = 3
+        phone.restart()
+        script.asked.clear()
+        phone.client.connect()
+        assertTrue(agrees())
+        assertEquals(0, script.asked.count { it.contains("/messages?") && !it.endsWith("&limit=3") })
+        assertTrue("${askedFor("/messages?")} pages", askedFor("/messages?") >= 4)
+    }
+
     /** A phone that was away does not know what was removed, so it says nothing before it does. */
     @Test fun aRemovalFeedIsReadBeforeAGroupIsShown(): Unit = runBlocking {
         phone.client.disconnect()
@@ -203,7 +230,7 @@ class SyncTest {
 
         // A feed that cannot be read, or that hides an entry: every way to it says no.
         val proof = Cbor.Items(List(8) { Cbor.Bytes(ByteArray(16)) }) // One the client can read, so that only the gap is wrong.
-        val gap = Cbor.of(Cbor.of(Cbor.of(Cbor.Uint(2u), Cbor.Bytes(proof.encoded), Cbor.Bytes(ByteArray(64)), Cbor.Uint(1u))), Cbor.Uint(2u))
+        val gap = Cbor.of(Cbor.of(Cbor.of(Cbor.Uint(1000u), Cbor.Bytes(proof.encoded), Cbor.Bytes(ByteArray(64)), Cbor.Uint(1u))), Cbor.Uint(1000u))
         val refusal = Cbor.of(Cbor.Text("E_UNAVAILABLE"), Cbor.Text(""), Cbor.Null)
         for ((status, body, error) in listOf(
             Triple(503uL, refusal, DillaError(Origin.INSTANCE, "E_UNAVAILABLE")), Triple(200uL, gap, DillaError("E_DECODE")),
@@ -216,6 +243,47 @@ class SyncTest {
             script.incoming = { frame, _ -> listOf(frame) }
             assertTrue(phone.client.bringUpToDate(group).isNotEmpty())
         }
+    }
+
+    /**
+     * A moderator removes a message that the phone showed before it went away, and one it never had. The feed names both, with
+     * proofs by a device the phone has to look up. Then a third while it is there.
+     */
+    @Test fun whatAModeratorRemovedIsRemoved(): Unit = runBlocking {
+        fun removed() = world.desktop("""{"op":"remove","which":"newest"}""")
+        phone.client.send("removed", channel)
+        agreesSoon()
+        val place = shown().last().seq
+        phone.client.disconnect()
+        removed()
+        assertEquals(0uL, shown().first { it.seq == place }.status) // Nobody could tell it.
+        world.desktop("""{"op":"send","n":1,"other":true}""")
+        removed()
+        script.incoming = { frame, _ -> if (frame.op == Frame.DELETED) emptyList() else listOf(frame) }
+        phone.client.connect()
+        assertEquals(listOf(2uL, 2uL), phone.client.timeline(group).takeLast(2).map { it.status })
+        assertEquals("", shown().first { it.seq == place }.body)
+        agreesSoon()
+
+        // Read from where the feed was left, and by its notice.
+        phone.client.send("removed", channel)
+        agreesSoon() // The desktop has it.
+        script.incoming = { frame, _ -> listOf(frame) }
+        removed()
+        agreesSoon()
+        assertEquals(2uL, shown().last().status)
+    }
+
+    /** The message itself got lost on the way, so there is nothing to delete yet. */
+    @Test fun aNoticeAboutAMessageThePhoneLacksIsFollowed(): Unit = runBlocking {
+        desktopSends()
+        agreesSoon()
+        script.incoming = { frame, _ -> if (frame.op == Frame.MESSAGE) emptyList() else listOf(frame) }
+        val before = phone.client.timeline(group).last().seq
+        world.desktop("""{"op":"send","n":1,"other":true}""")
+        world.desktop("""{"op":"remove","which":"newest"}""")
+        eventually { failure { phone.client.timeline(group) } == null && phone.client.timeline(group).last().let { it.seq > before && it.status == 2uL } }
+        agreesSoon()
     }
 
     /** Whatever ends a connection, another one is made: later each time, and never at the same moment as everybody else's. */
@@ -476,7 +544,7 @@ class SyncTest {
      * The phone connects and has caught up its channel. The next group's page never comes, and nobody takes a frame before it
      * does. Meanwhile the server deletes `n` messages of the phone's, and `body` gets their places once the phone was told.
      */
-    private suspend fun deletedWhileThePhoneIsBusy(n: Int, body: suspend (List<ULong>) -> Unit): Unit = coroutineScope {
+    private suspend fun deletedWhileThePhoneIsBusy(n: Int, flood: Boolean = false, body: suspend (List<ULong>) -> Unit): Unit = coroutineScope {
         repeat(n) { phone.client.send("soon gone", channel) }
         val places = shown().takeLast(n).map { it.seq }
         val next = direct().hex()
@@ -493,11 +561,14 @@ class SyncTest {
         val connecting = async { failure { phone.client.connect() } }
         waits.await()
         assertEquals(null, failure { phone.client.timeline(group) })
+        // As many as a phone keeps. They come before the next thing the server says.
+        if (flood) repeat(4096) { script.say(Frame(Frame.DELETED, Id(group), listOf(Cbor.Uint(1_000_000uL + it.toUInt()), Cbor.Uint(1u)))) }
+        if (flood) script.ask("GET", "/v1/communities")
         places.forEach { script.ask("DELETE", "/v1/groups/${group.hex()}/messages/$it") }
         withTimeout(10_000) { told.await() }
         // An answer that comes after the notices says that they are there.
-        script.ask("GET", "/v1/communities")
-        withTimeout(10_000) { later.await() }
+        if (!flood) script.ask("GET", "/v1/communities")
+        withTimeout(10_000) { if (flood) connecting.join() else later.await() }
         body(places)
         phone.client.disconnect()
         connecting.await()
@@ -517,6 +588,44 @@ class SyncTest {
         assertEquals(listOf(2uL, 2uL), shown().filter { it.seq in places }.map { it.status })
         agreesSoon()
     }
+
+    /** The store cannot take it as the connection ends, and is well again later. */
+    @Test fun aDeletionTheStoreCouldNotTakeIsKept(): Unit = runBlocking {
+        lateinit var places: List<ULong>
+        deletedWhileThePhoneIsBusy(1) { places = it; phone.client.core.shut() }
+        assertEquals(unread, failure { phone.client.timeline(group) })
+        phone.client.connect()
+        assertEquals(listOf(2uL), shown().filter { it.seq in places }.map { it.status })
+        agreesSoon()
+    }
+
+    /** More than the phone keeps. The connection ends, and the one that was too many is kept too. */
+    @Test fun aFloodOfNoticesHidesNone(): Unit = runBlocking {
+        lateinit var places: List<ULong>
+        deletedWhileThePhoneIsBusy(1, flood = true) {
+            places = it
+            assertEquals(unread, failure { phone.client.timeline(group) })
+        }
+        phone.client.connect()
+        assertEquals(listOf(2uL), shown().filter { it.seq in places }.map { it.status })
+        agreesSoon()
+    }
+
+    /** What is wrong with one person's list is no reason not to read the others'. */
+    @Test fun oneBrokenListCostsItsOwnerOnly(): Unit = runBlocking {
+        fun asked() = phone.wire.seen.filter { it.contains("/device-list") }
+        for (code in listOf(null, "E_DECODE", "E_TOO_LARGE")) {
+            phone.restart()
+            phone.wire.seen.clear()
+            if (code != null) phone.wire.faults.add("GET /v1/users/" to Wire.Fault.Failed(DillaError(code)))
+            phone.client.connect()
+            if (code == null) everybody = asked().toSet().also { assertTrue(it.size > 1) }
+            assertTrue("$code: ${asked().toSet().size} of ${everybody.size}", asked().toSet() == everybody) // No ids in a report.
+            assertTrue(phone.wire.faults.isEmpty())
+        }
+    }
+
+    private var everybody = setOf<String>()
 
     /** Asking each person's list in vain takes as long as there are people. One failure says enough about the network. */
     @Test fun withoutANetworkNotEveryListIsAskedFor(): Unit = runBlocking {

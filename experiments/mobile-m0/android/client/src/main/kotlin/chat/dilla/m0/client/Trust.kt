@@ -80,7 +80,8 @@ internal class Trust(private val core: CoreDispatcher, private val http: Http, p
 
     /**
      * Reads the lists of the devices the core cannot judge yet, and lets go what it held for them. Everything else waits for
-     * this, so when one gets no answer the others are not asked for: somebody tries again later.
+     * this, so when the network gives no answer to one, the others are not asked for: somebody tries again later. What is wrong
+     * with one person's list costs that person only.
      */
     suspend fun judge(again: Boolean = false) {
         trouble = null
@@ -94,15 +95,19 @@ internal class Trust(private val core: CoreDispatcher, private val http: Http, p
         }.filter { it !in judged }
         val held = leaves.groupBy({ it.user }, { it.version }).mapValues { it.value.min() }.toMutableMap()
         val read = HashMap<Id, DeviceLists>()
+        val broken = HashSet<Id>()
         for (leaf in leaves) {
+            if (leaf.user in broken) continue
             val from = held.getValue(leaf.user)
             val lists = read[leaf.user] ?: try {
                 lists(leaf.user, from).also { read[leaf.user] = it }
             } catch (e: DillaError) {
                 if (e == CoreDispatcher.SHUT) throw e
-                // The server's trouble passes; a list that contradicts itself is as good as refused.
-                if (e == DillaError("E_DEVICE_LIST_STALE")) judged.add(leaf) else trouble = e
-                if (trouble != null && e.status == null) return
+                // The server's trouble passes, and so does the network's. A list that is no list, or contradicts itself, is as
+                // good as refused, for all devices of the person.
+                if (e.status == null && e !in NO_ANSWER) judged.addAll(leaves.filter { it.user == leaf.user }) else trouble = e
+                if (e in NO_ANSWER) return
+                broken.add(leaf.user)
                 continue
             }
             judged.add(leaf)
@@ -137,6 +142,7 @@ internal class Trust(private val core: CoreDispatcher, private val http: Http, p
     companion object {
         /** What the core says about a device, and not about the lack of a list. */
         val VERDICTS = listOf("E_DEVICE_UNLISTED", "E_DEVICE_REVOKED", "E_CREDENTIAL", "E_TIER_MISMATCH").map { DillaError(Origin.CORE, it) }.toSet()
+        private val NO_ANSWER = listOf("E_NETWORK", "E_TIMEOUT").map(::DillaError).toSet()
         private val UMK_CHANGED = DillaError(Origin.CORE, "E_UMK_CHANGED")
 
         /** Seconds, as the core and the pages count. */

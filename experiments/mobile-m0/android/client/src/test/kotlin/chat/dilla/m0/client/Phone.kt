@@ -22,6 +22,9 @@ internal class Phone(private val server: String, private val world: World? = nul
 
     /** The clock of the phone. */
     @Volatile var now = 0L
+
+    /** How many messages it asks for at a time. */
+    var rows = 256
     var client = started()
 
     /** The test's own requests, which are not among those the client sent. */
@@ -34,7 +37,7 @@ internal class Phone(private val server: String, private val world: World? = nul
     }
 
     fun started(server: String = this.server, keys: KeyStore = this.keys) = 
-        DillaClient(data, keys, Http(server, true, exchange = wire::exchange), { now }, script::open, script.patience)
+        DillaClient(data, keys, Http(server, true, exchange = wire::exchange), { now }, script::open, script.patience, rows)
 
     /** Nothing of an account: no key, no store, and no erase left to finish. */
     val isNew get() = keys.isEmpty && !store.exists() && !erasing.exists() && !id.exists()
@@ -184,6 +187,9 @@ internal class Wire {
         /** The server never hears of it, and this comes back. */
         class Answered(val status: Int, val body: ByteArray) : Fault()
 
+        /** What came back is no answer. */
+        class Failed(val why: DillaError) : Fault()
+
         /** The server does it, and says something else about it. */
         class Changed(val change: (List<Cbor>) -> List<Cbor>) : Fault()
     }
@@ -212,6 +218,7 @@ internal class Wire {
             it.body()
         }
         val fault = faults.firstOrNull { fits(it.first) }?.also(faults::remove)?.second
+        if (fault is Fault.Failed) throw fault.why
         if (fault is Fault.Answered) return Answer(fault.status, fault.body)
         val answer = real(request, limits)
         if (fault == Fault.AnswerLost) throw DillaError("E_NETWORK")

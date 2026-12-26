@@ -14,7 +14,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -47,13 +46,10 @@ internal class Frame(val op: Int, val group: Id?, val payload: List<Cbor>, val n
     }
 }
 
-/** The server deleted a message. */
-internal class Deleted(val group: Id, val seq: ULong)
-
 /**
  * A connection the gateway accepted. It ends once, for one reason, and every request without an answer ends with it. It is never
- * resumed: whoever connects again catches up, which finds the same and needs nothing kept from before. Only what was `deleted`
- * is found by nobody.
+ * resumed: whoever connects again catches up, which finds the same and needs nothing kept from before. Only a
+ * deletion is found by nobody, so `unread` keeps it.
  */
 internal class Connection private constructor(
     private val socket: GatewaySocket,
@@ -70,9 +66,6 @@ internal class Connection private constructor(
 
     /** What the server says unasked. Closed with the reason when the connection ends. */
     val frames = Channel<Frame>(256)
-
-    /** What the server deleted and the store does not know yet. The server says it once, and no catch-up says it again. */
-    val deleted = LinkedBlockingQueue<Deleted>(MOST_DELETED)
 
     /** More came than anybody took, and some is gone. Catching up finds it. */
     val missed = AtomicBoolean()
@@ -129,11 +122,10 @@ internal class Connection private constructor(
         }
     }
 
-    /** The group is not shown from here on: it may be long before the frame has its turn. */
+    /** The group is not shown from here on: it may be long before the frame has its turn. The one that is too many is kept too. */
     private fun noted(frame: Frame) {
-        val group = frame.group ?: throw DillaError("E_DECODE")
-        if (!deleted.offer(Deleted(group, frame.payload.firstOrNull()?.uint() ?: throw DillaError("E_DECODE")))) throw DillaError("E_TOO_LARGE")
-        unread.again(group)
+        unread.delete(frame.group ?: throw DillaError("E_DECODE"), frame.payload.firstOrNull()?.uint() ?: throw DillaError("E_DECODE"))
+        if (unread.deletions > MOST_DELETED) throw DillaError("E_TOO_LARGE")
     }
 
     suspend fun say(op: Int, group: Id?, vararg payload: Cbor) = socket.send(Frame(op, group, payload.asList()).encoded)
@@ -161,7 +153,7 @@ internal class Connection private constructor(
         end(DillaError("E_CLOSED"))
         scope.cancel()
         socket.shut()
-        scope.coroutineContext.job.join() // Nothing is `deleted` after this.
+        scope.coroutineContext.job.join() // It hears nothing after this.
     }
 
     companion object {

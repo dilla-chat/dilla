@@ -31,6 +31,7 @@ class DillaClient internal constructor(
     private val clock: Clock,
     private val socket: suspend (String) -> GatewaySocket,
     private val patience: Patience = Patience(),
+    private val rows: Int = 256,
 ) {
     constructor(
         server: String,
@@ -222,7 +223,7 @@ class DillaClient internal constructor(
             try { open(instance, token) } catch (e: DillaError) { throw if (e in REFUSED) DillaError("E_SESSION_REFUSED") else e }
         }
         feeds.forEach(unread::mark) // Now there is somebody to ask.
-        val engine = SyncEngine(core, connection, Trust(core, http, token), instance.policy, unread, outcomes, patience)
+        val engine = SyncEngine(core, connection, Trust(core, http, token), instance.policy, unread, outcomes, patience, rows)
         try {
             engine.run({ this.engine = engine }, online)
         } finally {

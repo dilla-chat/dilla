@@ -25,6 +25,8 @@ internal class SyncEngine(
     private val unread: Unread,
     outcomes: Outcomes,
     private val patience: Patience,
+    /** How many messages to ask for at a time. The server gives 256 at the most. */
+    private val rows: Int,
 ) {
     private lateinit var scope: CoroutineScope
 
@@ -54,23 +56,31 @@ internal class SyncEngine(
         }
     }
 
-    /** After the end of the connection: the deletions nobody got to. What was not caught up comes as deleted the next time. */
-    suspend fun leave() = connection.deleted.forEach {
+    /** After the end of the connection: the deletions nobody got to. What the store does not take now, it takes on the next one. */
+    suspend fun leave() = unread.deletedIn().forEach {
         try {
-            core.run { core -> core.messageDeleted(it.group.bytes, it.seq) }
+            delete(it, all = true)
         } catch (_: DillaError) {
-            // The phone is not in the group, or no more.
+            // It is kept, and the group is not shown.
         }
     }
 
-    /** Deletes what the server deleted of `group`. False: a message that was deleted is still to come. */
-    private suspend fun delete(group: Id): Boolean {
-        val next = membership.row(group)?.takeIf { it.state in ACTIVE..NEEDS_RESYNC }?.nextSeq ?: return false
-        for (it in connection.deleted) if (it.group == group && it.seq < next) {
-            core.run { core -> core.messageDeleted(group.bytes, it.seq) }
-            connection.deleted.remove(it)
+    /**
+     * Has the store delete what the server deleted of `group`. Of a message the phone lacks it would not remember that, so this
+     * leaves it for after the catch-up and answers false. With `all`, nothing more comes on this connection, and on the next one
+     * the server gives the message as deleted.
+     */
+    private suspend fun delete(group: Id, all: Boolean = false): Boolean {
+        val row = membership.row(group)
+        for (seq in unread.deleted(group)) {
+            // Out of the group: there is nothing the core would change.
+            if (row != null && row.state <= NEEDS_RESYNC) {
+                if (!all && seq >= row.nextSeq) continue
+                core.run { it.messageDeleted(group.bytes, seq) }
+            }
+            unread.taken(group, seq)
         }
-        return connection.deleted.none { it.group == group }
+        return unread.deleted(group).isEmpty()
     }
 
     suspend fun servers() = connection.servers()
@@ -151,8 +161,8 @@ internal class SyncEngine(
         var idle = 0
         while (true) {
             val from = membership.row(group)?.takeIf { it.state == ACTIVE }?.nextSeq ?: return
-            val messages = page(group, "messages", from, 256)
-            val handshakes = page(group, "handshakes", from, 512)
+            val messages = page(group, "messages", from, rows)
+            val handshakes = page(group, "handshakes", from, rows * 2)
             // The two are read one after the other. A message may stand between them that neither page has, so a change of the
             // members waits for the next turn unless a message after it was seen, or it was there a turn ago.
             val through = minOf(
@@ -185,13 +195,10 @@ internal class SyncEngine(
         val row = membership.row(group)
         if (row?.hasFeed != true) unread.forget(group)
         if (row?.state != ACTIVE) throw DillaError("E_OUT_OF_GROUP")
+        delete(group)
         // The feed has what moderators removed. What else was deleted while the phone was away it cannot learn yet: from server
         // 0.7.0 on, it asks for that here too.
-        unread.reading(group) {
-            val all = delete(group)
-            if (group in unread) removals.read(group)
-            all
-        }
+        unread.reading(group) { removals.read(group) }
     }
 
     private suspend fun reread(group: Id) {
@@ -223,15 +230,16 @@ internal class SyncEngine(
     private suspend fun take(frame: Frame) {
         if (frame.op == Frame.COMMUNITY_CHANGED) return enter()
         val group = frame.group ?: return
-        val deleted = frame.op == Frame.DELETED && delete(group) // Whatever state it is in.
-        val row = membership.row(group)?.takeIf { it.state == ACTIVE } ?: return
+        val row = membership.row(group)?.takeIf { it.state == ACTIVE }
+        // Whatever state the group is in. If it is about a message the phone lacks, that is fetched first.
+        if (frame.op == Frame.DELETED) return attempt(group) { if (!delete(group)) refresh(group) else if (row != null) settle(group) }
+        if (row == null) return
         attempt(group) {
             when (frame.op) {
                 Frame.COMMIT_NEEDED -> {
                     connection.say(Frame.COMMIT_ACK, group, frame.payload.getOrNull(3) ?: throw DillaError("E_DECODE"))
                     commit(group)
                 }
-                Frame.DELETED -> if (deleted) settle(group) else refresh(group) // It is about a message the phone lacks.
                 Frame.HANDSHAKE, Frame.MESSAGE -> {
                     val seq = frame.payload.firstOrNull()?.uint() ?: throw DillaError("E_DECODE")
                     if (seq < row.nextSeq) return@attempt
@@ -270,12 +278,12 @@ internal class SyncEngine(
         core.run { it.cursorAcked(group.bytes, seq.uint(), epoch.uint()) }
     }
 
-    /** Before the connection is ended on purpose, and beside whatever is under way: the store says how far each group came. */
-    suspend fun saveCursors() = groups().forEach {
-        try {
-            saveCursor(it)
-        } catch (_: DillaError) {
-            // It is saved the next time.
-        }
+    /**
+     * Before the connection is ended on purpose, and beside whatever is under way: the store says how far each group came. What
+     * fails is saved the next time, and never keeps the connection from ending.
+     */
+    suspend fun saveCursors() = try {
+        for (group in groups()) try { saveCursor(group) } catch (_: DillaError) { }
+    } catch (_: DillaError) {
     }
 }

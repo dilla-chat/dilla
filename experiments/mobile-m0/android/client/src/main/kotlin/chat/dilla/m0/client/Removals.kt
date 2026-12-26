@@ -10,9 +10,12 @@ import java.util.concurrent.atomic.AtomicLong
 internal val GroupRow.hasFeed get() = kind == 0uL && communityId != null
 
 /**
- * The groups that may hold what a moderator removed since. They are not shown, with a connection or without one, until the feed
- * was read to its end. It is kept for as long as the client is, and not in the store: after a new start and before the first
- * connection the phone shows what the store has, a text that was removed meanwhile too.
+ * The groups that may hold what was removed since. They are not shown, with a connection or without one, until the feed of what
+ * moderators removed was read to its end, and until the store took every deletion the server told of. It says each once, and no
+ * catch-up says it again.
+ *
+ * It is kept for as long as the client is, and not in the store: after a new start and before the first connection the phone
+ * shows what the store has, a text that was removed meanwhile too. A deletion the store had not taken by then is forgotten.
  */
 internal class Unread {
     private val count = AtomicLong()
@@ -20,6 +23,22 @@ internal class Unread {
     /** For each group the last reason to read its feed, and the last one that was followed. */
     private val asked = ConcurrentHashMap<Id, Long>()
     private val done = ConcurrentHashMap<Id, Long>()
+
+    private data class Deletion(val group: Id, val seq: ULong)
+    private val told = ConcurrentHashMap.newKeySet<Deletion>()
+
+    /** How many the store did not take yet. */
+    val deletions get() = told.size
+
+    /** The server deleted a message. */
+    fun delete(group: Id, seq: ULong) {
+        again(group)
+        told.add(Deletion(group, seq))
+    }
+
+    fun deleted(group: Id): List<ULong> = told.filter { it.group == group }.map { it.seq }
+    fun deletedIn(): Set<Id> = told.map { it.group }.toSet()
+    fun taken(group: Id, seq: ULong) = told.remove(Deletion(group, seq))
 
     fun mark(group: Id) {
         asked[group] = count.incrementAndGet()
@@ -31,12 +50,14 @@ internal class Unread {
     }
 
     fun all() = asked.keys.forEach(::mark)
-    operator fun contains(group: Id) = asked[group] != done[group]
+    operator fun contains(group: Id) = asked[group] != done[group] || told.any { it.group == group }
 
-    /** Runs `read`, which answers whether it got to the end. What was asked for while it ran is still to be read. */
-    suspend fun reading(group: Id, read: suspend () -> Boolean) {
+    /** Runs `read`, and what was asked for while it ran is still to be read. */
+    suspend fun reading(group: Id, read: suspend () -> Unit) {
         val reason = asked[group]
-        if (read() && reason != null) done[group] = reason
+        if (reason == done[group]) return
+        read()
+        if (reason != null) done[group] = reason
     }
 
     /** There is nothing of it to be shown, or no feed. */
@@ -48,13 +69,14 @@ internal class Unread {
     fun clear() {
         asked.clear()
         done.clear()
+        told.clear()
     }
 
     /** What `rows` finds in the store, unless there was a reason to read the feed before or while it looked. */
     suspend fun <T> show(group: Id, rows: suspend () -> T): T {
         val before = asked[group]
         if (group in this) throw DillaError("E_REMOVALS_UNREAD")
-        return rows().also { if (asked[group] != before) throw DillaError("E_REMOVALS_UNREAD") }
+        return rows().also { if (group in this || asked[group] != before) throw DillaError("E_REMOVALS_UNREAD") }
     }
 }
 
