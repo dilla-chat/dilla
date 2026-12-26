@@ -386,7 +386,7 @@ impl Set {
             .map_err(|e| code(&e.code))?;
         match done.removal {
             Removal::Accepted => {}
-            // Perhaps the server's clock is not this one: it takes a proof whose end is at most 30 s away.
+            // Often the server has no such message any more: its sweep deletes what every device has acknowledged.
             Removal::Rejected => return Err("E_REMOVAL_REJECTED".to_owned()),
             Removal::Unknown => return Err("E_REMOVAL_UNKNOWN".to_owned()),
         }
