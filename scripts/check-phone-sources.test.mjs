@@ -130,6 +130,21 @@ test('a colour that changes with contrast is taken from the look', () => {
   assert.equal(check('val a = Color.White', 'kt', { palette: true }).length, 1);
 });
 
+test('a length that changes with contrast is taken from the look', () => {
+  const changing = ['speakingRing', 'icSpeakingRing', 'icFieldBorder', 'icMentionUnderline', 'icSelectedEdge'];
+  refused('kt', /a length that changes with contrast/, [...changing.map((name) => `Box(Modifier.border(Sizes.${name}, edge))`), 'val a = Sizes\n    .speakingRing']);
+  refused('swift', /a length that changes with contrast/, changing.map((name) => `.stroke(edge, lineWidth: Sizes.${name})`));
+  allowed('kt', ['Modifier.padding(Sizes.speakingRingGap)', 'look.sizes.speakingRing', 'Sizes.iconSmall', 'Sizes.dash']);
+  assert.deepEqual(check('val a = if (contrast) Sizes.icSpeakingRing else Sizes.speakingRing', 'kt', { palette: true }), []);
+});
+
+test('the mark of a camera is drawn as “cam” and said as “camera”', () => {
+  refused('kt', /camera/, ['DillaText(Words.voiceRoomCam(), Type.mark)', 'val word = Words.voiceRoomCam()', 'Row(Modifier.a(Words.voiceCameraOn())) { Mark(Words.voiceRoomCam()) }']);
+  refused('swift', /camera/, ['Text(Words.voiceRoomCam())', 'let word = Words.voiceRoomCam()']);
+  allowed('kt', ['Mark(Words.voiceRoomCam(), spoken = Words.voiceCameraOn())', 'Mark(if (live) { Words.voiceRoomLive() } else { Words.voiceRoomCam() }, Words.voiceCameraOn())', 'Mark(Words.voiceRoomLive())']);
+  allowed('swift', ['Mark(Words.voiceRoomCam(), spoken: Words.voiceCameraOn())']);
+});
+
 test('a length other than 0 and 1 is refused', () => {
   refused('kt', /length/, ['Modifier.padding(8.dp)', 'fontSize = 14.sp', 'val a = 2.5.dp', 'Dp(8f)', '(-20).dp', 'letterSpacing = 0.1.em', 'val a = 8f.dp', 'height(if (big) 1.dp else 12.dp)',
     'Dp(value = 8f)', '(8 * n).dp', '(n * 8).dp', '(n + 8).sp', '8.toDp()', '(8 * n).toDp()', '14f.toSp()', 'Stroke(width = 4f)', 'Stroke(4f)', 'CornerRadius(12f)', 'CornerRadius(x = 12f)', 'RoundedCornerShape(12f)', 'RoundedCornerShape(topStart = 12f)']);
@@ -157,14 +172,17 @@ test('a tap without a role is refused', () => {
     'Box(Modifier.clickable { open() })', 'Box(Modifier.clickable(enabled = a) { open() })', 'Box(Modifier.clickable(onClick = open))', 'Box(Modifier.combinedClickable(onLongClick = b) { open() })',
     'Box(Modifier.pointerInput(Unit) { detectTapGestures { open() } })', 'Box(Modifier.pointerInput(Unit) { detectTapGestures(onTap = { open() }) })',
     'Box(Modifier.clickable(role = null) { open() })', 'Box(Modifier.toggleable(value = on, onValueChange = set))', 'Box(Modifier.toggleable(on) { set(it) })', 'Box(Modifier.selectable(selected = on, onClick = pick))',
-    'fun Modifier.tap() = clickable { open() }',
+    'fun Modifier.tap() = clickable { open() }', 'Box(Modifier.clickable(role = (null)) { open() })', 'val tap = Modifier::clickable',
   ]);
-  refused('swift', /role/, ['.onTapGesture { open() }', '.onTapGesture(count: 1, perform: open)', '.gesture(TapGesture().onEnded { open() })', '.gesture(SpatialTapGesture().onEnded { open(at: $0.location) })', '.onLongPressGesture { open() }', '.gesture(LongPressGesture().onEnded { _ in open() })']);
+  refused('swift', /role/, ['.onTapGesture { open() }', '.onTapGesture(count: 1, perform: open)', '.gesture(TapGesture().onEnded { open() })', '.gesture(SpatialTapGesture().onEnded { open(at: $0.location) })', '.gesture(TapGesture.init().onEnded { open() })', 'let tap: TapGesture = .init()']);
+  // A long press has no role to give: what it does needs a twin that is spoken.
+  refused('swift', /a long press .*T-413/, ['.onLongPressGesture { open() }', '.gesture(LongPressGesture().onEnded { _ in open() })', '.gesture(LongPressGesture.init().onEnded { _ in open() })']);
+  allowed('swift', ['.onLongPressGesture { open() } // no role: “Message actions” is a spoken action of the row']);
   allowed('kt', [
     'import androidx.compose.foundation.clickable\nimport androidx.compose.foundation.gestures.detectTapGestures', 'Box(Modifier.clickable(role = Role.Button) { open() })', 'Box(Modifier.clickable(onClickLabel = Words.open()) { open() })',
     'Box(Modifier.clickable(a, null, true, null, Role.Button) { open() })', 'Box(Modifier.pointerInput(Unit) { detectDragGestures { a() } })', 'val clickable = true',
     'Box(Modifier.toggleable(value = on, role = Role.Switch, onValueChange = set))', 'Box(Modifier.selectable(on, true, Role.RadioButton) { pick() })', 'Column(Modifier.selectableGroup()) { rows() }', 'if (selectable) { a() }',
-    'fun Modifier.clickable(open: () -> Unit) = then(Tap(open))',
+    'fun Modifier.clickable(open: () -> Unit) = then(Tap(open))', 'fun <T : Any> Modifier.selectable(value: T) = then(Pick(value))', 'fun Modifier.Companion.clickable(open: () -> Unit) = then(Tap(open))',
   ]);
   allowed('swift', ['Button(action: open) { row }', '.gesture(DragGesture().onEnded { close() })']);
   // With its reason, on the line or on the one above.

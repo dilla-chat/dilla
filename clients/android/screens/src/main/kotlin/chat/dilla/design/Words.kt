@@ -1273,6 +1273,11 @@ object Words {
     fun d4N(n: Int): String =
         stringResource(R.string.d4_n, n)
 
+    /** {n} more */
+    @Composable
+    fun d4NMore(n: Int): String =
+        stringResource(R.string.d4_n_more, n)
+
     /** Who reacted */
     @Composable
     fun d4WhoReacted(): String =
@@ -3918,7 +3923,7 @@ object Words {
     fun voiceRoomBluetooth(): String =
         stringResource(R.string.voice_room_bluetooth)
 
-    /** cam */
+    /** cam · only drawn: a screen reader gets voiceCameraOn */
     @Composable
     fun voiceRoomCam(): String =
         stringResource(R.string.voice_room_cam)

@@ -734,6 +734,9 @@ public enum Words {
   /// +{n}
   public static func d4N(n: Int) -> String { Self.text("d4.n", n) }
 
+  /// {n} more
+  public static func d4NMore(n: Int) -> String { Self.text("d4.n_more", n) }
+
   /// Who reacted
   public static func d4WhoReacted() -> String { Self.text("d4.who_reacted") }
 
@@ -2333,7 +2336,7 @@ public enum Words {
   /// Bluetooth
   public static func voiceRoomBluetooth() -> String { Self.text("voice_room.bluetooth") }
 
-  /// cam
+  /// cam · only drawn: a screen reader gets voiceCameraOn
   public static func voiceRoomCam() -> String { Self.text("voice_room.cam") }
 
   /// Chat

@@ -11,7 +11,7 @@
  * `node scripts/gen-phone-design.mjs` writes; `--check` writes nothing and exits 1 when a file is stale, missing or left over.
  * A folder after it is the root to write to or to check, instead of the repository.
  *
- * words.json:  { desktop: [key], own: { key: { text, one?, where, platforms? } }, change: { key: { text?, one?, android?, ios?, split?, drop?, why } }, neverOne: { key: why } }
+ * words.json:  { desktop: [key], own: { key: { text, one?, where, platforms? } }, change: { key: { text?, one?, android?, ios?, split?, drop?, say?, why } }, neverOne: { key: why } }
  *   desktop    keys of the desktop's strings the phone uses. Their texts are never copied here.
  *   own        texts the artboards draw and neither the return nor the desktop holds: `where` is an artboard with the text
  *              (or with what it follows from), `platforms` the only ones that have it: ["android"] or ["ios"]
@@ -24,13 +24,14 @@
  * avatars.json: [{ name, ground, initials }], examples of the desktop's rule for a person without a picture, for the phones' tests:
  *   `ground` is the place in Colors.avatarGrounds, FNV-1a over the code points of `avatar58:<name>`, modulo their number.
  * icons.json:  { name: { view: "24", stroke or fill, shapes: [{ path | circle: [x, y, r] | rect: [x, y, w, h, r], fill?, alpha? }], from } }
- * catalogue.json: [{ id, artboard, title, family, kind, platforms, looks, spoken?, why?, ours? }], one entry for each state:
+ * catalogue.json: [{ id, artboard, title, family, kind, platforms, looks, spoken?, why?, ours?, order? }], one entry for each state:
  *   id         "Start", "A-1.2" for the second drawing of States-A-1, "VoiceRoom:banner=left" for a value of an artboard's list
  *   kind       screen and component are built; system, web and later say why they are not; a table is only read
  *              "K-2-rows:part=buttons" for a section of a component sheet: the sheet's own id is its first section
  *   spoken     the stops of a screen reader in their order, for the screens whose order is checked: a text, or { ios, android }
  *              where the phones say another one, null for the phone that has no such stop
  *   ours       for a state that no artboard draws: from which parts and words it is made. `artboard` is the nearest one.
+ *   order      for a reading order that the design does not settle: what was chosen, and why
  * cast.json:   { people: { id: { name, handle, isBot? } }, servers: { id: { name, host, handle } }, texts: { group: { name: text } }, lists: { name: [text] } }
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -301,7 +302,7 @@ const holes = (text) => [...new Set([...text.matchAll(HOLE)].map((m) => m[1]))];
 /** The placeholders that are whole numbers; every other one is a finished text. */
 const NUMBERS = new Set(['n', 'count', 'online', 'conversations', 'shown', 'total', 'max', 'seconds']);
 const OWN_FIELDS = ['text', 'one', 'where', 'platforms'];
-const FIELDS = ['text', 'one', 'android', 'ios', 'split', 'drop', 'why'];
+const FIELDS = ['text', 'one', 'android', 'ios', 'split', 'drop', 'say', 'why'];
 
 /** The desktop's text for one, beside the key of its plural: `x.other` or `x.n` and `x.one`, `x` and `xOne`. */
 const desktopOne = (desktop, key) => {
@@ -361,9 +362,10 @@ export function buildWords({ returned, desktop, overlay }) {
     if (change.drop) texts.delete(key);
     else {
       const word = texts.get(key);
-      texts.set(key, { ...word, text: change.text ?? word.text, one: change.one ?? (change.text ? undefined : word.one), android: change.android, ios: change.ios });
+      texts.set(key, { ...word, text: change.text ?? word.text, one: change.one ?? (change.text ? undefined : word.one), android: change.android, ios: change.ios, say: change.say });
     }
   }
+  for (const [key, { say }] of texts) if (say !== undefined && !texts.has(say)) throw new Error(`${key}: no such key to say: ${say}`);
   oneNameEach(texts.keys(), 'keys');
   for (const [key, why] of Object.entries(overlay.neverOne)) {
     if (!texts.has(key)) throw new Error(`neverOne: ${key}: no such key`);
@@ -385,7 +387,7 @@ export function buildWords({ returned, desktop, overlay }) {
       if (one !== undefined) throw new Error(`${key}: a counted text cannot differ by platform`);
       return { text: own };
     };
-    const made = { key, name: camel(key), params: names.map((name) => ({ name, type: NUMBERS.has(name) ? 'number' : 'text' })), count, android: platform(word.android), ios: platform(word.ios) };
+    const made = { key, name: camel(key), params: names.map((name) => ({ name, type: NUMBERS.has(name) ? 'number' : 'text' })), count, ...(word.say && { say: camel(word.say) }), android: platform(word.android), ios: platform(word.ios) };
     if (made.android === null && made.ios === null) throw new Error(`${key}: a word for no platform; drop it`);
     return made;
   });
@@ -414,7 +416,7 @@ export function wordsXml(words) {
   return `<?xml version="1.0" encoding="utf-8"?>\n<!-- ${MADE} -->\n<resources>\n${rows.join('\n')}\n</resources>\n`;
 }
 
-const comment = (word) => remark(word.one === undefined ? word.text : `${word.text} · for one: ${word.one}`);
+const comment = (word, say) => remark([word.text, word.one && `for one: ${word.one}`, say && `only drawn: a screen reader gets ${say}`].filter(Boolean).join(' · '));
 const kotlinWords = (words) => `// ${MADE}
 package chat.dilla.design
 
@@ -425,11 +427,11 @@ import chat.dilla.screens.R
 
 /** Every word the app says, by the key it has in the design or in the desktop's strings. */
 object Words {
-${words.filter(({ android }) => android !== null).map(({ key, name, params, count, android }) => {
+${words.filter(({ android }) => android !== null).map(({ key, name, params, count, say, android }) => {
     const args = params.map((param) => `, ${quoted(param.name, KOTLIN_WORDS)}`).join('');
     const call = android.one === undefined ? `stringResource(R.string.${resource(key)}${args})` : `pluralStringResource(R.plurals.${resource(key)}, ${quoted(count, KOTLIN_WORDS)}${args})`;
     const list = params.map((param) => `${quoted(param.name, KOTLIN_WORDS)}: ${param.type === 'number' ? 'Int' : 'String'}`).join(', ');
-    return `    /** ${comment(android)} */\n    @Composable\n    fun ${name}(${list}): String =\n        ${call}\n`;
+    return `    /** ${comment(android, say)} */\n    @Composable\n    fun ${name}(${list}): String =\n        ${call}\n`;
   }).join('\n')}}
 `;
 
@@ -446,10 +448,10 @@ public enum Words {
     return values.isEmpty ? format : String(format: format, locale: english, arguments: values)
   }
 
-${words.filter(({ ios }) => ios !== null).map(({ key, name, params, ios }) => {
+${words.filter(({ ios }) => ios !== null).map(({ key, name, params, say, ios }) => {
     const list = params.map((param) => `${param.name}: ${param.type === 'number' ? 'Int' : 'String'}`).join(', ');
     const args = params.map((param) => `, ${quoted(param.name, SWIFT_WORDS)}`).join('');
-    return `  /// ${comment(ios)}\n  public static func ${name}(${list}) -> String { Self.text("${key}"${args}) }\n`;
+    return `  /// ${comment(ios, say)}\n  public static func ${name}(${list}) -> String { Self.text("${key}"${args}) }\n`;
   }).join('\n')}}
 `;
 
@@ -611,7 +613,7 @@ const isBuilt = ({ kind }) => kind === 'screen' || kind === 'component';
 export function buildCatalogue(list) {
   const seen = new Set();
   for (const entry of list) {
-    const { id, title, family, kind, platforms, looks, why, ours, spoken = [] } = entry;
+    const { id, title, family, kind, platforms, looks, why, ours, order, spoken = [] } = entry;
     const known = (what, values, all) => {
       const odd = values.filter((value) => !all.includes(value));
       if (odd.length > 0) throw new Error(`${id}: ${what} has no ${odd.join(', ')}`);
@@ -627,6 +629,7 @@ export function buildCatalogue(list) {
     if (isBuilt(entry) !== looks.includes('normal')) throw new Error(`${id}: looks belong to what is built, and to nothing else`);
     if (['system', 'web', 'later'].includes(kind) && !why?.trim()) throw new Error(`${id}: needs why it is not built`);
     if (ours !== undefined && !ours.trim()) throw new Error(`${id}: ours says from what it is made`);
+    if (order !== undefined && (!order.trim() || spoken.length === 0)) throw new Error(`${id}: order says what was chosen for a reading order that is there`);
     for (const stop of spoken) if (typeof stop !== 'string') for (const platform of PLATFORMS) if (stop[platform] === undefined) throw new Error(`${id}: a stop needs a text for ${platform}, or null`);
   }
   const on = (platform) => (entry) => ({ ...entry, spoken: (entry.spoken ?? []).map((stop) => (typeof stop === 'string' ? stop : stop[platform])).filter((stop) => stop !== null) });

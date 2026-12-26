@@ -157,8 +157,8 @@ test('a word of our own is in both languages, and takes the place of no other', 
   assert.match(KT.words, /fun a1StartYourPeople\(\): String =\n? *stringResource\(R\.string\.a1_start_your_people\)/);
   assert.match(SWIFT.words, /static func a1StartYourPeople\(\) -> String \{ Self\.text\("a1_start\.your_people"\) \}/);
   assert.equal(SWIFT.strings['a1_start.your_people'].localizations.en.stringUnit.value, 'Your people.');
-  // Each is drawn where it says, but for a twin that only Android has, two halves of one sentence, and two words that are only said.
-  const elsewhere = new Set(['a3_step_4.your_fingerprint_your_face_or', 'c2.server_is_set_to_all', 'c2.server_is_set_to_nothing', '4_13.category_expanded', '4_13.category_collapsed']);
+  // Each is drawn where it says, but for a twin that only Android has, two halves of one sentence, and three words that are only said.
+  const elsewhere = new Set(['a3_step_4.your_fingerprint_your_face_or', 'c2.server_is_set_to_all', 'c2.server_is_set_to_nothing', '4_13.category_expanded', '4_13.category_collapsed', 'd4.n_more']);
   const plain = (text) => tidy(text).toLowerCase();
   for (const [key, { text, one, where }] of Object.entries(sources.overlay.own)) {
     const html = readFileSync(join(CANVAS, `${where}.dc.html`), 'utf8');
@@ -400,6 +400,23 @@ test('what no artboard draws is marked as ours, and says from what it is made', 
   assert.throws(() => buildCatalogue([{ ...ours[0], ours: ' ' }]), /ours/);
 });
 
+test('an order that is a choice of ours says so', () => {
+  assert.deepEqual(list.filter((entry) => 'order' in entry).map(({ id }) => id), ['K-2-rows:part=categories', 'K-2-rows:part=dms', 'K-2-rows:part=fields', 'K-3-messages:part=cards', 'K-5-calls']);
+  for (const { id, order } of list) if (order) assert.ok(order.length > 40, id);
+  assert.throws(() => buildCatalogue([{ ...list[0], order: ' ' }]), /order/);
+  assert.throws(() => buildCatalogue([{ ...list[0], spoken: undefined, order: 'as T-413 has it' }]), /order/);
+});
+
+test('the calls sheet says what its boards say', () => {
+  const said = (id) => list.find((entry) => entry.id === id).spoken;
+  // The ring is said, as RoomWatch says it. A button says what it does; “Muted” is what a moderator did.
+  assert.deepEqual(said('K-5-calls:part=people'), ['Ada · you', 'Mira · speaking', 'Sam', 'Björn', 'Lin']);
+  assert.deepEqual(said('K-5-calls').slice(0, 5), ['Mute', 'Unmute', 'Mic off', 'Deafen', 'Undeafen']);
+  // The list is open, and the last picture opens the rest.
+  assert.equal(said('K-1-navigation:part=servers')[0], 'Midgard Crew. Close the server list');
+  assert.ok(said('K-3-messages:part=cards').includes('picture, 4 of 10 · 6 more'));
+});
+
 test('a stop may differ between the phones, or be on one alone', () => {
   const stops = (spoken) => Object.values(buildCatalogue([{ ...list[0], spoken }])).map((families) => families.get(list[0].family)[0].spoken);
   assert.deepEqual(stops(['Home', { ios: 'This iPhone', android: 'This phone' }, { ios: 'More', android: null }]), [['Home', 'This iPhone', 'More'], ['Home', 'This phone']]);
@@ -463,6 +480,9 @@ test('a text is stored and said as it is written, and only the small label and t
   assert.deepEqual([...KT.values.matchAll(/^ {4}val `?(\w+)`?: TypeToken = .*capitals = true\)$/gm)].map((m) => m[1]), ['micro', 'mark']);
   // LIVE, CAM and BOT are the desktop's small words; CAM is said as “camera”.
   for (const [key, text] of Object.entries({ 'voice_room.live': 'live', 'voice_room.cam': 'cam', 'layout.profile.bot': 'bot', 'voice.cameraOn': 'camera' })) assert.equal(SWIFT.strings[key]?.localizations.en.stringUnit.value, text, key);
+  assert.deepEqual(list.flatMap(({ spoken = [] }) => spoken.flatMap(forms)).filter((stop) => /\bcam\b/i.test(stop)), []);
+  for (const text of [KT.words, SWIFT.words]) assert.match(text, /cam · only drawn: a screen reader gets voiceCameraOn\b/);
+  assert.throws(() => words({ 'voice_room.cam': 'CAM' }, { change: { 'voice_room.cam': { text: 'cam', say: 'voice.nothing', why: 'x' } } }), /voice\.nothing/);
   const inCapitals = buildWords(sources).filter(({ android, ios }) => [android, ios].filter(Boolean).some(({ text }) => { const fixed = text.replace(/\{\w+\}/g, ''); return /\p{Lu}{2}/u.test(fixed) && !/\p{Ll}/u.test(fixed); }));
   assert.deepEqual(inCapitals.map(({ key }) => key), ['i1.ok']);
   assert.deepEqual(Object.values(sources.cast.texts.categories), ['Raids', 'Archive']);
