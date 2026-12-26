@@ -36,6 +36,19 @@ import XCTest
     XCTAssertTrue(app.staticTexts["openActions"].waitForExistence(timeout: 5))
   }
 
+  /// The line is lower than a finger needs, so what is just under it belongs to it too.
+  func testATapOnTheLineAboveAnAnswerGoesToTheOriginal() {
+    open("probe-swiped")
+    let line = app.staticTexts["thursday works"].firstMatch
+    for below in [0.0, 18.0] {
+      let at = line.frame
+      point(x: at.midX, y: at.midY + below).tap()
+      XCTAssertTrue(app.staticTexts["openOriginal"].waitForExistence(timeout: 5), "\(below) under the middle of the line")
+      point(x: at.midX, y: at.midY).press(forDuration: 1)
+      XCTAssertTrue(app.staticTexts["openActions"].waitForExistence(timeout: 5), "a long press is still the message's")
+    }
+  }
+
   func testAFingerPullsASheetAway() {
     open("probe-pulled")
     let title = app.staticTexts["Compare"].firstMatch

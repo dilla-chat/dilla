@@ -5,6 +5,8 @@ import SwiftUI
 /// in that stop's list; files, a preview and what a message not sent offers follow as stops of their own.
 struct MessageView: View {
   @Environment(\.look) private var look
+  /// The hidden texts that were touched, by their place in the text.
+  @State private var shown: Set<Int> = []
   let message: MessageRow
   var swiped = false
   let onAction: (MessageAction) -> Void
@@ -14,7 +16,7 @@ struct MessageView: View {
     VStack(alignment: .leading, spacing: 0) {
       if let quiet {
         Text(verbatim: quiet).italic().type(Type.interface).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading)
-          .asOneStop(message, onAction)
+          .asOneStop(message, shown: $shown, onAction)
       } else {
         told
       }
@@ -47,10 +49,16 @@ struct MessageView: View {
 
   @ViewBuilder private var told: some View {
     VStack(alignment: .leading, spacing: 0) {
-      if let reply = message.replyTo { ReplyLineView(reply: reply).padding(.bottom, Sizes.messagePaddingBottom) }
+      if let reply = message.replyTo {
+        ReplyLineView(reply: reply)
+          .contentShape(Rectangle().inset(by: min(0, (Type.interface.at(look.textFactor).line - Sizes.touchTarget) / 2))) // the line is lower than a finger needs
+          // no role: the reader has it in the message's list.
+          .onTapGesture { if message.original != nil { onAction(.openOriginal) } }
+          .padding(.bottom, Sizes.messagePaddingBottom)
+      }
       if message.startsGroup { MessageHead(message: message).padding(.bottom, Sizes.messagePaddingBottom) }
       if let spans {
-        if !spans.isEmpty { MessageText(spans: spans, onAction: onAction).frame(maxWidth: .infinity, alignment: .leading) }
+        if !spans.isEmpty { MessageText(shown: $shown, spans: spans, onAction: onAction).frame(maxWidth: .infinity, alignment: .leading) }
       } else {
         Button { onAction(.showBlocked) } label: {
           Text(verbatim: Words.h2H3ReportBlockedMessageShow()).type(Type.interface).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, minHeight: Sizes.touchTarget, alignment: .leading).contentShape(Rectangle())
@@ -59,7 +67,7 @@ struct MessageView: View {
       }
       if let state = message.state, !message.marks.contains(.notSent) { Text(verbatim: state).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.messageStateGap) }
     }
-    .asOneStop(message, onAction)
+    .asOneStop(message, shown: $shown, onAction)
     if message.marks.contains(.notSent) { notSent }
     if !message.files.isEmpty { FileCards(files: message.files) { onAction(.openFile(id: $0)) } save: { onAction(.saveFile(id: $0)) }.padding(.top, Sizes.attachmentGap) }
     if let preview = message.preview { LinkPreviewView(preview: preview) { onAction(.openLink($0)) }.padding(.top, Sizes.attachmentGap) }
@@ -140,18 +148,18 @@ extension MessageRow {
     return marks.contains(.sending) ? Words.shellMessagePending() : nil
   }
 
-  fileprivate var spoken: (label: String, value: String) {
+  fileprivate func spoken(shown: Set<Int>) -> (label: String, value: String) {
     let text: String
     switch body {
     case .deleted: return (Words.shellMessageDeleted(), "")
     case .unreadable: return (Words.shellMessageCannotRead(), "")
-    case .text(let spans), .blocked(.some(let spans)): text = spans.spoken
+    case .text(let spans), .blocked(.some(let spans)): text = spans.spoken(shown: shown)
     case .blocked(.none): text = Words.d2BlockedMessage()
     }
     var parts = own ? [Words.voiceRoomYou(), text] : [text]
     parts += notes.dropFirst(own ? 1 : 0)
     switch replyTo {
-    case .to(let name, let answered): parts.append(Words.s413ReplyToNameText(name: name, text: answered))
+    case .to: if let original { parts.append(original) }
     case .deleted: parts.append(Words.shellMessageReplyDeleted())
     case nil: break
     }
@@ -172,32 +180,46 @@ extension Reaction {
 
 extension View {
   /// The message as one stop: who, when and what; and in its list what a long press, a swipe or a tap on a part of it does.
-  fileprivate func asOneStop(_ message: MessageRow, _ onAction: @escaping (MessageAction) -> Void) -> some View {
-    let spoken = message.spoken
+  fileprivate func asOneStop(_ message: MessageRow, shown: Binding<Set<Int>>, _ onAction: @escaping (MessageAction) -> Void) -> some View {
+    let spoken = message.spoken(shown: shown.wrappedValue)
     return accessibilityElement(children: .ignore)
       .accessibilityLabel(Text(verbatim: spoken.label)).accessibilityValue(Text(verbatim: spoken.value))
-      .offers(message.offered.map { offer in ReaderAction(offer.title) { onAction(offer.does) } })
+      .offers(message.offered(shown: shown, onAction))
   }
 }
 
 extension MessageRow {
-  /// All that a finger can do with the message and with what the reader hears as a part of it.
-  fileprivate var offered: [(title: String, does: MessageAction)] {
-    var offers: [(title: String, does: MessageAction)] = actions.isEmpty ? [] : [(Words.s413MessageActions(), .openActions)]
-    offers += MessageActionKind.allCases.filter(actions.contains).map { ($0.title(for: author), .act($0)) }
-    if case .blocked(.none) = body { offers.append((Words.h2H3ReportBlockedMessageShow(), .showBlocked)) }
-    if case .text(let spans) = body {
-      for span in spans {
+  /// All that a finger can do with the message: its own list, then what can be pressed in it, as it is drawn from the top down.
+  /// A part is called what it says.
+  fileprivate func offered(shown: Binding<Set<Int>>, _ onAction: @escaping (MessageAction) -> Void) -> [ReaderAction] {
+    var offers: [ReaderAction] = []
+    func offer(_ title: String, _ does: MessageAction) { offers.append(ReaderAction(title) { onAction(does) }) }
+
+    if !actions.isEmpty { offer(Words.s413MessageActions(), .openActions) }
+    for kind in MessageActionKind.allCases where actions.contains(kind) { offer(kind.title(for: author), .act(kind)) }
+    if let original { offer(original, .openOriginal) }
+    switch body {
+    case .blocked(.none): offer(Words.h2H3ReportBlockedMessageShow(), .showBlocked)
+    case .text(let spans), .blocked(.some(let spans)):
+      for (at, span) in spans.enumerated() {
         switch span {
-        case .link(let link): offers.append((link, .openLink(link)))
-        case .channelLink(let name): offers.append(("#\(name)", .openChannel(name)))
+        case .link(let link): offer(link, .openLink(link))
+        case .channelLink(let name): offer("#\(name)", .openChannel(name))
+        case .spoiler where !shown.wrappedValue.contains(at): offers.append(ReaderAction(Words.d2HiddenTextTapToShow()) { shown.wrappedValue.insert(at) })
         default: break
         }
       }
+    case .deleted, .unreadable: break
     }
-    offers += reactions.map { (Words.dEAReactWithEmoji(emoji: $0.name), .react(id: $0.id)) }
-    if thread != nil { offers.append((Words.threadTitle(), .openThread)) }
+    for reaction in reactions { offer(reaction.spoken, .react(id: reaction.id)) }
+    if !reactions.isEmpty { offer(Words.dEAMoreEmoji(), .moreReactions) }
+    if let thread { offer(thread.spoken, .openThread) }
     return offers
+  }
+
+  /// The line above an answer, if there is still a message to go to.
+  fileprivate var original: String? {
+    if case .to(let name, let text) = replyTo { Words.s413ReplyToNameText(name: name, text: text) } else { nil }
   }
 }
 

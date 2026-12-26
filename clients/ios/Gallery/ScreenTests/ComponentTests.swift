@@ -119,6 +119,48 @@ import UIKit
     #expect(try list.stop("Mira").element.accessibilityCustomActions?.map(\.name) == ["Conversation info", "Mark as read"])
   }
 
+  /// A message is one stop, so what can be pressed in it is in that stop's list, in the order in which it is drawn.
+  @Test func whatCanBePressedInAMessageIsInItsList() async throws {
+    let model = try #require(Fixtures.named("K-3-messages")?.model() as? FixtureModel<ComponentsState, ComponentsAction>)
+    guard case .messages(var messages) = model.state.page else { Issue.record("no messages"); return }
+    let vex = person(Cast.vex)
+    messages.append(MessageRow(id: "blocked-link", author: vex, time: "20:21", body: .blocked(shown: [.link("carry-shop.example")]), actions: [.report]))
+    let parts: [String: [(name: String, does: MessageAction?)]] = [
+      "first": [
+        ("Thumbs up, 3 reactions, including yours", .react(id: "thumbs")), ("Party, 1 reaction", .react(id: "party")), ("More emoji", .moreReactions),
+        ("2 replies · last 20:14", .openThread),
+      ],
+      "mention": [("#loot", .openChannel("loot"))],
+      "reply": [("reply to Mira: thursday works", .openOriginal)],
+      "spoiler": [("Hidden text. Tap to show", nil)],
+      "blocked": [("Blocked message — show", .showBlocked)],
+      "blocked-link": [("carry-shop.example", .openLink("carry-shop.example"))],
+    ]
+    #expect(Set(parts.keys).isSubset(of: messages.map(\.id)))
+    for message in messages {
+      let sent = Played<MessageRow, MessageAction>(message)
+      let page = await Hosted(VStack { MessageView(message: message, onAction: sent.send) })
+      let offered = try #require(page.stops.first).element.accessibilityCustomActions ?? []
+      let kinds = MessageActionKind.allCases.filter(message.actions.contains), own = parts[message.id] ?? []
+      let general = kinds.isEmpty ? [] : ["Message actions"] + kinds.map { $0.title(for: message.author) }
+      #expect(offered.map(\.name) == general + own.map(\.name), "\(message.id)")
+      #expect(offered.allSatisfy { $0.run() })
+      #expect(sent.sent == (kinds.isEmpty ? [] : [.openActions]) + kinds.map(MessageAction.act) + own.compactMap(\.does), "\(message.id)")
+    }
+  }
+
+  @Test func aHiddenTextCanBeShownWithoutAFinger() async throws {
+    let message = MessageRow(id: "1", author: person(Cast.lin), time: "20:02", body: .text([.spoiler("the boss drops"), .plain(" today")]))
+    let page = await Hosted(VStack { MessageView(message: message, onAction: { _ in }) })
+    let before = try #require(page.stops.first)
+    #expect(before.value == "Hidden text. Tap to show today")
+    #expect(try #require(before.element.accessibilityCustomActions?.first).run())
+    await page.settle()
+    let after = try #require(page.stops.first)
+    #expect(after.value == "the boss drops today")
+    #expect(after.element.accessibilityCustomActions?.isEmpty != false)
+  }
+
   // MARK: In words
 
   /// Whoever does not see the colour, or the screen, is told the same.

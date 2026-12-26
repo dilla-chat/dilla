@@ -159,6 +159,8 @@ public enum MessageAction: Equatable, Sendable {
   case saveFile(id: String)
   case openLink(String)
   case openChannel(String)
+  /// The message that this one answers.
+  case openOriginal
   case showBlocked
 }
 

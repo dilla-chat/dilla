@@ -12,7 +12,7 @@ struct MessageText: View {
   @Environment(\.look) private var look
   @Environment(\.pictures) private var pictures
   @Environment(\.displayScale) private var scale
-  @State private var shown: Set<Int> = []
+  @Binding var shown: Set<Int>
   let spans: [Span]
   let onAction: (MessageAction) -> Void
 
@@ -96,14 +96,14 @@ private struct GroundRenderer: TextRenderer {
 }
 
 extension [Span] {
-  /// The text as it is said. What is hidden stays so.
-  var spoken: String {
-    map { span in
+  /// The text as it is said. What is hidden stays so until it is shown.
+  func spoken(shown: Set<Int> = []) -> String {
+    enumerated().map { at, span in
       switch span {
       case .plain(let text), .link(let text), .code(let text): text
       case .mention(let name, _): "@\(name)"
       case .channelLink(let name): "#\(name)"
-      case .spoiler: Words.d2HiddenTextTapToShow()
+      case .spoiler(let text): shown.contains(at) ? text : Words.d2HiddenTextTapToShow()
       case .emoji(_, let name): name
       }
     }.joined()

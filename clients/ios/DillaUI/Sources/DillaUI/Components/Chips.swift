@@ -81,7 +81,7 @@ struct ThreadChipView: View {
       .padding(.vertical, (Sizes.touchTarget - Sizes.threadChip) / 2).contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .isOneButton().accessibilityLabel(Text(verbatim: "\(Words.threadSummaryOther(count: thread.replies)) · \(Words.threadSummaryLast(time: thread.last))"))
+    .isOneButton().accessibilityLabel(Text(verbatim: thread.spoken))
   }
 }
 
@@ -111,4 +111,9 @@ struct Flow: Layout {
       return CGRect(origin: at, size: size)
     }
   }
+}
+
+extension ThreadChip {
+  /// "2 replies · last 20:14"
+  var spoken: String { "\(Words.threadSummaryOther(count: replies)) · \(Words.threadSummaryLast(time: last))" }
 }
