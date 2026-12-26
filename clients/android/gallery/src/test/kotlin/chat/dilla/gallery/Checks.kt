@@ -210,9 +210,9 @@ val everyControlIsNamed = Check { shown ->
 }
 private val NAME = Regex("""[\p{L}\p{N}\p{IsExtended_Pictographic}]""")
 
-/** Nothing stands beyond the side edges, except in a row that scrolls sideways. */
+/** Nothing stands beyond the side edges, except in a row that scrolls sideways and in a field, which does it with a long line. */
 val nothingLeavesTheSides = Check { shown ->
-    shown.parts.filterNot { it.size.width == 0 || it.isIn(SemanticsProperties.HorizontalScrollAxisRange) }.mapNotNull { node ->
+    shown.parts.filterNot { it.size.width == 0 || it.isIn(SemanticsProperties.HorizontalScrollAxisRange) || it.isIn(SemanticsProperties.EditableText) }.mapNotNull { node ->
         val screen = node.top().size.width
         if (node.place.left >= -ROUNDING && node.place.right <= screen + ROUNDING) null
         else "${node.called} goes from ${(node.place.left / node.inDp).toInt()} to ${(node.place.right / node.inDp).toInt()}"

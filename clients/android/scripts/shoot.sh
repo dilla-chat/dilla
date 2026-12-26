@@ -16,7 +16,7 @@ usage() { echo "usage: shoot.sh <all|family|id|list> [--look normal|large|small|
 
 install() {
   local apk="$SHELL_OUT/gradle/gallery/outputs/apk/debug/gallery-debug.apk"
-  if [ ! -f "$apk" ] || [ -n "$(find "$android/screens" "$android/gallery" -type f -newer "$apk" -not -path '*/src/test/*' -print -quit)" ]; then
+  if [ ! -f "$apk" ] || [ -n "$(find "$android/screens" "$android/gallery" -type f -newer "$apk" -not -path '*/src/test/*' -not -path '*/build/*' -print -quit)" ]; then
     echo "shoot.sh: the gallery is older than its sources: sgradle :gallery:assembleDebug" >&2
     exit 1
   fi
@@ -31,7 +31,8 @@ open_gallery() {
   local deadline=$((SECONDS + 30))
   while [ $SECONDS -lt $deadline ]; do
     text=$("${adb[@]}" shell "run-as $app cat files/drawn 2>/dev/null" || true)
-    if [ -n "$text" ]; then echo "$text"; return 0; fi
+    # The first opening after an install lies under the system's splash screen for a moment longer.
+    if [ -n "$text" ] && ! "${adb[@]}" shell "dumpsys window windows" | grep "Splash Screen $app" >/dev/null; then echo "$text"; return 0; fi
     sleep 0.2
   done
   echo "shoot.sh: nothing was drawn in 30 s:$extras" >&2

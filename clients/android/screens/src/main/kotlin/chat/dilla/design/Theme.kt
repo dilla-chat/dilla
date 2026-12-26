@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -121,6 +122,7 @@ fun DillaText(
     align: TextAlign = TextAlign.Unspecified,
     shorten: Shortening? = null,
     maxLines: Int = shorten?.lines ?: Int.MAX_VALUE,
+    onLayout: ((TextLayoutResult) -> Unit)? = null,
 ) {
     val capitals = if (type.capitals) Modifier.semantics { this.text = AnnotatedString(text) } else Modifier
     BasicText(
@@ -129,6 +131,7 @@ fun DillaText(
         style = type.style(color, align),
         overflow = if (shorten == null) TextOverflow.Clip else TextOverflow.Ellipsis,
         maxLines = if (shorten != null && Dilla.look.textFactor > 1f) maxOf(maxLines, shorten.lines) else maxLines,
+        onTextLayout = onLayout,
     )
 }
 

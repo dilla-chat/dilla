@@ -60,6 +60,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -150,6 +152,10 @@ class SweepCheckTest {
         finds("\"general\" goes from 350 to", nothingLeavesTheSides) { Box(Modifier.absoluteOffset(x = 350.dp)) { Say("general") } }
         finds("\"general\" goes from -10 to", nothingLeavesTheSides) { Box(Modifier.absoluteOffset(x = (-10).dp)) { Say("general") } }
         passes(nothingLeavesTheSides) { Row(Modifier.horizontalScroll(rememberScrollState())) { repeat(40) { Say("general ") } } }
+        // A field of one line moves its text under the cursor and cuts it at its own edge. The field itself has to stay.
+        val typed = @Composable { modifier: Modifier -> BasicTextField(TextFieldValue("0123 ".repeat(40), TextRange(200)), {}, modifier.width(200.dp), singleLine = true) { inner -> Box { inner() } } }
+        passes(nothingLeavesTheSides) { typed(Modifier) }
+        finds("\"0123 ", nothingLeavesTheSides) { typed(Modifier.absoluteOffset(x = 350.dp)) }
     }
 
     @Test fun aWrongOrderIsFound() {

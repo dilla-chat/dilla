@@ -1,6 +1,170 @@
 package chat.dilla.gallery
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import chat.dilla.components.TabBar
+import chat.dilla.home.HomeAction
+import chat.dilla.home.HomeRow
+import chat.dilla.home.HomeRows
+import chat.dilla.home.HomeScreen
+import chat.dilla.home.HomeState
+import chat.dilla.home.HomeTab
+import chat.dilla.home.ServerHead
+import chat.dilla.home.TabMarks
+import chat.dilla.home.TabsAction
+import chat.dilla.home.TabsState
+import chat.dilla.home.VoicePerson
+import chat.dilla.model.ConnectionLine
+import chat.dilla.model.Mark
+import chat.dilla.signin.AddDeviceAction
+import chat.dilla.signin.AddDeviceScreen
+import chat.dilla.signin.AddDeviceState
+import chat.dilla.signin.AddedAction
+import chat.dilla.signin.AddedScreen
+import chat.dilla.signin.AddedState
+import chat.dilla.signin.CodeAction
+import chat.dilla.signin.CodeScreen
+import chat.dilla.signin.CodeState
+import chat.dilla.signin.KeyHelper
+import chat.dilla.signin.KeyProblem
+import chat.dilla.signin.PasskeyWay
+import chat.dilla.signin.Progress
+import chat.dilla.signin.SignInAction
+import chat.dilla.signin.SignInProblem
+import chat.dilla.signin.SignInScreen
+import chat.dilla.signin.SignInState
+import chat.dilla.signin.StartAction
+import chat.dilla.signin.StartProblem
+import chat.dilla.signin.StartScreen
+import chat.dilla.signin.StartState
+
+private const val HOST = Cast.Hosts.midgard
+private val HANDLE = Cast.ada.handle
+private const val KEY = Cast.Secrets.recoveryKey
+/** As drawn on SignInCode: the cast has no sign-in code. */
+private const val CODE = "902715"
+
+private val start = StartState(invite = "", address = HOST, instances = emptyList(), checking = false, problem = null)
+private val signInForm = SignInState(HOST, name = HANDLE, password = Cast.Secrets.password, passkey = PasskeyWay.Offered, problem = null, busy = false)
+private val code = CodeState(HOST, HANDLE, digits = CODE, wrong = false, busy = false)
+private val addDevice = AddDeviceState(HOST, HANDLE, key = KEY.take(22), helpers = KeyHelper.entries.toSet(), problem = null, adding = false)
+private val added = AddedState(HOST, HANDLE, Cast.Devices.phone, restored = Progress(3, 10))
+
+private val lounge = HomeRow.Voice("lounge", Cast.Rooms.lounge, listOf(
+    VoicePerson(Cast.mira.person(), speaking = true), VoicePerson(Cast.sam.person(), live = true), VoicePerson(Cast.bjorn.person(), microphoneOff = true),
+))
+private val general = HomeRow.Channel("general", Cast.Channels.general, "${Cast.mira.name}: ${Cast.Messages.packingList}", Mark.New(3))
+private val raids = HomeRow.Category("raids", Cast.Categories.raids, folded = false, shown = 2, total = 2)
+private val loot = HomeRow.Channel("loot", Cast.Channels.loot, "${Cast.lin.name}: @${Cast.ada.name} ${Cast.Messages.whichChest}", Mark.Mention(1))
+private val longName = HomeRow.Channel("long", Cast.Channels.longName, preview = null, mark = Mark.None)
+private val officers = HomeRow.Channel("officers", Cast.Channels.officers, preview = null, mark = Mark.None, isPrivate = true)
+private val harbour = HomeRow.Voice("harbour", Cast.Rooms.harbour, emptyList())
+private val afk = HomeRow.Voice("afk", Cast.Rooms.afk, emptyList(), isAfk = true)
+
+private val marks = TabMarks(messages = Mark.New(2), activity = Mark.Mention(3))
+private val main = HomeState(
+    ServerHead(Cast.midgard.name, online = 4, inVoice = 3, mentionsElsewhere = 2), connection = null,
+    HomeRows.Ready(listOf(lounge, general, raids, loot, longName, officers, harbour, afk)), callBar = null, marks, notice = null,
+)
+
+/** What is typed stays; everything else stands still, as on the board. */
+private fun typed(state: StartState, action: StartAction) = when (action) {
+    is StartAction.EditInvite -> state.copy(invite = action.text)
+    is StartAction.EditAddress -> state.copy(address = action.text)
+    StartAction.PasteInvite -> state.copy(invite = Cast.Invites.raid)
+    else -> state
+}
+private fun typed(state: SignInState, action: SignInAction) = when (action) {
+    is SignInAction.EditName -> state.copy(name = action.text)
+    is SignInAction.EditPassword -> state.copy(password = action.text)
+    else -> state
+}
+private fun typed(state: CodeState, action: CodeAction) = if (action is CodeAction.Edit) state.copy(digits = action.digits) else state
+private fun typed(state: AddDeviceState, action: AddDeviceAction) = when (action) {
+    is AddDeviceAction.Edit -> state.copy(key = action.key)
+    is AddDeviceAction.Use -> state.copy(key = KEY)
+    else -> state
+}
+private fun folded(state: HomeState, action: HomeAction): HomeState {
+    val rows = (state.rows as? HomeRows.Ready)?.rows
+    if (action !is HomeAction.ToggleCategory || rows == null) return state
+    return state.copy(rows = HomeRows.Ready(rows.map { if (it is HomeRow.Category && it.id == action.id) it.copy(folded = !it.folded) else it }))
+}
+
+private fun start(id: String, state: StartState) = fixture(id, state, next = ::typed) { shown, send -> StartScreen(shown, send) }
+private fun signIn(id: String, state: SignInState) = fixture(id, state, next = ::typed) { shown, send -> SignInScreen(shown, send) }
+private fun addDevice(id: String, state: AddDeviceState) = fixture(id, state, next = ::typed) { shown, send -> AddDeviceScreen(shown, send) }
+private fun home(id: String, state: HomeState) = fixture(id, state, next = ::folded) { shown, send -> HomeScreen(shown, send) }
+private fun tabs(active: HomeTab, id: String) = fixture("Tabs:active=$id", TabsState(active, marks), next = { state, action: TabsAction -> if (action is TabsAction.Tab) state.copy(active = action.tab) else state }) { shown, send ->
+    Box(Modifier.fillMaxSize()) { TabBar(shown, Modifier.align(Alignment.BottomCenter)) { send(TabsAction.Tab(it)) } }
+}
+
 /** Sign in, add this phone, and the first look at Home. */
 internal val signIn = Built(
-    fixtures = emptyList(),
+    fixtures = listOf(
+        start("Start", start),
+        start("A-1.1", start.copy(checking = true, checkedHost = HOST)),
+        start("A-1.2", start.copy(address = Cast.Invites.badAddress, problem = StartProblem.CouldNotConnect, checkedHost = Cast.Invites.badAddress)),
+        start("A-1.3", start.copy(invite = Cast.Invites.bad, address = "", problem = StartProblem.BadInvite)),
+        signIn("SignIn", signInForm),
+        signIn("A-2.1", signInForm.copy(problem = SignInProblem.WrongPassword)),
+        signIn("A-2.2", signInForm.copy(problem = SignInProblem.TooManyTries(42))),
+        signIn("A-2.3", signInForm.copy(name = "", password = "", passkey = PasskeyWay.Waiting)),
+        signIn("A-3.2", signInForm.copy(name = "", password = "", problem = SignInProblem.PasskeyClosed)),
+        signIn("A-3.3", signInForm.copy(handle = HANDLE, problem = SignInProblem.NoSecondFactor)),
+        signIn("A-4.1", signInForm.copy(handle = HANDLE, problem = SignInProblem.NoRecoveryData)),
+        fixture("SignInCode", code, next = ::typed) { shown, send -> CodeScreen(shown, send) },
+        addDevice("AddDevice", addDevice),
+        addDevice("B-1.1", addDevice.copy(key = KEY.replaceRange(23, 24, "O"), problem = KeyProblem.WrongKey(listOf(6)))),
+        addDevice("B-1.2", addDevice.copy(key = KEY, adding = true)),
+        addDevice("44-5.3", addDevice.copy(key = KEY, problem = KeyProblem.WrongKey(emptyList()))),
+        fixture("Added", added) { shown, send: (AddedAction) -> Unit -> AddedScreen(shown, send) },
+        home("Main", main),
+        home("C-1.1", main.copy(server = main.server?.copy(online = 0, inVoice = 0, mentionsElsewhere = 0), rows = HomeRows.Loading)),
+        home("C-1.2", main.copy(connection = ConnectionLine.Offline, rows = HomeRows.Ready(listOf(lounge, general, raids, loot, longName, harbour)))),
+        home("AN1-1.1", main.copy(rows = HomeRows.Ready(listOf(lounge, general, raids, loot, longName, officers, harbour)))),
+        home("410-1.1", main.copy(server = main.server?.copy(mentionsElsewhere = 0), rows = HomeRows.Ready(listOf(lounge, general, loot, longName)))),
+        tabs(HomeTab.Home, "home"), tabs(HomeTab.Messages, "dms"), tabs(HomeTab.Activity, "activity"), tabs(HomeTab.You, "you"),
+    ),
+    walks = listOf(Walk(2) { SignInWalk() }),
 )
+
+private enum class Step { Start, SignIn, Code, AddDevice, Added, Home }
+
+/** Path 2: from the first start to Home. Each step keeps what was typed when a person comes back to it. */
+@Composable
+private fun SignInWalk() {
+    var at by rememberSaveable { mutableStateOf(Step.Start) }
+    fun back() { at = Step.entries[at.ordinal - 1] }
+    // An account that was added is added: from there on nothing leads back.
+    BackHandler(enabled = at in Step.SignIn..Step.AddDevice) { back() }
+    when (at) {
+        Step.Start -> Shown("start", start, ::typed) { state, send -> StartScreen(state) { send(it); if (it == StartAction.Connect) at = Step.SignIn } }
+        Step.SignIn -> Shown("sign in", signInForm.copy(name = "", password = ""), ::typed) { state, send ->
+            SignInScreen(state) { send(it); when (it) { SignInAction.SignIn -> at = Step.Code; SignInAction.Back -> back(); else -> Unit } }
+        }
+        Step.Code -> Shown("code", code.copy(digits = ""), ::typed) { state, send ->
+            CodeScreen(state) { send(it); when (it) { CodeAction.Verify -> at = Step.AddDevice; CodeAction.Back -> back(); else -> Unit } }
+        }
+        Step.AddDevice -> Shown("add device", addDevice.copy(key = ""), ::typed) { state, send ->
+            AddDeviceScreen(state) { send(it); when (it) { AddDeviceAction.Add -> at = Step.Added; AddDeviceAction.Back -> back(); else -> Unit } }
+        }
+        Step.Added -> AddedScreen(added) { at = Step.Home }
+        Step.Home -> Shown("home", main, ::folded) { state, send -> HomeScreen(state, send) }
+    }
+}
+@Composable
+private fun <S, A> Shown(name: String, start: S, next: (S, A) -> S, screen: @Composable (S, (A) -> Unit) -> Unit) {
+    val model = keptModel(start, name, next)
+    val state by model.state.collectAsState()
+    screen(state, model::send)
+}

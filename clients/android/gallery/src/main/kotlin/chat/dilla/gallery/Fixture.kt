@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -46,6 +47,8 @@ class FixtureModel<S, A>(start: S, val next: (S, A) -> S = { state, _ -> state }
 class Models : ViewModel() {
     /** The id that a person tapped in the list. A fixture that lies on its side turns the phone, and the activity is made again. */
     var tapped by mutableStateOf<String?>(null)
+    /** How often something else was asked for while the gallery was open. */
+    var asks by mutableIntStateOf(0)
     private var open: String? = null
     private val kept = mutableMapOf<String, FixtureModel<*, *>>()
 

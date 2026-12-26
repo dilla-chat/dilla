@@ -81,13 +81,15 @@ class GalleryActivity : ComponentActivity() {
         val bars = SystemBarStyle.dark(Color.Transparent.toArgb())
         enableEdgeToEdge(bars, bars)
         asked = Request(intent)
-        setContent { asked?.let { key(it) { Gallery(it, filesDir, models) } } }
+        // By number, not by the request: that is a new one after the phone was turned, and what a page saved would not be found again.
+        setContent { asked?.let { key(models.asks) { Gallery(it, filesDir, models) } } }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         models.tapped = null
+        models.asks++
         asked = Request(intent)
     }
 }
