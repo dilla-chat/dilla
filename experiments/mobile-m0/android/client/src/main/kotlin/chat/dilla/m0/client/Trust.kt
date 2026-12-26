@@ -78,7 +78,10 @@ internal class Trust(private val core: CoreDispatcher, private val http: Http, p
         return lists
     }
 
-    /** Reads the lists of the devices the core cannot judge yet, and lets go what it held for them. */
+    /**
+     * Reads the lists of the devices the core cannot judge yet, and lets go what it held for them. Everything else waits for
+     * this, so when one gets no answer the others are not asked for: somebody tries again later.
+     */
     suspend fun judge(again: Boolean = false) {
         trouble = null
         val now = core.run { it.groups() }.associate { Id(it.groupId) to it.epoch }
@@ -99,6 +102,7 @@ internal class Trust(private val core: CoreDispatcher, private val http: Http, p
                 if (e == CoreDispatcher.SHUT) throw e
                 // The server's trouble passes; a list that contradicts itself is as good as refused.
                 if (e == DillaError("E_DEVICE_LIST_STALE")) judged.add(leaf) else trouble = e
+                if (trouble != null && e.status == null) return
                 continue
             }
             judged.add(leaf)

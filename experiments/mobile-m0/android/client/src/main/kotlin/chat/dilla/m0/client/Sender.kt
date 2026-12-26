@@ -54,7 +54,8 @@ internal class Sender(
     private val later: (Id, Long) -> Unit,
     private val catchUp: suspend (Id) -> Unit,
 ) {
-    private val paused = HashSet<Id>()
+    /** Until when each group waits, by the clock its timer goes by. */
+    private val paused = HashMap<Id, Long>()
 
     /** Messages on their way that a first look did not find. */
     private val lookedFor = HashSet<Id>()
@@ -62,8 +63,10 @@ internal class Sender(
     /** How often each message met each refusal. */
     private val tries = HashMap<Id, HashMap<String, Int>>()
 
-    /** What a pause was for is over when the group was caught up. */
-    fun resume(group: Id) = paused.remove(group)
+    /** Ends a pause that is over. A group is tried again for other reasons too, and those shorten nothing. */
+    fun resume(group: Id) {
+        if (paused[group]?.let { it - System.nanoTime() <= 0 } == true) paused.remove(group)
+    }
 
     /** The group is caught up. */
     suspend fun drain(group: Id) {
@@ -83,7 +86,7 @@ internal class Sender(
     }
 
     private fun pause(group: Id, ms: Long) {
-        paused.add(group)
+        paused[group] = System.nanoTime() + ms * 1_000_000
         later(group, ms)
     }
 
