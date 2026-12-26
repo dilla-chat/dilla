@@ -135,7 +135,7 @@ jobs:
         with:
           name: dilla-core-wasi
           path: internal/mlswasi/testdata
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: false
@@ -176,7 +176,7 @@ jobs:
     needs: [tag]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: false
@@ -258,7 +258,7 @@ jobs:
           cat SHA256SUMS
       # The "changed / byte-identical / new / removed" section is generated, never written by hand: it compares this
       # release's SHA256SUMS with the previous server release's. A previous release without SHA256SUMS fails the run.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
       - name: Byte-identity section from the previous release's SHA256SUMS

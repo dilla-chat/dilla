@@ -554,7 +554,8 @@ Everything the release downloads is pinned in the repository:
 - `scripts/install-ci-tool.sh`: `appimagetool` 1.9.1, the AppImage `type2-runtime` 20251108 (dated releases, never
   `continuous`) and `nfpm` 2.49.2.
 - `scripts/desktop-gpui-smoke-linux.sh`: beta.5's deb and rpm for the upgrade checks.
-- Actions by commit; `scripts/check-ci-workflow.mjs` pins each workflow's shape.
+- Actions by full commit, one commit per action in all workflows ([CONTRIBUTING.md](CONTRIBUTING.md#dependency-updates));
+  `scripts/check-ci-workflow.mjs` checks that and pins each workflow's shape.
 
 `lintian` on the deb reports `dir-or-file-in-opt` (the app lives in `/opt/Dilla`, beta.5's layout),
 `malformed-contact` and `no-changelog` (the project has no maintainer address to put in either). `namcap` on the Arch
